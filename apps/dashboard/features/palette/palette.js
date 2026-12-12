@@ -157,6 +157,7 @@ const PALETTE_ACTIONS = [
   { id: 'scout', label: 'Scout', run: () => byId('scoutBtn').click() },
   { id: 'checklist', label: 'Checklist', run: () => byId('checkBtn').click() },
   { id: 'fleet', label: 'Fleet', run: () => byId('fleetBtn').click() },
+  { id: 'test-line', label: 'Test line', run: () => byId('testLineBtn').click() },
   { id: 'note', label: 'Sticky note: show or hide', run: () => byId('noteBtn').click() },
   { id: 'settings', label: 'Settings', run: () => openSettings() },
   { id: 'guide', label: 'Add project', run: () => openGuide(1) },

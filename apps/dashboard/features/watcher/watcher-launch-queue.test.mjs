@@ -85,7 +85,7 @@ test('launch queue: a high CPU load and low memory hold the line; a calm machine
     register([{ name: 'q-load', root }]);
     setLoad(HIGH);
     await launchIn('q-load', ['held']);
-    await inLineWith('q-load', 'held', (l) => l.reason === 'CPU load 20.0/8');
+    await inLineWith('q-load', 'held', (l) => l.reason === 'CPU load 20.0/4');
     setLoad({ load: 1, cores: 8, memFree: 10 });
     await inLineWith('q-load', 'held', (l) => l.reason === 'memory 10% free');
     assert.deepEqual(argsOf(root), []);
@@ -101,11 +101,11 @@ test('launch queue: a plan moved to done/ leaves the line while the gate is clos
     register([{ name: 'q-gone', root }]);
     setLoad(HIGH);
     await launchIn('q-gone', ['first', 'second']);
-    await inLineWith('q-gone', 'second', (l) => l.position === 2 && l.reason === 'CPU load 20.0/8');
+    await inLineWith('q-gone', 'second', (l) => l.position === 2 && l.reason === 'CPU load 20.0/4');
     mkdirSync(path.join(root, '.plans', 'done'), { recursive: true });
     renameSync(path.join(root, '.plans', 'first.md'), path.join(root, '.plans', 'done', 'first.md'));
     await settle(() => !existsSync(itemPath('q-gone', 'first')), 'the moved plan to leave the line');
-    await inLineWith('q-gone', 'second', (l) => l.position === 1 && l.reason === 'CPU load 20.0/8');
+    await inLineWith('q-gone', 'second', (l) => l.position === 1 && l.reason === 'CPU load 20.0/4');
     assert.deepEqual(argsOf(root), [], 'the closed gate still holds the line');
   } finally { unregister(['q-gone']); await resetGate(); }
 });
@@ -442,7 +442,7 @@ test('launch queue: Settings — the cap is checked, saved and read back; cross-
     const g = await gateInfo();
     assert.equal(g.maxRuns, 3);
     assert.equal(g.on, true);
-    assert.deepEqual(Object.keys(g.gate).sort(), ['cores', 'load', 'memFree', 'open', 'reason', 'running']);
+    assert.deepEqual(Object.keys(g.gate).sort(), ['budget', 'cores', 'load', 'memFree', 'open', 'reason', 'running']);
     assert.equal(g.minFreePct, 20);
     // the answer that ⚙ Settings reads has no gate check
     const plain = await (await fetch(`http://127.0.0.1:${port}/api/launch-gate`)).json();

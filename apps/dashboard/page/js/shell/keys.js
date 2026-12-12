@@ -128,7 +128,7 @@ const menuHook = (id) => tabHook(() => byId(id).click());
 window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook(nextSession),
   closeSession: tabHook(() => closeSession()), reopenSession: tabHook(reopenSession), openSearch: searchHook,
   focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), toggleSideBar: tabHook(toggleSideBar), openSettings: tabHook(() => openSettings()),
-  toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleFleet: menuHook('fleetBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
+  toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleFleet: menuHook('fleetBtn'), toggleTestLine: menuHook('testLineBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
   addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu,
   newSession: newHook, appStatus, openUrl };
 }

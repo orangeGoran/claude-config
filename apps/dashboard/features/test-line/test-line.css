@@ -1,0 +1,11 @@
+  /* 🧪 test line drawer: the head line and one table row per run; it wraps, no side scroll */
+  .tl-head { padding:10px 12px; display:flex; flex-direction:column; gap:4px; overflow-wrap:anywhere; }
+  .tl-table { width:100%; border-collapse:collapse; font-size:calc(12.5px * var(--fs)); }
+  .tl-table th { text-align:left; font-weight:600; color:var(--dim); padding:4px 6px; font-size:calc(11.5px * var(--fs)); }
+  .tl-table td { padding:5px 6px; border-top:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; }
+  .tl-table tr.tl-run td:first-child { color:var(--ok); font-weight:600; }
+  .tl-hidden { padding:6px 12px; }
+  /* the settings card "Test cores": on a narrow screen the row wraps; the field and the default button keep their size */
+  .pcard .plook:has(#testBudget) { flex-wrap:wrap; }
+  .pcard #testBudget { flex-shrink:0; }
+  .pcard #testBudgetDefault { white-space:nowrap; }

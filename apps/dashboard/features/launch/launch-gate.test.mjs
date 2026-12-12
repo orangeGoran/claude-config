@@ -41,6 +41,13 @@ test('gateCheck: the first failed check wins (runs before load)', () => {
   assert.equal(gateCheck({ ...calm, load: 30, memFree: 5 }).reason, 'CPU load 30.0/14');
 });
 
+test('gateCheck: the load is compared with the test core budget; with no budget, with the cores', () => {
+  assert.deepEqual(gateCheck({ ...calm, load: 11, cores: 14, budget: 10 }), { open: false, reason: 'CPU load 11.0/10' });
+  assert.deepEqual(gateCheck({ ...calm, load: 10, cores: 14, budget: 10 }), { open: false, reason: 'CPU load 10.0/10' });
+  assert.deepEqual(gateCheck({ ...calm, load: 9.9, cores: 14, budget: 10 }), { open: true, reason: null });
+  assert.deepEqual(gateCheck({ ...calm, load: 15.2, budget: undefined }), { open: false, reason: 'CPU load 15.2/14' });
+});
+
 test('gateCheck: a null memFree skips the memory check; a lastStartAt in the future counts as 0', () => {
   assert.equal(gateCheck({ ...calm, memFree: null }).open, true);
   assert.equal(gateCheck({ ...calm, lastStartAt: NOW + 3600000 }).open, true);
@@ -154,4 +161,9 @@ test('gateText: a null memFree leaves the memory part out; another reason is the
     'CPU load 20.0/8 (run slots 0/3, CPU load 20.0/8)');
   assert.equal(gateText({ open: false, reason: 'next start in 12 s', running: 1, maxRuns: 3, load: 2, cores: 8, memFree: 60 }),
     'next start in 12 s (run slots 1/3, CPU load 2.0/8, memory 60% free)');
+});
+
+test('gateText: the load shows against the budget when the gate has one', () => {
+  assert.equal(gateText({ open: false, reason: 'CPU load 11.0/10', running: 1, maxRuns: 6, load: 11, cores: 14, budget: 10, memFree: 40 }),
+    'CPU load 11.0/10 (run slots 1/6, CPU load 11.0/10, memory 40% free)');
 });

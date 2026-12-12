@@ -134,10 +134,33 @@ test('POST and GET /api/launch-gate: the cap 1 to 50 is saved, and the GET answe
   } finally { ctx.done(); }
 });
 
+test('gateNow: the load check uses the test core budget of the pool (budget.json), else its default', async () => {
+  const pool = mkdtempSync(path.join(os.tmpdir(), 'routes-launch-pool-'));
+  const ctx = fakeCtx({ ENV: { CHECK_SLOT_DIR: pool }, GAP_MS: 0 });
+  const before = process.env.DASH_LOAD_FILE;
+  try {
+    const loadFile = path.join(ctx.dir, 'load.json');
+    writeFileSync(loadFile, JSON.stringify({ load: 3, cores: 8, memFree: 80 }));
+    process.env.DASH_LOAD_FILE = loadFile;
+    writeFileSync(path.join(pool, 'budget.json'), JSON.stringify({ cores: 2 }));
+    const l = launchRoutes(ctx);
+    const held = await l.gateNow([]);
+    assert.deepEqual({ open: held.open, reason: held.reason, budget: held.budget }, { open: false, reason: 'CPU load 3.0/2', budget: 2 });
+    assert.equal(l.lastGate().budget, 2);
+    rmSync(path.join(pool, 'budget.json'));
+    const open = await l.gateNow([]);
+    assert.deepEqual({ open: open.open, reason: open.reason, budget: open.budget }, { open: true, reason: null, budget: 4 }, 'the default of 8 cores is 4');
+  } finally {
+    if (before === undefined) delete process.env.DASH_LOAD_FILE; else process.env.DASH_LOAD_FILE = before;
+    ctx.done();
+    rmSync(pool, { recursive: true, force: true });
+  }
+});
+
 // ---------- GET /api/launch-gate: no gate check by default, ?check=1, and the slow log ----------
 
 const GATE_ENV = ['DASH_LOAD_FILE', 'DASH_GATE_SLOW_MS'];
-const GATE_KEYS = ['cores', 'load', 'memFree', 'open', 'reason', 'running'];
+const GATE_KEYS = ['budget', 'cores', 'load', 'memFree', 'open', 'reason', 'running'];
 const tick = () => new Promise((r) => setImmediate(r));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -200,7 +223,7 @@ test('GET /api/launch-gate: with the queue on, the answer has no gate and starts
   });
 });
 
-test('GET /api/launch-gate?check=1: a full gate check now, with only the six gate keys', async () => {
+test('GET /api/launch-gate?check=1: a full gate check now, with only the seven gate keys', async () => {
   await withGate({}, async ({ get, held }) => {
     const r = await get(true);
     assert.equal(r.code, 200);

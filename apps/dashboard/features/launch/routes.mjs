@@ -3,7 +3,8 @@
 // lanes, the run log and the run report rows.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`); the watcher and `/api/state`
 // call the module object `launch`.
-// Pure helpers: ../../core/launch-gate.mjs, ../../core/watch.mjs, ../../core/start-order.mjs, ../../core/env.mjs, ../fast-lane/fast-lane.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
+// Pure helpers: ../../core/launch-gate.mjs, ../../core/watch.mjs, ../../core/start-order.mjs, ../../core/env.mjs, ../fast-lane/fast-lane.mjs;
+// the test core budget of the load check: ../../core/test-line.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -14,6 +15,7 @@ import { envMs } from '../../core/env.mjs';
 import { localRepos } from '../../core/run-rules.mjs';
 import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '../../core/launch-gate.mjs';
 import { byOrder, firstBlocker } from '../../core/start-order.mjs';
+import { budgetNow, machineCores } from '../../core/test-line.mjs';
 import { fastLaunchArg, fastLaunchOf } from '../fast-lane/fast-lane.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
@@ -302,7 +304,8 @@ export function launchRoutes(ctx) {
   /**
    * Reads the machine: `{ load, cores, memFree }`. With DASH_LOAD_FILE (a test hook) the JSON of that file,
    * read on each call; a file that cannot be read gives an unknown load, so the gate holds.
-   * Else the 1-minute load average, the CPU count and the free memory of `memory_pressure -Q` (macOS only, else null).
+   * Else the 1-minute load average, the core count (`machineCores()`, as the test line) and the free memory of
+   * `memory_pressure -Q` (macOS only, else null).
    */
   const machineNow = async () => {
     const f = process.env.DASH_LOAD_FILE;
@@ -314,7 +317,7 @@ export function launchRoutes(ctx) {
     }
     const memFree = process.platform !== 'darwin' ? null : await new Promise((resolve) =>
       execFile('memory_pressure', ['-Q'], { timeout: 5000 }, (err, stdout) => resolve(err ? null : parseMemoryFree(stdout))));
-    return { load: os.loadavg()[0], cores: Math.max(1, os.cpus().length), memFree };
+    return { load: os.loadavg()[0], cores: machineCores(), memFree };
   };
   /**
    * Counts the runs of all `projects`: the running plans, the live runs of plans already moved to done/,
@@ -356,8 +359,10 @@ export function launchRoutes(ctx) {
   // the number of the newest gate check that started, and of the check that wrote lastGate
   let gateSeq = 0, lastGateSeq = 0;
   /**
-   * Checks the gate now: `{ open, reason, running, maxRuns, load, cores, memFree, lastStartAt, rowsBy }`.
-   * `lastStartAt` is read first, so a start in any server during the awaits shows as a changed value later.
+   * Checks the gate now: `{ open, reason, running, maxRuns, load, cores, budget, memFree, lastStartAt, rowsBy }`.
+   * `budget` is the test core budget of the machine (budget.json of the test line pool, else its default); the load
+   * check compares the load with it. `lastStartAt` is read first, so a start in any server during the awaits shows
+   * as a changed value later.
    * The result goes into lastGate only when no check that started later wrote lastGate first,
    * so a slow old check never replaces a newer result.
    */
@@ -371,9 +376,10 @@ export function launchRoutes(ctx) {
     const tm = performance.now();
     const m = await machineNow();
     const machineMs = Math.round(performance.now() - tm);
+    const budget = budgetNow(ctx.ENV, m.cores).budget;
     const maxRuns = loadGate();
-    const g = gateCheck({ running, maxRuns, ...m, minFreePct: MIN_FREE_PCT, lastStartAt, gapMs: ctx.GAP_MS, now: Date.now() });
-    const result = { ...g, running, maxRuns, ...m, lastStartAt, at: Date.now() };
+    const g = gateCheck({ running, maxRuns, ...m, budget, minFreePct: MIN_FREE_PCT, lastStartAt, gapMs: ctx.GAP_MS, now: Date.now() });
+    const result = { ...g, running, maxRuns, ...m, budget, lastStartAt, at: Date.now() };
     if (seq > lastGateSeq) { lastGate = result; lastGateSeq = seq; }
     const total = Math.round(performance.now() - start);
     if (total >= envMs('DASH_GATE_SLOW_MS', 5000, 600000)) console.log(slowGateLine(total, machineMs, times));
@@ -573,7 +579,7 @@ export function launchRoutes(ctx) {
         let gate = null;
         if (check && on) {
           const g = await gateNow(ctx.allProjects());
-          gate = { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, memFree: g.memFree };
+          gate = { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, budget: g.budget, memFree: g.memFree };
         }
         const items = readQueue().map(({ project, slug, mode, at }) => ({ project, slug, mode, at }));
         return ctx.json(res, 200, { on, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: ctx.GAP_MS, ...(check ? { gate } : {}), items });

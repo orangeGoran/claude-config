@@ -185,7 +185,7 @@ test('keys register listeners and install the Shipyard hooks', async () => {
     initEscapeKeys({ byId });
     initKeys({ byId, chatDraft: {}, chatImgs: {}, PAGE_BOOT: 'demo', plans: [], pcs: [], tabs: {}, palette: {} });
     assert.deepEqual(listeners, ['keydown', 'keydown']);
-    for (const key of ['switchSession', 'nextSession', 'closeSession', 'reopenSession', 'openSearch', 'focusChat', 'toggleBoard', 'openSettings', 'toggleScout', 'toggleChecklist', 'toggleFleet', 'toggleNote', 'openQaReports', 'addProject', 'toggleAlerts', 'toggleTheme', 'useNativeMenu', 'newSession', 'appStatus', 'openUrl']) assert.equal(typeof window.dashboard[key], 'function', key);
+    for (const key of ['switchSession', 'nextSession', 'closeSession', 'reopenSession', 'openSearch', 'focusChat', 'toggleBoard', 'openSettings', 'toggleScout', 'toggleChecklist', 'toggleFleet', 'toggleTestLine', 'toggleNote', 'openQaReports', 'addProject', 'toggleAlerts', 'toggleTheme', 'useNativeMenu', 'newSession', 'appStatus', 'openUrl']) assert.equal(typeof window.dashboard[key], 'function', key);
     assert.deepEqual(window.dashboard.appStatus(), { needs: 0, working: 0, typing: false, boot: 'demo' });
   });
 });

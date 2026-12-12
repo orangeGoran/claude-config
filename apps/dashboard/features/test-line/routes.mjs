@@ -1,0 +1,61 @@
+// The route module of the 🧪 Test line: GET /api/test-line (the line of the machine) and POST /api/test-budget
+// (the test core budget setting). It reads only the pool folder, so it stays fast under load.
+// Guide: docs/plans-dashboard.md, "Test line".
+import { realpathSync } from 'node:fs';
+import { lineNow, machineCores, saveBudget } from '../../core/test-line.mjs';
+import { redact } from '../../core/watch.mjs';
+import { lineRuns, whoOf } from './line-rows.mjs';
+
+/** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
+export const TEST_LINE_NEEDS = ['json', 'ENV', 'allProjects', 'tilde'];
+
+/** Gives the real path of `p`, or `p` itself when it cannot be resolved (a deleted folder). */
+const realOf = (p) => { try { return realpathSync(p); } catch { return p; } };
+
+/**
+ * Makes the test-line area of one server from the server context `ctx` (the keys of TEST_LINE_NEEDS).
+ * Gives `{ routes }`:
+ * - `GET /api/test-line` → `{ cores, budget, defaultBudget, saved, used, oldSlots, tickets, runs, waitingRuns }`; each
+ *   ticket gets `project`, `slug` (whoOf) and `folder` (the root with ~, null with no root). An error gives 500.
+ * - `POST /api/test-budget` with `{"cores": n}` (a whole number from 1 to the cores) writes budget.json; `{"cores": null}`
+ *   deletes it. Any other body gives 400; a write error gives 500.
+ */
+export function testLineRoutes(ctx) {
+  const fail = (res, e) => {
+    console.log('test line: ' + redact(e?.message || String(e)));
+    return ctx.json(res, 500, { error: 'test line error' });
+  };
+
+  const routes = [
+    { method: 'GET', path: '/api/test-line', handler: async ({ res }) => {
+      try {
+        const line = lineNow(ctx.ENV, machineCores());
+        const projects = ctx.allProjects();
+        // one realpath per path and request: whoOf compares each ticket with every project
+        const reals = new Map();
+        const real = (p) => { if (!reals.has(p)) reals.set(p, realOf(p)); return reals.get(p); };
+        const tickets = line.tickets.map((t) => {
+          const who = t.root ? whoOf(t.root, projects, real) : null;
+          return { ...t, project: who?.project ?? null, slug: who?.slug ?? null, folder: t.root ? ctx.tilde(t.root) : null };
+        });
+        const runs = lineRuns(tickets, Date.now());
+        return ctx.json(res, 200, { ...line, tickets, runs, waitingRuns: runs.filter((r) => r.waiting > 0).length });
+      } catch (e) {
+        return fail(res, e);
+      }
+    } },
+    { method: 'POST', path: '/api/test-budget', handler: async ({ res, b }) => {
+      const cores = machineCores();
+      const n = b && typeof b === 'object' && !Array.isArray(b) ? b.cores : undefined;
+      if (n !== null && !(Number.isInteger(n) && n >= 1 && n <= cores))
+        return ctx.json(res, 400, { error: `cores must be a whole number from 1 to ${cores}, or null` });
+      try {
+        const { budget, saved } = saveBudget(ctx.ENV, cores, n);
+        return ctx.json(res, 200, { ok: true, budget, saved });
+      } catch (e) {
+        return fail(res, e);
+      }
+    } },
+  ];
+  return { routes };
+}
