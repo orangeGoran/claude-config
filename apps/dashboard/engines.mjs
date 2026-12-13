@@ -48,19 +48,34 @@ export function cleanEngines(obj) {
 }
 
 /**
- * Tells if Codex is near its limit. `usage` has the shape of the Codex usage reading: `{ windows: [{ name, pct, resetsAt, at, reset? }] }`.
- * Gives the text `<name> <pct>%` of the first window with `pct` >= CODEX_NEAR_PCT that is not past its reset (`reset`),
- * and that has a reset time (`resetsAt` > 0) or a reading younger than CODEX_NO_RESET_MS (`now - at`). Else gives null.
- * Example: windows `five_hour` 12 % and `seven_day` 93 % → `'seven_day 93%'`.
+ * Gives the Codex window that is near its limit, or null: the one Codex rule of the launcher fallback, the header chip
+ * and the quota events. `usage` has the shape of the Codex usage reading: `{ windows: [{ name, pct, resetsAt, at, reset? }], limitPct? }`.
+ * It looks at `seven_day` first, then `five_hour`, then the other windows in their order. A window counts when `pct` >= `limitPct`
+ * (default `usage.limitPct`, else CODEX_NEAR_PCT), it is not past its reset (`reset`), its reading is not more than 1 minute
+ * after `now`, and it has a reset time (`resetsAt` > 0) or a reading younger than CODEX_NO_RESET_MS (`now - at`).
+ * Example: windows `five_hour` 95 % and `seven_day` 93 % → the `seven_day` window.
  */
-export function codexNear(usage, now = Date.now()) {
-  const wins = usage && Array.isArray(usage.windows) ? usage.windows : [];
-  for (const w of wins) {
-    if (!w || typeof w.pct !== 'number' || w.pct < CODEX_NEAR_PCT || w.reset) continue;
+export function codexNearWindow(usage, now = Date.now(), limitPct = usage?.limitPct ?? CODEX_NEAR_PCT) {
+  const wins = (usage && Array.isArray(usage.windows) ? usage.windows : []).filter(Boolean);
+  const rank = (w) => (w.name === 'seven_day' ? 0 : w.name === 'five_hour' ? 1 : 2);
+  const ordered = wins.map((w, i) => ({ w, i })).sort((a, b) => rank(a.w) - rank(b.w) || a.i - b.i).map((x) => x.w);
+  for (const w of ordered) {
+    if (typeof w.pct !== 'number' || w.pct < limitPct || w.reset) continue;
+    if (typeof w.at === 'number' && w.at > now + 60000) continue;
     if (!(w.resetsAt > 0) && !(typeof w.at === 'number' && now - w.at < CODEX_NO_RESET_MS)) continue;
-    return `${w.name} ${w.pct}%`;
+    return w;
   }
   return null;
+}
+
+/**
+ * Tells if Codex is near its limit. Gives the text `<name> <pct>%` of the window of `codexNearWindow(usage, now, limitPct)`,
+ * else null. `limitPct` defaults to `usage.limitPct`, else CODEX_NEAR_PCT.
+ * Example: windows `five_hour` 12 % and `seven_day` 93 % → `'seven_day 93%'`.
+ */
+export function codexNear(usage, now = Date.now(), limitPct = usage?.limitPct ?? CODEX_NEAR_PCT) {
+  const w = codexNearWindow(usage, now, limitPct);
+  return w ? `${w.name} ${w.pct}%` : null;
 }
 
 /**
@@ -79,8 +94,8 @@ function sprintSteps(sprint) {
  * AUTO_PIPELINE_ENGINE_CODE_REVIEW, AUTO_PIPELINE_ENGINE_TEST_REVIEW, AUTO_PIPELINE_ENGINE_NOTE }`.
  * Each step comes from `cleanEngines(engines)`. When `sprint` (`{ name, engines }` or null) has a name and names at least one
  * known step, its steps replace the global ones (the other steps keep the global value). Then, when `codexNear(usage, now)` is not
- * null, each `codex` step becomes `claude`. The note joins `sprint <name>` (when the sprint named a step) and
- * `codex near its limit: <window>` (when a step changed) with `; `; else the note is `''`.
+ * null (the limit is `usage.limitPct`, else CODEX_NEAR_PCT), each `codex` step becomes `claude`. The note joins `sprint <name>`
+ * (when the sprint named a step) and `codex near its limit: <window>` (when a step changed) with `; `; else the note is `''`.
  * Example: `{ 'test-review': 'codex' }` with `seven_day` at 93 % → all four `claude`, note `'codex near its limit: seven_day 93%'`.
  * Example: global all `claude`, sprint `{ name: 'lang-demo', engines: { test: 'codex' } }` → test `codex`, note `'sprint lang-demo'`.
  */

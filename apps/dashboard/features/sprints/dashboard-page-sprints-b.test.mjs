@@ -473,6 +473,23 @@ test('the page: only a plan link of a sprint table row opens the peek (data-peek
   assert.ok(t.sprintHistoryHtml([ended], now).includes('<a href="#" data-peek-sprint="lang-demo" data-sopen="acme-api/a42"'));
 });
 
+test('the page: the sprint card shows the sprint issue link and its error in the deadline line', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const dl = (h) => (h.match(/<span class="ck-sp-dl">([\s\S]*?)<\/span><\/div><\/div>/) || [])[1] || '';
+  const link = dl(t.sprintBoxHtml([sprintItem({ issue: { url: 'https://github.com/example/acme-api/issues/88', number: 88, error: null } })], now));
+  assert.ok(link.includes(' · <a href="https://github.com/example/acme-api/issues/88" target="_blank" rel="noopener">issue #88</a>'), link);
+  assert.ok(!link.includes('issue:'), link);
+  // the URL is an attribute value: a quote and an ampersand are escaped, so the URL cannot end the attribute
+  const odd = dl(t.sprintBoxHtml([sprintItem({ issue: { url: 'https://github.com/example/acme-api/issues/88?a=1&b="x"', number: 88, error: null } })], now));
+  assert.ok(odd.includes('<a href="https://github.com/example/acme-api/issues/88?a=1&amp;b=&quot;x&quot;" target="_blank"'), odd);
+  const bad = dl(t.sprintBoxHtml([sprintItem({ issue: { url: null, number: null, error: 'cannot read the issues of <example/acme-api>' } })], now));
+  assert.ok(bad.includes(' · <span class="bad">issue: cannot read the issues of &lt;example/acme-api&gt;</span>'), bad);
+  assert.ok(!bad.includes('<a '), bad);
+  const none = dl(t.sprintBoxHtml([sprintItem({ issue: null })], now));
+  assert.ok(none.startsWith('deadline ') && !none.includes('issue'), none);
+});
+
 test('the page: the search shows every live sprint with a match, only the matching rows, open and not saved', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 12, 0);

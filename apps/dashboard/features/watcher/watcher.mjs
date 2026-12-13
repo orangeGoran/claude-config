@@ -7,6 +7,7 @@ const QUESTION_TICK_READS = 20;                        // comment reads per watc
 let questionReadsLeft = 0;                             // the reads left in this tick for a project with no list yet; watchTick() sets it
 const questionReadsOf = new Map();                     // project name -> its ticket list of the last tick (ticketsToRead)
 let questionPicked = new Set();                        // the ticket keys this tick reads: the oldest caches over all projects
+const HELD_404_ERROR = 'the sub-issue list gave HTTP 404; the saved answers are kept';
 const BUTTON_MARK_MS = 60 * 60 * 1000;
 const OWN_REPO_NOTE = "Not pulled: this is the dashboard's own repo. Pull and restart by hand (AGENTS.md).";
 const ledgerFailed = new Map();   // "project/slug" -> { src, at, log } of a run the insights ledger could not read
@@ -76,7 +77,8 @@ const watchProject = async (proj, projects, cache) => {
   const allPlans = await listPlans(proj);
   const plans = allPlans.filter((p) => !p.archived);
   const bySlug = new Map(plans.map((p) => [p.slug, p]));
-  // 2b. PO questions on the tickets of the plans (only with a group); the first good read of a ticket is a baseline
+  // 2b. PO questions on the tickets of the plans (only with a group): the ticket comments and the sub-issues of each
+  // ticket; the first good read of a ticket is a baseline; `questions.subIds` keeps the ids that came from a sub-issue
   if (!proj.group) { next.questions = null; questionReadsOf.delete(proj.name); }
   else {
     const reads = ticketsToRead(proj.name, proj.issuesUrl, allPlans, Date.now(), QUESTION_KEEP_MS).slice(0, QUESTION_TICKETS_MAX);
@@ -96,10 +98,46 @@ const watchProject = async (proj, projects, cache) => {
       }));
     const trusted = ledger.loadQuestionSettings(proj.group).trustedLogins;
     // the rows of a failed read are the last good ones: only a changed trusted list can change their states (D10, D19, D24)
-    const okReads = reads.filter((t) => Array.isArray(questionLists[t.key]?.rows));
-    const items = okReads.flatMap((t) => planQuestions(questionsFor(t, trusted).items, t, proj.name));
+    const savedSubIds = saved.questions?.subIds && typeof saved.questions.subIds === 'object' ? saved.questions.subIds : {};
+    const itemsOf = new Map();
+    const okReads = reads.filter((t) => {
+      const c = questionLists[t.key];
+      if (!Array.isArray(c?.rows)) return false;
+      const its = planQuestions(questionsFor(t, trusted).items, t, proj.name);
+      // a sub-issue list with HTTP 404 after a restart (empty cache): a saved sub-issue id of a plan still on the ticket
+      // that this read does not have as a sub-issue item means the 404 is not "no sub-issues here"; keep the saved
+      // states (4b D9). A comment question with the same id does not count: it would replace the sub-issue answer.
+      // `c.held` (per project: [{ id, state }], the saved state of each held id) gives the ledger the held questions,
+      // so it shows them with their saved states and does not show such a comment item in their place
+      if (c.noSubs) {
+        const have = new Set(its.filter((q) => q.via === 'sub-issue').map((q) => q.id));
+        const slugs = new Set(t.slugs || []);
+        const lost = (Array.isArray(savedSubIds[t.key]) ? savedSubIds[t.key] : [])
+          .filter((id) => typeof id === 'string' && slugs.has(id.replace(/-q\d{1,3}$/, '')) && !have.has(id));
+        const savedStates = saved.questions?.states?.[t.key] || {};
+        const held = { ...(c.held || {}) };
+        if (lost.length) held[proj.name] = lost.map((id) => ({ id, state: typeof savedStates[id] === 'string' ? savedStates[id] : 'open' }));
+        else delete held[proj.name];
+        c.held = Object.keys(held).length ? held : null;
+        if (c.held) c.error = HELD_404_ERROR;
+        else if (c.error === HELD_404_ERROR) c.error = '';
+        if (lost.length) return false;
+      }
+      itemsOf.set(t.key, its);
+      return true;
+    });
+    const items = okReads.flatMap((t) => itemsOf.get(t.key));
     const { next: nq, events: qEv } = answerEvents(saved.questions ?? null, okReads.map((t) => t.key), items);
-    next.questions = nq;
+    // subIds: the ids that came from a sub-issue, per ticket; a ticket with no good read keeps its saved entry
+    const okKeys = new Set(okReads.map((t) => t.key));
+    const subIds = {};
+    for (const k of nq.tickets) {
+      if (okKeys.has(k)) {
+        const ids = itemsOf.get(k).filter((q) => q.via === 'sub-issue').map((q) => q.id);
+        if (ids.length) subIds[k] = ids;
+      } else if (Array.isArray(savedSubIds[k])) subIds[k] = savedSubIds[k];
+    }
+    next.questions = { ...nq, subIds };
     // state, then events, then notifications: a crash can lose an event, never repeat one
     saveWatch(proj, next);
     addEvents(proj, qEv);
@@ -112,7 +150,7 @@ const watchProject = async (proj, projects, cache) => {
       (items.find((q) => q.id === e.id) || {}).answer?.url || '?checklist=' + encodeURIComponent(proj.group));
   }
   if (proj.hasPipeline) {
-    next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status }]));
+    next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status, limit: p.run.limit || null }]));
     // a run that opened issues names them in its next event that leaves running, once each
     const opened = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, p.run.opened || []]));
     const ot = runTicketEvents(outcomeEvents(saved.outcomes ?? null, next.outcomes), opened, saved.runTickets ?? null);
@@ -202,6 +240,14 @@ const watchProject = async (proj, projects, cache) => {
       const rec = conductor.loadGo(proj)[p.slug];
       goSeen.set(p.slug, rec && (await conductor.goSame(proj, path.join(proj.plansDir, p.file), rec.blob)) ? rec.blob : null);
     };
+    // a plan of a long sprint whose file is not on its sprint branch yet: the merge hold reason, checked before notNow() (3d-3a, D9)
+    const mergeSeen = new Map();
+    const mergeCheck = async (p) => {
+      if (!proj.group) return;
+      let text;
+      try { text = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { mergeSeen.delete(p.slug); return; }
+      mergeSeen.set(p.slug, await sprints.mergeCheck(proj, p.slug, text, cache));
+    };
     // the synchronous checks of a start: true when the plan must not start now
     const notNow = (p) => {
       const key = proj.name + '/' + p.slug, ch = chat.chats.get(key);
@@ -218,11 +264,15 @@ const watchProject = async (proj, projects, cache) => {
         if (nowConds || ownerQuestions(nowText).length || !rec || !goSeen.get(p.slug) || goSeen.get(p.slug) !== rec.blob) return true;
         // the sprint rules of dash launch hold the go plan too: a sprint confirmed after the launch counts (D12)
         if (proj.group && conductor.sprintHold(proj.group, nowText, proj.name)) return true;
+        // its file is not on origin/sprint/<x> yet: the merge of the base branch comes first (D9)
+        if (mergeSeen.get(p.slug)) return true;
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
       // a Waits for plan of a paused sprint waits too: the owner paused that work (docs/plans-dashboard.md, "Sprints")
       else if (proj.group && conductor.sprintPaused(proj.group, nowText)) return true;
       // a Waits for plan whose Sprint and Base lines do not agree with a long sprint waits too (long sprint plan, D4)
       else if (proj.group && conductor.sprintBaseHold(proj.group, nowText)) return true;
+      // a Waits for plan whose file is not on origin/sprint/<x> yet waits for the merge of the base branch (D9)
+      else if (mergeSeen.get(p.slug)) return true;
       // the owner may also have held the plan (⏸ Hold) during the awaits
       const m = loadMeta(proj)[p.slug];
       if (['parked', 'proposed'].includes(m?.status) || m?.hold) return true;
@@ -240,6 +290,8 @@ const watchProject = async (proj, projects, cache) => {
       if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
       // a plan before it in the start order can start: that plan goes first
       if (firstBlocker(order, ctx.startReady, proj.name + '/' + p.slug)) continue;
+      // the merge hold first: a closed gate must not hide the reason or delay the merge that the plan waits for (D9)
+      await mergeCheck(p);
       // the cheap checks first: the gate reads every project, so it runs only for a plan that can start.
       // A gate found closed in this tick stays closed for the rest of the tick (cache is per tick).
       if (cache.get('launch-gate-closed')) continue;
@@ -253,6 +305,7 @@ const watchProject = async (proj, projects, cache) => {
         await launch.testGateDelay();
         if (await pipelineLive(proj, p.slug)) return 'skip';
         await goCheck(p);
+        await mergeCheck(p);
         // from here to the launch no await: no request handler can start the plan in between
         fence();
         if (notNow(p)) return 'skip';
@@ -343,8 +396,8 @@ const refreshOrder = async (projects) => {
 let watching = false, lockNoted = false;
 /** One watcher tick over every project. Only the server that holds watcher.lock does the work. */
 const watchTick = async () => {
-  const { STALE_RUN_MS, buttonMerged, fence, redact, repoOf, triageReader, triageLists, questionLists, once, pipelineLive, holdsLock, takeLock, allProjects, tickPicks, prLists, refreshPrList, refreshTriage, syncLedger, LOST_LOCK, fullState, chatNow, conductorNow, ledgerNow, sprintsNow, fleetNow } = ctx;
-  const [chat, conductor, ledger, sprints, fleet] = [chatNow(), conductorNow(), ledgerNow(), sprintsNow(), fleetNow()];
+  const { STALE_RUN_MS, buttonMerged, fence, redact, repoOf, triageReader, triageLists, questionLists, once, pipelineLive, holdsLock, takeLock, allProjects, tickPicks, prLists, refreshPrList, refreshTriage, syncLedger, LOST_LOCK, fullState, chatNow, conductorNow, ledgerNow, sprintsNow, fleetNow, launchNow } = ctx;
+  const [chat, conductor, ledger, sprints, fleet, launch] = [chatNow(), conductorNow(), ledgerNow(), sprintsNow(), fleetNow(), launchNow()];
   if (watching) return;
   watching = true;
   try {
@@ -377,6 +430,8 @@ const watchTick = async () => {
     const cache = new Map();
     // the projects with the first plans of the start order go first: one start per tick goes to the first plan
     const order = await refreshOrder(projects);
+    // the usage holds: one quota-hold or quota-open event per crossing (docs/plans-dashboard.md, "Launch queue")
+    try { await launch.quotaWatch(projects); } catch (e) { if (e === LOST_LOCK) throw e; console.log('watcher: quota: ' + redact(e.message || e)); }
     const firstOf = (p) => order.findIndex((k) => k.startsWith(p.name + '/'));
     const rankP = (p) => (firstOf(p) < 0 ? Infinity : firstOf(p));
     for (const p of projects.map((x, i) => ({ x, i })).sort((a, b) => rankP(a.x) - rankP(b.x) || a.i - b.i).map((o) => o.x)) {
@@ -410,11 +465,12 @@ const watchTick = async () => {
         for (const f of ledgerLogged) if (!stillFailing.has(f)) ledgerLogged.delete(f);
       }
     } catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: insights: ${redact(e.message || e)}`); }
-    // the sprints: the plan state once per tick, only when a group has an active sprint (D17). fullState(), not
-    // buildStateBody(): the shared /api/state build also queues plan summaries, which a page request does, not the watcher
+    // the sprints: the plan state once per tick, only when a group has an active or paused sprint, or an ended sprint
+    // whose GitHub issue still needs its close (D17, sprints.needsState()). fullState(), not buildStateBody(): the shared
+    // /api/state build also queues plan summaries, which a page request does, not the watcher
     const groups = new Set(projects.map((p) => p.group).filter(Boolean));
     let st = null;
-    if ([...groups].some((g) => sprints.active(g, cache).length)) {
+    if ([...groups].some((g) => sprints.needsState(g, cache))) {
       try { st = await fullState(); } catch (e) { console.log(`watcher: sprints: ${redact(e.message || e)}`); }
     }
     // the conductors: the queued events of each group go out when its chat is idle (docs/plans-dashboard.md, "The conductor")

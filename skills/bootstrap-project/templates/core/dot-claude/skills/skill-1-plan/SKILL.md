@@ -56,7 +56,9 @@ Steps 1, 1.5 and 2 all raise questions, and so do the open decisions this plan n
 4. **Confirm, then move on.** Start the next message with one line that records the answer, for example `Question 2 of 4 — recorded: B (keep the old endpoint for one release).` Then ask N+1.
 5. **Tangents.** Answer a side question in full, then ask the same question again with the same N of M.
 6. **Change the queue openly.** If an answer adds or removes a question, say so in one line and update M.
-7. **Close the queue.** After the last answer, list all answers (`1A, 2B, 3A`) with their titles.
+7. **Close the queue.** After the last answer, list all answers (`1A, 2B, 3A`) with their titles. Then continue with the skill.
+
+**Headless run.** When this skill runs headless (`claude -p`, for example through `run-skill.sh` or a conductor of the plans dashboard), nobody can answer, and a turn that ends after question 1 loses the other questions. Then do not ask one question and wait: write all the open questions in the final message, each one in the decision question format below (`## Question N of M`), and stop. Do not take a decision for the owner, and do not write the plan with an open question in it.
 
 ### Decision question format
 
@@ -84,7 +86,7 @@ Steps 1, 1.5 and 2 all raise questions, and so do the open decisions this plan n
 ```
 
 - Use one example for all options. Put the technical term in parentheses after the plain words.
-- End with: Please reply with **A** or **B**. Next: question N+1 of M, <title>. (For the last question: "This is the last question.")
+- End with: Please reply with **A** or **B**. Next: question N+1 of M, <title>. (For the last question: "This is the last question.") In a headless run, end the final message with: Please reply with one letter for each question, for example 1A, 2A.
 - Accept a plain-text reply. When the owner asks for more explanation, explain again in this format. Do not open a popup.
 - When the owner answers an open decision of the parent plan, the plan records it, and one plan step moves it into the right section of `@@PARENT_PLAN@@`.
 
@@ -353,7 +355,7 @@ Run `/skill-auto-validate-plan` on the saved plan yourself. Do not ask first.
 - Use the Skill tool: `skill: "skill-auto-validate-plan"`, `args: ".plans/<plan-file>.md"`. Always pass the plan path, so it cannot pick a different plan.
 - When `$ARGUMENTS` has `--max-rounds <n>` (for example, from the conductor of the plans dashboard), take it out of the request and pass it on: `args: ".plans/<plan-file>.md --max-rounds <n>"`.
 - Follow it to the end: all rounds (max 4; most plans stop earlier), the owner questions, and its final report.
-- Ask its owner questions through the question queue, in the decision format: show the list first, then one question per message. Never use AskUserQuestion for them. Do not guess.
+- Ask its owner questions through the question queue, in the decision format: show the list first, then one question per message. Never use AskUserQuestion for them. Do not guess. In a headless run, list them all in the final message (see **Headless run** above).
 - Skip this step only in these cases, and say in one line why:
   - The owner said "draft only" or "skip validation".
   - The Skill tool is not available, or `skill-auto-validate-plan` is not in the skill list (for example, when you run as a subagent).

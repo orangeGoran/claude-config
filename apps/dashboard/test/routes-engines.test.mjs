@@ -24,6 +24,7 @@ const fakeCtx = (usage = { windows: [] }) => {
     writeJsonFile: (f, o) => { mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, JSON.stringify(o)); },
     redact: (s) => String(s),
     usageCodex: () => usage,
+    launchNow: () => undefined,
   };
   return ctx;
 };
@@ -152,6 +153,21 @@ test('a Codex usage read that throws: env() gives the saved engines with no note
   const r = await call(eng.routes, 'GET', '/api/engines');
   assert.equal(r.code, 200);
   assert.deepEqual(r.body.codex, { windows: [] });
+  rmSync(ctx.HOME, { recursive: true, force: true });
+});
+
+test('the Codex limit is the saved quotaPct of the launch gate; with no launch feature it is 90', async () => {
+  const usage = { windows: [{ name: 'seven_day', pct: 87, resetsAt: Date.now() + 3600000, at: Date.now() }] };
+  const ctx = fakeCtx(usage);
+  ctx.launchNow = () => ({ loadQuotaPct: () => 85 });
+  const eng = enginesRoutes(ctx);
+  assert.equal((await call(eng.routes, 'GET', '/api/engines')).body.nearPct, 85);
+  assert.equal((await call(eng.routes, 'POST', '/api/engines', { engines: { implement: 'codex' } })).code, 200);
+  assert.equal(eng.env().AUTO_PIPELINE_ENGINE_IMPLEMENT, 'claude');
+  assert.equal(eng.env().AUTO_PIPELINE_ENGINE_NOTE, 'codex near its limit: seven_day 87%');
+  ctx.launchNow = () => undefined;
+  assert.equal((await call(eng.routes, 'GET', '/api/engines')).body.nearPct, 90);
+  assert.equal(eng.env().AUTO_PIPELINE_ENGINE_IMPLEMENT, 'codex');
   rmSync(ctx.HOME, { recursive: true, force: true });
 });
 

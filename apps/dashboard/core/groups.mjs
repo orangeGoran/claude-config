@@ -62,6 +62,9 @@ export function ticketKey(t, issuesUrl, project) {
   return { key: project + '#' + n, url: null };
 }
 
+/** The GitHub author associations of a person with write access to the repo: only their text counts as trusted. */
+export const MEMBER_ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+
 /**
  * Gives `'<owner>/<repo>'` of a GitHub issues URL (`https://github.com/<owner>/<repo>/issues/`), as written.
  * Returns null for an empty value, another host, or a URL that is not the issues list.

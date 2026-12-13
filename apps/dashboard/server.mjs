@@ -200,13 +200,17 @@ const isLocalHost = (hostname) => {
   return false;
 };
 const hostOf = (s) => { try { return new URL(s).host; } catch { return null; } };
+// a link on another site (the sprint issue on GitHub) may open the page itself: a top-level page open (not a frame)
+// of / starts no action, and the other site cannot read the answer. Every API request and every POST stays refused.
+const linkOpen = (req) => req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate'
+  && req.headers['sec-fetch-dest'] === 'document' && (req.url || '').split('?')[0] === '/';
 // returns a reason string when the request must be refused, null when it is fine
 const crossSiteReason = (req) => {
   let url;
   try { url = new URL('http://' + (req.headers.host || '')); } catch { return 'unknown host'; }
   if (!url.hostname || !isLocalHost(url.hostname)) return 'unknown host';
   const site = req.headers['sec-fetch-site'];
-  if (site && site !== 'same-origin' && site !== 'none') return 'cross-site request';
+  if (site && site !== 'same-origin' && site !== 'none' && !linkOpen(req)) return 'cross-site request';
   const origin = req.headers.origin;
   // behind Caddy the Origin is https://shipyard.test and Host is shipyard.test — compare host[:port]
   if (origin !== undefined && hostOf(origin) !== url.host) return 'cross-site request';
@@ -510,7 +514,7 @@ const CTX = Object.freeze({ get chat() { return features.chat.chat; }, get shipy
   saveSummaries, listPlans, invalidateState, takeLock, LOST_LOCK, queueOn, TEST_TICK, GAP_MS, PENDING_MS, PR_UPDATE_BUSY, logHistory,
   LEAD_SLUGS, LEAD_SLUG, conductorSettings, saveConductor: (...args) => features.checklist.saveConductor(...args), leadChatsSetMode: (...args) => features.conductor.main.leadChatsSetMode(...args), conductorPush: (...args) => features.conductor.push.conductorPush(...args),
   triageFor, questionsState, jumpCards, sprintsState: (group, st, opts) => features.sprints.state(group, st, opts), sprintBrief, chatContext: (...args) => features.chat.session.chatContext(...args), askFile: (...args) => features.conductor.main.askFile(...args), get chatFile() { return features.chat.chat.chatFile; }, waitView: (...args) => features.chat.actions.waitView(...args), waitWhat: (...args) => features.chat.actions.waitWhat(...args), ASK_BUTTONS, goList: (...args) => features.conductor.main.goList(...args),
-  upgradeSession: (...args) => features.settings.upgradeSession(...args), transcriptDirFor, sessionsIn, sessionIdsInLog, redact, chatAttach: (...args) => features.chat.session.chatAttach(...args), chatEmit: (...args) => features.chat.session.chatEmit(...args), historyNow: () => history, ledgerNow: () => features.checklist, sprintsNow: () => features.sprints, PORT, applyModeModel: (...args) => features.chat.session.applyModeModel(...args), chatContextRefresh: (...args) => features.chat.session.chatContextRefresh(...args), chatEmitState: (...args) => features.chat.session.chatEmitState(...args), chatRestart: (...args) => features.chat.actions.chatRestart(...args), gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel: (...args) => features.chat.session.savedModeModel(...args), writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => features.conductor.main, prOpenNow, chatNow: () => features.chat.chat, chatSessionNow: () => features.chat.session, usageNow: () => usage, usageCodex: () => usage.usageCodex(), enginesEnv: (proj, planText) => engines.env(proj ? features.sprints.enginesFor(proj.group, planText) : null), chatState: (...args) => features.chat.actions.chatState(...args), noteAsk, get PROJECT_CHAT() { return features.chat.project.PROJECT_CHAT; }, pngBytes: (...args) => pngBytes(...args), copyDir: () => COPY_DIR, clipboardImageJxa: () => CLIPBOARD_IMAGE_JXA });
+  upgradeSession: (...args) => features.settings.upgradeSession(...args), transcriptDirFor, sessionsIn, sessionIdsInLog, redact, chatAttach: (...args) => features.chat.session.chatAttach(...args), chatEmit: (...args) => features.chat.session.chatEmit(...args), historyNow: () => history, ledgerNow: () => features.checklist, sprintsNow: () => features.sprints, PORT, applyModeModel: (...args) => features.chat.session.applyModeModel(...args), chatContextRefresh: (...args) => features.chat.session.chatContextRefresh(...args), chatEmitState: (...args) => features.chat.session.chatEmitState(...args), chatRestart: (...args) => features.chat.actions.chatRestart(...args), gitCommonDir, gitIn, jumpPlanTrusted, loadWatch, savedModeModel: (...args) => features.chat.session.savedModeModel(...args), writeJsonFile, loadOrder, startReadyNow: () => startReady, conductorNow: () => features.conductor.main, prOpenNow, chatNow: () => features.chat.chat, chatSessionNow: () => features.chat.session, usageNow: () => usage, usageCodex: () => usage.usageCodex(), enginesEnv: (proj, planText) => engines.env(proj ? features.sprints.enginesFor(proj.group, planText) : null), enginesNow: () => engines, chatState: (...args) => features.chat.actions.chatState(...args), noteAsk, get PROJECT_CHAT() { return features.chat.project.PROJECT_CHAT; }, pngBytes: (...args) => pngBytes(...args), copyDir: () => COPY_DIR, clipboardImageJxa: () => CLIPBOARD_IMAGE_JXA });
 const worktrees = worktreesRoutes(CTX);
 const ghLists = ghListsRoutes(CTX);
 const projectRuns = projectRunsRoutes(CTX);

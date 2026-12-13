@@ -1,0 +1,25 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  Unattended pipeline runs in bootstrapped projects run the full unit suite less often. After a
+  green full run, a later test gate runs only the tests of the files changed since that run, not
+  the tests of the whole branch. When only test files changed since the green run, the final
+  unit-suite run runs only those test files. A project with no green full run behaves as before.
+  Projects get this with their bootstrap upgrade.
+internal: |
+  `suite-mark.mjs scope full` takes `--report <report>`: with a full mark, the change is the
+  counted paths that differ from the mark (the version file of the mark counts), and line 1 adds
+  `since the green run at <HH:MM>`; with no mark file, the merge base as before; a bad mark is
+  exit 2. New `--only tests` (needs `--report`): exit 1 `no green run: <mark>` with no mark file,
+  exit 1 `not only test files: <list>` when a path changed since the mark is not a unit test file
+  by its name (also a deleted end-to-end file) or is a helper whose name another unit test file
+  holds (for example `__tests__/setup.js`), or a `.plans/` or `changelog.d/` path matches
+  `pipeline.unitPaths`. `--only` is a usage error for every other command. A bad `--base` is
+  exit 2 in every mode. `scopedTests()` takes an optional mark; new export `onlyTests()`.
+  skill-auto-pipeline `## Unit-suite runs` (`unit-suite.md`): the Scoped gate command gets
+  `--report <report>`; the Final run has a new **Tests only** bullet between **Covers** and
+  **Suite cut**, with the Verification row
+  `Test (full): scoped — only test files changed since the green run at <HH:MM> (suite-mark scope)`.
+  A failed Tests only run writes `<gate>: tests only failed — fix round`; after it, no Final run
+  uses **Covers** or **Tests only**. skill-5-ship Step 3 and skill-6-finish Part 4 name it.

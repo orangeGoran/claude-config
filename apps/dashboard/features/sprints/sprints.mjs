@@ -54,8 +54,9 @@ export function sprintBranchName(name) {
 /**
  * Gives the values of every `- **Base**:` line of a plan header (the lines before the first `## ` line, outside ```
  * fences), with backticks and spaces taken off. An empty line value gives ''. No line gives [].
+ * Example: a header with `- **Base**: \`sprint/demo\`` gives `['sprint/demo']`.
  */
-function planBaseValues(content) {
+export function planBaseValues(content) {
   const out = [];
   let fence = false;
   for (const line of String(content || '').split('\n')) {
@@ -98,6 +99,44 @@ export function sprintBaseProblem(sprints, planText) {
     }
   }
   return null;
+}
+
+/**
+ * Tells if the repo `repoState` (an entry of `sprint-merge.json`) needs its daily merge on the local date `day`
+ * (`YYYY-MM-DD`): true when there is no entry or its `day` is another date.
+ * Example: `mergeDue({ day: '2026-12-13' }, '2026-12-14')` gives true; `mergeDue({ day: '2026-12-14' }, '2026-12-14')` gives false.
+ */
+export function mergeDue(repoState, day) {
+  return !repoState || repoState.day !== day;
+}
+
+/**
+ * Gives the problem key of a merge result `{ result, tip?, files?, reason? }` (D5 of the sprint merge plan):
+ * `conflicts:<tip>:<sorted files>` for `conflicts`, `stopped:<reason>` for `stopped`, and null for `pushed`, `up-to-date`
+ * or another word. `tip` is the origin sprint branch sha after the run.
+ * Example: `{ result: 'conflicts', tip: 'abc', files: ['b.ts', 'a.ts'] }` gives `conflicts:abc:a.ts,b.ts`.
+ */
+export function mergeNoted(result) {
+  const r = result || {};
+  if (r.result === 'conflicts') return 'conflicts:' + (r.tip || '') + ':' + [...(r.files || [])].sort().join(',');
+  if (r.result === 'stopped') return 'stopped:' + (r.reason || '');
+  return null;
+}
+
+/**
+ * Gives the events of one repo merge of the sprint `name`: `[]`, or one event when mergeNoted(`after`) is not null and
+ * differs from the saved key `before.noted`. A conflict gives `{ type: 'sprint-merge-conflict', sprint, repo, base, files, worktree }`;
+ * a stop gives `{ type: 'sprint-merge-stopped', sprint, repo, base, reason, worktree }`. `worktree` is the tilde path.
+ * Example: no saved key and `{ result: 'stopped', reason: 'x' }` gives one `sprint-merge-stopped` event; the same stop
+ * again (`before.noted` is `stopped:x`) gives `[]`.
+ */
+export function mergeEvents(name, repo, base, worktree, before, after) {
+  const key = mergeNoted(after);
+  if (!key || key === (before && before.noted)) return [];
+  if (after.result === 'conflicts') {
+    return [{ type: 'sprint-merge-conflict', sprint: name, repo, base, files: [...(after.files || [])], worktree }];
+  }
+  return [{ type: 'sprint-merge-stopped', sprint: name, repo, base, reason: after.reason || '', worktree }];
 }
 
 /**
