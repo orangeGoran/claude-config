@@ -666,13 +666,15 @@ test('merge: with the watcher lock, the answer comes at once with started, runni
     last: { 'acme-web': { result: 'conflicts', at: '2026-12-13T09:00:00.000Z', files: ['src/i18n.ts'] } } } });
   // a second call while the merges run reuses them
   assert.deepEqual(s.merge({ group: 'acme', name: 'demo' }).body.running, ['acme-api', 'acme-web']);
-  // the merges end with the missing-branch stop, one event per repo
+  // the merges end with the missing-branch stop: saved, but quiet (no event, the saved problem key stays)
   const f = path.join(ctx.LEDGER_DIR, 'acme', 'sprint-merge.json');
-  for (let i = 0; i < 100 && ctx.calls.events.length < 2; i++) await new Promise((res) => setTimeout(res, 10));
+  const both = () => { const d = JSON.parse(readFileSync(f, 'utf8')).demo; return d['acme-api']?.result === 'stopped' && d['acme-web'].result === 'stopped'; };
+  for (let i = 0; i < 300 && !both(); i++) await new Promise((res) => setTimeout(res, 10));
   const saved = JSON.parse(readFileSync(f, 'utf8')).demo;
   assert.equal(saved['acme-api'].result, 'stopped');
   assert.equal(saved['acme-api'].reason, 'origin/sprint/demo is missing: run dash sprint-branch');
-  assert.equal(ctx.calls.events.length, 2);
-  assert.deepEqual(ctx.calls.events.map((e) => e.list[0].type), ['sprint-merge-stopped', 'sprint-merge-stopped']);
+  assert.equal(saved['acme-web'].result, 'stopped');
+  assert.equal(saved['acme-web'].noted, 'conflicts:x:src/i18n.ts');
+  assert.equal(ctx.calls.events.length, 0);
   done(ctx);
 });
