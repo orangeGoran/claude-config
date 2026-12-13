@@ -340,7 +340,7 @@ const pollUntil = async (fn, what, ms = 10000) => {
   const end = Date.now() + ms;
   while (!fn()) {
     if (Date.now() > end) throw new Error('timed out waiting for ' + what);
-    await sleep(25);
+    await new Promise((r) => setTimeout(r, 25));
   }
 };
 
