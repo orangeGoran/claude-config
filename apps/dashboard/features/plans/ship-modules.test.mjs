@@ -1,11 +1,13 @@
 // Unit tests for the Ship sidebar modules, with made-up data.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { esc } from '../../page/js/text.js';
 import * as tree from './plan-tree.js';
 import * as rows from '../../page/js/ship/plan-rows.js';
 import * as plans from '../../page/js/ship/plans.js';
 import * as menu from './left-menu.js';
+import * as board from '../../page/js/ship/board.js';
 
 const parent = { key: 'example-app/parent', slug: 'parent', kids: { done: 1, total: 2 } };
 const first = { key: 'example-app/a', slug: 'a', parent: 'parent', live: true };
@@ -33,6 +35,33 @@ test('folded parent counts hidden running, asking and queued children', () => {
   assert.match(html, /1 running/);
   assert.match(html, /asks you/);
   assert.match(html, /1 queued/);
+});
+
+test('a search keeps the parent chain of a matching child as context rows', () => {
+  const grand = { key: 'example-app/g', slug: 'g' };
+  const mid = { key: 'example-app/m', slug: 'm', parent: 'g' };
+  const kid = { key: 'example-app/k', slug: 'k', parent: 'm' };
+  const other = { key: 'example-app/o', slug: 'o' };
+  const pool = [grand, mid, kid, other];
+  const result = tree.planRows([kid], new Set([grand.key]), null, true, new Set(), pool);
+  assert.deepEqual(result.map((r) => [r.p.slug, r.depth, !!r.context]), [['g', 0, true], ['m', 1, true], ['k', 2, false]]);
+  assert.deepEqual(tree.planRows([kid], new Set(), null, true, new Set()).map((r) => [r.p.slug, r.depth]), [['k', 0]]);
+  assert.deepEqual(tree.planRows([other], new Set(), null, true, new Set(), pool).map((r) => r.p.slug), ['o']);
+});
+
+test('done only shows every archived plan and hides the open plans', () => {
+  const plansList = [{ key: 'example-app/open', slug: '20261201-open', project: 'example-app', archived: false, tags: [] },
+    { key: 'example-app/old', slug: '20261101-old', project: 'example-app', archived: true, tags: [] }];
+  rows.initPlanRows({ byId: () => ({ value: '' }), plans: plansList, ups: [], projScope: '', state: [], selected: null });
+  globalThis.localStorage = { setItem() {} };
+  try {
+    rows.setDoneOnly(false);
+    assert.deepEqual(rows.visiblePlans().map((p) => p.slug), ['20261201-open']);
+    assert.deepEqual(rows.archivedMatches(), []);
+    rows.setDoneOnly(true);
+    assert.deepEqual(rows.visiblePlans(), []);
+    assert.deepEqual(rows.archivedMatches().map((p) => p.slug), ['20261101-old']);
+  } finally { rows.setDoneOnly(false); delete globalThis.localStorage; }
 });
 
 test('row status helpers distinguish live, starting, queued, conductor and failed states', () => {
@@ -106,6 +135,33 @@ test('group fold cycles and group bar displays counts with escaped names', () =>
   assert.equal(closed.size, 0);
 });
 
+test('a click on the group bar expands or shrinks the group', () => {
+  const closed = new Set(), names = ['example-app', 'example-web'];
+  assert.equal(menu.groupFoldToggle('team', names, closed), 'hide');
+  assert.equal(menu.groupFoldToggle('team', names, closed), 'open');
+  assert.equal(closed.size, 0);
+  names.forEach((n) => closed.add(n));
+  assert.equal(menu.groupFoldToggle('team', names, closed), 'open');
+  assert.equal(closed.size, 0);
+  assert.match(menu.groupBarHtml('team', {}, false, 'open'), /title="Open the checklist of team and hide its projects"/);
+  assert.match(menu.groupBarHtml('team', {}, false, 'hide'), /and show its projects/);
+});
+
+test('the Done button turns "Done only" on and off and draws the list again', () => {
+  const handlers = {}, el = (id) => ({ addEventListener: (type, f) => { handlers[id] = f; } });
+  const doneOnly = { on: false };
+  let draws = 0;
+  menu.initLeftMenu({ byId: el, state: [], renderList: () => draws++, renderBoard() {}, doneOnly, setDoneOnly: (v) => { doneOnly.on = v; } });
+  handlers.doneOnly();
+  assert.equal(doneOnly.on, true);
+  handlers.doneOnly();
+  assert.equal(doneOnly.on, false);
+  assert.equal(draws, 2);
+  // main.js must hand the Done state to the left menu, not only to the plan list
+  const main = readFileSync(new URL('../../page/js/main.js', import.meta.url), 'utf8');
+  assert.match(main.slice(main.indexOf('initLeftMenu({'), main.indexOf('});', main.indexOf('initLeftMenu({'))), /doneOnly, setDoneOnly/);
+});
+
 test('saveCollapsed serializes the current set to localStorage', () => {
   const previous = globalThis.localStorage;
   const writes = [];
@@ -121,4 +177,55 @@ test('saveCollapsed serializes the current set to localStorage', () => {
     if (previous === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = previous;
   }
+});
+
+test('markAnswered counts each unread answer; markUnread marks by hand; both save the marks', () => {
+  const previous = globalThis.localStorage;
+  const store = {};
+  globalThis.localStorage = { setItem: (key, value) => { store[key] = value; } };
+  try {
+    const k = 'demo/chat-unread-test';
+    rows.markAnswered(k, true); rows.markAnswered(k, true);
+    assert.deepEqual([rows.chatAnswered.has(k), rows.chatUnread.get(k)], [true, 2], 'two answers: count 2');
+    assert.equal(JSON.parse(store['dash-chat-unread'])[k], 2);
+    rows.markUnread(k, true);
+    assert.equal(rows.chatUnread.get(k), 2, 'marking an unread chat unread keeps its count');
+    rows.markAnswered(k, false);
+    assert.deepEqual([rows.chatAnswered.has(k), rows.chatUnread.has(k)], [false, false], 'read: no mark, no count');
+    assert.ok(!JSON.parse(store['dash-chat-answered']).includes(k));
+    rows.markUnread(k, true);
+    assert.deepEqual([rows.chatAnswered.has(k), rows.chatUnread.get(k)], [true, 1], 'marked unread by hand: count 1');
+    rows.markUnread(k, false);
+    assert.equal(rows.chatAnswered.has(k), false);
+  } finally {
+    if (previous === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previous;
+  }
+});
+
+test('plansWaiting and drawPlansBtn: the plans of the pick in Needs you; red when a chat asks', () => {
+  const els = { plansN: { textContent: '', className: '', hidden: true }, plansBusy: { hidden: true }, actPlans: { title: '' } };
+  const ctx = { byId: (id) => els[id], outOf: (p) => p.out || '', projScope: '', state: [{ name: 'acme' }, { name: 'solo' }], plans: [] };
+  board.initBoard(ctx);
+  ctx.plans = [
+    { key: 'acme/a', project: 'acme', out: 'needs-you' },
+    { key: 'acme/b', project: 'acme', chatWaits: 1 },
+    { key: 'acme/c', project: 'acme', live: true, chatWaits: 1 },
+    { key: 'acme/d', project: 'acme', out: 'needs-you', archived: true },
+    { key: 'acme/e', project: 'acme', out: 'needs-you', pr: { state: 'MERGED' } },
+    { key: 'solo/f', project: 'solo', out: 'needs-you' },
+  ];
+  assert.deepEqual(board.plansWaiting(ctx.plans, '', ctx.state), { needs: 3, asks: 1, running: 1 }, 'a, b, f; a running (c), archived or merged plan does not wait');
+  assert.deepEqual(board.plansWaiting(ctx.plans, 'solo', ctx.state), { needs: 1, asks: 0, running: 0 }, 'the project pick');
+  board.drawPlansBtn();
+  assert.deepEqual([els.plansN.textContent, els.plansN.className, els.plansN.hidden], ['3', 'chip bad', false]);
+  assert.match(els.actPlans.title, /^Plans: 3 wait for you \(1 ask for a permission\) · 1 running · /);
+  assert.equal(els.plansBusy.hidden, false, 'a plan runs: the working dots, beside the count');
+  ctx.projScope = 'solo';
+  board.drawPlansBtn();
+  assert.deepEqual([els.plansN.textContent, els.plansN.className, els.plansBusy.hidden], ['1', 'chip unread', true], 'no run in the solo pick: no dots');
+  ctx.plans = [];
+  board.drawPlansBtn();
+  assert.equal(els.plansN.hidden, true, 'nothing waits: no badge');
+  assert.match(els.actPlans.title, /^Plans · show or hide/);
 });

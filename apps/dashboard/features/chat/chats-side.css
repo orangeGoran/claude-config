@@ -1,31 +1,82 @@
   /* 💬 Chats side view: in the place of the plan list while body.sidechats is set (activity-bar.js) */
   #chatside { display:none; }
   body.sidechats #chatside { display:flex; flex-direction:column; flex:1; min-height:0; }
-  .cshead { padding:10px 12px 6px; display:flex; gap:8px; align-items:center; }
-  .cshead button { font-size:calc(12px * var(--fs)); padding:5px 9px; }
-  #chatq { margin:0 12px 8px; background:var(--input); color:var(--fg); border:1px solid var(--line);
+  .cshead { padding:10px 12px 8px; display:flex; gap:8px; align-items:center; }
+  .cshead b { font-size:calc(14px * var(--fs)); }
+  .cshead button { font-size:calc(12px * var(--fs)); padding:4px 10px; }
+  #chatq { margin:0 10px 8px; background:var(--input); color:var(--fg); border:1px solid transparent;
            border-radius:8px; padding:6px 10px; font-size:calc(13px * var(--fs)); }
-  #chatlist { flex:1; min-height:0; overflow:auto; padding-bottom:10px; border-top:1px solid var(--line); }
-  .csgrp { display:block; width:100%; text-align:left; padding:10px 12px 4px; font-size:calc(11px * var(--fs)); color:var(--dim);
-           text-transform:uppercase; letter-spacing:.04em; background:none; border:0; }
-  .csgrp.csfold { cursor:pointer; }
+  #chatq:focus { border-color:var(--accent); outline:none; }
+  #chatlist { flex:1; min-height:0; overflow:auto; padding:2px 6px 10px; border-top:1px solid var(--line); }
+  /* section heads: small, sentence case, sticky while the list scrolls */
+  .csgrp { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:6px; width:100%; text-align:left;
+           padding:10px 8px 4px; font-size:calc(11.5px * var(--fs)); font-weight:600; color:var(--dim); background:var(--panel); border:0; }
+  .cscnt { font-weight:500; font-size:calc(10.5px * var(--fs)); padding:0 6px; border-radius:9px; background:var(--hover); color:var(--dim); line-height:1.6; }
+  .cschev { width:10px; font-size:calc(10px * var(--fs)); }
+  .csgrp.csfold { position:static; cursor:pointer; border-radius:6px; }
   .csgrp.csfold:hover { color:var(--fg); }
-  .csnone { padding:14px 12px; }
-  .csrow { display:flex; align-items:center; gap:8px; width:100%; text-align:left; padding:7px 12px; background:none; border:0;
-           border-radius:0; color:var(--fg); cursor:pointer; font:inherit; }
+  .csnone { padding:14px 8px; }
+  /* rows: rounded and inset; the rows that need you stand out, idle rows stay quiet */
+  .csrow { display:flex; align-items:center; gap:9px; width:100%; text-align:left; padding:6px 8px; margin:1px 0; background:none; border:0;
+           border-radius:6px; color:var(--fg); cursor:pointer; font:inherit; }
   .csrow:hover { background:var(--hover); }
+  .csrow:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .csrow[aria-current="true"], .csrow[aria-current="true"]:hover { background:var(--sel); box-shadow:inset 3px 0 0 var(--accent); }
-  .csic { flex-shrink:0; width:18px; text-align:center; }
-  .csmain { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
-  .csname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* plain line icons, as in the icon bar: grey, and the state color when the row needs a look */
+  .csico { display:block; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+  .csic { flex-shrink:0; display:grid; place-items:center; width:22px; color:var(--dim); }
+  .csic .csico { width:calc(20px * var(--fs)); height:calc(20px * var(--fs)); }
+  .csrow:hover .csic, .csrow[aria-current="true"] .csic { color:var(--fg); }
+  .csrow[data-state="asks"] .csic { color:var(--bad); }
+  .csrow[data-state="working"] .csic { color:var(--run); }
+  .csrow[data-state="off"] .csic { opacity:.5; }
+  .csgrp .csico { width:calc(14px * var(--fs)); height:calc(14px * var(--fs)); }
+  .csmain { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
+  .csname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:calc(13px * var(--fs)); }
   .csrow .sub { color:var(--dim); font-size:calc(11px * var(--fs)); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .csdot { flex-shrink:0; width:8px; height:8px; border-radius:50%; background:transparent; border:1px solid var(--line); }
-  .csdot.asks { background:var(--bad); border-color:var(--bad); }
-  .csdot.working { background:var(--accent); border-color:var(--accent); }
-  .csdot.answered { background:var(--ok); border-color:var(--ok); }
-  .csdot.idle { border-color:var(--dim); }
-  .csdot.off { opacity:.5; }
+  .csrow[data-state="asks"] { background:color-mix(in srgb, var(--bad) 12%, transparent); }
+  .csrow[data-state="asks"]:hover { background:color-mix(in srgb, var(--bad) 18%, transparent); }
+  .csrow[data-state="asks"] .csname, .csrow[data-state="answered"] .csname { font-weight:600; }
+  .csrow[data-state="asks"] .sub { color:var(--bad); }
+  .csrow[data-state="working"] .sub { color:var(--run); }
+  .csrow[data-state="off"] .csname { color:var(--dim); }
+  .csmeta { flex-shrink:0; display:flex; flex-direction:column; align-items:flex-end; gap:5px; min-width:14px; }
+  .csage { color:var(--dim); font-size:calc(10.5px * var(--fs)); font-variant-numeric:tabular-nums; }
+  /* the dot shows only a state that needs a look: asks (red), working (blue, pulses), answered (green) */
+  .csdot { width:8px; height:8px; border-radius:50%; background:transparent; }
+  .csdot.asks { background:var(--bad); box-shadow:0 0 0 3px color-mix(in srgb, var(--bad) 25%, transparent); }
+  .csdot.working { background:var(--run); animation:cspulse 1.4s ease-in-out infinite; }
+  .csdot.answered { background:var(--ok); }
+  @keyframes cspulse { 0%, 100% { box-shadow:0 0 0 0 color-mix(in srgb, var(--run) 55%, transparent); } 50% { box-shadow:0 0 0 4px transparent; } }
+  @media (prefers-reduced-motion: reduce) { .csdot.working { animation:none; } }
   /* ‹ Back above a project chat in the middle (renderProjectChatDetail in features/settings/panel.js) */
   .pcback { padding:2px 8px; margin-bottom:6px; font-size:calc(12px * var(--fs)); background:none; border:1px solid var(--line);
             border-radius:6px; color:var(--fg); cursor:pointer; }
   .pcback:hover { background:var(--hover); }
+  /* unread: a filled count pill (as in Slack and Mail), a bold name, and the 💬 badge in the accent color */
+  .actbtn #chatsN.unread, .actbtn #plansN.unread { background:var(--accent); color:var(--accentfg); border-color:var(--accent); }
+  /* a chat works (💬) or a plan runs (Plans): three small dots under the icon that fade in turn, apart from the count badge */
+  .actbusy { position:absolute; bottom:3px; left:50%; transform:translateX(-50%); display:flex; gap:2px; pointer-events:none; }
+  .actbusy[hidden] { display:none; }
+  .actbusy i { width:3px; height:3px; border-radius:50%; background:var(--run); animation:csbusy 1.2s ease-in-out infinite; }
+  .actbusy i:nth-child(2) { animation-delay:.2s; }
+  .actbusy i:nth-child(3) { animation-delay:.4s; }
+  @keyframes csbusy { 0%, 60%, 100% { opacity:.25; } 30% { opacity:1; } }
+  @media (prefers-reduced-motion: reduce) { .actbusy i { animation:none; opacity:.8; } }
+  .actbtn #chatsN.bad, .actbtn #plansN.bad { background:var(--bad); color:var(--accentfg); border-color:var(--bad); }
+  .csunread { min-width:18px; height:18px; padding:0 5px; border-radius:9px; background:var(--accent); color:var(--accentfg);
+              font-size:calc(10.5px * var(--fs)); font-weight:700; line-height:18px; text-align:center; font-variant-numeric:tabular-nums; }
+  .csrow.isunread .csname { font-weight:600; }
+  .csrow.isunread .csic { color:var(--fg); }
+  /* the hover button that marks a chat unread or read; it covers the age while the pointer is on the row */
+  .csli { position:relative; }
+  .cstog { position:absolute; right:6px; top:50%; transform:translateY(-50%); display:none; place-items:center; width:26px; height:26px;
+           padding:0; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:var(--dim); cursor:pointer; }
+  .cstog .csico { width:calc(15px * var(--fs)); height:calc(15px * var(--fs)); }
+  .cstog:hover { color:var(--fg); background:var(--sel); }
+  .csli:hover .cstog, .cstog:focus-visible { display:grid; }
+  .csli:hover .csmeta { visibility:hidden; }
+  /* a project chat row has two hover buttons: archive at the right edge, the unread mark left of it */
+  .cstog[data-unread-toggle] { right:36px; }
+  .csreadall { font-size:calc(11.5px * var(--fs)); padding:4px 8px; background:none; border:1px solid var(--line); border-radius:6px; color:var(--dim); cursor:pointer; }
+  .csreadall:hover { color:var(--fg); background:var(--hover); }

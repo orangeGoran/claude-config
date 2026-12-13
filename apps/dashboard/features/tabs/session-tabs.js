@@ -1,3 +1,4 @@
+import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 let ctx;
 // --- session tabs ---
 // Each plan or worktree item you open becomes a tab in the strip in the header row. A tab is its key
@@ -282,8 +283,11 @@ ctx.byId('stabs').addEventListener('contextmenu', (e) => {
   e.preventDefault();
   const key = t.dataset.dragTab, shown = shownTabs(), i = shown.indexOf(key), M = ctx.byId('tabmenu');
   const item = (what, label, off) => '<button role="menuitem" data-tabmenu="' + what + '"' + (off ? ' disabled' : '') + '>' + label + '</button>';
+  // a project chat tab also offers Archive chat (it closes the tab and moves the chat to Archived)
+  const tp = ctx.find(key), chat = tp && tp.kind === 'chat' && !tp.archived;
   M.innerHTML = item('one', 'Close' + (IS_MAC ? ' <kbd>⌃W</kbd>' : '')) + item('others', 'Close others', shown.length < 2) +
-    item('right', 'Close to the right', i === shown.length - 1) + '<hr>' + item('all', 'Close all');
+    item('right', 'Close to the right', i === shown.length - 1) + '<hr>' + item('all', 'Close all') +
+    (chat ? '<hr>' + item('archive', '<span class="tmarc">' + ARCHIVE_ICON + 'Archive chat</span>') : '');
   M.dataset.key = key;
   M.style.left = Math.min(e.clientX, innerWidth - 220) + 'px';
   M.style.top = e.clientY + 'px';
@@ -301,7 +305,8 @@ ctx.byId('tabmenu').addEventListener('click', (e) => {
   const b = e.target.closest('[data-tabmenu]'), M = ctx.byId('tabmenu');
   if (!b || b.disabled) return;
   M.hidePopover();
-  if (b.dataset.tabmenu === 'one') closeSession(M.dataset.key); else closeSessions(M.dataset.key, b.dataset.tabmenu);
+  if (b.dataset.tabmenu === 'archive') setChatArchived(ctx.find(M.dataset.key), true, { post: ctx.post, closeSession, refresh: ctx.refresh });
+  else if (b.dataset.tabmenu === 'one') closeSession(M.dataset.key); else closeSessions(M.dataset.key, b.dataset.tabmenu);
 });
 ctx.byId('stabs').addEventListener('dragstart', (e) => {
   const t = e.target.closest && e.target.closest('[data-drag-tab]');

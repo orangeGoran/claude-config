@@ -6,13 +6,13 @@ import { initEscapeKeys, initKeys, nativeMenu, keysOwnedNow, goNextAsk } from '.
 import { initLanes, lanesAllBusy, openSuggest, openSuggestAll } from './drawers/lanes.js';
 import { initStickyNote, noteClamp } from './shell/sticky-note.js';
 
-import { initBoard, boardF, applyView, openBoard, leaveBoard, openFromBoard, renderBoard } from './ship/board.js';
+import { initBoard, boardF, applyView, openBoard, leaveBoard, openFromBoard, renderBoard, drawPlansBtn } from './ship/board.js';
 import { initHome, goHome } from './shell/home.js';
 import { redrawMermaid } from "./mermaid.js";
 import { initFaviconRing, unseen, setMood, setSelTitle, paintTitle } from './shell/favicon-ring.js';
 import { initPrTabs, openRunLink, prStateWord, prNumChip, prChip, saveViewed, localOnly, marksKey, isViewed, saveRecheck, isRecheck, marksText, prTabs, drawHdTabs, bindPrTabs, PR_CHIP } from './pr/tabs.js';
 import { initPlans, renderList, modeLabel, ago, visibleWts, wtChips } from './ship/plans.js';
-import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, markAnswered, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches } from './ship/plan-rows.js';
+import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, chatUnread, markAnswered, markUnread, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches, doneOnly, setDoneOnly } from './ship/plan-rows.js';
 import { initAlerts, alertBody, alertUser, checkAlerts } from './alerts/alerts.js';
 import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './shell/scope.js';
 import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './shell/scope-menu.js';
@@ -31,7 +31,7 @@ const emptyFeature = () => '';
 const { initSessionTabs = emptyFeature, tabsOpen = emptyFeature, tabsPreview = emptyFeature, tabsPrune = emptyFeature, tabsShown = emptyFeature, saveTabViews = emptyFeature, saveTabs = emptyFeature, sideDoubleClick = emptyFeature, keepTab = emptyFeature, tabTitle = emptyFeature, shownTabs = emptyFeature, drawSessionTabs = emptyFeature, openSession = emptyFeature, closeSession = emptyFeature, touchTab = emptyFeature, switchSession = emptyFeature, nextSession = emptyFeature, reopenSession = emptyFeature, IS_MAC = false } = FEATURE_PAGES.tabs || {};
 const { initPalette = emptyFeature, byLastActive = emptyFeature, paletteOpen = emptyFeature, paletteDraw = emptyFeature, openSearch = emptyFeature, closeSearch = emptyFeature, tabSwStep = emptyFeature, tabSwEnd = emptyFeature, getTabSw = emptyFeature } = FEATURE_PAGES.palette || {};
 const { initGuide = emptyFeature, onbOpenCards = emptyFeature, markDetailProject = emptyFeature, renderEmptyDetail = emptyFeature, openGuide = emptyFeature, closeGuide = emptyFeature, paintDemo = emptyFeature, initTour = emptyFeature, startTour = emptyFeature, initLauncher = emptyFeature, openLauncherSetup = emptyFeature, initSettings = emptyFeature, openSettings = emptyFeature, bootstrapUpgradeChip = emptyFeature, bootstrapRunButtons = emptyFeature, renderUpgradeDetail = emptyFeature, renderProjectChatDetail = emptyFeature, upgradeStripOf = emptyFeature, bootstrapCollectChip = emptyFeature, openUpgradeReport = emptyFeature } = FEATURE_PAGES.settings || {};
-const { initInsightsPage = emptyFeature, renderInsights = emptyFeature, insState = {}, initInsightsFilters = emptyFeature, loadInsights = emptyFeature, insPrKey = emptyFeature } = FEATURE_PAGES.insights || {};
+const { initInsightsPage = emptyFeature, renderInsights = emptyFeature, insState = {}, initInsightsFilters = emptyFeature, loadInsights = emptyFeature, insPrKey = emptyFeature, runUsageHtml = null } = FEATURE_PAGES.insights || {};
 const { insUsd = emptyFeature, insMin = emptyFeature, insPlanUsage = emptyFeature, insTok = emptyFeature, pageFromUrl = () => 'dashboard' } = FEATURE_PAGES.insights || {};
 const { initChecklistPanel = emptyFeature, showChecklist = emptyFeature, renderChecklist = emptyFeature, openGroupForm = emptyFeature, initChecklistView = emptyFeature, ckFolds = emptyFeature, ckOpenAttr = emptyFeature, ckLeadState = emptyFeature, ckChatTabsHtml = emptyFeature, checklistHtml = emptyFeature, ckShowView = emptyFeature, ckShowSprint = emptyFeature, ckCondBarHtml = emptyFeature, initChecklistPeek = emptyFeature, ckSearch = { q: '' } } = FEATURE_PAGES.checklist || {};
 const { initNewSession = emptyFeature, openNewSession = emptyFeature } = FEATURE_PAGES.chat || {};
@@ -41,7 +41,7 @@ const { initLog = emptyFeature, drawerBackNow = () => null, setBack = emptyFeatu
 const { initChatComposer = emptyFeature, chatMenu = emptyFeature, chatKey = emptyFeature, chatImgLoad = emptyFeature, chatAddImgs = emptyFeature, paintImgs = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatPanel = emptyFeature, hasChat = emptyFeature, chatNoPlan = emptyFeature, isEventMsg = emptyFeature, chatWho = emptyFeature, chatQs = emptyFeature, chatMetaKey = emptyFeature, chatHistPush = emptyFeature, focusChat = emptyFeature, setChatWidth = emptyFeature, syncChat = emptyFeature, paintContext = emptyFeature, paintIdle = emptyFeature, paintSync = emptyFeature, paintSend = emptyFeature, chatSetMode = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatStream = emptyFeature, chatLoad = emptyFeature, chatTime = emptyFeature, runningFor = emptyFeature, minutesText = emptyFeature, ticketUrl = emptyFeature, planIssues = emptyFeature, chatState = emptyFeature, paintLive = emptyFeature, chatSendMsg = emptyFeature } = FEATURE_PAGES.chat || {};
-const { initPlanDetail = emptyFeature, renderDetail = emptyFeature, addCopyRow = emptyFeature, initLeftMenu = emptyFeature, collapsedProjects = new Set(), foldedParents = new Set(), saveCollapsed = emptyFeature, saveFoldedParents = emptyFeature, revealInSide = emptyFeature, scrollToSelected = emptyFeature, groupFold = emptyFeature, groupFoldNext = emptyFeature, groupBarHtml = emptyFeature, groupOffer = emptyFeature, saveGroups = emptyFeature, ROW0 = emptyFeature, planRows = emptyFeature, kidChips = emptyFeature, treeGuides = emptyFeature } = FEATURE_PAGES.plans || {};
+const { initPlanDetail = emptyFeature, renderDetail = emptyFeature, addCopyRow = emptyFeature, initLeftMenu = emptyFeature, collapsedProjects = new Set(), foldedParents = new Set(), saveCollapsed = emptyFeature, saveFoldedParents = emptyFeature, revealInSide = emptyFeature, scrollToSelected = emptyFeature, groupFold = emptyFeature, groupFoldNext = emptyFeature, groupFoldToggle = emptyFeature, groupBarHtml = emptyFeature, groupOffer = emptyFeature, saveGroups = emptyFeature, ROW0 = emptyFeature, planRows = emptyFeature, kidChips = emptyFeature, treeGuides = emptyFeature } = FEATURE_PAGES.plans || {};
 const {  initDividers  = emptyFeature,  initDiff = emptyFeature, parseDiff = emptyFeature, fullHunks = emptyFeature, diffHtml = emptyFeature, narrowDiff = emptyFeature, watchNarrow = emptyFeature, drawFiles  = emptyFeature,  initPrView = emptyFeature, drawPr  = emptyFeature,  initWorktreeView = emptyFeature, renderWtDetail  = emptyFeature,  initImageView  = emptyFeature,  initPrBodySections = emptyFeature, savePrSec = emptyFeature, prSecIsOpen = emptyFeature, prSections = emptyFeature, prTaskRender = emptyFeature, prBodyHtml  = emptyFeature,  initMergedCard = emptyFeature, mergedLine = emptyFeature, paintMergedCard  = emptyFeature,  initMonaco = emptyFeature, monoTheme = emptyFeature, drawFilesView  = emptyFeature,  initNotPushed = emptyFeature, loadLocal = emptyFeature, localOn = emptyFeature, viewFiles = emptyFeature, localStrip = emptyFeature, bindStrip = emptyFeature, localSoon = emptyFeature, chatJump  = emptyFeature,  initSelectedLines = emptyFeature, setChatSel = emptyFeature, paintSel = emptyFeature, chatPickFromEditor = emptyFeature, loadPr = emptyFeature, renderLocalTab = emptyFeature, renderPrTab = emptyFeature, drawBarAction = emptyFeature, busy = emptyFeature, prAct = emptyFeature, closePr = emptyFeature, splitPrBody  = emptyFeature } = FEATURE_PAGES.pr || {};
 const { initJumpCard = emptyFeature, ledgerBody = emptyFeature, ckJumpOff = emptyFeature, jumpCardHtml = emptyFeature, bindJumpCard = emptyFeature } = FEATURE_PAGES['contracts-jump'] || {};
 const { initSprints = emptyFeature, ckSpan = emptyFeature, sprintFacts = () => ({ missed: [], total: 0, done: 0, going: 0 }), cpName = emptyFeature, sprintNext = emptyFeature, ckPillsHtml = emptyFeature, sprintConfirmHtml = emptyFeature, sprintBoxHtml = emptyFeature, sprintHistoryHtml = emptyFeature, initSprintShare = emptyFeature, bindSprintBox = emptyFeature, sprintTicketHit = () => true, ckMatchCount = () => 0, sprintPeekKeys = () => [] } = FEATURE_PAGES.sprints || {};
@@ -302,7 +302,7 @@ async function post(url, data, thenRefresh) {
   if (thenRefresh) setTimeout(refresh, 1200);
   return r;
 }
-initLog({ byId, find, selectionIn, copyText, md, get logKey() { return logKey; }, set logKey(v) { logKey = v; } });
+initLog({ byId, find, selectionIn, copyText, md, runUsageHtml, get logKey() { return logKey; }, set logKey(v) { logKey = v; } });
 const laneSaves = initLaunchBar({ fastLaneSaves, post, renderList, renderDetail, picked, find, byId, modeLabel, modeOf, refresh, setBack,
   get projScope() { return projScope; }, get state() { return state; },
   startKeys, shownStartKeys, get startDrag() { return startDrag; }, set startDrag(v) { startDrag = v; }, get stripStale() { return stripStale; }, set stripStale(v) { stripStale = v; },
@@ -315,7 +315,7 @@ initLeftMenu({
   get byId() { return byId; }, get find() { return find; }, get state() { return state; },
   get answer() { return answer; }, get refresh() { return refresh; },
   get matchesQ() { return matchesQ; }, get visibleWts() { return visibleWts; },
-  get renderList() { return renderList; }, get renderBoard() { return renderBoard; },
+  get renderList() { return renderList; }, get renderBoard() { return renderBoard; }, doneOnly, setDoneOnly,
 });
 byId('suggestAll').addEventListener('click', openSuggestAll);
 let lastStateRaw = '', firstPaint = false, ticking = false;
@@ -330,7 +330,7 @@ initStatePoll({ connMsg, byId, selectionLive, muteLocal, scopeValid, scopeHas, s
   get firstPaint() { return firstPaint; }, set firstPaint(v) { firstPaint = v; }, get lastStateRaw() { return lastStateRaw; }, set lastStateRaw(v) { lastStateRaw = v; }, get ticking() { return ticking; }, set ticking(v) { ticking = v; } });
 // Session tabs share their state with the page.
 let sessionTabs, previewTab, tabPreviewNext, closedTabs, tabMru;
-initSessionTabs({ prTab, prFile, chatAnswered, starting, inLine, outOf, notStarted, projPill, esc, escA, find, scopeHas, dotClass, byId, setProjScope, revealInSide, renderList, renderDetail, scrollToSelected, renderBoard, goHome, get selected() { return selected; }, set selected(v) { selected = v; }, get projScope() { return projScope; }, get state() { return state; }, get boardOn() { return boardOn; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get tabPreviewNext() { return tabPreviewNext; }, set tabPreviewNext(v) { tabPreviewNext = v; }, get closedTabs() { return closedTabs; }, set closedTabs(v) { closedTabs = v; }, get tabMru() { return tabMru; }, set tabMru(v) { tabMru = v; } });
+initSessionTabs({ post, refresh, prTab, prFile, chatAnswered, starting, inLine, outOf, notStarted, projPill, esc, escA, find, scopeHas, dotClass, byId, setProjScope, revealInSide, renderList, renderDetail, scrollToSelected, renderBoard, goHome, get selected() { return selected; }, set selected(v) { selected = v; }, get projScope() { return projScope; }, get state() { return state; }, get boardOn() { return boardOn; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get tabPreviewNext() { return tabPreviewNext; }, set tabPreviewNext(v) { tabPreviewNext = v; }, get closedTabs() { return closedTabs; }, set closedTabs(v) { closedTabs = v; }, get tabMru() { return tabMru; }, set tabMru(v) { tabMru = v; } });
 initPalette({ byId, find, post, refresh, kindName, projPill, escA, openNewSession, renderDetail, prTab, goNextAsk, get selected() { return selected; }, get tabMru() { return tabMru; }, get pcs() { return pcs; }, get plans() { return plans; }, get wts() { return wts; }, set lastPrDraw(v) { lastPrDraw = v; } });
 initKeys({ tabs: { switchSession, nextSession, closeSession, reopenSession, IS_MAC }, palette: { getTabSw, tabSwStep, tabSwEnd, paletteOpen, openSearch, closeSearch }, byId, chatDraft, chatImgs, chatGroups, chatsModel, openChatRow, openSession, chatAnswered, PAGE_BOOT, get projScope() { return projScope; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; } });
 let boardOn = false;
@@ -415,10 +415,12 @@ byId('boardBtn').addEventListener('click', () => boardOn ? leaveBoard() : openBo
 byId('bpClose').addEventListener('click', () => goHome());
 byId('boardExit').addEventListener('click', () => leaveBoard());
 initPlans({
+  drawPlansBtn,
   get ROW0() { return ROW0; },
   get STATUSES() { return STATUSES; },
   get VSCODE_SVG() { return VSCODE_SVG; },
   get archivedMatches() { return archivedMatches; },
+  doneOnly, setDoneOnly,
   get autoChips() { return autoChips; },
   get boardOn() { return boardOn; },
   get bootstrapCollectChip() { return bootstrapCollectChip; },
@@ -441,6 +443,7 @@ initPlans({
   get groupBarHtml() { return groupBarHtml; },
   get groupFold() { return groupFold; },
   get groupFoldNext() { return groupFoldNext; },
+  get groupFoldToggle() { return groupFoldToggle; },
   get groupOffer() { return groupOffer; },
   get inLine() { return inLine; },
   get insPlanUsage() { return insPlanUsage; },
@@ -520,7 +523,7 @@ initInsightsPage({ byId, escA, projLook, get projLookKey() { return projLookKey;
 initTour({ byId, esc, setPage, syncUrl, renderList, renderDetail, IS_MAC, get nativeMenu() { return nativeMenu; }, get selected() { return selected; }, set selected(value) { selected = value; }, get plans() { return plans; } });
 initGuide({ byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour, get scopeKey() { return scopeKey; }, set scopeKey(value) { scopeKey = value; }, get checkGroup() { return checkGroup; }, set checkGroup(value) { checkGroup = value; }, get projScope() { return projScope; }, get boardOn() { return boardOn; }, get state() { return state; }, get ch() { return ch; } });
 initTopMenu({ byId, post, escA, ago });
-initChatsSide({ byId, escA, selectionIn, openSession, openNewSession, showChecklist, chatAnswered, get state() { return state; }, get pcs() { return pcs; }, get projScope() { return projScope; }, get selected() { return selected; }, set ckChat(v) { ckChat = v; }, set ckChatGroup(v) { ckChatGroup = v; } });
+initChatsSide({ byId, escA, selectionIn, openSession, openNewSession, showChecklist, find, post, closeSession, refresh, chatAnswered, chatUnread, markUnread, markAnswered, unreadChanged: () => renderList(), get openChatKey() { return ch && ch.key; }, get state() { return state; }, get pcs() { return pcs; }, get projScope() { return projScope; }, get selected() { return selected; }, set ckChat(v) { ckChat = v; }, set ckChatGroup(v) { ckChatGroup = v; } });
 initActivityBar({ byId, openSettings, leaveBoard, renderChatSide, get boardOn() { return boardOn; } });
 const chatOperations = {
   get EVENTS_HEAD() { return EVENTS_HEAD; },

@@ -1,6 +1,7 @@
 import { esc } from '../text.js';
 import { slotReason } from '../slot-wait.js';
 import { scopeHas } from '../shell/scope.js';
+import { ARCHIVE_ICON } from '../chat-archive.js';
 
 let ctx;
 /** Sets the page operations and state used by the plan rows. */
@@ -29,11 +30,30 @@ export const dotClass = (p) => p.live ? 'live'
 
 // chats whose agent answered while you looked elsewhere; the mark stays until you open that chat
 export const chatAnswered = new Set();
+// the number of answers of each chat in chatAnswered that you did not read yet (a chat marked unread by hand counts 1)
+export const chatUnread = new Map();
 try { for (const k of JSON.parse(localStorage.getItem('dash-chat-answered') || '[]')) chatAnswered.add(k); } catch {}
+try { for (const [k, n] of Object.entries(JSON.parse(localStorage.getItem('dash-chat-unread') || '{}'))) if (chatAnswered.has(k)) chatUnread.set(k, Math.max(1, +n || 1)); } catch {}
+for (const k of chatAnswered) if (!chatUnread.has(k)) chatUnread.set(k, 1);
+/** Saves chatAnswered and chatUnread in the browser. */
+function saveUnread() {
+  try {
+    localStorage.setItem('dash-chat-answered', JSON.stringify([...chatAnswered]));
+    localStorage.setItem('dash-chat-unread', JSON.stringify(Object.fromEntries(chatUnread)));
+  } catch {}
+}
+/** Marks one new answer of chat key (on true: the unread count goes up by 1), or marks the chat read (on false). */
 export function markAnswered(key, on) {
-  if (chatAnswered.has(key) === on) return;
-  on ? chatAnswered.add(key) : chatAnswered.delete(key);
-  try { localStorage.setItem('dash-chat-answered', JSON.stringify([...chatAnswered])); } catch {}
+  if (!on && !chatAnswered.has(key)) return;
+  if (on) { chatAnswered.add(key); chatUnread.set(key, (chatUnread.get(key) || 0) + 1); }
+  else { chatAnswered.delete(key); chatUnread.delete(key); }
+  saveUnread();
+}
+/** Marks chat key unread by hand (on true: count 1 when it has none) or read (on false). Gives nothing. */
+export function markUnread(key, on) {
+  if (on && chatAnswered.has(key)) return;
+  if (on) { chatAnswered.add(key); chatUnread.set(key, 1); saveUnread(); }
+  else markAnswered(key, false);
 }
 // what the plan's chat is doing, for the sidebar rows: asking beats working beats answered
 export const chatChip = (p) => p.chatWaits ? '<span class="chip bad" title="The agent waits for your permission">🔐 asks you</span>'
@@ -57,7 +77,7 @@ export const autoChips = (p) => {
       w.text + ' ' + (w.met ? '✓' : '✗') + (w.error ? ' (' + w.error + ')' : '')).join('; ')) + '">⏳ waits</span>';
   if (p.validations) c += '<span class="chip ok">validated ×' + p.validations + '</span>';
   if (p.worktree) c += '<span class="chip">worktree</span>';
-  if (p.archived) c += '<span class="chip">📦 archived</span>';
+  if (p.archived) c += '<span class="chip">' + ARCHIVE_ICON + ' archived</span>';
   if (p.pr) c += ctx.prChip(p.pr);
   return c;
 };
@@ -88,16 +108,23 @@ export const matchesQ = (p, q) => {
   return matchesFields([p.file, p.title, p.project, ctx.projLook(p.project).short, p.client, ...p.tags,
     ...(p.pr ? ['#' + p.pr.number, 'pr' + p.pr.number, p.pr.title] : [])], q);
 };
+// "Done only" (the Done button next to the search): the list shows only the archived plans, remembered per browser
+export const doneOnly = { on: false };
+try { doneOnly.on = localStorage.getItem('dash-done-only') === '1'; } catch {}
+/** Turns "Done only" on or off (`on`) and remembers it in this browser. */
+export function setDoneOnly(on) {
+  doneOnly.on = !!on;
+  try { localStorage.setItem('dash-done-only', doneOnly.on ? '1' : '0'); } catch {}
+}
 export function visiblePlans() {
   const q = ctx.byId('q').value.toLowerCase();
-  return ctx.plans.filter((p) => !p.archived && (!q || matchesQ(p, q)) && scopeHas(ctx.projScope, p.project, ctx.state));
+  return ctx.plans.filter((p) => !p.archived && !doneOnly.on && (!q || matchesQ(p, q)) && scopeHas(ctx.projScope, p.project, ctx.state));
 }
-// Archived plans stay out of the list until a search asks for them — nobody browses
-// hundreds of finished plans, they look one up. An open one stays listed.
+// Archived plans stay out of the list until a search or "Done only" asks for them. An open one stays listed.
 export function archivedMatches() {
   const q = ctx.byId('q').value.toLowerCase();
   // an upgrade chat whose PR is merged or closed is archived too
   // archived project chats are only in the 💬 list: the sidebar holds plans and worktrees
-  return [...ctx.plans, ...ctx.ups].filter((p) => p.archived && (q ? matchesQ(p, q) : ctx.selected === p.key) && scopeHas(ctx.projScope, p.project, ctx.state))
+  return [...ctx.plans, ...ctx.ups].filter((p) => p.archived && (q ? matchesQ(p, q) : doneOnly.on || ctx.selected === p.key) && scopeHas(ctx.projScope, p.project, ctx.state))
     .sort((a, b) => b.slug.localeCompare(a.slug));   // slugs start with their date: newest first
 }

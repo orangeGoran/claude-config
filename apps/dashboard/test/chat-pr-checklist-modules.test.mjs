@@ -675,6 +675,34 @@ test('jump card renders selected recommendations and escapes titles', () => {
   assert.equal(jump.ledgerBody('# Title\n## Empty\n\n## Notes\nHello'), '## Notes\n\nHello');
 });
 
+test('a base card and a sprint card of one path have their own keys, PR boxes and Confirm body', async () => {
+  const posts = [];
+  jump.initJumpCard({ esc, escA, projPill: esc, post: async (url, b) => { posts.push([url, b]); return {}; }, renderChecklist: () => {} });
+  const rec = [{ number: 7, title: 'change' }];
+  const base = { project: 'example-app', path: 'contract', sprint: null, branch: 'main', state: 'batch', pin: '12345678', tip: 'abcdef12', recommended: rec };
+  const spr = { ...base, sprint: 'demo', branch: 'sprint/demo', tip: '99999999' };
+  // the PR #7 of the sprint card is unticked: the base card keeps its #7 ticked
+  const html = jump.jumpCardHtml([base, spr], new Set(['example-app\ncontract\ndemo#7']));
+  assert.equal(html.match(/class="ck-jump"/g).length, 2);
+  assert.match(html, /<b>contract<\/b> · sprint demo <span class="dim">1234567 → 9999999 \(origin\/sprint\/demo\)/);
+  assert.match(html, /<b>contract<\/b> <span class="dim">1234567 → abcdef1 \(origin\/main\)/);
+  const keys = [...html.matchAll(/data-jconfirm="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(keys, ['example-app\ncontract', 'example-app\ncontract\ndemo']);
+  const boxes = [...html.matchAll(/data-jkey="([^"]*)" data-jpr="7"( checked)?/g)].map((m) => [m[1], !!m[2]]);
+  assert.deepEqual(boxes, [['example-app\ncontract', true], ['example-app\ncontract\ndemo', false]]);
+  // Confirm splits the key: the base card sends no sprint, the sprint card sends it, each with its own ticked PRs
+  const clicks = [];
+  const btn = (k) => ({ dataset: { jconfirm: k }, addEventListener: (_, fn) => clicks.push(fn) });
+  const box = (k, checked) => ({ dataset: { jkey: k, jpr: '7' }, checked, addEventListener: () => {} });
+  const body = { querySelectorAll: (sel) => (sel === '[data-jpr]' ? [box(keys[0], true), box(keys[1], false)] : [btn(keys[0]), btn(keys[1])]) };
+  jump.bindJumpCard(body);
+  for (const fn of clicks) await fn();
+  assert.deepEqual(posts, [
+    ['/api/contracts/jump', { project: 'example-app', path: 'contract', prs: [7] }],
+    ['/api/contracts/jump', { project: 'example-app', path: 'contract', prs: [], sprint: 'demo' }],
+  ]);
+});
+
 test('checklist chat tabs read the current fallback slot getter', () => {
   let slot = 'lead-one';
   view.initChecklistView({ esc, escA, projPill: esc, get LEAD_SLUG() { return slot; } });

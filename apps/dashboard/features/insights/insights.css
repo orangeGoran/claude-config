@@ -123,3 +123,28 @@
           padding:4px 10px; font-size:calc(12px * var(--fs)); width:calc(220px * var(--fs)); }
   .bbar button.primary:disabled { opacity:.5; cursor:default; }
   .bcfile { margin-left:auto; }
+  /* the 📊 Usage pane of one run (run-usage-view.js): tiles, the per-step table with a cost-share bar, the folds */
+  #logbody .ruview { white-space:normal; font:calc(13px * var(--fs))/1.5 -apple-system,system-ui,sans-serif; color:var(--fg); }
+  .ruview h2 { font-size:calc(14px * var(--fs)); margin:16px 0 6px; }
+  .rukpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; }
+  .rukpis .inskpi .v { font-size:calc(18px * var(--fs)); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .rusplit { font-size:calc(12px * var(--fs)); margin-top:6px; }
+  .rutable { overflow-x:auto; }
+  .rutable table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  .rutable th, .rutable td { border:1px solid var(--line); padding:4px 9px; font-size:calc(12.5px * var(--fs)); text-align:right; white-space:nowrap; }
+  .rutable th { background:var(--thbg); font-weight:600; }
+  .rutable td.run, .rutable th:first-child { text-align:left; }
+  .rutable td.run { white-space:nowrap; }
+  .rufold-box .rutable td.run { white-space:normal; overflow-wrap:anywhere; min-width:180px; }
+  .rutable tr.rusub td.run { padding-left:26px; color:var(--dim); }
+  .rutable tr.rugrp td, .rutable tr.rutotal td { font-weight:600; }
+  .rutable tfoot td { border-top:2px solid var(--line); background:var(--thbg); }
+  .rutable td.ruwarn { color:var(--warn); }
+  .rushare { min-width:96px; }
+  .rubar { display:inline-block; vertical-align:middle; width:56px; height:8px; background:var(--sel); border-radius:4px; overflow:hidden; margin-right:6px; }
+  .rubar i { display:block; height:100%; background:var(--accent); border-radius:4px; }
+  .rupct { display:inline-block; min-width:32px; }
+  .rufold { background:none; border:0; padding:0; color:inherit; font:inherit; cursor:pointer; }
+  .rufold-box { margin-top:14px; }
+  .rufold-box summary { cursor:pointer; font-weight:600; }
+  .rufold-box ul { margin:6px 0 0; padding-left:20px; }

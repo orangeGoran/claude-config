@@ -7,16 +7,18 @@
 // the checkpoints (sprintTick); the conductor makes the branches of a long sprint (POST /api/sprint/branch, ./sprint-branch.mjs);
 // the watcher and the conductor merge the base branch into them (POST /api/sprint/merge, ./sprint-merge.mjs);
 // the conductor brings an ended long sprint back to the base branches (POST /api/sprint/merge-back, ./merge-back.mjs).
-// The watcher sprint step also keeps one GitHub issue per sprint current (./issue-sync.mjs).
+// The watcher sprint step also keeps one GitHub issue per sprint current (./issue-sync.mjs), and asks the trusted
+// PO logins for a review of each finished sprint PR (./po-review-sync.mjs).
 import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import {
   safeSprintName, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView,
-  checkpointChanges, sprintOverlaps, sprintRefKey, sprintReport, SPRINT_NOTE_MAX, LIVE_STATUSES,
+  checkpointChanges, sprintOverlaps, sprintRefKey, sprintReport, SPRINT_NOTE_MAX, LIVE_STATUSES, sprintBranchName,
   parseSprintLine, setSprintEngines, ENGINES_TWICE,
 } from './sprints.mjs';
 import { sprintBranch } from './sprint-branch.mjs';
 import { sprintIssueSync } from './issue-sync.mjs';
+import { poReviewSync } from './po-review-sync.mjs';
 import { sprintMerge } from './sprint-merge.mjs';
 import { mergeBack } from './merge-back.mjs';
 import { ENGINE_STEPS, ENGINE_VALUES, ENGINE_GLOBAL, engineChoices } from '../../engines.mjs';
@@ -38,8 +40,10 @@ export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledge
  * - `load(group)`: every sprint file of the group (loadSprints()).
  * - `enginesFor(group, planText)`: the engines of the plan's proposed, active or paused sprint (`{ name, engines }`), or null.
  * - `active(group, cache)`: the active sprints with no errors, read once per watcher tick with `cache`.
+ * - `longSprints(group, cache)`: the long sprints that are not ended, `[{ name, branch, active }]`.
+ * - `sprintGone(group, name)`: true when the sprint is conclusively over (ended, or no file and no `.note-old`).
  * - `state(group, st, opts)`: the `sprints` field of GET /api/ledger.
- * - `tick(group, st, cache)`: the watcher sprint step (the sprint issue sync, then the checkpoints).
+ * - `tick(group, st, cache)`: the watcher sprint step (the PO review requests, the sprint issue sync, then the checkpoints).
  * - `needsState(group, cache)`: tells if the watcher must build the plan state for the group: an active or paused
  *   sprint with no errors, or an ended sprint whose issue still needs its close.
  * - `propose`, `setStatus`, `deadline`, `setEngines`, `addTicket`, `discard`, `note`, `done`, `open`: the handlers of the POST rows; each
@@ -120,6 +124,26 @@ export function sprintsRoutes(ctx) {
   };
   /** Gives the sprints of `group` whose status is `active` and that have no errors (read once per tick with `cache`). */
   const activeSprints = (group, cache) => sprintsOnce(group, cache).filter((s) => s.sprint.status === 'active' && !s.sprint.errors.length);
+  /**
+   * Gives the long sprints of `group` that are not ended, sorted by name: `[{ name, branch, active }]`. `branch` is
+   * sprintBranchName(); `active` is true for status `active` with no errors. A file with errors keeps the kind that
+   * parseSprint() could read, so it stays in the list with `active: false`. Read once per tick with `cache`.
+   */
+  const longSprints = (group, cache) => sprintsOnce(group, cache)
+    .filter((s) => s.sprint.kind === 'long' && s.sprint.status !== 'ended')
+    .map((s) => ({ name: s.name, branch: sprintBranchName(s.name), active: s.sprint.status === 'active' && !s.sprint.errors.length }));
+  /**
+   * Tells if the sprint `name` of `group` is conclusively over (the rule of sprintTick()): its file was read with the
+   * status `ended`, or the file and its `.note-old` recovery file are both absent. A file that is paused, cannot be read,
+   * is over 64 KB or has errors gives false.
+   */
+  const sprintGone = (group, name) => {
+    if (!safeSprintName(name)) return false;
+    const s = loadSprints(group).find((x) => x.name === name);
+    if (s) return s.sprint.status === 'ended';
+    const f = sprintFile(group, name);
+    return ctx.fileState(f) === 'none' && ctx.fileState(f + '.note-old') === 'none';
+  };
   /** The merge of the base branch into the branches of the long sprints (./sprint-merge.mjs). */
   const merge = sprintMerge(ctx, { load: sprintsOnce });
   /** Gives the path of the "Waits for" notes of `group`: `{ <sprint>: { <ref key>: { text, at } } }` (sprintRefKey()). */
@@ -230,15 +254,19 @@ export function sprintsRoutes(ctx) {
     }
     return m;
   };
+  /** The PO review part (./po-review-sync.mjs): the record file, the step of the watcher and the `reviews` field. */
+  const reviews = poReviewSync(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g) });
   /** The sprint issue part (./issue-sync.mjs): the record file, the sync of the watcher step and the `issue` field. */
-  const issues = sprintIssueSync(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g), savedOf: loadSprintState, marksOf: loadSprintDone, timesOf: sprintTimes });
+  const issues = sprintIssueSync(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g), savedOf: loadSprintState, marksOf: loadSprintDone, timesOf: sprintTimes,
+    recordsOf: (g, n) => reviews.recordsOf(g, n) });
 
   /**
    * Gives the `sprints` field of GET /api/ledger for `group`; `st` is the parsed /api/state body. Each sprint is its
    * sprintView() (the group's planRows() and the saved checkpoint times) with `name`, `path`, `status`, `endedAt` (of an ended sprint: the time of its `sprint-ended` event, else its file time; else null), `report` (only an ended sprint: sprintReport()), `others` (the
    * plans that are not archived, not done and not parent plans, and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps())
    * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null), and `issue` (its GitHub issue `{ repo, number,
-   * url, closed, error }` of ./issue-sync.mjs, or null).
+   * url, closed, error }` of ./issue-sync.mjs, or null), and `reviews` (the PO review requests of its PRs `{ pull, url,
+   * requested, unconfirmed, error }` of ./po-review-sync.mjs; a `missing` entry gives []).
    * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active and then paused by
    * priority and name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
    * With `liveOnly`, only the sprints with a status of LIVE_STATUSES (proposed, active, paused): no ended sprint, no
@@ -258,6 +286,7 @@ export function sprintsRoutes(ctx) {
     const othersOf = (name) => rows.filter((r) => r.sprint === name && open(r)).map((r) => ({ project: r.project, slug: r.slug, title: r.title }));
     const times = files.some((s) => s.sprint.status === 'ended') ? sprintTimes(group) : new Map();
     const recs = issues.loadIssues(group);
+    const rv = reviews.load(group);
     const list = files.map((s) => {
       const v = sprintView(s.name, s.sprint, rows, saved[s.name], now, marks[s.name]);
       const report = s.sprint.status === 'ended' ? sprintReport(v, rows, { usage: planUsage, minutes: runMinutes, times: times.get(s.name) }) : null;
@@ -271,12 +300,13 @@ export function sprintsRoutes(ctx) {
         endedAt: s.sprint.status === 'ended' ? (report && report.endedAt) || (s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null) : null,
         ...(report ? { report } : {}),
         issue: issues.issueOf(group, s.name, s.sprint.status, recs),
+        reviews: reviews.reviewsOf(group, s.name, rv),
       };
     });
     const have = new Set(files.map((s) => s.name));
     if (!liveOnly) for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
       list.push({ name, path: null, status: 'missing', priority: null, deadline: null, deadlineText: null, everythingElse: null,
-        goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name), issue: null });
+        goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name), issue: null, reviews: [] });
     const RANK = { active: 0, paused: 1, proposed: 2, ended: 4 };
     const rank = (s) => RANK[s.status] ?? 3;
     const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -629,17 +659,28 @@ export function sprintsRoutes(ctx) {
   };
   /** The last logged sync error line of each group, so a lasting error does not write the same server.log line each tick. */
   const syncErrors = new Map();
+  /** The last logged PO review step error line of each group, for the same reason. */
+  const reviewErrors = new Map();
   /**
    * The watcher's sprint step for `group`: first the daily merge of the base branch into the sprint branches (it starts
-   * in the background, only with the watcher lock); when `st` is set, the sprint issue sync (issues.sync(); a failure other
-   * than a lost watcher lock gives one log line, again only when its text changes or after a sync with no failure), then
-   * checkpointStep(). The sync runs first, so a closed issue of this tick lets checkpointStep() drop the ended sprint's
-   * state in the same tick.
+   * in the background, only with the watcher lock); when `st` is set, the PO review step (reviews.step()) and then the
+   * sprint issue sync (issues.sync()); a failure of either other than a lost watcher lock gives one log line, again only
+   * when its text changes or after a run with no failure; then checkpointStep(). The PO review step runs before the sync,
+   * so the issue body of this tick shows its new requests. The sync runs before checkpointStep(), so a closed issue of
+   * this tick lets checkpointStep() drop the ended sprint's state in the same tick.
    */
   const sprintTick = async (group, st, cache) => {
     // the daily merge of the base branch into the sprint branches (it starts in the background)
     if (ctx.holdsLock()) merge.mergeTick(group, cache);
     if (st) {
+      try {
+        await reviews.step(group, st, sprintsOnce(group, cache));
+        reviewErrors.delete(group);
+      } catch (e) {
+        if (e === ctx.LOST_LOCK) throw e;
+        const line = 'po review ' + group + ': ' + redact(String((e && e.message) || e));
+        if (reviewErrors.get(group) !== line) { reviewErrors.set(group, line); console.log(line); }
+      }
       try {
         await issues.sync(group, st, sprintsOnce(group, cache));
         syncErrors.delete(group);
@@ -727,7 +768,7 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint/merge-back', handler: async ({ res, b }) => { const r = await back(b); return ctx.json(res, r.code, r.body); } },
   ];
   return {
-    routes, load: loadSprints, active: activeSprints, state: sprintsState, tick: sprintTick, needsState, enginesFor,
+    routes, load: loadSprints, active: activeSprints, longSprints, sprintGone, state: sprintsState, tick: sprintTick, needsState, enginesFor,
     propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, setEngines: sprintEngines, addTicket: sprintAddTicket,
     discard: sprintDiscard, note: sprintNote, done: sprintDone, open: sprintOpen, branch,
     merge: sprintMergeNow, mergeCheck: merge.fileWait, mergeWait: merge.mergeWait, mergeBack: back,

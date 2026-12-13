@@ -1,3 +1,4 @@
+import { ARCHIVE_ICON } from '../../page/js/chat-archive.js';
 let ctx;
 export function initPlanDetail(operations) { ctx = operations; }
 
@@ -177,7 +178,7 @@ export async function renderDetail(loadPlan) {
           picked.delete(p.key); renderBar();
           post('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] }).then(afterLaunch);
         }, 'primary');
-        btn('📦 Archive plan → done/', () => archive(p), 'danger', moreWrap);
+        btn({ html: ARCHIVE_ICON + ' Archive plan → done/' }, () => archive(p), 'danger', moreWrap);
       }
     }
   } else {
@@ -186,7 +187,7 @@ export async function renderDetail(loadPlan) {
     } else if (stt === 'review') {
       btn('📄 Log', log); btn(VSC_OPEN, vsc);
       btn('🗑 Clear run record', clean, 'danger', moreWrap);
-      btn('📦 Archive plan → done/', () => archive(p), 'danger', moreWrap);
+      btn({ html: ARCHIVE_ICON + ' Archive plan → done/' }, () => archive(p), 'danger', moreWrap);
     } else if (stt === 'stuck') {
       btn('📄 Log', log);
       if ((p.launchers || []).length) btn('▶ Launch again', launchNow);
@@ -195,7 +196,7 @@ export async function renderDetail(loadPlan) {
     } else { // fresh
       if ((p.launchers || []).length) btn('▶ Launch now', launchNow, 'primary');
       btn(VSC_OPEN, vsc, null, moreWrap);
-      btn('📦 Archive plan → done/', () => archive(p), 'danger', moreWrap);
+      btn({ html: ARCHIVE_ICON + ' Archive plan → done/' }, () => archive(p), 'danger', moreWrap);
     }
   }
   // ▶ Release on a held plan (also one that ran since); ⏸ Hold on a plan that waits for a run slot (docs/plans-dashboard.md, "Launch queue")

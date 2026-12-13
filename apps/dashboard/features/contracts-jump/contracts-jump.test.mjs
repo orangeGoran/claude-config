@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   safeSubPath, parseSubPaths, launcherBase, submoduleBranch, repoKey, parseJumpLine,
-  jumpSlug, planStamp, recommendJump, jumpPlanText,
+  jumpSlug, planStamp, recommendJump, jumpPlanText, subKey,
 } from './contracts-jump.mjs';
 import { parseWaitsFor } from '../../core/watch.mjs';
 
@@ -120,4 +120,62 @@ test('jumpPlanText: header lines that parseWaitsFor and parseJumpLine read, and 
   assert.equal(parseWaitsFor(none), null);
   const noUp = jumpPlanText({ subPath: 'contracts', branch: 'main', base: 'main', upstream: null, prs: [], pin, tip, date: '2026-11-28' });
   assert.doesNotMatch(noUp, /Waits for/);
+});
+
+test('subKey: the base key is the path, a sprint key adds @<branch>', () => {
+  assert.equal(subKey('contracts', null), 'contracts');
+  assert.equal(subKey('contracts', undefined), 'contracts');
+  assert.equal(subKey('contracts', 'sprint/demo'), 'contracts@sprint/demo');
+});
+
+test('jumpPlanText without sprint: the base jump text of before the sprint option, byte for byte', () => {
+  const A = 'a'.repeat(40), B = 'b'.repeat(40);
+  const want = [
+    '# Plan: Contracts jump: move `contracts` to the newest origin/main',
+    '',
+    '- **Base**: main',
+    '- **Contracts jump**: contracts',
+    '- **Waits for**: acme-api PR #41 merged',
+    '',
+    '## Goal',
+    '',
+    'Move the submodule `contracts` to the newest commit of `origin/main` at run time, and make the code build with the new contracts. Types only: no new feature and no behavior change.',
+    'The plans dashboard wrote this plan on 2026-11-28. Then the pin was `aaaaaaa` and `origin/main` was `bbbbbbb`. Upstream PRs: #41 (acme-api).',
+    '',
+    '## Context',
+    '',
+    '- When `.claude/skills/contracts-jump/SKILL.md` exists, follow it. Its rules win over this text.',
+    '- The pin moves to the newest commit of `origin/main` when the run starts, not to the tip named in the Goal.',
+    '- `## Steps`, `## Tests` and `## How to verify` are the default headings. Read them as the step, test and verify headings of this project.',
+    '',
+    '## Steps',
+    '',
+    '1. `git -C contracts fetch origin +refs/heads/main:refs/remotes/origin/main` (an explicit refspec, so `origin/main` is the commit just fetched).',
+    '2. `git -C contracts merge-base --is-ancestor HEAD origin/main`. When it fails (the upstream was force-pushed, or the pin is on another line), stop and write it under `## Questions`. Else run `git -C contracts checkout --detach origin/main`, then write the new sha and `git -C contracts log --oneline ' + A + '..HEAD` into the run report.',
+    '3. Run the contract or type generation command of the AGENTS.md **Commands** table, when it has one.',
+    '4. Run the type check and the build of that table that exist. Fix only what the new contracts break (types, imports, renamed fields). A change that needs a product or design decision: stop and write it under `## Questions`.',
+    '5. Add the release note when the project uses `changelog.d/`.',
+    '',
+    '## Tests',
+    '',
+    '- Run the existing tests. Add a test only when a fix changes logic.',
+    '',
+    '## How to verify',
+    '',
+    '- The "Test (full)", "Type check" and "Build" commands of the AGENTS.md **Commands** table that exist.',
+    '- `git -C contracts merge-base --is-ancestor ' + A + ' HEAD`',
+    '',
+  ].join('\n');
+  assert.equal(jumpPlanText({ subPath: 'contracts', branch: 'main', base: 'main', upstream: 'acme-api', prs: [41], pin: A, tip: B, date: '2026-11-28' }), want);
+});
+
+test('jumpPlanText with sprint: Base, Sprint and Contracts jump lines in order, the sprint branch, no .gitmodules edit', () => {
+  const pin = 'a'.repeat(40), tip = 'b'.repeat(40);
+  const text = jumpPlanText({ subPath: 'contracts', branch: 'sprint/demo', base: 'sprint/demo', upstream: 'acme-api', prs: [], pin, tip, date: '2026-12-14', sprint: 'demo' });
+  const head = text.split('\n## ')[0].split('\n').filter((l) => l.startsWith('- **'));
+  assert.deepEqual(head, ['- **Base**: sprint/demo', '- **Sprint**: demo', '- **Contracts jump**: contracts']);
+  assert.ok(text.includes('fetch origin +refs/heads/sprint/demo:refs/remotes/origin/sprint/demo'));
+  assert.ok(text.includes('on the sprint branch sprint/demo'));
+  assert.doesNotMatch(text, /\.gitmodules/);
+  assert.equal(parseJumpLine(text), 'contracts');
 });

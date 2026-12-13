@@ -491,5 +491,9 @@ test('the page: jumpCardHtml shows each state, keeps the unticked boxes and esca
   assert.ok(!tb.includes('<img') && tb.includes('&lt;img src=x'));
   assert.equal(t.jumpCardHtml([], new Set()), '');
   assert.equal(t.jumpCardHtml(undefined, new Set()), '');
+  // a base item and a sprint item of one path: two cards, two Confirm buttons with their own keys
+  const pair = t.jumpCardHtml([card({ state: 'now', sprint: null }), card({ state: 'now', sprint: 'demo', branch: 'sprint/demo' })], new Set());
+  assert.deepEqual([...pair.matchAll(/data-jconfirm="([^"]*)"/g)].map((m) => m[1]), ['acme-web\ncontracts', 'acme-web\ncontracts\ndemo']);
+  assert.ok(pair.includes('<b>contracts</b> · sprint demo') && pair.includes('(origin/sprint/demo)'));
 });
 

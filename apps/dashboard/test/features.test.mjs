@@ -172,6 +172,7 @@ const KNOWN_USES = {
   'features/fleet/watcher-fleet.test.mjs': ['watcher'],
   'features/sprints/watcher-sprints.test.mjs': ['watcher'],
   'features/sprints/watcher-merge-back.test.mjs': ['watcher'],
+  'features/sprints/watcher-po-review.test.mjs': ['watcher'],
   'test/watcher-chat.test.mjs': ['watcher'],
   'features/conductor/watcher-dash-push.test.mjs': ['watcher'],
   // The ask-po server test shares the watcher harness and reads the PO marker.

@@ -1,7 +1,9 @@
 import { esc } from '../../page/js/text.js';
 import { chatItemHtml } from './stream.js';
 
-let md, logKind = 'log';
+let md, runUsageHtml, logKind = 'log';
+// the top rows of the usage view whose sub-steps show (the verify fold); kept while the pane reloads
+const usageOpen = new Set();
 // the server parses the whole run log for the run usage: the state tick asks again at most every 30 s (a live log changes each tick)
 const USAGE_RELOAD_MS = 30000;
 let usageAt = 0;
@@ -111,13 +113,22 @@ export async function loadLog() {
     usageAt = Date.now();
   }
   const key = ctx.logKey, kind = logKind;
-  const t = await (await fetch('/api/' + logKind + '?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug))).text();
+  // the run usage comes as JSON for the Insights view (tiles, cost-share bars, total row); without that view as Markdown
+  const asJson = kind === 'run-usage' && typeof runUsageHtml === 'function';
+  const t = await (await fetch('/api/' + logKind + '?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug) + (asJson ? '&format=json' : ''))).text();
   // the owner opened another pane while the answer was on its way (the run usage can take a few seconds)
   if (ctx.logKey !== key || logKind !== kind) return;
   const el = byId('logbody');
   if (el._raw === t || selectionIn(el)) return;
   const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
   el._raw = t;
+  const data = asJson ? usageData(t) : null;
+  if (data) {
+    const top = el.scrollTop;
+    el.innerHTML = runUsageHtml(data, usageOpen);
+    el.scrollTop = top;
+    return;
+  }
   // a run report and the run usage are Markdown: show them formatted, like the plan; a one-line "(no …)" answer stays plain text
   if ((logKind === 'report' || logKind === 'run-usage') && !/^\(no /.test(t.trim())) {
     const top = el.scrollTop;
@@ -128,12 +139,24 @@ export async function loadLog() {
     if (stick) el.scrollTop = el.scrollHeight;
   }
 }
+// the JSON answer of /api/run-usage?format=json, or null for a plain "(no …)" answer or a broken text
+const usageData = (t) => { try { const d = JSON.parse(t); return d && typeof d === 'object' && d.stats ? d : null; } catch { return null; } };
 export function initLog(operations) {
   ctx = operations;
-  ({ byId, find, selectionIn, copyText, md } = operations);
+  ({ byId, find, selectionIn, copyText, md, runUsageHtml } = operations);
   byId('backBtn').addEventListener('click', () => { const f = drawerBack; if (f) f(); });
   byId('logClose').addEventListener('click', () => closeLog());
 byId('logbody').addEventListener('click', async (e) => {
+  // the verify fold of the usage view: shows or hides the sub-step rows in place and remembers the pick
+  const fold = logKind === 'run-usage' && e.target.closest ? e.target.closest('[data-rugrp]') : null;
+  if (fold) {
+    const name = fold.dataset.rugrp, open = !usageOpen.has(name);
+    if (open) usageOpen.add(name); else usageOpen.delete(name);
+    fold.setAttribute('aria-expanded', String(open));
+    fold.textContent = (open ? '▾ ' : '▸ ') + name;
+    for (const tr of byId('logbody').querySelectorAll('tr[data-rusub]')) if (tr.dataset.rusub === name) tr.hidden = !open;
+    return;
+  }
   if (!lg || !e.target.closest) return;
   if (e.target.closest('[data-older]')) { const p = find(ctx.logKey); if (p) loadLogItems(p, true); return; }
   const b = e.target.closest('.ccopy');
@@ -145,6 +168,7 @@ byId('logbody').addEventListener('click', async (e) => {
 // rows and groups keep their open state when the list repaints
 byId('logbody').addEventListener('toggle', (e) => {
   const d = e.target.dataset;
+  if (d && d.rubox) { if (e.target.open) usageOpen.add('box:' + d.rubox); else usageOpen.delete('box:' + d.rubox); return; }
   const k = d && (d.g || (d.i != null ? +d.i : null));
   if (!lg || k == null) return;
   e.target.open ? lg.open.add(k) : lg.open.delete(k);

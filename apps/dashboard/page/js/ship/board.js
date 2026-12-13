@@ -49,6 +49,30 @@ export const boardCol = (p) => p.archived || (p.pr && p.pr.state === 'MERGED') ?
   : notStarted(p) || outOf(p) === 'failed' ? 'failed'
   : outOf(p) === 'needs-you' || p.chatWaits ? 'needs'
   : !NOT_READY.has(p.status) && (p.status === 'ready' || p.validations) ? 'ready' : 'backlog';
+/**
+ * Gives the counts of the Plans icon for the plans of the project pick (scopeHas): { needs, asks, running }. needs: the plans
+ * in the Board column Needs you (a run that waits for your review, or a chat that asks for a permission); asks: those whose
+ * chat asks; running: the plans in the Board column Running (live, starting, in the launch line or between sessions).
+ */
+export function plansWaiting(plans, projScope, state) {
+  const mine = (plans || []).filter((p) => scopeHas(projScope, p.project, state));
+  const needs = mine.filter((p) => boardCol(p) === 'needs');
+  return { needs: needs.length, asks: needs.filter((p) => p.chatWaits > 0).length, running: mine.filter((p) => boardCol(p) === 'running').length };
+}
+/**
+ * Draws the count of plans that wait for you on the Plans icon (#plansN): red when a chat asks, else the accent color.
+ * While a plan of the pick runs, the three working dots under the icon (#plansBusy) show it, as on the 💬 icon.
+ */
+export function drawPlansBtn() {
+  if (!ctx) return;
+  const n = plansWaiting(ctx.plans, ctx.projScope, ctx.state);
+  const el = byId('plansN'), btn = byId('actPlans');
+  if (el) { el.textContent = n.needs ? String(n.needs) : ''; el.className = 'chip ' + (n.asks ? 'bad' : 'unread'); el.hidden = !n.needs; }
+  const busy = byId('plansBusy');
+  if (busy) busy.hidden = !n.running;
+  if (btn) btn.title = 'Plans' + (n.needs ? ': ' + n.needs + ' wait for you' + (n.asks ? ' (' + n.asks + ' ask for a permission)' : '') : '') +
+    (n.running ? ' · ' + n.running + ' running' : '') + ' · show or hide the plan list (⌘B; Ctrl+B on Windows and Linux)';
+}
 // the board hides the sidebar; #detail shows only while a card's plan is open beside it
 export function applyView() {
   const { boardOn, selected } = ctx;

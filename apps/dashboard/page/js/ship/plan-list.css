@@ -24,4 +24,6 @@
   .item .t { flex:1; min-width:0; }
   .item .name { font:600 calc(12px * var(--fs))/1.4 ui-monospace,monospace; word-break:break-all; }
   .item.arch .name { color:var(--dim); }
+  /* a search keeps the parents of a match as dim rows, so the match shows where it sits in the tree */
+  .item.ctxrow { opacity:.6; }
   .chiprow { display:flex; gap:4px; flex-wrap:wrap; margin-top:5px; align-items:center; }

@@ -1,4 +1,5 @@
 import { openLauncherSetup } from './launcher.js';
+import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
 import { budgetCardHtml, saveBudget } from '../../page/js/budget-card.js';
 let ctx;
@@ -77,16 +78,10 @@ export function renderProjectChatDetail(p) {
       <div class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · started ${esc(chatTime(p.createdAt))} · in the repo root</div></div>
       <div class="btns" id="actions">${p.archived
         ? '<button id="pcArch" data-arch="0" title="Show this chat in 💬 Chats again">↩ Unarchive</button>'
-        : '<button id="pcArch" data-arch="1" title="Move this chat to 📦 Archived in 💬 Chats. The transcript stays.">📦 Archive chat</button>'}</div></div>`;
+        : '<button id="pcArch" data-arch="1" title="Move this chat to Archived in 💬 Chats. The transcript stays.">' + ARCHIVE_ICON + ' Archive chat</button>'}</div></div>`;
   document.body.classList.remove('review');
   byId('pcBack').addEventListener('click', () => goHome());
-  byId('pcArch').addEventListener('click', async () => {
-    const archived = byId('pcArch').dataset.arch === '1';
-    const r = await post('/api/project-chat/archive', { project: p.project, slug: p.slug, archived });
-    if (!r || !r.ok) return;
-    if (archived) closeSession(p.key);
-    refresh();
-  });
+  byId('pcArch').addEventListener('click', () => setChatArchived(p, byId('pcArch').dataset.arch === '1', { post, closeSession, refresh }));
 }
 /**
  * Gives the run strip group of the bootstrap upgrade run of project `sp`, or null when the strip does not show it:

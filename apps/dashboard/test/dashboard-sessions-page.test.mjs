@@ -153,7 +153,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   // every palette row starts with its kind
   assert.match(page, /return '<span class="palk">' \+ kindName\(p\) \+ '<\/span><div class="palp">/);
   assert.match(readFileSync(new URL('../page/js/alerts/alerts.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /function checkAlerts\(\) \{[^}]*for \(const p of \[\.\.\.plans, \.\.\.pcs\]\)/);
-  // archived project chats are only in the 💬 list, not in the sidebar's 📦 Archived
+  // archived project chats are only in the 💬 list, not in the sidebar's Archived
   assert.match(readFileSync(new URL('../page/js/ship/plan-rows.js', import.meta.url), 'utf8'), /return \[\.\.\.ctx\.plans, \.\.\.ctx\.ups\]\.filter\(\(p\) => p\.archived/);
   // the start: no mode in the body, one start at a time, the dialog emptied, the item waited for before it opens
   const start = page.slice(page.indexOf('async function sheetStart('), page.indexOf('async function sheetLaunch('));
@@ -174,10 +174,9 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   // the Archive button of a project chat's detail: archived from data-arch, and the tab closes only on an archive
   const settings = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8');
   const det = settings.slice(settings.indexOf('function renderProjectChatDetail('), settings.indexOf('function upgradeStripOf('));
-  assert.match(det, /const archived = byId\('pcArch'\)\.dataset\.arch === '1';/);
-  assert.match(det, /post\('\/api\/project-chat\/archive', \{ project: p\.project, slug: p\.slug, archived \}\)/);
-  assert.match(det, /if \(!r \|\| !r\.ok\) return;\s*if \(archived\) closeSession\(p\.key\);\s*refresh\(\);/);
-  assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*↩ Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*📦 Archive chat<\/button>'\}/);
+  // the archive itself (POST, close the tab only on an archive, refresh) is setChatArchived() of page/js/chat-archive.js
+  assert.match(det, /setChatArchived\(p, byId\('pcArch'\)\.dataset\.arch === '1', \{ post, closeSession, refresh \}\)/);
+  assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*↩ Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*' \+ ARCHIVE_ICON \+ ' Archive chat<\/button>'\}/);
   // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
   assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
   assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);

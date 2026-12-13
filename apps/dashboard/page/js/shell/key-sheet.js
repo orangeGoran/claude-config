@@ -31,7 +31,7 @@ export const askState = { last: '' };
 
 /**
  * Gives the items that ask you, in the order of the Chats side view (D1): the conductors, then the rows of 💬 Chats
- * (never 📦 Archived), each with state 'asks', then the plans. Each key once.
+ * (never Archived), each with state 'asks', then the plans. Each key once.
  * model: the chatsModel() result; plans: the plans whose chat asks, already filtered by the caller.
  * An item is { kind, key, group, project, lead }; a plan item is { kind: 'plan', key }.
  */
