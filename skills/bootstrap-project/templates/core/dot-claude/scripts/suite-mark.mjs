@@ -6,7 +6,7 @@
 //   node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>
 //   node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>
 //   node .claude/scripts/suite-mark.mjs covers full --report <report .md> --base <ref> [--version-file <path>]
-//   node .claude/scripts/suite-mark.mjs scope full --base <ref> [--version-file <path>]
+//   node .claude/scripts/suite-mark.mjs scope full --base <ref> [--version-file <path>] [--report <report .md> [--only tests]]
 //   node .claude/scripts/suite-mark.mjs flaky full --base <ref> [--version-file <path>] --file <path> [--file <path> …]
 //
 // <suite> matches ^[a-z0-9]+$ (the pipeline skills use "full" and "e2e").
@@ -35,12 +35,19 @@
 //          files)", line 2 "no test: <list>" or "no test: none", then each test file on its own line;
 //          exit 1: "unknown submodule: …", "too many tests: <k> of <n> test files" or "odd test file
 //          name: …" (run the full suite); exit 2: usage, a bad answers file or pattern, a bad base or
-//          an error.
+//          an error. With --report and a full mark, the change is the counted paths that differ
+//          from the mark (the version file of the mark counts), and line 1 adds " since the green
+//          run at <HH:MM>"; with --report and no mark file, the merge base as above; a bad mark is
+//          exit 2. --only tests (needs --report): exit 1 "no green run: <mark file>" when there is
+//          no mark file, or "not only test files: <list>" when a path that differs from the mark is
+//          not a unit test file by its name, or is one whose name (no last extension) another unit
+//          test file holds (a helper), or a path under .plans/ or changelog.d/ that differs from
+//          the merge base matches pipeline.unitPaths; else the scope output above.
 // flaky  — suite full only. Exit 0: every --file is a unit test file that the change does not touch
 //          (not in the change and not a scoped test of it): "rerun alone: <k> test files", then each
 //          file; exit 1: "not a test file: …", "unknown submodule: …" or "touched by the change: …";
 //          exit 2: usage, a bad answers file or pattern, a bad base or an error.
-//          scope and flaky take no --report and only read: they never write or delete a mark.
+//          flaky takes no --report; scope and flaky only read: they never write or delete a mark.
 //
 // The files: the changes against the merge base (git diff, committed or not) plus the untracked
 // files that git does not ignore. Edits under .plans/ and changelog.d/ and the version field of
@@ -80,7 +87,9 @@ const USAGE = [
   '  node .claude/scripts/suite-mark.mjs check <suite> --report <report .md>',
   '  node .claude/scripts/suite-mark.mjs covers e2e --report <report .md>',
   '  node .claude/scripts/suite-mark.mjs covers full --report <report .md> --base <ref> [--version-file <path>]',
-  '  node .claude/scripts/suite-mark.mjs scope full --base <ref> [--version-file <path>]',
+  '  node .claude/scripts/suite-mark.mjs scope full --base <ref> [--version-file <path>] [--report <report .md> [--only tests]]',
+  '    --report: with a green full run (the full mark), the change is the files changed since that run.',
+  '    --only tests: exit 1 unless every file changed since the green full run is a unit test file.',
   '  node .claude/scripts/suite-mark.mjs flaky full --base <ref> [--version-file <path>] --file <path> [--file <path> …]',
   '<suite> matches ^[a-z0-9]+$ (for example full, e2e).',
 ].join('\n');
@@ -432,14 +441,26 @@ export function testsOf(root, paths, e2ePatterns) {
 }
 
 /**
- * Picks the scoped unit tests of the change. Returns {tests, noTest, changed} (tests sorted;
- * noTest = the paths of the change with no test file; a deleted test file needs none), or {reason}
+ * Picks the scoped unit tests of the change: the change since the mark when mark is set (a green
+ * full run), else the change against the merge base. Returns {tests, noTest, changed, since}
+ * (tests sorted; noTest = the paths of the change with no test file; a deleted test file needs
+ * none; since = the recordedAt of the mark, or null), or {reason}
  * when the full suite must run: "unknown submodule: …", "too many tests: <k> of <n> test files"
  * (half or more of all unit test files) or "odd test file name: …".
  */
-export function scopedTests(root, base, versionFile) {
+export function scopedTests(root, base, versionFile, mark = null) {
   const e2ePatterns = e2ePathsOf(root);
-  const { change, unknown } = changeOf(root, base, versionFile);
+  let change;
+  let unknown;
+  if (mark) {
+    // the change since the green full run: the counted paths whose entry differs from the mark
+    const entries = changedEntries(root, mark);
+    const isUnknown = (x) => ALWAYS_CHANGED.has(x.now) || ALWAYS_CHANGED.has(x.want);
+    unknown = entries.filter(isUnknown).map((x) => x.p);
+    change = entries.filter((x) => !isUnknown(x)).map((x) => x.p);
+  } else {
+    ({ change, unknown } = changeOf(root, base, versionFile));
+  }
   if (unknown.length) return { reason: `unknown submodule: ${listPaths(unknown)}` };
   const { byPath, testFiles } = testsOf(root, change, e2ePatterns);
   const tests = new Set();
@@ -454,7 +475,48 @@ export function scopedTests(root, base, versionFile) {
   if (sorted.length && sorted.length * 2 >= testFiles.length) return { reason: `too many tests: ${sorted.length} of ${testFiles.length} test files` };
   const odd = sorted.find((t) => /[\n\r]/.test(t));
   if (odd !== undefined) return { reason: `odd test file name: ${show(odd)}` };
-  return { tests: sorted, noTest, changed: change.length };
+  return { tests: sorted, noTest, changed: change.length, since: mark ? mark.recordedAt : null };
+}
+
+/**
+ * Returns the paths of tests that another unit test file can load (a helper): the text of another
+ * unit test file holds the base name of the path without its last extension
+ * (__tests__/setup.js → setup), or that name is shorter than 3 characters. A helper can break the
+ * tests that load it, so it is not a test file that can run alone.
+ */
+function helperTests(root, tests, e2ePatterns) {
+  if (!tests.length) return [];
+  const testFiles = repoFiles(root).filter((p) => isUnitTestPath(p, e2ePatterns));
+  const texts = new Map();
+  const textOf = (t) => {
+    if (!texts.has(t)) texts.set(t, readFileSync(path.join(root, t), 'utf8'));
+    return texts.get(t);
+  };
+  return tests.filter((p) => {
+    const base = path.posix.basename(p.replace(/\/+$/, ''));
+    const dot = base.lastIndexOf('.');
+    const key = dot > 0 ? base.slice(0, dot) : base;
+    return key.length < MIN_KEY || testFiles.some((t) => t !== p && textOf(t).includes(key));
+  });
+}
+
+/**
+ * Checks that only unit test files changed since the green full run. Returns null when each path
+ * that differs from the mark is a unit test file by its name (the disk is not read, so a deleted
+ * unit test file passes and a deleted end-to-end file does not) that no other unit test file
+ * names (helperTests), and no path under .plans/ or changelog.d/ that differs from the merge base
+ * of HEAD and base matches pipeline.unitPaths. Else returns the list of the other paths, sorted.
+ */
+export function onlyTests(root, mark, base) {
+  const e2ePatterns = e2ePathsOf(root);
+  const mb = oneLine(git(['merge-base', 'HEAD', base], root));
+  // the paths the marks ignore count when a pattern names them (the same rule as covers full)
+  const extra = coveredPaths(changedPaths(root, mb).filter((x) => ignored(x)), unitPathsOf(root));
+  const changed = changedEntries(root, mark).map((x) => x.p);
+  const other = changed.filter((p) => !isUnitTestPath(p, e2ePatterns));
+  const helpers = helperTests(root, changed.filter((p) => isUnitTestPath(p, e2ePatterns)), e2ePatterns);
+  const all = [...new Set([...other, ...helpers, ...extra])].sort();
+  return all.length ? all : null;
 }
 
 /** Returns the real path of p, or the resolved path when it does not exist. */
@@ -518,15 +580,17 @@ export function parseArgs(argv) {
   if ((cmd === 'scope' || cmd === 'flaky') && suite !== 'full') return { usage: true };
   const opts = {};
   const files = [];
-  const names = { '--report': 'report', '--base': 'base', '--version-file': 'versionFile', '--file': 'file' };
+  const names = { '--report': 'report', '--base': 'base', '--version-file': 'versionFile', '--file': 'file', '--only': 'only' };
   for (let i = 0; i < rest.length; i += 2) {
     const key = names[rest[i]];
     if (!key || rest[i + 1] === undefined || rest[i + 1] === '') return { usage: true };
     if (key === 'file') files.push(rest[i + 1]);
     else opts[key] = rest[i + 1];
   }
+  // only scope takes --only, with the value "tests" and a report (the green run is its mark)
+  if (opts.only !== undefined && (cmd !== 'scope' || opts.only !== 'tests' || opts.report === undefined)) return { usage: true };
   if (cmd === 'scope' || cmd === 'flaky') {
-    if (opts.report !== undefined || !opts.base) return { usage: true };
+    if ((cmd === 'flaky' && opts.report !== undefined) || !opts.base) return { usage: true };
     if (cmd === 'flaky' ? !files.length : files.length) return { usage: true };
     return cmd === 'flaky' ? { cmd, suite, ...opts, files } : { cmd, suite, ...opts };
   }
@@ -554,16 +618,30 @@ export function main(argv, cwd = process.cwd()) {
     console.error(USAGE);
     return 2;
   }
-  // scope and flaky take no --report: only the other commands have a mark
+  // flaky takes no --report; scope reads the mark only with --report
   const report = a.report === undefined ? null : path.resolve(cwd, a.report);
   const mark = report && markPath(report, a.suite);
   const pending = report && pendingPath(report, a.suite);
   try {
     const root = oneLine(git(['rev-parse', '--show-toplevel'], cwd));
     if (a.cmd === 'scope') {
-      const r = scopedTests(root, a.base, normalVersionFile(a.versionFile));
+      // always read: a bad base is exit 2, also with a mark
+      git(['merge-base', 'HEAD', a.base], root);
+      let green = null;
+      if (report && existsSync(mark)) {
+        const m = readMark(mark, a.suite, false);
+        if (!m.mark) { console.error(`no mark: ${mark} (${m.reason})`); return 2; }
+        green = m.mark;
+      }
+      if (a.only === 'tests') {
+        if (!green) { console.log(`no green run: ${mark}`); return 1; }
+        const other = onlyTests(root, green, a.base);
+        if (other) { console.log(`not only test files: ${listPaths(other)}`); return 1; }
+      }
+      const r = scopedTests(root, a.base, normalVersionFile(a.versionFile), green);
       if (r.reason) { console.log(r.reason); return 1; }
-      console.log(`scoped: ${r.tests.length} test files (${r.changed} changed files)`);
+      const since = r.since ? ` since the green run at ${hhmm(r.since)}` : '';
+      console.log(`scoped: ${r.tests.length} test files (${r.changed} changed files${since})`);
       console.log(`no test: ${r.noTest.length ? listPaths(r.noTest) : 'none'}`);
       for (const t of r.tests) console.log(t);
       return 0;
