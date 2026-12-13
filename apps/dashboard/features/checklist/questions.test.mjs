@@ -363,6 +363,24 @@ test('answerEvents: baseline, new answers, changes, failed reads and the cap', (
   assert.deepEqual(big.next.states['example/x#7'], { q: 'open' });
 });
 
+test('answerEvents: a blocking answer gives an event also on the first read of its ticket (plan 4c-2 D7a)', () => {
+  const K = 'example/acme-web#31', K2 = 'example/acme-web#32';
+  const item = (kind, choice, ticket = K) => ({
+    id: 's1-blocking-q1', plan: 's1', kind, n: 1, shipped: null, ticket, state: 'answered', text: 'Which columns.', url: 'qu',
+    answer: { choice, by: 'ana-po', at: 't', url: 'u' },
+  });
+  // saved null: one event for blocking, none for check-after-push (the baseline stays)
+  const r = answerEvents(null, [K], [item('blocking', 'B')]);
+  assert.deepEqual(r.events, [{ type: 'po-answer', slug: 's1', id: 's1-blocking-q1', ticket: K, n: 1, choice: 'B', shipped: null, by: 'ana-po', url: 'u', kind: 'blocking', text: 'Which columns.', question: 'qu' }]);
+  assert.deepEqual(answerEvents(null, [K], [item('check-after-push', 'B')]).events, []);
+  // a saved value whose tickets lack the key: the same
+  const saved = { tickets: [K2], states: { [K2]: {} } };
+  assert.equal(answerEvents(saved, [K], [item('blocking', 'B')]).events.length, 1);
+  assert.deepEqual(answerEvents(saved, [K], [item('check-after-push', 'B')]).events, []);
+  // the same blocking state again on a known ticket: no event
+  assert.deepEqual(answerEvents(r.next, [K], [item('blocking', 'B')]).events, []);
+});
+
 test('pickStale: missing first, then the oldest, within the budget', () => {
   const at = { a: 1000, b: null, c: 10, d: 1900 };
   const reads = Object.keys(at).map((key) => ({ key }));

@@ -1,4 +1,4 @@
-export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'startReady'];
+export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'startReady'];
 
 export function watcherRoutes(ctx) {
 const QUESTION_TTL = 5 * ctx.WATCH_MS;                     // a ticket's comments are read again after 5 watcher ticks
@@ -15,7 +15,7 @@ const ledgerLogged = new Set();   // the log paths whose ledger error is logged 
 
 /** One watcher tick for one project: PR events, run outcomes, waits and auto-starts. */
 const watchProject = async (proj, projects, cache) => {
-  const { QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, PENDING_MS, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow } = ctx;
+  const { QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, PENDING_MS, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, poQuestions, gitRaw, planBase, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow } = ctx;
   const [chat, conductor, launch, ledger, sprints] = [chatNow(), conductorNow(), launchNow(), ledgerNow(), sprintsNow()];
   const tickAt = new Date().toISOString();
   const saved = loadWatch(proj);
@@ -113,7 +113,7 @@ const watchProject = async (proj, projects, cache) => {
         const have = new Set(its.filter((q) => q.via === 'sub-issue').map((q) => q.id));
         const slugs = new Set(t.slugs || []);
         const lost = (Array.isArray(savedSubIds[t.key]) ? savedSubIds[t.key] : [])
-          .filter((id) => typeof id === 'string' && slugs.has(id.replace(/-q\d{1,3}$/, '')) && !have.has(id));
+          .filter((id) => typeof id === 'string' && (slugs.has(id.replace(/-q\d{1,3}$/, '')) || slugs.has(id.replace(/-blocking-q\d{1,3}$/, ''))) && !have.has(id));
         const savedStates = saved.questions?.states?.[t.key] || {};
         const held = { ...(c.held || {}) };
         if (lost.length) held[proj.name] = lost.map((id) => ({ id, state: typeof savedStates[id] === 'string' ? savedStates[id] : 'open' }));
@@ -241,6 +241,27 @@ const watchProject = async (proj, projects, cache) => {
       const rec = conductor.loadGo(proj)[p.slug];
       goSeen.set(p.slug, rec && (await conductor.goSame(proj, path.join(proj.plansDir, p.file), rec.blob)) ? rec.blob : null);
     };
+    // the origin copy of a plan has questions for the PO: a run starts from origin, so it holds too (plan 4c-2 D6a);
+    // a path that is not on origin, and a project with no origin remote (no git repo, or no remote named origin: there
+    // is no origin copy), count as no questions; any other failed read (a timeout, a missing ref, a blob that git cannot
+    // read) holds the plan for this tick
+    const poOrigin = new Map();
+    const poCheck = async (p) => {
+      let text;
+      try { text = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { poOrigin.set(p.slug, true); return; }
+      const b = planBase(text) || pipelineBase(proj);
+      const rel = path.relative(proj.root, path.join(proj.plansDir, p.file));
+      const r = await gitRaw(proj.root, ['show', 'origin/' + b + ':' + rel]);
+      if (r.ok) { poOrigin.set(p.slug, poQuestions(r.out).length > 0); return; }
+      // a timeout (git killed: no exit code) holds the plan for this tick, whatever the ref says (D6a)
+      if (typeof r.code !== 'number') { poOrigin.set(p.slug, true); return; }
+      // exit codes and lists only, never git's message text: git translates its messages in another locale;
+      // the ref is there and lists no such path → the path is not on origin; it lists the path → the blob read failed: hold
+      const ls = await gitRaw(proj.root, ['ls-tree', '--name-only', 'origin/' + b, '--', rel]);
+      if (ls.ok) { poOrigin.set(p.slug, ls.out.trim() !== ''); return; }
+      const remote = await gitRaw(proj.root, ['remote']);
+      poOrigin.set(p.slug, remote.ok ? remote.out.split('\n').map((s) => s.trim()).includes('origin') : existsSync(path.join(proj.root, '.git')));
+    };
     // a plan of a long sprint whose file is not on its sprint branch yet: the merge hold reason, checked before notNow() (3d-3a, D9)
     const mergeSeen = new Map();
     const mergeCheck = async (p) => {
@@ -258,6 +279,8 @@ const watchProject = async (proj, projects, cache) => {
       try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return true; }
       // a parent plan never starts by itself: dash push takes it with no validation log (#75)
       if (hasMasterMarker(nowText)) return true;
+      // a plan with questions for the PO, in the local file or in the origin copy, waits for the answers (plan 4c-2 D6, D6a)
+      if (poQuestions(nowText).length || poOrigin.get(p.slug)) return true;
       const nowConds = parseWaitsFor(nowText), checked = waitsOf.get(p.slug);
       if (isGo(p.slug)) {
         // a go plan still has no Waits for line and no owner question, its go record is there, and its content is the go's (D4)
@@ -297,6 +320,7 @@ const watchProject = async (proj, projects, cache) => {
       // A gate found closed in this tick stays closed for the rest of the tick (cache is per tick).
       if (cache.get('launch-gate-closed')) continue;
       await goCheck(p);
+      await poCheck(p);
       if (notNow(p) || await pipelineLive(proj, p.slug)) continue;
       // the gate check and the start run in the start lock that the launch queue uses too (D8);
       // 'skip' goes on with the next plan, 'stop' and 'started' end the auto-starts of this tick
@@ -306,6 +330,7 @@ const watchProject = async (proj, projects, cache) => {
         await launch.testGateDelay();
         if (await pipelineLive(proj, p.slug)) return 'skip';
         await goCheck(p);
+        await poCheck(p);
         await mergeCheck(p);
         // from here to the launch no await: no request handler can start the plan in between
         fence();

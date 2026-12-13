@@ -268,7 +268,8 @@ export function planQuestions(items, read, project) {
  * Gives the next `watch.json` `questions` value and the `po-answer` events. `saved` is the old value or null;
  * `readKeys` are the ticket keys with rows of a good read; `items` are the items of those tickets.
  * A read key moves to the end of `tickets` (the last 500 stay) and gets new states; another key keeps its states.
- * An event comes only on a ticket that was in the old `tickets`, when a question becomes answered or its choice changes.
+ * An event comes when a question becomes answered or its choice changes, only on a ticket that was in the old `tickets`;
+ * a question of the kind `blocking` gives its event also on the first read of its ticket (with `saved` null too).
  * Each event also holds `text` (the raw question text, or '') and `question` (the question link, or null).
  */
 export function answerEvents(saved, readKeys, items) {
@@ -288,7 +289,9 @@ export function answerEvents(saved, readKeys, items) {
     if (!states[q.ticket] || !readSet.has(q.ticket)) continue;
     const st = q.state === 'answered' && q.answer ? 'answered:' + q.answer.choice : q.state;
     states[q.ticket][q.id] = st;
-    if (!saved || !known.has(q.ticket) || !st.startsWith('answered:')) continue;
+    if (!st.startsWith('answered:')) continue;
+    // a blocking answer frees its plan, so it gives an event also on the first read of its ticket (plan 4c-2 D7a)
+    if (q.kind !== 'blocking' && (!saved || !known.has(q.ticket))) continue;
     if ((oldStates[q.ticket] || {})[q.id] === st) continue;
     events.push({ type: 'po-answer', slug: q.plan, id: q.id, ticket: q.ticket, n: q.n, choice: q.answer.choice,
       shipped: q.shipped, by: q.answer.by, url: q.answer.url, kind: q.kind,
