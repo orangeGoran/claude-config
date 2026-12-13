@@ -80,8 +80,10 @@ Collect the items from the facts: each change of behavior for existing users, ea
 
 Use the owner's question format, in ASD-STE100 (short sentences, active voice, plain words; the technical term in parentheses after the plain words):
 
-- The checkbox line: `- [ ] <n>. <Kind>: <what the run did, in plain words>. Keep it?`. A tick means "yes, keep option A".
-- Under it, each part is a paragraph of its own: a blank line, then the part indented 2 spaces (GitHub joins lines with no blank line into one paragraph, and shows a 6-space indent after a blank line as a code block). First the two action lines, always visible, as in the Step 5 shape: "✔ Tick = keep option A. Nothing else to do." and "✘ Disagree = For option B, answer in the plan chat (💬): <n>B. The follow-up changes the code and pushes. Then tick the box." (with <n> the number of the item, and the code marks of the shape). Then the explanation, folded: the line `<details><summary>Why, with an example</summary>`, a blank line, then in this order: `**The facts.**` 2 to 4 sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (the owner on the plans dashboard), **before → after**; `**Option A: <name> (recommended)**` what happens at each step of the example (this is what the run built); `**Option B: <name>**` the same for the other choice; `**Why I recommend A:**` 2 or 3 short reasons; then the evidence (`(src/…/items.service.ts:88)`); a blank line, then the line `</details>`. The `<details>` and `</details>` lines are indented 2 spaces too, so the fold stays inside its item.
+- **First the overview table, once**, after the path list and a blank line: `| # | Question, in short | Option A (what the PR does now) | Option B |`, then `| --- | --- | --- | --- |`, then one row per item in item order. Each cell is one short sentence (at most about 15 words, no line break); write a `|` in a cell as `\|`. The owner decides from this table; the folds are only for a question that is not clear.
+- **Then the answer line, once**, after a blank line: "✔ Tick a box = keep option A. Nothing else to do. ✘ Option B = write the number and B in the plan chat (💬), for example `1B`. The follow-up changes the code and pushes. Then tick the box." (as in the Step 5 shape).
+- The checkbox line: `- [ ] <n>. <Kind>: <short title, at most about 10 words>. Keep it?`. A tick means "yes, keep option A". The details go into the fold, never into the checkbox line.
+- Under it, only the fold: a blank line, then the line `<details><summary>Why, with an example</summary>`, a blank line, then the parts in this order, each a paragraph of its own (a blank line between parts), every line indented 2 spaces (GitHub joins lines with no blank line into one paragraph, and shows a 6-space indent after a blank line as a code block): `**The facts.**` 2 to 4 short sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (the owner on the plans dashboard), **before → after**; `**The options:**` a list of two bullets, `- **A: <name> (recommended).** <what happens at each step of the example; this is what the run built>` and `- **B: <name>.** <the same for the other choice>`; `**Why A:**` a list of 2 or 3 short bullets; then the evidence (`(src/…/items.service.ts:88)`); a blank line, then the line `</details>`. Keep each sentence short and each paragraph at most 3 lines: no wall of text.
 - One example for both options. A number that you could not get from the facts stays out: write `row count in production: unknown`, not a guess.
 - Never start an indented line with `- [ ]` or `- [x]`: the CI check reads only the checkbox lines.
 
@@ -125,25 +127,29 @@ Your path to merge:
 2. The "Decision Sheet" check turns green by itself after your last tick.
 3. Merge. After merge: see "After merge" below.
 
-- [ ] 1. Production data: the run drops the column `invoices.legacy_total`. Keep it?
+| # | Question, in short | Option A (what the PR does now) | Option B |
+| --- | --- | --- | --- |
+| 1 | The run drops the column `invoices.legacy_total` | Drop it; no code reads it since March | Keep the column one more release |
 
-  ✔ Tick = keep option A. Nothing else to do.
+✔ Tick a box = keep option A. Nothing else to do. ✘ Option B = write the number and B in the plan chat (💬), for example `1B`. The follow-up changes the code and pushes. Then tick the box.
 
-  ✘ Disagree = For option B, answer in the plan chat (💬): `1B`. The follow-up changes the code and pushes. Then tick the box.
+- [ ] 1. Production data: drop the column `invoices.legacy_total`. Keep it?
 
   <details><summary>Why, with an example</summary>
 
-  **The facts.** <2 to 4 sentences>
+  **The facts.** <2 to 4 short sentences>
 
   **Example, step by step:**
   1. <actor and real values>
   2. <the event the decision affects, before → after>
 
-  **Option A: <name> (recommended)** <what happens at each step; this is what the run built>
+  **The options:**
+  - **A: <name> (recommended).** <what happens at each step; this is what the run built>
+  - **B: <name>.** <what happens at each step>
 
-  **Option B: <name>** <what happens at each step>
-
-  **Why I recommend A:** <2 or 3 short reasons>
+  **Why A:**
+  - <short reason>
+  - <short reason>
 
   (src/…:88)
 
