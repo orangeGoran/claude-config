@@ -1,4 +1,5 @@
 import { icon, setIconText } from '../../page/js/icons.js';
+import { chatItemHtml } from './stream.js';
 let ctx;
 let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs;
 export function initChatPanel(operations) {
@@ -19,6 +20,8 @@ export function initChatPanel(operations) {
 const paneRight = (csplit, viewW) => (csplit.hidden || !csplit.offsetWidth ? 0 : Math.max(0, Math.round(viewW - csplit.getBoundingClientRect().left)));
 const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
 /** Tells if the chat `p` has no plan: a conductor (`p.group`) or a lead chat (`p.lead`). It has no plan file and no worktree. */
+// the placeholder of the message box while the agent is idle; paintSend() shows a queue hint while it works
+const CHAT_HINT = 'Ask or tell the agent what to do. / for skills and commands, @ for a file. Enter sends, Shift+Enter starts a new line.';
 const chatNoPlan = (p) => !!(p && (p.group || p.lead));
 const isEventMsg = (p, text) => !!(p && p.group && typeof text === 'string' && (text.startsWith(EVENTS_HEAD) || text.includes('\n\n' + EVENTS_HEAD)));
 /** Gives the fields that name a chat in a request body: `{ lead, slug }` for a lead chat, `{ group, slug }` for a conductor, else `{ project, slug }`. */
@@ -72,7 +75,7 @@ function holdChatLock() {
 }
 function chatBind(p) {
   if (ctx.ch) ctx.ch.es.close();
-  const c = ctx.ch = { p, key: p.key, items: {}, first: 0, total: 0, session: null, st: {}, open: new Set(), sent: [] };
+  const c = ctx.ch = { p, key: p.key, items: {}, first: 0, total: 0, session: null, st: {}, open: new Set(), shut: new Set(), sent: [] };
   // the chat is read now: the plan list and the 💬 Chats rows drop its "answered" mark at once, not at the next state tick
   if (chatAnswered.has(p.key)) { markAnswered(p.key, false); renderList(); ctx.renderChatSide(); }
   const C = byId('chat');
@@ -99,12 +102,13 @@ function chatBind(p) {
     '<div class="csyncl" id="csyncl" role="status" hidden><span class="ic" id="csyncic" aria-hidden="true"></span><span class="tx" id="csynctx"></span>' +
       '<button id="csync" hidden>/merge-parent</button></div>' +
     '<div class="cbox"><div id="cmenu" class="cmenu" role="listbox" hidden></div><div id="csel"></div><div id="cimgs" class="cimgs"></div>' +
-      '<div class="cinw"><textarea id="cin" rows="3" aria-label="Message for the agent" placeholder="Ask or tell the agent what to do. / for skills and commands, @ for a file. Enter sends, Shift+Enter starts a new line."></textarea>' +
-        '<button id="cgo" class="csend" aria-label="Send" title="Send (Enter)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div>' +
+      // one rounded box: the text, then the menus, the context and the send button inside it, as in the VS Code extension
+      '<div class="cinw"><textarea id="cin" rows="2" aria-label="Message for the agent" placeholder="' + CHAT_HINT + '"></textarea>' +
       '<div class="crow"><select id="cmode" aria-label="Permission mode" title="What the agent may do without asking (Shift+Tab switches)">' +
         CHAT_MODES.map(([v, l]) => '<option value="' + v + '"' + (v === ctx.chatMode ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
         '<select id="cmodel" aria-label="Model"><option value="">Model: default</option></select>' +
-        '<span class="cctx" id="cctx" hidden></span><span class="cidle" id="cidle" hidden></span></div></div>';
+        '<span class="cctx" id="cctx" hidden></span><span class="cidle" id="cidle" hidden></span><span class="crowgap"></span>' +
+        '<button id="cgo" class="csend" aria-label="Send" title="Send (Enter)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div></div></div>';
   const inp = byId('cin');
   inp.value = chatDraft[p.key] || '';
   ctx.chatHistAt = -1;
@@ -171,6 +175,23 @@ function chatBind(p) {
       return;
     }
     if (j) { e.preventDefault(); return chatJump(find(c.key) || c.p, j.dataset.jump); }
+    // Show more under a long message of the owner, and "N more lines" in a tool output; a repaint keeps both open
+    const f = e.target.closest && e.target.closest('.cfoldbtn');
+    if (f) {
+      const on = f.closest('.amsg.cfold').classList.toggle('open');
+      on ? c.open.add('y' + f.dataset.fold) : c.open.delete('y' + f.dataset.fold);
+      f.title = on ? 'Show less' : 'Show more';
+      f.setAttribute('aria-label', f.title);
+      return;
+    }
+    // "N more lines": the step draws again with its whole box
+    const t = e.target.closest && e.target.closest('.tmore');
+    if (t) {
+      const it = c.items[+t.dataset.tmore], step = t.closest('details.ctool');
+      c.open.add('m' + t.dataset.tmore);
+      if (it && step) { step.insertAdjacentHTML('afterend', chatItemHtml(it, c).replace(/<div class="cimgs ctimgs">[\s\S]*$/, '')); step.remove(); }
+      return;
+    }
     // a link to the PR of a local plan opens that plan; Cmd or Ctrl-click still opens GitHub
     const a = e.target.closest && e.target.closest('a[href]');
     const go = a && !e.metaKey && !e.ctrlKey && !e.shiftKey && keyOfPrLink(a.getAttribute('href'));
@@ -179,6 +200,13 @@ function chatBind(p) {
     if (!b) return;
     const it = b.dataset.copymsg != null ? c.items[+b.dataset.copymsg] : null;
     const ok = await copyText(it ? it.text : b.parentElement.querySelector('pre').textContent);
+    // a code block's button is an icon: it shows a check (or an x) for a moment
+    if (b.dataset.copycode) {
+      b.innerHTML = icon(ok ? 'check' : 'x', 'solo');
+      b.title = ok ? 'Copied' : 'Copy failed';
+      setTimeout(() => { b.innerHTML = icon('copy', 'solo'); b.title = 'Copy this block'; }, 1400);
+      return;
+    }
     b.textContent = ok ? 'Copied' : 'Copy failed';
     setTimeout(() => { b.textContent = 'Copy'; }, 1400);
   });
@@ -186,11 +214,15 @@ function chatBind(p) {
   jumpToBottom(L);
   pinLastAsk(L);
   keepReadingPlace(L);
-  // a tool line keeps its open state when the list repaints
-  L.addEventListener('toggle', (e) => {
-    const i = e.target.dataset && e.target.dataset.i;
-    if (i != null) e.target.open ? c.open.add(+i) : c.open.delete(+i);
-  }, true);
+  // a step keeps the open state the owner gave it when the list repaints. Only a click of the owner counts (a key on the
+  // summary clicks too): the page opens the newest preview step and closes it when the next step comes (closeOldSteps)
+  L.addEventListener('click', (e) => {
+    const sm = e.target.closest && e.target.closest('summary'), d = sm && sm.parentElement;
+    if (!d || d.tagName !== 'DETAILS' || d.dataset.i == null || d.dataset.i === '' || e.target.closest('button') || e.defaultPrevented) return;
+    const i = +d.dataset.i;
+    // the click opens or closes the step after this listener: the new state is the other one
+    if (!d.open) { c.open.add(i); c.shut.delete(i); } else { c.open.delete(i); c.shut.add(i); }
+  });
   paintSel();
   chatLoad('init');
   chatMetaLoad(p);
@@ -333,6 +365,8 @@ function paintSend() {
   B.setAttribute('aria-label', label);
   B.title = stop ? 'Stop the agent' : ctx.ch.st.busy ? 'Queue: the agent reads it when it finishes this step (Enter)' : 'Send (Enter)';
   B.disabled = !stop && empty;
+  const hint = ctx.ch.st.busy ? 'Queue another message. The agent reads it after this step.' : CHAT_HINT;
+  if (inp.placeholder !== hint) inp.placeholder = hint;
 }
 function chatSetMode(mode, model) {
   ctx.chatMode = mode; ctx.chatModel = model;

@@ -50,7 +50,7 @@ test('GET /api/test-line and POST /api/test-budget through the server: save, def
 const DRAWER_CODE = TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' +
   readFileSync(new URL('../../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
   readFileSync(new URL('./drawer.js', import.meta.url), 'utf8').split("const LINE_TITLE = '")[1].replace(/^/, "const LINE_TITLE = '")
-    .replace('export function openTestLine', 'function openTestLine') + 'return { renderTestLine, paintSuiteMark, pollSuite };';
+    .replace('export function openTestLine', 'function openTestLine') + 'return { renderTestLine, paintSuiteMark, pollSuite, pollPill };';
 const STATE = [{ name: 'acme-web' }, { name: 'demo-api' }];
 /** A made-up button with a class list and a title. */
 const fakeBtn = (title, classes = []) => {
@@ -70,7 +70,7 @@ const drawer = (answer, projScope, o = {}) => {
     return body.buttons;
   } };
   const els = { logpane: { classList: { contains: () => true, add() {} } }, logtitle: { textContent: 'test line' }, logbody: body,
-    hdmenuBtn: o.hdmenu || fakeBtn('More'), testLineBtn: o.testLine || fakeBtn('') };
+    hdmenuBtn: o.hdmenu || fakeBtn('More'), testLineBtn: o.testLine || fakeBtn(''), ...(o.pill ? { hdtestline: o.pill } : {}) };
   const live = new Set(), posts = [], delays = [], reads = [];
   let next = 1;
   const reply = (v) => { if (v instanceof Error) throw v; return { json: async () => v }; };
@@ -82,12 +82,12 @@ const drawer = (answer, projScope, o = {}) => {
     throw new Error('unknown url ' + url);
   };
   const ctx = { projScope, state };
-  const { renderTestLine, paintSuiteMark, pollSuite } = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state',
+  const { renderTestLine, paintSuiteMark, pollSuite, pollPill } = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state',
     'closeLog', 'setBack', 'ctx', DRAWER_CODE)(
     (id) => els[id], fetchFake,
     (fn, ms) => { const t = next++; live.add(t); delays.push(ms); return t; }, (t) => live.delete(t),
     projScope, state, () => {}, () => {}, ctx);
-  return { render: renderTestLine, paintSuiteMark, pollSuite, body, live, els, posts, delays, reads, ctx };
+  return { render: renderTestLine, paintSuiteMark, pollSuite, pollPill, body, live, els, posts, delays, reads, ctx };
 };
 /** A made-up branch row of GET /api/suite. */
 const branchRow = (o) => ({ project: 'acme-web', branch: 'main', result: 'green', tip: 'abcdef1234567890', startedAt: 1, endedAt: null,
@@ -242,4 +242,51 @@ test('the Test line red mark poll: waits 1 s for the project list, then reads GE
   await down.pollSuite();
   assert.ok(down.els.testLineBtn.set.has('tl-red'), 'the mark stays');
   assert.deepEqual(down.delays, [60000]);
+});
+
+/** A made-up header pill: a button with innerHTML, a class list with toggle, attributes and hidden. */
+const fakePill = () => {
+  const b = fakeBtn('Test line'), attrs = {};
+  b.innerHTML = ''; b.hidden = true; b.attrs = attrs;
+  b.classList.toggle = (c, on) => (on ? b.set.add(c) : b.set.delete(c));
+  b.setAttribute = (k, v) => { attrs[k] = v; };
+  return b;
+};
+
+test('the Test line header pill: cores and waiting runs, the run list in the title, one 10 s timer, and a failed read', async () => {
+  const run = (o) => ({ place: 1, project: null, slug: null, folder: null, suite: 'full', pid: 100, parts: 1, running: 1,
+    waiting: 0, cores: 8, need: null, inLineMs: null, ...o });
+  const line = { cores: 14, budget: 10, used: 8, oldSlots: 0, waitingRuns: 1, tickets: [{ number: 1 }], runs: [
+    run({ project: 'acme-web', slug: '20261212-000000-demo' }),
+    run({ place: 2, folder: '~/x/<img src=x>', running: 0, waiting: 1, cores: 0, need: 4 }),
+  ] };
+  const d = drawer(line, 'demo-api', { pill: fakePill() });
+  const pill = d.els.hdtestline;
+  await d.pollPill();
+  assert.equal(pill.hidden, false, 'the first answer shows the pill');
+  assert.match(pill.innerHTML, /<\/svg>8\/10 · 1 wait$/);
+  assert.ok(pill.set.has('warn'), 'a waiting run marks the pill');
+  assert.equal(pill.title, 'Test line: 8/10 cores in use · budget 10 of 14 cores\n' +
+    '1. acme-web 20261212-000000-demo · full · runs 1 of 1 part (8 cores)\n2. ~/x/<img src=x> · full · waits, needs 4 cores\n' +
+    'Click: open the test line', 'the title lists every run of the machine, also of projects the picker hides');
+  assert.equal(pill.attrs['aria-label'], pill.title);
+  assert.deepEqual(d.delays, [10000]);
+  await d.pollPill();
+  assert.equal(d.live.size, 1, 'one timer');
+  // an idle line: no wait text, no mark; the drawer render paints the pill too
+  const idle = drawer({ ...line, used: 0, waitingRuns: 0, tickets: [], runs: [] }, '', { pill: fakePill() });
+  idle.els.hdtestline.set.add('warn');
+  await idle.render();
+  assert.match(idle.els.hdtestline.innerHTML, /<\/svg>0\/10$/);
+  assert.ok(!idle.els.hdtestline.set.has('warn'));
+  assert.match(idle.els.hdtestline.title, /\nThe line is empty\.\n/);
+  // a failed read and an error answer keep the pill as it is and still read again
+  for (const answer of [new Error('down'), { error: 'test line error' }]) {
+    const down = drawer(answer, '', { pill: fakePill() });
+    await down.pollPill();
+    assert.equal(down.els.hdtestline.hidden, true);
+    assert.deepEqual(down.delays, [10000]);
+  }
+  // the page has the pill in the header, hidden until the first answer
+  assert.match(await pageText(), /<span class="hdusage" id="hdusage"><\/span>\s*<button class="hdtl" id="hdtestline" hidden /);
 });
