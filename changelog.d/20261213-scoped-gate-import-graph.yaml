@@ -1,0 +1,22 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The scoped unit tests of unattended pipeline runs in bootstrapped projects now find more defects
+  before the full run. The test step picks the tests that reach a changed file through its imports
+  and path texts, also through other files, and it never gives up because too many tests match.
+  The implement step also runs every unit test file in the folder of each file a step changed.
+  Projects get this with their bootstrap upgrade.
+internal: |
+  `suite-mark.mjs`: new export `importGraph(root, files, extra)` (a Map from a repo path to its
+  importers; JS and TS files only, regular expressions, no parser): imports and path texts (quoted
+  texts, comma runs joined with `/`, template literals; not in comments or regex literals), resolved against the file's folder, the
+  repo root and (for a text with `/`) each parent folder; no extension, `/index`, `.js` to `.ts`;
+  a folder text links every file below it; `compilerOptions.paths` aliases of the root
+  `tsconfig.json` or `jsconfig.json`, also through relative `extends`. `testsOf()` walks the
+  importers breadth-first; the name key runs over all test files only when no test reaches the
+  path, else only over test files that are not JS or TS; a changed test-shaped helper also lists
+  the tests that import it. `scopedTests()` has no `too many tests` reason any more, so `scope full` exits 1
+  only for `unknown submodule` and `odd test file name`. `flaky full` uses the same graph.
+  skill-2-implement Step 3 item 3 and the Codex pipeline-implement scoped run add the folder tests.
+  New root test `test/suite-mark-graph.test.mjs` proves the graph on this repo.
