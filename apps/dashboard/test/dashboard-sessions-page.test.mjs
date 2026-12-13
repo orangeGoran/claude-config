@@ -77,7 +77,7 @@ test('the page: an event message of a conductor chat gets its own colour (isEven
   assert.equal(t.isEventMsg({ lead: 'acme-api', slug: 'lead' }, ev), false, 'a lead chat gets no event messages');
   assert.equal(t.isEventMsg({ project: 'acme-api', slug: 'chat-1' }, ev), false);
   assert.equal(t.isEventMsg(group, undefined), false, 'a message with only images');
-  assert.match(page, /\(isEventMsg\(c\.p, it\.text\) \? '<div class="amsg you event"/, 'the "you" bubble takes the event class');
+  assert.match(page, /\(isEventMsg\(c\.p, it\.text\) \? '<div class="amsg you event' \+ fold/, 'the "you" bubble takes the event class');
 });
 
 test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submitKeyOf, waitForItem)', async () => {

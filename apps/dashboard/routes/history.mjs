@@ -123,6 +123,8 @@ export function historyRoutes(ctx) {
       else if (b.type === 'tool_use') {
         const i = b.input || {};
         const it = { k: 'tool', id: b.id, name: b.name, sum: toolSummary(b.name, i, cwd), input: toolInput(b.name, i), done: false, at };
+        // the plain words the agent gave for the call ("List the repo files"): the chat shows them, the command goes in the box
+        if (typeof i.description === 'string' && i.description.trim()) it.desc = i.description.replace(/\s+/g, ' ').trim().slice(0, 200);
         t.tools.set(b.id, it);
         t.items.push(it);
       }
