@@ -63,11 +63,17 @@
   .clog { flex:1; min-height:0; overflow:auto; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
   #citems, #clive { display:flex; flex-direction:column; gap:8px; }
   .cmore { text-align:center; font-size:calc(11px * var(--fs)); }
-  .cyou { display:flex; flex-direction:column; align-items:flex-end; gap:2px; }
+  /* the owner's message: one full-width card on top of its turn; a long one folds after a few lines (YOU_FOLD in stream.js) */
+  .cyou { display:flex; flex-direction:column; align-items:stretch; gap:2px; margin-top:4px; }
+  .cyou .ctime { align-self:flex-end; }
   .ctime { font-size:calc(10.5px * var(--fs)); color:var(--dim); }
   .amsg { padding:8px 12px; border-radius:10px; line-height:1.55; overflow-wrap:anywhere; }
-  .amsg.you { max-width:92%; background:color-mix(in srgb, var(--accent) 16%, var(--card)); white-space:pre-wrap; }
-  .amsg.agent { background:var(--card); border:1px solid var(--line); }
+  .amsg.you { background:var(--card); border:1px solid var(--line); white-space:pre-wrap; }
+  .amsg.you.cfold:not(.open) { max-height:7.4em; overflow:hidden; position:relative; }
+  .amsg.you.cfold:not(.open)::after { content:''; position:absolute; left:0; right:0; bottom:0; height:2em; background:linear-gradient(transparent, var(--card)); }
+  .cfoldbtn { align-self:flex-end; background:none; border:0; padding:0 2px; color:var(--dim); font-size:calc(12px * var(--fs)); cursor:pointer; }
+  .cfoldbtn:hover { color:var(--fg); }
+  .amsg.agent { padding:0; border-radius:0; }
   /* an event message of the dashboard in a conductor chat (isEventMsg): not the owner's colour */
   .amsg.you.event { background:color-mix(in srgb, var(--run) 12%, var(--card)); border-left:3px solid var(--run); }
   .amsg .evtag { display:block; color:var(--run); font-size:calc(10.5px * var(--fs)); font-weight:600; }
@@ -86,6 +92,35 @@
   .ctool, .cnote { font:calc(11.5px * var(--fs)) ui-monospace,monospace; color:var(--dim); padding:0 4px; }
   .ctool summary, details.cnote summary { cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .ctool summary b { color:var(--fg); font-weight:600; }
+  /* the timeline of the agent's turn: one line on the left, one dot per step (.tl, tdot() in stream.js). The negative
+     margin closes the gap of the list, so the line runs on from step to step; it stops at the owner's next message */
+  #clog .tl { position:relative; padding:0 0 8px 20px; margin-bottom:-8px;
+              background:linear-gradient(var(--line), var(--line)) 4px 0 / 1px 100% no-repeat; }
+  #clog .tl:has(+ .cyou), #clive > .tl:last-child { background-size:1px 14px; }
+  .tdot { display:none; }
+  #clog .tdot { display:block; position:absolute; left:0; top:calc(.45em + 1px); width:9px; height:9px; border-radius:50%; background:var(--dot); box-shadow:0 0 0 3px var(--panel); }
+  #clog .tdot.ok { background:var(--ok); } #clog .tdot.err { background:var(--bad); }
+  #clog .tdot.run { background:var(--accent); animation:cpulse 1s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { #clog .tdot.run { animation:none; } }
+  #clog .tl.cwork::after { display:none; }
+  /* a tool step: name and plain description on one line, the took time and an open chevron at the end */
+  #clog .ctool { font:calc(13px * var(--fs))/1.55 -apple-system,system-ui,sans-serif; }
+  #clog .ctool > summary { display:flex; align-items:baseline; gap:6px; list-style:none; }
+  #clog .ctool > summary::-webkit-details-marker { display:none; }
+  #clog .ctool > summary::after { content:''; flex-shrink:0; align-self:center; width:5px; height:5px; margin:0 3px 3px 2px;
+    border:solid var(--dim); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); }
+  #clog .ctool[open] > summary::after { transform:rotate(-135deg); margin-bottom:-2px; }
+  .tdesc { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ttook { font-size:calc(11px * var(--fs)); color:var(--dim); white-space:nowrap; }
+  /* open: the command and its output in one box; a long output shows its first and last lines (toolOutHtml) */
+  .tbox { margin:5px 0 2px; border:1px solid var(--line); border-radius:8px; background:var(--codebg); overflow:hidden; }
+  .ctool .tbox pre { border:0; border-radius:0; margin:0; font:calc(11.5px * var(--fs))/1.5 ui-monospace,monospace; }
+  .ctool .tbox pre.tin { color:var(--fg); }
+  .ctool .tbox pre.tcmd::before { content:'$ '; color:var(--dim); }
+  .ctool .tbox pre.tin + pre, .ctool .tbox pre.tin + .tfold { border-top:1px solid var(--line); }
+  .tfold { padding:1px 8px; border-top:1px dashed var(--line); border-bottom:1px dashed var(--line); }
+  .tmore { background:none; border:0; padding:0; color:var(--dim); font:calc(11.5px * var(--fs)) ui-monospace,monospace; cursor:pointer; }
+  .tmore:hover { color:var(--fg); }
   .ctool.err summary b { color:var(--bad); }
   .ctool pre, .cnote pre { background:var(--codebg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; margin:4px 0;
                            max-height:320px; overflow:auto; color:var(--logfg); }
@@ -119,15 +154,22 @@
   .cwait pre { font:calc(11.5px * var(--fs)) ui-monospace,monospace; background:var(--codebg); border-radius:6px; padding:6px 8px; margin:0; max-height:200px; overflow:auto; }
   .cplan { max-height:40vh; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
   .cbox { position:relative; border-top:1px solid var(--line); padding:8px 10px 10px; flex-shrink:0; }
-  .cinw { position:relative; }
-  .cbox textarea { width:100%; resize:vertical; min-height:60px; background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 46px 8px 10px; font:inherit; display:block; }
+  /* the message box: one rounded box with the text on top and the menus and the send button in its bottom row */
+  .cinw { position:relative; background:var(--input); border:1px solid var(--line); border-radius:12px; }
+  .cinw:focus-within { border-color:var(--dim); }
+  .cbox textarea { width:100%; resize:vertical; min-height:48px; background:transparent; color:var(--fg); border:0; outline:none; padding:9px 12px 2px; font:inherit; display:block; }
   /* the one button inside the box: send, queue, or stop while the agent works and the box is empty */
-  .csend { position:absolute; right:8px; bottom:8px; width:32px; height:32px; padding:0; border-radius:50%; display:grid; place-items:center;
+  .csend { flex-shrink:0; width:28px; height:28px; padding:0; border-radius:8px; display:grid; place-items:center;
            background:var(--accent); border:1px solid var(--accent); color:var(--accentfg); cursor:pointer; }
   .csend:disabled { opacity:.35; cursor:default; }
   .csend.stop { background:var(--fg); border-color:var(--fg); color:var(--panel); }
   .csend svg { display:block; }
   .crow { display:flex; align-items:center; gap:8px; margin-top:6px; font-size:calc(12.5px * var(--fs)); flex-wrap:wrap; }
+  /* one row: the menus and the hints shrink first, so the send button stays at the right end */
+  .cinw > .crow { margin:0; padding:2px 6px 6px; gap:6px; flex-wrap:nowrap; min-width:0; }
+  .cinw > .crow select { min-width:0; max-width:38%; text-overflow:ellipsis; }
+  .cinw > .crow .cctx, .cinw > .crow .cidle { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  .crowgap { flex:1; }
   /* the mode and model menus as small text menus: no box until hover or focus */
   .crow select { background:transparent; color:var(--fg); border:1px solid transparent; border-radius:7px; padding:3px 4px; max-width:48%; cursor:pointer; }
   .crow select:hover, .crow select:focus-visible { border-color:var(--line); background:var(--input); }

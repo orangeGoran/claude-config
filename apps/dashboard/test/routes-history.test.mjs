@@ -70,6 +70,18 @@ test('history joins a tool result and extracts a transcript image', () => {
   assert.equal(history.chatImage(proj, 'demo', 'bad', '0'), null);
 });
 
+test('history keeps the plain description of a tool call', () => {
+  const ctx = fakeCtx(), file = path.join(ctx.dir, 'session.jsonl'), history = historyRoutes(ctx);
+  writeFileSync(file, line({ type: 'assistant', message: { id: 'm1', content: [
+    { type: 'tool_use', id: 'tool1', name: 'Bash', input: { command: 'ls -la', description: '  List the\n repo files ' } },
+    { type: 'tool_use', id: 'tool2', name: 'Read', input: { file_path: path.join(ctx.dir, 'a.md') } },
+  ] } }));
+  const items = history.chatHistory({ name: 'example' }, 'demo', {}).items;
+  assert.equal(items[0].desc, 'List the repo files');
+  assert.equal(items[0].sum, 'ls -la');
+  assert.equal('desc' in items[1], false);
+});
+
 test('missing transcript gives empty history and no image', () => {
   const ctx = fakeCtx(), history = historyRoutes(ctx), proj = { name: 'example' };
   assert.deepEqual(history.readTranscript(path.join(ctx.dir, 'missing'), ctx.dir), { items: [] });

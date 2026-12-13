@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard header shows a 🧪 test line pill next to the Claude and Codex pills: the cores in use and the budget (for example 8/10), and "· 2 wait" in amber while runs wait. Its title lists every run of the computer, and a click opens the Test line drawer.
+internal: |
+  `features/test-line/drawer.js` reads GET /api/test-line every 10 s (one timer) and paints `#hdtestline` in `page.html`; the drawer render paints it too. Styles share the `.hdusage span` pill rule in `features/plans/plan-tree.css`.

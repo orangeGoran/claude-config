@@ -7,7 +7,9 @@ export function initTestLine(operations) {
   ctx = operations;
   ({ byId, closeLog, setBack, esc, scopeHas } = ctx);
   byId('testLineBtn').addEventListener('click', () => (lineShowing() ? closeLog() : openTestLine()));
+  byId('hdtestline')?.addEventListener('click', () => (lineShowing() ? closeLog() : openTestLine()));
   pollSuite();
+  pollPill();
 }
 // --- 🧪 Test line drawer: the machine-wide line of test runs — the cores in use, the budget, and one row per run in
 // line order. Data: GET /api/test-line (the server groups the tickets into runs). Guide: docs/plans-dashboard.md, "Test line".
@@ -156,9 +158,37 @@ async function renderTestLine() {
   clearTimeout(lineTimer);
   lineTimer = setTimeout(renderTestLine, 5000);
   if (s && Array.isArray(s.branches)) paintSuiteMark(s.branches);
+  paintPill(l);
   const body = byId('logbody');
   body.innerHTML = lineHtml(l) + suiteHtml(s);
   bindSuite(body);
+}
+let pillTimer = null;   // the one timer of the header pill read
+/**
+ * Paints the 🧪 pill of the header (#hdtestline) from the GET /api/test-line answer `l`: the cores in use and the
+ * budget, for example "8/10", plus "· 2 wait" while runs wait (then the pill has the class `warn`). The title names
+ * the budget and each run of the machine. An answer with no run list keeps the pill as it is.
+ */
+function paintPill(l) {
+  const el = byId('hdtestline');
+  if (!el || !l || !Array.isArray(l.runs)) return;
+  const wait = l.waitingRuns || 0;
+  el.innerHTML = icon('test') + esc(String(l.used)) + '/' + esc(String(l.budget)) + (wait ? ' · ' + esc(String(wait)) + ' wait' : '');
+  el.classList.toggle('warn', wait > 0);
+  const who = (r) => r.project ? r.project + (r.slug ? ' ' + r.slug : '') : r.folder || 'pid ' + r.pid;
+  const tip = 'Test line: ' + l.used + '/' + l.budget + ' cores in use · budget ' + l.budget + ' of ' + l.cores + ' cores' +
+    (l.runs.length ? '\n' + l.runs.map((r) => r.place + '. ' + who(r) + (r.suite ? ' · ' + r.suite : '') + ' · ' + stateText(r)).join('\n')
+      : '\nThe line is empty.') + '\nClick: open the test line';
+  el.title = tip;
+  el.setAttribute('aria-label', tip);
+  el.hidden = false;
+}
+/** Reads GET /api/test-line, paints the header pill, and reads again in 10 s with one timer (pillTimer). */
+async function pollPill() {
+  clearTimeout(pillTimer); pillTimer = null;
+  paintPill(await getJson('/api/test-line'));
+  clearTimeout(pillTimer);
+  pillTimer = setTimeout(pollPill, 10000);
 }
 /** Gives the HTML of the line part of the drawer from the GET /api/test-line answer `l`. */
 function lineHtml(l) {

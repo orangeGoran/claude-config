@@ -193,38 +193,61 @@ function chatIssues(p) {
     return prs.size === 1 ? [...prs][0] : '';
   };
 }
+// the timeline dot of a step: gray for text, green for a finished tool, red for a failed one, pulsing for a running one
+const tdot = (cls = '') => '<span class="tdot' + (cls ? ' ' + cls : '') + '" aria-hidden="true"></span>';
+// a long message of the owner folds after a few lines, with Show more under it
+const YOU_FOLD = (t) => String(t || '').length > 360 || String(t || '').split('\n').length > 5;
+/**
+ * Gives the HTML of a tool output: a long output shows its first and last lines, with an "N more lines" button
+ * between them that shows the rest (`open`: shown in full). Example: 40 lines give lines 1-4, "32 more lines", lines 37-40.
+ */
+function toolOutHtml(out, i, open) {
+  const lines = String(out).split('\n');
+  if (open || lines.length <= 12) return '<pre class="out">' + esc(out) + '</pre>';
+  return '<pre class="out">' + esc(lines.slice(0, 4).join('\n')) + '</pre>' +
+    '<div class="tfold"><button class="tmore" data-tmore="' + i + '">' + (lines.length - 8) + ' more lines</button></div>' +
+    '<pre class="out">' + esc(lines.slice(-4).join('\n')) + '</pre>';
+}
 function chatItemHtml(it, c) {
   const keep = mdState.issues; mdState.issues = chatIssues(c && c.p);
   try { return chatItemBody(it, c); } finally { mdState.issues = keep; }
 }
 function chatItemBody(it, c) {
   const open = c.open.has(it.i) ? ' open' : '';
+  const fold = it.k === 'you' && YOU_FOLD(it.text) ? (c.open.has('y' + it.i) ? ' cfold open' : ' cfold') : '';
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
-    (isEventMsg(c.p, it.text) ? '<div class="amsg you event" title="Sent by the dashboard, not by you"><span class="evtag">event</span>' : '<div class="amsg you">') + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
+    (isEventMsg(c.p, it.text) ? '<div class="amsg you event' + fold + '" title="Sent by the dashboard, not by you"><span class="evtag">event</span>' : '<div class="amsg you' + fold + '">') + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
     (it.urls && it.urls.length ? '<div class="cimgs">' + it.urls.map((u) => '<span class="cimg"><img src="' + escA(u) + '" alt="Pasted image"></span>').join('') + '</div>'
       : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
         chatQs(c.p) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'
       : it.imgs ? '<span class="cchip">' + icon('image') + (it.imgs === 1 ? 'image' : it.imgs + ' images') + '</span>' : '') +
-    (it.text ? (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) : '') + '</div></div>';
-  if (it.k === 'agent') return '<div class="amsg agent mdc" data-i="' + it.i + '">' + md(it.text) +
+    (it.text ? (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) : '') + '</div>' +
+    (fold ? '<button class="cfoldbtn" data-fold="' + it.i + '">' + (fold.includes('open') ? 'Show less' : 'Show more') + '</button>' : '') + '</div>';
+  if (it.k === 'agent') return '<div class="amsg agent mdc tl" data-i="' + it.i + '">' + tdot() + md(it.text) +
     (it.at ? '<span class="cat">' + esc(clock(it.at)) + '</span>' : '') + '<button class="ccopy cmsg" data-copymsg="' + it.i + '" title="Copy the whole answer as Markdown">Copy</button></div>';
-  if (it.k === 'think') return '<details class="cnote" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>Thinking</summary><div class="mdc">' + md(it.text) + '</div></details>';
-  if (it.k === 'tool') return '<details class="ctool' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + (it.sub ? '<i class="dim">subagent</i> ' : '') + '<b>' + esc(it.name) + '</b> ' +
-    '<span>' + esc(it.sum) + '</span>' + (it.done ? '' : ' <i class="dim">running…</i>') +
+  if (it.k === 'think') return '<details class="cnote tl" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + tdot() + 'Thinking</summary><div class="mdc">' + md(it.text) + '</div></details>';
+  // a tool step: its name and plain description on one line; open, the command and its output in one box
+  const state = it.k === 'tool' ? (!it.done ? 'run' : it.err ? 'err' : 'ok') : '';
+  const cmd = it.k === 'tool' && it.desc && it.input && it.input !== it.desc;
+  if (it.k === 'tool') return '<details class="ctool tl' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + tdot(state) +
+    (it.sub ? '<i class="dim">subagent</i> ' : '') + '<b>' + esc(it.name) + '</b>' +
+    '<span class="tdesc">' + esc(it.desc || it.sum) + '</span>' + (it.done ? (it.end && it.at ? '<span class="ttook">' + esc(took(new Date(it.end) - new Date(it.at))) + '</span>' : '')
+      : '<i class="dim">running…</i>') +
     // a running shell or agent of the main agent can go on in the background, as Ctrl+B does in the terminal
     (!it.done && !it.sub && it.id && /^(Bash|Agent|Task)$/.test(it.name) && c.st && c.st.busy
       ? '<button class="cjump cbg" data-bg="' + escA(it.id) + '" title="Let this go on in the background, so the agent can continue">Run in background</button>' : '') +
     (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(it.name) && it.sum && it.sum[0] !== '/' && (c.p.pr || localOnly(c.p))
       ? '<button class="cjump" data-jump="' + escA(it.sum) + '" title="Open this file in Files changed">view in diff</button>' : '') + '</summary>' +
-    (it.input ? '<pre>' + esc(it.input) + '</pre>' : '') + (it.out ? '<pre class="out">' + esc(it.out) + '</pre>' : '') + '</details>' +
+    (it.input || it.out ? '<div class="tbox">' + (it.input ? '<pre class="tin' + (cmd && it.name === 'Bash' ? ' tcmd' : '') + '">' + esc(it.input) + '</pre>' : '') +
+      (it.out ? toolOutHtml(it.out, it.i, c.open.has('m' + it.i)) : '') + '</div>' : '') + '</details>' +
     // a picture the tool gave back shows under its row, also when the row is closed
     (it.img && it.imgTool ? '<div class="cimgs ctimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
       chatQs(c.p) + '&uuid=' + it.img + '&tool=' + encodeURIComponent(it.imgTool) + '&n=' + n +
       '" alt="' + escA(it.sum || 'Tool image') + '"></span>').join('') + '</div>' : '');
-  if (it.report) return '<details class="cnote report" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + esc(it.text) + '</summary><div class="mdc">' + md(it.body) + '</div></details>';
+  if (it.report) return '<details class="cnote report tl" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + tdot() + esc(it.text) + '</summary><div class="mdc">' + md(it.body) + '</div></details>';
   const err = it.err ? ' err' : '';
-  return it.body ? '<details class="cnote' + err + '" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + esc(it.text) + '</summary><pre>' + esc(it.body) + '</pre></details>'
-    : '<div class="cnote' + err + '" data-i="' + it.i + '"' + atTitle(it) + '>' + esc(it.text) + '</div>';
+  return it.body ? '<details class="cnote tl' + err + '" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + tdot(err.trim()) + esc(it.text) + '</summary><pre>' + esc(it.body) + '</pre></details>'
+    : '<div class="cnote tl' + err + '" data-i="' + it.i + '"' + atTitle(it) + '>' + tdot(err.trim()) + esc(it.text) + '</div>';
 }
 function chatState(st) {
   const c = ctx.ch, was = c.st;
@@ -276,14 +299,14 @@ function paintLive() {
   const keep = mdState.issues; mdState.issues = chatIssues(c.p);
   try {
   V.innerHTML = sentHtml(c.sent.slice(0, cut)) +
-    (st.landing || []).filter((l) => l.id > (c.landed || 0)).map((l) => '<div class="amsg agent mdc live">' + md(l.text) + '</div>').join('') +
-    (st.partial ? '<div class="amsg agent mdc live">' + mdLive(st.partial) + '</div>' : '') +
+    (st.landing || []).filter((l) => l.id > (c.landed || 0)).map((l) => '<div class="amsg agent mdc live tl">' + tdot() + md(l.text) + '</div>').join('') +
+    (st.partial ? '<div class="amsg agent mdc live tl">' + tdot() + mdLive(st.partial) + '</div>' : '') +
     sentHtml(c.sent.slice(cut)) +
-    (st.busy && !(st.waits || []).length ? '<div class="aend cwork">working…</div>'
+    (st.busy && !(st.waits || []).length ? '<div class="aend cwork tl">' + tdot('run') + 'working…</div>'
       // the turn ended, but a background agent or shell still runs: its end starts the next turn by itself
-      : !st.busy && st.bg ? '<div class="aend cwork">waiting for ' + (st.bg === 1 ? 'a background task' : st.bg + ' background tasks') + '…</div>' : '') +
-    (st.error ? '<div class="aend bad">' + esc(st.error) + '</div>' : '') +
-    (!st.busy && st.last && !st.last.ok ? '<div class="aend bad">' + (st.last.subtype === 'error_during_execution' ? 'Stopped'
+      : !st.busy && st.bg ? '<div class="aend cwork tl">' + tdot('run') + 'waiting for ' + (st.bg === 1 ? 'a background task' : st.bg + ' background tasks') + '…</div>' : '') +
+    (st.error ? '<div class="aend bad tl">' + tdot('err') + esc(st.error) + '</div>' : '') +
+    (!st.busy && st.last && !st.last.ok ? '<div class="aend bad tl">' + tdot('err') + (st.last.subtype === 'error_during_execution' ? 'Stopped'
       : esc(st.last.subtype || 'Stopped')) + '</div>' : '');
   } finally { mdState.issues = keep; }
   if (atEnd) L.scrollTop = L.scrollHeight;
