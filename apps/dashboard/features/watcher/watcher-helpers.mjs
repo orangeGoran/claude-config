@@ -44,6 +44,7 @@ const freePort = () => new Promise((resolve, reject) => {
 //   fail-comments-<n>   the comments call of issue n fails with the file's text
 //   subs-<n>.json  the sub-issue rows of issue n, in the SUB_JQ shape (one JSON line each; default: none)
 //   fail-subs-<n>  the sub-issue call of issue n fails with the file's text
+//   created.json, fail-create   the answer of the PR POST (default #90), or that POST fails with the file's text
 const FAKE_GH = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2);
@@ -53,7 +54,10 @@ fs.appendFileSync(path.join(dir, 'calls.log'), a.join(' ') + '\\n');
 const f = (n) => path.join(dir, n);
 const read = (n, d) => fs.existsSync(f(n)) ? fs.readFileSync(f(n), 'utf8') : d;
 const fail = (n) => { process.stderr.write(read(n, 'failed') + '\\n'); process.exit(1); };
-if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
+if (a[0] === 'api' && /\\/pulls$/.test(a[1]) && a.includes('POST')) {
+  if (fs.existsSync(f('fail-create'))) fail('fail-create');
+  process.stdout.write(read('created.json', '{"number":90,"url":"https://example.test/pr/90"}'));
+} else if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
   if (fs.existsSync(f('fail-list'))) fail('fail-list');
   if (/state=open/.test(a[1]) && fs.existsSync(f('fail-open-list'))) fail('fail-open-list');
   const upd = /sort=updated/.test(a[1]) && fs.existsSync(f('updated.json'));
