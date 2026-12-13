@@ -9,6 +9,7 @@ summary: |
   drawer shows a Branch suites table with ▶ Run now, a red branch marks the ⋯ and 🧪 buttons, and
   one notification comes when a branch turns red and one when it is green again. The Final run of
   each pipeline run stays for now (a later plan removes it).
+  In the rendered plans, reports and PR bodies, the emoji of a page control (🧪, ▶, ⋯, 💬, 📄 and others) now show as the line icons of the page.
 internal: |
   New `features/test-line/branch-suite.mjs` (runner, state, tick, runNow, view) and
   `branch-suite-core.mjs` (pure helpers). New routes `GET /api/suite` and `POST /api/suite/run`
@@ -20,3 +21,4 @@ internal: |
   `DASH_TEST_TICK=1` are off unless it is 1), `DASH_SUITE_MS` (default 1 h) and
   `DASH_SUITE_LOOK_MS` (default 5 min). The `envFor()` helpers of the watcher and conductor tests
   set `DASH_BRANCH_SUITE: '0'`.
+  `page/js/markdown.js` draws each emoji of `EMOJI_ICONS` as its `icons.js` icon (inline code keeps the emoji; the Markdown text does not change).
