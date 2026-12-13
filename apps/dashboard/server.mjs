@@ -200,13 +200,17 @@ const isLocalHost = (hostname) => {
   return false;
 };
 const hostOf = (s) => { try { return new URL(s).host; } catch { return null; } };
+// a link on another site (the sprint issue on GitHub) may open the page itself: a top-level page open (not a frame)
+// of / starts no action, and the other site cannot read the answer. Every API request and every POST stays refused.
+const linkOpen = (req) => req.method === 'GET' && req.headers['sec-fetch-mode'] === 'navigate'
+  && req.headers['sec-fetch-dest'] === 'document' && (req.url || '').split('?')[0] === '/';
 // returns a reason string when the request must be refused, null when it is fine
 const crossSiteReason = (req) => {
   let url;
   try { url = new URL('http://' + (req.headers.host || '')); } catch { return 'unknown host'; }
   if (!url.hostname || !isLocalHost(url.hostname)) return 'unknown host';
   const site = req.headers['sec-fetch-site'];
-  if (site && site !== 'same-origin' && site !== 'none') return 'cross-site request';
+  if (site && site !== 'same-origin' && site !== 'none' && !linkOpen(req)) return 'cross-site request';
   const origin = req.headers.origin;
   // behind Caddy the Origin is https://shipyard.test and Host is shipyard.test — compare host[:port]
   if (origin !== undefined && hostOf(origin) !== url.host) return 'cross-site request';

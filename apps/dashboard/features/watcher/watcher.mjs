@@ -427,11 +427,12 @@ const watchTick = async () => {
         for (const f of ledgerLogged) if (!stillFailing.has(f)) ledgerLogged.delete(f);
       }
     } catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: insights: ${redact(e.message || e)}`); }
-    // the sprints: the plan state once per tick, only when a group has an active sprint (D17). fullState(), not
-    // buildStateBody(): the shared /api/state build also queues plan summaries, which a page request does, not the watcher
+    // the sprints: the plan state once per tick, only when a group has an active or paused sprint, or an ended sprint
+    // whose GitHub issue still needs its close (D17, sprints.needsState()). fullState(), not buildStateBody(): the shared
+    // /api/state build also queues plan summaries, which a page request does, not the watcher
     const groups = new Set(projects.map((p) => p.group).filter(Boolean));
     let st = null;
-    if ([...groups].some((g) => sprints.active(g, cache).length)) {
+    if ([...groups].some((g) => sprints.needsState(g, cache))) {
       try { st = await fullState(); } catch (e) { console.log(`watcher: sprints: ${redact(e.message || e)}`); }
     }
     // the conductors: the queued events of each group go out when its chat is idle (docs/plans-dashboard.md, "The conductor")
