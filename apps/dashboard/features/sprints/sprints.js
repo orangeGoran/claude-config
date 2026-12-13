@@ -438,16 +438,19 @@ function sprintEnginesHtml(s) {
   const choices = Array.isArray(s && s.engineChoices) ? s.engineChoices : [];
   if (!choices.length) return '';
   const name = String(s.name || ''), engines = s.engines || {};
-  return '<div class="ck-sp-eng"><span class="ck-sp-eng-h dim">Engines</span>' + choices.map((c) => {
+  return '<div class="ck-sp-eng"><div class="ck-sp-eng-h"><b>Engines</b> <span class="dim">· global = ⚙ Settings</span></div>' +
+    '<div class="ck-sp-eng-g">' + choices.map((c) => {
     // no pick of the sprint: the first option, the `global` value of engineChoices() (the server's ENGINE_GLOBAL)
     const opts = c.options || [];
     const cur = opts.some((o) => o.value === engines[c.step]) ? engines[c.step] : (opts[0] && opts[0].value);
-    return '<label class="ck-sp-eng-i">' + ctx.esc(String(c.label || c.step)) +
-      ' <select class="mini" data-sprint-engine="' + ctx.escA(c.step) + '" data-sprint="' + ctx.escA(name) + '" aria-label="' +
+    // a step that the sprint sets (not global) gets the accent, so the sprint's own picks stand out
+    const own = opts.length && cur !== opts[0].value;
+    return '<label class="ck-sp-eng-i' + (own ? ' own' : '') + '"><span class="ck-sp-eng-l">' + ctx.esc(String(c.label || c.step)) + '</span>' +
+      '<select class="mini" data-sprint-engine="' + ctx.escA(c.step) + '" data-sprint="' + ctx.escA(name) + '" aria-label="' +
       ctx.escA(String(c.label || c.step) + ' engine for sprint ' + name) + '">' +
       (c.options || []).map((o) => '<option value="' + ctx.escA(o.value) + '"' + (o.value === cur ? ' selected' : '') + '>' + ctx.esc(String(o.label || o.value)) + '</option>').join('') +
       '</select></label>';
-  }).join('') + '</div>';
+  }).join('') + '</div></div>';
 }
 /**
  * Gives the HTML of the "Sprints" box for the `sprints` items of GET /api/ledger (docs/plans-dashboard.md, "Sprints")
