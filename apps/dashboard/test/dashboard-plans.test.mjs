@@ -143,7 +143,7 @@ test('plan tree: children nest under a folded parent, the open plan and what a f
   // wiring: the fold state is kept per browser, and the fold click does not open the parent plan
   assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /localStorage\.getItem\('dash-folded-parents'/);
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /querySelectorAll\('\[data-kidfold\]'\)[^]{0,120}e\.stopPropagation\(\)[^]{0,200}saveFoldedParents\(\)/);
-  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /planRows\(items, foldedParents, selected, !!filtering, picked\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /planRows\(items, foldedParents, selected, !!filtering, picked, filtering \? projPlans : null\)/);
 });
 
 test('an archived plan counts its validation rounds from the same index', async () => {
