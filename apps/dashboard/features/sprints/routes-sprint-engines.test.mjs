@@ -128,6 +128,20 @@ test('POST /api/sprint/engines: an error that the file already had does not bloc
   assert.deepEqual(after.errors, ['@acme-nope is not a project of the group']);
 });
 
+test('POST /api/sprint/engines: an error that only the new parse has gives 409 and the file stays unchanged', () => {
+  // acme-web leaves the group between the sprint read and the check of the new text: its ticket gets a new error
+  let calls = 0;
+  const ctx = fakeCtx({ allProjects: () => (calls++ === 0
+    ? [{ name: 'acme-api', group: 'acme' }, { name: 'acme-web', group: 'acme' }]
+    : [{ name: 'acme-api', group: 'acme' }]) });
+  writeSprint(ctx, 'lang-demo', 'active', (t) => t, ['#41 Language @acme-web']);
+  const before = readFileSync(fileOf(ctx, 'lang-demo'), 'utf8');
+  const r = sprintsRoutes(ctx).setEngines({ group: 'acme', name: 'lang-demo', engines: { test: 'codex' } });
+  assert.deepEqual(r, { code: 409, body: { error: 'the sprint has errors: @acme-web is not a project of the group' } });
+  assert.equal(calls, 2);
+  assert.equal(readFileSync(fileOf(ctx, 'lang-demo'), 'utf8'), before);
+});
+
 test('POST /api/sprint/engines: a file that changes between the read and the write gives 409', () => {
   let first = true;
   const io = { ...IO, stat: (f) => {
