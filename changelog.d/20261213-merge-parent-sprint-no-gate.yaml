@@ -1,0 +1,10 @@
+kind: fixed
+audience: internal
+scope: merge-parent
+summary: |
+  A sprint merge (dash sprint-merge) now pushes a clean merge. Before, the changelog check of the repo
+  always failed on a sprint branch, so every sprint merge stopped and the merge commit stayed local.
+internal: |
+  merge-parent.mjs skips the changelog check and the version step when the branch is sprint/** or has
+  no PR (noGateReason). The version keeps the side that moved. The report prints
+  "changelog check: skipped (<reason>)" and "version: kept <v> (..., no version step: <reason>)".

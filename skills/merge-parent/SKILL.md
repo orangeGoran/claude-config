@@ -19,6 +19,7 @@ The user asked for this merge commit and this push by running the skill. That is
 - Fetches, fast-forwards to the remote branch (stops when it cannot), merges `origin/<parent>` with `--no-ff --no-commit`.
 - Sets the version with the version rule of the dashboard's PR update (the branch's step on top of the parent's version, or keep the side that moved). A conflict of only the version lines is solved by that rule.
 - Clean merge: commits with Git's merge message, checks that the PR is still open, runs the changelog check, pushes.
+- A sprint branch (`sprint/**`) or a branch with no PR gets no changelog check and no version step: it only takes in its parent, so the check always fails there. The version keeps the side that moved.
 - Prints `RESULT: pushed | up-to-date | conflicts | stopped`. Exit 0 done, 2 conflicts left for you, 1 stop.
 
 `node SCRIPT --finish -m "<message>"`: after you resolved the conflicts. It sets the version, checks that no conflict markers are left, stages the tracked changes (`git add -u`), commits with your message, then checks the PR state, runs the changelog check and pushes.
