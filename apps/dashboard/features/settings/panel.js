@@ -28,61 +28,61 @@ export function bootstrapRunButtons(project, sp) {
 }
 /** Shows the upgrade run of an upgrade chat item like a worktree: its PR (the same PR view and Files tab),
  *  where it ran, and its run report. The chat panel beside it is the run's Claude session. */
-export function renderUpgradeDetail(p, loadPr0) {
+export function renderUpgradeDetail(p, loadPr0, v = ctx.view) {
   const withPr = !!p.pr;
-  byId('detail').innerHTML = `
+  v.root.innerHTML = `
     <div class="dhead"><div class="dtitle">
       <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)} / bootstrap upgrade</div>
       <h2 class="fname">${esc(p.slug)}</h2>
       <div class="subtitle">${inline(p.title)}</div></div>
-      <div class="btns" id="actions"></div></div>
-    ${withPr ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div><span class="btns" id="ract"></span></div>' : ''}
+      <div class="btns" data-v="actions"></div></div>
+    ${withPr ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div><span class="btns" data-v="ract"></span></div>' : ''}
     <div class="metabox" style="flex-direction:column;align-items:stretch;gap:4px">
       <div><b>Session:</b> <code>${esc(p.session)}</code>${p.endedAt ? ' <span class="dim">· the run ended ' + esc(chatTime(p.endedAt)) + '</span>' : ''}</div>
       <div><b>Run folder:</b> <code>${esc(p.runDir)}</code> <span class="dim">${p.runFolderGone ? '(cleaned by the OS: the chat makes it again, empty)' : '(current/, stage/, merged/, decisions.json)'}</span></div>
       ${p.wtPath ? '<div><b>Worktree:</b> <code>' + esc(p.wtPath) + '</code></div>' : ''}
       ${p.branch ? '<div><b>Branch:</b> <code>' + esc(p.branch) + '</code></div>' : ''}
     </div>
-    <div id="sessbox"><details id="upreport"><summary>${icon('log')}Run report</summary><div class="mdc"><div class="dim">loading report…</div></div></details></div>
+    <div data-v="sessbox"><details data-v="upreport"><summary>${icon('log')}Run report</summary><div class="mdc"><div class="dim">loading report…</div></div></details></div>
     ${!withPr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '.</div>' : ''}
     ${mergedLine(p)}
-    ${withPr ? '<div id="prview" class="pvpr"></div>'
+    ${withPr ? '<div data-v="prview" class="pvpr"></div>'
       : '<div class="summary dim">No PR for <code>' + esc(p.branch || p.slug) + '</code>' + (p.state === 'failed' ? ': the run failed.' : ' yet.') + '</div>'}`;
   document.body.classList.remove('review');
-  bindPrTabs(p);
+  bindPrTabs(p, v);
   const key = p.key;
   fetch('/api/report?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug))
     .then((r) => (r.ok ? r.text() : '')).catch(() => '').then((t) => {
-      const box = ctx.selected === key && byId('upreport');
+      const box = ctx.selected === key && v.$('upreport');
       if (!box) return;   // another item opened meanwhile
       // the PR view shows the PR body, and the chat is the session: the report keeps only the run facts
       const facts = t.replace(/^# .*\n/, '').replace(/\n## (Continue the Claude session|PR body)[\s\S]*$/, '').trim();
       box.querySelector('.mdc').innerHTML = facts ? md(facts) : '<div class="dim">No report for this run.</div>';
     });
   if (!withPr) return;
-  const prNow = () => ctx.selected === p.key && byId('prview') && (ctx.prTab[p.key] || 'plan') === 'plan';
+  const prNow = () => ctx.selected === p.key && v.$('prview') && (ctx.prTab[p.key] || 'plan') === 'plan';
   const prOld = loadPr0 || !ctx.prData[p.key] || ctx.prData[p.key].from !== JSON.stringify(p.pr);
-  if (ctx.prData[p.key]) { drawBarAction(p, 'plan'); drawPr(p); }
-  else byId('prview').innerHTML = '<div class="dim">loading PR #' + p.pr.number + '…</div>';
+  if (ctx.prData[p.key]) { drawBarAction(p, 'plan', v); drawPr(p, v); }
+  else v.$('prview').innerHTML = '<div class="dim">loading PR #' + p.pr.number + '…</div>';
   if (prOld) {
     busy(true);
-    loadPr(p).then(() => { if (prNow()) { drawBarAction(p, 'plan'); drawPr(p); } }).finally(() => busy(false));
+    loadPr(p).then(() => { if (prNow()) { drawBarAction(p, 'plan', v); drawPr(p, v); } }).finally(() => busy(false));
   }
 }
 /** Shows a project chat of the ⌘N sheet: ‹ Back, its kind, when it started, and Archive (or Unarchive). The chat panel under it is the chat. */
-export function renderProjectChatDetail(p) {
-  byId('detail').innerHTML = `
+export function renderProjectChatDetail(p, v = ctx.view) {
+  v.root.innerHTML = `
     <div class="dhead"><div class="dtitle">
-      <button type="button" id="pcBack" class="pcback" title="Close the chat. Its tab stays in the top bar.">‹ Back</button>
+      <button type="button" data-v="pcBack" class="pcback" title="Close the chat. Its tab stays in the top bar.">‹ Back</button>
       <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)} / chat</div>
       <h2 class="fname pctitle">${esc(p.title)}</h2>
       <div class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · started ${esc(chatTime(p.createdAt))} · in the repo root</div></div>
-      <div class="btns" id="actions">${p.archived
-        ? '<button id="pcArch" data-arch="0" title="Show this chat in 💬 Chats again">' + icon('unarchive') + 'Unarchive</button>'
-        : '<button id="pcArch" data-arch="1" title="Move this chat to Archived in 💬 Chats. The transcript stays.">' + ARCHIVE_ICON + 'Archive chat</button>'}</div></div>`;
+      <div class="btns" data-v="actions">${p.archived
+        ? '<button data-v="pcArch" data-arch="0" title="Show this chat in 💬 Chats again">' + icon('unarchive') + 'Unarchive</button>'
+        : '<button data-v="pcArch" data-arch="1" title="Move this chat to Archived in 💬 Chats. The transcript stays.">' + ARCHIVE_ICON + 'Archive chat</button>'}</div></div>`;
   document.body.classList.remove('review');
-  byId('pcBack').addEventListener('click', () => goHome());
-  byId('pcArch').addEventListener('click', () => setChatArchived(p, byId('pcArch').dataset.arch === '1', { post, closeSession, refresh }));
+  v.$('pcBack').addEventListener('click', () => goHome());
+  v.$('pcArch').addEventListener('click', () => setChatArchived(p, v.$('pcArch').dataset.arch === '1', { post, closeSession, refresh }));
 }
 /**
  * Gives the run strip group of the bootstrap upgrade run of project `sp`, or null when the strip does not show it:

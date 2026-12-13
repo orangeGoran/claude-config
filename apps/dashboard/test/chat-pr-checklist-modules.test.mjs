@@ -17,6 +17,8 @@ import * as jump from '../features/contracts-jump/jump-card.js';
 import * as view from '../features/checklist/view.js';
 import * as panel from '../features/checklist/panel.js';
 import { icon } from '../page/js/icons.js';
+// a plan view (page/js/shell/view.js) whose parts come from the fake byId of a test
+const fakeView = (byId, files = {}) => ({ root: byId('detail'), $: byId, id: (n) => n + '-v1', prDraw: null, sig: '', mono: {}, files });
 
 const escA = (s) => esc(String(s)).replace(/"/g, '&quot;');
 
@@ -35,23 +37,22 @@ test('stream formats durations and ticket URLs', () => {
   assert.equal(stream.ticketUrl({ number: 7 }, ''), '');
 });
 
-test('composer menu filters and escapes commands and reads the current chat getter', () => {
+test('composer menu filters and escapes commands of the chat it gets', () => {
   const input = { value: '/pl', selectionStart: 3 };
   const menu = { hidden: true, querySelectorAll: () => [], querySelector: () => null };
-  let current = { key: 'a', p: { project: 'a' } };
-  composer.initChatComposer({ byId: (id) => id === 'cin' ? input : menu, esc,
-    get ch() { return current; }, chatMetaKey: (p) => p.project, prDiff: {},
+  const parts = { cin: input, cmenu: menu };
+  const chat = (key) => ({ key, p: { project: key }, menu: { items: [], at: 0, pick: 0 }, $: (n) => parts[n] });
+  composer.initChatComposer({ esc, chatMetaKey: (p) => p.project, prDiff: {},
     chatMetas: { a: { commands: [{ name: 'plan', description: '<b>unsafe</b>' }] }, b: { commands: [{ name: 'plugin' }] } } });
-  composer.chatMenu();
+  composer.chatMenu(chat('a'));
   assert.match(menu.innerHTML, /\/plan/);
   assert.match(menu.innerHTML, /&lt;b&gt;unsafe&lt;\/b&gt;/);
   assert.doesNotMatch(menu.innerHTML, /<b>unsafe<\/b>/);
-  current = { key: 'b', p: { project: 'b' } };
-  composer.chatMenu();
+  composer.chatMenu(chat('b'));
   assert.match(menu.innerHTML, /\/plugin/);
   assert.doesNotMatch(menu.innerHTML, /\/plan/);
   input.value = '/missing'; input.selectionStart = input.value.length;
-  composer.chatMenu();
+  composer.chatMenu(chat('b'));
   assert.equal(menu.hidden, true);
 });
 
@@ -78,7 +79,7 @@ test('Monaco file view shows an escaped error without loading the editor', async
   try {
     const monaco = await import('../features/pr/monaco.js');
     const element = { style: {} };
-    monaco.initMonaco({ byId: () => element, prDiff: { a: { error: '<b>error</b>' } }, esc });
+    monaco.initMonaco({ byId: () => element, view: fakeView(() => element), prDiff: { a: { error: '<b>error</b>' } }, esc });
     monaco.drawFilesView({ key: 'a' });
     assert.match(element.innerHTML, /&lt;b&gt;error&lt;\/b&gt;/);
   } finally { if (old === undefined) delete globalThis.ResizeObserver; else globalThis.ResizeObserver = old; }
@@ -224,6 +225,7 @@ async function drawFakeFiles(files, closedDirs, lists = {}, extraCtx = {}) {
     prFileQ: {}, localShow: 'all', closedGroups: new Set(), FRESH_MS: 1000, isViewed, isRecheck: () => false,
     marksText: () => '', diffSplit: false, diffFull: false, bindStrip() {}, marksKey: () => 'k', prViewed: viewed, prRecheck: {},
     saveViewed() {}, saveRecheck() {}, narrowDiff: () => false, watchNarrow: () => () => {}, ...extraCtx };
+  ctx.view ||= fakeView(ctx.byId);
   monaco.initMonaco(ctx);
   monaco.drawFilesView(p);
   return { els, viewed, html: els.prview.innerHTML };
@@ -332,7 +334,7 @@ test('watchNarrow calls back on a width change and its remover removes the same 
 });
 
 // A fake page for the width redraw: byId reads a map the test can empty, and the files list can grow.
-function widthHarness(files) {
+function widthHarness(files, state = {}) {
   const pdbody = fakeEl();
   const els = { prview: fakeEl({ querySelector: (sel) => (sel === '.pdbody' ? pdbody : null) }), ptree: fakeEl(), pfq: fakeEl(), ptrows: fakeEl(), pfcount: fakeEl() };
   const p = { key: 'ex/width', project: 'example-app', slug: 'width', pr: { number: 9 } };
@@ -343,6 +345,7 @@ function widthHarness(files) {
     marksText: () => '', diffSplit: true, diffFull: false, bindStrip() {}, marksKey: () => 'k', prViewed: {}, prRecheck: {},
     saveViewed() {}, saveRecheck() {}, narrowDiff: () => true,
     watchNarrow: (cb) => { rec.watched++; rec.cbs.push(cb); return () => { rec.removed++; }; } };
+  ctx.view = fakeView((id) => els[id], state);
   return { els, p, rec, ctx };
 }
 
@@ -387,12 +390,12 @@ test('a width change waits while an input method builds a word in the file searc
   } finally { globalThis.document = before; }
 });
 
-test('a new ctx removes the width listener of the old one', async () => {
+test('a new ctx removes the width listener of the old one in the same view', async () => {
   const before = globalThis.document;
   globalThis.document = { activeElement: null };
   try {
     const monaco = await loadMonacoModule();
-    const one = widthHarness([binFile('src/a.js')]), two = widthHarness([binFile('src/b.js')]);
+    const one = widthHarness([binFile('src/a.js')]), two = widthHarness([binFile('src/b.js')], one.ctx.view.files);
     monaco.initMonaco(one.ctx);
     monaco.drawFilesView(one.p);
     monaco.initMonaco(two.ctx);
@@ -449,7 +452,7 @@ test('the place kept over the Loading paint of the whole file is a line or a row
   const { readFile } = await import('node:fs/promises');
   const src = await readFile(new URL('../features/pr/monaco.js', import.meta.url), 'utf8');
   // the held place reads the line and the top row of the old view, not only its pixel top
-  assert.match(src, /const now = readPlace\(\);\n\s*diffHeld\[p\.key\] = \{ view: fullView, top: topNow, line: now\.line, row: now\.row \};/);
+  assert.match(src, /const now = readPlace\(vw\);\n\s*diffHeld\[p\.key\] = \{ view: fullView, top: topNow, line: now\.line, row: now\.row \};/);
   // the held place is only for the whole-file view it was saved for, and it is dropped when no load runs
   assert.match(src, /if \(!loadingFull\) delete diffHeld\[p\.key\];/);
   assert.match(src, /const heldNow = held && held\.view === view \? held : null;/);
@@ -470,17 +473,17 @@ test('Monaco shows one column and no minimap when narrow, and a width redraw kee
   // the kept line is the exact top (revealLineNearTop moved it up a few lines on each width change),
   // and it comes before the kept pixel top
   assert.match(src, /if \(typeof keepLine === 'number'\) return m\.setScrollTop\(m\.getTopForLineNumber\(keepLine\)\);\n\s*if \(keepTop != null\) return m\.setScrollTop\(keepTop\);/);
-  assert.match(src, /function readPlace\(\) \{[\s\S]*?getVisibleRanges\(\)[\s\S]*?tableTop\(body\)/);
-  assert.match(src, /function widthRedraw\(\) \{[\s\S]*?widthHold = heldPlace \|\| readPlace\(\);[\s\S]*?drawFilesView\(filesP\);/);
+  assert.match(src, /function readPlace\(vw\) \{[\s\S]*?getVisibleRanges\(\)[\s\S]*?tableTop\(body\)/);
+  assert.match(src, /function widthRedraw\(vw\) \{[\s\S]*?vw\.files\.widthHold = vw\.files\.heldPlace \|\| readPlace\(vw\);[\s\S]*?drawFilesView\(vw\.files\.filesP, vw\);/);
   // a redraw that waits for compositionend reads the place when it starts to wait, before the new layout moves it
-  assert.match(src, /if \(composingQ\) \{\n\s*if \(!widthPending\) heldPlace = readPlace\(\);/);
+  assert.match(src, /if \(vw\.files\.composingQ\) \{\n\s*if \(!vw\.files\.widthPending\) vw\.files\.heldPlace = readPlace\(vw\);/);
   // the kept place is taken before the first early return, so a draw that stops early does not give it to a later file
-  assert.match(src, /const hold = widthHold;\n\s*widthHold = null;\n\s*if \(!v \|\| !df\) return;/);
+  assert.match(src, /const hold = vw\.files\.widthHold;\n\s*vw\.files\.widthHold = null;\n\s*if \(!v \|\| !df\) return;/);
   // the view key stays on the saved pick, so a width redraw is the same view
   assert.match(src, /const view = cur\.path \+ '\|' \+ ctx\.diffSplit \+ '\|'/);
   // the draw gives the kept place on: the top line to Monaco, the top row to the table (both from a CDN or a layout,
   // so node cannot run them; the browser test measures the place)
-  assert.match(src, /if \(showMono\) \{ mountMonaco\(cur, keepTop, keepLine\);/);
+  assert.match(src, /if \(showMono\) \{ mountMonaco\(cur, keepTop, keepLine, vw\);/);
   assert.match(src, /const rowBack = keepRow;[^\n]*\n\s*if \(rowBack && toTableRow\(body, rowBack\)\)/);
 });
 
@@ -529,10 +532,10 @@ test('PR chips show draft and merged states and file marks', () => {
 
 test('the Files button of the plan view: its count, its title, and none with no files to show', () => {
   const els = {};
-  const ops = { esc, prData: {}, prDiff: {}, prLocal: {}, localOn: (l) => !!(l && l.base), byId: (id) => els[id] || null, titles: [], setSelTitle: (p) => ops.titles.push(p && p.key) };
+  const ops = { esc, prData: {}, prDiff: {}, prLocal: {}, localOn: (l) => !!(l && l.base), byId: (id) => els[id] || null, view: fakeView((id) => els[id] || null), titles: [], setSelTitle: (p) => ops.titles.push(p && p.key) };
   tabs.initPrTabs(ops);
   const pr = { key: 'acme/a', pr: { number: 42 } };
-  assert.equal(tabs.filesBtn(pr), '<button type="button" id="filesBtn" class="filesbtn" data-tab="files" title="Files changed in PR #42">Files</button>', 'no count yet: only "Files"');
+  assert.equal(tabs.filesBtn(pr), '<button type="button" data-v="filesBtn" class="filesbtn" data-tab="files" title="Files changed in PR #42">Files</button>', 'no count yet: only "Files"');
   ops.prData['acme/a'] = { changedFiles: 9 };
   assert.match(tabs.filesBtn(pr), />Files <span class="n">9<\/span><\/button>$/, 'the PR count');
   const wt = { key: 'acme/b', worktree: '/tmp/wt', kind: 'plan' };
@@ -563,12 +566,12 @@ test('drawPr: the size line shows above the body also for a body with no Checks 
   const sizeLine = /<div class="prhead"><div class="prmeta"><b class="prtitle">chore\(claude\): upgrade<\/b>[\s\S]*?<div class="prsize"><span class="dim"><code>main<\/code> ← <code>auto\/up<\/code> · <\/span><span class="add">\+11429<\/span> <span class="del">−1741<\/span> <span class="dim">· 58 files · 3 commits<\/span><\/div><\/div>/;
   const old = draw('## TLDR\nSafe to merge.');
   assert.match(old, sizeLine, 'an older body: the size line is above the fold');
-  assert.match(old, /<details class="prmore" id="prmore" open><summary>PR description<\/summary><div class="mdc prbody" id="prbody">/, 'the fold holds only the body');
+  assert.match(old, /<details class="prmore" data-v="prmore" open><summary>PR description<\/summary><div class="mdc prbody" data-v="prbody">/, 'the fold holds only the body');
   const secs = draw('## Summary\nx\n<details>\n<summary>Checks and details</summary>\nmore\n</details>');
   assert.match(secs, sizeLine, 'a pipeline body: the same size line');
   assert.doesNotMatch(secs, /prmore/);
   function prViewOps() {
-    return { byId: (id) => els[id] || null, esc, prNotes: {}, prErr: {}, prSections: body.prSections,
+    return { byId: (id) => els[id] || null, view: fakeView((id) => els[id] || null), esc, prNotes: {}, prErr: {}, prSections: body.prSections,
       splitPrBody: (t) => ({ pre: t, dec: '', post: '' }), prMoreOpen: {}, prStatusOpen: new Set(), prTaskRender: () => ({ render: (x) => x, count: () => 0 }),
       mdState: {}, prSecIsOpen: () => true, prFoldOpen: {}, prBodyHtml: body.prBodyHtml, prSecOpen: {}, prMdOpen: {}, foldKeys: () => [] };
   }
@@ -822,7 +825,7 @@ test('the Pull request tab renders its tabs row through prTabs', async () => {
     // the PR data is already loaded (same `from`), so no request goes out
     const ops = new Proxy({
       prTabs: (plan, tab) => '<div class="prtabs">tabs ' + plan.pr.number + ' ' + tab + '</div>',
-      byId, esc, escA: esc, inline: esc, projPill: () => '', prTab: {}, bindPrTabs: noop,
+      byId, view: fakeView(byId), esc, escA: esc, inline: esc, projPill: () => '', prTab: {}, bindPrTabs: noop,
       prData: { [p.key]: { from: JSON.stringify(p.pr), state: 'OPEN' } },
       drawPr: (plan) => drawn.push('pr ' + plan.pr.number), drawFiles: async () => drawn.push('files'),
     }, { get: (t, k) => (k in t ? t[k] : noop), has: () => true });
@@ -842,12 +845,12 @@ test('the PR read and the PR diff send a project name with reserved characters e
   try {
     const els = {}, byId = (id) => (id === 'ract' ? null : (els[id] ||= { id, innerHTML: '', dataset: {}, addEventListener() {} })), noop = () => {};
     // no PR data yet: the Pull request tab reads it from the server
-    const ops = new Proxy({ byId, esc, escA: esc, inline: esc, projPill: () => '', prTab: {}, prData: {}, prTabs: () => '',
+    const ops = new Proxy({ byId, view: fakeView(byId), esc, escA: esc, inline: esc, projPill: () => '', prTab: {}, prData: {}, prTabs: () => '',
       answer: (r) => r.json() }, { get: (t, k) => (k in t ? t[k] : noop), has: () => true });
     selected.initSelectedLines(ops);
     await selected.renderPrTab(p, 'pr', false);
     const diff = await import('../features/pr/diff.js');
-    diff.initDiff({ prDiff: {}, drawFilesView: noop, loadLocal: async () => false, byId: () => null, lastPrDraw: 'x' });
+    diff.initDiff({ prDiff: {}, drawFilesView: noop, loadLocal: async () => false, view: { ...fakeView(() => null), prDraw: 'x' } });
     await diff.drawFiles(p, false);
     assert.deepEqual(urls, ['/api/pr?project=ex%20ample%26x%3D1%23y&number=900', '/api/pr-diff?project=ex%20ample%26x%3D1%23y&number=900']);
   } finally {

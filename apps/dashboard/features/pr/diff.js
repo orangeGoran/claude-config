@@ -115,17 +115,18 @@ export function diffHtml(f) {
   return h + '</table>' + (diffSplit ? '<div class="dsplit" role="separator" aria-orientation="vertical" tabindex="0"' + dividerAttrs(ctx.diffRatio ?? 0.5) + ' ' +
     'aria-label="Divider between the two sides" title="Drag to resize the two sides. Double-click: equal halves."></div></div>' : '');
 }
-export async function drawFiles(p, force) {
-  const { prDiff, drawFilesView, loadLocal, byId } = ctx;
-  const sig = ctx.lastPrDraw;
+/** Loads the diff of the PR of plan p (again when `force`) and draws Files changed into the view `vw`, then its local layer. */
+export async function drawFiles(p, force, vw = ctx.view) {
+  const { prDiff, drawFilesView, loadLocal } = ctx;
+  const sig = vw.prDraw;
   let df = prDiff[p.key];
   if (force || !df || df.from !== JSON.stringify(p.pr)) {
     const r = await (await fetch('/api/pr-diff?project=' + encodeURIComponent(p.project) + '&number=' + encodeURIComponent(p.pr.number))).json();
     df = prDiff[p.key] = r.ok ? { files: parseDiff(r.diff), from: JSON.stringify(p.pr) }
       : { error: r.output || r.error, from: JSON.stringify(p.pr) };
   }
-  if (ctx.lastPrDraw !== sig) return;
-  drawFilesView(p);
+  if (vw.prDraw !== sig) return;
+  drawFilesView(p, vw);
   // the local layer comes after: a slow git (a fetch) must not keep the PR's files off the screen
-  if (await loadLocal(p) && ctx.lastPrDraw === sig && byId('prview')) drawFilesView(p);
+  if (await loadLocal(p) && vw.prDraw === sig && vw.$('prview')) drawFilesView(p, vw);
 }

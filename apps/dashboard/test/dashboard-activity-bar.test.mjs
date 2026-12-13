@@ -60,7 +60,7 @@ function fakePage({ narrow = false, saved = null, view = null } = {}) {
   els.rback.addEventListener('click', () => { classes.delete('review'); });
   routerState.pageNow = 'dashboard';
   page.chatDraws = 0;
-  initActivityBar({ byId: (id) => els[id], openSettings: () => { page.settings = true; }, leaveBoard: () => { page.boardOn = false; page.leaves++; }, renderChatSide: () => { page.chatDraws++; }, get boardOn() { return page.boardOn; } });
+  initActivityBar({ byId: (id) => els[id], view: { $: (id) => els[id] }, openSettings: () => { page.settings = true; }, leaveBoard: () => { page.boardOn = false; page.leaves++; }, renderChatSide: () => { page.chatDraws++; }, get boardOn() { return page.boardOn; } });
   return page;
 }
 

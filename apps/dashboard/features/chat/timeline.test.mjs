@@ -74,20 +74,20 @@ test('only the newest Bash, Write or Edit step opens with a preview; the other s
   // a file outside the project (an absolute or a ~ path) is not in Files changed: no view-in-diff button
   assert.match(SRC, /it\.sum && !\/\^\[\/~\]\/\.test\(it\.sum\) && \(c\.p\.pr/);
   assert.match(SRC, /const state = it\.k === 'tool' \? \(!it\.done \? 'run' : it\.err \? 'err' : 'ok'\) : ''/);
-  // the dot colours win over the base dot rule (same #clog scope)
-  for (const k of ['ok', 'err', 'run']) assert.match(CSS, new RegExp('#clog \\.tdot\\.' + k + ' \\{'));
+  // the dot colours win over the base dot rule (same chat-log scope)
+  for (const k of ['ok', 'err', 'run']) assert.match(CSS, new RegExp('\\[data-c="clog"\\] \\.tdot\\.' + k + ' \\{'));
   assert.match(CSS, /\.tdot \{ display:none; \}/, 'the run log pane shows no dots');
 });
 
 test('the send button sits in the bottom row of the one message box', () => {
-  assert.match(PANEL, /<span class="crowgap"><\/span>' \+\s*'<button id="cgo" class="csend"/);
+  assert.match(PANEL, /<span class="crowgap"><\/span>' \+\s*'<button data-c="cgo" class="csend"/);
   assert.match(CSS, /\.cinw > \.crow \{[^}]*flex-wrap:nowrap/);
   assert.match(PANEL, /'Queue another message\. The agent reads it after this step\.' : CHAT_HINT/);
 });
 
 test('the answer before the next message (or at the end) has no dot and no line', () => {
-  assert.match(CSS, /#citems > \.amsg\.agent\.tl:has\(\+ \.cyou\), #citems > \.amsg\.agent\.tl:last-child \{ background:none; padding-left:0;/);
-  assert.match(CSS, /#citems > \.amsg\.agent\.tl:has\(\+ \.cyou\) > \.tdot, #citems > \.amsg\.agent\.tl:last-child > \.tdot \{ display:none; \}/);
+  assert.match(CSS, /\[data-c="citems"\] > \.amsg\.agent\.tl:has\(\+ \.cyou\), \[data-c="citems"\] > \.amsg\.agent\.tl:last-child \{ background:none; padding-left:0;/);
+  assert.match(CSS, /\[data-c="citems"\] > \.amsg\.agent\.tl:has\(\+ \.cyou\) > \.tdot, \[data-c="citems"\] > \.amsg\.agent\.tl:last-child > \.tdot \{ display:none; \}/);
 });
 
 test('a failed command shows its exit code; a code block of an answer has a copy icon', () => {
@@ -102,6 +102,21 @@ test('a failed command shows its exit code; a code block of an answer has a copy
 
 test('a finished step shows its time only when it took 1 s or more', () => {
   assert.match(SRC, /it\.end && it\.at && new Date\(it\.end\) - new Date\(it\.at\) >= 1000 \? '<span class="ttook">'/);
+});
+
+test('a hover over a step line or its open box shows when it started, and while it runs says so', () => {
+  const atTitle = new Function('escA', 'clock', 'took', cut('const atTitle', '// a click on the chip') + '; return atTitle;')(
+    (s) => s, (at) => at.slice(11, 19), (ms) => Math.floor(ms / 1000) + 's');
+  const at = '2026-12-13T17:48:56Z';
+  assert.equal(atTitle({ k: 'tool', at, done: false }), ' title="Started 17:48:56, still running"');
+  assert.equal(atTitle({ k: 'tool', at, end: '2026-12-13T17:49:08Z', done: true }), ' title="Started 17:48:56, finished 17:49:08 (12s)"');
+  assert.equal(atTitle({ k: 'note', at }), ' title="17:48:56"');
+  assert.equal(atTitle({ k: 'tool' }), '');
+  assert.match(SRC, /'<div class="tbox"' \+ atTitle\(it\) \+ '>'/, 'the open box carries the same hover text');
+});
+
+test('an event message never folds, also when it is long', () => {
+  assert.match(SRC, /const fold = it\.k === 'you' && YOU_FOLD\(it\.text\) && !isEventMsg\(c\.p, it\.text\) \?/);
 });
 
 test('a new item closes the step that opened as the newest one, unless the owner opened it', () => {

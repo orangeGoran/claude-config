@@ -14,7 +14,7 @@
              height:calc(100vh - 230px); min-height:360px; }
   .ptree { width:360px; min-width:200px; max-width:60%; flex-shrink:0; overflow:auto; border-right:1px solid var(--line); background:var(--bg);
            font-size:calc(12.5px * var(--fs)); }
-  #ptrows { padding:4px 0; }
+  [data-v="ptrows"] { padding:4px 0; }
   .pfsearch { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:8px; padding:6px 8px; background:var(--bg); border-bottom:1px solid var(--line); }
   .pfsearch input { flex:1; min-width:0; background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:6px;
                     padding:4px 8px; font-size:calc(12.5px * var(--fs)); }
@@ -76,26 +76,26 @@
   .rbar .rright { display:flex; align-items:center; justify-content:flex-end; gap:2px; }
   .rbar .rname { font-weight:600; font-size:calc(13px * var(--fs)); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   /* --stfg: the accent colour a step lighter (dark theme), so the small text keeps 4.5:1 on the panel */
-  .rbar #rback { color:var(--stfg); flex-shrink:0; white-space:nowrap; }
+  .rbar [data-v="rback"] { color:var(--stfg); flex-shrink:0; white-space:nowrap; }
   .rbar .ppill { flex-shrink:0; margin:0 2px 0 4px; }
   .rbar .seen { font-size:calc(12px * var(--fs)); font-variant-numeric:tabular-nums; color:var(--dim); white-space:nowrap; margin-right:8px; }
   .rbar .btns { margin:0; flex-wrap:nowrap; gap:2px; }
-  .rbar #ract button.merge, .rbar #ract button.primary { padding:4px 12px; margin-left:6px; }
-  .rbar #ract .chip { margin-right:6px; }
+  .rbar [data-v="ract"] button.merge, .rbar [data-v="ract"] button.primary { padding:4px 12px; margin-left:6px; }
+  .rbar [data-v="ract"] .chip { margin-right:6px; }
   /* quiet actions: no box until the pointer is on them, so the one filled button is the next step */
-  .rbar #rback, #ract .ghbtn, #ract .rfbtn { background:none; border-color:transparent; }
-  .rbar #rback, .rbar #ract .ghbtn, .rbar #ract .rfbtn { padding:4px 10px; border-radius:6px; }
-  .rbar #rback:hover, #ract .ghbtn:hover, #ract .rfbtn:hover { background:var(--hover); border-color:transparent; }
-  #ract .rfbtn { font-size:calc(16px * var(--fs)); }
-  #ract .vsbtn { font-size:calc(13px * var(--fs)); }
-  #prview.pvpr { max-width:calc(1000px * var(--fs)); }
+  .rbar [data-v="rback"], [data-v="ract"] .ghbtn, [data-v="ract"] .rfbtn { background:none; border-color:transparent; }
+  .rbar [data-v="rback"], .rbar [data-v="ract"] .ghbtn, .rbar [data-v="ract"] .rfbtn { padding:4px 10px; border-radius:6px; }
+  .rbar [data-v="rback"]:hover, [data-v="ract"] .ghbtn:hover, [data-v="ract"] .rfbtn:hover { background:var(--hover); border-color:transparent; }
+  [data-v="ract"] .rfbtn { font-size:calc(16px * var(--fs)); }
+  [data-v="ract"] .vsbtn { font-size:calc(13px * var(--fs)); }
+  [data-v="prview"].pvpr { max-width:calc(1000px * var(--fs)); }
   .prtabsrow { display:flex; align-items:center; gap:12px; border-bottom:1px solid var(--line); margin:12px 0 16px; }
   /* as wide as the PR text below, so GitHub, reload and Merge sit over it, not at the window's edge */
   .dhead, .prtabsrow { max-width:calc(1000px * var(--fs)); }
   .prtabsrow .prtabs { flex:1; margin:0; border:0; }
   .prtabsrow .btns { margin:0; }
-  #prview.pvfiles { flex:1; min-height:0; display:flex; }
-  #prview.pvfiles .prfiles { flex:1; height:auto; min-height:0; border:0; border-radius:0; }
+  [data-v="prview"].pvfiles { flex:1; min-height:0; display:flex; }
+  [data-v="prview"].pvfiles .prfiles { flex:1; height:auto; min-height:0; border:0; border-radius:0; }
   /* 600 px or less (a phone, a narrow Shipyard window): the review bar puts its actions on a second row, the file list
      sits above the diff (a width dragged by hand does not apply), and the diff header wraps. After the base rules, so it wins. */
   @media (max-width:600px) {
@@ -104,9 +104,9 @@
     .rbar .rright { grid-column:1 / -1; justify-content:flex-start; flex-wrap:nowrap; min-width:0; }
     .rbar .seen { min-width:0; overflow:hidden; text-overflow:ellipsis; margin-right:auto; }
     .rbar .btns { flex-wrap:nowrap; flex-shrink:0; }
-    .rbar #rback, .rbar #ract .ghbtn, .rbar #ract .rfbtn { padding:4px 6px; }
-    .rbar #ract button.merge, .rbar #ract button.primary { padding:4px 8px; margin-left:2px; }
-    .rbar #ract .chip { margin-right:2px; }
+    .rbar [data-v="rback"], .rbar [data-v="ract"] .ghbtn, .rbar [data-v="ract"] .rfbtn { padding:4px 6px; }
+    .rbar [data-v="ract"] button.merge, .rbar [data-v="ract"] button.primary { padding:4px 8px; margin-left:2px; }
+    .rbar [data-v="ract"] .chip { margin-right:2px; }
     .rbar .ppill { flex-shrink:1; min-width:0; max-width:30vw; overflow:hidden; text-overflow:ellipsis; }
     .prfiles { flex-direction:column; }
     .ptree { width:auto !important; min-width:0; max-width:none; max-height:35%; border-right:0; border-bottom:1px solid var(--line); }
@@ -117,7 +117,7 @@
     .pdhead [data-split] { display:none; }
   }
   /* not pushed yet: what the worktree has that the PR on GitHub does not */
-  #prview.pvfiles { flex-direction:column; }
+  [data-v="prview"].pvfiles { flex-direction:column; }
   .lstrip { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:6px 12px; border-bottom:1px solid var(--line);
             background:color-mix(in srgb, var(--warn) 12%, var(--panel)); font-size:calc(12.5px * var(--fs)); flex-shrink:0; }
   .lstrip .ldot { width:8px; height:8px; border-radius:50%; background:var(--warn); flex-shrink:0; }
@@ -146,13 +146,13 @@
   .mfoot select { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:4px 8px; }
   .mfoot label { display:flex; gap:6px; align-items:center; }
   .mbox.flash { outline:2px solid var(--merge); }
-  #mstat > summary { list-style:none; cursor:pointer; }
-  #mstat > summary::-webkit-details-marker { display:none; }
-  #mstat:not([open]) > summary { border-bottom:0; }
-  #mstat .mtoggle::after { content:''; display:inline-block; width:.9em; height:.9em; vertical-align:-0.1em; background:currentColor; -webkit-mask:var(--chev-svg) center/contain no-repeat; mask:var(--chev-svg) center/contain no-repeat; transition:transform .15s; margin-left:.3em; }
-  #mstat[open] .mtoggle::after { transform:rotate(90deg); }
-  #mstat > summary button { padding:3px 10px; font-size:calc(12.5px * var(--fs)); }
-  .mbox:has(.mfoot) #mstat:not([open]) > summary { border-bottom:1px solid var(--line); }
+  [data-v="mstat"] > summary { list-style:none; cursor:pointer; }
+  [data-v="mstat"] > summary::-webkit-details-marker { display:none; }
+  [data-v="mstat"]:not([open]) > summary { border-bottom:0; }
+  [data-v="mstat"] .mtoggle::after { content:''; display:inline-block; width:.9em; height:.9em; vertical-align:-0.1em; background:currentColor; -webkit-mask:var(--chev-svg) center/contain no-repeat; mask:var(--chev-svg) center/contain no-repeat; transition:transform .15s; margin-left:.3em; }
+  [data-v="mstat"][open] .mtoggle::after { transform:rotate(90deg); }
+  [data-v="mstat"] > summary button { padding:3px 10px; font-size:calc(12.5px * var(--fs)); }
+  .mbox:has(.mfoot) [data-v="mstat"]:not([open]) > summary { border-bottom:1px solid var(--line); }
   .prdec { margin-bottom:8px; }
   .prdec > h2:first-child { margin-top:0; }
   details.prmore { border-top:1px solid var(--line); margin-top:18px; padding-top:10px; }

@@ -1,7 +1,7 @@
 export function initImageView(escA) {
 // a click on a picture in a chat message, one waiting to be sent, or one in a PR body shows it full size; a click or Esc closes it
 document.addEventListener('click', (e) => {
-  const im = e.target.closest && e.target.closest('.amsg .cimg img, #cimgs .cimg img, .ctimgs .cimg img, .prbody img.primg');
+  const im = e.target.closest && e.target.closest('.amsg .cimg img, [data-c="cimgs"] .cimg img, .ctimgs .cimg img, .prbody img.primg');
   if (!im) return;
   e.preventDefault(); e.stopPropagation();
   const v = document.createElement('div');

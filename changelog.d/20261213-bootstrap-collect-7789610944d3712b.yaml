@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The bootstrap-project templates get 1 update that the upgrade runs of the projects found: Warn when the main checkout is not trusted.
+internal: |
+  Warn when the main checkout is not trusted: The launcher asks about trust only for new worktrees. An owner whose main checkout is untrusted gets no hint that .claude/settings.json may be ignored outside --allowedTools, for example in a chat that continues the run. The check is a warning on launch and resume, never a stop, and is skipped on launch when worktree trust is on (that pass marks the main checkout trusted too). (core/dot-claude/scripts/auto-pipeline.sh)

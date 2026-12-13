@@ -142,7 +142,7 @@
   .btns { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; }
   .dhead { display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap; }
   .dhead .dtitle { flex:1 1 360px; min-width:0; }
-  .dhead #actions { margin:0; justify-content:flex-end; }
+  .dhead [data-v="actions"] { margin:0; justify-content:flex-end; }
   .rfbtn svg { display:block; }
   button { background:var(--btn); color:var(--fg); border:1px solid var(--line); border-radius:8px;
            padding:7px 13px; cursor:pointer; font-size:calc(13px * var(--fs)); }

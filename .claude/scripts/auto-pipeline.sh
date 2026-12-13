@@ -581,6 +581,27 @@ need_tools() {
   command -v jq >/dev/null || { echo "jq not found"; exit 1; }
 }
 
+# --- trust --------------------------------------------------------------------
+# An untrusted workspace makes a session ignore .claude/settings.json.
+
+# true when ~/.claude.json marks the path $1 trusted (its trust dialog was accepted)
+is_trusted() { # $1 = path
+  [ -f "$HOME/.claude.json" ] || return 1
+  [ "$(jq -r --arg p "$1" '.projects[$p].hasTrustDialogAccepted // false' "$HOME/.claude.json" 2>/dev/null)" = "true" ]
+}
+
+# An untrusted main checkout is a warning, never a stop. The run gets its allow rules through
+# --allowedTools (build_allow_rules), which a headless session honours whether or not the
+# workspace is trusted; a session outside the launcher (a chat that continues the run) may
+# ignore .claude/settings.json. Call it after need_tools (it reads ~/.claude.json with jq).
+warn_if_untrusted() {
+  if ! is_trusted "$REPO"; then
+    echo "WARNING: $REPO is not trusted in ~/.claude.json — the run uses --allowedTools; .claude/settings.json may be ignored."
+    echo "         To trust it: run 'claude' once in $REPO and accept the trust dialog."
+  fi
+  return 0
+}
+
 # --- one run at a time ----------------------------------------------------------
 # ONE_RUN_AT_A_TIME=1 (CONFIG): the runs of this repo share one local app, one database or
 # one rate limit, so two live runs break each other. The lock is the <slug>-chain.pid file
@@ -1523,6 +1544,8 @@ if [ "${1:-}" = "--resume" ]; then
   [ -n "$run_base" ] || grep -q '^- \*\*Base\*\*:' "$report" || run_base="$BASE_BRANCH"
   [ -z "$(base_problem "$run_base")" ] || { echo "The report's Base \"$run_base\" is not $BASE_BRANCH or sprint/<name>"; exit 1; }
   need_tools
+  # an untrusted main checkout: a warning, never a stop
+  warn_if_untrusted
   check_install_tool
   if pgrep -f "claude -p /skill-auto-pipeline $plan_base" >/dev/null 2>&1; then
     echo "A pipeline session for $slug is already running."; exit 1
@@ -1639,6 +1662,9 @@ if [ "$TRUST_WT" = "yes" ] && [ -f "$HOME/.claude.json" ]; then
 fi
 
 need_tools
+# an untrusted main checkout: a warning, never a stop. With trust on, each pass below marks
+# the main checkout trusted together with its worktree, so the warning is not needed then.
+[ "$TRUST_WT" = "yes" ] || warn_if_untrusted
 # worktrees are created FROM the remote $BASE_BRANCH, so local unpushed commits stay out
 BASE_REF="origin/$BASE_BRANCH"
 echo "-> fetching $BASE_REF"

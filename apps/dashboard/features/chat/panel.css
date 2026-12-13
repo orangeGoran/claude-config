@@ -51,6 +51,13 @@
   .csyncl.live .ic { color:var(--run); }
   .ctabs { display:flex; gap:2px; padding:4px 8px 0; border-bottom:1px solid var(--line); overflow-x:auto; flex-shrink:0; }
   .ctabs[hidden] { display:none; }
+  /* a conductor's earlier session, shown read-only (earlier.js): the bar says which one, the live end and the box to type in hide */
+  .cview { display:flex; gap:6px; align-items:center; flex-wrap:wrap; padding:5px 10px; border-bottom:1px solid var(--line); background:var(--hover);
+    font-size:calc(12px * var(--fs)); flex-shrink:0; }
+  .cview[hidden] { display:none; }
+  .cview .cviewtx { color:var(--dim); }
+  .cview button { padding:2px 8px; }
+  .cviewing [data-c="clive"], .cviewing .cbox, .cviewing .csyncl { display:none; }
   .ctab { font:calc(11.5px * var(--fs)) ui-monospace,monospace; padding:3px 10px; border:1px solid transparent; border-bottom:0; border-radius:6px 6px 0 0;
     background:none; color:var(--dim); white-space:nowrap; }
   .ctab:hover { background:var(--hover); border-color:transparent; }
@@ -61,7 +68,7 @@
   .ctabx:hover { background:var(--line); color:var(--fg); }
   .ctabsn { align-self:center; margin-left:auto; padding:0 6px; font-size:calc(11px * var(--fs)); color:var(--dim); white-space:nowrap; }
   .clog { flex:1; min-height:0; overflow:auto; padding:10px 12px; display:flex; flex-direction:column; gap:8px; }
-  #citems, #clive { display:flex; flex-direction:column; gap:8px; }
+  [data-c="citems"], [data-c="clive"] { display:flex; flex-direction:column; gap:8px; }
   .cmore { text-align:center; font-size:calc(11px * var(--fs)); }
   /* the owner's message: one full-width card on top of its turn; a long one folds after a few lines (YOU_FOLD in stream.js) */
   .cyou { display:flex; flex-direction:column; align-items:stretch; gap:2px; margin-top:4px; }
@@ -78,9 +85,9 @@
   .amsg.cfold.open .cfoldbtn::before { transform:rotate(-135deg); margin-top:3px; }
   .amsg.agent { padding:0; border-radius:0; }
   /* a wide chat (the middle of the page) keeps the turn in one centred column; text lines stay readable, the code boxes take the column */
-  #cmore, #citems, #clive { width:100%; max-width:calc(1000px * var(--fs)); margin-inline:auto; }
-  #clog .amsg.agent > * { max-width:calc(760px * var(--fs)); }
-  #clog .amsg.agent > pre, #clog .amsg.agent > .cpre, #clog .amsg.agent > table { max-width:none; }
+  [data-c="cmore"], [data-c="citems"], [data-c="clive"] { width:100%; max-width:calc(1000px * var(--fs)); margin-inline:auto; }
+  [data-c="clog"] .amsg.agent > * { max-width:calc(760px * var(--fs)); }
+  [data-c="clog"] .amsg.agent > pre, [data-c="clog"] .amsg.agent > .cpre, [data-c="clog"] .amsg.agent > table { max-width:none; }
   #chat { container-type:inline-size; container-name:chat; }
   /* an event message of the dashboard in a conductor chat (isEventMsg): not the owner's colour */
   .amsg.you.event { background:color-mix(in srgb, var(--run) 12%, var(--card)); border-left:3px solid var(--run); }
@@ -106,30 +113,30 @@
   .ctool summary b { color:var(--fg); font-weight:600; }
   /* the timeline of the agent's turn: one line on the left, one dot per step (.tl, tdot() in stream.js). The negative
      margin closes the gap of the list, so the line runs on from step to step; it stops at the owner's next message */
-  #clog .tl { position:relative; padding:0 0 8px 20px; margin-bottom:-8px;
+  [data-c="clog"] .tl { position:relative; padding:0 0 8px 20px; margin-bottom:-8px;
               background:linear-gradient(var(--line), var(--line)) 4px 0 / 1px 100% no-repeat; }
-  #clog .tl:has(+ .cyou), #clive > .tl:last-child { background-size:1px 14px; }
+  [data-c="clog"] .tl:has(+ .cyou), [data-c="clive"] > .tl:last-child { background-size:1px 14px; }
   .tdot { display:none; }
-  #clog .tdot { display:block; position:absolute; left:0; top:calc(.45em + 1px); width:9px; height:9px; border-radius:50%; background:var(--dot); box-shadow:0 0 0 3px var(--panel); }
-  #clog .tdot.ok { background:var(--ok); } #clog .tdot.err { background:var(--bad); }
-  #clog .tdot.run { background:var(--accent); animation:cpulse 1s ease-in-out infinite; }
-  @media (prefers-reduced-motion: reduce) { #clog .tdot.run { animation:none; } }
-  #clog .tl.cwork::after { display:none; }
+  [data-c="clog"] .tdot { display:block; position:absolute; left:0; top:calc(.45em + 1px); width:9px; height:9px; border-radius:50%; background:var(--dot); box-shadow:0 0 0 3px var(--panel); }
+  [data-c="clog"] .tdot.ok { background:var(--ok); } [data-c="clog"] .tdot.err { background:var(--bad); }
+  [data-c="clog"] .tdot.run { background:var(--accent); animation:cpulse 1s ease-in-out infinite; }
+  @media (prefers-reduced-motion: reduce) { [data-c="clog"] .tdot.run { animation:none; } }
+  [data-c="clog"] .tl.cwork::after { display:none; }
   /* the answer (the agent's text right before the owner's next message, or the last item) is not a step: no dot, no line,
      flush left at the full width, as in the VS Code panel. The step before it ends its line at its dot */
-  #citems > .amsg.agent.tl:has(+ .cyou), #citems > .amsg.agent.tl:last-child { background:none; padding-left:0; padding-top:6px; }
-  #citems > .amsg.agent.tl:has(+ .cyou) > .tdot, #citems > .amsg.agent.tl:last-child > .tdot { display:none; }
-  #citems > .tl:has(+ .amsg.agent:last-child), #citems > .tl:has(+ .amsg.agent + .cyou) { background-size:1px 14px; }
+  [data-c="citems"] > .amsg.agent.tl:has(+ .cyou), [data-c="citems"] > .amsg.agent.tl:last-child { background:none; padding-left:0; padding-top:6px; }
+  [data-c="citems"] > .amsg.agent.tl:has(+ .cyou) > .tdot, [data-c="citems"] > .amsg.agent.tl:last-child > .tdot { display:none; }
+  [data-c="citems"] > .tl:has(+ .amsg.agent:last-child), [data-c="citems"] > .tl:has(+ .amsg.agent + .cyou) { background-size:1px 14px; }
   /* a failed command: its exit code as a small red label at the end of the header */
   .texit { font-size:calc(11px * var(--fs)); color:var(--bad); border:1px solid color-mix(in srgb, var(--bad) 45%, transparent);
            background:color-mix(in srgb, var(--bad) 12%, transparent); border-radius:6px; padding:0 6px; white-space:nowrap; }
   /* a tool step: name and plain description on one line, the took time and an open chevron at the end */
-  #clog .ctool { font:calc(13px * var(--fs))/1.55 -apple-system,system-ui,sans-serif; }
-  #clog .ctool > summary { display:flex; align-items:baseline; gap:6px; list-style:none; }
-  #clog .ctool > summary::-webkit-details-marker { display:none; }
-  #clog .ctool > summary::after { content:''; flex-shrink:0; align-self:center; width:5px; height:5px; margin:0 3px 3px 2px;
+  [data-c="clog"] .ctool { font:calc(13px * var(--fs))/1.55 -apple-system,system-ui,sans-serif; }
+  [data-c="clog"] .ctool > summary { display:flex; align-items:baseline; gap:6px; list-style:none; }
+  [data-c="clog"] .ctool > summary::-webkit-details-marker { display:none; }
+  [data-c="clog"] .ctool > summary::after { content:''; flex-shrink:0; align-self:center; width:5px; height:5px; margin:0 3px 3px 2px;
     border:solid var(--dim); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); }
-  #clog .ctool[open] > summary::after { transform:rotate(-135deg); margin-bottom:-2px; }
+  [data-c="clog"] .ctool[open] > summary::after { transform:rotate(-135deg); margin-bottom:-2px; }
   .tdesc { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .ttook { font-size:calc(11px * var(--fs)); color:var(--dim); white-space:nowrap; }
   /* open: the command and its output in one box; a long output shows its first and last lines (toolOutHtml) */
@@ -181,7 +188,7 @@
   @keyframes cpulse { 50% { opacity:.2; } }
   @media (prefers-reduced-motion: reduce) { .cwork::after { animation:none; } }
   .askempty { padding:14px 4px; line-height:1.6; }
-  #cwaits { padding:0 12px; flex-shrink:0; max-height:45vh; overflow:auto; }
+  [data-c="cwaits"] { padding:0 12px; flex-shrink:0; max-height:45vh; overflow:auto; }
   .cwait { border:1px solid var(--warn); border-radius:10px; padding:9px 12px; margin:8px 0 0; display:flex; flex-direction:column; gap:6px; }
   .cask { display:flex; flex-direction:column; gap:5px; padding-top:4px; }
   .cask + .cask { border-top:1px solid var(--line); padding-top:8px; }
@@ -225,7 +232,7 @@
   .cimg { position:relative; display:inline-block; }
   .cimg img { display:block; max-height:72px; max-width:140px; border:1px solid var(--line); border-radius:6px; background:var(--card); }
   .amsg .cimg img { max-height:160px; max-width:240px; cursor:zoom-in; }
-  #cimgs .cimg img { cursor:zoom-in; }
+  [data-c="cimgs"] .cimg img { cursor:zoom-in; }
   .ctimgs { margin:2px 0 6px 18px; } .ctimgs .cimg img { max-height:160px; max-width:240px; cursor:zoom-in; }
   .imgview { position:fixed; inset:0; z-index:1000; display:flex; align-items:center; justify-content:center; padding:24px;
              background:rgba(0,0,0,.78); cursor:zoom-out; }
@@ -248,4 +255,4 @@
   .cmi b { font-family:ui-monospace,monospace; font-weight:600; }
   .cmi .dim { font-size:calc(11.5px * var(--fs)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .cmi.on, .cmi:hover { background:var(--sel); }
-  #ract { align-items:center; }
+  [data-v="ract"] { align-items:center; }

@@ -2,14 +2,15 @@ import { icon } from '../../page/js/icons.js';
 let ctx;
 export function initPrView(operations) { ctx = operations; }
 
-export function drawPr(p) {
+/** Draws the PR of plan p (its merge box, actions and description) into the prview part of the view `vw`. */
+export function drawPr(p, vw = ctx.view) {
   const { prData, byId, esc, prNotes, prErr, prSections, splitPrBody, prMoreOpen, prStatusOpen, closePr, prAct, setReady, clearHint, stopIfNotReady, prTaskRender, mdState, prSecIsOpen, prFoldOpen, prBodyHtml, prSecOpen, savePrSec, prMdOpen, foldKeys } = ctx;
-  const d = prData[p.key], v = byId('prview');
-  if (!v) return;
-  if (d.error) { v.innerHTML = '<div class="metabox">' + icon('warn') + esc(d.error) + '</div>'; return; }
+  const d = prData[p.key], pv = vw.$('prview');
+  if (!pv) return;
+  if (d.error) { pv.innerHTML = '<div class="metabox">' + icon('warn') + esc(d.error) + '</div>'; return; }
   const open = d.state === 'OPEN', c = d.checks;
-  v.className = 'pvpr';
-  v.style.padding = '';
+  pv.className = 'pvpr';
+  pv.style.padding = '';
   // what GitHub checks before a merge: one line each, folded under one status line.
   // why: the short reasons on the status line; warns: what the merge confirm repeats
   const lines = [], warns = [], why = [];
@@ -62,36 +63,36 @@ export function drawPr(p) {
   const parts = secs ? null : splitPrBody(d.body || '');
   const moreOpen = parts && (prMoreOpen[p.key] != null ? prMoreOpen[p.key] : !parts.dec);
   const meta = '<div class="prmeta"><b class="prtitle">' + esc(d.title) + '</b> <span class="dim">#' + d.number + '</span>' +
-    '<span style="flex:1"></span><span class="btns" id="practs"></span></div>';
+    '<span style="flex:1"></span><span class="btns" data-v="practs"></span></div>';
   const size = '<span class="dim"><code>' + esc(d.baseRefName) + '</code> ← <code>' + esc(d.headRefName) + '</code> · </span>' +
     '<span class="add">+' + d.additions + '</span> <span class="del">−' + d.deletions + '</span>' +
     ' <span class="dim">· ' + d.changedFiles + ' files · ' + d.commits + ' commits</span>';
-  v.innerHTML =
+  pv.innerHTML =
     (err ? '<div class="merr" role="alert"><b>GitHub refused' + (err.action === 'merge' ? ' the merge' : '') + ':</b> ' +
       esc(err.text) + '</div>' : '') +
     (d.state === 'MERGED' && notes ? '<div class="mergednote"><b>Merged into ' + esc(d.baseRefName) + '.</b>' +
       notes.map((n) => '<div' + (n.startsWith('Not pulled') ? ' class="notpulled"' : '') + '>' + esc(n) + '</div>').join('') + '</div>' : '') +
-    (open ? '<div class="mbox" id="mbox"><details id="mstat"' + (prStatusOpen.has(p.key) ? ' open' : '') + '>' +
+    (open ? '<div class="mbox" data-v="mbox"><details data-v="mstat"' + (prStatusOpen.has(p.key) ? ' open' : '') + '>' +
       '<summary class="mline mhead ' + head[0] + '"><span class="ic">' + head[1] + '</span><span>' + head[2] + '</span>' +
         '<span style="flex:1"></span><span class="dim mtoggle">details</span></summary>' + lines.join('') + '</details>' +
       (canMerge ? '<div class="mfoot">' +
-        '<select id="mmethod" aria-label="merge method">' + methods.map((m) => '<option value="' + m + '"' + (m === pick ? ' selected' : '') + '>' + LABEL[m] + '</option>').join('') + '</select>' +
-        '<label><input type="checkbox" id="mdel" checked> Delete the branch on GitHub</label><span style="flex:1"></span>' +
-        (rules ? '<label id="madminl" title="You are an admin of this repo: gh pr merge --admin"><input type="checkbox" id="madmin"> Merge as admin, past the branch rules</label>' : '') +
-        '<button class="merge" id="mgo" aria-describedby="mwhy">Merge into ' + esc(d.baseRefName) + '</button>' +
-        '<div class="whyoff" id="mwhy" role="status" hidden></div></div>' : '') +
+        '<select data-v="mmethod" aria-label="merge method">' + methods.map((m) => '<option value="' + m + '"' + (m === pick ? ' selected' : '') + '>' + LABEL[m] + '</option>').join('') + '</select>' +
+        '<label><input type="checkbox" data-v="mdel" checked> Delete the branch on GitHub</label><span style="flex:1"></span>' +
+        (rules ? '<label data-v="madminl" title="You are an admin of this repo: gh pr merge --admin"><input type="checkbox" data-v="madmin"> Merge as admin, past the branch rules</label>' : '') +
+        '<button class="merge" data-v="mgo" aria-describedby="' + vw.id('mwhy') + '">Merge into ' + esc(d.baseRefName) + '</button>' +
+        '<div class="whyoff" data-v="mwhy" id="' + vw.id('mwhy') + '" role="status" hidden></div></div>' : '') +
       '</div>' : '') +
     // the title, the PR actions and the size line show above the body in both layouts, so an older body (for example a
     // bootstrap upgrade PR) shows the same stats as a pipeline PR
     '<div class="prhead">' + meta + '<div class="prsize">' + size + '</div></div>' +
-    (secs ? '<div class="mdc prbody" id="prbody"></div>'
-    : (parts.dec ? '<div class="mdc prbody prdec" id="prdec"></div>' : '') +
-      '<details class="prmore" id="prmore"' + (moreOpen ? ' open' : '') + '><summary>' +
+    (secs ? '<div class="mdc prbody" data-v="prbody"></div>'
+    : (parts.dec ? '<div class="mdc prbody prdec" data-v="prdec"></div>' : '') +
+      '<details class="prmore" data-v="prmore"' + (moreOpen ? ' open' : '') + '><summary>' +
         (parts.dec ? 'Full PR description' : 'PR description') + '</summary>' +
-        '<div class="mdc prbody" id="prbody"></div></details>');
-  byId('mstat')?.addEventListener('toggle', (e) => e.target.open ? prStatusOpen.add(p.key) : prStatusOpen.delete(p.key));
-  byId('prmore')?.addEventListener('toggle', (e) => { prMoreOpen[p.key] = e.target.open; });
-  const A = byId('practs');
+        '<div class="mdc prbody" data-v="prbody"></div></details>');
+  vw.$('mstat')?.addEventListener('toggle', (e) => e.target.open ? prStatusOpen.add(p.key) : prStatusOpen.delete(p.key));
+  vw.$('prmore')?.addEventListener('toggle', (e) => { prMoreOpen[p.key] = e.target.open; });
+  const A = vw.$('practs');
   if (open) {
     const btn = (label, fn, cls) => {
       const b = document.createElement('button');
@@ -99,11 +100,11 @@ export function drawPr(p) {
       b.addEventListener('click', () => { A.querySelectorAll('button').forEach((x) => (x.disabled = true)); fn(); });
       A.appendChild(b);
     };
-    if (!d.isDraft) btn('Back to draft', () => prAct(p, { action: 'draft' }));
-    btn('Close PR', () => closePr(p).then(() => drawPr(p)), 'danger');
+    if (!d.isDraft) btn('Back to draft', () => prAct(p, { action: 'draft' }, vw));
+    btn('Close PR', () => closePr(p, vw).then(() => drawPr(p, vw)), 'danger');
   }
   // GitHub blocks a normal merge: the button waits for the admin box, and a click on it points at the box
-  const go = byId('mgo'), adm = byId('madmin'), mwhy = byId('mwhy');
+  const go = vw.$('mgo'), adm = vw.$('madmin'), mwhy = vw.$('mwhy');
   const mergeReady = () => {
     setReady(go, adm && !adm.checked ? 'GitHub blocks a normal merge. Tick "Merge as admin" first, or get an approval on GitHub.' : '');
     clearHint(go, mwhy);
@@ -111,8 +112,8 @@ export function drawPr(p) {
   if (go) mergeReady();
   if (adm) adm.addEventListener('change', mergeReady);
   if (go) go.addEventListener('click', async () => {
-    if (stopIfNotReady(go, mwhy, byId('madminl'))) return;
-    const method = byId('mmethod').value, del = byId('mdel').checked, asAdmin = !!(adm && adm.checked);
+    if (stopIfNotReady(go, mwhy, vw.$('madminl'))) return;
+    const method = vw.$('mmethod').value, del = vw.$('mdel').checked, asAdmin = !!(adm && adm.checked);
     if (!confirm('Merge PR #' + d.number + ' into ' + d.baseRefName + ' (' + LABEL[method].toLowerCase() + ')' +
       (asAdmin ? ' as admin, past the branch rules' : '') + '?' +
       (warns.length ? '\n\nWarnings: ' + warns.join('; ') + '.' : '') +
@@ -120,7 +121,7 @@ export function drawPr(p) {
     ctx.mergeMethod = method;
     try { localStorage.setItem('dash-merge-method', method); } catch {}
     go.disabled = true; go.textContent = 'Merging…';
-    await prAct(p, { action: 'merge', method, deleteBranch: del, head: d.headRefOid, admin: asAdmin });
+    await prAct(p, { action: 'merge', method, deleteBranch: del, head: d.headRefOid, admin: asAdmin }, vw);
   });
   // GitHub task lists: each box writes the description back, like ticking it on github.com.
   // The boxes are numbered in the order of the description, as the server counts them.
@@ -132,37 +133,37 @@ export function drawPr(p) {
     if (secs) {
       const isOpen = (t, def) => def ? prSecIsOpen(t)
         : (Object.hasOwn(prFoldOpen, p.key + '\n' + t) && !!prFoldOpen[p.key + '\n' + t]);
-      byId('prbody').innerHTML = prBodyHtml(secs, render, isOpen) || '<p class="dim">No description.</p>';
+      vw.$('prbody').innerHTML = prBodyHtml(secs, render, isOpen) || '<p class="dim">No description.</p>';
     } else {
       const pre = render(parts.pre), dec = render(parts.dec), post = render(parts.post);
-      if (byId('prdec')) byId('prdec').innerHTML = dec;
-      byId('prbody').innerHTML = pre + post || '<p class="dim">No description.</p>';
+      if (vw.$('prdec')) vw.$('prdec').innerHTML = dec;
+      vw.$('prbody').innerHTML = pre + post || '<p class="dim">No description.</p>';
     }
   } finally { mdState.prImg = null; }
   // a section fold choice is saved per title for every PR; the event at insert time repeats the value and saves nothing
-  v.querySelectorAll('details.prsec[data-sec]').forEach((el) => el.addEventListener('toggle', () => {
+  pv.querySelectorAll('details.prsec[data-sec]').forEach((el) => el.addEventListener('toggle', () => {
     const t = el.dataset.sec;
     if (el.open !== prSecIsOpen(t)) { prSecOpen[t] = el.open; savePrSec(); }
   }));
-  v.querySelectorAll('details.prfold[data-sec]').forEach((el) => el.addEventListener('toggle', () => {
+  pv.querySelectorAll('details.prfold[data-sec]').forEach((el) => el.addEventListener('toggle', () => {
     prFoldOpen[p.key + '\n' + el.dataset.sec] = el.open;
   }));
   // a fold inside the text opens again after a repaint (new PR data from GitHub, an action, a change of the open plan)
-  const mdFolds = [...v.querySelectorAll('details.mdfold')];
+  const mdFolds = [...pv.querySelectorAll('details.mdfold')];
   foldKeys(mdFolds.map((el) => el.querySelector('summary')?.textContent || '')).forEach((k, i) => {
     const el = mdFolds[i], key = p.key + '\n' + k;
     if (prMdOpen[key]) el.open = true;
     el.addEventListener('toggle', () => { prMdOpen[key] = el.open; });
   });
   // a picture that does not load becomes a link to the original address
-  v.querySelectorAll('img.primg').forEach((img) => img.addEventListener('error', () => {
+  pv.querySelectorAll('img.primg').forEach((img) => img.addEventListener('error', () => {
     const a = document.createElement('a'), orig = img.dataset.orig || '';
     if (orig.startsWith('https://')) { a.href = orig; a.target = '_blank'; }
     a.textContent = 'Picture did not load: ' + (img.alt || orig);
     img.replaceWith(a);
   }, { once: true }));
-  v.querySelectorAll('[data-task]').forEach((el) => el.addEventListener('change', () => {
-    v.querySelectorAll('[data-task]').forEach((x) => (x.disabled = true));
-    prAct(p, { action: 'task', index: +el.dataset.task, count: count(), was: !el.checked });
+  pv.querySelectorAll('[data-task]').forEach((el) => el.addEventListener('change', () => {
+    pv.querySelectorAll('[data-task]').forEach((x) => (x.disabled = true));
+    prAct(p, { action: 'task', index: +el.dataset.task, count: count(), was: !el.checked }, vw);
   }));
 }

@@ -1,0 +1,14 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The plan view of the dashboard (the plan, Files changed, the PR tab) is now one object with its own
+  place on the page. This prepares split panes (several plans on one screen). Nothing changes on screen.
+internal: |
+  page/js/shell/view.js gives viewBind(root): { root, $, id, prDraw, sig, mono, files }. The writers of the
+  plan view (renderDetail, renderPrTab, renderLocalTab, drawBarAction, prAct, drawPr, drawFiles,
+  drawFilesView, renderWtDetail, renderUpgradeDetail, renderProjectChatDetail, renderEmptyDetail,
+  drawHdTabs, bindPrTabs) take the view as their last argument (default ctx.view), draw into v.root and
+  find their parts with v.$('<name>') (data-v); the fixed ids (#prview, #ract, #ptree, #mgo, …) are gone.
+  lastPrDraw and lastDetailSig are v.prDraw and v.sig; the Monaco editor and the Files changed width state
+  moved from module variables into v.mono and v.files. Each file list on screen is watched by the dividers.

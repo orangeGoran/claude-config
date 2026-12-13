@@ -23,16 +23,15 @@ new MutationObserver(() => document.querySelectorAll('.dwrap:not([data-obs])').f
   w.dataset.obs = '1'; splitObs.observe(w);
 })).observe(document.body, { childList: true, subtree: true });
 // The file list divider tells its position (the file list's share of the window width) to screen
-// readers. Only the file list on screen is observed: a redraw of Files changed drops the old one.
+// readers. Each file list on screen (one per view) is observed: a redraw of Files changed drops the old one.
 const treeObs = new ResizeObserver((es) => es.forEach((e) => setDividerValue(
   e.target.parentElement && e.target.parentElement.querySelector('.tsplit'), widthShare(e.target.offsetWidth))));
-let shownTree = null;
+const shownTrees = new Set();
 new MutationObserver(() => {
-  if (shownTree && !shownTree.isConnected) { treeObs.unobserve(shownTree); shownTree = null; }
-  document.querySelectorAll('#ptree:not([data-obs])').forEach((t) => {
+  for (const t of shownTrees) if (!t.isConnected) { treeObs.unobserve(t); shownTrees.delete(t); }
+  document.querySelectorAll('[data-v="ptree"]:not([data-obs])').forEach((t) => {
     t.dataset.obs = '1';
-    if (shownTree) treeObs.unobserve(shownTree);
-    shownTree = t; treeObs.observe(t);
+    shownTrees.add(t); treeObs.observe(t);
   });
 }).observe(document.body, { childList: true, subtree: true });
 /** Shows the sprint table in the wrap `w` as a full table when all its columns fit the room, else as stacked cards (.stack). */
@@ -51,8 +50,9 @@ const setDiffRatio = (r, save) => {
   document.querySelectorAll('.dwrap').forEach(layoutSplit);
   if (save) try { localStorage.setItem('dash-diff-ratio', diffRatio); } catch {}
 };
-const setTreeWidth = (px, save) => {
-  const t = byId('ptree');
+// the file list of a divider: the .tsplit sits beside its file list, in the Files changed of one view
+const treeOf = (bar) => bar && bar.parentElement && bar.parentElement.querySelector('[data-v="ptree"]');
+const setTreeWidth = (px, save, t) => {
   if (!t) return;
   t.style.width = px ? Math.round(Math.max(200, Math.min(px, window.innerWidth * 0.6))) + 'px' : '';
   treeWidth = px ? t.offsetWidth : 0;
@@ -68,11 +68,11 @@ document.addEventListener('pointerdown', (e) => {
     const w = bar.parentElement, r = w.getBoundingClientRect(), ln = w.querySelector('td.ln');
     const g = ln ? ln.offsetWidth : 46;
     setDiffRatio((ev.clientX - r.left - g) / (r.width - 2 * g));
-  } : (ev) => setTreeWidth(ev.clientX - byId('ptree').getBoundingClientRect().left);
+  } : (ev) => setTreeWidth(ev.clientX - treeOf(bar).getBoundingClientRect().left, false, treeOf(bar));
   const up = () => {
     document.removeEventListener('pointermove', move);
     document.body.classList.remove('dragging'); bar.classList.remove('on');
-    diff ? setDiffRatio(diffRatio, true) : setTreeWidth(treeWidth, true);
+    diff ? setDiffRatio(diffRatio, true) : setTreeWidth(treeWidth, true, treeOf(bar));
   };
   document.body.classList.add('dragging'); bar.classList.add('on');
   document.addEventListener('pointermove', move);
@@ -80,7 +80,7 @@ document.addEventListener('pointerdown', (e) => {
 });
 document.addEventListener('dblclick', (e) => {
   const bar = dividerOf(e.target);
-  if (bar) bar.classList.contains('dsplit') ? setDiffRatio(0.5, true) : setTreeWidth(0, true);
+  if (bar) bar.classList.contains('dsplit') ? setDiffRatio(0.5, true) : setTreeWidth(0, true, treeOf(bar));
 });
 document.addEventListener('keydown', (e) => {
   const bar = dividerOf(e.target);
@@ -88,7 +88,7 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   const d = e.key === 'ArrowLeft' ? -1 : 1;
   bar.classList.contains('dsplit') ? setDiffRatio(diffRatio + d * 0.05, true)
-    : setTreeWidth(byId('ptree').offsetWidth + d * 40, true);
+    : setTreeWidth(treeOf(bar).offsetWidth + d * 40, true, treeOf(bar));
 });
 return { get diffRatio() { return diffRatio; }, get treeWidth() { return treeWidth; }, setDiffRatio, splitObs, layoutSplit };
 }

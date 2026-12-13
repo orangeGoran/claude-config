@@ -43,7 +43,7 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /function appStatus\(\) \{/);
   // the Mac app's ⌘L uses the one focusChat() of the page (a second declaration would replace it); ⇧⌘B works as the Board button
   assert.equal((page.match(/function focusChat\(/g) || []).length, 1, 'one focusChat()');
-  assert.match(page, /function focusChat\(\) \{\s*syncChat\(find\(selected\)\);\s*if \(byId\('cin'\)\) byId\('cin'\)\.focus\(\);\s*\}/);
+  assert.match(page, /function focusChat\(\) \{\s*syncChat\(find\(selected\)\);\s*ch\?\.\$\('cin'\)\?\.focus\(\);\s*\}/);
   assert.match(page, /function toggleBoard\(\) \{ byId\('boardBtn'\)\.click\(\); \}/);
   const settings = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8');
   // ⌘, (and the ⚙ button) on an open settings form with unsaved edits keeps the form; the dirty check is the one "＋ Add project" uses
@@ -83,7 +83,7 @@ test('the page: an event message of a conductor chat gets its own colour (isEven
 test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submitKeyOf, waitForItem)', async () => {
   const page = await pageText() + '\n' + readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/palette/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const t = new Function(pageBlock(page, '// --- new session sheet ---', '// --- end new session sheet ---') +
-    '; return { sheetProjects, newKeyOf, submitKeyOf, waitForItem };')();
+    '; return { sheetProjects, newKeyOf, submitKeyOf, bgKeyOf, waitForItem };')();
   // sheetProjects: the projects of the pick (the open project first when it is in the pick), then the other projects
   const st = [{ name: 'acme-api', group: 'acme' }, { name: 'solo' }, { name: 'acme-web', group: 'acme' }];
   const has = (scope, name, projects) => !scope || scope === name || (scope.startsWith('group:') && projects.find((p) => p.name === name)?.group === scope.slice(6));
@@ -114,6 +114,13 @@ test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submit
   assert.equal(t.submitKeyOf(e({ shiftKey: true }), true), false, 'Shift+Enter is a new line');
   assert.equal(t.submitKeyOf(e({ isComposing: true }), true), false);
   assert.equal(t.submitKeyOf(e({ altKey: true }), true), false);
+  // bgKeyOf: ⌥Enter / Alt+Enter starts in the background; no other modifier, never while an input method builds a word
+  assert.equal(t.bgKeyOf(e({ altKey: true })), true);
+  assert.equal(t.bgKeyOf(e({})), false, 'a plain Enter is the normal start');
+  assert.equal(t.bgKeyOf(e({ altKey: true, shiftKey: true })), false);
+  assert.equal(t.bgKeyOf(e({ altKey: true, metaKey: true })), false);
+  assert.equal(t.bgKeyOf(e({ altKey: true, ctrlKey: true })), false);
+  assert.equal(t.bgKeyOf(e({ altKey: true, isComposing: true })), false);
   // waitForItem: one refresh is not trusted
   let n = 0;
   assert.equal(await t.waitForItem('demo/chat-1', async () => { n++; }, () => n >= 3, async () => {}), true);
@@ -134,7 +141,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /const PALETTE_ACTIONS = \[\s*\{ id: 'new', /);
   assert.match(page, /const find = [^;]*pcs\.find\(/);
   assert.match(page, /const hasChat = [^;]*p\.kind === 'chat'/);
-  assert.match(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
+  assert.match(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(p\.kind === 'chat'\) \{ v\.prDraw = null; return renderProjectChatDetail\(p, v\); \}/);
   assert.match(page, /const items = onlyChats \? pcs : \[\.\.\.pcs, \.\.\.plans, \.\.\.wts\];/);
   assert.match(page, /const rows = paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\);[\s\S]*?paletteSections\(rows, /);
   // the Chats button of the icon bar (an SVG line icon) opens the Chats side view; ⌘K "Chats: show all" still opens the palette chat list
@@ -146,8 +153,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /\{ id: 'chats', label: 'Chats: show all', run: \(\) => openSearch\('chat'\) \}/);
   // ‹ Back in the head of a project chat closes it (goHome) and keeps its tab
   const settingsPanel = readFileSync(new URL('../features/settings/panel.js', import.meta.url), 'utf8');
-  assert.match(settingsPanel, /<button type="button" id="pcBack" class="pcback" title="Close the chat\. Its tab stays in the top bar\.">‹ Back<\/button>/);
-  assert.match(settingsPanel, /byId\('pcBack'\)\.addEventListener\('click', \(\) => goHome\(\)\);/);
+  assert.match(settingsPanel, /<button type="button" data-v="pcBack" class="pcback" title="Close the chat\. Its tab stays in the top bar\.">‹ Back<\/button>/);
+  assert.match(settingsPanel, /v\.\$\('pcBack'\)\.addEventListener\('click', \(\) => goHome\(\)\);/);
   assert.match(page, /'No chats yet\. Press ＋ New in 💬 Chats, or '/);
   assert.match(page, /const acts = onlyChats \? \[\] :/);
   // every palette row starts with its kind
@@ -167,7 +174,14 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(start, /D\.close\(\); D\.innerHTML = '';/);
   assert.ok(start.indexOf('await waitForItem(key, refresh, find,') >= 0 && start.indexOf('await waitForItem(key, refresh, find,') < start.indexOf('openSession(key)'));
   // the textarea has its own key listener: the global one returns while the sheet owns the keys
-  assert.match(page, /ta\.addEventListener\('keydown', \(e\) => \{ if \(submitKeyOf\(e, IS_MAC\)\) \{ e\.preventDefault\(\); sheetStart\(pick\); \} \}\);/);
+  assert.match(page, /if \(bgKeyOf\(e\)\) \{ e\.preventDefault\(\); sheetStart\(pick, true\); \} else if \(submitKeyOf/);
+  // Start in background: the sheet closes, the list refreshes, and the page does not open the new chat
+  assert.match(page, /<input type="checkbox" id="newbg"' \+ \(bgPicked\(\) \? ' checked' : ''\) \+ '> Start in background<\/label>/, 'a checkbox, as the merge box of a PR');
+  assert.match(page, /addEventListener\('submit', \(e\) => \{ e\.preventDefault\(\); sheetStart\(pick, byId\('newbg'\)\.checked\); \}\);/);
+  assert.match(page, /else if \(submitKeyOf\(e, IS_MAC\)\) \{ e\.preventDefault\(\); sheetStart\(pick, byId\('newbg'\)\.checked\); \}/);
+  assert.match(page, /localStorage\.setItem\('dash-new-bg', e\.target\.checked \? '1' : ''\)/, 'the checkbox is remembered in this browser');
+  assert.ok(start.indexOf('if (bg) { refresh(); return; }') > start.indexOf("D.close(); D.innerHTML = '';") &&
+    start.indexOf('if (bg) { refresh(); return; }') < start.indexOf('await waitForItem('), 'a background start closes the sheet and returns before it opens the chat');
   // the sheet offers only Ask and New plan: a ready plan launches from the board or the plan view
   assert.match(page, /const NEW_CHOICES = \[\['ask', 'Ask about the project'\], \['plan', 'New plan'\]\];/);
   assert.doesNotMatch(page, /sheetLaunch|readyToLaunch/);
@@ -175,8 +189,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   const settings = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8');
   const det = settings.slice(settings.indexOf('function renderProjectChatDetail('), settings.indexOf('function upgradeStripOf('));
   // the archive itself (POST, close the tab only on an archive, refresh) is setChatArchived() of page/js/chat-archive.js
-  assert.match(det, /setChatArchived\(p, byId\('pcArch'\)\.dataset\.arch === '1', \{ post, closeSession, refresh \}\)/);
-  assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*' \+ icon\('unarchive'\) \+ 'Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*' \+ ARCHIVE_ICON \+ 'Archive chat<\/button>'\}/);
+  assert.match(det, /setChatArchived\(p, v\.\$\('pcArch'\)\.dataset\.arch === '1', \{ post, closeSession, refresh \}\)/);
+  assert.match(det, /\$\{p\.archived\s*\? '<button data-v="pcArch" data-arch="0"[^\n]*' \+ icon\('unarchive'\) \+ 'Unarchive<\/button>'\s*: '<button data-v="pcArch" data-arch="1"[^\n]*' \+ ARCHIVE_ICON \+ 'Archive chat<\/button>'\}/);
   // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
   assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
   assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);

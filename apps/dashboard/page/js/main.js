@@ -19,6 +19,7 @@ import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, mut
 import { initTopMenu } from './shell/top-menu.js';
 import { initActivityBar } from './shell/activity-bar.js';
 import { watchPageDividers } from './shell/divider-value.js';
+import { viewBind } from './shell/view.js';
 import { routerState, initRouter, applyPage, setPage, syncUrl, readUrl, linkActions } from './shell/router.js';
 // The page sections live in page/js/ as browser modules; main.js is the entry module and imports them.
 import { BT, esc } from './text.js';
@@ -151,8 +152,8 @@ function trackButtonFetches(doc, realFetch, later) {
 }
 window.fetch = trackButtonFetches(document, window.fetch.bind(window), (f) => setTimeout(f, 0));
 initCopy();
-// lastDetailSig: detailSig() of the item that renderDetail() drew last; refreshOnce() draws again only when it changed
-let lastDetailSig = '';
+// view: the plan view of the focused pane (shell/view.js); lastDetailSig and lastPrDraw read its sig and prDraw
+const view = viewBind(byId('detail'));
 const find = (key) => plans.find((p) => p.key === key) || wts.find((w) => w.key === key) || ups.find((u) => u.key === key)
   || pcs.find((c) => c.key === key);
 // the name of an item's kind on its tabs: a plan, a worktree, the chat of a bootstrap upgrade run, or a project chat
@@ -218,9 +219,6 @@ const prTab = {}, prData = {}, prDiff = {}, prFile = {}, prClosedDirs = {}, prFi
 const moreOpen = new Set(), planOpen = new Set();   // plan tab: what the user unfolded, kept across repaints
 let mergeMethod = null;
 try { mergeMethod = localStorage.getItem('dash-merge-method'); } catch {}
-// what the PR tab was last drawn from: a 5s poll with nothing new for it must not
-// throw away the open file and the scroll position
-let lastPrDraw = null;
 let prViewed = {};   // PR url -> { path: hash of its diff } — a file changed since is unviewed again
 try { prViewed = JSON.parse(localStorage.getItem('dash-pr-viewed') || '{}'); } catch {}
 let prRecheck = {};   // PR url -> { path: true }
@@ -244,12 +242,10 @@ try {
   chatModel = localStorage.getItem('dash-chat-model') || '';
 } catch {}
 let ch = null;        // the chat on screen: { p, key, items, first, total, session, st, es }
-let chatLock = null;  // the lock on that chat: { key, release }
-let chatSel = null;   // the lines that go with the next message
 const chatDraft = {}, chatImgs = {}, chatMetas = {};   // plan key -> unsent text, unsent images; project -> commands and models
 // sent messages per chat (plan key -> texts, oldest first); ArrowUp on the first line steps back through them, like a terminal.
-// chatHistList is fixed while you step: this chat's sends from the dashboard, then its messages from its log
-let chatHist = {}, chatHistAt = -1, chatHistDraft = '', chatHistList = [];
+// the step place of ArrowUp is per chat (c.hist in features/chat/panel.js)
+let chatHist = {};
 try {
   const h = JSON.parse(localStorage.getItem('dash-chat-hist') || '{}');
   chatHist = h && !Array.isArray(h) && typeof h === 'object' ? h : {};   // the old shared list cannot be split per chat: drop it
@@ -309,7 +305,7 @@ const laneSaves = initLaunchBar({ fastLaneSaves, post, renderList, renderDetail,
   startKeys, shownStartKeys, get startDrag() { return startDrag; }, set startDrag(v) { startDrag = v; }, get stripStale() { return stripStale; }, set stripStale(v) { stripStale = v; },
   get selected() { return selected; }, set selected(v) { selected = v; }, set logKey(v) { logKey = v; } });
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
-initEscapeKeys({ byId, closeGuide, paintDemo, closeLog, goHome, get drawerBack() { return drawerBackNow(); }, get selected() { return selected; } });
+initEscapeKeys({ get view() { return view; }, byId, closeGuide, paintDemo, closeLog, goHome, get drawerBack() { return drawerBackNow(); }, get selected() { return selected; } });
 initImageView(escA);
 initHome({ closeLog, applyView, renderList, renderDetail, renderBoard, set selected(v) { selected = v; } });
 initLeftMenu({
@@ -327,12 +323,12 @@ const connMsg = (m) => {
 };
 initStatePoll({ connMsg, byId, selectionLive, muteLocal, scopeValid, scopeHas, scopeFor, knownPr, byLastActive, detailTyping, drawScopeBtn, renderChatSide, drawScopeMenu, checkAlerts, revealInSide, renderList, scrollToSelected, tabsPrune, find, drawSessionTabs, paletteOpen, paletteDraw, detailSig, renderDetail, renderEmptyDetail, renderBoard, routerState, projLook, insState, insPrKey, renderInsights, openGuide, renderBar, paintSync, loadLog, renderChecklist, saveScope: () => saveScope(), saveTabs,
   get state() { return state; }, set state(v) { state = v; }, get plans() { return plans; }, set plans(v) { plans = v; }, get wts() { return wts; }, set wts(v) { wts = v; }, get ups() { return ups; }, set ups(v) { ups = v; }, get pcs() { return pcs; }, set pcs(v) { pcs = v; },
-  get projScope() { return projScope; }, set projScope(v) { projScope = v; }, get selected() { return selected; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get lastDetailSig() { return lastDetailSig; }, get logKey() { return logKey; }, get projLookKey() { return projLookKey; },
+  get projScope() { return projScope; }, set projScope(v) { projScope = v; }, get selected() { return selected; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get lastDetailSig() { return view.sig; }, get logKey() { return logKey; }, get projLookKey() { return projLookKey; },
   get firstPaint() { return firstPaint; }, set firstPaint(v) { firstPaint = v; }, get lastStateRaw() { return lastStateRaw; }, set lastStateRaw(v) { lastStateRaw = v; }, get ticking() { return ticking; }, set ticking(v) { ticking = v; } });
 // Session tabs share their state with the page.
 let sessionTabs, previewTab, tabPreviewNext, closedTabs, tabMru;
 initSessionTabs({ post, refresh, prTab, prFile, chatAnswered, starting, inLine, outOf, notStarted, projPill, esc, escA, find, scopeHas, dotClass, byId, setProjScope, revealInSide, renderList, renderDetail, scrollToSelected, renderBoard, goHome, get selected() { return selected; }, set selected(v) { selected = v; }, get projScope() { return projScope; }, get state() { return state; }, get boardOn() { return boardOn; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get tabPreviewNext() { return tabPreviewNext; }, set tabPreviewNext(v) { tabPreviewNext = v; }, get closedTabs() { return closedTabs; }, set closedTabs(v) { closedTabs = v; }, get tabMru() { return tabMru; }, set tabMru(v) { tabMru = v; } });
-initPalette({ byId, find, post, refresh, kindName, projPill, escA, openNewSession, renderDetail, prTab, goNextAsk, get selected() { return selected; }, get tabMru() { return tabMru; }, get pcs() { return pcs; }, get plans() { return plans; }, get wts() { return wts; }, set lastPrDraw(v) { lastPrDraw = v; } });
+initPalette({ byId, find, post, refresh, kindName, projPill, escA, openNewSession, renderDetail, prTab, goNextAsk, get selected() { return selected; }, get tabMru() { return tabMru; }, get pcs() { return pcs; }, get plans() { return plans; }, get wts() { return wts; }, set lastPrDraw(v) { view.prDraw = v; } });
 initKeys({ tabs: { switchSession, nextSession, closeSession, reopenSession, IS_MAC }, palette: { getTabSw, tabSwStep, tabSwEnd, paletteOpen, openSearch, closeSearch }, byId, chatDraft, chatImgs, chatGroups, chatsModel, openChatRow, openSession, chatAnswered, find, revealInSide, renderList, scrollToSelected, revealChatRow, PAGE_BOOT, get selected() { return selected; }, get projScope() { return projScope; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; } });
 let boardOn = false;
 initBoard({ byId, closeLog, renderList, renderEmptyDetail, renderDetail, outOf, STATUSES, escA, projPill, picked, queuedLabel, find, scoutAct, renderBar, renderChatSide,
@@ -343,7 +339,7 @@ initBoard({ byId, closeLog, renderList, renderEmptyDetail, renderDetail, outOf, 
 initAlerts({
   byId, esc, escA, focusChat, prTab, renderList, renderDetail, find, revealInSide, scrollToSelected, projLook, tabTitle, SERVER_RINGS, alertMuted, unseen, paintTitle, starting, outOf, markAnswered,
   get ch() { return ch; }, get selected() { return selected; }, set selected(value) { selected = value; },
-  set lastPrDraw(value) { lastPrDraw = value; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; },
+  set lastPrDraw(value) { view.prDraw = value; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; },
 });
 initRouter({ pageFromUrl, byId, loadInsights, closeLog, applyView, renderEmptyDetail, readUrl, revealInSide, drawScopeBtn,
   renderList, renderDetail, renderBoard, scrollToSelected, saveTabViews, saveScope: () => saveScope(), drawSessionTabs, openSettings, openScout, openFleet, get ckGroups() { return ckGroups; }, scopeSet, showChecklist, startTour, openGuide,
@@ -351,7 +347,7 @@ initRouter({ pageFromUrl, byId, loadInsights, closeLog, applyView, renderEmptyDe
   get prTab() { return prTab; }, get prFile() { return prFile; }, get sessionTabs() { return sessionTabs; },
   get projScope() { return projScope; }, set projScope(v) { projScope = v; },
   get scopePush() { return scopePush; }, set scopePush(v) { scopePush = v; }, get urlReplaceNext() { return urlReplaceNext; }, set urlReplaceNext(v) { urlReplaceNext = v; },
-  set lastPrDraw(v) { lastPrDraw = v; },
+  set lastPrDraw(v) { view.prDraw = v; },
   get logKey() { return logKey; }, get selected() { return selected; }, set selected(v) { selected = v; },
   get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; } });
 // a scout proposal: Confirm starts /skill-1-plan in a new chat in the repo root and opens that chat;
@@ -367,8 +363,8 @@ async function scoutAct(p, act) {
   refresh();
 }
 initLauncher({ setBack, byId, esc, post, refresh, dropLogForm, closeLog, renderDetail, get state() { return state; }, set logKey(value) { logKey = value; } });
-initWorktreeView({ byId, esc, projPill, inline, wtChips, ago, mergedLine, bindPrTabs, filesBtn, VSC_OPEN, post, addCopyRow, prTab, prData, drawBarAction, drawPr, busy, loadPr, get selected() { return selected; } });
-initSettings({ byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, filesBtn, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome, get selected() { return selected; }, get prTab() { return prTab; }, get prData() { return prData; }, set logKey(value) { logKey = value; } });
+initWorktreeView({ get view() { return view; }, byId, esc, projPill, inline, wtChips, ago, mergedLine, bindPrTabs, filesBtn, VSC_OPEN, post, addCopyRow, prTab, prData, drawBarAction, drawPr, busy, loadPr, get selected() { return selected; } });
+initSettings({ get view() { return view; }, byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, filesBtn, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome, get selected() { return selected; }, get prTab() { return prTab; }, get prData() { return prData; }, set logKey(value) { logKey = value; } });
 initScout({ byId, closeLog, setBack, scopeSet, openBoard, find, esc, escA, copyText, openFromBoard, renderList, renderDetail, post, refresh,
   get boardF() { return boardF; }, get plans() { return plans; }, get boardOn() { return boardOn; }, set selected(value) { selected = value; } });
 initFleet({ byId, closeLog, setBack, esc, escA, scopeHas, post, get projScope() { return projScope; }, get state() { return state; } });
@@ -523,17 +519,15 @@ initScopeMenu({ saveScope, find, renderList, drawSessionTabs, renderBoard, rende
 initInsightsFilters({ byId, escA, ckGroups, projLook, renderInsights, get projScope() { return projScope; }, get state() { return state; }, get plans() { return plans; } });
 initInsightsPage({ byId, escA, projLook, get projLookKey() { return projLookKey; }, get plans() { return plans; } });
 initTour({ byId, esc, setPage, syncUrl, renderList, renderDetail, IS_MAC, get nativeMenu() { return nativeMenu; }, get selected() { return selected; }, set selected(value) { selected = value; }, get plans() { return plans; } });
-initGuide({ byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour, get scopeKey() { return scopeKey; }, set scopeKey(value) { scopeKey = value; }, get checkGroup() { return checkGroup; }, set checkGroup(value) { checkGroup = value; }, get projScope() { return projScope; }, get boardOn() { return boardOn; }, get state() { return state; }, get ch() { return ch; } });
+initGuide({ get view() { return view; }, byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour, get scopeKey() { return scopeKey; }, set scopeKey(value) { scopeKey = value; }, get checkGroup() { return checkGroup; }, set checkGroup(value) { checkGroup = value; }, get projScope() { return projScope; }, get boardOn() { return boardOn; }, get state() { return state; }, get ch() { return ch; } });
 initTopMenu({ byId, post, escA, ago });
 initChatsSide({ byId, escA, selectionIn, openSession, openNewSession, showChecklist, find, post, closeSession, refresh, chatAnswered, chatUnread, markUnread, markAnswered, unreadChanged: () => renderList(), get openChatKey() { return ch && ch.key; }, get state() { return state; }, get pcs() { return pcs; }, get projScope() { return projScope; }, get selected() { return selected; }, set ckChat(v) { ckChat = v; }, set ckChatGroup(v) { ckChatGroup = v; } });
-initActivityBar({ byId, openSettings, leaveBoard, renderChatSide, get boardOn() { return boardOn; } });
+initActivityBar({ byId, openSettings, leaveBoard, renderChatSide, get boardOn() { return boardOn; }, get view() { return view; } });
 const chatOperations = {
   get EVENTS_HEAD() { return EVENTS_HEAD; },
   get chatMetaKey() { return chatMetaKey; },
   get prDiff() { return prDiff; },
   get chatSetMode() { return chatSetMode; },
-  get chatHistDraft() { return chatHistDraft; }, set chatHistDraft(v) { chatHistDraft = v; },
-  get chatHistList() { return chatHistList; }, set chatHistList(v) { chatHistList = v; },
   get find() { return find; },
   get byId() { return byId; },
   get chatAnswered() { return chatAnswered; },
@@ -590,17 +584,14 @@ const chatOperations = {
   get chatMode() { return chatMode; }, set chatMode(v) { chatMode = v; },
   get chatModel() { return chatModel; }, set chatModel(v) { chatModel = v; },
   get ch() { return ch; }, set ch(v) { ch = v; },
-  get chatLock() { return chatLock; }, set chatLock(v) { chatLock = v; },
-  get chatSel() { return chatSel; }, set chatSel(v) { chatSel = v; },
   get chatHist() { return chatHist; }, set chatHist(v) { chatHist = v; },
-  get chatHistAt() { return chatHistAt; }, set chatHistAt(v) { chatHistAt = v; },
   get state() { return state; }, set state(v) { state = v; },
   get plans() { return plans; }, set plans(v) { plans = v; },
   get wts() { return wts; }, set wts(v) { wts = v; },
   get selected() { return selected; }, set selected(v) { selected = v; },
 };
 
-const selectedLinesOperations = {
+const selectedLinesOperations = { get view() { return view; },
   get byId() { return byId; },
   get escA() { return escA; },
   get esc() { return esc; },
@@ -634,14 +625,13 @@ const selectedLinesOperations = {
   get alertUser() { return alertUser; },
   get alertBody() { return alertBody; },
   get prErr() { return prErr; },
-  get chatSel() { return chatSel; }, set chatSel(v) { chatSel = v; },
   get ch() { return ch; }, set ch(v) { ch = v; },
   get chatW() { return chatW; }, set chatW(v) { chatW = v; },
   get selected() { return selected; }, set selected(v) { selected = v; },
-  get lastPrDraw() { return lastPrDraw; }, set lastPrDraw(v) { lastPrDraw = v; },
+  get lastPrDraw() { return view.prDraw; }, set lastPrDraw(v) { view.prDraw = v; },
   get ticking() { return ticking; }, set ticking(v) { ticking = v; },
 };
-const notPushedOperations = {
+const notPushedOperations = { get view() { return view; },
   get prLocal() { return prLocal; },
   get localCmp() { return localCmp; }, set localCmp(v) { localCmp = v; },
   get localShow() { return localShow; }, set localShow(v) { localShow = v; },
@@ -655,7 +645,7 @@ const notPushedOperations = {
   get busy() { return busy; },
   get answer() { return answer; },
   get ticking() { return ticking; },
-  get lastPrDraw() { return lastPrDraw; }, set lastPrDraw(v) { lastPrDraw = v; },
+  get lastPrDraw() { return view.prDraw; }, set lastPrDraw(v) { view.prDraw = v; },
   get refresh() { return refresh; },
   get renderDetail() { return renderDetail; },
   get selected() { return selected; }, set selected(v) { selected = v; },
@@ -667,7 +657,7 @@ const notPushedOperations = {
   get prFile() { return prFile; },
   get renderList() { return renderList; },
 };
-const monacoOperations = {
+const monacoOperations = { get view() { return view; },
   get byId() { return byId; },
   get diffSplit() { return diffSplit; } , set diffSplit(v) { diffSplit = v; },
   get diffRatio() { return dividers.diffRatio; },
@@ -705,7 +695,7 @@ const monacoOperations = {
   get saveRecheck() { return saveRecheck; },
   get monoDragging() { return monoDragging; } , set monoDragging(v) { monoDragging = v; },
 };
-const prOperations = {
+const prOperations = { get view() { return view; },
   get prNotes() { return prNotes; }, get prErr() { return prErr; },
   get prMoreOpen() { return prMoreOpen; }, get prStatusOpen() { return prStatusOpen; },
   get prFoldOpen() { return prFoldOpen; }, get prMdOpen() { return prMdOpen; },
@@ -724,7 +714,7 @@ const prOperations = {
   get hasChat() { return hasChat; },
   get inline() { return inline; },
   get kindName() { return kindName; },
-  get lastPrDraw() { return lastPrDraw; } , set lastPrDraw(v) { lastPrDraw = v; },
+  get lastPrDraw() { return view.prDraw; } , set lastPrDraw(v) { view.prDraw = v; },
   get localOn() { return localOn; },
   get md() { return md; },
   get noteClamp() { return noteClamp; },
@@ -748,21 +738,21 @@ initPrView(prOperations);
 initPrTabs(prOperations);
 initPrBodySections(prOperations);
 initMergedCard(prOperations);
-initDiff({ esc, prDiff, drawFilesView, loadLocal, byId, get diffSplit() { return diffSplit; }, get diffRatio() { return dividers.diffRatio; }, get lastPrDraw() { return lastPrDraw; } });
+initDiff({ esc, prDiff, drawFilesView, loadLocal, byId, get diffSplit() { return diffSplit; }, get diffRatio() { return dividers.diffRatio; }, get view() { return view; } });
 initMonaco(monacoOperations);
 initNotPushed(notPushedOperations);
 initSelectedLines(selectedLinesOperations);
 initChatComposer(chatOperations);
 initChatPanel(chatOperations);
 initChatStream(chatOperations);
-const checklistOperations = { LEAD_SLUG, md, inline, mdState, get ckView() { return ckView; }, set ckView(v) { ckView = v; }, get ckSprintPick() { return ckSprintPick; }, set ckSprintPick(v) { ckSprintPick = v; }, get ckYouTab() { return ckYouTab; }, set ckYouTab(v) { ckYouTab = v; }, ckPillsHtml, sprintConfirmHtml, jumpCardHtml, ckJumpOff, sprintBoxHtml, sprintHistoryHtml, ledgerBody, sprintFacts, cpName, ckSpan, sprintNext, byId, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, ckGroups, get projScope() { return projScope; }, set projScope(v) { projScope = v; }, ckPick, get checkGroup() { return checkGroup; }, set checkGroup(v) { checkGroup = v; }, closeLog, get selected() { return selected; }, set selected(v) { selected = v; }, get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; }, applyView, scopeSet, renderList, markDetailProject, syncChat, drawHdTabs, drawSessionTabs, paintMergedCard, syncUrl, setPage, renderEmptyDetail, get ckBusy() { return ckBusy; }, set ckBusy(v) { ckBusy = v; }, get ckPending() { return ckPending; }, set ckPending(v) { ckPending = v; }, get ckGen() { return ckGen; }, set ckGen(v) { ckGen = v; }, get ckChatGroup() { return ckChatGroup; }, set ckChatGroup(v) { ckChatGroup = v; }, routerState, selectionIn, checklistHtml, ckFolds, ckShowView, ckShowSprint, renderDetail, bindJumpCard, bindSprintBox, ckChatTabsHtml, ckCondBarHtml, groupNameFor, saveGroups, refresh, esc, escA, projPill, ticketUrl, ckLeadState, ckOpenAttr, insMin, insTok, insUsd, ckSprintTab, copyText, post, renderChecklist, find, planIssues, keysOwned: () => keysOwnedNow(),paletteOpen, ckSearch, sprintTicketHit, ckMatchCount, sprintPeekKeys, get state() { return state; }, get ckChat() { return ckChat; }, set ckChat(v) { ckChat = v; } };
+const checklistOperations = { LEAD_SLUG, md, inline, mdState, get ckView() { return ckView; }, set ckView(v) { ckView = v; }, get ckSprintPick() { return ckSprintPick; }, set ckSprintPick(v) { ckSprintPick = v; }, get ckYouTab() { return ckYouTab; }, set ckYouTab(v) { ckYouTab = v; }, ckPillsHtml, sprintConfirmHtml, jumpCardHtml, ckJumpOff, sprintBoxHtml, sprintHistoryHtml, ledgerBody, sprintFacts, cpName, ckSpan, sprintNext, byId, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, ckGroups, get projScope() { return projScope; }, set projScope(v) { projScope = v; }, ckPick, get checkGroup() { return checkGroup; }, set checkGroup(v) { checkGroup = v; }, closeLog, get selected() { return selected; }, set selected(v) { selected = v; }, get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; }, applyView, scopeSet, renderList, markDetailProject, syncChat, drawHdTabs, drawSessionTabs, paintMergedCard, syncUrl, setPage, renderEmptyDetail, get ckBusy() { return ckBusy; }, set ckBusy(v) { ckBusy = v; }, get ckPending() { return ckPending; }, set ckPending(v) { ckPending = v; }, get ckGen() { return ckGen; }, set ckGen(v) { ckGen = v; }, get ckChatGroup() { return ckChatGroup; }, set ckChatGroup(v) { ckChatGroup = v; }, routerState, selectionIn, checklistHtml, ckFolds, ckShowView, ckShowSprint, renderDetail, bindJumpCard, bindSprintBox, ckChatTabsHtml, ckCondBarHtml, groupNameFor, saveGroups, refresh, esc, escA, projPill, ticketUrl, ckLeadState, ckOpenAttr, insMin, insTok, insUsd, ckSprintTab, copyText, post, renderChecklist, find, planIssues, keysOwned: () => keysOwnedNow(),paletteOpen, ckSearch, sprintTicketHit, ckMatchCount, sprintPeekKeys, get ch() { return ch; }, get state() { return state; }, get ckChat() { return ckChat; }, set ckChat(v) { ckChat = v; } };
 initJumpCard(checklistOperations);
 initChecklistView(checklistOperations);
 initChecklistPanel(checklistOperations);
 initSprints(checklistOperations);
 initChecklistPeek(checklistOperations);
 initSprintShare(checklistOperations);
-initPlanDetail({ applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText, get selected() { return selected; }, get lastDetailSig() { return lastDetailSig; }, set lastDetailSig(v) { lastDetailSig = v; }, get projScope() { return projScope; }, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, get state() { return state; }, get tabPreviewNext() { return tabPreviewNext; }, set tabPreviewNext(v) { tabPreviewNext = v; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get lastPrDraw() { return lastPrDraw; }, set lastPrDraw(v) { lastPrDraw = v; } });
+initPlanDetail({ get view() { return view; }, applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText, get selected() { return selected; }, get lastDetailSig() { return view.sig; }, set lastDetailSig(v) { view.sig = v; }, get projScope() { return projScope; }, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, get state() { return state; }, get tabPreviewNext() { return tabPreviewNext; }, set tabPreviewNext(v) { tabPreviewNext = v; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get lastPrDraw() { return view.prDraw; }, set lastPrDraw(v) { view.prDraw = v; } });
 readUrl(true);
 drawScopeBtn();   // the stored or linked pick shows before the first state arrives
 applyView();

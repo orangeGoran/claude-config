@@ -73,20 +73,33 @@ function fieldsAt(ref) {
 }
 
 /**
- * Gives the version decision for a merge of `parentRef` into `headRef` (Step 3a): `{ write: <v> }`, `{ write: null }`
- * (nothing to write) or `{ error }`. `why` tells the report what happened.
+ * Gives the reason to skip the changelog check and the version step, or null. A sprint branch (`sprint/**`) only
+ * takes in its parent and never ships through its own PR, and a branch with no PR has no ship step yet: for both,
+ * the check always fails (no own entry, the version equals the parent's), so it would block every merge.
  */
-function versionPlan(fields, headRef, parentRef) {
+function noGateReason(branch, pr) {
+  if (branch.startsWith('sprint/')) return 'sprint branch';
+  if (!pr) return 'no PR';
+  return null;
+}
+
+/**
+ * Gives the version decision for a merge of `parentRef` into `headRef` (Step 3a): `{ write: <v> }`, `{ write: null }`
+ * (nothing to write) or `{ error }`. `why` tells the report what happened. With `skip` (a noGateReason), it makes no
+ * version step: it keeps the side that moved.
+ */
+function versionPlan(fields, headRef, parentRef, skip = null) {
   if (fields.none) return { write: null, why: 'no version file' };
   const mb = must(git('merge-base', headRef, parentRef), 'git merge-base');
   const v = { mergeBase: versionAt(mb, fields.file), head: versionAt(headRef, fields.file), base: versionAt(parentRef, fields.file) };
-  const t = targetVersion(v);
+  const t = skip ? {} : targetVersion(v);
   const vals = `merge base ${v.mergeBase ?? 'none'}, branch ${v.head ?? 'none'}, parent ${v.base ?? 'none'}`;
   if (t.error) return { error: t.error + ' (' + vals + ')' };
   if (t.version) return { write: t.version, why: `${v.head} -> ${t.version} (the branch's ${t.kind} step on top of the parent; ${vals})` };
   // keep: the side that moved; never an invented value
   const keep = v.head === undefined || v.head === v.mergeBase ? v.base : v.head;
-  return { write: keep ?? null, keep: true, why: keep ? 'kept ' + keep + ' (' + vals + ')' : 'none on either side' };
+  const note = skip ? ', no version step: ' + skip : '';
+  return { write: keep ?? null, keep: true, why: keep ? 'kept ' + keep + ' (' + vals + note + ')' : 'none on either side' };
 }
 
 /** Writes the version into the version file and the lock fields that exist. Returns the files it changed. */
@@ -155,9 +168,11 @@ function publish({ branch, parent, pr, versionCase }) {
     if (!st.ok) stop('cannot read the PR state: ' + st.err);
     if (st.out !== 'OPEN') stop(`PR #${pr.number} is ${st.out}: no push, a push would make the deleted branch again`);
   }
-  const c = changelogCommand(parent, pr ? pr.labels : []);
+  const skip = noGateReason(branch, pr);
+  const c = skip ? null : changelogCommand(parent, pr ? pr.labels : []);
   if (c) initSubmodules();
-  if (!c) say('changelog check: not available');
+  if (skip) say('changelog check: skipped (' + skip + ')');
+  else if (!c) say('changelog check: not available');
   else {
     const r = c.shell ? run(c.shell, [], { shell: true }) : run(c.cmd, c.args);
     const res = changelogLines(r.out);
@@ -285,7 +300,7 @@ function start(argParent) {
 }
 
 function commitAndPublish({ branch, parent, pr, fields, message }) {
-  const plan = versionPlan(fields, 'HEAD', 'MERGE_HEAD');
+  const plan = versionPlan(fields, 'HEAD', 'MERGE_HEAD', noGateReason(branch, pr));
   if (plan.error) stop('version: ' + plan.error + '. Set `version` by hand, then run --finish; the merge stays open');
   const wrote = writeVersion(fields, plan);
   say('version: ' + plan.why + (wrote.length ? ' (wrote ' + wrote.join(', ') + ')' : ''));

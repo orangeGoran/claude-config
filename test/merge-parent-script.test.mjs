@@ -61,7 +61,7 @@ function setup({ pr = null, versionFile = "'package.json'" } = {}) {
 const pkg = (v) => `{\n  "name": "demo",\n  "version": "${v}"\n}\n`;
 
 test('a clean merge with a version step is committed and pushed with the next version', () => {
-  const t = setup();
+  const t = setup({ pr: { state: 'OPEN', base: 'main' } });
   try {
     t.put('package.json', pkg('1.5.0'));
     t.put('b.txt', 'branch file\n');
@@ -168,7 +168,7 @@ test('already up to date: nothing to merge, the unpushed branch commits are push
 });
 
 test('a version-only conflict is solved by the version rule, with no agent', () => {
-  const t = setup();
+  const t = setup({ pr: { state: 'OPEN', base: 'main' } });
   try {
     t.put('package.json', pkg('1.4.1'));
     t.sh(t.work, 'commit', '--quiet', '-am', 'fix: branch');
@@ -181,7 +181,7 @@ test('a version-only conflict is solved by the version rule, with no agent', () 
 });
 
 test('a changelog x line that is not a version or missing-entry line stops the push', () => {
-  const t = setup();
+  const t = setup({ pr: { state: 'OPEN', base: 'main' } });
   try {
     t.put('.claude/scripts/changelog-validate.mjs', "const VERSION_FILE = 'package.json';\nconsole.log('Changelog check: FAIL\\n  x changelog.d/a.yaml does not parse');\n");
     t.sh(t.work, 'commit', '--quiet', '-am', 'broken entry');
@@ -195,7 +195,7 @@ test('a changelog x line that is not a version or missing-entry line stops the p
 });
 
 test('a new worktree with a submodule that is not checked out: the script checks it out, then the changelog check runs', () => {
-  const t = setup();
+  const t = setup({ pr: { state: 'OPEN', base: 'main' } });
   try {
     const sub = path.join(t.dir, 'sub');
     t.sh(t.dir, 'init', '--quiet', '-b', 'main', sub);
@@ -219,5 +219,44 @@ test('a new worktree with a submodule that is not checked out: the script checks
     assert.match(r.out, /changelog check \(.*\): PASS/);
     assert.match(r.out, /RESULT: pushed/);
     assert.doesNotMatch(t.sh(wt, 'submodule', 'status'), /^-/, 'the submodule is checked out');
+  } finally { t.done(); }
+});
+
+test('a sprint branch with no PR and no changelog entry: no changelog check, no version step, the merge is pushed', () => {
+  const t = setup();
+  try {
+    // the changelog check of the repo fails on a sprint branch: no own entry, the version equals the parent's
+    t.put('.claude/scripts/changelog-validate.mjs', "const VERSION_FILE = 'package.json';\n"
+      + "console.log('Changelog check: FAIL\\n  x the branch adds no file under changelog.d/\\n  x version 1.5.0 is not greater than 1.5.0');\n");
+    t.sh(t.work, 'commit', '--quiet', '-am', 'chore: failing gate');
+    t.sh(t.work, 'push', '--quiet', 'origin', 'auto/demo:main');
+    t.sh(t.work, 'checkout', '--quiet', '-b', 'sprint/demo-2');
+    t.sh(t.work, 'push', '--quiet', '-u', 'origin', 'sprint/demo-2');
+    t.onMain('package.json', pkg('1.5.0'), 'chore: release 1.5.0');
+    t.onMain('a.txt', 'changed on main\n');
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /changelog check: skipped \(sprint branch\)/);
+    assert.doesNotMatch(r.out, /is not greater than/, 'the changelog check did not run');
+    assert.match(r.out, /version: kept 1\.5\.0 .*no version step: sprint branch/);
+    assert.match(r.out, /RESULT: pushed/);
+    assert.equal(JSON.parse(readFileSync(path.join(t.work, 'package.json'), 'utf8')).version, '1.5.0', 'the parent\'s version, no step');
+    assert.equal(t.sh(t.work, 'rev-parse', 'HEAD'), t.sh(t.work, 'rev-parse', 'origin/sprint/demo-2'), 'the merge is on origin');
+    assert.equal(t.sh(t.work, 'rev-list', '--parents', '-n1', 'HEAD').split(' ').length, 3, 'a merge commit');
+  } finally { t.done(); }
+});
+
+test('a branch with no PR: no changelog check, no version step', () => {
+  const t = setup();
+  try {
+    t.put('.claude/scripts/changelog-validate.mjs', "const VERSION_FILE = 'package.json';\nconsole.log('Changelog check: FAIL\\n  x other');\n");
+    t.put('package.json', pkg('1.5.0'));
+    t.sh(t.work, 'commit', '--quiet', '-am', 'feat: branch');
+    t.onMain('package.json', pkg('1.5.0'));
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /changelog check: skipped \(no PR\)/);
+    assert.match(r.out, /RESULT: pushed/);
+    assert.equal(JSON.parse(readFileSync(path.join(t.work, 'package.json'), 'utf8')).version, '1.5.0');
   } finally { t.done(); }
 });
