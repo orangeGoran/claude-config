@@ -6,13 +6,13 @@ import { initEscapeKeys, initKeys, nativeMenu, keysOwnedNow, goNextAsk } from '.
 import { initLanes, lanesAllBusy, openSuggest, openSuggestAll } from './drawers/lanes.js';
 import { initStickyNote, noteClamp } from './shell/sticky-note.js';
 
-import { initBoard, boardF, applyView, openBoard, leaveBoard, openFromBoard, renderBoard } from './ship/board.js';
+import { initBoard, boardF, applyView, openBoard, leaveBoard, openFromBoard, renderBoard, drawPlansBtn } from './ship/board.js';
 import { initHome, goHome } from './shell/home.js';
 import { redrawMermaid } from "./mermaid.js";
 import { initFaviconRing, unseen, setMood, setSelTitle, paintTitle } from './shell/favicon-ring.js';
 import { initPrTabs, openRunLink, prStateWord, prNumChip, prChip, saveViewed, localOnly, marksKey, isViewed, saveRecheck, isRecheck, marksText, prTabs, drawHdTabs, bindPrTabs, PR_CHIP } from './pr/tabs.js';
 import { initPlans, renderList, modeLabel, ago, visibleWts, wtChips } from './ship/plans.js';
-import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, markAnswered, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches } from './ship/plan-rows.js';
+import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, chatUnread, markAnswered, markUnread, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches } from './ship/plan-rows.js';
 import { initAlerts, alertBody, alertUser, checkAlerts } from './alerts/alerts.js';
 import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './shell/scope.js';
 import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './shell/scope-menu.js';
@@ -415,6 +415,7 @@ byId('boardBtn').addEventListener('click', () => boardOn ? leaveBoard() : openBo
 byId('bpClose').addEventListener('click', () => goHome());
 byId('boardExit').addEventListener('click', () => leaveBoard());
 initPlans({
+  drawPlansBtn,
   get ROW0() { return ROW0; },
   get STATUSES() { return STATUSES; },
   get VSCODE_SVG() { return VSCODE_SVG; },
@@ -520,7 +521,7 @@ initInsightsPage({ byId, escA, projLook, get projLookKey() { return projLookKey;
 initTour({ byId, esc, setPage, syncUrl, renderList, renderDetail, IS_MAC, get nativeMenu() { return nativeMenu; }, get selected() { return selected; }, set selected(value) { selected = value; }, get plans() { return plans; } });
 initGuide({ byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour, get scopeKey() { return scopeKey; }, set scopeKey(value) { scopeKey = value; }, get checkGroup() { return checkGroup; }, set checkGroup(value) { checkGroup = value; }, get projScope() { return projScope; }, get boardOn() { return boardOn; }, get state() { return state; }, get ch() { return ch; } });
 initTopMenu({ byId, post, escA, ago });
-initChatsSide({ byId, escA, selectionIn, openSession, openNewSession, showChecklist, chatAnswered, get state() { return state; }, get pcs() { return pcs; }, get projScope() { return projScope; }, get selected() { return selected; }, set ckChat(v) { ckChat = v; }, set ckChatGroup(v) { ckChatGroup = v; } });
+initChatsSide({ byId, escA, selectionIn, openSession, openNewSession, showChecklist, chatAnswered, chatUnread, markUnread, unreadChanged: () => renderList(), get state() { return state; }, get pcs() { return pcs; }, get projScope() { return projScope; }, get selected() { return selected; }, set ckChat(v) { ckChat = v; }, set ckChatGroup(v) { ckChatGroup = v; } });
 initActivityBar({ byId, openSettings, leaveBoard, renderChatSide, get boardOn() { return boardOn; } });
 const chatOperations = {
   get EVENTS_HEAD() { return EVENTS_HEAD; },

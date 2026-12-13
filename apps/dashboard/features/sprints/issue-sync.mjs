@@ -9,6 +9,7 @@ import {
   findMarked, searchDone, prsKnown, questionsKnown, spliceBlock, sprintIssueTitle, sprintIssueBody, blockHash,
 } from './sprint-issue.mjs';
 import { sprintView } from './sprints.mjs';
+import { reviewSection } from './po-review.mjs';
 import { planRows, repoOf } from '../../core/groups.mjs';
 import { redact } from '../../core/watch.mjs';
 
@@ -24,13 +25,15 @@ const SEARCH_WAIT_MS = 10 * 60000;
 /**
  * Makes the sprint issue part of the sprints area from the server context `ctx` (SPRINTS_NEEDS of ./routes.mjs).
  * `dir(group)` gives the group folder; `savedOf(group)` the checkpoint state (loadSprintState()); `marksOf(group)` the
- * done-by-hand marks (loadSprintDone()); `timesOf(group)` the Map of the sprint event times (sprintTimes()).
+ * done-by-hand marks (loadSprintDone()); `timesOf(group)` the Map of the sprint event times (sprintTimes());
+ * `recordsOf(group, name)` the PO review handoff records of a sprint (./po-review-sync.mjs; default: none), which give
+ * the "Ready for PO review" section of the body.
  * Gives `{ loadIssues, saveIssues, issueOf, anyOpen, keepState, sync }`. `list` is always the loadSprints() result of
  * the group (`[{ name, sprint }]`).
  * Example: an active sprint `lang-demo` of group `acme` with no record → sync() creates the issue in the repo of the
  * first ticket and saves `{ "lang-demo": { repo, number, url, hash, closed: false, gone: false, error: null, at } }`.
  */
-export function sprintIssueSync(ctx, { dir, savedOf, marksOf, timesOf }) {
+export function sprintIssueSync(ctx, { dir, savedOf, marksOf, timesOf, recordsOf = () => [] }) {
   /** Gives the path of the record file of `group`. */
   const issueFile = (group) => path.join(dir(group), 'sprint-issue.json');
   /** The groups whose broken record file was logged (one log line until the file is good again). */
@@ -151,9 +154,12 @@ export function sprintIssueSync(ctx, { dir, savedOf, marksOf, timesOf }) {
       const mine = new Set(view.tickets.flatMap((t) => (t.plans || []).map((p) => p.project + '/' + p.slug)));
       const rec0 = recs[name] && typeof recs[name] === 'object' ? recs[name] : null;
       const d2 = issueRepo(s.sprint, reg);
+      const myQs = qs.items.filter((q) => mine.has(q.project + '/' + q.plan));
+      // all questions of the group: a handoff plan can name the sprint with no ticket of it; reviewSection() picks per plan
+      const reviewText = reviewSection(recordsOf(group, name), qs.items);
       /** Gives the block; a ticket with no repo and no project links into the repo `fallback`. */
-      const render = (fallback) => sprintIssueBody(view, qs.items.filter((q) => mine.has(q.project + '/' + q.plan)),
-        { group, name, status, full: qs.full, ticketsMax: ctx.QUESTION_TICKETS_MAX, repo: fallback, shipyardUrl: 'http://127.0.0.1:' + ctx.PORT + '/?checklist=' + encodeURIComponent(group), ticketUrl: (t) => {
+      const render = (fallback) => sprintIssueBody(view, myQs,
+        { group, name, status, full: qs.full, reviewText, ticketsMax: ctx.QUESTION_TICKETS_MAX, repo: fallback, shipyardUrl: 'http://127.0.0.1:' + ctx.PORT + '/?checklist=' + encodeURIComponent(group), ticketUrl: (t) => {
           const repo = t.repo || ((t.projects || []).length ? repoOfProject(t.projects[0]) : null) || fallback;
           return repo ? 'https://github.com/' + repo + '/issues/' + t.number : null;
         } });

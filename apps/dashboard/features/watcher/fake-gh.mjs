@@ -25,6 +25,10 @@
 //   fail-recent    the recent issues read (`issues?state=all…`) fails with the file's text
 //   pages-full     each page of the recent issues read is a full page of 100 unmarked rows
 //   gone-<n>       the body read of issue n fails with `HTTP 404: Not Found`
+// the PO review handoff (features/sprints/po-review-sync.mjs):
+//   pr-<n>.json    also { author, state, head, requested }, the exact PR_READ_JQ output (the fake runs no jq)
+//   fail-review-<n>  the review request (`-X POST repos/<o>/<r>/pulls/<n>/requested_reviewers`) fails with the file's text;
+//                  else the fake adds the `reviewers` of the input to `requested` in pr-<n>.json and prints {}
 export const FAKE_GH = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2);
@@ -35,7 +39,16 @@ const f = (n) => path.join(dir, n);
 const read = (n, d) => fs.existsSync(f(n)) ? fs.readFileSync(f(n), 'utf8') : d;
 const fail = (n) => { process.stderr.write(read(n, 'failed') + '\\n'); process.exit(1); };
 const stdin = () => { try { return JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { return {}; } };
-if (a[0] === 'api' && /\\/pulls$/.test(a[1]) && a.includes('POST')) {
+if (a[0] === 'api' && a[1] === '-X' && a[2] === 'POST' && /^repos\\/[^/]+\\/[^/]+\\/pulls\\/\\d+\\/requested_reviewers$/.test(a[3])) {
+  const n = a[3].match(/pulls\\/(\\d+)\\//)[1];
+  if (fs.existsSync(f('fail-review-' + n))) fail('fail-review-' + n);
+  const inp = stdin();
+  const pr = JSON.parse(read('pr-' + n + '.json', '{}'));
+  const have = Array.isArray(pr.requested) ? pr.requested : [];
+  pr.requested = [...have, ...(inp.reviewers || []).filter((l) => !have.includes(l))];
+  fs.writeFileSync(f('pr-' + n + '.json'), JSON.stringify(pr));
+  process.stdout.write('{}');
+} else if (a[0] === 'api' && /\\/pulls$/.test(a[1]) && a.includes('POST')) {
   if (fs.existsSync(f('fail-create'))) fail('fail-create');
   process.stdout.write(read('created.json', '{"number":90,"url":"https://example.test/pr/90"}'));
 } else if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {

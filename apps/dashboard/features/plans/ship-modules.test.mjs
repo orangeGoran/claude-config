@@ -6,6 +6,7 @@ import * as tree from './plan-tree.js';
 import * as rows from '../../page/js/ship/plan-rows.js';
 import * as plans from '../../page/js/ship/plans.js';
 import * as menu from './left-menu.js';
+import * as board from '../../page/js/ship/board.js';
 
 const parent = { key: 'example-app/parent', slug: 'parent', kids: { done: 1, total: 2 } };
 const first = { key: 'example-app/a', slug: 'a', parent: 'parent', live: true };
@@ -121,4 +122,54 @@ test('saveCollapsed serializes the current set to localStorage', () => {
     if (previous === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = previous;
   }
+});
+
+test('markAnswered counts each unread answer; markUnread marks by hand; both save the marks', () => {
+  const previous = globalThis.localStorage;
+  const store = {};
+  globalThis.localStorage = { setItem: (key, value) => { store[key] = value; } };
+  try {
+    const k = 'demo/chat-unread-test';
+    rows.markAnswered(k, true); rows.markAnswered(k, true);
+    assert.deepEqual([rows.chatAnswered.has(k), rows.chatUnread.get(k)], [true, 2], 'two answers: count 2');
+    assert.equal(JSON.parse(store['dash-chat-unread'])[k], 2);
+    rows.markUnread(k, true);
+    assert.equal(rows.chatUnread.get(k), 2, 'marking an unread chat unread keeps its count');
+    rows.markAnswered(k, false);
+    assert.deepEqual([rows.chatAnswered.has(k), rows.chatUnread.has(k)], [false, false], 'read: no mark, no count');
+    assert.ok(!JSON.parse(store['dash-chat-answered']).includes(k));
+    rows.markUnread(k, true);
+    assert.deepEqual([rows.chatAnswered.has(k), rows.chatUnread.get(k)], [true, 1], 'marked unread by hand: count 1');
+    rows.markUnread(k, false);
+    assert.equal(rows.chatAnswered.has(k), false);
+  } finally {
+    if (previous === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = previous;
+  }
+});
+
+test('plansWaiting and drawPlansBtn: the plans of the pick in Needs you; red when a chat asks', () => {
+  const els = { plansN: { textContent: '', className: '', hidden: true }, actPlans: { title: '' } };
+  const ctx = { byId: (id) => els[id], outOf: (p) => p.out || '', projScope: '', state: [{ name: 'acme' }, { name: 'solo' }], plans: [] };
+  board.initBoard(ctx);
+  ctx.plans = [
+    { key: 'acme/a', project: 'acme', out: 'needs-you' },
+    { key: 'acme/b', project: 'acme', chatWaits: 1 },
+    { key: 'acme/c', project: 'acme', live: true, chatWaits: 1 },
+    { key: 'acme/d', project: 'acme', out: 'needs-you', archived: true },
+    { key: 'acme/e', project: 'acme', out: 'needs-you', pr: { state: 'MERGED' } },
+    { key: 'solo/f', project: 'solo', out: 'needs-you' },
+  ];
+  assert.deepEqual(board.plansWaiting(ctx.plans, '', ctx.state), { needs: 3, asks: 1 }, 'a, b, f; a running, archived or merged plan does not wait');
+  assert.deepEqual(board.plansWaiting(ctx.plans, 'solo', ctx.state), { needs: 1, asks: 0 }, 'the project pick');
+  board.drawPlansBtn();
+  assert.deepEqual([els.plansN.textContent, els.plansN.className, els.plansN.hidden], ['3', 'chip bad', false]);
+  assert.match(els.actPlans.title, /^Plans: 3 wait for you \(1 ask for a permission\) · /);
+  ctx.projScope = 'solo';
+  board.drawPlansBtn();
+  assert.deepEqual([els.plansN.textContent, els.plansN.className], ['1', 'chip unread']);
+  ctx.plans = [];
+  board.drawPlansBtn();
+  assert.equal(els.plansN.hidden, true, 'nothing waits: no badge');
+  assert.match(els.actPlans.title, /^Plans · show or hide/);
 });

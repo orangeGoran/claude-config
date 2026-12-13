@@ -29,11 +29,30 @@ export const dotClass = (p) => p.live ? 'live'
 
 // chats whose agent answered while you looked elsewhere; the mark stays until you open that chat
 export const chatAnswered = new Set();
+// the number of answers of each chat in chatAnswered that you did not read yet (a chat marked unread by hand counts 1)
+export const chatUnread = new Map();
 try { for (const k of JSON.parse(localStorage.getItem('dash-chat-answered') || '[]')) chatAnswered.add(k); } catch {}
+try { for (const [k, n] of Object.entries(JSON.parse(localStorage.getItem('dash-chat-unread') || '{}'))) if (chatAnswered.has(k)) chatUnread.set(k, Math.max(1, +n || 1)); } catch {}
+for (const k of chatAnswered) if (!chatUnread.has(k)) chatUnread.set(k, 1);
+/** Saves chatAnswered and chatUnread in the browser. */
+function saveUnread() {
+  try {
+    localStorage.setItem('dash-chat-answered', JSON.stringify([...chatAnswered]));
+    localStorage.setItem('dash-chat-unread', JSON.stringify(Object.fromEntries(chatUnread)));
+  } catch {}
+}
+/** Marks one new answer of chat key (on true: the unread count goes up by 1), or marks the chat read (on false). */
 export function markAnswered(key, on) {
-  if (chatAnswered.has(key) === on) return;
-  on ? chatAnswered.add(key) : chatAnswered.delete(key);
-  try { localStorage.setItem('dash-chat-answered', JSON.stringify([...chatAnswered])); } catch {}
+  if (!on && !chatAnswered.has(key)) return;
+  if (on) { chatAnswered.add(key); chatUnread.set(key, (chatUnread.get(key) || 0) + 1); }
+  else { chatAnswered.delete(key); chatUnread.delete(key); }
+  saveUnread();
+}
+/** Marks chat key unread by hand (on true: count 1 when it has none) or read (on false). Gives nothing. */
+export function markUnread(key, on) {
+  if (on && chatAnswered.has(key)) return;
+  if (on) { chatAnswered.add(key); chatUnread.set(key, 1); saveUnread(); }
+  else markAnswered(key, false);
 }
 // what the plan's chat is doing, for the sidebar rows: asking beats working beats answered
 export const chatChip = (p) => p.chatWaits ? '<span class="chip bad" title="The agent waits for your permission">🔐 asks you</span>'

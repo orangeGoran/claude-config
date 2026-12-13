@@ -32,7 +32,7 @@ const row = (n, body = 'unmarked', association = 'OWNER') => ({ number: n, url: 
  * (search, post, get, patch); each gets `(args, input, ctx)` and gives `{ ok, out }` or `{ ok: false, output }`.
  */
 const setup = ({ projects = [api], answers = {}, prLists, reads = [], questionLists = {}, questions = { items: [], full: false },
-  times = new Map(), saved = {}, max = 20 } = {}) => {
+  times = new Map(), saved = {}, max = 20, recordsOf } = {}) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'issue-sync-'));
   dirs.push(dir);
   const calls = [];
@@ -63,7 +63,7 @@ const setup = ({ projects = [api], answers = {}, prLists, reads = [], questionLi
       return (answers[k] || defaults[k])(args, input, ctx);
     },
   };
-  const sync = sprintIssueSync(ctx, { dir: () => dir, savedOf: () => saved, marksOf: () => ({}), timesOf: () => times });
+  const sync = sprintIssueSync(ctx, { dir: () => dir, savedOf: () => saved, marksOf: () => ({}), timesOf: () => times, ...(recordsOf ? { recordsOf } : {}) });
   const file = path.join(dir, 'sprint-issue.json');
   const recs = () => JSON.parse(readFileSync(file, 'utf8'));
   const write = (data) => writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data));
@@ -113,6 +113,24 @@ test('a broken record file stops the sync; a missing file gives a create', async
   assert.equal(r.error, null);
   assert.equal(r.creating, undefined);
   assert.deepEqual(b.sync.issueOf(G, 's1', 'active'), { repo: 'example/acme-api', number: 5, url: 'https://github.com/example/acme-api/issues/5', closed: false, error: null });
+});
+
+test('recordsOf: a requested PO review shows in the created body; no recordsOf option gives no section', async () => {
+  const asked = [];
+  const rec = { pull: 'example/acme-api#7', sprint: 's1', repo: 'example/acme-api', number: 7, url: 'https://github.com/example/acme-api/pull/7',
+    title: 'Language demo', project: 'acme-api', plan: 'p41', requested: ['ana-po'], unconfirmed: [], error: null };
+  // the plan p41 is under no ticket of the sprint (its Sprint line names it): its question still shows in its review line
+  const q = { project: 'acme-api', plan: 'p41', n: 1, state: 'open', answer: null, url: 'https://example.test/c1', text: 'q one' };
+  const a = setup({ questions: { items: [q], full: false }, recordsOf: (g, n) => { asked.push([g, n]); return n === 's1' ? [rec] : []; } });
+  await a.sync.sync(G, {}, [sprintOf('s1', 'active')]);
+  const body = a.of('post')[0].input.body;
+  assert.match(body, /### Ready for PO review/);
+  assert.match(body, /\[#7 Language demo\]\(https:\/\/github.com\/example\/acme-api\/pull\/7\): review requested from ana-po\. The decision sheet is in the PR body\. PO questions: \[q1\]\(https:\/\/example\.test\/c1\) open\./);
+  assert.deepEqual(asked[0], [G, 's1']);
+
+  const b = setup();
+  await b.sync.sync(G, {}, [sprintOf('s1', 'active')]);
+  assert.doesNotMatch(b.of('post')[0].input.body, /Ready for PO review/);
 });
 
 test('an incomplete search makes no create, and the next sync waits', async () => {
