@@ -7,6 +7,9 @@ export const ENGINE_STEPS = ['implement', 'test', 'code-review', 'test-review'];
 /** The stored values of a switch (the contract of engines.json and of the AUTO_PIPELINE_ENGINE_* env values). */
 export const ENGINE_VALUES = ['claude', 'codex'];
 
+/** The pick of a sprint step that removes the step from the sprint, so the step uses the ⚙ setting (engines.json). */
+export const ENGINE_GLOBAL = 'global';
+
 /** The launcher env name of each step. */
 export const ENGINE_ENV = {
   implement: 'AUTO_PIPELINE_ENGINE_IMPLEMENT',
@@ -76,20 +79,52 @@ export function codexNear(usage, now = Date.now(), limitPct = usage?.limitPct ??
 }
 
 /**
+ * Gives the steps that a sprint names: only the keys of ENGINE_STEPS with a value of ENGINE_VALUES.
+ * Example: `{ test: 'codex', deploy: 'codex', implement: 'gpt' }` → `{ test: 'codex' }`.
+ */
+function sprintSteps(sprint) {
+  const src = sprint && typeof sprint === 'object' && sprint.engines && typeof sprint.engines === 'object' && !Array.isArray(sprint.engines) ? sprint.engines : {};
+  const out = {};
+  for (const step of ENGINE_STEPS) if (ENGINE_VALUES.includes(src[step])) out[step] = src[step];
+  return out;
+}
+
+/**
  * Gives the launcher env values of the engines: `{ AUTO_PIPELINE_ENGINE_IMPLEMENT, AUTO_PIPELINE_ENGINE_TEST,
  * AUTO_PIPELINE_ENGINE_CODE_REVIEW, AUTO_PIPELINE_ENGINE_TEST_REVIEW, AUTO_PIPELINE_ENGINE_NOTE }`.
- * Each step comes from `cleanEngines(engines)`. When `codexNear(usage, now)` is not null (the limit is `usage.limitPct`,
- * else CODEX_NEAR_PCT), each `codex` step becomes `claude`,
- * and the note is `codex near its limit: <window>` when a step changed; else the note is `''`.
+ * Each step comes from `cleanEngines(engines)`. When `sprint` (`{ name, engines }` or null) has a name and names at least one
+ * known step, its steps replace the global ones (the other steps keep the global value). Then, when `codexNear(usage, now)` is not
+ * null (the limit is `usage.limitPct`, else CODEX_NEAR_PCT), each `codex` step becomes `claude`. The note joins `sprint <name>`
+ * (when the sprint named a step) and `codex near its limit: <window>` (when a step changed) with `; `; else the note is `''`.
  * Example: `{ 'test-review': 'codex' }` with `seven_day` at 93 % → all four `claude`, note `'codex near its limit: seven_day 93%'`.
+ * Example: global all `claude`, sprint `{ name: 'lang-demo', engines: { test: 'codex' } }` → test `codex`, note `'sprint lang-demo'`.
  */
-export function engineEnv(engines, usage, now = Date.now()) {
+export function engineEnv(engines, usage, now = Date.now(), sprint = null) {
   const e = cleanEngines(engines);
+  const own = sprintSteps(sprint);
+  const named = !!(sprint && typeof sprint.name === 'string' && sprint.name && Object.keys(own).length);
+  if (named) Object.assign(e, own);
   const near = codexNear(usage, now);
   let changed = false;
   if (near) for (const step of ENGINE_STEPS) if (e[step] === 'codex') { e[step] = 'claude'; changed = true; }
   const env = {};
   for (const step of ENGINE_STEPS) env[ENGINE_ENV[step]] = e[step];
-  env.AUTO_PIPELINE_ENGINE_NOTE = changed ? `codex near its limit: ${near}` : '';
+  const note = [];
+  if (named) note.push(`sprint ${sprint.name}`);
+  if (changed) note.push(`codex near its limit: ${near}`);
+  env.AUTO_PIPELINE_ENGINE_NOTE = note.join('; ');
   return env;
+}
+
+/**
+ * Gives the dropdown data of the sprint engine row: one item per step of ENGINE_STEPS, in that order, each
+ * `{ step, label, options: [{ value: 'global', label: 'global' }, { value: 'claude', label }, { value: 'codex', label }] }`.
+ * Example: the first item is `{ step: 'implement', label: 'implement', options: [global, 'Claude (today)', 'Codex'] }`.
+ */
+export function engineChoices() {
+  return ENGINE_STEPS.map((step) => ({
+    step,
+    label: ENGINE_LABELS[step],
+    options: [{ value: ENGINE_GLOBAL, label: ENGINE_GLOBAL }, ...ENGINE_VALUES.map((value) => ({ value, label: ENGINE_VALUE_LABELS[step][value] }))],
+  }));
 }
