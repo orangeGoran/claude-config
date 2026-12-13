@@ -36,7 +36,8 @@ test('PO questions: the watcher reads the ticket comments, the first read is a b
     setComments('pq-web', 31, [q, a]);
     const ev = await settle(async () => { const e = await poEvents('pq-web'); return e.length && e; }, 'the po-answer event');
     assert.deepEqual({ ...ev[0], at: undefined }, { at: undefined, project: 'pq-web', type: 'po-answer', slug: 's1', id: 's1-q1',
-      ticket: 'example/pq-web#31', n: 1, choice: 'B', shipped: 'A', by: 'ana-po', url: a.url, kind: 'check-after-push' });
+      ticket: 'example/pq-web#31', n: 1, choice: 'B', shipped: 'A', by: 'ana-po', url: a.url, kind: 'check-after-push',
+      text: 'Default sort of the new list.', question: q.url });
     await settle(() => poNotes('pq-web', 31).length === 1, 'the notification');
     const note = poNotes('pq-web', 31)[0];
     // the click opens the PO's answer on GitHub, not the dashboard
@@ -183,9 +184,9 @@ test('PO questions: archived plans count while their PR is open or merged in the
   const root = pqRepo('pq-arch', {}, { a1: ticketPlan(['- **Tickets**: #32']), a2: ticketPlan(['- **Tickets**: #33']) });
   setPrs('pq-arch', [prRow(5, 'MERGED', { headRefName: 'auto/a1', mergedAt: ago(3 * day) }),
     prRow(6, 'MERGED', { headRefName: 'auto/a2', mergedAt: ago(20 * day) })]);
-  // the question text has a link: the notification shows the text without it
+  // the question text has a link and a made-up key outside the link: the event and the notification show neither
   const q0 = poComment('a1-q1', 'a1', 32);
-  const q = { ...q0, body: q0.body.replace('Default sort of the new list.', 'Default sort, see https://example.test/spec?token=x of the list.') };
+  const q = { ...q0, body: q0.body.replace('Default sort of the new list.', 'Default sort, see https://example.test/spec?token=x of the list sk-test-0000.') };
   setComments('pq-arch', 32, [q]);
   setComments('pq-arch', 33, [poComment('a2-q1', 'a2', 33)]);
   try {
@@ -194,10 +195,13 @@ test('PO questions: archived plans count while their PR is open or merged in the
     setComments('pq-arch', 32, [q, poReply(32, '1B')]);
     await settle(async () => (await poEvents('pq-arch')).length === 1, 'the event of the archived plan');
     assert.equal((await poEvents('pq-arch'))[0].slug, 'a1');
+    // the event text is cleaned too: no link and no key reach the conductor queue (redact())
+    assert.equal((await poEvents('pq-arch'))[0].text, 'Default sort, see of the list [redacted].');
     await settle(() => poNotes('pq-arch', 32).length === 1, 'the notification of #32');
     const note = poNotes('pq-arch', 32)[0];
-    assert.ok(note.includes('-subtitle Default sort, see of the list. -message'), note);
+    assert.ok(note.includes('-subtitle Default sort, see of the list [redacted]. -message'), note);
     assert.ok(!note.includes('example.test/spec') && !note.includes('token=x'), 'no link in the notification: ' + note);
+    assert.ok(!note.includes('sk-test-0000'), 'no key in the notification: ' + note);
     assert.equal(commentCalls('pq-arch', 33), 0, 'a PR merged 20 days ago: not read');
     assert.ok(!watchJson('pq-arch').questions.tickets.includes('example/pq-arch#33'));
   } finally { unregister(['pq-arch']); }
@@ -337,7 +341,8 @@ test('PO sub-issues: the first read is a baseline, an answer gives one event, an
     setSubs('pq-sub', 31, [{ ...s, comments: 1, updatedAt: cAt(), state: 'closed' }]);
     const ev = await settle(async () => { const e = await poEvents('pq-sub'); return e.length && e; }, 'the po-answer event');
     assert.deepEqual({ ...ev[0], at: undefined }, { at: undefined, project: 'pq-sub', type: 'po-answer', slug: 's1', id: 's1-q1',
-      ticket: 'example/pq-sub#31', n: 1, choice: 'B', shipped: 'A', by: 'ana-po', url: a.url, kind: 'check-after-push' });
+      ticket: 'example/pq-sub#31', n: 1, choice: 'B', shipped: 'A', by: 'ana-po', url: a.url, kind: 'check-after-push',
+      text: 'Default sort of the new list.', question: s.url });
     await settle(() => poNotes('pq-sub', 31).length === 1, 'the notification');
     assert.ok(poNotes('pq-sub', 31)[0].includes(a.url));
     const led = await ledgerItem('pq-sub-group', 's1-q1');

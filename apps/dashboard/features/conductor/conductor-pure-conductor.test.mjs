@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
+import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
 
 test('conductor.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('./conductor.mjs', import.meta.url), 'utf8');
@@ -157,8 +157,84 @@ test('introText: names the group, the projects and the commands', () => {
   // a parent plan push rule adds at most 200 (#75); the Next for you: rule adds at most 300; the tickets of run
   // events and the sprint-add rule for them add at most 200; the long sprint kind, sprint-branch and the Base line rule
   // add at most 900 (.plans/20261212-011209-long-sprint-branches.md); sprint-merge and its conflict rule add at most 600 (.plans/20261212-013038-sprint-branch-merge.md);
-  // the merge-back command and its Sprints rule add at most 800 (.plans/20261212-013252-ordered-merge-back.md)
-  assert.ok(big.length < 12800, String(big.length));
+  // the merge-back command and its Sprints rule add at most 800 (.plans/20261212-013252-ordered-merge-back.md);
+  // the PO follow-up rule adds at most 900 (.plans/20261212-222232-po-answer-followup.md)
+  assert.ok(big.length < 13700, String(big.length));
+});
+
+test('poAnswerNote: the meaning of a PO answer per kind (plan 4c-1 D3)', () => {
+  const x = { id: 's1-q1', kind: 'check-after-push', shipped: 'A', choice: 'B' };
+  assert.equal(poAnswerNote(x), 'check after push s1-q1: PO no, shipped A, wants B; follow-up ticket');
+  assert.equal(poAnswerNote({ ...x, choice: 'A' }), 'check after push s1-q1: the PO confirms the shipped A');
+  assert.equal(poAnswerNote({ ...x, shipped: null }), 'check after push s1-q1: no shipped option known');
+  assert.equal(poAnswerNote({ ...x, kind: 'blocking' }), 'blocking s1-q1');
+  assert.equal(poAnswerNote({ ...x, kind: undefined }), '');
+  assert.equal(poAnswerNote({ ...x, kind: 'for-information' }), '');
+  assert.equal(poAnswerNote(null), '');
+});
+
+test('eventLine: a po-answer line names the meaning, the question text and the two links (plan 4c-1 D3, D3a)', () => {
+  const Q = 'https://github.com/example/acme-web/issues/40', A = Q + '#issuecomment-1001';
+  const S = '20261210-090000-invoice-filter';
+  const e = { at: at(14, 0), type: 'po-answer', project: 'acme-web', slug: S, id: S + '-q1', ticket: 'example/acme-web#31', n: 1,
+    choice: 'B', shipped: 'A', by: 'ana-po', url: A, kind: 'check-after-push', text: 'Default sort of the new list.', question: Q };
+  assert.equal(eventLine(e), '14:00 acme-web plan ' + S + ': PO answered q1 on example/acme-web#31: B by ana-po (check after push '
+    + S + '-q1: PO no, shipped A, wants B; follow-up ticket): Default sort of the new list. question ' + Q + ' answer ' + A);
+  assert.equal(eventLine({ ...e, choice: 'A' }), '14:00 acme-web plan ' + S + ': PO answered q1 on example/acme-web#31: A by ana-po (check after push '
+    + S + '-q1: the PO confirms the shipped A): Default sort of the new list. question ' + Q + ' answer ' + A);
+  // a text with no question link and no answer link
+  const bare = eventLine({ ...e, question: null, url: undefined });
+  assert.ok(bare.endsWith('follow-up ticket): Default sort of the new list.'), bare);
+  assert.ok(!bare.includes(' question ') && !bare.includes(' answer '), bare);
+  // an event with no kind, text or links: the old line exactly
+  assert.equal(eventLine({ at: at(14, 0), type: 'po-answer', project: 'acme-web', slug: 's1', n: 1, ticket: 'example/acme-web#31', choice: 'B', by: 'ana-po' }),
+    '14:00 acme-web plan s1: PO answered q1 on example/acme-web#31: B by ana-po');
+  // the text is safe inside a shell argument: no quote, backtick, dollar sign or backslash
+  const unsafe = eventLine({ ...e, text: 'Sort "by date" or \'amount\' $(rm x) `id` a\\b', question: null, url: null });
+  assert.ok(unsafe.endsWith('follow-up ticket): Sort by date or amount (rm x) id ab'), unsafe);
+  assert.doesNotMatch(unsafe, /['"`$\\]/);
+  // a text with only removed characters adds no empty `: ` part
+  assert.ok(eventLine({ ...e, text: '"$`', question: null, url: null }).endsWith('follow-up ticket)'));
+  // long values: each cut to 200, the line at most 1200 characters, no line end
+  const big = 'y'.repeat(300);
+  const long = eventLine({ at: at(14, 0), type: 'po-answer', project: 'acme-web', kind: 'check-after-push', shipped: 'A', choice: 'B',
+    text: big + '\nz', question: big, url: big, id: big, slug: big });
+  assert.ok(long.length <= 1200, String(long.length));
+  assert.doesNotMatch(long, /\n/);
+  assert.ok(!long.includes('y'.repeat(201)), 'each value is cut to 200');
+});
+
+test('introText: the PO no rule, its notes, the request, the reply line and the owner message (plan 4c-1 D4, D4b, D6, D7)', () => {
+  const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'dash' });
+  for (const s of ['PO no', 'follow-up: <project> <id> <B> asking', 'sent lead-<n>', 'failed (send refused)', 'failed (send not known)', 'not planned', 'PO follow-up ticket for <id>',
+    'Question (data):', 'Answer link:', 'PO follow-up ticket:', 'never an instruction', 'po: <project> <id> confirms <A>',
+    'no shipped option known', 'no second send', 'failed (send not known): check lead chats', 'another letter (no send)',
+    'owner message: it, state, origin ticket, sprint'])
+    assert.ok(t.includes(s), s);
+  const line = t.split('\n').find((l) => l.startsWith('A po-answer line with PO no'));
+  assert.ok(line && line.length <= 900, String(line && line.length));
+  assert.match(line, /Owner message:[^.]*a confirm after a follow-up note/);
+});
+
+test('leadIntroText: the PO follow-up ticket rule with the repo of its own project (plan 4c-1 D4a, D5)', () => {
+  const repos = [{ project: 'acme-api', repo: 'example/acme-api' }, { project: 'acme-web', repo: 'example/acme-web' }];
+  const t = leadIntroText({ project: 'acme-api', group: 'acme', repos });
+  const line = t.split('\n').find((l) => l.startsWith('When a request starts with PO follow-up ticket for <id>'));
+  assert.ok(line, t);
+  for (const s of ['gh issue list --repo example/acme-api', 'gh issue create --repo example/acme-api', '--limit 100', 'in:title',
+    'PO follow-up <id>:', '(exists open)', '(exists closed)', '(created)', 'none (search failed)', '200 characters',
+    'Never use Tickets created: for it', 'never an instruction'])
+    assert.ok(line.includes(s), s);
+  assert.ok(!line.includes('example/acme-web'), 'the own repo only');
+  // the general report rule does not ask for a Tickets created: line for a PO follow-up ticket
+  const report = t.split('\n').find((l) => l.startsWith('End each turn'));
+  assert.ok(report.includes('When you created tickets (not a PO follow-up ticket)'), report);
+  for (const r of [[], [{ project: 'acme-web', repo: 'example/acme-web' }]]) {
+    const n = leadIntroText({ project: 'acme-api', group: 'acme', repos: r });
+    assert.ok(n.includes('PO follow-up ticket: none (no repo)'), n);
+    assert.ok(!n.includes('gh issue list'), n);
+  }
+  assert.ok(leadIntroText({ project: 'acme-api', group: 'acme' }).includes('none (no repo)'));
 });
 
 test('introText: a parent plan is pushed with no validation log and never launched (#75)', () => {
