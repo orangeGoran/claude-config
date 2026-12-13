@@ -1,6 +1,6 @@
 import { scopeHas } from '../../page/js/shell/scope.js';
 import { esc } from '../../page/js/text.js';
-import { sideState } from '../../page/js/shell/activity-bar.js';
+import { sideState, viewKey, revealKey } from '../../page/js/shell/activity-bar.js';
 import { setChatArchived } from '../../page/js/chat-archive.js';
 import { icon } from '../../page/js/icons.js';
 
@@ -167,8 +167,8 @@ export function drawChatsBtn() {
   const busy = ctx.byId('chatsBusy');
   if (busy) busy.hidden = !n.working;
   const btn = ctx.byId('chatsBtn');
-  if (btn) btn.title = 'Chats' + (v ? ': ' + [n.asks ? n.asks + ' ask you' : '', n.unread ? n.unread + ' unread' : ''].filter(Boolean).join(', ') : '') +
-    (n.working ? ' · ' + n.working + ' working' : '') + ' · Control+Shift+A: the next one that asks';
+  if (btn) btn.title = 'Chats (' + viewKey(2) + ')' + (v ? ': ' + [n.asks ? n.asks + ' ask you' : '', n.unread ? n.unread + ' unread' : ''].filter(Boolean).join(', ') : '') +
+    (n.working ? ' · ' + n.working + ' working' : '') + ' · Control+Shift+A: the next one that asks · ' + revealKey() + ': show the open chat';
   const all = ctx.byId('chatRead');
   if (all) all.hidden = !n.unread;
 }
@@ -251,6 +251,26 @@ export function renderChatSide() {
 }
 
 /**
+ * Shows the row of the chat `key` in the Chats side view (⇧⌘E): it opens the Archived fold for an archived chat, clears a
+ * search that hides the row, draws the list and scrolls the row into view. Call it after the Chats view shows.
+ */
+export function revealChatRow(key) {
+  if (!ctx || !key) return;
+  const has = (rows) => rows.some((r) => r.key === key);
+  if (has(modelNow('').archived || [])) archOpen = true;
+  const box = ctx.byId('chatq');
+  const q = box ? (box.value || '').trim() : '';
+  if (q) {
+    const m = modelNow(q);
+    if (!has([...m.conductors, ...m.chats, ...(m.archived || [])])) box.value = '';
+  }
+  renderChatSide();
+  const list = ctx.byId('chatlist');
+  const row = list && [...list.querySelectorAll('[data-chat-row]')].find((b) => b.dataset.key === key);
+  if (row) row.scrollIntoView({ block: 'nearest' });
+}
+
+/**
  * Opens what a row names (D2, D10): a project chat as a kept tab; a conductor or lead in the checklist of its group.
  * item: { kind: 'conductor' | 'lead' | 'chat', key, group, project, lead }. A row click and the next-ask
  * key (Control+Shift+A) both call it. It does nothing before initChatsSide().
@@ -283,7 +303,7 @@ export function initChatsSide(operations) {
     const a = e.target.closest('[data-chat-arch]');
     if (a) {
       a.disabled = true;
-      setChatArchived(ctx.find(a.dataset.key), a.dataset.chatArch === '1', ctx).then(() => renderChatSide(), () => renderChatSide());
+      setChatArchived(ctx.find(a.dataset.key), a.dataset.chatArch === '1', { ...ctx, paint: renderChatSide }).then(() => renderChatSide(), () => renderChatSide());
       return;
     }
     const t = e.target.closest('[data-unread-toggle]');

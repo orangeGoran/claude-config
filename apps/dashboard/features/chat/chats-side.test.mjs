@@ -2,8 +2,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { chatGroups, chatsModel, chatsCount, initChatsSide, renderChatSide, drawChatsBtn, openChatRow, shortAge } from './chats-side.js';
-import { sideState } from '../../page/js/shell/activity-bar.js';
+import { chatGroups, chatsModel, chatsCount, initChatsSide, renderChatSide, drawChatsBtn, openChatRow, revealChatRow, shortAge } from './chats-side.js';
+import { sideState, viewKey, revealKey } from '../../page/js/shell/activity-bar.js';
 import { pageCss } from '../../page/styles.mjs';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -138,7 +138,7 @@ function fakeSide({ state = projects(), pcs = [], scope = '', selected = null, a
     get openChatKey() { return page.openChatKey; },
     get state() { return state; }, get pcs() { return pcs; }, get projScope() { return scope; }, get selected() { return selected; },
     set ckChat(v) { page.ckChat = v; }, set ckChatGroup(v) { page.ckChatGroup = v; },
-    find: (k) => pcs.find((c) => c.key === k) && { ...pcs.find((c) => c.key === k), kind: 'chat' },
+    find: (k) => pcs.find((c) => c.key === k),
     post: async (url, data) => { page.calls.push(['post', url, data]); return { ok: true }; },
     closeSession: (k) => page.calls.push(['close', k]), refresh: async () => page.calls.push(['refresh']),
   });
@@ -151,17 +151,17 @@ test('drawChatsBtn: the count is the rows that need you, in the pick; red when s
   let p = fakeSide({ state: st, pcs: [pc('s', 'solo', { chatWaits: 1 }), pc('b', 'solo', { chatting: true })] });
   drawChatsBtn();
   assert.deepEqual([p.els.chatsN.textContent, p.els.chatsN.className, p.els.chatsN.hidden], ['2', 'chip bad', false], 'the northwind lead and the solo chat ask');
-  assert.equal(p.els.chatsBtn.title, 'Chats: 2 ask you · 1 working · Control+Shift+A: the next one that asks');
+  assert.equal(p.els.chatsBtn.title, 'Chats (' + viewKey(2) + '): 2 ask you · 1 working' + ' · Control+Shift+A: the next one that asks · ' + revealKey() + ': show the open chat');
   assert.equal(p.els.chatRead.hidden, true, 'no unread chat: no Mark all read');
   assert.equal(p.els.chatsBusy.hidden, false, 'a count and the working dots show together');
   p = fakeSide({ state: st, scope: 'acme' });
   drawChatsBtn();
   assert.deepEqual([p.els.chatsN.hidden, p.els.chatsBusy.hidden], [true, true], 'only the busy acme lead in the acme pick: no count, and a lead gives no working dots');
-  assert.equal(p.els.chatsBtn.title, 'Chats · Control+Shift+A: the next one that asks');
+  assert.equal(p.els.chatsBtn.title, 'Chats (' + viewKey(2) + ')' + ' · Control+Shift+A: the next one that asks · ' + revealKey() + ': show the open chat');
   p = fakeSide({ state: [{ name: 'solo' }], pcs: [pc('a', 'solo'), pc('b', 'solo')], answered: new Set(['solo/a', 'solo/b']) });
   drawChatsBtn();
   assert.deepEqual([p.els.chatsN.textContent, p.els.chatsN.className, p.els.chatRead.hidden], ['2', 'chip unread', false], 'two unread chats, in the accent color');
-  assert.equal(p.els.chatsBtn.title, 'Chats: 2 unread · Control+Shift+A: the next one that asks');
+  assert.equal(p.els.chatsBtn.title, 'Chats (' + viewKey(2) + '): 2 unread' + ' · Control+Shift+A: the next one that asks · ' + revealKey() + ': show the open chat');
   p = fakeSide({ state: [{ name: 'solo' }] });
   drawChatsBtn();
   assert.deepEqual([p.els.chatsN.hidden, p.els.chatsBusy.hidden], [true, true], 'no count and no dots with nothing to show');
@@ -366,10 +366,12 @@ test('a project chat row has an archive button: it archives the chat and closes 
   assert.doesNotMatch(h, /data-chat-arch="1" data-key="lead:/, 'a lead row gets no archive button');
   const btn = { dataset: { key: 'solo/q1', chatArch: '1' }, disabled: false };
   p.handlers['chatlist.click']({ target: { closest: (q) => (q === '[data-chat-arch]' ? btn : null) } });
+  assert.doesNotMatch(p.els.chatlist.innerHTML, /data-key="solo\/q1"/, 'the row moves into the folded Archived at once, before the answer');
+  assert.match(p.els.chatlist.innerHTML, /Archived <span class="cscnt">2<\/span>/);
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(btn.disabled, true, 'a second click waits for the answer');
   assert.deepEqual(p.calls.filter((c) => c[0] !== 'openSession'), [
-    ['post', '/api/project-chat/archive', { project: 'solo', slug: 'q1', archived: true }], ['close', 'solo/q1'], ['refresh']]);
+    ['close', 'solo/q1'], ['post', '/api/project-chat/archive', { project: 'solo', slug: 'q1', archived: true }], ['refresh']]);
   p.handlers['chatlist.click']({ target: { closest: (q) => (q === '[data-arch-fold]' ? {} : null) } });
   assert.match(p.els.chatlist.innerHTML, /data-chat-arch="0" data-key="solo\/q2" title="Unarchive/);
 });
@@ -402,4 +404,27 @@ test('drawChatsBtn: a new conductor message is one unread answer, once; not whil
   } finally {
     if (prev === undefined) delete globalThis.localStorage; else globalThis.localStorage = prev;
   }
+});
+
+test('revealChatRow (⇧⌘E): opens Archived for an archived chat, clears a search that hides the row and scrolls it into view', () => {
+  sideState.view = 'chats';
+  const p = fakeSide({ pcs: [pc('q1', 'solo'), pc('q2', 'solo', { archived: true })] });
+  const scrolled = [];
+  // the fake list gives one row button per data-key of its HTML; scrollIntoView records the key
+  p.els.chatlist.querySelectorAll = () => [...p.els.chatlist.innerHTML.matchAll(/data-chat-row [^>]*?data-key="([^"]*)"/g)]
+    .map((m) => ({ dataset: { key: m[1] }, scrollIntoView: (o) => scrolled.push([m[1], o.block]) }));
+  renderChatSide();
+  // the fold is module state: close it when an earlier test left it open
+  if (/aria-expanded="true"/.test(p.els.chatlist.innerHTML)) p.handlers['chatlist.click']({ target: { closest: (q) => (q === '[data-arch-fold]' ? {} : null) } });
+  assert.doesNotMatch(p.els.chatlist.innerHTML, /data-key="solo\/q2"/, 'Archived starts closed');
+  p.els.chatq.value = 'q1';
+  revealChatRow('solo/q2');
+  assert.equal(p.els.chatq.value, '', 'a search that hides the row is cleared');
+  assert.match(p.els.chatlist.innerHTML, /data-chat-row [^>]*data-key="solo\/q2"/, 'the Archived fold opens');
+  assert.deepEqual(scrolled, [['solo/q2', 'nearest']]);
+  p.els.chatq.value = 'solo';
+  revealChatRow('solo/q1');
+  assert.equal(p.els.chatq.value, 'solo', 'a search that shows the row stays');
+  assert.deepEqual(scrolled.at(-1), ['solo/q1', 'nearest']);
+  sideState.view = 'plans';
 });
