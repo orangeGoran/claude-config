@@ -177,7 +177,10 @@ test('endRelay(): a relay that is still starting gets the kill line when it list
     relay = startRelay(sock, dir, SLOW);
     const r = await p;
     assert.equal(r.ended, true);
-    assert.ok(existsSync(path.join(dir, 'late.txt')), 'resolved only after the child ended');
+    // the relay listens right after it starts the child: on a busy machine the kill line can come
+    // before the shell set its TERM trap, so late.txt is not sure; the child is gone in both cases
+    assert.ok(Number.isInteger(r.pid), 'the p frame gave the child PID');
+    assert.equal(alive(r.pid), false, 'resolved only after the child ended');
   } finally {
     killPid(childPid(dir)); killPid(relay?.pid); rmSync(sock, { force: true });
     rmSync(dir, RM_RETRY);
