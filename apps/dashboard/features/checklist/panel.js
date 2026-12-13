@@ -1,5 +1,6 @@
 import { openPeek, peekSyncSteps, bindCkSearch, ckSearch } from './peek.js';
 import { setIconText } from '../../page/js/icons.js';
+import { isCkKey, ckTabKey } from '../../page/js/shell/ck-tab.js';
 
 let ctx;
 export function initChecklistPanel(operations) { ctx = operations;
@@ -23,7 +24,10 @@ function showChecklist(group) {
   const own = ctx.projScope.startsWith('group:') ? ctx.projScope.slice(6) : ctx.projScope ? (ctx.state.find((s) => s.name === ctx.projScope) || {}).group : null;
   const g = groups.includes(group) ? group : groups.includes(own) ? own : ctx.ckPick(groups);
   if (g) { ctx.checkGroup = g; try { localStorage.setItem('dash-check-group', g); } catch {} }
-  ctx.closeLog(); ctx.selected = null; ctx.boardOn = false;
+  // a wide screen opens the checklist of g as a tab of the focused pane (shell/ck-tab.js), as a plan opens; a phone keeps
+  // the drawer, and with no group the big right area says how to make one
+  const narrow = !!(window.matchMedia && matchMedia('(max-width: 600px)').matches);
+  ctx.closeLog(); ctx.selected = g && !narrow ? ckTabKey(g) : null; ctx.boardOn = false;
   ctx.applyView();
   // a single-project pick or another group's pick becomes this group, so the picker, the sidebar and the checklist agree
   if (g && ctx.projScope && ctx.projScope !== 'group:' + g) ctx.scopeSet('group:' + g);
@@ -42,7 +46,9 @@ function showChecklist(group) {
     return;
   }
   ctx.setPage('dashboard');   // the big right area is a part of the Dashboard: from Insights it switches back
+  ctx.paintMergedCard(null);   // the merged card of the plan that was open goes with it, as in the drawer above
   ctx.byId('detail')._ck = null;
+  if (ctx.selected) return ctx.renderDetail(true);   // the tab: renderDetail adds it and draws it (drawChecklistTab)
   ctx.renderEmptyDetail(true);
 }
 /**
@@ -60,7 +66,7 @@ async function renderChecklist(byUser) {
   const drawer = ckDrawer();
   const body = drawer ? ctx.byId('logbody') : ctx.byId('detail');
   const showing = () => (drawer ? ckDrawer()
-    : !ctx.selected && !ctx.boardOn && !!body.firstElementChild && body.firstElementChild.classList.contains('ckmain'));
+    : (!ctx.selected || isCkKey(ctx.selected)) && !ctx.boardOn && !!body.firstElementChild && body.firstElementChild.classList.contains('ckmain'));
   if (!showing()) return;
   const groups = ctx.ckGroups(ctx.state);
   const pick = ctx.ckPick(groups);

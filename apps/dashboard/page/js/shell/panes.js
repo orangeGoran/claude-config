@@ -15,6 +15,9 @@ import { viewBind } from './view.js';
 let ctx = null;
 const panes = [];   // { el, strip, detail, csplit, chat, view, tabs, sel, preview, ch }; the focused pane's last four are in ctx
 let F = 0;          // the index of the focused pane
+let ratio = 0.5;       // the share of the width that the first of two panes takes (the line between them sets it)
+let gap = null;        // the line between two panes
+let drag = null;       // { key, from }: the tab that is dragged and its pane
 let starting = false;   // true while initPanes runs: before readUrl(), a focus change must not write the URL
 const MAX = 2;      // this plan has two panes at most; free splits come later
 // [pane field, id] of the parts whose id follows the focus
@@ -34,8 +37,12 @@ export function panesLoad(raw) {
     out.push({ tabs, sel: pick(p.sel), preview: pick(p.preview) });
   }
   if (!out.length) return null;
-  return { panes: out, focus: Number.isInteger(v.focus) && v.focus >= 0 && v.focus < out.length ? v.focus : 0 };
+  return { panes: out, focus: Number.isInteger(v.focus) && v.focus >= 0 && v.focus < out.length ? v.focus : 0,
+    ratio: typeof v.ratio === 'number' && Number.isFinite(v.ratio) ? clampRatio(v.ratio) : 0.5 };
 }
+/** Gives the share `r` inside 0.15 … 0.85, so each pane keeps some width. */
+export const clampRatio = (r) => Math.min(0.85, Math.max(0.15, r));
+
 /** Gives the tabs of `into` with the tabs of `from` added at the end (a key that is in both stays once). */
 export const panesMerge = (into, from) => [...into, ...from.filter((k) => !into.includes(k))];
 
@@ -64,12 +71,72 @@ function bindPane(pn) {
   pn.el.querySelector('.psplit').addEventListener('click', () => split());
   pn.el.querySelector('.pclose').addEventListener('click', () => closePane(pn));
   pn.el.addEventListener('animationend', (e) => { if (e.animationName === 'paneblink') pn.el.classList.remove('blink'); });
+  // drag a tab into the other pane: onto its tab strip (before or after a tab) or anywhere on the pane (at the end)
+  pn.el.addEventListener('dragstart', (e) => {
+    const t = e.target.closest && e.target.closest('[data-drag-tab]');
+    drag = t ? { key: t.dataset.dragTab, from: pn } : null;
+  });
+  pn.el.addEventListener('dragover', (e) => {
+    if (!drag || drag.from === pn || !panes.includes(drag.from)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+    pn.el.classList.add('dropin');
+  });
+  pn.el.addEventListener('dragleave', (e) => { if (!e.relatedTarget || !pn.el.contains(e.relatedTarget)) pn.el.classList.remove('dropin'); });
+  // capture: the drop of the tab strip (it orders the tabs of one pane) does not run for a tab of the other pane
+  pn.el.addEventListener('drop', (e) => {
+    pn.el.classList.remove('dropin');
+    if (!drag || drag.from === pn || !panes.includes(drag.from)) return;
+    e.preventDefault(); e.stopPropagation();
+    const t = e.target.closest && e.target.closest('[data-drag-tab]'), r = t && t.getBoundingClientRect?.();
+    const ref = t && t.dataset.dragTab, after = !r || e.clientX > r.left + r.width / 2;
+    const { key, from } = drag;
+    drag = null;
+    moveTab(key, from, pn, ref, after);
+  }, true);
+}
+
+/** Makes the line between two panes: drag it to share the width, double-click for half and half, arrow keys step it. */
+function makeGap() {
+  const el = document.createElement('div');
+  el.className = 'pgap';
+  el.setAttribute?.('role', 'separator'); el.setAttribute?.('aria-orientation', 'vertical'); el.setAttribute?.('tabindex', '0');
+  el.setAttribute?.('aria-label', 'Divider between the panes'); el.title = 'Drag to resize the panes. Double-click: half and half.';
+  const set = (r) => { ratio = clampRatio(r); sizes(); };
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    el.setPointerCapture?.(e.pointerId);
+    el.classList.add('on'); document.body.classList.add('dragging');
+    const row = el.parentElement.getBoundingClientRect();
+    const move = (m) => set((m.clientX - row.left) / row.width);
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
+      el.classList.remove('on'); document.body.classList.remove('dragging'); save(); };
+    el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  });
+  el.addEventListener('dblclick', () => { set(0.5); save(); });
+  el.addEventListener('keydown', (e) => {
+    const d = e.key === 'ArrowLeft' ? -0.02 : e.key === 'ArrowRight' ? 0.02 : 0;
+    if (!d) return;
+    e.preventDefault(); set(ratio + d); save();
+  });
+  return el;
+}
+/** Sets the width share of two panes, or none for one pane. */
+function sizes() {
+  const two = panes.length > 1;
+  // weights in percent, not 0…1: a flex-grow sum under 1 fills only that part of the row, so a pane left alone (the
+  // other one hidden by the checklist, the Board or a phone) took only its share of the width
+  panes.forEach((pn, i) => { pn.el.style.flex = two ? Math.round((i ? 1 - ratio : ratio) * 1000) / 10 + ' 1 0' : ''; });
+  gap?.setAttribute?.('aria-valuenow', String(Math.round(ratio * 100)));
 }
 
 /** Marks the focused pane, shows Split right only while there is one pane and × only while there are two. */
 function paint() {
   const two = panes.length > 1;
   document.getElementById('panes')?.classList.toggle('two', two);
+  if (two) { gap ||= makeGap(); if (panes[0].el.nextSibling !== gap) panes[0].el.after(gap); } else if (gap) { gap.remove(); }
+  sizes();
   panes.forEach((pn, i) => {
     pn.el.dataset.pane = String(i);
     pn.el.classList.toggle('focus', i === F);
@@ -82,7 +149,7 @@ function paint() {
 export function save() {
   if (!ctx) return;
   const list = panes.map((pn, i) => (i === F ? { tabs: ctx.sessionTabs, sel: ctx.selected, preview: ctx.previewTab } : { tabs: pn.tabs, sel: pn.sel, preview: pn.preview }));
-  try { localStorage.setItem('dash-panes', JSON.stringify({ panes: list, focus: F })); } catch {}
+  try { localStorage.setItem('dash-panes', JSON.stringify({ panes: list, focus: F, ratio })); } catch {}
 }
 
 /** Gives the focus to pane `i`: the page globals take the values of pane `i`, and the ids move to its parts.
@@ -100,6 +167,10 @@ function focusPane(i) {
   document.body.classList.toggle('review', b.el.classList.contains('review'));
   if (starting) return;
   ctx.applyView(); ctx.syncUrl(); ctx.renderList(); ctx.drawHdTabs?.(ctx.find(ctx.selected) || null, b.view);
+  // a checklist tab (shell/ck-tab.js) kept its last drawing while the pane had no focus: it paints a changed answer now.
+  // Not byUser: an answer that did not change keeps the drawing, so the press that gave the focus still clicks its button
+  const p = ctx.find(ctx.selected);
+  if (p && p.kind === 'ck') { ctx.checkGroup = p.ckGroup; ctx.renderChecklist?.(false); }
   save();
 }
 
@@ -143,6 +214,58 @@ function closePane(pn) {
   ctx.drawSessionTabs();
   if (!ctx.selected && pn.sel) { ctx.selected = pn.sel; ctx.renderList(); ctx.renderDetail(false); }
   save();
+}
+
+/** Gives `tabs` with `key` put before or `after` the tab `ref` (at the end when `ref` is not a tab). */
+export function tabsInsert(tabs, key, ref, after = true) {
+  const out = tabs.filter((k) => k !== key), i = ref != null ? out.indexOf(ref) : -1;
+  out.splice(i < 0 ? out.length : i + (after ? 1 : 0), 0, key);
+  return out;
+}
+
+/** Moves the tab `key` from the pane `from` into the pane `to`, next to its tab `ref`. The tab opens in `to`, and `to`
+ *  gets the focus. `from` opens its next tab; a pane with no tab left closes. */
+async function moveTab(key, from, to, ref, after) {
+  if (!ctx || from === to || !panes.includes(from) || !panes.includes(to)) return;
+  // the focused pane's values live in ctx: put them into its pane object first
+  const f = panes[F];
+  f.tabs = ctx.sessionTabs; f.sel = ctx.selected; f.preview = ctx.previewTab; f.ch = ctx.ch;
+  if (!from.tabs.includes(key)) return;
+  // the chat of the tab leaves the old pane now, so the new pane binds the only copy
+  // (the shown tab's chat: a checklist tab's chat has the key of its conductor, not the tab key)
+  if (from.ch && (from.ch.key === key || from.sel === key)) { ctx.chatUnbind?.(from.ch); from.ch = null; }
+  const i = from.tabs.indexOf(key);
+  from.tabs = from.tabs.filter((k) => k !== key);
+  if (from.preview === key) from.preview = null;
+  if (from.sel === key) from.sel = from.tabs[Math.min(i, from.tabs.length - 1)] ?? null;
+  from.view.key = undefined;   // the tick draws the old pane again
+  to.tabs = tabsInsert(to.tabs, key, ref, after);
+  if (to.preview === key) to.preview = null;
+  to.sel = key;
+  ctx.sessionTabs = f.tabs; ctx.selected = f.sel; ctx.previewTab = f.preview; ctx.ch = f.ch;
+  if (!from.tabs.length) closePane(from);
+  focusPane(panes.indexOf(to));
+  ctx.selected = key;
+  ctx.saveTabs(); ctx.drawSessionTabs(); ctx.renderList();
+  await ctx.renderDetail(false);
+  tick();
+  save();
+}
+
+/** The tab menu item of the tab `key` of the focused pane: one pane → Split right (a new pane right of it takes the
+ *  tab); two panes → Move to the other pane. Gives null when the tab cannot move (the only tab of the only pane). */
+function menuMove(key) {
+  if (!ctx || !ctx.sessionTabs.includes(key)) return null;
+  if (panes.length < MAX) return ctx.sessionTabs.length > 1 ? 'Split right' : null;
+  return 'Move to the other pane';
+}
+/** Runs the menu item of menuMove() for the tab `key` of the focused pane. */
+function moveOut(key) {
+  if (!menuMove(key)) return;
+  const from = panes[F];
+  if (panes.length < MAX) split(false);
+  const to = panes.find((x) => x !== from);
+  return moveTab(key, from, to, null, true);
 }
 
 /** Closes the focused pane when it has no tab left and another pane is open (closeSession calls it). Gives true when it closed. */
@@ -222,7 +345,7 @@ const count = () => panes.length;
 const chatShown = (key) => (ctx?.boundChats?.() || []).some((c) => c.key === key);
 
 /** The pane operations that the page modules call through `ctx.panes` (each call is optional, so a module test needs none). */
-export const panesApi = { owner, open, syncChat, mark, empty, tick, strips, count, closeEmpty, chatShown, save };
+export const panesApi = { moveTab, menuMove, moveOut, owner, open, syncChat, mark, empty, tick, strips, count, closeEmpty, chatShown, save };
 
 /**
  * Starts the panes: pane 1 is the `.pane` of page.html with the view `operations.view`. A saved layout (`dash-panes`)
@@ -233,13 +356,14 @@ export function initPanes(operations) {
   ctx = operations;
   const el = document.querySelector('.pane');
   if (!el) return;
-  panes.length = 0; F = 0;
+  panes.length = 0; F = 0; ratio = 0.5; gap = null;
   panes.push(paneOf(el, ctx.view));
   ctx.view.focus = true;
   bindPane(panes[0]);
   let saved = null;
   try { saved = panesLoad(localStorage.getItem('dash-panes')); } catch {}
   if (saved) {
+    ratio = saved.ratio;
     starting = true;
     const [a, b] = saved.panes;
     ctx.sessionTabs = a.tabs; ctx.previewTab = a.preview; ctx.selected = a.sel;
@@ -252,5 +376,6 @@ export function initPanes(operations) {
   }
   paint();
   addEventListener('pagehide', save);
+  document.addEventListener('dragend', () => { drag = null; panes.forEach((pn) => pn.el.classList.remove('dropin')); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) save(); });
 }

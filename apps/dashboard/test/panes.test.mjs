@@ -27,12 +27,15 @@ class El {
     for (const m of h.matchAll(/<(\w+)[^>]*? class="([^"]+)"/g)) { const k = new El(m[2]); k.parent = this; this.kids.push(k); }
   }
   get childElementCount() { return this.kids.length; }
+  get firstElementChild() { return this.kids[0] || null; }
   all() { return this.kids.flatMap((k) => [k, ...k.all()]); }
   querySelector(sel) { return this.all().find((k) => k.cls.has(sel.slice(1))) || null; }
   closest(sel) { for (let e = this; e; e = e.parent) if (e.cls.has(sel.slice(1))) return e; return null; }
   after(el) { const p = this.parent; el.parent = p; p.kids.splice(p.kids.indexOf(this) + 1, 0, el); }
   remove() { const p = this.parent; if (p) p.kids.splice(p.kids.indexOf(this), 1); this.parent = null; }
   get offsetWidth() { return 0; }
+  get nextSibling() { const p = this.parent; return p ? p.kids[p.kids.indexOf(this) + 1] || null : null; }
+  get parentElement() { return this.parent; }
 }
 const PANE1 = '<div class="ptabs"><nav class="stabs"></nav><span class="pbtns"><button class="pbtn psplit"></button><button class="pbtn pclose"></button></span></div>' +
   '<div class="mainrow"><section class="pdetail"></section><div class="csplit pcsplit"></div><section class="pchat"></section></div>';
@@ -57,7 +60,7 @@ function fakePage(store = {}) {
 // fixes the parent links that the fake innerHTML parser makes flat (good enough for closest('.pane'))
 const linkKids = (el) => { for (const k of el.kids) { k.parent = el; linkKids(k); } };
 
-const { initPanes, panesApi, panesLoad, panesMerge } = await import('../page/js/shell/panes.js');
+const { initPanes, panesApi, panesLoad, panesMerge, tabsInsert } = await import('../page/js/shell/panes.js');
 const { viewBind } = await import('../page/js/shell/view.js');
 
 /** Gives the page operations of a fake main.js: the globals live in `g`, and `calls` records the drawing calls. */
@@ -77,6 +80,8 @@ function fakeCtx(page, items = {}) {
   };
   return { g, ctx, calls };
 }
+/** Gives the pane elements of the page row (the line between two panes is not a pane). */
+const paneEls = (page) => page.panesEl.kids.filter((k) => k.cls.has('pane'));
 const press = (paneEl) => paneEl.fire('pointerdown');
 const click = (paneEl, cls) => paneEl.querySelector(cls).fire('click');
 
@@ -84,7 +89,7 @@ test('panesLoad: one or two panes, no key in two panes, a bad text gives null', 
   assert.equal(panesLoad('nope'), null);
   assert.equal(panesLoad('{"panes":[]}'), null);
   const v = panesLoad(JSON.stringify({ panes: [{ tabs: ['shop/a', 'shop/b', 7], sel: 'shop/b', preview: 'shop/x' }, { tabs: ['shop/b', 'shop/c'], sel: 'shop/b' }, { tabs: ['shop/d'] }], focus: 5 }));
-  assert.deepEqual(v, { panes: [{ tabs: ['shop/a', 'shop/b'], sel: 'shop/b', preview: null }, { tabs: ['shop/c'], sel: null, preview: null }], focus: 0 });
+  assert.deepEqual(v, { panes: [{ tabs: ['shop/a', 'shop/b'], sel: 'shop/b', preview: null }, { tabs: ['shop/c'], sel: null, preview: null }], focus: 0, ratio: 0.5 });
   assert.deepEqual(panesMerge(['shop/a', 'shop/b'], ['shop/b', 'shop/c']), ['shop/a', 'shop/b', 'shop/c']);
 });
 
@@ -96,7 +101,7 @@ test('Split right makes pane 2 and gives it the focus; a press moves the focus b
   const v1 = g.view;
   click(page.pane, '.psplit');
   assert.equal(panesApi.count(), 2);
-  const pane2 = page.panesEl.kids[1];
+  const pane2 = paneEls(page)[1];
   assert.ok(pane2.cls.has('focus') && !page.pane.cls.has('focus'), 'pane 2 has the focus line');
   assert.deepEqual([g.selected, g.sessionTabs, g.ch], [null, [], null], 'the globals hold the empty pane 2');
   assert.notEqual(g.view, v1, 'ctx.view is the view of pane 2');
@@ -121,7 +126,7 @@ test('4A: a tab of the other pane opens there, the pane blinks, and the first pa
   click(page.pane, '.psplit');
   g.sessionTabs = ['shop/b']; g.selected = 'shop/b';
   press(page.pane);   // pane 1 has the focus, pane 2 has shop/b
-  const pane2 = page.panesEl.kids[1];
+  const pane2 = paneEls(page)[1];
   const other = panesApi.owner('shop/b');
   assert.ok(other, 'shop/b lives in pane 2');
   assert.equal(panesApi.owner('shop/a'), null, 'a tab of the focused pane has no other owner');
@@ -141,7 +146,7 @@ test('× closes a pane: its tabs move to the other pane and its chat leaves the 
   click(page.pane, '.psplit');
   g.sessionTabs = ['shop/b', 'shop/c']; g.selected = 'shop/b'; g.ch = { key: 'shop/b' };
   press(page.pane);
-  const pane2 = page.panesEl.kids[1];
+  const pane2 = paneEls(page)[1];
   click(pane2, '.pclose');
   assert.equal(panesApi.count(), 1);
   assert.deepEqual(g.sessionTabs, ['shop/a', 'shop/b', 'shop/c']);
@@ -165,7 +170,7 @@ test('the layout is saved as dash-panes and comes back after a reload', () => {
   click(page.pane, '.psplit');
   f.g.sessionTabs = ['shop/b']; f.g.selected = 'shop/b'; f.g.previewTab = 'shop/b';
   panesApi.save();
-  assert.deepEqual(JSON.parse(store['dash-panes']), { panes: [{ tabs: ['shop/a'], sel: 'shop/a', preview: null }, { tabs: ['shop/b'], sel: 'shop/b', preview: 'shop/b' }], focus: 1 });
+  assert.deepEqual(JSON.parse(store['dash-panes']), { panes: [{ tabs: ['shop/a'], sel: 'shop/a', preview: null }, { tabs: ['shop/b'], sel: 'shop/b', preview: 'shop/b' }], focus: 1, ratio: 0.5 });
   // a reload: two panes again, pane 2 has the focus and its tabs
   page = fakePage(store);
   f = fakeCtx(page);
@@ -232,4 +237,173 @@ test('renderDetail into a view without the focus draws its own key and leaves th
   other.key = 'shop/gone';
   await renderDetail(false, other);
   assert.deepEqual(drawn.at(-1), ['empty', other], 'a gone item shows the empty view of that pane');
+});
+
+test('tabsInsert puts a tab before or after another tab, or at the end', () => {
+  assert.deepEqual(tabsInsert(['a', 'b'], 'x', 'a', false), ['x', 'a', 'b']);
+  assert.deepEqual(tabsInsert(['a', 'b'], 'x', 'a', true), ['a', 'x', 'b']);
+  assert.deepEqual(tabsInsert(['a', 'b'], 'x', null), ['a', 'b', 'x']);
+  assert.deepEqual(tabsInsert(['a', 'x', 'b'], 'x', 'b', true), ['a', 'b', 'x'], 'a tab that is there moves');
+});
+
+test('tab menu Split right: a new right pane takes the tab; the old pane opens its next tab; the only tab cannot move', async () => {
+  const page = fakePage();
+  const { g, ctx, calls } = fakeCtx(page, { 'shop/a': { rev: 1 }, 'shop/b': { rev: 1 } });
+  initPanes(ctx);
+  g.sessionTabs = ['shop/a']; g.selected = 'shop/a';
+  assert.equal(panesApi.menuMove('shop/a'), null, 'the only tab of the only pane has no Split right');
+  g.sessionTabs = ['shop/a', 'shop/b']; g.selected = 'shop/b'; g.ch = { key: 'shop/b' };
+  assert.equal(panesApi.menuMove('shop/b'), 'Split right');
+  await panesApi.moveOut('shop/b');
+  assert.equal(panesApi.count(), 2);
+  const pane2 = paneEls(page)[1];
+  assert.ok(pane2.cls.has('focus'), 'the new right pane has the focus');
+  assert.deepEqual([g.sessionTabs, g.selected], [['shop/b'], 'shop/b'], 'the tab lives in the new pane only');
+  assert.equal(calls.unbind.at(-1).key, 'shop/b', 'the chat of the moved tab left the old pane');
+  assert.deepEqual(panesApi.strips().map((x) => [x.tabs, x.sel]), [[['shop/a'], 'shop/a'], [['shop/b'], 'shop/b']]);
+  assert.ok(calls.renderDetail.some((c) => c.v !== g.view && c.key === 'shop/a'), 'the old pane draws its next tab');
+  assert.equal(calls.renderDetail.filter((c) => c.v === g.view).at(-1).key, 'shop/b', 'the new pane draws the moved tab');
+});
+
+test('two panes: Move to the other pane moves the tab; a pane with no tab left closes', async () => {
+  const page = fakePage();
+  const { g, ctx } = fakeCtx(page, { 'shop/a': { rev: 1 }, 'shop/b': { rev: 1 }, 'shop/c': { rev: 1 } });
+  initPanes(ctx);
+  g.sessionTabs = ['shop/a', 'shop/b']; g.selected = 'shop/a';
+  click(page.pane, '.psplit');
+  g.sessionTabs = ['shop/c']; g.selected = 'shop/c';
+  press(page.pane);
+  assert.equal(panesApi.menuMove('shop/a'), 'Move to the other pane');
+  await panesApi.moveOut('shop/a');
+  assert.deepEqual([g.sessionTabs, g.selected], [['shop/c', 'shop/a'], 'shop/a'], 'the tab goes to the end of the other pane and opens');
+  assert.deepEqual(panesApi.strips().find((x) => !x.focus).tabs, ['shop/b']);
+  // the last tab of pane 1 moves: pane 1 closes
+  press(paneEls(page)[0]);
+  await panesApi.moveOut('shop/b');
+  assert.equal(panesApi.count(), 1);
+  assert.deepEqual([g.sessionTabs, g.selected], [['shop/c', 'shop/a', 'shop/b'], 'shop/b']);
+});
+
+test('the line between two panes shares the width, is saved, and goes with the second pane', () => {
+  const store = {};
+  const page = fakePage(store);
+  const { g, ctx } = fakeCtx(page);
+  initPanes(ctx);
+  g.sessionTabs = ['shop/a']; g.selected = 'shop/a';
+  click(page.pane, '.psplit');
+  const gapEl = page.panesEl.kids[1];
+  assert.ok(gapEl.cls.has('pgap'), 'the line sits between the panes');
+  assert.deepEqual(paneEls(page).map((p) => p.style.flex), ['50 1 0', '50 1 0']);
+  gapEl.fire('keydown', { key: 'ArrowRight', preventDefault() {} });
+  assert.deepEqual(paneEls(page).map((p) => p.style.flex), ['52 1 0', '48 1 0']);
+  assert.equal(JSON.parse(store['dash-panes']).ratio, 0.52, 'the share is saved');
+  assert.ok(paneEls(page).every((p) => parseFloat(p.style.flex) >= 1), 'each weight is 1 or more, so a pane left alone fills the row');
+  for (let i = 0; i < 30; i++) gapEl.fire('keydown', { key: 'ArrowRight', preventDefault() {} });
+  assert.equal(JSON.parse(store['dash-panes']).ratio, 0.85, 'each pane keeps some width');
+  gapEl.fire('dblclick');
+  assert.equal(JSON.parse(store['dash-panes']).ratio, 0.5, 'double-click: half and half');
+  assert.equal(panesLoad(JSON.stringify({ panes: [{ tabs: [] }, { tabs: [] }], ratio: 0.7 })).ratio, 0.7);
+  assert.equal(panesLoad(JSON.stringify({ panes: [{ tabs: [] }], ratio: 'x' })).ratio, 0.5);
+  click(paneEls(page)[1], '.pclose');
+  assert.ok(!page.panesEl.kids.some((k) => k.cls.has('pgap')), 'one pane: no line');
+  assert.equal(page.pane.style.flex, '', 'one pane takes the whole row');
+});
+
+// --- the checklist of a group as a tab (shell/ck-tab.js): ck:<group> ---
+const { ckTabItem, ckTabKey, isCkKey, ckTabInScope } = await import('../page/js/shell/ck-tab.js');
+const CK_STATE = [{ name: 'shop-api', group: 'shop', client: 'Ana Example' }, { name: 'shop-web', group: 'shop' }, { name: 'blog', group: '' }];
+
+test('ck-tab: the key ck:<group> gives a tab item while the group has a project; it is no plan key and the pick shows it', async () => {
+  assert.equal(ckTabKey('shop'), 'ck:shop');
+  assert.ok(isCkKey('ck:shop') && !isCkKey('shop-api/20261213-plan') && !isCkKey(null));
+  assert.deepEqual(ckTabItem('ck:shop', CK_STATE), { key: 'ck:shop', kind: 'ck', ckGroup: 'shop', project: 'shop-api', client: 'Ana Example',
+    title: 'shop', slug: 'shop', file: 'Checklist of shop (shop-api, shop-web)' });
+  assert.equal(ckTabItem('ck:gone', CK_STATE), undefined, 'a group with no project gives no item');
+  assert.equal(ckTabItem('shop-api/a', CK_STATE), undefined);
+  assert.equal(ckTabItem('ck:shop', CK_STATE).group, undefined, 'no group field: a chat item with group is a conductor chat');
+  assert.ok(ckTabInScope('', 'shop', CK_STATE) && ckTabInScope('group:shop', 'shop', CK_STATE) && ckTabInScope('shop-web', 'shop', CK_STATE));
+  assert.ok(!ckTabInScope('blog', 'shop', CK_STATE) && !ckTabInScope('group:other', 'shop', CK_STATE));
+  // the state tick keeps the tab before the first state and while its group is gone (its first part is no project)
+  globalThis.navigator ??= { platform: 'MacIntel' };
+  const { tabsPrune } = await import('../features/tabs/session-tabs.js');
+  assert.deepEqual(tabsPrune(['ck:shop', 'shop-api/gone'], () => false, ['shop-api', 'shop-web']), ['ck:shop']);
+  // a reload brings the tab back: dash-panes keeps the key
+  assert.deepEqual(panesLoad(JSON.stringify({ panes: [{ tabs: ['ck:shop', 'shop-api/a'], sel: 'ck:shop' }] })).panes[0], { tabs: ['ck:shop', 'shop-api/a'], sel: 'ck:shop', preview: null });
+});
+
+/** Gives the operations of renderDetail for the checklist tab tests; `log` records the calls. */
+function ckDetailOps(log, over = {}) {
+  const items = { 'ck:shop': ckTabItem('ck:shop', CK_STATE), 'shop-api/a': { key: 'shop-api/a', project: 'shop-api' } };
+  return {
+    find: (k) => items[k], detailSig: (k) => 'sig:' + k, applyView() {}, routerState: { pageNow: 'dashboard' }, setPage() {},
+    scopeOpenSwitch: () => null, scopeSet: (v) => log.push('scope ' + v), syncUrl() {}, paintMergedCard() {}, renderEmptyDetail: () => log.push('empty'),
+    tabsPreview: (t) => ({ tabs: t, preview: null }), tabsOpen: (t, k) => (t.includes(k) ? t : [...t, k]), scopeHas: () => true,
+    saveTabs: () => log.push('saveTabs'), touchTab() {}, drawSessionTabs() {}, markDetailProject() {}, drawHdTabs() {},
+    syncChat: (p) => log.push('syncChat ' + (p && p.key)), renderChecklist: (byUser) => log.push('renderChecklist ' + byUser),
+    state: CK_STATE, projScope: '', scopeKey: null, sessionTabs: [], previewTab: null, tabPreviewNext: false, ...over,
+  };
+}
+
+test('ck-tab: the focused pane draws the checklist tab, adds the tab, picks the group and stops covering the other pane', async () => {
+  const { initPlanDetail, renderDetail } = await import('../features/plans/plan-detail.js');
+  fakePage();
+  document.body.classList.add('paneone');   // the checklist of the empty area covered the other pane
+  const root = new El('pdetail'), v = viewBind(root), log = [];
+  const ops = ckDetailOps(log, { view: v, selected: 'ck:shop', projScope: 'blog', panes: { owner: () => null, mark() {} } });
+  initPlanDetail(ops);
+  await renderDetail(true, v);
+  assert.ok(root.firstElementChild?.cls.has('ckmain'), 'the checklist draws into the view of the pane');
+  assert.equal(ops.checkGroup, 'shop', 'renderChecklist paints the group of the tab');
+  assert.deepEqual(ops.sessionTabs, ['ck:shop'], 'the checklist is a tab of the focused pane');
+  assert.ok(log.includes('scope group:shop'), 'a pick outside the group becomes the group, as showChecklist does');
+  assert.equal(log.filter((x) => x.startsWith('renderChecklist')).at(-1), 'renderChecklist true', 'the owner opened it: a new answer paints');
+  assert.ok(!log.some((x) => x.startsWith('syncChat ck:')), 'the tab item itself gets no chat: renderChecklist binds the conductor chat');
+  assert.ok(!document.body.cls.has('paneone'), 'the other pane shows again: the tab does not cover it');
+  // the same tab again (a second open, a state tick): the drawing stays, the tab list stays the same
+  root.firstElementChild.html = 'tickets';
+  await renderDetail(false, v);
+  assert.equal(root.firstElementChild.html, 'tickets', 'the last drawing stays while the answer loads');
+  assert.deepEqual(ops.sessionTabs, ['ck:shop'], 'a second open adds no second tab');
+  assert.equal(log.at(-1), 'renderChecklist false');
+});
+
+test('ck-tab: 4A: a checklist tab of the other pane opens there', async () => {
+  const { initPlanDetail, renderDetail } = await import('../features/plans/plan-detail.js');
+  fakePage();
+  const v = viewBind(new El('pdetail')), log = [], other = { name: 'pane 2' };
+  initPlanDetail(ckDetailOps(log, { view: v, selected: 'ck:shop',
+    panes: { owner: (k) => (k === 'ck:shop' ? other : null), open: (pn, k) => log.push('open ' + pn.name + ' ' + k), mark() {} } }));
+  await renderDetail(true, v);
+  assert.deepEqual(log, ['open pane 2 ck:shop']);
+});
+
+test('ck-tab: a pane without the focus keeps its last checklist drawing and its conductor chat streams', async () => {
+  const { initPlanDetail, renderDetail } = await import('../features/plans/plan-detail.js');
+  fakePage();
+  const root = new El('pdetail'), other = viewBind(root), log = [], bound = [];
+  root.innerHTML = '<div class="ckmain"></div>';
+  root.firstElementChild.html = 'sprint cards';
+  other.focus = false; other.key = 'ck:shop';
+  initPlanDetail(ckDetailOps(log, { view: viewBind(new El('pdetail')), selected: 'shop-api/a',
+    panes: { owner: () => null, mark() {}, syncChat: (vw, c) => bound.push([vw, c]) } }));
+  await renderDetail(false, other);
+  assert.equal(root.firstElementChild.html, 'sprint cards', 'the drawing stays');
+  assert.deepEqual(bound, [[other, { key: 'group:shop/conductor', group: 'shop', slug: 'conductor' }]], 'the conductor chat binds into that pane');
+  assert.ok(!log.some((x) => x.startsWith('renderChecklist')), 'no paint into the focused pane');
+});
+
+test('ck-tab: the focus on a pane with a checklist tab paints its changed answer; a moved checklist tab takes its conductor chat along', async () => {
+  const page = fakePage();
+  const ck = ckTabItem('ck:shop', CK_STATE);
+  const { g, ctx, calls } = fakeCtx(page, { 'ck:shop': ck, 'shop-api/a': { rev: 1 } });
+  const painted = [];
+  ctx.renderChecklist = (byUser) => painted.push([ctx.checkGroup, byUser]);
+  initPanes(ctx);
+  g.sessionTabs = ['shop-api/a', 'ck:shop']; g.selected = 'ck:shop'; g.ch = { key: 'group:shop/conductor' };
+  click(page.pane, '.psplit');   // pane 2 has the focus
+  press(page.pane);   // back to pane 1, which shows the checklist tab
+  assert.deepEqual(painted.at(-1), ['shop', false], 'its group, and only a changed answer (the press still clicks)');
+  await panesApi.moveOut('ck:shop');
+  assert.equal(calls.unbind.at(-1).key, 'group:shop/conductor', 'the conductor chat left the old pane');
+  assert.deepEqual([g.sessionTabs, g.selected], [['ck:shop'], 'ck:shop'], 'the checklist tab lives in the other pane now');
 });

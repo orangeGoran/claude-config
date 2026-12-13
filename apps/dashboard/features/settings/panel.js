@@ -72,12 +72,12 @@ export function renderUpgradeDetail(p, loadPr0, v = ctx.view) {
 }
 /** Shows a project chat of the ⌘N sheet: ‹ Back, its kind, when it started, and Archive (or Unarchive). The chat panel under it is the chat. */
 export function renderProjectChatDetail(p, v = ctx.view) {
+  // one compact row: Back, the title, the kind and Archive. The project pill and the start time are in the chat header below
   v.root.innerHTML = `
-    <div class="dhead"><div class="dtitle">
+    <div class="dhead pchead">
       <button type="button" data-v="pcBack" class="pcback" title="Close the chat. Its tab stays in the top bar.">‹ Back</button>
-      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)} / chat</div>
-      <h2 class="fname pctitle">${esc(p.title)}</h2>
-      <div class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · started ${esc(chatTime(p.createdAt))} · in the repo root</div></div>
+      <h2 class="fname pctitle" title="${escA((p.client ? p.client + ' / ' : '') + (p.project || '') + ' / chat: ' + (p.title || ''))}">${esc(p.title)}</h2>
+      <span class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · in the repo root</span>
       <div class="btns" data-v="actions">${p.archived
         ? '<button data-v="pcArch" data-arch="0" title="Show this chat in 💬 Chats again">' + icon('unarchive') + 'Unarchive</button>'
         : '<button data-v="pcArch" data-arch="1" title="Move this chat to Archived in 💬 Chats. The transcript stays.">' + ARCHIVE_ICON + 'Archive chat</button>'}</div></div>`;

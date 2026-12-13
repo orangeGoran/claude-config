@@ -21,6 +21,7 @@ import { initActivityBar } from './shell/activity-bar.js';
 import { watchPageDividers } from './shell/divider-value.js';
 import { viewBind } from './shell/view.js';
 import { initPanes, panesApi } from './shell/panes.js';
+import { ckTabItem } from './shell/ck-tab.js';
 import { routerState, initRouter, applyPage, setPage, syncUrl, readUrl, linkActions } from './shell/router.js';
 // The page sections live in page/js/ as browser modules; main.js is the entry module and imports them.
 import { BT, esc } from './text.js';
@@ -156,9 +157,9 @@ initCopy();
 // view: the plan view of the focused pane (shell/view.js, shell/panes.js); lastDetailSig and lastPrDraw read its sig and prDraw
 let view = viewBind(byId('detail'));
 const find = (key) => plans.find((p) => p.key === key) || wts.find((w) => w.key === key) || ups.find((u) => u.key === key)
-  || pcs.find((c) => c.key === key);
+  || pcs.find((c) => c.key === key) || ckTabItem(key, state);   // ck:<group>: the checklist tab of a group (shell/ck-tab.js)
 // the name of an item's kind on its tabs: a plan, a worktree, the chat of a bootstrap upgrade run, or a project chat
-const kindName = (p) => p.kind === 'wt' ? 'Worktree' : p.kind === 'upgrade' ? 'Upgrade' : p.kind === 'chat' ? 'Chat' : 'Plan';
+const kindName = (p) => p.kind === 'ck' ? 'Checklist' : p.kind === 'wt' ? 'Worktree' : p.kind === 'upgrade' ? 'Upgrade' : p.kind === 'chat' ? 'Chat' : 'Plan';
 
 // the server sets run.outcome: 'running' | 'needs-you' | 'failed'
 const outOf = (p) => p.run ? p.run.outcome : null;
@@ -753,8 +754,8 @@ initChecklistPanel(checklistOperations);
 initSprints(checklistOperations);
 initChecklistPeek(checklistOperations);
 initSprintShare(checklistOperations);
-initPlanDetail({ panes: panesApi, get view() { return view; }, applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText, get selected() { return selected; }, get lastDetailSig() { return view.sig; }, set lastDetailSig(v) { view.sig = v; }, get projScope() { return projScope; }, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, get state() { return state; }, get tabPreviewNext() { return tabPreviewNext; }, set tabPreviewNext(v) { tabPreviewNext = v; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get lastPrDraw() { return view.prDraw; }, set lastPrDraw(v) { view.prDraw = v; } });
-initPanes({ byId, find, icon, applyView, syncUrl, renderList, renderDetail, drawSessionTabs, drawHdTabs, saveTabs, tabsPrune, detailSig, syncChat, chatUnbind, boundChats, watchChat, bindTabStrip, bindChatDivider,
+initPlanDetail({ panes: panesApi, get view() { return view; }, applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText, renderChecklist, set checkGroup(v) { checkGroup = v; }, get selected() { return selected; }, get lastDetailSig() { return view.sig; }, set lastDetailSig(v) { view.sig = v; }, get projScope() { return projScope; }, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, get state() { return state; }, get tabPreviewNext() { return tabPreviewNext; }, set tabPreviewNext(v) { tabPreviewNext = v; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get lastPrDraw() { return view.prDraw; }, set lastPrDraw(v) { view.prDraw = v; } });
+initPanes({ byId, find, icon, renderChecklist, set checkGroup(v) { checkGroup = v; }, applyView, syncUrl, renderList, renderDetail, drawSessionTabs, drawHdTabs, saveTabs, tabsPrune, detailSig, syncChat, chatUnbind, boundChats, watchChat, bindTabStrip, bindChatDivider,
   get state() { return state; }, get view() { return view; }, set view(v) { view = v; }, get selected() { return selected; }, set selected(v) { selected = v; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get ch() { return ch; }, set ch(v) { ch = v; } });
 readUrl(true);
 drawScopeBtn();   // the stored or linked pick shows before the first state arrives

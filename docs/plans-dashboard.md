@@ -281,7 +281,7 @@ Every column fills in by itself. Tick **queue** on a Ready card and use **Launch
 
 ## Project picker
 
-The picker in the header, right of **Code**, narrows the page to one project or one group of repos. The default is **All projects**: the page then shows every project.
+The picker, right of **Code** at the top of the side panel (or in the header row, see [Split panes](#split-panes)), narrows the page to one project or one group of repos. The default is **All projects**: the page then shows every project.
 Click the picker to open its list: **All projects**, then each client with its groups and projects in the order of the sidebar. A group row shows how many repos it has; the projects of a group are indented below it. Each row shows how many plans wait on you (✓) and how many run now (●). Type in the filter box to narrow the list. Arrow Up and Arrow Down move between the rows, Enter picks, Esc closes the list. Tab reaches the 🔔 of a row; Enter mutes or unmutes. **✕** next to the picker goes back to all projects.
 Each project row and group row has a 🔔. A click mutes the project (🔕): the page shows no alert card, plays no sound and shows no notification for it, and the server sends no macOS notification for it (its runs, its triage issues, its PR updates, its submodules and the permission asks of its chats). A group's 🔔 mutes every repo of the group, and shows 🔕 when all of them are muted. The mute is stored in the registry (`mute`), so the browser and Shipyard share it. A muted project shows 🔕 on its sidebar header; a click there turns its alerts on again. The project still counts in the tab icon and the picker, and its events still go to the event log. A triage notification stops only when every project in a group on that GitHub repo is muted.
 With a pick, the sidebar, its worktrees, the run strip, the header counters (running, to review), the open-plan tabs and the Board show only the picked project or group. The search box says "search in <name>…". The tab icon still counts every project, and the alerts every project that is not muted, so you miss nothing.
@@ -430,12 +430,18 @@ Known limits:
 
 The main area can show two panes side by side. Each pane has its own tab row and shows one full tab: the plan (Plan or Files changed) and its live chat.
 Click **Split right** (the icon at the right end of the tab row) to open a second pane. The new pane gets the focus and shows an empty view; open a plan from the list, the palette or a link, and it opens in the focused pane.
-A thin orange line on top marks the focused pane. Click anywhere in a pane to give it the focus. The plan list, the palette, the tab keys (Ctrl+1 … Ctrl+8, Ctrl+W, Ctrl+Tab) and the address bar follow the focused pane.
+The open tab of the focused pane has an orange line on top; the open tab of the other pane has a grey line. Click anywhere in a pane to give it the focus. The plan list, the palette, the tab keys (Ctrl+1 … Ctrl+8, Ctrl+W, Ctrl+Tab) and the address bar follow the focused pane.
 A tab lives in one pane. When you open a plan that is a tab of the other pane, that pane gets the focus and blinks once.
 Both chats stay live: the pane without the focus keeps streaming, and its plan view follows the state.
+Right-click a tab and choose **Split right** to open a second pane with that tab in it. With two panes open, the menu item is **Move to the other pane**.
+Drag a tab onto the other pane (its tab row or its page) to move it there.
+Drag the line between the two panes to change their widths. Double-click the line to make them equal again. The arrow keys move the line when it has the keyboard focus.
 Click **×** at the right end of a pane's tab row to close the pane. Its tabs move to the other pane. When you close the last tab of a pane, the pane closes.
-A narrow pane puts its chat under the plan. The Board, Insights and a checklist cover the panes while they are open. A window of 600 px or less shows only the focused pane.
-The browser keeps the panes and the tabs of each pane (`dash-panes`), so a reload opens them again.
+The checklist of a group opens as a tab too: click a conductor in 💬 Chats, a group bar in the plan list or Checklist in the ⋯ menu. The tab shows the checklist icon and the group name, and the checklist and its conductor chat fill the pane. Open it again and the same tab gets the focus. It moves, closes and comes back after a reload as any other tab.
+A narrow pane puts its chat under the plan. The Board and Insights cover the panes while they are open. A window of 600 px or less shows only the focused pane.
+The tab rows are the top line of the page. The **⋯** menu, **Code** and the [project picker](#project-picker) sit at the top of the side panel, above the search box. The status (the busy note, the clock, the usage pills, the 🧪 test line pill) sits in the footer of the side panel, in the Plans view and in the Chats view.
+While the side panel is hidden (⌘B, the Board, Stats, Files changed), on a window of 600 px or less, and in Shipyard, these parts are in a header row on top of the page. The Board's **× Board** and **× Close plan** buttons are in that header row.
+The browser keeps the panes, the tabs of each pane and the width of the panes (`dash-panes`), so a reload opens them again.
 
 ## New session
 

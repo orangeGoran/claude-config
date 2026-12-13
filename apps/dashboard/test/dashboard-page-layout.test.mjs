@@ -471,6 +471,8 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: (n) => res({ ok: true, status: 200,
       text: async () => JSON.stringify({ group: decodeURIComponent(url.split('group=')[1]), n }) }),
       fail: () => res({ ok: false, status: 502, text: async () => JSON.stringify({ error: 'boom' }) }) }));
+    // the checklist tab key test of page/js/shell/ck-tab.js (a ck:<group> tab key is no plan key)
+    const isCkKey = (key) => typeof key === 'string' && key.startsWith('ck:');
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
     return { renderChecklist, calls, els, synced, ckSearch, clickables, views, sprints, opened, peeks, document,

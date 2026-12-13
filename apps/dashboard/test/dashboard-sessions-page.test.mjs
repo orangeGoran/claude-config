@@ -193,7 +193,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(det, /\$\{p\.archived\s*\? '<button data-v="pcArch" data-arch="0"[^\n]*' \+ icon\('unarchive'\) \+ 'Unarchive<\/button>'\s*: '<button data-v="pcArch" data-arch="1"[^\n]*' \+ ARCHIVE_ICON \+ 'Archive chat<\/button>'\}/);
   // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
   assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
-  assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);
+  assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat' \|\| p\.kind === 'ck'\) return;/);
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /arch\.map\(\(p\) => itemHtml\(p, true\)\)/);
   // a project chat's tab: working, answered or idle (no run words), and its dot follows the chat only
   assert.match(page, /if \(p\.kind === 'chat'\) return p\.chatting \? \['live', 'working'\] : chatAnswered\.has\(p\.key\) \? \['ok', 'answered'\] : \['', 'idle'\];/);
@@ -224,7 +224,9 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /<dialog id="newdlg" aria-labelledby="newdlgt"><\/dialog>/);
   // a project chat title is a sentence: the row and the detail title wrap between words, not inside them
   // (.item .name and h2.fname use word-break:break-all for file names: "fonts" broke into "f onts")
-  assert.match(settings, /<h2 class="fname pctitle">\$\{esc\(p\.title\)\}<\/h2>/);
+  // one compact head row: the title (its full path on hover), the kind, no repeated project pill or start time
+  assert.match(settings, /<h2 class="fname pctitle" title="[^"]*">\$\{esc\(p\.title\)\}<\/h2>/);
+  assert.doesNotMatch(settings.slice(settings.indexOf('function renderProjectChatDetail'), settings.indexOf('function upgradeStripOf')), /class="crumb"|started \$\{/, 'no crumb and no start time in the head');
   const css = pageCss();
   assert.match(css, /h2\.fname\.pctitle \{ word-break:normal; overflow-wrap:anywhere; \}/);
   assert.ok(css.indexOf('h2.fname.pctitle {') > css.indexOf('.item .name {'), 'the rule comes after .item .name, so it wins');
