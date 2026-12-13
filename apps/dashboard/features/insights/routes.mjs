@@ -1,9 +1,14 @@
-/** The server context keys used by Insights. */
-export const INSIGHTS_NEEDS = ['insightsBody', 'redact', 'json'];
+import path from 'node:path';
+import { cachedRunStatsText } from './run-stats.mjs';
 
-/** Builds the Insights route. */
+/** The server context keys used by Insights. */
+export const INSIGHTS_NEEDS = ['insightsBody', 'redact', 'json', 'text', 'safeName'];
+
+/** Builds the Insights routes: the Insights page data and the usage of one run (📊 Usage). */
 export function insightsRoutes(ctx) {
-  const { insightsBody, redact, json } = ctx;
+  const { insightsBody, redact, json, text, safeName } = ctx;
+  // project + slug -> { stamp, at, text }: a big log is parsed once per change (cachedRunStatsText())
+  const runUsageCache = new Map();
   const routes = [
   { method: 'GET', path: '/api/insights', handler: async ({ res }) => {
     // the body is built before the headers, so a read error gives a clean 500; its message can hold a path, so it stays in the log
@@ -14,6 +19,20 @@ export function insightsRoutes(ctx) {
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(body);
+  } },
+  { method: 'GET', path: '/api/run-usage', handler: async ({ res, slug, getProj }) => {
+    const proj = getProj();
+    if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
+    let body;
+    try {
+      body = cachedRunStatsText(runUsageCache, proj.name + '/' + slug, {
+        logFile: path.join(proj.autoRunsDir, slug + '.log'), reportFile: path.join(proj.autoRunsDir, slug + '.md'),
+      });
+    } catch (e) {
+      console.log('run-usage: ' + redact(String(e.message || e)));
+      return json(res, 500, { error: 'Cannot read the run log. See the server log.' });
+    }
+    return text(res, body);
   } },
   ];
   return { routes };
