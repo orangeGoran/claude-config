@@ -6,21 +6,33 @@ import path from 'node:path';
 import { safeSprintName, sprintBranchName } from './sprints.mjs';
 
 /**
- * Gives the deploy-branch check of the repo `root` for the branch `branch` (D3): `null` when the branch is no deploy
- * branch, `'deploy'` when `git.prod` or `git.staging` of its `.claude/bootstrap.json` names it (lower case, a leading
- * `refs/heads/` taken off), `'unread'` when the file cannot be read (any error but a missing file, for example a
- * `.claude` folder with no access), is not JSON, or its `git` value is not an object. A missing file (ENOENT), a missing
- * or null `git` key and an empty value mean no deploy branch.
+ * Reads the `.claude/bootstrap.json` of the repo `root`. Gives `{ ok: true, json }` with the parsed object, or with
+ * `json: null` when the file is missing (ENOENT); gives `{ ok: false }` when the file cannot be read (any other error,
+ * for example a `.claude` folder with no access), is not JSON, or is not a JSON object.
+ * Example: a repo with `{ "registry": { "role": "backend" } }` gives `{ ok: true, json: { registry: { role: 'backend' } } }`.
  */
-const deployCheck = (root, branch) => {
+export function readBootstrap(root) {
   const f = path.join(root, '.claude', 'bootstrap.json');
   let text;
   // read the file directly: existsSync() also says false when a folder cannot be opened, and that is not "no file"
-  try { text = readFileSync(f, 'utf8'); } catch (e) { return e && e.code === 'ENOENT' ? null : 'unread'; }
+  try { text = readFileSync(f, 'utf8'); } catch (e) { return e && e.code === 'ENOENT' ? { ok: true, json: null } : { ok: false }; }
   let cfg;
-  try { cfg = JSON.parse(text); } catch { return 'unread'; }
-  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return 'unread';
-  const git = cfg.git;
+  try { cfg = JSON.parse(text); } catch { return { ok: false }; }
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return { ok: false };
+  return { ok: true, json: cfg };
+}
+
+/**
+ * Gives the deploy-branch check of the repo `root` for the branch `branch` (D3): `null` when the branch is no deploy
+ * branch, `'deploy'` when `git.prod` or `git.staging` of its `.claude/bootstrap.json` names it (lower case, a leading
+ * `refs/heads/` taken off), `'unread'` when the file cannot be read (readBootstrap() fails) or its `git` value is not an
+ * object. A missing file, a missing or null `git` key and an empty value mean no deploy branch.
+ */
+const deployCheck = (root, branch) => {
+  const read = readBootstrap(root);
+  if (!read.ok) return 'unread';
+  if (!read.json) return null;
+  const git = read.json.git;
   if (git == null) return null;
   if (typeof git !== 'object' || Array.isArray(git)) return 'unread';
   const norm = (v) => String(v).trim().replace(/^refs\/heads\//i, '').toLowerCase();
