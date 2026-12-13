@@ -16,7 +16,7 @@ internal: |
   The watcher tick calls `ctx.suiteNow().suiteTick()` after the fleet tick; new CTX key `suiteNow`.
   State per project in `~/.claude/pipeline-dashboard/suite/<project>.json`; the suite worktree is
   `<worktrees>/<project>/suite-<branch>-<hash>`, and a `<wt>.suite-lock` file holds the child PID
-  for restart recovery. New env values `DASH_BRANCH_SUITE` (0 off; test servers with
+  for restart recovery. New env values `DASH_BRANCH_SUITE` (0 stops the automatic runs, ▶ Run now still starts one; test servers with
   `DASH_TEST_TICK=1` are off unless it is 1), `DASH_SUITE_MS` (default 1 h) and
   `DASH_SUITE_LOOK_MS` (default 5 min). The `envFor()` helpers of the watcher and conductor tests
   set `DASH_BRANCH_SUITE: '0'`.

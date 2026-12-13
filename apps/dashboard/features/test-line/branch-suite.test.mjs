@@ -52,9 +52,9 @@ const setup = ({ tips = { main: A, 'sprint/lang-demo': B }, git = () => null, an
   };
   const stateFile = (p = 'acme-web') => path.join(dir, 'central', 'suite', p + '.json');
   const state = (p) => { try { return JSON.parse(readFileSync(stateFile(p), 'utf8')); } catch { return null; } };
-  const gitCall = (kind) => async (at, args) => {
+  const gitCall = (kind) => async (at, args, ms) => {
     if (calls.firstGit === undefined && args[0] !== 'ls-remote') calls.firstGit = state();
-    calls.git.push({ kind, at, args });
+    calls.git.push({ kind, at, args, ms });
     const r = await git(kind, args, at);
     if (r) return r;
     if (args[0] === 'ls-remote') {
@@ -132,7 +132,7 @@ it('tick: the changed base branch runs after 1 hour, the unchanged sprint branch
   assert.equal(s.branches['sprint/lang-demo'].tip, B);
 });
 
-it('tick: a full suite in the test line holds the job; a one-file ticket does not', async () => {
+it('tick: a full or e2e suite in the test line holds the job; a one-file ticket does not', async () => {
   const t = setup();
   const pool = t.ctx.ENV.CHECK_SLOT_DIR;
   mkdirSync(pool, { recursive: true });
@@ -140,6 +140,9 @@ it('tick: a full suite in the test line holds the job; a one-file ticket does no
   tk('full');
   await t.tick();
   assert.equal(t.fulls().length, 0);
+  tk('e2e');
+  await t.tick();
+  assert.equal(t.fulls().length, 0, 'an e2e ticket holds the job');
   tk('one');
   await t.tick();
   assert.equal(t.fulls().length, 1);
@@ -187,6 +190,20 @@ it('tick: off with DASH_BRANCH_SUITE=0, off with DASH_TEST_TICK=1 alone, on with
     await t.tick();
     assert.equal(t.fulls().length, n, JSON.stringify(env));
   }
+});
+
+it('tick: the tip reads of all projects run at the same time, each with a 20 s timeout', async () => {
+  const g = gate();
+  let waiting = 0;
+  const t = setup({ projects: ['acme-web', 'demo-api'], git: async (kind, args) => { if (args[0] === 'ls-remote') { waiting++; await g.p; } return null; } });
+  const tickP = t.s.suiteTick(t.ctx.allProjects(), new Map());
+  await until(() => waiting === 2);
+  g.open();
+  await tickP;
+  await t.s.idle();
+  const ls = t.calls.git.filter((c) => c.args[0] === 'ls-remote');
+  assert.deepEqual(ls.map((c) => c.ms), [20000, 20000]);
+  assert.equal(t.fulls().length, 1, 'still one job');
 });
 
 it('tick never rejects: a gitRaw that throws gives no job and no state write', async () => {
@@ -242,6 +259,21 @@ it('branches: base, the active and the paused long sprint; no branch for propose
   assert.equal(v.calls.loads, 1, 'two ticks with one tip read load the sprints once');
 });
 
+it('view: the saved branches before the first good tip read; due follows the last tips and the clock', async () => {
+  const t = setup();
+  t.writeState({ v: 1, running: null, branches: { main: { tip: A, startedAt: T0, result: 'red' } } });
+  t.o.failRead = true;
+  await t.tick();
+  assert.deepEqual(t.s.view(t.ctx.allProjects()).map((r) => [r.branch, r.result, r.due]), [['main', 'red', false]]);
+  const u = setup({ tips: { main: C, 'sprint/lang-demo': B } });
+  u.writeState({ v: 1, running: null, branches: { main: { tip: A, startedAt: T0, result: 'green' }, 'sprint/lang-demo': { tip: B, startedAt: T0, result: 'green' } } });
+  await u.tick();
+  assert.equal(u.fulls().length, 0);
+  assert.deepEqual(u.s.view(u.ctx.allProjects()).map((r) => [r.branch, r.due]), [['main', false], ['sprint/lang-demo', false]]);
+  u.setNow(T0 + 61 * MIN);
+  assert.deepEqual(u.s.view(u.ctx.allProjects()).map((r) => [r.branch, r.due]), [['main', true], ['sprint/lang-demo', false]]);
+});
+
 // ---- runNow ----
 
 it('runNow: each answer code', async () => {
@@ -256,7 +288,7 @@ it('runNow: each answer code', async () => {
   assert.deepEqual(await t.s.runNow('acme-web', 'main'), { code: 502, body: { ok: false, error: 'cannot read origin of acme-web' } });
   t.o.failRead = false;
   t.setLock(false);
-  assert.deepEqual((await t.s.runNow('acme-web', 'main')).body.error, 'another dashboard runs the watcher');
+  assert.deepEqual(await t.s.runNow('acme-web', 'main'), { code: 409, body: { ok: false, error: 'another dashboard runs the watcher' } });
   t.setLock(true);
   assert.deepEqual(await t.s.runNow('acme-web', 'main'), { code: 202, body: { ok: true, started: true } });
   assert.deepEqual(await t.s.runNow('acme-web', 'main'), { code: 200, body: { ok: true, running: true } });
@@ -348,15 +380,26 @@ it('restart recovery: each phase with a live PID holds jobs and runNow; a gone P
   }
 });
 
-it('setup recovery: phase setup with no live PID waits 5 minutes', async () => {
+it('setup recovery: phase setup with no live PID waits 5 minutes, also for runNow', async () => {
   const t = setup();
   t.writeState({ v: 1, running: { branch: 'main', sha: A, phase: 'setup', pid: null, startedAt: T0 - MIN }, branches: {} });
   await t.tick();
   assert.equal(t.fulls().length, 0);
   assert.notEqual(t.state().running, null);
+  assert.deepEqual(await t.s.runNow('acme-web', 'main'), { code: 409, body: { ok: false, error: 'a suite of an earlier dashboard still runs' } });
   t.setNow(T0 + 5 * MIN);
   await t.tick();
   assert.equal(t.state().branches.main.result, 'stopped');
+});
+
+it('restart recovery also runs with DASH_BRANCH_SUITE=0: a gone PID saves stopped, and no job starts', async () => {
+  const t = setup({ env: { DASH_BRANCH_SUITE: '0' } });
+  t.writeState({ v: 1, running: { branch: 'main', sha: A, phase: 'full', pid: 4242, startedAt: T0 - 10 * MIN }, branches: {} });
+  await t.tick();
+  assert.equal(t.state().running, null);
+  assert.equal(t.state().branches.main.result, 'stopped');
+  assert.equal(t.fulls().length, 0);
+  assert.equal(t.calls.git.length, 0, 'no tip read while the automatic runs are off');
 });
 
 // ---- runJob ----
@@ -430,6 +473,27 @@ it('flaky check: one call per file, each file by its own exit code', async () =>
   assert.equal(main(w).reason, 'the flaky check of test/a.test.mjs ended with exit 3');
 });
 
+it('large output: a failure line before 33 MiB of other output still gets its flaky check, and the counts add up', async () => {
+  const filler = ('console line of a noisy test\n').repeat(Math.ceil((33 * 1024 * 1024) / 29));
+  const full = red(['test/a.test.mjs:12:1']);
+  const t = setup({ answer: by({ code: 1, text: full.text.split('ℹ')[0] + filler + 'ℹ' + full.text.split('ℹ').slice(1).join('ℹ') }) });
+  await t.s.runNow('acme-web', 'main');
+  await t.s.idle();
+  assert.deepEqual(t.calls.run.filter((c) => c.kind === 'one').map((c) => c.args[2]), ['test/a.test.mjs']);
+  assert.equal(main(t).result, 'flaky');
+  assert.deepEqual(main(t).counts, { tests: 3, pass: 2, fail: 1, skipped: 0 });
+});
+
+it('large output: a line longer than 64 KiB is dropped; the failure and count lines around it are read', async () => {
+  const long = '  test at ' + 'x'.repeat(200 * 1024) + '.test.mjs:1:1\n';
+  const full = red(['test/a.test.mjs:12:1']);
+  const t = setup({ answer: by({ code: 1, text: long + full.text }) });
+  await t.s.runNow('acme-web', 'main');
+  await t.s.idle();
+  assert.deepEqual(t.calls.run.filter((c) => c.kind === 'one').map((c) => c.args[2]), ['test/a.test.mjs']);
+  assert.deepEqual(main(t).counts, { tests: 3, pass: 2, fail: 1, skipped: 0 });
+});
+
 it('no failed test file, or no testScoped: red with the reason and no one-file run', async () => {
   const t = setup({ answer: by({ code: 1, text: 'something broke\n' }) });
   await t.s.runNow('acme-web', 'main');
@@ -479,6 +543,17 @@ it('notifications: green → red → red sends one; red → stopped → green sa
   assert.equal(main(t).noted, 'red');
 });
 
+it('notifications: the red title uses the short name; the message names the first 2 of 3 failed files', async () => {
+  const lsFiles = ok([...FILES, 'test/c.test.mjs'].join('\n') + '\n');
+  const t = setup({ git: (kind, args) => (args[0] === 'ls-files' ? lsFiles : null),
+    answer: by(red(['test/a.test.mjs:12:1', 'test/b.test.mjs:3:1', 'test/c.test.mjs:7:1']), () => ({ code: 1 })) });
+  const all = t.ctx.allProjects;
+  t.ctx.allProjects = () => all().map((p) => ({ ...p, short: 'aw' }));
+  await t.s.runNow('acme-web', 'main');
+  await t.s.idle();
+  assert.deepEqual(t.calls.notes.map((n) => [n.title, n.message]), [['aw · suite red', '3 fail: test/a.test.mjs:12, test/b.test.mjs:3']]);
+});
+
 it('notify error: a throwing notifyMac keeps the red result and logs the error', async (tt) => {
   const logs = tt.mock.method(console, 'log', () => {});
   const t = setup({ answer: by(red(['test/a.test.mjs:12:1']), () => ({ code: 1 })) });
@@ -514,6 +589,13 @@ it('install: runs on a new worktree and on a changed blob, not on the same key; 
   assert.equal(t.fulls().length, before);
 });
 
+it('install: with no stack.manifest the manifest is package.json (the default of auto-pipeline.sh)', async () => {
+  const t = setup({ boot: { stack: { installCmd: 'npm ci', commands: BOOT.stack.commands } } });
+  await t.s.runNow('acme-web', 'main');
+  await t.s.idle();
+  assert.deepEqual(t.calls.run[0] && [t.calls.run[0].cmd, t.calls.run[0].args], ['npm', ['ci']]);
+});
+
 it('skipped: no Test (full) command or no check-slot.mjs gives skipped with no runner call', async () => {
   const t = setup({ boot: { stack: { commands: { test: '' } } } });
   await t.s.runNow('acme-web', 'main');
@@ -544,6 +626,21 @@ it('worktree: a missing folder is claimed, then made with worktree add --detach 
   await tick.tick();
   assert.equal(tick.fulls().length, 0, 'a busy root lock gives no job');
   assert.equal(tick.state().running, null);
+});
+
+it('worktree: a .gitmodules file runs the submodule update; a failed update is stopped with no suite run', async () => {
+  for (const code of [0, 1]) {
+    let t = null;
+    t = setup({ git: (kind, args) => { if (args[0] === 'worktree' && args[1] === 'add') { t.fill(args[3]); writeFileSync(path.join(args[3], '.gitmodules'), ''); return ok(); } return null; },
+      answer: (c) => (c.args[0] === 'submodule' ? { code } : null) });
+    await t.s.runNow('acme-web', 'main');
+    await t.s.idle();
+    const sub = t.calls.run.filter((c) => c.args[0] === 'submodule');
+    assert.deepEqual(sub.map((c) => [c.cmd, c.args, c.cwd]), [['git', ['submodule', 'update', '--init', '--recursive'], t.wtOf('main')]]);
+    assert.equal(main(t).result, code ? 'stopped' : 'green');
+    assert.equal(t.fulls().length, code ? 0 : 1);
+    if (code) assert.match(main(t).reason, /the submodule update failed/);
+  }
 });
 
 it('worktree: an existing named detached folder checks out the tip; other folders are stopped with no checkout', async () => {
@@ -587,6 +684,35 @@ it('worktree: an existing named detached folder checks out the tip; other folder
   await n.s.runNow('acme-web', 'main');
   await n.s.idle();
   assert.equal(main(n).worktree ?? null, null, 'a foreign folder never becomes the accepted worktree');
+});
+
+it('worktree: an existing folder fetches in the worktree with no root lock; a busy lock at setup keeps the old output', async () => {
+  const named = (t, old) => { t.fill(t.wtOf('main')); t.writeState({ v: 1, running: null, branches: { main: { worktree: t.wtOf('main'), ...old } } }); };
+  const t = setup();
+  named(t, {});
+  t.busy.set(t.proj().root, { push: true, pulls: 0 });
+  await t.s.runNow('acme-web', 'main');
+  await t.s.idle();
+  const fetch = t.calls.git.find((c) => c.args[0] === 'fetch');
+  assert.equal(fetch.at, t.wtOf('main'));
+  assert.deepEqual(t.calls.busy, [], 'the fetch takes no root lock, so a pull or push of the root is not skipped');
+  assert.equal(main(t).result, 'green');
+
+  // a missing folder needs the root lock: busy → no result, and the output of the last run stays
+  const u = setup();
+  const old = { tip: 'f'.repeat(40), startedAt: T0 - 120 * MIN, result: 'red', noted: 'red', reason: 'the suite ended with exit 2' };
+  u.writeState({ v: 1, running: null, branches: { main: old } });
+  const out = path.join(u.dir, 'central', 'suite', 'acme-web-' + suiteTreeName('main') + '.out');
+  mkdirSync(path.dirname(out), { recursive: true });
+  writeFileSync(out, 'the output of the last run\n');
+  u.busy.set(u.proj().root, { push: true, pulls: 0 });
+  await u.s.runNow('acme-web', 'main');
+  await u.s.idle();
+  assert.equal(u.calls.git.filter((c) => c.args[0] === 'fetch' || c.args[0] === 'worktree').length, 0);
+  assert.equal(u.state().running, null);
+  assert.equal(main(u).result, 'red');
+  assert.equal(readFileSync(out, 'utf8'), 'the output of the last run\n', 'a run with no result keeps the old output');
+  assert.equal(u.fulls().length, 0);
 });
 
 it('worktree: a claimed folder that is not a worktree is pruned, then stopped when it is still there', async () => {
@@ -637,4 +763,18 @@ it('real child: a timeout sends SIGTERM, then SIGKILL to the group after the gra
   assert.equal(r2.timedOut, true);
   assert.equal(r2.code, 137);
   assert.ok(gone(pid));
+});
+
+it('real child: a timed-out leader that ends on SIGTERM gets its group killed at once', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'branch-suite-group-'));
+  DIRS.push(dir);
+  const gone = (p) => { try { process.kill(p, 0); return false; } catch { return true; } };
+  const kid = path.join(dir, 'kid');
+  // the leader starts a child in its own process group (no detached), writes its PID, and ends on SIGTERM
+  const leader = `const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    require('fs').writeFileSync(${JSON.stringify(kid)}, String(c.pid)); process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 1000);`;
+  const r = await suiteRunner(suiteEnv(process.env), { graceMs: 60000 })(process.execPath, ['-e', leader], dir, path.join(dir, 'out'), 1500);
+  assert.equal(r.timedOut, true);
+  const k = Number(readFileSync(kid, 'utf8'));
+  try { await until(() => gone(k)); } finally { try { process.kill(k, 'SIGKILL'); } catch {} }
 });

@@ -36,13 +36,17 @@ function paintSuiteMark(branches) {
   }
 }
 let suiteTimer = null;   // the one timer of the mark read
-/** Reads GET /api/suite, paints the red mark, and reads again in 60 s. A failed read keeps the mark as it is. */
+/**
+ * Reads GET /api/suite, paints the red mark, and reads again in 60 s. A failed read keeps the mark as it is. Before the
+ * first project list of the page (ctx.state) no muted project is known, so it waits 1 s and tries again.
+ */
 async function pollSuite() {
   clearTimeout(suiteTimer); suiteTimer = null;
-  const s = await getJson('/api/suite');
+  const ready = (ctx.state || []).length > 0;
+  const s = ready ? await getJson('/api/suite') : null;
   if (s && Array.isArray(s.branches)) paintSuiteMark(s.branches);
   clearTimeout(suiteTimer);
-  suiteTimer = setTimeout(pollSuite, 60000);
+  suiteTimer = setTimeout(pollSuite, ready ? 60000 : 1000);
 }
 /** Gives the JSON answer of GET `url`, or null when the dashboard did not answer. */
 async function getJson(url) {

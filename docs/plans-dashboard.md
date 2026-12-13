@@ -221,7 +221,7 @@ Example (made-up repo `acme-web`, base `main`): at 10:00 the run of `main` at `a
 - **The drawer.** The 🧪 Test line drawer ends with the "Branch suites" table of the projects that the picker holds: project, branch, result (and `running` or `queued`), tip, when it ended, the failed files or the reason, and ▶ Run now.
 - **▶ Run now.** It runs the branch at once, or after the running one (one waiting place). A refused click shows its reason above the table.
 - **The notification and the red mark.** One notification when a branch turns red and one when it turns green again (a muted project gets none). While a branch of a project that is not muted is red, the ⋯ and 🧪 Test line buttons get a red outline and the title `suite red: <project> <branch>, …`.
-- `GET /api/suite` gives the branches; `POST /api/suite/run` with `{"project": "<name>", "branch": "<branch>"}` runs one. Only the dashboard that runs the watcher runs suites. `DASH_BRANCH_SUITE=0` turns them off.
+- `GET /api/suite` gives the branches; `POST /api/suite/run` with `{"project": "<name>", "branch": "<branch>"}` runs one. Only the dashboard that runs the watcher runs suites. `DASH_BRANCH_SUITE=0` stops the automatic runs; ▶ Run now still starts one.
 
 ## Engine per pipeline step
 
@@ -1194,7 +1194,7 @@ The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Mark
 | `QA_HOME` | where those reports live (default `~/.claude/browser-usability-test/projects`). Each project folder has `reports/` (the skill's report pages) and `artifacts/` (single-file pages written by `node scripts/artifact-copies.mjs --save <page.html>`, and Claude artifacts downloaded from claude.ai); `_other/artifacts/` holds pages of no project. Saving a page again keeps its link and moves the old page to `.versions/<page>/v<n>.html` in the same folder; a version menu on the page opens it (`?v=<n>`) |
 | `CLAUDE_TMP` | Claude Code's session temp folders (default `/private/tmp/claude-<uid>`); HTML in their scratchpads is listed as unpublished drafts |
 | `DASH_WATCH_MS` | how often the [event watcher](#waits-for-and-the-event-watcher) runs, in milliseconds (default `60000`); `0` turns it off |
-| `DASH_BRANCH_SUITE` | `0` turns the [branch suites](#test-line) off; `1` turns them on also in a test server with `DASH_TEST_TICK=1` (default on) |
+| `DASH_BRANCH_SUITE` | `0` stops the automatic [branch suites](#test-line) (▶ Run now still starts one); `1` turns them on also in a test server with `DASH_TEST_TICK=1` (default on) |
 | `DASH_SUITE_MS` | the time from the start of a branch suite run to the next run of the same branch, in milliseconds (default `3600000`, at most 7 days) |
 | `DASH_SUITE_LOOK_MS` | how often a watcher tick reads the branch tips on origin for the branch suites, in milliseconds (default `300000`, at most 1 day); a failed read is tried again on the next tick |
 | `DASH_QUEUE_MS` | how often the [launch queue](#launch-queue) starts the next plan in line, in milliseconds (default `30000`); `0` turns the queue off, and ▶ Launch starts the plans at once. The queue is also off when the watcher is off |

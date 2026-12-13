@@ -3,7 +3,7 @@
 //   node --test apps/dashboard/features/test-line/branch-suite-core.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange } from './branch-suite-core.mjs';
+import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine } from './branch-suite-core.mjs';
 
 const MIN = 60000;
 
@@ -52,6 +52,13 @@ test('suiteCounts: one block, two blocks summed, TAP lines, and none', () => {
   assert.deepEqual(suiteCounts(block(10, 9, 1, 0) + 'x\n' + block(5, 4, 0, 1)), { tests: 15, pass: 13, fail: 1, skipped: 1 });
   assert.deepEqual(suiteCounts('# tests 4\n# pass 3\n# fail 1\n# skipped 0\n'), { tests: 4, pass: 3, fail: 1, skipped: 0 });
   assert.equal(suiteCounts('no counts here\n'), null);
+});
+
+test('isMarkLine: the failure and count lines of every runner, not other output', () => {
+  for (const l of ['  test at test/a.test.mjs:12:1', "  location: '/r/test/b.test.mjs:7:3'", ' FAIL  src/a.test.ts', '× src/b.test.ts', 'ℹ tests 3', '# fail 1']) {
+    assert.equal(isMarkLine(l), true, l);
+  }
+  for (const l of ['ok 1 - a', 'ℹ suites 0', 'console output', '']) assert.equal(isMarkLine(l), false, l);
 });
 
 test('installKey: the same blobs give the same key, another blob another key', () => {

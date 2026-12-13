@@ -62,6 +62,17 @@ export function failedFiles(text, root, testFiles, allFiles) {
   return out;
 }
 
+/** A count line of node test: `ℹ <key> <n>` (spec) or `# <key> <n>` (TAP). */
+const COUNT_LINE = /^\s*(?:ℹ|#) (tests|pass|fail|skipped) (\d+)\s*$/;
+
+/**
+ * Tells if one output line is a line that failedFiles() or suiteCounts() reads (a failure line or a count line).
+ * The runner keeps only these lines of a suite output, so a large output costs no memory.
+ */
+export function isMarkLine(line) {
+  return COUNT_LINE.test(line) || FAIL_LINES.some(([re]) => re.test(line));
+}
+
 /**
  * Gives the counts of a suite output: `{ tests, pass, fail, skipped }`, the sum of every `ℹ <key> <n>` line (node test,
  * spec) and every `# <key> <n>` line (TAP); a sharded run prints one block per part. No such line → null.
@@ -69,7 +80,7 @@ export function failedFiles(text, root, testFiles, allFiles) {
 export function suiteCounts(text) {
   const c = { tests: 0, pass: 0, fail: 0, skipped: 0 };
   let found = false;
-  for (const m of String(text || '').matchAll(/^\s*(?:ℹ|#) (tests|pass|fail|skipped) (\d+)\s*$/gm)) {
+  for (const m of String(text || '').matchAll(new RegExp(COUNT_LINE.source, 'gm'))) {
     c[m[1]] += Number(m[2]);
     found = true;
   }

@@ -102,13 +102,14 @@ Environment
                       e.g. sonnet or claude-opus-5-5
   DASH_WATCH_MS=<n>   how often the event watcher runs, in ms (default 60000;
                       0 turns it off — set it for a test dashboard with the real HOME)
-  DASH_BRANCH_SUITE=0 no branch suites (the full unit suite of each base and sprint
-                      branch); 1 turns them on also with DASH_TEST_TICK=1
+  DASH_BRANCH_SUITE=0 no automatic branch suites (the full unit suite of each base and
+                      sprint branch; Run now still starts one); 1 turns them on also
+                      with DASH_TEST_TICK=1
   DASH_SUITE_MS=<n>   time from the start of a branch suite run to the next run of
                       the same branch, in ms (default 3600000)
   DASH_SUITE_LOOK_MS=<n>
                       how often the branch tips on origin are read, in ms (default 300000)
-  DASH_QUEUE_MS=<n>  how often the launch queue starts the next plan in line, in ms
+  DASH_QUEUE_MS=<n>   how often the launch queue starts the next plan in line, in ms
                       (default 30000; 0 turns the queue off: plans start at once).
                       The queue is off when the watcher is off
   DASH_LAUNCH_GAP_MS=<n>

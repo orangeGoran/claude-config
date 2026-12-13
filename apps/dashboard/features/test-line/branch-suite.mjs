@@ -5,10 +5,10 @@
 // when a branch turns red and one when it turns green again. Guide: docs/plans-dashboard.md, "Test line" → "Branch suites".
 // The server gives its functions in through the context (features/test-line/routes.mjs, TEST_LINE_NEEDS).
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import path from 'node:path';
-import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange } from './branch-suite-core.mjs';
+import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine } from './branch-suite-core.mjs';
 import { TEST_FILE_RE } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/suite-mark.mjs';
 import { lineNow, machineCores } from '../../core/test-line.mjs';
 import { envMs } from '../../core/env.mjs';
@@ -22,8 +22,10 @@ const ONE_MS = 3600000;
 const SETUP_MS = 20 * 60000;
 /** The age below which a saved `setup` phase with no live PID can still have a git child of gitIn(). */
 const SETUP_GRACE_MS = 5 * 60000;
-/** The largest suite output that the runner reads. */
-const READ_MAX = 32 * 1024 * 1024;
+/** The time of one tip read (ls-remote); the watcher tick awaits it. */
+const TIP_READ_MS = 20000;
+/** The longest suite output line that readMarks() keeps; a failure or count line is much shorter. */
+const LINE_MAX = 64 * 1024;
 /** The check-slot.mjs of a project, from its root. */
 const CHECK_SLOT = '.claude/scripts/check-slot.mjs';
 
@@ -40,7 +42,7 @@ export function suiteEnv(env) {
  * Makes the default child runner with the environment `env`. The runner `run(cmd, args, cwd, outFile, timeoutMs,
  * onSpawn)` starts `cmd args` in `cwd` in its own process group, with stdout and stderr appended to `outFile`, and
  * calls `onSpawn(pid)`. On the timeout it sends SIGTERM to the PID (check-slot.mjs drains its own test groups), then
- * after `graceMs` (default 30 s) SIGKILL to the process group, by PID. It gives a promise of `{ code, timedOut }` on
+ * after `graceMs` (default 30 s), or when the PID ends first, SIGKILL to the process group, by PID. It gives a promise of `{ code, timedOut }` on
  * the child's `close` (a signal gives 128 + its number; a child that cannot start gives 127) and never rejects.
  * Example: `suiteRunner(env)(process.execPath, ['.claude/scripts/check-slot.mjs', 'full'], '/w/suite-main-1a2b3c4d', '/x/out', 14400000)`.
  */
@@ -68,7 +70,11 @@ export function suiteRunner(env, { graceMs = 30000 } = {}) {
       try { process.kill(child.pid, 'SIGTERM'); } catch {}
       killer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, graceMs);
     }, timeoutMs);
-    child.on('close', (code, signal) => end(Number.isInteger(code) ? code : 128 + (osConstants.signals[signal] || 0)));
+    child.on('close', (code, signal) => {
+      // a timed-out leader that ended on SIGTERM can leave children in its group (an install, a submodule update)
+      if (timedOut) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
+      end(Number.isInteger(code) ? code : 128 + (osConstants.signals[signal] || 0));
+    });
   });
 }
 
@@ -147,7 +153,25 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     for (const n of readdirSync(suiteDir())) if (n.startsWith(prefix) && n.endsWith('.out')) rmSync(path.join(suiteDir(), n), { force: true });
     return out;
   };
-  const readOut = (f) => { try { const b = readFileSync(f); return String(b.length > READ_MAX ? b.subarray(b.length - READ_MAX) : b); } catch { return ''; } };
+  /**
+   * Reads the suite output `f` as a stream and gives only its failure and count lines (isMarkLine), joined; an error
+   * gives the lines read before it. A line longer than LINE_MAX is dropped while it streams, so it costs no memory.
+   */
+  const readMarks = async (f) => {
+    const keep = [];
+    let carry = '', skip = false;
+    const take = (line) => { if (!skip && isMarkLine(line)) keep.push(line); skip = false; };
+    try {
+      for await (const chunk of createReadStream(f, { encoding: 'utf8' })) {
+        const parts = (carry + chunk).split('\n');
+        carry = parts.pop();
+        for (const line of parts) take(line);
+        if (carry.length > LINE_MAX) { carry = ''; skip = true; }
+      }
+      take(carry);
+    } catch {}
+    return keep.join('\n');
+  };
 
   const lockOf = (wt) => wt + '.suite-lock';
   /** Writes the PID of a suite child into `<wt>.suite-lock` (temporary file and rename), synchronously. */
@@ -167,6 +191,11 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   const wtOf = (proj, branch) => ctx.worktreeOf(proj, suiteTreeName(branch));
   /** Tells if the saved `running` of `proj` has a live child: its saved PID or the PID of its lock file. */
   const leftoverAlive = (proj, r) => [r.pid, lockChild(wtOf(proj, r.branch))].some((pid) => Number.isInteger(pid) && ctx.pidAlive(pid));
+  /** Tells if the saved `running` `r` is in phase `setup` for less than SETUP_GRACE_MS (a git child of gitIn() can still run). */
+  const setupFresh = (r) => {
+    const t = typeof r.startedAt === 'number' ? r.startedAt : Date.parse(r.startedAt);
+    return r.phase === 'setup' && Number.isFinite(t) && now() - t < SETUP_GRACE_MS;
+  };
 
   /**
    * Gives the run branches of `proj`: its base branch, then sprint/<name> of each long sprint that is active, or paused
@@ -194,7 +223,7 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     const c = tipCache.get(proj.name);
     if (!force && c && c.ok && now() - c.at < lookMs()) return c;
     const branches = branchesOf(proj, cache);
-    const r = await ctx.gitRaw(proj.root, ['ls-remote', 'origin', ...branches.map((b) => 'refs/heads/' + b)]);
+    const r = await ctx.gitRaw(proj.root, ['ls-remote', 'origin', ...branches.map((b) => 'refs/heads/' + b)], TIP_READ_MS);
     if (!r || !r.ok) {
       const v = { ok: false, at: now(), tips: c ? c.tips : {}, branches: c ? c.branches : branches };
       tipCache.set(proj.name, v);
@@ -264,6 +293,8 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     const st = await ctx.gitRaw(wt, ['status', '--porcelain', '--untracked-files=no']);
     if (!st.ok) return stopped('cannot read the state of ' + tw);
     if (st.out.trim()) return stopped(tw + ' has changes: commit or drop them');
+    // the fetch runs in the suite worktree with no root lock (the plan's choice): the root lock would make an
+    // after-merge pullRoot() and a conductor push skip while the fetch runs; a clash on the ref lock only stops this run
     if (!(await ctx.gitIn(wt, fetchArgs(branch))).ok) return stopped('cannot fetch origin/' + branch + ' of ' + proj.name);
     if (!(await ctx.gitIn(wt, ['checkout', '-q', '-f', '--detach', sha])).ok) return stopped('cannot check out ' + sha.slice(0, 7) + ' in ' + tw);
     return (await submodules(wt, out, child)) || { wt, made: false };
@@ -280,14 +311,14 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   const bootOf = (wt) => { try { const j = JSON.parse(readFileSync(path.join(wt, '.claude/bootstrap.json'), 'utf8')); return j && typeof j === 'object' ? j : {}; } catch { return {}; } };
 
   /**
-   * Runs the install step in `wt` when `stack.installCmd` and `stack.manifest` are set and the manifest exists, and the
-   * worktree is new (`made`) or the blob ids of the manifest and the lock files changed. Gives `{ key }` (the install
-   * key, or null with no install step) or `{ key: null, stopped }`.
+   * Runs the install step in `wt` when `stack.installCmd` is set and the manifest (`stack.manifest`, default
+   * `package.json`, as auto-pipeline.sh) exists, and the worktree is new (`made`) or the blob ids of the manifest and the
+   * lock files changed. Gives `{ key }` (the install key, or null with no install step) or `{ key: null, stopped }`.
    */
   const installIn = async (wt, made, last, out, child) => {
     const st = bootOf(wt).stack || {};
-    const cmd = String(st.installCmd || '').trim(), manifest = String(st.manifest || '').trim();
-    if (!cmd || !manifest || !existsSync(path.join(wt, manifest))) return { key: null };
+    const cmd = String(st.installCmd || '').trim(), manifest = String(st.manifest || '').trim() || 'package.json';
+    if (!cmd || !existsSync(path.join(wt, manifest))) return { key: null };
     const files = [manifest, ...(Array.isArray(st.lockfiles) ? st.lockfiles.map(String) : [])];
     const blobs = [];
     for (const f of files) {
@@ -312,7 +343,7 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     if (!existsSync(path.join(wt, CHECK_SLOT))) return { result: 'skipped', reason: 'no ' + CHECK_SLOT + ' in the project' };
     const r = await child('full', process.execPath, [CHECK_SLOT, 'full'], wt, out, FULL_MS);
     if (r.timedOut) return stopped('the suite timed out');
-    const text = readOut(out);
+    const text = await readMarks(out);
     const counts = suiteCounts(text);
     if (r.code === 0) return { result: 'green', counts };
     if (r.code !== 1) return stopped('the suite ended with exit ' + r.code + ': see ' + out);
@@ -360,9 +391,12 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     const wt = wtOf(proj, branch);
     const prev = loadState(project).branches[branch] || {};
     if (!(await updateState(project, (s) => { s.running = { branch, sha, phase: 'setup', pid: null, startedAt }; }))) return;
-    let out = outOf(project, branch), treeOk = false, key = prev.installKey ?? null, r;
+    let out = outOf(project, branch), treeOk = false, key = prev.installKey ?? null, r, fresh = false;
+    /** Empties the output of the branch once, before the first child or the result (a busy root lock keeps the old output). */
+    const freshOnce = () => { if (!fresh) { freshOutput(project, branch); fresh = true; } };
     /** Runs one child of the job: sets the phase and its PID (lock file first, synchronously), then clears the PID. */
     const child = async (phase, cmd, args, cwd, file, ms) => {
+      freshOnce();
       await updateState(project, (s) => { if (s.running) s.running.phase = phase; });
       const res = await run(cmd, args, cwd, file, ms, (pid) => {
         noteChild(wt, pid);
@@ -373,9 +407,9 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       return res;
     };
     try {
-      out = freshOutput(project, branch);
       const tree = await ensureSuiteTree(proj, branch, sha, prev, out, child);
       if (tree.busy) { await updateState(project, (s) => { s.running = null; }); return; }
+      freshOnce();
       if (tree.result) r = tree;
       else {
         treeOk = true;
@@ -385,6 +419,7 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       }
     } catch (e) {
       log(project + ' ' + branch + ': ' + errText(e));
+      try { freshOnce(); } catch {}
       r = stopped('the run stopped with an error: see the dashboard log');
     }
     let change = null, entry = null;
@@ -438,9 +473,7 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       if (job) return true;
       const r = loadState(p.name).running;
       if (!r) continue;
-      if (leftoverAlive(p, r)) { block = true; continue; }
-      const t = typeof r.startedAt === 'number' ? r.startedAt : Date.parse(r.startedAt);
-      if (r.phase === 'setup' && Number.isFinite(t) && now() - t < SETUP_GRACE_MS) { block = true; continue; }
+      if (leftoverAlive(p, r) || setupFresh(r)) { block = true; continue; }
       await updateState(p.name, (s) => {
         if (!s.running || s.running.branch !== r.branch || s.running.startedAt !== r.startedAt) return;
         const old = s.branches[r.branch] || {};
@@ -456,17 +489,20 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   const lineBusy = () => lineNow(ctx.ENV, machineCores()).tickets.some((t) => t.suite === 'full' || t.suite === 'e2e');
 
   /**
-   * The watcher step: with the watcher lock, no job and no full or end-to-end suite in the test line, it runs the
-   * restart recovery, then starts the first due branch of the pipeline projects (the job is not awaited). It never rejects.
+   * The watcher step: with the watcher lock and no job, it runs the restart recovery (also when the automatic runs are
+   * off: ▶ Run now still starts suites), then, when they are on and no full or end-to-end suite is in the test line, it
+   * starts the first due branch of the pipeline projects (the job is not awaited). It never rejects.
    */
   const suiteTick = async (projects, cache) => {
     try {
-      if (off() || !ctx.holdsLock() || job || lineBusy()) return;
+      if (!ctx.holdsLock() || job) return;
       const pipes = (projects || []).filter((p) => p.hasPipeline);
-      if (await recover(pipes)) return;
-      for (const p of pipes) {
+      if (await recover(pipes) || off() || lineBusy()) return;
+      // all tip reads at once: a hanging origin costs the watcher tick one TIP_READ_MS, not one per project
+      const reads = await Promise.all(pipes.map((p) => tipsOf(p, false, cache)));
+      for (const [i, p] of pipes.entries()) {
         if (job) return;
-        const t = await tipsOf(p, false, cache);
+        const t = reads[i];
         if (!t.ok) continue;
         const s = loadState(p.name);
         for (const b of t.branches) {
@@ -500,7 +536,7 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     if (!job) {
       for (const p of ctx.allProjects().filter((x) => x.hasPipeline)) {
         const r = loadState(p.name).running;
-        if (r && leftoverAlive(p, r)) return no(409, 'a suite of an earlier dashboard still runs');
+        if (r && (leftoverAlive(p, r) || setupFresh(r))) return no(409, 'a suite of an earlier dashboard still runs');
       }
       start({ project, branch, sha: t.tips[branch], why: 'owner' });
       return { code: 202, body: { ok: true, started: true } };
@@ -512,13 +548,15 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   };
 
   /**
-   * Gives the rows of GET /api/suite for the pipeline projects of `projects`: one per branch of the last tip read (the
-   * branches that origin has), or per saved branch before the first read.
+   * Gives the rows of GET /api/suite for the pipeline projects of `projects`: one per branch of the last good tip read
+   * (the branches that origin has), or per saved branch before the first good read.
    */
   const view = (projects) => {
     const rows = [];
     for (const p of (projects || []).filter((x) => x.hasPipeline)) {
-      const s = loadState(p.name), c = tipCache.get(p.name);
+      const s = loadState(p.name), c0 = tipCache.get(p.name);
+      // a failed read with no good read before it has no tips: show the saved branches (a red one keeps its mark)
+      const c = c0 && (c0.ok || Object.keys(c0.tips).length) ? c0 : null;
       const names = c ? c.branches.filter((b) => c.tips[b]) : Object.keys(s.branches);
       for (const b of names) {
         const e = s.branches[b] || {};

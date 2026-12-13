@@ -3,7 +3,7 @@
 // /api/suite/run. The suite is a made-up runner (test/run.mjs) that the flag file test/mode.txt makes pass or fail.
 import { test } from 'node:test';
 import { assert, mkdirSync, writeFileSync, readFileSync, existsSync, path, git, tmp, until, tick, quiet, unregister,
-  makeRepo, tickServer, BASE_SCRIPT } from '../watcher/watcher-helpers.mjs';
+  makeRepo, tickServer, envFor, BASE_SCRIPT } from '../watcher/watcher-helpers.mjs';
 import { suiteTreeName } from './branch-suite-core.mjs';
 
 const CHECK_SLOT = new URL('../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs', import.meta.url);
@@ -90,6 +90,11 @@ test('branch suites: a tick runs the due base branch green, a red push runs red,
     await until(async () => !(await branchOf(p, name))?.running, 'no job runs');
     unregister([name], h);
   }
+});
+
+test('envFor: a test server has DASH_BRANCH_SUITE 0 unless the extra env sets it', () => {
+  assert.equal(envFor(path.join(tmp, 'bs-env'), 1, 2).DASH_BRANCH_SUITE, '0');
+  assert.equal(envFor(path.join(tmp, 'bs-env'), 1, 2, { DASH_BRANCH_SUITE: '1' }).DASH_BRANCH_SUITE, '1');
 });
 
 test('branch suites: a server with DASH_BRANCH_SUITE 0 runs no suite on a tick', async () => {
