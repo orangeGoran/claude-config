@@ -557,6 +557,54 @@ export function slotOrder(plans, sprints, keysOf) {
 }
 
 /**
+ * Gives the merge-back order of the pipeline repos of a group (D2): `repos` is `[{ project, role, subs, contracts }]`
+ * (`role` the `registry.role` of the repo's `.claude/bootstrap.json` or null, `subs` its watched submodule paths,
+ * `contracts` true for the contracts repo). The rank is 0 for a repo with role `backend` and no watched submodule, 2 for
+ * a repo with a watched submodule (the frontend) and 1 for every other repo; the same rank goes by project name.
+ * Returns a new array of the unchanged items.
+ * Example: `[acme-web (subs ['contracts']), acme-api (role 'backend')]` gives `[acme-api, acme-web]`.
+ */
+export function mergeBackOrder(repos) {
+  const rank = (r) => ((r.subs || []).length ? 2 : r.role === 'backend' ? 0 : 1);
+  return [...(repos || [])].sort((a, b) => rank(a) - rank(b) || (a.project < b.project ? -1 : a.project > b.project ? 1 : 0));
+}
+
+/**
+ * Gives the state of the merge-back PR of one repo (D7, D9) from `rows` (the PR_JQ shape): only the rows with
+ * `headRefName === branch` and `baseRefName === base` count. Any open row gives `{ state: 'open', pr }`; else the newest
+ * merged row (highest number) whose `headRefOid` covers `sprintSha` (`isAncestor(sha)` is true when `sprintSha` is an
+ * ancestor of or equal to `sha`) gives `{ state: 'merged', pr }`; else a newest closed row with a higher number than
+ * every merged row gives `{ state: 'closed', pr }`; else a newest merged row that does not cover it gives
+ * `{ state: 'none', after: <its number> }`; else `{ state: 'none' }`.
+ * Example: acme-api with #31 merged at the tip of sprint/lang-demo gives `{ state: 'merged', pr: #31 }`; after one more
+ * commit on sprint/lang-demo it gives `{ state: 'none', after: 31 }`.
+ */
+export function mergeBackPr(rows, branch, base, sprintSha, isAncestor) {
+  const mine = (rows || []).filter((r) => r && r.headRefName === branch && r.baseRefName === base)
+    .sort((a, b) => (+b.number || 0) - (+a.number || 0));
+  const open = mine.find((r) => r.state === 'OPEN');
+  if (open) return { state: 'open', pr: open };
+  const merged = mine.find((r) => r.state === 'MERGED');
+  const closed = mine.find((r) => r.state === 'CLOSED');
+  if (merged && isAncestor(merged.headRefOid)) return { state: 'merged', pr: merged };
+  // D3: a newest PR that was closed stops the walk, also after an older merged PR that does not cover the tip
+  if (closed && (!merged || (+closed.number || 0) > (+merged.number || 0))) return { state: 'closed', pr: closed };
+  if (merged) return { state: 'none', after: merged.number };
+  return { state: 'none' };
+}
+
+/** The results of a repo that let the merge-back walk go on to the next repo (D3). */
+const MERGE_BACK_DONE = ['merged', 'skipped', 'nothing to merge'];
+
+/**
+ * Tells if a merge-back is done (D3): true when every repo of `repos` (`[{ result }]`) is `merged`, `skipped` or
+ * `nothing to merge`. Example: `acme-api: merged`, `acme-web: open` gives false.
+ */
+export function mergeBackDone(repos) {
+  return (repos || []).every((r) => MERGE_BACK_DONE.includes(r.result));
+}
+
+/**
  * Gives the tickets of the sprint `name` that are also in another proposed, active or paused sprint of `others`
  * (`[{ name, status, tickets }]`; ended sprints and `name` itself do not count) (D18). Two refs are the same ticket
  * when both are equal (lower case), or when one is a bare `#n` and the other a full ref with the same number: that pair

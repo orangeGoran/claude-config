@@ -45,6 +45,14 @@ test('eventLine: one line per event type', () => {
     [{ type: 'pr-closed', number: 7, title: 'Invoice export' }, '14:00 acme-api PR #7 closed: Invoice export'],
     [{ type: 'pr-merged', number: 7, title: 'Invoice export' }, '14:00 acme-api PR #7 merged: Invoice export'],
     [{ type: 'pr-merged', number: 7, title: 'Invoice export', pull: 'pulled main' }, '14:00 acme-api PR #7 merged: Invoice export (pull: pulled main)'],
+    // a merge-back PR names its sprint branch; other head branches add nothing
+    [{ type: 'pr-merged', number: 9, title: 'chore(sprint): merge sprint/demo into develop', branch: 'sprint/demo' },
+      '14:00 acme-api PR #9 merged: chore(sprint): merge sprint/demo into develop (from sprint/demo)'],
+    [{ type: 'pr-opened', number: 9, title: 'Merge', branch: 'sprint/demo' }, '14:00 acme-api PR #9 opened: Merge (from sprint/demo)'],
+    [{ type: 'pr-merged', number: 7, title: 'Invoice export', branch: 'auto/a-b' }, '14:00 acme-api PR #7 merged: Invoice export'],
+    [{ type: 'pr-merged', number: 7, title: 'Invoice export', branch: 7 }, '14:00 acme-api PR #7 merged: Invoice export'],
+    [{ type: 'sprint-ended', sprint: 'demo', kind: 'long' }, '14:00 acme-api sprint demo ended by the owner (long sprint: run merge-back)'],
+    [{ type: 'sprint-ended', sprint: 'demo' }, '14:00 acme-api sprint demo ended by the owner'],
     [{ type: 'run-outcome', slug: 'a-b', outcome: 'needs-you', previous: 'running' }, '14:00 acme-api plan a-b: needs-you (was running)'],
     [{ type: 'wait-met', slug: 'a-b' }, '14:00 acme-api plan a-b: Waits for met'],
     [{ type: 'wait-reset', slug: 'alpha', was: ['x'], conditions: ['y'] }, '14:00 acme-api plan alpha: Waits for changed, checked again'],
@@ -129,7 +137,11 @@ test('introText: names the group, the projects and the commands', () => {
     'At a sprint confirmed event of a long sprint, run sprint-branch first',
     // the sprint branch merge plan: the command, the conflict rule and the push rule
     'sprint-merge acme <name>', '/merge-parent <base>', 'run sprint-merge again', 'A plan that waits for the merge needs nothing from you',
-    'plus dash sprint-branch and dash sprint-merge for the branches of a long sprint'])
+    'plus dash sprint-branch and dash sprint-merge for the branches of a long sprint',
+    // the ordered merge-back of a long sprint: the command, the rule and the owner still merges
+    'merge-back acme <name>', 'When a sprint ended event says long sprint, run merge-back',
+    'run it again at each PR merged event from sprint/<name>', 'the owner merges it', 'After a try again line',
+    'When it says done, tell the owner', 'You never merge'])
     assert.ok(t.includes(s), s);
   for (const s of ['You do not launch', 'never push, merge', 'git add lines']) assert.ok(!t.includes(s), s);
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
@@ -144,8 +156,9 @@ test('introText: names the group, the projects and the commands', () => {
   // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300;
   // a parent plan push rule adds at most 200 (#75); the Next for you: rule adds at most 300; the tickets of run
   // events and the sprint-add rule for them add at most 200; the long sprint kind, sprint-branch and the Base line rule
-  // add at most 900 (.plans/20261212-011209-long-sprint-branches.md); sprint-merge and its conflict rule add at most 600 (.plans/20261212-013038-sprint-branch-merge.md)
-  assert.ok(big.length < 12000, String(big.length));
+  // add at most 900 (.plans/20261212-011209-long-sprint-branches.md); sprint-merge and its conflict rule add at most 600 (.plans/20261212-013038-sprint-branch-merge.md);
+  // the merge-back command and its Sprints rule add at most 800 (.plans/20261212-013252-ordered-merge-back.md)
+  assert.ok(big.length < 12800, String(big.length));
 });
 
 test('introText: a parent plan is pushed with no validation log and never launched (#75)', () => {

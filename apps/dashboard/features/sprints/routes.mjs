@@ -5,7 +5,8 @@
 // The conductor proposes (POST /api/sprint), the owner confirms, discards and ends in the checklist
 // (POST /api/sprint/status, /discard), the conductor moves the deadline (POST /api/sprint/deadline); the watcher checks
 // the checkpoints (sprintTick); the conductor makes the branches of a long sprint (POST /api/sprint/branch, ./sprint-branch.mjs);
-// the watcher and the conductor merge the base branch into them (POST /api/sprint/merge, ./sprint-merge.mjs).
+// the watcher and the conductor merge the base branch into them (POST /api/sprint/merge, ./sprint-merge.mjs);
+// the conductor brings an ended long sprint back to the base branches (POST /api/sprint/merge-back, ./merge-back.mjs).
 import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import {
@@ -14,13 +15,14 @@ import {
 } from './sprints.mjs';
 import { sprintBranch } from './sprint-branch.mjs';
 import { sprintMerge } from './sprint-merge.mjs';
+import { mergeBack } from './merge-back.mjs';
 import { planUsage, runMinutes } from '../../insights.mjs';
 import { safeGroup, planRows } from '../../core/groups.mjs';
 import { noteRecover, writeIfUnchanged } from '../conductor/conductor.mjs';
 import { redact } from '../../core/watch.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive'];
+export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList'];
 
 /**
  * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).
@@ -36,6 +38,7 @@ export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledge
  * - `merge`: the handler of POST /api/sprint/merge; it takes the request body and gives `{ code, body }`.
  * - `mergeCheck(proj, slug, text, cache)`: the async merge hold reason of a plan (./sprint-merge.mjs fileWait()).
  * - `mergeWait(project, slug)`: the saved merge hold reason of a plan, or null.
+ * - `mergeBack`: the async handler of POST /api/sprint/merge-back (mergeBack()); it gives a promise of `{ code, body }`.
  */
 export function sprintsRoutes(ctx) {
   /** The largest sprint file that the server reads. */
@@ -365,8 +368,9 @@ export function sprintsRoutes(ctx) {
     if (text == null || !writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
     if (ctx.holdsLock()) {
       try {
-        // a long sprint's confirm event names the kind, so the conductor runs sprint-branch first
-        const kind = type === 'sprint-confirmed' && s.sprint.kind === 'long' ? { kind: 'long' } : {};
+        // a long sprint's confirm event names the kind, so the conductor runs sprint-branch first; its end event names
+        // it too, so the conductor runs merge-back
+        const kind = (type === 'sprint-confirmed' || type === 'sprint-ended') && s.sprint.kind === 'long' ? { kind: 'long' } : {};
         ctx.addEvents(ctx.groupChatProj(group), [{ type, sprint: name, ...kind }]);
         ctx.conductorSoon(group);
       } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
@@ -585,6 +589,8 @@ export function sprintsRoutes(ctx) {
     }
     return { code: 200, body: { ok: true, sprint: name, started, running, last } };
   };
+  /** The handler of POST /api/sprint/merge-back: the ordered merge-back of an ended long sprint (./merge-back.mjs). */
+  const back = mergeBack(ctx, { load: loadSprints });
   const routes = [
     // one sprint with its text and its view (dash sprint)
     { method: 'GET', path: '/api/sprint', handler: async ({ res, url }) => {
@@ -612,11 +618,13 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint/branch', handler: async ({ res, b }) => { const r = await branch(b); return ctx.json(res, r.code, r.body); } },
     // dash sprint-merge: the merge of the base branch into sprint/<name> in every pipeline repo (sprint merge plan, D10)
     { method: 'POST', path: '/api/sprint/merge', handler: post(sprintMergeNow) },
+    // dash merge-back: the conductor brings an ended long sprint back to the base branches, one PR at a time (3d-4)
+    { method: 'POST', path: '/api/sprint/merge-back', handler: async ({ res, b }) => { const r = await back(b); return ctx.json(res, r.code, r.body); } },
   ];
   return {
     routes, load: loadSprints, active: activeSprints, state: sprintsState, tick: sprintTick,
     propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, addTicket: sprintAddTicket,
     discard: sprintDiscard, note: sprintNote, done: sprintDone, open: sprintOpen, branch,
-    merge: sprintMergeNow, mergeCheck: merge.fileWait, mergeWait: merge.mergeWait,
+    merge: sprintMergeNow, mergeCheck: merge.fileWait, mergeWait: merge.mergeWait, mergeBack: back,
   };
 }
