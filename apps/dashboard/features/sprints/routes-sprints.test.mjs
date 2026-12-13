@@ -951,6 +951,53 @@ test('tick: a sprint file that is only out of sight (stat error) keeps its state
   done(ctx);
 });
 
+/** Writes the five sprints of the longSprints() cases: demo, quick (short), old (ended), wait (paused), bad (an error). */
+const writeFive = (ctx) => {
+  writeLong(ctx, 'demo', 'active');
+  writeLong(ctx, 'quick', 'active', 'short');
+  writeLong(ctx, 'old', 'ended');
+  writeLong(ctx, 'wait', 'paused');
+  const bad = sprintText({ name: 'bad', goal: 'Demo', deadline: at(1), tickets: ['#41 Language @nobody'], priority: 1, kind: 'long' });
+  writeFileSync(path.join(sprintsOf(ctx), 'bad.md'), bad.replace('- **Status**: proposed', '- **Status**: active'));
+};
+
+test('longSprints: the long sprints that are not ended, by name, with the branch and active', () => {
+  let stats = 0;
+  const ctx = fakeCtx();
+  ctx.ledgerNow = () => ({ LEDGER_DIR: ctx.dir, CONDUCTOR_IO: { ...IO, stat: (f) => { stats++; return IO.stat(f); } } });
+  writeFive(ctx);
+  const s = sprintsRoutes(ctx);
+  const want = [
+    { name: 'bad', branch: 'sprint/bad', active: false },
+    { name: 'demo', branch: 'sprint/demo', active: true },
+    { name: 'wait', branch: 'sprint/wait', active: false },
+  ];
+  assert.deepEqual(s.longSprints('acme'), want);
+  const cache = new Map();
+  stats = 0;
+  assert.deepEqual(s.longSprints('acme', cache), want);
+  const first = stats;
+  assert.ok(first > 0);
+  assert.deepEqual(s.longSprints('acme', cache), want);
+  assert.equal(stats, first, 'a second call in the same tick reads no file');
+  done(ctx);
+});
+
+test('sprintGone: true only for an ended sprint or for no file and no .note-old', () => {
+  const ctx = fakeCtx();
+  writeFive(ctx);
+  const s = sprintsRoutes(ctx);
+  assert.equal(s.sprintGone('acme', 'old'), true);
+  for (const n of ['demo', 'wait', 'bad']) assert.equal(s.sprintGone('acme', n), false, n);
+  assert.equal(s.sprintGone('acme', 'nofile'), true);
+  const noteOnly = sprintText({ name: 'moving', goal: 'Demo', deadline: at(1), tickets: ['#41 Language'], priority: 1, kind: 'long' });
+  writeFileSync(path.join(sprintsOf(ctx), 'moving.md.note-old'), noteOnly);
+  assert.equal(s.sprintGone('acme', 'moving'), false);
+  writeFileSync(path.join(sprintsOf(ctx), 'big.md'), 'x'.repeat(64 * 1024 + 1));
+  assert.equal(s.sprintGone('acme', 'big'), false);
+  done(ctx);
+});
+
 test('merge: the refusals, in order, with no git call and no child process', () => {
   const { ctx, calls } = branchCtx();
   const s = sprintsRoutes(ctx);

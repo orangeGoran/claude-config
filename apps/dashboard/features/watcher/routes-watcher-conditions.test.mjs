@@ -17,6 +17,7 @@ test('context contract names every ctx read and exposes no routes', () => {
   for (const match of src.matchAll(/const \{([^}]+)\} = ctx;/g))
     for (const key of match[1].split(',')) read.add(key.trim());
   assert.deepEqual([...read].sort(), [...WATCHER_CONDITIONS_NEEDS].sort());
+  for (const k of ['longSprints', 'sprintGone']) assert.ok(read.has(k), k);
   const ctx = fill({});
   assert.deepEqual(contextProblems(ctx, WATCHER_CONDITIONS_NEEDS, 'watcher'), []);
   const missing = { ...ctx }; delete missing[WATCHER_CONDITIONS_NEEDS[0]];
@@ -46,6 +47,41 @@ test('empty PR data, modes, and watched submodules are handled', async () => {
   const next = {}, events = [];
   await api.checkWatchedSubs(proj, {}, next, events, new Map(), [], 'now');
   assert.deepEqual(next.subs, {}); assert.deepEqual(events, []);
+});
+test('subNoted: a key leaves only when its sprint is gone; a live, paused or hidden sprint keeps it', async () => {
+  const asked = [];
+  const { dir, api } = setup({
+    longSprints: () => [{ name: 'wait', branch: 'sprint/wait', active: false }],
+    sprintGone: (group, name) => { asked.push(group + '/' + name); return name === 'old'; },
+  });
+  const proj = { name: 'demo', root: dir, group: 'acme', watchSubmodules: [] };
+  const saved = { subNoted: { 'contracts@sprint/wait': 'a', 'contracts@sprint/old': 'b', 'contracts@sprint/hidden': 'c' } };
+  const next = {}, events = [];
+  await api.checkWatchedSubs(proj, saved, next, events, new Map(), [proj], 'now');
+  assert.deepEqual(next.subNoted, { 'contracts@sprint/wait': 'a', 'contracts@sprint/hidden': 'c' });
+  assert.deepEqual(asked.sort(), ['acme/hidden', 'acme/old'], 'a sprint in the list is never asked');
+  assert.deepEqual(events, []);
+});
+test('subErrNoted: a pause and a resume with the same sprint record error give no second submodule-error event', async () => {
+  let active = true;
+  const { dir, api } = setup({
+    longSprints: () => [{ name: 'demo', branch: 'sprint/demo', active }],
+    sprintGone: (group, name) => name === 'old',
+  });
+  // no pipeline: each record fails with the same error, with no git call
+  const proj = { name: 'demo', root: dir, group: 'acme', hasPipeline: false, watchSubmodules: ['contracts'] };
+  const tick = async (saved) => { const next = { ...saved }, events = []; await api.checkWatchedSubs(proj, saved, next, events, new Map(), [proj], 'now'); return { next, events }; };
+  const t1 = await tick({ subErrNoted: { 'contracts@sprint/old': 'x' } });
+  assert.deepEqual(t1.events.map((e) => e.sprint), [null, 'demo']);
+  assert.deepEqual(t1.next.subErrNoted, { 'contracts@sprint/demo': 'needs .claude/scripts/auto-pipeline.sh' }, 'an ended sprint drops its key');
+  active = false;
+  const t2 = await tick(t1.next);
+  assert.equal('contracts@sprint/demo' in t2.next.subs, false);
+  assert.deepEqual(t2.events, []);
+  active = true;
+  const t3 = await tick(t2.next);
+  assert.equal(t3.next.subs['contracts@sprint/demo'].error, 'needs .claude/scripts/auto-pipeline.sh');
+  assert.deepEqual(t3.events, [], 'a resume with the same error gives no second event');
 });
 test('condition cache calls its producer once', () => {
   const { api } = setup(); const cache = new Map(); let calls = 0;

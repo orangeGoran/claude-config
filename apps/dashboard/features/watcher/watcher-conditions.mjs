@@ -2,14 +2,14 @@ import path from 'node:path';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { redact, runningCount, upgradeStale } from '../../core/watch.mjs';
-import { launcherBase, submoduleBranch, repoKey, jumpPathPart } from '../contracts-jump/contracts-jump.mjs';
+import { launcherBase, submoduleBranch, repoKey, jumpPathPart, subKey } from '../contracts-jump/contracts-jump.mjs';
 
 /** The server context keys used by the watcher conditions. */
-export const WATCHER_CONDITIONS_NEEDS = ['DASH_REPO', 'PR_JQ', 'STALE_RUN_MS', 'LOST_LOCK', 'gh', 'ghProblem', 'gitIn', 'gitRaw', 'planBase', 'planBranch', 'pipelineModes', 'prLists', 'bootstrapRunOf', 'bootstrapStatus', 'bootstrapCache'];
+export const WATCHER_CONDITIONS_NEEDS = ['DASH_REPO', 'PR_JQ', 'STALE_RUN_MS', 'LOST_LOCK', 'gh', 'ghProblem', 'gitIn', 'gitRaw', 'planBase', 'planBranch', 'pipelineModes', 'prLists', 'bootstrapRunOf', 'bootstrapStatus', 'bootstrapCache', 'longSprints', 'sprintGone'];
 
 /** Gives the watcher condition and submodule checks. */
 export function watcherConditionsRoutes(ctx) {
-const { DASH_REPO, PR_JQ, STALE_RUN_MS, LOST_LOCK, gh, ghProblem, gitIn, gitRaw, planBase, planBranch, pipelineModes, prLists } = ctx;
+const { DASH_REPO, PR_JQ, STALE_RUN_MS, LOST_LOCK, gh, ghProblem, gitIn, gitRaw, planBase, planBranch, pipelineModes, prLists, longSprints, sprintGone } = ctx;
 // PR_JQ plus the change time the watcher compares
 const WATCH_PR_JQ = PR_JQ.replace(/\}\]$/, ', updatedAt: .updated_at}]');
 
@@ -91,15 +91,27 @@ const isJumpBranch = (head, subPath) => {
   const h = String(head || '');
   return h.startsWith('auto/') && h.endsWith('-contracts-jump-' + jumpPathPart(subPath));
 };
+// a branch name that may go into a git argument and into a plan that an agent runs
+const GOOD_BRANCH = /^[\w.][\w./-]*$/;
+/**
+ * Asks the origin of the checkout `dir` if it has the branch `branch` (`git ls-remote --exit-code --heads`), once per
+ * tick. Returns the exit code: 0 (it has it), 2 (no such branch) or another code (the origin cannot be read).
+ */
+const remoteHas = async (cache, dir, branch) => (await once(cache, 'lsremote ' + dir + ' ' + branch,
+  () => gitRaw(dir, ['ls-remote', '--exit-code', '--heads', 'origin', 'refs/heads/' + branch]))).code;
 /**
  * Checks one watched submodule of `proj` (registry `watchSubmodules`): the pin on origin/<base> against the tip of
  * the upstream branch, the upstream project (same origin repo), its open PRs on that branch and the open jump PRs
- * of `proj`. Returns `{ base, branch, pin, tip, relation, behind, upstream, remote, prs, jumpPrs, error }`;
- * a failure gives `error` (a short, redacted reason) and null in the other fields.
+ * of `proj` to the record's base branch. With `sprint` (`{ name, branch }` of an active long sprint), the pin is read on
+ * the frontend's origin/<sprint branch> and the upstream branch is the sprint branch of the submodule (no `.gitmodules`
+ * read); both origins are asked first (`ls-remote`), so a stale remote-tracking ref is never trusted.
+ * Returns `{ base, branch, pin, tip, relation, behind, upstream, remote, prs, jumpPrs, doneJumps, sprint, error }`;
+ * `doneJumps` is null for the base record, else the slugs of the jump plans of `subPath` in `.plans/done/` of the
+ * sprint branch. A failure gives `error` (a short, redacted reason) and null in the other fields.
  */
-const checkSubmodule = async (proj, subPath, cache, projects) => {
+const checkSubmodule = async (proj, subPath, cache, projects, sprint) => {
   const fail = (reason) => ({ base: null, branch: null, pin: null, tip: null, relation: null, behind: false,
-    upstream: null, remote: null, prs: null, jumpPrs: null, error: redact(reason) });
+    upstream: null, remote: null, prs: null, jumpPrs: null, doneJumps: null, sprint: sprint ? sprint.name : null, error: redact(reason) });
   if (!proj.hasPipeline) return fail('needs .claude/scripts/auto-pipeline.sh');
   let script = '';
   try { script = readFileSync(proj.launcherScript, 'utf8'); } catch {}
@@ -107,24 +119,56 @@ const checkSubmodule = async (proj, subPath, cache, projects) => {
   if (!base) return fail('no BASE_BRANCH in auto-pipeline.sh');
   const sub = path.join(proj.root, subPath);
   if (!existsSync(path.join(sub, '.git'))) return fail('submodule not initialized in the main checkout');
-  if (!(await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]))).ok)
-    return fail('cannot fetch origin/' + base);
-  const tree = await gitIn(proj.root, ['ls-tree', 'origin/' + base, '--', subPath]);
+  let pinRef;
+  if (sprint) {
+    const sb = sprint.branch;
+    if (!GOOD_BRANCH.test(sb)) return fail('cannot find the upstream branch');
+    const code = await remoteHas(cache, proj.root, sb);
+    if (code === 2) return fail('no origin/' + sb + ' on ' + proj.name + ': run dash sprint-branch');
+    if (code !== 0) return fail('cannot read the origin of ' + proj.name);
+    // its own key: the `fetch <root> <branch>` key of checkCondition() fetches with no refspec, which may leave a stale ref
+    if (!(await once(cache, 'sprintfetch ' + proj.root + ' ' + sb,
+      () => gitIn(proj.root, ['fetch', '-q', 'origin', '+refs/heads/' + sb + ':refs/remotes/origin/' + sb]))).ok)
+      return fail('cannot fetch origin/' + sb);
+    pinRef = 'refs/remotes/origin/' + sb;
+  } else {
+    if (!(await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]))).ok)
+      return fail('cannot fetch origin/' + base);
+    pinRef = 'origin/' + base;
+  }
+  const tree = await gitIn(proj.root, ['ls-tree', pinRef, '--', subPath]);
   const pin = (tree.out.match(/^160000 commit ([0-9a-f]{40})\t/) || [])[1];
   if (!tree.ok || !pin) return fail('not a submodule');
-  // the pin and the branch come from the same commit
-  const gm = await gitIn(proj.root, ['show', 'origin/' + base + ':.gitmodules']);
-  let branch = submoduleBranch(gm.ok ? gm.out : '', subPath);
-  if (branch === '.') branch = base;
-  if (branch == null) {
-    const h = await gitIn(sub, ['rev-parse', '--abbrev-ref', 'origin/HEAD']);
-    branch = h.ok ? h.out.replace(/^origin\//, '') : '';
+  // the jump plans of this path that ran on the sprint branch (their file is in .plans/done/ there): the base branch
+  // keeps the plan file until the merge-back, and a merged PR can fall out of the PR list that the card reads
+  let doneJumps = null;
+  if (sprint) {
+    const d = await gitIn(proj.root, ['ls-tree', '--name-only', pinRef, '--', '.plans/done/']);
+    const end = '-contracts-jump-' + jumpPathPart(subPath) + '.md';
+    doneJumps = d.ok ? d.out.split('\n').map((l) => path.posix.basename(l)).filter((n) => n.endsWith(end)).map((n) => n.slice(0, -3)) : [];
+  }
+  let branch;
+  if (sprint) branch = sprint.branch;
+  else {
+    // the pin and the branch come from the same commit
+    const gm = await gitIn(proj.root, ['show', 'origin/' + base + ':.gitmodules']);
+    branch = submoduleBranch(gm.ok ? gm.out : '', subPath);
+    if (branch === '.') branch = base;
+    if (branch == null) {
+      const h = await gitIn(sub, ['rev-parse', '--abbrev-ref', 'origin/HEAD']);
+      branch = h.ok ? h.out.replace(/^origin\//, '') : '';
+    }
   }
   // the name goes into a plan that an agent runs
-  if (!branch || !/^[\w.][\w./-]*$/.test(branch)) return fail('cannot find the upstream branch');
+  if (!branch || !GOOD_BRANCH.test(branch)) return fail('cannot find the upstream branch');
+  if (sprint) {
+    const code = await remoteHas(cache, sub, branch);
+    if (code === 2) return fail('no origin/' + branch + ' in the submodule: the backend CI makes it on the first push to ' + branch);
+    if (code !== 0) return fail('cannot read the submodule origin');
+  }
   if (!(await once(cache, 'subfetch ' + sub + ' ' + branch,
     () => gitIn(sub, ['fetch', '-q', 'origin', '+refs/heads/' + branch + ':refs/remotes/origin/' + branch]))).ok)
-    return fail('cannot fetch the submodule');
+    return fail(sprint ? 'cannot fetch origin/' + branch : 'cannot fetch the submodule');
   const t = await gitIn(sub, ['rev-parse', '--verify', '-q', 'origin/' + branch + '^{commit}']);
   const tip = t.ok && /^[0-9a-f]{40}$/.test(t.out) ? t.out : null;
   if (!tip) return fail('no origin/' + branch + ' in the submodule');
@@ -148,29 +192,72 @@ const checkSubmodule = async (proj, subPath, cache, projects) => {
     if (u.ok && repoKey(u.out) === remote) { up = p; break; }
   }
   const own = await openPrsOf(proj, null, cache);
-  const jumpPrs = { error: own.error, rows: own.rows.filter((r) => r && isJumpBranch(r.headRefName, subPath))
+  // a jump PR blocks only the card of its own base branch; the filter runs before the map drops state and base
+  const runBase = sprint ? sprint.branch : base;
+  const jumpPrs = { error: own.error, rows: own.rows
+    .filter((r) => r && r.state === 'OPEN' && r.baseRefName === runBase && isJumpBranch(r.headRefName, subPath))
     .map((r) => ({ number: r.number, headRefName: r.headRefName, url: r.url })) };
   const prs = up ? await openPrsOf(up, branch, cache) : null;
   return { base, branch, pin, tip, relation, behind: relation === 'behind', upstream: up ? up.name : null,
-    remote, prs, jumpPrs, error: null };
+    remote, prs, jumpPrs, doneJumps, sprint: sprint ? sprint.name : null, error: null };
 };
 /**
- * Watcher step 5b: checks each watched submodule of `proj` and writes `next.subs`. A new error gives one
- * `submodule-error` event; a pin that is behind gives one `submodule-behind` event per new upstream tip.
+ * Watcher step 5b: checks each watched submodule of `proj` and writes `next.subs`: the base record of each path under
+ * `<path>`, and for a project of a group, one sprint record per active long sprint under `<path>@sprint/<name>`
+ * (subKey()). A new error gives one `submodule-error` event; a pin that is behind gives one `submodule-behind` event
+ * per new upstream tip. Each event has `sprint` (the name, or null for the base record). The tip that an event of a
+ * sprint record named is kept in `next.subNoted`, and the error that an event of a sprint record named in
+ * `next.subErrNoted`, until the sprint is conclusively over (sprintGone()), so a pause and a resume with the same tip
+ * or the same error give no second event.
  */
 const checkWatchedSubs = async (proj, saved, next, events, cache, projects, tickAt) => {
   next.subs = {};
+  const longs = proj.group ? longSprints(proj.group, cache) : [];
+  const live = new Set(longs.map((s) => s.name));
+  // a key leaves only when its sprint is conclusively over: a paused, unreadable or hidden sprint file keeps it (D4)
+  const gone = new Map();
+  const keep = (map) => {
+    const out = {};
+    for (const [key, v] of Object.entries(map || {})) {
+      const at = key.indexOf('@sprint/');
+      const name = at < 0 ? '' : key.slice(at + '@sprint/'.length);
+      if (name && !live.has(name) && proj.group) {
+        if (!gone.has(name)) gone.set(name, sprintGone(proj.group, name));
+        if (gone.get(name)) continue;
+      }
+      out[key] = v;
+    }
+    return out;
+  };
+  next.subNoted = keep(saved.subNoted);
+  next.subErrNoted = keep(saved.subErrNoted);
+  /** Checks one record and gives its events; `noted` reads and `note` writes the tip that an event named. */
+  const one = async (subPath, key, sprint, noted, note) => {
+    const old = (saved.subs || {})[key] || {};
+    let r;
+    try { r = await checkSubmodule(proj, subPath, cache, projects, sprint); }
+    catch (e) { if (e === LOST_LOCK) throw e; r = { sprint: sprint ? sprint.name : null, error: redact(e.message || e) }; }
+    next.subs[key] = { ...r, checkedAt: tickAt, notedTip: noted() };
+    const sp = sprint ? sprint.name : null;
+    // a sprint record is not in `saved.subs` after a tick where its sprint was paused or hidden: its last error is in subErrNoted
+    const oldError = sprint ? next.subErrNoted[key] ?? old.error ?? null : old.error;
+    if (sprint) { if (r.error) next.subErrNoted[key] = r.error; else delete next.subErrNoted[key]; }
+    if (r.error) {
+      if (r.error !== oldError) events.push({ type: 'submodule-error', path: subPath, sprint: sp, reason: r.error });
+    } else if (r.behind && r.tip !== noted()) {
+      events.push({ type: 'submodule-behind', path: subPath, sprint: sp, branch: r.branch, pin: r.pin, tip: r.tip, upstream: r.upstream });
+      note(r.tip);
+      next.subs[key].notedTip = r.tip;
+    }
+  };
   for (const subPath of proj.watchSubmodules || []) {
     const old = (saved.subs || {})[subPath] || {};
-    let r;
-    try { r = await checkSubmodule(proj, subPath, cache, projects); }
-    catch (e) { if (e === LOST_LOCK) throw e; r = { error: redact(e.message || e) }; }
-    next.subs[subPath] = { ...r, checkedAt: tickAt, notedTip: old.notedTip || null };
-    if (r.error) {
-      if (r.error !== old.error) events.push({ type: 'submodule-error', path: subPath, reason: r.error });
-    } else if (r.behind && r.tip !== old.notedTip) {
-      events.push({ type: 'submodule-behind', path: subPath, branch: r.branch, pin: r.pin, tip: r.tip, upstream: r.upstream });
-      next.subs[subPath].notedTip = r.tip;
+    let baseTip = old.notedTip || null;
+    await one(subPath, subKey(subPath, null), null, () => baseTip, (t) => { baseTip = t; });
+    for (const s of longs) {
+      if (!s.active) continue;
+      const key = subKey(subPath, s.branch);
+      await one(subPath, key, s, () => next.subNoted[key] || null, (t) => { next.subNoted[key] = t; });
     }
   }
 };

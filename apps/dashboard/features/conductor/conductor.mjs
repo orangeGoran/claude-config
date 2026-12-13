@@ -92,6 +92,8 @@ export function needsFresh(used, limit, base) {
 
 // one value of an event line: at most VALUE_MAX characters, with no line ends
 const val = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, VALUE_MAX);
+// ` (sprint <name>)` for a submodule event or a contracts card of a sprint record, else ''
+const sprintPart = (x) => (x.sprint ? ' (sprint ' + val(x.sprint) + ')' : '');
 // the slot name of a lead event: its `lead` when that is a slug of LEAD_SLUGS, else `lead` (slot 1; an event written
 // before the slots has no `lead`)
 const leadName = (x) => (LEAD_SLUGS.includes(x.lead) ? x.lead : LEAD_SLUG);
@@ -162,8 +164,8 @@ export function eventLine(e) {
     }
     case 'lead-asks': t = p + ' ' + leadName(x) + ' chat asks you: ' + val(x.tool) + (x.what ? ' ' + val(x.what) : ''); break;
     case 'auto-launch-failed': t = p + ' plan ' + val(x.slug) + ' did not start: ' + val(x.output); break;
-    case 'submodule-behind': t = p + ' submodule ' + val(x.path) + ' is behind: pin ' + val(x.pin) + ', upstream tip ' + val(x.tip); break;
-    case 'submodule-error': t = p + ' submodule ' + val(x.path) + ': ' + val(x.reason); break;
+    case 'submodule-behind': t = p + ' submodule ' + val(x.path) + sprintPart(x) + ' is behind: pin ' + val(x.pin) + ', upstream tip ' + val(x.tip); break;
+    case 'submodule-error': t = p + ' submodule ' + val(x.path) + sprintPart(x) + ': ' + val(x.reason); break;
     case 'po-answer': t = p + ' plan ' + val(x.slug) + ': PO answered q' + val(x.n) + ' on ' + val(x.ticket) + ': ' + val(x.choice) + ' by ' + val(x.by); break;
     case 'upgrade-stale': t = p + ' upgrade PR #' + val(x.number) + ' is stale: the templates or the answers changed ('
       + val(x.prHash).slice(0, 8) + ' → ' + val(x.hash).slice(0, 8) + '), start the upgrade again'; break;
@@ -256,6 +258,7 @@ export function upgradeLine(project) {
  * Gives the `dash ledger` line of one Contracts jump card of GET /api/ledger `contracts` (plan 3e D10), or null
  * for a card with no project or path: `contracts <project> <path>: <state>`, then in brackets the short pin and tip,
  * the recommended PR numbers, the plan that blocks a jump and the error, each when the card has it.
+ * A sprint card has ` (sprint <name>)` after the path.
  * Example: `contracts acme-web contracts: now (pin 1a2b3c4, tip 5d6e7f8)`.
  */
 export function contractsLine(card) {
@@ -269,7 +272,7 @@ export function contractsLine(card) {
   const bl = (Array.isArray(c.blockers) ? c.blockers : []).find((b) => b && b.slug);
   if (c.state === 'blocked' && bl) more.push('plan ' + val(bl.slug));
   if (c.error) more.push('error: ' + val(c.error));
-  return 'contracts ' + val(c.project) + ' ' + val(c.path) + ': ' + val(c.state || 'unchecked') + (more.length ? ' (' + more.join(', ') + ')' : '');
+  return 'contracts ' + val(c.project) + ' ' + val(c.path) + sprintPart(c) + ': ' + val(c.state || 'unchecked') + (more.length ? ' (' + more.join(', ') + ')' : '');
 }
 
 const moreLine = (n) => '- … and ' + n + ' more events wait for the next message';
@@ -334,7 +337,7 @@ export function introText({ group, projects, dashCmd }) {
     '- push <project> <slug>… — commits the plan files and their validation logs in the main checkout, one commit with only files below .plans/, and pushes it to the base branch. Run it after each lead report of a READY plan with no questions, and after the lead changes a pushed plan; never ask the owner to push. A parent plan (header line > **Master plan.**) needs no validation log: push it when a lead report has the line ' + PARENT_LINE + ' .plans/<file>.md; never launch it.',
     '- launch <project> <slug> — the watcher starts a validated plan at its next check, pushed first. Put the decisions that it prints into your next owner message.',
     '- upgrade <project> — starts the bootstrap upgrade run of a project whose ledger line says upgrade outdated. The run opens a draft PR.',
-    '- jump <project> <path> [--pr n]… — writes the Contracts jump plan of a contracts line of the ledger, as Confirm in the checklist does.',
+    '- jump <project> <path> [--pr n]… [--sprint <name>] — writes the Contracts jump plan of a contracts line of the ledger, as Confirm in the checklist does; a line with (sprint <name>) needs --sprint <name>.',
     '- merge-parent <project> <slug> — sends /merge-parent <base> to the chat of a plan with an open PR.',
     '- ask ' + group + ' "<text>" — your one open message to the owner. Put into it the decisions that need the owner, refused pushes, failures, the merges, and the rounds question. Write short Markdown lines, and type \\n between two lines: one summary sentence, then one line per item (numbered for an order) under a label line such as **Web:**. Never one long paragraph. A commit message that you suggest has no AI attribution. An owner message closes it.',
     '- rounds ' + group + ' <' + ROUNDS_MIN + '-' + ROUNDS_MAX + '|ask> — sets the validation rounds of the group.',

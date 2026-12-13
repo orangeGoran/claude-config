@@ -15,7 +15,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>…
 //   node apps/dashboard/dash.mjs [--port <n>] upgrade <project>
-//   node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]…
+//   node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]… [--sprint <name>]
 //   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
@@ -46,7 +46,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>…
   node apps/dashboard/dash.mjs [--port <n>] upgrade <project>
-  node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]…
+  node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]… [--sprint <name>]
   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
@@ -248,9 +248,16 @@ const jump = async (rest) => {
     if (v === undefined || !/^\d{1,7}$/.test(v) || +v < 1) bad();
     prs.push(+v);
   }
+  // --sprint <name> at most once and with a value: the card of that sprint; the server checks the name (400 bad sprint)
+  let sprint;
+  if (rest.includes('--sprint')) {
+    sprint = flag(rest, '--sprint');
+    if (!sprint || sprint.startsWith('--') || rest.includes('--sprint')) bad();
+  }
   const [project, p] = rest;
   if (!project || !p || rest.length > 2) bad();
-  const d = refused(await call('/api/contracts/jump', { method: 'POST', body: { project, path: p, prs } }));
+  const body = sprint ? { project, path: p, prs, sprint } : { project, path: p, prs };
+  const d = refused(await call('/api/contracts/jump', { method: 'POST', body }));
   // only the line that says whether it waits for PRs: the push lines are for a person, the conductor runs dash push
   console.log('wrote: ' + d.slug + '\n' + String(d.output || '').split('\n')[0]);
 };

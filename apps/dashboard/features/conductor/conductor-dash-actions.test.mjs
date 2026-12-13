@@ -71,9 +71,32 @@ test('dash upgrade prints the start line when the route starts the run (a stub r
 
 test('e2e: dash push, upgrade, jump and merge-parent with bad arguments print the usage and exit 2', async () => {
   for (const args of [['push'], ['push', 'p'], ['push', 'p', '--x'], ['upgrade'], ['upgrade', 'p', 'q'], ['jump', 'p'], ['jump', 'p', 'x', '--pr', 'y'],
-    ['jump', 'p', 'x', '--pr'], ['jump', 'p', 'x', '--pr', '5', '--pr'], ['jump', 'p', 'x', 'z'], ['merge-parent', 'p'], ['merge-parent', 'p', 's', 't']]) {
+    ['jump', 'p', 'x', '--pr'], ['jump', 'p', 'x', '--pr', '5', '--pr'], ['jump', 'p', 'x', 'z'], ['merge-parent', 'p'], ['merge-parent', 'p', 's', 't'],
+    // --sprint needs a value and comes at most once
+    ['jump', 'p', 'x', '--sprint'], ['jump', 'p', 'x', '--sprint', '--pr', '5'], ['jump', 'p', 'x', '--sprint', 'demo', '--sprint', 'beta']]) {
     const r = await dash(...args);
     assert.equal(r.code, 2, args.join(' '));
-    assert.match(r.stderr, /usage:[\s\S]*push <project> <slug>…[\s\S]*upgrade <project>[\s\S]*jump <project> <path> \[--pr <n>\]…[\s\S]*merge-parent <project> <slug>/);
+    assert.match(r.stderr, /usage:[\s\S]*push <project> <slug>…[\s\S]*upgrade <project>[\s\S]*jump <project> <path> \[--pr <n>\]… \[--sprint <name>\][\s\S]*merge-parent <project> <slug>/);
   }
+});
+
+test('dash jump sends --sprint as sprint, and no sprint without it (a stub route)', async () => {
+  const seenBodies = [];
+  const stub = http.createServer((req, res) => {
+    let t = '';
+    req.on('data', (c) => (t += c));
+    req.on('end', () => { seenBodies.push(t); res.writeHead(200, { 'Content-Type': 'application/json' }); res.end('{"ok":true,"slug":"s1","output":"Wrote it."}'); });
+  });
+  await new Promise((r) => stub.listen(0, '127.0.0.1', r));
+  try {
+    const a = await dashAt(stub.address().port, 'jump', 'acme-web', 'contracts', '--sprint', 'demo', '--pr', '5');
+    assert.equal(a.code, 0, a.stderr);
+    assert.equal(a.stdout, 'wrote: s1\nWrote it.\n');
+    const b = await dashAt(stub.address().port, 'jump', 'acme-web', 'contracts');
+    assert.equal(b.code, 0, b.stderr);
+    assert.deepEqual(seenBodies.map((t) => JSON.parse(t)), [
+      { project: 'acme-web', path: 'contracts', prs: [5], sprint: 'demo' },
+      { project: 'acme-web', path: 'contracts', prs: [] },
+    ]);
+  } finally { await new Promise((r) => stub.close(r)); }
 });

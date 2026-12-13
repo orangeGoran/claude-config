@@ -107,6 +107,14 @@ export function parseJumpLine(content) {
   return null;
 }
 
+/**
+ * Gives the `watch.json` `subs` key of a watched submodule record: `path` for the base record (`branch` is null),
+ * else `<path>@<branch>` for the record of a sprint branch (for example `contracts@sprint/demo`).
+ */
+export function subKey(subPath, branch) {
+  return branch == null ? subPath : subPath + '@' + branch;
+}
+
 /** Gives the path part of a jump plan slug: the path in lower case, each run of other characters as one `-`, max 40 characters. */
 export function jumpPathPart(subPath) {
   return String(subPath).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
@@ -161,18 +169,21 @@ export function recommendJump(sub, blockers) {
  * and one `- **Waits for**: <upstream> PR #<n> merged` line per number in `prs` (none without an upstream
  * or without PRs). The plan moves the submodule to the newest commit of `origin/<branch>` at run time,
  * and makes the code build with the new types. `pin` and `tip` are the shas at write time; `date` is `YYYY-MM-DD`.
+ * With `sprint` (a sprint name), the plan is a sprint jump: `base` is `sprint/<name>`, the header also has
+ * `- **Sprint**: <name>` after the Base line, and the Goal names the sprint branch. Without it the text is the base jump.
  */
-export function jumpPlanText({ subPath, branch, base, upstream, prs, pin, tip, date }) {
+export function jumpPlanText({ subPath, branch, base, upstream, prs, pin, tip, date, sprint }) {
   const nums = upstream ? (prs || []) : [];
   const s7 = (x) => String(x || '').slice(0, 7) || 'unknown';
   const prText = (prs || []).length ? (prs || []).map((n) => '#' + n).join(', ') : 'none';
   const L = [];
   L.push('# Plan: Contracts jump: move `' + subPath + '` to the newest origin/' + branch, '');
   L.push('- **Base**: ' + base);
+  if (sprint) L.push('- **Sprint**: ' + sprint);
   L.push('- **Contracts jump**: ' + subPath);
   for (const n of nums) L.push('- **Waits for**: ' + upstream + ' PR #' + n + ' merged');
   L.push('', '## Goal', '');
-  L.push('Move the submodule `' + subPath + '` to the newest commit of `origin/' + branch + '` at run time, and make the code build with the new contracts. Types only: no new feature and no behavior change.');
+  L.push('Move the submodule `' + subPath + '` to the newest commit of `origin/' + branch + '` at run time' + (sprint ? ', on the sprint branch ' + base : '') + ', and make the code build with the new contracts. Types only: no new feature and no behavior change.');
   L.push('The plans dashboard wrote this plan on ' + date + '. Then the pin was `' + s7(pin) + '` and `origin/' + branch + '` was `' + s7(tip) + '`. Upstream PRs: ' + prText + (upstream ? ' (' + upstream + ')' : '') + '.');
   L.push('', '## Context', '');
   L.push('- When `.claude/skills/contracts-jump/SKILL.md` exists, follow it. Its rules win over this text.');

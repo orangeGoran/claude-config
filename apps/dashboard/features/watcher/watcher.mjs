@@ -305,10 +305,11 @@ const watchProject = async (proj, projects, cache) => {
   for (const n of newErrors) note(n.slug, 'cannot start by itself', n.reason);
   // a click opens the checklist of the project's group, where the Contracts jump card is
   for (const e of events) if (e.type === 'submodule-behind')
-    notifyMac(proj, { title: [proj.short || proj.name, 'submodule behind'].join(' · '), subtitle: e.path,
+    notifyMac(proj, { title: [proj.short || proj.name, 'submodule behind'].join(' · '), subtitle: e.path + (e.sprint ? ' · sprint ' + e.sprint : ''),
       message: e.path + ' pin ' + e.pin.slice(0, 7) + ' is behind origin/' + e.branch + ' ' + e.tip.slice(0, 7) },
-    // `sub` only makes the notifier's group key unique per path, so a second path does not replace the first
-    '?checklist=' + encodeURIComponent(proj.group || '') + '&sub=' + encodeURIComponent(proj.name + '/' + e.path));
+    // `sub` only makes the notifier's group key unique per path (and per sprint branch for a sprint record), so a
+    // second path, or the base and the sprint notification of one path, do not replace each other
+    '?checklist=' + encodeURIComponent(proj.group || '') + '&sub=' + encodeURIComponent(proj.name + '/' + e.path + (e.sprint ? '@sprint/' + e.sprint : '')));
   // a click opens the dashboard picked to this project, where the run strip shows the STALE row;
   // the query also makes the notifier's group key unique per project
   for (const e of events) if (e.type === 'upgrade-stale')
