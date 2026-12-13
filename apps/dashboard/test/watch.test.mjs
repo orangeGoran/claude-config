@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runLimit, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
 import * as textM from '../page/js/text.js';
 import { slotReason } from '../page/js/slot-wait.js';
 import { fastLaneChip } from '../features/fast-lane/page.js';
@@ -169,6 +169,81 @@ test('outcomeEvents: first tick, a change, and no change', () => {
   assert.deepEqual(outcomeEvents({ a: { outcome: 'running', status: 'RUNNING' } }, { a: { outcome: 'running', status: 'RUNNING' } }), []);
   assert.deepEqual(outcomeEvents({ a: { outcome: 'running', status: 'RUNNING' } }, { a: { outcome: 'running', status: 'TESTED' } }).length, 1, 'a status change');
   assert.deepEqual(outcomeEvents({}, { b: { outcome: 'running', status: 'RUNNING' } })[0].previous, null, 'a new slug');
+});
+
+test('outcomeEvents: a limit note of the run goes into the event; no note gives no limit key', () => {
+  const prev = { a: { outcome: 'running', status: 'RUNNING' } };
+  assert.deepEqual(outcomeEvents(prev, { a: { outcome: 'failed', status: 'FAILED: implement', limit: 'stopped by the Claude weekly limit' } }),
+    [{ type: 'run-outcome', slug: 'a', outcome: 'failed', status: 'FAILED: implement', previous: 'running', limit: 'stopped by the Claude weekly limit' }]);
+  assert.equal('limit' in outcomeEvents(prev, { a: { outcome: 'failed', status: 'FAILED: implement', limit: null } })[0], false);
+});
+
+// ---------- runLimit: the usage limit notes of a run ----------
+const CODEX_LINE = (phase) => `- 2026-12-12 21:40 — ${phase} engine: codex → claude (quota or rate limit)`;
+const reportOf = (...lines) => ['# Run', '', '## Status: RUNNING', '', '## Timeline', '', ...lines, '', '## Implementation', '- x'].join('\n');
+const INIT = '{"type":"system","subtype":"init","session_id":"s-1"}';
+const INIT2 = '{"type":"system","subtype":"init","session_id":"s-2"}';
+const rl = (status, rateLimitType = 'seven_day') => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status, rateLimitType } });
+const res = (isError, text = 'done') => JSON.stringify({ type: 'result', is_error: isError, result: text });
+const logOf = (...lines) => lines.join('\n') + '\n';
+
+test('runLimit: the Codex fallback lines of the Timeline give one note per phase, with any outcome', () => {
+  assert.equal(runLimit({ report: reportOf(CODEX_LINE('implement')), logTail: '', outcome: 'done' }), 'Codex limit: implement moved to Claude');
+  assert.equal(runLimit({ report: reportOf(CODEX_LINE('implement'), CODEX_LINE('implement'), CODEX_LINE('code-review')), outcome: 'needs-you' }),
+    'Codex limit: implement moved to Claude; Codex limit: code-review moved to Claude');
+  assert.equal(runLimit({ report: reportOf('- 2026-12-12 21:40 — implement engine: codex → claude (codex exit 1)'), outcome: 'failed' }), null);
+  assert.equal(runLimit({ report: reportOf(CODEX_LINE('implement'), '- 2026-12-12 22:00 — resume requested'), outcome: 'done' }), null,
+    'a line before the last resume is of an earlier launch');
+  assert.equal(runLimit({ report: '# Run\n' + CODEX_LINE('implement'), outcome: 'done' }), null, 'only the Timeline section');
+  assert.equal(runLimit({}), null);
+});
+
+test('runLimit: a failed last session with a rejected limit event names the Claude window', () => {
+  const report = reportOf('- 21:00 — Implement starts');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('rejected'), res(true, 'x')), outcome: 'failed' }), 'stopped by the Claude weekly limit');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('rejected', 'five_hour'), res(true, 'x')), outcome: 'failed' }), 'stopped by the Claude 5-hour limit');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('rejected', 'seven_day_opus'), res(true, 'x')), outcome: 'failed' }), 'stopped by a Claude limit');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('allowed'), rl('allowed_warning'), res(true, 'boom')), outcome: 'failed' }), null);
+  assert.equal(runLimit({ report, logTail: logOf(INIT, res(true, 'Claude AI usage limit reached|1765000000')), outcome: 'failed' }), 'stopped by a Claude limit');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('rejected'), res(true, 'x')), outcome: 'needs-you' }), null, 'only a failed run');
+  assert.equal(runLimit({ report, logTail: logOf('not json', INIT, 'still not json', rl('rejected'), res(true, 'x')), outcome: 'failed' }),
+    'stopped by the Claude weekly limit', 'lines that are not JSON are skipped');
+});
+
+test('runLimit: a Codex note and a Claude stop are joined', () => {
+  assert.equal(runLimit({ report: reportOf(CODEX_LINE('implement')), logTail: logOf(INIT, rl('rejected'), res(true, 'x')), outcome: 'failed' }),
+    'Codex limit: implement moved to Claude; stopped by the Claude weekly limit');
+});
+
+test('runLimit: only the last Claude session counts, and only when it ended in an error', () => {
+  const report = reportOf('- 21:00 — Implement starts');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('rejected'), res(true, 'x'), INIT2, res(true, 'tests failed')), outcome: 'failed' }), null,
+    'a rejected event of an earlier session');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, res(false, 'turn 1'), INIT2, rl('rejected'), res(true, 'x'), INIT2, res(true, 'x')), outcome: 'failed' }),
+    'stopped by the Claude weekly limit', 'an earlier turn of the last session counts');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('rejected'), res(false, 'ok')), outcome: 'failed' }), null, 'the session ended well');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('rejected')), outcome: 'failed' }), 'stopped by the Claude weekly limit', 'the session died');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('rejected'), rl('allowed'), res(true, 'tests failed')), outcome: 'failed' }), null,
+    'a later allowed event');
+  assert.equal(runLimit({ report, logTail: logOf(rl('rejected'), res(true, 'x')), outcome: 'failed' }), 'stopped by the Claude weekly limit',
+    'no init line: the whole tail');
+});
+
+test('runLimit: the /compact session of the launcher after the last session does not count', () => {
+  const report = reportOf('- 21:00 — Implement starts');
+  const MARK = '-> compacting session s-1 (210000 tokens)';
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('rejected'), res(true, 'x'), MARK, INIT, res(false, 'compacted')), outcome: 'failed' }),
+    'stopped by the Claude weekly limit', 'a compact that ended well hides no limit stop');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, res(true, 'tests failed'), MARK, INIT, rl('rejected'), res(true, 'x')), outcome: 'failed' }), null,
+    'a compact that hit the limit is no limit stop of the run');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, rl('rejected'), res(true, 'x'), MARK, 'compact error'), outcome: 'failed' }),
+    'stopped by the Claude weekly limit', 'a compact with no init line');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, res(true, 'tests failed'), MARK, INIT, res(false, 'turn'), INIT, rl('rejected'), res(true, 'x')), outcome: 'failed' }),
+    null, 'a compact with several init lines');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, res(true, 'x'), MARK, 'compact error', INIT2, rl('rejected'), res(true, 'x')), outcome: 'failed' }),
+    'stopped by the Claude weekly limit', 'a compact with no init line, then a session of a later launch');
+  assert.equal(runLimit({ report, logTail: logOf(INIT, res(true, 'x'), MARK, INIT, res(false, 'compacted'), INIT2, rl('rejected'), res(true, 'x')), outcome: 'failed' }),
+    'stopped by the Claude weekly limit', 'a session of a later launch after an old compact counts');
 });
 
 test('runningCount: counts live, starting and fresh running reports only', () => {

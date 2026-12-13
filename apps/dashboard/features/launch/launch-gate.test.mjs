@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseMemoryFree, gateCheck, queueOrder, itemAction, dropReason, gateText } from '../../core/launch-gate.mjs';
+import { parseMemoryFree, gateCheck, queueOrder, itemAction, dropReason, gateText, quotaWhen, quotaHold, quotaNote, codexHold } from '../../core/launch-gate.mjs';
 
 test('launch-gate.mjs has no imports: pure helpers', () => {
   const src = readFileSync(new URL('../../core/launch-gate.mjs', import.meta.url), 'utf8');
@@ -166,4 +166,87 @@ test('gateText: a null memFree leaves the memory part out; another reason is the
 test('gateText: the load shows against the budget when the gate has one', () => {
   assert.equal(gateText({ open: false, reason: 'CPU load 11.0/10', running: 1, maxRuns: 6, load: 11, cores: 14, budget: 10, memFree: 40 }),
     'CPU load 11.0/10 (run slots 1/6, CPU load 11.0/10, memory 40% free)');
+});
+
+// --- quota guard ---
+
+const RESET = new Date(2026, 11, 14, 21, 0).getTime();
+const WEEK_TEXT = 'weekly quota 94% - no new runs; switch subscription or wait until 2026-12-14 21:00';
+const HOUR = 60 * 60 * 1000;
+const hold = (windows, limitPct = 90) => quotaHold({ windows, limitPct, now: NOW, maxAgeMs: 2 * HOUR });
+const win = (name, pct, extra = {}) => ({ name, pct, resetsAt: RESET, at: NOW, ...extra });
+
+test('quotaWhen: the local date and time, or "the reset" for no time', () => {
+  assert.equal(quotaWhen(RESET), '2026-12-14 21:00');
+  assert.equal(quotaWhen(0), 'the reset');
+  assert.equal(quotaWhen(undefined), 'the reset');
+  assert.equal(quotaWhen(-5), 'the reset');
+});
+
+test('quotaHold: the weekly window at or above the limit holds with its exact text', () => {
+  assert.deepEqual(hold([win('seven_day', 94)]),
+    { engine: 'claude', window: 'seven_day', pct: 94, resetsAt: RESET, at: NOW, reason: WEEK_TEXT });
+  assert.equal(hold([win('seven_day', 89)]), null);
+  assert.equal(hold([win('seven_day', 90)]).window, 'seven_day');
+});
+
+test('quotaHold: the 5-hour window has its own text; the weekly window wins when both are high', () => {
+  const h = hold([win('five_hour', 96), win('seven_day', 40)]);
+  assert.equal(h.window, 'five_hour');
+  assert.equal(h.reason, '5-hour quota 96% - no new runs; wait until 2026-12-14 21:00 or switch subscription');
+  assert.equal(hold([win('five_hour', 96), win('seven_day', 94)]).window, 'seven_day');
+});
+
+test('quotaHold: a reset, old, missing, future or unknown reading does not hold', () => {
+  assert.equal(hold([win('seven_day', 99, { reset: true })]), null);
+  assert.equal(hold([win('seven_day', 99, { at: NOW - 3 * HOUR })]), null);
+  assert.equal(hold([win('seven_day', 99, { at: undefined })]), null);
+  assert.equal(hold([win('seven_day', 99, { at: NOW + 5 * 60000 })]), null);
+  assert.equal(hold([win('seven_day', 99, { at: NOW + 30000 })]).window, 'seven_day');
+  assert.equal(hold([win('seven_day_opus', 99)]), null);
+  assert.equal(hold([win('seven_day', 99)], 100), null);
+  assert.equal(hold(undefined), null);
+});
+
+test('quotaNote: the Claude and Codex texts; no engine gives the Claude text', () => {
+  const base = { pct: 94, resetsAt: RESET };
+  assert.equal(quotaNote({ ...base, engine: 'claude', window: 'seven_day' }), 'Claude weekly quota at 94%: switch subscription');
+  assert.equal(quotaNote({ ...base, window: 'seven_day' }), 'Claude weekly quota at 94%: switch subscription');
+  assert.equal(quotaNote({ ...base, engine: 'claude', window: 'five_hour', pct: 96 }),
+    'Claude 5-hour quota at 96%: wait until 2026-12-14 21:00 or switch subscription');
+  assert.equal(quotaNote({ ...base, engine: 'codex', window: 'seven_day', pct: 93 }), 'Codex weekly quota at 93%: Codex steps run on Claude');
+  assert.equal(quotaNote({ ...base, engine: 'codex', window: 'five_hour', pct: 95 }),
+    'Codex 5-hour quota at 95%: Codex steps run on Claude until 2026-12-14 21:00');
+  assert.equal(quotaNote({ ...base, engine: 'codex', window: '60_minutes', pct: 97 }),
+    'Codex 60_minutes quota at 97%: Codex steps run on Claude until 2026-12-14 21:00', 'another Codex window keeps its name');
+});
+
+test('codexHold: null when no step uses Codex or no window; else the hold with its text', () => {
+  assert.equal(codexHold({ win: win('seven_day', 99), codexUsed: false }), null);
+  assert.equal(codexHold({ win: null, codexUsed: true }), null);
+  assert.deepEqual(codexHold({ win: win('seven_day', 93), codexUsed: true }), {
+    engine: 'codex', window: 'seven_day', pct: 93, resetsAt: RESET, at: NOW,
+    reason: 'Codex weekly quota 93% - Codex steps run on Claude until 2026-12-14 21:00',
+  });
+  assert.equal(codexHold({ win: win('five_hour', 95), codexUsed: true }).reason,
+    'Codex 5-hour quota 95% - Codex steps run on Claude until 2026-12-14 21:00');
+  assert.equal(codexHold({ win: win('300_minutes', 97), codexUsed: true }).reason,
+    'Codex 300_minutes quota 97% - Codex steps run on Claude until 2026-12-14 21:00');
+});
+
+test('gateCheck: a quota hold closes the gate first, also over a full run count; null keeps the old results', () => {
+  const quota = { reason: WEEK_TEXT };
+  assert.deepEqual(gateCheck({ ...calm, quota }), { open: false, reason: WEEK_TEXT });
+  assert.deepEqual(gateCheck({ ...calm, running: 6, quota }), { open: false, reason: WEEK_TEXT });
+  assert.deepEqual(gateCheck({ ...calm, quota: null }), { open: true, reason: null });
+  assert.deepEqual(gateCheck({ ...calm, running: 6, quota: null }), { open: false, reason: 'runs 6/6' });
+});
+
+test('gateText: the quota reason is the lead, also when every run slot is in use', () => {
+  assert.equal(gateText({ open: false, reason: WEEK_TEXT, quota: { reason: WEEK_TEXT }, running: 3, maxRuns: 3, load: 2, cores: 10, memFree: 40 }),
+    `${WEEK_TEXT} (run slots 3/3, CPU load 2.0/10, memory 40% free)`);
+  assert.equal(gateText({ open: false, reason: WEEK_TEXT, quota: { reason: WEEK_TEXT }, running: 1, maxRuns: 6, load: 2, cores: 10 }),
+    `${WEEK_TEXT} (run slots 1/6, CPU load 2.0/10)`);
+  assert.equal(gateText({ open: false, reason: 'runs 3/3', quota: null, running: 3, maxRuns: 3, load: 2, cores: 10 }),
+    'all run slots are in use (run slots 3/3, CPU load 2.0/10)');
 });

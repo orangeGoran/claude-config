@@ -6,7 +6,7 @@
 // No side effects: the server gives the data in, the tests check the result.
 // Guide: docs/plans-dashboard.md, "Groups and the checklist".
 
-import { ticketKey } from '../../core/groups.mjs';
+import { ticketKey, MEMBER_ASSOCIATIONS } from '../../core/groups.mjs';
 
 /** The kinds of a PO question that the marker can carry. */
 export const QUESTION_KINDS = ['blocking', 'check-after-push', 'for-information'];
@@ -15,8 +15,6 @@ const MARKER_RE = new RegExp('<!--\\s*po-q\\s+id=([A-Za-z0-9._-]{1,160})\\s+plan
 const ANY_MARKER_RE = /<!--\s*(?:po-q|skill-6-finish)\b/;
 const ANSWER_LINE_RE = /^\s*(?:[-*]\s+)?(\d{1,3}[A-Za-z](?:\s*[,;]\s*\d{1,3}[A-Za-z])*)(?=$|[\s.,;:)\-])/;
 const ID_LINE_RE = /^\s*(?:[-*]\s+)?([A-Za-z0-9._-]+-q\d{1,3})\s*[:=]?\s*([A-Za-z])(?=$|[\s.,;:)\-])/;
-/** The GitHub author associations whose comment or sub-issue body can make a question. */
-export const MEMBER_ASSOCIATIONS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 /** The GitHub login rule: 1 to 39 letters, digits and single hyphens, no hyphen at the start or the end. */
 export const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 /** The maximum number of trusted logins of one group. */

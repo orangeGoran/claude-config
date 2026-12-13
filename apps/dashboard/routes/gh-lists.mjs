@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { prOpenForGrant } from '../core/run-rules.mjs';
-import { repoOf } from '../core/groups.mjs';
-import { ticketsToRead, ticketQuestions, planQuestions, sortQuestions, subIssueQuestions, mergeQuestions, parseMarker, MEMBER_ASSOCIATIONS } from '../features/checklist/questions.mjs';
+import { repoOf, MEMBER_ASSOCIATIONS } from '../core/groups.mjs';
+import { ticketsToRead, ticketQuestions, planQuestions, sortQuestions, subIssueQuestions, mergeQuestions, parseMarker } from '../features/checklist/questions.mjs';
 
 export const GH_LISTS_NEEDS = ['ENV', 'ledgerNow', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_MS', 'holdsLock'];
 

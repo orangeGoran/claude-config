@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { readdirSync, mkdirSync, writeFileSync, statSync, readFileSync, existsSync } from 'node:fs';
+import { readdirSync, mkdirSync, writeFileSync, statSync, readFileSync, existsSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
+import { runLimit } from '../../core/watch.mjs';
 import { reportLane } from '../fast-lane/fast-lane.mjs';
 import { openedTickets } from '../conductor/conductor.mjs';
 import { runMinutes, planUsage } from '../../insights.mjs';
@@ -184,6 +185,34 @@ const reportPhase = (content, status, mode) => {
   i = Math.min(i, names.length - 1);
   return { name: names[i], n: i + 1, of: names.length };
 };
+// the last LOG_TAIL bytes of a run log, or '' when there is no log
+const LOG_TAIL = 256 * 1024;
+const logTail = (f) => {
+  let fd;
+  try {
+    fd = openSync(f, 'r');
+    const size = fstatSync(fd).size, len = Math.min(size, LOG_TAIL), buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    return buf.toString('utf8');
+  } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }
+};
+// log path -> { sig, report, value }: a failed run's log is read again only when its size or time or the report changed
+const limitMemo = new Map();
+/**
+ * Gives the usage limit note of a run (runLimit() of core/watch.mjs), or null. The log tail is read only for a failed run,
+ * and the result is kept while the log (path, size, modify time) and the report text stay the same.
+ */
+const runLimitOf = (logFile, content, outcome) => {
+  if (outcome !== 'failed') return runLimit({ report: content, logTail: '', outcome });
+  let sig = '-';
+  try { const s = statSync(logFile); sig = s.size + ':' + s.mtimeMs; } catch {}
+  const hit = limitMemo.get(logFile);
+  if (hit && hit.sig === sig && hit.report === content) return hit.value;
+  const value = runLimit({ report: content, logTail: sig === '-' ? '' : logTail(logFile), outcome });
+  if (limitMemo.size >= 500) limitMemo.clear();
+  limitMemo.set(logFile, { sig, report: content, value });
+  return value;
+};
 // pipeline flavor: report lives in <plansDir>/auto-runs/<slug>.md
 const pipelineRunInfo = (proj, slug) => {
   const report = path.join(proj.autoRunsDir, slug + '.md');
@@ -195,8 +224,10 @@ const pipelineRunInfo = (proj, slug) => {
   // the launcher writes Outcome only after its own sessions; a chat that later fixes
   // the run moves the status on (e.g. to "PR OPEN") and leaves a stale "failed" behind
   const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
+  const outcome = !stale && r.outcome || outcomeOf(status);
   return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
-    phase: reportPhase(content, status, r.mode), outcome: !stale && r.outcome || outcomeOf(status),
+    phase: reportPhase(content, status, r.mode), outcome,
+    limit: runLimitOf(path.join(proj.autoRunsDir, slug + '.log'), content, outcome),
     opened: openedTickets(content), minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
 };
   return { routes: [], planFiles, doneFiles, loadMeta, saveMeta, loadSummaries, loadSummaryStyles, saveSummaries, planTitle, planBranch, planBase, ownBranch, validationRounds, outcomeOf, parseReport, pipelineRunInfo, planBranches, textCache, validIndexes, get indexPass() { return indexPass; }, set indexPass(value) { indexPass = value; } };

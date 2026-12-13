@@ -421,11 +421,15 @@ test('watcher: a Waits for plan of a long sprint with Base main does not start; 
     // the row tells the page why (slot-wait.js)
     assert.equal((await plan('gp21web', 'longplan')).sprintBaseHold, LONG_WHY);
     assert.equal((await plan('gp21web2', 'shortplan')).sprintBaseHold, null);
-    // the owner fixes the Base line: the hold goes and the same plan starts
+    // the owner fixes the Base line: the Base hold goes. The repo has no origin/sprint/demo with the plan file, so the
+    // merge hold of sprint-merge.mjs takes its place (D9: a failed fetch keeps the hold); watcher-sprints.test.mjs
+    // proves the start after the file lands on origin/sprint/demo
     const fixed = path.join(web, '.plans', 'longplan.md');
     writeFileSync(fixed, readFileSync(fixed, 'utf8').replace('- **Base**: main', '- **Base**: sprint/demo'));
-    const longArgs = await settle(() => argsOf(web).length && argsOf(web), 'the long sprint plan with Base sprint/demo starts');
-    assert.match(longArgs[0], /longplan\.md/);
-    assert.equal((await plan('gp21web', 'longplan')).sprintBaseHold, null);
+    const merged = await settle(async () => { const r = await plan('gp21web', 'longplan'); return r.sprintMergeWait && r; }, 'the merge hold of the long sprint plan');
+    assert.equal(merged.sprintBaseHold, null);
+    assert.equal(merged.sprintMergeWait, 'waits for the merge of origin/main into sprint/demo');
+    await ticks(2);
+    assert.deepEqual(argsOf(web), [], 'the long sprint plan waits for the merge');
   } finally { unregister(['gp21api', 'gp21web', 'gp21web2']); }
 });

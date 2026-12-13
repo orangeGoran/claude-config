@@ -100,6 +100,11 @@ test('the Fleet drawer: buttons by state, the picker filter, escaped text, one r
   for (const a of ['start', 'retry', 'next', 'pause']) assert.doesNotMatch(r.body.innerHTML, new RegExp('data-fleet="' + a + '"'), a);
   assert.equal((r.body.innerHTML.match(/<tr><td>/g) || []).length, 2);
   assert.doesNotMatch(r.body.innerHTML, /hidden by the picker/);
+  // a Claude usage hold (f.quota): one escaped warning line; with no hold, none
+  assert.doesNotMatch(h, /No new upgrade runs/);
+  const q = drawer({ ...blocked, quota: 'weekly quota 94% - <b>no</b> new runs' }, '');
+  await q.render();
+  assert.match(q.body.innerHTML, /<div class="fl-warn">No new upgrade runs: weekly quota 94% - &lt;b&gt;no&lt;\/b&gt; new runs<\/div>/);
   // an error answer (HTTP 500 { error }) draws the "no answer" text, not a broken table
   const e = drawer({ error: 'fleet error' }, '');
   await e.render();

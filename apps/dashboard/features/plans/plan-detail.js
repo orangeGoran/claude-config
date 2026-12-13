@@ -60,6 +60,8 @@ export async function renderDetail(loadPlan) {
   const withPr = !!p.pr;
   const badges = '<div class="badges">' + autoChips(p) + '</div>';
   const lastStep = p.run && p.run.lastEvent ? '<div class="laststep">last: ' + esc(p.run.lastEvent.slice(0, 200)) + '</div>' : '';
+  // the usage limit that stopped or changed the run (runLimit() of core/watch.mjs)
+  const limitLine = p.run && p.run.limit ? '<div class="laststep">⚠ ' + esc(p.run.limit) + '</div>' : '';
   const planFold = '<details class="planfold" id="planfold" ' + (planOpen.has(p.key) ? 'open' : '') + '><summary>Show the full plan</summary>' +
     '<div class="planview"><div class="mdc" id="planmd">loading plan…</div></div></details>';
   byId('detail').innerHTML = `
@@ -70,7 +72,7 @@ export async function renderDetail(loadPlan) {
       <div class="btns" id="actions"></div></div>
     ${withPr ? '<div class="prtabsrow"><div class="prtabs"></div><span class="btns" id="ract"></span></div>' : prTabs(p, 'plan') + badges}
     <div id="morebox" ${moreOpen.has(p.key) ? '' : 'hidden'}>
-    ${withPr ? badges + lastStep : ''}
+    ${withPr ? badges + lastStep + limitLine : ''}
     <div class="metabox"><b>Status:</b>
       <select id="stSel"><option value="">—</option>
         ${STATUSES.map((s) => '<option ' + (p.status === s ? 'selected' : '') + '>' + s + '</option>').join('')}
@@ -86,7 +88,7 @@ export async function renderDetail(loadPlan) {
     ${mergedLine(p)}
     ${p.summary ? '<div class="summary">💡 ' + esc(p.summary) + '</div>'
       : p.summarizing ? '<div class="summary dim">💭 plain-language summary is being generated…</div>' : ''}
-    ${withPr ? '' : lastStep}
+    ${withPr ? '' : lastStep + limitLine}
     ${p.live ? '' : launcherModes}${pipelineModes}${fastLaneSwitch(p)}
     ${!p.pr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '. Run <code>' +
       (/not installed/.test(p.prError) ? 'brew install gh &amp;&amp; gh auth login' : 'gh auth login') + '</code> in a terminal.</div>' : ''}
@@ -126,6 +128,7 @@ export async function renderDetail(loadPlan) {
     : 'fresh';
   const rep = () => openLog(p.key, 'report');
   const log = () => openLog(p.key, 'log');
+  const usage = () => openLog(p.key, 'run-usage');
   const vsc = () => post('/api/vscode', { project: p.project, slug: p.slug });
   const clean = () => p.hasPipeline ? cleanupRun(p) : clearRun(p);
   const launchNow = () => post('/api/launch-generic',
@@ -147,19 +150,21 @@ export async function renderDetail(loadPlan) {
     btn('✕ Remove from line', () => post('/api/unqueue', { project: p.project, slug: p.slug }, true), 'danger');
   } else if (p.archived) {
     btn('↩ Unarchive plan', () => post('/api/unarchive', { project: p.project, slug: p.slug }, true));
+    // an archived row has no p.run: a plan with no run log gets "(no run log)"
+    if (p.hasPipeline) btn('📊 Usage', usage);
     btn(VSC_OPEN, vsc, null, moreWrap);
   } else if (p.hasPipeline) {
     if (stt === 'live') {
       // the worktree exists while the run works: its files are open to read in VS Code
       btn('📋 Report', rep); btn('📄 Log', log); btn(VSC_OPEN, vsc);
     } else if (stt === 'review') {
-      btn('📋 Report', rep); btn(VSC_OPEN, vsc);
+      btn('📋 Report', rep); btn('📊 Usage', usage); btn(VSC_OPEN, vsc);
       // a run that stopped on questions continues after the answer (the skill says "the owner answers and resumes")
       if (waitsForAnswer(p)) btn('⟳ Resume', () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch), 'primary');
       btn('📄 Log', log, null, moreWrap);
       btn('🗑 Clean up run', clean, 'danger', moreWrap);
     } else if (stt === 'stuck') {
-      btn('📋 Report', rep); btn('📄 Log', log);
+      btn('📋 Report', rep); btn('📊 Usage', usage); btn('📄 Log', log);
       btn('⟳ Resume', () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch));
       btn(VSC_OPEN, vsc, null, moreWrap);
       btn('🗑 Clean up run', clean, 'danger', moreWrap);

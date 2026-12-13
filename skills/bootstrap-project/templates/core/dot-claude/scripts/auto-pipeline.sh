@@ -88,12 +88,17 @@ DEFAULT_MODE="@@DEFAULT_MODE@@"
 PREFLIGHT_CMDS=(@@PREFLIGHT_BASH@@)
 # EDIT 7: the browser-usability-test project of this repo; empty = no browser test.
 BROWSER_TEST_PROJECT="@@BROWSER_TEST_PROJECT@@"
+# EDIT 8: 1 = one run at a time: a launch or a resume is refused while the session chain
+# of another run is live, and a launch takes one plan only. For a repo whose runs share
+# one local app, one database or one rate limit. 0 = runs in parallel (the default).
+ONE_RUN_AT_A_TIME=0
 # ===================================================================================
 # settings that a CONFIG block from an older template does not have
 [ -n "${PREFLIGHT_CMDS+x}" ] || PREFLIGHT_CMDS=()
 BROWSER_TEST_PROJECT="${BROWSER_TEST_PROJECT:-}"
 INSTALL_PREWARM_CMD="${INSTALL_PREWARM_CMD:-}"
 INSTALL_PREWARM_FIX="${INSTALL_PREWARM_FIX:-}"
+ONE_RUN_AT_A_TIME="${ONE_RUN_AT_A_TIME:-0}"
 
 # --add-dir for a browser-test run: run.mjs runs click scripts only from a temp folder, and a
 # headless session writes only in its working directories. /tmp/claude-<uid> holds the
@@ -576,6 +581,38 @@ drop_suite_marks() {
 need_tools() {
   command -v claude >/dev/null || { echo "claude CLI not found"; exit 1; }
   command -v jq >/dev/null || { echo "jq not found"; exit 1; }
+}
+
+# --- one run at a time ----------------------------------------------------------
+# ONE_RUN_AT_A_TIME=1 (CONFIG): the runs of this repo share one local app, one database or
+# one rate limit, so two live runs break each other. The lock is the <slug>-chain.pid file
+# that start_session writes for each run and removes when the chain ends. A file whose pid
+# is gone is stale (a killed chain) and does not count.
+
+# Prints "<slug> (pid <pid>)" of the first run whose session chain is live, and returns 0.
+# Returns 1 when no run is live.
+live_run() {
+  local f pid
+  for f in "$RUNS_DIR"/*-chain.pid; do
+    [ -e "$f" ] || continue
+    pid="$(cat "$f" 2>/dev/null || true)"
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "$(basename "$f" -chain.pid) (pid $pid)"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# exits when ONE_RUN_AT_A_TIME is 1 and another run is live; a no-op when it is 0
+refuse_if_run_live() {
+  [ "$ONE_RUN_AT_A_TIME" = 1 ] || return 0
+  local holder
+  holder="$(live_run)" || return 0
+  echo "REFUSED: another run is live: $holder."
+  echo "         One run at a time (ONE_RUN_AT_A_TIME=1 in the CONFIG block): the runs share one local app, database or rate limit."
+  echo "         Watch it with: bash .claude/scripts/auto-pipeline.sh --status"
+  exit 1
 }
 
 # exits when a needed command matches no allow rule, or matches a deny rule
@@ -1198,6 +1235,8 @@ suite_cut_unfollowed() { # $1 = report, $2 = the file with the cut lines before 
 # a fresh session with "<chain prompt> --start-at=<phase> --handoff=<handoff file>"; after a
 # suite cut, the launcher first runs the full unit suite (run_suite_between) and adds
 # " --suite-result=<result file>". At most 12 sessions. Only the last session is compacted.
+# The <slug>-chain.pid file lives as long as the chain: --resume and the one-run-at-a-time
+# lock (live_run) read it.
 start_session() {
   (
     cd "$1"
@@ -1370,6 +1409,10 @@ esac
 # reads the worktree, .plans/done/ and git instead. The report line is shown as a note.
 if [ "${1:-}" = "--status" ]; then
   ls "$RUNS_DIR"/*.md >/dev/null 2>&1 || { echo "No runs yet."; exit 0; }
+  # one run at a time: name the run that holds the lock, so the owner knows what to wait for
+  if [ "$ONE_RUN_AT_A_TIME" = 1 ]; then
+    if holder="$(live_run)"; then echo "Live run: $holder (one run at a time)"; else echo "No live run (one run at a time)."; fi
+  fi
   states="$(node "$(dirname "$0")/plan-lanes.mjs" --json 2>/dev/null \
     | jq -r '[.inFlight[], .awaitingReview[], .needsCleanup[], .staleReports[]]
              | unique_by(.slug) | .[]
@@ -1509,6 +1552,8 @@ if [ "${1:-}" = "--resume" ]; then
   if [ -n "$chain_pid" ] && kill -0 "$chain_pid" 2>/dev/null; then
     echo "The session chain of $slug is still running (pid $chain_pid in $RUNS_DIR/$slug-chain.pid)."; exit 1
   fi
+  # one run at a time (ONE_RUN_AT_A_TIME): another run's live chain blocks this resume
+  refuse_if_run_live
   if [ -z "$STOP_AFTER" ]; then
     if [ -t 0 ]; then
       printf 'Stop at verify for hands-on review? [Y/n] '
@@ -1573,7 +1618,13 @@ for arg in "$@"; do
   esac
 done
 [ "${#PLANS[@]}" -gt 0 ] || usage
+# one run at a time (ONE_RUN_AT_A_TIME): one plan per launch, and no other run may be live
+if [ "$ONE_RUN_AT_A_TIME" = 1 ] && [ "${#PLANS[@]}" -gt 1 ]; then
+  echo "REFUSED: one run at a time (ONE_RUN_AT_A_TIME=1 in the CONFIG block): launch one plan, not ${#PLANS[@]}."
+  exit 1
+fi
 check_install_tool
+refuse_if_run_live
 
 if [ -z "$STOP_AFTER" ]; then
   if [ -t 0 ]; then

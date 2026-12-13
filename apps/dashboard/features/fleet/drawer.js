@@ -46,6 +46,7 @@ async function renderFleet() {
     if (w.collect && w.collect.output) h += '<div class="dim">Collector: ' + esc(w.collect.output) + '</div>';
   } else h += '<div class="dim">No wave yet. Baseline <code>' + esc(f.baseline || '?') + '</code>: a later template change starts one.</div>';
   if (f.paused) h += '<div class="fl-warn">Paused: no new start. Live runs go on.</div>';
+  if (f.quota) h += '<div class="fl-warn">No new upgrade runs: ' + esc(f.quota) + '</div>';
   h += '<div class="fl-btns">' + btn(f.paused ? 'resume' : 'pause', f.paused ? 'Resume' : 'Pause');
   if (f.ready && (!w || w.hash !== f.templatesHash || w.stage === 'superseded')) h += btn('start', 'Start wave');
   const canary = w && w.canary ? w.members[w.canary] : null;

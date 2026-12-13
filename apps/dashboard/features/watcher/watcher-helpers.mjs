@@ -18,6 +18,7 @@ import { createHash } from 'node:crypto';
 import { jumpSlug, planStamp } from '../contracts-jump/contracts-jump.mjs';
 import { templatesHash } from '../../../../skills/bootstrap-project/scripts/render.mjs';
 import { stopServer, endRelays, chatSocks, RM_RETRY } from '../../test/teardown.mjs';
+import { FAKE_GH } from './fake-gh.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'server.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -30,61 +31,6 @@ const freePort = () => new Promise((resolve, reject) => {
   s.on('error', reject);
   s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
 });
-// a stand-in for gh: answers per repo (the folder name of its cwd) from files in FAKE_GH_DIR/<repo>/
-//   list.json      the PR list (also the sort=updated list when there is no updated.json)
-//   updated.json   the sort=updated list, in pages of 100
-//   pr-<n>.json    one PR (merged_at, baseRefName, headRefName)
-//   fail-list, fail-pr-<n>, fail-merge   that call fails with the file's text
-//   fail-open-list only the open-PR list (`pulls?state=open`) fails with the file's text
-//   delay-pr-<n>   the single-PR call answers after that many milliseconds
-//   issues.json    the needs-triage issue list, as the TRIAGE_JQ output { full, items } (default: none)
-//   fail-issues    the issues call fails with the file's text
-//   comments-<n>.json   the comment rows of issue n, in the QUESTION_JQ shape (one JSON line each; default: none)
-//   raw-comments-<n>    the exact output of the comments call of issue n
-//   fail-comments-<n>   the comments call of issue n fails with the file's text
-//   subs-<n>.json  the sub-issue rows of issue n, in the SUB_JQ shape (one JSON line each; default: none)
-//   fail-subs-<n>  the sub-issue call of issue n fails with the file's text
-//   created.json, fail-create   the answer of the PR POST (default #90), or that POST fails with the file's text
-const FAKE_GH = `#!/usr/bin/env node
-const fs = require('fs'), path = require('path');
-const a = process.argv.slice(2);
-const dir = path.join(process.env.FAKE_GH_DIR, path.basename(process.cwd()));
-fs.mkdirSync(dir, { recursive: true });
-fs.appendFileSync(path.join(dir, 'calls.log'), a.join(' ') + '\\n');
-const f = (n) => path.join(dir, n);
-const read = (n, d) => fs.existsSync(f(n)) ? fs.readFileSync(f(n), 'utf8') : d;
-const fail = (n) => { process.stderr.write(read(n, 'failed') + '\\n'); process.exit(1); };
-if (a[0] === 'api' && /\\/pulls$/.test(a[1]) && a.includes('POST')) {
-  if (fs.existsSync(f('fail-create'))) fail('fail-create');
-  process.stdout.write(read('created.json', '{"number":90,"url":"https://example.test/pr/90"}'));
-} else if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
-  if (fs.existsSync(f('fail-list'))) fail('fail-list');
-  if (/state=open/.test(a[1]) && fs.existsSync(f('fail-open-list'))) fail('fail-open-list');
-  const upd = /sort=updated/.test(a[1]) && fs.existsSync(f('updated.json'));
-  const rows = JSON.parse(read(upd ? 'updated.json' : 'list.json', '[]'));
-  const page = +((a[1].match(/[?&]page=(\\d+)/) || [])[1] || 1);
-  process.stdout.write(JSON.stringify(rows.slice((page - 1) * 100, page * 100)));
-} else if (a[0] === 'api' && /\\/pulls\\/\\d+$/.test(a[1])) {
-  const n = a[1].match(/(\\d+)$/)[1];
-  if (fs.existsSync(f('fail-pr-' + n))) fail('fail-pr-' + n);
-  if (fs.existsSync(f('delay-pr-' + n))) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, +read('delay-pr-' + n, '0'));
-  process.stdout.write(read('pr-' + n + '.json', JSON.stringify({ merged_at: null, baseRefName: 'main', headRefName: 'auto/x' })));
-} else if (a[0] === 'pr' && a[1] === 'merge') {
-  if (fs.existsSync(f('fail-merge'))) fail('fail-merge');
-} else if (a[0] === 'api' && /\\/issues\\?/.test(a[1])) {
-  if (fs.existsSync(f('fail-issues'))) fail('fail-issues');
-  process.stdout.write(read('issues.json', '{"full":false,"items":[]}'));
-} else if (a[0] === 'api' && /\\/issues\\/\\d+\\/sub_issues\\?/.test(a[1])) {
-  const n = a[1].match(/\\/issues\\/(\\d+)\\//)[1];
-  if (fs.existsSync(f('fail-subs-' + n))) fail('fail-subs-' + n);
-  process.stdout.write(JSON.parse(read('subs-' + n + '.json', '[]')).map((r) => JSON.stringify(r) + '\\n').join(''));
-} else if (a[0] === 'api' && /\\/issues\\/\\d+\\/comments\\?/.test(a[1])) {
-  const n = a[1].match(/\\/issues\\/(\\d+)\\//)[1];
-  if (fs.existsSync(f('fail-comments-' + n))) fail('fail-comments-' + n);
-  if (fs.existsSync(f('raw-comments-' + n))) process.stdout.write(read('raw-comments-' + n, ''));
-  else process.stdout.write(JSON.parse(read('comments-' + n + '.json', '[]')).map((r) => JSON.stringify(r) + '\\n').join(''));
-} else process.stdout.write('{}');
-`;
 // a stand-in for claude in stream-json mode: a message starts a turn that ends only on an interrupt.
 // A message "ask <tool> [<command>]" also asks for permission: request id req-<tool>-<n>, input.command = <command>
 // (default git status).
@@ -251,7 +197,7 @@ const post = (p, data) => postTo(port, p, data);
 // the launch gate: a made-up machine load and the cap of runs (each test that changes them puts them back)
 const CALM = { load: 1, cores: 8, memFree: 80 };
 const setLoad = (o) => writeFileSync(path.join(tmp, 'load.json'), JSON.stringify(o));
-const setCap = async (n, p = port) => assert.deepEqual(await postTo(p, '/api/launch-gate', { maxRuns: n }), { ok: true, maxRuns: n });
+const setCap = async (n, p = port) => assert.deepEqual(await postTo(p, '/api/launch-gate', { maxRuns: n }), { ok: true, maxRuns: n, quotaPct: 90 });
 // with ?check=1 the answer has `gate`, a gate check now (gate.running, gate.open)
 const gateInfo = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/launch-gate?check=1`)).json();
 // the runs that the projects of earlier tests still count: a cap test adds its own runs on top
@@ -770,6 +716,9 @@ const writeSprint = (group, name, { status = 'active', deadline = tomorrow18(), 
     '- **Everything else**: ' + ee, ...(kind ? ['- **Kind**: ' + kind] : []), '', '## Goal', '', 'Demo', '', '## Tickets', '', ...tickets.map((t, i) => (i + 1) + '. ' + t), '',
     '## Checkpoints', '', ...checkpoints.map((c) => '- ' + c), '', '## Holds', '', '## Cut rule', ''].join('\n'));
 };
+// the sprint issue (features/sprints/issue-sync.mjs) in the fake gh of repo `name`: issue n, and the issue lines of calls.log
+const issueData = (name, n) => { const f = path.join(ghDir, name, 'issue-' + n + '.json'); return existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : null; };
+const issueCalls = (name) => ghCalls(name).split('\n').filter((l) => /^api (-X (POST|PATCH) )?repos\/[^/ ]+\/[^/ ]+\/issues(\?state=all|\/\d+ | )/.test(l));
 const sprintPlanText = (waits, lines) =>
   '# Plan: test\n\n- **Base**: main\n' + lines.map((l) => l + '\n').join('') + waits.map((w) => '- **Waits for**: ' + w + '\n').join('') + '\n## Goal\n\nDo it.\n';
 
@@ -797,4 +746,4 @@ const metWorld = (prefix) => {
 // node:test runs the top-level tests of a file in file order, so this test runs last.
 // It reads the file with no fallback: registry() gives [] for a missing or broken file.
 
-export { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog };
+export { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, issueData, issueCalls, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog };
