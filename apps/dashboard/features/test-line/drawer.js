@@ -1,15 +1,105 @@
+import { scopeMuted } from '../../page/js/shell/scope.js';
 let ctx;
 let byId, closeLog, setBack, esc, scopeHas;
-/** Sets the page operations and binds the Test line drawer button. */
+/** Sets the page operations, binds the Test line drawer button and starts the read of the branch suites (the red mark). */
 export function initTestLine(operations) {
   ctx = operations;
   ({ byId, closeLog, setBack, esc, scopeHas } = ctx);
   byId('testLineBtn').addEventListener('click', () => (lineShowing() ? closeLog() : openTestLine()));
+  pollSuite();
 }
 // --- 🧪 Test line drawer: the machine-wide line of test runs — the cores in use, the budget, and one row per run in
 // line order. Data: GET /api/test-line (the server groups the tickets into runs). Guide: docs/plans-dashboard.md, "Test line".
 const LINE_TITLE = '🧪 test line';
 let lineTimer = null;   // the one reload timer of the drawer
+const MARK_IDS = ['hdmenuBtn', 'testLineBtn'];
+const markTitles = new Map();   // id → the title of the button before the red mark
+/**
+ * Marks the ⋯ button and the 🧪 Test line button with the class `tl-red` and the title `suite red: <project> <branch>, …`
+ * while a branch of `branches` (GET /api/suite) is red and its project is not muted; with none, it removes the class and
+ * puts the old titles back. It changes no other class (the Scout `flag` stays).
+ */
+function paintSuiteMark(branches) {
+  const red = (branches || []).filter((b) => b.result === 'red' && !scopeMuted(b.project, ctx.state || []));
+  for (const id of MARK_IDS) {
+    const el = byId(id);
+    if (!el) continue;
+    if (red.length) {
+      if (!markTitles.has(id)) markTitles.set(id, el.title);
+      el.classList.add('tl-red');
+      el.title = 'suite red: ' + red.map((b) => b.project + ' ' + b.branch).join(', ');
+    } else {
+      el.classList.remove('tl-red');
+      if (markTitles.has(id)) { el.title = markTitles.get(id); markTitles.delete(id); }
+    }
+  }
+}
+let suiteTimer = null;   // the one timer of the mark read
+/** Reads GET /api/suite, paints the red mark, and reads again in 60 s. A failed read keeps the mark as it is. */
+async function pollSuite() {
+  clearTimeout(suiteTimer); suiteTimer = null;
+  const s = await getJson('/api/suite');
+  if (s && Array.isArray(s.branches)) paintSuiteMark(s.branches);
+  clearTimeout(suiteTimer);
+  suiteTimer = setTimeout(pollSuite, 60000);
+}
+/** Gives the JSON answer of GET `url`, or null when the dashboard did not answer. */
+async function getJson(url) {
+  try { return await (await fetch(url)).json(); } catch { return null; }
+}
+const attr = (s) => esc(String(s)).replaceAll('"', '&quot;');
+const RESULT_CLASS = { green: 'tl-green', flaky: 'tl-flaky', red: 'tl-redrow', stopped: 'tl-stopped', skipped: 'tl-skipped' };
+let suiteMsg = null;   // { text, at }: the error of the last ▶ Run now, shown for 15 s
+/** Gives the text of the Result cell: the result, and `running` or `queued` while the branch runs or waits. */
+function resultText(b) {
+  const now = b.running ? 'running' : b.queued ? 'queued' : '';
+  return [b.result || (now ? '' : 'no run yet'), now].filter(Boolean).join(', ');
+}
+/** Gives the text of the "Failed or reason" cell: the failed files with their lines, the flaky files and the reason. */
+function failText(b) {
+  const parts = [];
+  if (b.failed?.length) parts.push(b.failed.map((f) => f.file + (f.line ? ':' + f.line : '')).join(', '));
+  if (b.flaky?.length) parts.push('flaky: ' + b.flaky.join(', '));
+  if (b.reason) parts.push(b.reason);
+  return parts.join(' · ');
+}
+/**
+ * Gives the "Branch suites" section from the GET /api/suite answer `s`: one row per branch of the projects that the
+ * picker holds, with ▶ Run now; a failed answer gives one line.
+ */
+function suiteHtml(s) {
+  if (!s || !Array.isArray(s.branches)) return '<div class="tl-suite dim">Branch suites: the dashboard did not answer.</div>';
+  const shown = s.branches.filter((b) => scopeHas(ctx.projScope, b.project, ctx.state));
+  let h = '<div class="tl-suite"><div class="tl-suite-head"><b>Branch suites</b></div>';
+  if (suiteMsg && Date.now() - suiteMsg.at < 15000) h += '<div class="tl-suite-msg">' + esc(suiteMsg.text) + '</div>';
+  if (!shown.length) return h + '<div class="dim">No suite branch in the projects of the picker.</div></div>';
+  h += '<table class="tl-table"><thead><tr><th>Project</th><th>Branch</th><th>Result</th><th>Tip</th><th>When</th>' +
+    '<th>Failed or reason</th><th></th></tr></thead><tbody>';
+  for (const b of shown) {
+    const when = b.endedAt ? waitText(Math.max(0, Date.now() - b.endedAt)) + ' ago' : '';
+    h += '<tr><td>' + esc(b.project) + '</td><td><code>' + esc(b.branch) + '</code></td><td class="' +
+      (RESULT_CLASS[b.result] || '') + '">' + esc(resultText(b)) + '</td><td class="tl-nowrap"><code>' + esc((b.tip || '').slice(0, 7)) +
+      '</code></td><td class="tl-nowrap">' + esc(when) + '</td><td>' + esc(failText(b)) + '</td><td><button class="tl-runnow" data-project="' +
+      attr(b.project) + '" data-branch="' + attr(b.branch) + '">▶ Run now</button></td></tr>';
+  }
+  return h + '</tbody></table></div>';
+}
+/** Binds the ▶ Run now buttons of `body`: POST /api/suite/run, keep the error text of a refused answer, draw again. */
+function bindSuite(body) {
+  for (const btn of body.querySelectorAll('button.tl-runnow')) {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      let j = null;
+      try {
+        const r = await fetch('/api/suite/run', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project: btn.dataset.project, branch: btn.dataset.branch }) });
+        j = await r.json();
+      } catch { j = null; }
+      suiteMsg = j?.ok ? null : { text: j?.error || 'the dashboard did not answer', at: Date.now() };
+      await renderTestLine();
+    });
+  }
+}
 const lineShowing = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === LINE_TITLE;
 /** Opens the 🧪 Test line drawer in the side pane and draws it. */
 export function openTestLine() {
@@ -42,26 +132,31 @@ function stateText(r) {
 /**
  * Draws the Test line drawer from GET /api/test-line: the head line (cores in use, budget, old slot files), one row per
  * run of the projects that the picker holds (a run with no project always shows), and one line for the hidden runs.
+ * Every answer ends with the Branch suites section of GET /api/suite (suiteHtml), which also paints the red mark.
  * While the drawer is open, it draws again every 5 s with one timer (lineTimer).
  */
 async function renderTestLine() {
   clearTimeout(lineTimer); lineTimer = null;
   if (!lineShowing()) return;
-  let l;
-  try { l = await (await fetch('/api/test-line')).json(); } catch { l = null; }
+  const [l, s] = await Promise.all([getJson('/api/test-line'), getJson('/api/suite')]);
   if (!lineShowing()) return;
   clearTimeout(lineTimer);
   lineTimer = setTimeout(renderTestLine, 5000);
+  if (s && Array.isArray(s.branches)) paintSuiteMark(s.branches);
   const body = byId('logbody');
+  body.innerHTML = lineHtml(l) + suiteHtml(s);
+  bindSuite(body);
+}
+/** Gives the HTML of the line part of the drawer from the GET /api/test-line answer `l`. */
+function lineHtml(l) {
   // an error answer (for example HTTP 500 with { error }) has no run list: the same message as no answer
-  if (!l || !Array.isArray(l.runs)) { body.innerHTML = '<div class="setup">The dashboard did not answer. It tries again in 5 s.</div>'; return; }
+  if (!l || !Array.isArray(l.runs)) return '<div class="setup">The dashboard did not answer. It tries again in 5 s.</div>';
   let h = '<div class="tl-head"><div><b>' + esc(String(l.used)) + '/' + esc(String(l.budget)) + '</b> cores in use · budget ' +
     esc(String(l.budget)) + ' of ' + esc(String(l.cores)) + ' cores' +
     (l.oldSlots ? ' · ' + plural(l.oldSlots, 'old slot file', 'old slot files') + ' (projects not upgraded)' : '') + '</div></div>';
   if (!l.tickets?.length && !l.runs.length) {
     // old slot files hold cores with no ticket: the head line counts them, so do not call the line empty
-    body.innerHTML = h + '<div class="setup">' + (l.oldSlots ? 'No ticket in the line: only old slot files hold cores.' : 'The line is empty.') + '</div>';
-    return;
+    return h + '<div class="setup">' + (l.oldSlots ? 'No ticket in the line: only old slot files hold cores.' : 'The line is empty.') + '</div>';
   }
   const shown = l.runs.filter((r) => !r.project || scopeHas(ctx.projScope, r.project, ctx.state));
   h += '<table class="tl-table"><thead><tr><th>#</th><th>Who</th><th>Suite</th><th>State</th><th>In line</th></tr></thead><tbody>';
@@ -77,5 +172,5 @@ async function renderTestLine() {
     const cores = hidden.reduce((n, r) => n + (r.cores || 0), 0);
     h += '<div class="dim tl-hidden">' + plural(hidden.length, 'run', 'runs') + ' of projects the picker hides: ' + plural(cores, 'core', 'cores') + '</div>';
   }
-  body.innerHTML = h;
+  return h;
 }

@@ -175,6 +175,7 @@ const KNOWN_USES = {
   'features/sprints/watcher-po-review.test.mjs': ['watcher'],
   'test/watcher-chat.test.mjs': ['watcher'],
   'features/conductor/watcher-dash-push.test.mjs': ['watcher'],
+  'features/test-line/watcher-branch-suite.test.mjs': ['watcher'],
   // The watcher route test imports its builder.
   'test/routes-watcher.test.mjs': ['watcher'],
   // The conductor parses sprint tickets.

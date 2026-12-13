@@ -1,0 +1,22 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard now runs the full unit suite of each pipeline project on the tip of its base
+  branch and of each active or paused long sprint branch. A branch runs when its tip changed and
+  its last run started 1 hour or more ago, one branch at a time, and only while the test line has
+  no full or end-to-end run. Failed files run alone once (the flaky check). The 🧪 Test line
+  drawer shows a Branch suites table with ▶ Run now, a red branch marks the ⋯ and 🧪 buttons, and
+  one notification comes when a branch turns red and one when it is green again. The Final run of
+  each pipeline run stays for now (a later plan removes it).
+internal: |
+  New `features/test-line/branch-suite.mjs` (runner, state, tick, runNow, view) and
+  `branch-suite-core.mjs` (pure helpers). New routes `GET /api/suite` and `POST /api/suite/run`
+  (`{"project","branch"}`: 202 started or queued, 200 running or queued, 400, 404, 409, 502).
+  The watcher tick calls `ctx.suiteNow().suiteTick()` after the fleet tick; new CTX key `suiteNow`.
+  State per project in `~/.claude/pipeline-dashboard/suite/<project>.json`; the suite worktree is
+  `<worktrees>/<project>/suite-<branch>-<hash>`, and a `<wt>.suite-lock` file holds the child PID
+  for restart recovery. New env values `DASH_BRANCH_SUITE` (0 off; test servers with
+  `DASH_TEST_TICK=1` are off unless it is 1), `DASH_SUITE_MS` (default 1 h) and
+  `DASH_SUITE_LOOK_MS` (default 5 min). The `envFor()` helpers of the watcher and conductor tests
+  set `DASH_BRANCH_SUITE: '0'`.

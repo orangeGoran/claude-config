@@ -5,6 +5,18 @@
   .tl-table td { padding:5px 6px; border-top:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; }
   .tl-table tr.tl-run td:first-child { color:var(--ok); font-weight:600; }
   .tl-hidden { padding:6px 12px; }
+  /* Branch suites: the last result of each base and sprint branch, below the line; a red branch marks the ⋯ and 🧪 buttons */
+  .tl-suite { padding:10px 0 4px; border-top:1px solid var(--line); margin-top:8px; overflow-x:auto; }
+  .tl-suite > div { padding:0 12px 6px; overflow-wrap:anywhere; }
+  .tl-suite-msg { color:var(--bad); }
+  .tl-table td.tl-green { color:var(--ok); }
+  .tl-table td.tl-flaky { color:var(--warn); }
+  .tl-table td.tl-redrow { color:var(--bad); font-weight:600; }
+  .tl-table td.tl-stopped, .tl-table td.tl-skipped { color:var(--dim); }
+  .tl-runnow { white-space:nowrap; }
+  /* the tip and the time ago stay on one line; the table scrolls inside .tl-suite on a narrow pane */
+  .tl-table td.tl-nowrap { white-space:nowrap; overflow-wrap:normal; }  .tl-red { box-shadow:0 0 0 2px var(--bad); }
+  @media (pointer: coarse) { .tl-runnow { min-height:44px; } }
   /* the settings card "Test cores": on a narrow screen the row wraps; the field and the default button keep their size */
   .pcard .plook:has(#testBudget) { flex-wrap:wrap; }
   .pcard #testBudget { flex-shrink:0; }
