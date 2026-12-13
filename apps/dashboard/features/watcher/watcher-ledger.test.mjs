@@ -32,7 +32,7 @@ test('group ledger: the chain of one ticket from two repos', async () => {
     assert.equal(t.plans[1].waits[0].met, false);
     assert.deepEqual(b.chain.untracked, []);
     assert.deepEqual(b.questions.items, []);
-    assert.equal(b.questions.source, 'github-comments');
+    assert.equal(b.questions.source, 'github');
     assert.equal(b.questions.note, 'No PO questions on the tickets of this group yet.');
     const st = await (await fetch(`http://127.0.0.1:${port}/api/state`)).json();
     for (const n of ['gl-api', 'gl-web']) assert.equal(st.find((x) => x.name === n).group, 'gl-group');
