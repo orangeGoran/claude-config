@@ -167,8 +167,17 @@ test('the suite-mark start lines take --version-file only with a version bump; n
       assert.equal(lines.filter((l) => l.includes('suite-mark.mjs start e2e')).length, 1);
       // scope and flaky take the version file only with a version bump
       const scoped = pipelineOf(r).split('\n').filter((l) => /suite-mark\.mjs (scope|flaky) full/.test(l) && l.trim().startsWith('`'));
-      assert.equal(scoped.length, 2, scoped.join('\n'));
+      // the Scoped gate scope, the Tests only scope and the flaky line
+      assert.equal(scoped.length, 3, scoped.join('\n'));
       for (const l of scoped) assert.equal(l.includes('--version-file package.json'), r === def.repo, l);
+      const scopeLines = scoped.filter((l) => l.includes('suite-mark.mjs scope full'));
+      assert.equal(scopeLines.length, 2, scopeLines.join('\n'));
+      for (const l of scopeLines) {
+        const t = l.trim();
+        assert.ok(t.endsWith('--report <report>`') || t.endsWith('--report <report> --only tests`'), t);
+        if (r === def.repo) assert.ok(t.includes('--version-file package.json --report <report>'), t);
+        else assert.ok(t.includes('--base origin/<base> --report <report>') && !t.includes('--version-file'), t);
+      }
       // the Covers bullet of the Final run: one covers full line, with the version file only with a version bump
       const final = between(between(pipelineOf(r), '\n## Unit-suite runs\n', '\n## Phases\n'), '- **Final run**', '- **Flaky rule**');
       const coversLines = final.split('\n').filter((l) => l.includes('suite-mark.mjs covers full') && l.trim().startsWith('`'));
@@ -205,6 +214,12 @@ test('the pipeline checks a suite mark before each full run: test step, regressi
       const i = scoped.indexOf(want);
       assert.ok(i > at, `out of order or missing: ${want}`);
       at = i;
+    }
+    // the scope command reads the green run of the report (item 1 also names --report <report>, so check the line itself)
+    const scopeLine = scoped.split('\n').find((l) => l.includes('suite-mark.mjs scope full'));
+    assert.ok(scopeLine && scopeLine.includes('--report <report>'), scopeLine);
+    for (const want of ['With a green full run (the full mark of the report), the change is the files changed since that run', 'the merged files count as changed']) {
+      assert.ok(scoped.includes(want), want);
     }
     // the plan-verification bullet runs over several lines (the start e2e line has its version-file variants)
     const runAll = between(pipe, 'Run every command in the plan', '\n   - Copy its review order');
@@ -264,21 +279,31 @@ test('one full unit-suite run per pipeline run: the Unit-suite runs section, its
       assert.ok(failedLine >= 0, flaky);
       assert.ok(failedLine < flaky.indexOf('The run failed, as today'), 'before "The run failed, as today"');
       assert.ok(failedLine < flaky.indexOf('`/skill-3-test` Step 3 item 2a decides'), 'before "item 2a decides"');
-      // the Final run: Suite result → Covers → Suite cut
+      // the Final run: Suite result → Covers → Tests only → Suite cut
       const final = between(units, '- **Final run**', '- **Flaky rule**');
-      const [resAt, covAt, cutAt] = ['- **Suite result**', '- **Covers**', '- **Suite cut**'].map((x) => final.indexOf(x));
-      assert.ok(resAt >= 0 && resAt < covAt && covAt < cutAt, final);
-      const coversBullet = between(final, '- **Covers**', '- **Suite cut**');
+      const [resAt, covAt, onlyAt, cutAt] = ['- **Suite result**', '- **Covers**', '- **Tests only**', '- **Suite cut**'].map((x) => final.indexOf(x));
+      assert.ok(resAt >= 0 && resAt < covAt && covAt < onlyAt && onlyAt < cutAt, final);
+      const coversBullet = between(final, '- **Covers**', '- **Tests only**');
       for (const want of ['covers full --report <report> --base origin/<base>', 'Timeline line `<gate>: covers full exit <code> — <its output',
         'the line ends with `— skipped`', '`Test (full): skipped — <its output> (suite-mark covers)`', 'full run failed — fix round',
-        '`suite full between sessions: exit` line, if any, is not `exit 1`', 'Exit 1 or 2 → the next bullet.']) {
+        'tests only failed — fix round', '`suite full between sessions: exit` line, if any, is not `exit 1`', 'Exit 1 or 2 → the next bullet.']) {
         assert.ok(coversBullet.includes(want), want);
       }
+      const onlyBullet = between(final, '- **Tests only**', '- **Suite cut**');
+      for (const want of ['--report <report> --only tests', '"Test (one file)" is available', 'run "Test (one file)" with the printed test files',
+        'Test (full): scoped — only test files changed since the green run at <HH:MM> (suite-mark scope)', 'it records no mark', '0 to run (suite-mark scope)',
+        'tests only failed — fix round', 'Exit 1 or 2 → Timeline', 'deletes the mark before that suite']) {
+        assert.ok(onlyBullet.includes(want), want);
+      }
       assert.ok(final.includes('Any other case (no file,') && between(final, '- **Suite result**', '- **Covers**').includes('→ the next bullet.'), 'an unusable result goes to Covers');
-      assert.ok(between(final, '- **Suite cut**', 'The ordinary path').includes('**Covers** did not skip'));
+      const cut = between(final, '- **Suite cut**', 'The ordinary path');
+      assert.ok(cut.includes('**Covers** did not skip') && cut.includes('**Tests only** did not apply'), cut);
       assert.ok(!units.includes('@@'), 'no leftover @@');
+      assert.ok(flaky.includes('the **Covers** bullet or the **Tests only** bullet'), 'the Flaky rule turns off Tests only too');
       const fix = units.slice(units.indexOf('- **Fix round**'));
       assert.ok(fix.includes('without the **Covers** bullet'));
+      assert.ok(fix.includes('without the **Tests only** bullet'));
+      assert.ok(fix.includes('a failed **Tests only** run keeps the green mark'));
       for (const want of ['the type check and the check-only lint (or "Lint") for the touched files', '`fix(<scope>): fix the final unit-suite run`', 'Still failing → the stop state of the caller']) {
         assert.ok(fix.includes(want), want);
       }
@@ -322,6 +347,7 @@ test('one full unit-suite run per pipeline run: the Unit-suite runs section, its
     assert.ok(part4.indexOf('--json state') < part4.indexOf('git push'));
     for (const want of ['with its Fix round', 'finish part 4: committed', 'fix the final unit-suite run']) assert.ok(part4.includes(want), want);
     assert.ok(part4.includes('`covers full` exits 0 and nothing runs'), 'Part 4 names the covers full skip');
+    assert.ok(part4.includes('its **Tests only** bullet runs only those files'), 'Part 4 names the tests-only run');
     // the Fix round writes edit lines before each edit, and Step 0 puts those files back on a resume
     const fixEdits = part4.indexOf('`finish part 4: edit <path> <hash>`');
     assert.ok(part4.indexOf('`finish part 4: started`') >= 0 && fixEdits > part4.indexOf('`finish part 4: started`'), 'started line before the edit lines');
@@ -376,9 +402,11 @@ test('ship: "Test (full)" is the Final run after both merge outcomes and in a re
       'Else the Final run\'s **Covers** bullet can skip it: the PR-body Verification row is then `Test (full): skipped — <its output> (suite-mark covers)`, counted under skipped in the `Checks:` line.',
       '`node .claude/scripts/suite-mark.mjs check full --report <report>`',
       '`node .claude/scripts/suite-mark.mjs check e2e --report <report>`', 'reused — green run at <HH:MM from the check output>, no counted file changed (suite-mark)',
-      'The lint and the type check still run.']) {
+      'The lint and the type check still run.', 'Its **Tests only** bullet can run only the changed test files']) {
       assert.ok(reuse.includes(want), want);
     }
+    // the PR-body template row names the scope suffix too
+    assert.ok(between(skillOf(repo, 'skill-5-ship'), '### Verification', '### Code review').includes('(suite-mark scope)'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
