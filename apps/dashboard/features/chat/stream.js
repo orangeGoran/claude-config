@@ -71,7 +71,7 @@ async function chatLoadEnd(c, how) {
     w.className = 'cpre';
     pre.replaceWith(w);
     w.append(pre);
-    w.insertAdjacentHTML('beforeend', '<button class="ccopy" data-copycode="1" title="Copy this block">Copy</button>');
+    w.insertAdjacentHTML('beforeend', '<button class="ccopy ccode" data-copycode="1" title="Copy this block" aria-label="Copy this block">' + icon('copy', 'solo') + '</button>');
   });
   byId('cmore').textContent = c.first > 0 ? 'Scroll up for earlier messages' : '';
   if (!c.total) box.innerHTML = '<div class="dim askempty">No messages in this session yet.</div>';
@@ -270,7 +270,8 @@ function chatItemBody(it, c) {
   if (it.k === 'tool') return '<details class="ctool tl' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + shown + '><summary' + atTitle(it) + '>' + tdot(state) +
     (it.sub ? '<i class="dim">subagent</i> ' : '') + '<b>' + esc(it.name) + '</b>' +
     '<span class="tdesc">' + (file ? fileLabel(it.sum) : esc(it.desc || it.sum)) + '</span>' +
-    (!it.done ? '<i class="dim">running…</i>' : size || (it.end && it.at ? '<span class="ttook">' + esc(took(new Date(it.end) - new Date(it.at))) + '</span>' : '')) +
+    // a failed command names its exit code in red, as the VS Code panel does ("Exit code 2")
+    (!it.done ? '<i class="dim">running…</i>' : it.err ? '<span class="texit">' + esc((/^Exit code \d+/.exec(it.out || '') || ['Failed'])[0]) + '</span>' : size || (it.end && it.at ? '<span class="ttook">' + esc(took(new Date(it.end) - new Date(it.at))) + '</span>' : '')) +
     // a running shell or agent of the main agent can go on in the background, as Ctrl+B does in the terminal
     (!it.done && !it.sub && it.id && /^(Bash|Agent|Task)$/.test(it.name) && c.st && c.st.busy
       ? '<button class="cjump cbg" data-bg="' + escA(it.id) + '" title="Let this go on in the background, so the agent can continue">Run in background</button>' : '') +

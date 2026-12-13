@@ -200,6 +200,13 @@ function chatBind(p) {
     if (!b) return;
     const it = b.dataset.copymsg != null ? c.items[+b.dataset.copymsg] : null;
     const ok = await copyText(it ? it.text : b.parentElement.querySelector('pre').textContent);
+    // a code block's button is an icon: it shows a check (or an x) for a moment
+    if (b.dataset.copycode) {
+      b.innerHTML = icon(ok ? 'check' : 'x', 'solo');
+      b.title = ok ? 'Copied' : 'Copy failed';
+      setTimeout(() => { b.innerHTML = icon('copy', 'solo'); b.title = 'Copy this block'; }, 1400);
+      return;
+    }
     b.textContent = ok ? 'Copied' : 'Copy failed';
     setTimeout(() => { b.textContent = 'Copy'; }, 1400);
   });

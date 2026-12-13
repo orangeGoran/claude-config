@@ -80,3 +80,18 @@ test('the send button sits in the bottom row of the one message box', () => {
   assert.match(CSS, /\.cinw > \.crow \{[^}]*flex-wrap:nowrap/);
   assert.match(PANEL, /'Queue another message\. The agent reads it after this step\.' : CHAT_HINT/);
 });
+
+test('the answer before the next message (or at the end) has no dot and no line', () => {
+  assert.match(CSS, /#citems > \.amsg\.agent\.tl:has\(\+ \.cyou\), #citems > \.amsg\.agent\.tl:last-child \{ background:none; padding-left:0;/);
+  assert.match(CSS, /#citems > \.amsg\.agent\.tl:has\(\+ \.cyou\) > \.tdot, #citems > \.amsg\.agent\.tl:last-child > \.tdot \{ display:none; \}/);
+});
+
+test('a failed command shows its exit code; a code block of an answer has a copy icon', () => {
+  assert.match(SRC, /it\.err \? '<span class="texit">' \+ esc\(\(\/\^Exit code \\d\+\/\.exec\(it\.out \|\| ''\) \|\| \['Failed'\]\)\[0\]\)/);
+  const exit = (out) => (/^Exit code \d+/.exec(out || '') || ['Failed'])[0];
+  assert.equal(exit('Exit code 2\nno such file'), 'Exit code 2');
+  assert.equal(exit('permission denied'), 'Failed');
+  assert.match(SRC, /'<button class="ccopy ccode" data-copycode="1" title="Copy this block" aria-label="Copy this block">' \+ icon\('copy', 'solo'\)/);
+  assert.match(PANEL, /b\.innerHTML = icon\(ok \? 'check' : 'x', 'solo'\);/);
+  assert.match(CSS, /\.cpre > \.ccode \{ opacity:\.75;/, 'shown without hover');
+});
