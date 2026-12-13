@@ -74,20 +74,20 @@ test('only the newest Bash, Write or Edit step opens with a preview; the other s
   // a file outside the project (an absolute or a ~ path) is not in Files changed: no view-in-diff button
   assert.match(SRC, /it\.sum && !\/\^\[\/~\]\/\.test\(it\.sum\) && \(c\.p\.pr/);
   assert.match(SRC, /const state = it\.k === 'tool' \? \(!it\.done \? 'run' : it\.err \? 'err' : 'ok'\) : ''/);
-  // the dot colours win over the base dot rule (same #clog scope)
-  for (const k of ['ok', 'err', 'run']) assert.match(CSS, new RegExp('#clog \\.tdot\\.' + k + ' \\{'));
+  // the dot colours win over the base dot rule (same chat-log scope)
+  for (const k of ['ok', 'err', 'run']) assert.match(CSS, new RegExp('\\[data-c="clog"\\] \\.tdot\\.' + k + ' \\{'));
   assert.match(CSS, /\.tdot \{ display:none; \}/, 'the run log pane shows no dots');
 });
 
 test('the send button sits in the bottom row of the one message box', () => {
-  assert.match(PANEL, /<span class="crowgap"><\/span>' \+\s*'<button id="cgo" class="csend"/);
+  assert.match(PANEL, /<span class="crowgap"><\/span>' \+\s*'<button data-c="cgo" class="csend"/);
   assert.match(CSS, /\.cinw > \.crow \{[^}]*flex-wrap:nowrap/);
   assert.match(PANEL, /'Queue another message\. The agent reads it after this step\.' : CHAT_HINT/);
 });
 
 test('the answer before the next message (or at the end) has no dot and no line', () => {
-  assert.match(CSS, /#citems > \.amsg\.agent\.tl:has\(\+ \.cyou\), #citems > \.amsg\.agent\.tl:last-child \{ background:none; padding-left:0;/);
-  assert.match(CSS, /#citems > \.amsg\.agent\.tl:has\(\+ \.cyou\) > \.tdot, #citems > \.amsg\.agent\.tl:last-child > \.tdot \{ display:none; \}/);
+  assert.match(CSS, /\[data-c="citems"\] > \.amsg\.agent\.tl:has\(\+ \.cyou\), \[data-c="citems"\] > \.amsg\.agent\.tl:last-child \{ background:none; padding-left:0;/);
+  assert.match(CSS, /\[data-c="citems"\] > \.amsg\.agent\.tl:has\(\+ \.cyou\) > \.tdot, \[data-c="citems"\] > \.amsg\.agent\.tl:last-child > \.tdot \{ display:none; \}/);
 });
 
 test('a failed command shows its exit code; a code block of an answer has a copy icon', () => {
