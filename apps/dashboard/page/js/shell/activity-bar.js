@@ -120,6 +120,14 @@ export function showSideView(view) {
   if (!narrow()) { try { localStorage.removeItem(SIDE_KEY); } catch {} }
 }
 
+/**
+ * Shows the Chats side view and never hides it (D7, Shipyard's View → Chats): only when a click on 💬 would show it
+ * (the side bar is hidden, shows the plan list, or Stats, the Board or Files changed hides it). ⌘B hides it.
+ */
+export function showChats() {
+  if (sideClick('chats', sideState.view, sideState.hidden, blockedNow()) === 'show') showSideView('chats');
+}
+
 /** Wires the icon bar. operations: byId, openSettings, leaveBoard, renderChatSide and the getter boardOn. */
 export function initActivityBar(operations) {
   ctx = operations;

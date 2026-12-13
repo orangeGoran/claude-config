@@ -1,6 +1,6 @@
 import { tourState, endTour, tourGo } from '../../../features/settings/tour.js';
 import { guideState } from '../../../features/settings/guide.js';
-import { scopeRecentShown } from './scope.js';
+import { scopeRecentShown, scopeHas } from './scope.js';
 import { scopeRecent, setProjScope } from './scope-menu.js';
 import { newKeyOf, openNewSession } from '../../../features/chat/new-session.js';
 import { focusChat } from '../../../features/chat/panel.js';
@@ -8,9 +8,38 @@ import { boardCol } from '../ship/board.js';
 import { starting } from '../ship/plan-rows.js';
 import { openSettings, settingsDirty } from '../../../features/settings/panel.js';
 import { openUrl } from './router.js';
-import { toggleSideBar } from './activity-bar.js';
+import { toggleSideBar, showChats } from './activity-bar.js';
+import { askList, nextAsk, askState, keySheetHtml } from './key-sheet.js';
 
 export let nativeMenu = false;
+/** The context of initKeys(), for goNextAsk() and openKeySheet() (null before initKeys()). */
+let keyCtx = null;
+
+/**
+ * Opens the next item that asks you (Control+Shift+A, Shipyard's View → Next Ask, the palette action "Next ask"), D1 and D2:
+ * the list of askList() for the project pick, then the item after the one the last press opened. An empty list does nothing.
+ */
+export function goNextAsk() {
+  const c = keyCtx;
+  if (!c) return;
+  const model = c.chatsModel(c.chatGroups(c.state), c.pcs, { scope: c.projScope, projects: c.state, q: '', answered: c.chatAnswered });
+  // not visiblePlans(): the plan search box must not hide an ask
+  const plans = c.plans.filter((p) => !p.archived && p.chatWaits > 0 && scopeHas(c.projScope, p.project, c.state));
+  const item = nextAsk(askList(model, plans), askState.last);
+  if (!item) return;
+  askState.last = item.key;
+  if (item.kind === 'plan') c.openSession(item.key);
+  else c.openChatRow(item);
+}
+
+/** Opens the ? sheet (#keysdlg) with every key of the page; Esc or its ✕ closes it, and the focus goes back where it was. */
+export function openKeySheet() {
+  const dlg = keyCtx && keyCtx.byId('keysdlg');
+  if (!dlg || dlg.open) return;
+  dlg.innerHTML = keySheetHtml();
+  dlg.querySelector('[data-keys-close]').addEventListener('click', () => dlg.close());
+  dlg.showModal();
+}
 /** Gives true while an overlay owns the keys: the keysOwned() test of initKeys() (before initKeys(), nothing owns them). */
 export let keysOwnedNow = () => false;
 
@@ -45,14 +74,18 @@ document.addEventListener('keydown', (e) => {
 });
 }
 
-/** Registers global keys and the Mac app hooks. */
+/**
+ * Registers global keys and the Mac app hooks. ctx: byId, chatDraft, chatImgs, PAGE_BOOT, chatGroups, chatsModel, openChatRow,
+ * openSession, chatAnswered, tabs, palette, and the getters projScope, state, plans and pcs.
+ */
 export function initKeys(ctx) {
+keyCtx = ctx;
 const { byId, chatDraft, chatImgs, PAGE_BOOT } = ctx;
 const { switchSession, nextSession, closeSession, reopenSession, IS_MAC } = ctx.tabs;
 const { getTabSw, tabSwStep, tabSwEnd, paletteOpen, openSearch, closeSearch } = ctx.palette;
 // an overlay that owns the keys: the guide, the tour, a full-screen diagram or picture, the selection dialog
 const keysOwned = () => byId('onb').classList.contains('open') || tourState.tourStep >= 0 ||
-  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open || byId('peekdlg').open;
+  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open || byId('peekdlg').open || byId('keysdlg').open;
 keysOwnedNow = keysOwned;   // the key / of the checklist search reads it (features/checklist/peek.js)
 // the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
 document.addEventListener('keydown', (e) => {
@@ -89,6 +122,12 @@ document.addEventListener('keydown', (e) => {
   // to the page). ⌘⇧[ and ⌘⇧] in Shipyard still step along the strip (nextSession).
   if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') { e.preventDefault(); return tabSwStep(e.shiftKey); }
   if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyT') { e.preventDefault(); return reopenSession(); }
+  // Control+Shift+A: the next chat that asks you, also in a text box (Chrome on Windows and Linux keeps it: the palette has "Next ask")
+  if (e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === 'KeyA') { e.preventDefault(); return goNextAsk(); }
+  // ?: the key sheet, only outside text boxes, dialogs and open menus (the tab menu is a manual popover that a dialog
+  // does not close), so a ? stays typeable in a chat (D4)
+  const inBox = e.target && e.target.closest && (e.target.closest('input, textarea, select') || e.target.isContentEditable);
+  if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing && !inBox && !document.querySelector('dialog[open], :popover-open')) { e.preventDefault(); return openKeySheet(); }
 }, true);
 /** Opens the board, or closes it when it is open. */
 function toggleBoard() { byId('boardBtn').click(); }
@@ -138,5 +177,5 @@ window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook
   focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), toggleSideBar: tabHook(toggleSideBar), openSettings: tabHook(() => openSettings()),
   toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleFleet: menuHook('fleetBtn'), toggleTestLine: menuHook('testLineBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
   addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu,
-  newSession: newHook, appStatus, openUrl };
+  nextAsk: tabHook(goNextAsk), showChats: tabHook(showChats), newSession: newHook, appStatus, openUrl };
 }

@@ -124,7 +124,7 @@ export function drawChatsBtn() {
     el.hidden = !v;
   }
   const btn = ctx.byId('chatsBtn');
-  if (btn) btn.title = 'Chats (' + v + ')' + (n.asks ? ', ' + n.asks + ' ask you' : '') + (n.working ? ', ' + n.working + ' working' : '');
+  if (btn) btn.title = 'Chats (' + v + ')' + (n.asks ? ', ' + n.asks + ' ask you' : '') + (n.working ? ', ' + n.working + ' working' : '') + ' · Control+Shift+A: the next one that asks';
 }
 
 const ICON = { conductor: '☑', lead: '🧭', sprint: '🏁', chat: '💬' };
@@ -182,9 +182,14 @@ export function renderChatSide() {
   if (back) back.focus({ preventScroll: true });
 }
 
-/** Opens what a row names (D2, D10): a project chat as a kept tab; a conductor, lead or sprint in the checklist of its group. */
-function openRow(b) {
-  const { kind, key, group, project, lead, sprint } = b.dataset;
+/**
+ * Opens what a row names (D2, D10): a project chat as a kept tab; a conductor, lead or sprint in the checklist of its group.
+ * item: { kind: 'conductor' | 'lead' | 'sprint' | 'chat', key, group, project, lead, sprint }. A row click and the next-ask
+ * key (Control+Shift+A) both call it. It does nothing before initChatsSide().
+ */
+export function openChatRow(item) {
+  if (!ctx || !item) return;
+  const { kind, key, group, project, lead, sprint } = item;
   if (kind === 'chat') return ctx.openSession(key);
   if (kind === 'conductor') { ctx.ckChat = null; return ctx.showChecklist(group); }
   if (kind === 'lead') { ctx.ckChat = { project, slug: lead }; ctx.ckChatGroup = group; return ctx.showChecklist(group); }
@@ -205,6 +210,6 @@ export function initChatsSide(operations) {
     // a search keeps 📦 Archived open: the fold changes only with an empty search box, so it does not flip out of sight
     if (e.target.closest('[data-arch-fold]')) { if (!(byId('chatq').value || '').trim()) archOpen = !archOpen; return renderChatSide(); }
     const b = e.target.closest('[data-chat-row]');
-    if (b) openRow(b);
+    if (b) openChatRow({ ...b.dataset });
   });
 }

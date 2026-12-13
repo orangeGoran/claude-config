@@ -16,6 +16,7 @@ export const CSS_FILES = [
   'js/pr/merged.css',
   'js/ship/board.css',
   'js/shell/panel-frame.css',
+  'js/shell/key-sheet.css',
 ];
 
 /** Read and join the page CSS files. */
