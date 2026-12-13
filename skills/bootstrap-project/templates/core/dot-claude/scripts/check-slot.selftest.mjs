@@ -22,6 +22,7 @@ import {
   parseArgs, fillMarks, shownCommand, commandProblem, shardCount, isStale, reclaim, breakReclaimLock,
   restoreIfFresh, suiteCommand, sameProcess, startOf, startsOf, splitArgs, budgetOf, needOf, enqueue, giveBack,
   startHead, coresInUse, tryLineLock, withLineLock, lineTickets, liveOldSlots, backfillMsOf, DEFAULT_BACKFILL_MS,
+  doneCode, doneLine, DEFAULT_WAIT_MS,
 } from './check-slot.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-slot.mjs');
@@ -704,7 +705,8 @@ test('one with 25 paths: 2 parts, each with the options and its own paths, the s
     assert.ok(at[0] >= 0 && at[0] < at[1], out);
     assert.match(out.slice(at[0], at[1]), new RegExp(`args: one --workers=2 --bail ${many.slice(0, 20).join(' ').replaceAll('.', '\\.')}\n`));
     assert.match(out.slice(at[1]), new RegExp(`args: one --workers=2 --bail ${many.slice(20).join(' ').replaceAll('.', '\\.')}\n`));
-    assert.match(out.trim().split('\n').at(-1), /^\[check-slot\] one: 2 shards, failed: none$/);
+    assert.match(out.trim().split('\n').at(-2), /^\[check-slot\] one: 2 shards, failed: none$/);
+    assert.equal(out.trim().split('\n').at(-1), '[check-slot] done: exit 0');
     assert.match(res.stderr, /\[check-slot\] one: 2 parts, need 2 each, budget 4: /);
     assert.match(res.stderr, /part 1\/2 started, 2 workers/);
     assert.match(res.stderr, /part 2\/2 started, 2 workers/);
@@ -738,6 +740,7 @@ test('the exit code passes through, and the ticket is given back', () => {
   try {
     const res = run(r, ['full'], { FAKE_EXIT: '3' });
     assert.equal(res.status, 3);
+    assert.equal(res.stdout.trim().split('\n').at(-1), '[check-slot] done: exit 3');
     assert.deepEqual(tickets(r.pool), []);
   } finally { cleanup(r); }
 });
@@ -857,7 +860,8 @@ test('shards: output in shard order with each share, a summary line, no temp fil
       assert.match(part, new RegExp(`args: --shard=${i}/3 --workers=2`));
       assert.match(part, /CHECK_SLOT_WORKERS=2/);
     }
-    assert.match(out.trim().split('\n').at(-1), /^\[check-slot\] full: 3 shards, failed: none$/);
+    assert.match(out.trim().split('\n').at(-2), /^\[check-slot\] full: 3 shards, failed: none$/);
+    assert.equal(out.trim().split('\n').at(-1), '[check-slot] done: exit 0');
     assert.deepEqual(readdirSync(r.tmp), []);
     res = run(r, ['full'], { FAKE_EXIT_SHARD: '2' });
     assert.equal(res.status, 1);
@@ -1364,5 +1368,63 @@ test('signal during the wait: exit 143, the suite never starts, its ticket is go
     assert.equal(await w.exit, 143);
     assert.doesNotMatch(w.out, /args:/);
     assert.deepEqual(tickets(r.pool), ['ticket-000000000001.lock']);
+  } finally { cleanup(r); }
+});
+
+test('doneCode: the last done line wins, the Bash tool line is the fallback, no line is null', () => {
+  assert.equal(doneLine(4), '[check-slot] done: exit 4');
+  assert.equal(doneCode('ℹ pass 3\n[check-slot] done: exit 0\n'), 0);
+  assert.equal(doneCode('[check-slot] done: exit 1\nretry\n[check-slot] done: exit 0\n[exited with code 9]\n'), 0);
+  assert.equal(doneCode('ℹ fail 1\n\n[exited with code 1]\n'), 1);
+  // the TAP and spec summary lines are no end line: a run that printed them can still be running
+  assert.equal(doneCode('# pass 3\nℹ pass 3\n  [check-slot] done: exit 0'), null);
+  assert.ok(DEFAULT_WAIT_MS < 600000, 'one wait call stays below the 10-minute foreground limit');
+});
+
+test('wait: returns the exit code and the tail of a run that ends while it waits', async () => {
+  const r = repo();
+  try {
+    const out = r.file('run.output');
+    writeFileSync(out, 'ℹ pass 2\n');
+    const w = launch(r, ['wait', out], { CHECK_SLOT_WAIT_POLL_MS: '20' });
+    await sleep(200);
+    assert.equal(w.code, null, 'still waiting: a pass line is no end line');
+    writeFileSync(out, `${Array.from({ length: 50 }, (_, i) => `line ${i + 1}`).join('\n')}\nℹ fail 1\n[check-slot] done: exit 1\n`);
+    assert.equal(await w.exit, 1, w.out);
+    assert.match(w.out, /ℹ fail 1\n\[check-slot\] done: exit 1\n$/);
+    assert.doesNotMatch(w.out, /^line 1$/m, 'only the last 40 lines');
+    assert.doesNotMatch(w.out, /done: exit 0/, 'wait prints no done line of its own');
+    assert.deepEqual(tickets(r.pool), [], 'wait takes no ticket');
+  } finally { cleanup(r); }
+});
+
+test('wait: a real background run of the wrapper ends with its done line, and wait gives its code', async () => {
+  const r = repo();
+  try {
+    const out = r.file('bg.output');
+    const res = run(r, ['full'], { FAKE_EXIT: '5' });
+    writeFileSync(out, res.stderr + res.stdout);
+    const w = run(r, ['wait', out]);
+    assert.equal(w.status, 5, w.stdout + w.stderr);
+    assert.match(w.stdout, /\[check-slot\] done: exit 5\n$/);
+  } finally { cleanup(r); }
+});
+
+test('wait: exit 124 when the time ends first, 2 for a missing file or bad arguments', () => {
+  const r = repo();
+  try {
+    const out = r.file('slow.output');
+    writeFileSync(out, 'ℹ tests 3\n');
+    let res = run(r, ['wait', out], { CHECK_SLOT_WAIT_MS: '100', CHECK_SLOT_WAIT_POLL_MS: '20' });
+    assert.equal(res.status, 124, res.stderr);
+    assert.match(res.stderr, /still running after 0 s: run the same wait again/);
+    res = run(r, ['wait', r.file('missing.output')]);
+    assert.equal(res.status, 2);
+    assert.match(res.stderr, /wait: cannot read .*missing\.output \(ENOENT\)/);
+    for (const args of [['wait'], ['wait', out, 'extra']]) {
+      res = run(r, args);
+      assert.equal(res.status, 2, args.join(' '));
+      assert.match(res.stderr, /usage: .*wait <output file>/);
+    }
   } finally { cleanup(r); }
 });

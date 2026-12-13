@@ -1,0 +1,24 @@
+kind: fixed
+audience: internal
+scope: bootstrap-project
+summary: |
+  Pipeline steps no longer lose 10 minutes for each test run that they start
+  in the background. The steps wrote their own wait loops that looked for a
+  "# pass" line, which the test runner never prints, so each loop ran to its
+  10-minute timeout (about 180 minutes in one night). The steps now wait with
+  one command that returns as soon as the run ends.
+internal: |
+  Templates only; a project gets it with `/bootstrap-project --upgrade`.
+  `check-slot.mjs` prints the stdout line `[check-slot] done: exit <n>` at the
+  end of every full, e2e or one run, and has a new subcommand
+  `check-slot.mjs wait <output file>`: it reads the file every 2 s, returns the
+  exit code of the run with the last 40 lines, exits 124 after 540 s
+  (CHECK_SLOT_WAIT_MS; run it again) and 2 on a missing file. It also accepts
+  the `[exited with code <n>]` line of the Claude Bash tool. The skills and
+  AGENTS.md say "wait for it with check-slot.mjs wait" in place of "wait for
+  its notification". `test-line-guard.mjs` blocks a shell loop (until, while,
+  for) with a sleep that names a `.output` file, and names the wait command.
+  This repo also sets `pipeline.unitPaths` in `.claude/bootstrap.json`, so
+  `suite-mark.mjs covers full` works and a change to only README.md,
+  changelog.d/ or docs/ (other than docs/plans-dashboard.md) skips the full
+  suite.

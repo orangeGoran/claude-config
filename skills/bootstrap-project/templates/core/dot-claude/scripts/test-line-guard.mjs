@@ -17,6 +17,8 @@
 // no shell runs. The text of bash -c, eval, $(…) and backticks is checked too.
 // A project with no test row (test, testScoped and testE2e all empty) has no line command: then
 // every command passes.
+// It also blocks a hand-made wait for a background run: a shell loop (until, while, for) with a
+// sleep that names a .output file. It names the wait command (check-slot.mjs wait) instead.
 //
 // Exit 0 = the command runs, 2 = blocked (the text on stderr). CHECK_SLOT_GUARD=0 in the env of
 // the Claude process turns the hook off. It fails open: bad input, an unreadable bootstrap.json or
@@ -545,8 +547,17 @@ export function message(hit, words, rows) {
     }
     if (rows.full) parts.push(rows.one ? `For the whole suite: ${LINE} full.` : `Run the "Test (full)" row: ${LINE} full.`);
   }
-  return `Test line: "${seg}" runs tests outside the machine-wide test line. ${parts.join(' ')} Start it in the background (Bash run_in_background: true, timeout: 7200000): it can wait in the line first. (AGENTS.md, Commands)`;
+  return `Test line: "${seg}" runs tests outside the machine-wide test line. ${parts.join(' ')} Start it in the background (Bash run_in_background: true, timeout: 7200000): it can wait in the line first. Then wait with ${LINE} wait <its output file>. (AGENTS.md, Commands)`;
 }
+
+/** Returns true when the command is a shell loop (until, while, for) with a sleep that names a .output file: a hand-made wait for a background run. */
+export function isPollLoop(command) {
+  const text = String(command);
+  return /(?:^|[\s;&|(])(?:until|while|for)\s/.test(text) && /(?:^|[\s;&|(])sleep\s/.test(text) && /\.output\b/.test(text);
+}
+
+/** The block text for a hand-made wait loop. */
+export const POLL_MESSAGE = `Test line: do not wait for a background run with a sleep loop: a test run has no "# pass" line, so such a loop runs to its timeout. Run ${LINE} wait <its output file>: it returns when the run ends, with its exit code and the last 40 lines; exit 124 = still running, run the same wait again. (AGENTS.md, Commands)`;
 
 /** Parses the stdin text of a hook. Bad JSON gives {}. */
 function parseInput(text) {
@@ -575,6 +586,7 @@ export function run(argv, { input = '', env = process.env, cwd = process.cwd() }
     const hook = parseInput(input);
     const command = hook.tool_input && typeof hook.tool_input === 'object' ? hook.tool_input.command : null;
     if (hook.tool_name !== 'Bash' || typeof command !== 'string' || !command.trim()) return { code: 0, stderr: '' };
+    if (isPollLoop(command)) return { code: 2, stderr: `${POLL_MESSAGE}\n` };
     const dir = typeof hook.cwd === 'string' && hook.cwd ? hook.cwd : cwd;
     const root = rootOf(env, dir);
     const rows = rowsOf(JSON.parse(readFileSync(path.join(root, '.claude', 'bootstrap.json'), 'utf8')));

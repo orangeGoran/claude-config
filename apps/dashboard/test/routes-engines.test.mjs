@@ -115,6 +115,22 @@ test('POST accepts implement and test; the saved file keeps the other three step
   rmSync(ctx.HOME, { recursive: true, force: true });
 });
 
+test('env(sprint): no argument equals the saved env; a sprint replaces the steps it names and adds the note', async () => {
+  const ctx = fakeCtx();
+  const eng = enginesRoutes(ctx);
+  assert.equal((await call(eng.routes, 'POST', '/api/engines', { engines: { 'code-review': 'codex' } })).code, 200);
+  const saved = {
+    AUTO_PIPELINE_ENGINE_IMPLEMENT: 'claude', AUTO_PIPELINE_ENGINE_TEST: 'claude',
+    AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'claude', AUTO_PIPELINE_ENGINE_NOTE: '',
+  };
+  assert.deepEqual(eng.env(), saved);
+  assert.deepEqual(eng.env(null), saved);
+  assert.deepEqual(eng.env({ name: 'lang-demo', engines: { test: 'codex' } }), {
+    ...saved, AUTO_PIPELINE_ENGINE_TEST: 'codex', AUTO_PIPELINE_ENGINE_NOTE: 'sprint lang-demo',
+  });
+  rmSync(ctx.HOME, { recursive: true, force: true });
+});
+
 test('GET: an old two-key file (8a) gives claude for implement and test', async () => {
   const ctx = fakeCtx();
   mkdirSync(ctx.CENTRAL, { recursive: true });
