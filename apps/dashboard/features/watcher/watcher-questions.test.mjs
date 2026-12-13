@@ -517,23 +517,34 @@ test('PO sub-issues: HTTP 404 after a restart keeps the saved answers and the su
   // an older comment question with the same id and another answer: it must not stand in for the lost sub-issue
   setComments('pq-r404', 31, [poComment('s1-q1', 's1', 31), poReply(31, '1A')]);
   setComments('pq-r404', 40, [poReply(40, '1B')]);
-  setSubs('pq-r404', 31, [poSub('pq-r404', 40, 's1-q1', 's1', { comments: 1 })]);
+  // a second sub-issue question with no answer: it is held as open
+  setSubs('pq-r404', 31, [poSub('pq-r404', 40, 's1-q1', 's1', { comments: 1 }), poSub('pq-r404', 41, 's1-q2', 's1')]);
   const failFile = path.join(ghData('pq-r404'), 'fail-subs-31');
   const K = 'example/pq-r404#31';
   try {
     register([{ name: 'pq-r404', root, group: 'pq-r404-group' }]);
     await baseline('pq-r404', [K]);
     assert.equal(watchJson('pq-r404').questions.states[K]['s1-q1'], 'answered:B');
-    assert.deepEqual(watchJson('pq-r404').questions.subIds, { [K]: ['s1-q1'] });
+    assert.equal(watchJson('pq-r404').questions.states[K]['s1-q2'], 'open');
+    assert.deepEqual(watchJson('pq-r404').questions.subIds, { [K]: ['s1-q1', 's1-q2'] });
     writeFileSync(failFile, 'HTTP 404: Not Found');
     await restartMain();
     const errs = await settle(async () => { const e = await errorsOf('pq-r404-group'); return e.length && e; }, 'the 404 error after the restart');
     assert.equal(errs[0].error, 'the sub-issue list gave HTTP 404; the saved answers are kept');
-    // the older comment question with the same id (answered A) does not stand in for the saved sub-issue answer B
-    assert.equal(await ledgerItem('pq-r404-group', 's1-q1'), undefined);
+    // the held question shows with its saved state B; the older comment question with the same id (answered A) does
+    // not stand in for it
+    const heldQ = (await ledgerQ('pq-r404-group')).items.filter((q) => q.id === 's1-q1');
+    assert.equal(heldQ.length, 1);
+    assert.deepEqual([heldQ[0].via, heldQ[0].state, heldQ[0].answer.choice, heldQ[0].plan, heldQ[0].n, heldQ[0].ticket, heldQ[0].project],
+      ['sub-issue', 'answered', 'B', 's1', 1, K, 'pq-r404']);
+    assert.equal(heldQ[0].note, 'the sub-issue list gave HTTP 404; this is the saved state');
+    // the held question with no answer shows as open, with no answer
+    const openQ = await ledgerItem('pq-r404-group', 's1-q2');
+    assert.deepEqual([openQ.via, openQ.state, openQ.answer, openQ.n, openQ.note],
+      ['sub-issue', 'open', null, 2, 'the sub-issue list gave HTTP 404; this is the saved state']);
     await ticks(1);
     assert.equal(watchJson('pq-r404').questions.states[K]['s1-q1'], 'answered:B');
-    assert.deepEqual(watchJson('pq-r404').questions.subIds, { [K]: ['s1-q1'] });
+    assert.deepEqual(watchJson('pq-r404').questions.subIds, { [K]: ['s1-q1', 's1-q2'] });
     assert.deepEqual(await poEvents('pq-r404'), []);
     const n0 = subCalls('pq-r404', 31);
     unlinkSync(failFile);
@@ -542,7 +553,10 @@ test('PO sub-issues: HTTP 404 after a restart keeps the saved answers and the su
     await quiet();
     assert.deepEqual(await poEvents('pq-r404'), [], 'the same state gives no event');
     const back = await ledgerItem('pq-r404-group', 's1-q1');
-    assert.deepEqual([back.via, back.state, back.answer.choice], ['sub-issue', 'answered', 'B']);
+    // the item of the good read, not the held one: it has the sub-issue key and the question text, and no held note
+    assert.deepEqual([back.via, back.state, back.answer.choice, back.issue], ['sub-issue', 'answered', 'B', 'example/pq-r404#40']);
+    assert.notEqual(back.note, 'the sub-issue list gave HTTP 404; this is the saved state');
+    assert.ok(back.text, 'the question text of the good read');
   } finally { unregister(['pq-r404']); }
 });
 

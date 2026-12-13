@@ -107,14 +107,16 @@ const watchProject = async (proj, projects, cache) => {
       // a sub-issue list with HTTP 404 after a restart (empty cache): a saved sub-issue id of a plan still on the ticket
       // that this read does not have as a sub-issue item means the 404 is not "no sub-issues here"; keep the saved
       // states (4b D9). A comment question with the same id does not count: it would replace the sub-issue answer.
-      // `c.held` (per project) gives the ledger the held ids, so it does not show such a comment item in their place
+      // `c.held` (per project: [{ id, state }], the saved state of each held id) gives the ledger the held questions,
+      // so it shows them with their saved states and does not show such a comment item in their place
       if (c.noSubs) {
         const have = new Set(its.filter((q) => q.via === 'sub-issue').map((q) => q.id));
         const slugs = new Set(t.slugs || []);
         const lost = (Array.isArray(savedSubIds[t.key]) ? savedSubIds[t.key] : [])
           .filter((id) => typeof id === 'string' && slugs.has(id.replace(/-q\d{1,3}$/, '')) && !have.has(id));
+        const savedStates = saved.questions?.states?.[t.key] || {};
         const held = { ...(c.held || {}) };
-        if (lost.length) held[proj.name] = lost;
+        if (lost.length) held[proj.name] = lost.map((id) => ({ id, state: typeof savedStates[id] === 'string' ? savedStates[id] : 'open' }));
         else delete held[proj.name];
         c.held = Object.keys(held).length ? held : null;
         if (c.held) c.error = HELD_404_ERROR;

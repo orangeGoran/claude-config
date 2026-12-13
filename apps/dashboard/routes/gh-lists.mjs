@@ -155,10 +155,26 @@ const QUESTION_JQ = '.[] | {id, body: (.body // ""), user: .user.login, associat
 /**
  * The cache of the ticket reads: ticket key -> { at, rows, subs, noSubs, held, error, loading }; `rows` (the ticket
  * comments) and `subs` (the sub-issues with their replies) are the rows of the last good read; `noSubs` is true when the
- * sub-issue list gave HTTP 404 and was taken as empty; `held` is null or project name -> the saved sub-issue ids that
- * the watcher keeps after such a 404 (set by watchProject() step 2b, cleared by a good read).
+ * sub-issue list gave HTTP 404 and was taken as empty; `held` is null or project name -> [{ id, state }], the saved
+ * sub-issue ids and their saved `watch.json` states that the watcher keeps after such a 404 (set by watchProject()
+ * step 2b, cleared by a good read).
  */
 const questionLists = {};
+/** The note of a held question in GET /api/ledger. */
+const HELD_NOTE = 'the sub-issue list gave HTTP 404; this is the saved state';
+/**
+ * Gives the ledger item of a held question `h` ({ id, state }) of the ticket `t` in `project`: only the facts that
+ * `watch.json` keeps (the id, its plan and number, the state and the chosen letter), with `note` HELD_NOTE.
+ */
+const heldItem = (h, t, project) => {
+  const m = /^(.*)-q(\d{1,3})$/.exec(h.id);
+  const st = String(h.state || 'open');
+  const choice = st.startsWith('answered:') ? st.slice('answered:'.length) : null;
+  return { id: h.id, plan: m ? m[1] : null, kind: null, n: m ? +m[2] : null, text: '', options: [], shipped: null,
+    ticket: t.key, ticketUrl: t.url, url: null, askedAt: null, state: choice ? 'answered' : st,
+    answer: choice ? { choice, by: null, at: null, url: null } : null, note: HELD_NOTE, via: 'sub-issue', issue: null,
+    closed: null, project };
+};
 /**
  * Reads every comment of the ticket `t` ({ repo, number }) in `proj`'s folder. Returns { ok: true, rows } (oldest first)
  * or { ok: false, output }. A line that is not a JSON object with a string `body` fails the whole read.
@@ -268,11 +284,13 @@ const questionsState = (group, stateProjects) => {
     full ||= reads.length > QUESTION_TICKETS_MAX;
     for (const t of reads.slice(0, QUESTION_TICKETS_MAX)) {
       const c = questionsFor(t, trusted);
-      // the ids that the watcher holds after a sub-issue list with HTTP 404 (watchProject() step 2b): a comment item
-      // with such an id must not stand in for the saved sub-issue answer
-      const held = new Set(Object.values(questionLists[t.key]?.held || {}).flat());
-      for (const q of planQuestions(c.items, t, p.name)) {
-        if (seen.has(q.id) || held.has(q.id)) continue;
+      // the questions that the watcher holds after a sub-issue list with HTTP 404 (watchProject() step 2b): they show
+      // with their saved states, and a comment item with such an id must not stand in for the saved sub-issue answer
+      const heldOf = questionLists[t.key]?.held || {};
+      const held = new Set(Object.values(heldOf).flat().map((h) => h && h.id));
+      const mine = Array.isArray(heldOf[p.name]) ? heldOf[p.name].filter((h) => h && typeof h.id === 'string') : [];
+      for (const q of [...mine.map((h) => heldItem(h, t, p.name)), ...planQuestions(c.items, t, p.name).filter((x) => !held.has(x.id))]) {
+        if (seen.has(q.id)) continue;
         seen.add(q.id);
         items.push(q);
       }
