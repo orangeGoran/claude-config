@@ -167,26 +167,97 @@ test('runStats: no result line and no Codex session gives null; a Codex-only run
   assert.equal(runStatsText({ logFile: path.join(box, 'missing.log'), reportFile: path.join(box, 'missing.md'), projectsDir: NO_PROJECTS, codexDir: cx }), '(no run log)');
 });
 
-test('cachedRunStatsText: no log, the cache inside its age, a new Codex total after the age, new numbers at once after a log append', () => {
+test('cachedRunStatsText: no log, the cache inside its age, a new Codex total after the age, new numbers at once after a log append (worker thread build)', async () => {
   const dir = fresh('cache'), cx = fresh('cx'), wt = path.join(box, 'worktrees', 'demo-api', '20261120-100000-cache');
   const cache = new Map();
   const logFile = path.join(dir, 'run.log'), reportFile = path.join(dir, 'run.md');
   const opts = (now) => ({ logFile, reportFile, projectsDir: NO_PROJECTS, codexDir: cx, now, maxAgeMs: 1000 });
-  assert.equal(cachedRunStatsText(cache, 'demo-api/run', opts(0)), '(no run log)');
+  assert.equal(await cachedRunStatsText(cache, 'demo-api/run', opts(0)), '(no run log)');
   assert.equal(cache.size, 0);
   writeFileSync(reportFile, reportOf({ worktree: wt }));
   writeFileSync(logFile, joinLines([init(), asst({ id: 'c1', min: 1, inp: 1000, out: 100, tools: [skill('skill-2-implement')] }), result({ min: 2, cost: 1, tok: TOK1 })]));
   codexFile(cx, 'first', { cwd: wt, at: BASE + 60000, counts: [5000] });
-  const first = cachedRunStatsText(cache, 'demo-api/run', opts(10));
+  const first = await cachedRunStatsText(cache, 'demo-api/run', opts(10));
   assert.match(first, /Codex tokens: 5\.0k \(1 session;/);
+  assert.equal(first, runStatsText({ logFile, reportFile, projectsDir: NO_PROJECTS, codexDir: cx }), 'the worker gives the same text as runStatsText()');
   codexFile(cx, 'second', { cwd: wt, at: BASE + 90000, counts: [3000] });
-  assert.equal(cachedRunStatsText(cache, 'demo-api/run', opts(500)), first, 'inside the age: the cached text');
-  const later = cachedRunStatsText(cache, 'demo-api/run', opts(2000));
+  assert.equal(await cachedRunStatsText(cache, 'demo-api/run', opts(500)), first, 'inside the age: the cached text');
+  const later = await cachedRunStatsText(cache, 'demo-api/run', opts(2000));
   assert.match(later, /Codex tokens: 8\.0k \(2 sessions;/);
   appendFileSync(logFile, joinLines([asst({ id: 'c2', min: 3, inp: 9000, out: 900 }), result({ min: 4, cost: 2, tok: TOK2 })]));
-  const appended = cachedRunStatsText(cache, 'demo-api/run', opts(2001));
+  const appended = await cachedRunStatsText(cache, 'demo-api/run', opts(2001));
   assert.notEqual(appended, later);
   assert.match(appended, /cost \$3\.00/);
+});
+
+test('cachedRunStatsText: two requests during one build share it; a failed build leaves no entry and keeps the error code (worker thread)', async () => {
+  const dir = fresh('cache-share'), cache = new Map();
+  const logFile = path.join(dir, 'run.log'), reportFile = path.join(dir, 'run.md');
+  writeFileSync(logFile, joinLines([init(), asst({ id: 'p1', min: 1, inp: 10, tools: [skill('skill-2-implement')] }), result({ min: 2, cost: 1 })]));
+  let calls = 0, release;
+  const build = () => { calls++; return new Promise((r) => { release = () => r('demo text'); }); };
+  const opts = { logFile, reportFile, projectsDir: NO_PROJECTS, codexDir: fresh('cx'), now: 10, maxAgeMs: 1000, build };
+  let otherRelease;
+  cache.set('demo-api/other', { stamp: 'y', at: 0, pending: new Promise((r) => { otherRelease = r; }) });
+  const a = cachedRunStatsText(cache, 'demo-api/run', opts);
+  // past maxAgeMs while the build runs: the request still joins it, and the running build of another run stays
+  const b = cachedRunStatsText(cache, 'demo-api/run', { ...opts, now: 5000 });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(calls, 1, 'one build for both requests');
+  assert.equal(cache.has('demo-api/other'), true, 'a running build of another run is not pruned');
+  otherRelease('x');
+  release();
+  assert.deepEqual(await Promise.all([a, b]), ['demo text', 'demo text']);
+  const kept = cache.get('demo-api/run');
+  assert.equal(kept.text, 'demo text');
+  assert.equal(kept.pending, undefined, 'the finished build replaces the running entry');
+  // a folder in place of the report: runStatsText() throws EISDIR inside the worker
+  const bad = fresh('cache-bad'), badLog = path.join(bad, 'run.log'), badReport = path.join(bad, 'run.md');
+  writeFileSync(badLog, joinLines([init(), result({ min: 2, cost: 1 })]));
+  mkdirSync(badReport);
+  await assert.rejects(cachedRunStatsText(cache, 'demo-api/bad', { logFile: badLog, reportFile: badReport, projectsDir: NO_PROJECTS, codexDir: fresh('cx') }), { code: 'EISDIR' });
+  assert.equal(cache.has('demo-api/bad'), false);
+});
+
+test('cachedRunStatsText: a build of an older log does not replace or remove the entry of a newer build', async () => {
+  const dir = fresh('cache-race'), cache = new Map();
+  const logFile = path.join(dir, 'run.log'), reportFile = path.join(dir, 'run.md');
+  writeFileSync(logFile, joinLines([init(), result({ min: 2, cost: 1 })]));
+  const gates = [];
+  const build = () => new Promise((resolve, reject) => gates.push({ resolve, reject }));
+  const opts = { logFile, reportFile, projectsDir: NO_PROJECTS, codexDir: fresh('cx'), now: 10, maxAgeMs: 1000, build };
+  const older = cachedRunStatsText(cache, 'demo-api/run', opts);
+  appendFileSync(logFile, joinLines([result({ min: 3, cost: 1 })]));
+  const newer = cachedRunStatsText(cache, 'demo-api/run', opts);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(gates.length, 2, 'a log change starts a new build');
+  gates[1].resolve('new text');
+  assert.equal(await newer, 'new text');
+  gates[0].resolve('old text');
+  assert.equal(await older, 'old text');
+  assert.equal(cache.get('demo-api/run').text, 'new text', 'the older answer does not replace the newer entry');
+  // the same with an older build that fails: the newer entry stays
+  appendFileSync(logFile, joinLines([result({ min: 4, cost: 1 })]));
+  const older2 = cachedRunStatsText(cache, 'demo-api/run', opts);
+  appendFileSync(logFile, joinLines([result({ min: 5, cost: 1 })]));
+  const newer2 = cachedRunStatsText(cache, 'demo-api/run', opts);
+  await new Promise((r) => setImmediate(r));
+  gates[3].resolve('newest text');
+  await newer2;
+  gates[2].reject(Object.assign(new Error('demo failure'), { code: 'EDEMO' }));
+  await assert.rejects(older2, { code: 'EDEMO' });
+  assert.equal(cache.get('demo-api/run')?.text, 'newest text', 'the failed older build does not remove the newer entry');
+});
+
+test('cachedRunStatsText: the default build runs off the main thread (a setImmediate fires before the answer)', async () => {
+  const dir = fresh('cache-thread'), cache = new Map();
+  const logFile = path.join(dir, 'run.log');
+  writeFileSync(logFile, joinLines([init(), asst({ id: 't1', min: 1, inp: 10, tools: [skill('skill-2-implement')] }), result({ min: 2, cost: 1 })]));
+  let ticked = false;
+  setImmediate(() => { ticked = true; });
+  const text = await cachedRunStatsText(cache, 'demo-api/run', { logFile, reportFile: path.join(dir, 'none.md'), projectsDir: NO_PROJECTS, codexDir: fresh('cx') });
+  assert.match(text, /## Per step/);
+  assert.equal(ticked, true, 'a build on the main thread answers before the event loop turns');
 });
 
 test('codexRunUsage edge cases: not measured sessions, the prompt line, no start, a symlinked worktree, no Codex folder, info null', () => {
@@ -357,12 +428,12 @@ test('runStats top files: a Read that failed is not a file read', () => {
   assert.deepEqual(s.topFiles.map((f) => f.path), ['src/ok.js']);
 });
 
-test('cachedRunStatsText: an entry older than the age of another run leaves the Map', () => {
+test('cachedRunStatsText: an entry older than the age of another run leaves the Map', async () => {
   const dir = fresh('cache-evict'), cache = new Map();
   const logFile = path.join(dir, 'run.log');
   writeFileSync(logFile, joinLines([init(), asst({ id: 'k1', min: 1, inp: 10, tools: [skill('skill-2-implement')] }), result({ min: 2, cost: 1 })]));
   cache.set('demo-api/old-run', { stamp: 'x', at: 0, text: 'old' });
-  cachedRunStatsText(cache, 'demo-api/run', { logFile, reportFile: path.join(dir, 'none.md'), projectsDir: NO_PROJECTS, codexDir: fresh('cx'), now: 5000, maxAgeMs: 1000 });
+  await cachedRunStatsText(cache, 'demo-api/run', { logFile, reportFile: path.join(dir, 'none.md'), projectsDir: NO_PROJECTS, codexDir: fresh('cx'), now: 5000, maxAgeMs: 1000 });
   assert.deepEqual([...cache.keys()], ['demo-api/run']);
 });
 

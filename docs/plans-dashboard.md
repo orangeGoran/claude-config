@@ -1039,7 +1039,7 @@ Run time is the run start to the last write of the log: it includes every pause,
 
 The file tokens are estimates (characters / 4). The file reads of subagents and the reads that failed are not counted. A file outside the worktree shows as `~/…` or with its full path.
 
-The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Markdown text, or `(no run log)` when the log is missing, or `(no finished session in the run log yet)`. An unknown project or a bad slug gives 400. The server keeps each answer until the log or the report changes, for at most 5 minutes. The open pane asks again at most every 30 seconds.
+The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Markdown text, or `(no run log)` when the log is missing, or `(no finished session in the run log yet)`. An unknown project or a bad slug gives 400. The server keeps each answer until the log or the report changes, for at most 5 minutes. It builds the answer in a worker thread, so other requests do not wait for a big log; two requests during one build share it. The open pane asks again at most every 30 seconds.
 
 ## Environment
 

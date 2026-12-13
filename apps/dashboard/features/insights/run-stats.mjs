@@ -6,6 +6,7 @@
 import { readFileSync, statSync, existsSync, readdirSync, openSync, readSync, closeSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { Worker } from 'node:worker_threads';
 import { parseLog, loadSubagents, phaseRows, applyCosts, topInputs } from '../../../../.claude/scripts/run-usage.mjs';
 import { defaultProjectsDir } from './ledger.mjs';
 
@@ -322,11 +323,31 @@ export function runStatsText({ logFile, reportFile, projectsDir, codexDir }) {
 }
 
 /**
- * Gives runStatsText() through `cache` (a Map) under `key`. An entry counts while the log size, the log change time
- * and the report change time are the same and it is younger than `maxAgeMs` (the Codex files and the subagent
- * transcripts can change without a log change). A missing log gives "(no run log)" and removes the entry.
+ * Runs runStatsText() in a worker thread (run-stats-worker.mjs), so the server answers other requests while a big log
+ * is parsed. Resolves with the text; rejects with the error of runStatsText() (its `code` kept) or of the worker.
  */
-export function cachedRunStatsText(cache, key, { logFile, reportFile, projectsDir, codexDir, now = Date.now(), maxAgeMs = 300000 }) {
+export function runStatsTextOffThread({ logFile, reportFile, projectsDir, codexDir }) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const settle = (fn, v) => { if (!done) { done = true; fn(v); } };
+    const w = new Worker(new URL('./run-stats-worker.mjs', import.meta.url), { workerData: { logFile, reportFile, projectsDir, codexDir } });
+    w.once('message', (m) => {
+      if (typeof m?.text === 'string') return settle(resolve, m.text);
+      settle(reject, Object.assign(new Error(m?.error || 'run-stats worker failed'), m?.code ? { code: m.code } : {}));
+    });
+    w.once('error', (e) => settle(reject, e));
+    w.once('exit', (c) => settle(reject, new Error('run-stats worker exited with code ' + c)));
+  });
+}
+
+/**
+ * Gives the usage text of one run through `cache` (a Map) under `key`; `build` makes the text (default:
+ * runStatsTextOffThread(), off the request path). An entry counts while the log size, the log change time and the
+ * report change time are the same and it is younger than `maxAgeMs` (the Codex files and the subagent transcripts can
+ * change without a log change). A request that comes while the same build runs waits for it, so one change starts one
+ * build. A missing log gives "(no run log)" and removes the entry; a failed build removes the entry and throws.
+ */
+export async function cachedRunStatsText(cache, key, { logFile, reportFile, projectsDir, codexDir, now = Date.now(), maxAgeMs = 300000, build = runStatsTextOffThread }) {
   if (!existsSync(logFile)) { cache.delete(key); return NO_LOG; }
   let stamp;
   try {
@@ -339,11 +360,21 @@ export function cachedRunStatsText(cache, key, { logFile, reportFile, projectsDi
     throw e;
   }
   const hit = cache.get(key);
-  if (hit && hit.stamp === stamp && now - hit.at < maxAgeMs) return hit.text;
-  const text = runStatsText({ logFile, reportFile, projectsDir, codexDir });
-  // an old entry of another run goes: the Map holds only the runs read in the last maxAgeMs
-  for (const [k, v] of cache) if (now - v.at >= maxAgeMs) cache.delete(k);
-  if (text === NO_LOG) cache.delete(key);
-  else cache.set(key, { stamp, at: now, text });
+  if (hit && hit.stamp === stamp && (hit.pending || now - hit.at < maxAgeMs)) return hit.pending || hit.text;
+  // an old entry of another run goes: the Map holds only the runs read in the last maxAgeMs (a running build stays)
+  for (const [k, v] of cache) if (!v.pending && now - v.at >= maxAgeMs) cache.delete(k);
+  const pending = Promise.resolve().then(() => build({ logFile, reportFile, projectsDir, codexDir }));
+  const entry = { stamp, at: now, pending };
+  cache.set(key, entry);
+  let text;
+  try { text = await pending; } catch (e) {
+    if (cache.get(key) === entry) cache.delete(key);
+    throw e;
+  }
+  // a newer build of the same key (a log change meanwhile) owns the entry: this answer does not replace it
+  if (cache.get(key) === entry) {
+    if (text === NO_LOG) cache.delete(key);
+    else cache.set(key, { stamp, at: now, text });
+  }
   return text;
 }

@@ -7,7 +7,7 @@ export const INSIGHTS_NEEDS = ['insightsBody', 'redact', 'json', 'text', 'safeNa
 /** Builds the Insights routes: the Insights page data and the usage of one run (📊 Usage). */
 export function insightsRoutes(ctx) {
   const { insightsBody, redact, json, text, safeName } = ctx;
-  // project + slug -> { stamp, at, text }: a big log is parsed once per change (cachedRunStatsText())
+  // project + slug -> { stamp, at, text } or a running build: a big log is parsed once per change, in a worker thread (cachedRunStatsText())
   const runUsageCache = new Map();
   const routes = [
   { method: 'GET', path: '/api/insights', handler: async ({ res }) => {
@@ -25,7 +25,7 @@ export function insightsRoutes(ctx) {
     if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
     let body;
     try {
-      body = cachedRunStatsText(runUsageCache, proj.name + '/' + slug, {
+      body = await cachedRunStatsText(runUsageCache, proj.name + '/' + slug, {
         logFile: path.join(proj.autoRunsDir, slug + '.log'), reportFile: path.join(proj.autoRunsDir, slug + '.md'),
       });
     } catch (e) {
