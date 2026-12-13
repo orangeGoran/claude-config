@@ -154,6 +154,7 @@ const KNOWN_USES = {
   'test/chat-pr-checklist-modules.test.mjs': ['contracts-jump', 'sprints', 'checklist', 'chat', 'pr'],
   // The two-chat test drives the chat modules and the selected lines of the PR view together.
   'test/chat-object.test.mjs': ['chat', 'pr'],
+  'test/view-object.test.mjs': ['pr', 'settings'],
   // The dashboard and CLI use conductor constants and pure helpers.
   // The dashboard starts QA and reads sprint helpers.
   'server.mjs': ['sprints', 'qa', 'watcher', 'conductor', 'checklist'],

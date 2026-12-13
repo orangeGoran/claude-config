@@ -60,9 +60,9 @@ test('stopIfNotReady: a ready button goes on, and clearHint hides the old reason
 });
 
 test('the page: the merge button and Send answers are not-ready buttons, not disabled ones', () => {
-  assert.doesNotMatch(PR_VIEW, /id="mgo"' \+ \(rules \? ' disabled'/, 'the merge button is never rendered disabled');
-  assert.match(PR_VIEW, /if \(stopIfNotReady\(go, mwhy, byId\('madminl'\)\)\) return;/, 'a merge click points at the admin box');
-  assert.match(PR_VIEW, /<label id="madminl"/);
+  assert.doesNotMatch(PR_VIEW, /data-v="mgo"[^\n]*\(rules \? ' disabled'/, 'the merge button is never rendered disabled');
+  assert.match(PR_VIEW, /if \(stopIfNotReady\(go, mwhy, vw\.\$\('madminl'\)\)\) return;/, 'a merge click points at the admin box');
+  assert.match(PR_VIEW, /<label data-v="madminl"/);
   assert.doesNotMatch(APP, /data-a="4" disabled/, 'Send answers is never rendered disabled');
   assert.match(APP, /if \(stopIfNotReady\(b, card\.querySelector\('\.whyoff'\), askOpen\(card\)\)\) return;/, 'a Send click points at the open question');
 });

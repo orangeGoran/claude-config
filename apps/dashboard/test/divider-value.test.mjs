@@ -50,14 +50,15 @@ test('setDividerValue sets the three attributes, and does nothing for no bar', (
 });
 
 test('watchPageDividers sets the values now, on a pane resize and on a window resize', async () => {
-  const aside = { offsetWidth: 300 }, chat = { offsetWidth: 400 }, logpane = { offsetWidth: 0 }, ptree = { offsetWidth: 360 };
   const bars = { asplit: fakeBar(), csplit: fakeBar(), lsplit: fakeBar() }, tsplit = fakeBar();
+  const aside = { offsetWidth: 300 }, chat = { offsetWidth: 400 }, logpane = { offsetWidth: 0 },
+    ptree = { offsetWidth: 360, parentElement: { querySelector: (sel) => (sel === '.tsplit' ? tsplit : null) } };
   const els = { ...bars, chat, logpane, ptree };
   const byId = (id) => els[id] || null;
   const observed = [];
   let obsCallback, onResize;
   class FakeResizeObserver { constructor(cb) { obsCallback = cb; } observe(el) { observed.push(el); } }
-  const document = { querySelector: (sel) => sel === 'aside' ? aside : sel === '.tsplit' ? tsplit : null };
+  const document = { querySelector: (sel) => sel === 'aside' ? aside : null, querySelectorAll: (sel) => (sel === '[data-v="ptree"]' ? [ptree] : []) };
   const window = { addEventListener: (type, fn) => { if (type === 'resize') onResize = fn; } };
   await globals({ document, window, ResizeObserver: FakeResizeObserver, innerWidth: 1000 }, () => {
     watchPageDividers(byId);

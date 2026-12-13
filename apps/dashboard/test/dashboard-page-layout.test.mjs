@@ -255,7 +255,7 @@ test('the page: the sticky note stays inside the window, and the page has its me
   delete rects['#chat'];
   rects['#logpane'] = null;
   // the file view of a PR: the file list, the diff and the chat are three districts
-  rects['#ptree'] = [320, 90, 620, 900];
+  rects['[data-v="ptree"]'] = [320, 90, 620, 900];
   rects['#chat'] = [1040, 50, 1440, 900];
   rects['#detail'] = [320, 50, 1040, 900];
   delete rects.aside;
@@ -265,13 +265,13 @@ test('the page: the sticky note stays inside the window, and the page has its me
   assert.deepEqual(noteDistrict(320, 90, 240, 180, fb, 'tree'), { x: 620, y: 50 }, 'the chat was clicked last: the note goes to the diff, not under the file list');
   // 600 px or less: the file list sits above the diff, as wide as the page, and cuts the middle page at its bottom edge
   const wide = { ...rects };
-  rects['#ptree'] = [0, 90, 600, 400]; rects['#detail'] = [0, 50, 600, 900]; delete rects['#chat'];
+  rects['[data-v="ptree"]'] = [0, 90, 600, 400]; rects['#detail'] = [0, 50, 600, 900]; delete rects['#chat'];
   assert.deepEqual(boxes().map((x) => [x.id, x.t, x.b]), [['tree', 90, 400], ['main', 400, 900]], 'the stacked file list cuts the middle page at its bottom edge');
   // the card border of .prfiles puts the list 1 px inside the middle page: still stacked, not a 1 px strip at the right
-  rects['#ptree'] = [1, 91, 599, 400];
+  rects['[data-v="ptree"]'] = [1, 91, 599, 400];
   assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r, x.t]), [['tree', 1, 599, 91], ['main', 0, 600, 400]], 'a list 1 px inside the page is stacked');
   Object.assign(rects, wide);
-  delete rects['#ptree'];
+  delete rects['[data-v="ptree"]'];
   assert.deepEqual(boxes().map((x) => [x.id, x.l, x.r]), [['main', 320, 1040], ['chat', 1040, 1440]], 'no file list: the middle page is whole');
   // a new random tilt each time the note lands at a new place: after a move away and after a drag
   const rt = src.match(/^const noteRetilt = \(\) => \{[^\n]*\};$/m);
@@ -321,8 +321,8 @@ test('the page: a viewport tag, so a phone uses its own width and the 600 px lay
 
 test('the page: ‹ Plan in the review bar uses the accent text colour with 4.5:1 contrast, not the plain accent', () => {
   const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'pr', 'review.css'), 'utf8');
-  assert.match(css, /\.rbar #rback \{ color:var\(--stfg\);/);
-  assert.doesNotMatch(css, /\.rbar #rback \{ color:var\(--accent\)/);
+  assert.match(css, /\.rbar \[data-v="rback"\] \{ color:var\(--stfg\);/);
+  assert.doesNotMatch(css, /\.rbar \[data-v="rback"\] \{ color:var\(--accent\)/);
 });
 
 test('the page: Files changed at 600 px or less stacks the file list over the diff, wraps its header and gives the review bar a second row', () => {
@@ -346,7 +346,7 @@ test('the page: Files changed at 600 px or less stacks the file list over the di
   assert.match(block, /\.rbar \.seen \{[^}]*text-overflow:ellipsis/);
   assert.match(block, /\.rbar \.btns \{ flex-wrap:nowrap/);
   // after every base rule it overrides, so it wins at the same specificity
-  assert.ok(css.indexOf('#prview.pvfiles .prfiles {') < at, 'after #prview.pvfiles .prfiles');
+  assert.ok(css.indexOf('[data-v="prview"].pvfiles .prfiles {') < at, 'after [data-v="prview"].pvfiles .prfiles');
   assert.ok(css.indexOf('.rbar .btns {') < at, 'after the base .rbar .btns');
 });
 
@@ -396,7 +396,7 @@ test('the page: Ready for review in Files changed goes back to the plan when Git
   const pa = selectedSrc.match(/^async function prAct\([\s\S]*?\n\}$/m);
   assert.ok(pa, 'main.js has prAct');
   assert.match(pa[0], /\n  return !!r\.ok;\n\}$/, 'prAct says if GitHub did the action');
-  assert.match(selectedSrc, /const ok = await prAct\(p, \{ action: 'ready' \}\);\n\s*\/\/[^\n]*\n\s*if \(ok && tab === 'files' && byId\('prview'\)\?\.dataset\.of === p\.key \+ 'files#' \+ p\.pr\.number\) byId\('rback'\)\?\.click\(\);/,
+  assert.match(selectedSrc, /const ok = await prAct\(p, \{ action: 'ready' \}, v\);\n\s*\/\/[^\n]*\n\s*if \(ok && tab === 'files' && v\.\$\('prview'\)\?\.dataset\.of === p\.key \+ 'files#' \+ p\.pr\.number\) v\.\$\('rback'\)\?\.click\(\);/,
     'only a ready PR, only from the Files changed of the same PR, and the same way as ‹ Plan');
 });
 

@@ -46,8 +46,9 @@ test('main.js: renderDetail records the fingerprint and the state tick draws onl
     'the state tick asks detailTyping() whether the owner types');
   const detail = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const rd = detail.slice(detail.indexOf('async function renderDetail('), detail.indexOf('async function renderDetail(') + 1600);
-  assert.match(rd, /const p = find\(selected\);\n\s*lastDetailSig = detailSig\(selected, p\);/, 'every drawing records what it drew');
+  assert.match(rd, /const p = find\(selected\);\n\s*v\.sig = detailSig\(selected, p\);/, 'every drawing records what it drew');
   assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(selected && !typing\) \{ if \(detailSig\(selected, find\(selected\)\) !== lastDetailSig\) renderDetail\(false\); \}/,
     'the state tick compares before it draws');
-  assert.ok(app.indexOf("let lastDetailSig = ''") < app.indexOf('initPlanDetail({'), 'declared before its first use');
+  assert.ok(app.indexOf("const view = viewBind(byId('detail'));") < app.indexOf('initPlanDetail({'), 'declared before its first use');
+  assert.match(app, /get lastDetailSig\(\) \{ return view\.sig; \}/, 'the state tick reads the sig of the view');
 });

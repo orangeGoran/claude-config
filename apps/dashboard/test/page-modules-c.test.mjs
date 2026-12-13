@@ -93,7 +93,7 @@ test('dividers clamp ratios, restore width and save changes', async () => {
   });
 });
 
-test('dividers: the file list divider follows the width of the file list on screen only', async () => {
+test('dividers: the file list divider follows the width of each file list on screen (one per view)', async () => {
   const resize = [], mutation = [];
   class FakeResizeObserver {
     constructor(cb) { this.cb = cb; this.watched = []; this.dropped = []; resize.push(this); }
@@ -103,7 +103,7 @@ test('dividers: the file list divider follows the width of the file list on scre
   class FakeMutationObserver { constructor(cb) { this.cb = cb; mutation.push(this); } observe() {} }
   let trees = [];
   const document = { body: {}, addEventListener() {},
-    querySelectorAll: (sel) => (sel === '#ptree:not([data-obs])' ? trees.filter((t) => !t.dataset.obs) : []) };
+    querySelectorAll: (sel) => (sel === '[data-v="ptree"]:not([data-obs])' ? trees.filter((t) => !t.dataset.obs) : []) };
   const fakeTree = () => {
     const bar = { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
     return { bar, dataset: {}, isConnected: true, offsetWidth: 300,
@@ -122,11 +122,16 @@ test('dividers: the file list divider follows the width of the file list on scre
     treeObs.cb([{ target: first }]);
     assert.equal(first.bar.attrs['aria-valuenow'], '30');
     assert.equal(first.bar.attrs['aria-valuemax'], '100');
+    // a second view shows its own file list: both are watched
     const second = fakeTree();
     trees = [first, second];
     mutation.forEach((m) => m.cb());
-    assert.deepEqual(treeObs.dropped, [first], 'a redraw drops the old file list');
+    assert.deepEqual(treeObs.dropped, [], 'a file list on screen stays watched');
     assert.deepEqual(treeObs.watched, [first, second]);
+    // a redraw replaces the first file list: the old one left the page and is dropped
+    first.isConnected = false;
+    mutation.forEach((m) => m.cb());
+    assert.deepEqual(treeObs.dropped, [first], 'a redraw drops the old file list');
     second.isConnected = false;
     trees = [];
     mutation.forEach((m) => m.cb());

@@ -97,7 +97,7 @@ document.addEventListener('keydown', (e) => {
   if (e.target.closest && e.target.closest('#chat')) return;   // Esc in the chat closes only its menu
   // Files changed fills the window; Esc goes back to the plan, as ‹ Plan does
   if (document.body.classList.contains('review') && !byId('logpane').classList.contains('open'))
-    return byId('rback')?.click();
+    return ctx.view.$('rback')?.click();
   if (byId('logpane').classList.contains('open')) return ctx.drawerBack ? ctx.drawerBack() : closeLog();
   // nothing else is open: Esc closes the open plan (not while typing in a box)
   if (ctx.selected && !(e.target.closest && e.target.closest('input, textarea, select, [contenteditable="true"]'))) goHome();
