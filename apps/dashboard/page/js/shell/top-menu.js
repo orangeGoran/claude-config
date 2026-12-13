@@ -52,9 +52,15 @@ const usagePeek = async () => {
     u = await res.json();
   } catch { return; }
   if (!u || typeof u !== 'object') return;
-  ctx.byId('hdusage').innerHTML = usagePill('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard')
-    + usagePill('Codex', u.codex, 'No Codex session found in ~/.codex/sessions');
+  ctx.byId('hdusage').innerHTML = holdChip(u.hold, 'bad', '⏸ no new runs')
+    + usagePill('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard')
+    + usagePill('Codex', u.codex, 'No Codex session found in ~/.codex/sessions')
+    + holdChip(u.codexHold, 'warn', '⏸ Codex steps on Claude');
 };
+// a quota hold of /api/usage (`hold`, `codexHold`) as a chip; its reason is the title; no hold gives ''
+const holdChip = (hold, cls, text) => hold && hold.reason
+  ? '<span class="' + cls + '" title="' + ctx.escA(hold.reason) + '" aria-label="' + ctx.escA(hold.reason) + '">' + text + '</span>'
+  : '';
 
 /** Wires the shared header to the page operations. */
 export function initTopMenu(operations) {

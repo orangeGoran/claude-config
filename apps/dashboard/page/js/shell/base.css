@@ -93,6 +93,9 @@
     header.mainhd { flex-wrap:wrap; }
     .mainhd .hdl { width:auto; flex-shrink:1; min-width:0; max-width:100%; flex-wrap:wrap; }
     #hdtabs { min-width:0; }
+    /* the clock and the usage pills (and the quota chips) wrap to a new line instead of leaving the screen */
+    .mainhd .hright { flex-shrink:1; flex-wrap:wrap; max-width:100%; row-gap:4px; }
+    .mainhd .hdusage { flex-wrap:wrap; row-gap:4px; max-width:100%; }
     /* the open-plan tabs get their own row, so they are never a stub next to the header group */
     header.mainhd #stabs { flex-basis:100%; }
     /* a phone (the viewport tag): the plan list leaves room for the plan area, so the page is never wider than the screen */

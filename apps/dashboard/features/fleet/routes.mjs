@@ -9,7 +9,13 @@ import { templatesHash, baseBranch } from '../../../../skills/bootstrap-project/
 import { WAVES_KEPT, memberState, newWave, stepWave, fleetRows } from './fleet.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const FLEET_NEEDS = ['json', 'allProjects', 'CENTRAL', 'WAVE_TEMPLATES', 'ownsWatcher', 'holdsLock', 'fence', 'bootstrapStatus', 'bootstrapStatusFresh', 'bootstrapRunOf', 'bootstrapUpgrade', 'bootstrapCache', 'startBootstrapCollect', 'prLists', 'addEvents', 'notifyMac'];
+export const FLEET_NEEDS = ['json', 'allProjects', 'CENTRAL', 'WAVE_TEMPLATES', 'ownsWatcher', 'holdsLock', 'fence', 'bootstrapStatus', 'bootstrapStatusFresh', 'bootstrapRunOf', 'bootstrapUpgrade', 'bootstrapCache', 'startBootstrapCollect', 'prLists', 'addEvents', 'notifyMac', 'launchNow'];
+
+/**
+ * Tells if a fleet wave must not start new work now: the templates `t` are not ready, they are not the wave's templates,
+ * or the Claude usage hold `quota` is set. The hold also stops the collector, because the collector starts a Claude run too.
+ */
+export const waveHeld = (t, wave, quota) => !t.ready || t.hash !== wave.hash || !!quota;
 
 /**
  * Makes the fleet area of one server from the server context `ctx` (the keys of FLEET_NEEDS).
@@ -133,8 +139,9 @@ export function fleetRoutes(ctx) {
     }
     const live = Object.values(wave.members).filter((m) => m.state === 'starting' || m.state === 'running').length;
     // an upgrade run renders the live templates: while they are not ready, or are not the wave's templates (an edit in
-    // progress), nothing new starts, as with Pause; the next tick goes on when they are back, or a new wave replaces this one
-    const held = !t.ready || t.hash !== wave.hash;
+    // progress), nothing new starts, as with Pause; the next tick goes on when they are back, or a new wave replaces this one.
+    // A Claude usage hold of the launch gate holds the wave the same way (docs/plans-dashboard.md, "Fleet waves").
+    const held = waveHeld(t, wave, ctx.launchNow()?.quotaHoldNow?.() ?? null);
     const r = stepWave(wave, { paused: !!f.paused || held, live, now });
     const w = r.wave;
     f.waves[f.waves.length - 1] = w;
@@ -256,6 +263,7 @@ export function fleetRoutes(ctx) {
     };
     return { templatesHash: t.hash, ready: bad ? false : t.ready, why: bad ? FLEET_BAD : t.why,
       paused: !bad && !!f?.paused, baseline: bad ? null : f?.baseline ?? null, wave,
+      quota: ctx.launchNow()?.quotaHoldNow?.()?.reason ?? null,
       projects: fleetRows(projects, wave, statusOf) };
   };
 

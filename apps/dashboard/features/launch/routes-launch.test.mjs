@@ -12,6 +12,7 @@ import { launchRoutes, LAUNCH_NEEDS } from './routes.mjs';
 import { contextProblems, routeProblems } from '../../core/router.mjs';
 
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
+const QUOTA_SRC = readFileSync(new URL('./quota-guard.mjs', import.meta.url), 'utf8');
 
 /** writeJsonFile() of server.mjs. */
 const writeJsonFile = (f, o) => {
@@ -26,7 +27,7 @@ const writeJsonFile = (f, o) => {
  */
 const fakeCtx = (over = {}) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'routes-launch-'));
-  const calls = { json: [], text: [], saveRuns: [] };
+  const calls = { json: [], text: [], saveRuns: [], addEvents: [], notifyMac: [] };
   const never = (name) => () => { throw new Error('the test must not call ' + name); };
   const ctx = {
     dir, calls, done: () => rmSync(dir, { recursive: true, force: true }),
@@ -73,6 +74,10 @@ const fakeCtx = (over = {}) => {
     loadSummaries: never('loadSummaries'),
     saveSummaries: never('saveSummaries'),
     logHistory: never('logHistory'),
+    usageNow: () => ({ usageClaudeRefresh: async () => {}, usageClaude: () => ({ windows: [], apiAt: null }), usageCodex: () => ({ windows: [] }) }),
+    enginesNow: () => ({ load: () => ({ implement: 'claude', test: 'claude', 'code-review': 'claude', 'test-review': 'claude' }) }),
+    addEvents: (proj, list) => { calls.addEvents.push({ proj, list }); },
+    notifyMac: (proj, parts, query, opts) => { calls.notifyMac.push({ proj, parts, query, opts }); },
     ...over,
   };
   return ctx;
@@ -88,11 +93,11 @@ const last = (ctx) => ctx.calls.json.at(-1);
 test('routes/launch.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
   const from = [...SRC.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
   assert.ok(from.length > 0);
-  assert.deepEqual(from.filter((s) => !s.startsWith('node:') && !s.startsWith('../')), []);
+  assert.deepEqual(from.filter((s) => !s.startsWith('node:') && !s.startsWith('../') && !s.startsWith('./')), []);
 });
 
 test('LAUNCH_NEEDS: every ctx.<name> of the module, and no other; a missing key is named', () => {
-  const used = new Set([...SRC.matchAll(/\bctx\.([A-Za-z_]\w*)/g)].map((m) => m[1]));
+  const used = new Set([...(SRC + QUOTA_SRC).matchAll(/\bctx\.([A-Za-z_]\w*)/g)].map((m) => m[1]));
   assert.deepEqual([...used].filter((n) => !LAUNCH_NEEDS.includes(n)), []);
   assert.deepEqual(LAUNCH_NEEDS.filter((n) => !used.has(n)), []);
   const ctx = fakeCtx();
@@ -125,13 +130,67 @@ test('POST and GET /api/launch-gate: the cap 1 to 50 is saved, and the GET answe
       assert.deepEqual(last(ctx), { code: 400, obj: { error: 'maxRuns must be 1 to 50' } }, String(n));
     }
     await post.handler({ res: {}, b: { maxRuns: 7 } });
-    assert.deepEqual(last(ctx), { code: 200, obj: { ok: true, maxRuns: 7 } });
-    assert.deepEqual(JSON.parse(readFileSync(path.join(ctx.dir, 'launch-gate.json'), 'utf8')), { maxRuns: 7 });
+    assert.deepEqual(last(ctx), { code: 200, obj: { ok: true, maxRuns: 7, quotaPct: 90 } });
+    assert.deepEqual(JSON.parse(readFileSync(path.join(ctx.dir, 'launch-gate.json'), 'utf8')), { maxRuns: 7, quotaPct: 90 });
     await rowOf(l, 'GET', '/api/launch-gate').handler({ res: {}, url: new URL('http://127.0.0.1/api/launch-gate') });
-    assert.deepEqual(last(ctx), { code: 200, obj: { on: false, maxRuns: 7, minFreePct: 20, gapMs: 30000, items: [] } });
+    assert.deepEqual(last(ctx), { code: 200, obj: { on: false, maxRuns: 7, quotaPct: 90, minFreePct: 20, gapMs: 30000, items: [] } });
     await rowOf(l, 'GET', '/api/launch-gate').handler({ res: {}, url: new URL('http://127.0.0.1/api/launch-gate?check=1') });
-    assert.deepEqual(last(ctx), { code: 200, obj: { on: false, maxRuns: 7, minFreePct: 20, gapMs: 30000, gate: null, items: [] } });
+    assert.deepEqual(last(ctx), { code: 200, obj: { on: false, maxRuns: 7, quotaPct: 90, minFreePct: 20, gapMs: 30000, gate: null, items: [] } });
   } finally { ctx.done(); }
+});
+
+test('POST /api/launch-gate: quotaPct 50 to 100 is saved with maxRuns kept; a bad key saves nothing', async () => {
+  const ctx = fakeCtx();
+  try {
+    const l = launchRoutes(ctx);
+    const post = rowOf(l, 'POST', '/api/launch-gate');
+    const gateFile = path.join(ctx.dir, 'launch-gate.json');
+    await post.handler({ res: {}, b: { maxRuns: 7 } });
+    await post.handler({ res: {}, b: { quotaPct: 85 } });
+    assert.deepEqual(last(ctx), { code: 200, obj: { ok: true, maxRuns: 7, quotaPct: 85 } });
+    assert.deepEqual(JSON.parse(readFileSync(gateFile, 'utf8')), { maxRuns: 7, quotaPct: 85 });
+    for (const n of [49, 101, 90.5, null]) {
+      await post.handler({ res: {}, b: { quotaPct: n } });
+      assert.deepEqual(last(ctx), { code: 400, obj: { error: 'quotaPct must be 50 to 100' } }, String(n));
+    }
+    await post.handler({ res: {}, b: { maxRuns: 3, quotaPct: 49 } });
+    assert.deepEqual(last(ctx), { code: 400, obj: { error: 'quotaPct must be 50 to 100' } });
+    assert.deepEqual(JSON.parse(readFileSync(gateFile, 'utf8')), { maxRuns: 7, quotaPct: 85 }, 'one bad key saves nothing');
+    await post.handler({ res: {}, b: {} });
+    assert.deepEqual(last(ctx), { code: 400, obj: { error: 'maxRuns must be 1 to 50' } });
+    assert.equal(l.loadQuotaPct(), 85);
+  } finally { ctx.done(); }
+});
+
+test('gateNow: a weekly reading at the limit closes the gate with the quota reason, before the other checks', async () => {
+  const now = Date.now();
+  const resetsAt = now + 3 * 24 * 3600 * 1000;
+  let refreshed = 0;
+  const ctx = fakeCtx({
+    GAP_MS: 0,
+    usageNow: () => ({
+      usageClaudeRefresh: async () => { refreshed++; },
+      usageClaude: () => ({ windows: [{ name: 'seven_day', pct: 94, resetsAt, at: now }], apiAt: now }),
+      usageCodex: () => ({ windows: [] }),
+    }),
+  });
+  const before = process.env.DASH_LOAD_FILE;
+  try {
+    const loadFile = path.join(ctx.dir, 'load.json');
+    writeFileSync(loadFile, JSON.stringify({ load: 0.1, cores: 8, memFree: 80 }));
+    process.env.DASH_LOAD_FILE = loadFile;
+    const l = launchRoutes(ctx);
+    const g = await l.gateNow([]);
+    assert.equal(refreshed, 1, 'the gate reads the usage again first');
+    assert.equal(g.open, false);
+    assert.match(g.reason, /^weekly quota 94% - no new runs; switch subscription or wait until /);
+    assert.equal(g.quota.window, 'seven_day');
+    assert.equal(l.lastGate().quota.window, 'seven_day');
+    assert.equal(l.quotaHoldNow().pct, 94);
+  } finally {
+    if (before === undefined) delete process.env.DASH_LOAD_FILE; else process.env.DASH_LOAD_FILE = before;
+    ctx.done();
+  }
 });
 
 test('gateNow: the load check uses the test core budget of the pool (budget.json), else its default', async () => {
@@ -160,7 +219,7 @@ test('gateNow: the load check uses the test core budget of the pool (budget.json
 // ---------- GET /api/launch-gate: no gate check by default, ?check=1, and the slow log ----------
 
 const GATE_ENV = ['DASH_LOAD_FILE', 'DASH_GATE_SLOW_MS'];
-const GATE_KEYS = ['budget', 'cores', 'load', 'memFree', 'open', 'reason', 'running'];
+const GATE_KEYS = ['budget', 'cores', 'load', 'memFree', 'open', 'quota', 'reason', 'running'];
 const tick = () => new Promise((r) => setImmediate(r));
 /**
  * Runs `fn({ ctx, l, get, held, logs })` with the queue on, one project `demo`, a calm load file and the env values of
@@ -215,13 +274,13 @@ test('GET /api/launch-gate: with the queue on, the answer has no gate and starts
   await withGate({}, async ({ get, held }) => {
     const r = await get();
     assert.equal(r.code, 200);
-    assert.deepEqual(Object.keys(r.obj).sort(), ['gapMs', 'items', 'maxRuns', 'minFreePct', 'on']);
+    assert.deepEqual(Object.keys(r.obj).sort(), ['gapMs', 'items', 'maxRuns', 'minFreePct', 'on', 'quotaPct']);
     assert.equal(r.obj.on, true);
     assert.equal(held.calls, 0, 'no project listing');
   });
 });
 
-test('GET /api/launch-gate?check=1: a full gate check now, with only the seven gate keys', async () => {
+test('GET /api/launch-gate?check=1: a full gate check now, with only the eight gate keys', async () => {
   await withGate({}, async ({ get, held }) => {
     const r = await get(true);
     assert.equal(r.code, 200);
@@ -229,6 +288,23 @@ test('GET /api/launch-gate?check=1: a full gate check now, with only the seven g
     assert.equal(r.obj.gate.running, 0);
     assert.equal(r.obj.gate.open, true);
     assert.deepEqual(Object.keys(r.obj.gate).sort(), GATE_KEYS);
+  });
+});
+
+test('GET /api/launch-gate?check=1: a weekly reading at the limit gives the closed gate with its quota hold', async () => {
+  await withGate({}, async ({ ctx, get }) => {
+    const now = Date.now();
+    ctx.usageNow = () => ({
+      usageClaudeRefresh: async () => {},
+      usageClaude: () => ({ windows: [{ name: 'seven_day', pct: 94, resetsAt: now + 3 * 24 * 3600 * 1000, at: now }], apiAt: now }),
+      usageCodex: () => ({ windows: [] }),
+    });
+    const r = await get(true);
+    assert.equal(r.code, 200);
+    assert.equal(r.obj.gate.open, false);
+    assert.match(r.obj.gate.reason, /^weekly quota 94% - no new runs/);
+    assert.equal(r.obj.gate.quota.window, 'seven_day');
+    assert.equal(r.obj.gate.quota.pct, 94);
   });
 });
 

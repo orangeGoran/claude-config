@@ -211,12 +211,14 @@ export async function openSettings() {
   const savedRows = JSON.stringify(rows);
   // kept outside render(), which runs again on edits
   let gateMax = gi ? gi.maxRuns : null, gateSaved = gateMax;
+  let gateQuota = gi ? gi.quotaPct ?? null : null, gateQuotaSaved = gateQuota;
   let engines = ei ? { ...ei.engines } : null, enginesSaved = JSON.stringify(engines);
   // the test core budget: null on the form means the default (an empty field or ↺ default)
   let budgetVal = line ? line.saved : null, budgetSaved = budgetVal;
   // text that is not a number reads as an empty value (null), so it can equal the saved default: still an edit
   const budgetBadInput = () => { const tb = line && byId('testBudget'); return !!(tb && tb.validity.badInput); };
-  settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved || JSON.stringify(engines) !== enginesSaved ||
+  settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved ||
+    gateQuota !== gateQuotaSaved || JSON.stringify(engines) !== enginesSaved ||
     (!!line && budgetVal !== budgetSaved) || budgetBadInput();
   const render = () => {
     let h = '<div class="setup">';
@@ -225,7 +227,11 @@ export async function openSettings() {
     if (gi) h += '<div class="pcard"><div class="pcard-body">' +
       '<span class="flabel">Runs at the same time (all projects)</span>' +
       '<input type="number" id="gateMax" min="1" max="50" step="1" value="' + escA(String(gateMax)) + '" aria-label="runs at the same time, all projects">' +
-      '</div></div>';
+      '<span class="flabel">Hold at Claude or Codex usage (%)</span>' +
+      '<input type="number" id="gateQuota" min="50" max="100" step="1" value="' + escA(String(gateQuota ?? '')) + '" aria-label="Hold at Claude or Codex usage (%)">' +
+      // the hint is the card's foot (as the budget and engine cards): in the grid it would sit in the narrow label column
+      '</div><div class="pcard-foot">New runs wait while the Claude 5-hour or weekly usage is at or above this value. ' +
+      'Codex steps run on Claude while the Codex usage is at or above it.</div></div>';
     if (line) h += budgetCardHtml(line, budgetVal);
     if (ei) h += engineCardHtml({ ...ei, engines });
     h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
@@ -312,6 +318,8 @@ export async function openSettings() {
       el.addEventListener('click', () => openLauncherSetup(el.dataset.lset, openSettings)));
     const gm = byId('gateMax');
     if (gm) gm.addEventListener('input', () => { gateMax = gm.value === '' ? null : Number(gm.value); });
+    const gq = byId('gateQuota');
+    if (gq) gq.addEventListener('input', () => { gateQuota = gq.value === '' ? null : Number(gq.value); });
     const tb = byId('testBudget');
     if (tb) {
       tb.addEventListener('input', () => { budgetVal = tb.value === '' ? null : Number(tb.value); });
@@ -332,10 +340,15 @@ export async function openSettings() {
         if (!ok) return;
         budgetSaved = budgetVal;
       }
-      if (gi && gateMax !== gateSaved) {
-        const g = await post('/api/launch-gate', { maxRuns: gateMax });
+      if (gi && (gateMax !== gateSaved || gateQuota !== gateQuotaSaved)) {
+        // only the keys changed on this form: the server keeps the other key, so a value saved in another window stays
+        const gateBody = {};
+        if (gateMax !== gateSaved) gateBody.maxRuns = gateMax;
+        if (gateQuota !== gateQuotaSaved) gateBody.quotaPct = gateQuota;
+        const g = await post('/api/launch-gate', gateBody);
         if (!g.ok) { if (!g.output) alert('⚠️ ' + (g.error || 'The run limit was not saved.')); return; }
-        gateSaved = gateMax;
+        gateMax = gateSaved = g.maxRuns ?? gateMax;
+        gateQuota = gateQuotaSaved = g.quotaPct ?? gateQuota;
       }
       if (ei && JSON.stringify(engines) !== enginesSaved) {
         // only the steps changed on this form: the server merges, so a step saved in another window keeps its value

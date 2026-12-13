@@ -300,6 +300,33 @@ test('at 600 px or less the open-plan tabs get their own header row (the header 
   assert.ok(all.indexOf('#stabs { display:flex; gap:2px; flex:1 1 0;') > all.indexOf('header.mainhd #stabs { flex-basis:100%; }'));
 });
 
+test('at 600 px or less the header usage pills and quota chips wrap, so the header is never wider than the screen', () => {
+  const phone = block(read('../page/js/shell/base.css'), '@media (max-width:600px) {', '\n  }');
+  assert.match(phone, /\.mainhd \.hright \{ flex-shrink:1; flex-wrap:wrap; max-width:100%;/, 'the right group shrinks and wraps');
+  assert.match(phone, /\.mainhd \.hdusage \{ flex-wrap:wrap;/, 'the pills and chips wrap');
+  // two classes beat `.hdusage { display:inline-flex; gap:6px; }` of features/plans/plan-tree.css, which loads later
+  assert.ok(pageCss().includes('.hdusage { display:inline-flex; gap:6px; }'));
+});
+
+test('the header usage: a Claude hold chip before the pills, a Codex hold chip after the Codex pill, reasons escaped; no hold, no chip', async () => {
+  const src = block(read('../page/js/shell/top-menu.js'), 'const USAGE_LONG = ', '/** Wires the shared header') + '\nreturn usagePeek;';
+  const esc = (v) => String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  const paint = async (answer) => {
+    const el = { innerHTML: '' };
+    const ctx = { byId: (id) => (id === 'hdusage' ? el : null), escA: esc, ago: () => 'now' };
+    await new Function('ctx', 'fetch', src)(ctx, async () => ({ ok: true, json: async () => answer }))();
+    return el.innerHTML;
+  };
+  const w = { windows: [{ name: 'seven_day', pct: 94 }] };
+  const h = await paint({ claude: w, codex: w, hold: { reason: 'weekly quota 94% - <b>no</b> new runs' }, codexHold: { reason: 'Codex "weekly" quota' } });
+  const stop = h.indexOf('⏸ no new runs'), codexPill = h.indexOf('<path fill="currentColor"'), codexChip = h.indexOf('⏸ Codex steps on Claude');
+  assert.ok(stop >= 0 && codexPill > stop && codexChip > codexPill, 'order: Claude hold chip, pills, Codex hold chip');
+  assert.match(h, /^<span class="bad" title="weekly quota 94% - &lt;b&gt;no&lt;\/b&gt; new runs"/);
+  assert.match(h, /<span class="warn" title="Codex &quot;weekly&quot; quota" aria-label="Codex &quot;weekly&quot; quota">⏸ Codex steps on Claude<\/span>$/);
+  const none = await paint({ claude: w, codex: w, hold: null, codexHold: null });
+  assert.doesNotMatch(none, /⏸/);
+});
+
 test('the module rules: the narrow row rule, the shared leave, and no save on a narrow window', () => {
   const side = block(MOD, "byId('side').addEventListener('click'", '});');
   assert.match(side, /e\.target\.closest\('\.item\[data-key\]'\)/);

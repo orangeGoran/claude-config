@@ -14,7 +14,8 @@ const fakeCtx = () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'routes-usage-'));
   dirs.push(dir);
   const calls = [];
-  return { HOME: dir, CENTRAL: path.join(dir, 'central'), calls, json: (...args) => calls.push(args) };
+  return { HOME: dir, CENTRAL: path.join(dir, 'central'), calls, json: (...args) => calls.push(args),
+    launchNow: () => ({ quotaHoldNow: () => null }) };
 };
 
 test('USAGE_NEEDS matches the context destructured by the module', () => {
@@ -61,9 +62,79 @@ test('usage reads Codex limits from a session file', () => {
 
 test('missing usage files give empty data and the route returns it', async () => {
   const ctx = fakeCtx(), usage = usageRoutes(ctx);
-  const expected = { claude: { windows: [] }, codex: { windows: [] } };
+  const expected = { claude: { windows: [], apiAt: null }, codex: { windows: [] }, hold: null, codexHold: null };
   assert.deepEqual(usage.usageState(), expected);
   await usage.usageClaudeRefresh();
   await usage.routes[0].handler({ res: 'response' });
   assert.deepEqual(ctx.calls, [['response', 200, expected]]);
+});
+
+test('usageState gives the holds of the launch feature, or null when the feature is missing', () => {
+  const h = { engine: 'claude', window: 'seven_day', pct: 94 }, c = { engine: 'codex', window: 'five_hour', pct: 95 };
+  const ctx = { ...fakeCtx(), launchNow: () => ({ quotaHoldNow: () => h, codexHoldNow: () => c }) };
+  const s = usageRoutes(ctx).usageState();
+  assert.deepEqual(s.hold, h);
+  assert.deepEqual(s.codexHold, c);
+  const none = usageRoutes({ ...fakeCtx(), launchNow: () => undefined }).usageState();
+  assert.equal(none.hold, null);
+  assert.equal(none.codexHold, null);
+});
+
+// A local fake of the usage API: each test sets the answer it gives.
+const withApi = async (answer, fn) => {
+  const http = await import('node:http');
+  const server = http.createServer((req, res) => { res.writeHead(answer.status); res.end(JSON.stringify(answer.body)); });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  const oldUrl = process.env.DASH_USAGE_URL, oldMs = process.env.DASH_USAGE_API_MS;
+  process.env.DASH_USAGE_URL = `http://127.0.0.1:${server.address().port}/usage`;
+  process.env.DASH_USAGE_API_MS = '0';
+  try {
+    const ctx = fakeCtx();
+    mkdirSync(path.join(ctx.HOME, '.claude'), { recursive: true });
+    writeFileSync(path.join(ctx.HOME, '.claude', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'sk-test-0000' } }));
+    mkdirSync(ctx.CENTRAL, { recursive: true });
+    const file = path.join(ctx.CENTRAL, 'usage-claude.json');
+    const future = Date.now() + 3600 * 1000, old = Date.now() - 60000;
+    writeFileSync(file, JSON.stringify({ windows: {
+      five_hour: { pct: 97, resetsAt: future, at: old }, seven_day: { pct: 40, resetsAt: future, at: old },
+    }, apiAt: 1000 }));
+    const usage = usageRoutes(ctx);
+    await fn({ usage, file, read: () => JSON.parse(readFileSync(file, 'utf8')) });
+  } finally {
+    if (oldUrl == null) delete process.env.DASH_USAGE_URL; else process.env.DASH_USAGE_URL = oldUrl;
+    if (oldMs == null) delete process.env.DASH_USAGE_API_MS; else process.env.DASH_USAGE_API_MS = oldMs;
+    await new Promise((ok) => server.close(ok));
+  }
+};
+
+test('usage API: a partial OK answer replaces both windows and writes apiAt', async () => {
+  await withApi({ status: 200, body: { seven_day: { utilization: 10 } } }, async ({ usage, read }) => {
+    await usage.usageClaudeRefresh();
+    const saved = read();
+    assert.deepEqual(Object.keys(saved.windows), ['seven_day']);
+    assert.equal(saved.windows.seven_day.pct, 10);
+    assert.equal(typeof saved.apiAt, 'number');
+    assert.ok(saved.apiAt > 1000);
+    assert.equal(usage.usageClaude().apiAt, saved.apiAt);
+  });
+});
+
+test('usage API: an OK answer with no window and a failed answer change nothing', async () => {
+  for (const answer of [{ status: 200, body: {} }, { status: 500, body: { error: 'x' } }]) {
+    await withApi(answer, async ({ usage, file }) => {
+      const before = readFileSync(file, 'utf8');
+      await usage.usageClaudeRefresh();
+      assert.equal(readFileSync(file, 'utf8'), before);
+    });
+  }
+});
+
+test('usage: a chat reading merges one window and keeps apiAt', async () => {
+  await withApi({ status: 500, body: {} }, async ({ usage, read }) => {
+    usage.usageClaudeSave({ rateLimitType: 'five_hour', utilization: 0.5, resetsAt: 0 });
+    const saved = read();
+    assert.equal(saved.windows.five_hour.pct, 50);
+    assert.equal(saved.windows.seven_day.pct, 40);
+    assert.equal(saved.apiAt, 1000);
+  });
 });

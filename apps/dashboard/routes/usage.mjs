@@ -4,33 +4,42 @@ import path from 'node:path';
 import os from 'node:os';
 
 /** The server context keys used by the usage module. */
-export const USAGE_NEEDS = ['HOME', 'CENTRAL', 'json'];
+export const USAGE_NEEDS = ['HOME', 'CENTRAL', 'json', 'launchNow'];
 
 /** Makes the usage route and chat usage recorder from the server context. */
 export function usageRoutes(ctx) {
-  const { HOME, CENTRAL, json } = ctx;
+  const { HOME, CENTRAL, json, launchNow } = ctx;
   // ---- plan usage (Claude and Codex) ----
   // How much of each plan limit is used. Claude has no file for it: every claude request
   // streams a rate_limit_event, so the chats' newest one is kept in USAGE_FILE (a restart
   // keeps it). Codex writes its limits into each session file under ~/.codex/sessions.
   // A window: { name: 'five_hour' | 'seven_day' | …, pct: 0–100, resetsAt: ms }.
+  // The file also keeps apiAt (ms): the time of the last OK usage API read, which replaces
+  // both windows; a chat reading merges only its own window and keeps apiAt.
   const USAGE_FILE = path.join(CENTRAL, 'usage-claude.json');
-  const usageClaudeSave = (info) => {
+  const usageClaudeSave = (info, { replace } = {}) => {
     const wins = info?.unifiedWindows || (info?.rateLimitType && { [info.rateLimitType]: info });
     if (!wins) return;
-    let old = {};
-    try { old = JSON.parse(readFileSync(USAGE_FILE, 'utf8')).windows || {}; } catch {}
+    let saved = {};
+    try { saved = JSON.parse(readFileSync(USAGE_FILE, 'utf8')) || {}; } catch {}
+    const old = { ...(saved.windows || {}) };
+    // an API answer replaces both windows: a window it does not carry is removed (an old account's value)
+    if (replace) { delete old.five_hour; delete old.seven_day; }
     const at = Date.now();
     for (const [name, w] of Object.entries(wins))
       if (typeof w?.utilization === 'number') old[name] = { pct: Math.round(w.utilization * 100), resetsAt: (w.resetsAt || 0) * 1000, at };
-    try { mkdirSync(CENTRAL, { recursive: true }); writeFileSync(USAGE_FILE, JSON.stringify({ windows: old })); } catch {}
+    const apiAt = replace ? at : saved.apiAt;
+    const out = typeof apiAt === 'number' ? { windows: old, apiAt } : { windows: old };
+    try { mkdirSync(CENTRAL, { recursive: true }); writeFileSync(USAGE_FILE, JSON.stringify(out)); } catch {}
   };
   const usageWindows = (wins) => Object.entries(wins).map(([name, w]) => ({ name, ...w,
     // past its reset the number is old: the window starts again from 0
     ...(w.resetsAt && w.resetsAt < Date.now() ? { pct: 0, reset: true } : {}) }));
   const usageClaude = () => {
-    try { return { windows: usageWindows(JSON.parse(readFileSync(USAGE_FILE, 'utf8')).windows || {}) }; }
-    catch { return { windows: [] }; }
+    try {
+      const j = JSON.parse(readFileSync(USAGE_FILE, 'utf8'));
+      return { windows: usageWindows(j.windows || {}), apiAt: typeof j.apiAt === 'number' ? j.apiAt : null };
+    } catch { return { windows: [], apiAt: null }; }
   };
   // the newest session files first: sessions/YYYY/MM/DD/*.jsonl, newest days first
   const codexSessionFiles = (max) => {
@@ -108,14 +117,20 @@ export function usageRoutes(ctx) {
         if (typeof w?.utilization === 'number')
           wins[name] = { utilization: w.utilization / 100, resetsAt: w.resets_at ? Date.parse(w.resets_at) / 1000 : 0 };
       }
-      if (Object.keys(wins).length) usageClaudeSave({ unifiedWindows: wins });
+      // an OK answer with neither window changes nothing
+      if (Object.keys(wins).length) usageClaudeSave({ unifiedWindows: wins }, { replace: true });
     })().catch(() => {}).finally(() => { usageApiRun = null; });
     return usageApiRun;
   };
-  const usageState = () => ({ claude: usageClaude(), codex: usageCodex() });
+  // hold / codexHold: the quota holds of the launch feature (null when the feature is missing)
+  const usageState = () => ({
+    claude: usageClaude(), codex: usageCodex(),
+    hold: launchNow()?.quotaHoldNow?.() ?? null,
+    codexHold: launchNow()?.codexHoldNow?.() ?? null,
+  });
 
   const routes = [
     { method: '*', path: '/api/usage', handler: async ({ res }) => { await usageClaudeRefresh(); return json(res, 200, usageState()); } },
   ];
-  return { routes, usageClaudeSave, usageClaudeRefresh, usageState, usageCodex };
+  return { routes, usageClaudeSave, usageClaudeRefresh, usageState, usageCodex, usageClaude };
 }
