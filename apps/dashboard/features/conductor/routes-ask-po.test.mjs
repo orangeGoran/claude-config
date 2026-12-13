@@ -226,3 +226,92 @@ test('conductorAskPo: two calls for the same plan at once: one posts, the other 
   assert.equal((await a).body.ok, true);
   assert.equal(calls.filter((x) => x[1] === 'create').length, 2);
 });
+
+const RUN_PLAN = '# Plan\n\n- **Tickets**: #31\n\n## Decisions taken for the owner\n\n- D1 one\n\n## Goal\n\nDo it.\n';
+const ANSWER_URL = 'https://github.com/example/acme-web/issues/41#issuecomment-1';
+/**
+ * A project whose plan s1 has a run that stopped with NEEDS DECISION and the PO question Q1 (plan 4c-3), a worktree
+ * plan, an answered s1-run-q1 in the question cache, and a fake resumeRun() that calls `before` as the real one does.
+ * `opts.resumeRun(before)` replaces the fake; `opts.mergeWait` is the saved merge hold reason.
+ */
+const runCtx = (opts = {}) => {
+  const p = projCtx({ ...opts, text: RUN_PLAN });
+  const { ctx, proj } = p;
+  proj.autoRunsDir = path.join(proj.root, 'auto-runs');
+  mkdirSync(proj.autoRunsDir, { recursive: true });
+  writeFileSync(path.join(proj.autoRunsDir, 's1.md'), '# Run\n\n## Status: NEEDS DECISION — 1 questions\n\n## Questions for the PO\n\n- ' + Q1 + '\n');
+  const wtPlan = path.join(proj.root, 'wt', 's1', '.plans', 's1.md');
+  mkdirSync(path.dirname(wtPlan), { recursive: true });
+  writeFileSync(wtPlan, RUN_PLAN);
+  const meta = {}, resumes = [];
+  const fakeResume = async (_proj, slug, _mode, before) => { const stop = before(); if (stop) return { busy: 'stop', output: stop }; resumes.push(slug); return { ok: true }; };
+  Object.assign(ctx, {
+    conductorNow: () => ({ ownsConductors: () => true, NOT_OWNER: 'not the owner', sprintBaseHold: () => null }),
+    worktreeOf: (_p, slug) => path.join(proj.root, 'wt', slug),
+    chats: new Map(), parkedWorking: () => false,
+    loadMeta: () => meta,
+    launchNow: () => ({ quotaHoldNow: () => null, RESUME_BUSY: { resume: 'a resume of this plan runs now', live: 'the run is live' },
+      resumeRun: opts.resumeRun ? (pr, s, m, b) => opts.resumeRun(b, () => fakeResume(pr, s, m, b)) : fakeResume }),
+    sprintsNow: () => ({ mergeWait: (project, slug) => (project === 'acme' && slug === 's1' ? opts.mergeWait ?? null : null) }),
+    questionsFor: () => ({ items: [{ id: 's1-run-q1', state: 'answered', answer: { choice: 'A', url: ANSWER_URL } }] }),
+    ledgerNow: () => ({ loadQuestionSettings: () => ({ trustedLogins: [] }) }),
+    PR_UPDATE_BUSY: { ok: false, output: 'a PR update runs now' },
+  });
+  return { ...p, meta, resumes, wtPlan, wtText: () => readFileSync(wtPlan, 'utf8') };
+};
+
+test('conductorResume: the control writes the answer line and resumes once', async () => {
+  const { ctx, resumes, wtText } = runCtx();
+  assert.deepEqual(await askPoRoutes(ctx).conductorResume({ project: 'acme', slug: 's1' }), { code: 200, body: { ok: true, slug: 's1', written: 1 } });
+  assert.deepEqual(resumes, ['s1']);
+  assert.ok(wtText().includes('- **PO (' + ANSWER_URL + '):** s1-run-q1 (Q1: Which columns go into the export): A — date, number, amount. Decided by the owner.'), wtText());
+});
+
+test('conductorResume: a saved merge wait refuses with its reason; nothing is written or started (B5)', async () => {
+  const why = 'waits for the merge of origin/main into sprint/demo';
+  const { ctx, resumes, wtText } = runCtx({ mergeWait: why });
+  assert.deepEqual(await askPoRoutes(ctx).conductorResume({ project: 'acme', slug: 's1' }), { code: 409, body: { error: why } });
+  assert.deepEqual(resumes, []);
+  assert.equal(wtText(), RUN_PLAN);
+});
+
+test('conductorResume: the owner presses Hold while resumeRun() waits: before() stops it with held by you, no write, no launch (B4)', async () => {
+  let meta;
+  const r = runCtx({ resumeRun: async (before, real) => { meta.s1 = { hold: true }; return real(); } });
+  meta = r.meta;
+  assert.deepEqual(await askPoRoutes(r.ctx).conductorResume({ project: 'acme', slug: 's1' }), { code: 200, body: { ok: false, output: 'held by you' } });
+  assert.deepEqual(r.resumes, []);
+  assert.equal(r.wtText(), RUN_PLAN);
+});
+
+test('conductorAskPo: a run sub-issue that is there already is exists, not created again (B19)', async () => {
+  const row = { number: 45, body: '<!-- po-q id=s1-run-q1 plan=s1 kind=blocking -->', association: 'MEMBER', url: 'https://github.com/example/acme-web/issues/45' };
+  const { ctx, calls } = runCtx({ subs: () => ({ ok: true, rows: [row] }) });
+  const r = await askPoRoutes(ctx).conductorAskPo({ project: 'acme', slug: 's1' });
+  assert.deepEqual(r, { code: 200, body: { ok: true, ticket: 'example/acme-web#31', posted: [], exists: [{ n: 1, id: 's1-run-q1', url: 'https://github.com/example/acme-web/issues/45' }], open: 1, ownerQuestions: 0 } });
+  assert.equal(calls.filter((a) => a[1] === 'create').length, 0);
+});
+
+test('ask-po and resume of one plan share one busy set (B21)', async () => {
+  const BUSY = { code: 200, body: { ok: false, output: 'an ask-po call of s1 runs now: try again' } };
+  // ask-po waits in its sub-issue read: a resume of the same plan is busy, and starts nothing
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  const a = runCtx({ subs: async () => { await gate; return { ok: true, rows: [] }; } });
+  const api = askPoRoutes(a.ctx);
+  const ask = api.conductorAskPo({ project: 'acme', slug: 's1' });
+  assert.deepEqual(await api.conductorResume({ project: 'acme', slug: 's1' }), BUSY);
+  assert.deepEqual(a.resumes, []);
+  release();
+  assert.equal((await ask).body.ok, true);
+  // a resume waits in resumeRun(): an ask-po call of the same plan is busy, and creates nothing
+  let release2;
+  const gate2 = new Promise((res) => { release2 = res; });
+  const b = runCtx({ resumeRun: async (before, real) => { await gate2; return real(); } });
+  const api2 = askPoRoutes(b.ctx);
+  const res = api2.conductorResume({ project: 'acme', slug: 's1' });
+  assert.deepEqual(await api2.conductorAskPo({ project: 'acme', slug: 's1' }), BUSY);
+  assert.equal(b.calls.filter((x) => x[1] === 'create').length, 0);
+  release2();
+  assert.deepEqual(await res, { code: 200, body: { ok: true, slug: 's1', written: 1 } });
+});
