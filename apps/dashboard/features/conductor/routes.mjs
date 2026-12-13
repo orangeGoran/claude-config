@@ -587,7 +587,7 @@ const goList = async (proj) => {
       : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
       : parseWaitsFor(text) ? 'has Waits for lines'
         : ownerQuestions(text).length ? 'has questions for the owner'
-          : sprintHold(proj.group, text, proj.name) || (await goContentHold(proj, file, r, { cached: true }));
+          : sprintHold(proj.group, text, proj.name) || sprints.mergeWait(proj.name, slug) || (await goContentHold(proj, file, r, { cached: true }));
     out.push({ project: proj.name, slug, at: r.at || null, decisions: Array.isArray(r.decisions) ? r.decisions.map(String) : [], held });
   }
   return out;

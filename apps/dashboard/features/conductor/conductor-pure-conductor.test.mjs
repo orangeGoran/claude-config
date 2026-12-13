@@ -133,8 +133,11 @@ test('introText: names the group, the projects and the commands', () => {
     'Write to the owner only for a merge', 'Decide a simple question with low consequences yourself', 'go all', '[conductor]', '[you]',
     'only push is dash push', '(after', 'note acme "go', 'READY', '/skill-auto-validate-plan', 'needs /merge-parent', 'pr-merged event',
     // the long sprint plan: the kind, the sprint branches and the Base line of a long sprint plan
-    '--kind short|long', 'sprint-branch acme <name>', '- **Base**: sprint/<name>', 'dash sprint-branch for the branches of a long sprint',
+    '--kind short|long', 'sprint-branch acme <name>', '- **Base**: sprint/<name>',
     'At a sprint confirmed event of a long sprint, run sprint-branch first',
+    // the sprint branch merge plan: the command, the conflict rule and the push rule
+    'sprint-merge acme <name>', '/merge-parent <base>', 'run sprint-merge again', 'A plan that waits for the merge needs nothing from you',
+    'plus dash sprint-branch and dash sprint-merge for the branches of a long sprint',
     // the ordered merge-back of a long sprint: the command, the rule and the owner still merges
     'merge-back acme <name>', 'When a sprint ended event says long sprint, run merge-back',
     'run it again at each PR merged event from sprint/<name>', 'the owner merges it', 'After a try again line',
@@ -153,9 +156,9 @@ test('introText: names the group, the projects and the commands', () => {
   // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300;
   // a parent plan push rule adds at most 200 (#75); the Next for you: rule adds at most 300; the tickets of run
   // events and the sprint-add rule for them add at most 200; the long sprint kind, sprint-branch and the Base line rule
-  // add at most 900 (.plans/20261212-011209-long-sprint-branches.md); the merge-back command and its Sprints rule
-  // add at most 800 (.plans/20261212-013252-ordered-merge-back.md)
-  assert.ok(big.length < 12200, String(big.length));
+  // add at most 900 (.plans/20261212-011209-long-sprint-branches.md); sprint-merge and its conflict rule add at most 600 (.plans/20261212-013038-sprint-branch-merge.md);
+  // the merge-back command and its Sprints rule add at most 800 (.plans/20261212-013252-ordered-merge-back.md)
+  assert.ok(big.length < 12800, String(big.length));
 });
 
 test('introText: a parent plan is pushed with no validation log and never launched (#75)', () => {
@@ -219,6 +222,10 @@ test('eventLine: the sprint events', () => {
     [{ type: 'sprint-ticket', ref: '#73', position: 2 }, '14:00 group:acme sprint lang-demo: ticket #73 added at 2'],
     [{ type: 'sprint-checkpoint', checkpoint: 'by 2026-12-01 14:00: #41', id: '2026-12-01 14:00 #41' }, '14:00 group:acme sprint lang-demo: checkpoint by 2026-12-01 14:00: #41 reached'],
     [{ type: 'sprint-checkpoint-missed', checkpoint: 'by 2026-12-01 14:00: #41' }, '14:00 group:acme sprint lang-demo: checkpoint by 2026-12-01 14:00: #41 missed'],
+    [{ type: 'sprint-merge-conflict', repo: 'acme-web', base: 'main', files: ['src/i18n.ts', 'README.md'], worktree: '~/wt/acme-web/sprint-lang-demo' },
+      '14:00 group:acme sprint lang-demo: the merge of origin/main into sprint/lang-demo has a conflict in acme-web: src/i18n.ts, README.md (worktree ~/wt/acme-web/sprint-lang-demo)'],
+    [{ type: 'sprint-merge-stopped', repo: 'acme-api', base: 'main', reason: 'origin/sprint/lang-demo is missing: run dash sprint-branch' },
+      '14:00 group:acme sprint lang-demo: the merge of origin/main into sprint/lang-demo stopped in acme-api: origin/sprint/lang-demo is missing: run dash sprint-branch'],
   ];
   for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, e.type);
 });

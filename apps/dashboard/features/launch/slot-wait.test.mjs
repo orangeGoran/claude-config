@@ -131,6 +131,18 @@ test('slotReason: Waits for met — the Sprint and Base problem of a long sprint
   assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintBaseHold: null })), 'starts at the next watcher check');
 });
 
+test('slotReason: the merge wait of a long sprint plan — after go.held, before the start order and the paused sprint', () => {
+  // the watcher does not start a plan whose file is not on origin/sprint/<x> yet (sprint-merge.mjs fileWait(), 3d-3a)
+  const why = 'waits for the merge of origin/main into sprint/demo';
+  const go = (held) => ({ at: HOLD, held });
+  assert.equal(slotReason(row({ go: go('parked'), sprintMergeWait: why })), 'parked');
+  assert.equal(slotReason(row({ go: go(null), sprintMergeWait: why, startAfter: 'hold-web/first-plan', slotWhy: GATE })), why);
+  assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintMergeWait: why, sprintPaused: true, chatting: true, slotWhy: GATE })), why);
+  assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintMergeWait: why, sprintBaseHold: 'base problem' })), 'base problem');
+  assert.equal(slotReason(row({ waits: met, sprintMergeWait: why, hold: HOLD })), '⏸ held by you');
+  assert.equal(slotReason(row({ go: go(null), sprintMergeWait: why, hold: HOLD })), '⏸ held by you');
+});
+
 test('slotLabel: the way the plan waits, then its reason', () => {
   assert.equal(slotLabel(row({ launch: queued({ position: 2 }), slotWhy: GATE })), '🚦 in line #2 — last check: ' + GATE);
   assert.equal(slotLabel(row({ launch: queued({ position: null }) })), '🚦 in line #? — starts at the next check');

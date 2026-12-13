@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  The dashboard now keeps the branch of a long sprint up to date. Once a day it merges the base branch into sprint/<name> in each repo of the group, with the fixed merge script and no AI, in its own sprint worktree. A clean merge is pushed. A conflict is aborted and the group gets one event and one notification; the merge also stops, and tells the group, when the worktree has changes or unpushed commits. A plan of a long sprint whose file is not on the sprint branch yet waits for the merge and starts it at once. The conductor can start the merge with dash sprint-merge.
+internal: |
+  New features/sprints/sprint-merge.mjs (sprintMerge(): mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf; childRunner() with a process-group kill on a 10-minute timeout). It runs skills/merge-parent/merge-parent.mjs <base> in <worktrees>/sprint-<name>, reads the last RESULT line, aborts an open merge, and saves groups/<group>/sprint-merge.json (day, result, at, baseTip, files, reason, noted, planTry) under a per-group write chain and a worktree lock file. New pure helpers mergeDue(), mergeNoted(), mergeEvents() in sprints.mjs; planBaseValues() is exported. New POST /api/sprint/merge (`dash sprint-merge <group> <name>`), owner dashboard only. New events sprint-merge-conflict and sprint-merge-stopped (conductor eventLine and intro rules). New hold reason `waits for the merge of origin/<base> into sprint/<x>` (and the `differs` reason) in the watcher go check and Waits-for start (mergeCheck), the go list, the plan row (`sprintMergeWait`) and slotReason(). FAKE_GH answers "no pull requests found" with its no-pr flag.
+customer:
+  en: The branch of a long sprint now stays up to date. Once a day the dashboard merges the base branch into it, and tells you about a merge conflict. A sprint plan waits for that merge before it starts.

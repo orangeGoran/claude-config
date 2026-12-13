@@ -227,6 +227,8 @@ const listPlans = async (proj) => {
         sprintPaused: pausedSprints.has(parseSprintLine(content)),
         // the plan's Sprint and Base lines do not agree with a long sprint: dash push, dash launch and the watcher hold it
         sprintBaseHold: proj.group && sprintList ? conductor.sprintBaseHold(proj.group, content, sprintList) : null,
+        // the plan file is not on origin/sprint/<x> yet: the watcher waits for the merge of the base branch (sprint-merge.mjs, D9)
+        sprintMergeWait: proj.group ? sprints.mergeWait(proj.name, slug) : null,
         // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
         slotWhy: live || !launch.lastGate() || Date.now() - launch.lastGate().at > GATE_FRESH_MS ? null : gateText(launch.lastGate()),
         tags: meta[slug]?.tags || [],

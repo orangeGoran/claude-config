@@ -29,8 +29,9 @@ export function slotWaiting(p) {
  * Gives the reason why a waiting plan has not started.
  * A held plan: "⏸ held by you". A plan in line: its start order, its busy chat, the last gate check
  * ("last check: <slotWhy>"), its `launch.reason`, else "starts at the next check".
- * A go plan: its `go.held`, its start order, its busy chat, the last gate check, else "starts at the next watcher check".
- * A plan with met `Waits for:` lines: its Sprint and Base problem (`sprintBaseHold`), its paused sprint
+ * A go plan: its `go.held`, its merge wait (`sprintMergeWait`), its start order, its busy chat, the last gate check,
+ * else "starts at the next watcher check".
+ * A plan with met `Waits for:` lines: its Sprint and Base problem (`sprintBaseHold`), its merge wait, its paused sprint
  * ("sprint <name> is paused"), its busy chat, the last gate check,
  * else "starts at the next watcher check".
  */
@@ -40,9 +41,11 @@ export function slotReason(p) {
     // the chat fields of the row (chatting, chatWaits) are the same facts that the line reads for its 'wait'
     return orderWhy(p) || (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || p.launch.reason || 'starts at the next check';
   }
-  if (goWaits(p)) return (p.go && p.go.held) || orderWhy(p) || (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';
+  if (goWaits(p)) return (p.go && p.go.held) || p.sprintMergeWait || orderWhy(p) || (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';
   // the watcher does not start a plan whose Sprint and Base lines do not agree with a long sprint (D4)
   if (p.sprintBaseHold) return p.sprintBaseHold;
+  // the watcher does not start a plan whose file is not on its sprint branch yet: the merge comes first (3d-3a, D9)
+  if (p.sprintMergeWait) return p.sprintMergeWait;
   // the watcher does not start a plan of a paused sprint by its Waits for lines (docs/plans-dashboard.md, "Sprints")
   if (p.sprintPaused) return 'sprint ' + p.sprint + ' is paused';
   return (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';

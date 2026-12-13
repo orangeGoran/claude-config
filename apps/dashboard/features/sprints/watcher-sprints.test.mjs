@@ -196,3 +196,199 @@ test('sprints: sprint-branch refuses a short sprint and a proposed long sprint w
     assert.match(d.stderr, /dash: 409 sprint quick is short/);
   } finally { unregister(['sbs']); }
 });
+
+// ---------- long sprints: the merge of the base branch into sprint/<name> (conductor 3d-3a, D2 to D9) ----------
+
+/** The events of the group chat of `group` on the test server. */
+const groupEvents = async (group) => (await (await fetch(`http://127.0.0.1:${port}/api/events?group=${group}&limit=1000`)).json()).events;
+/** The path of the merge state of `group`. */
+const mergeFile = (group) => path.join(home, '.claude', 'pipeline-dashboard', 'groups', group, 'sprint-merge.json');
+/** The saved merge entry of repo `name` in sprint demo of `group`, or null. */
+const mergeEntry = (group, name) => { try { return JSON.parse(readFileSync(mergeFile(group), 'utf8')).demo[name] || null; } catch { return null; } };
+/** The notification lines that hold `text`. */
+const noteLines = (text) => (existsSync(notifyLog) ? readFileSync(notifyLog, 'utf8').split('\n').filter((l) => l.includes(text)) : []);
+/** The local date of today as YYYY-MM-DD. */
+const today = () => sprintTime(new Date()).slice(0, 10);
+/**
+ * A pushRepo() of group `group` with sprint/demo made on origin from main, the FAKE_GH flag "no PR" for the sprint
+ * worktree, its path `wt`, and sprintCommit(file, text): a commit on origin/sprint/demo itself, from a clone of that branch.
+ */
+const sprintWorld = (name, group) => {
+  const r = pushRepo(name, group, {});
+  git(r.root, 'push', '-q', 'origin', 'main:refs/heads/sprint/demo');
+  mkdirSync(path.join(ghDir, 'sprint-demo'), { recursive: true });
+  writeFileSync(path.join(ghDir, 'sprint-demo', 'no-pr'), '');
+  r.wt = path.join(tmp, 'worktrees', name, 'sprint-demo');
+  r.sprintHead = () => git(r.origin, 'rev-parse', 'sprint/demo');
+  let n = 0;
+  r.sprintCommit = (file, text) => {
+    const c = path.join(tmp, name + '-sprint-' + ++n);
+    git(tmp, 'clone', '-q', '-b', 'sprint/demo', r.origin, c);
+    writeFileSync(path.join(c, file), text);
+    git(c, 'add', '--', file); git(c, 'commit', '-qm', 'sprint ' + n); git(c, 'push', '-q', 'origin', 'sprint/demo');
+    return git(c, 'rev-parse', 'HEAD');
+  };
+  return r;
+};
+/** Waits for the first merge result of repo `name` (the daily merge of the first tick after the sprint file). */
+const firstMerge = (group, name) => settle(() => { const e = mergeEntry(group, name); return e && e.result && e; }, 'the first merge of ' + name);
+/** Waits, with no tick, for a merge result of repo `name` with another `at` than `oldAt` (a merge that dash started). */
+const nextMerge = (group, name, oldAt) => until(() => { const e = mergeEntry(group, name); return e && e.at && e.at !== oldAt && e; }, 'the next merge of ' + name);
+
+test('sprints: the daily merge merges origin/main into sprint/demo once a day and leaves the worktree clean', async () => {
+  const r = sprintWorld('smd', 'smdg');
+  const mainSha = r.otherCommit('new.txt', 'new\n');
+  try {
+    writeSprint('smdg', 'demo', { kind: 'long' });
+    const e = await firstMerge('smdg', 'smd');
+    assert.equal(e.result, 'pushed');
+    assert.equal(e.day, today());
+    // throws when origin/sprint/demo does not have the new main commit
+    git(r.origin, 'merge-base', '--is-ancestor', mainSha, 'sprint/demo');
+    assert.ok(existsSync(r.wt), 'the sprint worktree exists');
+    assert.equal(git(r.wt, 'status', '--porcelain', '--untracked-files=no'), '');
+    assert.equal(git(r.wt, 'branch', '--show-current'), 'sprint/demo');
+    assert.deepEqual((await groupEvents('smdg')).filter((x) => x.type.startsWith('sprint-merge')), []);
+    // a second tick on the same day starts no merge
+    const sha = r.sprintHead();
+    await ticks(2);
+    await quiet();
+    assert.equal(r.sprintHead(), sha);
+    assert.equal(mergeEntry('smdg', 'smd').at, e.at);
+    // dash sprint-merge prints the last pushed result with its local time
+    const shown = dashRun('sprint-merge', 'smdg', 'demo');
+    assert.equal(shown.code, 0, shown.stderr);
+    assert.match(shown.stdout, /^smd: last pushed at \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/m);
+    await nextMerge('smdg', 'smd', e.at);
+  } finally { unregister(['smd']); }
+});
+
+test('sprints: dash sprint-merge with a conflict aborts it, tells the group once, and a new conflict after a fix tells it again', async () => {
+  const r = sprintWorld('smc', 'smcg');
+  try {
+    writeSprint('smcg', 'demo', { kind: 'long' });
+    const first = await firstMerge('smcg', 'smc');
+    assert.equal(first.result, 'up-to-date');
+    // the same file changed on both branches
+    r.sprintCommit('conflict.txt', 'sprint\n');
+    r.otherCommit('conflict.txt', 'main\n');
+    const sprintSha = r.sprintHead();
+    const d = dashRun('sprint-merge', 'smcg', 'demo');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.stdout.split('\n')[0], 'started: smc');
+    const e = await nextMerge('smcg', 'smc', first.at);
+    assert.equal(e.result, 'conflicts');
+    assert.deepEqual(e.files, ['conflict.txt']);
+    const conflicts = async () => (await groupEvents('smcg')).filter((x) => x.type === 'sprint-merge-conflict');
+    const ev = await until(async () => { const l = await conflicts(); return l.length && l; }, 'the conflict event');
+    assert.equal(ev.length, 1);
+    assert.deepEqual([ev[0].sprint, ev[0].repo, ev[0].base, ev[0].files], ['demo', 'smc', 'main', ['conflict.txt']]);
+    assert.ok(ev[0].worktree.endsWith('sprint-demo'), ev[0].worktree);
+    // the notifier is a child process that writes its log after the event is saved
+    await until(() => noteLines('Merge conflict in conflict.txt.').length === 1, 'the conflict notification');
+    assert.equal(shaOf(r.wt, 'MERGE_HEAD'), '', 'the merge is aborted');
+    assert.equal(git(r.wt, 'status', '--porcelain', '--untracked-files=no'), '');
+    assert.equal(r.sprintHead(), sprintSha, 'origin/sprint/demo did not move');
+    // again: the same conflict, no new event
+    dashRun('sprint-merge', 'smcg', 'demo');
+    const again = await nextMerge('smcg', 'smc', e.at);
+    assert.equal(again.result, 'conflicts');
+    await quiet();
+    assert.equal((await conflicts()).length, 1);
+    assert.equal(noteLines('Merge conflict in conflict.txt.').length, 1);
+    const shown = dashRun('sprint-merge', 'smcg', 'demo');
+    assert.match(shown.stdout, /^smc: last conflict in conflict\.txt$/m);
+    await nextMerge('smcg', 'smc', again.at);
+    // the owner fixes the conflict by hand in the worktree and pushes; then a new conflicting commit on main
+    try { git(r.wt, 'merge', 'origin/main'); } catch {}
+    writeFileSync(path.join(r.wt, 'conflict.txt'), 'fixed\n');
+    git(r.wt, 'add', 'conflict.txt'); git(r.wt, 'commit', '-qm', 'fix'); git(r.wt, 'push', '-q', 'origin', 'sprint/demo');
+    r.otherCommit('conflict.txt', 'main 2\n');
+    const before = mergeEntry('smcg', 'smc').at;
+    dashRun('sprint-merge', 'smcg', 'demo');
+    assert.equal((await nextMerge('smcg', 'smc', before)).result, 'conflicts');
+    await until(async () => (await conflicts()).length === 2, 'the second conflict event');
+    await until(() => noteLines('Merge conflict in conflict.txt.').length === 2, 'the second conflict notification');
+  } finally { unregister(['smc']); }
+});
+
+test('sprints: a go plan of the sprint waits for the merge, the merge brings its file, then it starts', async () => {
+  const r = sprintWorld('smw', 'smwg');
+  const text = '# Plan: go\n\n- **Base**: sprint/demo\n- **Sprint**: demo\n- **Tickets**: #41\n\n## Decisions taken for the owner\n\n- D1 one\n- D2 two\n- D3 three\n\n## Goal\n\nDo it.\n';
+  try {
+    writeSprint('smwg', 'demo', { kind: 'long' });
+    await firstMerge('smwg', 'smw');
+    r.edit('sgo', text);
+    r.push('sgo'); r.validate('sgo');
+    assert.equal(dashRun('launch', 'smw', 'sgo').code, 0);
+    await tick();
+    const wait = 'waits for the merge of origin/main into sprint/demo';
+    assert.equal((await goList('smwg')).find((g) => g.slug === 'sgo').held, wait);
+    // a launch child writes args.log after the tick answers: wait before the check that nothing started
+    await quiet();
+    assert.deepEqual(argsOf(r.root), [], 'the waiting plan did not start');
+    await until(() => shaOf(r.origin, 'sprint/demo:.plans/sgo.md'), 'the plan file on origin/sprint/demo');
+    assert.equal(shaOf(r.origin, 'sprint/demo:.plans/sgo.md'), shaOf(r.origin, 'main:.plans/sgo.md'), 'the same blob');
+    await settle(() => argsOf(r.root).some((a) => a.includes('sgo.md')), 'the start of the plan after the merge');
+  } finally { unregister(['smw']); }
+});
+
+test('sprints: a gate closed by an earlier project in the tick does not stop the merge that a waiting go plan starts', async () => {
+  // project smga comes first in the registry: its go plan closes the gate in each tick before smg is checked
+  const a = goRepo('smga', 'smgag', { aaa: goPlan() });
+  const r = sprintWorld('smg', 'smgg');
+  const text = '# Plan: go\n\n- **Base**: sprint/demo\n- **Sprint**: demo\n- **Tickets**: #41\n\n## Decisions taken for the owner\n\n- D1 one\n- D2 two\n- D3 three\n\n## Goal\n\nDo it.\n';
+  try {
+    writeSprint('smgg', 'demo', { kind: 'long' });
+    await firstMerge('smgg', 'smg');
+    a.push('aaa'); a.validate('aaa');
+    r.edit('sgo', text);
+    r.push('sgo'); r.validate('sgo');
+    setLoad(HIGH);
+    assert.equal(dashRun('launch', 'smga', 'aaa').code, 0);
+    assert.equal(dashRun('launch', 'smg', 'sgo').code, 0);
+    await tick();
+    await until(() => shaOf(r.origin, 'sprint/demo:.plans/sgo.md'), 'the plan file on origin/sprint/demo while the gate is closed');
+    assert.deepEqual([argsOf(a.root), argsOf(r.root)], [[], []], 'the closed gate starts nothing');
+    setLoad(CALM);
+    await settle(() => argsOf(r.root).some((x) => x.includes('sgo.md')), 'the start of the plan after the gate opens');
+  } finally { unregister(['smga', 'smg']); setLoad(CALM); }
+});
+
+test('sprints: dash sprint-merge stops on an unpushed commit in the sprint worktree and keeps it', async () => {
+  const r = sprintWorld('smu', 'smug');
+  try {
+    writeSprint('smug', 'demo', { kind: 'long' });
+    const first = await firstMerge('smug', 'smu');
+    git(r.wt, 'commit', '-q', '--allow-empty', '-m', 'local work');
+    const local = git(r.wt, 'rev-parse', 'HEAD');
+    dashRun('sprint-merge', 'smug', 'demo');
+    const e = await nextMerge('smug', 'smu', first.at);
+    assert.equal(e.result, 'stopped');
+    const stops = await until(async () => { const l = (await groupEvents('smug')).filter((x) => x.type === 'sprint-merge-stopped'); return l.length && l; }, 'the stop event');
+    assert.equal(stops.length, 1);
+    assert.match(stops[0].reason, /has commits that are not on origin\/sprint\/demo: push them or drop them, then run dash sprint-merge$/);
+    assert.equal(git(r.wt, 'rev-parse', 'HEAD'), local, 'nothing was reset');
+    const shown = dashRun('sprint-merge', 'smug', 'demo');
+    assert.match(shown.stdout, /^smu: last stopped: .*has commits that are not on origin\/sprint\/demo/m);
+    await nextMerge('smug', 'smu', e.at);
+  } finally { unregister(['smu']); }
+});
+
+test('sprints: a dashboard without the watcher lock refuses POST /api/sprint/merge and writes no state', async () => {
+  const r = sprintWorld('sml', 'smlg');
+  let other = null;
+  try {
+    writeSprint('smlg', 'demo', { kind: 'long' });
+    await firstMerge('smlg', 'sml');
+    const before = readFileSync(mergeFile('smlg'), 'utf8');
+    const [p, q] = [await freePort(), await freePort()];
+    other = await startServer(envFor(home, p, q));
+    const res = await fetch(`http://127.0.0.1:${p}/api/sprint/merge`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group: 'smlg', name: 'demo' }) });
+    assert.equal(res.status, 200);
+    assert.equal((await res.json()).ok, false);
+    await quiet();
+    assert.equal(readFileSync(mergeFile('smlg'), 'utf8'), before);
+    assert.ok(!existsSync(r.wt + '.merge-lock'));
+  } finally { if (other) await stop(other); unregister(['sml']); }
+});
