@@ -281,6 +281,27 @@ test('log: the open run usage asks again after 30 s, and a "(no …)" answer is 
   } finally { Date.now = realNow; }
 });
 
+test('log: with the Insights view the run usage asks for JSON and paints it; a "(no …)" answer stays plain text', async () => {
+  const { byId } = nodes(), urls = [];
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  let answer = JSON.stringify({ stats: { steps: [] }, notes: [] });
+  const seen = [];
+  const runUsageHtml = (data, open) => { seen.push({ data, open }); return '<div class="ruview">usage of Ana</div>'; };
+  await globals({ fetch: async (url) => { urls.push(url); return { text: async () => answer }; } }, async () => {
+    log.initLog({ byId, find: () => ({ project: 'demo-app', slug: 'plan' }), selectionIn: () => false, md: (t) => '<p>' + t + '</p>', runUsageHtml });
+    log.openLog('demo-app/plan', 'run-usage'); await tick();
+    assert.match(urls[0], /&format=json$/);
+    assert.equal(byId('logbody').innerHTML, '<div class="ruview">usage of Ana</div>');
+    assert.deepEqual(seen[0].data, { stats: { steps: [] }, notes: [] });
+    assert.ok(seen[0].open instanceof Set, 'the view gets the open folds');
+    answer = '(no run log)';
+    log.openLog('demo-app/plan', 'run-usage'); await tick();
+    assert.equal(byId('logbody').textContent, '(no run log)');
+    log.openLog('demo-app/plan', 'report'); await tick();
+    assert.doesNotMatch(urls.at(-1), /format=json/, 'only the run usage asks for JSON');
+  });
+});
+
 test('sticky note stays inside the viewport including an oversized note', () => {
   assert.deepEqual(noteClamp(-5, 400, 100, 80, 500, 300), { x: 0, y: 220 });
   assert.deepEqual(noteClamp(10, 10, 600, 400, 500, 300), { x: 0, y: 0 });

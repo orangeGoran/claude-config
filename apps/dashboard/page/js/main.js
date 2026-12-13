@@ -31,7 +31,7 @@ const emptyFeature = () => '';
 const { initSessionTabs = emptyFeature, tabsOpen = emptyFeature, tabsPreview = emptyFeature, tabsPrune = emptyFeature, tabsShown = emptyFeature, saveTabViews = emptyFeature, saveTabs = emptyFeature, sideDoubleClick = emptyFeature, keepTab = emptyFeature, tabTitle = emptyFeature, shownTabs = emptyFeature, drawSessionTabs = emptyFeature, openSession = emptyFeature, closeSession = emptyFeature, touchTab = emptyFeature, switchSession = emptyFeature, nextSession = emptyFeature, reopenSession = emptyFeature, IS_MAC = false } = FEATURE_PAGES.tabs || {};
 const { initPalette = emptyFeature, byLastActive = emptyFeature, paletteOpen = emptyFeature, paletteDraw = emptyFeature, openSearch = emptyFeature, closeSearch = emptyFeature, tabSwStep = emptyFeature, tabSwEnd = emptyFeature, getTabSw = emptyFeature } = FEATURE_PAGES.palette || {};
 const { initGuide = emptyFeature, onbOpenCards = emptyFeature, markDetailProject = emptyFeature, renderEmptyDetail = emptyFeature, openGuide = emptyFeature, closeGuide = emptyFeature, paintDemo = emptyFeature, initTour = emptyFeature, startTour = emptyFeature, initLauncher = emptyFeature, openLauncherSetup = emptyFeature, initSettings = emptyFeature, openSettings = emptyFeature, bootstrapUpgradeChip = emptyFeature, bootstrapRunButtons = emptyFeature, renderUpgradeDetail = emptyFeature, renderProjectChatDetail = emptyFeature, upgradeStripOf = emptyFeature, bootstrapCollectChip = emptyFeature, openUpgradeReport = emptyFeature } = FEATURE_PAGES.settings || {};
-const { initInsightsPage = emptyFeature, renderInsights = emptyFeature, insState = {}, initInsightsFilters = emptyFeature, loadInsights = emptyFeature, insPrKey = emptyFeature } = FEATURE_PAGES.insights || {};
+const { initInsightsPage = emptyFeature, renderInsights = emptyFeature, insState = {}, initInsightsFilters = emptyFeature, loadInsights = emptyFeature, insPrKey = emptyFeature, runUsageHtml = null } = FEATURE_PAGES.insights || {};
 const { insUsd = emptyFeature, insMin = emptyFeature, insPlanUsage = emptyFeature, insTok = emptyFeature, pageFromUrl = () => 'dashboard' } = FEATURE_PAGES.insights || {};
 const { initChecklistPanel = emptyFeature, showChecklist = emptyFeature, renderChecklist = emptyFeature, openGroupForm = emptyFeature, initChecklistView = emptyFeature, ckFolds = emptyFeature, ckOpenAttr = emptyFeature, ckLeadState = emptyFeature, ckChatTabsHtml = emptyFeature, checklistHtml = emptyFeature, ckShowView = emptyFeature, ckShowSprint = emptyFeature, ckCondBarHtml = emptyFeature, initChecklistPeek = emptyFeature, ckSearch = { q: '' } } = FEATURE_PAGES.checklist || {};
 const { initNewSession = emptyFeature, openNewSession = emptyFeature } = FEATURE_PAGES.chat || {};
@@ -302,7 +302,7 @@ async function post(url, data, thenRefresh) {
   if (thenRefresh) setTimeout(refresh, 1200);
   return r;
 }
-initLog({ byId, find, selectionIn, copyText, md, get logKey() { return logKey; }, set logKey(v) { logKey = v; } });
+initLog({ byId, find, selectionIn, copyText, md, runUsageHtml, get logKey() { return logKey; }, set logKey(v) { logKey = v; } });
 const laneSaves = initLaunchBar({ fastLaneSaves, post, renderList, renderDetail, picked, find, byId, modeLabel, modeOf, refresh, setBack,
   get projScope() { return projScope; }, get state() { return state; },
   startKeys, shownStartKeys, get startDrag() { return startDrag; }, set startDrag(v) { startDrag = v; }, get stripStale() { return stripStale; }, set stripStale(v) { stripStale = v; },

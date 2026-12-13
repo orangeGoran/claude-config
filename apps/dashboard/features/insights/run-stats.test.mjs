@@ -8,7 +8,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, realpath
 import os from 'node:os';
 import path from 'node:path';
 import { parseLog, phaseRows } from '../../../../.claude/scripts/run-usage.mjs';
-import { runStats, codexRunUsage, formatRunStats, runStatsText, cachedRunStatsText } from './run-stats.mjs';
+import { runStats, codexRunUsage, formatRunStats, runStatsText, cachedRunStatsText, RUN_STATS_NOTES } from './run-stats.mjs';
+import { insightsRoutes } from './routes.mjs';
 
 const box = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'run-stats-test-')));
 after(() => rmSync(box, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
@@ -456,4 +457,27 @@ test('formatRunStats: four headings, a | in a path becomes ¦, each table row ha
     if (!rows.length) continue;
     for (const r of rows) assert.equal(pipes(r), pipes(rows[0]), r);
   }
+});
+
+test('runStatsText json: { stats, notes } of runStats(); the worker build and the route give it for ?format=json, Markdown without it', async () => {
+  const dir = fresh('json'), cx = fresh('cx'), logFile = path.join(dir, 'run.log'), reportFile = path.join(dir, 'run.md');
+  writeFileSync(logFile, LOG_STEPS);
+  const j = JSON.parse(runStatsText({ logFile, reportFile, projectsDir: NO_PROJECTS, codexDir: cx, format: 'json' }));
+  assert.deepEqual(j.stats.steps.map((r) => r.name), ['preflight', 'implement', 'verify', 'verify › setup', 'verify › code-review']);
+  assert.equal(j.stats.claude.cost, 3);
+  assert.deepEqual(j.notes, [...RUN_STATS_NOTES]);
+  assert.equal(runStatsText({ logFile: path.join(dir, 'missing.log'), reportFile, projectsDir: NO_PROJECTS, codexDir: cx, format: 'json' }), '(no run log)', 'a missing log stays plain text');
+  const cache = new Map();
+  const viaWorker = await cachedRunStatsText(cache, 'demo-api/run#json', { logFile, reportFile, projectsDir: NO_PROJECTS, codexDir: cx, format: 'json' });
+  assert.deepEqual(JSON.parse(viaWorker), j, 'the worker passes the format on');
+  // the route: ?format=json gives JSON, no format gives Markdown, each in its own cache entry
+  const proj = { name: 'demo-api', autoRunsDir: dir };
+  writeFileSync(path.join(dir, 'plan-a.log'), LOG_STEPS);
+  const sent = [];
+  const { routes } = insightsRoutes({ insightsBody: () => '{}', redact: (x) => x, json: (res, code, body) => sent.push({ code, body }), text: (res, body) => sent.push({ body }), safeName: (n) => /^[\w.-]+$/.test(n) });
+  const usageRoute = routes.find((r) => r.path === '/api/run-usage');
+  await usageRoute.handler({ res: {}, url: new URL('http://x/api/run-usage?project=demo-api&slug=plan-a&format=json'), slug: 'plan-a', getProj: () => proj });
+  await usageRoute.handler({ res: {}, url: new URL('http://x/api/run-usage?project=demo-api&slug=plan-a'), slug: 'plan-a', getProj: () => proj });
+  assert.equal(JSON.parse(sent[0].body).stats.claude.cost, 3);
+  assert.match(sent[1].body, /^## Totals/);
 });

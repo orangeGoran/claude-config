@@ -20,13 +20,15 @@ export function insightsRoutes(ctx) {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     return res.end(body);
   } },
-  { method: 'GET', path: '/api/run-usage', handler: async ({ res, slug, getProj }) => {
+  { method: 'GET', path: '/api/run-usage', handler: async ({ res, url, slug, getProj }) => {
     const proj = getProj();
     if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });
+    // ?format=json gives { stats, notes } for the page view; the default stays Markdown
+    const format = url?.searchParams.get('format') === 'json' ? 'json' : 'md';
     let body;
     try {
-      body = await cachedRunStatsText(runUsageCache, proj.name + '/' + slug, {
-        logFile: path.join(proj.autoRunsDir, slug + '.log'), reportFile: path.join(proj.autoRunsDir, slug + '.md'),
+      body = await cachedRunStatsText(runUsageCache, proj.name + '/' + slug + '#' + format, {
+        logFile: path.join(proj.autoRunsDir, slug + '.log'), reportFile: path.join(proj.autoRunsDir, slug + '.md'), format,
       });
     } catch (e) {
       console.log('run-usage: ' + redact(String(e.message || e)));

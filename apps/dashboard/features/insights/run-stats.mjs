@@ -249,6 +249,21 @@ const fmtCodex = (c) => {
   return fmtM(c.total) + (c.unmeasured ? ` (+${c.unmeasured} not measured)` : '');
 };
 
+/** The fixed notes of the usage view: what the numbers mean and where they come from. */
+export const RUN_STATS_NOTES = Object.freeze([
+  'The step costs are estimates from token weights; only the Claude total cost is exact.',
+  'The step tokens (assistant turns and subagents) and the Claude total (result lines) can differ.',
+  'The file tokens are estimates (characters / 4). Carried = the tokens × the later turns that read them again.',
+  'File reads of subagents are not counted: they never enter the main context.',
+  'A /decision-sheet Codex review counts under verify › code-review.',
+  'Codex sessions are matched by the worktree path and the run time.',
+  'The run time includes every pause, also the pause before a resume.',
+  'File paths outside the worktree show as ~/… or in full.',
+]);
+
+/** Gives the notes of one run: RUN_STATS_NOTES, then the notes that runStats() found (for example skipped Codex files). */
+export const runStatsNotes = (stats) => [...RUN_STATS_NOTES, ...(stats?.notes || [])];
+
 /** Formats runStats() as Markdown: the sections Totals, Per step, Biggest files read (top 10) and Notes. */
 export function formatRunStats(stats) {
   const out = ['## Totals', ''];
@@ -289,25 +304,17 @@ export function formatRunStats(stats) {
     stats.topFiles.forEach((f, i) => out.push(`| ${i + 1} | ${cell(f.path)} | ${f.reads} | ${fmtM(f.largest)} | ${fmtM(f.tokens)} | ${fmtM(f.carried)} |`));
   }
 
-  out.push('', '## Notes', '',
-    '- The step costs are estimates from token weights; only the Claude total cost is exact.',
-    '- The step tokens (assistant turns and subagents) and the Claude total (result lines) can differ.',
-    '- The file tokens are estimates (characters / 4). Carried = the tokens × the later turns that read them again.',
-    '- File reads of subagents are not counted: they never enter the main context.',
-    '- A /decision-sheet Codex review counts under verify › code-review.',
-    '- Codex sessions are matched by the worktree path and the run time.',
-    '- The run time includes every pause, also the pause before a resume.',
-    '- File paths outside the worktree show as ~/… or in full.');
-  for (const n of stats.notes || []) out.push(`- ${n}`);
+  out.push('', '## Notes', '', ...runStatsNotes(stats).map((n) => `- ${n}`));
   return out.join('\n') + '\n';
 }
 
 /**
- * Reads the run log and the report of one run and gives the usage text (Markdown). A missing log gives
+ * Reads the run log and the report of one run and gives the usage text: Markdown, or with `format` 'json' the JSON
+ * text `{ stats, notes }` (stats from runStats(), notes from runStatsNotes()) for the page view. A missing log gives
  * "(no run log)"; a log with no finished session and no Codex session gives "(no finished session in the run log
- * yet)". A missing report is read as no report; any other read error is thrown.
+ * yet)" (plain text in both formats). A missing report is read as no report; any other read error is thrown.
  */
-export function runStatsText({ logFile, reportFile, projectsDir, codexDir }) {
+export function runStatsText({ logFile, reportFile, projectsDir, codexDir, format = 'md' }) {
   let logText, logMtimeMs;
   try {
     logMtimeMs = statSync(logFile).mtimeMs;
@@ -319,18 +326,19 @@ export function runStatsText({ logFile, reportFile, projectsDir, codexDir }) {
   let reportText = null;
   try { reportText = readFileSync(reportFile, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const stats = runStats({ logText, reportText, logMtimeMs, projectsDir, codexDir });
-  return stats ? formatRunStats(stats) : NO_SESSION;
+  if (!stats) return NO_SESSION;
+  return format === 'json' ? JSON.stringify({ stats, notes: runStatsNotes(stats) }) : formatRunStats(stats);
 }
 
 /**
  * Runs runStatsText() in a worker thread (run-stats-worker.mjs), so the server answers other requests while a big log
  * is parsed. Resolves with the text; rejects with the error of runStatsText() (its `code` kept) or of the worker.
  */
-export function runStatsTextOffThread({ logFile, reportFile, projectsDir, codexDir }) {
+export function runStatsTextOffThread({ logFile, reportFile, projectsDir, codexDir, format }) {
   return new Promise((resolve, reject) => {
     let done = false;
     const settle = (fn, v) => { if (!done) { done = true; fn(v); } };
-    const w = new Worker(new URL('./run-stats-worker.mjs', import.meta.url), { workerData: { logFile, reportFile, projectsDir, codexDir } });
+    const w = new Worker(new URL('./run-stats-worker.mjs', import.meta.url), { workerData: { logFile, reportFile, projectsDir, codexDir, format } });
     w.once('message', (m) => {
       if (typeof m?.text === 'string') return settle(resolve, m.text);
       settle(reject, Object.assign(new Error(m?.error || 'run-stats worker failed'), m?.code ? { code: m.code } : {}));
@@ -344,10 +352,10 @@ export function runStatsTextOffThread({ logFile, reportFile, projectsDir, codexD
  * Gives the usage text of one run through `cache` (a Map) under `key`; `build` makes the text (default:
  * runStatsTextOffThread(), off the request path). An entry counts while the log size, the log change time and the
  * report change time are the same and it is younger than `maxAgeMs` (the Codex files and the subagent transcripts can
- * change without a log change). A request that comes while the same build runs waits for it, so one change starts one
+ * change without a log change). `format` goes to the build ('json' or Markdown); give each format its own key. A request that comes while the same build runs waits for it, so one change starts one
  * build. A missing log gives "(no run log)" and removes the entry; a failed build removes the entry and throws.
  */
-export async function cachedRunStatsText(cache, key, { logFile, reportFile, projectsDir, codexDir, now = Date.now(), maxAgeMs = 300000, build = runStatsTextOffThread }) {
+export async function cachedRunStatsText(cache, key, { logFile, reportFile, projectsDir, codexDir, format, now = Date.now(), maxAgeMs = 300000, build = runStatsTextOffThread }) {
   if (!existsSync(logFile)) { cache.delete(key); return NO_LOG; }
   let stamp;
   try {
@@ -363,7 +371,7 @@ export async function cachedRunStatsText(cache, key, { logFile, reportFile, proj
   if (hit && hit.stamp === stamp && (hit.pending || now - hit.at < maxAgeMs)) return hit.pending || hit.text;
   // an old entry of another run goes: the Map holds only the runs read in the last maxAgeMs (a running build stays)
   for (const [k, v] of cache) if (!v.pending && now - v.at >= maxAgeMs) cache.delete(k);
-  const pending = Promise.resolve().then(() => build({ logFile, reportFile, projectsDir, codexDir }));
+  const pending = Promise.resolve().then(() => build({ logFile, reportFile, projectsDir, codexDir, format }));
   const entry = { stamp, at: now, pending };
   cache.set(key, entry);
   let text;

@@ -1147,9 +1147,13 @@ The run log stays when you delete the `.log` files of the runs or the session tr
 
 ## Run usage of one run
 
-A pipeline plan that is not live (states review and stuck, and every archived plan of a pipeline project) has the button **📊 Usage**. It opens the side pane with the usage of the plan's run log, as Markdown. A relaunch adds to the same log, so the numbers include every run since the first line of the log.
+A pipeline plan that is not live (states review and stuck, and every archived plan of a pipeline project) has the button **📊 Usage**. It opens the side pane with the usage of the plan's run log. A relaunch adds to the same log, so the numbers include every run since the first line of the log.
 
-The pane has four sections. **Totals**: the Claude tokens and the cost, the Codex tokens, the run time and the session time. **Per step**: one row per step (preflight, implement, test, verify with its sub-rows, ship, compaction), with the Claude tokens, the cache read, the output, the Codex tokens, the cost, the wall minutes, the active minutes and the max context. **Biggest files read (top 10)**: the files that the main sessions read, ranked by their largest read. **Notes**: the caveats.
+The pane starts with five tiles: the cost, the run time (with the session time), the Claude tokens with the cache hit (cache read / input + cache write + cache read), the Codex tokens with the session count, and the biggest step with its share of the cost. One line under the tiles splits the Claude tokens into input, cache write, cache read and output.
+
+**Per step** has one row per step (preflight, implement, test, verify, ship, compaction), with a cost-share bar, the cost, the output, the cache read, the Codex tokens, the wall minutes, the active minutes, the waiting minutes (wall minus active) and the max context. A waiting time of 5 minutes or more shows in the warning color. Click **▸ verify** to show its sub-steps (setup, code-review, test-review); the share of a sub-step is of the same total. The **Total** row adds the top rows only, so the verify sub-steps do not count twice.
+
+Two folds follow: **Biggest files read** (top 10, the files that the main sessions read, ranked by their largest read) and **Notes** (the caveats). The pane keeps the open folds when it loads again.
 
 The Claude numbers come from the run's `.log` file and the subagent transcripts, through the parsers of `.claude/scripts/run-usage.mjs` (`features/insights/run-stats.mjs`). The step tokens sum the assistant turns and the subagents; the Claude total sums the result lines, so the two can differ. The step costs are estimates from token weights.
 
@@ -1159,7 +1163,7 @@ Run time is the run start to the last write of the log: it includes every pause,
 
 The file tokens are estimates (characters / 4). The file reads of subagents and the reads that failed are not counted. A file outside the worktree shows as `~/…` or with its full path.
 
-The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Markdown text, or `(no run log)` when the log is missing, or `(no finished session in the run log yet)`. An unknown project or a bad slug gives 400. The server keeps each answer until the log or the report changes, for at most 5 minutes. It builds the answer in a worker thread, so other requests do not wait for a big log; two requests during one build share it. The open pane asks again at most every 30 seconds.
+The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Markdown text (the sections Totals, Per step, Biggest files read and Notes); with `&format=json` it answers `{ stats, notes }` for the pane (`features/insights/run-usage-view.js`). Both formats answer `(no run log)` when the log is missing, or `(no finished session in the run log yet)`. An unknown project or a bad slug gives 400. The server keeps each answer until the log or the report changes, for at most 5 minutes. It builds the answer in a worker thread, so other requests do not wait for a big log; two requests during one build share it. The open pane asks again at most every 30 seconds.
 
 ## Environment
 
