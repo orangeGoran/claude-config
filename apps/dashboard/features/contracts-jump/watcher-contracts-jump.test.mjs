@@ -10,7 +10,7 @@ test('contracts jump: opt-in, one submodule-behind event per new tip, and one no
     const ev = await settle(async () => { const e = ofType(await events('cj1-web'), 'submodule-behind'); return e.length && e; }, 'submodule-behind');
     assert.equal(ev.length, 1);
     assert.deepEqual({ ...ev[0], at: undefined, project: undefined }, { at: undefined, project: undefined, type: 'submodule-behind',
-      path: 'contracts', branch: 'main', pin: w.c1, tip: c2, upstream: 'cj1-api' });
+      path: 'contracts', sprint: null, branch: 'main', pin: w.c1, tip: c2, upstream: 'cj1-api' });
     await settle(() => notes().some((l) => l.includes('cj1-web · submodule behind')
       && (l.includes('checklist%3Dcj1-group') || l.includes('checklist=cj1-group'))
       // the path makes the notifier group key unique, so a second watched path does not replace this one
@@ -366,4 +366,290 @@ test('contracts jump: Settings keep the good submodule paths and name the droppe
     assert.deepEqual(saved.find((e) => e.name === 'cj6-set').watchSubmodules, ['contracts', 'libs/api']);
     assert.equal('watchSubmodules' in saved.find((e) => e.name === 'cj6-set2'), false);
   } finally { writeFileSync(regFile(), oldText); }
+});
+
+// ---- contracts on a sprint branch (conductor 3d-3b) ----
+const sprintsDir = (group) => path.join(home, '.claude', 'pipeline-dashboard', 'groups', group, 'sprints');
+const dropSprints = (group) => rmSync(sprintsDir(group), { recursive: true, force: true });
+/**
+ * A contracts world with the active long sprint `demo` in `<p>-group`: `sprint/demo` on the web origin (pin c1) when
+ * `web`, and on the submodule origin when `sub` (one commit ahead of c1 when `ahead`). `tip` is the sprint tip.
+ */
+const sprintWorld = (p, { web = true, sub = true, ahead = true } = {}) => {
+  const w = subWorld(p);
+  writeSprint(p + '-group', 'demo', { kind: 'long' });
+  if (web) git(w.web, 'push', '-q', 'origin', 'main:refs/heads/sprint/demo');
+  let tip = w.c1;
+  if (sub) {
+    git(w.api, 'checkout', '-q', '-b', 'sprint/demo');
+    if (ahead) { writeFileSync(path.join(w.api, 'schema.txt'), 'sprint'); git(w.api, 'commit', '-qam', 'sprint'); }
+    git(w.api, 'push', '-q', 'origin', 'sprint/demo');
+    tip = git(w.api, 'rev-parse', 'HEAD');
+    git(w.api, 'checkout', '-q', 'main');
+  }
+  return { ...w, tip };
+};
+const SKEY = 'contracts@sprint/demo';
+const subsOf = (name) => watchJson(name)?.subs;
+const cardsOf = async (group) => { const r = await getLedger(group); return r.status === 200 && r.body.contracts; };
+const cardsIn = (group, want, what) => settle(async () => { const c = await cardsOf(group); return c && want(c) && c; }, what);
+
+test('contracts jump on a sprint: a sprint record and event, two cards, Confirm writes the sprint plan, and each card has its own blockers', async () => {
+  const p = 'cj20', web = p + '-web', group = p + '-group';
+  const w = sprintWorld(p);
+  const c2 = w.push();
+  setPrs(p + '-api', []);
+  setPrs(web, []);
+  try {
+    register(jumpEntries(p));
+    const rec = await settle(() => subsOf(web)?.[SKEY]?.relation && subsOf(web)[SKEY], 'the sprint record');
+    assert.deepEqual([rec.relation, rec.sprint, rec.branch, rec.pin, rec.tip, rec.upstream, rec.error], ['behind', 'demo', 'sprint/demo', w.c1, w.tip, p + '-api', null]);
+    const base = subsOf(web).contracts;
+    assert.deepEqual([base.relation, base.sprint, base.branch, base.tip], ['behind', null, 'main', c2], 'the base record as before');
+    const ev = await settle(async () => { const e = ofType(await events(web), 'submodule-behind'); return e.length === 2 && e; }, 'two events');
+    assert.deepEqual(ev.map((e) => [e.sprint, e.branch, e.tip]).sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+      [['demo', 'sprint/demo', w.tip], [null, 'main', c2]]);
+    // D9: the sprint notification has its own sub key; the base one keeps the plain key
+    await settle(() => notes().some((l) => l.includes(web + ' · submodule behind') && l.includes('sub=' + web + '%2Fcontracts%40sprint%2Fdemo')), 'the sprint notification');
+    assert.ok(notes().some((l) => l.includes('sub=' + web + '%2Fcontracts') && !l.includes('sub=' + web + '%2Fcontracts%40')), 'the base notification');
+    // the subtitle names the sprint, so the two notifications differ on the screen
+    assert.ok(notes().some((l) => l.includes('-subtitle contracts · sprint demo -message ') && l.includes('%40sprint%2Fdemo')), 'the sprint subtitle');
+    assert.ok(notes().some((l) => l.includes('-subtitle contracts -message ') && !l.includes('%2Fcontracts%40')), 'the base subtitle');
+    await ticks(2);
+    assert.equal(ofType(await events(web), 'submodule-behind').length, 2, 'the same tips give no second event');
+    assert.equal(watchJson(web).subNoted[SKEY], w.tip);
+
+    const cards = await cardsIn(group, (c) => c.length === 2 && c[0].state === 'now' && c[1].state === 'now', 'two cards');
+    assert.deepEqual(cards.map((c) => [c.path, c.sprint, c.runBase]), [['contracts', null, 'main'], ['contracts', 'demo', 'sprint/demo']]);
+    // a sprint that is not an active long sprint of the group
+    const other = await jumpPost({ project: web, path: 'contracts', prs: [], sprint: 'other' });
+    assert.deepEqual([other.status, other.body], [400, { error: 'bad sprint' }]);
+    assert.deepEqual(jumpFiles(w.web), []);
+
+    const ok = await jumpPost({ project: web, path: 'contracts', prs: [], sprint: 'demo' });
+    assert.equal(ok.body.ok, true, JSON.stringify(ok.body));
+    const text = readFileSync(path.join(w.web, '.plans', ok.body.slug + '.md'), 'utf8');
+    for (const l of ['- **Base**: sprint/demo', '- **Sprint**: demo', '- **Contracts jump**: contracts']) assert.ok(text.includes(l), l);
+    assert.equal(jumpTrust(web)[ok.body.slug], createHash('sha256').update(text).digest('hex'));
+    assert.match(ok.body.output, /git push origin main/);
+    assert.match(ok.body.output, /The merge of main into sprint\/demo brings it there; then it runs there\.$/);
+    const after = await cardsIn(group, (c) => c[1].state === 'blocked', 'the sprint card is blocked');
+    assert.equal(after[1].blockers[0].slug, ok.body.slug);
+    assert.equal(after[0].state, 'now', 'the base card is not blocked by a sprint plan');
+
+    // its PR is merged on the sprint branch and the file is still in .plans/: it does not block
+    const merged = prRow(9, 'MERGED', { headRefName: 'auto/' + ok.body.slug, baseRefName: 'sprint/demo' });
+    setPrs(web, [merged]);
+    await cardsIn(group, (c) => c[1].state === 'now', 'a merged sprint jump does not block');
+    // the PR is not in the PR list (only the newest PRs are), but the sprint branch has the plan in .plans/done/
+    setPrs(web, []);
+    await cardsIn(group, (c) => c[1].state === 'blocked', 'with no PR row the sprint plan blocks');
+    const clone = path.join(tmp, p + '-clone');
+    git(tmp, 'clone', '-q', '-b', 'sprint/demo', path.join(tmp, web + '-origin.git'), clone);
+    mkdirSync(path.join(clone, '.plans', 'done'), { recursive: true });
+    writeFileSync(path.join(clone, '.plans', 'done', ok.body.slug + '.md'), text);
+    git(clone, 'add', '.plans');
+    git(clone, 'commit', '-qm', 'the sprint jump ran');
+    git(clone, 'push', '-q', 'origin', 'sprint/demo');
+    const done = await cardsIn(group, (c) => c[1].state === 'now', 'a sprint jump plan in .plans/done/ of the sprint branch does not block');
+    assert.deepEqual(subsOf(web)[SKEY].doneJumps, [ok.body.slug]);
+    assert.equal(subsOf(web).contracts.doneJumps, null, 'the base record reads no done plans');
+    assert.equal(done[0].state, 'now');
+    // a base jump plan blocks only the base card
+    const baseOk = await jumpPost({ project: web, path: 'contracts', prs: [] });
+    assert.equal(baseOk.body.ok, true, JSON.stringify(baseOk.body));
+    const baseFile = path.join(w.web, '.plans', baseOk.body.slug + '.md');
+    assert.ok(readFileSync(baseFile, 'utf8').includes('- **Base**: main'));
+    const byBase = await cardsIn(group, (c) => c[0].state === 'blocked', 'the base plan blocks the base card');
+    assert.deepEqual([byBase[0].blockers[0].slug, byBase[1].state], [baseOk.body.slug, 'now'], 'the sprint card is not blocked by a base plan');
+    unlinkSync(baseFile);
+    await cardsIn(group, (c) => c[0].state === 'now', 'the base card is free again');
+    // an open jump PR blocks only the card of its own base branch
+    const head = 'auto/20261212-000000-contracts-jump-contracts';
+    setPrs(web, [merged, prRow(10, 'OPEN', { headRefName: head, baseRefName: 'sprint/demo' })]);
+    await cardsIn(group, (c) => c[1].state === 'blocked' && c[0].state === 'now', 'the sprint jump PR blocks the sprint card');
+    setPrs(web, [merged, prRow(11, 'OPEN', { headRefName: head })]);
+    await cardsIn(group, (c) => c[0].state === 'blocked' && c[1].state === 'now', 'the base jump PR blocks the base card');
+
+    // a second active long sprint: base, beta, demo
+    writeSprint(group, 'beta', { kind: 'long' });
+    const three = await cardsIn(group, (c) => c.length === 3, 'three cards');
+    assert.deepEqual(three.map((c) => c.sprint), [null, 'beta', 'demo']);
+  } finally { dropSprints(group); unregister([p + '-api', web]); }
+});
+
+test('contracts jump on a sprint: a missing, deleted or unreadable sprint branch gives its own error, and the base record keeps its own', async () => {
+  const p = 'cj21', web = p + '-web';
+  const w = sprintWorld(p, { sub: false });
+  setPrs(p + '-api', []);
+  setPrs(web, []);
+  const subText = 'no origin/sprint/demo in the submodule: the backend CI makes it on the first push to sprint/demo';
+  try {
+    register(jumpEntries(p));
+    const s1 = await settle(() => subsOf(web)?.[SKEY]?.error === subText && subsOf(web), 'no sprint branch in the submodule');
+    assert.deepEqual([s1.contracts.error, s1.contracts.relation, s1[SKEY].sprint], [null, 'equal', 'demo']);
+    const errs = await settle(async () => { const e = ofType(await events(web), 'submodule-error'); return e.length && e; }, 'the error event');
+    assert.deepEqual(errs.map((e) => [e.path, e.sprint, e.reason]), [['contracts', 'demo', subText]]);
+    // the backend CI makes the branch: the record is good
+    git(w.api, 'push', '-q', 'origin', 'main:refs/heads/sprint/demo');
+    await settle(() => subsOf(web)?.[SKEY]?.relation === 'equal', 'the sprint record is good');
+    // the branch is deleted: the remote-tracking ref stays in the submodule, and the record does not trust it
+    git(w.api, 'push', '-q', 'origin', ':refs/heads/sprint/demo');
+    assert.equal(git(path.join(w.web, 'contracts'), 'rev-parse', 'origin/sprint/demo'), w.c1);
+    const s2 = await settle(() => subsOf(web)?.[SKEY]?.error === subText && subsOf(web), 'the stale ref is not trusted');
+    assert.equal(s2[SKEY].tip, null);
+    // the submodule origin cannot be read for a while
+    git(w.api, 'push', '-q', 'origin', 'main:refs/heads/sprint/demo');
+    await settle(() => subsOf(web)?.[SKEY]?.relation === 'equal', 'good again');
+    renameSync(w.bare, w.bare + '-moved');
+    try {
+      const s3 = await settle(() => { const x = subsOf(web); return x && x.contracts.error && x[SKEY].error && x; }, 'both records fail');
+      assert.equal(s3.contracts.error, 'cannot fetch the submodule');
+      assert.equal(s3[SKEY].error, 'cannot read the submodule origin');
+      const e3 = ofType(await events(web), 'submodule-error').slice(-2).map((e) => [e.sprint, e.reason]);
+      assert.deepEqual(e3.sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+        [['demo', 'cannot read the submodule origin'], [null, 'cannot fetch the submodule']]);
+    } finally { renameSync(w.bare + '-moved', w.bare); }
+    await settle(() => { const x = subsOf(web); return x && !x.contracts.error && !x[SKEY].error; }, 'both records are good again');
+    // the branch is on the submodule origin, but its fetch fails (a ref below the target ref blocks it): the D5 fetch text
+    const subDir = path.join(w.web, 'contracts');
+    git(subDir, 'update-ref', '-d', 'refs/remotes/origin/sprint/demo');
+    git(subDir, 'update-ref', 'refs/remotes/origin/sprint/demo/block', w.c1);
+    try {
+      const s4 = await settle(() => subsOf(web)?.[SKEY]?.error === 'cannot fetch origin/sprint/demo' && subsOf(web), 'the sprint fetch fails');
+      assert.deepEqual([s4.contracts.error, s4.contracts.relation], [null, 'equal'], 'the base record keeps its own');
+      const e4 = ofType(await events(web), 'submodule-error').slice(-1).map((e) => [e.sprint, e.reason]);
+      assert.deepEqual(e4, [['demo', 'cannot fetch origin/sprint/demo']]);
+    } finally { git(subDir, 'update-ref', '-d', 'refs/remotes/origin/sprint/demo/block'); }
+    await settle(() => { const x = subsOf(web); return x && !x[SKEY].error; }, 'the sprint record is good after the fetch works');
+  } finally { dropSprints(p + '-group'); unregister([p + '-api', web]); }
+});
+
+test('contracts jump on a sprint: no sprint branch on the frontend origin names dash sprint-branch; an unreadable origin and a failed sprint fetch give their own texts', async () => {
+  const p = 'cj22', web = p + '-web';
+  const w = sprintWorld(p, { web: false });
+  setPrs(p + '-api', []);
+  setPrs(web, []);
+  const origin = path.join(tmp, web + '-origin.git');
+  try {
+    register(jumpEntries(p));
+    const s = await settle(() => subsOf(web)?.[SKEY]?.error && subsOf(web), 'the sprint record error');
+    assert.equal(s[SKEY].error, 'no origin/sprint/demo on ' + web + ': run dash sprint-branch');
+    assert.deepEqual([s.contracts.error, s.contracts.relation], [null, 'equal']);
+    // dash sprint-branch made the branch: the record is good
+    git(w.web, 'push', '-q', 'origin', 'main:refs/heads/sprint/demo');
+    await settle(() => subsOf(web)?.[SKEY]?.relation === 'behind' && !subsOf(web)[SKEY].error, 'the sprint record is good');
+    // the frontend origin cannot be read for a while
+    renameSync(origin, origin + '-moved');
+    try {
+      await settle(() => subsOf(web)?.[SKEY]?.error === 'cannot read the origin of ' + web, 'the frontend origin cannot be read');
+    } finally { renameSync(origin + '-moved', origin); }
+    await settle(() => subsOf(web)?.[SKEY]?.relation === 'behind' && !subsOf(web)[SKEY].error, 'good again');
+    // the branch is on the frontend origin, but its fetch fails (a ref below the target ref blocks it)
+    git(w.web, 'update-ref', '-d', 'refs/remotes/origin/sprint/demo');
+    git(w.web, 'update-ref', 'refs/remotes/origin/sprint/demo/block', git(w.web, 'rev-parse', 'HEAD'));
+    try {
+      const s2 = await settle(() => subsOf(web)?.[SKEY]?.error === 'cannot fetch origin/sprint/demo' && subsOf(web), 'the frontend sprint fetch fails');
+      assert.equal(s2.contracts.error, null, 'the base record keeps its own');
+    } finally { git(w.web, 'update-ref', '-d', 'refs/remotes/origin/sprint/demo/block'); }
+    await settle(() => subsOf(web)?.[SKEY]?.relation === 'behind' && !subsOf(web)[SKEY].error, 'the sprint record is good after the fetch works');
+  } finally { dropSprints(p + '-group'); unregister([p + '-api', web]); }
+});
+
+test('contracts jump on a sprint: a project with no group gets no sprint record, and Confirm with a sprint gives bad sprint', async () => {
+  const p = 'cj25', web = p + '-web';
+  const w = sprintWorld(p);
+  setPrs(p + '-api', []);
+  setPrs(web, []);
+  try {
+    register(jumpEntries(p).map(({ group, ...e }) => e));
+    const s = await settle(() => subsOf(web)?.contracts?.relation && subsOf(web), 'the base record');
+    await ticks(1);
+    assert.deepEqual(Object.keys(subsOf(web)), ['contracts'], 'no sprint record without a group');
+    assert.equal(s.contracts.sprint, null);
+    const r = await jumpPost({ project: web, path: 'contracts', prs: [], sprint: 'demo' });
+    assert.deepEqual([r.status, r.body], [400, { error: 'bad sprint' }]);
+    assert.deepEqual(jumpFiles(w.web), []);
+  } finally { dropSprints(p + '-group'); unregister([p + '-api', web]); }
+});
+
+test('contracts jump on a sprint: a Waits for fetch of origin/sprint/demo in the same tick does not leave the sprint record on a stale pin', async () => {
+  const p = 'cj24', web = p + '-web', group = p + '-group';
+  const w = sprintWorld(p);
+  const c2 = w.push();   // only on the submodule's main: the waiting plan below never becomes met, so it never starts
+  setPrs(p + '-api', []);
+  setPrs(web, []);
+  // no default fetch refspec: a fetch with no explicit refspec writes only FETCH_HEAD, so refs/remotes/origin/sprint/demo
+  // moves only when the sprint record runs its own explicit fetch (its own sprintfetch key, not the shared fetch key)
+  git(w.web, 'config', '--unset-all', 'remote.origin.fetch');
+  const origin = path.join(tmp, web + '-origin.git');
+  try {
+    register(jumpEntries(p));
+    await settle(() => subsOf(web)?.[SKEY]?.relation === 'behind' && subsOf(web)[SKEY].pin === w.c1, 'the sprint record on c1');
+    // a waiting plan of the group on sprint/demo: checkCondition() fetches origin sprint/demo with no refspec,
+    // in each tick before the watched submodules (step 5 before step 5b)
+    writeFileSync(path.join(w.web, '.plans', '20261212-000001-wait-sprint.md'), '# Plan: wait\n\n- **Base**: sprint/demo\n- **Sprint**: demo\n'
+      + '- **Waits for**: submodule contracts contains ' + c2 + '\n\n## Goal\n\nWait.\n');
+    await settle(() => watchJson(web)?.waits?.['20261212-000001-wait-sprint']?.[0]?.met === false, 'the plan waits');
+    // a new commit on the frontend origin's sprint/demo moves the pin to the sprint tip (from another clone)
+    const clone = path.join(tmp, p + '-clone');
+    git(tmp, 'clone', '-q', '-b', 'sprint/demo', origin, clone);
+    git(clone, 'update-index', '--cacheinfo', '160000,' + w.tip + ',contracts');
+    git(clone, 'commit', '-qm', 'pin at the sprint tip');
+    git(clone, 'push', '-q', 'origin', 'sprint/demo');
+    const rec = await settle(() => subsOf(web)?.[SKEY]?.pin === w.tip && subsOf(web)[SKEY], 'the sprint record reads the new pin');
+    assert.deepEqual([rec.relation, rec.error], ['equal', null]);
+    assert.equal(git(w.web, 'rev-parse', 'refs/remotes/origin/sprint/demo'), git(clone, 'rev-parse', 'HEAD'));
+    assert.equal(subsOf(web).contracts.pin, w.c1, 'the base record keeps the pin of main');
+  } finally { dropSprints(group); unregister([p + '-api', web]); }
+});
+
+test('contracts jump on a sprint: pause and resume keep the noted tip; ended or removed sprints drop it', async () => {
+  const p = 'cj23', web = p + '-web', group = p + '-group';
+  const w = sprintWorld(p);
+  setPrs(p + '-api', []);
+  setPrs(web, []);
+  const file = path.join(sprintsDir(group), 'demo.md');
+  const behind = async () => ofType(await events(web), 'submodule-behind');
+  try {
+    register(jumpEntries(p));
+    await settle(async () => (await behind()).length === 1, 'the sprint event');
+    assert.equal((await behind())[0].sprint, 'demo');
+    // paused: no record, only the base card, and the noted tip stays
+    writeSprint(group, 'demo', { kind: 'long', status: 'paused' });
+    const x = await settle(() => watchJson(web) && !(SKEY in watchJson(web).subs) && watchJson(web), 'no record while paused');
+    assert.equal(x.subNoted[SKEY], w.tip);
+    const one = await cardsIn(group, (c) => c.length === 1, 'only the base card');
+    assert.equal(one[0].sprint, null);
+    // Confirm on a paused sprint, or with a sprint that is not a string, is refused and writes nothing
+    for (const sprint of ['demo', 5]) {
+      const r = await jumpPost({ project: web, path: 'contracts', prs: [], sprint });
+      assert.deepEqual([r.status, r.body], [400, { error: 'bad sprint' }], 'sprint ' + JSON.stringify(sprint));
+    }
+    assert.deepEqual(jumpFiles(w.web), []);
+    // active again with the same tip: the record is back, no second event
+    writeSprint(group, 'demo', { kind: 'long' });
+    await settle(() => subsOf(web)?.[SKEY]?.relation === 'behind', 'the record is back');
+    await ticks(2);
+    assert.equal((await behind()).length, 1, 'a resume gives no second event');
+    // a file that cannot be read for one tick keeps the key
+    chmodSync(file, 0o000);
+    try {
+      await settle(() => watchJson(web) && !(SKEY in watchJson(web).subs), 'no record while the file cannot be read');
+      await ticks(1);
+      assert.equal(watchJson(web).subNoted[SKEY], w.tip, 'the key stays while the file cannot be read');
+    } finally { chmodSync(file, 0o644); }
+    assert.equal(watchJson(web).subNoted[SKEY], w.tip);
+    await settle(() => subsOf(web)?.[SKEY]?.relation === 'behind', 'the record is back after the read error');
+    await ticks(1);
+    assert.equal((await behind()).length, 1, 'no second event after the read error');
+    // ended: the key is gone
+    writeSprint(group, 'demo', { kind: 'long', status: 'ended' });
+    await settle(() => watchJson(web) && !(SKEY in watchJson(web).subNoted), 'ended drops the key');
+    // a new sprint of the same name notes the tip again; the file removed drops it
+    writeSprint(group, 'demo', { kind: 'long' });
+    await settle(() => watchJson(web)?.subNoted?.[SKEY] === w.tip, 'noted again');
+    unlinkSync(file);
+    await settle(() => watchJson(web) && !(SKEY in watchJson(web).subNoted), 'a removed file drops the key');
+  } finally { dropSprints(group); unregister([p + '-api', web]); }
 });

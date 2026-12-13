@@ -66,6 +66,10 @@ test('eventLine: one line per event type', () => {
     [{ type: 'auto-launch-failed', slug: 'a-b', output: 'SKIP: busy' }, '14:00 acme-api plan a-b did not start: SKIP: busy'],
     [{ type: 'submodule-behind', path: 'contracts', pin: 'aaa1111', tip: 'bbb2222' }, '14:00 acme-api submodule contracts is behind: pin aaa1111, upstream tip bbb2222'],
     [{ type: 'submodule-error', path: 'contracts', reason: 'not initialized' }, '14:00 acme-api submodule contracts: not initialized'],
+    // a sprint record names its sprint after the path; sprint: null gives the base line
+    [{ type: 'submodule-behind', path: 'contracts', sprint: null, pin: 'aaa1111', tip: 'bbb2222' }, '14:00 acme-api submodule contracts is behind: pin aaa1111, upstream tip bbb2222'],
+    [{ type: 'submodule-behind', path: 'contracts', sprint: 'demo', pin: 'aaa1111', tip: 'bbb2222' }, '14:00 acme-api submodule contracts (sprint demo) is behind: pin aaa1111, upstream tip bbb2222'],
+    [{ type: 'submodule-error', path: 'contracts', sprint: 'demo', reason: 'cannot read the submodule origin' }, '14:00 acme-api submodule contracts (sprint demo): cannot read the submodule origin'],
     [{ type: 'upgrade-stale', number: 333, prHash: 'fd64aab7de8d5137', hash: 'c17f8d6bae708870' },
       '14:00 acme-api upgrade PR #333 is stale: the templates or the answers changed (fd64aab7 → c17f8d6b), start the upgrade again'],
     [{ type: 'triage-ticket', number: 3 }, '14:00 acme-api triage-ticket'],
@@ -141,7 +145,9 @@ test('introText: names the group, the projects and the commands', () => {
     // the ordered merge-back of a long sprint: the command, the rule and the owner still merges
     'merge-back acme <name>', 'When a sprint ended event says long sprint, run merge-back',
     'run it again at each PR merged event from sprint/<name>', 'the owner merges it', 'After a try again line',
-    'When it says done, tell the owner', 'You never merge'])
+    'When it says done, tell the owner', 'You never merge',
+    // the sprint card of a contracts line (.plans/20261212-015328-sprint-contracts-jump.md)
+    '[--sprint <name>]', 'a line with (sprint <name>) needs --sprint <name>'])
     assert.ok(t.includes(s), s);
   for (const s of ['You do not launch', 'never push, merge', 'git add lines']) assert.ok(!t.includes(s), s);
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
@@ -159,8 +165,9 @@ test('introText: names the group, the projects and the commands', () => {
   // add at most 900 (.plans/20261212-011209-long-sprint-branches.md); sprint-merge and its conflict rule add at most 600 (.plans/20261212-013038-sprint-branch-merge.md);
   // the merge-back command and its Sprints rule add at most 800 (.plans/20261212-013252-ordered-merge-back.md); the --engines
   // option and the sprint-engines command add at most 300 (.plans/20261212-211909-sprint-engines.md);
-  // the PO follow-up rule adds at most 900 (.plans/20261212-222232-po-answer-followup.md)
-  assert.ok(big.length < 14000, String(big.length));
+  // the PO follow-up rule adds at most 900 (.plans/20261212-222232-po-answer-followup.md); the --sprint option of jump
+  // adds at most 150 (.plans/20261212-015328-sprint-contracts-jump.md)
+  assert.ok(big.length < 14150, String(big.length));
 });
 
 test('poAnswerNote: the meaning of a PO answer per kind (plan 4c-1 D3)', () => {
@@ -389,6 +396,9 @@ test('contractsLine: the state, the short pin and tip, the recommended PRs (plan
   assert.equal(contractsLine({ project: 'acme-web', path: 'contracts', state: 'unchecked', pin: null, tip: null }), 'contracts acme-web contracts: unchecked');
   assert.equal(contractsLine({ ...card, state: 'error', error: 'not initialized' }), 'contracts acme-web contracts: error (pin 1a2b3c4, tip 5d6e7f8, error: not initialized)');
   assert.equal(contractsLine({ state: 'now' }), null);
+  // a sprint card names its sprint after the path; a base card (sprint: null) keeps the line above
+  assert.equal(contractsLine({ ...card, sprint: 'demo', state: 'now' }), 'contracts acme-web contracts (sprint demo): now (pin 1a2b3c4, tip 5d6e7f8)');
+  assert.equal(contractsLine({ ...card, sprint: null, state: 'now' }), 'contracts acme-web contracts: now (pin 1a2b3c4, tip 5d6e7f8)');
 });
 
 test('leadIntroText: the project, the group, the Skill tool, the two plan sections and the limits', () => {

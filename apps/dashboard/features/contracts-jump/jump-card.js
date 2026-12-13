@@ -17,7 +17,8 @@ function ledgerBody(text) {
   }
   return out.join('\n\n');
 }
-// the PR boxes of the Contracts jump card that the owner unticked ("<project>\n<path>#<n>"), for the open page only
+// the PR boxes of the Contracts jump card that the owner unticked ("<project>\n<path>#<n>", or
+// "<project>\n<path>\n<sprint>#<n>" for a sprint card), for the open page only
 const ckJumpOff = new Set();
 /**
  * Gives the HTML of the "Contracts jump" box for the `contracts` items of GET /api/ledger, or '' when there are none.
@@ -30,10 +31,12 @@ function jumpCardHtml(items, off) {
   const nums = (list) => list.map((p) => '#' + String(p.number)).join(', ');
   let h = '<div class="ck-box"><h3>Contracts jump</h3>';
   for (const it of items) {
-    const key = String(it.project) + '\n' + String(it.path);
+    // a sprint card has its own key, so its Confirm and its PR boxes do not mix with the base card of the same path
+    const key = String(it.project) + '\n' + String(it.path) + (it.sprint ? '\n' + String(it.sprint) : '');
     const branch = ctx.esc(String(it.branch || '?'));
     const confirm = '<button class="mini" data-jconfirm="' + ctx.escA(key) + '">Confirm</button>';
-    h += '<div class="ck-jump"><div class="ck-key">' + ctx.projPill(it.project) + ' <b>' + ctx.esc(String(it.path)) + '</b> <span class="dim">' +
+    h += '<div class="ck-jump"><div class="ck-key">' + ctx.projPill(it.project) + ' <b>' + ctx.esc(String(it.path)) + '</b>' +
+      (it.sprint ? ' · sprint ' + ctx.esc(String(it.sprint)) : '') + ' <span class="dim">' +
       n7(it.pin) + ' → ' + n7(it.tip) + ' (origin/' + branch + ')</span></div>';
     const st = it.state;
     // the drafts of the upstream are left out of a jump: say so, else "no open PR" is wrong while drafts are open
@@ -72,13 +75,13 @@ function bindJumpCard(body) {
     if (c.checked) ckJumpOff.delete(k); else ckJumpOff.add(k);
   }));
   body.querySelectorAll('[data-jconfirm]').forEach((btn) => btn.addEventListener('click', async () => {
-    const [project, path] = btn.dataset.jconfirm.split('\n');
+    const [project, path, sprint] = btn.dataset.jconfirm.split('\n');
     // the key holds a line end: compared here, not in an attribute selector
     const prs = [...body.querySelectorAll('[data-jpr]')].filter((c) => c.dataset.jkey === btn.dataset.jconfirm && c.checked)
       .map((c) => +c.dataset.jpr);
     if (prs.length > 50) return alert('Pick at most 50 PRs.');
     try {
-      const r = await ctx.post('/api/contracts/jump', { project, path, prs });
+      const r = await ctx.post('/api/contracts/jump', sprint ? { project, path, prs, sprint } : { project, path, prs });
       if (r && r.error) alert('⚠️ ' + r.error);
     } catch (e) { alert('⚠️ Cannot write the jump plan: ' + String((e && e.message) || e)); }
     body._ck = null;

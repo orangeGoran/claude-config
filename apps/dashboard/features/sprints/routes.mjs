@@ -13,7 +13,7 @@ import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlink
 import path from 'node:path';
 import {
   safeSprintName, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView,
-  checkpointChanges, sprintOverlaps, sprintRefKey, sprintReport, SPRINT_NOTE_MAX, LIVE_STATUSES,
+  checkpointChanges, sprintOverlaps, sprintRefKey, sprintReport, SPRINT_NOTE_MAX, LIVE_STATUSES, sprintBranchName,
   parseSprintLine, setSprintEngines, ENGINES_TWICE,
 } from './sprints.mjs';
 import { sprintBranch } from './sprint-branch.mjs';
@@ -40,6 +40,8 @@ export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledge
  * - `load(group)`: every sprint file of the group (loadSprints()).
  * - `enginesFor(group, planText)`: the engines of the plan's proposed, active or paused sprint (`{ name, engines }`), or null.
  * - `active(group, cache)`: the active sprints with no errors, read once per watcher tick with `cache`.
+ * - `longSprints(group, cache)`: the long sprints that are not ended, `[{ name, branch, active }]`.
+ * - `sprintGone(group, name)`: true when the sprint is conclusively over (ended, or no file and no `.note-old`).
  * - `state(group, st, opts)`: the `sprints` field of GET /api/ledger.
  * - `tick(group, st, cache)`: the watcher sprint step (the PO review requests, the sprint issue sync, then the checkpoints).
  * - `needsState(group, cache)`: tells if the watcher must build the plan state for the group: an active or paused
@@ -122,6 +124,26 @@ export function sprintsRoutes(ctx) {
   };
   /** Gives the sprints of `group` whose status is `active` and that have no errors (read once per tick with `cache`). */
   const activeSprints = (group, cache) => sprintsOnce(group, cache).filter((s) => s.sprint.status === 'active' && !s.sprint.errors.length);
+  /**
+   * Gives the long sprints of `group` that are not ended, sorted by name: `[{ name, branch, active }]`. `branch` is
+   * sprintBranchName(); `active` is true for status `active` with no errors. A file with errors keeps the kind that
+   * parseSprint() could read, so it stays in the list with `active: false`. Read once per tick with `cache`.
+   */
+  const longSprints = (group, cache) => sprintsOnce(group, cache)
+    .filter((s) => s.sprint.kind === 'long' && s.sprint.status !== 'ended')
+    .map((s) => ({ name: s.name, branch: sprintBranchName(s.name), active: s.sprint.status === 'active' && !s.sprint.errors.length }));
+  /**
+   * Tells if the sprint `name` of `group` is conclusively over (the rule of sprintTick()): its file was read with the
+   * status `ended`, or the file and its `.note-old` recovery file are both absent. A file that is paused, cannot be read,
+   * is over 64 KB or has errors gives false.
+   */
+  const sprintGone = (group, name) => {
+    if (!safeSprintName(name)) return false;
+    const s = loadSprints(group).find((x) => x.name === name);
+    if (s) return s.sprint.status === 'ended';
+    const f = sprintFile(group, name);
+    return ctx.fileState(f) === 'none' && ctx.fileState(f + '.note-old') === 'none';
+  };
   /** The merge of the base branch into the branches of the long sprints (./sprint-merge.mjs). */
   const merge = sprintMerge(ctx, { load: sprintsOnce });
   /** Gives the path of the "Waits for" notes of `group`: `{ <sprint>: { <ref key>: { text, at } } }` (sprintRefKey()). */
@@ -746,7 +768,7 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint/merge-back', handler: async ({ res, b }) => { const r = await back(b); return ctx.json(res, r.code, r.body); } },
   ];
   return {
-    routes, load: loadSprints, active: activeSprints, state: sprintsState, tick: sprintTick, needsState, enginesFor,
+    routes, load: loadSprints, active: activeSprints, longSprints, sprintGone, state: sprintsState, tick: sprintTick, needsState, enginesFor,
     propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, setEngines: sprintEngines, addTicket: sprintAddTicket,
     discard: sprintDiscard, note: sprintNote, done: sprintDone, open: sprintOpen, branch,
     merge: sprintMergeNow, mergeCheck: merge.fileWait, mergeWait: merge.mergeWait, mergeBack: back,
