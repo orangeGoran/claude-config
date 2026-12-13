@@ -146,4 +146,5 @@ The plans dashboard shows the same runs and can launch the batch too. Suggest `-
 - Read-only. No `git add`, `git commit` or `git stash`, no plan edits, no launches.
 - Never recommend more runs at the same time than `can launch in parallel now` says.
 - Never put a plan with a live worktree into the batch.
+- Never launch a `WAITING` plan by hand, and never put it into the batch or the commands, unless its note says so: the dashboard can start it by itself, and a launch by hand races that start.
 - Never send a manual runbook through the pipeline.

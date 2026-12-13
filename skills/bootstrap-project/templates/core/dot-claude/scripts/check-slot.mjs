@@ -4,6 +4,15 @@
 //   node .claude/scripts/check-slot.mjs full [<arg> ...]
 //   node .claude/scripts/check-slot.mjs e2e [<arg> ...]
 //   node .claude/scripts/check-slot.mjs one <path> [<path or option> ...]
+//   node .claude/scripts/check-slot.mjs wait <output file>
+//
+// Every run of full, e2e or one ends with the stdout line "[check-slot] done: exit <code>".
+// wait: waits for a run that was started in the background. It reads the output file every 2 s
+// until it has that line (or the line "[exited with code <n>]" of the Claude Bash tool), prints
+// the last 40 lines and exits with the exit code of the run. After 540 s (CHECK_SLOT_WAIT_MS) it
+// exits 124 with "still running: run the same wait again"; a missing file or bad arguments exit 2.
+// A Bash call of wait stays below the 10-minute limit of a foreground call. Use it, never a
+// sleep or until loop that greps the output file.
 //
 // The command comes from <repo root>/.claude/bootstrap.json when the script runs: full →
 // stack.commands.test, e2e → stack.commands.testE2e, one → stack.commands.testScoped. All
@@ -16,15 +25,19 @@
 //   not fit, it is the blocker: the check writes the time "blocked" into its ticket once, and
 //   while the blocker waits less than the backfill time (CHECK_SLOT_BACKFILL_MS, default 2
 //   minutes; 0 = never), the later waiting tickets that fit start in the free cores, in number
-//   order. After that time no later ticket starts before it, so the running ones end and the
-//   blocker gets its cores. A part runs only when its own ticket started; it gives the ticket
+//   order. After that time only a later ticket that holds at most the reserve (see the need)
+//   starts before it, and only while all such small tickets together hold at most the reserve;
+//   so the running suites end and the blocker gets its cores. A part runs only when its own ticket started; it gives the ticket
 //   back after its command and every process of its process group ended.
 // - The budget: CHECK_SLOT_BUDGET (test hook), else <pool>/budget.json ({"cores": <n>}, read at
 //   each check), else max(1, floor(cores ÷ 2), cores − 4); never more than the core count.
 //   Running tickets keep their cores when the budget drops; only new starts use the new budget.
-// - The need: a part of a suite with n > 1 shards: min(budget, max(2, ceil(budget ÷ n))); a suite
-//   with no shards: the budget; a filtered full or e2e call (extra arguments): min(budget, 2);
-//   one: min(budget, 2, the count of its paths), at least 1.
+// - The need: a full or e2e suite uses the suite budget: the budget − the reserve, where the
+//   reserve is min(2, floor((budget − 1) ÷ 2)). The reserve lets a one call start next to a
+//   running suite; the suite budget stays more than half of the budget, so two suites never run
+//   at the same time. A part of a suite with n > 1 shards: min(suite budget, max(2, ceil(suite
+//   budget ÷ n))); a suite with no shards: the suite budget; a filtered full or e2e call (extra
+//   arguments): min(budget, 2); one: min(budget, 2, the count of its paths), at least 1.
 // - Workers: the mark <workers> in the command gets the cores of the ticket, and the child gets
 //   them in CHECK_SLOT_WORKERS. A command with no <workers> mark runs with its own worker count;
 //   the line still holds its start.
@@ -128,7 +141,7 @@ const GROUP_POLL_MS = 200;
 const GIVE_BACK_TRIES = 5;
 const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
 const PREFIX = '[check-slot] ';
-const USAGE = 'usage: node .claude/scripts/check-slot.mjs <full|e2e|one> [<arg> ...]';
+const USAGE = 'usage: node .claude/scripts/check-slot.mjs <full|e2e|one> [<arg> ...] | wait <output file>';
 const NO_WORKERS = ' (no <workers> mark: the runner picks its workers)';
 
 const say = (msg) => console.error(PREFIX + msg);
@@ -227,15 +240,25 @@ export function budgetOf(env, cores, dir) {
 }
 
 /**
+ * Returns the cores of the budget that a full or e2e suite can use: the budget − the reserve,
+ * with the reserve min(2, floor((budget − 1) ÷ 2)). The reserve lets a one call start next to a
+ * running suite. The result stays more than half of the budget, so a second suite does not fit.
+ */
+export function suiteBudgetOf(budget) {
+  return budget - Math.min(2, Math.floor((budget - 1) / 2));
+}
+
+/**
  * Returns the cores that one ticket needs. A filtered full or e2e call: min(budget, 2). one:
- * min(budget, 2, paths), at least 1. A suite part with shards > 1: min(budget, max(2,
- * ceil(budget ÷ shards))). A suite with no shards: the budget.
+ * min(budget, 2, paths), at least 1. A suite part with shards > 1: min(suite budget, max(2,
+ * ceil(suite budget ÷ shards))). A suite with no shards: the suite budget (suiteBudgetOf).
  */
 export function needOf({ suite, shards = 1, paths = 1, filtered = false, budget }) {
   if (suite === 'one') return Math.max(1, Math.min(budget, 2, paths));
   if (filtered) return Math.min(budget, 2);
-  if (shards > 1) return Math.min(budget, Math.max(2, Math.ceil(budget / shards)));
-  return budget;
+  const sb = suiteBudgetOf(budget);
+  if (shards > 1) return Math.min(sb, Math.max(2, Math.ceil(sb / shards)));
+  return sb;
 }
 
 /**
@@ -525,6 +548,22 @@ export function reclaim(dir, staleMs, { beforeSlot } = {}) {
 }
 
 /**
+ * Returns the cores of the running tickets that are not stale and hold at most max cores each
+ * (the small tickets that fit in the reserve, see suiteBudgetOf).
+ */
+export function smallCoresInUse(dir, staleMs, max) {
+  let used = 0;
+  for (const f of ticketFiles(dir)) {
+    const file = path.join(dir, f);
+    const s = readLock(file);
+    if (!s || s.data?.state !== 'run' || lockIsStale(file, staleMs)) continue;
+    const c = Number.isInteger(s.data.cores) && s.data.cores > 0 ? s.data.cores : 1;
+    if (c <= max) used += c;
+  }
+  return used;
+}
+
+/**
  * Returns the cores in use in the pool: the sum of the cores of the running tickets that are
  * not stale, plus ceil(budget ÷ 2) for each old slot-<k>.lock file that is not stale.
  */
@@ -687,8 +726,14 @@ export function startHead(dir, staleMs, budget, { holds = () => true, starts = s
   };
   let used = coresInUse(dir, staleMs, budget);
   // the blocker: the first waiting ticket that does not fit; later tickets start in the free cores
-  // only while it waits less than backfillMs, so the blocker gets its cores after that time
+  // only while it waits less than backfillMs, so the blocker gets its cores after that time.
+  // After that time a later small ticket still starts when all small tickets stay in the reserve:
+  // they never take the cores of a blocker that needs at most the suite budget.
+  const reserve = budget - suiteBudgetOf(budget);
+  let small = reserve > 0 ? smallCoresInUse(dir, staleMs, reserve) : 0;
   let blocker = false;
+  let blockerCores = 0;
+  let strict = false;
   for (const { f, file, s } of waiting) {
     if (ownerGone(s.info)) {
       if (!holds()) return { used };
@@ -701,6 +746,7 @@ export function startHead(dir, staleMs, budget, { holds = () => true, starts = s
     if (used > 0 && cores > budget - used) {
       if (blocker) continue;
       blocker = true;
+      blockerCores = cores;
       if (!(backfillMs > 0)) break;
       let since = s.data.blocked;
       if (!Number.isFinite(since)) {
@@ -710,14 +756,16 @@ export function startHead(dir, staleMs, budget, { holds = () => true, starts = s
         writeFileSync(tmpB, JSON.stringify({ ...s.data, blocked: since }) + '\n');
         renameSync(tmpB, file);
       }
-      if (now - since >= backfillMs) break;
+      if (now - since >= backfillMs) strict = true;
       continue;
     }
+    if (strict && !(cores <= reserve && small + cores <= reserve && blockerCores <= budget - reserve)) continue;
     if (!holds()) return { used };
     const tmp = path.join(dir, `.tmp-${process.pid}-r${ticketNumber(f)}`);
     writeFileSync(tmp, JSON.stringify({ ...s.data, state: 'run', cores }) + '\n');
     renameSync(tmp, file);
     used += cores;
+    if (cores <= reserve) small += cores;
   }
   return { used };
 }
@@ -845,8 +893,54 @@ async function printParts(suite, parts, codes) {
   return failed.length ? codes[failed[0] - 1] : 0;
 }
 
-/** Runs the suite of argv in the test line. Returns the exit code. */
+/** The last stdout line of every run: "[check-slot] done: exit <code>". */
+export const doneLine = (code) => `${PREFIX}done: exit ${code}`;
+const DONE_RE = /^\[check-slot\] done: exit (\d+)$/gm;
+const TOOL_DONE_RE = /^\[exited with code (\d+)\]$/gm;
+/** The time (ms) that one wait call waits, when CHECK_SLOT_WAIT_MS is not set: below the 10-minute limit of a foreground Bash call. */
+export const DEFAULT_WAIT_MS = 540 * 1000;
+const WAIT_POLL_MS = 2000;
+const WAIT_TAIL = 40;
+
+/**
+ * Returns the exit code that the output text of a run ends with: the last "[check-slot] done: exit
+ * <n>" line, else the last "[exited with code <n>]" line of the Claude Bash tool, else null (the
+ * run is not done).
+ */
+export function doneCode(text) {
+  for (const re of [DONE_RE, TOOL_DONE_RE]) {
+    const all = [...String(text).matchAll(re)];
+    if (all.length) return Number(all.at(-1)[1]);
+  }
+  return null;
+}
+
+/**
+ * Waits for the run whose output file is argv[0]. Returns its exit code after it printed the last
+ * 40 lines; 124 when the wait time ends first; 2 on bad arguments or a missing file.
+ */
+export async function waitFor(argv, env = process.env) {
+  if (argv.length !== 1 || !argv[0]) { console.error(USAGE); return 2; }
+  const file = argv[0];
+  const limit = envWhole(env.CHECK_SLOT_WAIT_MS, 0) ?? DEFAULT_WAIT_MS;
+  const poll = envWhole(env.CHECK_SLOT_WAIT_POLL_MS, 1) ?? WAIT_POLL_MS;
+  const end = Date.now() + limit;
+  for (;;) {
+    let text;
+    try { text = readFileSync(file, 'utf8'); } catch (e) { say(`wait: cannot read ${file} (${e.code || e.message})`); return 2; }
+    const code = doneCode(text);
+    if (code !== null) {
+      process.stdout.write(`${text.replace(/\n+$/, '').split('\n').slice(-WAIT_TAIL).join('\n')}\n`);
+      return code;
+    }
+    if (Date.now() >= end) { say(`wait: still running after ${Math.round(limit / 1000)} s: run the same wait again`); return 124; }
+    await sleep(Math.min(poll, Math.max(1, end - Date.now())));
+  }
+}
+
+/** Runs the suite of argv in the test line (or wait). Returns the exit code. */
 export async function main(argv, env = process.env, cwd = process.cwd()) {
+  if (argv[0] === 'wait') return waitFor(argv.slice(1), env);
   const a = parseArgs(argv);
   if (a.usage) { console.error(USAGE); return 2; }
   let root;
@@ -1114,4 +1208,6 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
     say(`cannot run: ${e.message}`);
     process.exitCode = 2;
   }
+  // the fixed last line: wait (and a person) can see that the run ended, and with which code
+  if (process.argv[2] !== 'wait') process.stdout.write(`${doneLine(process.exitCode ?? 1)}\n`);
 }

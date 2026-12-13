@@ -7,9 +7,10 @@ import { readFileSync } from 'node:fs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket,
   sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, sprintReport, sprintBrief,
-  KINDS, sprintBranchName, sprintBaseProblem, mergeBackOrder, mergeBackPr, mergeBackDone,
-  mergeDue, mergeNoted, mergeEvents, planBaseValues,
+  KINDS, sprintBranchName, sprintBaseProblem, parseEnginesLine, enginesLine, setSprintEngines,
+  mergeBackOrder, mergeBackPr, mergeBackDone, mergeDue, mergeNoted, mergeEvents, planBaseValues,
 } from './sprints.mjs';
+import { ENGINE_STEPS } from '../../engines.mjs';
 
 test('mergeDue: no entry or another day is due; the same day is not', () => {
   assert.equal(mergeDue(undefined, '2026-12-14'), true);
@@ -76,9 +77,10 @@ test('sprintBrief: counts the tickets and lists the projects of the tickets and 
   assert.deepEqual(empty.projects, []);
 });
 
-test('sprints.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
+test('sprints.mjs imports only the pure engines module: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('./sprints.mjs', import.meta.url), 'utf8');
-  assert.doesNotMatch(src, /^\s*import\s/m);
+  const imports = src.match(/^\s*import\s.*$/gm) || [];
+  assert.deepEqual(imports, ["import { ENGINE_STEPS, ENGINE_VALUES } from '../../engines.mjs';"]);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });
 
@@ -211,6 +213,82 @@ test('sprintText: kind short or missing keeps the text of today; kind long adds 
   assert.equal(parseSprint(long).kind, 'long');
   assert.deepEqual(sprintText({ ...f, kind: 'x' }), { error: 'bad kind' });
   assert.deepEqual(sprintText({ ...f, kind: 'Long' }), { error: 'bad kind' });
+});
+
+const ENGINES_ERR = 'the Engines line is not a list of <step> claude or codex (steps: ' + ENGINE_STEPS.join(', ') + '), each step once';
+const withEngines = (t, ...vals) => t.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n' + vals.map((v) => '- **Engines**: ' + v + '\n').join(''));
+
+test('parseSprint: the Engines line (case-insensitive list, no line is {}, bad items are an error with the step list)', () => {
+  const t = exampleText();
+  assert.deepEqual(parseSprint(t).engines, {});
+  const s = parseSprint(withEngines(t, 'test codex, Test-Review CODEX'));
+  assert.deepEqual(s.engines, { test: 'codex', 'test-review': 'codex' });
+  assert.deepEqual(s.errors, []);
+  assert.ok(ENGINES_ERR.includes('steps: implement, test, code-review, test-review'));
+  for (const v of ['test gpt', 'deploy codex', 'test codex, test claude', 'test']) {
+    const bad = parseSprint(withEngines(t, v));
+    assert.deepEqual(bad.engines, {}, v);
+    assert.deepEqual(bad.errors, [ENGINES_ERR], v);
+  }
+  // an Engines line inside a fence or after ## Goal does not count
+  assert.deepEqual(parseSprint(t + '\n- **Engines**: test codex\n').engines, {});
+});
+
+test('parseSprint: two Engines header lines give one error and engines {}', () => {
+  const s = parseSprint(withEngines(exampleText(), 'test codex', 'implement codex'));
+  assert.deepEqual(s.engines, {});
+  assert.deepEqual(s.errors, ['the header has more than one Engines line']);
+});
+
+test('parseEnginesLine and enginesLine: the list form, in ENGINE_STEPS order', () => {
+  assert.deepEqual(parseEnginesLine(''), { engines: {} });
+  assert.deepEqual(parseEnginesLine(' `implement codex` '), { engines: { implement: 'codex' } });
+  assert.deepEqual(parseEnginesLine('test codex,'), { error: ENGINES_ERR });
+  assert.equal(enginesLine({ 'test-review': 'codex', test: 'codex' }), 'test codex, test-review codex');
+  assert.equal(enginesLine({}), '');
+  assert.equal(enginesLine(null), '');
+});
+
+test('sprintText: engines writes the Engines line after the Kind place; {} and null write none; a bad map is refused', () => {
+  const f = { name: 'demo', goal: 'G', deadline: '2030-01-01 10:00', tickets: ['#41 a'], priority: 2 };
+  const plain = sprintText(f);
+  assert.equal(sprintText({ ...f, engines: {} }), plain);
+  assert.equal(sprintText({ ...f, engines: null }), plain);
+  const withE = sprintText({ ...f, kind: 'long', engines: { 'test-review': 'codex', test: 'codex' } });
+  assert.ok(withE.includes('- **Kind**: long\n- **Engines**: test codex, test-review codex\n\n## Goal'));
+  assert.deepEqual(parseSprint(withE).engines, { test: 'codex', 'test-review': 'codex' });
+  assert.deepEqual(parseSprint(withE).errors, []);
+  for (const e of [{ test: 'gpt' }, { deploy: 'codex' }, ['codex'], 'test codex']) {
+    assert.deepEqual(sprintText({ ...f, engines: e }), { error: 'bad engines' }, JSON.stringify(e));
+  }
+});
+
+test('setSprintEngines: replace, add after the last header line, remove; fences and the body do not count; no Status → null', () => {
+  const t = exampleText();
+  const added = setSprintEngines(t, { test: 'codex' });
+  assert.equal(added, withEngines(t, 'test codex'));
+  const replaced = setSprintEngines(added, { implement: 'codex', test: 'claude' });
+  assert.equal(replaced, withEngines(t, 'implement codex, test claude'));
+  assert.equal(setSprintEngines(added, {}), t);
+  assert.equal(setSprintEngines(t, {}), t);
+  // a line inside a fence of the header, and one after ## Goal, stay as they are
+  const fenced = t.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n```\n- **Engines**: test codex\n```\n') + '\n- **Engines**: implement codex\n';
+  const r = setSprintEngines(fenced, { 'code-review': 'codex' });
+  assert.ok(r.includes('- **Everything else**: waits\n- **Engines**: code-review codex\n```\n- **Engines**: test codex\n```\n'));
+  assert.ok(r.endsWith('\n- **Engines**: implement codex\n'));
+  assert.deepEqual(parseSprint(r).engines, { 'code-review': 'codex' });
+  assert.equal(setSprintEngines(t.replace('- **Status**: proposed\n', ''), { test: 'codex' }), null);
+});
+
+test('setSprintEngines: two Engines lines leave exactly one (or none for {}), and the parse has no duplicate error', () => {
+  const two = withEngines(exampleText(), 'test codex', 'implement codex');
+  const one = setSprintEngines(two, { 'test-review': 'codex' });
+  assert.equal(one.match(/\*\*Engines\*\*/g).length, 1);
+  assert.deepEqual(parseSprint(one).engines, { 'test-review': 'codex' });
+  assert.deepEqual(parseSprint(one).errors, []);
+  const none = setSprintEngines(two, {});
+  assert.equal(none, exampleText());
+  assert.deepEqual(parseSprint(none).errors, []);
 });
 
 test('sprintBranchName: sprint/<name>', () => {

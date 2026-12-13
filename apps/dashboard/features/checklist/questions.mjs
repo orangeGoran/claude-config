@@ -1,6 +1,8 @@
-// Pure helpers of the PO question source (server.mjs, section "PO questions").
-// The finish step posts each product question as a ticket comment with the marker
-// `<!-- po-q id=<slug>-q<n> plan=<slug> kind=check-after-push -->`; the PO answers with `<n>A` or `<n>B`.
+// Pure helpers of the PO question source (routes/gh-lists.mjs, section "PO questions").
+// The finish step opens one sub-issue of the plan's ticket per product question, with the marker
+// `<!-- po-q id=<slug>-q<n> plan=<slug> kind=check-after-push -->` in its body; older questions are ticket comments
+// with the same marker. The PO answers with `<n>A` or `<n>B` where the question is: on the sub-issue, or on the
+// ticket for a comment question (a reply on the ticket does not answer a sub-issue question).
 // No side effects: the server gives the data in, the tests check the result.
 // Guide: docs/plans-dashboard.md, "Groups and the checklist".
 
@@ -134,7 +136,8 @@ export function checkLogins(list) {
  * login. A later answer replaces an earlier one. Two letters for one question in one comment, or a number that two
  * questions with no answer share, make the question `unclear`; a number that only one question with no answer has
  * answers that one. Each item: `{ id, plan, kind, n, text, options, shipped, ticket,
- * ticketUrl, url, askedAt, state, answer, note }`; `state` is `open`, `answered`, `unclear` or `info`.
+ * ticketUrl, url, askedAt, state, answer, note, via, issue, closed }`; `state` is `open`, `answered`, `unclear` or
+ * `info`; `via` is `comment`, and `issue` and `closed` are null (subIssueQuestions() sets them for a sub-issue).
  */
 export function ticketQuestions(comments, ticket, trusted = []) {
   const qs = [];
@@ -152,7 +155,7 @@ export function ticketQuestions(comments, ticket, trusted = []) {
       const pq = parseQuestion(c.body);
       const q = { id: mk.id, plan: mk.plan, kind: mk.kind, n: mk.n, text: pq.text, options: pq.options, shipped: pq.shipped,
         ticket: ticket.key, ticketUrl: ticket.url, url: c.url || null, askedAt: c.createdAt || null,
-        state: 'open', answer: null, note: null };
+        state: 'open', answer: null, note: null, via: 'comment', issue: null, closed: null };
       qs.push(q);
       byId.set(q.id, q);
       continue;
@@ -189,6 +192,46 @@ export function ticketQuestions(comments, ticket, trusted = []) {
     else q.state = q.note ? 'unclear' : q.answer ? 'answered' : 'open';
   }
   return qs;
+}
+
+/**
+ * Gives the PO question items of the sub-issues of one ticket. `subs` are `[{ key, url, state, row, replies }]`,
+ * sorted by sub-issue number: `key` is the sub-issue key (`example/acme-web#40`), `row` is the sub-issue body as a
+ * comment row, `replies` are its comment rows, oldest first. Only the body of a sub-issue gives the question: its
+ * author must be OWNER, MEMBER or COLLABORATOR and it must hold a good marker; a sub-issue whose marker id an earlier
+ * sub-issue has gives no item. A reply that holds a marker does not count. The answers follow ticketQuestions().
+ * Each item is a ticketQuestions() item with `via: 'sub-issue'`, `issue` (the sub-issue key), `url` (the sub-issue
+ * URL) and `closed`; a closed sub-issue whose question is still `open` becomes `unclear` with a note.
+ */
+export function subIssueQuestions(subs, ticket, trusted = []) {
+  const out = [];
+  const seen = new Set();
+  for (const sub of subs || []) {
+    const row = sub && sub.row;
+    if (!row || !MEMBER_ASSOCIATIONS.includes(row.association)) continue;
+    const mk = parseMarker(row.body);
+    if (!mk || seen.has(mk.id)) continue;
+    seen.add(mk.id);
+    const replies = (sub.replies || []).filter((r) => !(r && parseMarker(r.body)));
+    const q = ticketQuestions([row, ...replies], ticket, trusted).find((x) => x.id === mk.id);
+    if (!q) continue;
+    q.via = 'sub-issue';
+    q.issue = sub.key;
+    q.url = sub.url || q.url;
+    q.closed = sub.state === 'closed';
+    if (q.closed && q.state === 'open') {
+      q.state = 'unclear';
+      q.note = 'closed with no answer; reply ' + (q.options.length ? q.options : ['A', 'B']).map((l) => q.n + l).join(' or ') + ' on the sub-issue';
+    }
+    out.push(q);
+  }
+  return out;
+}
+
+/** Gives the sub-issue items, then each comment item whose `id` no sub-issue item has (a sub-issue wins). */
+export function mergeQuestions(fromSubs, fromComments) {
+  const ids = new Set((fromSubs || []).map((q) => q.id));
+  return [...(fromSubs || []), ...(fromComments || []).filter((q) => !ids.has(q.id))];
 }
 
 /**

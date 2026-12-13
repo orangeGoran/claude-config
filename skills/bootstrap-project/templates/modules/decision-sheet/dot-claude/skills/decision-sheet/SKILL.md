@@ -92,6 +92,7 @@ Collect the items from the facts: each change of behavior for existing users, ea
 - One item per question title: a title that two Timeline lines name (for example after a resume) gives one item.
 - A plan line that ends with `Decided by the owner.` (written by a follow-up turn, `.claude/skills/skill-5-ship/follow-ups.md`) replaces the item of the same title (a Decided by policy item, or a Needs you item from a `needs you:` line or `## Questions`): it is a `Decided in the plan` note.
 - A `product choice` with no ticket on the plan's `- **Tickets**:` line, or with no PO: the sheet item is the record; it ends with `action: done (no ticket or no PO; this sheet is the record)`.
+- A `release coupling` with no ticket on the plan's `- **Tickets**:` line: the sheet item ends with `action: done (no ticket; the release rule is under ## After merge)`.
 
 **More than 5 Needs you items → the PR is too big for a two-minute read.** Keep all of them (to hide one is worse), and set the status to 🔴 with "split suggested". Decided by policy items do not count.
 
@@ -99,8 +100,10 @@ Collect the items from the facts: each change of behavior for existing users, ea
 
 Use the owner's question format, in ASD-STE100 (short sentences, active voice, plain words; the technical term in parentheses after the plain words):
 
-- The checkbox line: `- [ ] <n>. <Kind>: <what the run did, in plain words>. Keep it?`. A tick means "yes, keep option A".
-- Under it, each part is a paragraph of its own: a blank line, then the part indented 2 spaces (GitHub joins lines with no blank line into one paragraph, and shows a 6-space indent after a blank line as a code block). First the two action lines, always visible, as in the Step 5 shape: "✔ Tick = keep option A. Nothing else to do." and "✘ Disagree = For option B, answer in the plan chat (💬): <n>B. The follow-up changes the code and pushes. Then tick the box." (with <n> the number of the item, and the code marks of the shape). Then the explanation, folded: the line `<details><summary>Why, with an example</summary>`, a blank line, then in this order: `**The facts.**` 2 to 4 sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (@@QUESTION_ACTOR@@), **before → after**; `**Option A: <name> (recommended)**` what happens at each step of the example (this is what the run built); `**Option B: <name>**` the same for the other choice; `**Why I recommend A:**` 2 or 3 short reasons; then the evidence (`(src/…/items.service.ts:88)`); a blank line, then the line `</details>`. The `<details>` and `</details>` lines are indented 2 spaces too, so the fold stays inside its item.
+- **First the overview table, once**, after the path list and a blank line: `| # | Question, in short | Option A (what the PR does now) | Option B |`, then `| --- | --- | --- | --- |`, then one row per item in item order. Each cell is one short sentence (at most about 15 words, no line break); write a `|` in a cell as `\|`. The owner decides from this table; the folds are only for a question that is not clear.
+- **Then the answer line, once**, after a blank line: "✔ Tick a box = keep option A. Nothing else to do. ✘ Option B = write the number and B in the plan chat (💬), for example `1B`. The follow-up changes the code and pushes. Then tick the box." (as in the Step 5 shape).
+- The checkbox line: `- [ ] <n>. <Kind>: <short title, at most about 10 words>. Keep it?`. A tick means "yes, keep option A". The details go into the fold, never into the checkbox line.
+- Under it, only the fold: a blank line, then the line `<details><summary>Why, with an example</summary>`, a blank line, then the parts in this order, each a paragraph of its own (a blank line between parts), every line indented 2 spaces (GitHub joins lines with no blank line into one paragraph, and shows a 6-space indent after a blank line as a code block): `**The facts.**` 2 to 4 short sentences, what changed and why a person must decide; `**Example, step by step:**` a numbered list with a real role and real values (@@QUESTION_ACTOR@@), **before → after**; `**The options:**` a list of two bullets, `- **A: <name> (recommended).** <what happens at each step of the example; this is what the run built>` and `- **B: <name>.** <the same for the other choice>`; `**Why A:**` a list of 2 or 3 short bullets; then the evidence (`(src/…/items.service.ts:88)`); a blank line, then the line `</details>`. Keep each sentence short and each paragraph at most 3 lines: no wall of text.
 - One example for both options. A number that you could not get from the facts stays out: write `row count in production: unknown`, not a guess.
 - Never start an indented line with `- [ ]` or `- [x]`: the CI check reads only the checkbox lines.
 
@@ -144,25 +147,29 @@ Your path to merge:
 2. The "Decision Sheet" check turns green by itself after your last tick.
 3. Merge. After merge: see "After merge" below.
 
-- [ ] 1. Production data: the run drops the column `invoices.legacy_total`. Keep it?
+| # | Question, in short | Option A (what the PR does now) | Option B |
+| --- | --- | --- | --- |
+| 1 | The run drops the column `invoices.legacy_total` | Drop it; no code reads it since March | Keep the column one more release |
 
-  ✔ Tick = keep option A. Nothing else to do.
+✔ Tick a box = keep option A. Nothing else to do. ✘ Option B = write the number and B in the plan chat (💬), for example `1B`. The follow-up changes the code and pushes. Then tick the box.
 
-  ✘ Disagree = For option B, answer in the plan chat (💬): `1B`. The follow-up changes the code and pushes. Then tick the box.
+- [ ] 1. Production data: drop the column `invoices.legacy_total`. Keep it?
 
   <details><summary>Why, with an example</summary>
 
-  **The facts.** <2 to 4 sentences>
+  **The facts.** <2 to 4 short sentences>
 
   **Example, step by step:**
   1. <actor and real values>
   2. <the event the decision affects, before → after>
 
-  **Option A: <name> (recommended)** <what happens at each step; this is what the run built>
+  **The options:**
+  - **A: <name> (recommended).** <what happens at each step; this is what the run built>
+  - **B: <name>.** <what happens at each step>
 
-  **Option B: <name>** <what happens at each step>
-
-  **Why I recommend A:** <2 or 3 short reasons>
+  **Why A:**
+  - <short reason>
+  - <short reason>
 
   (src/…:88)
 
@@ -171,7 +178,7 @@ Your path to merge:
 ## Decided by policy
 - [x] 2. Decided in the plan: <choice>.
 - [x] 3. Deferred finding F3 (src/…:40): <gist>. Rule: fix it in one more round. action: open (fix in one more round)
-- [x] 4. Product choice: <what>. Rule: ship A, ask the PO on the ticket. action: open (comment on #<n>)
+- [x] 4. Product choice: <what>. Rule: ship A, ask the PO in a sub-issue of the ticket. action: open (sub-issue of #<n>)
 
 Untick a line that you do not agree with, and say why in the plan chat (💬).
 
@@ -181,7 +188,7 @@ Untick a line that you do not agree with, and say why in the plan chat (💬).
 ✅ Test review: <the first two lines of its `## Summary for the PR`>
 ℹ️ Contract changes: <one short item per change, or "none">
 ℹ️ Defects in other repos: <n> (the PR body lists their tickets), or "none"
-✅ Finish: <n> deferred findings fixed, <n> PO comments, <n> issues, base <merged n commits | up to date> (or `⏭ Finish: not run yet`)
+✅ Finish: <n> deferred findings fixed, <n> PO questions, <n> issues, base <merged n commits | up to date> (or `⏭ Finish: not run yet`)
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
 ✅ Browser test: <k> of <n> tickets have before/after pictures; report page <link>

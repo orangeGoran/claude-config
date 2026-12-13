@@ -7,6 +7,7 @@ const QUESTION_TICK_READS = 20;                        // comment reads per watc
 let questionReadsLeft = 0;                             // the reads left in this tick for a project with no list yet; watchTick() sets it
 const questionReadsOf = new Map();                     // project name -> its ticket list of the last tick (ticketsToRead)
 let questionPicked = new Set();                        // the ticket keys this tick reads: the oldest caches over all projects
+const HELD_404_ERROR = 'the sub-issue list gave HTTP 404; the saved answers are kept';
 const BUTTON_MARK_MS = 60 * 60 * 1000;
 const OWN_REPO_NOTE = "Not pulled: this is the dashboard's own repo. Pull and restart by hand (AGENTS.md).";
 const ledgerFailed = new Map();   // "project/slug" -> { src, at, log } of a run the insights ledger could not read
@@ -76,7 +77,8 @@ const watchProject = async (proj, projects, cache) => {
   const allPlans = await listPlans(proj);
   const plans = allPlans.filter((p) => !p.archived);
   const bySlug = new Map(plans.map((p) => [p.slug, p]));
-  // 2b. PO questions on the tickets of the plans (only with a group); the first good read of a ticket is a baseline
+  // 2b. PO questions on the tickets of the plans (only with a group): the ticket comments and the sub-issues of each
+  // ticket; the first good read of a ticket is a baseline; `questions.subIds` keeps the ids that came from a sub-issue
   if (!proj.group) { next.questions = null; questionReadsOf.delete(proj.name); }
   else {
     const reads = ticketsToRead(proj.name, proj.issuesUrl, allPlans, Date.now(), QUESTION_KEEP_MS).slice(0, QUESTION_TICKETS_MAX);
@@ -96,10 +98,46 @@ const watchProject = async (proj, projects, cache) => {
       }));
     const trusted = ledger.loadQuestionSettings(proj.group).trustedLogins;
     // the rows of a failed read are the last good ones: only a changed trusted list can change their states (D10, D19, D24)
-    const okReads = reads.filter((t) => Array.isArray(questionLists[t.key]?.rows));
-    const items = okReads.flatMap((t) => planQuestions(questionsFor(t, trusted).items, t, proj.name));
+    const savedSubIds = saved.questions?.subIds && typeof saved.questions.subIds === 'object' ? saved.questions.subIds : {};
+    const itemsOf = new Map();
+    const okReads = reads.filter((t) => {
+      const c = questionLists[t.key];
+      if (!Array.isArray(c?.rows)) return false;
+      const its = planQuestions(questionsFor(t, trusted).items, t, proj.name);
+      // a sub-issue list with HTTP 404 after a restart (empty cache): a saved sub-issue id of a plan still on the ticket
+      // that this read does not have as a sub-issue item means the 404 is not "no sub-issues here"; keep the saved
+      // states (4b D9). A comment question with the same id does not count: it would replace the sub-issue answer.
+      // `c.held` (per project: [{ id, state }], the saved state of each held id) gives the ledger the held questions,
+      // so it shows them with their saved states and does not show such a comment item in their place
+      if (c.noSubs) {
+        const have = new Set(its.filter((q) => q.via === 'sub-issue').map((q) => q.id));
+        const slugs = new Set(t.slugs || []);
+        const lost = (Array.isArray(savedSubIds[t.key]) ? savedSubIds[t.key] : [])
+          .filter((id) => typeof id === 'string' && slugs.has(id.replace(/-q\d{1,3}$/, '')) && !have.has(id));
+        const savedStates = saved.questions?.states?.[t.key] || {};
+        const held = { ...(c.held || {}) };
+        if (lost.length) held[proj.name] = lost.map((id) => ({ id, state: typeof savedStates[id] === 'string' ? savedStates[id] : 'open' }));
+        else delete held[proj.name];
+        c.held = Object.keys(held).length ? held : null;
+        if (c.held) c.error = HELD_404_ERROR;
+        else if (c.error === HELD_404_ERROR) c.error = '';
+        if (lost.length) return false;
+      }
+      itemsOf.set(t.key, its);
+      return true;
+    });
+    const items = okReads.flatMap((t) => itemsOf.get(t.key));
     const { next: nq, events: qEv } = answerEvents(saved.questions ?? null, okReads.map((t) => t.key), items);
-    next.questions = nq;
+    // subIds: the ids that came from a sub-issue, per ticket; a ticket with no good read keeps its saved entry
+    const okKeys = new Set(okReads.map((t) => t.key));
+    const subIds = {};
+    for (const k of nq.tickets) {
+      if (okKeys.has(k)) {
+        const ids = itemsOf.get(k).filter((q) => q.via === 'sub-issue').map((q) => q.id);
+        if (ids.length) subIds[k] = ids;
+      } else if (Array.isArray(savedSubIds[k])) subIds[k] = savedSubIds[k];
+    }
+    next.questions = { ...nq, subIds };
     // state, then events, then notifications: a crash can lose an event, never repeat one
     saveWatch(proj, next);
     addEvents(proj, qEv);
