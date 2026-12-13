@@ -11,6 +11,7 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
    When no question is left for item 2, continue with the next phase in the same turn.
 2. **The questions that are left:**
 
-When `/skill-2-implement` reports open questions: finish the phases that do not depend on them (verify the steps that were done), then set status `NEEDS DECISION — <n> questions`. Add a `## Questions` section with each question exactly as `/skill-2-implement` wrote it (ASD-STE100: the facts, one example step by step with real values, Option A (recommended) and Option B, why A). Do not document or ship. End the session. The owner answers, edits the plan, and resumes.
+When `/skill-2-implement` reports open questions: finish the phases that do not depend on them (verify the steps that were done), then set status `NEEDS DECISION — <n> questions`.
+When owner questions are left, add a `## Questions` section with each owner question exactly as `/skill-2-implement` wrote it (ASD-STE100: the facts, one example step by step with real values, Option A (recommended) and Option B, why A). Do not document or ship. End the session. The owner answers, edits the plan, and resumes.
 
 A defect of another repo (`defects.md`, `## Defects in other repos`) is never a question of this section.
