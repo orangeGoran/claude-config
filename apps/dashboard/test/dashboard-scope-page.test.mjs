@@ -83,8 +83,8 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   assert.match(list, /const ready = inPick\.filter\(isReady\);/);
   assert.match(list, /const ckOn = !selected && !boardOn \? \(projScope\.startsWith\('group:'\) \? projScope\.slice\(6\) : projScope \? null : ckPick\(ckGroups\(state\)\)\) : null;/);
   // tabs: only the pick's tabs get a number; "+N other" shows also when every open tab is hidden
-  assert.match(page, /const shownTabs = \(\) => tabsShown\(sessionTabs, \(k\) => !!find\(k\) && scopeHas\(projScope, find\(k\)\.project, state\)\);/);
-  const tabs = fn('drawSessionTabs');
+  assert.match(page, /const shownTabs = \(tabs = sessionTabs\) => tabsShown\(tabs, \(k\) => !!find\(k\) && scopeHas\(projScope, find\(k\)\.project, state\)\);/);
+  const tabs = fn('drawStrip');
   assert.match(tabs, /S\.hidden = !list\.length && !hidden\.length;/);
   assert.match(tabs, /addEventListener\('click', \(\) => setProjScope\(''\)\)/);
   // Board: the cards of the pick
@@ -112,7 +112,7 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   // empty area: a single-project pick shows no checklist, a group pick shows its own
   const guide = readFileSync(new URL('../features/settings/guide.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const empty = pageBlock(guide, 'function renderEmptyDetail(', '\n}\n');
-  assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n\s*const checklist = !boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\);/);
+  assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n[\s\S]*?const checklist = !boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\) && /);
   assert.match(empty, /\n\s*if \(checklist\) \{/);
   // ?checklist= start link: only a group that exists, and no new history entry
   assert.match(page, /urlReplaceNext = true;\n\s*if \(ckGroups\(state\)\.includes\(ckq\)\) scopeSet\('group:' \+ ckq\);/);

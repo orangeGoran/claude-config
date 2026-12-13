@@ -68,7 +68,7 @@
   /* review mode: Files changed takes the whole width under the main header (the header keeps the open-plan tabs and
      the usage, and the chat stays under it); one thin toolbar: back and title, the actions on the right */
   body.review aside, body.review #asplit { display:none; }
-  body.review #detail { padding:0; display:flex; flex-direction:column; }
+  .pane.review :is(#detail, .pdetail) { padding:0; display:flex; flex-direction:column; }
   .rbar { position:sticky; top:0; z-index:3; display:grid; grid-template-columns:auto minmax(0,1fr) max-content;
           align-items:center; gap:10px; padding:5px 14px; background:var(--panel); border-bottom:1px solid var(--line); flex-shrink:0; }
   .rbar { min-height:calc(40px * var(--fs)); }

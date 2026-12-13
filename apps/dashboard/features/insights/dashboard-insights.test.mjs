@@ -417,7 +417,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
 
   const detail = pageBlock(readFileSync(new URL('../plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function renderDetail(', 'syncUrl();');
   // the page switches before syncUrl(); the project scope check sits between them, so the URL holds the new pick
-  assert.match(detail, /if \(selected && routerState\.pageNow !== 'dashboard'\) setPage\('dashboard'\);\n[\s\S]*if \(sw !== null\) scopeSet\(sw\);\s*$/);
+  assert.match(detail, /if \(key && routerState\.pageNow !== 'dashboard'\) setPage\('dashboard'\);\n[\s\S]*if \(sw !== null\) scopeSet\(sw\);\s*$/);
   const show = pageBlock(router, 'function showInsights(', '\n}\n');
   assert.ok(show.indexOf('routerState.dashSearch = location.search') < show.indexOf('ctx.selected = null; ctx.boardOn = false'));
   assert.match(show, /if \(ctx\.logKey\) ctx\.closeLog\(\);/, 'the run log of the open plan closes with the plan');

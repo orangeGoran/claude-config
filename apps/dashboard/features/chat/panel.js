@@ -5,9 +5,11 @@ let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, 
 export function initChatPanel(operations) {
   ctx = operations;
   ({ EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs } = operations);
-  const hdObs = new ResizeObserver(() => {
-    document.body.style.setProperty('--chatw', (byId('chat').offsetWidth + byId('csplit').offsetWidth) + 'px');
-    document.body.style.setProperty('--paner', paneRight(byId('csplit'), document.documentElement.clientWidth) + 'px');
+  // the toasts and the side pane stay left of the chat at the right edge: the chat of the last pane (shell/panes.js)
+  hdObs = new ResizeObserver(() => {
+    const C = (document.querySelectorAll ? [...document.querySelectorAll('.pchat')].pop() : null) || byId('chat'), S = C.previousElementSibling || byId('csplit');
+    document.body.style.setProperty('--chatw', (C.offsetWidth + S.offsetWidth) + 'px');
+    document.body.style.setProperty('--paner', paneRight(S, document.documentElement.clientWidth) + 'px');
   });
   hdObs.observe(byId('chat'));
   // the divider can move while the chat keeps its width (a window resize, the plan list shown or hidden), so --paner follows the middle column too
@@ -16,6 +18,9 @@ export function initChatPanel(operations) {
   setInterval(() => boundChats().forEach(paintIdle), 30000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') boundChats().forEach((c) => chatLoad(c, 'new')); });
 }
+let hdObs = null;
+/** Follows the width of the chat element `el` of a new pane for the toasts and the side pane (shell/panes.js). */
+const watchChat = (el) => { if (hdObs && el) hdObs.observe(el); };
 // the chats that are on the page now: chatBind() adds a chat, chatUnbind() removes it
 const bound = new Set();
 /** Gives the bound chats (the chats on the page now), oldest first. */
@@ -56,14 +61,17 @@ function setChatWidth(px, save) {
   ctx.chatW = px ? C.offsetWidth : 0;
   if (save) try { ctx.chatW ? localStorage.setItem('dash-chat-w', ctx.chatW) : localStorage.removeItem('dash-chat-w'); } catch {}
 }
-// always shown for the open plan when it has a session to talk to; there is no button to close it
-function syncChat(p) {
+// always shown for the open plan when it has a session to talk to; there is no button to close it.
+// `pn` is a pane without the focus (shell/panes.js: its `chat`, `csplit` and `ch`); with no `pn`, the focused pane.
+function syncChat(p, pn = null) {
+  const C = pn ? pn.chat : byId('chat'), S = pn ? pn.csplit : byId('csplit');
+  const cur = pn ? pn.ch : ctx.ch, put = (c) => { if (pn) pn.ch = c; else ctx.ch = c; };
   const show = hasChat(p);
-  byId('chat').hidden = byId('csplit').hidden = !show;
-  if (!show) { if (ctx.ch) chatUnbind(ctx.ch); ctx.ch = null; return; }
-  if (ctx.ch && ctx.ch.key === p.key) { ctx.ch.p = p; return; }
-  if (ctx.ch) chatUnbind(ctx.ch);
-  ctx.ch = chatBind(p);
+  C.hidden = S.hidden = !show;
+  if (!show) { if (cur) chatUnbind(cur); put(null); return; }
+  if (cur && cur.key === p.key) { cur.p = p; return; }
+  if (cur) chatUnbind(cur);
+  put(chatBind(p, C));
 }
 // a lock tells the other tabs that this tab has the chat open, so they leave its alerts to this tab.
 // The browser drops the lock when the tab closes; chatUnbind() drops it when the chat leaves the page.
@@ -411,4 +419,4 @@ function chatSetMode(c, mode, model) {
 }
 // 'init': the last page; 'old': the page before the first item shown; 'new': what changed at the end
 
-export { paneRight, hasChat, chatNoPlan, isEventMsg, chatWho, chatQs, chatMetaKey, chatHistPush, focusChat, setChatWidth, syncChat, chatBind, chatUnbind, chatRebind, boundChats, paintContext, paintIdle, paintSync, paintSend, sendIsStop, chatSetMode };
+export { watchChat, paneRight, hasChat, chatNoPlan, isEventMsg, chatWho, chatQs, chatMetaKey, chatHistPush, focusChat, setChatWidth, syncChat, chatBind, chatUnbind, chatRebind, boundChats, paintContext, paintIdle, paintSync, paintSend, sendIsStop, chatSetMode };

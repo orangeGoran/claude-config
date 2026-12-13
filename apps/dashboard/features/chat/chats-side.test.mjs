@@ -303,7 +303,7 @@ test('the page: the side view markup, the wiring and the CSS', () => {
   assert.match(main, /const chatOperations = \{[\s\S]*?get renderChatSide\(\) \{ return renderChatSide; \}/);
   assert.match(read('../../page/js/shell/keys.js'), /for \(const g of ctx\.chatGroups\(ctx\.state\)\)/, 'appStatus() reads chatGroups(state)');
   const css = pageCss();
-  assert.ok(css.includes('body.chatmid #chat { flex:1 1 0; min-height:0; width:auto !important;'));
+  assert.ok(css.includes('body:not(.boardview) .pane.chatmid :is(#chat, .pchat) { flex:1 1 0; min-height:0; width:auto !important;'));
   assert.ok(css.includes('body.chatmid #toasts, body.chatmid #mergedcard { right:16px; }'));
   assert.ok(css.includes('body.sidechats aside > .sidescroll'));
   assert.match(css, /\.pcback \{/);

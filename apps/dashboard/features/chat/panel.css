@@ -1,15 +1,15 @@
   /* chat panel: right of the page, beside the diff or the plan, its width dragged and remembered. The chat does not
      shrink, so its max-width also follows its row (100%): the plan list takes room left of the row, and a chat at 70vw
      went past the right edge of the window. The row keeps the divider (6px) and 320px for the page */
-  #chat { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:min(70vw, calc(100% - 326px)); padding:0; overflow:hidden;
+  :is(#chat, .pchat) { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:min(70vw, calc(100% - 326px)); padding:0; overflow:hidden;
           display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--line); }
-  #chat[hidden], .csplit[hidden] { display:none; }
+  :is(#chat, .pchat)[hidden], .csplit[hidden] { display:none; }
   /* a project chat fills the middle (body.chatmid, applyView() in page/js/ship/board.js): its head on top, the chat below
      at full width; the inline width of setChatWidth() stays for the plan view */
-  body.chatmid .mainrow { flex-direction:column; }
-  body.chatmid #detail { flex:0 0 auto; max-height:40%; overflow:auto; padding-bottom:14px; }
-  body.chatmid #chat { flex:1 1 0; min-height:0; width:auto !important; max-width:none; margin-top:6px; }
-  body.chatmid #csplit { display:none; }
+  body:not(.boardview) .pane.chatmid .mainrow { flex-direction:column; }
+  body:not(.boardview) .pane.chatmid :is(#detail, .pdetail) { flex:0 0 auto; max-height:40%; overflow:auto; padding-bottom:14px; }
+  body:not(.boardview) .pane.chatmid :is(#chat, .pchat) { flex:1 1 0; min-height:0; width:auto !important; max-width:none; margin-top:6px; }
+  body:not(.boardview) .pane.chatmid :is(#csplit, .pcsplit) { display:none; }
   body.chatmid #toasts, body.chatmid #mergedcard { right:16px; }
   /* no width or margin here: feature CSS loads after the core CSS, and the gap width is in page/js/shell/panel-frame.css */
   .csplit { cursor:col-resize; flex-shrink:0; position:relative; z-index:4; }
@@ -21,9 +21,9 @@
   @media (max-width:600px) {
     body:not(.boardview) { --chatw:0px !important; }
     body:not(.boardview) .mainrow { flex-direction:column; }
-    body:not(.boardview) .mainrow > section#detail { flex:1 1 0; min-height:0; }
-    body:not(.boardview) #chat { width:auto !important; min-width:0; max-width:none; flex:0 1 max(55%, min(320px, 100% - 64px)); min-height:0; margin-top:6px; overflow-y:auto; }
-    body:not(.boardview) #csplit { display:none; }
+    body:not(.boardview) .mainrow > section:is(#detail, .pdetail) { flex:1 1 0; min-height:0; }
+    body:not(.boardview) :is(#chat, .pchat) { width:auto !important; min-width:0; max-width:none; flex:0 1 max(55%, min(320px, 100% - 64px)); min-height:0; margin-top:6px; overflow-y:auto; }
+    body:not(.boardview) :is(#csplit, .pcsplit) { display:none; }
     body:not(.boardview) #toasts { bottom:55vh; }
     body:not(.boardview) #toastList { max-height:calc(45vh - 72px); }
   }
@@ -81,7 +81,7 @@
   [data-c="cmore"], [data-c="citems"], [data-c="clive"] { width:100%; max-width:calc(1000px * var(--fs)); margin-inline:auto; }
   [data-c="clog"] .amsg.agent > * { max-width:calc(760px * var(--fs)); }
   [data-c="clog"] .amsg.agent > pre, [data-c="clog"] .amsg.agent > .cpre, [data-c="clog"] .amsg.agent > table { max-width:none; }
-  #chat { container-type:inline-size; container-name:chat; }
+  :is(#chat, .pchat) { container-type:inline-size; container-name:chat; }
   /* an event message of the dashboard in a conductor chat (isEventMsg): not the owner's colour */
   .amsg.you.event { background:color-mix(in srgb, var(--run) 12%, var(--card)); border-left:3px solid var(--run); }
   .amsg .evtag { display:block; color:var(--run); font-size:calc(10.5px * var(--fs)); font-weight:600; }

@@ -26,7 +26,7 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   const page = await pageText() + '\n' + readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/palette/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(page, /<nav id="stabs"[^>]* hidden><\/nav>/);
   assert.match(page, /id="palette"[^>]* hidden/);
-  assert.match(page, /#stabs\[hidden\], #palette\[hidden\] \{ display:none; \}/);
+  assert.match(page, /:is\(#stabs, \.stabs\)\[hidden\], #palette\[hidden\] \{ display:none; \}/);
   // the window never scrolls sideways: each pane scrolls inside itself
   assert.match(page, /html, body \{ overflow:hidden; \}/);
   assert.ok(!/body\.review #stabs \{ display:none; \}/.test(page), 'Files changed keeps the open-plan tabs');

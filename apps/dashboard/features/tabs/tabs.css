@@ -1,6 +1,6 @@
   /* session tabs: one tab per opened plan, in the header row; the strip scrolls sideways when the tabs do not fit */
-  #stabs { display:flex; gap:2px; flex:1 1 0; min-width:0; overflow-x:auto; scrollbar-width:none; }
-  #stabs::-webkit-scrollbar { display:none; }
+  :is(#stabs, .stabs) { display:flex; gap:2px; flex:1 1 0; min-width:0; overflow-x:auto; scrollbar-width:none; }
+  :is(#stabs, .stabs)::-webkit-scrollbar { display:none; }
   /* a tab is short: pill, PR number (or a cut title), status dot; the × shows on the open tab and on hover */
   .stabn { max-width:120px; }
   .stabdot { margin-top:0; width:8px; height:8px; }

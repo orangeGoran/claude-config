@@ -104,6 +104,7 @@ export async function refreshOnce() {
     // only a change of the open item draws its view again: a tick of another plan's run (its token count) does not
     if (ctx.selected && !typing) { if (detailSig(ctx.selected, find(ctx.selected)) !== ctx.lastDetailSig) renderDetail(false); }
     else if (!ctx.selected) renderEmptyDetail();
+    ctx.panes?.tick();   // a pane without the focus drops its gone tabs and draws a changed open item again
     renderBoard();
     // the chip colours follow projLook() of the new state; a state with the same colours keeps the page (and its tooltip)
     if (routerState.pageNow === 'insights') { projLook(''); if (ctx.projLookKey !== insState.insLookDrawn || insPrKey() !== insState.insPrDrawn) renderInsights(); }

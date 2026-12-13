@@ -377,7 +377,7 @@ test('the page: the side pane (logs, reports) is resizable like the chat, and re
 test('the page: the three page dividers tell their position to screen readers (aria-valuenow)', () => {
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
   for (const id of ['asplit', 'csplit', 'lsplit']) {
-    const tag = html.match(new RegExp('<div class="csplit" id="' + id + '"[^>]*>'));
+    const tag = html.match(new RegExp('<div class="csplit[^"]*" id="' + id + '"[^>]*>'));
     assert.ok(tag, id + ' is in page.html');
     assert.match(tag[0], /aria-valuemin="0"/, id);
     assert.match(tag[0], /aria-valuemax="100"/, id);

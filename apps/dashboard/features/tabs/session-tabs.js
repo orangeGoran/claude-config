@@ -108,6 +108,7 @@ export function saveTabViews() {
 }
 export const saveTabs = () => {
   if (!ctx.sessionTabs.includes(ctx.previewTab)) ctx.previewTab = null;
+  ctx.panes?.save();   // the tabs of every pane (dash-panes); dash-tabs keeps the tabs of the focused pane
   try {
     localStorage.setItem('dash-tabs', JSON.stringify(ctx.sessionTabs));
     ctx.previewTab ? localStorage.setItem('dash-tab-preview', ctx.previewTab) : localStorage.removeItem('dash-tab-preview');
@@ -145,7 +146,7 @@ export function tabLabelHtml(p) {
     '<span class="dot stabdot ' + stc + '" title="' + ctx.escA(stw) + '"></span><span class="srt">' + ctx.esc(stw) + '</span>';
 }
 // only the tabs of the pick show and get a number; the other tabs stay open, hidden
-export const shownTabs = () => tabsShown(ctx.sessionTabs, (k) => !!ctx.find(k) && ctx.scopeHas(ctx.projScope, ctx.find(k).project, ctx.state));
+export const shownTabs = (tabs = ctx.sessionTabs) => tabsShown(tabs, (k) => !!ctx.find(k) && ctx.scopeHas(ctx.projScope, ctx.find(k).project, ctx.state));
 export const IS_MAC = /Mac/.test(navigator.platform);
 // the key hint of the tab at index i of n tabs: ⌃1–⌃8, and ⌃9 on the last one after the 8th
 const tabHint = (i, n) => !IS_MAC ? '' : i === n - 1 && n > 8 ? '⌃9' : i < 8 ? '⌃' + (i + 1) : '';
@@ -155,24 +156,28 @@ export const sessionDot = (p) => p.kind === 'wt' ? (p.agent === 'working' ? 'liv
 /** Gives [attribute, key] of a tab-strip button (its go or close control), or null for any other element. */
 export const tabControlOf = (el) => !el || !el.dataset ? null : el.dataset.goTab != null ? ['data-go-tab', el.dataset.goTab]
   : el.dataset.closeTab != null ? ['data-close-tab', el.dataset.closeTab] : null;
-/** Gives the tab-strip button that tabControlOf() named, or null when the strip has none. */
-export const findTabControl = (c) => !c ? null
-  : [...ctx.byId('stabs').querySelectorAll('[' + c[0] + ']')].find((el) => el.getAttribute(c[0]) === c[1]) || null;
-let stabsShownSel = null;   // the open tab that the strip last scrolled into view
-/** Draws the tab strip from the shown tabs. The tab of the open plan is marked. */
+/** Gives the button of the tab strip `S` (default: the focused pane's) that tabControlOf() named, or null when the strip has none. */
+export const findTabControl = (c, S = ctx.byId('stabs')) => !c ? null
+  : [...S.querySelectorAll('[' + c[0] + ']')].find((el) => el.getAttribute(c[0]) === c[1]) || null;
+let stabsShownSel = null;   // the open tab that the focused strip last scrolled into view
+/** Draws the tab strip of each pane (shell/panes.js) from its shown tabs. The tab of the pane's open plan is marked. */
 export function drawSessionTabs() {
-  const S = ctx.byId('stabs');
-  if (!S) return;
-  const list = shownTabs();
+  const list = ctx.panes?.strips() || [{ S: ctx.byId('stabs'), tabs: ctx.sessionTabs, sel: ctx.selected, preview: ctx.previewTab, focus: true }];
+  for (const s of list) if (s.S) drawStrip(s);
+}
+/** Draws one tab strip `S` from `tabs`, with `sel` marked and `preview` as the preview tab. `focus` is true for the strip
+ *  of the focused pane: only that strip scrolls its open tab into view. */
+function drawStrip({ S, tabs, sel, preview, focus }) {
+  const list = shownTabs(tabs);
   // the button that has the focus, so the redraw can give it back
   const a = S.contains(document.activeElement) ? document.activeElement : null;
   const focused = tabControlOf(a);
   // the open tabs that the pick hides: one "+N other" button brings them back (all projects)
-  const hidden = ctx.sessionTabs.filter((k) => !!ctx.find(k) && !list.includes(k));
+  const hidden = tabs.filter((k) => !!ctx.find(k) && !list.includes(k));
   S.hidden = !list.length && !hidden.length;
   S.innerHTML = list.map((key, i) => {
-    const p = ctx.find(key), on = key === ctx.selected, prev = key === ctx.previewTab;
-    const hint = tabHint(i, list.length);
+    const p = ctx.find(key), on = key === sel, prev = key === preview;
+    const hint = focus ? tabHint(i, list.length) : '';
     return '<div class="stab' + (on ? ' on' : '') + (prev ? ' prev' : '') + '" role="presentation" draggable="true" data-drag-tab="' + ctx.escA(key) + '">' +
       '<button class="stabgo" data-go-tab="' + ctx.escA(key) + '"' + (on ? ' aria-current="true"' : '') + ' title="' +
         ctx.escA((p.title || p.file) + ' · ' + tabStatus(p)[1] + (hint ? ' · ' + hint : '') + '\n' + p.file +
@@ -187,9 +192,11 @@ export function drawSessionTabs() {
   // a newly opened tab comes into view (a redraw for a ctx.state tick keeps the strip where you scrolled it),
   // and the strip keeps the keyboard focus the redraw took away
   const cur = S.querySelector('.stab.on .stabgo');
-  if (cur && ctx.selected !== stabsShownSel) cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  stabsShownSel = cur ? ctx.selected : null;
-  if (a) (findTabControl(focused) || cur)?.focus();
+  if (focus) {
+    if (cur && sel !== stabsShownSel) cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    stabsShownSel = cur ? sel : null;
+  }
+  if (a) (findTabControl(focused, S) || cur)?.focus();
 }
 /** Opens the plan or worktree item of key, as a click on its sidebar row does. A folded project
  *  or a search that hides the plan opens, so the side list shows the open plan, as an alert does. */
@@ -207,7 +214,8 @@ export function closeSession(key = ctx.selected) {
   ctx.closedTabs = closedPush(ctx.closedTabs, key);
   saveTabs();
   if (key !== ctx.selected) return drawSessionTabs();
-  if (next) openSession(next); else ctx.goHome();
+  // the last tab of a pane closed while another pane is open: the pane closes (shell/panes.js)
+  if (next) openSession(next); else if (!ctx.panes?.closeEmpty()) ctx.goHome();
 }
 /** Closes many tabs from the tab menu of key (see tabsCloseMany): only the tabs of the project pick.
  *  When the open plan closes, key opens (Close all: the home page). */
@@ -250,15 +258,62 @@ export function nextSession(d) {
   if (key != null) openSession(key);
 }
 
+/** Binds the wheel, the tab menu and the drag of a tab strip `S` (one per pane, shell/panes.js). A press in a pane gives
+ *  it the focus first, so the handlers act on the tabs of that pane. */
+export function bindTabStrip(S) {
+  // the tab strip has no scrollbar (it covered the tabs): an up/down mouse wheel scrolls it sideways
+  S.addEventListener('wheel', (e) => {
+    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || S.scrollWidth <= S.clientWidth) return;
+    e.preventDefault(); S.scrollLeft += e.deltaY;
+  }, { passive: false });
+  S.addEventListener('contextmenu', (e) => {
+    const t = e.target.closest && e.target.closest('[data-drag-tab]');
+    if (!t) return;
+    e.preventDefault();
+    const key = t.dataset.dragTab, shown = shownTabs(), i = shown.indexOf(key), M = ctx.byId('tabmenu');
+    const item = (what, label, off) => '<button role="menuitem" data-tabmenu="' + what + '"' + (off ? ' disabled' : '') + '>' + label + '</button>';
+    // a project chat tab also offers Archive chat (it closes the tab and moves the chat to Archived)
+    const tp = ctx.find(key), chat = tp && tp.kind === 'chat' && !tp.archived;
+    M.innerHTML = item('one', 'Close' + (IS_MAC ? ' <kbd>⌃W</kbd>' : '')) + item('others', 'Close others', shown.length < 2) +
+      item('right', 'Close to the right', i === shown.length - 1) + '<hr>' + item('all', 'Close all') +
+      (chat ? '<hr>' + item('archive', '<span class="tmarc">' + ARCHIVE_ICON + 'Archive chat</span>') : '');
+    M.dataset.key = key;
+    M.style.left = Math.min(e.clientX, innerWidth - 220) + 'px';
+    M.style.top = e.clientY + 'px';
+    if (!M.matches(':popover-open')) M.showPopover();
+    M.querySelector('button:not([disabled])')?.focus();
+  });
+  S.addEventListener('dragstart', (e) => {
+    const t = e.target.closest && e.target.closest('[data-drag-tab]');
+    if (!t) return;
+    dragTab = t.dataset.dragTab;
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', dragTab);
+    t.classList.add('dragging');
+  });
+  S.addEventListener('dragover', (e) => {
+    const t = dragTab && e.target.closest('[data-drag-tab]');
+    S.querySelectorAll('.dropl, .dropr').forEach((el) => el.classList.remove('dropl', 'dropr'));
+    if (!t || t.dataset.dragTab === dragTab) return;
+    e.preventDefault();
+    t.classList.add(dropSide(t, e) ? 'dropr' : 'dropl');
+  });
+  S.addEventListener('drop', (e) => {
+    const t = dragTab && e.target.closest('[data-drag-tab]');
+    if (!t) return;
+    e.preventDefault();
+    keepTab(dragTab);
+    ctx.sessionTabs = tabsMove(ctx.sessionTabs, dragTab, t.dataset.dragTab, dropSide(t, e)); saveTabs(); drawSessionTabs();
+  });
+  S.addEventListener('dragend', () => {
+    dragTab = null;
+    S.querySelectorAll('.dragging, .dropl, .dropr').forEach((el) => el.classList.remove('dragging', 'dropl', 'dropr'));
+  });
+}
+
 export function initSessionTabs(value) {
   ctx = value;
-// the tab strip has no scrollbar (it covered the tabs): an up/down mouse wheel scrolls it sideways
-ctx.byId('stabs').addEventListener('wheel', (e) => {
-  const S = ctx.byId('stabs');
-  if (Math.abs(e.deltaY) <= Math.abs(e.deltaX) || S.scrollWidth <= S.clientWidth) return;
-  e.preventDefault(); S.scrollLeft += e.deltaY;
-}, { passive: false });
-
+bindTabStrip(ctx.byId('stabs'));
 ctx.sessionTabs = [];
 try { ctx.sessionTabs = tabsLoad(localStorage.getItem('dash-tabs')); } catch {}
 // the preview tab: the next plan opened from the list takes its place; a click on it or a chat message keeps it
@@ -277,23 +332,6 @@ try {
     if (v.file && ctx.prFile[k] == null) ctx.prFile[k] = v.file;
   }
 } catch {}
-ctx.byId('stabs').addEventListener('contextmenu', (e) => {
-  const t = e.target.closest && e.target.closest('[data-drag-tab]');
-  if (!t) return;
-  e.preventDefault();
-  const key = t.dataset.dragTab, shown = shownTabs(), i = shown.indexOf(key), M = ctx.byId('tabmenu');
-  const item = (what, label, off) => '<button role="menuitem" data-tabmenu="' + what + '"' + (off ? ' disabled' : '') + '>' + label + '</button>';
-  // a project chat tab also offers Archive chat (it closes the tab and moves the chat to Archived)
-  const tp = ctx.find(key), chat = tp && tp.kind === 'chat' && !tp.archived;
-  M.innerHTML = item('one', 'Close' + (IS_MAC ? ' <kbd>⌃W</kbd>' : '')) + item('others', 'Close others', shown.length < 2) +
-    item('right', 'Close to the right', i === shown.length - 1) + '<hr>' + item('all', 'Close all') +
-    (chat ? '<hr>' + item('archive', '<span class="tmarc">' + ARCHIVE_ICON + 'Archive chat</span>') : '');
-  M.dataset.key = key;
-  M.style.left = Math.min(e.clientX, innerWidth - 220) + 'px';
-  M.style.top = e.clientY + 'px';
-  if (!M.matches(':popover-open')) M.showPopover();
-  M.querySelector('button:not([disabled])')?.focus();
-});
 // a manual popover: on macOS the right-click opens the menu on mouse down, and an auto popover took the mouse up
 // as a click outside and closed at once. This menu closes on a press outside it, Esc or a blur (not on a scroll:
 // the press on a tab can scroll the strip).
@@ -307,31 +345,5 @@ ctx.byId('tabmenu').addEventListener('click', (e) => {
   M.hidePopover();
   if (b.dataset.tabmenu === 'archive') setChatArchived(ctx.find(M.dataset.key), true, { post: ctx.post, closeSession, refresh: ctx.refresh });
   else if (b.dataset.tabmenu === 'one') closeSession(M.dataset.key); else closeSessions(M.dataset.key, b.dataset.tabmenu);
-});
-ctx.byId('stabs').addEventListener('dragstart', (e) => {
-  const t = e.target.closest && e.target.closest('[data-drag-tab]');
-  if (!t) return;
-  dragTab = t.dataset.dragTab;
-  e.dataTransfer.effectAllowed = 'move';
-  e.dataTransfer.setData('text/plain', dragTab);
-  t.classList.add('dragging');
-});
-ctx.byId('stabs').addEventListener('dragover', (e) => {
-  const t = dragTab && e.target.closest('[data-drag-tab]');
-  ctx.byId('stabs').querySelectorAll('.dropl, .dropr').forEach((el) => el.classList.remove('dropl', 'dropr'));
-  if (!t || t.dataset.dragTab === dragTab) return;
-  e.preventDefault();
-  t.classList.add(dropSide(t, e) ? 'dropr' : 'dropl');
-});
-ctx.byId('stabs').addEventListener('drop', (e) => {
-  const t = dragTab && e.target.closest('[data-drag-tab]');
-  if (!t) return;
-  e.preventDefault();
-  keepTab(dragTab);
-  ctx.sessionTabs = tabsMove(ctx.sessionTabs, dragTab, t.dataset.dragTab, dropSide(t, e)); saveTabs(); drawSessionTabs();
-});
-ctx.byId('stabs').addEventListener('dragend', () => {
-  dragTab = null;
-  ctx.byId('stabs').querySelectorAll('.dragging, .dropl, .dropr').forEach((el) => el.classList.remove('dragging', 'dropl', 'dropr'));
 });
 }
