@@ -1,0 +1,45 @@
+  /* split panes (shell/panes.js): the row of panes; each pane has its tab row on top and its main row (the plan view,
+     the divider and the chat) below. The Board shares the row: it is the first item while it is open */
+  .panes { flex:1; min-height:0; min-width:0; display:flex; gap:6px; }
+  .pane { flex:1 1 0; min-width:0; min-height:0; display:flex; flex-direction:column; position:relative; border-radius:8px; }
+  .ptabs { display:flex; align-items:flex-end; gap:4px; min-width:0; padding:2px 2px 0; }
+  .ptabs .pbtns { align-self:center; }
+  .ptabs .stabs { flex:1 1 0; }
+  .pbtns { display:flex; gap:2px; margin-left:auto; flex-shrink:0; }
+  .pbtn { padding:4px 6px; line-height:0; background:none; border:0; color:var(--dim); border-radius:6px; cursor:pointer; }
+  .pbtn:hover, .pbtn:focus-visible { color:var(--fg); background:var(--hover); }
+  .pbtn[hidden] { display:none; }
+  /* one pane with no tab: no tab row (there is nothing to split yet) */
+  .panes:not(.two) .ptabs:has(> .stabs[hidden]) { display:none; }
+  /* the focused pane: its open tab has the accent line on top (tabs.css); the open tab of the other pane has a dim line */
+  /* a tab opened from the other pane: its pane blinks once (4A) */
+  .pane.blink { animation:paneblink .8s ease-out 1; }
+  @keyframes paneblink { from { box-shadow:0 0 0 2px var(--accent); } to { box-shadow:0 0 0 2px transparent; } }
+  /* a narrow pane (two panes on a laptop): the chat goes under the plan, both full width, as on a phone (owner decision 1A).
+     Only the two-pane row is a size container: a pane beside the Board takes the width of its content */
+  body:not(.boardview) .panes.two .pane { container-type:inline-size; container-name:pane; }
+  @container pane (max-width:760px) {
+    .pane .mainrow { flex-direction:column; }
+    .pane .mainrow > section:is(#detail, .pdetail) { flex:1 1 0; min-height:0; }
+    .pane .mainrow > :is(#chat, .pchat) { width:auto !important; min-width:0; max-width:none; flex:0 1 max(55%, min(320px, 100% - 64px)); min-height:0; margin-top:6px; overflow-y:auto; }
+    .pane .mainrow > :is(#csplit, .pcsplit) { display:none; }
+    .panes .pane .mainrow > section:is(#detail, .pdetail) { border-radius:8px; border-right:1px solid var(--line); }
+    .panes .pane .mainrow > :is(#chat, .pchat) { border-radius:8px; }
+  }
+  /* the Board, Insights and a checklist cover the panes */
+  body.boardview .ptabs, body.boardview .pane:not(.focus), body.boardview:not(.bpanel) .pane { display:none; }
+  body.bpanel:not(.review) .pane.focus { flex:0 0 auto; }
+  body.insightsview .panes { display:none; }
+  body.paneone .pane:not(.focus), body.paneone .pbtns { display:none; }
+  /* a phone (600 px or less): only the focused pane shows */
+  @media (max-width:600px) {
+    .pane:not(.focus), .pbtns { display:none; }
+  }
+  /* a tab dragged from the other pane: the pane it would go into */
+  .pane.dropin { box-shadow:inset 0 0 0 2px color-mix(in srgb, var(--accent) 60%, transparent); }
+  /* the line between two panes: drag it to share the width (panes.js makeGap) */
+  .panes.two { gap:0; }
+  .pgap { flex:0 0 6px; cursor:col-resize; border-radius:3px; position:relative; z-index:4; }
+  .pgap:hover, .pgap:focus-visible, .pgap.on { background:color-mix(in srgb, var(--accent) 45%, transparent); outline:none; }
+  body.boardview .pgap, body.insightsview .pgap, body.paneone .pgap { display:none; }
+  @media (max-width:600px) { .pgap { display:none; } }

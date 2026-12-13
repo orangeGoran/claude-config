@@ -48,8 +48,10 @@ function claimAlertLead(steal) {
       setTimeout(() => claimAlertLead(false), 0);
     });
 }
+// a chat is on screen when any pane shows it (shell/panes.js); with no panes, the chat of the page
+const onScreen = (key) => (ctx.panes ? ctx.panes.chatShown(key) : !!(ctx.ch && ctx.ch.key === key));
 async function ringsHere(key) {
-  if (!navigator.locks || (ctx.ch && ctx.ch.key === key)) return true;
+  if (!navigator.locks || onScreen(key)) return true;
   try {
     const { held } = await navigator.locks.query();
     if (held.some((l) => l.name === 'dash-chat:' + key)) return false;
@@ -123,7 +125,7 @@ export async function alertUser(title, body, key, tab, kind = 'ok', p = null) {
   if (ctx.alertMuted(ctx.find(key), key, ctx.state)) return;
   if (!document.hasFocus()) { ctx.unseen.push(title + ' · ' + body.split(' / ')[0]); ctx.paintTitle(); }
   // no card for an answer you are looking at: the plan's chat is open on screen
-  if (!(tab === 'chat' && ctx.ch && ctx.ch.key === key && !document.hidden)) toast(title, body, key, tab, kind);
+  if (!(tab === 'chat' && onScreen(key) && !document.hidden)) toast(title, body, key, tab, kind);
   if (!alertsOn) return;
   chime();
   if (serverRings(title, p)) return;
@@ -142,7 +144,7 @@ export function checkAlerts() {
     }
     if (was && was.ask && !ask) {
       alertUser('The agent answered', alertBody(p), p.key, 'chat');
-      if (!(ctx.ch && ctx.ch.key === p.key)) ctx.markAnswered(p.key, true);   // not marked when its chat is on screen
+      if (!onScreen(p.key)) ctx.markAnswered(p.key, true);   // not marked when its chat is on screen
     }
     if (ask) ctx.markAnswered(p.key, false);
     if (was && waits > was.waits) alertUser('The agent asks for permission', alertBody(p), p.key, 'chat', 'warn', p);

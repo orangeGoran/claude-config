@@ -1,36 +1,75 @@
 import { ARCHIVE_ICON } from '../../page/js/chat-archive.js';
+import { setReview } from '../../page/js/shell/view.js';
 import { icon } from '../../page/js/icons.js';
 let ctx;
 export function initPlanDetail(operations) { ctx = operations; }
 
 /** Draws the open item (`ctx.selected`) into the view `v` (shell/view.js): the plan, its PR tabs, a worktree, an upgrade
- *  or a project chat head. `loadPlan` loads the plan text and the PR again. */
+ *  or a project chat head. A view that has no focus (the other pane, shell/panes.js) draws its own key `v.key`.
+ *  `loadPlan` loads the plan text and the PR again. */
+/** Draws the checklist tab `p` (shell/ck-tab.js) into the view `v`: the checklist of its group and, beside it, its
+ *  conductor chat, as the big right area showed them before tabs. The focused view paints through renderChecklist()
+ *  (`byUser`: the owner opened it, so it paints a new answer). A view without the focus keeps its last drawing and its
+ *  chat stays bound and streams; it paints again when its pane gets the focus (shell/panes.js focusPane()). */
+function drawChecklistTab(p, v, focused, byUser) {
+  v.prDraw = null;
+  setReview(v, false);
+  ctx.markDetailProject(null, v);
+  const d = v.root;
+  if (!(d.firstElementChild && d.firstElementChild.classList.contains('ckmain'))) {
+    d.innerHTML = '<div class="ckmain"><span class="dim">loading…</span></div>';
+    d._ck = null;
+  }
+  if (!focused) return ctx.panes?.syncChat(v, { key: 'group:' + p.ckGroup + '/conductor', group: p.ckGroup, slug: 'conductor' });
+  ctx.checkGroup = p.ckGroup;   // renderChecklist() paints the group of ckPick(): the group of this tab
+  ctx.drawHdTabs(null, v);
+  ctx.renderChecklist(byUser);
+}
+
 export async function renderDetail(loadPlan, v = ctx.view) {
   const { applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText } = ctx;
-  applyView();
-  // every way to open a plan ends here: a plan opened from Insights switches to the Dashboard
-  if (ctx.selected && routerState.pageNow !== 'dashboard') setPage('dashboard');
-  const p = find(ctx.selected);
-  v.sig = detailSig(ctx.selected, p);   // a state tick skips the next drawing while this stays the same
-  // a plan of another project (an alert, a link, the palette, Back) switches the pick to its project; a redraw of the
-  // same plan never does. Before syncUrl(), so the URL holds the new pick
-  const sw = p ? scopeOpenSwitch(ctx.projScope, ctx.scopeKey, p.key, p.project, ctx.state) : null;
-  ctx.scopeKey = p ? p.key : null;
-  if (sw !== null) scopeSet(sw);
-  syncUrl();
-  if (!p) { ctx.tabPreviewNext = false; paintMergedCard(null); return renderEmptyDetail(undefined, v); }
-  // every way to open a plan ends here, so this one place adds its tab
-  const was = ctx.sessionTabs, wasPreview = ctx.previewTab, look = ctx.tabPreviewNext;
-  ctx.tabPreviewNext = false;
-  // a preview tab that the pick hides stays open as a kept tab: the next look must not close it out of sight
-  const pv = ctx.previewTab && find(ctx.previewTab);
-  if (look && pv && !scopeHas(ctx.projScope, pv.project, ctx.state)) ctx.previewTab = null;
-  if (look) ({ tabs: ctx.sessionTabs, preview: ctx.previewTab } = tabsPreview(ctx.sessionTabs, ctx.previewTab, p.key));
-  else ctx.sessionTabs = tabsOpen(ctx.sessionTabs, p.key);
-  if (ctx.sessionTabs !== was || ctx.previewTab !== wasPreview) saveTabs();
-  touchTab(p.key);
-  drawSessionTabs();
-  paintMergedCard(p);
+  // the focused view draws the open item (ctx.selected) and does the page-wide work; a pane without the focus
+  // (shell/panes.js) draws the key of its own view and leaves the URL, the tabs, the pick and the chat of the page alone
+  const focused = v === ctx.view, key = focused ? ctx.selected : v.key;
+  // 4A: a tab lives in one pane. A key that is a tab of the other pane opens there; this pane keeps its open item
+  const owner = focused && ctx.panes?.owner(key);
+  if (owner) return ctx.panes.open(owner, key, loadPlan, v.key ?? null);
+  if (focused) {
+    document.body.classList.remove('paneone');   // an open plan ends the checklist that covered the other pane
+    applyView();
+    // every way to open a plan ends here: a plan opened from Insights switches to the Dashboard
+    if (key && routerState.pageNow !== 'dashboard') setPage('dashboard');
+  }
+  v.key = key ?? null;
+  const p = find(key);
+  v.sig = detailSig(key, p);   // a state tick skips the next drawing while this stays the same
+  ctx.panes?.mark(v, p);
+  if (!focused) {
+    if (!p) return ctx.panes?.empty(v);
+  } else {
+    // a plan of another project (an alert, a link, the palette, Back) switches the pick to its project; a redraw of the
+    // same plan never does. Before syncUrl(), so the URL holds the new pick
+    // a checklist tab picks its group, as showChecklist() does (all projects keeps the pick)
+    const sw = !p ? null : p.kind === 'ck' ? (ctx.projScope && ctx.projScope !== 'group:' + p.ckGroup ? 'group:' + p.ckGroup : null)
+      : scopeOpenSwitch(ctx.projScope, ctx.scopeKey, p.key, p.project, ctx.state);
+    ctx.scopeKey = p ? p.key : null;
+    if (sw !== null) scopeSet(sw);
+    syncUrl();
+    if (!p) { ctx.tabPreviewNext = false; paintMergedCard(null); return renderEmptyDetail(undefined, v); }
+    // every way to open a plan ends here, so this one place adds its tab
+    const was = ctx.sessionTabs, wasPreview = ctx.previewTab, look = ctx.tabPreviewNext;
+    ctx.tabPreviewNext = false;
+    // a preview tab that the pick hides stays open as a kept tab: the next look must not close it out of sight
+    const pv = ctx.previewTab && find(ctx.previewTab);
+    if (look && pv && !scopeHas(ctx.projScope, pv.project, ctx.state)) ctx.previewTab = null;
+    if (look) ({ tabs: ctx.sessionTabs, preview: ctx.previewTab } = tabsPreview(ctx.sessionTabs, ctx.previewTab, p.key));
+    else ctx.sessionTabs = tabsOpen(ctx.sessionTabs, p.key);
+    if (ctx.sessionTabs !== was || ctx.previewTab !== wasPreview) saveTabs();
+    touchTab(p.key);
+    drawSessionTabs();
+    paintMergedCard(p);
+  }
+  if (p.kind === 'ck') return drawChecklistTab(p, v, focused, !!loadPlan);
   markDetailProject(p.project, v);
   mdState.issues = planIssues(p.project, p.issuesUrl);
   let tab = prTab[p.key] || 'plan';
@@ -38,8 +77,8 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   if (tab === 'ask') prTab[p.key] = tab = p.pr ? 'files' : 'plan';
   if (tab === 'pr') prTab[p.key] = tab = 'plan';   // the plan and its PR are one tab
   if (tab !== 'plan' && !p.pr && !(tab === 'files' && localOnly(p))) tab = 'plan';
-  syncChat(p);
-  drawHdTabs(p, v);
+  // the window title follows the focused pane only
+  if (focused) { syncChat(p); drawHdTabs(p, v); } else ctx.panes?.syncChat(v, p);
   if (p.kind === 'chat') { v.prDraw = null; return renderProjectChatDetail(p, v); }
   if (tab !== 'plan') return p.pr ? renderPrTab(p, tab, loadPlan, v) : renderLocalTab(p, v);
   v.prDraw = null;
@@ -98,7 +137,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     ${!p.pr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '. Run <code>' +
       (/not installed/.test(p.prError) ? 'brew install gh &amp;&amp; gh auth login' : 'gh auth login') + '</code> in a terminal.</div>' : ''}
     ${withPr ? '<div data-v="prview" class="pvpr"></div>' : planFold}`;
-  document.body.classList.remove('review');
+  setReview(v, false);
   bindPrTabs(p, v);
   v.$('planfold').addEventListener('toggle', () =>
     v.$('planfold').open ? planOpen.add(p.key) : planOpen.delete(p.key));
@@ -249,7 +288,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     v.$('sessbox').appendChild(det);
   }
   // the PR under the summary: what is loaded now, at once, so a repaint does not jump
-  const prNow = () => ctx.selected === p.key && v.$('prview') && (prTab[p.key] || 'plan') === 'plan';
+  const prNow = () => v.key === p.key && v.$('prview') && (prTab[p.key] || 'plan') === 'plan';
   const prOld = withPr && (loadPlan || !prData[p.key] || prData[p.key].from !== JSON.stringify(p.pr));
   if (withPr && prData[p.key]) { drawBarAction(p, 'plan', v); drawPr(p, v); }
   else if (withPr) v.$('prview').innerHTML = '<div class="dim">loading PR #' + p.pr.number + '…</div>';
@@ -261,7 +300,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   if (loadPlan || !planCache[p.key])
     planCache[p.key] = await (await fetch('/api/plan?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug))).text();
   const pm = v.$('planmd');   // gone when another plan or tab opened while the text loaded
-  if (pm && ctx.selected === p.key) pm.innerHTML = md(planCache[p.key]);
+  if (pm && v.key === p.key) pm.innerHTML = md(planCache[p.key]);
 }
 
 // a label and a read-only command with a copy button, under it

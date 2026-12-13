@@ -1,4 +1,5 @@
 import { openLauncherSetup } from './launcher.js';
+import { setReview } from '../../page/js/shell/view.js';
 import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
 import { budgetCardHtml, saveBudget } from '../../page/js/budget-card.js';
@@ -48,19 +49,19 @@ export function renderUpgradeDetail(p, loadPr0, v = ctx.view) {
     ${mergedLine(p)}
     ${withPr ? '<div data-v="prview" class="pvpr"></div>'
       : '<div class="summary dim">No PR for <code>' + esc(p.branch || p.slug) + '</code>' + (p.state === 'failed' ? ': the run failed.' : ' yet.') + '</div>'}`;
-  document.body.classList.remove('review');
+  setReview(v, false);
   bindPrTabs(p, v);
   const key = p.key;
   fetch('/api/report?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug))
     .then((r) => (r.ok ? r.text() : '')).catch(() => '').then((t) => {
-      const box = ctx.selected === key && v.$('upreport');
+      const box = v.key === key && v.$('upreport');
       if (!box) return;   // another item opened meanwhile
       // the PR view shows the PR body, and the chat is the session: the report keeps only the run facts
       const facts = t.replace(/^# .*\n/, '').replace(/\n## (Continue the Claude session|PR body)[\s\S]*$/, '').trim();
       box.querySelector('.mdc').innerHTML = facts ? md(facts) : '<div class="dim">No report for this run.</div>';
     });
   if (!withPr) return;
-  const prNow = () => ctx.selected === p.key && v.$('prview') && (ctx.prTab[p.key] || 'plan') === 'plan';
+  const prNow = () => v.key === p.key && v.$('prview') && (ctx.prTab[p.key] || 'plan') === 'plan';
   const prOld = loadPr0 || !ctx.prData[p.key] || ctx.prData[p.key].from !== JSON.stringify(p.pr);
   if (ctx.prData[p.key]) { drawBarAction(p, 'plan', v); drawPr(p, v); }
   else v.$('prview').innerHTML = '<div class="dim">loading PR #' + p.pr.number + '…</div>';
@@ -71,16 +72,16 @@ export function renderUpgradeDetail(p, loadPr0, v = ctx.view) {
 }
 /** Shows a project chat of the ⌘N sheet: ‹ Back, its kind, when it started, and Archive (or Unarchive). The chat panel under it is the chat. */
 export function renderProjectChatDetail(p, v = ctx.view) {
+  // one compact row: Back, the title, the kind and Archive. The project pill and the start time are in the chat header below
   v.root.innerHTML = `
-    <div class="dhead"><div class="dtitle">
+    <div class="dhead pchead">
       <button type="button" data-v="pcBack" class="pcback" title="Close the chat. Its tab stays in the top bar.">‹ Back</button>
-      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)} / chat</div>
-      <h2 class="fname pctitle">${esc(p.title)}</h2>
-      <div class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · started ${esc(chatTime(p.createdAt))} · in the repo root</div></div>
+      <h2 class="fname pctitle" title="${escA((p.client ? p.client + ' / ' : '') + (p.project || '') + ' / chat: ' + (p.title || ''))}">${esc(p.title)}</h2>
+      <span class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · in the repo root</span>
       <div class="btns" data-v="actions">${p.archived
         ? '<button data-v="pcArch" data-arch="0" title="Show this chat in 💬 Chats again">' + icon('unarchive') + 'Unarchive</button>'
         : '<button data-v="pcArch" data-arch="1" title="Move this chat to Archived in 💬 Chats. The transcript stays.">' + ARCHIVE_ICON + 'Archive chat</button>'}</div></div>`;
-  document.body.classList.remove('review');
+  setReview(v, false);
   v.$('pcBack').addEventListener('click', () => goHome());
   v.$('pcArch').addEventListener('click', () => setChatArchived(p, v.$('pcArch').dataset.arch === '1', { post, closeSession, refresh }));
 }

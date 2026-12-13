@@ -13,6 +13,8 @@ import { esc } from './text.js';
 export const ICONS = Object.freeze({
   // actions
   x: '<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>',
+  // two panes side by side (Split right, shell/panes.js)
+  split: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M12 4.5v15"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   play: '<path d="M8 5.5v13l10.5-6.5z"/>',

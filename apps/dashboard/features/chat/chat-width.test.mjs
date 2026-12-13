@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 const css = readFileSync(new URL('./panel.css', import.meta.url), 'utf8');
 
 test('the chat max-width follows its row, so the plan list cannot push the chat past the window edge', () => {
-  const m = css.match(/^\s*#chat \{([^}]*)\}/m);
+  const m = css.match(/^\s*:is\(#chat, \.pchat\) \{([^}]*)\}/m);
   assert.ok(m, 'panel.css has a #chat rule');
   const rule = m[1];
   assert.ok(rule.includes('flex:0 0 auto'), 'the chat does not shrink, so only its max-width keeps it in the row');

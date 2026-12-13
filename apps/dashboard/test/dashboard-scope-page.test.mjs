@@ -81,17 +81,19 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   assert.match(list, /setMood\(\{ live: plans\.filter\(\(p\) => p\.live\)\.length, inflight: plans\.filter\(isInflight\)\.length,\n\s*bad: plans\.filter\(isBad\)\.length, ready: plans\.filter\(isReady\)\.length \}\);/);
   assert.match(list, /const inPick = plans\.filter\(\(p\) => scopeHas\(projScope, p\.project, state\)\);\n\s*const live = inPick\.filter/);
   assert.match(list, /const ready = inPick\.filter\(isReady\);/);
-  assert.match(list, /const ckOn = !selected && !boardOn \? \(projScope\.startsWith\('group:'\) \? projScope\.slice\(6\) : projScope \? null : ckPick\(ckGroups\(state\)\)\) : null;/);
+  assert.match(list, /const ckOn = boardOn \? null : isCkKey\(selected\) \? selected\.slice\(CK_TAB\.length\)\n\s*: !selected \? \(projScope\.startsWith\('group:'\) \? projScope\.slice\(6\) : projScope \? null : ckPick\(ckGroups\(state\)\)\) : null;/);
   // tabs: only the pick's tabs get a number; "+N other" shows also when every open tab is hidden
-  assert.match(page, /const shownTabs = \(\) => tabsShown\(sessionTabs, \(k\) => !!find\(k\) && scopeHas\(projScope, find\(k\)\.project, state\)\);/);
-  const tabs = fn('drawSessionTabs');
+  // a checklist tab shows while the pick holds its group (shell/ck-tab.js ckTabInScope)
+  assert.match(page, /const shownTabs = \(tabs = sessionTabs\) => tabsShown\(tabs, \(k\) => \{ const p = find\(k\);\n\s*return !!p && \(p\.kind === 'ck' \? ckTabInScope\(projScope, p\.ckGroup, state\) : scopeHas\(projScope, p\.project, state\)\); \}\);/);
+  const tabs = fn('drawStrip');
   assert.match(tabs, /S\.hidden = !list\.length && !hidden\.length;/);
   assert.match(tabs, /addEventListener\('click', \(\) => setProjScope\(''\)\)/);
   // Board: the cards of the pick
   assert.match(fn('renderBoard'), /const base = plans\.filter\(\(p\) => scopeHas\(projScope, p\.project, state\) && shownArch\(p\)/);
   assert.match(fn('boardWithTag'), /scopeSet\(''\);\n\s*closeLog\(\); openBoard\(\);/, 'every proposal: all projects');
   // open plan: the same key never switches the pick (scopeKey), a new key outside the pick does
-  assert.match(fn('renderDetail'), /const sw = p \? scopeOpenSwitch\(projScope, scopeKey, p\.key, p\.project, state\) : null;\n\s*scopeKey = p \? p\.key : null;/);
+  // a checklist tab (shell/ck-tab.js) picks its group; any other item switches to its project
+  assert.match(fn('renderDetail'), /const sw = !p \? null : p\.kind === 'ck' \? \(projScope && projScope !== 'group:' \+ p\.ckGroup \? 'group:' \+ p\.ckGroup : null\)\n\s*: scopeOpenSwitch\(projScope, scopeKey, p\.key, p\.project, state\);\n\s*scopeKey = p \? p\.key : null;/);
   // URL: proj is always written; an owner pick pushes, a following pick replaces, a start link replaces everything
   const sync = fn('syncUrl');
   assert.match(sync, /proj: scopeToUrl\(projScope\) \};/);
@@ -112,7 +114,7 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   // empty area: a single-project pick shows no checklist, a group pick shows its own
   const guide = readFileSync(new URL('../features/settings/guide.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const empty = pageBlock(guide, 'function renderEmptyDetail(', '\n}\n');
-  assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n\s*const checklist = !boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\);/);
+  assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n[\s\S]*?const checklist = !boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\) && /);
   assert.match(empty, /\n\s*if \(checklist\) \{/);
   // ?checklist= start link: only a group that exists, and no new history entry
   assert.match(page, /urlReplaceNext = true;\n\s*if \(ckGroups\(state\)\.includes\(ckq\)\) scopeSet\('group:' \+ ckq\);/);

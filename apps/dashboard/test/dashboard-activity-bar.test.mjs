@@ -244,7 +244,7 @@ test('the page: the icon bar before the plan list, and the header without the sw
   assert.equal((nav.match(/<svg class="actico" viewBox="0 0 24 24" aria-hidden="true">/g) || []).length, 5, 'five SVG icons');
   assert.doesNotMatch(nav, /\p{Extended_Pictographic}/u, 'no emoji icon');
   assert.match(pageCss(), /\.actico \{[^}]*stroke:currentColor;/, 'the icons take the text color');
-  const hdl = block(PAGE, '<div class="hdl">', '<nav id="stabs"');
+  const hdl = block(PAGE, '<div class="hdl">', '<div class="hright">');
   for (const id of ['home', 'newBtn', 'chatsBtn']) assert.doesNotMatch(hdl, new RegExp('id="' + id + '"'), id + ' leaves the header');
 });
 
@@ -293,13 +293,12 @@ test('a page module that binds no byId calls only ctx.byId (a bare byId threw in
   }
 });
 
-test('at 600 px or less the open-plan tabs get their own header row (the header without the switch, ＋ and 💬 no longer wraps by itself)', () => {
-  const css = read('../page/js/shell/base.css');
-  const phone = block(css, '@media (max-width:600px) {', '\n  }');
-  assert.match(phone, /header\.mainhd #stabs \{ flex-basis:100%; \}/, 'the tab strip takes a full row on a phone');
-  // the id+element selector must beat `#stabs { flex:1 1 0 }` of features/tabs/tabs.css, which loads later (feature CSS comes after the core CSS)
-  const all = pageCss();
-  assert.ok(all.indexOf('#stabs { display:flex; gap:2px; flex:1 1 0;') > all.indexOf('header.mainhd #stabs { flex-basis:100%; }'));
+test('the open-plan tabs are in the tab row of each pane, not in the header (split panes)', () => {
+  const html = read('../page/page.html');
+  const hd = block(html, '<header class="mainhd">', '</header>');
+  assert.ok(!hd.includes('stabs'), 'the header has no tab strip');
+  assert.match(html, /<div class="pane focus" data-pane="0">\n  <div class="ptabs"><nav id="stabs" class="stabs" aria-label="Open plans" hidden><\/nav>/, 'pane 1 starts with its tab row');
+  assert.ok(!read('../page/js/shell/base.css').includes('header.mainhd #stabs'), 'no header rule for the strip is left');
 });
 
 test('at 600 px or less the header usage pills and quota chips wrap, so the header is never wider than the screen', () => {

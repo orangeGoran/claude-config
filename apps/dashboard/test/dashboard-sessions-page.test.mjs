@@ -26,7 +26,7 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   const page = await pageText() + '\n' + readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/palette/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(page, /<nav id="stabs"[^>]* hidden><\/nav>/);
   assert.match(page, /id="palette"[^>]* hidden/);
-  assert.match(page, /#stabs\[hidden\], #palette\[hidden\] \{ display:none; \}/);
+  assert.match(page, /:is\(#stabs, \.stabs\)\[hidden\], #palette\[hidden\] \{ display:none; \}/);
   // the window never scrolls sideways: each pane scrolls inside itself
   assert.match(page, /html, body \{ overflow:hidden; \}/);
   assert.ok(!/body\.review #stabs \{ display:none; \}/.test(page), 'Files changed keeps the open-plan tabs');
@@ -193,7 +193,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(det, /\$\{p\.archived\s*\? '<button data-v="pcArch" data-arch="0"[^\n]*' \+ icon\('unarchive'\) \+ 'Unarchive<\/button>'\s*: '<button data-v="pcArch" data-arch="1"[^\n]*' \+ ARCHIVE_ICON \+ 'Archive chat<\/button>'\}/);
   // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
   assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
-  assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);
+  assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat' \|\| p\.kind === 'ck'\) return;/);
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /arch\.map\(\(p\) => itemHtml\(p, true\)\)/);
   // a project chat's tab: working, answered or idle (no run words), and its dot follows the chat only
   assert.match(page, /if \(p\.kind === 'chat'\) return p\.chatting \? \['live', 'working'\] : chatAnswered\.has\(p\.key\) \? \['ok', 'answered'\] : \['', 'idle'\];/);
@@ -224,7 +224,9 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /<dialog id="newdlg" aria-labelledby="newdlgt"><\/dialog>/);
   // a project chat title is a sentence: the row and the detail title wrap between words, not inside them
   // (.item .name and h2.fname use word-break:break-all for file names: "fonts" broke into "f onts")
-  assert.match(settings, /<h2 class="fname pctitle">\$\{esc\(p\.title\)\}<\/h2>/);
+  // one compact head row: the title (its full path on hover), the kind, no repeated project pill or start time
+  assert.match(settings, /<h2 class="fname pctitle" title="[^"]*">\$\{esc\(p\.title\)\}<\/h2>/);
+  assert.doesNotMatch(settings.slice(settings.indexOf('function renderProjectChatDetail'), settings.indexOf('function upgradeStripOf')), /class="crumb"|started \$\{/, 'no crumb and no start time in the head');
   const css = pageCss();
   assert.match(css, /h2\.fname\.pctitle \{ word-break:normal; overflow-wrap:anywhere; \}/);
   assert.ok(css.indexOf('h2.fname.pctitle {') > css.indexOf('.item .name {'), 'the rule comes after .item .name, so it wins');

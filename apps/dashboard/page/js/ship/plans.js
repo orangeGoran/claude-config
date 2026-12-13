@@ -1,5 +1,6 @@
 import { ARCHIVE_ICON } from '../chat-archive.js';
 import { icon } from '../icons.js';
+import { isCkKey, CK_TAB } from '../shell/ck-tab.js';
 let ctx;
 export function initPlans(operations) { ctx = operations; }
 
@@ -318,7 +319,9 @@ export function renderList() {
     const groupOf = (pr) => (ctx.state.find((s) => s.name === pr) || {}).group || '';
     // the checklist shows in the right area when no plan is open; its group bar is then marked
     // (a group pick: that group; a project pick: no checklist; all projects: the group picked last)
-    const ckOn = !ctx.selected && !ctx.boardOn ? (ctx.projScope.startsWith('group:') ? ctx.projScope.slice(6) : ctx.projScope ? null : ctx.ckPick(ctx.ckGroups(ctx.state))) : null;
+    // the group bar of the checklist on screen is marked: its open tab (shell/ck-tab.js), else the checklist of the empty area
+    const ckOn = ctx.boardOn ? null : isCkKey(ctx.selected) ? ctx.selected.slice(CK_TAB.length)
+      : !ctx.selected ? (ctx.projScope.startsWith('group:') ? ctx.projScope.slice(6) : ctx.projScope ? null : ctx.ckPick(ctx.ckGroups(ctx.state))) : null;
     // the client name is also where a dragged project leaves its group (see the drag code after renderList)
     const head = '<div class="ghead" data-client="' + ctx.escA(c) + '"><span class="gname">' + ctx.esc(c) + '</span>' + (!filtering && ctx.groupOffer(c, ctx.state)
       ? ' <button class="grpadd" data-grpadd="' + ctx.escA(c) + '" title="Put repos of ' + ctx.escA(c) +

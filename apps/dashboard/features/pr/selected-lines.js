@@ -1,4 +1,5 @@
 import { icon } from '../../page/js/icons.js';
+import { setReview } from '../../page/js/shell/view.js';
 let ctx;
 let prTabs, byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr;
 
@@ -20,24 +21,7 @@ export function initSelectedLines(operations) {
         file: inPlan ? c.p.file : inDiff ? prFile[c.key] || '' : '', text: t.slice(0, 20000) }, c);
     });
   });
-  byId('csplit').addEventListener('pointerdown', (e) => {
-    e.preventDefault();
-    const bar = e.currentTarget;
-    const move = (ev) => setChatWidth(window.innerWidth - ev.clientX);
-    document.body.classList.add('dragging'); bar.classList.add('on');
-    document.addEventListener('pointermove', move);
-    document.addEventListener('pointerup', () => {
-      document.removeEventListener('pointermove', move);
-      document.body.classList.remove('dragging'); bar.classList.remove('on');
-      setChatWidth(ctx.chatW, true);
-    }, { once: true });
-  });
-  byId('csplit').addEventListener('dblclick', () => setChatWidth(0, true));
-  byId('csplit').addEventListener('keydown', (e) => {
-    if (!/^Arrow(Left|Right)$/.test(e.key)) return;
-    e.preventDefault();
-    setChatWidth(byId('chat').offsetWidth + (e.key === 'ArrowLeft' ? 40 : -40), true);
-  });
+  bindChatDivider(byId('csplit'));
   try { setLogWidth(+localStorage.getItem('dash-log-w') || 0); } catch {}
   byId('lsplit').addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -136,7 +120,7 @@ async function loadPr(p) {
 // (its commits and edits against the base). Read only: Push and Discard need a PR.
 async function renderLocalTab(p, v = ctx.view) {
   const sig = p.key + 'files#local';
-  document.body.classList.add('review');
+  setReview(v, true);
   if (v.prDraw === sig && v.$('prview')) return;   // a state refresh: the 3-second tick redraws the files
   v.prDraw = sig;
   prDiff[p.key] = { files: [], from: 'local' };
@@ -180,7 +164,7 @@ async function renderPrTab(p, tab, force, v = ctx.view) {
   const pv = v.$('prview'), again = pv && pv.dataset.of === p.key + tab + '#' + p.pr.number;
   // only Files changed needs the whole window; the Pull request tab keeps the normal layout
   const review = tab === 'files';
-  document.body.classList.toggle('review', review);
+  setReview(v, review);
   if (!again) v.root.innerHTML = (review ? `
     <div class="rbar">
       <div class="rleft"><button data-v="rback" title="Back to the plan (Esc)">‹ Plan</button>${projPill(p.project)}</div>
@@ -321,4 +305,28 @@ function splitPrBody(body) {
   return { pre: body.slice(0, s), dec: sheet.slice(0, cut), post: sheet.slice(cut) + after };
 }
 
-export { setChatSel, paintSel, chatPickFromEditor, loadPr, renderLocalTab, renderPrTab, drawBarAction, busy, prAct, closePr, splitPrBody };
+/** Binds the drag, the double-click and the arrow keys of a chat divider `el` (one per pane, shell/panes.js). A press or
+ *  a keyboard focus gives its pane the focus first, so setChatWidth() sizes the chat of that pane. */
+function bindChatDivider(el) {
+  el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const bar = e.currentTarget;
+    // the chat of the pane is right of its divider: its new width runs from the pointer to the chat's right edge
+    const right = byId('chat').getBoundingClientRect().right;
+    const move = (ev) => setChatWidth(right - ev.clientX);
+    document.body.classList.add('dragging'); bar.classList.add('on');
+    document.addEventListener('pointermove', move);
+    document.addEventListener('pointerup', () => {
+      document.removeEventListener('pointermove', move);
+      document.body.classList.remove('dragging'); bar.classList.remove('on');
+      setChatWidth(ctx.chatW, true);
+    }, { once: true });
+  });
+  el.addEventListener('dblclick', () => setChatWidth(0, true));
+  el.addEventListener('keydown', (e) => {
+    if (!/^Arrow(Left|Right)$/.test(e.key)) return;
+    e.preventDefault();
+    setChatWidth(byId('chat').offsetWidth + (e.key === 'ArrowLeft' ? 40 : -40), true);
+  });
+}
+export { bindChatDivider, setChatSel, paintSel, chatPickFromEditor, loadPr, renderLocalTab, renderPrTab, drawBarAction, busy, prAct, closePr, splitPrBody };
