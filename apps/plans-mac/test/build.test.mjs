@@ -183,7 +183,7 @@ test('the page header is the title bar: the window buttons sit in it, and its em
   // the app's own page script: it finds the header, makes room for the window buttons and drags only from empty parts
   assert.match(SWIFT, /addUserScript\(WKUserScript\(source: headerScript, injectionTime: \.atDocumentEnd, forMainFrameOnly: true\)\)/);
   assert.match(SWIFT, /const app = window\.webkit && window\.webkit\.messageHandlers && window\.webkit\.messageHandlers\.plans;/);
-  assert.match(SWIFT, /const empty = \(t\) => t === hd \|\| \(t\.matches && t\.matches\('\.hdl, #hdtabs, #stabs, \.hright'\)\);/);
+  assert.match(SWIFT, /const empty = \(t\) => t === hd \|\| \(t\.matches && t\.matches\('\.hdl, #stabs, \.hright'\)\);/);
   // the header is the title bar in every view: only it gets the room for the window buttons
   assert.match(SWIFT, /st\.textContent = '\.shipyard header\.mainhd \{ padding-left: var\(--macinset, 80px\); \}';/);
   assert.match(SWIFT, /document\.addEventListener\('mousedown',/);
@@ -193,14 +193,14 @@ test('the page header is the title bar: the window buttons sit in it, and its em
   assert.match(SWIFT, /if what == "header" \{ headerTitleBar\(true\); tellPageInset\(\); useNativeMenu\(\) \}/);
   // the page still has every part the script reads
   const PAGE_HTML = readFileSync(path.join(HERE, '..', '..', 'dashboard', 'page', 'page.html'), 'utf8');
-  for (const part of ['<header class="mainhd">', 'class="hdl"', 'id="hdtabs"', 'id="stabs"', 'class="hright"'])
+  for (const part of ['<header class="mainhd">', 'class="hdl"', 'id="stabs"', 'class="hright"'])
     assert.ok(PAGE_HTML.includes(part), 'page.html has ' + part);
   // the script reads no part that the page dropped
   const at = SWIFT.indexOf('let headerScript = """');
   assert.ok(at >= 0, 'main.swift has headerScript');
   const script = SWIFT.slice(at, SWIFT.indexOf('"""', at + 22));
   assert.ok(script.includes('header.mainhd'), 'the slice is the script');
-  for (const gone of ['.rbar', '.rsw', '--hdl', '--asw']) assert.ok(!script.includes(gone), 'headerScript does not read ' + gone);
+  for (const gone of ['.rbar', '.rsw', '--hdl', '--asw', '#hdtabs']) assert.ok(!script.includes(gone), 'headerScript does not read ' + gone);
   // full screen has no window buttons: the header gets its normal padding
   assert.match(SWIFT, /window\.styleMask\.contains\(\.fullScreen\) \? 14 :/);
   for (const ev of ['windowDidResize', 'windowDidExitFullScreen']) assert.match(SWIFT, new RegExp('func ' + ev + '\\([^)]*\\) \\{[^}]*placeWindowButtons\\(\\)'));
