@@ -1040,15 +1040,256 @@ test('scope full: usage errors exit 2, and scope writes and deletes no mark', ()
   try {
     expect(run(r, 'scope', 'e2e', '--base', 'main'), 2, /usage:/);
     expect(run(r, 'scope', 'full'), 2, /usage:/);
-    expect(scope(r, '--report', REPORT), 2, /usage:/);
+    expect(scope(r, '--only', 'tests'), 2, /usage:/);
+    expect(scope(r, '--report', REPORT, '--only', 'all'), 2, /usage:/);
     expect(scope(r, '--file', filler(1)), 2, /usage:/);
     expect(run(r, 'scope', 'full', '--base', 'no-such-branch'), 2, /suite-mark scope:/);
     green(r);
     const before = readFileSync(r.mark(), 'utf8');
     expect(scope(r), 0);
-    expect(scope(r, '--report', REPORT), 2);
+    expect(scope(r, '--report', REPORT), 0);
+    expect(scope(r, '--report', REPORT, '--only', 'tests'), 0);
     assert.equal(readFileSync(r.mark(), 'utf8'), before);
     assert.ok(!existsSync(r.mark().replace(/\.json$/, '.pending.json')));
+  } finally { cleanup(r); }
+});
+
+const SINCE = (k, n) => new RegExp(`^scoped: ${k} test files \\(${n} changed files since the green run at \\d\\d:\\d\\d\\)$`);
+const onlyTestsScope = (r, ...extra) => scope(r, '--report', REPORT, '--only', 'tests', ...extra);
+
+test('scope full --report, with a mark: only the files changed since the green run count', () => {
+  const r = scopeRepo(ORDERS);
+  try {
+    editOrders(r);
+    green(r);
+    r.put('src/other.js', 'export const other = 2;\n');
+    r.put('test/other.test.js', "import '../src/other';\n");
+    const res = scope(r, '--report', REPORT);
+    expect(res, 0);
+    const out = outLines(res);
+    assert.match(out[0], SINCE(1, 2));
+    // the time is the recordedAt of the mark, in local time
+    const at = new Date(JSON.parse(readFileSync(r.mark(), 'utf8')).recordedAt);
+    const two = (x) => String(x).padStart(2, '0');
+    assert.ok(out[0].endsWith(`at ${two(at.getHours())}:${two(at.getMinutes())})`), out[0]);
+    assert.deepEqual(out.slice(1), ['no test: none', 'test/other.test.js']);
+    // without --report: the change against the merge base
+    const all = outLines(scope(r));
+    assert.ok(all.includes('src/app.test.js') && all.includes('test/orders.test.js') && all.includes('test/other.test.js'), all.join('\n'));
+  } finally { cleanup(r); }
+});
+
+test('scope full --report, no mark file: the merge base as today', () => {
+  const r = scopeRepo(ORDERS);
+  try {
+    editOrders(r);
+    const res = scope(r, '--report', REPORT);
+    expect(res, 0);
+    assert.equal(res.stdout, scope(r).stdout);
+    assert.ok(!res.stdout.includes('since'), res.stdout);
+  } finally { cleanup(r); }
+});
+
+test('scope full --report: a bad mark exits 2 and deletes no file', () => {
+  const r = scopeRepo();
+  try {
+    writeFileSync(r.mark(), '{}');
+    expect(scope(r, '--report', REPORT), 2, /no mark:/);
+    expect(onlyTestsScope(r), 2, /no mark:/);
+    assert.equal(readFileSync(r.mark(), 'utf8'), '{}');
+  } finally { cleanup(r); }
+});
+
+test('scope full --report: half or more of the test files since the mark still exits 1', () => {
+  const r = scopeRepo();
+  try {
+    green(r);
+    for (const i of [1, 2, 3, 4]) r.put(filler(i), 'test("filler other", () => {});\n');
+    r.put('src/other.js', 'export const other = 2;\n');
+    expect(scope(r, '--report', REPORT), 1, /^too many tests: 4 of 7 test files$/m);
+  } finally { cleanup(r); }
+});
+
+test('scope full --report: an unregistered nested repository since the mark exits 1 with "unknown submodule"', () => {
+  const r = scopeRepo();
+  try {
+    green(r);
+    const tool = r.file('vendor/tool');
+    mkdirSync(tool, { recursive: true });
+    git(tool, 'init', '-q', '-b', 'main');
+    writeFileSync(path.join(tool, 'tool.js'), 'export const tool = 1;\n');
+    git(tool, 'add', '-A');
+    git(tool, 'commit', '-q', '-m', 'tool');
+    expect(scope(r, '--report', REPORT), 1, /^unknown submodule: vendor\/tool\/$/m);
+  } finally { cleanup(r); }
+});
+
+test('scope full --only tests: only test files changed since the green run', () => {
+  const r = scopeRepo();
+  try {
+    green(r);
+    r.put(filler(1), 'test("filler 2", () => {});\n');
+    unlinkSync(r.file(filler(2)));
+    const res = onlyTestsScope(r);
+    expect(res, 0);
+    const out = outLines(res);
+    assert.match(out[0], SINCE(1, 2));
+    assert.deepEqual(out.slice(1), ['no test: none', filler(1)]);
+  } finally { cleanup(r); }
+});
+
+test('scope full --only tests: a code file or an e2e file since the green run exits 1', () => {
+  const r = scopeRepo();
+  try {
+    green(r);
+    r.put(filler(1), 'test("filler 2", () => {});\n');
+    r.put('src/other.js', 'export const other = 2;\n');
+    expect(onlyTestsScope(r), 1, /^not only test files: src\/other\.js$/m);
+  } finally { cleanup(r); }
+  const a = scopeRepo();
+  try {
+    green(a);
+    a.put('test/login.e2e.test.js', 'test("login", () => {});\n');
+    expect(onlyTestsScope(a), 1, /^not only test files: test\/login\.e2e\.test\.js$/m);
+  } finally { cleanup(a); }
+  const d = scopeRepo({ 'test/login.e2e.test.js': 'test("login", () => {});\n' });
+  try {
+    green(d);
+    unlinkSync(d.file('test/login.e2e.test.js'));
+    expect(onlyTestsScope(d), 1, /^not only test files: test\/login\.e2e\.test\.js$/m);
+  } finally { cleanup(d); }
+  const p = scopeRepo({ 'spec/flows/checkout.test.js': 'test("checkout", () => {});\n', [ANSWERS]: answers(['^spec/flows/']) });
+  try {
+    green(p);
+    unlinkSync(p.file('spec/flows/checkout.test.js'));
+    expect(onlyTestsScope(p), 1, /^not only test files: spec\/flows\/checkout\.test\.js$/m);
+  } finally { cleanup(p); }
+});
+
+test('scope full --only tests: a test helper that another test file loads exits 1', () => {
+  const h = scopeRepo({ 'src/__tests__/setup.js': 'export const user = "Ana Example";\n', 'src/__tests__/app.test.js': "import './setup.js';\n" });
+  try {
+    green(h);
+    h.put('src/__tests__/setup.js', 'export const user = "Ben Example";\n');
+    expect(onlyTestsScope(h), 1, /^not only test files: src\/__tests__\/setup\.js$/m);
+  } finally { cleanup(h); }
+  const s = scopeRepo({ 'test/shared.test.js': 'export const id = 1;\n', 'test/use.test.js': "import './shared.test.js';\n" });
+  try {
+    green(s);
+    unlinkSync(s.file('test/shared.test.js'));
+    expect(onlyTestsScope(s), 1, /^not only test files: test\/shared\.test\.js$/m);
+  } finally { cleanup(s); }
+  // a name shorter than 3 characters counts as a helper, also when no test file names it
+  const k = scopeRepo({ 'src/__tests__/db.js': 'export const rows = 1;\n' });
+  try {
+    green(k);
+    k.put('src/__tests__/db.js', 'export const rows = 2;\n');
+    expect(onlyTestsScope(k), 1, /^not only test files: src\/__tests__\/db\.js$/m);
+  } finally { cleanup(k); }
+});
+
+test('scope full --only tests: a version-only raise of the version file is not in the change', () => {
+  const r = scopeRepo();
+  try {
+    green(r, '--version-file', 'package.json');
+    r.put('package.json', PKG.replace('1.0.0', '1.1.0'));
+    r.put(filler(1), 'test("filler 2", () => {});\n');
+    const res = onlyTestsScope(r, '--version-file', 'package.json');
+    expect(res, 0);
+    assert.deepEqual(outLines(res).slice(1), ['no test: none', filler(1)]);
+  } finally { cleanup(r); }
+  // the mark mode reads the version file of the mark, not --version-file
+  const n = scopeRepo();
+  try {
+    green(n);
+    n.put('package.json', PKG.replace('1.0.0', '1.1.0'));
+    n.put(filler(1), 'test("filler 2", () => {});\n');
+    expect(onlyTestsScope(n, '--version-file', 'package.json'), 1, /^not only test files: package\.json$/m);
+  } finally { cleanup(n); }
+});
+
+test('scope full --only tests: a .plans/ or changelog.d/ path that pipeline.unitPaths names counts', () => {
+  const paths = ['^src/', '^changelog\\.d/'];
+  const r = scopeRepo({ [ANSWERS]: unitAnswers(paths) });
+  try {
+    green(r);
+    r.put('changelog.d/x.yaml', 'summary: made up\n');
+    r.put(filler(1), 'test("filler 2", () => {});\n');
+    expect(onlyTestsScope(r), 1, /^not only test files: changelog\.d\/x\.yaml$/m);
+  } finally { cleanup(r); }
+  const c = scopeRepo({ [ANSWERS]: unitAnswers(paths) });
+  try {
+    green(c);
+    c.put('changelog.d/x.yaml', 'summary: made up\n');
+    expect(onlyTestsScope(c), 1, /^not only test files: changelog\.d\/x\.yaml$/m);
+  } finally { cleanup(c); }
+  const n = scopeRepo();
+  try {
+    green(n);
+    n.put('changelog.d/x.yaml', 'summary: made up\n');
+    n.put(filler(1), 'test("filler 2", () => {});\n');
+    expect(onlyTestsScope(n), 0);
+  } finally { cleanup(n); }
+});
+
+test('scope full --report: a merge of the base after the green run counts the merged files', () => {
+  const r = scopeRepo();
+  try {
+    git(r.dir, 'add', 'src/app.js');
+    git(r.dir, 'commit', '-q', '-m', 'work');
+    green(r);
+    git(r.dir, 'checkout', '-q', 'main');
+    r.put('src/other.js', 'export const other = 2;\n');
+    r.put('test/other.test.js', "import '../src/other';\n");
+    git(r.dir, 'add', 'src/other.js', 'test/other.test.js');
+    git(r.dir, 'commit', '-q', '-m', 'other');
+    git(r.dir, 'checkout', '-q', 'work');
+    git(r.dir, 'merge', '-q', '--no-edit', 'main');
+    assert.ok(outLines(scope(r, '--report', REPORT)).includes('test/other.test.js'));
+    assert.ok(!outLines(scope(r)).includes('test/other.test.js'));
+  } finally { cleanup(r); }
+});
+
+test('scope full --report: a bad --base exits 2 also with a mark', () => {
+  const r = scopeRepo();
+  try {
+    green(r);
+    expect(run(r, 'scope', 'full', '--base', 'no-such-branch', '--report', REPORT), 2, /suite-mark scope:/);
+    expect(run(r, 'scope', 'full', '--base', 'no-such-branch', '--report', REPORT, '--only', 'tests'), 2, /suite-mark scope:/);
+  } finally { cleanup(r); }
+});
+
+test('--only is a usage error outside scope', () => {
+  const r = scopeRepo();
+  try {
+    const only = ['--only', 'tests'];
+    expect(run(r, 'check', 'full', '--report', REPORT, ...only), 2, /usage:/);
+    expect(run(r, 'record', 'full', '--report', REPORT, ...only), 2, /usage:/);
+    expect(run(r, 'start', 'full', '--report', REPORT, '--base', 'main', ...only), 2, /usage:/);
+    expect(run(r, 'covers', 'full', '--report', REPORT, '--base', 'main', ...only), 2, /usage:/);
+    expect(run(r, 'covers', 'e2e', '--report', REPORT, ...only), 2, /usage:/);
+    expect(run(r, 'flaky', 'full', '--base', 'main', '--file', filler(1), ...only), 2, /usage:/);
+  } finally { cleanup(r); }
+});
+
+test('scope full --only tests: no mark file exits 1 with "no green run"', () => {
+  const r = scopeRepo();
+  try {
+    expect(onlyTestsScope(r), 1, /^no green run: /m);
+  } finally { cleanup(r); }
+});
+
+test('scope full --only tests: edits under .plans/ and changelog.d/ only', () => {
+  const r = scopeRepo();
+  try {
+    green(r);
+    r.put('.plans/x.md', '# Plan app\n');
+    r.put('changelog.d/x.yaml', 'summary: app\n');
+    const res = onlyTestsScope(r);
+    expect(res, 0);
+    const out = outLines(res);
+    assert.match(out[0], SINCE(0, 0));
+    assert.deepEqual(out.slice(1), ['no test: none']);
   } finally { cleanup(r); }
 });
 
