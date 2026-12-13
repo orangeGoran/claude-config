@@ -101,6 +101,15 @@ export const hhmm = (at) => {
   if (Number.isNaN(d.getTime())) return '--:--';
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 };
+// the local time `YYYY-MM-DD HH:MM` of the reset time `ms` of a quota event, or 'the reset' when it is not a positive number
+// (the same text as quotaWhen() of core/launch-gate.mjs; this file has no imports)
+const resetWhen = (ms) => {
+  if (!(typeof ms === 'number' && ms > 0)) return 'the reset';
+  const d = new Date(ms), two = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes());
+};
+// the words of a quota window name: weekly, 5-hour, else the name itself
+const windowWords = (w) => (w === 'seven_day' ? 'weekly' : w === 'five_hour' ? '5-hour' : val(w));
 
 // the ` (tickets created: <ref> for <project>, …)` part of a lead-reply or run-outcome event, or '' with no tickets
 const madeText = (tickets) => {
@@ -125,7 +134,18 @@ export function eventLine(e) {
         // the head branch, not the title, tells the conductor that a PR is a merge-back PR (D10 of 3d-4)
         + (typeof x.branch === 'string' && x.branch.startsWith('sprint/') ? ' (from ' + val(x.branch) + ')' : '');
       break;
-    case 'run-outcome': t = p + ' plan ' + val(x.slug) + ': ' + val(x.outcome) + ' (was ' + val(x.previous) + ')' + madeText(x.tickets); break;
+    case 'run-outcome': t = p + ' plan ' + val(x.slug) + ': ' + val(x.outcome) + ' (was ' + val(x.previous) + ')' + madeText(x.tickets)
+      + (x.limit ? ' — ' + val(x.limit) : ''); break;
+    case 'quota-hold':
+      t = x.engine === 'codex'
+        ? p + ' Codex ' + windowWords(x.window) + ' quota ' + val(x.pct) + '%: Codex steps run on Claude until ' + resetWhen(x.resetsAt)
+        : p + ' Claude ' + windowWords(x.window) + ' quota ' + val(x.pct) + '%: no new runs until ' + resetWhen(x.resetsAt) + ' or a subscription switch';
+      break;
+    case 'quota-open':
+      t = x.engine === 'codex'
+        ? p + ' Codex quota OK again (' + windowWords(x.window) + ' was held): Codex steps run on Codex'
+        : p + ' Claude quota OK again (' + windowWords(x.window) + ' was held): new runs can start';
+      break;
     case 'wait-met': t = p + ' plan ' + val(x.slug) + ': Waits for met'; break;
     case 'wait-error': t = p + ' plan ' + val(x.slug) + ': Waits for error: ' + val(x.reason); break;
     case 'wait-reset': t = p + ' plan ' + val(x.slug) + ': Waits for changed, checked again'; break;

@@ -112,7 +112,7 @@ const watchProject = async (proj, projects, cache) => {
       (items.find((q) => q.id === e.id) || {}).answer?.url || '?checklist=' + encodeURIComponent(proj.group));
   }
   if (proj.hasPipeline) {
-    next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status }]));
+    next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status, limit: p.run.limit || null }]));
     // a run that opened issues names them in its next event that leaves running, once each
     const opened = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, p.run.opened || []]));
     const ot = runTicketEvents(outcomeEvents(saved.outcomes ?? null, next.outcomes), opened, saved.runTickets ?? null);
@@ -358,8 +358,8 @@ const refreshOrder = async (projects) => {
 let watching = false, lockNoted = false;
 /** One watcher tick over every project. Only the server that holds watcher.lock does the work. */
 const watchTick = async () => {
-  const { STALE_RUN_MS, buttonMerged, fence, redact, repoOf, triageReader, triageLists, questionLists, once, pipelineLive, holdsLock, takeLock, allProjects, tickPicks, prLists, refreshPrList, refreshTriage, syncLedger, LOST_LOCK, fullState, chatNow, conductorNow, ledgerNow, sprintsNow, fleetNow } = ctx;
-  const [chat, conductor, ledger, sprints, fleet] = [chatNow(), conductorNow(), ledgerNow(), sprintsNow(), fleetNow()];
+  const { STALE_RUN_MS, buttonMerged, fence, redact, repoOf, triageReader, triageLists, questionLists, once, pipelineLive, holdsLock, takeLock, allProjects, tickPicks, prLists, refreshPrList, refreshTriage, syncLedger, LOST_LOCK, fullState, chatNow, conductorNow, ledgerNow, sprintsNow, fleetNow, launchNow } = ctx;
+  const [chat, conductor, ledger, sprints, fleet, launch] = [chatNow(), conductorNow(), ledgerNow(), sprintsNow(), fleetNow(), launchNow()];
   if (watching) return;
   watching = true;
   try {
@@ -392,6 +392,8 @@ const watchTick = async () => {
     const cache = new Map();
     // the projects with the first plans of the start order go first: one start per tick goes to the first plan
     const order = await refreshOrder(projects);
+    // the usage holds: one quota-hold or quota-open event per crossing (docs/plans-dashboard.md, "Launch queue")
+    try { await launch.quotaWatch(projects); } catch (e) { if (e === LOST_LOCK) throw e; console.log('watcher: quota: ' + redact(e.message || e)); }
     const firstOf = (p) => order.findIndex((k) => k.startsWith(p.name + '/'));
     const rankP = (p) => (firstOf(p) < 0 ? Infinity : firstOf(p));
     for (const p of projects.map((x, i) => ({ x, i })).sort((a, b) => rankP(a.x) - rankP(b.x) || a.i - b.i).map((o) => o.x)) {

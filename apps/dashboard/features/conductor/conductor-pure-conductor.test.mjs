@@ -230,6 +230,32 @@ test('eventLine: the sprint events', () => {
   for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, e.type);
 });
 
+test('eventLine: the quota events of Claude and Codex, and the limit of a run outcome', () => {
+  const base = { at: at(21, 5), project: 'acme-api' };
+  const reset = new Date(2026, 11, 14, 21, 0).getTime();
+  const cases = [
+    [{ type: 'quota-hold', engine: 'claude', window: 'seven_day', pct: 94, resetsAt: reset, limit: 90 },
+      '21:05 acme-api Claude weekly quota 94%: no new runs until 2026-12-14 21:00 or a subscription switch'],
+    [{ type: 'quota-hold', window: 'five_hour', pct: 97, resetsAt: 0 },
+      '21:05 acme-api Claude 5-hour quota 97%: no new runs until the reset or a subscription switch'],
+    [{ type: 'quota-hold', engine: 'codex', window: 'seven_day', pct: 93, resetsAt: reset },
+      '21:05 acme-api Codex weekly quota 93%: Codex steps run on Claude until 2026-12-14 21:00'],
+    [{ type: 'quota-hold', engine: 'codex', window: 'five_hour', pct: 91 },
+      '21:05 acme-api Codex 5-hour quota 91%: Codex steps run on Claude until the reset'],
+    [{ type: 'quota-open', engine: 'claude', window: 'seven_day' },
+      '21:05 acme-api Claude quota OK again (weekly was held): new runs can start'],
+    [{ type: 'quota-open', window: 'five_hour' },
+      '21:05 acme-api Claude quota OK again (5-hour was held): new runs can start'],
+    [{ type: 'quota-open', engine: 'codex', window: 'seven_day' },
+      '21:05 acme-api Codex quota OK again (weekly was held): Codex steps run on Codex'],
+    [{ type: 'run-outcome', slug: 'a-b', outcome: 'failed', previous: 'running', limit: 'stopped by the Claude weekly limit' },
+      '21:05 acme-api plan a-b: failed (was running) — stopped by the Claude weekly limit'],
+    [{ type: 'run-outcome', slug: 'a-b', outcome: 'failed', previous: 'running' },
+      '21:05 acme-api plan a-b: failed (was running)'],
+  ];
+  for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, JSON.stringify(e));
+});
+
 test('eventLine: pr-update names the PR, its plan and the next step (plan 3e D20)', () => {
   const base = { at: at(14, 0), project: 'acme-web', type: 'pr-update', number: 12, branch: 'auto/lang', base: 'main', after: 9 };
   const cases = [

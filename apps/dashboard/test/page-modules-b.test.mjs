@@ -70,7 +70,7 @@ test('openSettings: reads GET /api/launch-gate once with no gate check, shows th
   const urls = [];
   globalThis.fetch = async (url) => {
     urls.push(url);
-    const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? { on: true, maxRuns: 4, minFreePct: 20, gapMs: 30000, items: [] } : null;
+    const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? { on: true, maxRuns: 4, quotaPct: 85, minFreePct: 20, gapMs: 30000, items: [] } : null;
     return { ok: body != null, json: async () => body };
   };
   panel.initSettings({ byId, esc, escA: esc, projPill: () => '', chatTime: (x) => x, setBack() {} });
@@ -81,10 +81,51 @@ test('openSettings: reads GET /api/launch-gate once with no gate check, shows th
     assert.deepEqual(urls.filter((u) => u.startsWith('/api/launch-gate')), ['/api/launch-gate'], 'one read, without ?check=1');
     const html = byId('logbody').innerHTML;
     assert.match(html, /id="gateMax"[^>]*value="4"/);
+    assert.match(html, /id="gateQuota"[^>]*value="85"/);
+    // the quota hint is the card's foot, outside the two-column grid of the card body
+    assert.match(html, /id="gateQuota"[^>]*><\/div><div class="pcard-foot">New runs wait while/);
     assert.doesNotMatch(html, /A plan starts only when|Now:|gate check|Last check/);
   } finally {
     globalThis.fetch = realFetch;
     delete byId('logpane').classList.contains;
+  }
+});
+
+test('Settings Save: a changed quota field posts only { quotaPct: 80 } and keeps the saved value from the answer', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? { on: true, maxRuns: 4, quotaPct: 85, minFreePct: 20, gapMs: 30000, items: [] } : null;
+    return { ok: body != null, json: async () => body };
+  };
+  const posts = [];
+  const on = {};
+  const keep = {};
+  for (const id of ['gateQuota', 'saveReg']) {
+    keep[id] = byId(id).addEventListener;
+    byId(id).addEventListener = (type, fn) => { on[id + ':' + type] = fn; };
+  }
+  const post = async (url, body) => {
+    posts.push({ url, body });
+    // the registry save fails with an output, so the pane stays and Save can run again
+    return url === '/api/launch-gate' ? { ok: true, maxRuns: 4, quotaPct: 80 } : { ok: false, output: 'not in this test' };
+  };
+  panel.initSettings({ byId, esc, escA: esc, projPill: () => '', chatTime: (x) => x, setBack() {}, post });
+  byId('logpane').classList.contains = () => false;
+  try {
+    await panel.openSettings();
+    await new Promise((r) => setTimeout(r, 20));
+    byId('gateQuota').value = '80';
+    on['gateQuota:input']();
+    await on['saveReg:click']();
+    assert.deepEqual(posts.filter((p) => p.url === '/api/launch-gate'), [{ url: '/api/launch-gate', body: { quotaPct: 80 } }],
+      'only the changed key: maxRuns stays out');
+    await on['saveReg:click']();
+    assert.equal(posts.filter((p) => p.url === '/api/launch-gate').length, 1, 'the answer is the saved value: a second Save posts no gate change');
+  } finally {
+    globalThis.fetch = realFetch;
+    delete byId('logpane').classList.contains;
+    for (const id of Object.keys(keep)) byId(id).addEventListener = keep[id];
+    delete byId('gateQuota').value;
   }
 });
 
