@@ -542,6 +542,10 @@ test('checkParams: pipeline.e2ePaths is a list of valid, non-empty regular expre
   assert.ok(errsOf((p) => { p.pipeline.unitPaths = ['']; }).includes('pipeline.unitPaths: an empty pattern matches every path'));
   assert.deepEqual(errsOf((p) => { p.pipeline.unitPaths = ['^src/']; }), []);
   assert.deepEqual(errsOf((p) => { delete p.pipeline.unitPaths; }), []);
+  // pipeline.generatedSubmodules: plain submodule paths (suite-mark.mjs counts them by their commit)
+  assert.ok(errsOf((p) => { p.pipeline.generatedSubmodules = 'contracts'; }).includes('pipeline.generatedSubmodules must be a list of texts'));
+  assert.ok(errsOf((p) => { p.pipeline.generatedSubmodules = ['/']; }).includes('pipeline.generatedSubmodules: an empty path names no submodule'));
+  assert.deepEqual(errsOf((p) => { p.pipeline.generatedSubmodules = ['contracts']; }), []);
   assert.ok(errsOf((p) => { p.stack.commands.refresh = 'pnpm build && rm x'; }).some((e) => /command "pnpm build && rm x" has a shell operator/.test(e)));
   assert.deepEqual(errsOf((p) => { p.stack.commands.refresh = 'pnpm build:shared'; }), []);
 });

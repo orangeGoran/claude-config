@@ -274,6 +274,12 @@ export function checkParams(p) {
       try { new RegExp(x); } catch { errs.push(`pipeline.${key}: "${x}" is not a valid regular expression`); }
     }
   }
+  // suite-mark.mjs counts a submodule of this list by its commit only (the repo writes its files)
+  const generated = p.pipeline?.generatedSubmodules;
+  if (generated !== undefined) {
+    if (!strList(generated)) errs.push('pipeline.generatedSubmodules must be a list of texts');
+    else for (const x of generated) if (x.replace(/\/+$/, '') === '') errs.push('pipeline.generatedSubmodules: an empty path names no submodule');
+  }
   // lane-check.mjs reads this answer when it runs; null is the same as missing (off)
   const fastLane = p.pipeline?.fastLane;
   if (fastLane !== undefined && fastLane !== null) {
