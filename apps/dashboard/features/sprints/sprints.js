@@ -185,6 +185,27 @@ function sprintPlanning(t) {
     .some((l) => (l.tickets || []).some((k) => ctx.ticketUrl(k, s.issuesUrl).toLowerCase() === url)));
 }
 /**
+ * Gives the plain facts of one row of the sprint table for the ticket `t`, with no HTML, so the sprint card and the
+ * sprint issue (features/sprints/sprint-issue.mjs) show the same text: `bucket` (sprintBucket()), `open` (the plans that
+ * are not done, in CK_STEP_RANK order), `missing` (sprintNeed()), `many` (more than one repo), `prs` (at most 4 plans
+ * with a PR), `state` (the State text; a plan in progress names its step, plans that are all done but not merged say
+ * "waits for merge") and `waits` (what the state waits for, '' for none). Example: a ticket of acme-api with no plan gives
+ * `{ bucket: 'plan', state: 'needs plan', waits: 'a plan from the acme-api lead', … }`.
+ */
+function sprintRowFacts(t) {
+  const plans = t.plans || [], bucket = sprintBucket(t), projects = t.projects || [];
+  const open = plans.filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
+  const missing = sprintNeed(t);
+  const many = projects.length > 1 || new Set(plans.map((p) => p.project)).size > 1;
+  const prs = plans.filter((p) => p.pr && p.pr.number).slice(0, 4);
+  let state = CK_TK_STATE[bucket][0];
+  if (bucket === 'going') state = open.length ? String(open[0].step).replace(/-/g, ' ') : 'waits for merge';
+  const prNums = open.filter((p) => p.step === 'needs-you' && p.pr && p.pr.number).map((p) => '#' + p.pr.number);
+  const waits = { you: 'you: open the plan', review: 'you: review and merge PR ' + prNums.join(', '), failed: 'you: open the plan to see why', plan: (missing.length || projects.length) ? 'a plan from the ' + (missing.length ? missing : projects).join(' and ') + ' lead' : 'a plan from its lead',
+    planned: 'its launch', going: open.length ? '' : 'the last merge', done: '' }[bucket];
+  return { bucket, open, missing, many, prs, state, waits };
+}
+/**
  * Gives the HTML of the ticket `t` (number `n` in the sprint) as one row of the sprint table at `now` (ms): #, Item (the
  * label and its `also in` chips), Ticket, Repo (its `@project` pills), Plan, State and Waits for. Plan links the plans that
  * are not done by their short name (the slug without its time stamp; the title is the tooltip) (with their repo when the ticket has more than one) and names the repos with no plan; a ticket whose plans
@@ -196,30 +217,23 @@ function sprintPlanning(t) {
  * whose plan links open the peek (`data-peek-sprint`), or '' (the links open the full plan page). All text is escaped.
  */
 function sprintRowHtml(t, n, now, next, live, sname) {
-  const plans = t.plans || [], b = sprintBucket(t), projects = t.projects || [];
-  const open = plans.filter((p) => p.step !== 'done').sort((a, c) => CK_STEP_RANK.indexOf(a.step) - CK_STEP_RANK.indexOf(c.step));
-  const missing = sprintNeed(t);
-  const many = projects.length > 1 || new Set(plans.map((p) => p.project)).size > 1;
+  const plans = t.plans || [], projects = t.projects || [];
+  const { bucket: b, open, missing, many, prs, waits: auto } = sprintRowFacts(t);
   // the short name of a plan: its slug without the time stamp; the title is the tooltip
   const short = (slug) => String(slug).replace(/^\d{8}-\d{6}-/, '');
   const link = (p) => '<span class="ck-tk-p">' + (many ? ctx.projPill(p.project) : '') + '<a href="#" ' + (sname ? 'data-peek-sprint="' + ctx.escA(sname) + '" ' : '') + 'data-sopen="' + ctx.escA(p.project + '/' + p.slug) + '" title="' + ctx.escA(p.title || p.slug) + '">' + ctx.esc(short(p.slug)) + '</a>' +
     (p.pr && p.pr.number ? ' <a class="dim" href="' + ctx.escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + ctx.esc(String(p.pr.number)) + '</a>' : '') + '</span>';
-  const prs = plans.filter((p) => p.pr && p.pr.number).slice(0, 4);
   let plan = open.map(link).join('');
   if (!open.length && plans.length) plan = prs.length
     ? '<span class="dim">merged:</span> ' + prs.map((p) => (many ? ctx.projPill(p.project) : '') + '<a href="' + ctx.escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + ctx.esc(String(p.pr.number)) + '</a>').join(' ')
     : '<span class="dim">' + plans.length + ' done plan' + (plans.length > 1 ? 's' : '') + '</span>';
   if (missing.length && b !== 'done') plan += '<span class="ck-tk-p dim">no plan: ' + missing.map((p) => ctx.projPill(p)).join('') + '</span>';
   if (!plan) plan = '<span class="dim">' + (t.doneByHand ? 'done by hand' : 'no plan yet') + '</span>';
-  let [state, cls] = CK_TK_STATE[b];
-  if (b === 'going') state = open.length ? String(open[0].step).replace(/-/g, ' ') : 'waits for merge';
+  let [, cls] = CK_TK_STATE[b], { state } = sprintRowFacts(t);
   // a lead writes a plan for the ticket now: it is planning, not waiting (a running plan still says running)
   if ((b === 'plan' || (b === 'going' && (!open.length || open[0].step !== 'running'))) && sprintPlanning(t)) [state, cls] = ['planning', 'chip warn'];
-  const prNums = open.filter((p) => p.step === 'needs-you' && p.pr && p.pr.number).map((p) => '#' + p.pr.number);
-  const auto = { you: 'you: open the plan', review: 'you: review and merge PR ' + prNums.join(', '), failed: 'you: open the plan to see why', plan: (missing.length || projects.length) ? 'a plan from the ' + (missing.length ? missing : projects).map(ctx.esc).join(' and ') + ' lead' : 'a plan from its lead',
-    planned: 'its launch', going: open.length ? '' : 'the last merge', done: '' }[b];
   let waits = t.note && t.note.text ? ctx.esc(t.note.text) + (t.note.at ? ' <span class="dim">· ' + ctx.esc(ckWhen(Date.parse(t.note.at), now)) + '</span>' : '')
-    : auto ? '<span class="dim">' + auto + '</span>' : '';
+    : auto ? '<span class="dim">' + ctx.esc(auto) + '</span>' : '';
   // work done with no plan: the owner marks the ticket done by hand (and can take the mark back)
   const mark = (done, label, tip) => ' <button class="mini" data-sprint-done="' + (done ? '1' : '0') + '" data-sprint="' + ctx.escA(live) + '" data-ref="' + ctx.escA(t.ref || '') + '" title="' + ctx.escA(tip) + '">' + label + '</button>';
   if (live && b === 'plan') waits += mark(true, '✓ Mark done', 'The work was done with no plan: count this ticket as done');
@@ -428,6 +442,31 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
   return h;
 }
 /**
+ * Gives the HTML of the engine row of the live sprint `s` (an item of GET /api/ledger `sprints`): one select per item of
+ * `s.engineChoices` (data-sprint-engine = the step, data-sprint = the name), with the option of `s.engines[step]`
+ * selected, else `global` (the ⚙ setting). bindSprintBox() saves a pick at once (POST /api/sprint/engines).
+ * Gives '' when the item has no `engineChoices`. All text is escaped. It has no side effects.
+ * Example: `engines: { test: 'codex' }` → four selects, test on `codex`, the others on `global`.
+ */
+function sprintEnginesHtml(s) {
+  const choices = Array.isArray(s && s.engineChoices) ? s.engineChoices : [];
+  if (!choices.length) return '';
+  const name = String(s.name || ''), engines = s.engines || {};
+  return '<div class="ck-sp-eng"><div class="ck-sp-eng-h"><b>Engines</b> <span class="dim">· global = ⚙ Settings</span></div>' +
+    '<div class="ck-sp-eng-g">' + choices.map((c) => {
+    // no pick of the sprint: the first option, the `global` value of engineChoices() (the server's ENGINE_GLOBAL)
+    const opts = c.options || [];
+    const cur = opts.some((o) => o.value === engines[c.step]) ? engines[c.step] : (opts[0] && opts[0].value);
+    // a step that the sprint sets (not global) gets the accent, so the sprint's own picks stand out
+    const own = opts.length && cur !== opts[0].value;
+    return '<label class="ck-sp-eng-i' + (own ? ' own' : '') + '"><span class="ck-sp-eng-l">' + ctx.esc(String(c.label || c.step)) + '</span>' +
+      '<select class="mini" data-sprint-engine="' + ctx.escA(c.step) + '" data-sprint="' + ctx.escA(name) + '" aria-label="' +
+      ctx.escA(String(c.label || c.step) + ' engine for sprint ' + name) + '">' +
+      (c.options || []).map((o) => '<option value="' + ctx.escA(o.value) + '"' + (o.value === cur ? ' selected' : '') + '>' + ctx.esc(String(o.label || o.value)) + '</option>').join('') +
+      '</select></label>';
+  }).join('') + '</div></div>';
+}
+/**
  * Gives the HTML of the "Sprints" box for the `sprints` items of GET /api/ledger (docs/plans-dashboard.md, "Sprints")
  * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. The cards are
  * grouped by state (active, paused, proposed, then the warning cards); with more than one card, the heading counts them
@@ -436,7 +475,7 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
  * filter pills of its sections (ctx.ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
  * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
  * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
- * and in the footer the holds and cut rule and the deadline (with "long · sprint/<name>" for a long sprint). Ended sprints are in sprintHistoryHtml(); an ended sprint
+ * and in the footer the holds and cut rule, the deadline (with "long · sprint/<name>" for a long sprint) and the engine row (sprintEnginesHtml()). Ended sprints are in sprintHistoryHtml(); an ended sprint
  * that a plan still names gets a warning card here, with a closed fold (ckFolds key `sprint:<name>`) that shows its
  * table (sprintDetailHtml(), with no Next card). With `pick` (a sprint name; the sprint pill that is selected), only that
  * sprint gets its card and the warning cards stay; there is no count line and no group heading. The
@@ -525,7 +564,10 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         (s.cut ? '<div><b>Cut rule:</b> ' + ctx.esc(s.cut) + '</div>' : '') + '</details>'
       : '<span></span>') +
       '<span class="ck-sp-dl">deadline ' + ctx.esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') +
-        (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name) : '') + '</span></div></div>';
+        (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name) : '') +
+        // the sprint issue on GitHub (docs/plans-dashboard.md, "The sprint issue"), and its last error
+        (s.issue && s.issue.url ? ' · <a href="' + ctx.escA(s.issue.url) + '" target="_blank" rel="noopener">issue #' + ctx.esc(String(s.issue.number || '')) + '</a>' : '') +
+        (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') + '</span>' + sprintEnginesHtml(s) + '</div></div>';
     groups[s.status].push(h);
   }
   const heads = [['active', 'Active'], ['paused', 'Paused'], ['proposed', 'Proposed'], ['fix', 'Plans that name no live sprint']].filter(([k]) => groups[k].length);
@@ -587,4 +629,4 @@ function sprintHistoryHtml(list, now = Date.now(), q = '') {
  * `body`, after each paint of the checklist.
  */
 
-export { ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintConfirmHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };
+export { sprintRowFacts, sprintStatus, ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintConfirmHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };

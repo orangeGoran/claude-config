@@ -47,7 +47,9 @@ function showChecklist(group) {
 /**
  * Paints the checklist when the big right area shows it (no plan open, no board), or the drawer on a narrow screen.
  * `byUser` is true for a call the owner caused (a group bar click, an edit): it always paints a new answer.
- * A refresh tick paints only a changed answer, never over a text selection.
+ * A refresh tick paints only a changed answer, never over a text selection or a focused engine select of a sprint card.
+ * A paint keeps the focus on the same engine select of a sprint card (the blur of one select calls it with `byUser`,
+ * so Tab to the next engine select shows a waiting answer at once).
  */
 async function renderChecklist(byUser) {
   // a word whose box left the page (a redraw by another view) can get no compositionend: it ends here, else no paint comes again
@@ -74,11 +76,18 @@ async function renderChecklist(byUser) {
     // the cursor stays in the search box at the same place over a paint
     const box = document.activeElement && document.activeElement.id === 'ckq' ? document.activeElement : null;
     const sel = box ? [box.selectionStart, box.selectionEnd] : null;
+    // the focus stays on the same engine select of a sprint card over a paint (the step and the sprint name it)
+    const eng = document.activeElement && document.activeElement.matches && document.activeElement.matches('select[data-sprint-engine]')
+      && body.contains(document.activeElement) ? document.activeElement : null;
+    const engAt = eng ? [eng.dataset.sprintEngine, eng.dataset.sprint] : null;
     body.innerHTML = '<div class="ckmain">' + h + '</div>';
     body.scrollTop = top;
     const nb = sel && body.querySelector('#ckq');
     // preventScroll: a box scrolled out of view keeps the place the owner scrolled to
     if (nb) { nb.focus({ preventScroll: true }); try { nb.setSelectionRange(sel[0], sel[1]); } catch {} }
+    const ne = engAt && [...body.querySelectorAll('select[data-sprint-engine]')]
+      .find((s) => s.dataset.sprintEngine === engAt[0] && s.dataset.sprint === engAt[1]);
+    if (ne && !ne.disabled) ne.focus({ preventScroll: true });
   };
   let text = '', err = '';
   // a counter, not a flag: an older request that ends must not let a tick start over the owner's request
@@ -113,6 +122,11 @@ async function renderChecklist(byUser) {
   if (key === body._ck || (!byUser && ctx.selectionIn(body))) return;
   // an answer that arrives while an input method builds a word is not painted: compositionend paints the newest one
   if (ckSearch.composing) return;
+  // a tick does not close an open engine select of a sprint card: the select's blur paints what waited (bindSprintBox()),
+  // also when Tab moved the focus to the next engine select. A window in the background has no open select: a tick
+  // paints there, so the checklist is not old when the owner comes back (paint() keeps the focus on the select)
+  const focused = document.activeElement;
+  if (!byUser && focused && focused.matches && focused.matches('select[data-sprint-engine]') && body.contains(focused) && document.hasFocus()) return;
   body._ck = key;
   paint(ctx.checklistHtml(d, ctx.ckChat));
   body.querySelectorAll('[data-lead]').forEach((btn) => btn.addEventListener('click', () => {

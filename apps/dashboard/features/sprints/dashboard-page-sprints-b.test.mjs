@@ -23,6 +23,7 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 import { ckSprintParts, sprintItem, sprintPage } from '../../test/dashboard-page-helpers.mjs';
+import { engineChoices, ENGINE_STEPS } from '../../engines.mjs';
 
 test('the page: checklistHtml shows the status row, a proposed sprint in Needs you now, the sprint chip, the Sprints box and the history', () => {
   const t = sprintPage();
@@ -472,6 +473,23 @@ test('the page: only a plan link of a sprint table row opens the peek (data-peek
   assert.ok(t.sprintHistoryHtml([ended], now).includes('<a href="#" data-peek-sprint="lang-demo" data-sopen="acme-api/a42"'));
 });
 
+test('the page: the sprint card shows the sprint issue link and its error in the deadline line', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const dl = (h) => (h.match(/<span class="ck-sp-dl">([\s\S]*?)<\/span><\/div><\/div>/) || [])[1] || '';
+  const link = dl(t.sprintBoxHtml([sprintItem({ issue: { url: 'https://github.com/example/acme-api/issues/88', number: 88, error: null } })], now));
+  assert.ok(link.includes(' · <a href="https://github.com/example/acme-api/issues/88" target="_blank" rel="noopener">issue #88</a>'), link);
+  assert.ok(!link.includes('issue:'), link);
+  // the URL is an attribute value: a quote and an ampersand are escaped, so the URL cannot end the attribute
+  const odd = dl(t.sprintBoxHtml([sprintItem({ issue: { url: 'https://github.com/example/acme-api/issues/88?a=1&b="x"', number: 88, error: null } })], now));
+  assert.ok(odd.includes('<a href="https://github.com/example/acme-api/issues/88?a=1&amp;b=&quot;x&quot;" target="_blank"'), odd);
+  const bad = dl(t.sprintBoxHtml([sprintItem({ issue: { url: null, number: null, error: 'cannot read the issues of <example/acme-api>' } })], now));
+  assert.ok(bad.includes(' · <span class="bad">issue: cannot read the issues of &lt;example/acme-api&gt;</span>'), bad);
+  assert.ok(!bad.includes('<a '), bad);
+  const none = dl(t.sprintBoxHtml([sprintItem({ issue: null })], now));
+  assert.ok(none.startsWith('deadline ') && !none.includes('issue'), none);
+});
+
 test('the page: the search shows every live sprint with a match, only the matching rows, open and not saved', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 12, 0);
@@ -522,4 +540,28 @@ test('the page: checklistHtml with a query shows the Sprint view, the box with t
     const n = t.checklistHtml(base);
     assert.ok(!n.includes('ck-q-n') && n.includes('<div class="ck-view" data-ckv="now">'), 'no query: the picked Now view');
   } finally { t.setQuery(''); }
+});
+
+test('the page: a live sprint card has one engine select per step, the sprint value or global picked; no select on an ended sprint, a search or an item with no choices', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const live = (over) => sprintItem({ engines: { test: 'codex' }, engineChoices: engineChoices(), ...over });
+  const selects = (h) => [...h.matchAll(/<select class="mini" data-sprint-engine="([^"]+)" data-sprint="([^"]+)"[^>]*>([\s\S]*?)<\/select>/g)]
+    .map((m) => ({ step: m[1], sprint: m[2], picked: (m[3].match(/<option value="([^"]+)" selected>/) || [])[1] }));
+  for (const status of ['active', 'paused', 'proposed']) {
+    const h = t.sprintBoxHtml([live({ status })], now);
+    const s = selects(h);
+    assert.deepEqual(s.map((x) => x.step), ENGINE_STEPS, status);
+    assert.deepEqual(s.map((x) => x.picked), ENGINE_STEPS.map((x) => x === 'test' ? 'codex' : 'global'), status);
+    assert.ok(s.every((x) => x.sprint === 'lang-demo'), status);
+    for (const c of engineChoices()) assert.ok(h.includes('aria-label="' + c.label + ' engine for sprint lang-demo"'), 'the label of ' + c.step);
+    // the row is in the footer
+    assert.ok(h.indexOf('ck-sp-foot') < h.indexOf('data-sprint-engine'), status);
+  }
+  assert.equal(selects(t.sprintBoxHtml([live({ status: 'ended', others: [{ project: 'acme-api', slug: 'a99', title: 'Old plan' }] })], now)).length, 0, 'the warning card of an ended sprint');
+  assert.equal(selects(t.sprintHistoryHtml([live({ status: 'ended' })], now)).length, 0, 'the history');
+  assert.equal(selects(t.sprintBoxHtml([live()], now, [], null, null, 'picker')).length, 0, 'a search result');
+  assert.equal(selects(t.sprintBoxHtml([sprintItem()], now)).length, 0, 'an item with no engineChoices');
+  // a name with a quote stays one attribute
+  assert.ok(t.sprintBoxHtml([live({ name: 'a"b' })], now).includes('data-sprint="a&quot;b"'));
 });

@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog } from '../watcher/watcher-helpers.mjs';
+import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, issueData, issueCalls, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog } from '../watcher/watcher-helpers.mjs';
 
 for (const [status, first] of [['active', 'zzz'], ['proposed', 'aaa']]) {
   test('sprints: with sprint s1 ' + status + ', the first free slot goes to ' + first, async () => {
@@ -182,6 +182,62 @@ test('sprints: sprint-branch says exists when another client makes the branch du
   } finally { race.unhook('pre-push'); unregister(['sbr', 'sbo']); }
 });
 
+// ---------- engines per sprint: the Engines line of a live sprint over engines.json (docs/plans-dashboard.md, "Engine per pipeline step") ----------
+
+test('sprints: a plan of a sprint with an Engines line gets that engine env at launch and resume; dash sprint-engines and propose-sprint --engines', async () => {
+  const ENGINE_SCRIPT = PIPE_SCRIPT + `printf '%s\\n' "$*|$AUTO_PIPELINE_ENGINE_IMPLEMENT|$AUTO_PIPELINE_ENGINE_TEST|$AUTO_PIPELINE_ENGINE_CODE_REVIEW|$AUTO_PIPELINE_ENGINE_TEST_REVIEW|$AUTO_PIPELINE_ENGINE_NOTE" >> "$(dirname "$0")/engine.log"\n`;
+  const root = makeRepo('engsp', { plans: {
+    spplan: sprintPlanText([], ['- **Sprint**: lang', '- **Tickets**: #41']),
+    plainplan: sprintPlanText([], []),
+  }, script: ENGINE_SCRIPT });
+  const engineLog = () => { const f = path.join(root, '.claude', 'scripts', 'engine.log'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').slice(0, -1) : []; };
+  // the log line of one launcher call that names `slug` (the slugs are in each line: two calls can write in any order)
+  const lineOf = (slug, from = 0) => engineLog().slice(from).find((l) => l.split('|')[0].split(' ').includes(slug + '.md') || l.split('|')[0].split(' ').includes(slug));
+  const sprintFile = path.join(home, '.claude', 'pipeline-dashboard', 'groups', 'enggrp', 'sprints', 'lang.md');
+  // everything else runs: the plan with no sprint is not held by the active sprint
+  writeSprint('enggrp', 'lang', { ee: 'runs' });
+  writeFileSync(sprintFile, readFileSync(sprintFile, 'utf8').replace('- **Everything else**: runs\n', '- **Everything else**: runs\n- **Engines**: test codex, test-review codex\n'));
+  try {
+    register([{ name: 'engsp', root, group: 'enggrp' }]);
+    await post('/api/launch', { project: 'engsp', items: [{ slug: 'spplan', mode: 'pr' }, { slug: 'plainplan', mode: 'pr' }] });
+    await settle(() => !!(lineOf('spplan') && lineOf('plainplan')), 'the two launch lines');
+    assert.ok(lineOf('spplan').endsWith('|claude|codex|claude|codex|sprint lang'), lineOf('spplan'));
+    assert.ok(lineOf('plainplan').endsWith('|claude|claude|claude|claude|'), lineOf('plainplan'));
+    // a resume reads the plan (no worktree here: the main copy) and gets the sprint env too
+    let from = engineLog().length;
+    await post('/api/resume', { project: 'engsp', slug: 'spplan' });
+    await until(() => !!lineOf('spplan', from), 'the resume line');
+    assert.ok(lineOf('spplan', from).startsWith('--resume spplan '), lineOf('spplan', from));
+    assert.ok(lineOf('spplan', from).endsWith('|claude|codex|claude|codex|sprint lang'), lineOf('spplan', from));
+    // dash sprint-engines gives test back to the ⚙ setting; the next launch reads the file again
+    const d = dashRun('sprint-engines', 'enggrp', 'lang', 'test global');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.stdout.trim(), 'sprint lang: engines test-review codex');
+    assert.ok(readFileSync(sprintFile, 'utf8').includes('- **Engines**: test-review codex\n'));
+    // the conductor reads the engines from the dash sprint line and the dash ledger sprint line
+    const sp = dashRun('sprint', 'enggrp', 'lang');
+    assert.equal(sp.code, 0, sp.stderr);
+    assert.ok(sp.stdout.split('\n')[0].endsWith(', engines test-review codex'), sp.stdout);
+    const lg = dashRun('ledger', 'enggrp');
+    assert.equal(lg.code, 0, lg.stderr);
+    assert.ok(lg.stdout.split('\n').some((l) => l.startsWith('sprint lang: ') && l.includes(', engines test-review codex, ')), lg.stdout);
+    from = engineLog().length;
+    await post('/api/launch', { project: 'engsp', items: [{ slug: 'spplan', mode: 'pr' }] });
+    await settle(() => !!lineOf('spplan', from), 'the launch line after sprint-engines');
+    assert.ok(lineOf('spplan', from).endsWith('|claude|claude|claude|codex|sprint lang'), lineOf('spplan', from));
+    // a bad value prints the usage and exits 2; propose-sprint --engines writes the line, a bad item exits 2
+    assert.equal(dashRun('sprint-engines', 'enggrp', 'lang', 'test gpt').code, 2);
+    const p = dashRun('propose-sprint', 'enggrp', 'later', '--goal', 'Demo', '--deadline', tomorrow18(), '--ticket', '#50 Later', '--engines', 'implement codex');
+    assert.equal(p.code, 0, p.stderr);
+    assert.ok(readFileSync(path.join(path.dirname(sprintFile), 'later.md'), 'utf8').includes('\n- **Engines**: implement codex\n'));
+    assert.equal(dashRun('propose-sprint', 'enggrp', 'later2', '--goal', 'Demo', '--deadline', tomorrow18(), '--ticket', '#51 Later', '--engines', 'implement gpt').code, 2);
+    assert.equal(existsSync(path.join(path.dirname(sprintFile), 'later2.md')), false);
+  } finally {
+    unregister(['engsp']);
+    rmSync(path.dirname(path.dirname(sprintFile)), { recursive: true, force: true });
+  }
+});
+
 test('sprints: sprint-branch refuses a short sprint and a proposed long sprint with no git work', async () => {
   const a = pushRepo('sbs', 'sbz', {});
   try {
@@ -195,6 +251,222 @@ test('sprints: sprint-branch refuses a short sprint and a proposed long sprint w
     assert.equal(d.code, 1);
     assert.match(d.stderr, /dash: 409 sprint quick is short/);
   } finally { unregister(['sbs']); }
+});
+
+// Sprint issue (docs/plans-dashboard.md, "The sprint issue"): the watcher's sprint step creates, edits and closes one
+// GitHub issue per sprint through the fake gh (features/watcher/fake-gh.mjs). Each test has its own repo and group,
+// asks for ticks, and unregisters its project in a finally.
+const groupDir = (group) => path.join(home, '.claude', 'pipeline-dashboard', 'groups', group);
+const recFile = (group) => path.join(groupDir(group), 'sprint-issue.json');
+/** Gives the record of sprint s1 of `group`, or null. */
+const recOf = (group) => { try { return JSON.parse(readFileSync(recFile(group), 'utf8')).s1 || null; } catch { return null; } };
+const stateOf = (group) => { try { return JSON.parse(readFileSync(path.join(groupDir(group), 'sprint-state.json'), 'utf8')); } catch { return {}; } };
+const posts = (name) => issueCalls(name).filter((l) => l.startsWith('api -X POST '));
+const patches = (name) => issueCalls(name).filter((l) => l.startsWith('api -X PATCH '));
+/** Gives the JSON input of each good PATCH of issue n of repo `name` (the fake writes patches-<n>.log). */
+const patchInputs = (name, n = 1) => {
+  const f = path.join(ghDir, name, 'patches-' + n + '.log');
+  return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+};
+const setIssue = (name, n, change) => {
+  const f = path.join(ghDir, name, 'issue-' + n + '.json');
+  writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), ...change }));
+};
+const flag = (name, file, text = 'HTTP 502: Bad Gateway') => writeFileSync(path.join(ghData(name), file), text);
+const unflag = (name, file) => rmSync(path.join(ghData(name), file), { force: true });
+
+/** Makes repo `name` (GitHub remote example/<name>) in group `<name>-g` with sprint s1, and registers it. */
+const world = (name, { plans = {}, sprint = {}, before } = {}) => {
+  const root = pqRepo(name, plans);
+  writeSprint(name + '-g', 's1', sprint);
+  if (before) before();
+  register([{ name, root, group: name + '-g' }]);
+  return root;
+};
+/** Waits until the sprint issue 1 of repo `name` exists and its record has the number. */
+const created = (name) => settle(() => issueData(name, 1) && recOf(name + '-g')?.number === 1, 'the issue of ' + name);
+const plan41 = { w1: sprintPlanText([], ['- **Sprint**: s1', '- **Tickets**: #41']) };
+
+test('sprint issue: an active sprint gets its issue, the ledger shows it, and no edit follows while nothing changed', async () => {
+  const name = 'si-new';
+  world(name);
+  try {
+    await created(name);
+    const iss = issueData(name, 1);
+    assert.equal(iss.title, 'Sprint s1: Demo');
+    assert.ok(iss.body.includes('<!-- shipyard-sprint group=si-new-g name=s1 -->'), iss.body);
+    assert.ok(iss.body.trimEnd().endsWith('<!-- /shipyard-sprint -->'), iss.body);
+    assert.deepEqual(posts(name), ['api -X POST repos/example/si-new/issues --jq {number, url: .html_url} --input -']);
+    const r = recOf(name + '-g');
+    assert.deepEqual([r.repo, r.url, r.closed, r.error], ['example/si-new', 'https://github.com/example/si-new/issues/1', false, null]);
+    const led = await getLedger(name + '-g');
+    const item = led.body.sprints.find((s) => s.name === 's1');
+    assert.equal(item.issue.number, 1);
+    assert.equal(item.issue.url, 'https://github.com/example/si-new/issues/1');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(patches(name), []);
+    assert.equal(posts(name).length, 1);
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: a proposed sprint gets no issue', async () => {
+  const name = 'si-prop';
+  world(name, { sprint: { status: 'proposed' } });
+  try {
+    await seen(name);
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(issueCalls(name), []);
+    assert.equal(recOf(name + '-g'), null);
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: a lost record finds the issue again by its marker, with no second create', async () => {
+  const name = 'si-lost';
+  world(name);
+  try {
+    await created(name);
+    setIssue(name, 1, { updated_at: new Date(Date.now() - 20 * 60000).toISOString() });
+    rmSync(recFile(name + '-g'));
+    await settle(() => recOf(name + '-g')?.number === 1, 'the record again');
+    assert.equal(posts(name).length, 1);
+    // writeSprint() writes no sprint-confirmed event: the search has no since and reads every page
+    assert.ok(issueCalls(name).some((l) => l.startsWith('api repos/example/si-lost/issues?state=all&per_page=100&page=1 --jq ')), issueCalls(name).join('\n'));
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: a lost create answer finds the issue at the next tick, with no second create', async () => {
+  const name = 'si-lcr';
+  world(name, { before: () => flag(name, 'lost-create') });
+  try {
+    await settle(() => recOf(name + '-g')?.error, 'the failed create');
+    assert.ok(issueData(name, 1), 'the fake made the issue');
+    assert.equal(recOf(name + '-g').number, undefined);
+    unflag(name, 'lost-create');
+    await settle(() => recOf(name + '-g')?.number === 1, 'the record of the made issue');
+    assert.equal(posts(name).length, 1);
+    assert.equal(issueData(name, 2), null);
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: a failed recent read makes no create, and the ledger shows the error', async () => {
+  const name = 'si-frec';
+  world(name, { before: () => flag(name, 'fail-recent') });
+  try {
+    await settle(() => recOf(name + '-g')?.error, 'the search error');
+    assert.equal(recOf(name + '-g').error, 'cannot prove that the sprint has no issue yet');
+    assert.deepEqual(posts(name), []);
+    const item = (await getLedger(name + '-g')).body.sprints.find((s) => s.name === 's1');
+    assert.equal(item.issue.error, 'cannot prove that the sprint has no issue yet');
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: an incomplete search (10 full pages) makes no create', async () => {
+  const name = 'si-full';
+  world(name, { before: () => flag(name, 'pages-full', '') });
+  try {
+    await settle(() => recOf(name + '-g')?.error, 'the search error');
+    assert.equal(issueCalls(name).filter((l) => l.includes('/issues?state=all')).length, 10);
+    assert.deepEqual(posts(name), []);
+    await ticks(2);
+    await quiet();
+    assert.equal(issueCalls(name).filter((l) => l.includes('/issues?state=all')).length, 10, 'the next search waits');
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: a paused sprint alone gets its issue', async () => {
+  const name = 'si-pause';
+  world(name, { sprint: { status: 'paused' } });
+  try {
+    await created(name);
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: no issue call while the PR list is not read', async () => {
+  const name = 'si-nopr';
+  world(name, { before: () => flag(name, 'fail-list') });
+  try {
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(issueCalls(name), []);
+    unflag(name, 'fail-list');
+    await created(name);
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: a change edits only the block, keeps the outside text and a person\'s close', async () => {
+  const name = 'si-edit';
+  const root = world(name);
+  try {
+    await created(name);
+    const before = issueCalls(name).length;
+    setIssue(name, 1, { body: issueData(name, 1).body + '\nNotes by a person', state: 'closed' });
+    setPrs(name, [prRow(5, 'OPEN', { headRefName: 'auto/w1' })]);
+    writeFileSync(path.join(root, '.plans', 'w1.md'), plan41.w1);
+    await settle(() => patches(name).length === 1, 'the edit');
+    const body = issueData(name, 1).body;
+    assert.ok(body.endsWith('<!-- /shipyard-sprint -->\nNotes by a person'), body);
+    assert.ok(body.includes('[#5](https://example.test/pull/5)'), body);
+    assert.equal('state' in patchInputs(name)[0], false, 'no state in the edit of an active sprint');
+    assert.equal(issueData(name, 1).state, 'closed');
+    // only the body read and the edit of issue 1, and no comment call on it (issueCalls() leaves out comment calls)
+    for (const l of issueCalls(name).slice(before)) assert.match(l, /^api (-X PATCH )?repos\/example\/si-edit\/issues\/1 /);
+    assert.equal(ghCalls(name).includes('issues/1/comments'), false, ghCalls(name));
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: an answered PO question shows in the body', async () => {
+  const name = 'si-ans';
+  world(name, { plans: plan41, before: () => setComments(name, 41, [poComment('s1-q1', 'w1', 41), poReply(41, '1B')]) });
+  try {
+    await settle(() => issueData(name, 1)?.body.includes('1B by ana-po'), 'the answer in the body');
+    assert.equal(issueData(name, 1).body.includes('@ana-po'), false);
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: the end closes the issue with the last body, and a failed close keeps the checkpoint times', async () => {
+  const name = 'si-end';
+  const g = name + '-g';
+  world(name, { sprint: { checkpoints: ['#41'] } });
+  try {
+    await created(name);
+    writeFileSync(path.join(groupDir(g), 'sprint-state.json'), JSON.stringify({ s1: { reached: { 'any #41': '2026-12-12T10:00:00.000Z' }, missed: {} } }));
+    flag(name, 'fail-patch');
+    writeSprint(g, 's1', { status: 'ended', checkpoints: ['#41'] });
+    await settle(() => recOf(g)?.error, 'the failed close');
+    assert.equal(issueData(name, 1).state, 'open');
+    assert.ok(stateOf(g).s1, 'the checkpoint state stays');
+    unflag(name, 'fail-patch');
+    await settle(() => recOf(g)?.closed === true, 'the close');
+    const iss = issueData(name, 1);
+    assert.deepEqual([iss.state, iss.state_reason], ['closed', 'completed']);
+    assert.ok(iss.body.includes('- [x] #41 — reached'), iss.body);
+    // the sync runs before the checkpoint step, so the tick that closes the issue also drops the state
+    assert.equal(stateOf(g).s1, undefined, 'the checkpoint state is dropped in the tick of the close');
+    const n = patches(name).length;
+    await ticks(2);
+    await quiet();
+    assert.equal(patches(name).length, n);
+  } finally { unregister([name]); }
+});
+
+test('sprint issue: a gone issue gets the error and no more calls', async () => {
+  const name = 'si-gone';
+  const g = name + '-g';
+  world(name);
+  try {
+    await created(name);
+    flag(name, 'gone-1', '');
+    writeSprint(g, 's1', { tickets: ['#41 Language', '#42 Docs'] });
+    await settle(() => recOf(g)?.gone === true, 'the gone record');
+    assert.equal(recOf(g).error, 'the sprint issue is gone');
+    const n = issueCalls(name).length;
+    await ticks(2);
+    await quiet();
+    assert.equal(issueCalls(name).length, n);
+    assert.equal(posts(name).length, 1);
+  } finally { unregister([name]); }
 });
 
 // ---------- long sprints: the merge of the base branch into sprint/<name> (conductor 3d-3a, D2 to D9) ----------

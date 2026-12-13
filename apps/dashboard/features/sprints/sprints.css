@@ -28,6 +28,17 @@
   .ck-sp-foot > details > summary { cursor:pointer; }
   .ck-sp-foot details ul { margin:6px 0 0; padding-left:18px; }
   .ck-sp-dl { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); text-align:right; }
+  /* the engine row of a live sprint: a heading, then one cell per step (label over select); the card width sets the
+     columns (each at least 140px, so a label is never cut): 2 in the checklist pane, 4 on a wide card */
+  .ck-sp-eng { flex:1 1 100%; font-size:calc(12px * var(--fs)); }
+  .ck-sp-eng-h { margin-bottom:6px; }
+  .ck-sp-eng-g { display:grid; grid-template-columns:repeat(auto-fit, minmax(140px, 1fr)); gap:8px 10px; }
+  .ck-sp-eng-i { display:flex; flex-direction:column; gap:3px; min-width:0; }
+  .ck-sp-eng-l { color:var(--dim); }
+  .ck-sp-eng select { width:100%; min-height:26px; background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:7px; padding:2px 6px; font-size:calc(12px * var(--fs)); cursor:pointer; }
+  .ck-sp-eng select:hover { border-color:color-mix(in srgb, var(--accent) 50%, var(--line)); }
+  .ck-sp-eng-i.own .ck-sp-eng-l { color:var(--accent); font-weight:600; }
+  .ck-sp-eng-i.own select { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 10%, var(--input)); }
   .ck-sp-held, .ck-sp-more { margin:12px 0 0; }
   .ck-sp-held > summary, .ck-sp-more > summary { cursor:pointer; color:var(--dim); }
   .ck-sp-held ul { margin:4px 0 0; padding-left:18px; }

@@ -163,14 +163,21 @@ test('introText: names the group, the projects and the commands', () => {
   // a parent plan push rule adds at most 200 (#75); the Next for you: rule adds at most 300; the tickets of run
   // events and the sprint-add rule for them add at most 200; the long sprint kind, sprint-branch and the Base line rule
   // add at most 900 (.plans/20261212-011209-long-sprint-branches.md); sprint-merge and its conflict rule add at most 600 (.plans/20261212-013038-sprint-branch-merge.md);
-  // the merge-back command and its Sprints rule add at most 800 (.plans/20261212-013252-ordered-merge-back.md);
+  // the merge-back command and its Sprints rule add at most 800 (.plans/20261212-013252-ordered-merge-back.md); the --engines
+  // option and the sprint-engines command add at most 300 (.plans/20261212-211909-sprint-engines.md);
   // the --sprint option of jump adds at most 150 (.plans/20261212-015328-sprint-contracts-jump.md)
-  assert.ok(big.length < 12950, String(big.length));
+  assert.ok(big.length < 13250, String(big.length));
 });
 
 test('introText: a parent plan is pushed with no validation log and never launched (#75)', () => {
   const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
   for (const s of ['needs no validation log', 'Parent plan changed', 'never launch it']) assert.ok(t.includes(s), s);
+});
+
+test('introText: the conductor sets sprint engines with --engines and sprint-engines, only when the owner asks', () => {
+  const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
+  assert.ok(t.includes('[--engines "test codex, test-review codex"]'), 'propose-sprint names --engines');
+  assert.ok(t.includes('- sprint-engines acme <name> "<step> claude|codex|global, …" — sets the engine of pipeline steps for the plans of one sprint, only when the owner asks.'), 'sprint-engines tool line');
 });
 
 test('introText: a reply names when the owner acts next', () => {

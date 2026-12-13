@@ -1,0 +1,10 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The bootstrap-project templates get 4 updates that the upgrade runs of the projects found: Guardrail: never launch a waiting plan by hand; Optional one-run-at-a-time lock in auto-pipeline.sh; Decision sheet reads the Open items and Defects in other repos sections; Plan step lists all questions at once in a headless run.
+internal: |
+  Guardrail: never launch a waiting plan by hand: The WAITING table row already says it, but the guardrail list is what a session checks last. In every project the dashboard can auto-start a waiting plan, so a launch by hand races that start. (modules/plans-parallel/dot-claude/skills/plans-parallel/SKILL.md)
+  Optional one-run-at-a-time lock in auto-pipeline.sh: A repo whose runs share one local app, one database or one rate limit breaks or gets flaky with parallel runs. Without a template setting, such a repo must add the lock again by hand after each upgrade, and an upgrade that takes the stage text drops it silently. The new CONFIG setting ONE_RUN_AT_A_TIME (default 0) uses the existing <slug>-chain.pid files as the lock: when it is 1, a launch or a resume is refused while another run's chain is live, a launch takes one plan only, and --status names the live run. (core/dot-claude/scripts/auto-pipeline.sh)
+  Decision sheet reads the Open items and Defects in other repos sections: The sheet writes a 'Defects in other repos: <n>' line and must list open items, but Step 1 never told it to read those two report sections, so in every project the count can be guessed or missed. (modules/decision-sheet/dot-claude/skills/decision-sheet/SKILL.md)
+  Plan step lists all questions at once in a headless run: Every project can start the plan step headless (run-skill.sh or a dashboard conductor). Without this rule the session asks question 1 of M and ends its turn, so the other questions are lost and the run looks finished. (core/dot-claude/skills/skill-1-plan/SKILL.md)

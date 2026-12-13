@@ -359,7 +359,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
       { project: 'acme-api', slug: '20261127-100000-invoice-export', title: 'Invoice export', step: 'needs-you',
         pr: { number: 7, state: 'OPEN', url: 'https://example.test/pull/7' }, waits: null, archived: false },
     ] }], untracked: [] },
-    questions: { source: 'github-comments', items: [], errors: [], full: false, note: 'No PO questions on the tickets of this group yet.', trusted: [] },
+    questions: { source: 'github', items: [], errors: [], full: false, note: 'No PO questions on the tickets of this group yet.', trusted: [] },
     ...over,
   });
   const h = t.checklistHtml(goal());
@@ -379,7 +379,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   const qi = (over) => ({ id: 's1-q1', plan: 's1', project: 'acme-web', kind: 'check-after-push', n: 1, text: 'Default sort of the new list.',
     options: ['A', 'B'], shipped: 'A', ticket: 'example/acme-web#31', ticketUrl: 'https://github.com/example/acme-web/issues/31',
     url: 'https://github.com/example/acme-web/issues/31#issuecomment-1', askedAt: '2026-12-01T10:00:00Z', state: 'open', answer: null, note: null, ...over });
-  const qh = t.checklistHtml(goal({ questions: { source: 'github-comments', note: '', full: true, trusted: ['ana-po'], errors: [], items: [qi()] } }));
+  const qh = t.checklistHtml(goal({ questions: { source: 'github', note: '', full: true, trusted: ['ana-po'], errors: [], items: [qi()] } }));
   assert.ok(!qh.includes('<h3>Questions') && !qh.includes('data-ckfold="questions"') && !qh.includes('Default sort of the new list.'), 'no Questions box');
   assert.ok(!qh.includes('id="ckTrusted"'), 'the PO logins are in the conductor settings, not in the checklist');
   };

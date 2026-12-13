@@ -1,12 +1,16 @@
 // Pure helpers of the sprints (features/sprints/routes.mjs).
-// No imports and no side effects: the server gives the data in, the tests check the result.
+// No side effects: the server gives the data in, the tests check the result. The only import is the step and value
+// lists of ../../engines.mjs, a module with no imports and no side effects, so this module stays pure.
 // Guide: docs/plans-dashboard.md, "Sprints".
+import { ENGINE_STEPS, ENGINE_VALUES } from '../../engines.mjs';
 
 /** A good sprint name: 1 to 40 characters of `a-z 0-9 -`, starting with a letter or digit. It is also a file name. */
 export const SPRINT_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
 const SPRINT_LINE_RE = /^\s*[-*]\s*\*\*Sprint\*\*:\s*(.+?)\s*$/;
-const HEADER_RE = /^\s*[-*]\s*\*\*(Status|Priority|Deadline|Everything else|Kind)\*\*:\s*(.*?)\s*$/;
+const HEADER_RE = /^\s*[-*]\s*\*\*(Status|Priority|Deadline|Everything else|Kind|Engines)\*\*:\s*(.*?)\s*$/;
+const ENGINES_LINE_RE = /^\s*[-*]\s*\*\*Engines\*\*:/;
+const ANY_HEADER_RE = /^\s*[-*]\s*\*\*[^*]+\*\*:/;
 const BASE_LINE_RE = /^\s*[-*]\s*\*\*Base\*\*:(.*)$/;
 const TIME_RE = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/;
 const REF_RE = /^(?:([\w.-]+\/[\w.-]+))?#(\d{1,7})$/;
@@ -163,20 +167,95 @@ const refKey = (r) => (r.repo ? r.repo.toLowerCase() : '') + '#' + r.number;
 /** Tells if the parsed ref `r` matches the chain ticket key `key` (D10): a full ref by equality, a bare one by its number. */
 const refMatches = (r, key) => (r.repo ? String(key).toLowerCase() === refKey(r) : String(key).endsWith('#' + r.number));
 
+/** The error of a sprint header with two or more Engines lines (parseSprint()); POST /api/sprint/engines refuses it. */
+export const ENGINES_TWICE = 'the header has more than one Engines line';
+
+/** The error of an Engines header line that parseEnginesLine() refuses. */
+const ENGINES_ERROR = 'the Engines line is not a list of <step> claude or codex (steps: ' + ENGINE_STEPS.join(', ') + '), each step once';
+
+/**
+ * Reads the value of a `- **Engines**:` header line: a comma list of `<step> <engine>` items (case-insensitive, trimmed),
+ * each step of ENGINE_STEPS at most once, each engine one of ENGINE_VALUES. An empty value gives `{ engines: {} }`.
+ * Returns `{ engines }` (step → engine) or `{ error }`.
+ * Example: `test codex, Test-Review CODEX` → `{ engines: { test: 'codex', 'test-review': 'codex' } }`; `test gpt` → `{ error }`.
+ */
+export function parseEnginesLine(s) {
+  const text = String(s == null ? '' : s).replace(/`/g, '').trim();
+  const engines = {};
+  if (!text) return { engines };
+  for (const item of text.split(',')) {
+    const words = item.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length !== 2 || !ENGINE_STEPS.includes(words[0]) || !ENGINE_VALUES.includes(words[1]) || words[0] in engines) return { error: ENGINES_ERROR };
+    engines[words[0]] = words[1];
+  }
+  return { engines };
+}
+
+/** Tells if `map` is a plain object whose keys are steps of ENGINE_STEPS and whose values are in ENGINE_VALUES. */
+const goodEngines = (map) => !!map && typeof map === 'object' && !Array.isArray(map)
+  && Object.entries(map).every(([k, v]) => ENGINE_STEPS.includes(k) && ENGINE_VALUES.includes(v));
+
+/**
+ * Gives the value of an Engines header line for `map` (step → engine), in ENGINE_STEPS order; '' for an empty map or null.
+ * Keys that are not steps and values that are not engines are dropped.
+ * Example: `{ 'test-review': 'codex', test: 'codex' }` → `'test codex, test-review codex'`.
+ */
+export function enginesLine(map) {
+  const m = map && typeof map === 'object' ? map : {};
+  return ENGINE_STEPS.filter((s) => ENGINE_VALUES.includes(m[s])).map((s) => s + ' ' + m[s]).join(', ');
+}
+
+/**
+ * Gives `text` with one Engines header line for `map` (step → engine): it removes every `- **Engines**:` header line
+ * (before the first `## ` line, outside ``` fences), then writes one line in the place of the first removed line, or
+ * after the last header line (`- **…**:`) when there was none. An empty map writes no line. The rest stays byte for byte.
+ * Returns null when the header has no Status line. So an old second Engines line never becomes the value.
+ * Example: a header with no Engines line and `{ test: 'codex' }` gets `- **Engines**: test codex` after its last header line.
+ */
+export function setSprintEngines(text, map) {
+  const lines = String(text).split('\n');
+  let fence = false, status = false, first = -1, lastHeader = -1;
+  const drop = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (line.startsWith('## ')) break;
+    if (ENGINES_LINE_RE.test(line)) { if (first < 0) first = i; drop.push(i); continue; }
+    if (/^\s*[-*]\s*\*\*Status\*\*:/.test(line)) status = true;
+    if (ANY_HEADER_RE.test(line)) lastHeader = i;
+  }
+  if (!status) return null;
+  const value = enginesLine(map);
+  const newLine = value ? ['- **Engines**: ' + value] : [];
+  if (first >= 0) {
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (i === first) out.push(...newLine);
+      else if (!drop.includes(i)) out.push(lines[i]);
+    }
+    return out.join('\n');
+  }
+  lines.splice(lastHeader + 1, 0, ...newLine);
+  return lines.join('\n');
+}
+
 /**
  * Reads a sprint file (docs/plans-dashboard.md, "Sprints"). Returns
- * `{ status, priority, deadline, deadlineText, everythingElse, kind, goal, tickets: [{ ref, repo, number, label, projects }],
+ * `{ status, priority, deadline, deadlineText, everythingElse, kind, engines, goal, tickets: [{ ref, repo, number, label, projects }],
  * checkpoints: [{ id, at, text, refs }], holds, cut, errors }`. `kind` is `short` (no Kind line) or `long` (KINDS).
+ * `engines` holds the steps of the Engines line (parseEnginesLine()); `{}` with no line, a bad line or two Engines lines.
  * The header lines come before the first `## ` line;
  * lines inside ``` fences do not count anywhere. The deadline is one more checkpoint, last, with all tickets.
  * `errors` holds one plain sentence per problem; a file with errors still gives all the parts it could read.
  */
 export function parseSprint(text) {
   const out = {
-    status: null, priority: null, deadline: null, deadlineText: null, everythingElse: 'waits', kind: 'short',
+    status: null, priority: null, deadline: null, deadlineText: null, everythingElse: 'waits', kind: 'short', engines: {},
     goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [],
   };
   const head = {};
+  let enginesLines = 0;
   // no prototype: a heading such as `## constructor` must not find an inherited value
   const sections = Object.create(null);
   let section = null, fence = false;
@@ -186,6 +265,7 @@ export function parseSprint(text) {
     if (line.startsWith('## ')) { section = line.slice(3).trim().toLowerCase(); sections[section] = sections[section] || []; continue; }
     if (section == null) {
       const m = line.match(HEADER_RE);
+      if (m && m[1] === 'Engines') enginesLines++;
       if (m && !(m[1] in head)) head[m[1]] = m[2].replace(/`/g, '').trim();
       continue;
     }
@@ -210,6 +290,13 @@ export function parseSprint(text) {
     const kind = head.Kind.toLowerCase();
     if (KINDS.includes(kind)) out.kind = kind;
     else err('the Kind line is not short or long');
+  }
+  // two Engines lines: the launch uses the global engines until the owner fixes the file
+  if (enginesLines > 1) err(ENGINES_TWICE);
+  else if ('Engines' in head) {
+    const e = parseEnginesLine(head.Engines);
+    if (e.error) err(e.error);
+    else out.engines = e.engines;
   }
   const textOf = (k) => (sections[k] || []).map((l) => l.trim()).filter(Boolean).join(' ');
   const bullets = (k) => (sections[k] || []).map((l) => l.match(/^\s*[-*]\s+(.*?)\s*$/)).filter(Boolean).map((m) => m[1]).filter(Boolean);
@@ -282,8 +369,9 @@ const lineOk = (v, max) => typeof v === 'string' && v.length <= max && !/[\r\n]/
 
 /**
  * Builds the text of a new sprint file from the fields of `POST /api/sprint` (`name`, `goal`, `deadline`, `tickets`,
- * `checkpoints`, `holds`, `cut`, `priority`, `everythingElse`, `kind`), with the status `proposed`. `kind` (KINDS,
- * null or empty = `short`) writes the line `- **Kind**: long` after the Everything else line only for `long`.
+ * `checkpoints`, `holds`, `cut`, `priority`, `everythingElse`, `kind`, `engines`), with the status `proposed`. `kind` (KINDS,
+ * null or empty = `short`) writes the line `- **Kind**: long` after the Everything else line only for `long`. `engines`
+ * (step → engine; null or `{}` = no line) writes `- **Engines**: <enginesLine()>` after the place of the Kind line.
  * Returns the text, or `{ error: 'bad <field>' }` for a field that is not a string (or a list of strings), is too long,
  * has a line end or a ``` fence, or (goal and cut) starts with `#`.
  */
@@ -303,13 +391,16 @@ export function sprintText(f) {
   if (ee !== 'waits' && ee !== 'runs') return { error: 'bad everythingElse' };
   const kind = f.kind == null || f.kind === '' ? 'short' : f.kind;
   if (!KINDS.includes(kind)) return { error: 'bad kind' };
+  if (f.engines != null && !goodEngines(f.engines)) return { error: 'bad engines' };
+  const eng = enginesLine(f.engines);
   const t = (s) => s.trim();
   return [
     '# Sprint: ' + f.name, '',
     '- **Status**: proposed',
     '- **Priority**: ' + f.priority,
     '- **Deadline**: ' + f.deadline,
-    '- **Everything else**: ' + ee, ...(kind === 'long' ? ['- **Kind**: long'] : []), '',
+    '- **Everything else**: ' + ee, ...(kind === 'long' ? ['- **Kind**: long'] : []),
+    ...(eng ? ['- **Engines**: ' + eng] : []), '',
     '## Goal', '', t(f.goal), '',
     '## Tickets', '', ...f.tickets.map((x, i) => (i + 1) + '. ' + t(x)), '',
     '## Checkpoints', '', ...(f.checkpoints || []).map((x) => '- ' + t(x)), ...((f.checkpoints || []).length ? [''] : []),

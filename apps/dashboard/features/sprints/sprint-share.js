@@ -117,7 +117,7 @@ async function copySprint(card, kind) {
 }
 /**
  * Binds the buttons of the sprint cards in `body` for the group `group`: the name copy, Copy image and Copy text,
- * the sprint actions, Mark done, the filter pills and the conductor buttons of the Next card.
+ * the sprint actions, Mark done, the engine selects, the filter pills and the conductor buttons of the Next card.
  */
 function bindSprintBox(body, group) {
   // a click (or Enter or Space) on a sprint name copies the name; the name says the result for 1.2 s
@@ -170,6 +170,36 @@ function bindSprintBox(body, group) {
     body._ck = null;
     ctx.renderChecklist(true);
   }));
+  // the engine row of a live sprint: a pick is saved at once (POST /api/sprint/engines), so a state tick keeps it;
+  // renderChecklist() paints no tick while a select has the focus, and the blur paints what waited, also when the
+  // focus went to the next engine select (Tab): that paint keeps the focus on it
+  body.querySelectorAll('[data-sprint-engine]').forEach((sel) => {
+    sel.addEventListener('change', async () => {
+      const name = sel.dataset.sprint, step = sel.dataset.sprintEngine;
+      sel.disabled = true;
+      try {
+        const r = await ctx.post('/api/sprint/engines', { group, name, engines: { [step]: sel.value } });
+        if (!r || r.error) alert('⚠️ ' + ((r && r.error) || 'Cannot save the engine.'));
+      } catch (e) { alert('⚠️ Cannot save the engine: ' + String((e && e.message) || e)); }
+      // the disabled select lost the focus: after the paint, the focus goes back to this step's select of the sprint
+      sel.disabled = false;
+      body._ck = null;
+      await ctx.renderChecklist(true);
+      const again = [...body.querySelectorAll('select[data-sprint-engine]')]
+        .find((s) => s.dataset.sprintEngine === step && s.dataset.sprint === name);
+      if (again && !again.disabled && document.activeElement !== again) again.focus({ preventScroll: true });
+    });
+    // the blur is the owner's act: it paints a changed answer also when the focus is now on the next engine select.
+    // A press on another control of the card also blurs the select: the paint then waits until after its click, else
+    // the paint replaces the pressed button before the mouse comes up and the click is lost
+    sel.addEventListener('blur', () => {
+      // a save in progress disabled the select (that can blur it): the change handler paints after the save, so a paint
+      // now would show the old pick while the save runs
+      if (sel.disabled) return;
+      if (body.querySelector(':active')) window.addEventListener('pointerup', () => setTimeout(() => ctx.renderChecklist(true), 0), { once: true });
+      else ctx.renderChecklist(true);
+    });
+  });
   // a filter pill of a sprint card shows one section of its tickets (or all of them)
   body.querySelectorAll('[data-sprint-tab]').forEach((b) => b.addEventListener('click', () => {
     ctx.ckSprintTab.set(b.dataset.sprint, b.dataset.sprintTab);
