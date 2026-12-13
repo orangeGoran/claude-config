@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  Each active sprint now gets one GitHub issue, so that the product owner can follow the sprint without Shipyard. The dashboard creates the issue in the repo of the sprint's first ticket, keeps its body current (goal, tickets, blockers, open and answered questions, PRs, checkpoints) and closes it when the sprint ends. It changes only its own block of the body: text that a person adds and all comments stay. A retry reuses the issue, and the dashboard creates no issue when it cannot prove that none exists. The sprint card shows the issue link or its error.
+internal: |
+  New features/sprints/sprint-issue.mjs (pure: issueRepo, findMarked, spliceBlock, safeText, sprintIssueBody, blockHash) and issue-sync.mjs (sprintIssueSync: create, edit, close through REST `gh api`; record file groups/<group>/sprint-issue.json; pending record plus marker search `<!-- shipyard-sprint group=<g> name=<n> -->` with `since` = confirm minus 10 min, 10 pages per repo, `searchAfter` 10 min after an incomplete search; writes only when the PR lists and question reads of the group are good; a broken record file stops the group; 404/410 gives `gone`). sprintTick() runs the sync first (LOST_LOCK rethrown); checkpointStep keeps the sprint-state.json of an ended sprint until its issue is closed; new needsState() makes the watcher build the state while an issue needs work. sprintsState items get `issue` ({ repo, number, url, closed, error } or null) in GET /api/ledger; the card's deadline line shows the link or `issue: <error>`. 9 new SPRINTS_NEEDS keys. FAKE_GH moved to features/watcher/fake-gh.mjs with issue create, edit, list and read branches.
+customer:
+  en: Each active sprint now has a GitHub issue that shows its goal, tickets, blockers, questions and pull requests. Shipyard keeps it current and closes it when the sprint ends; your comments on the issue never change. The sprint card links to the issue.
