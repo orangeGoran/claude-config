@@ -207,20 +207,23 @@ const checkSubmodule = async (proj, subPath, cache, projects, sprint) => {
  * (subKey()). A new error gives one `submodule-error` event; a pin that is behind gives one `submodule-behind` event
  * per new upstream tip. Each event has `sprint` (the name, or null for the base record). The tip that an event of a
  * sprint record named is kept in `next.subNoted`, and the error that an event of a sprint record named in
- * `next.subErrNoted`, until the sprint is conclusively over (sprintGone()), so a pause and a resume with the same tip
- * or the same error give no second event.
+ * `next.subErrNoted`, until the sprint is conclusively over (sprintGone()) or the path leaves `watchSubmodules`, so a
+ * pause and a resume with the same tip or the same error give no second event.
  */
 const checkWatchedSubs = async (proj, saved, next, events, cache, projects, tickAt) => {
   next.subs = {};
   const longs = proj.group ? longSprints(proj.group, cache) : [];
   const live = new Set(longs.map((s) => s.name));
-  // a key leaves only when its sprint is conclusively over: a paused, unreadable or hidden sprint file keeps it (D4)
+  // a key leaves when its path is not watched any more, or when its sprint is conclusively over: a paused, unreadable
+  // or hidden sprint file keeps it (D4)
+  const watched = new Set(proj.watchSubmodules || []);
   const gone = new Map();
   const keep = (map) => {
     const out = {};
     for (const [key, v] of Object.entries(map || {})) {
       const at = key.indexOf('@sprint/');
       const name = at < 0 ? '' : key.slice(at + '@sprint/'.length);
+      if (!watched.has(at < 0 ? key : key.slice(0, at))) continue;
       if (name && !live.has(name) && proj.group) {
         if (!gone.has(name)) gone.set(name, sprintGone(proj.group, name));
         if (gone.get(name)) continue;

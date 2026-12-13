@@ -54,13 +54,31 @@ test('subNoted: a key leaves only when its sprint is gone; a live, paused or hid
     longSprints: () => [{ name: 'wait', branch: 'sprint/wait', active: false }],
     sprintGone: (group, name) => { asked.push(group + '/' + name); return name === 'old'; },
   });
-  const proj = { name: 'demo', root: dir, group: 'acme', watchSubmodules: [] };
+  // no pipeline: the base record fails with no git call
+  const proj = { name: 'demo', root: dir, group: 'acme', hasPipeline: false, watchSubmodules: ['contracts'] };
   const saved = { subNoted: { 'contracts@sprint/wait': 'a', 'contracts@sprint/old': 'b', 'contracts@sprint/hidden': 'c' } };
   const next = {}, events = [];
   await api.checkWatchedSubs(proj, saved, next, events, new Map(), [proj], 'now');
   assert.deepEqual(next.subNoted, { 'contracts@sprint/wait': 'a', 'contracts@sprint/hidden': 'c' });
   assert.deepEqual(asked.sort(), ['acme/hidden', 'acme/old'], 'a sprint in the list is never asked');
-  assert.deepEqual(events, []);
+  assert.deepEqual(events.map((e) => [e.type, e.sprint]), [['submodule-error', null]]);
+});
+test('subNoted and subErrNoted: a key leaves when its path leaves watchSubmodules', async () => {
+  const { dir, api } = setup({
+    longSprints: () => [{ name: 'wait', branch: 'sprint/wait', active: false }],
+    sprintGone: () => false,
+  });
+  const proj = { name: 'demo', root: dir, group: 'acme', hasPipeline: false, watchSubmodules: ['contracts'] };
+  const saved = { subNoted: { 'contracts@sprint/wait': 'a', 'schemas@sprint/wait': 'b' },
+    subErrNoted: { 'contracts@sprint/wait': 'x', 'schemas@sprint/wait': 'y' } };
+  const next = {};
+  await api.checkWatchedSubs(proj, saved, next, [], new Map(), [proj], 'now');
+  assert.deepEqual(next.subNoted, { 'contracts@sprint/wait': 'a' });
+  assert.deepEqual(next.subErrNoted, { 'contracts@sprint/wait': 'x' });
+  const none = {};
+  await api.checkWatchedSubs({ ...proj, watchSubmodules: [] }, saved, none, [], new Map(), [proj], 'now');
+  assert.deepEqual(none.subNoted, {}, 'an empty watch list keeps no key');
+  assert.deepEqual(none.subErrNoted, {});
 });
 test('subErrNoted: a pause and a resume with the same sprint record error give no second submodule-error event', async () => {
   let active = true;
