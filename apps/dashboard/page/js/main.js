@@ -12,7 +12,7 @@ import { redrawMermaid } from "./mermaid.js";
 import { initFaviconRing, unseen, setMood, setSelTitle, paintTitle } from './shell/favicon-ring.js';
 import { initPrTabs, openRunLink, prStateWord, prNumChip, prChip, saveViewed, localOnly, marksKey, isViewed, saveRecheck, isRecheck, marksText, prTabs, drawHdTabs, bindPrTabs, PR_CHIP } from './pr/tabs.js';
 import { initPlans, renderList, modeLabel, ago, visibleWts, wtChips } from './ship/plans.js';
-import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, chatUnread, markAnswered, markUnread, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches } from './ship/plan-rows.js';
+import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, chatUnread, markAnswered, markUnread, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches, doneOnly, setDoneOnly } from './ship/plan-rows.js';
 import { initAlerts, alertBody, alertUser, checkAlerts } from './alerts/alerts.js';
 import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './shell/scope.js';
 import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './shell/scope-menu.js';
@@ -41,7 +41,7 @@ const { initLog = emptyFeature, drawerBackNow = () => null, setBack = emptyFeatu
 const { initChatComposer = emptyFeature, chatMenu = emptyFeature, chatKey = emptyFeature, chatImgLoad = emptyFeature, chatAddImgs = emptyFeature, paintImgs = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatPanel = emptyFeature, hasChat = emptyFeature, chatNoPlan = emptyFeature, isEventMsg = emptyFeature, chatWho = emptyFeature, chatQs = emptyFeature, chatMetaKey = emptyFeature, chatHistPush = emptyFeature, focusChat = emptyFeature, setChatWidth = emptyFeature, syncChat = emptyFeature, paintContext = emptyFeature, paintIdle = emptyFeature, paintSync = emptyFeature, paintSend = emptyFeature, chatSetMode = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatStream = emptyFeature, chatLoad = emptyFeature, chatTime = emptyFeature, runningFor = emptyFeature, minutesText = emptyFeature, ticketUrl = emptyFeature, planIssues = emptyFeature, chatState = emptyFeature, paintLive = emptyFeature, chatSendMsg = emptyFeature } = FEATURE_PAGES.chat || {};
-const { initPlanDetail = emptyFeature, renderDetail = emptyFeature, addCopyRow = emptyFeature, initLeftMenu = emptyFeature, collapsedProjects = new Set(), foldedParents = new Set(), saveCollapsed = emptyFeature, saveFoldedParents = emptyFeature, revealInSide = emptyFeature, scrollToSelected = emptyFeature, groupFold = emptyFeature, groupFoldNext = emptyFeature, groupBarHtml = emptyFeature, groupOffer = emptyFeature, saveGroups = emptyFeature, ROW0 = emptyFeature, planRows = emptyFeature, kidChips = emptyFeature, treeGuides = emptyFeature } = FEATURE_PAGES.plans || {};
+const { initPlanDetail = emptyFeature, renderDetail = emptyFeature, addCopyRow = emptyFeature, initLeftMenu = emptyFeature, collapsedProjects = new Set(), foldedParents = new Set(), saveCollapsed = emptyFeature, saveFoldedParents = emptyFeature, revealInSide = emptyFeature, scrollToSelected = emptyFeature, groupFold = emptyFeature, groupFoldNext = emptyFeature, groupFoldToggle = emptyFeature, groupBarHtml = emptyFeature, groupOffer = emptyFeature, saveGroups = emptyFeature, ROW0 = emptyFeature, planRows = emptyFeature, kidChips = emptyFeature, treeGuides = emptyFeature } = FEATURE_PAGES.plans || {};
 const {  initDividers  = emptyFeature,  initDiff = emptyFeature, parseDiff = emptyFeature, fullHunks = emptyFeature, diffHtml = emptyFeature, narrowDiff = emptyFeature, watchNarrow = emptyFeature, drawFiles  = emptyFeature,  initPrView = emptyFeature, drawPr  = emptyFeature,  initWorktreeView = emptyFeature, renderWtDetail  = emptyFeature,  initImageView  = emptyFeature,  initPrBodySections = emptyFeature, savePrSec = emptyFeature, prSecIsOpen = emptyFeature, prSections = emptyFeature, prTaskRender = emptyFeature, prBodyHtml  = emptyFeature,  initMergedCard = emptyFeature, mergedLine = emptyFeature, paintMergedCard  = emptyFeature,  initMonaco = emptyFeature, monoTheme = emptyFeature, drawFilesView  = emptyFeature,  initNotPushed = emptyFeature, loadLocal = emptyFeature, localOn = emptyFeature, viewFiles = emptyFeature, localStrip = emptyFeature, bindStrip = emptyFeature, localSoon = emptyFeature, chatJump  = emptyFeature,  initSelectedLines = emptyFeature, setChatSel = emptyFeature, paintSel = emptyFeature, chatPickFromEditor = emptyFeature, loadPr = emptyFeature, renderLocalTab = emptyFeature, renderPrTab = emptyFeature, drawBarAction = emptyFeature, busy = emptyFeature, prAct = emptyFeature, closePr = emptyFeature, splitPrBody  = emptyFeature } = FEATURE_PAGES.pr || {};
 const { initJumpCard = emptyFeature, ledgerBody = emptyFeature, ckJumpOff = emptyFeature, jumpCardHtml = emptyFeature, bindJumpCard = emptyFeature } = FEATURE_PAGES['contracts-jump'] || {};
 const { initSprints = emptyFeature, ckSpan = emptyFeature, sprintFacts = () => ({ missed: [], total: 0, done: 0, going: 0 }), cpName = emptyFeature, sprintNext = emptyFeature, ckPillsHtml = emptyFeature, sprintConfirmHtml = emptyFeature, sprintBoxHtml = emptyFeature, sprintHistoryHtml = emptyFeature, initSprintShare = emptyFeature, bindSprintBox = emptyFeature, sprintTicketHit = () => true, ckMatchCount = () => 0, sprintPeekKeys = () => [] } = FEATURE_PAGES.sprints || {};
@@ -420,6 +420,7 @@ initPlans({
   get STATUSES() { return STATUSES; },
   get VSCODE_SVG() { return VSCODE_SVG; },
   get archivedMatches() { return archivedMatches; },
+  doneOnly, setDoneOnly,
   get autoChips() { return autoChips; },
   get boardOn() { return boardOn; },
   get bootstrapCollectChip() { return bootstrapCollectChip; },
@@ -442,6 +443,7 @@ initPlans({
   get groupBarHtml() { return groupBarHtml; },
   get groupFold() { return groupFold; },
   get groupFoldNext() { return groupFoldNext; },
+  get groupFoldToggle() { return groupFoldToggle; },
   get groupOffer() { return groupOffer; },
   get inLine() { return inLine; },
   get insPlanUsage() { return insPlanUsage; },

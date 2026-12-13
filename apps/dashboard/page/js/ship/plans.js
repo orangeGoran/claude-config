@@ -3,7 +3,7 @@ export function initPlans(operations) { ctx = operations; }
 
 let lastItemClick = {};
 export const itemHtml = (p, withProject, row = ctx.ROW0) => `
-    <div class="item ${ctx.selected === p.key ? 'sel' : ''} ${p.archived ? 'arch' : ''} ${row.depth ? 'kid' : ''} ${row.drawn ? 'popen' : ''} ${ctx.dotClass(p)}" data-key="${p.key}"${row.depth || row.drawn ? ' style="--kd:' + row.depth + '"' : ''}${ctx.selected === p.key ? ' aria-current="true"' : ''}>${ctx.treeGuides(row)}
+    <div class="item ${ctx.selected === p.key ? 'sel' : ''} ${p.archived ? 'arch' : ''} ${row.context ? 'ctxrow' : ''} ${row.depth ? 'kid' : ''} ${row.drawn ? 'popen' : ''} ${ctx.dotClass(p)}" data-key="${p.key}"${row.depth || row.drawn ? ' style="--kd:' + row.depth + '"' : ''}${ctx.selected === p.key ? ' aria-current="true"' : ''}>${ctx.treeGuides(row)}
       <input type="checkbox" aria-label="queue this plan" data-check="${p.key}" ${ctx.picked.has(p.key) ? 'checked' : ''}
              ${p.live || ctx.starting(p) || ctx.inLine(p) || p.worktree || p.archived || p.hold ? 'disabled' : ''}>
       <div class="t">
@@ -300,9 +300,12 @@ export function renderList() {
   const filtering = ctx.byId('q').value;
   const arch = ctx.archivedMatches();
   const visWts = visibleWts();
-  const shownProjs = ctx.state.filter((s) => ctx.scopeHas(ctx.projScope, s.name, ctx.state) && (!filtering || vis.some((p) => p.project === s.name)
+  const shownProjs = ctx.state.filter((s) => ctx.scopeHas(ctx.projScope, s.name, ctx.state) && !ctx.doneOnly.on && (!filtering || vis.some((p) => p.project === s.name)
     || visWts.some((w) => w.project === s.name)));
   const clients = [...new Set(shownProjs.map((s) => s.client))];
+  const doneBtn = ctx.byId('doneOnly');
+  doneBtn.setAttribute('aria-pressed', String(ctx.doneOnly.on));
+  doneBtn.classList.toggle('on', ctx.doneOnly.on);
   ctx.byId('side').innerHTML = !ctx.state.length
     ? '<div class="emptyproj" style="padding:18px 16px">No projects on the dashboard yet.<br><br>' +
       '<button class="primary" data-guide="">Get started</button></div>'
@@ -365,14 +368,15 @@ export function renderList() {
               : sp.bootstrap === 'error' ? 'bootstrap error' : 'bootstrap update') + '</span>' : '') +
         ctx.bootstrapCollectChip(pr, sp) +
         '<span class="cnt">' + items.length + ' plan' + (items.length === 1 ? '' : 's') +
-        '</span></div>' + (closed ? '' : (items.length ? ctx.planRows(items, ctx.foldedParents, ctx.selected, !!filtering, ctx.picked).map((r) => itemHtml(r.p, false, r)).join('')
+        '</span></div>' + (closed ? '' : (items.length ? ctx.planRows(items, ctx.foldedParents, ctx.selected, !!filtering, ctx.picked, filtering ? projPlans : null).map((r) => itemHtml(r.p, false, r)).join('')
           : filtering ? '' : '<div class="emptyproj">' + (projPlans.length ? 'All plans are archived.'
             : 'No plans yet — add a <code>.md</code> file to <code>' + ctx.esc(sp.plansDir) + '</code>.') + '</div>') +
           wtSectionHtml(pr, visWts.filter((w) => w.project === pr))) + '</div>';
     }
   }).join('') + (arch.length ? '<div class="ghead">📦 Archived' + (filtering ? ' — ' + arch.length + ' match' +
     (arch.length === 1 ? '' : 'es') : '') + '</div><div class="pgrp">' +
-    arch.map((p) => itemHtml(p, true)).join('') + '</div>' : '');
+    arch.map((p) => itemHtml(p, true)).join('') + '</div>'
+    : ctx.doneOnly.on ? '<div class="emptyproj" style="padding:18px 16px">No done plans' + (filtering ? ' match the search.' : ' yet.') + '</div>' : '');
   ctx.byId('side').querySelectorAll('[data-guide]').forEach((el) =>
     el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -408,7 +412,11 @@ export function renderList() {
   ctx.byId('side').querySelectorAll('[data-bspr]').forEach((el) =>
     el.addEventListener('click', (e) => e.stopPropagation()));
   ctx.byId('side').querySelectorAll('[data-ckgroup]').forEach((el) =>
-    el.addEventListener('click', () => ctx.showChecklist(el.dataset.ckgroup)));
+    el.addEventListener('click', () => {
+      const g = el.dataset.ckgroup;
+      ctx.groupFoldToggle(g, ctx.state.filter((s) => s.group === g).map((s) => s.name), ctx.collapsedProjects);
+      ctx.saveCollapsed(); ctx.showChecklist(g); renderList();
+    }));
   ctx.byId('side').querySelectorAll('[data-grpfold]').forEach((el) =>
     el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -430,10 +438,6 @@ export function renderList() {
       e.stopPropagation();
       ctx.muteSave([el.dataset.unmute], false);
     }));
-  const allProjNames = ctx.state.map((s) => s.name);
-  ctx.byId('collapseAll').textContent =
-    allProjNames.length && allProjNames.every((n) => ctx.collapsedProjects.has(n))
-      ? 'Expand all' : 'Collapse all';
   ctx.byId('side').querySelectorAll('.phead[data-toggle]').forEach((el) =>
     el.addEventListener('click', () => {
       const pr = el.dataset.toggle;

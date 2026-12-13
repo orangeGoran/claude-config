@@ -122,6 +122,7 @@ const modelNow = (q) => chatsModel(chatGroups(ctx.state), ctx.pcs, { scope: ctx.
 /**
  * Draws the count on the 💬 icon from the pick: the rows that need you, that is the rows that ask you and the chats with
  * unread answers. Red when one asks you, else the accent color. A working row does not count: work is no notification.
+ * While at least one row works, three small dots under the icon (#chatsBusy) show it, beside any count.
  * Shows ✓ Mark all read in the head while a chat of the pick is unread.
  */
 export function drawChatsBtn() {
@@ -133,6 +134,8 @@ export function drawChatsBtn() {
     el.className = 'chip ' + (n.asks ? 'bad' : 'unread');
     el.hidden = !v;
   }
+  const busy = ctx.byId('chatsBusy');
+  if (busy) busy.hidden = !n.working;
   const btn = ctx.byId('chatsBtn');
   if (btn) btn.title = 'Chats' + (v ? ': ' + [n.asks ? n.asks + ' ask you' : '', n.unread ? n.unread + ' unread' : ''].filter(Boolean).join(', ') : '') +
     (n.working ? ' · ' + n.working + ' working' : '') + ' · Control+Shift+A: the next one that asks';

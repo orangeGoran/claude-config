@@ -55,6 +55,14 @@
   .pcback:hover { background:var(--hover); }
   /* unread: a filled count pill (as in Slack and Mail), a bold name, and the 💬 badge in the accent color */
   .actbtn #chatsN.unread, .actbtn #plansN.unread { background:var(--accent); color:var(--accentfg); border-color:var(--accent); }
+  /* a chat works: three small dots under the 💬 icon that fade in turn, apart from the count badge */
+  .actbusy { position:absolute; bottom:3px; left:50%; transform:translateX(-50%); display:flex; gap:2px; pointer-events:none; }
+  .actbusy[hidden] { display:none; }
+  .actbusy i { width:3px; height:3px; border-radius:50%; background:var(--run); animation:csbusy 1.2s ease-in-out infinite; }
+  .actbusy i:nth-child(2) { animation-delay:.2s; }
+  .actbusy i:nth-child(3) { animation-delay:.4s; }
+  @keyframes csbusy { 0%, 60%, 100% { opacity:.25; } 30% { opacity:1; } }
+  @media (prefers-reduced-motion: reduce) { .actbusy i { animation:none; opacity:.8; } }
   .actbtn #chatsN.bad, .actbtn #plansN.bad { background:var(--bad); color:var(--accentfg); border-color:var(--bad); }
   .csunread { min-width:18px; height:18px; padding:0 5px; border-radius:9px; background:var(--accent); color:var(--accentfg);
               font-size:calc(10.5px * var(--fs)); font-weight:700; line-height:18px; text-align:center; font-variant-numeric:tabular-nums; }

@@ -116,7 +116,7 @@ function fakeSide({ state = projects(), pcs = [], scope = '', selected = null, a
   const handlers = {};
   const el = (id) => ({ id, value: '', innerHTML: '', textContent: '', className: '', hidden: false, title: '',
     addEventListener: (t, f) => { handlers[id + '.' + t] = f; } });
-  const els = Object.fromEntries(['chatsN', 'chatsBtn', 'chatlist', 'chatq', 'chatNew', 'chatRead', 'detail'].map((id) => [id, el(id)]));
+  const els = Object.fromEntries(['chatsN', 'chatsBusy', 'chatsBtn', 'chatlist', 'chatq', 'chatNew', 'chatRead', 'detail'].map((id) => [id, el(id)]));
   const page = { els, handlers, calls: [], selecting: false, ckChat: undefined, ckChatGroup: undefined };
   initChatsSide({
     byId: (id) => els[id], escA: (x) => String(x).replace(/"/g, '&quot;'), selectionIn: () => page.selecting,
@@ -138,9 +138,10 @@ test('drawChatsBtn: the count is the rows that need you, in the pick; red when s
   assert.deepEqual([p.els.chatsN.textContent, p.els.chatsN.className, p.els.chatsN.hidden], ['2', 'chip bad', false], 'the northwind lead and the solo chat ask');
   assert.equal(p.els.chatsBtn.title, 'Chats: 2 ask you · 1 working · Control+Shift+A: the next one that asks');
   assert.equal(p.els.chatRead.hidden, true, 'no unread chat: no Mark all read');
+  assert.equal(p.els.chatsBusy.hidden, false, 'a count and the working dots show together');
   p = fakeSide({ state: st, scope: 'acme' });
   drawChatsBtn();
-  assert.equal(p.els.chatsN.hidden, true, 'only the busy acme lead in the acme pick: work is no notification');
+  assert.deepEqual([p.els.chatsN.hidden, p.els.chatsBusy.hidden], [true, false], 'only the busy acme lead in the acme pick: no count, the working dots');
   assert.equal(p.els.chatsBtn.title, 'Chats · 1 working · Control+Shift+A: the next one that asks');
   p = fakeSide({ state: [{ name: 'solo' }], pcs: [pc('a', 'solo'), pc('b', 'solo')], answered: new Set(['solo/a', 'solo/b']) });
   drawChatsBtn();
@@ -148,7 +149,7 @@ test('drawChatsBtn: the count is the rows that need you, in the pick; red when s
   assert.equal(p.els.chatsBtn.title, 'Chats: 2 unread · Control+Shift+A: the next one that asks');
   p = fakeSide({ state: [{ name: 'solo' }] });
   drawChatsBtn();
-  assert.equal(p.els.chatsN.hidden, true, 'no count with nothing to show');
+  assert.deepEqual([p.els.chatsN.hidden, p.els.chatsBusy.hidden], [true, true], 'no count and no dots with nothing to show');
 });
 
 test('renderChatSide: draws the list only in the Chats view, keeps a selection and marks the open chat', () => {

@@ -107,16 +107,23 @@ export const matchesQ = (p, q) => {
   return matchesFields([p.file, p.title, p.project, ctx.projLook(p.project).short, p.client, ...p.tags,
     ...(p.pr ? ['#' + p.pr.number, 'pr' + p.pr.number, p.pr.title] : [])], q);
 };
+// "Done only" (the 📦 button next to the search): the list shows only the archived plans, remembered per browser
+export const doneOnly = { on: false };
+try { doneOnly.on = localStorage.getItem('dash-done-only') === '1'; } catch {}
+/** Turns "Done only" on or off (`on`) and remembers it in this browser. */
+export function setDoneOnly(on) {
+  doneOnly.on = !!on;
+  try { localStorage.setItem('dash-done-only', doneOnly.on ? '1' : '0'); } catch {}
+}
 export function visiblePlans() {
   const q = ctx.byId('q').value.toLowerCase();
-  return ctx.plans.filter((p) => !p.archived && (!q || matchesQ(p, q)) && scopeHas(ctx.projScope, p.project, ctx.state));
+  return ctx.plans.filter((p) => !p.archived && !doneOnly.on && (!q || matchesQ(p, q)) && scopeHas(ctx.projScope, p.project, ctx.state));
 }
-// Archived plans stay out of the list until a search asks for them — nobody browses
-// hundreds of finished plans, they look one up. An open one stays listed.
+// Archived plans stay out of the list until a search or "Done only" asks for them. An open one stays listed.
 export function archivedMatches() {
   const q = ctx.byId('q').value.toLowerCase();
   // an upgrade chat whose PR is merged or closed is archived too
   // archived project chats are only in the 💬 list: the sidebar holds plans and worktrees
-  return [...ctx.plans, ...ctx.ups].filter((p) => p.archived && (q ? matchesQ(p, q) : ctx.selected === p.key) && scopeHas(ctx.projScope, p.project, ctx.state))
+  return [...ctx.plans, ...ctx.ups].filter((p) => p.archived && (q ? matchesQ(p, q) : doneOnly.on || ctx.selected === p.key) && scopeHas(ctx.projScope, p.project, ctx.state))
     .sort((a, b) => b.slug.localeCompare(a.slug));   // slugs start with their date: newest first
 }

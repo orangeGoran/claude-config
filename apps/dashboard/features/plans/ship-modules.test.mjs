@@ -36,6 +36,33 @@ test('folded parent counts hidden running, asking and queued children', () => {
   assert.match(html, /1 queued/);
 });
 
+test('a search keeps the parent chain of a matching child as context rows', () => {
+  const grand = { key: 'example-app/g', slug: 'g' };
+  const mid = { key: 'example-app/m', slug: 'm', parent: 'g' };
+  const kid = { key: 'example-app/k', slug: 'k', parent: 'm' };
+  const other = { key: 'example-app/o', slug: 'o' };
+  const pool = [grand, mid, kid, other];
+  const result = tree.planRows([kid], new Set([grand.key]), null, true, new Set(), pool);
+  assert.deepEqual(result.map((r) => [r.p.slug, r.depth, !!r.context]), [['g', 0, true], ['m', 1, true], ['k', 2, false]]);
+  assert.deepEqual(tree.planRows([kid], new Set(), null, true, new Set()).map((r) => [r.p.slug, r.depth]), [['k', 0]]);
+  assert.deepEqual(tree.planRows([other], new Set(), null, true, new Set(), pool).map((r) => r.p.slug), ['o']);
+});
+
+test('done only shows every archived plan and hides the open plans', () => {
+  const plansList = [{ key: 'example-app/open', slug: '20261201-open', project: 'example-app', archived: false, tags: [] },
+    { key: 'example-app/old', slug: '20261101-old', project: 'example-app', archived: true, tags: [] }];
+  rows.initPlanRows({ byId: () => ({ value: '' }), plans: plansList, ups: [], projScope: '', state: [], selected: null });
+  globalThis.localStorage = { setItem() {} };
+  try {
+    rows.setDoneOnly(false);
+    assert.deepEqual(rows.visiblePlans().map((p) => p.slug), ['20261201-open']);
+    assert.deepEqual(rows.archivedMatches(), []);
+    rows.setDoneOnly(true);
+    assert.deepEqual(rows.visiblePlans(), []);
+    assert.deepEqual(rows.archivedMatches().map((p) => p.slug), ['20261101-old']);
+  } finally { rows.setDoneOnly(false); delete globalThis.localStorage; }
+});
+
 test('row status helpers distinguish live, starting, queued, conductor and failed states', () => {
   rows.initPlanRows({ OUT_CLASS: { done: 'ok' }, outOf: () => 'done', escA: esc });
   for (const [plan, dot, chip] of [
@@ -105,6 +132,18 @@ test('group fold cycles and group bar displays counts with escaped names', () =>
   assert.match(html, /aria-pressed="true"/);
   assert.equal(menu.groupFoldNext('team', names, closed), 'open');
   assert.equal(closed.size, 0);
+});
+
+test('a click on the group bar expands or shrinks the group', () => {
+  const closed = new Set(), names = ['example-app', 'example-web'];
+  assert.equal(menu.groupFoldToggle('team', names, closed), 'hide');
+  assert.equal(menu.groupFoldToggle('team', names, closed), 'open');
+  assert.equal(closed.size, 0);
+  names.forEach((n) => closed.add(n));
+  assert.equal(menu.groupFoldToggle('team', names, closed), 'open');
+  assert.equal(closed.size, 0);
+  assert.match(menu.groupBarHtml('team', {}, false, 'open'), /title="Open the checklist of team and hide its projects"/);
+  assert.match(menu.groupBarHtml('team', {}, false, 'hide'), /and show its projects/);
 });
 
 test('saveCollapsed serializes the current set to localStorage', () => {
