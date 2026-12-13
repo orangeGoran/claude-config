@@ -442,6 +442,31 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
   return h;
 }
 /**
+ * Gives the HTML of the engine row of the live sprint `s` (an item of GET /api/ledger `sprints`): one select per item of
+ * `s.engineChoices` (data-sprint-engine = the step, data-sprint = the name), with the option of `s.engines[step]`
+ * selected, else `global` (the ⚙ setting). bindSprintBox() saves a pick at once (POST /api/sprint/engines).
+ * Gives '' when the item has no `engineChoices`. All text is escaped. It has no side effects.
+ * Example: `engines: { test: 'codex' }` → four selects, test on `codex`, the others on `global`.
+ */
+function sprintEnginesHtml(s) {
+  const choices = Array.isArray(s && s.engineChoices) ? s.engineChoices : [];
+  if (!choices.length) return '';
+  const name = String(s.name || ''), engines = s.engines || {};
+  return '<div class="ck-sp-eng"><div class="ck-sp-eng-h"><b>Engines</b> <span class="dim">· global = ⚙ Settings</span></div>' +
+    '<div class="ck-sp-eng-g">' + choices.map((c) => {
+    // no pick of the sprint: the first option, the `global` value of engineChoices() (the server's ENGINE_GLOBAL)
+    const opts = c.options || [];
+    const cur = opts.some((o) => o.value === engines[c.step]) ? engines[c.step] : (opts[0] && opts[0].value);
+    // a step that the sprint sets (not global) gets the accent, so the sprint's own picks stand out
+    const own = opts.length && cur !== opts[0].value;
+    return '<label class="ck-sp-eng-i' + (own ? ' own' : '') + '"><span class="ck-sp-eng-l">' + ctx.esc(String(c.label || c.step)) + '</span>' +
+      '<select class="mini" data-sprint-engine="' + ctx.escA(c.step) + '" data-sprint="' + ctx.escA(name) + '" aria-label="' +
+      ctx.escA(String(c.label || c.step) + ' engine for sprint ' + name) + '">' +
+      (c.options || []).map((o) => '<option value="' + ctx.escA(o.value) + '"' + (o.value === cur ? ' selected' : '') + '>' + ctx.esc(String(o.label || o.value)) + '</option>').join('') +
+      '</select></label>';
+  }).join('') + '</div></div>';
+}
+/**
  * Gives the HTML of the "Sprints" box for the `sprints` items of GET /api/ledger (docs/plans-dashboard.md, "Sprints")
  * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. The cards are
  * grouped by state (active, paused, proposed, then the warning cards); with more than one card, the heading counts them
@@ -450,7 +475,7 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
  * filter pills of its sections (ctx.ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
  * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
  * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
- * and in the footer the holds and cut rule and the deadline (with "long · sprint/<name>" for a long sprint). Ended sprints are in sprintHistoryHtml(); an ended sprint
+ * and in the footer the holds and cut rule, the deadline (with "long · sprint/<name>" for a long sprint) and the engine row (sprintEnginesHtml()). Ended sprints are in sprintHistoryHtml(); an ended sprint
  * that a plan still names gets a warning card here, with a closed fold (ckFolds key `sprint:<name>`) that shows its
  * table (sprintDetailHtml(), with no Next card). With `pick` (a sprint name; the sprint pill that is selected), only that
  * sprint gets its card and the warning cards stay; there is no count line and no group heading. The
@@ -542,7 +567,7 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name) : '') +
         // the sprint issue on GitHub (docs/plans-dashboard.md, "The sprint issue"), and its last error
         (s.issue && s.issue.url ? ' · <a href="' + ctx.escA(s.issue.url) + '" target="_blank" rel="noopener">issue #' + ctx.esc(String(s.issue.number || '')) + '</a>' : '') +
-        (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') + '</span></div></div>';
+        (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') + '</span>' + sprintEnginesHtml(s) + '</div></div>';
     groups[s.status].push(h);
   }
   const heads = [['active', 'Active'], ['paused', 'Paused'], ['proposed', 'Proposed'], ['fix', 'Plans that name no live sprint']].filter(([k]) => groups[k].length);

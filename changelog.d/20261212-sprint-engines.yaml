@@ -1,0 +1,23 @@
+kind: added
+audience: both
+scope: sprints
+summary: |
+  A sprint can now pick Claude or Codex for each pipeline step (implement,
+  test, code review, test review). The plans of that sprint use these picks;
+  the other steps and all other plans keep the global setting. The owner picks
+  them on the sprint card, and the conductor sets them only when the owner asks.
+internal: |
+  New optional sprint header line `- **Engines**: test codex, test-review codex`
+  (`parseEnginesLine()`, `enginesLine()`, `setSprintEngines()` in
+  `features/sprints/sprints.mjs`). `engineEnv()` takes a 4th argument `sprint`
+  and lays its steps over `engines.json` before the Codex 90 % guard; the note
+  is `sprint <name>` or `sprint <name>; codex near its limit: <window>`.
+  New route `POST /api/sprint/engines` with `{ group, name, engines }`
+  (`global` removes a step; 400 `bad engines`, 404, 409 for an ended sprint,
+  two Engines lines or a changed file). `POST /api/sprint` takes `engines`.
+  `launchPipeline()` groups plans by their engine env, and a resume reads the
+  plan from its worktree first. New `dash sprint-engines` and
+  `dash propose-sprint --engines`. The sprint card gets one select per step.
+  Needs `npm run restart` after merge.
+customer:
+  en: A sprint can now run its plans on Claude or Codex step by step. Pick the engine of each step on the sprint card; the other plans keep the global setting.
