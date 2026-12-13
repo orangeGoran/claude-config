@@ -84,7 +84,7 @@ const envFor = (h, p, q, extra = {}) => ({
   // the launch gate reads a made-up machine (calm unless a test changes it), with no gap and a check per tick
   DASH_LOAD_FILE: path.join(tmp, 'load.json'), DASH_LAUNCH_GAP_MS: '0', DASH_QUEUE_MS: String(TICK),
   // the test line budget of the gate: a throwaway pool, not a CHECK_SLOT_DIR of the parent shell
-  CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), ...extra,
+  CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), DASH_BRANCH_SUITE: '0', ...extra,
 });
 // starts a server and waits until it answers; out() is what it printed
 const startServer = async (env, script = SCRIPT) => {
