@@ -305,6 +305,7 @@ test('the text', () => {
   assert.ok(err.startsWith('Test line: "node --test src/a.test.mjs" runs tests'), err);
   assert.ok(!/[\u0001\u0002]/.test(err), err);
   assert.ok(err.includes('run_in_background: true') && err.includes('timeout: 7200000') && err.trim().endsWith('(AGENTS.md, Commands)'), err);
+  assert.ok(err.includes(`Then wait with ${LINE} wait <its output file>.`), err);
   const two = blocked(check(repo(), 'pnpm exec vitest run src/orders.test.ts src/a.test.mjs'));
   assert.ok(two.includes(`${LINE} one src/orders.test.ts src/a.test.mjs.`), two);
   const long = blocked(check(d, `npm test ${'x'.repeat(200)}`));
@@ -339,4 +340,25 @@ test('a line call passes only as a real call of the line script, also when a row
 test('segments keep shell word values and split outside quotes', () => {
   assert.deepEqual(segments('"npm" test; git commit -m "a; b"').map((s) => s.words), [['npm', 'test'], ['git', 'commit', '-m', 'a; b']]);
   assert.deepEqual(segments('cd x && ls').map((s) => s.afterCd), [false, true]);
+});
+
+test('a hand-made wait loop on a .output file is blocked and names the wait command; other loops pass', () => {
+  const d = repo();
+  const out = '/tmp/claude-1/x/tasks/b1.output';
+  for (const cmd of [
+    `until grep -qE "^# (pass|fail)" ${out}; do sleep 2; done`,
+    `while ! grep -q "exited with code" ${out}; do sleep 5; done; tail -5 ${out}`,
+    `for i in $(seq 60); do grep -q done ${out} && break; sleep 10; done`,
+    `until [ -s ${out} ]; do sleep 5; done; cat ${out}`,
+  ]) {
+    const err = blocked(check(d, cmd), cmd);
+    assert.ok(err.includes(`${LINE} wait <its output file>`) && err.includes('exit 124'), err);
+  }
+  for (const cmd of [
+    `${LINE} wait ${out}`,
+    `grep -E "ℹ (pass|fail)" ${out}`,
+    'until curl -s localhost:4911 >/dev/null; do sleep 1; done',
+    'sleep 2',
+  ]) passes(check(d, cmd), cmd);
+  passes(check(d, `until [ -s ${out} ]; do sleep 5; done`, { env: { CHECK_SLOT_GUARD: '0' } }), 'switch off');
 });

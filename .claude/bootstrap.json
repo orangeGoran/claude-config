@@ -220,7 +220,20 @@
       "Bash(DASH_PORT=* node apps/dashboard/server.mjs*)"
     ],
     "preflight": [],
-    "services": []
+    "services": [],
+    "unitPaths": [
+      "^apps/",
+      "^test/",
+      "^skills/",
+      "^scripts/",
+      "^\\.claude/",
+      "^\\.codex/",
+      "^\\.github/",
+      "^package(-lock)?\\.json$",
+      "^AGENTS\\.md$",
+      "^CLAUDE\\.md$",
+      "^docs/plans-dashboard\\.md$"
+    ]
   },
   "registry": {
     "dashboard": true,
@@ -231,5 +244,5 @@
     "appUrl": "http://127.0.0.1:4899"
   },
   "firstPlanTs": "20261122-110845",
-  "renderHash": "6c9b7b37c2debacf"
+  "renderHash": "8ef539072824e53c"
 }
