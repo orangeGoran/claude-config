@@ -321,7 +321,7 @@ test('planQuestions: keeps the items of the read plans, with the project', () =>
 test('answerEvents: baseline, new answers, changes, failed reads and the cap', () => {
   const K = 'example/acme-web#31', K2 = 'example/acme-web#32';
   const item = (state, choice, ticket = K, id = 's1-q1') => ({
-    id, plan: 's1', kind: 'check-after-push', n: 1, shipped: 'A', ticket, state,
+    id, plan: 's1', kind: 'check-after-push', n: 1, shipped: 'A', ticket, state, text: 'Default sort.', url: 'qu',
     answer: choice ? { choice, by: 'ana-po', at: 't', url: 'u' } : null,
   });
   // first read: baseline
@@ -330,7 +330,12 @@ test('answerEvents: baseline, new answers, changes, failed reads and the cap', (
   assert.deepEqual(r.next, { tickets: [K], states: { [K]: { 's1-q1': 'answered:B' } } });
   // a known ticket with a new answer
   r = answerEvents({ tickets: [K], states: { [K]: { 's1-q1': 'open' } } }, [K], [item('answered', 'B')]);
-  assert.deepEqual(r.events, [{ type: 'po-answer', slug: 's1', id: 's1-q1', ticket: K, n: 1, choice: 'B', shipped: 'A', by: 'ana-po', url: 'u', kind: 'check-after-push' }]);
+  assert.deepEqual(r.events, [{ type: 'po-answer', slug: 's1', id: 's1-q1', ticket: K, n: 1, choice: 'B', shipped: 'A', by: 'ana-po', url: 'u', kind: 'check-after-push', text: 'Default sort.', question: 'qu' }]);
+  // an item with no text and no question link: '' and null
+  const bare = { ...item('answered', 'B'), text: undefined, url: undefined };
+  const rb = answerEvents({ tickets: [K], states: { [K]: { 's1-q1': 'open' } } }, [K], [bare]);
+  assert.equal(rb.events[0].text, '');
+  assert.equal(rb.events[0].question, null);
   // the same states again
   assert.deepEqual(answerEvents(r.next, [K], [item('answered', 'B')]).events, []);
   // a changed choice

@@ -34,38 +34,21 @@ test('chatGroups: one chatsInfo per group, in project order; a project with no g
   assert.deepEqual(chatGroups(null), []);
 });
 
-test('chatsModel: the conductor, the sprint with its leads, the other leads and the project chats', () => {
+test('chatsModel: the conductor, then all leads and project chats in 💬 Chats; a sprint gives no row', () => {
   const st = projects();
   const m = chatsModel(chatGroups(st), [pc('q1', 'acme'), pc('q2', 'solo', { archived: true })], { projects: st });
   assert.deepEqual(m.conductors.map((r) => [r.key, r.name, r.state, r.sub]), [['group:demo-group/conductor', 'demo-group conductor', 'idle', 'idle']]);
-  assert.equal(m.sprints.length, 1);
-  const s = m.sprints[0];
-  assert.deepEqual([s.key, s.name, s.sub, s.done, s.total], ['sprint:demo-group/sprint-7', 'sprint-7', '3/8 tickets · due Dec 20 · active', 3, 8]);
-  assert.deepEqual(s.leads.map((l) => l.key), ['lead:acme/lead-1', 'lead:acme/lead-2'], 'the leads of the sprint projects go under the sprint');
-  assert.equal(s.state, 'working', 'a sprint takes the state of its leads');
-  // the northwind lead is not in a sprint: it is in 💬 Chats, with the project chat; asks comes first
-  assert.deepEqual(m.chats.map((r) => r.key), ['lead:northwind/lead-1', 'acme/q1']);
+  assert.equal(m.sprints, undefined, 'the model has no sprint group');
+  // asks first, then working, then idle (the project chat before the lead chat)
+  assert.deepEqual(m.chats.map((r) => r.key), ['lead:northwind/lead-1', 'lead:acme/lead-1', 'acme/q1', 'lead:acme/lead-2']);
   assert.equal(m.chats[0].sub, 'asks you');
   assert.deepEqual(m.archived.map((r) => r.key), ['solo/q2'], 'an archived chat is only in 📦 Archived');
-});
-
-test('chatsModel: a lead goes under the first sprint that names its project only', () => {
-  const two = [info().sprints[0], { name: 'sprint-8', status: 'paused', deadlineText: null, ticketsDone: 0, ticketsTotal: 1, projects: ['acme'] }];
-  const st = projects(info({ sprints: two }));
-  const s = chatsModel(chatGroups(st), [], { projects: st }).sprints;
-  assert.deepEqual(s.map((r) => [r.name, r.leads.map((l) => l.key)]), [['sprint-7', ['lead:acme/lead-1', 'lead:acme/lead-2']], ['sprint-8', []]]);
 });
 
 test('chatsModel: inside one state, a project chat comes before a lead chat', () => {
   const st = projects(info({ sprints: [], leads: [{ project: 'northwind', lead: 'lead-1', live: true, busy: false, asks: false }] }));
   const m = chatsModel(chatGroups(st), [pc('q1', 'acme', { lastActive: '2026-12-01T10:00:00Z' })], { projects: st });
   assert.deepEqual(m.chats.map((r) => [r.key, r.state]), [['acme/q1', 'idle'], ['lead:northwind/lead-1', 'idle']]);
-});
-
-test('chatsModel: a paused sprint with no deadline and 0 tickets has no due part and keeps its status', () => {
-  const st = projects(info({ sprints: [{ name: 's7-checkout', status: 'paused', deadlineText: null, ticketsDone: 0, ticketsTotal: 0, projects: ['acme'] }] }));
-  const s = chatsModel(chatGroups(st), [], { projects: st }).sprints;
-  assert.deepEqual(s.map((r) => r.sub), ['0/0 tickets · paused']);
 });
 
 test('chatsModel: the conductor state and its ask text; no conductor gives no row', () => {
@@ -91,34 +74,32 @@ test('chatsModel: the project chat states and the sort (state, then newest first
   assert.equal(m.chats[0].sub, 'solo · asks you');
 });
 
-test('chatsModel: the project pick; a conductor or sprint shows when one project of its group is in the pick', () => {
+test('chatsModel: the project pick; a conductor shows when one project of its group is in the pick', () => {
   const st = projects();
   const pcs = [pc('a', 'acme'), pc('s', 'solo')];
   const solo = chatsModel(chatGroups(st), pcs, { scope: 'solo', projects: st });
-  assert.deepEqual([solo.conductors.length, solo.sprints.length, solo.chats.map((r) => r.key)], [0, 0, ['solo/s']]);
+  assert.deepEqual([solo.conductors.length, solo.chats.map((r) => r.key)], [0, ['solo/s']]);
   const nw = chatsModel(chatGroups(st), pcs, { scope: 'northwind', projects: st });
   assert.equal(nw.conductors.length, 1, 'the group conductor shows for one project of the group');
   assert.deepEqual(nw.chats.map((r) => r.key), ['lead:northwind/lead-1'], 'the acme chats and leads stay out');
-  assert.deepEqual(nw.sprints.map((s) => s.leads.length), [0], 'the group sprint shows, with no acme lead in the pick');
   const grp = chatsModel(chatGroups(st), pcs, { scope: 'group:demo-group', projects: st });
-  assert.deepEqual(grp.chats.map((r) => r.key), ['lead:northwind/lead-1', 'acme/a']);
+  assert.deepEqual(grp.chats.map((r) => r.key), ['lead:northwind/lead-1', 'lead:acme/lead-1', 'acme/a', 'lead:acme/lead-2']);
 });
 
-test('chatsModel: the search matches the title, the project, the group, the sprint name and the ask text', () => {
+test('chatsModel: the search matches the title, the project, the group and the ask text', () => {
   const st = projects(info({ conductor: { asks: true, ask: { at: '', text: 'Deploy the invoice fix?' } } }));
   const pcs = [pc('q1', 'solo', { title: 'Invoice export' }), pc('q2', 'solo', { title: 'Login bug', archived: true })];
   const by = (q) => chatsModel(chatGroups(st), pcs, { projects: st, q });
   const inv = by('INVOICE');
   assert.deepEqual([inv.conductors.length, inv.chats.map((r) => r.key)], [1, ['solo/q1']]);
-  assert.deepEqual(by('sprint-7').sprints[0].leads.length, 2, 'a sprint that matches shows all its leads');
-  const lead2 = by('lead-2');
-  assert.deepEqual(lead2.sprints.map((s) => s.leads.map((l) => l.key)), [['lead:acme/lead-2']], 'a lead that matches shows its sprint');
+  assert.deepEqual(by('lead-2').chats.map((r) => r.key), ['lead:acme/lead-2'], 'a lead matches by its name');
+  assert.deepEqual(by('sprint-7').chats, [], 'a sprint name finds nothing');
   assert.deepEqual(by('login').archived.map((r) => r.key), ['solo/q2']);
   const none = by('zzz');
-  assert.deepEqual([none.conductors, none.sprints, none.chats, none.archived].map((l) => l.length), [0, 0, 0, 0]);
+  assert.deepEqual([none.conductors, none.chats, none.archived].map((l) => l.length), [0, 0, 0]);
 });
 
-test('chatsCount: conductors, sprint leads and 💬 Chats rows; 📦 Archived never counts', () => {
+test('chatsCount: conductors and 💬 Chats rows; 📦 Archived never counts', () => {
   const st = projects(info({ conductor: { asks: true, ask: null } }));
   const m = chatsModel(chatGroups(st), [pc('w', 'solo', { chatWaits: 1 }), pc('b', 'solo', { chatting: true }), pc('x', 'solo', { chatWaits: 1, archived: true })], { projects: st });
   assert.deepEqual(chatsCount(m), { asks: 3, working: 2 }, 'asks: conductor, northwind lead, chat w; working: acme lead-1, chat b');
@@ -134,7 +115,7 @@ function fakeSide({ state = projects(), pcs = [], scope = '', selected = null, a
   initChatsSide({
     byId: (id) => els[id], escA: (x) => String(x).replace(/"/g, '&quot;'), selectionIn: () => page.selecting,
     openSession: (k) => page.calls.push(['openSession', k]), openNewSession: () => page.calls.push(['new']),
-    showChecklist: (g) => page.calls.push(['showChecklist', g, page.ckChat]), ckShowSprint: (body, name) => page.calls.push(['ckShowSprint', body.id, name]),
+    showChecklist: (g) => page.calls.push(['showChecklist', g, page.ckChat]),
     chatAnswered: answered, get state() { return state; }, get pcs() { return pcs; }, get projScope() { return scope; }, get selected() { return selected; },
     set ckChat(v) { page.ckChat = v; }, set ckChatGroup(v) { page.ckChatGroup = v; },
   });
@@ -164,10 +145,10 @@ test('renderChatSide: draws the list only in the Chats view, keeps a selection a
   sideState.view = 'chats';
   renderChatSide();
   const h = p.els.chatlist.innerHTML;
-  assert.ok(h.indexOf('☑ Conductors') < h.indexOf('🏁 Sprints') && h.indexOf('🏁 Sprints') < h.indexOf('💬 Chats') && h.indexOf('💬 Chats') < h.indexOf('📦 Archived'), 'the four groups in order');
+  assert.ok(h.indexOf('☑ Conductors') >= 0 && h.indexOf('☑ Conductors') < h.indexOf('💬 Chats') && h.indexOf('💬 Chats') < h.indexOf('📦 Archived'), 'the three groups in order');
+  assert.doesNotMatch(h, /Sprints|sprint-7|csbar|cslead/, 'no sprint group and no sprint row');
   assert.match(h, /data-key="solo\/q1" [^>]*aria-current="true"/);
-  assert.match(h, /class="csrow cslead"[^>]*data-key="lead:acme\/lead-1"/, 'a sprint lead is indented');
-  assert.match(h, /<span class="csbar"><i style="width:38%"><\/i><\/span>/, 'the sprint bar: 3 of 8');
+  assert.match(h, /class="csrow" data-chat-row data-kind="lead" data-key="lead:acme\/lead-1"/, 'a lead of a sprint project is a plain 💬 Chats row');
   assert.match(h, /data-arch-fold aria-expanded="false"/);
   assert.doesNotMatch(h, /data-key="solo\/q2"/, 'the archived fold starts closed');
   // the fold opens; a search opens it too
@@ -239,20 +220,16 @@ test('renderChatSide: a paint puts the keyboard focus back on the row with the s
   }
 });
 
-test('a row click opens its item: the chat as a tab, the conductor, lead and sprint in the checklist of the group', () => {
+test('a row click opens its item: the chat as a tab, the conductor and lead in the checklist of the group', () => {
   const p = fakeSide();
   p.handlers['chatlist.click'](rowTarget({ kind: 'chat', key: 'solo/q1' }));
   p.ckChat = 'old';
   p.handlers['chatlist.click'](rowTarget({ kind: 'conductor', key: 'group:demo-group/conductor', group: 'demo-group' }));
   p.handlers['chatlist.click'](rowTarget({ kind: 'lead', key: 'lead:acme/lead-1', group: 'demo-group', project: 'acme', lead: 'lead-1' }));
-  p.handlers['chatlist.click'](rowTarget({ kind: 'sprint', key: 'sprint:demo-group/sprint-7', group: 'demo-group', sprint: 'sprint-7' }));
   assert.deepEqual(p.calls, [
     ['openSession', 'solo/q1'],
     ['showChecklist', 'demo-group', null],
     ['showChecklist', 'demo-group', { project: 'acme', slug: 'lead-1' }],
-    // a sprint row picks its group before it shows the sprint, so the sprint paint loads the ledger of that group (F4)
-    ['showChecklist', 'demo-group', { project: 'acme', slug: 'lead-1' }],
-    ['ckShowSprint', 'detail', 'sprint-7'],
   ]);
   assert.equal(p.ckChatGroup, 'demo-group');
   p.handlers['chatNew.click']();
@@ -261,8 +238,8 @@ test('a row click opens its item: the chat as a tab, the conductor, lead and spr
 
 test('openChatRow: the next-ask key opens an item as a row click does (D2)', () => {
   const p = fakeSide();
-  openChatRow({ kind: 'chat', key: 'solo/q1', group: '', project: 'solo', lead: '', sprint: '' });
-  openChatRow({ kind: 'lead', key: 'lead:acme/lead-2', group: 'demo-group', project: 'acme', lead: 'lead-2', sprint: '' });
+  openChatRow({ kind: 'chat', key: 'solo/q1', group: '', project: 'solo', lead: '' });
+  openChatRow({ kind: 'lead', key: 'lead:acme/lead-2', group: 'demo-group', project: 'acme', lead: 'lead-2' });
   openChatRow(null);
   assert.deepEqual(p.calls, [['openSession', 'solo/q1'], ['showChecklist', 'demo-group', { project: 'acme', slug: 'lead-2' }]]);
   assert.equal(p.ckChatGroup, 'demo-group');

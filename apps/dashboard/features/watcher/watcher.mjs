@@ -140,11 +140,12 @@ const watchProject = async (proj, projects, cache) => {
     next.questions = { ...nq, subIds };
     // state, then events, then notifications: a crash can lose an event, never repeat one
     saveWatch(proj, next);
+    // the event log and the notification hold the same cleaned question text (no links, redacted)
+    for (const e of qEv) e.text = redact(String(e.text || '').replace(/\s*https?:\/\/\S+/g, '').trim());
     addEvents(proj, qEv);
-    const textOf = (id) => (items.find((q) => q.id === id) || {}).text || '';
     for (const e of qEv)
       notifyMac(proj, { title: [proj.short || proj.name, 'PO answered', '#' + e.ticket.slice(e.ticket.lastIndexOf('#') + 1)].join(' · '),
-        subtitle: redact(String(textOf(e.id)).replace(/\s*https?:\/\/\S+/g, '').trim()),
+        subtitle: e.text,
         message: 'q' + e.n + ': ' + e.choice + (e.shipped && e.shipped !== e.choice ? ' (not the shipped ' + e.shipped + ')' : '') + ' by ' + e.by },
       // the click opens the PO's answer on GitHub; with no answer link, the group's checklist
       (items.find((q) => q.id === e.id) || {}).answer?.url || '?checklist=' + encodeURIComponent(proj.group));
