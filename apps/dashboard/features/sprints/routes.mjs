@@ -1,10 +1,11 @@
-// The route module of the sprints of a group: the sprint files, the "Waits for" notes, the checkpoint state, the eleven
+// The route module of the sprints of a group: the sprint files, the "Waits for" notes, the checkpoint state, the twelve
 // /api/sprint… rows, the engines of a sprint plan (enginesFor()) and the watcher sprint step.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`).
 // Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: ./sprints.mjs
 // The conductor proposes (POST /api/sprint), the owner confirms, discards and ends in the checklist
 // (POST /api/sprint/status, /discard), the conductor moves the deadline (POST /api/sprint/deadline); the watcher checks
-// the checkpoints (sprintTick); the conductor makes the branches of a long sprint (POST /api/sprint/branch, ./sprint-branch.mjs).
+// the checkpoints (sprintTick); the conductor makes the branches of a long sprint (POST /api/sprint/branch, ./sprint-branch.mjs)
+// and brings an ended long sprint back to the base branches (POST /api/sprint/merge-back, ./merge-back.mjs).
 import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import {
@@ -13,6 +14,7 @@ import {
   parseSprintLine, setSprintEngines, ENGINES_TWICE,
 } from './sprints.mjs';
 import { sprintBranch } from './sprint-branch.mjs';
+import { mergeBack } from './merge-back.mjs';
 import { ENGINE_STEPS, ENGINE_VALUES, ENGINE_GLOBAL, engineChoices } from '../../engines.mjs';
 import { planUsage, runMinutes } from '../../insights.mjs';
 import { safeGroup, planRows } from '../../core/groups.mjs';
@@ -20,12 +22,12 @@ import { noteRecover, writeIfUnchanged } from '../conductor/conductor.mjs';
 import { redact } from '../../core/watch.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow'];
+export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList'];
 
 /**
  * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).
  * Gives an object with these keys:
- * - `routes`: the eleven rows of /api/sprint… for `ROUTES`.
+ * - `routes`: the twelve rows of /api/sprint… for `ROUTES`.
  * - `load(group)`: every sprint file of the group (loadSprints()).
  * - `enginesFor(group, planText)`: the engines of the plan's proposed, active or paused sprint (`{ name, engines }`), or null.
  * - `active(group, cache)`: the active sprints with no errors, read once per watcher tick with `cache`.
@@ -34,6 +36,7 @@ export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledge
  * - `propose`, `setStatus`, `deadline`, `setEngines`, `addTicket`, `discard`, `note`, `done`, `open`: the handlers of the POST rows; each
  *   takes the request body and gives `{ code, body }`.
  * - `branch`: the async handler of POST /api/sprint/branch (sprintBranch()); it gives a promise of `{ code, body }`.
+ * - `mergeBack`: the async handler of POST /api/sprint/merge-back (mergeBack()); it gives a promise of `{ code, body }`.
  */
 export function sprintsRoutes(ctx) {
   /** The largest sprint file that the server reads. */
@@ -363,8 +366,9 @@ export function sprintsRoutes(ctx) {
     if (text == null || !writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
     if (ctx.holdsLock()) {
       try {
-        // a long sprint's confirm event names the kind, so the conductor runs sprint-branch first
-        const kind = type === 'sprint-confirmed' && s.sprint.kind === 'long' ? { kind: 'long' } : {};
+        // a long sprint's confirm event names the kind, so the conductor runs sprint-branch first; its end event names
+        // it too, so the conductor runs merge-back
+        const kind = (type === 'sprint-confirmed' || type === 'sprint-ended') && s.sprint.kind === 'long' ? { kind: 'long' } : {};
         ctx.addEvents(ctx.groupChatProj(group), [{ type, sprint: name, ...kind }]);
         ctx.conductorSoon(group);
       } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
@@ -611,6 +615,8 @@ export function sprintsRoutes(ctx) {
   };
   /** The handler of POST /api/sprint/branch: the git work of the branches of a long sprint (./sprint-branch.mjs). */
   const branch = sprintBranch(ctx, { load: loadSprints });
+  /** The handler of POST /api/sprint/merge-back: the ordered merge-back of an ended long sprint (./merge-back.mjs). */
+  const back = mergeBack(ctx, { load: loadSprints });
   const routes = [
     // one sprint with its text and its view (dash sprint)
     { method: 'GET', path: '/api/sprint', handler: async ({ res, url }) => {
@@ -637,10 +643,12 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint/open', handler: post(sprintOpen) },
     // dash sprint-branch: the conductor makes sprint/<name> in every pipeline repo of the group (long sprint plan, D2)
     { method: 'POST', path: '/api/sprint/branch', handler: async ({ res, b }) => { const r = await branch(b); return ctx.json(res, r.code, r.body); } },
+    // dash merge-back: the conductor brings an ended long sprint back to the base branches, one PR at a time (3d-4)
+    { method: 'POST', path: '/api/sprint/merge-back', handler: async ({ res, b }) => { const r = await back(b); return ctx.json(res, r.code, r.body); } },
   ];
   return {
     routes, load: loadSprints, active: activeSprints, state: sprintsState, tick: sprintTick, enginesFor,
     propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, setEngines: sprintEngines, addTicket: sprintAddTicket,
-    discard: sprintDiscard, note: sprintNote, done: sprintDone, open: sprintOpen, branch,
+    discard: sprintDiscard, note: sprintNote, done: sprintDone, open: sprintOpen, branch, mergeBack: back,
   };
 }

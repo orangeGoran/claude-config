@@ -27,6 +27,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
+//   node apps/dashboard/dash.mjs [--port <n>] merge-back <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
 //
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
@@ -58,6 +59,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
   node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
+  node apps/dashboard/dash.mjs [--port <n>] merge-back <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
@@ -418,6 +420,50 @@ const sprintBranchCmd = async (rest) => {
   if (d.ok === false) process.exit(1);
 };
 
+/**
+ * One line of a merge-back repo result: the project, then the result with its PR number, URL or cause.
+ * @param {string} branch the sprint branch of the answer
+ * @param {{ project: string, base: string, result: string, number?: number, url?: string, cause?: string }} r
+ * @returns {string}
+ */
+const mergeBackLine = (branch, r) => {
+  const n = '#' + r.number;
+  const url = r.url ? ' ' + r.url : '';
+  const why = r.cause || 'unknown';
+  const text = {
+    opened: 'opened ' + n + ' (' + branch + ' → ' + r.base + ')' + url + (r.cause ? ' (' + r.cause + ')' : ''),
+    open: 'open ' + n + url,
+    merged: 'merged ' + n,
+    closed: 'closed ' + n,
+    'waits for': 'waits for ' + why,
+    held: 'held: ' + why,
+    failed: 'failed: ' + why,
+    skipped: 'skipped: ' + why,
+    'nothing to merge': 'nothing to merge',
+  }[r.result];
+  return r.project + ': ' + (text ?? r.result);
+};
+
+// merge-back (3d-4 D3): one line per repo in walk order, the plan lines, the done line; exit 1 when a repo failed
+const mergeBackCmd = async (rest) => {
+  const [group, name] = rest;
+  if (!group || !name || rest.length !== 2) bad();
+  const d = await call('/api/sprint/merge-back', { method: 'POST', body: { group, name } });
+  // only the "not the owner" and busy answers have no repos
+  if (!d || !Array.isArray(d.repos)) { refused(d); fail('refused'); }
+  const out = d.repos.map((r) => mergeBackLine(d.branch, r));
+  for (const r of d.repos) {
+    const moves = r.plans?.moves || [];
+    const notDone = r.plans?.notDone || [];
+    if (!moves.length && !notDone.length) continue;
+    out.push(r.project + ' plans: ' + [moves.length ? 'moved ' + moves.join(', ') : '', notDone.length ? 'not done ' + notDone.join(', ') : '']
+      .filter(Boolean).join('; '));
+  }
+  if (d.done) out.push('done: every repo is merged');
+  console.log(out.join('\n'));
+  if (d.ok === false) process.exit(1);
+};
+
 const board = async (rest) => {
   const [group, ...words] = rest;
   if (!group) bad();
@@ -441,7 +487,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'merge-back': mergeBackCmd, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();
