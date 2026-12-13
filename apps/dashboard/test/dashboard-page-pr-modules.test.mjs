@@ -181,6 +181,11 @@ test('the page: main.js parses as a whole', () => {
   // main.js and each section module of page/js/ (package.json "type": "module": node --check parses them as modules)
   const files = [path.join(dir, 'js/main.js'), ...readdirSync(path.join(dir, 'js')).filter((f) => f.endsWith('.js')).map((f) => path.join(dir, 'js', f))];
   assert.ok(files.length >= 2, 'main.js and at least one module of page/js/');
+  // and each page file of features/ (an import plus a let of one name stops the whole page)
+  const feat = path.join(path.dirname(SCRIPT), 'features');
+  const featFiles = readdirSync(feat, { recursive: true }).filter((f) => f.endsWith('.js')).map((f) => path.join(feat, f));
+  assert.ok(featFiles.some((f) => f.endsWith(path.join('chat', 'panel.js'))), 'features/chat/panel.js is checked');
+  files.push(...featFiles);
   for (const file of files) assert.doesNotThrow(() => execFileSync(process.execPath, ['--check', file], { stdio: 'pipe' }), file);
 });
 

@@ -52,14 +52,15 @@ test('the diet texts: one lint and drift check after the loop, a third stop rule
     assert.match(t2, /argument-hint: "<plan file> \[--unattended\] \[--report=<abs-path>\]"/);
     assert.ok(skillOf(def.repo, 'test-review').includes('(Step 3), when one exists'));
     const pipe = pipelineOf(def.repo);
-    // one full unit-suite run per run: the plan's "Test (full)" is met by the final run
-    assert.ok(pipe.includes('Timeline line `Test (full): met by the final unit-suite run`'));
+    // no full unit-suite run in a pipeline run: the plan's "Test (full)" runs as a batch
+    assert.ok(pipe.includes('Timeline line `Test (full): batched — <base>`'));
+    assert.ok(!pipe.includes('met by the final unit-suite run'));
     assert.ok(!pipe.includes('this run counts for it'));
-    // the regression gate comes before "Run every command", which leaves "Test (full)" to the final run
+    // the regression gate comes before "Run every command", which leaves "Test (full)" to the batch
     const gate = pipe.indexOf('If its review loop (with the lint run after it) or its test review changed a file');
     const runAll = pipe.indexOf('Run every command in the plan');
     assert.ok(gate >= 0 && runAll > gate, `${gate} ${runAll}`);
-    assert.ok(pipe.includes('as bare commands, except "Test (full)": the Final run of `## Unit-suite runs`'));
+    assert.ok(pipe.includes('as bare commands, except "Test (full)": it runs as a batch'));
     assert.ok(!pipe.includes('the regression gate already ran on the same tree'));
     // the verify audit lint row uses the lint run after the loop; the test red flag; the hand-off text
     assert.ok(v.includes('use the output of the lint run after the Step 1 loop'));

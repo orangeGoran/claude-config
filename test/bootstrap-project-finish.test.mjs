@@ -16,7 +16,7 @@ test('the finish skill renders with the decision-sheet module, with its parts, m
   try {
     const text = skillOf(repo, 'skill-6-finish');
     for (const want of ['name: skill-6-finish', 'disable-model-invocation: true', 'bare', '## Reporting rules', 'When the evidence changes after the PR opened',
-      '--suite-result <path>', 'finish part 1: full run left to the finish final run', 'finish part 3: Test (full) left to the finish final run', 'then finish continues (gate: finish final run)', 'go straight to Part 4',
+      'it runs no suite and writes its batched Timeline line', '"Test (full)" does not run (the **Batched suite**)', '**The batched suite.**', '`<gate>` = `finish final run`',
       '## Part 1: Deferred findings', '## Part 2: Policy actions', '## Part 3: Merge the base', '## Part 4: Rebuild and push',
       '<!-- po-q id=<slug>-q<n> plan=<slug> kind=check-after-push -->', '--add-assignee', 'MERGE_HEAD', 'finish part 1: started', '--no-codex', '--force',
       'Decided in the plan', 'finish part <n>: done', 'comment posting:', 'comment posted:', 'failed (recovery:', 'finish part 1: edit',
@@ -29,15 +29,25 @@ test('the finish skill renders with the decision-sheet module, with its parts, m
       assert.ok(text.includes(want), want);
     }
     const part1 = text.slice(text.indexOf("## Part 1"), text.indexOf("## Part 2"));
-    for (const want of ["Interactive (no `--report`): run `Test (full)` once", "also when only tests or docs changed, run the Scoped gate", '"Test (one file)" "not available yet"']) assert.ok(part1.includes(want), want);
+    for (const want of ["Interactive (no `--report`): run `Test (full)` once", "also when only tests or docs changed, run the Scoped gate"]) assert.ok(part1.includes(want), want);
     const resume = between(text, '## Resume', '## Part 1');
-    for (const want of ['when Part 3 has its `done` line, go straight to Part 4', 'Part 2 does not run again']) assert.ok(resume.includes(want), want);
-    for (const want of ['do not run it: write the Timeline line', 'scope full exit <code>', 'no Test (one file) command']) assert.ok(part1.includes(want), want);
+    assert.ok(resume.includes('except Part 2: it runs again on each resume'), 'Part 2 runs again on each resume');
+    for (const want of ['When the gate falls back (its item 3), it runs no suite and writes its batched Timeline line; Part 4 item 3 then adds the `Test (one file)` row that the gate names.',
+      'A gate that fails on `scope full` exit 2 here is a setup error']) assert.ok(part1.includes(want), want);
     const part3 = between(text, '## Part 3', '## Part 4');
-    for (const want of ['Unattended with `--report`, do not do the Final run there', 'finish part 3: Test (full) left to the finish final run', 'Interactive: run "Test (full)" there as Step 3 says.']) assert.ok(part3.includes(want), want);
+    for (const want of ['Unattended with `--report`, "Test (full)" does not run (the **Batched suite**).', 'Interactive: run "Test (full)" there as Step 3 says.']) assert.ok(part3.includes(want), want);
     const part4 = text.slice(text.indexOf('## Part 4'));
-    for (const want of ['the Final run takes it as its `--suite-result=<file>`', "with `--fresh-sessions=all` in the session's `/skill-auto-pipeline` options (the outer pipeline arguments)", 'rewrites the handoff file as the core section **The handoff file** says (all its fields), and adds `- **Suite gate**: finish final run`', 'write no `finish part 4` line before it']) assert.ok(part4.includes(want), want);
-    assert.ok(between(text, 'argument-hint:', '## ').includes('`--suite-result <path>` is set by `/skill-auto-pipeline` item 7.6 after a suite cut of Part 4.'));
+    assert.ok(part4.includes('apply the **Batched suite** of `.claude/skills/skill-auto-pipeline/unit-suite.md` (`<gate>` = `finish final run`): no full run.'), 'Part 4 item 1');
+    // item 3: an earlier fallback row keeps its reason; a passed Test (one file) row gives way to the Part 1 fallback row
+    // item 3 names only a Part 1 commit (Part 4 makes none now)
+    assert.ok(part4.includes('when Part 1 made a commit, update `### Code review`'), 'Part 4 item 3: Part 1 commit');
+    assert.ok(!part4.includes('Part 1 or Part 4 made a commit'), 'Part 4 item 3: no Part 4 commit');
+    assert.ok(part4.includes('unless the live body has a `Test (one file)` row that ends with `(batched)` already: an earlier fallback row keeps its reason, and a passed row is replaced'), 'Part 4 item 3 fallback row');
+    // two Test (one file) rows with no exact name: the row names the first one in full (applyRows throws on two prefix hits)
+    assert.ok(part4.includes('when two or more live rows start with `Test (one file)` and none is named exactly that, give the full name of the first such row as `<check>`'), 'Part 4 item 3 two rows');
+    // the suite result, the suite cut and the Fix round of Part 4 are gone
+    for (const gone of ['--suite-result', 'finish part 1: full run left to the finish final run', 'finish part 3: Test (full) left to the finish final run', 'then finish continues',
+      'go straight to Part 4', 'Suite gate', 'finish part 4: committed', 'finish part 4: started', 'fix the final unit-suite run', 'Final run']) assert.ok(!text.includes(gone), gone);
     assert.doesNotMatch(text, /—/);
     // the YAML front matter stays valid: no ": " inside the description value
     const descLine = text.split('\n').find((l) => l.startsWith('description: '));
@@ -259,7 +269,13 @@ test('a resume with a PR line does the board step of the ship again when the pro
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
- test('contracts name finish suite handoffs and deferred runs', () => {
+ test('contracts name the batched finish lines', () => {
   const contracts = readFileSync('skills/bootstrap-project/references/contracts.md', 'utf8');
-  for (const want of ['then <verify|document|finish> continues', 'finish part 1: full run left to the finish final run (<reason>)', 'finish part 3: Test (full) left to the finish final run']) assert.ok(contracts.includes(want), want);
+  for (const want of ['`finish part 1: batched — scope full exit 1: <first line>`', '`finish part 1: batched — no Test (one file) command`', '`finish final run: batched — <base>`']) assert.ok(contracts.includes(want), want);
+  for (const gone of ['finish part 1: full run left to the finish final run', 'finish part 3: Test (full) left to the finish final run']) assert.ok(!contracts.includes(gone), gone);
+  // the pipeline.unitPaths rows describe the batch, not the Final run
+  assert.ok(contracts.includes('no pipeline step calls `covers full` now'), 'contracts: unitPaths row');
+  const checklist = readFileSync('skills/bootstrap-project/references/checklist.md', 'utf8');
+  assert.ok(checklist.includes('a pipeline run does not use it now (the full suite runs as a batch)'), 'checklist: unitPaths row');
+  assert.ok(!checklist.includes('empty keeps the Final run'), 'checklist: no Final run');
 });

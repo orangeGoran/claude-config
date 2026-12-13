@@ -220,12 +220,10 @@ test('rendered skills: verify takes --base, the phase files compare with origin/
     const pdc = readF(repo, '.claude/skills/skill-auto-pipeline/phase-document-commit.md');
     assert.ok(pdc.includes('git log --format=%s origin/<base>..HEAD'));
     assert.doesNotMatch(pdc, bareRange);
-    // the unit-suite.md line is rendered only without the decision-sheet module
+    // unit-suite.md names no bare range without the decision-sheet module either
     const noSheet = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
     try {
-      const us = readF(noSheet.repo, '.claude/skills/skill-auto-pipeline/unit-suite.md');
-      assert.ok(us.includes('git log --format=%s origin/<base>..HEAD'));
-      assert.doesNotMatch(us, bareRange);
+      assert.doesNotMatch(readF(noSheet.repo, '.claude/skills/skill-auto-pipeline/unit-suite.md'), bareRange);
     } finally { rmSync(noSheet.dir, { recursive: true, force: true }); }
     assert.doesNotMatch(readF(repo, '.claude/skills/skill-auto-pipeline/unit-suite.md'), bareRange);
     assert.ok(readF(repo, '.claude/skills/skill-auto-pipeline/phase-document-commit.md').includes('follow it with `--base origin/<base> --plan'));

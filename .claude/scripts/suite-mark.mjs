@@ -52,7 +52,9 @@
 //
 // The files: the changes against the merge base (git diff, committed or not) plus the untracked
 // files that git does not ignore. Edits under .plans/ and changelog.d/ and the version field of
-// the version file do not count. An entry is <git mode>:<content hash>, so the mark survives the
+// the version file do not count. A submodule that pipeline.generatedSubmodules of
+// <repo root>/.claude/bootstrap.json names (the repo writes its files, for example an OpenAPI
+// export) counts by its commit only: its uncommitted files do not count. An entry is <git mode>:<content hash>, so the mark survives the
 // commit of the same content. Writes only the two mark files next to the report.
 //
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
@@ -189,7 +191,8 @@ function isSubmodule(cwd, base, rel) {
 
 /**
  * Returns the entry of a path in the work tree: null (missing), 120000:<hash> (a symlink),
- * 160000:<commit> or 160000:uninitialized|dirty|unregistered (a folder), or
+ * 160000:<commit> or 160000:uninitialized|dirty|unregistered (a folder; a submodule that
+ * pipeline.generatedSubmodules names is never dirty), or
  * 100644|100755:<hash> (a file; the version file without its version value).
  */
 export function entryOf(cwd, p, versionFile, base) {
@@ -208,8 +211,10 @@ export function entryOf(cwd, p, versionFile, base) {
     let top;
     try { top = oneLine(git(['-C', abs, 'rev-parse', '--show-toplevel'], cwd)); } catch { return '160000:uninitialized'; }
     if (realpathSync(top) !== realpathSync(abs)) return '160000:uninitialized';
-    if (git(['-C', abs, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd).length > 0) return '160000:dirty';
-    return '160000:' + oneLine(git(['-C', abs, 'rev-parse', 'HEAD'], cwd));
+    const head = '160000:' + oneLine(git(['-C', abs, 'rev-parse', 'HEAD'], cwd));
+    // a generated submodule counts by its commit: the repo itself writes its uncommitted files
+    if (git(['-C', abs, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], cwd).length > 0) return generatedSubmodulesOf(cwd).includes(rel) ? head : '160000:dirty';
+    return head;
   }
   const mode = st.mode & 0o100 ? '100755' : '100644';
   const buf = readFileSync(abs);
@@ -301,22 +306,42 @@ export function listPaths(paths) {
  * not valid JSON, the field is not a list of texts, or a text is not a valid regular expression.
  */
 function pathsOf(root, key) {
+  const { file, list } = answersList(root, key);
+  return list.map((x) => {
+    try { return new RegExp(x); } catch { throw new Error(`${file}: pipeline.${key}: ${JSON.stringify(x)} is not a valid regular expression`); }
+  });
+}
+
+/**
+ * Reads pipeline.<key> of <root>/.claude/bootstrap.json and returns {file, list} (list: the texts,
+ * [] when the file, the pipeline key or the field is missing). Throws when the file is not valid
+ * JSON or the field is not a list of texts.
+ */
+function answersList(root, key) {
   const file = path.join(root, '.claude', 'bootstrap.json');
   let text;
   try {
     text = readFileSync(file, 'utf8');
   } catch (e) {
-    if (e.code === 'ENOENT') return [];
+    if (e.code === 'ENOENT') return { file, list: [] };
     throw e;
   }
   let answers;
   try { answers = JSON.parse(text); } catch (e) { throw new Error(`${file}: bad JSON (${e.message})`); }
   const list = answers && typeof answers === 'object' ? answers.pipeline?.[key] : undefined;
-  if (list === undefined || list === null) return [];
+  if (list === undefined || list === null) return { file, list: [] };
   if (!Array.isArray(list) || !list.every((x) => typeof x === 'string')) throw new Error(`${file}: pipeline.${key} is not a list of texts`);
-  return list.map((x) => {
-    try { return new RegExp(x); } catch { throw new Error(`${file}: pipeline.${key}: ${JSON.stringify(x)} is not a valid regular expression`); }
-  });
+  return { file, list };
+}
+
+/**
+ * Reads pipeline.generatedSubmodules of <root>/.claude/bootstrap.json and returns the submodule
+ * paths (no trailing slash) whose files the repo writes itself, for example an OpenAPI export.
+ * Returns [] when the file, the pipeline key or the field is missing. Throws when the file is not
+ * valid JSON or the field is not a list of texts.
+ */
+export function generatedSubmodulesOf(root) {
+  return answersList(root, 'generatedSubmodules').list.map((x) => x.replace(/\/+$/, ''));
 }
 
 /**

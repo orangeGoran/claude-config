@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: suite-mark
+summary: |
+  A project whose API export writes files into a submodule (for example contracts/) can now use the scoped test gate and the Codex test step. Before, those export files made every run fall back to the full unit suite, and the Codex test step always handed the work back to Claude.
+internal: |
+  New optional answer `pipeline.generatedSubmodules` (list of submodule paths) in `.claude/bootstrap.json`. `suite-mark.mjs` counts a listed submodule by its commit only: its uncommitted files no longer give `160000:dirty`, so `scope full` no longer exits 1 with "unknown submodule", and `record` no longer says "not recorded: the suite changed <submodule>". A moved pointer still counts. `render.mjs` checks the list; contracts.md and checklist.md describe it.

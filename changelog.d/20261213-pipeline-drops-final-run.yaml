@@ -1,0 +1,11 @@
+kind: changed
+audience: internal
+scope: pipeline
+summary: |
+  A pipeline run no longer runs the full unit suite. The PR shows the row
+  "Test (full): batched", and the plans dashboard runs the full suite on the tip of the base
+  branch after the merge. Projects get this change with a bootstrap upgrade.
+internal: |
+  The Final run, the Flaky rule, the Fix round, the suite cut and --suite-result are gone from
+  the templates. A Scoped gate that falls back runs nothing and adds the PR row
+  "Test (one file): skipped: <reason> (batched)". The Checks line does not count a batched row.

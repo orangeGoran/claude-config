@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, nameKey, isUnitTestPath, normalizeFailed, importGraph } from './suite-mark.mjs';
+import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, generatedSubmodulesOf, nameKey, isUnitTestPath, normalizeFailed, importGraph } from './suite-mark.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'suite-mark.mjs');
 const REPORT = '.plans/auto-runs/20261201-090000-demo.md';
@@ -440,6 +440,68 @@ test('a submodule: clean is 160000:<sha>; an edit, an untracked file or no init 
   } finally {
     cleanup(r);
     rmSync(lib, { recursive: true, force: true });
+  }
+});
+
+test('a generated submodule (pipeline.generatedSubmodules) counts by its commit: its uncommitted files do not count', () => {
+  const lib = mkdtempSync(path.join(os.tmpdir(), 'suite-mark-sub-'));
+  const r = repo({ 'src/contracts.js': 'export const contracts = 1;\n', 'src/contracts.test.js': 'test("contracts", () => {});\n' });
+  try {
+    git(lib, 'init', '-q', '-b', 'main');
+    writeFileSync(path.join(lib, 'openapi.json'), '{"v":1}\n');
+    git(lib, 'add', '-A');
+    git(lib, 'commit', '-q', '-m', 'contracts');
+    // the submodule and the answers file go into main, so the work branch changes neither
+    git(r.dir, 'stash', '-q', '-u');
+    git(r.dir, 'checkout', '-q', 'main');
+    git(r.dir, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'contracts');
+    git(r.dir, 'commit', '-q', '-m', 'add contracts');
+    git(r.dir, 'checkout', '-q', 'work');
+    git(r.dir, 'merge', '-q', 'main');
+    git(r.dir, 'stash', 'pop', '-q');
+    const sub = r.file('contracts');
+    const commit = '160000:' + git(sub, 'rev-parse', 'HEAD').trim();
+    const base = git(r.dir, 'rev-parse', 'main').trim();
+    // an OpenAPI export rewrites a file in the submodule
+    writeFileSync(path.join(sub, 'openapi.json'), '{"v":2}\n');
+    // not listed: dirty, and scope full needs the full suite
+    assert.equal(entryOf(r.dir, 'contracts', null, base), '160000:dirty');
+    expect(run(r, 'scope', 'full', '--base', 'main'), 1, /^unknown submodule: contracts$/m);
+    // listed (also with a trailing slash): the commit, so scope full picks only the test of src/app.js
+    r.put('.claude/bootstrap.json', JSON.stringify({ pipeline: { generatedSubmodules: ['contracts/'] } }) + '\n');
+    git(r.dir, 'add', '.claude/bootstrap.json');
+    git(r.dir, 'commit', '-q', '-m', 'answers');
+    assert.deepEqual(generatedSubmodulesOf(r.dir), ['contracts']);
+    assert.equal(entryOf(r.dir, 'contracts', null, base), commit);
+    const res = run(r, 'scope', 'full', '--base', 'main');
+    expect(res, 0, /^scoped: 1 test files/m);
+    assert.match(res.stdout, /^src\/app\.test\.js$/m);
+    assert.doesNotMatch(res.stdout, /contracts/);
+    // a full run that writes the export again is recorded, and check stays green
+    green(r);
+    writeFileSync(path.join(sub, 'openapi.json'), '{"v":3}\n');
+    writeFileSync(path.join(sub, 'new.json'), '{}\n');
+    expect(check(r), 0);
+    // a moved pointer still counts
+    git(sub, 'add', '-A');
+    git(sub, 'commit', '-q', '-m', 'v3');
+    expect(check(r), 1, /^changed: contracts$/m);
+  } finally {
+    cleanup(r);
+    rmSync(lib, { recursive: true, force: true });
+  }
+});
+
+test('generatedSubmodulesOf: [] for a missing file or field; throws on a list that is not texts', () => {
+  const r = repo();
+  try {
+    assert.deepEqual(generatedSubmodulesOf(r.dir), []);
+    r.put('.claude/bootstrap.json', JSON.stringify({ pipeline: {} }));
+    assert.deepEqual(generatedSubmodulesOf(r.dir), []);
+    r.put('.claude/bootstrap.json', JSON.stringify({ pipeline: { generatedSubmodules: 'contracts' } }));
+    assert.throws(() => generatedSubmodulesOf(r.dir), /pipeline\.generatedSubmodules is not a list of texts/);
+  } finally {
+    cleanup(r);
   }
 });
 

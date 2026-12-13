@@ -114,17 +114,26 @@ test('Codex line texts: pipeline-implement and pipeline-test run the one row and
   try {
     for (const s of ['pipeline-implement', 'pipeline-test']) {
       const text = readF(repo, `.codex/skills/${s}/SKILL.md`);
-      for (const part of ['check-slot.mjs one', '**Test commands.**', '`~/.cache/claude-check-slots/`', 'Never run it: the Claude test session runs the full suite.',
+      for (const part of ['check-slot.mjs one', '**Test commands.**', '`~/.cache/claude-check-slots/`', 'Never run it: the plans dashboard runs the full suite as a batch after the merge.',
         'test line wait', 'never write a `- failed:` line for it']) assert.ok(text.includes(part), `${s}: ${part}`);
+      assert.ok(!text.includes('the Claude test session runs the full suite'), s);
       assert.match(text, /^description: .*limited to the worktree and the test line folder/m, s);
       assert.ok(!text.includes('`check-slot.mjs` writes outside the worktree'), s);
     }
+    // pipeline-test: the "where you are" bullet names the batch, not the pipeline
+    const pt = readF(repo, '.codex/skills/pipeline-test/SKILL.md');
+    assert.ok(pt.includes('**Do not run the full suite to see where you are.** The plans dashboard runs it as a batch after the merge.'), 'pipeline-test: where you are');
+    assert.ok(!pt.includes('The pipeline runs it.'), 'pipeline-test: no old sentence');
     const verify = readF(repo, '.claude/skills/skill-4-verify/SKILL.md');
     const review = linesWith(verify, 'exec --sandbox workspace-write');
     assert.equal(review.length, 1, review.join('\n'));
     assert.ok(review[0].includes('-c sandbox_workspace_write.network_access=false'), review[0]);
     assert.equal(review[0].split(WRITABLE).length - 1, 1, review[0]);
     assert.equal(review[0].split('writable_roots').length - 1, 1, review[0]);
+    // validate-implementation runs no full suite: with no "Test (one file)" it runs no test
+    const vi = readF(repo, '.codex/skills/validate-implementation/SKILL.md');
+    assert.ok(vi.includes('run no test and name that in the report'), 'validate-implementation');
+    assert.ok(!vi.includes('the "Test (full)" row'), 'validate-implementation: no Test (full) row');
     const tr = readF(repo, '.codex/skills/test-review/SKILL.md');
     assert.ok(tr.includes('waits in the test line first') && tr.includes('INVALID (sandbox: check slot)'), 'test-review');
     for (const f of ['.claude/skills/skill-4-verify/SKILL.md', '.claude/skills/decision-sheet/SKILL.md']) {

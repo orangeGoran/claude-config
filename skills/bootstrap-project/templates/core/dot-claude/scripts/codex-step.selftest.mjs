@@ -288,7 +288,18 @@ repoTest('finish test: TESTED, the scoped line and the Verify cut', ({ finish, r
   assert.match(read(HANDOFF), /## Test commands and results\n\n- scoped: 2 test files/);
 });
 
-repoTest('finish test keeps an open owner question of the old handoff word for word', ({ finish, read, file }) => {
+repoTest('finish test: an owner-gate AI output line is done and stays word for word under ## Tests', ({ finish, read }) => {
+  const gate = '- owner gate: AI output — a headless run cannot call Bedrock; the owner runs A/B/C';
+  const r = finish('test', `## Result: done\n\n## Summary\n\n- one test added\n${gate}\n\n## Test runs\n\n- scoped: 2 test files, 14 pass, 0 fail\n\n## Lint\n\nnot available yet\n`);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  assert.equal(r.stdout.trim(), 'test engine: codex');
+  const report = read(REPORT);
+  assert.match(report, /^## Status: TESTED$/m);
+  assert.ok(report.includes(`Engine: Codex (pipeline-test).\n\n- one test added\n${gate}\n`), report);
+  assert.equal(parseResult(`## Result: done\n## Summary\n${gate}\n## Test runs\n- scoped: 1 test files, 3 pass, 0 fail\n## Lint\nnone\n`, 'test').summary[0], gate);
+});
+
+repoTest('finish test keeps an open owner question of the old handoff word for word',({ finish, read, file }) => {
   file(HANDOFF, '# Handoff — old\n\n## Open owner questions\n\nShould the note allow 500 characters?\n');
   const r = finish('test', '## Result: done\n\n## Summary\n\n- x\n\n## Test runs\n\n- scoped: 1 test files, 3 pass, 0 fail\n\n## Lint\n\nnone\n');
   assert.equal(r.status, 0, r.stderr + r.stdout);

@@ -73,6 +73,12 @@ test('answerTokens: answer lines, id lines, and what never counts', () => {
   assert.deepEqual(answerTokens('1B\r\n'), [{ n: 1, id: null, choice: 'B' }]);
   assert.deepEqual(answerTokens('```\n1B\n```'), []);
   assert.deepEqual(answerTokens('```\n1A\n```\n2B'), [{ n: 2, id: null, choice: 'B' }]);
+  // one bold label before the tokens (a signed PO reply) still counts; a sentence after the label does not
+  assert.deepEqual(answerTokens('**PO, 13 Dec 2026.** 1A. #552 stays as it is'), [{ n: 1, id: null, choice: 'A' }]);
+  assert.deepEqual(answerTokens('- **PO:** 1b, 2A'), [{ n: 1, id: null, choice: 'B' }, { n: 2, id: null, choice: 'A' }]);
+  assert.deepEqual(answerTokens('**Answer** ' + ID + ' B'), [{ n: null, id: ID, choice: 'B' }]);
+  for (const s of ['**PO** I think 1B', '**' + 'x'.repeat(61) + '** 1B', '**PO**1B', '**a** **b** 1B'])
+    assert.deepEqual(answerTokens(s), [], s);
 });
 
 test('ticketQuestions: an answer by a member', () => {
