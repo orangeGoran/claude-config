@@ -281,8 +281,8 @@ function chatItemBody(it, c) {
   if (it.k === 'tool') return '<details class="ctool tl' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + (auto ? ' data-auto="1"' : '') + shown + '><summary' + atTitle(it) + '>' + tdot(state) +
     (it.sub ? '<i class="dim">subagent</i> ' : '') + '<b>' + esc(it.name) + '</b>' +
     '<span class="tdesc">' + (file ? fileLabel(it.sum) : esc(it.desc || it.sum)) + '</span>' +
-    // a failed command names its exit code in red, as the VS Code panel does ("Exit code 2")
-    (!it.done ? '<i class="dim">running…</i>' : it.err ? '<span class="texit">' + esc((/^Exit code \d+/.exec(it.out || '') || ['Failed'])[0]) + '</span>' : size || (it.end && it.at ? '<span class="ttook">' + esc(took(new Date(it.end) - new Date(it.at))) + '</span>' : '')) +
+    // a failed command names its exit code in red, as the VS Code panel does ("Exit code 2"); a step under 1 s shows no time
+    (!it.done ? '<i class="dim">running…</i>' : it.err ? '<span class="texit">' + esc((/^Exit code \d+/.exec(it.out || '') || ['Failed'])[0]) + '</span>' : size || (it.end && it.at && new Date(it.end) - new Date(it.at) >= 1000 ? '<span class="ttook">' + esc(took(new Date(it.end) - new Date(it.at))) + '</span>' : '')) +
     // a running shell or agent of the main agent can go on in the background, as Ctrl+B does in the terminal
     (!it.done && !it.sub && it.id && /^(Bash|Agent|Task)$/.test(it.name) && c.st && c.st.busy
       ? '<button class="cjump cbg" data-bg="' + escA(it.id) + '" title="Let this go on in the background, so the agent can continue">Run in background</button>' : '') +
