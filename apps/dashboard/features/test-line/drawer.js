@@ -133,10 +133,30 @@ function waitText(ms) {
   if (m < 60) return m + ' min ' + (s % 60) + ' s';
   return Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
 }
-/** Gives the cell text of who runs: the project and its worktree, else the folder, else the PID. */
+/** Gives a link that opens the page item `key` (bindOpen), with the text `html` and the title `title`. */
+const openLink = (key, html, title) =>
+  '<span class="plink" role="button" tabindex="0" data-open="' + attr(key) + '" title="' + attr(title) + '">' + html + '</span>';
+/**
+ * Gives the cell text of who runs: the project and its worktree, else the folder, else the PID. A worktree that is a
+ * plan row (`<project>/<slug>`) or a worktree row (`<project>/wt.<slug>`) of the page is a link that opens it. A run
+ * that a dashboard chat started (`r.chat`, a chat row of the page) gets a second line: a link to that chat.
+ * Example: a chat's run in the worktree `split-panes-chat-object` → "claude-config split-panes-chat-object" (opens the
+ * worktree) and "💬 I need window manager…" (opens the chat). A chat title over 60 characters is cut, with the full title on hover.
+ */
 function whoText(r) {
-  if (r.project) return esc(r.project) + (r.slug ? ' <span class="dim">' + esc(r.slug) + '</span>' : '');
-  return r.folder ? '<code>' + esc(r.folder) + '</code>' : 'pid ' + esc(String(r.pid));
+  let h;
+  if (r.project) {
+    const key = r.slug && [r.project + '/' + r.slug, r.project + '/wt.' + r.slug].find((k) => ctx.find?.(k));
+    h = esc(r.project) + (!r.slug ? '' : ' ' + (key ? openLink(key, esc(r.slug), key.includes('/wt.') ? 'open the worktree' : 'open the plan') : '<span class="dim">' + esc(r.slug) + '</span>'));
+  } else h = r.folder ? '<code>' + esc(r.folder) + '</code>' : 'pid ' + esc(String(r.pid));
+  const chat = r.chat && ctx.find?.(r.chat);
+  // a plan chat has the plan's own key: the worktree link above already opens it
+  if (chat && !h.includes('data-open="' + attr(r.chat) + '"')) {
+    const title = String(chat.title || chat.slug || r.chat);
+    const short = title.length > 60 ? title.slice(0, 59) + '…' : title;
+    h += '<div class="tl-chat">' + openLink(r.chat, icon('chat') + esc(short), 'open the chat: ' + title) + '</div>';
+  }
+  return h;
 }
 /** Gives the state text of a run: the running parts and their cores, or what a waiting run needs. */
 function stateText(r) {
@@ -162,6 +182,22 @@ async function renderTestLine() {
   const body = byId('logbody');
   body.innerHTML = lineHtml(l) + suiteHtml(s);
   bindSuite(body);
+  bindOpen(body);
+}
+/**
+ * Binds the worktree links of `body` (click, Enter or Space): selects that plan and draws its view; the drawer stays
+ * open, as in the Lanes drawer. A plan that left the list in the meantime does nothing.
+ */
+function bindOpen(body) {
+  for (const el of body.querySelectorAll('[data-open]')) {
+    const go = () => {
+      const k = el.dataset.open;
+      if (!ctx.find?.(k)) return;
+      ctx.selected = k; ctx.tabPreviewNext = true; ctx.renderList(); ctx.renderDetail(true);
+    };
+    el.addEventListener('click', go);
+    el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } });
+  }
 }
 let pillTimer = null;   // the one timer of the header pill read
 /**
