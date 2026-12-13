@@ -8,3 +8,10 @@ export function viewBind(root) {
   const uid = ++views;
   return { root, uid, id: (n) => n + '-v' + uid, $: (n) => root.querySelector('[data-v="' + n + '"]'), prDraw: null, sig: '', mono: {}, files: {} };
 }
+/** Marks the view `v` as Files changed in review layout (`on`) or not. Its pane gets the class `review`; the page gets
+ *  it too while `v` is the focused view (`v.focus` is not false), so the plan list hides only for the focused pane. */
+export function setReview(v, on) {
+  const set = (cl) => { if (cl && cl.toggle) cl.toggle('review', !!on); else if (cl) cl[on ? 'add' : 'remove']?.('review'); };
+  set(v.root?.closest?.('.pane')?.classList);
+  if (v.focus !== false) set(document.body.classList);
+}

@@ -1,3 +1,4 @@
+import { setReview } from '../../page/js/shell/view.js';
 let ctx;
 let byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour;
 /** Wires the setup guide to the page. */
@@ -47,13 +48,16 @@ export function renderEmptyDetail(byUser, vw = ctx.view) {
   markDetailProject(null, vw);
   const pickGroup = ctx.projScope.startsWith('group:') ? ctx.projScope.slice(6) : null;
   if (pickGroup) ctx.checkGroup = pickGroup;
-  const checklist = !ctx.boardOn && ckGroups(ctx.state).length && (!ctx.projScope || pickGroup);
+  // with two panes, an empty pane shows the checklist only when the owner asked for it; then it covers the other pane
+  const two = (ctx.panes?.count() || 1) > 1;
+  const checklist = !ctx.boardOn && ckGroups(ctx.state).length && (!ctx.projScope || pickGroup) && (!two || !!byUser || document.body.classList.contains('paneone'));
+  document.body.classList[checklist && two ? 'add' : 'remove']('paneone');
   // a group checklist keeps its conductor or lead chat (renderChecklist shows it); else the chat area is hidden
   // on Insights the right area is hidden: its chat stream closes too
   if (!checklist || routerState.pageNow === 'insights' || (ctx.ch && !chatNoPlan(ctx.ch.p))) syncChat(null);
   drawHdTabs(null);
   drawSessionTabs();
-  document.body.classList.remove('review');
+  setReview(vw, false);
   const d = vw.root;
   if (checklist) {
     // the checklist stays on screen while its next answer loads: only a first paint shows "loading…"

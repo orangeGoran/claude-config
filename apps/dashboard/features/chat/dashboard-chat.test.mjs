@@ -732,7 +732,7 @@ test('POST /api/chat/switch refuses another site and a bad request', async () =>
 
 test('the page: the chat is always open for a plan with a session, with no button to open or close it', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('./panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('./stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  assert.match(src, /function syncChat\(p\) \{\n\s*const show = hasChat\(p\);/, 'shown whenever the plan has a session');
+  assert.match(src, /function syncChat\(p, pn = null\) \{\n[\s\S]*?const show = hasChat\(p\);\n\s*C\.hidden = S\.hidden = !show;/, 'shown whenever the plan has a session');
   assert.ok(!/id="cclose"|data-chat=|dash-chat-open|chatBtn\(/.test(src), 'no Chat button, no close button, no saved on/off');
 });
 

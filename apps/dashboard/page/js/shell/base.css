@@ -28,9 +28,8 @@
   header { padding:11px 20px; border-bottom:1px solid var(--line); display:flex;
            align-items:center; gap:14px; flex-shrink:0; }
   h1 { font-size:calc(15px * var(--fs)); margin:0; }
-  /* one header row of Shipyard: the ⋯ menu, Code, the project picker, the open-plan tabs, then the status on
-     the right. The buttons used less often are in the ⋯ menu (#hdmenu), so the row also holds
-     the open-plan tabs */
+  /* the header row: the ⋯ menu, Code and the project picker, then the status on the right. The buttons used less often
+     are in the ⋯ menu (#hdmenu). It shows only while the side panel is hidden, on a phone and in Shipyard (placeHeader) */
   header.mainhd { padding:5px 14px; gap:10px; min-height:calc(40px * var(--fs)); }
   /* the open-plan tabs start at the plan list's right edge and follow it when the list is dragged. Their x does not
      move when the pick changes (the picker has a fixed width) or when Files changed hides the plan list */
@@ -84,7 +83,18 @@
   .scopemenu .scopebell:hover, .scopemenu .scopebell:focus-visible { opacity:1; background:var(--sel); outline:none; }
   .scopemenu .scopebell[aria-pressed="true"] { opacity:1; }
   .mainhd .hright { display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0; min-width:0; }
-  .mainhd .hright > * { white-space:nowrap; }
+  .hright > * { white-space:nowrap; }
+  /* one top line (placeHeader() in shell/top-menu.js): while the side panel shows, the header row hides; its left group
+     is the top row of the side panel and its right group the footer row, so the tab rows of the panes are the top line */
+  body.hdside header.mainhd { display:none; }
+  body.hdside .wrap { padding-top:6px; }
+  .sidehd, .sidefoot { display:none; }
+  body.hdside .sidehd { display:flex; flex-shrink:0; padding:8px 10px 0; min-width:0; }
+  .sidehd .hdl { display:flex; align-items:center; gap:8px; flex:1; min-width:0; flex-wrap:wrap; row-gap:4px; }
+  .sidehd .scopebox { width:auto; flex:1 1 calc(120px * var(--fs)); }
+  body.hdside .sidefoot { display:flex; flex-shrink:0; border-top:1px solid var(--line); padding:6px 10px; min-width:0; }
+  .sidefoot .hright { display:flex; align-items:center; flex-wrap:wrap; gap:6px; row-gap:4px; min-width:0; }
+  .sidefoot .hdusage { flex-wrap:wrap; row-gap:4px; }
   /* a narrow window has no room for the fixed slots: the row gives them up and wraps, so it is never wider than the window */
   @media (max-width:600px) {
     header.mainhd { flex-wrap:wrap; }
@@ -93,13 +103,12 @@
     .mainhd .hright { flex-shrink:1; flex-wrap:wrap; max-width:100%; row-gap:4px; }
     .mainhd .hdusage { flex-wrap:wrap; row-gap:4px; max-width:100%; }
     /* the open-plan tabs get their own row, so they are never a stub next to the header group */
-    header.mainhd #stabs { flex-basis:100%; }
     /* a phone (the viewport tag): the plan list leaves room for the plan area, so the page is never wider than the screen */
     aside { max-width:calc(100vw - 80px); }
   }
   /* shown only while the open plan waits for GitHub or the server (busy), beside the thin bar at the top */
-  .mainhd .hdnote { display:none; }
-  body.busy .mainhd .hdnote { display:inline; }
+  .hdnote { display:none; }
+  body.busy .hdnote { display:inline; }
   #hdmenuBtn { font-weight:700; letter-spacing:1px; padding:2px 9px; }
   /* Code is an icon only: no fill and no border, a background only on hover */
   #dashCodeBtn { background:transparent; border-color:transparent; }

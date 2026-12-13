@@ -1,16 +1,38 @@
   /* chat panel: right of the page, beside the diff or the plan, its width dragged and remembered. The chat does not
      shrink, so its max-width also follows its row (100%): the plan list takes room left of the row, and a chat at 70vw
      went past the right edge of the window. The row keeps the divider (6px) and 320px for the page */
-  #chat { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:min(70vw, calc(100% - 326px)); padding:0; overflow:hidden;
+  :is(#chat, .pchat) { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:min(70vw, calc(100% - 326px)); padding:0; overflow:hidden;
           display:flex; flex-direction:column; background:var(--panel); border-left:1px solid var(--line); }
-  #chat[hidden], .csplit[hidden] { display:none; }
+  :is(#chat, .pchat)[hidden], .csplit[hidden] { display:none; }
   /* a project chat fills the middle (body.chatmid, applyView() in page/js/ship/board.js): its head on top, the chat below
      at full width; the inline width of setChatWidth() stays for the plan view */
-  body.chatmid .mainrow { flex-direction:column; }
-  body.chatmid #detail { flex:0 0 auto; max-height:40%; overflow:auto; padding-bottom:14px; }
-  body.chatmid #chat { flex:1 1 0; min-height:0; width:auto !important; max-width:none; margin-top:6px; }
-  body.chatmid #csplit { display:none; }
+  /* :is(#id, .class) as in the base rules: an id outranks classes, so a class-only rule here lost to them */
+  /* the focused pane follows body.chatmid (the open item of the page); a pane without the focus follows its own .chatmid
+     (panes.js mark()). The checklist and the Conductor view clear body.chatmid, so they keep the chat at the right */
+  body.chatmid:not(.boardview) .pane.focus .mainrow, body:not(.boardview) .pane.chatmid:not(.focus) .mainrow { flex-direction:column; }
+  body.chatmid:not(.boardview) .pane.focus :is(#detail, .pdetail), body:not(.boardview) .pane.chatmid:not(.focus) :is(#detail, .pdetail) { flex:0 0 auto; max-height:40%; overflow:auto; padding-bottom:14px; }
+  body.chatmid:not(.boardview) .pane.focus :is(#chat, .pchat), body:not(.boardview) .pane.chatmid:not(.focus) :is(#chat, .pchat) { flex:1 1 0; min-height:0; width:auto !important; max-width:none; margin-top:6px; }
+  body.chatmid:not(.boardview) .pane.focus :is(#csplit, .pcsplit), body:not(.boardview) .pane.chatmid:not(.focus) :is(#csplit, .pcsplit) { display:none; }
+  /* the head of a project chat keeps the column of the messages (max 1000px, [data-c="citems"]), centred over them */
+  body.chatmid:not(.boardview) .pane.focus :is(#detail, .pdetail) > .dhead, body:not(.boardview) .pane.chatmid:not(.focus) :is(#detail, .pdetail) > .dhead { max-width:calc(1000px * var(--fs)); margin-inline:auto; }
   body.chatmid #toasts, body.chatmid #mergedcard { right:16px; }
+  /* side by side, the page and its chat are one card: square inner corners, one line between them (the chat's left
+     border), and the divider is a 0 px line with an 8 px grab area. The stacked layouts below keep two cards */
+  .mainrow > section:is(#detail, .pdetail):has(~ :where(#chat, .pchat):not([hidden])) { border-top-right-radius:0; border-bottom-right-radius:0; border-right:0; }
+  .mainrow > :is(#chat, .pchat) { border-top-left-radius:0; border-bottom-left-radius:0; }
+  .mainrow > .csplit { width:0; overflow:visible; }
+  .mainrow > .csplit::before { content:''; position:absolute; top:0; bottom:0; left:-4px; right:-4px; border-radius:3px; }
+  .mainrow > .csplit:hover, .mainrow > .csplit:focus-visible, body.dragging .mainrow > .csplit.on { background:none; }
+  .mainrow > .csplit:hover::before, .mainrow > .csplit:focus-visible::before, body.dragging .mainrow > .csplit.on::before { background:color-mix(in srgb, var(--accent) 45%, transparent); }
+  body.chatmid:not(.boardview) .pane.focus .mainrow > section:is(#detail, .pdetail), body:not(.boardview) .pane.chatmid:not(.focus) .mainrow > section:is(#detail, .pdetail) { border-radius:8px; border-right:1px solid var(--line); }
+  body.chatmid:not(.boardview) .pane.focus .mainrow > :is(#chat, .pchat), body:not(.boardview) .pane.chatmid:not(.focus) .mainrow > :is(#chat, .pchat) { border-radius:8px; }
+  /* Files changed: the diff is its own card (panel-frame.css), so the chat stays a card with the 6 px gap beside it */
+  .pane.review .mainrow > :is(#chat, .pchat) { border-radius:8px; }
+  .pane.review .mainrow > .csplit { width:6px; }
+  @media (max-width:600px) {
+    body:not(.boardview) .mainrow > section:is(#detail, .pdetail) { border-radius:8px; border-right:1px solid var(--line); }
+    body:not(.boardview) .mainrow > :is(#chat, .pchat) { border-radius:8px; }
+  }
   /* no width or margin here: feature CSS loads after the core CSS, and the gap width is in page/js/shell/panel-frame.css */
   .csplit { cursor:col-resize; flex-shrink:0; position:relative; z-index:4; }
   .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { background:color-mix(in srgb, var(--accent) 45%, transparent); outline:none; }
@@ -21,13 +43,13 @@
   @media (max-width:600px) {
     body:not(.boardview) { --chatw:0px !important; }
     body:not(.boardview) .mainrow { flex-direction:column; }
-    body:not(.boardview) .mainrow > section#detail { flex:1 1 0; min-height:0; }
-    body:not(.boardview) #chat { width:auto !important; min-width:0; max-width:none; flex:0 1 max(55%, min(320px, 100% - 64px)); min-height:0; margin-top:6px; overflow-y:auto; }
-    body:not(.boardview) #csplit { display:none; }
+    body:not(.boardview) .mainrow > section:is(#detail, .pdetail) { flex:1 1 0; min-height:0; }
+    body:not(.boardview) :is(#chat, .pchat) { width:auto !important; min-width:0; max-width:none; flex:0 1 max(55%, min(320px, 100% - 64px)); min-height:0; margin-top:6px; overflow-y:auto; }
+    body:not(.boardview) :is(#csplit, .pcsplit) { display:none; }
     body:not(.boardview) #toasts { bottom:55vh; }
     body:not(.boardview) #toastList { max-height:calc(45vh - 72px); }
   }
-  .chead { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; padding:7px 12px; border-bottom:1px solid var(--line); flex-shrink:0; }
+  .chead { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; padding:7px max(12px, calc((100% - 1000px * var(--fs)) / 2)); border-bottom:1px solid var(--line); flex-shrink:0; }
   .chead .ppill { flex-shrink:0; margin:0; }
   /* the conductor's pill: the shape of a project pill, in the accent color (a group has no project color) */
   .ppgroup { --pc:var(--accent); }
@@ -39,7 +61,7 @@
   .cbase { color:var(--ok); font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; flex-shrink:0; }
   .cbase[hidden] { display:none; }
   /* the status line under the header: is the branch up to date with its base? */
-  .csyncl { display:flex; align-items:center; gap:8px; padding:5px 12px; border-top:1px solid var(--line); flex-shrink:0;
+  .csyncl { display:flex; align-items:center; gap:8px; padding:5px max(12px, calc((100% - 1000px * var(--fs)) / 2)); border-top:1px solid var(--line); flex-shrink:0;
             font-size:calc(12.5px * var(--fs)); }
   .csyncl[hidden] { display:none; }
   .csyncl .ic { font-weight:700; flex-shrink:0; }
@@ -49,7 +71,7 @@
   .csyncl.bad { background:color-mix(in srgb, var(--bad) 12%, transparent); } .csyncl.bad .ic { color:var(--bad); }
   .csyncl.warn { background:color-mix(in srgb, var(--warn) 12%, transparent); } .csyncl.warn .ic { color:var(--warn); }
   .csyncl.live .ic { color:var(--run); }
-  .ctabs { display:flex; gap:2px; padding:4px 8px 0; border-bottom:1px solid var(--line); overflow-x:auto; flex-shrink:0; }
+  .ctabs { display:flex; gap:2px; padding:4px max(8px, calc((100% - 1000px * var(--fs)) / 2)) 0; border-bottom:1px solid var(--line); overflow-x:auto; flex-shrink:0; }
   .ctabs[hidden] { display:none; }
   /* a conductor's earlier session, shown read-only (earlier.js): the bar says which one, the live end and the box to type in hide */
   .cview { display:flex; gap:6px; align-items:center; flex-wrap:wrap; padding:5px 10px; border-bottom:1px solid var(--line); background:var(--hover);
@@ -88,7 +110,7 @@
   [data-c="cmore"], [data-c="citems"], [data-c="clive"] { width:100%; max-width:calc(1000px * var(--fs)); margin-inline:auto; }
   [data-c="clog"] .amsg.agent > * { max-width:calc(760px * var(--fs)); }
   [data-c="clog"] .amsg.agent > pre, [data-c="clog"] .amsg.agent > .cpre, [data-c="clog"] .amsg.agent > table { max-width:none; }
-  #chat { container-type:inline-size; container-name:chat; }
+  :is(#chat, .pchat) { container-type:inline-size; container-name:chat; }
   /* an event message of the dashboard in a conductor chat (isEventMsg): not the owner's colour */
   .amsg.you.event { background:color-mix(in srgb, var(--run) 12%, var(--card)); border-left:3px solid var(--run); }
   .amsg .evtag { display:block; color:var(--run); font-size:calc(10.5px * var(--fs)); font-weight:600; }
@@ -193,7 +215,7 @@
   @keyframes cpulse { 50% { opacity:.2; } }
   @media (prefers-reduced-motion: reduce) { .cwork::after { animation:none; } }
   .askempty { padding:14px 4px; line-height:1.6; }
-  [data-c="cwaits"] { padding:0 12px; flex-shrink:0; max-height:45vh; overflow:auto; }
+  [data-c="cwaits"] { padding:0 max(12px, calc((100% - 1000px * var(--fs)) / 2)); flex-shrink:0; max-height:45vh; overflow:auto; }
   .cwait { border:1px solid var(--warn); border-radius:10px; padding:9px 12px; margin:8px 0 0; display:flex; flex-direction:column; gap:6px; }
   .cask { display:flex; flex-direction:column; gap:5px; padding-top:4px; }
   .cask + .cask { border-top:1px solid var(--line); padding-top:8px; }
@@ -205,7 +227,9 @@
   .cwait code { font:calc(12px * var(--fs)) ui-monospace,monospace; word-break:break-all; }
   .cwait pre { font:calc(11.5px * var(--fs)) ui-monospace,monospace; background:var(--codebg); border-radius:6px; padding:6px 8px; margin:0; max-height:200px; overflow:auto; }
   .cplan { max-height:40vh; overflow:auto; border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
-  .cbox { position:relative; border-top:1px solid var(--line); padding:8px 10px 10px; flex-shrink:0; }
+  /* a wide chat (the middle of the page): the head, the session tabs, the box, the waits and the branch line keep the column of the messages
+     (max 1000px, [data-c="citems"]); the side padding grows, so the top line stays full width */
+  .cbox { position:relative; border-top:1px solid var(--line); padding:8px max(10px, calc((100% - 1000px * var(--fs)) / 2)) 10px; flex-shrink:0; }
   /* the message box: one rounded box with the text on top and the menus and the send button in its bottom row */
   .cinw { position:relative; background:var(--input); border:1px solid var(--line); border-radius:12px; }
   .cinw:focus-within { border-color:var(--dim); }
@@ -254,7 +278,7 @@
   #seldlgbody { margin:0; padding:12px 14px; overflow:auto; white-space:pre-wrap; word-break:break-word;
                 font:calc(12px * var(--fs)) ui-monospace,monospace; background:var(--codebg); }
   .cchip button { border:0; background:none; padding:0 2px; color:var(--dim); cursor:pointer; }
-  .cmenu { position:absolute; left:10px; right:10px; bottom:100%; max-height:300px; overflow:auto; background:var(--panel);
+  .cmenu { position:absolute; left:max(10px, calc((100% - 1000px * var(--fs)) / 2)); right:max(10px, calc((100% - 1000px * var(--fs)) / 2)); bottom:100%; max-height:300px; overflow:auto; background:var(--panel);
            border:1px solid var(--line); border-radius:8px; box-shadow:0 -6px 20px rgba(0,0,0,.25); z-index:5; }
   .cmi { padding:5px 10px; cursor:pointer; font-size:calc(12.5px * var(--fs)); }
   .cmi b { font-family:ui-monospace,monospace; font-weight:600; }

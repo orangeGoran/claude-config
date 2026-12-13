@@ -325,14 +325,19 @@ test('showChecklist: each open starts with no query, also the same group again a
   const els = { grpdlg: el(), detail: el() };
   const calls = [];
   // the owner typed "invoice" in the checklist of group acme, then picked the project acme-api, and now picks acme again
-  initChecklistPanel({ byId: (id) => els[id], state: [{ name: 'acme-api', group: 'acme' }, { name: 'acme-web', group: 'acme' }],
+  const ops = { byId: (id) => els[id], state: [{ name: 'acme-api', group: 'acme' }, { name: 'acme-web', group: 'acme' }],
     projScope: 'acme-api', ckGroups: (s) => [...new Set(s.map((p) => p.group))], ckPick: (g) => g[0],
     closeLog: () => calls.push('closeLog'), applyView() {}, scopeSet: (v) => calls.push('scope ' + v), renderList() {},
-    setPage() {}, renderEmptyDetail: () => calls.push('empty') });
+    setPage() {}, paintMergedCard: (p) => calls.push('merged ' + p), renderEmptyDetail: () => calls.push('empty'),
+    renderDetail: (load) => calls.push('detail ' + load) };
+  initChecklistPanel(ops);
   globalThis.window ??= {};   // no matchMedia: a wide screen
   ckSearch.q = 'invoice'; ckSearch.group = 'acme'; ckSearch.timer = setTimeout(() => assert.fail('the old redraw ran'), 50);
   showChecklist('acme');
   assert.equal(ckSearch.q, '', 'the checklist opens with no query');
-  assert.deepEqual(calls, ['closeLog', 'scope group:acme', 'empty'], 'and opens as before');
+  // the merged card of the plan that was open closes too (it stayed over the checklist on a wide screen)
+  // a wide screen opens the checklist as the tab ck:acme of the focused pane (shell/ck-tab.js): renderDetail draws it
+  assert.deepEqual(calls, ['closeLog', 'scope group:acme', 'merged null', 'detail true'], 'and opens as a tab, with no merged card');
+  assert.equal(ops.selected, 'ck:acme', 'the open item is the checklist tab of the group');
   await new Promise((r) => setTimeout(r, 80));   // the redraw of the old query was stopped
 });

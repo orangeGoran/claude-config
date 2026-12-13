@@ -1,6 +1,6 @@
   /* Board: one column per stage, all projects on one board (renderBoard in ship/board.js) */
   #boardBtn.on { border-color:var(--accent); color:var(--accent); }
-  section#detail[hidden], section#board[hidden] { display:none; }
+  section:is(#detail, .pdetail)[hidden], section#board[hidden] { display:none; }
   section#board { padding:0; display:flex; flex-direction:column; overflow:hidden; }
   .bbar { display:flex; flex-wrap:wrap; gap:10px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line);
           font-size:calc(12px * var(--fs)); }
@@ -34,5 +34,5 @@
   /* board view: the board is the list, so the sidebar goes; an open plan is a panel on the right */
   body.boardview aside, body.boardview #asplit { display:none; }
   body.boardview section#board { flex:1; min-width:0; order:-1; }
-  body.bpanel:not(.review) section#detail { flex:0 0 clamp(380px, 34vw, 680px); border-left:1px solid var(--line); padding:18px 22px 60px; }
+  body.bpanel:not(.review) section:is(#detail, .pdetail) { flex:0 0 clamp(380px, 34vw, 680px); border-left:1px solid var(--line); padding:18px 22px 60px; }
   body.review section#board { display:none; }

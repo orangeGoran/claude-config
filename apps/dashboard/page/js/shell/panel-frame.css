@@ -3,8 +3,8 @@
   body { background:var(--chrome); }
   header.mainhd { border-bottom:0; }
   .wrap { padding:0 6px 6px; }
-  section#detail, section#board { background:var(--bg); }
-  aside, section#detail, section#board, #chat { border:1px solid var(--line); border-radius:8px; }
+  section:is(#detail, .pdetail), section#board { background:var(--bg); }
+  aside, section:is(#detail, .pdetail), section#board, :is(#chat, .pchat) { border:1px solid var(--line); border-radius:8px; }
   aside { overflow:hidden; }
   /* the icon bar and the plan list are one card, like VS Code: the icon bar has the rounded left corners and its own
      color, a line divides it from the plan list, and the plan list has square left corners. With no plan list,
@@ -14,10 +14,10 @@
   body.sidehide .actbar, body.boardview .actbar, body.insightsview .actbar { border-radius:8px; margin-right:6px; }
   .csplit { width:6px; margin:0; }
   .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { border-radius:3px; }
-  body.bpanel:not(.review) section#detail { margin-left:6px; }
+  body.bpanel:not(.review) section:is(#detail, .pdetail) { margin-left:6px; }
   /* Files changed: the bar (.rbar) and the Not pushed yet strip are the toolbar on --chrome, with no line edge to
      edge; only the body (the file tree and the diff, .prfiles) is the rounded card */
-  body.review section#detail { background:none; border:0; border-radius:0; }
-  body.review .rbar { background:var(--chrome); border-bottom:0; }
-  body.review .lstrip { background:none; border-bottom:0; padding:2px 14px 8px; }
-  body.review [data-v="prview"].pvfiles .prfiles { border:1px solid var(--line); border-radius:8px; background:var(--bg); overflow:hidden; }
+  .pane.review section:is(#detail, .pdetail) { background:none; border:0; border-radius:0; }
+  .pane.review .rbar { background:var(--chrome); border-bottom:0; }
+  .pane.review .lstrip { background:none; border-bottom:0; padding:2px 14px 8px; }
+  .pane.review [data-v="prview"].pvfiles .prfiles { border:1px solid var(--line); border-radius:8px; background:var(--bg); overflow:hidden; }

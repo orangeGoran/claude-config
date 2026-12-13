@@ -78,7 +78,8 @@ export function readUrl(atStart) {
   routerState.dashSearch = location.search;
   const q = new URLSearchParams(location.search);
   ctx.projScope = scopeFromUrl(q.get('proj'), ctx.projScope, atStart);
-  ctx.selected = q.get('sel') || null;
+  // at the start, a URL with no plan keeps the open tab of the saved focused pane (shell/panes.js set it); later, no plan
+  ctx.selected = q.get('sel') || (atStart ? ctx.selected || null : null);
   ctx.boardOn = q.get('view') === 'board';
   if (ctx.selected) {
     ctx.prTab[ctx.selected] = q.get('tab') || 'plan';

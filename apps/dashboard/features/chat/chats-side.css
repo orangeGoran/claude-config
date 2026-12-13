@@ -81,3 +81,14 @@
   .cstog[data-unread-toggle] { right:36px; }
   .csreadall { font-size:calc(11.5px * var(--fs)); padding:4px 8px; background:none; border:1px solid var(--line); border-radius:6px; color:var(--dim); cursor:pointer; }
   .csreadall:hover { color:var(--fg); background:var(--hover); }
+  /* a project chat: its head is one compact row (renderProjectChatDetail) and sits on the chat as one card */
+  .pchead { flex-wrap:nowrap; align-items:center; gap:10px; }
+  .pchead .pcback { margin:0; flex-shrink:0; }
+  .pchead .pctitle { flex:1 1 auto; min-width:0; margin:0; font-size:calc(15px * var(--fs)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .pchead .subtitle { flex-shrink:0; white-space:nowrap; margin:0; }
+  .pchead .btns { margin:0 0 0 auto; flex-shrink:0; }
+  body.chatmid:not(.boardview) .pane.focus .mainrow > section:is(#detail, .pdetail), body:not(.boardview) .pane.chatmid:not(.focus) .mainrow > section:is(#detail, .pdetail) {
+    padding:8px 14px; border-bottom:0; border-bottom-left-radius:0; border-bottom-right-radius:0; }
+  body.chatmid:not(.boardview) .pane.focus .mainrow > :is(#chat, .pchat), body:not(.boardview) .pane.chatmid:not(.focus) .mainrow > :is(#chat, .pchat) {
+    margin-top:0; border-top-left-radius:0; border-top-right-radius:0; }
+  @media (max-width:600px) { .pchead { flex-wrap:wrap; } .pchead .subtitle { display:none; } }

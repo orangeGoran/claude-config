@@ -25,6 +25,25 @@ export function alignHeaderSwitch() {
   if (hdl.style.minWidth !== min) hdl.style.minWidth = min;
 }
 
+// the views that hide the side panel: the header row comes back for the menu, the picker and the status
+const HD_ROW = ['sidehide', 'boardview', 'insightsview', 'review'];
+/** One top line: while the side panel shows, the header's left group (⋯, Code, the picker) sits at the top of the side
+ *  panel (#sidehd) and its right group (status, clock, usage, test line) in the side panel's footer (#sidefoot), so the
+ *  tab rows of the panes are the top line of the page. The groups move with their ids and listeners. The header row
+ *  comes back while the side panel is hidden (HD_ROW), on a phone (600 px or less), and in Shipyard, whose title bar is
+ *  the header row (apps/plans-mac/src/main.swift headerScript). */
+export function placeHeader() {
+  const hd = document.querySelector('header.mainhd'), hdl = document.querySelector('.hdl'), hr = document.querySelector('.hright');
+  const top = document.getElementById('sidehd'), foot = document.getElementById('sidefoot'), b = document.body;
+  if (!hd || !hdl || !hr || !top || !foot || !b) return;
+  const inside = !document.documentElement.classList.contains('shipyard') && !HD_ROW.some((c) => b.classList.contains(c))
+    && !(window.matchMedia && window.matchMedia('(max-width:600px)').matches);
+  if (inside !== (hdl.parentElement === top)) {
+    if (inside) { hdl.style.minWidth = ''; top.append(hdl); foot.append(hr); } else hd.append(hdl, hr);
+  }
+  if (b.classList.contains('hdside') !== inside) b.classList.toggle('hdside', inside);
+}
+
 // plan usage in the header: one pill per tool, its logo and the used percent, e.g. "✳ 88%".
 // With two windows: the 5-hour one first, then the weekly one, "✳ 12% · 88%"; the tooltip names them. The logos are the ones the
 // Claude Code and Codex VS Code extensions ship.
@@ -75,6 +94,11 @@ export function initTopMenu(operations) {
   new ResizeObserver(alignHeaderSwitch).observe(document.querySelector('aside'));
   new MutationObserver(alignHeaderSwitch).observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] });
   window.addEventListener('resize', alignHeaderSwitch);
+  // one top line: the header groups follow the side panel (the views set body classes; Shipyard sets a root class)
+  new MutationObserver(placeHeader).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+  new MutationObserver(placeHeader).observe(document.body, { attributes: true, attributeFilter: ['class'] });
+  window.matchMedia?.('(max-width:600px)').addEventListener?.('change', placeHeader);
+  placeHeader();
   alignHeaderSwitch();
   byId('dashCodeBtn').addEventListener('click', () => post('/api/vscode-dash', {}));
   usagePeek();

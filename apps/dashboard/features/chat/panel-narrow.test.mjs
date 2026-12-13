@@ -10,7 +10,7 @@ import { pageCss } from '../../page/styles.mjs';
 const CSS = pageCss();
 const ANCHOR = 'body:not(.boardview) .mainrow { flex-direction:column; }';
 const OPEN = '@media (max-width:600px) {';
-const BASE = '#chat { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:min(70vw, calc(100% - 326px));';
+const BASE = ':is(#chat, .pchat) { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:min(70vw, calc(100% - 326px));';
 
 /** Gives the text of the chat's phone block: from its `@media` opener to its closing brace line. */
 const phoneBlock = () => {
@@ -37,7 +37,7 @@ test('the phone block comes after the base #chat rule', () => {
 });
 
 test('#chat: full width under the plan, 55 % of the height, at least 320 px in a short window', () => {
-  const r = rule(phoneBlock().text, 'body:not(.boardview) #chat');
+  const r = rule(phoneBlock().text, 'body:not(.boardview) :is(#chat, .pchat)');
   assert.match(r, /width:auto !important/, 'beats the inline width of the drag');
   assert.match(r, /min-width:0;/, 'no 320 px floor');
   assert.match(r, /max-width:none;/);
@@ -53,14 +53,14 @@ test('#chat: full width under the plan, 55 % of the height, at least 320 px in a
 });
 
 test('#detail: the plan can shrink above the chat', () => {
-  const r = rule(phoneBlock().text, 'body:not(.boardview) .mainrow > section#detail');
+  const r = rule(phoneBlock().text, 'body:not(.boardview) .mainrow > section:is(#detail, .pdetail)');
   assert.match(r, /flex:1 1 0;/);
   assert.match(r, /min-height:0;/);
 });
 
 test('the divider hides and --chatw is 0px', () => {
   const { text } = phoneBlock();
-  assert.ok(text.includes('body:not(.boardview) #csplit { display:none; }'));
+  assert.ok(text.includes('body:not(.boardview) :is(#csplit, .pcsplit) { display:none; }'));
   assert.ok(text.includes('body:not(.boardview) { --chatw:0px !important; }'));
 });
 

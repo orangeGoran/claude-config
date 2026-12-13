@@ -1,4 +1,5 @@
 import { setIconText } from '../../page/js/icons.js';
+import { setReview } from '../../page/js/shell/view.js';
 let ctx;
 /** Sets the operations used by the worktree view. */
 export function initWorktreeView(operations) { ctx = operations; }
@@ -29,7 +30,7 @@ export function renderWtDetail(p, loadPr0, v = ctx.view) {
     ${mergedLine(p)}
     ${withPr ? '<div data-v="prview" class="pvpr"></div>'
       : '<div class="summary dim">No PR for <code>' + esc(p.branch || p.name) + '</code> yet.</div>'}`;
-  document.body.classList.remove('review');
+  setReview(v, false);
   bindPrTabs(p, v);
   const A = v.$('actions');
   const vs = document.createElement('button');
@@ -53,7 +54,7 @@ export function renderWtDetail(p, loadPr0, v = ctx.view) {
     v.$('sessbox').appendChild(det);
   }
   if (!withPr) return;
-  const prNow = () => ctx.selected === p.key && v.$('prview') && (prTab[p.key] || 'plan') === 'plan';
+  const prNow = () => v.key === p.key && v.$('prview') && (prTab[p.key] || 'plan') === 'plan';
   const prOld = loadPr0 || !prData[p.key] || prData[p.key].from !== JSON.stringify(p.pr);
   if (prData[p.key]) { drawBarAction(p, 'plan', v); drawPr(p, v); }
   else v.$('prview').innerHTML = '<div class="dim">loading PR #' + p.pr.number + '…</div>';

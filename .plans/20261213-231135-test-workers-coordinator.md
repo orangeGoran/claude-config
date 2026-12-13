@@ -3,6 +3,8 @@
 - **Base**: main
 - **Parent**: `.plans/20261213-231135-test-workers-parent.md`
 - **Lane**: full (off: pipeline.fastLane is not set)
+- **Tickets**: orangegoran/claude-config#295
+- **Sprint**: test-workers
 
 ## Goal
 

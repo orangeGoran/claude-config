@@ -377,7 +377,7 @@ test('the page: the side pane (logs, reports) is resizable like the chat, and re
 test('the page: the three page dividers tell their position to screen readers (aria-valuenow)', () => {
   const html = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'page.html'), 'utf8');
   for (const id of ['asplit', 'csplit', 'lsplit']) {
-    const tag = html.match(new RegExp('<div class="csplit" id="' + id + '"[^>]*>'));
+    const tag = html.match(new RegExp('<div class="csplit[^"]*" id="' + id + '"[^>]*>'));
     assert.ok(tag, id + ' is in page.html');
     assert.match(tag[0], /aria-valuemin="0"/, id);
     assert.match(tag[0], /aria-valuemax="100"/, id);
@@ -471,6 +471,8 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: (n) => res({ ok: true, status: 200,
       text: async () => JSON.stringify({ group: decodeURIComponent(url.split('group=')[1]), n }) }),
       fail: () => res({ ok: false, status: 502, text: async () => JSON.stringify({ error: 'boom' }) }) }));
+    // the checklist tab key test of page/js/shell/ck-tab.js (a ck:<group> tab key is no plan key)
+    const isCkKey = (key) => typeof key === 'string' && key.startsWith('ck:');
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
     return { renderChecklist, calls, els, synced, ckSearch, clickables, views, sprints, opened, peeks, document,
