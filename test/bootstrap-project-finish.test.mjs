@@ -22,7 +22,10 @@ test('the finish skill renders with the decision-sheet module, with its parts, m
       'Decided in the plan', 'finish part <n>: done', 'comment posting:', 'comment posted:', 'failed (recovery:', 'finish part 1: edit',
       'finish part 1: committed', 'fix the deferred review findings', 'PR body not written', 'finish part 1: fixed <id>', 'older-<file>:<line>',
       'finish part 3: merged', 'board added: D<n>', '(item: <sheet item text>)', 'no policy action', '| open', 'except Part 2', '--json state',
-      'copy the links line (the last line of `## Summary`) and `### Done when` from the live body', 'A live body with an old `## Screens` section: drop it', '<short merge hash>', '<n>A or <n>B', 'they ask you to commit and push']) {
+      'copy the links line (the last line of `## Summary`) and `### Done when` from the live body', 'A live body with an old `## Screens` section: drop it', '<short merge hash>', '<n>A or <n>B', 'they ask you to commit and push',
+      '--parent <n>', 'sub-issue posting:', 'sub-issue posted:', 'sub-issue not posted:', 'kind=for-information', 'then close this issue', 'sub-issue not linked',
+      'unknown flag: --parent', 'Unknown JSON field', 'create result unknown', '<slug>-po-q<n>-comment.md', 'For information: no answer needed.',
+      'Reply with <n>A or <n>B (for example <n>A). A QA ticket is the way to ask for B.']) {
       assert.ok(text.includes(want), want);
     }
     const part1 = text.slice(text.indexOf("## Part 1"), text.indexOf("## Part 2"));
@@ -72,6 +75,8 @@ test('tickets off: no PO comment file, the question goes into the PR body, and t
     const text = skillOf(repo, 'skill-6-finish');
     assert.ok(!text.includes('<slug>-po-q<n>.md'));
     assert.ok(text.includes('in the PR body (no ticket)'));
+    // no sub-issue post and no for-information line without tickets
+    for (const bad of ['--parent', 'kind=for-information']) assert.ok(!text.includes(bad), bad);
     const pr = path.join(dir, 'out-pr.json');
     const r = pipelineBash(repo, ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'lean_start', 'write_run_settings'],
       `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${pr}" pr`, { DASH_LOCAL_REPOS: '' });
@@ -217,6 +222,11 @@ test('AGENTS.md, the sheet, the plan step and the checklist name the finish step
     const sheet = skillOf(repo, 'decision-sheet');
     assert.ok(sheet.includes('## Finish'));
     assert.ok(sheet.includes('✅ Finish:'));
+    // the PO questions are sub-issues of the ticket (plan 4b): the sheet and the policy name them
+    for (const want of ['<n> PO questions', 'action: done (no ticket; the release rule is under ## After merge)', 'action: open (sub-issue of #<n>)']) assert.ok(sheet.includes(want), want);
+    const pol = readF(repo, '.claude/decision-policy.md');
+    for (const want of ['as a sub-issue of the plan\'s ticket, with the PO as assignee', 'ask the PO in a sub-issue of the plan\'s ticket',
+      'State the rule in the PR, and post one for-information line on the plan\'s ticket; do not ask']) assert.ok(pol.includes(want), want);
     assert.ok(skillOf(repo, 'skill-1-plan').includes('policy.backend.labels'));
     const row = readFileSync(path.join(SKILL, 'references/checklist.md'), 'utf8').split('\n').find((l) => l.includes('.claude/skills/decision-sheet'));
     assert.ok(row.includes('.claude/skills/skill-6-finish'));

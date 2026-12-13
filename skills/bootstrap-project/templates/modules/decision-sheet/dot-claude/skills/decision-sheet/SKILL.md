@@ -92,6 +92,7 @@ Collect the items from the facts: each change of behavior for existing users, ea
 - One item per question title: a title that two Timeline lines name (for example after a resume) gives one item.
 - A plan line that ends with `Decided by the owner.` (written by a follow-up turn, `.claude/skills/skill-5-ship/follow-ups.md`) replaces the item of the same title (a Decided by policy item, or a Needs you item from a `needs you:` line or `## Questions`): it is a `Decided in the plan` note.
 - A `product choice` with no ticket on the plan's `- **Tickets**:` line, or with no PO: the sheet item is the record; it ends with `action: done (no ticket or no PO; this sheet is the record)`.
+- A `release coupling` with no ticket on the plan's `- **Tickets**:` line: the sheet item ends with `action: done (no ticket; the release rule is under ## After merge)`.
 
 **More than 5 Needs you items → the PR is too big for a two-minute read.** Keep all of them (to hide one is worse), and set the status to 🔴 with "split suggested". Decided by policy items do not count.
 
@@ -171,7 +172,7 @@ Your path to merge:
 ## Decided by policy
 - [x] 2. Decided in the plan: <choice>.
 - [x] 3. Deferred finding F3 (src/…:40): <gist>. Rule: fix it in one more round. action: open (fix in one more round)
-- [x] 4. Product choice: <what>. Rule: ship A, ask the PO on the ticket. action: open (comment on #<n>)
+- [x] 4. Product choice: <what>. Rule: ship A, ask the PO in a sub-issue of the ticket. action: open (sub-issue of #<n>)
 
 Untick a line that you do not agree with, and say why in the plan chat (💬).
 
@@ -181,7 +182,7 @@ Untick a line that you do not agree with, and say why in the plan chat (💬).
 ✅ Test review: <the first two lines of its `## Summary for the PR`>
 ℹ️ Contract changes: <one short item per change, or "none">
 ℹ️ Defects in other repos: <n> (the PR body lists their tickets), or "none"
-✅ Finish: <n> deferred findings fixed, <n> PO comments, <n> issues, base <merged n commits | up to date> (or `⏭ Finish: not run yet`)
+✅ Finish: <n> deferred findings fixed, <n> PO questions, <n> issues, base <merged n commits | up to date> (or `⏭ Finish: not run yet`)
 @@IF HAS_BROWSER_TEST@@
 @@IF HAS_TICKETS@@
 ✅ Browser test: <k> of <n> tickets have before/after pictures; report page <link>

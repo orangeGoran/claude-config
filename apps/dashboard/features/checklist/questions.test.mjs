@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   parseMarker, parseQuestion, answerTokens, ticketQuestions, ticketsToRead, planQuestions, answerEvents, pickStale,
-  sortQuestions, questionSettings, checkLogins, tickPicks, QUESTION_KINDS, GITHUB_LOGIN_RE, TRUSTED_MAX,
+  sortQuestions, subIssueQuestions, mergeQuestions, questionSettings, checkLogins, tickPicks, QUESTION_KINDS, GITHUB_LOGIN_RE, TRUSTED_MAX,
 } from './questions.mjs';
 
 const SLUG = '20261201-090000-invoice-filter';
@@ -83,6 +83,7 @@ test('ticketQuestions: an answer by a member', () => {
     id: ID, plan: SLUG, kind: 'check-after-push', n: 1, text: 'Default sort of the new list.', options: ['A', 'B'], shipped: 'A',
     ticket: T.key, ticketUrl: T.url, url: q.url, askedAt: q.createdAt, state: 'answered',
     answer: { choice: 'B', by: 'ana-po', at: a.createdAt, url: a.url }, note: null,
+    via: 'comment', issue: null, closed: null,
   });
   for (const assoc of ['OWNER', 'COLLABORATOR'])
     assert.equal(ticketQuestions([q, row('1A', 'ana-po', assoc)], T)[0].state, 'answered');
@@ -199,6 +200,98 @@ test('ticketQuestions: a long body is not cut', () => {
   const items = ticketQuestions([row('x'.repeat(5000) + '\n' + qBody())], T);
   assert.equal(items.length, 1);
   assert.equal(items[0].id, ID);
+});
+
+// a sub-issue of T as the gh-lists.mjs reader gives it: the body as a comment row, the comments as replies
+const SUB_URL = (n) => 'https://github.com/example/acme-web/issues/' + n;
+const sub = (n, body, { state = 'open', replies = [], user = 'bea-dev', association = 'MEMBER' } = {}) => ({
+  key: 'example/acme-web#' + n, url: SUB_URL(n), state,
+  row: { id: 'sub-' + n, body, user, association, createdAt: '2026-12-01T09:00:00Z', url: SUB_URL(n) },
+  replies,
+});
+const subRow = (n, body, user = 'ana-po', association = 'MEMBER') => row(body, user, association, { url: SUB_URL(n) + '#issuecomment-' + (++seq) });
+
+test('subIssueQuestions: an open sub-issue, its answer, and a close', () => {
+  let [it] = subIssueQuestions([sub(40, qBody())], T);
+  assert.equal(it.state, 'open');
+  assert.equal(it.via, 'sub-issue');
+  assert.equal(it.issue, 'example/acme-web#40');
+  assert.equal(it.url, SUB_URL(40));
+  assert.equal(it.closed, false);
+  assert.equal(it.ticket, T.key);
+  const a = subRow(40, '1B, by amount');
+  [it] = subIssueQuestions([sub(40, qBody(), { replies: [a] })], T);
+  assert.equal(it.state, 'answered');
+  assert.equal(it.answer.choice, 'B');
+  assert.equal(it.answer.url, a.url);
+  [it] = subIssueQuestions([sub(40, qBody(), { state: 'closed', replies: [a] })], T);
+  assert.equal(it.state, 'answered');
+  assert.equal(it.closed, true);
+  [it] = subIssueQuestions([sub(40, qBody(), { state: 'closed' })], T);
+  assert.equal(it.state, 'unclear');
+  assert.equal(it.note, 'closed with no answer; reply 1A or 1B on the sub-issue');
+  [it] = subIssueQuestions([sub(40, qBody(SLUG + '-q2'), { state: 'closed' })], T);
+  assert.equal(it.note, 'closed with no answer; reply 2A or 2B on the sub-issue');
+  // the note names the options of the question, also a third one
+  [it] = subIssueQuestions([sub(40, qBody().replace('**B:** by amount', '**B:** by amount\n**C:** by name'), { state: 'closed' })], T);
+  assert.equal(it.note, 'closed with no answer; reply 1A or 1B or 1C on the sub-issue');
+});
+
+test('subIssueQuestions: the answer rules of ticketQuestions (D7)', () => {
+  const one = (replies, opts = {}, trusted = []) => subIssueQuestions([sub(40, qBody(), { replies, ...opts })], T, trusted)[0];
+  assert.equal(one([subRow(40, 'B')]).state, 'open');
+  assert.equal(one([subRow(40, '1A'), subRow(40, '1B')]).answer.choice, 'B');
+  let it = one([subRow(40, '1A, 1B')]);
+  assert.equal(it.state, 'unclear');
+  assert.match(it.note, /the answer names both/);
+  it = one([subRow(40, '1A, 1B')], { state: 'closed' });
+  assert.equal(it.state, 'unclear');
+  assert.match(it.note, /the answer names both/);
+  assert.equal(one([subRow(40, '1B', 'ana-po', 'NONE')], {}, ['ana-po']).state, 'answered');
+  assert.equal(one([subRow(40, '1B', 'eve-guest', 'NONE')], {}, ['ana-po']).state, 'open');
+  // a pasted marker with the same number does not make a second question
+  const other = '20261201-080000-other-plan';
+  it = one([subRow(40, qBody(other + '-q1', other), 'bea-dev'), subRow(40, '1B')]);
+  assert.equal(it.state, 'answered');
+  assert.equal(it.answer.choice, 'B');
+});
+
+test('subIssueQuestions: only a member body with a marker gives the question (D7, D11)', () => {
+  assert.deepEqual(subIssueQuestions([sub(40, 'no marker')], T), []);
+  assert.deepEqual(subIssueQuestions([sub(40, qBody(), { association: 'CONTRIBUTOR' })], T), []);
+  // a marker in a reply never makes the question
+  assert.deepEqual(subIssueQuestions([sub(40, qBody(), { association: 'CONTRIBUTOR', replies: [subRow(40, qBody(), 'bea-dev')] })], T), []);
+  assert.deepEqual(subIssueQuestions([sub(40, 'no marker', { replies: [subRow(40, qBody(), 'bea-dev')] })], T), []);
+  // two sub-issues of one plan, q1 and q2: each reads only its own replies
+  const items = subIssueQuestions([
+    sub(40, qBody(ID), { replies: [subRow(40, '1B')] }),
+    sub(41, qBody(SLUG + '-q2'), { replies: [subRow(41, '2A')] }),
+  ], T);
+  assert.deepEqual(items.map((q) => [q.id, q.state, q.answer.choice]), [[ID, 'answered', 'B'], [SLUG + '-q2', 'answered', 'A']]);
+  // the same marker id in two sub-issues: the first one wins
+  const dup = subIssueQuestions([sub(40, qBody()), sub(41, qBody(), { replies: [subRow(41, '1B')] })], T);
+  assert.equal(dup.length, 1);
+  assert.equal(dup[0].issue, 'example/acme-web#40');
+  assert.equal(dup[0].state, 'open');
+});
+
+test('subIssueQuestions: a for-information body as the finish step writes it', () => {
+  const body = '**What:** Needs example/acme-api PR #12 first.\nFor information: no answer needed.\n' + marker(SLUG + '-q2', SLUG, 'for-information');
+  const [it] = subIssueQuestions([sub(42, body)], T);
+  assert.equal(it.state, 'info');
+  assert.equal(it.text, 'Needs example/acme-api PR #12 first.');
+  const [c] = ticketQuestions([row(body)], T);
+  assert.equal(c.state, 'info');
+  assert.equal(c.text, 'Needs example/acme-api PR #12 first.');
+});
+
+test('mergeQuestions: a sub-issue item wins over a comment item with the same id', () => {
+  const fromSubs = subIssueQuestions([sub(40, qBody())], T);
+  const fromComments = ticketQuestions([row(qBody()), row(qBody(SLUG + '-q2'))], T);
+  const m = mergeQuestions(fromSubs, fromComments);
+  assert.deepEqual(m.map((q) => [q.id, q.via]), [[ID, 'sub-issue'], [SLUG + '-q2', 'comment']]);
+  assert.deepEqual(mergeQuestions([], fromComments).map((q) => q.id), [ID, SLUG + '-q2']);
+  assert.deepEqual(mergeQuestions(null, null), []);
 });
 
 test('ticketsToRead: active plans, archived plans with an open or a recent PR, one entry per ticket', () => {
