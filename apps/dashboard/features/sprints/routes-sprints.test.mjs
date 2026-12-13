@@ -106,11 +106,11 @@ test('features/sprints/routes.mjs imports only Node built-ins and repo files (AG
   assert.deepEqual(from.filter((f) => !f.startsWith('node:') && !f.startsWith('.')), []);
 });
 
-test('routes: the ten /api/sprint rows, with no duplicate', () => {
+test('routes: the eleven /api/sprint rows, with no duplicate', () => {
   const ctx = fakeCtx();
   const { routes } = sprintsRoutes(ctx);
   assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), [
-    'GET /api/sprint', 'POST /api/sprint', 'POST /api/sprint/status', 'POST /api/sprint/deadline', 'POST /api/sprint/ticket',
+    'GET /api/sprint', 'POST /api/sprint', 'POST /api/sprint/status', 'POST /api/sprint/deadline', 'POST /api/sprint/engines', 'POST /api/sprint/ticket',
     'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/done', 'POST /api/sprint/open', 'POST /api/sprint/branch',
   ]);
   assert.deepEqual(routeProblems(routes), []);

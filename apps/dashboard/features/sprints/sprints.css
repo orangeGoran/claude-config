@@ -28,6 +28,10 @@
   .ck-sp-foot > details > summary { cursor:pointer; }
   .ck-sp-foot details ul { margin:6px 0 0; padding-left:18px; }
   .ck-sp-dl { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); text-align:right; }
+  /* the engine row of a live sprint: one line under the footer, wraps on a narrow screen */
+  .ck-sp-eng { flex:1 1 100%; display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; font-size:calc(12px * var(--fs)); }
+  .ck-sp-eng-i { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; }
+  .ck-sp-eng select { min-height:24px; }
   .ck-sp-held, .ck-sp-more { margin:12px 0 0; }
   .ck-sp-held > summary, .ck-sp-more > summary { cursor:pointer; color:var(--dim); }
   .ck-sp-held ul { margin:4px 0 0; padding-left:18px; }

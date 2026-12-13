@@ -182,6 +182,62 @@ test('sprints: sprint-branch says exists when another client makes the branch du
   } finally { race.unhook('pre-push'); unregister(['sbr', 'sbo']); }
 });
 
+// ---------- engines per sprint: the Engines line of a live sprint over engines.json (docs/plans-dashboard.md, "Engine per pipeline step") ----------
+
+test('sprints: a plan of a sprint with an Engines line gets that engine env at launch and resume; dash sprint-engines and propose-sprint --engines', async () => {
+  const ENGINE_SCRIPT = PIPE_SCRIPT + `printf '%s\\n' "$*|$AUTO_PIPELINE_ENGINE_IMPLEMENT|$AUTO_PIPELINE_ENGINE_TEST|$AUTO_PIPELINE_ENGINE_CODE_REVIEW|$AUTO_PIPELINE_ENGINE_TEST_REVIEW|$AUTO_PIPELINE_ENGINE_NOTE" >> "$(dirname "$0")/engine.log"\n`;
+  const root = makeRepo('engsp', { plans: {
+    spplan: sprintPlanText([], ['- **Sprint**: lang', '- **Tickets**: #41']),
+    plainplan: sprintPlanText([], []),
+  }, script: ENGINE_SCRIPT });
+  const engineLog = () => { const f = path.join(root, '.claude', 'scripts', 'engine.log'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').slice(0, -1) : []; };
+  // the log line of one launcher call that names `slug` (the slugs are in each line: two calls can write in any order)
+  const lineOf = (slug, from = 0) => engineLog().slice(from).find((l) => l.split('|')[0].split(' ').includes(slug + '.md') || l.split('|')[0].split(' ').includes(slug));
+  const sprintFile = path.join(home, '.claude', 'pipeline-dashboard', 'groups', 'enggrp', 'sprints', 'lang.md');
+  // everything else runs: the plan with no sprint is not held by the active sprint
+  writeSprint('enggrp', 'lang', { ee: 'runs' });
+  writeFileSync(sprintFile, readFileSync(sprintFile, 'utf8').replace('- **Everything else**: runs\n', '- **Everything else**: runs\n- **Engines**: test codex, test-review codex\n'));
+  try {
+    register([{ name: 'engsp', root, group: 'enggrp' }]);
+    await post('/api/launch', { project: 'engsp', items: [{ slug: 'spplan', mode: 'pr' }, { slug: 'plainplan', mode: 'pr' }] });
+    await settle(() => !!(lineOf('spplan') && lineOf('plainplan')), 'the two launch lines');
+    assert.ok(lineOf('spplan').endsWith('|claude|codex|claude|codex|sprint lang'), lineOf('spplan'));
+    assert.ok(lineOf('plainplan').endsWith('|claude|claude|claude|claude|'), lineOf('plainplan'));
+    // a resume reads the plan (no worktree here: the main copy) and gets the sprint env too
+    let from = engineLog().length;
+    await post('/api/resume', { project: 'engsp', slug: 'spplan' });
+    await until(() => !!lineOf('spplan', from), 'the resume line');
+    assert.ok(lineOf('spplan', from).startsWith('--resume spplan '), lineOf('spplan', from));
+    assert.ok(lineOf('spplan', from).endsWith('|claude|codex|claude|codex|sprint lang'), lineOf('spplan', from));
+    // dash sprint-engines gives test back to the ⚙ setting; the next launch reads the file again
+    const d = dashRun('sprint-engines', 'enggrp', 'lang', 'test global');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.stdout.trim(), 'sprint lang: engines test-review codex');
+    assert.ok(readFileSync(sprintFile, 'utf8').includes('- **Engines**: test-review codex\n'));
+    // the conductor reads the engines from the dash sprint line and the dash ledger sprint line
+    const sp = dashRun('sprint', 'enggrp', 'lang');
+    assert.equal(sp.code, 0, sp.stderr);
+    assert.ok(sp.stdout.split('\n')[0].endsWith(', engines test-review codex'), sp.stdout);
+    const lg = dashRun('ledger', 'enggrp');
+    assert.equal(lg.code, 0, lg.stderr);
+    assert.ok(lg.stdout.split('\n').some((l) => l.startsWith('sprint lang: ') && l.includes(', engines test-review codex, ')), lg.stdout);
+    from = engineLog().length;
+    await post('/api/launch', { project: 'engsp', items: [{ slug: 'spplan', mode: 'pr' }] });
+    await settle(() => !!lineOf('spplan', from), 'the launch line after sprint-engines');
+    assert.ok(lineOf('spplan', from).endsWith('|claude|claude|claude|codex|sprint lang'), lineOf('spplan', from));
+    // a bad value prints the usage and exits 2; propose-sprint --engines writes the line, a bad item exits 2
+    assert.equal(dashRun('sprint-engines', 'enggrp', 'lang', 'test gpt').code, 2);
+    const p = dashRun('propose-sprint', 'enggrp', 'later', '--goal', 'Demo', '--deadline', tomorrow18(), '--ticket', '#50 Later', '--engines', 'implement codex');
+    assert.equal(p.code, 0, p.stderr);
+    assert.ok(readFileSync(path.join(path.dirname(sprintFile), 'later.md'), 'utf8').includes('\n- **Engines**: implement codex\n'));
+    assert.equal(dashRun('propose-sprint', 'enggrp', 'later2', '--goal', 'Demo', '--deadline', tomorrow18(), '--ticket', '#51 Later', '--engines', 'implement gpt').code, 2);
+    assert.equal(existsSync(path.join(path.dirname(sprintFile), 'later2.md')), false);
+  } finally {
+    unregister(['engsp']);
+    rmSync(path.dirname(path.dirname(sprintFile)), { recursive: true, force: true });
+  }
+});
+
 test('sprints: sprint-branch refuses a short sprint and a proposed long sprint with no git work', async () => {
   const a = pushRepo('sbs', 'sbz', {});
   try {

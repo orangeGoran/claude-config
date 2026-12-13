@@ -56,7 +56,8 @@ export function launchRoutes(ctx) {
   // a worktree and runs pnpm install for each plan in turn before the run appears, so this
   // is what the list shows in between. In memory only: a restart forgets it, which is fine.
   const launches = new Map();
-  const runLauncher = (proj, args, slugs) => {
+  // `env`: the engine env of these plans (ctx.enginesEnv(proj, planText)), read at each start and resume
+  const runLauncher = (proj, args, slugs, env) => {
     const logFile = path.join(proj.autoRunsDir, '_dashboard.log');
     const fd = dashLog(proj);
     const from = statSync(logFile).size;
@@ -64,10 +65,10 @@ export function launchRoutes(ctx) {
     for (const s of slugs) ctx.chatEnd(proj, s);
     for (const k of keys) { launches.set(k, { state: 'starting', at: Date.now() }); }
     // the other repos of the project's group, for the run's tickets (docs/plans-dashboard.md, "Groups and the checklist"),
-    // and their roots, for the run's read-only git -C rules; the engine of each review step, read again at each start and resume
-    // (docs/plans-dashboard.md, "Engine per pipeline step")
+    // and their roots, for the run's read-only git -C rules; the engine of each pipeline step (the plan's sprint first, then
+    // engines.json), read again at each start and resume (docs/plans-dashboard.md, "Engine per pipeline step")
     const child = spawn('bash', [proj.launcherScript, ...args], {
-      cwd: proj.root, env: { ...ctx.ENV, DASH_RELATED_REPOS: ctx.relatedEnv(proj), DASH_LOCAL_REPOS: localRepos(proj, ctx.allProjects()).join('\n'), ...ctx.enginesEnv() }, detached: true, stdio: ['ignore', fd, fd],
+      cwd: proj.root, env: { ...ctx.ENV, DASH_RELATED_REPOS: ctx.relatedEnv(proj), DASH_LOCAL_REPOS: localRepos(proj, ctx.allProjects()).join('\n'), ...env }, detached: true, stdio: ['ignore', fd, fd],
     });
     closeSync(fd); // the child holds its own copy
     child.on('exit', (code) => {
@@ -96,23 +97,39 @@ export function launchRoutes(ctx) {
   };
   /**
    * Starts the pipeline runs of `items` (`[{ slug, mode }]`). A fast plan (lane line `fast`, no `lane: "full"` pick in
-   * plan-meta.json, a launcher with `--fast`) gets `--fast` after the mode flag; one launcher call per mode and lane.
-   * The pick is read now, so a plan in the launch line uses the pick of the moment it starts.
+   * plan-meta.json, a launcher with `--fast`) gets `--fast` after the mode flag. Each plan gets the engine env of its
+   * sprint (ctx.enginesEnv(proj, planText)); one launcher call per mode, lane and engine env, so plans of different
+   * sprints never share an env. The pick and the sprint file are read now, so a plan in the launch line uses them as
+   * they are at the moment it starts.
+   * Example: a.md of sprint s1 (Engines `test codex`) and b.md with no sprint, same mode → two launcher calls.
    */
   const launchPipeline = (proj, items) => {
     const supports = fastLaunchOf(proj.launcherScript);
     const meta = supports ? ctx.loadMeta(proj) : {};
-    const groups = new Map(); // "<flag>|<fast or ''>" -> { flag, fast, slugs }
+    const groups = new Map(); // "<flag>|<fast or ''>|<env JSON>" -> { flag, fast, env, slugs }
     for (const it of items) {
       const flag = modeFlag(proj, it.mode);
       let planText = '';
-      if (supports) try { planText = readFileSync(path.join(proj.plansDir, it.slug + '.md'), 'utf8'); } catch {}
+      try { planText = readFileSync(path.join(proj.plansDir, it.slug + '.md'), 'utf8'); } catch {}
       const fast = fastLaunchArg({ supports, planText, pick: meta[it.slug]?.lane });
-      const k = flag + '|' + (fast || '');
-      (groups.get(k) || groups.set(k, { flag, fast, slugs: [] }).get(k)).slugs.push(it.slug);
+      const env = ctx.enginesEnv(proj, planText);
+      // engineEnv() writes its keys always in the same order, so the same env gives the same key
+      const k = flag + '|' + (fast || '') + '|' + JSON.stringify(env);
+      (groups.get(k) || groups.set(k, { flag, fast, env, slugs: [] }).get(k)).slugs.push(it.slug);
     }
     for (const g of groups.values())
-      runLauncher(proj, [g.flag, ...(g.fast ? [g.fast] : []), ...g.slugs.map((s) => s + '.md')], g.slugs);
+      runLauncher(proj, [g.flag, ...(g.fast ? [g.fast] : []), ...g.slugs.map((s) => s + '.md')], g.slugs, g.env);
+  };
+  // The plan text of a resumed run: the worktree copy first (the resume continues that worktree, so its plan names the
+  // run's sprint; the run moves its plan to done/ before the commit), then the main copy (a merged plan whose worktree
+  // is gone). None → '' (the global engines).
+  const resumePlanText = (proj, slug) => {
+    const wt = path.join(ctx.worktreeOf(proj, slug), '.plans');
+    for (const f of [path.join(wt, slug + '.md'), path.join(wt, 'done', slug + '.md'),
+      path.join(proj.plansDir, slug + '.md'), path.join(proj.plansDir, 'done', slug + '.md')]) {
+      try { return readFileSync(f, 'utf8'); } catch {}
+    }
+    return '';
   };
   // The plan view preselects the mode the run was launched with (the report's `**Mode**:`
   // line), so `picked` is that mode unless the user changed it. Without a pick, the line.
@@ -655,7 +672,7 @@ export function launchRoutes(ctx) {
       if (ctx.prUpdateHeld(proj, b.slug)) return ctx.json(res, 409, ctx.PR_UPDATE_BUSY);
       // a resume starts at once (not in line) but counts as a start: the next start from the line waits the gap (D3)
       noteStart();
-      runLauncher(proj, ['--resume', b.slug, resumeFlag(proj, b.slug, b.mode)], [b.slug]);
+      runLauncher(proj, ['--resume', b.slug, resumeFlag(proj, b.slug, b.mode)], [b.slug], ctx.enginesEnv(proj, resumePlanText(proj, b.slug)));
       return ctx.json(res, 200, { ok: true });
     }) },
     { method: 'POST', path: '/api/cleanup', handler: ctx.planPost(async ({ res, b, proj }) => {

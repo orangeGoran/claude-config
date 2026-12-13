@@ -12,8 +12,10 @@ export const ENGINES_NEEDS = ['json', 'loadJson', 'writeJsonFile', 'redact', 'CE
  * Gives `{ routes, load, env }`:
  * - `routes`: the rows `GET /api/engines` and `POST /api/engines` for `ROUTES`.
  * - `load()`: the saved engines of `<CENTRAL>/engines.json`; a missing or bad file gives `claude` for each step.
- * - `env()`: the launcher env values `AUTO_PIPELINE_ENGINE_*` of the saved engines and the Codex usage now. It never
- *   throws on the usage read: a failed read counts as no reading.
+ * - `env(sprint)`: the launcher env values `AUTO_PIPELINE_ENGINE_*` of the saved engines and the Codex usage now; the steps
+ *   of `sprint` (`{ name, engines }` or null) replace the saved ones (engineEnv()). It never throws on the usage read: a
+ *   failed read counts as no reading. Example: `env({ name: 'lang-demo', engines: { test: 'codex' } })` → test `codex`,
+ *   note `sprint lang-demo`.
  */
 export function enginesRoutes(ctx) {
   const ENGINES_FILE = path.join(ctx.CENTRAL, 'engines.json');
@@ -27,7 +29,7 @@ export function enginesRoutes(ctx) {
       return { windows: [] };
     }
   };
-  const env = () => engineEnv(load(), codexNow());
+  const env = (sprint = null) => engineEnv(load(), codexNow(), Date.now(), sprint);
   // a plain object whose keys are steps and whose values are engine values
   const goodEngines = (e) => !!e && typeof e === 'object' && !Array.isArray(e)
     && Object.entries(e).every(([k, v]) => ENGINE_STEPS.includes(k) && ENGINE_VALUES.includes(v));

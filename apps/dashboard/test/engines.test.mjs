@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cleanEngines, codexNear, engineEnv, ENGINE_STEPS, ENGINE_VALUES, ENGINE_ENV, ENGINE_VALUE_LABELS, CODEX_NEAR_PCT } from '../engines.mjs';
+import { cleanEngines, codexNear, engineEnv, engineChoices, ENGINE_STEPS, ENGINE_VALUES, ENGINE_ENV, ENGINE_LABELS, ENGINE_VALUE_LABELS, CODEX_NEAR_PCT } from '../engines.mjs';
 
 const NOW = Date.parse('2026-12-10T09:00:00Z');
 const HOUR = 60 * 60 * 1000;
@@ -100,4 +100,59 @@ test('engineEnv: all claude at 93 % gives no note (no step changed)', () => {
 
 test('engineEnv: no saved engines and no usage give claude for each step', () => {
   assert.deepEqual(engineEnv(null, undefined, NOW), { ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_NOTE: '' });
+});
+
+const LANG = (engines) => ({ name: 'lang-demo', engines });
+
+test('engineEnv sprint: the sprint steps replace the global ones, with the note sprint <name>', () => {
+  assert.deepEqual(engineEnv(ALL_CLAUDE, undefined, NOW, LANG({ test: 'codex', 'test-review': 'codex' })), {
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_TEST: 'codex', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_NOTE: 'sprint lang-demo',
+  });
+});
+
+test('engineEnv sprint: the sprint wins over the global value, and a step it does not name keeps the global value', () => {
+  assert.deepEqual(engineEnv({ implement: 'codex', 'code-review': 'codex' }, undefined, NOW, LANG({ implement: 'claude' })), {
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_NOTE: 'sprint lang-demo',
+  });
+});
+
+test('engineEnv sprint: an empty sprint, null, or a sprint with no name gives the global env and no note', () => {
+  const global = engineEnv({ test: 'codex' }, undefined, NOW);
+  for (const s of [LANG({}), null, undefined, { engines: { test: 'claude' } }, { name: '', engines: { test: 'claude' } }, LANG(null), LANG(['codex'])]) {
+    assert.deepEqual(engineEnv({ test: 'codex' }, undefined, NOW, s), global, JSON.stringify(s));
+  }
+  assert.equal(global.AUTO_PIPELINE_ENGINE_NOTE, '');
+});
+
+test('engineEnv sprint: Codex at 93 % sets the sprint codex steps back to claude, and the note names both', () => {
+  assert.deepEqual(engineEnv(ALL_CLAUDE, { windows: [win('seven_day', 93)] }, NOW, LANG({ test: 'codex', 'test-review': 'codex' })), {
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_NOTE: 'sprint lang-demo; codex near its limit: seven_day 93%',
+  });
+});
+
+test('engineEnv sprint: an unknown value and an unknown step are dropped; only those give no note', () => {
+  assert.deepEqual(engineEnv(ALL_CLAUDE, undefined, NOW, LANG({ test: 'gpt', deploy: 'codex' })), { ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_NOTE: '' });
+  assert.deepEqual(engineEnv(ALL_CLAUDE, undefined, NOW, LANG({ test: 'gpt', implement: 'codex' })), {
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_ENGINE_NOTE: 'sprint lang-demo',
+  });
+});
+
+test('engineEnv: the keys come in ENGINE_STEPS order, then the note, with or without a sprint', () => {
+  const keys = [...ENGINE_STEPS.map((s) => ENGINE_ENV[s]), 'AUTO_PIPELINE_ENGINE_NOTE'];
+  assert.deepEqual(Object.keys(engineEnv(null, undefined, NOW)), keys);
+  assert.deepEqual(Object.keys(engineEnv(null, undefined, NOW, LANG({ 'test-review': 'codex', implement: 'codex' }))), keys);
+});
+
+test('engineChoices: four items in ENGINE_STEPS order with global, claude and codex options and their labels', () => {
+  const c = engineChoices();
+  assert.deepEqual(c.map((i) => i.step), ENGINE_STEPS);
+  for (const item of c) {
+    assert.equal(item.label, ENGINE_LABELS[item.step]);
+    assert.deepEqual(item.options, [
+      { value: 'global', label: 'global' },
+      { value: 'claude', label: ENGINE_VALUE_LABELS[item.step].claude },
+      { value: 'codex', label: ENGINE_VALUE_LABELS[item.step].codex },
+    ]);
+  }
+  assert.equal(c[2].options[2].label, 'Codex only');
 });

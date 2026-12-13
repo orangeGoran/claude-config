@@ -1,5 +1,5 @@
-// The route module of the sprints of a group: the sprint files, the "Waits for" notes, the checkpoint state, the ten
-// /api/sprint… rows and the watcher sprint step.
+// The route module of the sprints of a group: the sprint files, the "Waits for" notes, the checkpoint state, the eleven
+// /api/sprint… rows, the engines of a sprint plan (enginesFor()) and the watcher sprint step.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`).
 // Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: ./sprints.mjs
 // The conductor proposes (POST /api/sprint), the owner confirms, discards and ends in the checklist
@@ -10,8 +10,10 @@ import path from 'node:path';
 import {
   safeSprintName, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView,
   checkpointChanges, sprintOverlaps, sprintRefKey, sprintReport, SPRINT_NOTE_MAX, LIVE_STATUSES,
+  parseSprintLine, setSprintEngines, ENGINES_TWICE,
 } from './sprints.mjs';
 import { sprintBranch } from './sprint-branch.mjs';
+import { ENGINE_STEPS, ENGINE_VALUES, ENGINE_GLOBAL, engineChoices } from '../../engines.mjs';
 import { planUsage, runMinutes } from '../../insights.mjs';
 import { safeGroup, planRows } from '../../core/groups.mjs';
 import { noteRecover, writeIfUnchanged } from '../conductor/conductor.mjs';
@@ -23,12 +25,13 @@ export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledge
 /**
  * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).
  * Gives an object with these keys:
- * - `routes`: the ten rows of /api/sprint… for `ROUTES`.
+ * - `routes`: the eleven rows of /api/sprint… for `ROUTES`.
  * - `load(group)`: every sprint file of the group (loadSprints()).
+ * - `enginesFor(group, planText)`: the engines of the plan's proposed, active or paused sprint (`{ name, engines }`), or null.
  * - `active(group, cache)`: the active sprints with no errors, read once per watcher tick with `cache`.
  * - `state(group, st, opts)`: the `sprints` field of GET /api/ledger.
  * - `tick(group, st, cache)`: the watcher sprint step.
- * - `propose`, `setStatus`, `deadline`, `addTicket`, `discard`, `note`, `done`, `open`: the handlers of the POST rows; each
+ * - `propose`, `setStatus`, `deadline`, `setEngines`, `addTicket`, `discard`, `note`, `done`, `open`: the handlers of the POST rows; each
  *   takes the request body and gives `{ code, body }`.
  * - `branch`: the async handler of POST /api/sprint/branch (sprintBranch()); it gives a promise of `{ code, body }`.
  */
@@ -240,6 +243,7 @@ export function sprintsRoutes(ctx) {
       const overlaps = new Map(sprintOverlaps(s.name, s.sprint.tickets, live).map((o) => [o.ref, o.sprints]));
       return {
         ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
+        engines: s.sprint.engines || {}, engineChoices: engineChoices(),
         tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [], note: (notes[s.name] || {})[sprintRefKey(t.ref)] || null })),
         others: s.sprint.status === 'active' || s.sprint.status === 'paused' ? [] : othersOf(s.name),
         // End changes only the Status line, so the file time of an ended sprint is the time it ended (or was last edited)
@@ -264,7 +268,7 @@ export function sprintsRoutes(ctx) {
   /**
    * Proposes the sprint of the body `b` of POST /api/sprint (D5, D6): builds the file with sprintText(), checks it with
    * parseSprint(), and writes it as a new file, or over a file whose status is `proposed` (writeIfUnchanged()). A replace
-   * with no `priority` or no `kind` keeps the value of the old proposal. An active or ended sprint is never changed. Returns `{ code, body }`; a good answer is `{ ok, path, priority, replaced, overlaps }`.
+   * with no `priority`, no `kind` or no `engines` keeps the value of the old proposal. An active or ended sprint is never changed. Returns `{ code, body }`; a good answer is `{ ok, path, priority, replaced, overlaps }`.
    */
   const sprintPropose = (b) => {
     const no = (code, error) => ({ code, body: { error } });
@@ -300,7 +304,8 @@ export function sprintsRoutes(ctx) {
     }
     // a replace with no kind keeps the kind of the old proposal, as it keeps its priority
     const kind = b.kind == null && old ? old.kind : b.kind;
-    const text = sprintText({ ...b, name, priority, kind });
+    const engines = b.engines == null && old ? old.engines : b.engines;
+    const text = sprintText({ ...b, name, priority, kind, engines });
     if (typeof text !== 'string') return no(400, text.error);
     const parsed = parseSprint(text);
     // an @<project> of no project of the group is an error of the file too (loadSprints()): such a sprint cannot be confirmed
@@ -403,6 +408,65 @@ export function sprintsRoutes(ctx) {
       } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
     }
     return { code: 200, body: { ok: true, from, to } };
+  };
+
+  /**
+   * Sets the engines of pipeline steps for the plans of one proposed, active or paused sprint (POST /api/sprint/engines,
+   * dash sprint-engines, the engine row of the sprint card): the body is `{ group, name, engines }`, with `engines` an
+   * object of steps (ENGINE_STEPS) with `claude`, `codex` or `global` (`global` removes the step, so it uses the ⚙
+   * setting). Only the Engines header line changes (setSprintEngines(), writeIfUnchanged()). A file with two Engines lines
+   * is refused (the owner fixes it with ✎ Edit); another error is refused only when the change adds it, so an error that
+   * the file already had does not block an engine change. No event: the engines change no work order.
+   * Returns `{ code, body }`; a good answer is `{ ok, engines }`.
+   * Example: `{ group: 'acme', name: 'lang-demo', engines: { test: 'codex' } }` gives `{ ok: true, engines: { test: 'codex' } }`.
+   */
+  const sprintEngines = (b) => {
+    const no = (code, error) => ({ code, body: { error } });
+    const group = String(b.group || '').toLowerCase();
+    if (!ctx.groupChatProj(group)) return no(400, 'bad group');
+    const name = b.name;
+    if (!safeSprintName(name)) return no(400, 'bad name');
+    const e = b.engines;
+    if (!e || typeof e !== 'object' || Array.isArray(e) || !Object.keys(e).length
+      || !Object.entries(e).every(([k, v]) => ENGINE_STEPS.includes(k) && (ENGINE_VALUES.includes(v) || v === ENGINE_GLOBAL))) return no(400, 'bad engines');
+    const s = loadSprints(group).find((x) => x.name === name);
+    if (!s) return no(404, 'sprint not found');
+    const cur = s.sprint.status;
+    if (!LIVE_STATUSES.includes(cur)) return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed, active or paused sprint gets new engines');
+    if (s.sprint.errors.includes(ENGINES_TWICE)) return no(409, 'the sprint has errors: ' + ENGINES_TWICE);
+    const next = { ...s.sprint.engines };
+    for (const [k, v] of Object.entries(e)) { if (v === ENGINE_GLOBAL) delete next[k]; else next[k] = v; }
+    const text = setSprintEngines(s.text, next);
+    if (text == null) return no(409, 'the sprint has no Status line: the owner edits it with ✎ Edit');
+    const parsed = parseSprint(text);
+    parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(ctx.allProjects().filter((p) => p.group === group).map((p) => p.name))));
+    const added = parsed.errors.find((x) => !s.sprint.errors.includes(x));
+    if (added) return no(409, 'the sprint has errors: ' + added);
+    if (!writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+    return { code: 200, body: { ok: true, engines: parsed.engines } };
+  };
+
+  /**
+   * Gives the engines of the sprint that the plan `planText` names (its `- **Sprint**:` line): `{ name, engines }` when
+   * that sprint of `group` is proposed, active or paused and its Engines line names at least one step; else null (a bad
+   * group, no Sprint line, no such sprint, an ended sprint, no or a bad Engines line). A throw of the sprint read gives
+   * one log line and null, so a launch or a resume never fails on it and uses the global engines.
+   * Example: a plan with `- **Sprint**: lang-demo` of an active sprint with `- **Engines**: test codex` gives
+   * `{ name: 'lang-demo', engines: { test: 'codex' } }`.
+   */
+  const enginesFor = (group, planText) => {
+    try {
+      if (!group || !safeGroup(group)) return null;
+      const name = parseSprintLine(planText);
+      if (!name) return null;
+      const s = loadSprints(group).find((x) => x.name === name);
+      if (!s || !LIVE_STATUSES.includes(s.sprint.status)) return null;
+      const engines = s.sprint.engines || {};
+      return Object.keys(engines).length ? { name, engines: { ...engines } } : null;
+    } catch (e) {
+      console.log('sprint engines: ' + redact(String((e && e.message) || e)));
+      return null;
+    }
   };
 
   /**
@@ -565,6 +629,7 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint', handler: post(sprintPropose) },
     { method: 'POST', path: '/api/sprint/status', handler: post(sprintStatus) },
     { method: 'POST', path: '/api/sprint/deadline', handler: post(sprintDeadline) },
+    { method: 'POST', path: '/api/sprint/engines', handler: post(sprintEngines) },
     { method: 'POST', path: '/api/sprint/ticket', handler: post(sprintAddTicket) },
     { method: 'POST', path: '/api/sprint/discard', handler: post(sprintDiscard) },
     { method: 'POST', path: '/api/sprint/note', handler: post(sprintNote) },
@@ -574,8 +639,8 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint/branch', handler: async ({ res, b }) => { const r = await branch(b); return ctx.json(res, r.code, r.body); } },
   ];
   return {
-    routes, load: loadSprints, active: activeSprints, state: sprintsState, tick: sprintTick,
-    propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, addTicket: sprintAddTicket,
+    routes, load: loadSprints, active: activeSprints, state: sprintsState, tick: sprintTick, enginesFor,
+    propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, setEngines: sprintEngines, addTicket: sprintAddTicket,
     discard: sprintDiscard, note: sprintNote, done: sprintDone, open: sprintOpen, branch,
   };
 }

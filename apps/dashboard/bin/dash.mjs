@@ -19,8 +19,9 @@
 //   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
-//   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long]
+//   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex, …"]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
+//   node apps/dashboard/dash.mjs [--port <n>] sprint-engines <group> <name> "<step> claude|codex|global, …"
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-done <group> <name> <ref> [--undo]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
@@ -33,6 +34,7 @@
 // It uses only fetch and Node built-ins.
 import { eventLine, hhmm, runTimesText, openedText, validRounds, validBoard, upgradeLine, contractsLine, leadSlug, LEAD_SLUG } from '../features/conductor/conductor.mjs';
 import { boardLine, BOARD_ITEMS_MAX } from '../core/board.mjs';
+import { ENGINE_STEPS, ENGINE_VALUES, ENGINE_GLOBAL } from '../engines.mjs';
 
 const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
@@ -48,8 +50,9 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
-  node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long]
+  node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex, …"]
   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
+  node apps/dashboard/dash.mjs [--port <n>] sprint-engines <group> <name> "<step> claude|codex|global, …"
   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] sprint-done <group> <name> <ref> [--undo]
   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
@@ -127,6 +130,7 @@ const ledger = async (rest) => {
     const next = (s.checkpoints || []).find((c) => !c.reached);
     out.push('sprint ' + s.name + ': ' + (s.status || 'no good status') + ', priority ' + (s.priority ?? '?') + ', deadline ' + (s.deadlineText || '?')
       + (s.kind === 'long' ? ', long (sprint/' + s.name + ')' : '')
+      + (enginesText(s.engines) ? ', engines ' + enginesText(s.engines) : '')
       + ', ' + tk.filter((t) => t.done).length + '/' + tk.length + ' tickets done'
       + (next ? ', next checkpoint ' + next.text : '') + ((s.errors || []).length ? ', ' + s.errors.length + ' errors' : ''));
   }
@@ -277,8 +281,26 @@ const rounds = async (rest) => {
 };
 
 // the flags of propose-sprint: the repeatable ones keep their order
-const SPRINT_FLAGS = { '--goal': 'goal', '--deadline': 'deadline', '--cut': 'cut', '--priority': 'priority', '--everything-else': 'everythingElse', '--kind': 'kind' };
+const SPRINT_FLAGS = { '--goal': 'goal', '--deadline': 'deadline', '--cut': 'cut', '--priority': 'priority', '--everything-else': 'everythingElse', '--kind': 'kind', '--engines': 'engines' };
 const SPRINT_LISTS = { '--ticket': 'tickets', '--checkpoint': 'checkpoints', '--hold': 'holds' };
+
+/**
+ * Parses `"<step> <engine>, …"` into `{ step: engine }`: a known step (ENGINE_STEPS) once, an engine of ENGINE_VALUES
+ * (plus `global` when `withGlobal`). Gives null for a bad or empty list.
+ * Example: `"test codex, test-review codex"` → `{ test: 'codex', 'test-review': 'codex' }`.
+ */
+const parseEnginesArg = (v, withGlobal) => {
+  const out = {};
+  for (const item of String(v).split(',')) {
+    const [step, engine, ...more] = item.trim().toLowerCase().split(/\s+/);
+    if (more.length || !ENGINE_STEPS.includes(step) || Object.hasOwn(out, step)
+      || !(ENGINE_VALUES.includes(engine) || (withGlobal && engine === ENGINE_GLOBAL))) return null;
+    out[step] = engine;
+  }
+  return Object.keys(out).length ? out : null;
+};
+/** The engines of a sprint as one line in ENGINE_STEPS order (`test codex, test-review codex`); '' for none. */
+const enginesText = (map) => ENGINE_STEPS.filter((s) => map && ENGINE_VALUES.includes(map[s])).map((s) => s + ' ' + map[s]).join(', ');
 
 const proposeSprint = async (rest) => {
   const [group, name, ...more] = rest;
@@ -290,6 +312,7 @@ const proposeSprint = async (rest) => {
     if (Object.hasOwn(SPRINT_LISTS, f)) body[SPRINT_LISTS[f]].push(v);
     else if (f === '--priority') { if (!/^\d{1,2}$/.test(v)) bad(); body.priority = +v; }
     else if (f === '--kind') { if (v !== 'short' && v !== 'long') bad(); body.kind = v; }
+    else if (f === '--engines') { body.engines = parseEnginesArg(v, false) || bad(); }
     else body[SPRINT_FLAGS[f]] = v;
   }
   if (!body.goal || !body.deadline || !body.tickets.length) bad();
@@ -311,7 +334,8 @@ const sprint = async (rest) => {
   const s = d.sprint;
   // a long sprint names its branch: the conductor reads the kind here before it runs sprint-branch
   const out = [s.name + ': ' + (s.status || 'no good status') + ', priority ' + (s.priority ?? '?') + ', deadline ' + (s.deadlineText || '?')
-    + (s.kind === 'long' ? ', long (sprint/' + s.name + ')' : ''),
+    + (s.kind === 'long' ? ', long (sprint/' + s.name + ')' : '')
+    + (enginesText(s.engines) ? ', engines ' + enginesText(s.engines) : ''),
     'goal: ' + (s.goal || '')];
   for (const t of s.tickets || []) {
     // the open plans by name; the done ones only as a count (a ticket can have many from earlier work)
@@ -343,6 +367,19 @@ const sprintDone = async (rest) => {
   if (!group || !name || !ref || more.length > 1 || (more.length && more[0] !== '--undo')) bad();
   const d = refused(await call('/api/sprint/done', { method: 'POST', body: { group, name, ref, done: !more.length } }));
   console.log(d.done ? 'marked done' : 'unmarked');
+};
+
+/**
+ * Sets the engine of pipeline steps for the plans of one sprint (POST /api/sprint/engines); `global` gives a step back
+ * to the ⚙ setting. Prints `sprint <name>: engines <line or "global">`.
+ * Example: `sprint-engines acme lang-demo "test codex"` → `sprint lang-demo: engines test codex`.
+ */
+const sprintEngines = async (rest) => {
+  const [group, name, ...words] = rest;
+  const engines = words.length ? parseEnginesArg(words.join(' '), true) : null;
+  if (!group || !name || !engines) bad();
+  const d = refused(await call('/api/sprint/engines', { method: 'POST', body: { group, name, engines } }));
+  console.log('sprint ' + name + ': engines ' + (enginesText(d.engines) || ENGINE_GLOBAL));
 };
 
 /** Moves the deadline of a proposed or active sprint (POST /api/sprint/deadline); prints `deadline: <from> → <to>`. */
@@ -404,7 +441,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { launchRoutes, LAUNCH_NEEDS } from './routes.mjs';
 import { contextProblems, routeProblems } from '../../core/router.mjs';
+import { RM_RETRY } from '../../test/teardown.mjs';
 
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 
@@ -329,6 +330,66 @@ test('POST /api/launch: two plans go in line in batch order; bad bodies, a non-p
       assert.deepEqual(last(held), { code: 409, obj: held.PR_UPDATE_BUSY });
     } finally { held.done(); }
   } finally { ctx.done(); }
+});
+
+/** Waits until `fn()` is true (a local poll: the launcher children are detached). */
+const pollUntil = async (fn, what, ms = 10000) => {
+  const end = Date.now() + ms;
+  while (!fn()) {
+    if (Date.now() > end) throw new Error('timed out waiting for ' + what);
+    await sleep(25);
+  }
+};
+
+test('launchPipeline and POST /api/resume: each plan gets the engine env of its sprint; different envs never share a launcher call', async () => {
+  // the fake enginesEnv: codex for a plan of sprint s1, claude otherwise
+  const enginesEnv = (proj, planText) => ({ AUTO_PIPELINE_ENGINE_TEST: /^- \*\*Sprint\*\*: s1$/m.test(planText) ? 'codex' : 'claude' });
+  const ctx = fakeCtx({ chatEnd: () => {}, relatedEnv: () => '', pipelineModes: () => [{ id: 'pr', flag: '--to-pr', default: true }], enginesEnv });
+  const proj = projIn(ctx, { launcherScript: path.join(ctx.dir, 'launcher.sh') });
+  const log = path.join(ctx.dir, 'launcher.log');
+  const l = launchRoutes(ctx);
+  const linesNow = () => { try { return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
+  const settled = async (n) => {
+    await pollUntil(() => linesNow().length >= n, n + ' log lines');
+    await pollUntil(() => [...l.launches.keys()].every((k) => !k.startsWith('demo/')), 'the launcher children to exit');
+    return linesNow();
+  };
+  try {
+    mkdirSync(proj.plansDir, { recursive: true });
+    writeFileSync(proj.launcherScript, '#!/bin/bash\necho "$*|$AUTO_PIPELINE_ENGINE_TEST" >> ' + JSON.stringify(log) + '\n', { mode: 0o755 });
+    const plan = (slug, sprint) => writeFileSync(path.join(proj.plansDir, slug + '.md'), '# ' + slug + '\n\n' + (sprint ? '- **Sprint**: ' + sprint + '\n' : ''));
+    plan('a', 's1'); plan('b', null); plan('c', 's1');
+    // one plan of s1 and one with no sprint, same mode → two launcher calls
+    l.launchPipeline(proj, [{ slug: 'a', mode: 'pr' }, { slug: 'b', mode: 'pr' }]);
+    assert.deepEqual(new Set(await settled(2)), new Set(['--to-pr a.md|codex', '--to-pr b.md|claude']));
+    // two plans of s1 → one call
+    writeFileSync(log, '');
+    l.launchPipeline(proj, [{ slug: 'a', mode: 'pr' }, { slug: 'c', mode: 'pr' }]);
+    assert.deepEqual(await settled(1), ['--to-pr a.md c.md|codex']);
+    // resume: the worktree copy (in done/) names s1, the main copy no sprint → the worktree wins
+    const resume = rowOf(l, 'POST', '/api/resume');
+    const wtDone = path.join(ctx.worktreeOf(proj, 'b'), '.plans', 'done');
+    mkdirSync(wtDone, { recursive: true });
+    writeFileSync(path.join(wtDone, 'b.md'), '# b\n\n- **Sprint**: s1\n');
+    writeFileSync(log, '');
+    await resume.handler({ res: {}, proj, b: { slug: 'b', mode: 'pr' } });
+    assert.deepEqual(last(ctx), { code: 200, obj: { ok: true } });
+    assert.deepEqual(await settled(1), ['--resume b --to-pr|codex']);
+    // a plan found only in plansDir → the env of that text
+    writeFileSync(log, '');
+    await resume.handler({ res: {}, proj, b: { slug: 'a', mode: 'pr' } });
+    assert.deepEqual(await settled(1), ['--resume a --to-pr|codex']);
+    // a plan found only in plansDir/done → the env of that text
+    mkdirSync(path.join(proj.plansDir, 'done'), { recursive: true });
+    writeFileSync(path.join(proj.plansDir, 'done', 'd.md'), '# d\n\n- **Sprint**: s1\n');
+    writeFileSync(log, '');
+    await resume.handler({ res: {}, proj, b: { slug: 'd', mode: 'pr' } });
+    assert.deepEqual(await settled(1), ['--resume d --to-pr|codex']);
+    // a plan found nowhere → the global env
+    writeFileSync(log, '');
+    await resume.handler({ res: {}, proj, b: { slug: 'gone', mode: 'pr' } });
+    assert.deepEqual(await settled(1), ['--resume gone --to-pr|claude']);
+  } finally { rmSync(ctx.dir, RM_RETRY); }
 });
 
 test('POST /api/unqueue: refused while the queue is off; removes a plan in line once', async () => {
