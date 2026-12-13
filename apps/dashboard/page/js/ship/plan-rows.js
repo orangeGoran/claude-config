@@ -101,13 +101,14 @@ export const keyOfPrLink = (href) => {
   const hit = (p) => !!p.pr && +p.pr.number === n && String(p.pr.url || '').toLowerCase().includes('/' + repo + '/pull/');
   return (ctx.plans.find(hit) || ctx.wts.find(hit) || {}).key || null;
 };
-// the short project tag ("gal-api") and the PR ("#213", its title) count too: they are what the row shows.
-// A pasted PR link finds the plan or worktree of exactly that PR.
+// the short project tag ("gal-api"), the PR ("#213", its title), the tickets ("claude-config#273") and the sprint
+// count too: they are what the row shows. A pasted PR link finds the plan or worktree of exactly that PR.
 export const matchesQ = (p, q) => {
   const link = prLinkOf(q);
   if (link) return !!p.pr && +p.pr.number === link.number && String(p.pr.url || '').toLowerCase().includes('/' + link.repo + '/pull/');
-  return matchesFields([p.file, p.title, p.project, ctx.projLook(p.project).short, p.client, ...p.tags,
-    ...(p.pr ? ['#' + p.pr.number, 'pr' + p.pr.number, p.pr.title] : [])], q);
+  return matchesFields([p.file, p.title, p.project, ctx.projLook(p.project).short, p.client, ...(p.tags || []),
+    ...(p.pr ? ['#' + p.pr.number, 'pr' + p.pr.number, p.pr.title] : []),
+    ...(p.tickets || []).map((t) => (t.repo || '') + '#' + t.number), p.sprint], q);
 };
 // "Done only" (the Done button next to the search): the list shows only the archived plans, remembered per browser
 export const doneOnly = { on: false };
