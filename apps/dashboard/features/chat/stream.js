@@ -195,17 +195,47 @@ function chatIssues(p) {
 }
 // the timeline dot of a step: gray for text, green for a finished tool, red for a failed one, pulsing for a running one
 const tdot = (cls = '') => '<span class="tdot' + (cls ? ' ' + cls : '') + '" aria-hidden="true"></span>';
-// a long message of the owner folds after a few lines, with Show more under it
-const YOU_FOLD = (t) => String(t || '').length > 360 || String(t || '').split('\n').length > 5;
+// a long message of the owner folds to two lines, with an open chevron at its right end
+const YOU_FOLD = (t) => String(t || '').length > 160 || String(t || '').split('\n').length > 2;
+// the tools whose step shows a preview at once (the command and its output, the new file, the change); the others are one closed line
+const PREVIEW_TOOLS = /^(Bash|Write|Edit)$/;
+// the "N more lines" button of a preview box; a click shows the whole box (c.open has 'm' + i)
+const moreBtn = (n, i) => '<div class="tfold"><button class="tmore" data-tmore="' + i + '">' + n + ' more line' + (n === 1 ? '' : 's') + '</button></div>';
+/**
+ * Gives the HTML of a new file's text with line numbers: the first 6 lines and an "N more lines" button, or all lines
+ * when `open`. `total` is the full line count (the text can be cut). Example: a 212-line file gives lines 1-6 and "206 more lines".
+ */
+function numberedHtml(text, total, i, open) {
+  const lines = String(text).split('\n'), shown = open ? lines : lines.slice(0, 6);
+  const rows = shown.map((l, n) => '<span class="tl1"><span class="tln">' + (n + 1) + '</span>' + esc(l) + '</span>').join('');
+  const rest = Math.max(total || lines.length, lines.length) - shown.length;
+  // a cut preview keeps each line on one row (… at its end); the whole text wraps its long lines
+  return '<pre class="tin tnum' + (!open && rest > 0 ? ' tcut' : '') + '">' + rows + '</pre>' + (!open && rest > 0 ? moreBtn(rest, i) : '');
+}
+/**
+ * Gives the HTML of an Edit change: the old lines (red) beside the new lines (green), one column each in a wide chat,
+ * one under the other in a narrow one. `input` holds "- old" and "+ new" lines; each side shows 8 lines unless `open`.
+ */
+function diffHtml(input, i, open) {
+  const old = [], neu = [];
+  for (const l of String(input).split('\n')) (l.startsWith('- ') || l === '-' ? old : l.startsWith('+ ') || l === '+' ? neu : neu.length ? neu : old).push(l.slice(2));
+  const rest = Math.max(old.length, neu.length) - 8, cut = !open && rest > 0 ? ' tcut' : '';
+  const side = (list, cls, sign) => '<pre class="tside ' + cls + cut + '">' + (open ? list : list.slice(0, 8)).map((l) => '<span class="tl1"><span class="tsg">' + sign + '</span>' + esc(l) + '</span>').join('') + '</pre>';
+  return '<div class="tdiff">' + side(old, 'del', '−') + side(neu, 'add', '+') + '</div>' + (cut ? moreBtn(rest, i) : '');
+}
+// a file path as the VS Code panel shows it: the file name in the link colour, its folder after it, dimmed
+const fileLabel = (f) => {
+  const s = String(f || ''), at = s.lastIndexOf('/');
+  return at < 0 ? '<span class="tfile">' + esc(s) + '</span>' : '<span class="tfile">' + esc(s.slice(at + 1)) + '</span> <span class="tdir">' + esc(s.slice(0, at)) + '</span>';
+};
 /**
  * Gives the HTML of a tool output: a long output shows its first and last lines, with an "N more lines" button
- * between them that shows the rest (`open`: shown in full). Example: 40 lines give lines 1-4, "32 more lines", lines 37-40.
+ * between them that shows the rest (`open`: shown in full). Example: 40 lines give lines 1-3, "33 more lines", lines 37-40.
  */
 function toolOutHtml(out, i, open) {
   const lines = String(out).split('\n');
-  if (open || lines.length <= 12) return '<pre class="out">' + esc(out) + '</pre>';
-  return '<pre class="out">' + esc(lines.slice(0, 4).join('\n')) + '</pre>' +
-    '<div class="tfold"><button class="tmore" data-tmore="' + i + '">' + (lines.length - 8) + ' more lines</button></div>' +
+  if (open || lines.length <= 10) return '<pre class="out">' + esc(out) + '</pre>';
+  return '<pre class="out">' + esc(lines.slice(0, 3).join('\n')) + '</pre>' + moreBtn(lines.length - 7, i) +
     '<pre class="out">' + esc(lines.slice(-4).join('\n')) + '</pre>';
 }
 function chatItemHtml(it, c) {
@@ -215,31 +245,38 @@ function chatItemHtml(it, c) {
 function chatItemBody(it, c) {
   const open = c.open.has(it.i) ? ' open' : '';
   const fold = it.k === 'you' && YOU_FOLD(it.text) ? (c.open.has('y' + it.i) ? ' cfold open' : ' cfold') : '';
+  const foldBtn = fold ? '<button class="cfoldbtn" data-fold="' + it.i + '" aria-label="' + (fold.includes('open') ? 'Show less' : 'Show more') + '" title="' + (fold.includes('open') ? 'Show less' : 'Show more') + '"></button>' : '';
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
     (isEventMsg(c.p, it.text) ? '<div class="amsg you event' + fold + '" title="Sent by the dashboard, not by you"><span class="evtag">event</span>' : '<div class="amsg you' + fold + '">') + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
     (it.urls && it.urls.length ? '<div class="cimgs">' + it.urls.map((u) => '<span class="cimg"><img src="' + escA(u) + '" alt="Pasted image"></span>').join('') + '</div>'
       : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
         chatQs(c.p) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'
       : it.imgs ? '<span class="cchip">' + icon('image') + (it.imgs === 1 ? 'image' : it.imgs + ' images') + '</span>' : '') +
-    (it.text ? (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) : '') + '</div>' +
-    (fold ? '<button class="cfoldbtn" data-fold="' + it.i + '">' + (fold.includes('open') ? 'Show less' : 'Show more') + '</button>' : '') + '</div>';
+    (it.text ? (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) : '') + foldBtn + '</div></div>';
   if (it.k === 'agent') return '<div class="amsg agent mdc tl" data-i="' + it.i + '">' + tdot() + md(it.text) +
     (it.at ? '<span class="cat">' + esc(clock(it.at)) + '</span>' : '') + '<button class="ccopy cmsg" data-copymsg="' + it.i + '" title="Copy the whole answer as Markdown">Copy</button></div>';
   if (it.k === 'think') return '<details class="cnote tl" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + tdot() + 'Thinking</summary><div class="mdc">' + md(it.text) + '</div></details>';
   // a tool step: its name and plain description on one line; open, the command and its output in one box
   const state = it.k === 'tool' ? (!it.done ? 'run' : it.err ? 'err' : 'ok') : '';
-  const cmd = it.k === 'tool' && it.desc && it.input && it.input !== it.desc;
-  if (it.k === 'tool') return '<details class="ctool tl' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + tdot(state) +
+  const preview = it.k === 'tool' && PREVIEW_TOOLS.test(it.name) && !it.sub;
+  // a preview step is open until the owner closes it (c.shut); any other step is closed until the owner opens it
+  const shown = it.k === 'tool' && (c.open.has(it.i) || (preview && !(c.shut && c.shut.has(it.i)))) ? ' open' : '';
+  const file = it.k === 'tool' && /^(Read|Write|Edit|MultiEdit|NotebookEdit)$/.test(it.name) && !it.desc;
+  const size = it.k === 'tool' && it.add != null ? '<span class="tsize"><span class="tplus">+' + it.add + '</span>' + (it.del ? ' <span class="tminus">−' + it.del + '</span>' : '') + '</span>' : '';
+  const more = it.k === 'tool' && c.open.has('m' + it.i);
+  const body = it.k !== 'tool' ? '' : it.name === 'Write' && it.input ? numberedHtml(it.input, it.add, it.i, more)
+    : it.name === 'Edit' && it.input ? diffHtml(it.input, it.i, more)
+    : (it.input ? '<pre class="tin' + (it.name === 'Bash' ? ' tcmd' : '') + '">' + esc(it.input) + '</pre>' : '') + (it.out ? toolOutHtml(it.out, it.i, more) : '');
+  if (it.k === 'tool') return '<details class="ctool tl' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + shown + '><summary' + atTitle(it) + '>' + tdot(state) +
     (it.sub ? '<i class="dim">subagent</i> ' : '') + '<b>' + esc(it.name) + '</b>' +
-    '<span class="tdesc">' + esc(it.desc || it.sum) + '</span>' + (it.done ? (it.end && it.at ? '<span class="ttook">' + esc(took(new Date(it.end) - new Date(it.at))) + '</span>' : '')
-      : '<i class="dim">running…</i>') +
+    '<span class="tdesc">' + (file ? fileLabel(it.sum) : esc(it.desc || it.sum)) + '</span>' +
+    (!it.done ? '<i class="dim">running…</i>' : size || (it.end && it.at ? '<span class="ttook">' + esc(took(new Date(it.end) - new Date(it.at))) + '</span>' : '')) +
     // a running shell or agent of the main agent can go on in the background, as Ctrl+B does in the terminal
     (!it.done && !it.sub && it.id && /^(Bash|Agent|Task)$/.test(it.name) && c.st && c.st.busy
       ? '<button class="cjump cbg" data-bg="' + escA(it.id) + '" title="Let this go on in the background, so the agent can continue">Run in background</button>' : '') +
-    (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(it.name) && it.sum && it.sum[0] !== '/' && (c.p.pr || localOnly(c.p))
+    (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(it.name) && it.sum && !/^[/~]/.test(it.sum) && (c.p.pr || localOnly(c.p))
       ? '<button class="cjump" data-jump="' + escA(it.sum) + '" title="Open this file in Files changed">view in diff</button>' : '') + '</summary>' +
-    (it.input || it.out ? '<div class="tbox">' + (it.input ? '<pre class="tin' + (cmd && it.name === 'Bash' ? ' tcmd' : '') + '">' + esc(it.input) + '</pre>' : '') +
-      (it.out ? toolOutHtml(it.out, it.i, c.open.has('m' + it.i)) : '') + '</div>' : '') + '</details>' +
+    (body ? '<div class="tbox">' + body + '</div>' : '') + '</details>' +
     // a picture the tool gave back shows under its row, also when the row is closed
     (it.img && it.imgTool ? '<div class="cimgs ctimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
       chatQs(c.p) + '&uuid=' + it.img + '&tool=' + encodeURIComponent(it.imgTool) + '&n=' + n +

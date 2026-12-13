@@ -1,4 +1,4 @@
-// Tests of the chat timeline: the fold of a long tool output and of a long owner message, the tool step markup and its CSS.
+// Tests of the chat timeline: the previews of tool steps (output, new file, change), the fold of a long owner message, and the CSS.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -8,36 +8,68 @@ const CSS = readFileSync(new URL('./panel.css', import.meta.url), 'utf8');
 const PANEL = readFileSync(new URL('./panel.js', import.meta.url), 'utf8');
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const cut = (start, end) => { const a = SRC.indexOf(start); return SRC.slice(a, SRC.indexOf(end, a)); };
-const { toolOutHtml, YOU_FOLD } = new Function('esc', cut('const YOU_FOLD', 'function chatItemHtml(') + '; return { toolOutHtml, YOU_FOLD };')(esc);
+const { toolOutHtml, YOU_FOLD, numberedHtml, diffHtml, fileLabel, PREVIEW_TOOLS } = new Function('esc', cut('const YOU_FOLD', 'function chatItemHtml(') +
+  '; return { toolOutHtml, YOU_FOLD, numberedHtml, diffHtml, fileLabel, PREVIEW_TOOLS };')(esc);
 
 test('a short tool output shows in full', () => {
-  const out = Array.from({ length: 12 }, (_, n) => 'line ' + (n + 1)).join('\n');
+  const out = Array.from({ length: 10 }, (_, n) => 'line ' + (n + 1)).join('\n');
   assert.equal(toolOutHtml(out, 3, false), '<pre class="out">' + out + '</pre>');
 });
 
-test('a long tool output shows its first 4 and last 4 lines, with the count of the rest between them', () => {
+test('a long tool output shows its first 3 and last 4 lines, with the count of the rest between them', () => {
   const out = Array.from({ length: 40 }, (_, n) => 'line ' + (n + 1)).join('\n');
   const h = toolOutHtml(out, 7, false);
-  assert.match(h, /^<pre class="out">line 1\nline 2\nline 3\nline 4<\/pre>/);
-  assert.match(h, /<button class="tmore" data-tmore="7">32 more lines<\/button>/);
+  assert.match(h, /^<pre class="out">line 1\nline 2\nline 3<\/pre>/);
+  assert.match(h, /<button class="tmore" data-tmore="7">33 more lines<\/button>/);
   assert.match(h, /<pre class="out">line 37\nline 38\nline 39\nline 40<\/pre>$/);
-  assert.doesNotMatch(h, /line 5\n/);
+  assert.doesNotMatch(h, /line 4\n/);
   assert.equal(toolOutHtml(out, 7, true), '<pre class="out">' + out + '</pre>', 'opened once, it stays in full');
   assert.match(toolOutHtml('<b>\n'.repeat(20), 1, false), /&lt;b&gt;/, 'the output is escaped');
 });
 
-test('a long owner message folds; a short one does not', () => {
+test('a long owner message folds to two lines; a short one does not', () => {
   assert.equal(YOU_FOLD('Please fix the tests, Ana Example'), false);
-  assert.equal(YOU_FOLD('x'.repeat(361)), true);
-  assert.equal(YOU_FOLD('a\nb\nc\nd\ne\nf'), true);
+  assert.equal(YOU_FOLD('x'.repeat(161)), true);
+  assert.equal(YOU_FOLD('a\nb\nc'), true);
   assert.equal(YOU_FOLD(undefined), false);
 });
 
-test('a tool step shows its plain description and a state dot, and starts closed', () => {
-  assert.match(SRC, /'<span class="tdesc">' \+ esc\(it\.desc \|\| it\.sum\) \+ '<\/span>'/);
+test('a new file shows its first 6 lines with numbers and the count of the rest', () => {
+  const text = Array.from({ length: 30 }, (_, n) => 'row ' + (n + 1)).join('\n');
+  const h = numberedHtml(text, 212, 4, false);
+  assert.match(h, /^<pre class="tin tnum tcut"><span class="tl1"><span class="tln">1<\/span>row 1<\/span><span class="tl1">/);
+  assert.match(h, /<span class="tln">6<\/span>row 6<\/span><\/pre>/);
+  assert.doesNotMatch(h, /row 7/);
+  assert.match(h, /data-tmore="4">206 more lines</, 'the count comes from the full file, not from the cut text');
+  const all = numberedHtml(text, 212, 4, true);
+  assert.match(all, /^<pre class="tin tnum">.*<span class="tln">30<\/span>row 30<\/span><\/pre>$/, 'the whole file wraps (no tcut)');
+  assert.doesNotMatch(all, /tmore/);
+  assert.doesNotMatch(numberedHtml('a\nb', 2, 1, false), /tmore/, 'a short file has no button');
+});
+
+test('an Edit shows the old lines and the new lines side by side, 8 lines each', () => {
+  const h = diffHtml('- old one\n- <old two>\n+ new one', 2, false);
+  assert.match(h, /<pre class="tside del"><span class="tl1"><span class="tsg">−<\/span>old one<\/span><span class="tl1"><span class="tsg">−<\/span>&lt;old two&gt;<\/span><\/pre>/);
+  assert.match(h, /<pre class="tside add"><span class="tl1"><span class="tsg">\+<\/span>new one<\/span><\/pre>/);
+  assert.doesNotMatch(h, /tmore/);
+  const long = Array.from({ length: 11 }, (_, n) => '+ n' + n).join('\n');
+  assert.match(diffHtml(long, 2, false), /<pre class="tside add tcut">[\s\S]*data-tmore="2">3 more lines</, 'a cut preview ends long lines in …');
+  assert.match(diffHtml(long, 2, true), /<pre class="tside add">[\s\S]*n10<\/span><\/pre>/);
+});
+
+test('a file path shows the file name first and its folder dimmed', () => {
+  assert.equal(fileLabel('.plans/a.md'), '<span class="tfile">a.md</span> <span class="tdir">.plans</span>');
+  assert.equal(fileLabel('README.md'), '<span class="tfile">README.md</span>');
+});
+
+test('Bash, Write and Edit steps start open with a preview; the other steps start closed', () => {
+  for (const n of ['Bash', 'Write', 'Edit']) assert.equal(PREVIEW_TOOLS.test(n), true, n);
+  for (const n of ['Read', 'Grep', 'Agent', 'Skill']) assert.equal(PREVIEW_TOOLS.test(n), false, n);
+  assert.match(SRC, /const shown = it\.k === 'tool' && \(c\.open\.has\(it\.i\) \|\| \(preview && !\(c\.shut && c\.shut\.has\(it\.i\)\)\)\) \? ' open' : '';/);
+  assert.match(PANEL, /if \(e\.target\.open\) \{ c\.open\.add\(\+i\); c\.shut\.delete\(\+i\); \} else \{ c\.open\.delete\(\+i\); c\.shut\.add\(\+i\); \}/, 'a close is kept');
+  // a file outside the project (an absolute or a ~ path) is not in Files changed: no view-in-diff button
+  assert.match(SRC, /it\.sum && !\/\^\[\/~\]\/\.test\(it\.sum\) && \(c\.p\.pr/);
   assert.match(SRC, /const state = it\.k === 'tool' \? \(!it\.done \? 'run' : it\.err \? 'err' : 'ok'\) : ''/);
-  // closed unless the owner opened it: only c.open gives the open attribute
-  assert.match(SRC, /const open = c\.open\.has\(it\.i\) \? ' open' : '';/);
   // the dot colours win over the base dot rule (same #clog scope)
   for (const k of ['ok', 'err', 'run']) assert.match(CSS, new RegExp('#clog \\.tdot\\.' + k + ' \\{'));
   assert.match(CSS, /\.tdot \{ display:none; \}/, 'the run log pane shows no dots');

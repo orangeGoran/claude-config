@@ -1,5 +1,6 @@
 import { readFileSync, statSync, openSync, readSync, closeSync, existsSync } from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 
 /** The server context keys used by the history module. */
 export const HISTORY_NEEDS = ['planSessions', 'followVscodeCopy', 'loadChat', 'chats', 'defaultSession', 'chatLandSeq', 'chatLanded', 'CHAT_IMG_TYPES'];
@@ -14,7 +15,10 @@ export function historyRoutes(ctx) {
   const TRANSCRIPTS_KEPT = 12;
   const clip = (s, n) => (s = String(s ?? ''), s.length > n ? s.slice(0, n) + '\n… (' + (s.length - n) + ' more characters)' : s);
   const toolSummary = (name, i, cwd) => {
-    const rel = (f) => (cwd && String(f).startsWith(cwd + '/') ? String(f).slice(cwd.length + 1) : String(f));
+    // a path in the project is relative; one elsewhere in the home folder starts with ~ (the chat shows no user folder)
+    const home = os.homedir();
+    const rel = (f) => (cwd && String(f).startsWith(cwd + '/') ? String(f).slice(cwd.length + 1)
+      : String(f).startsWith(home + '/') ? '~' + String(f).slice(home.length) : String(f));
     const v = i.command || (i.file_path && rel(i.file_path)) || (i.notebook_path && rel(i.notebook_path))
       || i.pattern || i.url || i.query || i.skill || i.description || i.prompt || '';
     return String(v).replace(/\s+/g, ' ').slice(0, 240);
@@ -125,6 +129,10 @@ export function historyRoutes(ctx) {
         const it = { k: 'tool', id: b.id, name: b.name, sum: toolSummary(b.name, i, cwd), input: toolInput(b.name, i), done: false, at };
         // the plain words the agent gave for the call ("List the repo files"): the chat shows them, the command goes in the box
         if (typeof i.description === 'string' && i.description.trim()) it.desc = i.description.replace(/\s+/g, ' ').trim().slice(0, 200);
+        // the size of a file change, for the +N -M of its step: the input box holds only the first 3000 characters
+        const nl = (t) => (typeof t === 'string' && t ? t.split('\n').length : 0);
+        if (b.name === 'Write') it.add = nl(i.content);
+        if (b.name === 'Edit') { it.add = nl(i.new_string); it.del = nl(i.old_string); }
         t.tools.set(b.id, it);
         t.items.push(it);
       }

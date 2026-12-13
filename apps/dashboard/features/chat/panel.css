@@ -69,11 +69,19 @@
   .ctime { font-size:calc(10.5px * var(--fs)); color:var(--dim); }
   .amsg { padding:8px 12px; border-radius:10px; line-height:1.55; overflow-wrap:anywhere; }
   .amsg.you { background:var(--card); border:1px solid var(--line); white-space:pre-wrap; }
-  .amsg.you.cfold:not(.open) { max-height:7.4em; overflow:hidden; position:relative; }
-  .amsg.you.cfold:not(.open)::after { content:''; position:absolute; left:0; right:0; bottom:0; height:2em; background:linear-gradient(transparent, var(--card)); }
-  .cfoldbtn { align-self:flex-end; background:none; border:0; padding:0 2px; color:var(--dim); font-size:calc(12px * var(--fs)); cursor:pointer; }
-  .cfoldbtn:hover { color:var(--fg); }
+  /* folded: two lines and a chevron at the right end of the card; open: the whole text */
+  .amsg.you.cfold { position:relative; padding-right:34px; }
+  .amsg.you.cfold:not(.open) { max-height:calc(3.1em + 16px); overflow:hidden; }
+  .cfoldbtn { position:absolute; right:6px; bottom:6px; width:22px; height:22px; padding:0; border:0; border-radius:6px; background:var(--card); cursor:pointer; display:grid; place-items:center; }
+  .cfoldbtn:hover { background:var(--hover); }
+  .cfoldbtn::before { content:''; width:6px; height:6px; margin-top:-3px; border:solid var(--dim); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); }
+  .amsg.cfold.open .cfoldbtn::before { transform:rotate(-135deg); margin-top:3px; }
   .amsg.agent { padding:0; border-radius:0; }
+  /* a wide chat (the middle of the page) keeps the turn in one centred column; text lines stay readable, the code boxes take the column */
+  #cmore, #citems, #clive { width:100%; max-width:calc(1000px * var(--fs)); margin-inline:auto; }
+  #clog .amsg.agent > * { max-width:calc(760px * var(--fs)); }
+  #clog .amsg.agent > pre, #clog .amsg.agent > .cpre, #clog .amsg.agent > table { max-width:none; }
+  #chat { container-type:inline-size; container-name:chat; }
   /* an event message of the dashboard in a conductor chat (isEventMsg): not the owner's colour */
   .amsg.you.event { background:color-mix(in srgb, var(--run) 12%, var(--card)); border-left:3px solid var(--run); }
   .amsg .evtag { display:block; color:var(--run); font-size:calc(10.5px * var(--fs)); font-weight:600; }
@@ -121,6 +129,26 @@
   .tfold { padding:1px 8px; border-top:1px dashed var(--line); border-bottom:1px dashed var(--line); }
   .tmore { background:none; border:0; padding:0; color:var(--dim); font:calc(11.5px * var(--fs)) ui-monospace,monospace; cursor:pointer; }
   .tmore:hover { color:var(--fg); }
+  /* the header end of a file change: +added -removed lines; the file name in the link colour and its folder dimmed */
+  .tsize { font:calc(11.5px * var(--fs)) ui-monospace,monospace; white-space:nowrap; }
+  .tplus { color:var(--ok); } .tminus { color:var(--bad); }
+  .tfile { color:var(--link); } .tdir { color:var(--dim); font-size:.92em; }
+  /* a new file: line numbers in a dim column */
+  .ctool .tbox pre.tnum { color:var(--logfg); }
+  .tln { display:inline-block; min-width:3ch; margin-right:12px; text-align:right; color:var(--dim); user-select:none; }
+  /* an Edit: the old lines beside the new lines in a wide chat, one under the other in a narrow one */
+  .tdiff { display:grid; grid-template-columns:1fr; }
+  @container chat (min-width:640px) { .tdiff { grid-template-columns:1fr 1fr; } .tdiff > .tside.add { border-left:1px solid var(--line); } }
+  .ctool .tbox pre.tside { min-width:0; overflow-x:hidden; white-space:pre-wrap; }
+  .ctool .tbox pre.tside.del { background:var(--delbg); }
+  .ctool .tbox pre.tside.add { background:var(--addbg); }
+  /* one line of a new file or a change; in a cut preview (.tcut) a long line ends in … instead of wrapping */
+  .tl1 { display:block; min-height:1.5em; }
+  .ctool .tbox pre.tcut { white-space:pre; }
+  .tcut .tl1 { overflow:hidden; text-overflow:ellipsis; }
+  .tsg { display:inline-block; width:2ch; color:var(--dim); user-select:none; }
+  .tbox > .tfold:first-child, .tdiff + .tfold, pre.tnum + .tfold { border-top:1px solid var(--line); }
+  .tbox > .tfold:last-child { border-bottom:0; }
   .ctool.err summary b { color:var(--bad); }
   .ctool pre, .cnote pre { background:var(--codebg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; margin:4px 0;
                            max-height:320px; overflow:auto; color:var(--logfg); }

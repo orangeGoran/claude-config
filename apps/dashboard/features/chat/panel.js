@@ -1,4 +1,5 @@
 import { icon, setIconText } from '../../page/js/icons.js';
+import { chatItemHtml } from './stream.js';
 let ctx;
 let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs;
 export function initChatPanel(operations) {
@@ -74,7 +75,7 @@ function holdChatLock() {
 }
 function chatBind(p) {
   if (ctx.ch) ctx.ch.es.close();
-  const c = ctx.ch = { p, key: p.key, items: {}, first: 0, total: 0, session: null, st: {}, open: new Set(), sent: [] };
+  const c = ctx.ch = { p, key: p.key, items: {}, first: 0, total: 0, session: null, st: {}, open: new Set(), shut: new Set(), sent: [] };
   // the chat is read now: the plan list and the 💬 Chats rows drop its "answered" mark at once, not at the next state tick
   if (chatAnswered.has(p.key)) { markAnswered(p.key, false); renderList(); ctx.renderChatSide(); }
   const C = byId('chat');
@@ -177,16 +178,18 @@ function chatBind(p) {
     // Show more under a long message of the owner, and "N more lines" in a tool output; a repaint keeps both open
     const f = e.target.closest && e.target.closest('.cfoldbtn');
     if (f) {
-      const m = f.parentElement.querySelector('.amsg.cfold'), on = m.classList.toggle('open');
+      const on = f.closest('.amsg.cfold').classList.toggle('open');
       on ? c.open.add('y' + f.dataset.fold) : c.open.delete('y' + f.dataset.fold);
-      f.textContent = on ? 'Show less' : 'Show more';
+      f.title = on ? 'Show less' : 'Show more';
+      f.setAttribute('aria-label', f.title);
       return;
     }
+    // "N more lines": the step draws again with its whole box
     const t = e.target.closest && e.target.closest('.tmore');
     if (t) {
-      const it = c.items[+t.dataset.tmore], box = t.closest('.tbox');
+      const it = c.items[+t.dataset.tmore], step = t.closest('details.ctool');
       c.open.add('m' + t.dataset.tmore);
-      if (it && box) box.querySelectorAll('pre.out, .tfold').forEach((x, n) => n ? x.remove() : x.replaceWith(Object.assign(document.createElement('pre'), { className: 'out', textContent: it.out })));
+      if (it && step) { step.insertAdjacentHTML('afterend', chatItemHtml(it, c).replace(/<div class="cimgs ctimgs">[\s\S]*$/, '')); step.remove(); }
       return;
     }
     // a link to the PR of a local plan opens that plan; Cmd or Ctrl-click still opens GitHub
@@ -207,7 +210,9 @@ function chatBind(p) {
   // a tool line keeps its open state when the list repaints
   L.addEventListener('toggle', (e) => {
     const i = e.target.dataset && e.target.dataset.i;
-    if (i != null) e.target.open ? c.open.add(+i) : c.open.delete(+i);
+    if (i == null || i === '') return;
+    // a preview step is open at first: a close is kept in c.shut, so a repaint does not open it again
+    if (e.target.open) { c.open.add(+i); c.shut.delete(+i); } else { c.open.delete(+i); c.shut.add(+i); }
   }, true);
   paintSel();
   chatLoad('init');
