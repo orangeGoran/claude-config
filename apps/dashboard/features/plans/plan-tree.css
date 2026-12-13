@@ -82,6 +82,7 @@
   .runstrip .rp.dropb { box-shadow:inset 0 -2px 0 var(--accent); }
   .runstrip .rp .acts .rtime { align-self:center; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim); }
   .runstrip .rp .n .tkt { margin-left:6px; cursor:pointer; }
+  .runstrip .rp .n .spr { margin-left:6px; }
   /* a live row's second line: phase steps, phase name, running time (right), log */
   .runstrip .rp .rline { display:flex; align-items:center; gap:8px; margin-top:5px; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim); }
   .runstrip .rp .rsteps { display:inline-flex; gap:2px; flex:none; }

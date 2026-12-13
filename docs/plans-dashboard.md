@@ -128,6 +128,7 @@ By default, a pipeline project gets two "Where to stop" modes: `--stop-at-verify
 
 The dashboard shows one radio button per mode. ▶ Launch runs `auto-pipeline.sh <flag> <plan>.md`. ⟳ Resume runs `--resume <slug> <flag>` in the mode the run was launched with: the report's `- **Mode**: <id>` line preselects that mode. A run that stopped with `NEEDS DECISION` waits on you and also shows ⟳ Resume: answer the questions in its chat or in the plan, then click it.
 
+A run strip row shows the plan's sprint (its `- **Sprint**:` line) as a chip with a flag after its tickets.
 The lane chip of a plan row and of its run strip row shows `⚡ fast` or `full`, from the plan's `- **Lane**:` line. Its tooltip shows the rule that made the plan full. When the run report has a `- **Lane**:` line, that line wins.
 
 The Lane switch (◉ fast lane ○ full pipeline) shows in the plan view of a fast plan before its launch, when `auto-pipeline.sh` has a `--fast)` case. The default is fast. "full" is stored as `lane: "full"` in `plan-meta.json` (`POST /api/fast-lane`), and every start path uses it. A plan in the launch line uses the pick of the moment it starts. A fast plan in a project whose launcher has no `--fast)` case shows `full`.
