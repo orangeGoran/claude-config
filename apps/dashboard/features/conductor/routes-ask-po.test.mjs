@@ -28,10 +28,21 @@ test('ASK_PO_NEEDS covers every context read and reports a missing key', () => {
   const destructured = SRC.match(/const \{([^}]+)\} = ctx;/)[1].split(',').map((s) => s.trim());
   const direct = [...SRC.matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]);
   assert.deepEqual([...new Set([...destructured, ...direct])].filter((k) => !ASK_PO_NEEDS.includes(k)), []);
+  // the keys of dash resume (plan 4c-3): each one is read, and none is listed but unused
+  for (const k of ['launchNow', 'questionsFor', 'loadMeta', 'worktreeOf', 'ledgerNow', 'chats', 'parkedWorking', 'PR_UPDATE_BUSY', 'sprintsNow']) {
+    assert.ok(ASK_PO_NEEDS.includes(k) && destructured.includes(k), k);
+  }
+  assert.deepEqual(ASK_PO_NEEDS.filter((k) => !destructured.includes(k) && !direct.includes(k)), []);
 });
-test('ask-po route row: one POST row at /api/conductor/ask-po', () => {
+
+test('poBody of a run question: the id <slug>-run-q<n> and the run line (plan 4c-3 D4)', () => {
+  const b = poBody('s1', parsePoQuestion(Q1), true);
+  assert.ok(b.includes('This question blocks the run of plan s1 until you answer. Reply with 1A or 1B'), b);
+  assert.ok(b.endsWith('\n<!-- po-q id=s1-run-q1 plan=s1 kind=blocking -->'), b);
+});
+test('ask-po route rows: POST /api/conductor/ask-po and POST /api/conductor/resume (plan 4c-3)', () => {
   const { routes } = askPoRoutes(fakeCtx());
-  assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), ['POST /api/conductor/ask-po']);
+  assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), ['POST /api/conductor/ask-po', 'POST /api/conductor/resume']);
   assert.deepEqual(routeProblems(routes), []);
 });
 

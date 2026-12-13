@@ -457,7 +457,8 @@ const pollUntil = async (fn, what, ms = 10000) => {
 test('launchPipeline and POST /api/resume: each plan gets the engine env of its sprint; different envs never share a launcher call', async () => {
   // the fake enginesEnv: codex for a plan of sprint s1, claude otherwise
   const enginesEnv = (proj, planText) => ({ AUTO_PIPELINE_ENGINE_TEST: /^- \*\*Sprint\*\*: s1$/m.test(planText) ? 'codex' : 'claude' });
-  const ctx = fakeCtx({ chatEnd: () => {}, relatedEnv: () => '', pipelineModes: () => [{ id: 'pr', flag: '--to-pr', default: true }], enginesEnv });
+  // the resume checks for a live run first (resumeRun()): no run is live here
+  const ctx = fakeCtx({ chatEnd: () => {}, relatedEnv: () => '', pipelineModes: () => [{ id: 'pr', flag: '--to-pr', default: true }], enginesEnv, pipelineLive: async () => false });
   const proj = projIn(ctx, { launcherScript: path.join(ctx.dir, 'launcher.sh') });
   const log = path.join(ctx.dir, 'launcher.log');
   const l = launchRoutes(ctx);
@@ -586,4 +587,79 @@ test('busy(): a queue check during a check schedules one more, and busy() is fal
     while (l.busy() && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
     assert.equal(l.busy(), false);
   } finally { ctx.done(); }
+});
+
+test('resumeRun: one lock for ▶ Resume and dash resume; live, starting, PR update and before() stop the launch', async () => {
+  let live = false;
+  let liveGate = null;   // a promise the live check waits for, so a second call comes while the first awaits
+  let held = false;
+  const ctx = fakeCtx({
+    chatEnd: () => {}, relatedEnv: () => '', enginesEnv: () => ({}),
+    pipelineModes: () => [{ id: 'pr', flag: '--to-pr', default: true }],
+    pipelineRunInfo: () => ({ mode: 'pr' }),
+    pipelineLive: async () => { if (liveGate) await liveGate; return live; },
+    prUpdateHeld: () => held,
+  });
+  const proj = projIn(ctx, { launcherScript: path.join(ctx.dir, 'launcher.sh') });
+  const log = path.join(ctx.dir, 'launcher.log');
+  const l = launchRoutes(ctx);
+  const linesNow = () => { try { return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
+  const idle = () => pollUntil(() => !l.launches.has('demo/s1'), 'the launcher child to exit');
+  try {
+    mkdirSync(proj.plansDir, { recursive: true });
+    writeFileSync(proj.launcherScript, '#!/bin/bash\necho "$*" >> ' + JSON.stringify(log) + '\n', { mode: 0o755 });
+    // a second call while the first awaits pipelineLive → busy resume, and one launch
+    let open;
+    liveGate = new Promise((r) => { open = r; });
+    const first = l.resumeRun(proj, 's1', 'pr');
+    assert.deepEqual(await l.resumeRun(proj, 's1', 'pr'), { busy: 'resume' });
+    open(); liveGate = null;
+    assert.deepEqual(await first, { ok: true });
+    await pollUntil(() => linesNow().length >= 1, 'one launcher line');
+    await idle();
+    assert.deepEqual(linesNow(), ['--resume s1 --to-pr']);
+    // the entry of the lock is gone after a call: the next call is not refused as busy
+    writeFileSync(log, '');
+    // launches says starting → busy resume
+    l.launches.set('demo/s1', { state: 'starting', at: Date.now() });
+    assert.deepEqual(await l.resumeRun(proj, 's1', 'pr'), { busy: 'resume' });
+    l.launches.delete('demo/s1');
+    // a live run → busy live, and before() is not called
+    live = true;
+    let calls = 0;
+    assert.deepEqual(await l.resumeRun(proj, 's1', 'pr', () => { calls++; }), { busy: 'live' });
+    assert.equal(calls, 0);
+    live = false;
+    // a PR update holds the plan → busy pr-update
+    held = true;
+    assert.deepEqual(await l.resumeRun(proj, 's1', 'pr'), { busy: 'pr-update' });
+    held = false;
+    // before() throws → busy write, no launch
+    assert.deepEqual(await l.resumeRun(proj, 's1', 'pr', () => { throw new Error('EACCES'); }),
+      { busy: 'write', output: 'the plan in the worktree could not be written' });
+    // before() returns a stop text → busy stop, no launch
+    assert.deepEqual(await l.resumeRun(proj, 's1', 'pr', () => 'the plan\'s chat is working: try again later'),
+      { busy: 'stop', output: 'the plan\'s chat is working: try again later' });
+    assert.equal(l.launches.has('demo/s1'), false);
+    assert.deepEqual(linesNow(), []);
+    // a good call: before() runs before the launcher (launches is not starting yet), then one launch
+    let startingInBefore = null;
+    assert.deepEqual(await l.resumeRun(proj, 's1', 'pr', () => { startingInBefore = l.launches.has('demo/s1'); }), { ok: true });
+    assert.equal(startingInBefore, false);
+    await pollUntil(() => linesNow().length >= 1, 'one launcher line');
+    await idle();
+    assert.deepEqual(linesNow(), ['--resume s1 --to-pr']);
+    // POST /api/resume answers the busy texts with 409
+    live = true;
+    await rowOf(l, 'POST', '/api/resume').handler({ res: {}, proj, b: { slug: 's1', mode: 'pr' } });
+    assert.deepEqual(last(ctx), { code: 409, obj: { ok: false, output: 'the run is live' } });
+    live = false;
+    l.launches.set('demo/s1', { state: 'starting', at: Date.now() });
+    await rowOf(l, 'POST', '/api/resume').handler({ res: {}, proj, b: { slug: 's1', mode: 'pr' } });
+    assert.deepEqual(last(ctx), { code: 409, obj: { ok: false, output: 'a resume of this plan runs now' } });
+    l.launches.delete('demo/s1');
+    held = true;
+    await rowOf(l, 'POST', '/api/resume').handler({ res: {}, proj, b: { slug: 's1', mode: 'pr' } });
+    assert.deepEqual(last(ctx), { code: 409, obj: ctx.PR_UPDATE_BUSY });
+  } finally { await idle().catch(() => {}); ctx.done(); }
 });
