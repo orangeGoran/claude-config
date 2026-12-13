@@ -178,6 +178,8 @@ const KNOWN_USES = {
   'features/test-line/watcher-branch-suite.test.mjs': ['watcher'],
   // The ask-po server test shares the watcher harness and reads the PO marker.
   'features/conductor/watcher-ask-po.test.mjs': ['watcher', 'checklist'],
+  // The dash resume server test shares the watcher harness.
+  'features/conductor/watcher-run-resume.test.mjs': ['watcher'],
   // dash ask-po writes the PO marker and checks the PO login with the question helpers.
   'features/conductor/ask-po.mjs': ['checklist'],
   // The watcher route test imports its builder.

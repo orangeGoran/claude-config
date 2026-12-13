@@ -1,7 +1,7 @@
 // dash ask-po and the watcher hold of a plan that waits for the PO (plan 4c-2: .plans/20261212-224014-po-blocking-questions.md).
 import { test } from 'node:test';
 import { assert, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, path, git, tmp, extraServers, envFor, startServer, stop, ticks, settle, quiet,
-  register, unregister, ghData, ago, prRow, setPrs, makeRepo, argsOf, stateDir, seen, notes, ghCalls, dashRun, freePort, home, port } from '../watcher/watcher-helpers.mjs';
+  register, unregister, ghData, ago, prRow, setPrs, makeRepo, argsOf, report, stateDir, seen, notes, ghCalls, dashRun, freePort, home, port } from '../watcher/watcher-helpers.mjs';
 import { parseMarker } from '../checklist/questions.mjs';
 
 // the fake gh calls that FAKE_GH does not know: `issue create`, `issue edit` and `issue list`, one JSON line each in
@@ -276,6 +276,79 @@ test('dash ask-po: a bad pending file, --forget with no record, and the failures
     assert.equal(out.status, 200);
     assert.equal(out.body.output, 'q1: gh is not logged in');
     assert.deepEqual(r.pending('plan'), {}, 'no record');
+  } finally { unregister([name]); }
+});
+
+// ---- the questions of a run that stopped with NEEDS DECISION (plan 4c-3: .plans/20261212-230310-po-run-questions-resume.md, D4) ----
+/** The run report of `slug` with the Status line `status`, the PO bullets `qs` and, when given, the `## Questions` text `owner`. */
+const runReport = (root, slug, status, qs, owner = '') => report(root, slug, status, '\n## Questions for the PO\n\n' + qs.join('\n') + '\n'
+  + (owner ? '\n## Questions\n\n' + owner + '\n' : ''));
+/** Writes the plan `slug` of the run's worktree (`<tmp>/worktrees/<name>/<slug>`, worktreeOf()) with the text `text`. */
+const worktreePlan = (name, slug, text) => {
+  const dir = path.join(tmp, 'worktrees', name, slug, '.plans');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, slug + '.md'), text);
+};
+/** An applied PO answer line of the question id `id`, as dash resume writes it. */
+const applied = (id) => '- **PO (https://github.com/example/x/issues/9#issuecomment-1):** ' + id + ' (Q1: x): A — by date. Decided by the owner.';
+
+test('dash ask-po: the questions of a stopped run are posted with the run id; the counts; an applied question is not asked again; --forget', async () => {
+  const name = 'apo9';
+  const r = poRepo(name, { plan: poPlan([]), fg: poPlan([]) });
+  const u = (n) => 'https://github.com/example/' + name + '/issues/' + n;
+  try {
+    await seen(name);
+    runReport(r.root, 'plan', 'NEEDS DECISION — 1 questions', [Q(1)]);
+    let d = dashRun('ask-po', name, 'plan');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.stdout, 'posted: q1 ' + u(100) + '\nowner questions: 0, open PO questions: 1\n');
+    let creates = r.creates();
+    assert.equal(creates.length, 1);
+    assert.equal(flag(creates[0], '--title'), 'PO question plan-run-q1: Default sort of list 1');
+    const body = flag(creates[0], '--body');
+    assert.ok(body.includes('This question blocks the run of plan plan until you answer.'), body);
+    assert.ok(body.endsWith('<!-- po-q id=plan-run-q1 plan=plan kind=blocking -->'), body);
+    assert.deepEqual([parseMarker(body)?.id, parseMarker(body)?.kind], ['plan-run-q1', 'blocking']);
+    // a run that did not stop: the plan is the source, and it has no section
+    runReport(r.root, 'plan', 'RUNNING', [Q(1)]);
+    assert.deepEqual(await askPo(name, 'plan'), { status: 409, body: { error: 'the plan has no questions for the PO' } });
+    // a later stop: Q1 has its answer line in the worktree plan, Q2 is new
+    worktreePlan(name, 'plan', poPlan([]).replace('- D1 one', '- D1 one\n' + applied('plan-run-q1')));
+    runReport(r.root, 'plan', 'NEEDS DECISION — 2 questions', [Q(1), Q(2)]);
+    d = dashRun('ask-po', name, 'plan');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.stdout, 'posted: q2 ' + u(101) + '\nowner questions: 0, open PO questions: 1\n');
+    creates = r.creates();
+    assert.equal(creates.length, 2, 'one create, for Q2');
+    assert.equal(flag(creates[1], '--title'), 'PO question plan-run-q2: Default sort of list 2');
+    // only the applied question, and a question for the owner
+    runReport(r.root, 'plan', 'NEEDS DECISION — 2 questions', [Q(1)], '### Question 1: Which tax rate?');
+    assert.deepEqual(await askPo(name, 'plan'), { status: 200,
+      body: { ok: true, ticket: 'example/' + name + '#31', posted: [], exists: [], open: 0, ownerQuestions: 1 } });
+    d = dashRun('ask-po', name, 'plan');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.stdout, 'owner questions: 1, open PO questions: 0\n');
+    assert.equal(r.creates().length, 2, 'no create');
+    // --forget of a run question: a pending record with no url
+    runReport(r.root, 'fg', 'NEEDS DECISION — 1 questions', [Q(1)]);
+    mkdirSync(stateDir(name), { recursive: true });
+    writeFileSync(r.pendingPath('fg'), JSON.stringify({ 'fg-run-q1': { at: ago(1000), ticket: 'example/' + name + '#31' } }));
+    d = dashRun('ask-po', name, 'fg', '--forget', 'q1');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.stdout, 'forgot: fg-run-q1\n');
+    assert.deepEqual(r.pending('fg'), {});
+    // the run resumed (RUNNING) after the record was made: --forget still finds the run id
+    runReport(r.root, 'fg', 'RUNNING', [Q(1)]);
+    writeFileSync(r.pendingPath('fg'), JSON.stringify({ 'fg-run-q1': { at: ago(1000), ticket: 'example/' + name + '#31' } }));
+    d = dashRun('ask-po', name, 'fg', '--forget', 'q1');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(d.stdout, 'forgot: fg-run-q1\n');
+    assert.deepEqual(r.pending('fg'), {});
+    // 50 PO bullets in the run report reach the reader's limit: a later one would be lost, so nothing is posted
+    runReport(r.root, 'plan', 'NEEDS DECISION — 1 questions', Array.from({ length: 50 }, (_, i) => Q(i + 1)));
+    assert.deepEqual(await askPo(name, 'plan'), { status: 409,
+      body: { error: 'the run has 50 or more questions for the PO: answer them in the plan, then resume by hand' } });
+    assert.equal(r.creates().length, 2, 'no create');
   } finally { unregister([name]); }
 });
 
