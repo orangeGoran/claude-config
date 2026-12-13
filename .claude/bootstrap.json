@@ -220,7 +220,20 @@
       "Bash(DASH_PORT=* node apps/dashboard/server.mjs*)"
     ],
     "preflight": [],
-    "services": []
+    "services": [],
+    "unitPaths": [
+      "^apps/",
+      "^test/",
+      "^skills/",
+      "^scripts/",
+      "^\\.claude/",
+      "^\\.codex/",
+      "^\\.github/",
+      "^package(-lock)?\\.json$",
+      "^AGENTS\\.md$",
+      "^CLAUDE\\.md$",
+      "^docs/plans-dashboard\\.md$"
+    ]
   },
   "registry": {
     "dashboard": true,
