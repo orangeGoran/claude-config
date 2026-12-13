@@ -448,24 +448,65 @@ function plainJson(text) {
 }
 
 /**
- * Reads compilerOptions.paths and baseUrl of <root>/tsconfig.json, else <root>/jsconfig.json.
- * Returns a list of {key, star, targets} (targets relative to the root). Returns [] when no file
- * exists or the file does not parse.
+ * Reads one config file (a repo-relative path) and the configs that its "extends" names with a
+ * relative path ("./" or "../"; a package name is skipped; a later entry of a list wins), as
+ * TypeScript merges them: an option of the file wins over the one it extends. Returns
+ * {baseUrl, paths, pathsDir} (baseUrl relative to the root and resolved from the folder of the file
+ * that sets it; pathsDir = the folder of the file that sets paths), or null when the file does not
+ * parse. seen stops a loop of extends.
+ */
+function tsConfigOptions(root, rel, seen) {
+  if (seen.has(rel)) return { baseUrl: undefined, paths: undefined, pathsDir: '.' };
+  seen.add(rel);
+  let json;
+  // a byte order mark (editors on Windows write one) is not valid JSON; trimStart() removes it;
+  // a stack overflow (RangeError) is no parse error: it goes on to the caller
+  try { json = JSON.parse(plainJson(readFileSync(path.join(root, rel), 'utf8').trimStart())); } catch (e) {
+    if (e instanceof RangeError) throw e;
+    return null;
+  }
+  if (!json || typeof json !== 'object') return null;
+  const dir = path.posix.dirname(rel);
+  let merged = { baseUrl: undefined, paths: undefined, pathsDir: '.' };
+  const parents = typeof json.extends === 'string' ? [json.extends] : Array.isArray(json.extends) ? json.extends : [];
+  for (const ext of parents) {
+    if (typeof ext !== 'string' || !/^\.\.?\//.test(ext)) continue;
+    let parent = path.posix.join(dir, ext);
+    if (!existsSync(path.join(root, parent)) && !parent.endsWith('.json')) parent += '.json';
+    if (!existsSync(path.join(root, parent))) continue;
+    const got = tsConfigOptions(root, parent, seen);
+    if (!got) continue;
+    merged = {
+      baseUrl: got.baseUrl ?? merged.baseUrl,
+      paths: got.paths ?? merged.paths,
+      pathsDir: got.paths ? got.pathsDir : merged.pathsDir,
+    };
+  }
+  const opts = json.compilerOptions;
+  if (opts && typeof opts === 'object') {
+    if (typeof opts.baseUrl === 'string') merged.baseUrl = path.posix.join(dir, opts.baseUrl);
+    if (opts.paths && typeof opts.paths === 'object') { merged.paths = opts.paths; merged.pathsDir = dir; }
+  }
+  return merged;
+}
+
+/**
+ * Reads compilerOptions.paths and baseUrl of <root>/tsconfig.json, else <root>/jsconfig.json, also
+ * from the configs that it extends with a relative path. Returns a list of {key, star, targets}
+ * (targets relative to the root: from baseUrl, else from the folder of the file that sets paths).
+ * Returns [] when no file exists or the root file does not parse.
  */
 function tsAliases(root) {
   for (const name of ['tsconfig.json', 'jsconfig.json']) {
-    const file = path.join(root, name);
-    if (!existsSync(file)) continue;
-    let opts;
-    // a byte order mark (editors on Windows write one) is not valid JSON; trimStart() removes it
-    try { opts = JSON.parse(plainJson(readFileSync(file, 'utf8').trimStart())).compilerOptions; } catch { return []; }
-    if (!opts || typeof opts !== 'object' || !opts.paths || typeof opts.paths !== 'object') return [];
-    const baseUrl = typeof opts.baseUrl === 'string' ? opts.baseUrl : '.';
+    if (!existsSync(path.join(root, name))) continue;
+    const opts = tsConfigOptions(root, name, new Set());
+    if (!opts || !opts.paths) return [];
+    const from = opts.baseUrl ?? opts.pathsDir;
     const out = [];
     for (const [key, list] of Object.entries(opts.paths)) {
       if (!Array.isArray(list)) continue;
       const star = key.endsWith('*');
-      const targets = list.filter((t) => typeof t === 'string').map((t) => path.posix.join(baseUrl, t));
+      const targets = list.filter((t) => typeof t === 'string').map((t) => path.posix.join(from, t));
       out.push({ key: star ? key.slice(0, -1) : key, star, targets });
     }
     return out;
@@ -517,7 +558,8 @@ function pathTexts(text) {
  * text with a "/" that names a folder (from the folder of the file or the root) links to every file
  * below it (a text that ends with "/" does so also when the folder has an index file); "..", "../",
  * "/" and a bare word link no folder. The aliases of compilerOptions.paths
- * in the root tsconfig.json or jsconfig.json resolve from the root.
+ * in the root tsconfig.json or jsconfig.json (also from the configs that it extends with a
+ * relative path) resolve from baseUrl, else from the folder of the file that sets paths.
  */
 export function importGraph(root, files, extra = []) {
   const targets = new Set([...files, ...extra]);
@@ -584,8 +626,9 @@ export function importGraph(root, files, extra = []) {
 
 /**
  * Returns {byPath, testFiles}: for each path the sorted unit test files that test it, and the
- * sorted list of all unit test files of the repo. The tests of a path: the path itself when it is
- * a unit test file that exists; none for a deleted test file; else the unit test files that reach
+ * sorted list of all unit test files of the repo. The tests of a path: the path itself and the unit
+ * test files that reach it through the import graph, when it is a unit test file that exists; none
+ * for a deleted test file; else the unit test files that reach
  * the path through the import graph (directly or through other files), plus the unit test files
  * that the graph cannot read (not JS or TS) whose text holds the name key of the path
  * (case-sensitive); when no test file reaches the path through the graph, the unit test files
@@ -626,7 +669,8 @@ export function testsOf(root, paths, e2ePatterns) {
   };
   const byPath = new Map();
   for (const p of paths) {
-    if (testSet.has(p)) { byPath.set(p, [p]); continue; }
+    // a test file can be a helper that other tests import (for example __tests__/setup.js): they are its tests too
+    if (testSet.has(p)) { byPath.set(p, [...new Set([p, ...reachedTests(p)])].sort()); continue; }
     // a deleted test file needs no test: its name key selects nothing
     if (!fileSet.has(p) && testShaped(p)) { byPath.set(p, []); continue; }
     // the path itself counts once, also when it is deleted (no longer a repo file)

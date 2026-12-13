@@ -1114,6 +1114,54 @@ test('importGraph: the aliases of tsconfig.json (with comments, trailing commas 
   } finally { cleanup(b); }
 });
 
+test('importGraph: tsconfig.json extends a relative config (no .json, a list, a loop); paths resolve from the file that sets them', () => {
+  const files = { 'src/user.ts': 'export const user = 1;\n', 'config/lib/money.ts': 'export const money = 1;\n',
+    'test/user.test.ts': "import { user } from '@app/user';\n", 'test/money.test.ts': "import { money } from '@lib/money';\n" };
+  // the base sets paths with no baseUrl: they resolve from the folder of the base (config/)
+  const base = '{ "extends": "../tsconfig.json", "compilerOptions": { "paths": { "@lib/*": ["lib/*"] } } }\n';
+  const r = scopeRepo({ ...files, 'config/tsconfig.base.json': base, 'tsconfig.json': '{ "extends": "./config/tsconfig.base" }\n' });
+  try {
+    assert.ok(importersOf(r, 'config/lib/money.ts').has('test/money.test.ts'));
+  } finally { cleanup(r); }
+  // a baseUrl in the base resolves from the base's folder; the root's own paths win over the base's
+  const withUrl = '{ "compilerOptions": { "baseUrl": "..", "paths": { "@lib/*": ["config/lib/*"] } } }\n';
+  const own = '{ "extends": ["some-package/tsconfig", "./config/tsconfig.base.json"], "compilerOptions": { "paths": { "@app/*": ["src/*"] } } }\n';
+  const o = scopeRepo({ ...files, 'config/tsconfig.base.json': withUrl, 'tsconfig.json': own });
+  try {
+    assert.ok(importersOf(o, 'src/user.ts').has('test/user.test.ts'));
+    assert.ok(!importersOf(o, 'config/lib/money.ts').has('test/money.test.ts'));
+  } finally { cleanup(o); }
+  const k = scopeRepo({ ...files, 'config/tsconfig.base.json': withUrl, 'tsconfig.json': '{ "extends": ["./config/tsconfig.base.json"] }\n' });
+  try {
+    assert.ok(importersOf(k, 'config/lib/money.ts').has('test/money.test.ts'));
+  } finally { cleanup(k); }
+  // the root's own baseUrl wins over the base's: "@lib/*" -> "lib/*" from config/, not from the root
+  const url = scopeRepo({ ...files, 'lib/money.ts': 'export const money = 2;\n',
+    'config/tsconfig.base.json': '{ "compilerOptions": { "baseUrl": "..", "paths": { "@lib/*": ["lib/*"] } } }\n',
+    'tsconfig.json': '{ "extends": "./config/tsconfig.base.json", "compilerOptions": { "baseUrl": "config" } }\n' });
+  try {
+    assert.ok(importersOf(url, 'config/lib/money.ts').has('test/money.test.ts'));
+    assert.ok(!importersOf(url, 'lib/money.ts').has('test/money.test.ts'));
+  } finally { cleanup(url); }
+  // a later entry of the list wins; a package name is skipped also when a folder of that name exists
+  const list = scopeRepo({ ...files, 'lib/money.ts': 'export const money = 2;\n',
+    'a.json': '{ "compilerOptions": { "paths": { "@lib/*": ["lib/*"] } } }\n',
+    'b.json': '{ "compilerOptions": { "paths": { "@lib/*": ["config/lib/*"] } } }\n',
+    'some-package/tsconfig.json': '{ "compilerOptions": { "paths": { "@app/*": ["src/*"] } } }\n',
+    'tsconfig.json': '{ "extends": ["./a.json", "./b.json", "some-package/tsconfig"] }\n' });
+  try {
+    assert.ok(importersOf(list, 'config/lib/money.ts').has('test/money.test.ts'));
+    assert.ok(!importersOf(list, 'lib/money.ts').has('test/money.test.ts'));
+    assert.ok(!importersOf(list, 'src/user.ts').has('test/user.test.ts'));
+  } finally { cleanup(list); }
+  // a base that does not parse is skipped: the root's own paths still link
+  const bad = scopeRepo({ ...files, 'bad.json': '{ "compilerOptions": \n',
+    'tsconfig.json': '{ "extends": "./bad.json", "compilerOptions": { "paths": { "@app/*": ["src/*"] } } }\n' });
+  try {
+    assert.ok(importersOf(bad, 'src/user.ts').has('test/user.test.ts'));
+  } finally { cleanup(bad); }
+});
+
 test('scope full: the name key runs only for a file that no test reaches through the graph', () => {
   const r = scopeRepo({ 'src/feature/report.js': 'export const report = 1;\n', 'test/report-text.test.js': 'test("the report text", () => {});\n' });
   try {
@@ -1141,6 +1189,23 @@ test('scope full: the walk goes on through a test file that another test imports
     expect(res, 0);
     assert.ok(outLines(res).includes('test/shared.test.js'), res.stdout);
     assert.ok(outLines(res).includes('test/a.test.js'), res.stdout);
+  } finally { cleanup(r); }
+});
+
+test('scope full: a changed test-shaped helper lists itself and the tests that import it', () => {
+  const r = scopeRepo({ 'src/__tests__/setup.js': 'export const setup = 1;\n',
+    'src/__tests__/cart.js': "import './setup.js';\ntest('cart', () => {});\n",
+    'src/__tests__/deep.js': "import './cart.js';\ntest('deep', () => {});\n",
+    'test/unrelated.test.js': 'test("unrelated", () => {});\n' });
+  try {
+    r.put('src/__tests__/setup.js', 'export const setup = 2;\n');
+    const res = scope(r);
+    expect(res, 0);
+    const out = outLines(res);
+    assert.ok(out.includes('src/__tests__/setup.js'), res.stdout);
+    assert.ok(out.includes('src/__tests__/cart.js'), res.stdout);
+    assert.ok(out.includes('src/__tests__/deep.js'), res.stdout);
+    assert.ok(!out.includes('test/unrelated.test.js'), res.stdout);
   } finally { cleanup(r); }
 });
 

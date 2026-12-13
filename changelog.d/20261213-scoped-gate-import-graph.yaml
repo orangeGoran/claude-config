@@ -13,9 +13,10 @@ internal: |
   texts, comma runs joined with `/`, template literals; not in comments or regex literals), resolved against the file's folder, the
   repo root and (for a text with `/`) each parent folder; no extension, `/index`, `.js` to `.ts`;
   a folder text links every file below it; `compilerOptions.paths` aliases of the root
-  `tsconfig.json` or `jsconfig.json`. `testsOf()` walks the importers breadth-first; the name key
-  runs over all test files only when no test reaches the path, else only over test files that are
-  not JS or TS. `scopedTests()` has no `too many tests` reason any more, so `scope full` exits 1
+  `tsconfig.json` or `jsconfig.json`, also through relative `extends`. `testsOf()` walks the
+  importers breadth-first; the name key runs over all test files only when no test reaches the
+  path, else only over test files that are not JS or TS; a changed test-shaped helper also lists
+  the tests that import it. `scopedTests()` has no `too many tests` reason any more, so `scope full` exits 1
   only for `unknown submodule` and `odd test file name`. `flaky full` uses the same graph.
   skill-2-implement Step 3 item 3 and the Codex pipeline-implement scoped run add the folder tests.
   New root test `test/suite-mark-graph.test.mjs` proves the graph on this repo.
