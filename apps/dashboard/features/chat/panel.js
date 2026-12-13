@@ -1,5 +1,5 @@
 import { icon, setIconText } from '../../page/js/icons.js';
-import { chatItemHtml, chatTime, chatSendMsg } from './stream.js';
+import { chatItemHtml, chatTime } from './stream.js';
 import { ownerStepsKey, saveOwnerStep } from './owner-steps.js';
 import { commitOffer, commitRequest, commitOfferKey, markCommitOfferSent } from './commit-offer.js';
 import { bindEarlier, paintEarlier } from './earlier.js';
