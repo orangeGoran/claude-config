@@ -188,12 +188,37 @@ test('mergeRepo: an open merge, changes or unpushed commits before the run give 
   for (const x of [open, dirty, ahead]) assert.deepEqual(x.calls.run, []);
 });
 
+test('mergeRepo: a left index.lock in the sprint worktree gives stopped with its own text and no runner call (F6)', async () => {
+  const s = setup({ git: (k, w, args) => (w.startsWith('wt:') && args[0] === 'rev-parse' && args.includes('--git-path') ? { ok: true, code: 0, out: 'gitdir/index.lock\n', err: '' } : null) });
+  const r1 = await s.m.mergeRepo('acme', 'demo', s.projOf('acme-api'), 'command');
+  assert.equal(r1.result, 'pushed');
+  const lockDir = path.join(s.dir, 'wt', 'acme-api', 'sprint-demo', 'gitdir');
+  mkdirSync(lockDir, { recursive: true });
+  writeFileSync(path.join(lockDir, 'index.lock'), '');
+  s.calls.run.length = 0;
+  const r = await s.m.mergeRepo('acme', 'demo', s.projOf('acme-api'), 'command');
+  assert.equal(r.result, 'stopped');
+  assert.equal(r.reason, '~/wt/acme-api/sprint-demo has a left index.lock (a killed git run): remove it when no git runs there, then run dash sprint-merge');
+  assert.deepEqual(s.calls.run, []);
+});
+
 test('mergeRepo: a missing origin branch or a folder that is not the sprint worktree gives stopped', async () => {
   const gone = setup({ git: (k, w, args) => (args[0] === 'ls-remote' ? { ok: false, code: 2, out: '', err: '' } : null) });
   assert.equal((await gone.m.mergeRepo('acme', 'demo', gone.projOf('acme-api'), 'command')).reason, 'origin/sprint/demo is missing: run dash sprint-branch');
   const other = setup({ git: (k, w, args) => (args[0] === 'branch' ? { ok: true, code: 0, out: 'main\n', err: '' } : null) });
   assert.equal((await other.m.mergeRepo('acme', 'demo', other.projOf('acme-api'), 'command')).reason, '~/wt/acme-api/sprint-demo is not the sprint worktree of acme-api');
   for (const x of [gone, other]) assert.deepEqual(x.calls.run, []);
+  // F3: the missing branch of a just confirmed sprint is saved, but sends no event and keeps the saved problem key
+  assert.deepEqual(gone.calls.events, []);
+  assert.deepEqual(gone.calls.notes, []);
+  assert.equal(gone.state().demo['acme-api'].result, 'stopped');
+  assert.equal(gone.state().demo['acme-api'].reason, 'origin/sprint/demo is missing: run dash sprint-branch');
+  assert.equal(other.calls.events.length, 1);
+  const kept = setup({ git: (k, w, args) => (args[0] === 'ls-remote' ? { ok: false, code: 2, out: '', err: '' } : null) });
+  kept.writeState({ demo: { 'acme-api': { result: 'conflicts', noted: 'conflicts:x:a.ts' } } });
+  await kept.m.mergeRepo('acme', 'demo', kept.projOf('acme-api'), 'daily');
+  assert.equal(kept.state().demo['acme-api'].noted, 'conflicts:x:a.ts');
+  assert.deepEqual(kept.calls.events, []);
 });
 
 test('mergeRepo: a folder on the sprint branch whose git common dir is another repo is not the sprint worktree (D3)', async () => {

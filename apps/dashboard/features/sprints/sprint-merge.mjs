@@ -174,12 +174,14 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
 
   /**
    * Makes sure the sprint worktree `wt` of `proj` exists on the branch sprint/<name> (D3). Gives null when it is
-   * ready, `{ busy: true }` when the root lock is busy (no result), or a `stopped` result with a fixed text.
+   * ready, `{ busy: true }` when the root lock is busy (no result), or a `stopped` result with a fixed text. A missing
+   * origin/sprint/<name> gives a stopped result with `quiet: true`: it is saved, but it sends no event.
    */
   const ensureWorktree = async (proj, name, wt) => {
     const root = proj.root, branch = sprintBranchName(name);
     const look = await ctx.gitRaw(root, ['ls-remote', '--exit-code', '--heads', 'origin', 'refs/heads/' + branch]);
-    if (look.code === 2) return stopped('origin/' + branch + ' is missing: run dash sprint-branch');
+    // a long sprint that was just confirmed has no branch yet: a normal state, so the stop is quiet (no event)
+    if (look.code === 2) return { ...stopped('origin/' + branch + ' is missing: run dash sprint-branch'), quiet: true };
     if (look.code !== 0) return stopped('cannot read origin of ' + proj.name);
     if (existsSync(wt)) {
       const notOurs = stopped(ctx.tilde(wt) + ' is not the sprint worktree of ' + proj.name);
@@ -222,6 +224,11 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
     const branch = sprintBranchName(name), root = proj.root, tw = ctx.tilde(wt);
     if ((await ctx.gitRaw(wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0) {
       return stopped('a merge is open in ' + tw + ': finish it with /merge-parent --finish or git merge --abort, then run dash sprint-merge');
+    }
+    // a run that the timeout killed can leave index.lock: name it, not the vague "the merge script stopped"
+    const lock = await ctx.gitRaw(wt, ['rev-parse', '--git-path', 'index.lock']);
+    if (lock.code === 0 && lock.out.trim() && existsSync(path.resolve(wt, lock.out.trim()))) {
+      return stopped(tw + ' has a left index.lock (a killed git run): remove it when no git runs there, then run dash sprint-merge');
     }
     const st = await ctx.gitRaw(wt, ['status', '--porcelain', '--untracked-files=no']);
     if (!st.ok) return stopped('cannot read the state of ' + tw);
@@ -286,8 +293,11 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
     }
     let events = [];
     const wrote = await updateState(group, (all) => {
-      events = mergeEvents(name, proj.name, base, ctx.tilde(wt), (all[name] || {})[proj.name], r);
-      patchRepo(all, name, proj.name, { result: r.result, at: new Date().toISOString(), baseTip: r.baseTip, files: r.files, reason: r.reason, noted: mergeNoted(r) || undefined });
+      const old = (all[name] || {})[proj.name];
+      // a quiet stop sends no event and keeps the saved problem key
+      events = r.quiet ? [] : mergeEvents(name, proj.name, base, ctx.tilde(wt), old, r);
+      const noted = r.quiet ? (old || {}).noted : mergeNoted(r) || undefined;
+      patchRepo(all, name, proj.name, { result: r.result, at: new Date().toISOString(), baseTip: r.baseTip, files: r.files, reason: r.reason, noted });
     });
     if (wrote) tell(group, events);
     return r;
