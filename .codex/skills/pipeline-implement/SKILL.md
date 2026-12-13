@@ -19,7 +19,7 @@ Read `.claude/skills/skill-2-implement/SKILL.md` and follow it, with these repla
 - **A "Test (one file)" row that is "not available yet".** Run no scoped run, and write that under `## Summary`.
 - **Test commands.** Run tests only through the "Test (one file)" row. Never run a test runner bare (`node --test`, `npm test`, `vitest`): every test run waits in the machine-wide test line.
 - **A run that did not end.** When the "Test (one file)" row stopped before it ended (your own command limit, or a stop) and its output shows `[check-slot] in line:` with no `started after` line, the test did not run: never write a `- failed:` line for it. Write `sandbox: <file> — test line wait` under `## Summary`: the Claude test session runs it.
-- **"Test (full)".** Never run it: the Claude test session runs the full suite.
+- **"Test (full)".** Never run it: the plans dashboard runs the full suite as a batch after the merge.
 - **The "Test (one file)" row** runs `check-slot.mjs one`: it waits in the machine's test line and writes its ticket in `~/.cache/claude-check-slots/`. That write is the one write outside the worktree that is allowed (Limits). When the folder cannot be written, the row runs the command at once (`[check-slot] no line (pool: …)`); that is not a failure.
 - **The step gate** (`workflow-complete-step.sh`). Do not run it: a pipeline run on `auto/<slug>` needs no step flags.
 
