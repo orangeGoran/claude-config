@@ -53,8 +53,10 @@ test('chatsModel: inside one state, a project chat comes before a lead chat', ()
 
 test('chatsModel: the conductor state and its ask text; no conductor gives no row', () => {
   const ask = (c) => chatsModel(chatGroups(projects(info({ conductor: c }))), [], { projects: projects() }).conductors;
-  assert.deepEqual(ask({ asks: true, ask: { at: '', text: '\n  Merge PR 12?\nmore' } }).map((r) => [r.state, r.sub]), [['asks', 'asks you: Merge PR 12?']]);
+  assert.deepEqual(ask({ asks: true, ask: { at: '', text: '\n  Merge PR 12?\nmore' } }).map((r) => [r.state, r.sub]), [['asks', 'asks you: a permission']], 'a permission ask wins');
   assert.deepEqual(ask({ asks: true, ask: null }).map((r) => r.sub), ['asks you: a permission']);
+  assert.deepEqual(ask({ on: true, ask: { at: '', text: '\n  #273 runs.\nmore' } }).map((r) => [r.state, r.sub, r.unread]), [['idle', '#273 runs.', 0]],
+    'a message to you is no ask: the row shows its first line');
   assert.deepEqual(ask({ busy: true }).map((r) => r.state), ['working']);
   assert.deepEqual(ask({ on: false, live: false }).map((r) => r.state), ['off']);
   assert.deepEqual(ask(null), []);
@@ -107,7 +109,7 @@ test('chatsModel: the search matches the title, the project, the group and the a
 test('chatsCount: conductors and 💬 Chats rows; Archived never counts', () => {
   const st = projects(info({ conductor: { asks: true, ask: null } }));
   const m = chatsModel(chatGroups(st), [pc('w', 'solo', { chatWaits: 1 }), pc('b', 'solo', { chatting: true }), pc('x', 'solo', { chatWaits: 1, archived: true })], { projects: st });
-  assert.deepEqual(chatsCount(m), { asks: 3, unread: 0, working: 2 }, 'asks: conductor, northwind lead, chat w; working: acme lead-1, chat b');
+  assert.deepEqual(chatsCount(m), { asks: 3, unread: 0, working: 1 }, 'asks: conductor, northwind lead, chat w; working: chat b only (the busy acme lead works in the background)');
   // unread: the chats with answers not read yet; a chat that asks counts once, as an ask; an archived one never
   const pcs = [pc('u', 'solo'), pc('v', 'solo'), pc('w', 'solo', { chatWaits: 1 }), pc('x', 'solo', { archived: true })];
   const answered = new Set(['solo/u', 'solo/v', 'solo/w', 'solo/x']);
@@ -117,18 +119,20 @@ test('chatsCount: conductors and 💬 Chats rows; Archived never counts', () => 
 });
 
 // a small fake page for the drawing and the clicks
-function fakeSide({ state = projects(), pcs = [], scope = '', selected = null, answered = new Set(), unread = new Map() } = {}) {
+function fakeSide({ state = projects(), pcs = [], scope = '', selected = null, answered = new Set(), unread = new Map(), openChatKey = null } = {}) {
   const handlers = {};
   const el = (id) => ({ id, value: '', innerHTML: '', textContent: '', className: '', hidden: false, title: '',
     addEventListener: (t, f) => { handlers[id + '.' + t] = f; } });
   const els = Object.fromEntries(['chatsN', 'chatsBusy', 'chatsBtn', 'chatlist', 'chatq', 'chatNew', 'chatRead', 'detail'].map((id) => [id, el(id)]));
-  const page = { els, handlers, calls: [], selecting: false, ckChat: undefined, ckChatGroup: undefined };
+  const page = { els, handlers, calls: [], selecting: false, ckChat: undefined, ckChatGroup: undefined, openChatKey };
   initChatsSide({
     byId: (id) => els[id], escA: (x) => String(x).replace(/"/g, '&quot;'), selectionIn: () => page.selecting,
     openSession: (k) => page.calls.push(['openSession', k]), openNewSession: () => page.calls.push(['new']),
     showChecklist: (g) => page.calls.push(['showChecklist', g, page.ckChat]),
     chatAnswered: answered, chatUnread: unread, unreadChanged: () => page.calls.push(['changed']),
     markUnread: (k, on) => { page.calls.push(['markUnread', k, on]); if (on) { answered.add(k); unread.set(k, 1); } else { answered.delete(k); unread.delete(k); } },
+    markAnswered: (k, on) => { page.calls.push(['markAnswered', k, on]); if (on) { answered.add(k); unread.set(k, (unread.get(k) || 0) + 1); } },
+    get openChatKey() { return page.openChatKey; },
     get state() { return state; }, get pcs() { return pcs; }, get projScope() { return scope; }, get selected() { return selected; },
     set ckChat(v) { page.ckChat = v; }, set ckChatGroup(v) { page.ckChatGroup = v; },
     find: (k) => pcs.find((c) => c.key === k) && { ...pcs.find((c) => c.key === k), kind: 'chat' },
@@ -141,7 +145,7 @@ const rowTarget = (dataset) => ({ target: { closest: (q) => (q === '[data-chat-r
 
 test('drawChatsBtn: the count is the rows that need you, in the pick; red when something asks; work does not count', () => {
   const st = projects();
-  let p = fakeSide({ state: st, pcs: [pc('s', 'solo', { chatWaits: 1 })] });
+  let p = fakeSide({ state: st, pcs: [pc('s', 'solo', { chatWaits: 1 }), pc('b', 'solo', { chatting: true })] });
   drawChatsBtn();
   assert.deepEqual([p.els.chatsN.textContent, p.els.chatsN.className, p.els.chatsN.hidden], ['2', 'chip bad', false], 'the northwind lead and the solo chat ask');
   assert.equal(p.els.chatsBtn.title, 'Chats: 2 ask you · 1 working · Control+Shift+A: the next one that asks');
@@ -149,8 +153,8 @@ test('drawChatsBtn: the count is the rows that need you, in the pick; red when s
   assert.equal(p.els.chatsBusy.hidden, false, 'a count and the working dots show together');
   p = fakeSide({ state: st, scope: 'acme' });
   drawChatsBtn();
-  assert.deepEqual([p.els.chatsN.hidden, p.els.chatsBusy.hidden], [true, false], 'only the busy acme lead in the acme pick: no count, the working dots');
-  assert.equal(p.els.chatsBtn.title, 'Chats · 1 working · Control+Shift+A: the next one that asks');
+  assert.deepEqual([p.els.chatsN.hidden, p.els.chatsBusy.hidden], [true, true], 'only the busy acme lead in the acme pick: no count, and a lead gives no working dots');
+  assert.equal(p.els.chatsBtn.title, 'Chats · Control+Shift+A: the next one that asks');
   p = fakeSide({ state: [{ name: 'solo' }], pcs: [pc('a', 'solo'), pc('b', 'solo')], answered: new Set(['solo/a', 'solo/b']) });
   drawChatsBtn();
   assert.deepEqual([p.els.chatsN.textContent, p.els.chatsN.className, p.els.chatRead.hidden], ['2', 'chip unread', false], 'two unread chats, in the accent color');
@@ -364,4 +368,34 @@ test('a project chat row has an archive button: it archives the chat and closes 
     ['post', '/api/project-chat/archive', { project: 'solo', slug: 'q1', archived: true }], ['close', 'solo/q1'], ['refresh']]);
   p.handlers['chatlist.click']({ target: { closest: (q) => (q === '[data-arch-fold]' ? {} : null) } });
   assert.match(p.els.chatlist.innerHTML, /data-chat-arch="0" data-key="solo\/q2" title="Unarchive/);
+});
+
+test('drawChatsBtn: a new conductor message is one unread answer, once; not while that chat is on screen; leads do not count as working', () => {
+  const store = {};
+  const prev = globalThis.localStorage;
+  globalThis.localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+  try {
+    const st = projects(info({ conductor: { on: true, live: true, busy: true, asks: false, ask: { at: '2026-12-13T13:40:00Z', text: '#273 runs.' } },
+      leads: [{ project: 'acme', lead: 'lead-1', live: true, busy: true, asks: false }] }));
+    const key = 'group:demo-group/conductor';
+    let p = fakeSide({ state: st });
+    drawChatsBtn();
+    assert.deepEqual(p.calls.filter((c) => c[0] === 'markAnswered'), [['markAnswered', key, true]], 'a new message: one unread');
+    assert.deepEqual([p.els.chatsN.textContent, p.els.chatsN.className, p.els.chatsBusy.hidden], ['1', 'chip unread', true],
+      'orange 1, not a red ask; the busy conductor and lead give no working dots');
+    drawChatsBtn();
+    assert.equal(p.calls.filter((c) => c[0] === 'markAnswered').length, 1, 'the same message counts once');
+    // the next message arrives while the conductor chat is on screen: it is read already
+    st[0].chatsInfo.conductor.ask = { at: '2026-12-13T14:00:00Z', text: 'PR #91 is open.' };
+    p = fakeSide({ state: st, openChatKey: key });
+    drawChatsBtn();
+    assert.equal(p.calls.filter((c) => c[0] === 'markAnswered').length, 0, 'on screen: no unread mark');
+    // the hover toggle shows on a conductor row too
+    sideState.view = 'chats';
+    renderChatSide();
+    assert.match(p.els.chatlist.innerHTML, /data-unread-toggle data-key="group:demo-group\/conductor"/);
+    sideState.view = 'plans';
+  } finally {
+    if (prev === undefined) delete globalThis.localStorage; else globalThis.localStorage = prev;
+  }
 });

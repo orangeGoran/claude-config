@@ -67,9 +67,12 @@ export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', ans
     if (!groupIn(g)) continue;
     const c = gi.conductor;
     if (c) {
-      const state = c.asks || c.ask ? 'asks' : c.busy ? 'working' : c.on || c.live ? 'idle' : 'off';
-      const sub = state === 'asks' ? 'asks you: ' + (c.ask ? firstLine(c.ask.text) : 'a permission') : STATE_WORD[state];
-      const row = { key: 'group:' + g + '/conductor', kind: 'conductor', name: g + ' conductor', project: '', group: g, state, sub };
+      // only a permission ask asks you; the conductor's message to you (ask) is like a chat answer: unread until you open it
+      const state = c.asks ? 'asks' : c.busy ? 'working' : c.on || c.live ? 'idle' : 'off';
+      const key = 'group:' + g + '/conductor';
+      const sub = state === 'asks' ? 'asks you: a permission' : c.ask ? firstLine(c.ask.text) : STATE_WORD[state];
+      const row = { key, kind: 'conductor', name: g + ' conductor', project: '', group: g, state, sub,
+        unread: answered.has(key) ? Math.max(1, unread.get(key) || 1) : 0 };
       if (hit(needle, row.name, g, c.ask && c.ask.text)) conductors.push(row);
     }
     for (const l of gi.leads || []) {
@@ -98,8 +101,9 @@ export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', ans
 }
 
 /**
- * Gives the counts of the 💬 icon: { asks, unread, working }. asks: the conductors that ask (once each) and the rows of
- * 💬 Chats that ask; unread: the rows of 💬 Chats with unread answers that do not ask; working: the rows that work.
+ * Gives the counts of the 💬 icon: { asks, unread, working }. asks: the conductors that ask for a permission (once each) and
+ * the rows of 💬 Chats that ask; unread: the conductors and rows with unread answers that do not ask; working: the project
+ * chats that work (a conductor or a lead chat works in the background: it does not count).
  * Archived never counts.
  */
 export function chatsCount(model) {
@@ -107,11 +111,33 @@ export function chatsCount(model) {
   return {
     asks: rows.filter((r) => r.state === 'asks').length,
     unread: rows.filter((r) => r.state !== 'asks' && r.unread > 0).length,
-    working: rows.filter((r) => r.state === 'working').length,
+    working: rows.filter((r) => r.kind === 'chat' && r.state === 'working').length,
   };
 }
 
 let ctx = null;
+
+/** The browser key of the last conductor message that each conductor row has seen ({ <row key>: <message at or text> }). */
+const SEEN_KEY = 'dash-conductor-seen';
+/**
+ * Marks a new message of a conductor to you as one unread answer, as a chat answer: once per message (its at time, else its
+ * text), and not while that conductor chat is on screen. Opening the conductor chat reads it (chatBind() in panel.js).
+ */
+function noteConductorMessages() {
+  let seen = {};
+  try { seen = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}') || {}; } catch {}
+  let changed = false;
+  for (const gi of chatGroups(ctx.state)) {
+    const ask = gi.conductor && gi.conductor.ask;
+    if (!ask) continue;
+    const key = 'group:' + gi.group + '/conductor', sig = ask.at || ask.text;
+    if (seen[key] === sig) continue;
+    seen[key] = sig; changed = true;
+    const onScreen = ctx.openChatKey === key && !(typeof document !== 'undefined' && document.hidden);
+    if (!onScreen) ctx.markAnswered && ctx.markAnswered(key, true);
+  }
+  if (changed) try { localStorage.setItem(SEEN_KEY, JSON.stringify(seen)); } catch {}
+}
 let archOpen = false;
 let lastHtml = '';
 
@@ -126,6 +152,7 @@ const modelNow = (q) => chatsModel(chatGroups(ctx.state), ctx.pcs, { scope: ctx.
  */
 export function drawChatsBtn() {
   if (!ctx) return;
+  noteConductorMessages();
   const n = chatsCount(modelNow(''));
   const el = ctx.byId('chatsN'), v = n.asks + n.unread;
   if (el) {
@@ -169,7 +196,7 @@ function rowHtml(r) {
   const un = r.unread > 0;
   const mark = un ? '<span class="csunread" title="' + unreadWord(r.unread) + '">' + (r.unread > 99 ? '99+' : r.unread) + '</span>'
     : '<i class="csdot ' + r.state + '" title="' + STATE_WORD[r.state] + '"></i>';
-  const toggle = r.kind === 'chat' ? '<button type="button" class="cstog" data-unread-toggle data-key="' + escA(r.key) + '" data-on="' + (un ? '0' : '1') +
+  const toggle = r.kind === 'chat' || r.kind === 'conductor' ? '<button type="button" class="cstog" data-unread-toggle data-key="' + escA(r.key) + '" data-on="' + (un ? '0' : '1') +
     '" title="' + (un ? 'Mark as read' : 'Mark as unread') + '" aria-label="' + (un ? 'Mark as read: ' : 'Mark as unread: ') + escA(r.name) + '">' +
     (un ? MARK_READ : MARK_UNREAD) + '</button>' : '';
   // a project chat row also gets an archive button (an archived row: unarchive); it closes the chat's tab
@@ -240,7 +267,7 @@ export function openChatRow(item) {
 /**
  * Wires the Chats side view. operations: byId, escA, selectionIn, openSession, openNewSession, showChecklist, find, post,
  * closeSession, refresh (the archive button of a row),
- * chatAnswered, chatUnread, markUnread, unreadChanged (draws the other views that show the marks), the getters state, pcs, projScope and selected, and the setters ckChat and ckChatGroup.
+ * chatAnswered, chatUnread, markUnread, markAnswered, unreadChanged (draws the other views that show the marks), openChatKey (the key of the chat on screen), the getters state, pcs, projScope and selected, and the setters ckChat and ckChatGroup.
  */
 export function initChatsSide(operations) {
   ctx = operations;
@@ -248,7 +275,8 @@ export function initChatsSide(operations) {
   byId('chatNew').addEventListener('click', () => ctx.openNewSession());
   byId('chatq').addEventListener('input', () => renderChatSide());
   byId('chatRead')?.addEventListener('click', () => {
-    for (const r of modelNow('').chats) if (r.unread > 0) ctx.markUnread(r.key, false);
+    const m = modelNow('');
+    for (const r of [...m.conductors, ...m.chats]) if (r.unread > 0) ctx.markUnread(r.key, false);
     ctx.unreadChanged?.();
     renderChatSide();
   });
