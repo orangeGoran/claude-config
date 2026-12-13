@@ -46,25 +46,55 @@ test('GET /api/test-line and POST /api/test-budget through the server: save, def
   } finally { rmSync(pool, { recursive: true, force: true }); }
 });
 
+// the drawer code of the served page, run with a made-up page: the side pane shows the drawer; fetch answers by URL
+const DRAWER_CODE = TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' +
+  readFileSync(new URL('../../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
+  readFileSync(new URL('./drawer.js', import.meta.url), 'utf8').split("const LINE_TITLE = '")[1].replace(/^/, "const LINE_TITLE = '")
+    .replace('export function openTestLine', 'function openTestLine') + 'return { renderTestLine, paintSuiteMark, pollSuite };';
+const STATE = [{ name: 'acme-web' }, { name: 'demo-api' }];
+/** A made-up button with a class list and a title. */
+const fakeBtn = (title, classes = []) => {
+  const set = new Set(classes);
+  return { title, set, classList: { add: (c) => set.add(c), remove: (c) => set.delete(c), contains: (c) => set.has(c) } };
+};
+/**
+ * Runs the drawer code: `answer` is the GET /api/test-line answer (an Error throws), `o.suite` the GET /api/suite answer
+ * (default no branch; an Error throws), `o.run` the POST /api/suite/run answer. The body finds the ▶ Run now buttons
+ * in its HTML (`body.buttons`).
+ */
+const drawer = (answer, projScope, o = {}) => {
+  const state = o.state || STATE;
+  const body = { innerHTML: '', buttons: [], querySelectorAll() {
+    body.buttons = [...body.innerHTML.matchAll(/<button class="tl-runnow" data-project="([^"]*)" data-branch="([^"]*)">/g)]
+      .map((m) => { const b = { dataset: { project: m[1], branch: m[2] } }; b.addEventListener = (e, fn) => { b[e] = fn; }; return b; });
+    return body.buttons;
+  } };
+  const els = { logpane: { classList: { contains: () => true, add() {} } }, logtitle: { textContent: 'test line' }, logbody: body,
+    hdmenuBtn: o.hdmenu || fakeBtn('More'), testLineBtn: o.testLine || fakeBtn('') };
+  const live = new Set(), posts = [], delays = [], reads = [];
+  let next = 1;
+  const reply = (v) => { if (v instanceof Error) throw v; return { json: async () => v }; };
+  const fetchFake = async (url, init) => {
+    reads.push(url);
+    if (url === '/api/test-line') return reply(answer);
+    if (url === '/api/suite') return reply(o.suite ?? { branches: [] });
+    if (url === '/api/suite/run') { posts.push(JSON.parse(init.body)); return reply(o.run ?? { ok: true, started: true }); }
+    throw new Error('unknown url ' + url);
+  };
+  const ctx = { projScope, state };
+  const { renderTestLine, paintSuiteMark, pollSuite } = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state',
+    'closeLog', 'setBack', 'ctx', DRAWER_CODE)(
+    (id) => els[id], fetchFake,
+    (fn, ms) => { const t = next++; live.add(t); delays.push(ms); return t; }, (t) => live.delete(t),
+    projScope, state, () => {}, () => {}, ctx);
+  return { render: renderTestLine, paintSuiteMark, pollSuite, body, live, els, posts, delays, reads, ctx };
+};
+/** A made-up branch row of GET /api/suite. */
+const branchRow = (o) => ({ project: 'acme-web', branch: 'main', result: 'green', tip: 'abcdef1234567890', startedAt: 1, endedAt: null,
+  counts: null, failed: [], flaky: [], reason: null, running: false, queued: false, due: false, ...o });
+
 test('the Test line drawer: the picker filter, the hidden runs line, escaped text, one reload timer, and its ways in', async () => {
   const page = await pageText();
-  // the drawer code of the served page, run with a made-up page: the side pane shows the drawer, fetch gives `answer`
-  const code = TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' +
-    readFileSync(new URL('../../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
-    readFileSync(new URL('./drawer.js', import.meta.url), 'utf8').split("const LINE_TITLE = '")[1].replace(/^/, "const LINE_TITLE = '")
-      .replace('export function openTestLine', 'function openTestLine') + 'return renderTestLine;';
-  const state = [{ name: 'acme-web' }, { name: 'demo-api' }];
-  const drawer = (answer, projScope) => {
-    const body = { innerHTML: '' };
-    const els = { logpane: { classList: { contains: () => true, add() {} } }, logtitle: { textContent: 'test line' }, logbody: body };
-    const live = new Set();
-    let next = 1;
-    const render = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state', 'closeLog', 'setBack', 'ctx', code)(
-      (id) => els[id], async () => ({ json: async () => answer }),
-      () => { const t = next++; live.add(t); return t; }, (t) => live.delete(t),
-      projScope, state, () => {}, () => {}, { projScope, state });
-    return { render, body, live };
-  };
   const run = (o) => ({ place: 1, project: null, slug: null, folder: null, suite: 'full', pid: 100, parts: 1, running: 0,
     waiting: 1, cores: 0, need: 1, inLineMs: null, ...o });
   const line = { cores: 14, budget: 10, defaultBudget: 10, saved: null, used: 10, oldSlots: 0, waitingRuns: 1,
@@ -111,4 +141,105 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
     /\{ id: 'test-line', label: 'Test line', run: \(\) => byId\('testLineBtn'\)\.click\(\) \}/);
   assert.ok(readFileSync(new URL('../../page/js/main.js', import.meta.url), 'utf8')
     .includes("if (!FEATURE_PAGES['test-line']) document.getElementById('testLineBtn').hidden = true;"));
+});
+
+test('the Test line drawer: the Branch suites section on every path, ▶ Run now, a refused run, and the picker filter', async () => {
+  const red = branchRow({ branch: 'sprint/lang-demo', result: 'red', failed: [{ file: 'test/a.test.mjs', line: 12 }],
+    reason: '1 fail: test/a.test.mjs:12' });
+  const suite = { branches: [branchRow({}), red, branchRow({ project: 'demo-api', branch: 'main', result: null, running: true })] };
+  const emptyLine = { cores: 14, budget: 10, used: 0, oldSlots: 0, tickets: [], runs: [] };
+  for (const [name, answer] of [['empty line', emptyLine], ['error answer', { error: 'test line error' }], ['no answer', new Error('down')]]) {
+    const d = drawer(answer, 'acme-web', { suite });
+    await d.render();
+    const h = d.body.innerHTML;
+    assert.match(h, /<b>Branch suites<\/b>/, name);
+    assert.match(h, /<td class="tl-redrow">red<\/td><td class="tl-nowrap"><code>abcdef1<\/code><\/td><td class="tl-nowrap">/,
+      name + ': the red row, the 7-character tip and the time ago, each on one line');
+    assert.match(h, /<td><span class="tl-file" title="test\/a\.test\.mjs:12">a\.test\.mjs:12<\/span> · 1 fail: test\/a\.test\.mjs:12<\/td>/,
+      name + ': the failed file in its own cell, its name shown and its full path in the title');
+    assert.doesNotMatch(h, /demo-api/, name + ': the picker hides demo-api');
+    assert.deepEqual(d.body.buttons.map((b) => b.dataset), [{ project: 'acme-web', branch: 'main' },
+      { project: 'acme-web', branch: 'sprint/lang-demo' }], name + ': one ▶ Run now per shown row');
+  }
+  // all projects: the running branch of demo-api shows
+  const all = drawer(emptyLine, '', { suite });
+  await all.render();
+  assert.match(all.body.innerHTML, /<td class="">running<\/td>/);
+  // a click posts the project and the branch, and draws again
+  const ok = drawer(emptyLine, 'acme-web', { suite });
+  await ok.render();
+  await ok.body.buttons[1].click();
+  assert.deepEqual(ok.posts, [{ project: 'acme-web', branch: 'sprint/lang-demo' }]);
+  assert.doesNotMatch(ok.body.innerHTML, /tl-suite-msg/);
+  assert.equal(ok.body.buttons.length, 2, 'drawn again with its buttons');
+  // a 409 answer shows its error text
+  const busy = drawer(emptyLine, 'acme-web', { suite, run: { ok: false, error: 'another run waits: try again when it starts' } });
+  await busy.render();
+  await busy.body.buttons[0].click();
+  assert.match(busy.body.innerHTML, /<div class="tl-suite-msg">another run waits: try again when it starts<\/div>/);
+  // a failed /api/suite answer: one line, no button
+  const down = drawer(emptyLine, '', { suite: new Error('down') });
+  await down.render();
+  assert.match(down.body.innerHTML, /Branch suites: the dashboard did not answer\./);
+  assert.equal(down.body.buttons.length, 0);
+  // escaped texts, also in the data attributes
+  const odd = drawer(emptyLine, '', { suite: { branches: [branchRow({ branch: 'x"<b>', reason: '<img src=x>' })] } });
+  await odd.render();
+  assert.ok(!odd.body.innerHTML.includes('<img'), 'the reason is escaped');
+  assert.match(odd.body.innerHTML, /data-branch="x&quot;&lt;b&gt;"/);
+  // a long failed path and a flaky file show only their file names; the full path is in the title, escaped
+  const long = drawer(emptyLine, '', { suite: { branches: [branchRow({ result: 'red',
+    failed: [{ file: 'apps/dashboard/features/test-line/branch-suite.test.mjs', line: 120 }, { file: 'test/<b>.test.mjs', line: null }],
+    flaky: ['apps/dashboard/test/features.test.mjs'] })] } });
+  await long.render();
+  assert.match(long.body.innerHTML, new RegExp('<td><span class="tl-file" title="apps/dashboard/features/test-line/branch-suite\\.test\\.mjs:120">' +
+    'branch-suite\\.test\\.mjs:120</span>, <span class="tl-file" title="test/&lt;b&gt;\\.test\\.mjs">&lt;b&gt;\\.test\\.mjs</span> · ' +
+    'flaky: <span class="tl-file" title="apps/dashboard/test/features\\.test\\.mjs">features\\.test\\.mjs</span></td>'));
+  // the tip and the time ago do not break inside their value (td of .tl-table wraps anywhere)
+  const css = readFileSync(new URL('./test-line.css', import.meta.url), 'utf8');
+  assert.match(css, /\.tl-table td\.tl-nowrap \{ white-space:nowrap; overflow-wrap:normal; \}/);});
+
+test('the Test line red mark: set and cleared with the old titles, muted projects, and the Scout flag', async () => {
+  const hdmenu = fakeBtn('More', ['flag']), testLine = fakeBtn('Test line');
+  const d = drawer({ runs: [] }, '', { hdmenu, testLine });
+  d.paintSuiteMark([branchRow({}), branchRow({ branch: 'sprint/lang-demo', result: 'red' }), branchRow({ project: 'demo-api', result: 'red' })]);
+  for (const b of [hdmenu, testLine]) {
+    assert.ok(b.set.has('tl-red'));
+    assert.equal(b.title, 'suite red: acme-web sprint/lang-demo, demo-api main');
+  }
+  assert.ok(hdmenu.set.has('flag'), 'the Scout flag stays when the mark is set');
+  d.paintSuiteMark([branchRow({ project: 'demo-api', result: 'red' })]);
+  assert.equal(testLine.title, 'suite red: demo-api main', 'a new red list changes the title');
+  d.paintSuiteMark([branchRow({})]);
+  assert.deepEqual([...hdmenu.set], ['flag'], 'the mark is gone, the flag stays');
+  assert.deepEqual([hdmenu.title, testLine.title], ['More', 'Test line'], 'the old titles are back');
+  // a red branch of a muted project sets no mark
+  const quiet = drawer({ runs: [] }, '', { state: [{ name: 'acme-web', mute: true }, { name: 'demo-api' }] });
+  quiet.paintSuiteMark([branchRow({ result: 'red' })]);
+  assert.ok(!quiet.els.hdmenuBtn.set.has('tl-red'));
+  assert.ok(!quiet.els.testLineBtn.set.has('tl-red'));
+  // the drawer read paints the mark too
+  const r = drawer({ runs: [] }, '', { suite: { branches: [branchRow({ result: 'red' })] } });
+  await r.render();
+  assert.ok(r.els.testLineBtn.set.has('tl-red'));
+});
+
+test('the Test line red mark poll: waits 1 s for the project list, then reads GET /api/suite every 60 s with one timer', async () => {
+  const p = drawer({ runs: [] }, '', { state: [], suite: { branches: [branchRow({ result: 'red' })] } });
+  await p.pollSuite();
+  assert.deepEqual(p.reads, [], 'no read before the first project list (muted projects not known yet)');
+  assert.deepEqual(p.delays, [1000], 'it tries again in 1 s');
+  assert.ok(!p.els.testLineBtn.set.has('tl-red'));
+  p.ctx.state = STATE;   // the page got its project list
+  await p.pollSuite();
+  assert.deepEqual(p.reads, ['/api/suite']);
+  assert.ok(p.els.testLineBtn.set.has('tl-red'), 'the read paints the mark');
+  assert.deepEqual(p.delays, [1000, 60000], 'then it reads again in 60 s');
+  assert.equal(p.live.size, 1, 'one timer');
+  // a failed read keeps the mark and still reads again in 60 s
+  const down = drawer({ runs: [] }, '', { suite: new Error('down') });
+  down.paintSuiteMark([branchRow({ result: 'red' })]);
+  await down.pollSuite();
+  assert.ok(down.els.testLineBtn.set.has('tl-red'), 'the mark stays');
+  assert.deepEqual(down.delays, [60000]);
 });

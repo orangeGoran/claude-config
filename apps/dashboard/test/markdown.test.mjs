@@ -7,11 +7,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as mdM from '../page/js/markdown.js';
 import * as textM from '../page/js/text.js';
+import * as iconsM from '../page/js/icons.js';
 import { prImageTarget } from '../features/pr/pr-images.mjs';
 import { CASES as PR_IMAGE_CASES } from './pr-image-cases.mjs';
 
 const MD_FILE = new URL('../page/js/markdown.js', import.meta.url);
 const TEXT_FILE = new URL('../page/js/text.js', import.meta.url);
+const ICONS_FILE = new URL('../page/js/icons.js', import.meta.url);
 const APP_FILE = new URL('../page/js/main.js', import.meta.url);
 
 const PR_ID = '0b6c2f1e-1111-4a2b-9c3d-000000000001';
@@ -46,14 +48,34 @@ test('markdown.js declares its state as one exported object', () => {
   assert.match(readFileSync(MD_FILE, 'utf8'), /^export const mdState = \{ issues: '', prImg: null \};$/m);
 });
 
-test('markdown.js and text.js are pure: no document, no window, no localStorage, and only the one import of text.js', () => {
-  for (const file of [MD_FILE, TEXT_FILE]) {
+test('markdown.js, icons.js and text.js are pure: no document, no window, no localStorage; markdown.js imports only text.js and icons.js', () => {
+  for (const file of [MD_FILE, TEXT_FILE, ICONS_FILE]) {
     const c = code(file);
     for (const word of ['document', 'window', 'localStorage']) assert.doesNotMatch(c, new RegExp('\\b' + word + '\\b'), file.pathname + ': ' + word);
   }
   assert.doesNotMatch(code(TEXT_FILE), /\bimport\b/, 'text.js has no import');
   const imports = code(MD_FILE).split('\n').filter((l) => /\bimport\b/.test(l));
-  assert.deepEqual(imports, ["import { BT, esc } from './text.js';"]);
+  assert.deepEqual(imports, ["import { BT, esc } from './text.js';", "import { icon } from './icons.js';"]);
+});
+
+test('the page: an emoji of a page control shows as its line icon, inline code and the plain text stay as they are', () => {
+  reset();
+  try {
+    const h = t.inline('the 🧪 Test line drawer, ▶️ Run now and **⋯ menu**');
+    assert.equal(h, 'the ' + iconsM.icon('test', 'solo') + ' Test line drawer, ' + iconsM.icon('play', 'solo') + ' Run now and <b>' +
+      iconsM.icon('more', 'solo') + ' menu</b>', 'each emoji (with or without U+FE0F) is its icon');
+    assert.doesNotMatch(h, /🧪|▶|⋯|\uFE0F/, 'no emoji is left');
+    for (const [e, name] of Object.entries(mdM.EMOJI_ICONS)) {
+      assert.ok(iconsM.ICONS[name], e + ' maps to the icon ' + name + ', and icons.js has it');
+      assert.equal(t.inline(e), iconsM.icon(name, 'solo'), e);
+    }
+    assert.equal(t.inline('`🧪 test`'), '<code>🧪 test</code>', 'inline code keeps the emoji');
+    assert.equal(t.inline('✅ done 🔴'), '✅ done 🔴', 'an emoji with no page icon stays text');
+    const link = t.inline('[💬 chat](https://example.test/a) https://example.test/b');
+    assert.equal(link, '<a href="https://example.test/a" target="_blank">' + iconsM.icon('chat', 'solo') + ' chat</a> ' +
+      '<a href="https://example.test/b" target="_blank">https://example.test/b</a>', 'an icon in a link text, and the next link');
+    assert.match(t.md('- 🧪 one\n\n| a |\n| --- |\n| ⚠️ b |'), /<svg class="ico solo"[^>]*>[\s\S]*<svg class="ico solo"/, 'lists and tables');
+  } finally { reset(); }
 });
 
 test('main.js imports each export of markdown.js and text.js that it uses, and only exports', () => {

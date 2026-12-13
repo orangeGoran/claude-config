@@ -175,6 +175,7 @@ const KNOWN_USES = {
   'features/sprints/watcher-po-review.test.mjs': ['watcher'],
   'test/watcher-chat.test.mjs': ['watcher'],
   'features/conductor/watcher-dash-push.test.mjs': ['watcher'],
+  'features/test-line/watcher-branch-suite.test.mjs': ['watcher'],
   // The ask-po server test shares the watcher harness and reads the PO marker.
   'features/conductor/watcher-ask-po.test.mjs': ['watcher', 'checklist'],
   // dash ask-po writes the PO marker and checks the PO login with the question helpers.
