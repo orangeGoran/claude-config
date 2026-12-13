@@ -43,6 +43,8 @@ test('the finish skill renders with the decision-sheet module, with its parts, m
     assert.ok(part4.includes('when Part 1 made a commit, update `### Code review`'), 'Part 4 item 3: Part 1 commit');
     assert.ok(!part4.includes('Part 1 or Part 4 made a commit'), 'Part 4 item 3: no Part 4 commit');
     assert.ok(part4.includes('unless the live body has a `Test (one file)` row that ends with `(batched)` already: an earlier fallback row keeps its reason, and a passed row is replaced'), 'Part 4 item 3 fallback row');
+    // two Test (one file) rows with no exact name: the row names the first one in full (applyRows throws on two prefix hits)
+    assert.ok(part4.includes('when two or more live rows start with `Test (one file)` and none is named exactly that, give the full name of the first such row as `<check>`'), 'Part 4 item 3 two rows');
     // the suite result, the suite cut and the Fix round of Part 4 are gone
     for (const gone of ['--suite-result', 'finish part 1: full run left to the finish final run', 'finish part 3: Test (full) left to the finish final run', 'then finish continues',
       'go straight to Part 4', 'Suite gate', 'finish part 4: committed', 'finish part 4: started', 'fix the final unit-suite run', 'Final run']) assert.ok(!text.includes(gone), gone);

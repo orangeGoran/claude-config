@@ -285,6 +285,8 @@ test('one full unit-suite run per pipeline run: the Unit-suite runs section, its
       assert.ok(!units.includes('@@'), 'no leftover @@');
       // the stop-at-verify mode and the commit mode apply the Batched suite; item 6 before git status --porcelain
       assert.ok(between(pipe, '## If `--stop-after=verify`', '## If `--stop-after=commit`').includes('First, apply the **Batched suite** of `## Unit-suite runs` (`unit-suite.md`).'));
+      // verify mode writes one batched line: item 3 of Verify may have written it already
+      assert.ok(between(pipe, '## If `--stop-after=verify`', '## If `--stop-after=commit`').includes('When item 3 wrote the Timeline line `Test (full): batched — <base>` already, that line is the batched line of this run: write no second one.'));
       const item6 = between(pipe, '6. **Commit**', '**commit mode:**');
       assert.ok(item6.indexOf('apply the **Batched suite**') >= 0 && item6.indexOf('apply the **Batched suite**') < item6.indexOf('1. `git status --porcelain`'), item6);
       assert.ok(item6.includes('In `--stop-after=commit` mode only'));
@@ -380,6 +382,8 @@ test('ship: unattended, "Test (full)" is batched; a failing check stops; the bat
     assert.ok(step3.includes('One exception: unattended with `--report`, "Test (full)" runs as a batch on the tip of `<base>` after the merge (the **Batched suite**), so it is not run here.'));
     assert.ok(step3.includes('A failing check → stop. Unattended with `--report`, "Test (full)" does not run: apply the **Batched suite** of `.claude/skills/skill-auto-pipeline/unit-suite.md` (`<gate>` = `final unit-suite run`).'));
     assert.ok(ship.includes('A row whose result starts with `batched` (the `Test (full)` row of Step 3) is not counted.'));
+    // no counted check at all gives its own line, never "all passed" (checksLine of run-report.mjs)
+    assert.ok(ship.includes('`Checks: none counted` (no check was counted, for example only a batched row)'), 'Checks: none counted format');
     assert.ok(!ship.includes('Final run'), 'no Final run in skill-5-ship');
     for (const gone of ['suite-mark.mjs check full', 'covers full', '**Tests only**', 'Flaky rule', 'Fix round']) assert.ok(!ship.includes(gone), gone);
     // the PR-body template row names the batched row

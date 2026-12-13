@@ -44,7 +44,7 @@ After the Verify phase with no cut, in `--stop-after=commit` or `pr`: read `phas
 
 ## If `--stop-after=verify`
 
-First, apply the **Batched suite** of `## Unit-suite runs` (`unit-suite.md`).
+First, apply the **Batched suite** of `## Unit-suite runs` (`unit-suite.md`). When item 3 wrote the Timeline line `Test (full): batched — <base>` already, that line is the batched line of this run: write no second one.
 
 Before the "Take over" text: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target.
 

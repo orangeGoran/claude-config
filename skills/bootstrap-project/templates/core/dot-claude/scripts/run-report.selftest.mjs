@@ -463,6 +463,10 @@ test('pr-body: the Checks line follows the rows and the Checked by machines line
   // the Test (one file) row of a Scoped gate fallback counts as skipped, before the machine lines
   r = rebuildBody(liveBody({ rows: [batched, '| Test (one file) | skipped: unknown submodule: libs/ui (batched) |'] }), sheet({ machines: ['⏭ Codex: skipped (quota).'] }), FINISH_REPORT, COMMITS);
   assert.match(r.body, /^Checks: 0 passed, 2 skipped: Test \(one file\), Codex$/m);
+  // only a batched row and no machine line: no check is counted, so the line never says "all passed"
+  r = rebuildBody(liveBody({ rows: [batched] }), sheet({ machines: [] }), FINISH_REPORT, COMMITS);
+  assert.match(r.body, /^Checks: none counted$/m);
+  assert.doesNotMatch(r.body, /^Checks: all passed$/m);
 });
 
 test('pr-body: no backend route goes under Findings and a release coupling under After merge, once', () => {

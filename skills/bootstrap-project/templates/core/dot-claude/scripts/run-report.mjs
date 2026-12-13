@@ -582,7 +582,7 @@ function applyRows(lines, rows) {
 /**
  * Returns the Checks line from the Verification rows and the part 2 "Checked by machines" lines,
  * by the counting rule of skill-5-ship Step 5. A row whose result starts with `batched`
- * (the Test (full) row of a pipeline run) is not counted.
+ * (the Test (full) row of a pipeline run) is not counted. No counted check gives `Checks: none counted`.
  */
 export function checksLine(lines, part2) {
   const rank = { passed: 0, skipped: 1, failed: 2 };
@@ -615,6 +615,8 @@ export function checksLine(lines, part2) {
   }
   const of = (s) => [...state].filter(([, v]) => v === s).map(([k]) => k);
   const failed = of('failed'), skipped = of('skipped'), passed = of('passed');
+  // no counted check at all (for example only a batched row): "all passed" would claim a check that did not run
+  if (!state.size) return 'Checks: none counted';
   if (!failed.length && !skipped.length) return 'Checks: all passed';
   if (!failed.length) return `Checks: ${passed.length} passed, ${skipped.length} skipped: ${skipped.join(', ')}`;
   if (!skipped.length) return `Checks: ${failed.length} failed: ${failed.join(', ')}`;

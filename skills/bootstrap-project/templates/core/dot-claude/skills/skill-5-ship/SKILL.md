@@ -303,7 +303,7 @@ Tickets: #<n>, #<m>
 @@END@@
 
 Checks: all passed
-<The line above is one of `Checks: all passed`, `Checks: <n> passed, <n> skipped: <names>`, `Checks: <n> failed: <names>` or `Checks: <n> failed: <names>; <n> skipped: <names>`, from the Step 3 checks, the verification table and the sheet's "Checked by machines" lines. A Fail row or a 🔴 line counts as failed; a ⏭ line and a `not available yet` row count as skipped, except `⏭ Browser test: none` for a plan whose Browser test section is `None` (no check was required). A `Test (full)` or `Test (end to end)` row that ends with `(suite-mark covers)` (Step 3) counts as skipped too. A row whose result starts with `batched` (the `Test (full)` row of Step 3) is not counted. A failure is never only inside the block below.>
+<The line above is one of `Checks: all passed`, `Checks: none counted` (no check was counted, for example only a batched row), `Checks: <n> passed, <n> skipped: <names>`, `Checks: <n> failed: <names>` or `Checks: <n> failed: <names>; <n> skipped: <names>`, from the Step 3 checks, the verification table and the sheet's "Checked by machines" lines. A Fail row or a 🔴 line counts as failed; a ⏭ line and a `not available yet` row count as skipped, except `⏭ Browser test: none` for a plan whose Browser test section is `None` (no check was required). A `Test (full)` or `Test (end to end)` row that ends with `(suite-mark covers)` (Step 3) counts as skipped too. A row whose result starts with `batched` (the `Test (full)` row of Step 3) is not counted. A failure is never only inside the block below.>
 
 <details>
 <summary>Checks and details</summary>
