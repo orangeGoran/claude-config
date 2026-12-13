@@ -64,6 +64,10 @@
   .runstrip .rp .n { font:600 calc(12px * var(--fs))/1.4 ui-monospace,monospace; word-break:break-all; }
   .runstrip .rp .rst { margin-top:3px; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim);
     white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  /* a touch screen shows no title tooltip: the reason wraps to at most 3 lines, so a hold reason stays readable */
+  @media (hover: none) {
+    .runstrip .rp .rst { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; }
+  }
   .runstrip .rp .acts { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
   /* the start order of Starting: the note under the caption, and a row in a drag (docs/plans-dashboard.md, "Start order") */
   .runstrip .ordtag { margin-left:8px; display:inline-flex; align-items:center; gap:2px; text-transform:none; letter-spacing:0; font-weight:500; color:var(--dim); }

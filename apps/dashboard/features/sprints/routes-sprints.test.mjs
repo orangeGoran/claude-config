@@ -17,6 +17,8 @@ import { sprintText, parseSprint } from './sprints.mjs';
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 // sprint-branch.mjs reads the same context (sprintBranch(ctx, …)): the NEEDS scan reads both files
 const BRANCH_SRC = readFileSync(new URL('./sprint-branch.mjs', import.meta.url), 'utf8');
+// sprint-merge.mjs reads it too (sprintMerge(ctx, …))
+const MERGE_SRC = readFileSync(new URL('./sprint-merge.mjs', import.meta.url), 'utf8');
 // merge-back.mjs too (mergeBack(ctx, …))
 const BACK_SRC = readFileSync(new URL('./merge-back.mjs', import.meta.url), 'utf8');
 
@@ -96,9 +98,9 @@ test('SPRINTS_NEEDS: the fake context has every key, and a missing key is named'
 });
 
 test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does not name', () => {
-  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + BACK_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
+  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + MERGE_SRC + '\n' + BACK_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
   assert.ok(read.size > 0);
-  for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList'])
+  for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList'])
     assert.ok(read.has(k), k);
   assert.deepEqual([...read].filter((k) => !SPRINTS_NEEDS.includes(k)), []);
 });
@@ -109,13 +111,13 @@ test('features/sprints/routes.mjs imports only Node built-ins and repo files (AG
   assert.deepEqual(from.filter((f) => !f.startsWith('node:') && !f.startsWith('.')), []);
 });
 
-test('routes: the eleven /api/sprint rows, with no duplicate', () => {
+test('routes: the twelve /api/sprint rows, with no duplicate', () => {
   const ctx = fakeCtx();
   const { routes } = sprintsRoutes(ctx);
   assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), [
     'GET /api/sprint', 'POST /api/sprint', 'POST /api/sprint/status', 'POST /api/sprint/deadline', 'POST /api/sprint/ticket',
     'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/done', 'POST /api/sprint/open', 'POST /api/sprint/branch',
-    'POST /api/sprint/merge-back',
+    'POST /api/sprint/merge', 'POST /api/sprint/merge-back',
   ]);
   assert.deepEqual(routeProblems(routes), []);
   done(ctx);
@@ -946,5 +948,73 @@ test('tick: a sprint file that is only out of sight (stat error) keeps its state
   assert.deepEqual(JSON.parse(readFileSync(stateFile, 'utf8')).moving, { reached: { a: 1 }, missed: {} });
   assert.equal(ctx.calls.fence, 0);
   assert.deepEqual(readdirSync(path.dirname(stateFile)).sort(), ['sprint-state.json']);
+  done(ctx);
+});
+
+test('merge: the refusals, in order, with no git call and no child process', () => {
+  const { ctx, calls } = branchCtx();
+  const s = sprintsRoutes(ctx);
+  assert.deepEqual(s.merge({ group: 'nope', name: 'demo' }), { code: 400, body: { error: 'bad group' } });
+  assert.deepEqual(s.merge({ group: 'acme', name: '../x' }), { code: 400, body: { error: 'bad name' } });
+  assert.deepEqual(s.merge({ group: 'ACME', name: 'demo' }), { code: 404, body: { error: 'sprint not found' } });
+  writeLong(ctx, 'quick', 'active', 'short');
+  assert.deepEqual(s.merge({ group: 'acme', name: 'quick' }), { code: 409, body: { error: 'sprint quick is short: only a long sprint has a branch to merge' } });
+  writeLong(ctx, 'prop', 'proposed');
+  assert.deepEqual(s.merge({ group: 'acme', name: 'prop' }), { code: 409, body: { error: 'sprint prop is proposed: only an active or paused sprint gets its merges' } });
+  writeLong(ctx, 'old', 'ended');
+  assert.deepEqual(s.merge({ group: 'acme', name: 'old' }), { code: 409, body: { error: 'sprint old is ended: only an active or paused sprint gets its merges' } });
+  writeLong(ctx, 'broken', 'active');
+  const f = path.join(sprintsOf(ctx), 'broken.md');
+  writeFileSync(f, readFileSync(f, 'utf8').replace('- **Priority**: 1', '- **Priority**: x'));
+  const br = s.merge({ group: 'acme', name: 'broken' });
+  assert.equal(br.code, 409);
+  assert.match(br.body.error, /^the sprint has errors: /);
+  assert.deepEqual(calls, []);
+  done(ctx);
+});
+
+test('merge: no pipeline repo gives 409; a dashboard with no watcher lock gives ok false and writes nothing', () => {
+  const a = branchCtx({ pipeline: false });
+  writeLong(a.ctx, 'demo', 'active');
+  assert.deepEqual(sprintsRoutes(a.ctx).merge({ group: 'acme', name: 'demo' }), { code: 409, body: { error: 'the group has no pipeline repo' } });
+  const b = branchCtx();
+  writeLong(b.ctx, 'demo', 'paused');
+  assert.deepEqual(sprintsRoutes(b.ctx).merge({ group: 'acme', name: 'demo' }), { code: 200, body: { ok: false, output: 'this dashboard does not run the watcher' } });
+  assert.equal(existsSync(path.join(b.ctx.LEDGER_DIR, 'acme', 'sprint-merge.json')), false);
+  assert.deepEqual(a.calls.concat(b.calls), []);
+  done(a.ctx);
+  done(b.ctx);
+});
+
+test('merge: with the watcher lock, the answer comes at once with started, running and last', async () => {
+  const { ctx } = branchCtx();
+  ctx.holdsLock = () => true;
+  ctx.worktreeOf = (p, slug) => path.join(ctx.dir, 'wt', p.name, slug);
+  ctx.pidAlive = () => false;
+  ctx.DASH_REPO = ctx.dir;
+  ctx.canNotify = () => false;
+  ctx.notifyMac = () => {};
+  // every git read says origin has no sprint branch: each repo stops at once, with no script run
+  ctx.gitRaw = async () => ({ ok: false, code: 2, out: '', err: '' });
+  mkdirSync(path.join(ctx.LEDGER_DIR, 'acme'), { recursive: true });
+  writeFileSync(path.join(ctx.LEDGER_DIR, 'acme', 'sprint-merge.json'), JSON.stringify({ demo: { 'acme-web': {
+    day: '2026-12-13', result: 'conflicts', at: '2026-12-13T09:00:00.000Z', files: ['src/i18n.ts'], noted: 'conflicts:x:src/i18n.ts' } } }));
+  writeLong(ctx, 'demo', 'active');
+  const s = sprintsRoutes(ctx);
+  const r = s.merge({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r, { code: 200, body: { ok: true, sprint: 'demo', started: ['acme-api', 'acme-web'], running: [],
+    last: { 'acme-web': { result: 'conflicts', at: '2026-12-13T09:00:00.000Z', files: ['src/i18n.ts'] } } } });
+  // a second call while the merges run reuses them
+  assert.deepEqual(s.merge({ group: 'acme', name: 'demo' }).body.running, ['acme-api', 'acme-web']);
+  // the merges end with the missing-branch stop: saved, but quiet (no event, the saved problem key stays)
+  const f = path.join(ctx.LEDGER_DIR, 'acme', 'sprint-merge.json');
+  const both = () => { const d = JSON.parse(readFileSync(f, 'utf8')).demo; return d['acme-api']?.result === 'stopped' && d['acme-web'].result === 'stopped'; };
+  for (let i = 0; i < 300 && !both(); i++) await new Promise((res) => setTimeout(res, 10));
+  const saved = JSON.parse(readFileSync(f, 'utf8')).demo;
+  assert.equal(saved['acme-api'].result, 'stopped');
+  assert.equal(saved['acme-api'].reason, 'origin/sprint/demo is missing: run dash sprint-branch');
+  assert.equal(saved['acme-web'].result, 'stopped');
+  assert.equal(saved['acme-web'].noted, 'conflicts:x:src/i18n.ts');
+  assert.equal(ctx.calls.events.length, 0);
   done(ctx);
 });
