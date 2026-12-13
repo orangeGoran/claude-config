@@ -1,0 +1,21 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  A finished pipeline run now has a 📊 Usage button. It shows the Claude and
+  Codex tokens per step, the time per step, the total run time and the 10
+  biggest files that the run read. The step costs and the file sizes are
+  estimates.
+internal: |
+  New `GET /api/run-usage?project=&slug=` (text/plain Markdown, 400 for an
+  unknown project or a bad slug, `(no run log)` when the log is missing),
+  built by `features/insights/run-stats.mjs` from the run log through the
+  parsers of `.claude/scripts/run-usage.mjs` (unchanged). Codex tokens come
+  from `~/.codex/sessions`: `codex_exec` sessions whose `cwd` is the run
+  worktree and whose start is inside the run window. The answer is cached per
+  project + slug until the log or the report changes, for at most 5 minutes.
+  The button shows in the review and stuck states and on archived pipeline
+  plans. Also fixes the `(no report yet)` check of the side pane, which never
+  matched. Restart the dashboard after the merge.
+customer:
+  en: A finished pipeline run now has a 📊 Usage button that shows the tokens and the time of each step, the total time and the biggest files the run read.
