@@ -68,6 +68,8 @@ export function renderList() {
   // the tab icon counts every project, so nothing is missed; the strip and the header counters count the pick
   ctx.setMood({ live: ctx.plans.filter((p) => p.live).length, inflight: ctx.plans.filter(isInflight).length,
     bad: ctx.plans.filter(isBad).length, ready: ctx.plans.filter(isReady).length });
+  // the Plans icon counts the plans of the pick that wait for you (the Board's Needs you column)
+  ctx.drawPlansBtn?.();
   const inPick = ctx.plans.filter((p) => ctx.scopeHas(ctx.projScope, p.project, ctx.state));
   const live = inPick.filter((p) => p.live);
   const inflight = inPick.filter(isInflight);

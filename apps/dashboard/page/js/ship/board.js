@@ -49,6 +49,23 @@ export const boardCol = (p) => p.archived || (p.pr && p.pr.state === 'MERGED') ?
   : notStarted(p) || outOf(p) === 'failed' ? 'failed'
   : outOf(p) === 'needs-you' || p.chatWaits ? 'needs'
   : !NOT_READY.has(p.status) && (p.status === 'ready' || p.validations) ? 'ready' : 'backlog';
+/**
+ * Gives the counts of the Plans icon for the plans of the project pick (scopeHas): { needs, asks }. needs: the plans in the
+ * Board column Needs you (a run that waits for your review, or a chat that asks for a permission); asks: those whose chat asks.
+ */
+export function plansWaiting(plans, projScope, state) {
+  const needs = (plans || []).filter((p) => scopeHas(projScope, p.project, state) && boardCol(p) === 'needs');
+  return { needs: needs.length, asks: needs.filter((p) => p.chatWaits > 0).length };
+}
+/** Draws the count of plans that wait for you on the Plans icon (#plansN): red when a chat asks, else the accent color. */
+export function drawPlansBtn() {
+  if (!ctx) return;
+  const n = plansWaiting(ctx.plans, ctx.projScope, ctx.state);
+  const el = byId('plansN'), btn = byId('actPlans');
+  if (el) { el.textContent = n.needs ? String(n.needs) : ''; el.className = 'chip ' + (n.asks ? 'bad' : 'unread'); el.hidden = !n.needs; }
+  if (btn) btn.title = 'Plans' + (n.needs ? ': ' + n.needs + ' wait for you' + (n.asks ? ' (' + n.asks + ' ask for a permission)' : '') : '') +
+    ' · show or hide the plan list (⌘B; Ctrl+B on Windows and Linux)';
+}
 // the board hides the sidebar; #detail shows only while a card's plan is open beside it
 export function applyView() {
   const { boardOn, selected } = ctx;

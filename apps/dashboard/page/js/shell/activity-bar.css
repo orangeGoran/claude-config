@@ -15,8 +15,8 @@
             stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
   .actsep { width:24px; border-top:1px solid var(--line); margin:4px 0; }
   .actgrow { flex:1; }
-  /* the 💬 count: a small badge at the button corner (the class beats the #chatsN rule of palette.css, which loads later) */
-  .actbtn #chatsN { position:absolute; top:2px; right:0; margin:0; padding:0 4px; font-size:calc(10px * var(--fs)); line-height:1.4; }
+  /* the 💬 count and the Plans count (plans that wait for you): a small badge at the button corner (the class beats the #chatsN rule of palette.css, which loads later) */
+  .actbtn #chatsN, .actbtn #plansN { position:absolute; top:2px; right:0; margin:0; padding:0 4px; font-size:calc(10px * var(--fs)); line-height:1.4; }
   /* ⌘B or 🗂: the plan list and its divider hide; the plan view takes the width */
   body.sidehide aside, body.sidehide #asplit { display:none; }
   /* 💬: the Chats view (#chatside, features/chat/chats-side.css) takes the place of the plan list parts */
