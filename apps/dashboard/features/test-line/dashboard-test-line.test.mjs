@@ -50,7 +50,7 @@ test('GET /api/test-line and POST /api/test-budget through the server: save, def
 const DRAWER_CODE = TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' +
   readFileSync(new URL('../../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
   readFileSync(new URL('./drawer.js', import.meta.url), 'utf8').split("const LINE_TITLE = '")[1].replace(/^/, "const LINE_TITLE = '")
-    .replace('export function openTestLine', 'function openTestLine') + 'return { renderTestLine, paintSuiteMark };';
+    .replace('export function openTestLine', 'function openTestLine') + 'return { renderTestLine, paintSuiteMark, pollSuite };';
 const STATE = [{ name: 'acme-web' }, { name: 'demo-api' }];
 /** A made-up button with a class list and a title. */
 const fakeBtn = (title, classes = []) => {
@@ -71,21 +71,23 @@ const drawer = (answer, projScope, o = {}) => {
   } };
   const els = { logpane: { classList: { contains: () => true, add() {} } }, logtitle: { textContent: 'test line' }, logbody: body,
     hdmenuBtn: o.hdmenu || fakeBtn('More'), testLineBtn: o.testLine || fakeBtn('') };
-  const live = new Set(), posts = [];
+  const live = new Set(), posts = [], delays = [], reads = [];
   let next = 1;
   const reply = (v) => { if (v instanceof Error) throw v; return { json: async () => v }; };
   const fetchFake = async (url, init) => {
+    reads.push(url);
     if (url === '/api/test-line') return reply(answer);
     if (url === '/api/suite') return reply(o.suite ?? { branches: [] });
     if (url === '/api/suite/run') { posts.push(JSON.parse(init.body)); return reply(o.run ?? { ok: true, started: true }); }
     throw new Error('unknown url ' + url);
   };
-  const { renderTestLine, paintSuiteMark } = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state',
+  const ctx = { projScope, state };
+  const { renderTestLine, paintSuiteMark, pollSuite } = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state',
     'closeLog', 'setBack', 'ctx', DRAWER_CODE)(
     (id) => els[id], fetchFake,
-    () => { const t = next++; live.add(t); return t; }, (t) => live.delete(t),
-    projScope, state, () => {}, () => {}, { projScope, state });
-  return { render: renderTestLine, paintSuiteMark, body, live, els, posts };
+    (fn, ms) => { const t = next++; live.add(t); delays.push(ms); return t; }, (t) => live.delete(t),
+    projScope, state, () => {}, () => {}, ctx);
+  return { render: renderTestLine, paintSuiteMark, pollSuite, body, live, els, posts, delays, reads, ctx };
 };
 /** A made-up branch row of GET /api/suite. */
 const branchRow = (o) => ({ project: 'acme-web', branch: 'main', result: 'green', tip: 'abcdef1234567890', startedAt: 1, endedAt: null,
@@ -153,7 +155,8 @@ test('the Test line drawer: the Branch suites section on every path, ▶ Run now
     assert.match(h, /<b>Branch suites<\/b>/, name);
     assert.match(h, /<td class="tl-redrow">red<\/td><td class="tl-nowrap"><code>abcdef1<\/code><\/td><td class="tl-nowrap">/,
       name + ': the red row, the 7-character tip and the time ago, each on one line');
-    assert.match(h, /<td>test\/a\.test\.mjs:12 · 1 fail: test\/a\.test\.mjs:12<\/td>/, name + ': the failed file in its own cell');
+    assert.match(h, /<td><span class="tl-file" title="test\/a\.test\.mjs:12">a\.test\.mjs:12<\/span> · 1 fail: test\/a\.test\.mjs:12<\/td>/,
+      name + ': the failed file in its own cell, its name shown and its full path in the title');
     assert.doesNotMatch(h, /demo-api/, name + ': the picker hides demo-api');
     assert.deepEqual(d.body.buttons.map((b) => b.dataset), [{ project: 'acme-web', branch: 'main' },
       { project: 'acme-web', branch: 'sprint/lang-demo' }], name + ': one ▶ Run now per shown row');
@@ -184,6 +187,14 @@ test('the Test line drawer: the Branch suites section on every path, ▶ Run now
   await odd.render();
   assert.ok(!odd.body.innerHTML.includes('<img'), 'the reason is escaped');
   assert.match(odd.body.innerHTML, /data-branch="x&quot;&lt;b&gt;"/);
+  // a long failed path and a flaky file show only their file names; the full path is in the title, escaped
+  const long = drawer(emptyLine, '', { suite: { branches: [branchRow({ result: 'red',
+    failed: [{ file: 'apps/dashboard/features/test-line/branch-suite.test.mjs', line: 120 }, { file: 'test/<b>.test.mjs', line: null }],
+    flaky: ['apps/dashboard/test/features.test.mjs'] })] } });
+  await long.render();
+  assert.match(long.body.innerHTML, new RegExp('<td><span class="tl-file" title="apps/dashboard/features/test-line/branch-suite\\.test\\.mjs:120">' +
+    'branch-suite\\.test\\.mjs:120</span>, <span class="tl-file" title="test/&lt;b&gt;\\.test\\.mjs">&lt;b&gt;\\.test\\.mjs</span> · ' +
+    'flaky: <span class="tl-file" title="apps/dashboard/test/features\\.test\\.mjs">features\\.test\\.mjs</span></td>'));
   // the tip and the time ago do not break inside their value (td of .tl-table wraps anywhere)
   const css = readFileSync(new URL('./test-line.css', import.meta.url), 'utf8');
   assert.match(css, /\.tl-table td\.tl-nowrap \{ white-space:nowrap; overflow-wrap:normal; \}/);});
@@ -211,4 +222,24 @@ test('the Test line red mark: set and cleared with the old titles, muted project
   const r = drawer({ runs: [] }, '', { suite: { branches: [branchRow({ result: 'red' })] } });
   await r.render();
   assert.ok(r.els.testLineBtn.set.has('tl-red'));
+});
+
+test('the Test line red mark poll: waits 1 s for the project list, then reads GET /api/suite every 60 s with one timer', async () => {
+  const p = drawer({ runs: [] }, '', { state: [], suite: { branches: [branchRow({ result: 'red' })] } });
+  await p.pollSuite();
+  assert.deepEqual(p.reads, [], 'no read before the first project list (muted projects not known yet)');
+  assert.deepEqual(p.delays, [1000], 'it tries again in 1 s');
+  assert.ok(!p.els.testLineBtn.set.has('tl-red'));
+  p.ctx.state = STATE;   // the page got its project list
+  await p.pollSuite();
+  assert.deepEqual(p.reads, ['/api/suite']);
+  assert.ok(p.els.testLineBtn.set.has('tl-red'), 'the read paints the mark');
+  assert.deepEqual(p.delays, [1000, 60000], 'then it reads again in 60 s');
+  assert.equal(p.live.size, 1, 'one timer');
+  // a failed read keeps the mark and still reads again in 60 s
+  const down = drawer({ runs: [] }, '', { suite: new Error('down') });
+  down.paintSuiteMark([branchRow({ result: 'red' })]);
+  await down.pollSuite();
+  assert.ok(down.els.testLineBtn.set.has('tl-red'), 'the mark stays');
+  assert.deepEqual(down.delays, [60000]);
 });

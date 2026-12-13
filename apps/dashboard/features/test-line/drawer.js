@@ -60,12 +60,20 @@ function resultText(b) {
   const now = b.running ? 'running' : b.queued ? 'queued' : '';
   return [b.result || (now ? '' : 'no run yet'), now].filter(Boolean).join(', ');
 }
-/** Gives the text of the "Failed or reason" cell: the failed files with their lines, the flaky files and the reason. */
-function failText(b) {
+/**
+ * Gives the HTML of one file in the "Failed or reason" cell: the file name (with its line) on one line, and the full
+ * path in the title. Example: `test/a.test.mjs`, 12 → `<span class="tl-file" title="test/a.test.mjs:12">a.test.mjs:12</span>`.
+ */
+function fileHtml(file, line) {
+  const at = line ? ':' + line : '';
+  return '<span class="tl-file" title="' + attr(file + at) + '">' + esc(String(file).split('/').pop() + at) + '</span>';
+}
+/** Gives the HTML of the "Failed or reason" cell: the failed files with their lines, the flaky files and the reason. */
+function failHtml(b) {
   const parts = [];
-  if (b.failed?.length) parts.push(b.failed.map((f) => f.file + (f.line ? ':' + f.line : '')).join(', '));
-  if (b.flaky?.length) parts.push('flaky: ' + b.flaky.join(', '));
-  if (b.reason) parts.push(b.reason);
+  if (b.failed?.length) parts.push(b.failed.map((f) => fileHtml(f.file, f.line)).join(', '));
+  if (b.flaky?.length) parts.push('flaky: ' + b.flaky.map((f) => fileHtml(f)).join(', '));
+  if (b.reason) parts.push(esc(b.reason));
   return parts.join(' · ');
 }
 /**
@@ -84,7 +92,7 @@ function suiteHtml(s) {
     const when = b.endedAt ? waitText(Math.max(0, Date.now() - b.endedAt)) + ' ago' : '';
     h += '<tr><td>' + esc(b.project) + '</td><td><code>' + esc(b.branch) + '</code></td><td class="' +
       (RESULT_CLASS[b.result] || '') + '">' + esc(resultText(b)) + '</td><td class="tl-nowrap"><code>' + esc((b.tip || '').slice(0, 7)) +
-      '</code></td><td class="tl-nowrap">' + esc(when) + '</td><td>' + esc(failText(b)) + '</td><td><button class="tl-runnow" data-project="' +
+      '</code></td><td class="tl-nowrap">' + esc(when) + '</td><td>' + failHtml(b) + '</td><td><button class="tl-runnow" data-project="' +
       attr(b.project) + '" data-branch="' + attr(b.branch) + '">' + icon('play') + 'Run now</button></td></tr>';
   }
   return h + '</tbody></table></div>';
