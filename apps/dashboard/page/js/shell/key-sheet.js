@@ -1,4 +1,5 @@
 import { esc } from '../text.js';
+import { icon } from '../icons.js';
 
 // --- the key sheet (? key) and the next-ask list (Control+Shift+A). Pure: no document access.
 // Guide: docs/plans-dashboard.md, "Tabs and keyboard shortcuts".
@@ -67,7 +68,7 @@ export function keySheetHtml(keys = KEYS) {
     if (!g) groups.push((g = { name: k.group, rows: [] }));
     g.rows.push(k);
   }
-  return '<div class="keyshead"><h2 id="keysdlgt">Keyboard shortcuts</h2><button type="button" class="mini" data-keys-close aria-label="Close">✕</button></div>' +
+  return '<div class="keyshead"><h2 id="keysdlgt">Keyboard shortcuts</h2><button type="button" class="mini" data-keys-close aria-label="Close">' + icon('x', 'solo') + '</button></div>' +
     groups.map((g) => '<h3>' + esc(g.name) + '</h3><table><tbody>' +
       g.rows.map((r) => '<tr><td><kbd>' + esc(r.keys) + '</kbd></td><td>' + esc(r.what) + '</td></tr>').join('') +
       '</tbody></table>').join('');

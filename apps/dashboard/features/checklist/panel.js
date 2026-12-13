@@ -1,4 +1,5 @@
 import { openPeek, peekSyncSteps, bindCkSearch, ckSearch } from './peek.js';
+import { setIconText } from '../../page/js/icons.js';
 
 let ctx;
 export function initChecklistPanel(operations) { ctx = operations;
@@ -6,7 +7,7 @@ export function initChecklistPanel(operations) { ctx = operations;
  }
 
 // a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
-const CK_DRAWER = '☑ checklist';
+const CK_DRAWER = 'checklist';
 const ckDrawer = () => ctx.byId('logpane').classList.contains('open') && ctx.byId('logtitle').textContent === CK_DRAWER;
 /**
  * Shows the checklist of `group` (or of the group picked last) in the big right area: it closes the open plan,
@@ -28,12 +29,12 @@ function showChecklist(group) {
   if (g && ctx.projScope && ctx.projScope !== 'group:' + g) ctx.scopeSet('group:' + g);
   else ctx.renderList();
   if (window.matchMedia && matchMedia('(max-width: 600px)').matches && groups.length) {
-    ctx.byId('logtitle').textContent = CK_DRAWER;
+    setIconText(ctx.byId('logtitle'), 'checklist', CK_DRAWER);
     ctx.byId('logpane').classList.add('open');
     ctx.byId('logbody').innerHTML = '<div class="ckmain"><span class="dim">loading…</span></div>';
     ctx.byId('logbody')._ck = null;
     renderChecklist(true);
-    // the plan is closed: its view, its chat and the header switch go too, so closing the drawer shows no old plan
+    // the plan is closed: its view, its chat and its window title go too, so closing the drawer shows no old plan
     ctx.markDetailProject(null); ctx.syncChat(null); ctx.drawHdTabs(null); ctx.drawSessionTabs(); ctx.paintMergedCard(null);
     document.body.classList.remove('review');
     ctx.byId('detail')._ck = null; ctx.byId('detail').innerHTML = '<span class="dim">Select a plan on the left.</span>';

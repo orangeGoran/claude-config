@@ -23,13 +23,14 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 import { ckSprintParts, sprintItem, sprintPage } from '../../test/dashboard-page-helpers.mjs';
+import { icon } from '../../page/js/icons.js';
 
 test('the page: the conductor bar posts the validation rounds, and the chat tabs switch the chat beside the checklist', async () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const body = `
     let state = [{ name: 'acme-api', group: 'acme' }], checkGroup = 'acme', ckGen = 0, ckBusy = 0, ckPending = '', selected = null, boardOn = false;
-    const CK_DRAWER = '☑ checklist';
+    const CK_DRAWER = 'checklist';
     const ckmain = { classList: { contains: (c) => c === 'ckmain' } };
     // a button with no slot has no data-slot (the sprint's Open <project> lead, and the Conductor tab)
     const button = (lead, slot) => ({ dataset: slot ? { lead, slot } : { lead }, on: null, addEventListener(type, fn) { this.on = fn; } });
@@ -203,7 +204,7 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
-    TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
+    TEXT_SRC.BT, TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m),
     pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
@@ -297,7 +298,7 @@ test('the page: ckCondBarHtml shows the conductor bar with its state, its switch
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
-    TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
+    TEXT_SRC.BT, TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m),
     'const md = (s) => inline(s);', pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
@@ -331,7 +332,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
-    TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
+    TEXT_SRC.BT, TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m),
     'const seenIssues = [];',
     'const md = (s) => { seenIssues.push(mdState.issues); return "<div class=\\"md\\">" + inline(s) + "</div>"; };',
     pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
@@ -364,12 +365,12 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   });
   const h = t.checklistHtml(goal());
   assert.ok(!h.includes('<select'), 'no group picker: the group bars in the sidebar pick the group');
-  assert.ok(h.includes('<h2>☑ acme-product</h2>'));
+  assert.ok(h.includes('<h2>' + icon('checklist') + 'acme-product</h2>'));
   assert.ok(h.includes('acme-api · acme-web — updates every 5 s'));
   // "Needs you now" lists a plan in two tickets once, with its PR; a waiting plan is in no list (no Tickets box)
   const you = h.slice(h.indexOf('Needs you now'), h.indexOf('data-ckv="sprint"'));
   assert.equal(you.split('data-sopen="acme-api/20261127-100000-invoice-export"').length - 1, 1);
-  assert.ok(you.includes('<a class="ck-pr" href="https://example.test/pull/7" target="_blank">PR #7 ↗</a>'));
+  assert.ok(you.includes('<a class="ck-pr" href="https://example.test/pull/7" target="_blank">PR #7' + icon('external', 'after') + '</a>'));
   assert.ok(!h.includes('invoice-screen') && !h.includes('<h3>Tickets</h3>'), 'a waiting plan is not shown');
   assert.ok(!h.includes('No PO questions on the tickets of this group yet.'), 'no Questions box');
   assert.ok(!h.includes('None yet. Questions from agents'));
@@ -406,9 +407,9 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.ok(!x.includes('onmouseover="'), 'a " in a URL is &quot;');
   // the escaped values are still shown: the group name, the title and the PR URL
   const shownBad = '&lt;img src=x onerror=alert(1)&gt;';
-  assert.ok(x.includes('<h2>☑ ' + shownBad + '</h2>'), 'the group name is shown, escaped');
+  assert.ok(x.includes('<h2>' + icon('checklist') + shownBad + '</h2>'), 'the group name is shown, escaped');
   assert.ok(x.includes('data-sopen="acme-api/s1"') && x.split(shownBad).length > 2, 'the title is shown, escaped');
-  assert.ok(x.includes('href="https://github.com/x/y&quot;onmouseover=&quot;a/issues/41" target="_blank">PR #9 ↗</a>'), 'the PR URL is kept, escaped');
+  assert.ok(x.includes('href="https://github.com/x/y&quot;onmouseover=&quot;a/issues/41" target="_blank">PR #9' + icon('external', 'after') + '</a>'), 'the PR URL is kept, escaped');
 
   for (const ledger of [{ path: '~/x', exists: false, text: '', truncated: false },
     { path: '~/x', exists: true, text: '# Ledger: acme-product\n\nGoals, holds and notes of this group. x\n\n## Goals\n\n## Holds\n\n## Notes\n', truncated: false }])
@@ -429,7 +430,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
     items: [{ project: 'acme-web', repo: 'acme/web', number: 89, title: '<b>Total</b> is null', url: 'https://github.com/acme/web/issues/89' }],
     errors: [{ project: 'acme-api', error: 'HTTP 502 <x>' }], full: true } }));
   const box = tr.slice(0, tr.indexOf('data-ckv="sprint"'));
-  for (const s of ['Needs you now', 'ck-triage', '<b>Triage (1)</b>', 'href="https://github.com/acme/web/issues/89"', '>#89 ↗</a>',
+  for (const s of ['Needs you now', 'ck-triage', '<b>Triage (1)</b>', 'href="https://github.com/acme/web/issues/89"', '>#89' + icon('external', 'after') + '</a>',
     '&lt;b&gt;Total&lt;/b&gt; is null', 'acme-api: HTTP 502 &lt;x&gt;', 'A repo has more triage tickets: only its newest 100 are shown.'])
     assert.ok(box.includes(s), 'in the Now view: ' + s);
   assert.ok(!tr.includes('<b>Total</b>'), 'the issue title is escaped');
@@ -447,7 +448,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
 test('the page: jumpCardHtml shows each state, keeps the unticked boxes and escapes every value', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
-  const body = [TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
+  const body = [TEXT_SRC.BT, TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m),
     pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m)].join('\n');
   const t = new Function('projPill', body + '\nreturn { jumpCardHtml };')((name) => '<span class="ppill">' + name + '</span>');
   const pin = 'a'.repeat(40), tip = 'b'.repeat(40);
@@ -478,7 +479,7 @@ test('the page: jumpCardHtml shows each state, keeps the unticked boxes and esca
   const slug = '20261128-091500-contracts-jump-contracts';
   const blocked = t.jumpCardHtml([card({ state: 'blocked', blockers: [{ slug, archived: false, pr: null, pushed: false, push: 'git push origin main' }] })], new Set());
   assert.ok(blocked.includes('data-sopen="acme-web/' + slug + '"'));
-  assert.ok(blocked.includes('not on origin yet ✗'));
+  assert.ok(blocked.includes('not on origin yet' + icon('x', 'after')));
   assert.ok(blocked.includes('git push origin main'));
   assert.ok(!blocked.includes('data-jconfirm'), 'no Confirm while a jump plan is on its way');
   const unread = t.jumpCardHtml([card({ state: 'blocked', blockers: [{ slug: null, error: 'HTTP 502' }] })], new Set());

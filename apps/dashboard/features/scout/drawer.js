@@ -1,3 +1,4 @@
+import { icon, setIconText } from '../../page/js/icons.js';
 let ctx;
 /** Sets the page operations and binds the Scout drawer button. */
 export function initScout(operations) {
@@ -8,12 +9,12 @@ export function initScout(operations) {
 let byId, closeLog, setBack, scopeSet, openBoard, find, esc, escA, copyText, openFromBoard, renderList, renderDetail, post, refresh;
 // --- 🔭 Scout drawer: the setup steps this Mac still needs, each project's last run, the log, ▶ Run now.
 // The header button shows ○ while a step is missing and ⚠ when the last run had a failed check.
-const SCOUT_TITLE = '🔭 scout';
+const SCOUT_TITLE = 'scout';
 const scoutHealth = (s) => !s.config || (s.mac && !s.installed) || s.projects.some((p) => !p.registered || (p.aws && !p.aws.ok)) ? 'off'
   : s.projects.some((p) => p.lastRun && p.lastRun.warnings && p.lastRun.warnings.length) ? 'warn' : 'ok';
 function paintScoutBtn(s) {
   const h = scoutHealth(s), b = byId('scoutBtn');
-  b.textContent = '🔭 Scout' + (h === 'off' ? ' ○' : h === 'warn' ? ' ⚠' : '');
+  b.innerHTML = icon('scout') + 'Scout' + (h === 'off' ? icon('circle', 'after') : h === 'warn' ? icon('warn', 'after') : '');
   // the Scout button is in the ⋯ menu: a dot on the menu button shows that it needs a look
   byId('hdmenuBtn').classList.toggle('flag', h !== 'ok');
   b.title = h === 'off' ? 'The scout is not fully set up on this Mac: open it for the steps'
@@ -22,7 +23,7 @@ function paintScoutBtn(s) {
 export const scoutPeek = () => fetch('/api/scout').then((r) => r.json()).then(paintScoutBtn).catch(() => {});
 export function openScout() {
   closeLog(); setBack(null);
-  byId('logtitle').textContent = SCOUT_TITLE;
+  setIconText(byId('logtitle'), 'scout', SCOUT_TITLE);
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading…</div>';
   renderScout();
@@ -57,7 +58,7 @@ function scoutRunCard(r, live) {
     const st = !x.secs ? 'now' : x.failed ? 'bad' : 'ok';
     const tag = (x.tags || []).length === 1 ? x.tags[0] : 'scout';
     h += '<li class="' + st + '" data-stag="' + escA(tag) + '" title="Open the Board with the proposals of this check">' +
-      '<span class="sc-ic">' + (st === 'now' ? '<span class="sc-spin"></span>' : st === 'bad' ? '⚠' : '✓') + '</span>' +
+      '<span class="sc-ic">' + (st === 'now' ? '<span class="sc-spin"></span>' : icon(st === 'bad' ? 'warn' : 'check', 'solo')) + '</span>' +
       '<div class="sc-body"><div class="sc-what">' + esc(x.what) + '<span class="sc-secs">' + esc(x.secs || '') + '</span></div>' +
       (x.result ? '<div class="sc-res">' + esc(x.result) + '</div>' : '') +
       (x.why ? '<div class="sc-why">' + esc(x.why) + '</div>' : '') +
@@ -66,9 +67,9 @@ function scoutRunCard(r, live) {
   }
   h += '</ol>';
   const fold = (cls, label, list, line) => list && list.length ? '<details class="sc-skip ' + cls + '"><summary>' + label + '</summary><ul>' + list.map(line).join('') + '</ul></details>' : '';
-  h += fold('res', '✓ ' + (r.resolved || []).length + ' proposal(s) resolved on their own, archived', r.resolved, (k) => '<li>' + openLink(k.slug, k.title) + '</li>');
-  h += fold('', '⏸ ' + (r.held || []).length + ' finding(s) wait for room: too many proposals wait for you', r.held, (k) => '<li>' + esc(k.title) + '</li>');
-  h += fold('', '🔇 ' + (r.muted || []).length + ' finding(s) muted', r.muted, (k) => '<li>' + esc(k.title) + ' <span class="dim">— ' + esc(k.why) + '</span></li>');
+  h += fold('res', icon('check') + (r.resolved || []).length + ' proposal(s) resolved on their own, archived', r.resolved, (k) => '<li>' + openLink(k.slug, k.title) + '</li>');
+  h += fold('', icon('pause') + (r.held || []).length + ' finding(s) wait for room: too many proposals wait for you', r.held, (k) => '<li>' + esc(k.title) + '</li>');
+  h += fold('', icon('bellOff') + (r.muted || []).length + ' finding(s) muted', r.muted, (k) => '<li>' + esc(k.title) + ' <span class="dim">— ' + esc(k.why) + '</span></li>');
   h += fold('', (r.skipped || []).length + ' finding(s) already proposed', r.skipped, (k) => '<li>' + esc(k.title) + ' <span class="dim">— ' + esc(k.why.replace(/ as \S+$/, '')) + '</span></li>');
   return h + '</div>';
 }
@@ -105,11 +106,11 @@ async function renderScout() {
     const warns = last && last.warnings && last.warnings.length;
     const waiting = ctx.plans.filter((p) => p.status === 'proposed' && !p.archived).length;
     h += '<div class="sc-card sc-status' + (warns ? ' warn' : '') + '"><div class="sc-row"><div>' +
-      (last ? '<div class="sc-big">' + (warns ? '⚠ ' + last.warnings.length + ' check(s) failed' : '✓ Last run ok') + '</div>' +
+      (last ? '<div class="sc-big">' + (warns ? icon('warn') + last.warnings.length + ' check(s) failed' : icon('check') + 'Last run ok') + '</div>' +
         '<div class="sc-sub">' + esc(new Date(last.at).toLocaleString()) + ' · ' + esc(last.summary) + (s.installed ? ' · next ' + nextSeven() : '') + '</div>'
         : '<div class="sc-big">No run yet</div><div class="sc-sub">' + (s.installed ? 'First run ' + nextSeven() + ', or now.' : 'Finish the setup below, then run it.') + '</div>') +
       (waiting ? '<div class="sc-sub"><a href="#" data-stag="scout">' + waiting + ' proposal(s) wait for you on the Board →</a></div>' : '') +
-      '</div><button class="primary" id="scoutRun"' + (!s.config ? ' disabled' : '') + '>▶ Run now</button></div></div>';
+      '</div><button class="primary" id="scoutRun"' + (!s.config ? ' disabled' : '') + '>' + icon('play') + 'Run now</button></div></div>';
   }
 
   // 2. the run: the live one, the picked one, or the newest of each project
@@ -127,16 +128,16 @@ async function renderScout() {
     if (!Object.keys(runsBy).length && !Object.keys(L.stats || {}).length) continue;
     h += '<div class="sc-card"><div class="sc-head"><b>Checks' + (s.projects.length > 1 ? ' · ' + esc(p.name) : '') + '</b>' +
       '<span class="dim">what each check found, and what you did with its proposals</span></div><table class="sc-hist sc-checks"><thead><tr>' +
-      '<th>Check</th><th title="Runs without a failure">Runs</th><th>Found</th><th>Proposed</th><th title="Confirmed">✓</th><th title="Dismissed">✕</th><th title="Resolved on its own">↻</th><th></th></tr></thead><tbody>' +
+      '<th>Check</th><th title="Runs without a failure">Runs</th><th>Found</th><th>Proposed</th><th title="Confirmed" aria-label="Confirmed">' + icon('check', 'solo') + '</th><th title="Dismissed" aria-label="Dismissed">' + icon('x', 'solo') + '</th><th title="Resolved on its own" aria-label="Resolved on its own">' + icon('refresh', 'solo') + '</th><th></th></tr></thead><tbody>' +
       checks.map((c) => {
         const r = runsBy[c] || { runs: 0, found: 0, quiet: 0 }, st = (L.stats || {})[c] || {}, muted = (L.mutedChecks || {})[c];
-        const note = muted ? '<span class="sc-mute" title="' + escA(muted) + '">🔇 muted</span> <button class="mini" data-sunmute="check" data-p="' + escA(p.name) + '" data-v="' + escA(c) + '">Unmute</button>'
+        const note = muted ? '<span class="sc-mute" title="' + escA(muted) + '">' + icon('bellOff') + 'muted</span> <button class="mini" data-sunmute="check" data-p="' + escA(p.name) + '" data-v="' + escA(c) + '">Unmute</button>'
           : r.quiet >= 14 ? '<span class="dim" title="It still runs: a green check costs almost nothing">0 found in ' + r.quiet + ' runs</span>' : '';
         return '<tr' + (muted ? ' class="muted"' : '') + '><td data-stag="' + escA(c) + '" title="Open the Board with this check\u2019s proposals">' + esc(NAMES[c]) + '</td><td>' + r.runs + '</td><td>' + r.found + '</td><td>' + (st.proposed || 0) + '</td>' +
           '<td>' + (st.confirmed || 0) + '</td><td>' + (st.dismissed || 0) + '</td><td>' + (st.resolved || 0) + '</td><td>' + note + '</td></tr>';
       }).join('') + '</tbody></table>';
     const keys = Object.entries(L.mutedKeys || {});
-    if (keys.length) h += '<div class="sc-mkeys"><b>🔇 Muted findings</b><ul>' + keys.map(([k, v]) => '<li><span>' + esc(v.title) + ' <span class="dim">— ' + esc(v.why) + '</span></span>' +
+    if (keys.length) h += '<div class="sc-mkeys"><b>' + icon('bellOff') + 'Muted findings</b><ul>' + keys.map(([k, v]) => '<li><span>' + esc(v.title) + ' <span class="dim">— ' + esc(v.why) + '</span></span>' +
       '<button class="mini" data-sunmute="key" data-p="' + escA(p.name) + '" data-v="' + escA(k) + '">Unmute</button></li>').join('') + '</ul></div>';
     h += '<p class="hint">A check is muted after you dismiss its last 5 proposals in a row; a finding after 3 proposals with no confirm. It still runs and counts. A confirm, or a proposal that resolves on its own, breaks the row.</p></div>';
   }
@@ -152,7 +153,7 @@ async function renderScout() {
         return '<tr data-srun="' + escA(id) + '"' + (id === shown ? ' class="on"' : '') + '><td>' + esc(new Date(r.at).toLocaleString()) + '</td>' +
           (s.projects.length > 1 ? '<td>' + esc(r.project) + '</td>' : '') +
           '<td>' + (r.made || []).length + ' new</td><td>' + (r.resolved || []).length + ' resolved</td>' +
-          '<td>' + ((r.warnings || []).length ? '<span class="bad">⚠ ' + r.warnings.length + '</span>' : '<span class="okc">✓</span>') + '</td></tr>';
+          '<td>' + ((r.warnings || []).length ? '<span class="bad">' + icon('warn') + r.warnings.length + '</span>' : '<span class="okc">' + icon('check', 'solo') + '</span>') + '</td></tr>';
       }).join('') + '</table>' +
       (pages > 1 ? '<div class="sc-pager"><button class="mini" data-spage="-1"' + (scoutPage ? '' : ' disabled') + '>‹ Newer</button><span class="dim">' +
         (scoutPage + 1) + ' / ' + pages + '</span><button class="mini" data-spage="1"' + (scoutPage < pages - 1 ? '' : ' disabled') + '>Older ›</button></div>' : '') + '</div>';
@@ -160,7 +161,7 @@ async function renderScout() {
 
   // 4. setup: one line when every step is done
   const steps = [];
-  const step = (ok, text, cmd, note) => steps.push({ ok, html: '<div class="sstep ' + (ok ? 'ok' : 'todo') + '"><span>' + (ok ? '✓' : '○') + '</span><div>' + text +
+  const step = (ok, text, cmd, note) => steps.push({ ok, html: '<div class="sstep ' + (ok ? 'ok' : 'todo') + '"><span>' + icon(ok ? 'check' : 'circle', 'solo') + '</span><div>' + text +
     (!ok && cmd ? '<div class="scmd"><code>' + esc(cmd) + '</code><button class="mini" data-scopy="' + escA(cmd) + '">Copy</button></div>' : '') +
     (!ok && note ? '<div class="hint">' + note + '</div>' : '') + '</div></div>' });
   step(s.config, 'Config file <code>' + esc(s.configPath) + '</code>', 'cp ' + s.example + ' ' + s.configPath, 'Then edit it: one entry per project, keyed by its dashboard name.');
@@ -172,7 +173,7 @@ async function renderScout() {
   if (s.mac) step(s.installed, 'Daily job at 07:00 (launchd)', 'node ' + s.script + ' --install');
   if (s.mac) step(s.notifier, 'Notifications open this page when clicked (optional)', 'npm run build-app (Shipyard, with its icon) or brew install terminal-notifier', 'Without one of them, a click on a scout notification opens Script Editor.');
   const missing = steps.filter((x) => !x.ok).length;
-  h += '<details class="sc-card sc-fold"' + (missing ? ' open' : '') + '><summary>' + (missing ? '○ Setup: ' + missing + ' step(s) left' : '✓ Setup on this Mac: all ' + steps.length + ' steps done') + '</summary>' +
+  h += '<details class="sc-card sc-fold"' + (missing ? ' open' : '') + '><summary>' + (missing ? icon('circle') + 'Setup: ' + missing + ' step(s) left' : icon('check') + 'Setup on this Mac: all ' + steps.length + ' steps done') + '</summary>' +
     steps.map((x) => x.html).join('') + '<p class="hint">Guide: <code>' + esc(s.docs) + '</code></p></details>';
 
   // 5. the raw log, for reading by hand

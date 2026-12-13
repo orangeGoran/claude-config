@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 let prTabs, byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr;
 
@@ -86,10 +87,10 @@ function paintSel() {
   if (!s) { S.innerHTML = ''; return; }
   const name = s.file ? s.file.slice(s.file.lastIndexOf('/') + 1) : 'selected text';
   const n = s.start ? s.end - s.start + 1 : s.text.split('\n').length;
-  S.innerHTML = '<span class="cchip csel cview" data-seltext="' + escA(s.text) + '" title="Goes with the next message. Click to see all of it.">⧉ <b>' + esc(name) +
+  S.innerHTML = '<span class="cchip csel cview" data-seltext="' + escA(s.text) + '" title="Goes with the next message. Click to see all of it.">' + icon('copy') + '<b>' + esc(name) +
     (s.start ? ':' + s.start + (s.end > s.start ? '-' + s.end : '') : '') + '</b>' + (s.side === 'old' ? ' (before)' : '') +
     '<span class="dim">' + n + ' line' + (n === 1 ? '' : 's') + ' selected</span>' +
-    '<button id="cselx" aria-label="Do not send the selected lines" title="Do not send the selected lines">✕</button></span>';
+    '<button id="cselx" aria-label="Do not send the selected lines" title="Do not send the selected lines">' + icon('x', 'solo') + '</button></span>';
   byId('cselx').addEventListener('click', (e) => { e.stopPropagation(); setChatSel(null); });
 }
 function chatPickFromEditor(e, side, file, s) {
@@ -107,7 +108,7 @@ function setLogWidth(px, save) {
   L.style.width = w ? w + 'px' : ''; L.style.minWidth = w ? '0' : '';
   if (save) try { w ? localStorage.setItem('dash-log-w', w) : localStorage.removeItem('dash-log-w'); } catch {}
 }
-// the plan list's width: --asw on the root, so the header's Plan / Files slot follows it. Dragged and remembered.
+// the plan list's width: --asw on the root, so the header's open-plan tabs follow it. Dragged and remembered.
 function setSideWidth(px, save) {
   const R = document.documentElement.style;
   const w = px ? Math.round(Math.max(280, Math.min(px, window.innerWidth * 0.5))) : 0;
@@ -117,7 +118,7 @@ function setSideWidth(px, save) {
 async function loadPr(p) {
   const r = await answer(await fetch('/api/pr?project=' + encodeURIComponent(p.project) + '&number=' + encodeURIComponent(p.pr.number)));
   prData[p.key] = r.ok ? { ...r.pr, from: JSON.stringify(p.pr) } : { error: r.output || r.error, from: JSON.stringify(p.pr) };
-  if (ctx.selected === p.key) drawHdTabs(p, prTab[p.key]);   // the header switch shows the file count
+  if (ctx.selected === p.key) drawHdTabs(p);   // the Files button of the plan view shows the file count
   paintSync();
 }
 // Files of a run with no PR yet: the review layout of Files changed, filled only from the worktree
@@ -144,7 +145,7 @@ async function renderLocalTab(p) {
   busy(true);
   try {
     await loadLocal(p);
-    if (ctx.lastPrDraw === sig) { drawHdTabs(p, 'files'); drawFilesView(p); }
+    if (ctx.lastPrDraw === sig) { drawHdTabs(p); drawFilesView(p); }
   } finally { busy(false); }
 }
 async function renderPrTab(p, tab, force) {
@@ -178,7 +179,7 @@ async function renderPrTab(p, tab, force) {
     <h2 class="fname">${p.file}</h2>
     <div class="subtitle">${inline(p.title)}</div>
     <div class="prtabsrow">${prTabs(p, tab)}<span class="btns" id="ract"></span></div>
-    ${p.summary ? '<div class="summary prsum">💡 ' + esc(p.summary) + '</div>' : ''}`) + `
+    ${p.summary ? '<div class="summary prsum">' + icon('idea') + esc(p.summary) + '</div>' : ''}`) + `
     <div id="prview" class="dim" style="padding:16px 24px" data-of="${escA(p.key + tab + '#' + p.pr.number)}">loading PR #${p.pr.number}…</div>`;
   if (!again) {
     if (review) byId('rback').addEventListener('click', () => { prTab[p.key] = 'plan'; renderDetail(false); });
@@ -198,12 +199,12 @@ async function renderPrTab(p, tab, force) {
 function drawBarAction(p, tab) {
   const d = prData[p.key], R = byId('ract');
   if (!R || !d || d.error) return;
-  // the PR's state when it is not simply open, then GitHub, then the one next step. In the Files changed bar the
-  // switch beside it shows the PR number already: the state is one word and GitHub is its logo, so the bar fits
+  // the PR's state when it is not simply open, then GitHub with the PR number, then the one next step. In the Files
+  // changed bar the state is one word, so the bar fits
   const inBar = tab === 'files';
   R.innerHTML = (d.state === 'OPEN' && !d.isDraft ? '' : inBar ? '<span class="chip ' + (prStateWord(d) === 'draft' ? '' : PR_CHIP[d.state] || '') + '">' + prStateWord(d) + '</span>' : prChip(d)) +
     '<a class="ghbtn" href="' + escA(d.url) + '" target="_blank" rel="noopener" ' +
-    'title="Open PR #' + d.number + ' on GitHub" aria-label="Open PR #' + d.number + ' on GitHub">' + GITHUB_SVG + (inBar ? '' : '&nbsp;#' + d.number) + '</a>';
+    'title="Open PR #' + d.number + ' on GitHub" aria-label="Open PR #' + d.number + ' on GitHub">' + GITHUB_SVG + '&nbsp;#' + d.number + '</a>';
   // Files changed has no header with the plan's actions: the worktree in VS Code is here
   if (tab === 'files') {
     const vs = document.createElement('button');

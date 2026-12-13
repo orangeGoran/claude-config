@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, setChatSel;
 export function initChatStream(operations) {
@@ -96,7 +97,7 @@ function chatTabsHtml(tabs, on, busy, runWord = 'run') {
     const id = String(t.id), open = id === on;
     const state = t.asks ? '\nAsks for a permission: open this tab to answer.' : t.working ? '\nThe agent works in this tab.' : '';
     const title = 'Session ' + id + (t.last ? '\nLast message: ' + String(t.last) : '') + (t.at ? '\nLast change: ' + new Date(t.at).toLocaleString() : '') + state;
-    const mark = t.asks ? '<span class="ctabask" aria-label="asks">?</span> ' : t.working ? '<span class="ctabdot" aria-label="working">●</span> ' : '';
+    const mark = t.asks ? '<span class="ctabask" aria-label="asks">?</span> ' : t.working ? '<span class="ctabdot" aria-label="working">' + icon('dot', 'solo') + '</span> ' : '';
     return '<button class="ctab' + (open ? ' on' : '') + '" data-id="' + escA(id) + '" aria-pressed="' + open + '"' + (busy ? ' disabled' : '') +
       ' title="' + escA(title) + '">' + mark + esc((t.kind === 'run' ? runWord + ' ' : 'copy ') + id.slice(0, 8)) +
       (t.kind === 'copy' && !busy ? ' <span class="ctabx" data-close="' + escA(id) + '" role="button" aria-label="Close this copy" title="Close this copy">×</span>' : '') + '</button>';
@@ -137,8 +138,8 @@ const atTitle = (it) => !it.at ? '' : ' title="' + escA(it.end && it.end !== it.
   ? 'Started ' + clock(it.at) + ', finished ' + clock(it.end) + ' (' + took(new Date(it.end) - new Date(it.at)) + ')' : clock(it.at)) + '"';
 // a click on the chip opens the text that went with the message
 const selChip = (label, text) => text
-  ? '<button type="button" class="cchip cview" data-seltext="' + escA(text) + '" title="Show the text that went with this message">⧉ ' + esc(label) + '</button>'
-  : '<span class="cchip">⧉ ' + esc(label) + '</span>';
+  ? '<button type="button" class="cchip cview" data-seltext="' + escA(text) + '" title="Show the text that went with this message">' + icon('copy') + esc(label) + '</button>'
+  : '<span class="cchip">' + icon('copy') + esc(label) + '</span>';
 /**
  * Gives the mdState.issues value of the chat `p`: its own issues address, the issues address of a lead chat's project,
  * or for a conductor chat (`p.group`) a function that finds the repo of a bare #123. The conductor writes about several
@@ -203,7 +204,7 @@ function chatItemBody(it, c) {
     (it.urls && it.urls.length ? '<div class="cimgs">' + it.urls.map((u) => '<span class="cimg"><img src="' + escA(u) + '" alt="Pasted image"></span>').join('') + '</div>'
       : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
         chatQs(c.p) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'
-      : it.imgs ? '<span class="cchip">🖼 ' + (it.imgs === 1 ? 'image' : it.imgs + ' images') + '</span>' : '') +
+      : it.imgs ? '<span class="cchip">' + icon('image') + (it.imgs === 1 ? 'image' : it.imgs + ' images') + '</span>' : '') +
     (it.text ? (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) : '') + '</div></div>';
   if (it.k === 'agent') return '<div class="amsg agent mdc" data-i="' + it.i + '">' + md(it.text) +
     (it.at ? '<span class="cat">' + esc(clock(it.at)) + '</span>' : '') + '<button class="ccopy cmsg" data-copymsg="' + it.i + '" title="Copy the whole answer as Markdown">Copy</button></div>';
@@ -230,9 +231,9 @@ function chatState(st) {
   c.st = st;
   const short = (id) => String(id || '').slice(0, 8);
   // the first 8 characters of the session id tell the chats apart; the full id is in the tooltip
-  byId('cwho').textContent = (st.live ? '● ' : '') + (st.session ? short(st.session) : '') +
+  byId('cwho').innerHTML = (st.live ? icon('dot') : '') + esc((st.session ? short(st.session) : '') +
     (st.startedAt ? ' · started ' + chatTime(st.startedAt) : '') +
-    (st.fork ? ' · next message: a copy' : st.current && st.current.copy ? ' · copy of ' + short(st.current.base) : '');
+    (st.fork ? ' · next message: a copy' : st.current && st.current.copy ? ' · copy of ' + short(st.current.base) : ''));
   byId('cwho').title = 'Session ' + (st.session || 'not started yet') + '. ' +
     (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
     (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');

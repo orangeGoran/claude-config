@@ -1,3 +1,4 @@
+import { setIconText } from '../../page/js/icons.js';
 let ctx;
 let byId, closeLog, setBack, esc, scopeHas;
 /** Sets the page operations and binds the Test line drawer button. */
@@ -8,13 +9,13 @@ export function initTestLine(operations) {
 }
 // --- 🧪 Test line drawer: the machine-wide line of test runs — the cores in use, the budget, and one row per run in
 // line order. Data: GET /api/test-line (the server groups the tickets into runs). Guide: docs/plans-dashboard.md, "Test line".
-const LINE_TITLE = '🧪 test line';
+const LINE_TITLE = 'test line';
 let lineTimer = null;   // the one reload timer of the drawer
 const lineShowing = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === LINE_TITLE;
 /** Opens the 🧪 Test line drawer in the side pane and draws it. */
 export function openTestLine() {
   closeLog(); setBack(null);
-  byId('logtitle').textContent = LINE_TITLE;
+  setIconText(byId('logtitle'), 'test', LINE_TITLE);
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading…</div>';
   renderTestLine();

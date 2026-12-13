@@ -1,5 +1,6 @@
 import { moveNext } from './start-order.js';
 import { scopeHas } from '../../page/js/shell/scope.js';
+import { setIconText } from '../../page/js/icons.js';
 
 let ctx, post, renderList, renderDetail, picked, find, byId, modeLabel, modeOf, refresh, setBack;
 /** Connects the launch bar to the page state and binds its button. */
@@ -68,7 +69,7 @@ export function showLaunchError(p) {
   if (!p || !p.launch) return;
   ctx.logKey = null;
   setBack(null);
-  byId('logtitle').textContent = '⚠ didn’t start — ' + p.slug;
+  setIconText(byId('logtitle'), 'warn', 'didn’t start — ' + p.slug);
   byId('logpane').classList.add('open');
   byId('logbody').textContent = p.launch.output +
     '\n\n(the launcher’s full output is in ' + p.project + '/.plans/auto-runs/_dashboard.log)';

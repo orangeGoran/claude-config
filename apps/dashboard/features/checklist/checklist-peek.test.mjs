@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { peekStep, peekTextOk, peekNeighbor, peekSyncSteps, peekState, initChecklistPeek, openPeek, bindCkSearch, ckSearch } from './peek.js';
 import { pageCss } from '../../page/styles.mjs';
+import { icon } from '../../page/js/icons.js';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 // the open plan keys of a made-up sprint (the sprints feature gives sprintPeekKeys() to peek.js in ctx; its own test is
@@ -165,7 +166,7 @@ test('peek paint: the place, the file, the title, the step, the PR, the summary 
   const full = [];
   openPeek(null, 'p/a', 's', (k) => full.push(k));
   assert.equal(D.open, true);
-  for (const s of ['s · plan 1 of 2', '20261201-090000-a.md', '[p]<i>Plan <A></i>', '<span class="chip">planned</span>', 'PR #7 ↗', '💡 Adds a filter', 'loading plan…'])
+  for (const s of ['s · plan 1 of 2', '20261201-090000-a.md', '[p]<i>Plan <A></i>', '<span class="chip">planned</span>', 'PR #7' + icon('external', 'after') + '</a>', icon('idea') + 'Adds a filter', 'loading plan…'])
     assert.ok(D.innerHTML.includes(s), s);
   assert.match(D.innerHTML, /data-peek-step="prev"[^>]* disabled>/, '‹ is off on the first plan');
   assert.doesNotMatch(D.innerHTML, /data-peek-step="next"[^>]* disabled>/);

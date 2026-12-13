@@ -1,3 +1,4 @@
+import { icon } from '../icons.js';
 let ctx;
 
 /** Shows the date and time in the header, for example "Wed 9 Dec · 14:32". */
@@ -7,10 +8,10 @@ function paintHdClock() {
     ' · ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
 
-/** Makes the header's left group reach the plan list's right edge, so the Plan / Files switch starts in line with it.
+/** Makes the header's left group reach the plan list's right edge, so the open-plan tabs start in line with it.
  *  It measures the boxes, so any header padding works (the Mac app adds room for the window buttons). With no room,
  *  or with the plan list hidden, the group fits its content. Files changed hides the plan list too, but keeps its last
- *  right edge (alignHeaderSwitch.edge), so the switch stays at the same x when you switch between Plan and Files, also
+ *  right edge (alignHeaderSwitch.edge), so the tabs stay at the same x when you switch between Plan and Files, also
  *  when the header padding changes there (full screen, zoom). */
 export function alignHeaderSwitch() {
   const hdl = document.querySelector('.mainhd .hdl'), side = document.querySelector('aside');
@@ -54,10 +55,10 @@ const usagePeek = async () => {
     u = await res.json();
   } catch { return; }
   if (!u || typeof u !== 'object') return;
-  ctx.byId('hdusage').innerHTML = holdChip(u.hold, 'bad', '⏸ no new runs')
+  ctx.byId('hdusage').innerHTML = holdChip(u.hold, 'bad', icon('pause') + 'no new runs')
     + usagePill('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard', u.quotaPct)
     + usagePill('Codex', u.codex, 'No Codex session found in ~/.codex/sessions', u.quotaPct)
-    + holdChip(u.codexHold, 'warn', '⏸ Codex steps on Claude');
+    + holdChip(u.codexHold, 'warn', icon('pause') + 'Codex steps on Claude');
 };
 // a quota hold of /api/usage (`hold`, `codexHold`) as a chip; its reason is the title; no hold gives ''
 const holdChip = (hold, cls, text) => hold && hold.reason

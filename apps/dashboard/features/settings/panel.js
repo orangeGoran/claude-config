@@ -2,10 +2,11 @@ import { openLauncherSetup } from './launcher.js';
 import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
 import { budgetCardHtml, saveBudget } from '../../page/js/budget-card.js';
+import { icon, setIconText } from '../../page/js/icons.js';
 let ctx;
-let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome;
+let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, filesBtn, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome;
 /** Wires the settings panel to the page operations. */
-export function initSettings(operations) { ctx = operations; ({ byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome } = operations); byId('settingsbtn').addEventListener('click', openSettings); }
+export function initSettings(operations) { ctx = operations; ({ byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, filesBtn, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome } = operations); byId('settingsbtn').addEventListener('click', openSettings); }
 // --- settings panel: edit the project registry from the app ---
 // the "bootstrap update" chip of an outdated project: it starts the unattended upgrade
 // (POST /api/bootstrap-upgrade) and then shows the state of that run
@@ -19,10 +20,10 @@ export function bootstrapRunButtons(project, sp) {
   // the run report (upgrade-run.mjs writes it when a run ends): the result and the command that continues the Claude session
   const report = run && /^[0-9a-f]{16}$/.test(String(run.hash)) && ['pr', 'committed', 'failed'].includes(run.state)
     ? '<button class="pbtn" data-bsreport="' + escA(project) + '" data-hash="' + escA(run.hash) +
-      '" title="the upgrade report and the command that continues its Claude session" aria-label="Upgrade report">📄</button>' : '';
+      '" title="the upgrade report and the command that continues its Claude session" aria-label="Upgrade report">' + icon('log', 'solo') + '</button>' : '';
   // an archived upgrade chat (its PR is merged or closed) is in the archived list only
   const chat = up && !up.archived ? '<button class="pbtn' + (up.chatting ? ' live' : '') + '" data-upchat="' + escA(project + '/' + up.slug) +
-    '" title="Chat with the Claude session of the upgrade run (' + escA(up.hash) + ')" aria-label="Upgrade chat">💬</button>' : '';
+    '" title="Chat with the Claude session of the upgrade run (' + escA(up.hash) + ')" aria-label="Upgrade chat">' + icon('chat', 'solo') + '</button>' : '';
   return report + chat;
 }
 /** Shows the upgrade run of an upgrade chat item like a worktree: its PR (the same PR view and Files tab),
@@ -35,14 +36,14 @@ export function renderUpgradeDetail(p, loadPr0) {
       <h2 class="fname">${esc(p.slug)}</h2>
       <div class="subtitle">${inline(p.title)}</div></div>
       <div class="btns" id="actions"></div></div>
-    ${withPr ? '<div class="prtabsrow"><div class="prtabs"></div><span class="btns" id="ract"></span></div>' : ''}
+    ${withPr ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div><span class="btns" id="ract"></span></div>' : ''}
     <div class="metabox" style="flex-direction:column;align-items:stretch;gap:4px">
       <div><b>Session:</b> <code>${esc(p.session)}</code>${p.endedAt ? ' <span class="dim">· the run ended ' + esc(chatTime(p.endedAt)) + '</span>' : ''}</div>
       <div><b>Run folder:</b> <code>${esc(p.runDir)}</code> <span class="dim">${p.runFolderGone ? '(cleaned by the OS: the chat makes it again, empty)' : '(current/, stage/, merged/, decisions.json)'}</span></div>
       ${p.wtPath ? '<div><b>Worktree:</b> <code>' + esc(p.wtPath) + '</code></div>' : ''}
       ${p.branch ? '<div><b>Branch:</b> <code>' + esc(p.branch) + '</code></div>' : ''}
     </div>
-    <div id="sessbox"><details id="upreport"><summary>📄 Run report</summary><div class="mdc"><div class="dim">loading report…</div></div></details></div>
+    <div id="sessbox"><details id="upreport"><summary>${icon('log')}Run report</summary><div class="mdc"><div class="dim">loading report…</div></div></details></div>
     ${!withPr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '.</div>' : ''}
     ${mergedLine(p)}
     ${withPr ? '<div id="prview" class="pvpr"></div>'
@@ -77,8 +78,8 @@ export function renderProjectChatDetail(p) {
       <h2 class="fname pctitle">${esc(p.title)}</h2>
       <div class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · started ${esc(chatTime(p.createdAt))} · in the repo root</div></div>
       <div class="btns" id="actions">${p.archived
-        ? '<button id="pcArch" data-arch="0" title="Show this chat in 💬 Chats again">↩ Unarchive</button>'
-        : '<button id="pcArch" data-arch="1" title="Move this chat to Archived in 💬 Chats. The transcript stays.">' + ARCHIVE_ICON + ' Archive chat</button>'}</div></div>`;
+        ? '<button id="pcArch" data-arch="0" title="Show this chat in 💬 Chats again">' + icon('unarchive') + 'Unarchive</button>'
+        : '<button id="pcArch" data-arch="1" title="Move this chat to Archived in 💬 Chats. The transcript stays.">' + ARCHIVE_ICON + 'Archive chat</button>'}</div></div>`;
   document.body.classList.remove('review');
   byId('pcBack').addEventListener('click', () => goHome());
   byId('pcArch').addEventListener('click', () => setChatArchived(p, byId('pcArch').dataset.arch === '1', { post, closeSession, refresh }));
@@ -126,7 +127,7 @@ export function bootstrapRunChip(project, sp, run) {
   if (run && run.state === 'failed')
     return '<span class="chip bad x" data-bsupgrade="' + escA(project) + '" title="' + escA(run.error || 'the upgrade failed') +
       ' — click to start again">upgrade failed</span>';
-  return '<span class="chip warn x" data-bsupgrade="' + escA(project) + '" title="upgrade in a worktree and open a draft PR">bootstrap update ▶</span>';
+  return '<span class="chip warn x" data-bsupgrade="' + escA(project) + '" title="upgrade in a worktree and open a draft PR">bootstrap update' + icon('play', 'after') + '</span>';
 }
 /**
  * The "Collect template updates" chip of the collector repo's card (sp.bootstrapCollect, only on that card):
@@ -141,7 +142,7 @@ export function bootstrapCollectChip(project, sp) {
   const m = run && (/^auto\/bootstrap-collect-([0-9a-f]{16}(?:-\d+)?)$/.exec(String(run.branch || '')) || /^([0-9a-f]{16})$/.exec(String(run.hash || '')));
   const report = m && ['pr', 'committed', 'failed', 'same'].includes(run.state)
     ? '<button class="pbtn" data-bsreport="' + escA(project) + '" data-hash="' + escA(m[1]) + '" data-kind="bootstrap-collect"' +
-      ' title="the collector report: the projects behind each alias and the updates left out" aria-label="Collector report">📄</button>' : '';
+      ' title="the collector report: the projects behind each alias and the updates left out" aria-label="Collector report">' + icon('log', 'solo') + '</button>' : '';
   let chip = '';
   if (run && run.state === 'running')
     chip = '<span class="chip warn" title="the collector runs in a worktree (step ' + escA(run.step || '') + ')">collecting…</span>';
@@ -155,10 +156,10 @@ export function bootstrapCollectChip(project, sp) {
   // the last run left its branch unfinished (for example committed, not pushed): a start resumes it first
   else if (bc.resume)
     chip = '<span class="chip warn x" data-bscollect="' + escA(wave ? wave.hash : '') + '" title="the last collector run left ' +
-      escA(String(run && run.branch || 'its branch')) + ' unfinished: a click publishes it or records its PR">resume collect ▶</span>';
+      escA(String(run && run.branch || 'its branch')) + ' unfinished: a click publishes it or records its PR">resume collect' + icon('play', 'after') + '</span>';
   else if (wave)
     chip = '<span class="chip warn x" data-bscollect="' + escA(wave.hash) + '" title="write the template updates of ' + escA(String(wave.projects)) +
-      ' project' + (wave.projects === 1 ? '' : 's') + ' into the templates and open one draft PR">Collect template updates (' + esc(String(wave.updates)) + ') ▶</span>';
+      ' project' + (wave.projects === 1 ? '' : 's') + ' into the templates and open one draft PR">Collect template updates (' + esc(String(wave.updates)) + ')' + icon('play', 'after') + '</span>';
   return report + chip;
 }
 /** Opens the report of an upgrade run (or, with kind 'bootstrap-collect', a collector run) in the side pane, with a copy row for the command that continues its Claude session. */
@@ -189,7 +190,7 @@ export async function openSettings() {
   if (byId('logpane').classList.contains('open') && byId('saveReg') && settingsDirty()) return;
   ctx.logKey = null;
   setBack(null);
-  byId('logtitle').textContent = '⚙ settings — projects';
+  setIconText(byId('logtitle'), 'settings', 'settings — projects');
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
   const [reg, gi, ei, line] = await Promise.all([
@@ -261,23 +262,23 @@ export async function openSettings() {
             '" aria-label="project color" title="project color on cards and the plan header">' +
           '<input type="text" data-f="short" data-i="' + i + '" value="' + escA(e.short || '') + '" maxlength="12"' +
             ' placeholder="' + escA(e._orig ? projLook(e._orig).short : 'tag') + '" aria-label="short tag">' +
-          (e.color ? '<button class="pbtn" data-colauto="' + i + '" title="go back to the automatic color">↺ auto</button>'
+          (e.color ? '<button class="pbtn" data-colauto="' + i + '" title="go back to the automatic color">' + icon('undo') + 'auto</button>'
             : '<span class="dim">auto</span>') + '</span>' +
         '</div>';
       h += '<div class="pcard-foot">' +
         (e._hasPipeline
-          ? '⚡ launches via its own auto-pipeline.sh, in the modes it offers — launchers not needed' +
+          ? icon('bolt') + 'launches via its own auto-pipeline.sh, in the modes it offers — launchers not needed' +
             // on by default: only false is stored (registry autoUpdatePrs)
             ' · <label title="After a PR merges, the dashboard merges the base into the other open auto/ PRs, sets the next version and pushes">' +
             '<input type="checkbox" data-upd="' + i + '"' + (e.autoUpdatePrs === false ? '' : ' checked') +
             '> update open auto/ PRs after a merge</label>'
           : ln + ' launcher' + (ln === 1 ? '' : 's') +
-            (e._orig ? ' · <button class="pbtn" data-lset="' + escA(e._orig) + '">⚙ Edit launchers</button>'
+            (e._orig ? ' · <button class="pbtn" data-lset="' + escA(e._orig) + '">' + icon('settings') + 'Edit launchers</button>'
                      : ' · save the project first, then configure launchers')) + '</div>';
       h += '</div>';
     });
     h += '<div class="setupbar"><button id="addProj" title="find repos on this machine and add them, with readiness checks">' +
-      '＋ Add project</button><button class="pbtn" id="addManual" title="a blank project card: type name, client and paths yourself">' +
+      icon('plus') + 'Add project</button><button class="pbtn" id="addManual" title="a blank project card: type name, client and paths yourself">' +
       'or type the paths</button>' +
       '<span style="flex:1"></span><button class="primary" id="saveReg">Save changes</button></div>' +
       // the Group boxes suggest the groups that exist, so a typo does not start a second group

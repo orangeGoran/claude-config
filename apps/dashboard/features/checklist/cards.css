@@ -118,8 +118,8 @@
   .ck-fold > summary { cursor:pointer; list-style:none; }
   .ck-fold > summary::-webkit-details-marker { display:none; }
   .ck-fold > summary h3 { margin:0; }
-  .ck-fold > summary h3::before { content:"▸"; color:var(--dim); font-size:calc(11px * var(--fs)); }
-  .ck-fold[open] > summary h3::before { content:"▾"; }
+  .ck-fold > summary h3::before { content:''; display:inline-block; width:.9em; height:.9em; vertical-align:-0.1em; background:currentColor; -webkit-mask:var(--chev-svg) center/contain no-repeat; mask:var(--chev-svg) center/contain no-repeat; transition:transform .15s; color:var(--dim); font-size:calc(11px * var(--fs)); }
+  .ck-fold[open] > summary h3::before { transform:rotate(90deg); }
   .ck-fold[open] > summary { margin-bottom:8px; }
   /* the chat tabs above a conductor or lead chat: which chat shows, and the state of each */
   .ckchats { display:flex; flex-wrap:wrap; gap:2px; padding:6px 8px 0; border-bottom:1px solid var(--line); flex-shrink:0; background:var(--bg); }

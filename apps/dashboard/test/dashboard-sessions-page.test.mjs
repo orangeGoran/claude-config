@@ -176,7 +176,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   const det = settings.slice(settings.indexOf('function renderProjectChatDetail('), settings.indexOf('function upgradeStripOf('));
   // the archive itself (POST, close the tab only on an archive, refresh) is setChatArchived() of page/js/chat-archive.js
   assert.match(det, /setChatArchived\(p, byId\('pcArch'\)\.dataset\.arch === '1', \{ post, closeSession, refresh \}\)/);
-  assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*↩ Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*' \+ ARCHIVE_ICON \+ ' Archive chat<\/button>'\}/);
+  assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*' \+ icon\('unarchive'\) \+ 'Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*' \+ ARCHIVE_ICON \+ 'Archive chat<\/button>'\}/);
   // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
   assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
   assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);
@@ -234,7 +234,7 @@ test("the page: the chat's session tabs", () => {
   const m = src.match(/^function chatTabsHtml\(tabs, on, busy, runWord = 'run'\) \{[\s\S]*?\n\}$/m);
   const ea = src.match(/^const escA = .*$/m);
   assert.ok(m && ea, 'main.js has chatTabsHtml and escA');
-  const chatTabsHtml = new Function(TEXT_SRC.esc + '\n' + ea[0] + '\n' + m[0] + '\nreturn chatTabsHtml;')();
+  const chatTabsHtml = new Function(TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' + ea[0] + '\n' + m[0] + '\nreturn chatTabsHtml;')();
   const run = { id: 'ses-mine', kind: 'run', at: 0, last: '' }, copy = { id: 'ses-copy', kind: 'copy', at: 0, last: '<b>x</b>' };
   assert.equal(chatTabsHtml([run], 'ses-mine', false), '', 'one open tab: the row stays hidden');
   assert.equal((chatTabsHtml([run], 'ses-gone', false).match(/class="ctab/g) || []).length, 1, 'the way back to the run');
@@ -260,7 +260,7 @@ test("the page: the chat's session tabs", () => {
   // a tab whose claude works gets a dot, one that asks a "?", and two working tabs show their count
   assert.doesNotMatch(html, /ctabdot|ctabask|ctabsn/, 'no tab works: no marks');
   const one = chatTabsHtml([run, { ...copy, working: true }], 'ses-mine', false);
-  assert.match(one, /<span class="ctabdot" aria-label="working">●<\/span> copy ses-copy <span class="ctabx"/);
+  assert.match(one, /<span class="ctabdot" aria-label="working"><svg class="ico solo"[^>]*>[\s\S]*?<\/svg><\/span> copy ses-copy <span class="ctabx"/);
   assert.doesNotMatch(one, /ctabsn/, 'one working tab: no count');
   const two = chatTabsHtml([{ ...run, working: true }, { ...copy, working: true, asks: true }], 'ses-mine', false);
   assert.match(two, /<span class="ctabask" aria-label="asks">\?<\/span> copy ses-copy <span class="ctabx"/);

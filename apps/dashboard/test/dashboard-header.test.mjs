@@ -50,13 +50,13 @@ test('the run strip shows bootstrap upgrade runs: running, failed or waiting on 
   // the stale row shows its PR chip, like an ok row
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\(pr && \(u\.group === 'ok' \|\| u\.stale\) \? prNumChip\(pr\) : ''\)/);
   // renderList adds the upgrade rows to the groups of the pick
-  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('', '● Running now', sLive, [^\n]*, uLive\)/);
-  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('bc', '✕ Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
-  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('okc', '✓ Waiting on you', sReady, doneRow\('ok'\), uReady\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('', icon\('dot'\) \+ 'Running now', sLive, [^\n]*, uLive\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('bc', icon\('x'\) \+ 'Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('okc', icon\('check'\) \+ 'Waiting on you', sReady, doneRow\('ok'\), uReady\)/);
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /const ups = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\)\)/);
 });
 
-test('the header switch starts at the plan list\'s right edge and keeps its x in Files changed', () => {
+test('the open-plan tabs start at the plan list\'s right edge and keep their x in Files changed', async () => {
   const dir = path.join(path.dirname(SCRIPT), 'page');
   const css = pageCss(), js = readFileSync(path.join(dir, 'js/main.js'), 'utf8'), topMenu = readFileSync(path.join(dir, 'js/shell/top-menu.js'), 'utf8');
   assert.match(css, /\.mainhd \.hdl \{[^}]*width:max-content;/, 'the group fits its content');
@@ -97,20 +97,22 @@ test('the header switch starts at the plan list\'s right edge and keeps its x in
   Object.assign(box, { review: false, sideW: 400, winW: 1400, left: 80 });
   align();
   assert.equal(hdl.style.minWidth, '316px', 'back to Plan: measured again');
-  // Files changed keeps the main header (switch, usage) and its bar has no second switch
+  // Files changed keeps the main header (tabs, usage); the header has no Plan / Files switch, the plan view has a Files button
   assert.ok(!/body\.review > header/.test(css), 'the header stays in Files changed');
   assert.ok(!/class="rsw"/.test(js), 'the Files bar has no switch of its own');
-  assert.match(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /drawHdTabs\(p, tab\);/, 'the header switch shows the open tab');
-  assert.match(readFileSync(path.join(dir, 'js/pr/tabs.js'), 'utf8').replaceAll('ctx.', ''), /prTabs\(p, tab === 'files' \? 'files' : 'plan', 'hd'\)/);
+  assert.doesNotMatch(await pageText(), /id="hdtabs"/, 'no Plan / Files switch in the header');
+  assert.doesNotMatch(css, /#hdtabs/, 'no CSS for the old switch');
+  for (const file of ['plans/plan-detail.js', 'pr/worktree-view.js', 'settings/panel.js'])
+    assert.match(readFileSync(new URL('../features/' + file, import.meta.url), 'utf8'), /<div class="prtabs">' \+ filesBtn\(p\) \+ '<\/div>/, file + ': the Files button in the PR row');
   // the branch status line sits right above the chat box, under the waits
   const bind = pageBlock(readFileSync(path.join(dir, '../features/chat/panel.js'), 'utf8'), 'function chatBind(', '\n}\n');
   assert.ok(bind.indexOf('id="cwaits"') < bind.indexOf('id="csyncl"') && bind.indexOf('id="csyncl"') < bind.indexOf('class="cbox"'), 'sync line above the box');
 });
 
-test('the header has the project picker between Code and the switch, the title is Shipyard, Code is an icon', async () => {
+test('the header has the project picker after Code, the title is Shipyard, Code is an icon', async () => {
   const page = await pageText();
   assert.match(page, /<title>Shipyard<\/title>/);
-  const hdl = pageBlock(page, '<div class="hdl">', '<div id="hdtabs">');
+  const hdl = pageBlock(page, '<div class="hdl">', '<nav id="stabs"');
   assert.ok(hdl.indexOf('id="dashCodeBtn"') >= 0 && hdl.indexOf('id="dashCodeBtn"') < hdl.indexOf('id="scopeBtn"'), 'the picker comes after Code, inside .hdl');
   assert.match(hdl, /<button id="dashCodeBtn" class="hdbtn" title="[^"]+" aria-label="Open this dashboard's code in VS Code"><svg [^]*?<\/svg><\/button>/, 'Code is an icon only');
   assert.match(page, /<div id="scopemenu" class="hdmenu scopemenu" popover/);

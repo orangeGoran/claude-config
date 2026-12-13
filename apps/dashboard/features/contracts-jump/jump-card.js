@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 export function initJumpCard(operations) { ctx = operations; }
 
@@ -51,7 +52,7 @@ function jumpCardHtml(items, off) {
         if (!b.slug) { h += '<div class="bad">Cannot read the open PRs of this repo: ' + ctx.esc(String(b.error || '')) + '. No jump is offered until they can be read.</div>'; continue; }
         h += '<div class="ck-row"><a href="#" data-sopen="' + ctx.escA(String(it.project) + '/' + b.slug) + '">' + ctx.esc(String(b.slug)) + '</a>' +
           (b.pr ? ' ' + prLink(b.pr) + ' <span class="dim">' + ctx.esc(String(b.pr.state || '').toLowerCase()) + '</span>' : '') +
-          (b.pushed === true ? ' <span class="chip ok">pushed ✓</span>' : b.pushed === false ? ' <span class="chip warn">not on origin yet ✗</span>' : '') + '</div>' +
+          (b.pushed === true ? ' <span class="chip ok">pushed' + icon('check', 'after') + '</span>' : b.pushed === false ? ' <span class="chip warn">not on origin yet' + icon('x', 'after') + '</span>' : '') + '</div>' +
           (b.pushed === false && b.push ? '<pre class="ck-push">' + ctx.esc(String(b.push)) + '</pre>' : '');
       }
       h += '<div class="dim">Archive the plan to get a new recommendation.</div>';

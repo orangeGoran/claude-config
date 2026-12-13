@@ -1,3 +1,4 @@
+import { setIconText } from '../../page/js/icons.js';
 let ctx;
 /** Sets the operations used by the worktree view. */
 export function initWorktreeView(operations) { ctx = operations; }
@@ -6,7 +7,7 @@ export function initWorktreeView(operations) { ctx = operations; }
 // (the same PR view and Files changed as a plan's). No plan text, status, tags or launch.
 /** Draws a worktree and its PR view. */
 export function renderWtDetail(p, loadPr0) {
-  const { byId, esc, projPill, inline, wtChips, ago, mergedLine, bindPrTabs, VSC_OPEN, post, addCopyRow, prTab, prData, drawBarAction, drawPr, busy, loadPr } = ctx;
+  const { byId, esc, projPill, inline, wtChips, ago, mergedLine, bindPrTabs, filesBtn, VSC_OPEN, post, addCopyRow, prTab, prData, drawBarAction, drawPr, busy, loadPr } = ctx;
   const withPr = !!p.pr;
   byId('detail').innerHTML = `
     <div class="dhead"><div class="dtitle">
@@ -14,7 +15,7 @@ export function renderWtDetail(p, loadPr0) {
       <h2 class="fname">${esc(p.name)}</h2>
       <div class="subtitle">${inline(p.title)}</div></div>
       <div class="btns" id="actions"></div></div>
-    ${withPr ? '<div class="prtabsrow"><div class="prtabs"></div><span class="btns" id="ract"></span></div>' : ''}
+    ${withPr ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div><span class="btns" id="ract"></span></div>' : ''}
     <div class="badges">${wtChips(p)}</div>
     <div class="metabox" style="flex-direction:column;align-items:stretch;gap:4px">
       <div><b>Branch:</b> <code>${esc(p.branch || '(detached)')}</code></div>
@@ -46,7 +47,7 @@ export function renderWtDetail(p, loadPr0) {
         'cd ' + s.dir + ' && claude --resume ' + s.id);
     const det = document.createElement('details');
     const sum = document.createElement('summary');
-    sum.textContent = '🧠 Agent sessions — ' + p.sessions.length + ', latest ' + new Date(last.mtime).toLocaleString();
+    setIconText(sum, 'history', 'Agent sessions — ' + p.sessions.length + ', latest ' + new Date(last.mtime).toLocaleString());
     det.appendChild(sum); det.appendChild(box);
     byId('sessbox').appendChild(det);
   }

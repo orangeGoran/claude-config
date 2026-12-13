@@ -64,11 +64,11 @@ let headerHeight: CGFloat = 40
 let headerInset: CGFloat = 80
 
 /// The app's own script in each dashboard page (WKUserScript, after the page loads). It makes the page's header row
-/// the title bar: room on the left for the window buttons (--macinset; the page's alignHeaderSwitch() keeps the switch
-/// at the plan list's right edge), and a drag or double-click on an empty part of the header moves or zooms the window.
+/// the title bar: room on the left for the window buttons (--macinset), and a drag or double-click on an empty part of
+/// the header moves or zooms the window.
 /// It posts "header" when the page has the header, so a page without it (the waiting page) keeps the normal title bar.
 /// The header stays in every view, also in Files changed.
-/// It reads only header.mainhd, its parts (.hdl, #hdtabs, #stabs, .hright) and its layout box in apps/dashboard/page/.
+/// It reads only header.mainhd, its parts (.hdl, #stabs, .hright) and its layout box in apps/dashboard/page/.
 let headerScript = """
 (() => {
   const hd = document.querySelector('header.mainhd');
@@ -78,7 +78,7 @@ let headerScript = """
   const st = document.createElement('style');
   st.textContent = '.shipyard header.mainhd { padding-left: var(--macinset, 80px); }';
   document.head.appendChild(st);
-  const empty = (t) => t === hd || (t.matches && t.matches('.hdl, #hdtabs, #stabs, .hright'));
+  const empty = (t) => t === hd || (t.matches && t.matches('.hdl, #stabs, .hright'));
   document.addEventListener('mousedown', (e) => { if (e.button === 0 && e.detail === 1 && empty(e.target)) app.postMessage('drag'); });
   document.addEventListener('dblclick', (e) => { if (empty(e.target)) app.postMessage('zoom'); });
   app.postMessage('header');

@@ -1,3 +1,4 @@
+import { icon, setIconText } from '../icons.js';
 let ctx;
 // --- alerts: a sound, and a desktop notification when this tab is not in front, when a run
 // stops (needs you, failed, finished), or the chat agent answers or asks for permission. Off until 🔔 is clicked,
@@ -7,7 +8,7 @@ try { alertsOn = localStorage.getItem('dash-alerts') === '1'; } catch {}
 const wasBusy = {};   // plan key -> run / chat / waiting flags at the last state
 function paintAlertBtn() {
   const b = ctx.byId('alertBtn');
-  b.textContent = alertsOn ? '🔔 Alerts on' : '🔕 Alerts off';
+  setIconText(b, alertsOn ? 'bell' : 'bellOff', alertsOn ? 'Alerts on' : 'Alerts off');
   b.setAttribute('aria-pressed', String(alertsOn));
   b.title = alertsOn ? 'Alerts on: sound and notification when a run stops or the agent answers. Click to turn off.'
     : 'Alerts off. Click for a sound and a notification when a run stops or the agent answers.';
@@ -96,7 +97,7 @@ function paintCards() {
   pill.hidden = !hidden.length && alertCards.length < 2;
   const clear = '<span class="clr" data-clear title="Close every alert">Clear all</span>';
   pill.innerHTML = !hidden.length ? clear.replace('class="clr"', 'class="clr solo"')
-    : (trayOpen ? 'Hide ' + hidden.length : '🔔 ' + hidden.length + ' hidden alert' + (hidden.length > 1 ? 's' : '')) + ' ' + clear;
+    : (trayOpen ? 'Hide ' + hidden.length : icon('bell') + hidden.length + ' hidden alert' + (hidden.length > 1 ? 's' : '')) + ' ' + clear;
   pill.title = !hidden.length ? 'Close every alert'
     : trayOpen ? 'Hide these alerts again' : 'Show the alerts you hid or did not get to';
 }

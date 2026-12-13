@@ -1,6 +1,7 @@
 // --- Mermaid: a block fenced as mermaid is drawn above its code, which folds under "Mermaid
 // code". The library loads from a CDN the first time a page has one, like Monaco. The chat
 // and the plan view redraw their HTML often, so drawings are kept by theme and source.
+import { icon } from './icons.js';
 const MERMAID = 'https://cdn.jsdelivr.net/npm/mermaid@11.4.1/dist/mermaid.esm.min.mjs';
 let mermaidLoad = null, mermaidN = 0;
 const mermaidSvg = new Map(); // theme + source -> svg, or '' when it does not parse
@@ -43,7 +44,7 @@ function openMermaidFull(svgHtml) {
   box.innerHTML = '<div class="mmdstage"><div class="mmdpan">' + svgHtml + '</div></div>' +
     '<div class="mmdbar"><button data-z="out" title="Zoom out (−)">−</button><span class="mmdpct"></span>' +
     '<button data-z="in" title="Zoom in (+)">+</button><button data-z="fit" title="Fit to the screen (0)">Fit</button>' +
-    '<button data-z="reset" title="Put moved tables back (R)">Reset</button><button data-z="close" title="Close (Esc)">✕</button></div>';
+    '<button data-z="reset" title="Put moved tables back (R)">Reset</button><button data-z="close" title="Close (Esc)" aria-label="Close">' + icon('x', 'solo') + '</button></div>';
   const stage = box.querySelector('.mmdstage'), pan = box.querySelector('.mmdpan'), svg = pan.querySelector('svg');
   // the drawing at its own size; the view scales it
   const vb = svg.viewBox && svg.viewBox.baseVal;

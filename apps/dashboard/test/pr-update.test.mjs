@@ -251,7 +251,7 @@ test('the chat status line: the PR update states, behind and conflicts, and noth
   assert.equal(syncView({ state: 'queued', reason: 'held' }, open, 'main').text, 'Update from main queued · waits for another update');
   assert.equal(syncView({ state: 'queued', reason: null }, undefined, 'main').text, 'Update from main queued', 'no PR loaded yet');
   const stop = syncView({ state: 'stopped', reason: 'merge conflict in README.md' }, { ...open, mergeable: 'CONFLICTING' }, 'main');
-  assert.deepEqual([stop.cls, stop.ic, stop.text, stop.button], ['bad', '✕', 'The auto-update stopped: merge conflict in README.md', true]);
+  assert.deepEqual([stop.cls, stop.ic, stop.text, stop.button], ['bad', 'x', 'The auto-update stopped: merge conflict in README.md', true]);
   const behind = syncView(null, { ...open, behindBy: 21 }, 'main');
   assert.deepEqual([behind.cls, behind.text, behind.button], ['warn', 'Not up to date with main · 21 commits behind', true]);
   assert.match(behind.title, /main has 21 commits this branch does not have/);

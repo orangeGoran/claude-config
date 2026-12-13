@@ -74,7 +74,7 @@ test('runUsageTiles: cost, run time, tokens with cache hit, Codex sessions, bigg
 test('runUsageHtml: tiles, a bar per row, hidden sub-steps until their fold is open, a total row, escaped file paths, open folds kept', () => {
   const h = runUsageHtml({ stats: STATS, notes: ['Note of Ana <b>'] });
   assert.equal((h.match(/class="inskpi"/g) || []).length, 5);
-  assert.match(h, /<tr class="rugrp"><td class="run"><button class="rufold" data-rugrp="verify" aria-expanded="false">▸ verify<\/button>/);
+  assert.match(h, /<tr class="rugrp"><td class="run"><button class="rufold" data-rugrp="verify" aria-expanded="false"><svg class="ico"[^>]*><path d="M9\.5 6l6 6-6 6"\/><\/svg>verify<\/button>/);
   assert.equal((h.match(/<tr class="rusub" hidden data-rusub="verify">/g) || []).length, 3);
   assert.match(h, /<td class="run">setup<\/td>/, 'a sub-step shows its short name');
   assert.match(h, /<tr class="rutotal"><td class="run">Total<\/td><td><\/td><td>\$30\.00<\/td>/);
@@ -84,7 +84,7 @@ test('runUsageHtml: tiles, a bar per row, hidden sub-steps until their fold is o
   assert.match(h, /Note of Ana &lt;b&gt;/);
   assert.doesNotMatch(h, /<details[^>]* open>/);
   const open = runUsageHtml({ stats: STATS, notes: [] }, new Set(['verify', 'box:notes']));
-  assert.match(open, /aria-expanded="true">▾ verify/);
+  assert.match(open, /aria-expanded="true"><svg class="ico"[^>]*><path d="M6 9\.5l6 6 6-6"\/><\/svg>verify/);
   assert.equal((open.match(/<tr class="rusub" data-rusub="verify">/g) || []).length, 3);
   assert.match(open, /data-rubox="notes" open>/);
   assert.match(open, /data-rubox="files">/);

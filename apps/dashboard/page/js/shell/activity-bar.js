@@ -62,7 +62,7 @@ function paintPressed() {
   if (plans) plans.setAttribute('aria-pressed', String(on && sideState.view === 'plans'));
   if (chats) chats.setAttribute('aria-pressed', String(on && sideState.view === 'chats'));
 }
-/** Shows or hides the side bar from sideState, shows its view, paints 🗂 and 💬 and lines up the header switch at once. */
+/** Shows or hides the side bar from sideState, shows its view, paints 🗂 and 💬 and lines up the open-plan tabs at once. */
 function applySide() {
   document.body.classList.toggle('sidehide', sideState.hidden);
   document.body.classList.toggle('sidechats', sideState.view === 'chats');

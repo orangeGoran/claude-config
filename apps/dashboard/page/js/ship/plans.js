@@ -1,4 +1,5 @@
 import { ARCHIVE_ICON } from '../chat-archive.js';
+import { icon } from '../icons.js';
 let ctx;
 export function initPlans(operations) { ctx = operations; }
 
@@ -14,7 +15,7 @@ export const itemHtml = (p, withProject, row = ctx.ROW0) => `
           ${ctx.STATUSES.includes(p.status) ? '<span class="chip st">' + ctx.esc(p.status) + '</span>' : ''}
           ${p.tags.map((t) => '<span class="chip">' + ctx.esc(t) + '</span>').join('')}
           ${ctx.autoChips({ ...p, pr: null }) /* the PR number starts the name line */}
-          ${ctx.picked.has(p.key) ? '<span class="chip st">▶ ' + ctx.esc(modeLabel(p)) + '</span>' : ''}
+          ${ctx.picked.has(p.key) ? '<span class="chip st">' + icon('play') + ctx.esc(modeLabel(p)) + '</span>' : ''}
         </div>
       </div>
       <div class="dot ${ctx.dotClass(p)}"></div>
@@ -35,7 +36,7 @@ export function visibleWts(all) {
   const q = ctx.byId('q').value.toLowerCase();
   return ctx.wts.filter((w) => (all || ctx.scopeHas(ctx.projScope, w.project, ctx.state)) && (!q.trim() || ctx.matchesFields([w.name, w.branch, w.title, w.project, ctx.projLook(w.project).short, w.client, w.pr ? '#' + w.pr.number : ''], q)));
 }
-const agentChip = (w) => w.agent === 'working' ? '<span class="chip live">● agent working</span>'
+const agentChip = (w) => w.agent === 'working' ? '<span class="chip live">' + icon('dot') + 'agent working</span>'
   : w.agent === 'idle' ? '<span class="chip" title="the last session wrote ' + ctx.escA(new Date(w.lastActive).toLocaleString()) +
     '">agent idle · ' + ago(w.lastActive) + '</span>' : '';
 // inRow: the sidebar row, where the PR number starts the name line
@@ -55,8 +56,8 @@ const wtSectionHtml = (proj, list) => {
   const closed = ctx.collapsedProjects.has('wt:' + proj);
   const working = list.filter((w) => w.agent === 'working').length;
   return '<div class="wthead" data-wtfold="' + ctx.escA(proj) + '" title="Worktrees made outside the plans, with their PRs">' +
-    '<span class="chev">' + (closed ? '▸' : '▾') + '</span>Worktrees' +
-    (working ? '<span class="chip live">● ' + working + '</span>' : '') +
+    '<span class="chev">' + icon(closed ? 'chevRight' : 'chevDown', 'solo') + '</span>Worktrees' +
+    (working ? '<span class="chip live">' + icon('dot') + working + '</span>' : '') +
     '<span class="cnt">' + list.length + '</span></div>' + (closed ? '' : list.map(wtItemHtml).join(''));
 };
 
@@ -108,8 +109,10 @@ export function renderList() {
     return '<span class="chip tkt"' + (url ? ' data-url="' + ctx.escA(url) + '"' : '') + ' title="' + ctx.escA('Ticket ' + (t.repo || '') + '#' + t.number) +
       '">' + ctx.esc(label) + '</span>';
   }).join('');
+  // the sprint of the plan (its `- **Sprint**:` line, p.sprint) after the tickets
+  const sprintChip = (p) => p.sprint ? '<span class="chip spr" title="' + ctx.escA('Sprint ' + p.sprint) + '">' + icon('flag') + ctx.esc(p.sprint) + '</span>' : '';
   // the lane chip shows here too, so a run that fell back to full (guard) is visible in the strip
-  const stripName = (p) => (p.pr ? ctx.prNumChip(p.pr) : '') + (p.key === ctx.selected ? ctx.openMark : '') + ctx.projPill(p.project) + p.file + ticketChips(p) + ctx.chatChip(p) + ctx.fastLaneChip(p);
+  const stripName = (p) => (p.pr ? ctx.prNumChip(p.pr) : '') + (p.key === ctx.selected ? ctx.openMark : '') + ctx.projPill(p.project) + p.file + ticketChips(p) + sprintChip(p) + ctx.chatChip(p) + ctx.fastLaneChip(p);
   // one plan row: dot, name, the run's status line, then its buttons
   const stripRow = (p, dot, sub, acts) => '<div class="rp" data-go="' + p.key + '"><span class="dot ' + dot + '"></span>' +
     '<div class="t"><div class="n">' + stripName(p) + '</div>' +
@@ -128,8 +131,8 @@ export function renderList() {
     const key = up ? sp.name + '/' + up.slug : '';
     // the upgrade opens its PR as a draft; the chat item has the PR as GitHub lists it
     const pr = up && up.pr || (run.pr && { ...run.pr, state: run.prState || 'OPEN', isDraft: run.prState !== 'MERGED' });
-    const acts = (hasReport ? '<button class="mini" data-bsreport="' + ctx.escA(sp.name) + '" data-hash="' + ctx.escA(run.hash) + '">📋 report</button>' : '') +
-      (u.group === 'bad' && sp.issuesUrl ? '<button class="mini" data-bsupgrade="' + ctx.escA(sp.name) + '">↻ start again</button>' : '');
+    const acts = (hasReport ? '<button class="mini" data-bsreport="' + ctx.escA(sp.name) + '" data-hash="' + ctx.escA(run.hash) + '">' + icon('report') + 'report</button>' : '') +
+      (u.group === 'bad' && sp.issuesUrl ? '<button class="mini" data-bsupgrade="' + ctx.escA(sp.name) + '">' + icon('refresh') + 'start again</button>' : '');
     return '<div class="rp' + (key && key === ctx.selected ? ' sel' : '') + '" data-upgo="' + ctx.escA(key) + '" data-uprep="' + ctx.escA(hasReport ? sp.name : '') +
       '" data-hash="' + ctx.escA(run.hash || '') + '"><span class="dot ' + u.group + '"></span>' +
       '<div class="t"><div class="n">' + (pr && (u.group === 'ok' || u.stale) ? ctx.prNumChip(pr) : '') + (key && key === ctx.selected ? ctx.openMark : '') + ctx.projPill(sp.name) +
@@ -146,7 +149,7 @@ export function renderList() {
     return since || tok ? '<div class="rline"><span class="rtime"' + (since ? ' data-since="' + ctx.escA(since) + '" title="' +
       ctx.escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + ctx.esc(ctx.runningFor(since)) + '</span>' + tok + '</div>' : '';
   };
-  const repBtn = (p) => '<button class="mini" data-rep="' + p.key + '">' + (p.hasPipeline ? '📋 report' : '📄 log') + '</button>';
+  const repBtn = (p) => '<button class="mini" data-rep="' + p.key + '">' + (p.hasPipeline ? icon('report') + 'report' : icon('log') + 'log') + '</button>';
   // the run's own status says what it waits for ("VERIFIED", "PR OPEN — 3 DECISIONS WAITING",
   // "BLOCKED: step 10 …"); a run that stopped blocked or failed needs you as much as a finished one
   // the time the run took (run.minutes: its sessions, without the pauses between them) closes the button line
@@ -176,7 +179,7 @@ export function renderList() {
     return '<div class="rp" data-go="' + p.key + '"><span class="dot live"></span><div class="t"><div class="n">' + stripName(p) + '</div>' +
       '<div class="rline">' + steps + '<span class="rtime"' + (since ? ' data-since="' + ctx.escA(since) +
       '" title="' + ctx.escA('Started ' + new Date(since).toLocaleString()) + '"' : '') + '>' + ctx.esc(time) + '</span>' + liveTok(p) +
-      '<button class="mini" data-log="' + p.key + '">📄 log</button></div></div></div>';
+      '<button class="mini" data-log="' + p.key + '">' + icon('log') + 'log</button></div></div></div>';
   };
   // one planning row: project pill, lead slot and tickets, the request, then how long it has been planning
   const planRow = (l) => {
@@ -190,8 +193,8 @@ export function renderList() {
       '<div class="rline">' + (l.asks ? '<span class="rph">asks you</span>' : '') + '<span class="rtime"' + (l.at ? ' data-since="' + ctx.escA(l.at) +
       '" title="' + ctx.escA('Planning since ' + new Date(l.at).toLocaleString()) + '"' : '') + '>' + ctx.esc(ctx.runningFor(l.at)) + '</span></div></div></div>';
   };
-  sh += planning.length ? '<div class="sgsec"><div class="cap">✎ Planning now · ' + planning.length + '</div><div class="sgrp">' + planning.map(planRow).join('') + '</div></div>' : '';
-  sh += stripGroup('bc', '⚠ Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
+  sh += planning.length ? '<div class="sgsec"><div class="cap">' + icon('edit') + 'Planning now · ' + planning.length + '</div><div class="sgrp">' + planning.map(planRow).join('') + '</div></div>' : '';
+  sh += stripGroup('bc', icon('warn') + 'Didn’t start', sFailed, (p) => stripRow(p, 'bad', '', '<button class="mini" data-why="' + p.key + '">why?</button>'));
   // ↑ ↓ on each waiting row move it past the waiting row next to it on the screen (docs/plans-dashboard.md, "Start order")
   const sWait = sWaiting.filter(ctx.waitsStart);
   const ordBtns = (p) => {
@@ -200,17 +203,17 @@ export function renderList() {
     const b = (dir, to, label) => '<button class="mini ordbtn" data-ord="' + ctx.escA(p.key) + '" data-to="' + ctx.escA(to.key) + '" data-dir="' + dir +
       '" title="' + ctx.escA('Start ' + (dir === 'up' ? 'before ' : 'after ') + to.slug) + '" aria-label="' + ctx.escA('Move ' + p.slug + ' ' + dir) + '">' + label + '</button>';
     // the buttons show on hover and on keyboard focus only (CSS .ordb), so they take no line of the row
-    return '<span class="ordb">' + (i > 0 ? b('up', sWait[i - 1], '↑') : '') + (i < sWait.length - 1 ? b('down', sWait[i + 1], '↓') : '') + '</span>';
+    return '<span class="ordb">' + (i > 0 ? b('up', sWait[i - 1], icon('arrowUp', 'solo')) : '') + (i < sWait.length - 1 ? b('down', sWait[i + 1], icon('arrowDown', 'solo')) : '') + '</span>';
   };
   // the caption tag says that the owner's order is in use; its ✕ clears it (docs/plans-dashboard.md, "Start order")
   const ordered = sWait.some((p) => p.startRank != null);
-  const ordNote = ordered && sWait.length > 1 ? ' <span class="ordtag" title="Your start order: the top plan starts first. Drag a row to change it.">↕ your order' +
-    '<button class="ordx" data-ordclear="1" title="Clear your order: the plans start in the line and conductor order again" aria-label="Clear your start order">✕</button></span>' : '';
+  const ordNote = ordered && sWait.length > 1 ? ' <span class="ordtag" title="Your start order: the top plan starts first. Drag a row to change it.">' + icon('updown') + 'your order' +
+    '<button class="ordx" data-ordclear="1" title="Clear your order: the plans start in the line and conductor order again" aria-label="Clear your start order">' + icon('x', 'solo') + '</button></span>' : '';
   // the place of a plan in the order of all projects, so a project pick or a search does not change the numbers
   const allKeys = ordered ? ctx.startKeys() : [];
   const startText = (p) => (ordered && ctx.waitsStart(p) ? (allKeys.indexOf(p.key) + 1) + '. ' : '') + ctx.slotLabel(p);
   // ⏸ Hold on a row that is not held, ▶ Release on a held row (POST /api/hold)
-  const holdBtn = (p) => '<button class="mini" data-hold="' + ctx.escA(p.key) + '" data-on="' + (p.hold ? '0' : '1') + '">' + (p.hold ? '▶ Release' : '⏸ Hold') + '</button>';
+  const holdBtn = (p) => '<button class="mini" data-hold="' + ctx.escA(p.key) + '" data-on="' + (p.hold ? '0' : '1') + '">' + (p.hold ? icon('play') + 'Release' : icon('pause') + 'Hold') + '</button>';
   // a waiting row can be dragged (data-drag-start); the drag code after renderList moves it
   const waitRow = (p) => {
     const html = stripRow(p, 'warn', startText(p), holdBtn(p));
@@ -219,12 +222,12 @@ export function renderList() {
     return html.replace('<div class="rp" ', '<div class="rp" draggable="true" title="Drag to change the start order" data-drag-start="' + ctx.escA(p.key) + '" ')
       .replace(/<\/div><\/div>$/, '</div>' + ordBtns(p) + '</div>');
   };
-  sh += stripGroup('wc', '⏳ Starting', sLaunching, (p) => stripRow(p, 'warn', 'setting up…', ''));
-  sh += stripGroup('wc', '🚦 Ready, waiting for a run slot', sWaiting, waitRow, [], ordNote);
-  sh += stripGroup('', '● Running now', sLive, liveRow, uLive);
-  sh += stripGroup('wc', '⏳ Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
-  sh += stripGroup('bc', '✕ Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
-  sh += stripGroup('okc', '✓ Waiting on you', sReady, doneRow('ok'), uReady);
+  sh += stripGroup('wc', icon('wait') + 'Starting', sLaunching, (p) => stripRow(p, 'warn', 'setting up…', ''));
+  sh += stripGroup('wc', icon('queue') + 'Ready, waiting for a run slot', sWaiting, waitRow, [], ordNote);
+  sh += stripGroup('', icon('dot') + 'Running now', sLive, liveRow, uLive);
+  sh += stripGroup('wc', icon('wait') + 'Launched, in progress', sInflight, (p) => stripRow(p, 'warn', '', repBtn(p)));
+  sh += stripGroup('bc', icon('x') + 'Stopped, blocked or failed', sBad, doneRow('bad'), uBad);
+  sh += stripGroup('okc', icon('check') + 'Waiting on you', sReady, doneRow('ok'), uReady);
   // a drag in the Starting list keeps its rows: the next render after the drag draws the strip
   if (ctx.startDrag) ctx.stripStale = true;
   else {
@@ -319,7 +322,7 @@ export function renderList() {
     // the client name is also where a dragged project leaves its group (see the drag code after renderList)
     const head = '<div class="ghead" data-client="' + ctx.escA(c) + '"><span class="gname">' + ctx.esc(c) + '</span>' + (!filtering && ctx.groupOffer(c, ctx.state)
       ? ' <button class="grpadd" data-grpadd="' + ctx.escA(c) + '" title="Put repos of ' + ctx.escA(c) +
-        ' in one group: they get one checklist together">＋ Group these repos</button>' : '') + '</div>';
+        ' in one group: they get one checklist together">' + icon('plus') + 'Group these repos</button>' : '') + '</div>';
     // the projects of one group sit in one box under its bar, at the place of the group's first project
     const done = new Set();
     return head + projNames.map((pr) => {
@@ -344,17 +347,17 @@ export function renderList() {
       const liveN = projPlans.filter((p) => p.live).length;
       const flightN = projPlans.filter((p) => !p.live && ctx.outOf(p) === 'running').length;
       const runBadges =
-        (liveN ? '<span class="chip live">● ' + liveN + ' running</span>' : '') +
-        (flightN ? '<span class="chip warn">⏳ ' + flightN + '</span>' : '');
+        (liveN ? '<span class="chip live">' + icon('dot') + liveN + ' running</span>' : '') +
+        (flightN ? '<span class="chip warn">' + icon('wait') + flightN + '</span>' : '');
       // one card per project: header, plans and worktrees end together at its bottom edge
       return '<div class="pgrp pcx"' + ctx.projStyle(pr) + '><div class="phead pcx" data-toggle="' + ctx.escA(pr) + '" draggable="true" data-drag-proj="' +
         ctx.escA(pr) + '"' + ctx.projStyle(pr) + '><span class="chev">' +
-        (closed ? '▸' : '▾') + '</span><span class="pname">' + ctx.esc(pr) + '</span>' +
+        icon(closed ? 'chevRight' : 'chevDown', 'solo') + '</span><span class="pname">' + ctx.esc(pr) + '</span>' +
         (sp.mute ? '<button class="pbtn" data-unmute="' + ctx.escA(pr) + '" title="Alerts muted for ' + ctx.escA(pr) +
           ': no sound, no notification. Click to turn them on" aria-label="Turn alerts on for ' + ctx.escA(pr) + '"' +
-          (ctx.muteBusy ? ' disabled' : '') + '>🔕</button>' : '') +
+          (ctx.muteBusy ? ' disabled' : '') + '>' + icon('bellOff', 'solo') + '</button>' : '') +
         (hasLanes ? '<button class="pbtn" data-suggest="' + ctx.escA(pr) +
-          '" title="Suggest a parallel launch batch" aria-label="Suggest a parallel launch batch">⚡</button>' : '') +
+          '" title="Suggest a parallel launch batch" aria-label="Suggest a parallel launch batch">' + icon('bolt', 'solo') + '</button>' : '') +
         '<button class="pbtn" data-vscode="' + ctx.escA(pr) + '" title="Open ' + ctx.escA(sp.root) +
           ' in VS Code" aria-label="Open in VS Code">' + ctx.VSCODE_SVG + '</button>' + ctx.bootstrapRunButtons(pr, sp) + runBadges +
         (sp.setupLevel === 'red' ? '<span class="chip bad x" data-guide="' + ctx.escA(sp.root) +
@@ -374,7 +377,7 @@ export function renderList() {
             : 'No plans yet — add a <code>.md</code> file to <code>' + ctx.esc(sp.plansDir) + '</code>.') + '</div>') +
           wtSectionHtml(pr, visWts.filter((w) => w.project === pr))) + '</div>';
     }
-  }).join('') + (arch.length ? '<div class="ghead">' + ARCHIVE_ICON + ' Archived' + (filtering ? ' — ' + arch.length + ' match' +
+  }).join('') + (arch.length ? '<div class="ghead">' + ARCHIVE_ICON + 'Archived' + (filtering ? ' — ' + arch.length + ' match' +
     (arch.length === 1 ? '' : 'es') : '') + '</div><div class="pgrp">' +
     arch.map((p) => itemHtml(p, true)).join('') + '</div>'
     : ctx.doneOnly.on ? '<div class="emptyproj" style="padding:18px 16px">No done plans' + (filtering ? ' match the search.' : ' yet.') + '</div>' : '');
@@ -388,9 +391,9 @@ export function renderList() {
     el.addEventListener('click', async (e) => {
       e.stopPropagation();
       if (!el.dataset.bscopy) { ctx.openGuide(1); return; }   // a server from before this field
-      const was = el.textContent, ok = await ctx.copyText(el.dataset.bscopy);
-      el.textContent = ok ? '✓ copied' : 'copy failed';
-      setTimeout(() => { el.textContent = was; }, 1400);
+      const was = el.innerHTML, ok = await ctx.copyText(el.dataset.bscopy);
+      el.innerHTML = ok ? icon('check') + 'copied' : 'copy failed';
+      setTimeout(() => { el.innerHTML = was; }, 1400);
     }));
   ctx.byId('side').querySelectorAll('[data-bsupgrade]').forEach((el) =>
     el.addEventListener('click', async (e) => {

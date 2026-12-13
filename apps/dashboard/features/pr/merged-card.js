@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 export function initMergedCard(operations) {
   ctx = operations;
@@ -59,7 +60,7 @@ export function mergedCardHidden(key, small, opened, narrow) { return small.has(
 const mergedNarrow = () => !!(globalThis.matchMedia && globalThis.matchMedia(MERGED_NARROW).matches);
 /** Gives the merged line of a plan, worktree or upgrade run whose PR is merged (empty otherwise):
  *  the base and time of the merge, the "Merged card" button and the GitHub link. All detail views use it. */
-export const mergedLine = (p) => p && p.pr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>✓ PR #' + p.pr.number +
+export const mergedLine = (p) => p && p.pr && p.pr.state === 'MERGED' ? '<div class="mergedline"><span>' + icon('check') + 'PR #' + p.pr.number +
   ' was merged into <code>' + ctx.esc(p.pr.base || '?') + '</code>' + (p.pr.mergedAt ? ' on ' + ctx.esc(new Date(p.pr.mergedAt).toLocaleString()) : '') +
   '</span>' + mergedCardButton(p) + '<a href="' + ctx.escA(p.pr.url) + '" target="_blank" rel="noopener" title="Open the PR on GitHub">' + ctx.GITHUB_SVG + ' GitHub</a></div>' : '';
 /** Gives the "Merged card" button for the plan's merged line: it shows the card again after – hid it. */
@@ -76,7 +77,7 @@ export function paintMergedCard(p) {
   M.dataset.sig = sig;
   // made small: the card goes away, and the "Merged card" button in the plan's merged line brings it back
   if (small) { M.hidden = true; return; }
-  M.innerHTML = '<div class="mchead"><h3>✓ PR #' + ctx.esc(String(p.pr.number)) + ' is merged</h3>' +
+  M.innerHTML = '<div class="mchead"><h3>' + icon('check') + 'PR #' + ctx.esc(String(p.pr.number)) + ' is merged</h3>' +
       '<button class="mcmin" id="mcMin" title="Hide the card to read the plan under it. The Merged card button in the merged line shows it again." aria-label="Hide the card">–</button></div>' +
     '<div class="mcname">' + ctx.esc(ctx.projLook(p.project).short) + ' · ' + ctx.esc(ctx.tabTitle(p)) + '</div>' +
     '<div class="dim">Into <code>' + ctx.esc(p.pr.base || '?') + '</code>' +
@@ -89,7 +90,7 @@ export function paintMergedCard(p) {
     (out ? '<pre class="' + (out.ok ? '' : 'bad') + '">' + ctx.esc(out.text) + '</pre>' : '') +
     '<div class="crow">' +
       (canClean ? '<button id="mcClean" title="Removes the worktree and its auto/ branch; the run report stays"' +
-        (mergedBusy === p.key ? ' disabled>⏳ Cleaning up…' : '>🧹 Clean up') + '</button>' : '') +
+        (mergedBusy === p.key ? ' disabled>' + icon('wait') + 'Cleaning up…' : '>' + icon('clean') + 'Clean up') + '</button>' : '') +
       '<button class="primary" id="mcOk" title="' + (p.kind === 'upgrade' ? 'Closes this card and the tab of the upgrade run.' : 'Closes this card and the plan\u2019s tab. The plan stays in done/.') + '">Okay, close</button></div>';
   M.hidden = false;
   placeMergedCard();

@@ -1,5 +1,6 @@
 import { esc } from '../../page/js/text.js';
 import { chatItemHtml } from './stream.js';
+import { icon } from '../../page/js/icons.js';
 
 let md, runUsageHtml, logKind = 'log';
 // the top rows of the usage view whose sub-steps show (the verify fold); kept while the pane reloads
@@ -153,7 +154,7 @@ byId('logbody').addEventListener('click', async (e) => {
     const name = fold.dataset.rugrp, open = !usageOpen.has(name);
     if (open) usageOpen.add(name); else usageOpen.delete(name);
     fold.setAttribute('aria-expanded', String(open));
-    fold.textContent = (open ? '▾ ' : '▸ ') + name;
+    fold.innerHTML = icon(open ? 'chevDown' : 'chevRight') + esc(name);
     for (const tr of byId('logbody').querySelectorAll('tr[data-rusub]')) if (tr.dataset.rusub === name) tr.hidden = !open;
     return;
   }

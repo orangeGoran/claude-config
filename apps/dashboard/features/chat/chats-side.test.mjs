@@ -34,21 +34,23 @@ test('chatGroups: one chatsInfo per group, in project order; a project with no g
   assert.deepEqual(chatGroups(null), []);
 });
 
-test('chatsModel: the conductor, then all leads and project chats in 💬 Chats; a sprint gives no row', () => {
+test('chatsModel: the conductor, then the project chats and the leads that ask in 💬 Chats; a sprint gives no row', () => {
   const st = projects();
   const m = chatsModel(chatGroups(st), [pc('q1', 'acme'), pc('q2', 'solo', { archived: true })], { projects: st });
   assert.deepEqual(m.conductors.map((r) => [r.key, r.name, r.state, r.sub]), [['group:demo-group/conductor', 'demo-group conductor', 'idle', 'idle']]);
   assert.equal(m.sprints, undefined, 'the model has no sprint group');
-  // the project chats first, then the leads by project in slot order; the asking lead does not jump up
-  assert.deepEqual(m.chats.map((r) => r.key), ['acme/q1', 'lead:acme/lead-1', 'lead:acme/lead-2', 'lead:northwind/lead-1']);
+  // the project chats first, then the asking leads; the busy and the idle acme leads have no row (the conductor drives them)
+  assert.deepEqual(m.chats.map((r) => r.key), ['acme/q1', 'lead:northwind/lead-1']);
   assert.equal(m.chats.find((r) => r.key === 'lead:northwind/lead-1').sub, 'asks you');
   assert.deepEqual(m.archived.map((r) => r.key), ['solo/q2'], 'an archived chat is only in Archived');
 });
 
-test('chatsModel: inside one state, a project chat comes before a lead chat', () => {
-  const st = projects(info({ sprints: [], leads: [{ project: 'northwind', lead: 'lead-1', live: true, busy: false, asks: false }] }));
-  const m = chatsModel(chatGroups(st), [pc('q1', 'acme', { lastActive: '2026-12-01T10:00:00Z' })], { projects: st });
-  assert.deepEqual(m.chats.map((r) => [r.key, r.state]), [['acme/q1', 'idle'], ['lead:northwind/lead-1', 'idle']]);
+test('chatsModel: a lead gets a row only while it asks; it comes after the project chats', () => {
+  const lead = (over) => projects(info({ sprints: [], leads: [{ project: 'northwind', lead: 'lead-1', live: true, busy: false, asks: false, ...over }] }));
+  const rows = (st) => chatsModel(chatGroups(st), [pc('q1', 'acme', { lastActive: '2026-12-01T10:00:00Z' })], { projects: st }).chats.map((r) => [r.key, r.state]);
+  assert.deepEqual(rows(lead({})), [['acme/q1', 'idle']], 'an idle lead has no row');
+  assert.deepEqual(rows(lead({ busy: true })), [['acme/q1', 'idle']], 'a working lead has no row');
+  assert.deepEqual(rows(lead({ busy: true, asks: true })), [['acme/q1', 'idle'], ['lead:northwind/lead-1', 'asks']], 'an asking lead has a row');
 });
 
 test('chatsModel: the conductor state and its ask text; no conductor gives no row', () => {
@@ -74,9 +76,9 @@ test('chatsModel: the project chat states and the sort (newest created first; th
   const m = chatsModel([], pcs, { projects: st, answered: new Set(['solo/done']) });
   assert.deepEqual(m.chats.map((r) => [r.key, r.state]), [['solo/new', 'idle'], ['solo/done', 'answered'], ['solo/busy', 'working'], ['solo/waits', 'asks'], ['solo/old', 'idle']]);
   assert.equal(m.chats.find((r) => r.key === 'solo/waits').sub, 'solo · asks you');
-  // the leads come after the project chats, by project, in their slot order
+  // the asking leads come after the project chats
   const g = chatsModel(chatGroups(st), [pc('x', 'acme', { createdAt: '2026-12-01T10:00:00Z', chatWaits: 1 })], { projects: st });
-  assert.deepEqual(g.chats.map((r) => r.key), ['acme/x', 'lead:acme/lead-1', 'lead:acme/lead-2', 'lead:northwind/lead-1'], 'an asking lead does not jump up');
+  assert.deepEqual(g.chats.map((r) => r.key), ['acme/x', 'lead:northwind/lead-1'], 'an asking lead does not jump up');
   const a = chatsModel([], [pc('a1', 'solo', { archived: true, createdAt: '2026-12-01T10:00:00Z', lastActive: '2026-12-12T10:00:00Z' }), pc('a2', 'solo', { archived: true, createdAt: '2026-12-02T10:00:00Z' })], { projects: st });
   assert.deepEqual(a.archived.map((r) => r.key), ['solo/a2', 'solo/a1'], 'archived: newest created first');
 });
@@ -90,7 +92,7 @@ test('chatsModel: the project pick; a conductor shows when one project of its gr
   assert.equal(nw.conductors.length, 1, 'the group conductor shows for one project of the group');
   assert.deepEqual(nw.chats.map((r) => r.key), ['lead:northwind/lead-1'], 'the acme chats and leads stay out');
   const grp = chatsModel(chatGroups(st), pcs, { scope: 'group:demo-group', projects: st });
-  assert.deepEqual(grp.chats.map((r) => r.key), ['acme/a', 'lead:acme/lead-1', 'lead:acme/lead-2', 'lead:northwind/lead-1']);
+  assert.deepEqual(grp.chats.map((r) => r.key), ['acme/a', 'lead:northwind/lead-1']);
 });
 
 test('chatsModel: the search matches the title, the project, the group and the ask text', () => {
@@ -99,7 +101,8 @@ test('chatsModel: the search matches the title, the project, the group and the a
   const by = (q) => chatsModel(chatGroups(st), pcs, { projects: st, q });
   const inv = by('INVOICE');
   assert.deepEqual([inv.conductors.length, inv.chats.map((r) => r.key)], [1, ['solo/q1']]);
-  assert.deepEqual(by('lead-2').chats.map((r) => r.key), ['lead:acme/lead-2'], 'a lead matches by its name');
+  assert.deepEqual(by('northwind lead').chats.map((r) => r.key), ['lead:northwind/lead-1'], 'a lead matches by its name');
+  assert.deepEqual(by('lead-2').chats, [], 'a lead that does not ask has no row to find');
   assert.deepEqual(by('sprint-7').chats, [], 'a sprint name finds nothing');
   assert.deepEqual(by('login').archived.map((r) => r.key), ['solo/q2']);
   const none = by('zzz');
@@ -176,10 +179,11 @@ test('renderChatSide: draws the list only in the Chats view, keeps a selection a
   assert.ok(h.indexOf('>Conductors <') >= 0 && h.indexOf('>Conductors <') < h.indexOf('>Chats <') && h.indexOf('>Chats <') < h.indexOf('</svg>Archived <'), 'the three groups in order');
   assert.ok(at('Conductors') >= 0 && at('Archived') > at('Conductors'), 'the heads are section heads');
   assert.doesNotMatch(h, /☑|🧭|💬|📦/, 'line icons, no emoji');
-  assert.match(h, /<span class="csic" aria-hidden="true"><svg class="csico"/, 'a row icon is an inline SVG');
+  assert.match(h, /<span class="csic" aria-hidden="true"><svg class="ico csico"/, 'a row icon is an inline SVG');
   assert.doesNotMatch(h, /Sprints|sprint-7|csbar|cslead/, 'no sprint group and no sprint row');
   assert.match(h, /data-key="solo\/q1" [^>]*aria-current="true"/);
-  assert.match(h, /class="csrow" data-chat-row data-kind="lead" data-key="lead:acme\/lead-1"/, 'a lead of a sprint project is a plain 💬 Chats row');
+  assert.match(h, /class="csrow" data-chat-row data-kind="lead" data-key="lead:northwind\/lead-1"/, 'an asking lead is a plain 💬 Chats row');
+  assert.doesNotMatch(h, /data-key="lead:acme\//, 'the busy and the idle leads have no row');
   assert.match(h, /data-arch-fold aria-expanded="false"/);
   assert.doesNotMatch(h, /data-key="solo\/q2"/, 'the archived fold starts closed');
   // the fold opens; a search opens it too
@@ -281,7 +285,7 @@ test('openChatRow: the next-ask key opens an item as a row click does (D2)', () 
 test('the page: the side view markup, the wiring and the CSS', () => {
   const page = read('../../page/page.html');
   const aside = page.slice(page.indexOf('<aside>'), page.indexOf('</aside>'));
-  assert.match(aside, /<div id="chatside" class="chatside">[\s\S]*<button id="chatNew" class="primary"[^>]*>＋ New<\/button>[\s\S]*<input id="chatq" type="search"[\s\S]*<div id="chatlist" role="list" aria-label="Chats"><\/div>/);
+  assert.match(aside, /<div id="chatside" class="chatside">[\s\S]*<button id="chatNew" class="primary"[^>]*>\{\{ico:plus\}\}New<\/button>[\s\S]*<input id="chatq" type="search"[\s\S]*<div id="chatlist" role="list" aria-label="Chats"><\/div>/);
   const main = read('../../page/js/main.js');
   assert.match(main, /const \{ initChatsSide = emptyFeature, renderChatSide = emptyFeature, chatGroups = \(\) => \[\] \} = FEATURE_PAGES\.chat \|\| \{\};/);
   // keys.js gets chatGroups from main.js (FEATURE_PAGES, with a fallback of no groups), not by an import of the feature
@@ -320,13 +324,13 @@ test('chatsModel: an idle project chat shows only its project; a busy one adds i
   assert.deepEqual(m.chats.map((r) => [r.key, r.sub]), [['solo/i', 'solo'], ['solo/w', 'solo · working…']]);
 });
 
-test('renderChatSide: a project chat row shows its age and its state; a lead row shows no age', () => {
+test('renderChatSide: a project chat row shows its age and its state; an asking lead row shows no age', () => {
   sideState.view = 'chats';
   const p = fakeSide({ pcs: [pc('q1', 'solo', { lastActive: new Date(Date.now() - 2 * 3600000).toISOString(), chatWaits: 1 })] });
   renderChatSide();
   const h = p.els.chatlist.innerHTML;
   assert.match(h, /data-key="solo\/q1"[^>]*data-state="asks"[\s\S]*?<span class="csage">2h<\/span><i class="csdot asks"/);
-  assert.match(h, /data-key="lead:acme\/lead-2"[^>]*data-state="idle"><span class="csic"[\s\S]*?<span class="csmeta"><i class="csdot idle"/);
+  assert.match(h, /data-key="lead:northwind\/lead-1"[^>]*data-state="asks"><span class="csic"[\s\S]*?<span class="csmeta"><i class="csdot asks"/);
   sideState.view = 'plans';
 });
 

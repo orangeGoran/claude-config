@@ -1,3 +1,4 @@
+import { icon, setIconText } from '../../page/js/icons.js';
 let ctx;
 let setBack, byId, esc, post, refresh, dropLogForm, closeLog, renderDetail;
 /** Wires the launcher setup to the page operations. */
@@ -7,7 +8,7 @@ export function initLauncher(operations) { ctx = operations; ({ setBack, byId, e
 export async function openLauncherSetup(projName, back) {
   ctx.logKey = null;
   setBack(back || null);
-  byId('logtitle').textContent = '⚙ launchers — ' + projName;
+  setIconText(byId('logtitle'), 'settings', 'launchers — ' + projName);
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">scanning ' + esc(projName) + ' .claude folder…</div>';
   const d = await (await fetch('/api/discover?project=' + projName)).json();
@@ -26,13 +27,13 @@ export async function openLauncherSetup(projName, back) {
     'You can save several (e.g. “Implement only”, “Implement + test”) and choose one per plan at launch time.</p>';
   if (d.hasPipeline)
     h += '<p style="border:1px solid var(--warn);border-radius:9px;padding:8px 12px;color:var(--warn)">' +
-      '⚡ <b>This project has auto-pipeline.sh</b> — its plans launch through the pipeline ' +
+      icon('bolt') + '<b>This project has auto-pipeline.sh</b> — its plans launch through the pipeline ' +
       '(in the modes the script offers), and launchers here are <b>ignored</b>. ' +
       'You only need launchers for projects without the pipeline.</p>';
   h += '<p style="margin-top:10px"><b>Existing launchers</b> — what ▶ Launch currently offers (✕ deletes immediately):</p>';
   h += (proj.launchers || []).length
     ? (proj.launchers || []).map((l, i) =>
-        '<div class="lrow"><span class="chip x" data-dl="' + i + '">✕</span><b>' +
+        '<div class="lrow"><span class="chip x" data-dl="' + i + '" role="button" aria-label="Delete">' + icon('x', 'solo') + '</span><b>' +
         esc(l.label || 'launcher ' + (i + 1)) + '</b> — ' + esc(l.cmd) + '</div>').join('')
     : '<p class="dim">none yet — plans of this project cannot be launched until one is saved</p>';
   h += '<p style="margin-top:14px"><b>Add a launcher</b> — pick a starting point, then edit the command:</p>';
@@ -54,7 +55,7 @@ export async function openLauncherSetup(projName, back) {
   h += '<p style="margin-top:10px" class="dim">Command ({plan} = absolute plan path, {root} = repo root, {slug} = plan name):</p>';
   h += '<textarea id="lcmd"></textarea>';
   h += '<p style="margin-top:8px"><input type="text" id="llabel" placeholder="label, e.g. Implement headless" size="30"> ';
-  h += '<button class="primary" id="lsave">💾 Save launcher</button></p>';
+  h += '<button class="primary" id="lsave">' + icon('save') + 'Save launcher</button></p>';
   h += '</div>';
   byId('logbody').innerHTML = h;
   byId('logbody').querySelectorAll('input[name=tpl]').forEach((el) =>

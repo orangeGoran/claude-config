@@ -240,19 +240,19 @@ test('/api/run-usage: the Markdown summary of one run, the 400 answers, a missin
   }
 });
 
-test('the page: the 📊 Usage button in the review, stuck and archived branches, and the run-usage pane kind as Markdown', async () => {
+test('the page: the Usage button in the review, stuck and archived branches, and the run-usage pane kind as Markdown', async () => {
   const detail = readFileSync(new URL('../plans/plan-detail.js', import.meta.url), 'utf8');
   assert.match(detail, /const usage = \(\) => openLog\(p\.key, 'run-usage'\);/);
   // one check per branch, so a missing branch fails
   const branch = (from, to) => pageBlock(detail, from, to);
   const review = branch("stt === 'review') {", "stt === 'stuck') {");
-  assert.match(review, /btn\('📋 Report', rep\);\s*btn\('📊 Usage', usage\);/, 'review');
+  assert.match(review, /btn\(ib\('report', 'Report'\), rep\);\s*btn\(ib\('usage', 'Usage'\), usage\);/, 'review');
   const stuck = branch("stt === 'stuck') {", '} else {');
-  assert.match(stuck, /btn\('📋 Report', rep\);\s*btn\('📊 Usage', usage\);/, 'stuck');
+  assert.match(stuck, /btn\(ib\('report', 'Report'\), rep\);\s*btn\(ib\('usage', 'Usage'\), usage\);/, 'stuck');
   const archived = branch('} else if (p.archived) {', '} else if (p.hasPipeline) {');
-  assert.match(archived, /if \(p\.hasPipeline\) btn\('📊 Usage', usage\);/, 'archived');
+  assert.match(archived, /if \(p\.hasPipeline\) btn\(ib\('usage', 'Usage'\), usage\);/, 'archived');
   // a live run shows its tokens in the plan list: no button there
-  assert.doesNotMatch(branch("stt === 'live') {", "stt === 'review') {"), /📊 Usage/, 'live');
+  assert.doesNotMatch(branch("stt === 'live') {", "stt === 'review') {"), /ib\('usage', 'Usage'\)/, 'live');
   // the pane: report and run-usage render as Markdown, a "(no …" answer as plain text
   const log = readFileSync(new URL('../chat/log.js', import.meta.url), 'utf8');
   assert.match(log, /\(logKind === 'report' \|\| logKind === 'run-usage'\) && !\/\^\\\(no \/\.test\(t\.trim\(\)\)/);

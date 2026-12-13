@@ -49,14 +49,14 @@ test('GET /api/test-line and POST /api/test-budget through the server: save, def
 test('the Test line drawer: the picker filter, the hidden runs line, escaped text, one reload timer, and its ways in', async () => {
   const page = await pageText();
   // the drawer code of the served page, run with a made-up page: the side pane shows the drawer, fetch gives `answer`
-  const code = TEXT_SRC.esc + '\n' +
+  const code = TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' +
     readFileSync(new URL('../../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
     readFileSync(new URL('./drawer.js', import.meta.url), 'utf8').split("const LINE_TITLE = '")[1].replace(/^/, "const LINE_TITLE = '")
       .replace('export function openTestLine', 'function openTestLine') + 'return renderTestLine;';
   const state = [{ name: 'acme-web' }, { name: 'demo-api' }];
   const drawer = (answer, projScope) => {
     const body = { innerHTML: '' };
-    const els = { logpane: { classList: { contains: () => true, add() {} } }, logtitle: { textContent: '🧪 test line' }, logbody: body };
+    const els = { logpane: { classList: { contains: () => true, add() {} } }, logtitle: { textContent: 'test line' }, logbody: body };
     const live = new Set();
     let next = 1;
     const render = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state', 'closeLog', 'setBack', 'ctx', code)(
@@ -106,7 +106,7 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
   await old.render();
   assert.match(old.body.innerHTML, / · 2 old slot files \(projects not upgraded\)/);
   // the ways in: the ⋯ menu button, the palette entry, and the hidden button when the feature is missing
-  assert.match(pageBlock(page, '<div id="hdmenu"', '</div>'), /id="testLineBtn"[^>]*>🧪 Test line</);
+  assert.match(pageBlock(page, '<div id="hdmenu"', '</div>'), /id="testLineBtn"[^>]*><svg class="ico"[^>]*>[\s\S]*?<\/svg>Test line</);
   assert.match(readFileSync(new URL('../palette/palette.js', import.meta.url), 'utf8'),
     /\{ id: 'test-line', label: 'Test line', run: \(\) => byId\('testLineBtn'\)\.click\(\) \}/);
   assert.ok(readFileSync(new URL('../../page/js/main.js', import.meta.url), 'utf8')

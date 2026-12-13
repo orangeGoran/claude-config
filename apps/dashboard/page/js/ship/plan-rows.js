@@ -2,6 +2,7 @@ import { esc } from '../text.js';
 import { slotReason } from '../slot-wait.js';
 import { scopeHas } from '../shell/scope.js';
 import { ARCHIVE_ICON } from '../chat-archive.js';
+import { icon } from '../icons.js';
 
 let ctx;
 /** Sets the page operations and state used by the plan rows. */
@@ -56,28 +57,28 @@ export function markUnread(key, on) {
   else markAnswered(key, false);
 }
 // what the plan's chat is doing, for the sidebar rows: asking beats working beats answered
-export const chatChip = (p) => p.chatWaits ? '<span class="chip bad" title="The agent waits for your permission">🔐 asks you</span>'
-  : p.chatting ? '<span class="chip live cwk" title="The agent is working on your message">💬 working…</span>'
-  : chatAnswered.has(p.key) ? '<span class="chip ok" title="The agent answered. Open the chat to read it.">💬 answered</span>' : '';
+export const chatChip = (p) => p.chatWaits ? '<span class="chip bad" title="The agent waits for your permission">' + icon('lock') + 'asks you</span>'
+  : p.chatting ? '<span class="chip live cwk" title="The agent is working on your message">' + icon('chat') + 'working…</span>'
+  : chatAnswered.has(p.key) ? '<span class="chip ok" title="The agent answered. Open the chat to read it.">' + icon('chat') + 'answered</span>' : '';
 
 export const autoChips = (p) => {
   let c = chatChip(p);
-  if (p.live) c += '<span class="chip live">● running</span>';
-  else if (starting(p)) c += '<span class="chip warn">⏳ starting…</span>';
-  else if (inLine(p)) c += '<span class="chip warn" title="' + ctx.escA(lineWhy(p)) + '">🚦 in line #' + esc(String(p.launch.position || '?')) + '</span>';
-  else if (goWaits(p)) c += '<span class="chip warn" title="' + ctx.escA('Launched by the conductor: ' + goWhy(p)) + '">🚦 queued</span>';
-  else if (notStarted(p)) c += '<span class="chip bad">⚠ didn’t start</span>';
+  if (p.live) c += '<span class="chip live">' + icon('dot') + 'running</span>';
+  else if (starting(p)) c += '<span class="chip warn">' + icon('wait') + 'starting…</span>';
+  else if (inLine(p)) c += '<span class="chip warn" title="' + ctx.escA(lineWhy(p)) + '">' + icon('queue') + 'in line #' + esc(String(p.launch.position || '?')) + '</span>';
+  else if (goWaits(p)) c += '<span class="chip warn" title="' + ctx.escA('Launched by the conductor: ' + goWhy(p)) + '">' + icon('queue') + 'queued</span>';
+  else if (notStarted(p)) c += '<span class="chip bad">' + icon('warn') + 'didn’t start</span>';
   else if (p.run) c += '<span class="chip ' + ctx.OUT_CLASS[ctx.outOf(p)] +
     '">' + esc(String(p.run.status || ctx.outOf(p) || 'run').split(/[.—]/)[0].slice(0, 42)) + '</span>';
-  if (p.hold) c += '<span class="chip warn" title="Held: nothing starts it until you click ▶ Release">⏸ held</span>';
+  if (p.hold) c += '<span class="chip warn" title="Held: nothing starts it until you click ▶ Release">' + icon('pause') + 'held</span>';
   c += (ctx.fastLaneChip || (() => ''))(p);
   // a `Waits for:` plan the watcher has not started yet; a started plan never waits again
   if (p.waits && !p.waits.every((w) => w.met) && !p.run && !p.live && !p.launch)
     c += '<span class="chip warn" title="' + ctx.escA('Starts by itself when: ' + p.waits.map((w) =>
-      w.text + ' ' + (w.met ? '✓' : '✗') + (w.error ? ' (' + w.error + ')' : '')).join('; ')) + '">⏳ waits</span>';
+      w.text + ' ' + (w.met ? '✓' : '✗') + (w.error ? ' (' + w.error + ')' : '')).join('; ')) + '">' + icon('wait') + 'waits</span>';
   if (p.validations) c += '<span class="chip ok">validated ×' + p.validations + '</span>';
   if (p.worktree) c += '<span class="chip">worktree</span>';
-  if (p.archived) c += '<span class="chip">' + ARCHIVE_ICON + ' archived</span>';
+  if (p.archived) c += '<span class="chip">' + ARCHIVE_ICON + 'archived</span>';
   if (p.pr) c += ctx.prChip(p.pr);
   return c;
 };
@@ -100,13 +101,14 @@ export const keyOfPrLink = (href) => {
   const hit = (p) => !!p.pr && +p.pr.number === n && String(p.pr.url || '').toLowerCase().includes('/' + repo + '/pull/');
   return (ctx.plans.find(hit) || ctx.wts.find(hit) || {}).key || null;
 };
-// the short project tag ("gal-api") and the PR ("#213", its title) count too: they are what the row shows.
-// A pasted PR link finds the plan or worktree of exactly that PR.
+// the short project tag ("gal-api"), the PR ("#213", its title), the tickets ("claude-config#273") and the sprint
+// count too: they are what the row shows. A pasted PR link finds the plan or worktree of exactly that PR.
 export const matchesQ = (p, q) => {
   const link = prLinkOf(q);
   if (link) return !!p.pr && +p.pr.number === link.number && String(p.pr.url || '').toLowerCase().includes('/' + link.repo + '/pull/');
-  return matchesFields([p.file, p.title, p.project, ctx.projLook(p.project).short, p.client, ...p.tags,
-    ...(p.pr ? ['#' + p.pr.number, 'pr' + p.pr.number, p.pr.title] : [])], q);
+  return matchesFields([p.file, p.title, p.project, ctx.projLook(p.project).short, p.client, ...(p.tags || []),
+    ...(p.pr ? ['#' + p.pr.number, 'pr' + p.pr.number, p.pr.title] : []),
+    ...(p.tickets || []).map((t) => (t.repo || '') + '#' + t.number), p.sprint], q);
 };
 // "Done only" (the Done button next to the search): the list shows only the archived plans, remembered per browser
 export const doneOnly = { on: false };

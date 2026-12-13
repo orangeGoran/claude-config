@@ -1,3 +1,4 @@
+import { icon, setIconText } from '../../page/js/icons.js';
 let ctx;
 let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs;
 export function initChatPanel(operations) {
@@ -82,7 +83,7 @@ function chatBind(p) {
     // the conductor chat gets the conductor bar under the tabs: state, switch, started plans and settings (paintCkChats() fills it)
     (p.group ? '<div class="ckcond" id="ckcond" hidden></div>' : '') +
     '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat ' + p.slug + ' of ' + p.lead) + '">' + esc(p.lead + ' ' + p.slug) + '</span>'
-      : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">☑ ' + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
+      : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">' + icon('checklist') + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
       '<span class="dim cwho" id="cwho"></span><span class="cbase" id="cbase" hidden></span><span style="flex:1"></span>' +
       '<button id="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
@@ -263,23 +264,23 @@ function paintIdle() {
 const syncLoading = new Set();
 /**
  * Gives what the status line shows, or null when it is hidden. `u` is the plan row's prUpdate, `d` the loaded PR
- * (prData), `base` the PR's base branch. Returns { cls, ic, text, title, button }; cls 'live', 'warn' or 'bad'.
+ * (prData), `base` the PR's base branch. Returns { cls, ic, text, title, button }; ic is an icon name of icons.js; cls 'live', 'warn' or 'bad'.
  */
 function syncView(u, d, base) {
   const commits = (n) => n + ' commit' + (n > 1 ? 's' : '');
-  if (u && u.state === 'running') return { cls: 'live', ic: '⟳', text: 'Updating from ' + base + '…',
+  if (u && u.state === 'running') return { cls: 'live', ic: 'refresh', text: 'Updating from ' + base + '…',
     title: 'The dashboard merges ' + base + ' into this branch and pushes. No agent and no tokens.', button: false };
-  if (u && u.state === 'queued') return { cls: 'live', ic: '⟳', text: 'Update from ' + base + ' queued' +
+  if (u && u.state === 'queued') return { cls: 'live', ic: 'refresh', text: 'Update from ' + base + ' queued' +
     (u.reason === 'busy' ? ' · waits until the run, the chat or a Push ends' : u.reason === 'held' ? ' · waits for another update' : ''),
     title: 'The dashboard merges ' + base + ' into this branch at its next check' + (u.at ? ' (queued ' + new Date(u.at).toLocaleString() + ')' : '') + '.',
     button: false };
-  if (u && u.state === 'stopped') return { cls: 'bad', ic: '✕', text: 'The auto-update stopped: ' + (u.reason || 'it could not merge ' + base),
+  if (u && u.state === 'stopped') return { cls: 'bad', ic: 'x', text: 'The auto-update stopped: ' + (u.reason || 'it could not merge ' + base),
     title: (u.at ? 'Stopped ' + new Date(u.at).toLocaleString() + '. ' : '') + 'Click /merge-parent: the agent merges ' + base + ' in, fixes the conflicts, runs the checks and pushes.',
     button: true };
   if (!d || d.error || d.state !== 'OPEN') return null;
   const conflicts = d.mergeable === 'CONFLICTING', behind = d.behindBy > 0;
   if (!conflicts && !behind) return null;
-  return { cls: conflicts ? 'bad' : 'warn', ic: conflicts ? '✕' : '!',
+  return { cls: conflicts ? 'bad' : 'warn', ic: conflicts ? 'x' : 'warn',
     text: 'Not up to date with ' + base + (behind ? ' · ' + commits(d.behindBy) + ' behind' : '') + (conflicts ? ' · conflicts' : ''),
     title: (behind ? base + ' has ' + commits(d.behindBy) + ' this branch does not have. ' : '') + (conflicts ? 'GitHub reports conflicts with ' + base + '. ' : '') +
       'Click /merge-parent: the agent merges ' + base + ' in, fixes the conflicts, runs the checks and pushes.',
@@ -300,11 +301,11 @@ function paintSync() {
   L.hidden = !v;
   // up to date: no line, only a small check in the header
   K.hidden = !(pr && pr.state === 'OPEN' && base && !v && d && !d.error && d.state === 'OPEN');
-  K.textContent = '✓ ' + base;
+  setIconText(K, 'check', base);
   K.title = 'Up to date with ' + base + ': no commits behind and no conflicts.';
   if (!v) return;
   L.className = 'csyncl ' + v.cls;
-  byId('csyncic').textContent = v.ic;
+  byId('csyncic').innerHTML = icon(v.ic, 'solo');
   byId('csynctx').textContent = v.text;
   L.title = v.title;
   B.hidden = !v.button;
