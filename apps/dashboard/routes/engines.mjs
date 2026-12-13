@@ -5,15 +5,15 @@ import path from 'node:path';
 import { ENGINE_STEPS, ENGINE_VALUES, ENGINE_LABELS, ENGINE_VALUE_LABELS, CODEX_NEAR_PCT, cleanEngines, engineEnv } from '../engines.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const ENGINES_NEEDS = ['json', 'loadJson', 'writeJsonFile', 'redact', 'CENTRAL', 'usageCodex'];
+export const ENGINES_NEEDS = ['json', 'loadJson', 'writeJsonFile', 'redact', 'CENTRAL', 'usageCodex', 'launchNow'];
 
 /**
  * Makes the engines area of one server from the server context `ctx` (the keys of ENGINES_NEEDS).
  * Gives `{ routes, load, env }`:
  * - `routes`: the rows `GET /api/engines` and `POST /api/engines` for `ROUTES`.
  * - `load()`: the saved engines of `<CENTRAL>/engines.json`; a missing or bad file gives `claude` for each step.
- * - `env()`: the launcher env values `AUTO_PIPELINE_ENGINE_*` of the saved engines and the Codex usage now. It never
- *   throws on the usage read: a failed read counts as no reading.
+ * - `env()`: the launcher env values `AUTO_PIPELINE_ENGINE_*` of the saved engines and the Codex usage now, with the
+ *   saved `quotaPct` of the launch gate as the Codex limit. It never throws on the usage read: a failed read counts as no reading.
  */
 export function enginesRoutes(ctx) {
   const ENGINES_FILE = path.join(ctx.CENTRAL, 'engines.json');
@@ -27,7 +27,9 @@ export function enginesRoutes(ctx) {
       return { windows: [] };
     }
   };
-  const env = () => engineEnv(load(), codexNow());
+  // the Codex limit is the saved quotaPct of the launch gate (CODEX_NEAR_PCT when the launch feature is missing)
+  const nearPct = () => ctx.launchNow()?.loadQuotaPct?.() ?? CODEX_NEAR_PCT;
+  const env = () => engineEnv(load(), { ...codexNow(), limitPct: nearPct() });
   // a plain object whose keys are steps and whose values are engine values
   const goodEngines = (e) => !!e && typeof e === 'object' && !Array.isArray(e)
     && Object.entries(e).every(([k, v]) => ENGINE_STEPS.includes(k) && ENGINE_VALUES.includes(v));
@@ -35,7 +37,7 @@ export function enginesRoutes(ctx) {
   const routes = [
     { method: 'GET', path: '/api/engines', handler: async ({ res }) => ctx.json(res, 200, {
       engines: load(), steps: ENGINE_STEPS, values: ENGINE_VALUES, labels: ENGINE_LABELS, valueLabels: ENGINE_VALUE_LABELS,
-      nearPct: CODEX_NEAR_PCT, codex: codexNow(),
+      nearPct: nearPct(), codex: codexNow(),
     }) },
     // a merge: the steps that the POST does not name keep their saved value; the last save wins
     { method: 'POST', path: '/api/engines', handler: async ({ res, b }) => {

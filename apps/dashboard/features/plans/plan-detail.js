@@ -60,6 +60,8 @@ export async function renderDetail(loadPlan) {
   const withPr = !!p.pr;
   const badges = '<div class="badges">' + autoChips(p) + '</div>';
   const lastStep = p.run && p.run.lastEvent ? '<div class="laststep">last: ' + esc(p.run.lastEvent.slice(0, 200)) + '</div>' : '';
+  // the usage limit that stopped or changed the run (runLimit() of core/watch.mjs)
+  const limitLine = p.run && p.run.limit ? '<div class="laststep">⚠ ' + esc(p.run.limit) + '</div>' : '';
   const planFold = '<details class="planfold" id="planfold" ' + (planOpen.has(p.key) ? 'open' : '') + '><summary>Show the full plan</summary>' +
     '<div class="planview"><div class="mdc" id="planmd">loading plan…</div></div></details>';
   byId('detail').innerHTML = `
@@ -70,7 +72,7 @@ export async function renderDetail(loadPlan) {
       <div class="btns" id="actions"></div></div>
     ${withPr ? '<div class="prtabsrow"><div class="prtabs"></div><span class="btns" id="ract"></span></div>' : prTabs(p, 'plan') + badges}
     <div id="morebox" ${moreOpen.has(p.key) ? '' : 'hidden'}>
-    ${withPr ? badges + lastStep : ''}
+    ${withPr ? badges + lastStep + limitLine : ''}
     <div class="metabox"><b>Status:</b>
       <select id="stSel"><option value="">—</option>
         ${STATUSES.map((s) => '<option ' + (p.status === s ? 'selected' : '') + '>' + s + '</option>').join('')}
@@ -86,7 +88,7 @@ export async function renderDetail(loadPlan) {
     ${mergedLine(p)}
     ${p.summary ? '<div class="summary">💡 ' + esc(p.summary) + '</div>'
       : p.summarizing ? '<div class="summary dim">💭 plain-language summary is being generated…</div>' : ''}
-    ${withPr ? '' : lastStep}
+    ${withPr ? '' : lastStep + limitLine}
     ${p.live ? '' : launcherModes}${pipelineModes}${fastLaneSwitch(p)}
     ${!p.pr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '. Run <code>' +
       (/not installed/.test(p.prError) ? 'brew install gh &amp;&amp; gh auth login' : 'gh auth login') + '</code> in a terminal.</div>' : ''}

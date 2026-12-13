@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cleanEngines, codexNear, engineEnv, ENGINE_STEPS, ENGINE_VALUES, ENGINE_ENV, ENGINE_VALUE_LABELS, CODEX_NEAR_PCT } from '../engines.mjs';
+import { cleanEngines, codexNear, codexNearWindow, engineEnv, ENGINE_STEPS, ENGINE_VALUES, ENGINE_ENV, ENGINE_VALUE_LABELS, CODEX_NEAR_PCT } from '../engines.mjs';
 
 const NOW = Date.parse('2026-12-10T09:00:00Z');
 const HOUR = 60 * 60 * 1000;
@@ -100,4 +100,38 @@ test('engineEnv: all claude at 93 % gives no note (no step changed)', () => {
 
 test('engineEnv: no saved engines and no usage give claude for each step', () => {
   assert.deepEqual(engineEnv(null, undefined, NOW), { ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_NOTE: '' });
+});
+
+// --- quota guard: one Codex selection rule ---
+
+const name = (w) => (w ? w.name : null);
+
+test('codexNearWindow: weekly first, then 5-hour, then other windows; the limit counts', () => {
+  assert.equal(name(codexNearWindow({ windows: [win('seven_day', 93)] }, NOW, 90)), 'seven_day');
+  assert.equal(codexNearWindow({ windows: [win('seven_day', 89)] }, NOW, 90), null);
+  assert.equal(name(codexNearWindow({ windows: [win('five_hour', 95), win('seven_day', 40)] }, NOW, 90)), 'five_hour');
+  assert.equal(name(codexNearWindow({ windows: [win('five_hour', 95), win('seven_day', 93)] }, NOW, 90)), 'seven_day');
+  assert.equal(name(codexNearWindow({ windows: [win('five_hour', 12), win('300_minutes', 97)] }, NOW, 90)), '300_minutes');
+  assert.equal(codexNear({ windows: [win('five_hour', 95), win('seven_day', 93)] }, NOW), 'seven_day 93%');
+});
+
+test('codexNearWindow: a reset, an old reading with no reset time and a future reading do not count', () => {
+  assert.equal(codexNearWindow({ windows: [win('seven_day', 99, { reset: true })] }, NOW), null);
+  assert.equal(codexNearWindow({ windows: [win('seven_day', 95, { resetsAt: 0, at: NOW - 7 * HOUR })] }, NOW), null);
+  assert.equal(name(codexNearWindow({ windows: [win('seven_day', 95, { resetsAt: 0, at: NOW - 1 * HOUR })] }, NOW)), 'seven_day');
+  assert.equal(name(codexNearWindow({ windows: [win('seven_day', 95, { at: NOW - 7 * HOUR })] }, NOW)), 'seven_day');
+  assert.equal(codexNearWindow({ windows: [win('seven_day', 99, { at: NOW + 5 * 60000 })] }, NOW), null);
+  assert.equal(codexNear({ windows: [win('seven_day', 99, { at: NOW + 5 * 60000 })] }, NOW), null);
+});
+
+test('codexNear and engineEnv: limitPct (argument or usage.limitPct) sets the limit; the default is 90', () => {
+  assert.equal(codexNear({ windows: [win('seven_day', 93)] }, NOW, 95), null);
+  assert.equal(codexNear({ windows: [win('seven_day', 93)] }, NOW, 90), 'seven_day 93%');
+  assert.equal(codexNear({ windows: [win('seven_day', 93)], limitPct: 95 }, NOW), null);
+  assert.deepEqual(engineEnv({ implement: 'codex' }, { windows: [win('seven_day', 93)], limitPct: 95 }, NOW), {
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_ENGINE_NOTE: '',
+  });
+  assert.deepEqual(engineEnv({ implement: 'codex' }, { windows: [win('seven_day', 93)] }, NOW), {
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_NOTE: 'codex near its limit: seven_day 93%',
+  });
 });

@@ -17,9 +17,10 @@ import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '
 import { byOrder, firstBlocker } from '../../core/start-order.mjs';
 import { budgetNow, machineCores } from '../../core/test-line.mjs';
 import { fastLaunchArg, fastLaunchOf } from '../fast-lane/fast-lane.mjs';
+import { quotaGuard } from './quota-guard.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv'];
+export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv', 'usageNow', 'enginesNow', 'addEvents', 'notifyMac'];
 
 /**
  * Makes the launch area of one server from the server context `ctx` (the keys of LAUNCH_NEEDS). The module keeps the
@@ -35,12 +36,15 @@ export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loa
  * - `itemFile(project, slug)`, `readQueue()`: the queue file of a plan, and every plan in line in start order.
  * - `queuedLaunch(queue, key)`: the `launch` field of a plan in line, for /api/state.
  * - `queueTick()`: one check of the launch line; `busy()`: true while a check runs or is scheduled.
+ * - `quotaHoldNow()`, `codexHoldNow()`: the Claude and the Codex usage hold now, or null; `loadQuotaPct()`: the limit (%).
+ * - `quotaWatch(projects)`: the watcher step of the quota events (quota-guard.mjs).
  */
 export function launchRoutes(ctx) {
   // the launch queue (docs/plans-dashboard.md, "Launch queue"): one file per plan in line, the cap, the last start
   const QUEUE_DIR = path.join(ctx.CENTRAL, 'launch-queue');
   const GATE_FILE = path.join(ctx.CENTRAL, 'launch-gate.json');
   const LAST_FILE = path.join(ctx.CENTRAL, 'launch-last.json');
+  const quota = quotaGuard(ctx, GATE_FILE);  // the usage hold of the gate and the quota events (quota-guard.mjs)
   const MIN_FREE_PCT = 20;                   // the gate holds at this free memory (%) or less
   const DEFAULT_MAX_RUNS = 6;                // runs at the same time on the computer, all projects (⚙ Settings)
   const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
@@ -223,9 +227,11 @@ export function launchRoutes(ctx) {
   // ---------- launch queue ----------
   // ▶ Launch puts plans in one line for the whole computer; the server that holds watcher.lock starts the
   // next one only when the gate is open (launch-gate.mjs). Guide: docs/plans-dashboard.md, "Launch queue".
-  // Files (each server writes them without the lock, so none is read-modify-write):
+  // Files (each server writes them without the lock, so none is read-modify-write, except launch-gate.json):
   //   launch-queue/<project>/<slug>.json  { id, project, slug, mode, at, startedAt? }, one per plan in line
-  //   launch-gate.json                    { maxRuns }, written only by POST /api/launch-gate
+  //   launch-gate.json                    { maxRuns, quotaPct }, written only by POST /api/launch-gate; a POST with one key
+  //                                       reads the other key first (two saves at the same time: the last one wins)
+  //   quota-guard.json                    { claude, codex }, the held windows, written by the watcher lock holder
   //   launch-last.json                    { at }, the time of the last start in any server
 
   const itemFile = (project, slug) => path.join(QUEUE_DIR, project, slug + '.json');
@@ -289,7 +295,9 @@ export function launchRoutes(ctx) {
     const n = (ctx.loadJson(GATE_FILE, null) || {}).maxRuns;
     return Number.isInteger(n) && n >= 1 && n <= 50 ? n : DEFAULT_MAX_RUNS;
   };
-  const saveGate = (maxRuns) => ctx.writeJsonFile(GATE_FILE, { maxRuns });
+  /** Writes launch-gate.json; a key that is not given keeps its current value. */
+  const saveGate = ({ maxRuns, quotaPct }) =>
+    ctx.writeJsonFile(GATE_FILE, { maxRuns: maxRuns ?? loadGate(), quotaPct: quotaPct ?? quota.loadQuotaPct() });
   /** The time (ms) of the last start in any server, from launch-last.json; 0 when none. */
   const loadLast = () => {
     const v = (ctx.loadJson(LAST_FILE, null) || {}).at;
@@ -359,7 +367,9 @@ export function launchRoutes(ctx) {
   // the number of the newest gate check that started, and of the check that wrote lastGate
   let gateSeq = 0, lastGateSeq = 0;
   /**
-   * Checks the gate now: `{ open, reason, running, maxRuns, load, cores, budget, memFree, lastStartAt, rowsBy }`.
+   * Checks the gate now: `{ open, reason, running, maxRuns, load, cores, budget, memFree, lastStartAt, quota, rowsBy }`.
+   * It reads the Claude usage again first (the usage API at most once a minute), so `quota` is the Claude usage hold
+   * (`quotaHold()`) or null; a hold closes the gate before every other check. The machine time (`machineMs`) includes the usage read.
    * `budget` is the test core budget of the machine (budget.json of the test line pool, else its default); the load
    * check compares the load with it. `lastStartAt` is read first, so a start in any server during the awaits shows
    * as a changed value later.
@@ -374,12 +384,14 @@ export function launchRoutes(ctx) {
     const times = [];
     const running = await globalRunning(projects, rowsBy, times);
     const tm = performance.now();
+    await ctx.usageNow().usageClaudeRefresh();
     const m = await machineNow();
     const machineMs = Math.round(performance.now() - tm);
     const budget = budgetNow(ctx.ENV, m.cores).budget;
     const maxRuns = loadGate();
-    const g = gateCheck({ running, maxRuns, ...m, budget, minFreePct: MIN_FREE_PCT, lastStartAt, gapMs: ctx.GAP_MS, now: Date.now() });
-    const result = { ...g, running, maxRuns, ...m, budget, lastStartAt, at: Date.now() };
+    const q = quota.quotaHoldNow();
+    const g = gateCheck({ running, maxRuns, ...m, budget, minFreePct: MIN_FREE_PCT, lastStartAt, gapMs: ctx.GAP_MS, now: Date.now(), quota: q });
+    const result = { ...g, running, maxRuns, ...m, budget, lastStartAt, quota: q, at: Date.now() };
     if (seq > lastGateSeq) { lastGate = result; lastGateSeq = seq; }
     const total = Math.round(performance.now() - start);
     if (total >= envMs('DASH_GATE_SLOW_MS', 5000, 600000)) console.log(slowGateLine(total, machineMs, times));
@@ -579,10 +591,10 @@ export function launchRoutes(ctx) {
         let gate = null;
         if (check && on) {
           const g = await gateNow(ctx.allProjects());
-          gate = { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, budget: g.budget, memFree: g.memFree };
+          gate = { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, budget: g.budget, memFree: g.memFree, quota: g.quota || null };
         }
         const items = readQueue().map(({ project, slug, mode, at }) => ({ project, slug, mode, at }));
-        return ctx.json(res, 200, { on, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: ctx.GAP_MS, ...(check ? { gate } : {}), items });
+        return ctx.json(res, 200, { on, maxRuns: loadGate(), quotaPct: quota.loadQuotaPct(), minFreePct: MIN_FREE_PCT, gapMs: ctx.GAP_MS, ...(check ? { gate } : {}), items });
       } catch (e) {
         console.log('launch queue: ' + redact(e.message || e));
         return ctx.json(res, 500, { error: 'launch queue error' });
@@ -628,13 +640,17 @@ export function launchRoutes(ctx) {
       return ctx.json(res, 200, { ok: true });
     } },
     { method: 'POST', path: '/api/launch-gate', handler: async ({ res, b }) => {
-      const n = b.maxRuns;
-      if (!Number.isInteger(n) || n < 1 || n > 50) return ctx.json(res, 400, { error: 'maxRuns must be 1 to 50' });
-      try { saveGate(n); } catch (e) {
+      const { maxRuns, quotaPct } = b;
+      // both keys are checked before the write, so one bad key saves nothing
+      const runsBad = maxRuns === undefined ? quotaPct === undefined : !(Number.isInteger(maxRuns) && maxRuns >= 1 && maxRuns <= 50);
+      if (runsBad) return ctx.json(res, 400, { error: 'maxRuns must be 1 to 50' });
+      if (quotaPct !== undefined && !(Number.isInteger(quotaPct) && quotaPct >= 50 && quotaPct <= 100))
+        return ctx.json(res, 400, { error: 'quotaPct must be 50 to 100' });
+      try { saveGate({ maxRuns, quotaPct }); } catch (e) {
         console.log('launch queue: ' + redact(e.message || e));
         return ctx.json(res, 500, { error: 'launch queue error' });
       }
-      return ctx.json(res, 200, { ok: true, maxRuns: n });
+      return ctx.json(res, 200, { ok: true, maxRuns: loadGate(), quotaPct: quota.loadQuotaPct() });
     } },
     { method: 'POST', path: '/api/unqueue', handler: async ({ res, b, proj }) => {
       if (!proj || !ctx.safeName(b.slug)) return ctx.json(res, 400, { error: 'bad request' });
@@ -667,5 +683,6 @@ export function launchRoutes(ctx) {
   return {
     routes, launches, launchPipeline, noteStart, loadLast, gateNow, lastGate: () => lastGate, testGateDelay, withStartLock,
     itemFile, readQueue, queuedLaunch, queueTick, busy,
+    quotaHoldNow: quota.quotaHoldNow, codexHoldNow: quota.codexHoldNow, quotaWatch: quota.quotaWatch, loadQuotaPct: quota.loadQuotaPct,
   };
 }

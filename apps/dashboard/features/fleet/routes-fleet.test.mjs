@@ -6,8 +6,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import os from 'node:os';
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { fleetRoutes, FLEET_NEEDS } from './routes.mjs';
+import { fleetRoutes, FLEET_NEEDS, waveHeld } from './routes.mjs';
+import { newWave, stepWave } from './fleet.mjs';
 import { contextProblems, routeProblems } from '../../core/router.mjs';
 
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
@@ -27,6 +29,7 @@ const fakeCtx = (over = {}) => {
     ownsWatcher: () => true,
     json: (res, code, obj) => calls.push({ res, code, obj }),
     bootstrapCache: new Map(), prLists: {},
+    launchNow: () => ({ quotaHoldNow: () => null }),
     ...over,
   };
   for (const k of FLEET_NEEDS) if (ctx[k] === undefined) ctx[k] = never(k);
@@ -104,6 +107,81 @@ test('view: a fleet file that is not JSON gives not ready, the fix text and no w
   assert.equal(v.why, 'bootstrap-fleet.json cannot be read: fix it or delete it');
   assert.equal(v.wave, null);
   rmSync(ctx.dir, { recursive: true, force: true });
+});
+
+test('view: quota gives the reason of the Claude usage hold, and null with no hold', () => {
+  const reason = 'the weekly Claude window is at 94 % (limit 90 %)';
+  const held = fakeCtx({ launchNow: () => ({ quotaHoldNow: () => ({ reason, window: 'weekly' }) }) });
+  assert.equal(noGitEnv(() => fleetRoutes(held).view()).quota, reason);
+  rmSync(held.dir, { recursive: true, force: true });
+  const free = fakeCtx();
+  assert.equal(noGitEnv(() => fleetRoutes(free).view()).quota, null);
+  rmSync(free.dir, { recursive: true, force: true });
+});
+
+test('waveHeld: a Claude usage hold holds the wave; ready templates of the same hash with no hold do not', () => {
+  const t = { ready: true, hash: 'h1' };
+  const wave = { hash: 'h1' };
+  assert.equal(waveHeld(t, wave, null), false);
+  assert.equal(waveHeld(t, wave, { reason: 'weekly 94 %' }), true);
+  assert.equal(waveHeld({ ready: false, hash: 'h1' }, wave, null), true);
+  assert.equal(waveHeld({ ready: true, hash: 'h2' }, wave, null), true);
+});
+
+test('stepWave with a quota hold: no canary starts, and the collector does not start', () => {
+  const now = new Date('2026-12-12T10:00:00Z');
+  const quota = { reason: 'weekly 94 %' };
+  const t = { ready: true, hash: 'h1' };
+  const wave = newWave('h1', [{ name: 'acme-api', root: '/tmp/acme-api', differ: 2, renderHash: 'r1' }], now);
+  const held = stepWave(wave, { paused: waveHeld(t, wave, quota), live: 0, now });
+  assert.deepEqual(held.start, []);
+  assert.equal(held.wave.canary, null);
+  const free = stepWave(wave, { paused: waveHeld(t, wave, null), live: 0, now });
+  assert.deepEqual(free.start, [{ name: 'acme-api', role: 'canary' }]);
+  const ended = { ...wave, stage: 'collect', collect: null, members: { 'acme-api': { ...wave.members['acme-api'], state: 'merged', tried: true } } };
+  const collectHeld = stepWave(ended, { paused: waveHeld(t, ended, quota), live: 0, now });
+  assert.equal(collectHeld.collect, false);
+  assert.equal(collectHeld.wave.collect, null);
+  assert.equal(stepWave(ended, { paused: waveHeld(t, ended, null), live: 0, now }).collect, true);
+});
+
+test('fleetTick: while the Claude usage hold is on, no canary starts; the next tick with no hold starts it', () => {
+  const upgrades = [];
+  let hold = { reason: 'weekly quota 94% - no new runs', window: 'seven_day' };
+  const ctx = fakeCtx({
+    fence: () => {},
+    launchNow: () => ({ quotaHoldNow: () => hold }),
+    bootstrapRunOf: () => null,
+    bootstrapUpgrade: (p) => { upgrades.push(p.name); return { ok: true }; },
+    addEvents: () => {},
+    notifyMac: () => {},
+  });
+  try {
+    noGitEnv(() => {
+      // ready templates: a clean checkout on the default base branch (develop), with HEAD on origin/develop
+      writeFileSync(path.join(ctx.WAVE_TEMPLATES, 'AGENTS.md'), '# Example templates\n');
+      const git = (...args) => execFileSync('git', ['-C', ctx.WAVE_TEMPLATES, '-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test',
+        '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { stdio: 'ignore' });
+      git('init', '-q', '-b', 'develop');
+      git('add', '.');
+      git('commit', '-q', '-m', 'templates');
+      git('update-ref', 'refs/remotes/origin/develop', 'HEAD');
+      const fleet = fleetRoutes(ctx);
+      const t = fleet.templatesState();
+      assert.equal(t.ready, true, t.why);
+      const root = path.join(ctx.dir, 'acme-api');
+      const wave = newWave(t.hash, [{ name: 'acme-api', root, differ: 2, renderHash: 'r1' }], new Date());
+      mkdirSync(ctx.CENTRAL, { recursive: true });
+      writeFileSync(fleetFile(ctx), JSON.stringify({ v: 1, baseline: t.hash, paused: false, seen: null, force: null, waves: [wave] }));
+      const projects = [{ name: 'acme-api', root }];
+      fleet.tick(projects);
+      assert.deepEqual(upgrades, [], 'no upgrade run starts while the quota holds');
+      assert.equal(JSON.parse(readFileSync(fleetFile(ctx), 'utf8')).waves.at(-1).canary, null);
+      hold = null;
+      fleet.tick(projects);
+      assert.deepEqual(upgrades, ['acme-api'], 'with no hold the canary starts');
+    });
+  } finally { rmSync(ctx.dir, { recursive: true, force: true }); }
 });
 
 test('POST /api/fleet row: an unknown action answers 400 bad action', async () => {
