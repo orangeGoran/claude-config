@@ -1,6 +1,7 @@
 // Unit tests for the Ship sidebar modules, with made-up data.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { esc } from '../../page/js/text.js';
 import * as tree from './plan-tree.js';
 import * as rows from '../../page/js/ship/plan-rows.js';
@@ -146,6 +147,21 @@ test('a click on the group bar expands or shrinks the group', () => {
   assert.match(menu.groupBarHtml('team', {}, false, 'hide'), /and show its projects/);
 });
 
+test('the 📦 Done button turns "Done only" on and off and draws the list again', () => {
+  const handlers = {}, el = (id) => ({ addEventListener: (type, f) => { handlers[id] = f; } });
+  const doneOnly = { on: false };
+  let draws = 0;
+  menu.initLeftMenu({ byId: el, state: [], renderList: () => draws++, renderBoard() {}, doneOnly, setDoneOnly: (v) => { doneOnly.on = v; } });
+  handlers.doneOnly();
+  assert.equal(doneOnly.on, true);
+  handlers.doneOnly();
+  assert.equal(doneOnly.on, false);
+  assert.equal(draws, 2);
+  // main.js must hand the Done state to the left menu, not only to the plan list
+  const main = readFileSync(new URL('../../page/js/main.js', import.meta.url), 'utf8');
+  assert.match(main.slice(main.indexOf('initLeftMenu({'), main.indexOf('});', main.indexOf('initLeftMenu({'))), /doneOnly, setDoneOnly/);
+});
+
 test('saveCollapsed serializes the current set to localStorage', () => {
   const previous = globalThis.localStorage;
   const writes = [];
@@ -188,7 +204,7 @@ test('markAnswered counts each unread answer; markUnread marks by hand; both sav
 });
 
 test('plansWaiting and drawPlansBtn: the plans of the pick in Needs you; red when a chat asks', () => {
-  const els = { plansN: { textContent: '', className: '', hidden: true }, actPlans: { title: '' } };
+  const els = { plansN: { textContent: '', className: '', hidden: true }, plansBusy: { hidden: true }, actPlans: { title: '' } };
   const ctx = { byId: (id) => els[id], outOf: (p) => p.out || '', projScope: '', state: [{ name: 'acme' }, { name: 'solo' }], plans: [] };
   board.initBoard(ctx);
   ctx.plans = [
@@ -199,14 +215,15 @@ test('plansWaiting and drawPlansBtn: the plans of the pick in Needs you; red whe
     { key: 'acme/e', project: 'acme', out: 'needs-you', pr: { state: 'MERGED' } },
     { key: 'solo/f', project: 'solo', out: 'needs-you' },
   ];
-  assert.deepEqual(board.plansWaiting(ctx.plans, '', ctx.state), { needs: 3, asks: 1 }, 'a, b, f; a running, archived or merged plan does not wait');
-  assert.deepEqual(board.plansWaiting(ctx.plans, 'solo', ctx.state), { needs: 1, asks: 0 }, 'the project pick');
+  assert.deepEqual(board.plansWaiting(ctx.plans, '', ctx.state), { needs: 3, asks: 1, running: 1 }, 'a, b, f; a running (c), archived or merged plan does not wait');
+  assert.deepEqual(board.plansWaiting(ctx.plans, 'solo', ctx.state), { needs: 1, asks: 0, running: 0 }, 'the project pick');
   board.drawPlansBtn();
   assert.deepEqual([els.plansN.textContent, els.plansN.className, els.plansN.hidden], ['3', 'chip bad', false]);
-  assert.match(els.actPlans.title, /^Plans: 3 wait for you \(1 ask for a permission\) · /);
+  assert.match(els.actPlans.title, /^Plans: 3 wait for you \(1 ask for a permission\) · 1 running · /);
+  assert.equal(els.plansBusy.hidden, false, 'a plan runs: the working dots, beside the count');
   ctx.projScope = 'solo';
   board.drawPlansBtn();
-  assert.deepEqual([els.plansN.textContent, els.plansN.className], ['1', 'chip unread']);
+  assert.deepEqual([els.plansN.textContent, els.plansN.className, els.plansBusy.hidden], ['1', 'chip unread', true], 'no run in the solo pick: no dots');
   ctx.plans = [];
   board.drawPlansBtn();
   assert.equal(els.plansN.hidden, true, 'nothing waits: no badge');

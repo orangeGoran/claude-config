@@ -3,7 +3,7 @@
 //   node --test apps/dashboard/features/insights/run-usage-view.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { runUsageRows, runUsageTiles, runUsageHtml, cacheHit, waitMin } from './run-usage-view.js';
+import { runUsageRows, runUsageTiles, runUsageHtml, cacheHit, waitMin, changeTile } from './run-usage-view.js';
 
 const tok = (cacheRead, output = 100) => ({ input: 10, cacheWrite: 50, cacheRead, output });
 const row = (name, cost, wall, active, extra = {}) => ({ name, tokens: tok(1000), cost, wall, active, maxContext: 1000, codex: null, ...extra });
@@ -89,4 +89,14 @@ test('runUsageHtml: tiles, a bar per row, hidden sub-steps until their fold is o
   assert.match(open, /data-rubox="notes" open>/);
   assert.match(open, /data-rubox="files">/);
   assert.match(runUsageHtml({}), /No usage data/);
+});
+
+test('changeTile: lines, files and the cost per 100 changed lines; n/a on a failed read; no tile without a PR', () => {
+  assert.deepEqual(changeTile({ pr: 254, additions: 120, deletions: 30, files: 4 }, 15),
+    { k: 'Change size', v: '+120 −30', s: 'PR #254 · 4 files · $10.00 / 100 lines' });
+  assert.deepEqual(changeTile({ pr: 7, error: 'cannot read PR #7' }, 15), { k: 'Change size', v: 'n/a', s: 'cannot read PR #7' });
+  assert.equal(changeTile(null, 15), null);
+  assert.equal(runUsageTiles(STATS).length, 5);
+  assert.equal(runUsageTiles(STATS, runUsageRows(STATS.steps), { pr: 1, additions: 1, deletions: 0, files: 1 }).at(-1).v, '+1 −0');
+  assert.match(runUsageHtml({ stats: STATS, change: { pr: 254, additions: 120, deletions: 30, files: 4 } }), /\+120 −30/);
 });

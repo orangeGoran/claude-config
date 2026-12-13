@@ -315,7 +315,7 @@ initLeftMenu({
   get byId() { return byId; }, get find() { return find; }, get state() { return state; },
   get answer() { return answer; }, get refresh() { return refresh; },
   get matchesQ() { return matchesQ; }, get visibleWts() { return visibleWts; },
-  get renderList() { return renderList; }, get renderBoard() { return renderBoard; },
+  get renderList() { return renderList; }, get renderBoard() { return renderBoard; }, doneOnly, setDoneOnly,
 });
 byId('suggestAll').addEventListener('click', openSuggestAll);
 let lastStateRaw = '', firstPaint = false, ticking = false;

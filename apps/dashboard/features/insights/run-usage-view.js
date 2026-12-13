@@ -52,8 +52,21 @@ export function runUsageRows(steps) {
   return { rows, total, biggest };
 }
 
-/** Gives the summary tiles `[{ k, v, s }]`: cost, run time, Claude tokens with the cache hit, Codex, and the biggest step. */
-export function runUsageTiles(stats, { biggest } = runUsageRows(stats?.steps)) {
+/**
+ * Gives the "Change size" tile of `change` (the run's PR: { pr, additions, deletions, files } or { pr, error }) and the
+ * Claude cost `cost`: "+a −d", then the files and the cost per 100 changed lines. Gives null when the run has no PR.
+ */
+export function changeTile(change, cost) {
+  if (!change) return null;
+  if (change.error || !has(change.additions) || !has(change.deletions)) return { k: 'Change size', v: 'n/a', s: change.error || 'PR #' + change.pr };
+  const lines = change.additions + change.deletions;
+  const per = has(cost) && lines > 0 ? ' · ' + fmtCost(cost / lines * 100) + ' / 100 lines' : '';
+  return { k: 'Change size', v: '+' + change.additions + ' −' + change.deletions,
+    s: 'PR #' + change.pr + (has(change.files) ? ' · ' + change.files + ' file' + (change.files === 1 ? '' : 's') : '') + per };
+}
+
+/** Gives the summary tiles `[{ k, v, s }]`: cost, run time, Claude tokens with the cache hit, Codex, the biggest step and the change size. */
+export function runUsageTiles(stats, { biggest } = runUsageRows(stats?.steps), change = null) {
   const c = stats?.claude, x = stats?.codex, tiles = [];
   tiles.push({ k: 'Cost', v: fmtCost(c?.cost), s: c?.costSource ? 'from ' + c.costSource : c ? 'Claude' : 'no Claude session' });
   tiles.push({ k: 'Run time', v: fmtMin(stats?.runMin) + ' min', s: 'sessions ' + fmtMin(stats?.sessionMin) + ' min' });
@@ -67,6 +80,8 @@ export function runUsageTiles(stats, { biggest } = runUsageRows(stats?.steps)) {
     tiles.push({ k: 'Codex tokens', v: measured ? fmtM(x.total) : 'n/a', s: n + ' session' + (n === 1 ? '' : 's') + (x.unmeasured ? ', ' + x.unmeasured + ' not measured' : '') });
   }
   tiles.push({ k: 'Biggest step', v: biggest ? biggest.name : 'n/a', s: biggest && has(biggest.share) ? fmtPct(biggest.share) + ' of the cost' : '' });
+  const ct = changeTile(change, c?.cost);
+  if (ct) tiles.push(ct);
   return tiles;
 }
 
@@ -86,14 +101,14 @@ function rowHtml(r, { sub = false, open = false } = {}) {
 }
 
 /**
- * Gives the HTML of the usage view for `{ stats, notes }`. `open` holds the names of the top rows whose sub-steps
+ * Gives the HTML of the usage view for `{ stats, notes, change }` (`change`: the size of the run's PR, see changeTile()). `open` holds the names of the top rows whose sub-steps
  * show (the verify fold) and `box:files` / `box:notes` for an open fold; the fold buttons carry `data-rugrp`, the sub
  * rows `data-rusub` and the folds `data-rubox`.
  */
-export function runUsageHtml({ stats, notes = [] } = {}, open = new Set()) {
+export function runUsageHtml({ stats, notes = [], change = null } = {}, open = new Set()) {
   if (!stats) return '<div class="rumsg dim">No usage data.</div>';
   const calc = runUsageRows(stats.steps), t = calc.total, c = stats.claude;
-  const tiles = runUsageTiles(stats, calc).map((x) => '<div class="inskpi"><div class="k">' + esc(x.k) + '</div><div class="v">' +
+  const tiles = runUsageTiles(stats, calc, change).map((x) => '<div class="inskpi"><div class="k">' + esc(x.k) + '</div><div class="v">' +
     esc(x.v) + '</div><div class="s dim">' + esc(x.s) + '</div></div>').join('');
   const split = c?.tokens ? '<div class="rusplit dim">Claude: input ' + fmtM(c.tokens.input) + ' · cache write ' + fmtM(c.tokens.cacheWrite) +
     ' · cache read ' + fmtM(c.tokens.cacheRead) + ' · output ' + fmtM(c.tokens.output) + '</div>' : '';
