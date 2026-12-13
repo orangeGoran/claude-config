@@ -206,7 +206,7 @@ const envFor = (h, p, extra = {}) => ({
   // no watcher timer: each test asks for its ticks (tick(), ticks(), settle())
   DASH_TEST_TICK: '1',
   // the test line budget of the gate: a throwaway pool, not the real one
-  DASH_LOAD_FILE: calmLoad(), CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), ...extra,
+  DASH_LOAD_FILE: calmLoad(), CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), DASH_BRANCH_SUITE: '0', ...extra,
 });
 // starts a server and waits until it answers; out() is what it printed
 const startServer = async (env) => {
