@@ -47,6 +47,11 @@ test('the palette finds actions and plans, open tabs first, archived last, at mo
   const nums = [plan('20260101-000012-twelve'), ...plans];
   assert.deepEqual(keys(match('12', nums, actions, ['demo/20260101-000012-twelve'])), ['demo/20260101-000001-beta', 'demo/20260101-000012-twelve']);
   assert.deepEqual(keys(match('pr 12', nums, actions, [])), ['demo/20260101-000001-beta']);
+  // a ticket of the plan's Tickets line and its sprint find the plan, as the run strip shows them
+  const tkts = [plan('20260101-000004-ticketed', { tickets: [{ repo: 'example/demo', number: 273 }], sprint: 'pipeline-diet-3b' }), ...plans];
+  assert.deepEqual(keys(match('273', tkts, actions, [])), ['demo/20260101-000004-ticketed'], 'a ticket number finds its plan');
+  assert.deepEqual(keys(match('demo#273', tkts, actions, [])), ['demo/20260101-000004-ticketed'], 'a ticket chip text finds its plan');
+  assert.deepEqual(keys(match('diet 3b', tkts, actions, [])), ['demo/20260101-000004-ticketed'], 'the sprint finds its plan');
   // a pasted PR link finds exactly that PR: not #120, not the same number in another repo
   const more = [...plans, plan('20260101-000003-delta', { pr: { number: 120, title: 'Other', url: 'https://github.com/example/demo/pull/120' } })];
   assert.deepEqual(keys(match('https://github.com/example/demo/pull/12', more, actions, [])), ['demo/20260101-000001-beta']);
