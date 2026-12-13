@@ -86,11 +86,12 @@ function openNewSession(choice, text) {
     '<textarea id="newtext" aria-label="' + (plan ? 'What should the plan do?' : 'Your question') + '" placeholder="' +
       (plan ? 'What should the plan do?' : 'Ask about the project… (paste or drop images here)') + '"></textarea>' +
     '<div id="newimgs" class="cimgs"></div>' +
+    '<p class="hint dim newf-keys">Enter starts, ' + (IS_MAC ? '⌥' : 'Alt+') + 'Enter starts in background, Shift+Enter new line</p>' +
     '<p class="bad" id="newerr" hidden></p>' +
-    '<div class="newf-acts"><span class="hint dim">Enter starts, ' + (IS_MAC ? '⌥' : 'Alt+') + 'Enter in background, Shift+Enter new line</span>' +
+    // as the merge box of a PR: the option on the left, the buttons on the right
+    '<div class="newf-acts"><label class="newf-bg" title="Start the chat and stay on this page. The chat shows in the Chats section.">' +
+      '<input type="checkbox" id="newbg"' + (bgPicked() ? ' checked' : '') + '> Start in background</label>' +
     '<button type="button" id="newcancel">Cancel</button>' +
-    '<button type="button" id="newbg" title="Start the chat and stay on this page. The chat shows in the Chats section."' +
-      (firstOk ? '' : ' disabled') + '>Start in background</button>' +
     '<button class="primary" type="submit" id="newgo"' +
       (firstOk ? '' : ' disabled') + '>Start chat</button></div></form>';
   D.innerHTML = '<div class="newform">' + head + body + '</div>';
@@ -100,14 +101,15 @@ function openNewSession(choice, text) {
   D.querySelectorAll('[data-newproj]').forEach((el) => el.addEventListener('click', () => {
     sheetDraft.proj = byId('newproj').value = el.dataset.newproj;
     D.querySelectorAll('[data-newproj]').forEach((b) => b.setAttribute('aria-pressed', String(b === el)));
-    byId('newgo').disabled = byId('newbg').disabled = false;
+    byId('newgo').disabled = false;
     ta.focus();
   }));
   if (ta) {
     ta.value = sheetDraft.text;
     ta.addEventListener('input', () => { sheetDraft.text = ta.value; });
-    byId('newform').addEventListener('submit', (e) => { e.preventDefault(); sheetStart(pick); });
-    byId('newbg').addEventListener('click', () => sheetStart(pick, true));
+    byId('newform').addEventListener('submit', (e) => { e.preventDefault(); sheetStart(pick, byId('newbg').checked); });
+    // the box stays as you left it in this browser
+    byId('newbg').addEventListener('change', (e) => { try { localStorage.setItem('dash-new-bg', e.target.checked ? '1' : ''); } catch {} });
     // a pasted or dropped picture goes with the first message, as in the chat box
     ta.addEventListener('paste', (e) => {
       const d = e.clipboardData, fs = [...(d ? d.files : [])].filter((f) => f.type.startsWith('image/'));
@@ -126,12 +128,14 @@ function openNewSession(choice, text) {
     paintSheetImgs();
     // its own listener: the global keydown listener returns while the sheet owns the keys
     ta.addEventListener('keydown', (e) => {
-      if (bgKeyOf(e)) { e.preventDefault(); sheetStart(pick, true); } else if (submitKeyOf(e, IS_MAC)) { e.preventDefault(); sheetStart(pick); }
+      if (bgKeyOf(e)) { e.preventDefault(); sheetStart(pick, true); } else if (submitKeyOf(e, IS_MAC)) { e.preventDefault(); sheetStart(pick, byId('newbg').checked); }
     });
   }
   if (!D.open) D.showModal();
   (ta || byId('newcancel')).focus();
 }
+/** Gives true when "Start in background" was on at the last start in this browser. */
+function bgPicked() { try { return localStorage.getItem('dash-new-bg') === '1'; } catch { return false; } }
 /** Adds the image files `files` to the sheet's draft, scaled as in the chat box; a sheet opened again meanwhile keeps its own. */
 async function sheetAddImgs(files) {
   const gen = sheetGen;
@@ -161,17 +165,17 @@ function paintSheetImgs() {
 async function sheetStart(type, bg = false) {
   const { chatMode, chatModel } = ctx;
   if (sheetBusy) return;
-  const D = byId('newdlg'), go = byId('newgo'), bgBtn = byId('newbg'), errEl = byId('newerr'), gen = sheetGen;
+  const D = byId('newdlg'), go = byId('newgo'), errEl = byId('newerr'), gen = sheetGen;
   const project = byId('newproj')?.value, text = byId('newtext').value;
   const images = sheetDraft.imgs.map((x) => ({ media_type: x.media_type, data: x.data }));
   if (!project) return;
-  sheetBusy = true; go.disabled = bgBtn.disabled = true; errEl.hidden = true;
+  sheetBusy = true; go.disabled = true; errEl.hidden = true;
   let r;
   try {
     r = await post('/api/project-chat', { project, type, text, images, mode: chatMode, model: chatModel || 'default' });
   } catch (e) {
     r = { error: String((e && e.message) || e) };
-  } finally { sheetBusy = false; if (document.contains(go)) go.disabled = bgBtn.disabled = false; }
+  } finally { sheetBusy = false; if (document.contains(go)) go.disabled = false; }
   // the sheet was closed and opened again while the start ran: the new sheet and its text are not this start's
   const same = gen === sheetGen;
   if (!r || !r.ok) {

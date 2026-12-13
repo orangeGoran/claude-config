@@ -432,7 +432,7 @@ One key opens the new-session sheet: ⌃N in a browser on macOS, Alt+N in a brow
 The sheet has two choices. It opens on the choice you used last in this browser. To start a ready plan, use **Launch** on the board or in the plan view.
 
 - **Ask about the project**: pick a project, type a question, and click **Start chat** (or ⌘Enter; Ctrl+Enter on Windows and Linux). A new project chat starts and opens in a tab, fills the middle area, and has the cursor in its message box. You can paste or drop up to 10 images in the box: they go with the first message. A question can be only an image.
-- **Start in background** (or ⌥Enter; Alt+Enter on Windows and Linux): the chat starts, the sheet closes, and the page stays where it is. The new chat shows in the [Chats side view](#chats-side-view) and the ⌘K palette. It works for both choices.
+- **Start in background** (the checkbox next to **Cancel**, or ⌥Enter; Alt+Enter on Windows and Linux): the chat starts, the sheet closes, and the page stays where it is. The new chat shows in the [Chats side view](#chats-side-view) and the ⌘K palette. It works for both choices. The checkbox stays as you left it in this browser.
 - **New plan**: the same form. The chat sends `/skill-1-plan <your text>`, so the agent asks its questions in that chat and saves the plan in `.plans/`. A `/skill-1-plan` that you type at the start is sent only once. The plan file shows as a new card at the next refresh; the chat stays a project chat. A project with no `.claude/skills/skill-1-plan/SKILL.md` cannot be picked here: set it up with `/bootstrap-project` first.
 
 The project list follows the [project picker](#project-picker): it lists the projects of the pick, with the project of the open plan first.
