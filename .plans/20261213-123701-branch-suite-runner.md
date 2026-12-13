@@ -3,6 +3,8 @@
 - **Base**: main
 - **Parent**: `.plans/20261213-123700-batched-full-suite-parent.md`
 - **Lane**: full (off: pipeline.fastLane is not set)
+- **Tickets**: orangegoran/claude-config#273
+- **Sprint**: pipeline-diet-3b
 
 ## Goal
 
