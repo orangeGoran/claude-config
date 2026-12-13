@@ -62,11 +62,15 @@ test('a file path shows the file name first and its folder dimmed', () => {
   assert.equal(fileLabel('README.md'), '<span class="tfile">README.md</span>');
 });
 
-test('Bash, Write and Edit steps start open with a preview; the other steps start closed', () => {
+test('only the newest Bash, Write or Edit step opens with a preview; the other steps start closed', () => {
   for (const n of ['Bash', 'Write', 'Edit']) assert.equal(PREVIEW_TOOLS.test(n), true, n);
   for (const n of ['Read', 'Grep', 'Agent', 'Skill']) assert.equal(PREVIEW_TOOLS.test(n), false, n);
-  assert.match(SRC, /const shown = it\.k === 'tool' && \(c\.open\.has\(it\.i\) \|\| \(preview && !\(c\.shut && c\.shut\.has\(it\.i\)\)\)\) \? ' open' : '';/);
-  assert.match(PANEL, /if \(e\.target\.open\) \{ c\.open\.add\(\+i\); c\.shut\.delete\(\+i\); \} else \{ c\.open\.delete\(\+i\); c\.shut\.add\(\+i\); \}/, 'a close is kept');
+  assert.match(SRC, /const auto = preview && it\.i === c\.tail && !\(c\.shut && c\.shut\.has\(it\.i\)\);/);
+  assert.match(SRC, /const shown = it\.k === 'tool' && \(c\.open\.has\(it\.i\) \|\| auto\) \? ' open' : '';/);
+  assert.match(SRC, /if \(how !== 'old'\) c\.tail = r\.total - 1;/, 'the newest item is set before the items draw');
+  // only a click of the owner counts: the click toggles after the listener, so the new state is the other one
+  assert.match(PANEL, /if \(!d\.open\) \{ c\.open\.add\(i\); c\.shut\.delete\(i\); \} else \{ c\.open\.delete\(i\); c\.shut\.add\(i\); \}/, 'an open or a close of the owner is kept');
+  assert.doesNotMatch(PANEL, /addEventListener\('toggle'/, 'a page open does not count as an open of the owner');
   // a file outside the project (an absolute or a ~ path) is not in Files changed: no view-in-diff button
   assert.match(SRC, /it\.sum && !\/\^\[\/~\]\/\.test\(it\.sum\) && \(c\.p\.pr/);
   assert.match(SRC, /const state = it\.k === 'tool' \? \(!it\.done \? 'run' : it\.err \? 'err' : 'ok'\) : ''/);
@@ -94,4 +98,15 @@ test('a failed command shows its exit code; a code block of an answer has a copy
   assert.match(SRC, /'<button class="ccopy ccode" data-copycode="1" title="Copy this block" aria-label="Copy this block">' \+ icon\('copy', 'solo'\)/);
   assert.match(PANEL, /b\.innerHTML = icon\(ok \? 'check' : 'x', 'solo'\);/);
   assert.match(CSS, /\.cpre > \.ccode \{ opacity:\.75;/, 'shown without hover');
+});
+
+test('a new item closes the step that opened as the newest one, unless the owner opened it', () => {
+  const closeOldSteps = new Function(cut('function closeOldSteps(', 'function chatItemHtml(') + '; return closeOldSteps;')();
+  const step = (i) => ({ dataset: { i: String(i) }, open: true, auto: true, removeAttribute() { this.auto = false; } });
+  const old = step(4), mine = step(5), newest = step(7);
+  const box = { querySelectorAll: (sel) => (assert.equal(sel, 'details.ctool[data-auto][open]'), [old, mine, newest]) };
+  closeOldSteps(box, { tail: 7, open: new Set([5]) });
+  assert.deepEqual([old.open, old.auto], [false, false], 'the older auto step closes');
+  assert.equal(mine.open, true, 'a step the owner opened stays open');
+  assert.equal(newest.open, true, 'the newest step stays open');
 });

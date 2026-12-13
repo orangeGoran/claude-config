@@ -48,6 +48,7 @@ async function chatLoadEnd(c, how) {
   const L = byId('clog'), box = byId('citems');
   const atEnd = L.scrollHeight - L.scrollTop - L.clientHeight < 80;
   const html = (list) => list.map((it) => { c.items[it.i] = it; return chatItemHtml(it, c); }).join('');
+  if (how !== 'old') c.tail = r.total - 1;   // the newest item: only it shows its preview open
   if (how === 'init') {
     c.session = r.session; c.items = {}; c.first = r.first; c.total = r.total;
     box.innerHTML = html(r.items);
@@ -63,6 +64,7 @@ async function chatLoadEnd(c, how) {
     for (let i = r.first; i < c.total; i++) delete c.items[i];
     box.insertAdjacentHTML('beforeend', html(r.items));
     c.total = r.total;
+    closeOldSteps(box, c);
     if (atEnd) L.scrollTop = L.scrollHeight;
   }
   box.querySelectorAll('.amsg.agent pre:not([data-cp])').forEach((pre) => {
@@ -238,6 +240,13 @@ function toolOutHtml(out, i, open) {
   return '<pre class="out">' + esc(lines.slice(0, 3).join('\n')) + '</pre>' + moreBtn(lines.length - 7, i) +
     '<pre class="out">' + esc(lines.slice(-4).join('\n')) + '</pre>';
 }
+/** Closes each step that opened as the newest step (data-auto) once a newer item came, unless the owner opened it. */
+function closeOldSteps(box, c) {
+  box.querySelectorAll('details.ctool[data-auto][open]').forEach((d) => {
+    const i = +d.dataset.i;
+    if (i !== c.tail && !c.open.has(i)) { d.open = false; d.removeAttribute('data-auto'); }
+  });
+}
 function chatItemHtml(it, c) {
   const keep = mdState.issues; mdState.issues = chatIssues(c && c.p);
   try { return chatItemBody(it, c); } finally { mdState.issues = keep; }
@@ -259,15 +268,17 @@ function chatItemBody(it, c) {
   // a tool step: its name and plain description on one line; open, the command and its output in one box
   const state = it.k === 'tool' ? (!it.done ? 'run' : it.err ? 'err' : 'ok') : '';
   const preview = it.k === 'tool' && PREVIEW_TOOLS.test(it.name) && !it.sub;
-  // a preview step is open until the owner closes it (c.shut); any other step is closed until the owner opens it
-  const shown = it.k === 'tool' && (c.open.has(it.i) || (preview && !(c.shut && c.shut.has(it.i)))) ? ' open' : '';
+  // the newest step (c.tail) shows its preview; the next step closes it again (closeOldSteps). A step the owner opened
+  // stays open (c.open), and one the owner closed stays closed (c.shut)
+  const auto = preview && it.i === c.tail && !(c.shut && c.shut.has(it.i));
+  const shown = it.k === 'tool' && (c.open.has(it.i) || auto) ? ' open' : '';
   const file = it.k === 'tool' && /^(Read|Write|Edit|MultiEdit|NotebookEdit)$/.test(it.name) && !it.desc;
   const size = it.k === 'tool' && it.add != null ? '<span class="tsize"><span class="tplus">+' + it.add + '</span>' + (it.del ? ' <span class="tminus">−' + it.del + '</span>' : '') + '</span>' : '';
   const more = it.k === 'tool' && c.open.has('m' + it.i);
   const body = it.k !== 'tool' ? '' : it.name === 'Write' && it.input ? numberedHtml(it.input, it.add, it.i, more)
     : it.name === 'Edit' && it.input ? diffHtml(it.input, it.i, more)
     : (it.input ? '<pre class="tin' + (it.name === 'Bash' ? ' tcmd' : '') + '">' + esc(it.input) + '</pre>' : '') + (it.out ? toolOutHtml(it.out, it.i, more) : '');
-  if (it.k === 'tool') return '<details class="ctool tl' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + shown + '><summary' + atTitle(it) + '>' + tdot(state) +
+  if (it.k === 'tool') return '<details class="ctool tl' + (it.err ? ' err' : '') + '" data-i="' + it.i + '"' + (auto ? ' data-auto="1"' : '') + shown + '><summary' + atTitle(it) + '>' + tdot(state) +
     (it.sub ? '<i class="dim">subagent</i> ' : '') + '<b>' + esc(it.name) + '</b>' +
     '<span class="tdesc">' + (file ? fileLabel(it.sum) : esc(it.desc || it.sum)) + '</span>' +
     // a failed command names its exit code in red, as the VS Code panel does ("Exit code 2")

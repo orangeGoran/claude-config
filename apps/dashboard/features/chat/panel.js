@@ -214,13 +214,15 @@ function chatBind(p) {
   jumpToBottom(L);
   pinLastAsk(L);
   keepReadingPlace(L);
-  // a tool line keeps its open state when the list repaints
-  L.addEventListener('toggle', (e) => {
-    const i = e.target.dataset && e.target.dataset.i;
-    if (i == null || i === '') return;
-    // a preview step is open at first: a close is kept in c.shut, so a repaint does not open it again
-    if (e.target.open) { c.open.add(+i); c.shut.delete(+i); } else { c.open.delete(+i); c.shut.add(+i); }
-  }, true);
+  // a step keeps the open state the owner gave it when the list repaints. Only a click of the owner counts (a key on the
+  // summary clicks too): the page opens the newest preview step and closes it when the next step comes (closeOldSteps)
+  L.addEventListener('click', (e) => {
+    const sm = e.target.closest && e.target.closest('summary'), d = sm && sm.parentElement;
+    if (!d || d.tagName !== 'DETAILS' || d.dataset.i == null || d.dataset.i === '' || e.target.closest('button') || e.defaultPrevented) return;
+    const i = +d.dataset.i;
+    // the click opens or closes the step after this listener: the new state is the other one
+    if (!d.open) { c.open.add(i); c.shut.delete(i); } else { c.open.delete(i); c.shut.add(i); }
+  });
   paintSel();
   chatLoad('init');
   chatMetaLoad(p);
