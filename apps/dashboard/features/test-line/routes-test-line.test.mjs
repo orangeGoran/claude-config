@@ -6,7 +6,7 @@ import path from 'node:path';
 import { contextProblems } from '../../core/router.mjs';
 import { machineCores } from '../../core/test-line.mjs';
 import { TEST_LINE_NEEDS, testLineRoutes } from './routes.mjs';
-import { whoOf } from './line-rows.mjs';
+import { chatOf, parentsOf, whoOf } from './line-rows.mjs';
 
 const cores = machineCores();
 
@@ -28,7 +28,10 @@ function fake() {
     gitIn: async () => ({ ok: true, out: '' }), gitRaw: async () => ({ ok: true, code: 0, out: '', err: '' }),
     dashPushNow: () => null, longSprints: () => [], sprintsLoad: () => [], loadJson: (f, fb) => fb, notifyMac: () => {},
     CENTRAL: path.join(tmp, 'central'), pidAlive: () => false,
+    chatNow: () => ({ chats: proc.chats }),
   };
+  // the open chats and the process tree that GET /api/test-line reads; a test sets them
+  const proc = { chats: new Map(), tree: new Map(), reads: 0 };
   const suiteCalls = [];
   const suite = {
     rows: [{ project: 'acme-web', branch: 'main', result: 'red' }],
@@ -36,14 +39,14 @@ function fake() {
     view(list) { suiteCalls.push({ view: list.map((p) => p.name) }); if (this.rows instanceof Error) throw this.rows; return this.rows; },
     async runNow(project, branch) { suiteCalls.push({ runNow: [project, branch] }); return this.answer; },
   };
-  const made = testLineRoutes(ctx, { suite });
+  const made = testLineRoutes(ctx, { suite, parents: async () => { proc.reads++; return proc.tree; } });
   const { routes } = made;
   const route = (method, p) => routes.find((r) => r.method === method && r.path === p).handler;
   const get = async () => { await route('GET', '/api/test-line')({ res: {} }); return calls.at(-1); };
   const post = async (b) => { await route('POST', '/api/test-budget')({ res: {}, b }); return calls.at(-1); };
   const getSuite = async () => { await route('GET', '/api/suite')({ res: {} }); return calls.at(-1); };
   const runSuite = async (b) => { await route('POST', '/api/suite/run')({ res: {}, b }); return calls.at(-1); };
-  return { tmp, pool, projects, ctx, get, post, getSuite, runSuite, suite, suiteCalls, made,
+  return { tmp, pool, projects, ctx, proc, get, post, getSuite, runSuite, suite, suiteCalls, made,
     done: () => rmSync(tmp, { recursive: true, force: true }) };
 }
 
@@ -65,7 +68,7 @@ test('the needs: the branch suite keys are listed; a context without CENTRAL nam
   const f = fake();
   try {
     for (const k of ['holdsLock', 'fence', 'pipelineBase', 'worktreeOf', 'gitIn', 'gitRaw', 'dashPushNow', 'longSprints',
-      'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive']) assert.ok(TEST_LINE_NEEDS.includes(k), k);
+      'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive', 'chatNow']) assert.ok(TEST_LINE_NEEDS.includes(k), k);
     const { CENTRAL: _, ...less } = f.ctx;
     assert.deepEqual(contextProblems(less, TEST_LINE_NEEDS, 'test-line'), ['test-line needs CENTRAL']);
   } finally { f.done(); }
@@ -187,6 +190,38 @@ test('GET /api/test-line: tickets get their project, slug and folder, and group 
     assert.equal(obj.runs.length, 2);
     assert.equal(obj.waitingRuns, 1);
     assert.equal(obj.runs[1].inLineMs >= 5000, true);
+  } finally { f.done(); }
+});
+
+test('chatOf and parentsOf: the chat whose claude is an ancestor of the run, else null', () => {
+  const parents = parentsOf('  700     1\n  800   700\n  900   800\n bad line\n  950     1\n');
+  assert.deepEqual([...parents], [[700, 1], [800, 700], [900, 800], [950, 1]]);
+  const chatPids = new Map([[700, 'acme-web/chat-20261213-120000']]);
+  assert.equal(chatOf(900, parents, chatPids), 'acme-web/chat-20261213-120000');
+  assert.equal(chatOf('900', parents, chatPids), 'acme-web/chat-20261213-120000', 'a pid as text');
+  assert.equal(chatOf(700, parents, chatPids), 'acme-web/chat-20261213-120000', 'claude itself');
+  assert.equal(chatOf(950, parents, chatPids), null, 'another process tree');
+  assert.equal(chatOf(4242, parents, chatPids), null, 'an unknown pid');
+  // a loop in a broken tree ends
+  assert.equal(chatOf(5, new Map([[5, 6], [6, 5]]), chatPids), null);
+});
+
+test('GET /api/test-line: each run gets the chat that started it; no chat → no process read', async () => {
+  const f = fake();
+  try {
+    const now = Date.now();
+    mkdirSync(f.projects[0].root, { recursive: true });
+    ticket(f.pool, 1, { pid: process.pid, need: 1, part: 1, parts: 1, state: 'run', cores: 2, suite: 'full', root: f.projects[0].root, at: now });
+    ticket(f.pool, 2, { pid: process.ppid, need: 1, part: 1, parts: 1, state: 'wait', suite: 'full', root: f.projects[0].root, at: now });
+    let { obj } = await f.get();
+    assert.deepEqual(obj.runs.map((r) => r.chat), [null, null]);
+    assert.equal(f.proc.reads, 0, 'no open chat: ps does not run');
+    f.proc.chats.set('acme-web/chat-20261213-120000', { child: { pid: 700 } });
+    f.proc.chats.set('acme-web/chat-closed', { child: null });
+    f.proc.tree = new Map([[process.pid, 800], [800, 700], [700, 1], [process.ppid, 1]]);
+    ({ obj } = await f.get());
+    assert.deepEqual(obj.runs.map((r) => [r.pid, r.chat]), [[process.pid, 'acme-web/chat-20261213-120000'], [process.ppid, null]]);
+    assert.equal(f.proc.reads, 1);
   } finally { f.done(); }
 });
 

@@ -1,4 +1,4 @@
-// Tests of the chat timeline: the fold of a long tool output and of a long owner message, the tool step markup and its CSS.
+// Tests of the chat timeline: the previews of tool steps (output, new file, change), the fold of a long owner message, and the CSS.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -8,36 +8,72 @@ const CSS = readFileSync(new URL('./panel.css', import.meta.url), 'utf8');
 const PANEL = readFileSync(new URL('./panel.js', import.meta.url), 'utf8');
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const cut = (start, end) => { const a = SRC.indexOf(start); return SRC.slice(a, SRC.indexOf(end, a)); };
-const { toolOutHtml, YOU_FOLD } = new Function('esc', cut('const YOU_FOLD', 'function chatItemHtml(') + '; return { toolOutHtml, YOU_FOLD };')(esc);
+const { toolOutHtml, YOU_FOLD, numberedHtml, diffHtml, fileLabel, PREVIEW_TOOLS } = new Function('esc', cut('const YOU_FOLD', 'function chatItemHtml(') +
+  '; return { toolOutHtml, YOU_FOLD, numberedHtml, diffHtml, fileLabel, PREVIEW_TOOLS };')(esc);
 
 test('a short tool output shows in full', () => {
-  const out = Array.from({ length: 12 }, (_, n) => 'line ' + (n + 1)).join('\n');
+  const out = Array.from({ length: 10 }, (_, n) => 'line ' + (n + 1)).join('\n');
   assert.equal(toolOutHtml(out, 3, false), '<pre class="out">' + out + '</pre>');
 });
 
-test('a long tool output shows its first 4 and last 4 lines, with the count of the rest between them', () => {
+test('a long tool output shows its first 3 and last 4 lines, with the count of the rest between them', () => {
   const out = Array.from({ length: 40 }, (_, n) => 'line ' + (n + 1)).join('\n');
   const h = toolOutHtml(out, 7, false);
-  assert.match(h, /^<pre class="out">line 1\nline 2\nline 3\nline 4<\/pre>/);
-  assert.match(h, /<button class="tmore" data-tmore="7">32 more lines<\/button>/);
+  assert.match(h, /^<pre class="out">line 1\nline 2\nline 3<\/pre>/);
+  assert.match(h, /<button class="tmore" data-tmore="7">33 more lines<\/button>/);
   assert.match(h, /<pre class="out">line 37\nline 38\nline 39\nline 40<\/pre>$/);
-  assert.doesNotMatch(h, /line 5\n/);
+  assert.doesNotMatch(h, /line 4\n/);
   assert.equal(toolOutHtml(out, 7, true), '<pre class="out">' + out + '</pre>', 'opened once, it stays in full');
   assert.match(toolOutHtml('<b>\n'.repeat(20), 1, false), /&lt;b&gt;/, 'the output is escaped');
 });
 
-test('a long owner message folds; a short one does not', () => {
+test('a long owner message folds to two lines; a short one does not', () => {
   assert.equal(YOU_FOLD('Please fix the tests, Ana Example'), false);
-  assert.equal(YOU_FOLD('x'.repeat(361)), true);
-  assert.equal(YOU_FOLD('a\nb\nc\nd\ne\nf'), true);
+  assert.equal(YOU_FOLD('x'.repeat(161)), true);
+  assert.equal(YOU_FOLD('a\nb\nc'), true);
   assert.equal(YOU_FOLD(undefined), false);
 });
 
-test('a tool step shows its plain description and a state dot, and starts closed', () => {
-  assert.match(SRC, /'<span class="tdesc">' \+ esc\(it\.desc \|\| it\.sum\) \+ '<\/span>'/);
+test('a new file shows its first 6 lines with numbers and the count of the rest', () => {
+  const text = Array.from({ length: 30 }, (_, n) => 'row ' + (n + 1)).join('\n');
+  const h = numberedHtml(text, 212, 4, false);
+  assert.match(h, /^<pre class="tin tnum tcut"><span class="tl1"><span class="tln">1<\/span>row 1<\/span><span class="tl1">/);
+  assert.match(h, /<span class="tln">6<\/span>row 6<\/span><\/pre>/);
+  assert.doesNotMatch(h, /row 7/);
+  assert.match(h, /data-tmore="4">206 more lines</, 'the count comes from the full file, not from the cut text');
+  const all = numberedHtml(text, 212, 4, true);
+  assert.match(all, /^<pre class="tin tnum">.*<span class="tln">30<\/span>row 30<\/span><\/pre>$/, 'the whole file wraps (no tcut)');
+  assert.doesNotMatch(all, /tmore/);
+  assert.doesNotMatch(numberedHtml('a\nb', 2, 1, false), /tmore/, 'a short file has no button');
+});
+
+test('an Edit shows the old lines and the new lines side by side, 8 lines each', () => {
+  const h = diffHtml('- old one\n- <old two>\n+ new one', 2, false);
+  assert.match(h, /<pre class="tside del"><span class="tl1"><span class="tsg">−<\/span>old one<\/span><span class="tl1"><span class="tsg">−<\/span>&lt;old two&gt;<\/span><\/pre>/);
+  assert.match(h, /<pre class="tside add"><span class="tl1"><span class="tsg">\+<\/span>new one<\/span><\/pre>/);
+  assert.doesNotMatch(h, /tmore/);
+  const long = Array.from({ length: 11 }, (_, n) => '+ n' + n).join('\n');
+  assert.match(diffHtml(long, 2, false), /<pre class="tside add tcut">[\s\S]*data-tmore="2">3 more lines</, 'a cut preview ends long lines in …');
+  assert.match(diffHtml(long, 2, true), /<pre class="tside add">[\s\S]*n10<\/span><\/pre>/);
+});
+
+test('a file path shows the file name first and its folder dimmed', () => {
+  assert.equal(fileLabel('.plans/a.md'), '<span class="tfile">a.md</span> <span class="tdir">.plans</span>');
+  assert.equal(fileLabel('README.md'), '<span class="tfile">README.md</span>');
+});
+
+test('only the newest Bash, Write or Edit step opens with a preview; the other steps start closed', () => {
+  for (const n of ['Bash', 'Write', 'Edit']) assert.equal(PREVIEW_TOOLS.test(n), true, n);
+  for (const n of ['Read', 'Grep', 'Agent', 'Skill']) assert.equal(PREVIEW_TOOLS.test(n), false, n);
+  assert.match(SRC, /const auto = preview && it\.i === c\.tail && !\(c\.shut && c\.shut\.has\(it\.i\)\);/);
+  assert.match(SRC, /const shown = it\.k === 'tool' && \(c\.open\.has\(it\.i\) \|\| auto\) \? ' open' : '';/);
+  assert.match(SRC, /if \(how !== 'old'\) c\.tail = r\.total - 1;/, 'the newest item is set before the items draw');
+  // only a click of the owner counts: the click toggles after the listener, so the new state is the other one
+  assert.match(PANEL, /if \(!d\.open\) \{ c\.open\.add\(i\); c\.shut\.delete\(i\); \} else \{ c\.open\.delete\(i\); c\.shut\.add\(i\); \}/, 'an open or a close of the owner is kept');
+  assert.doesNotMatch(PANEL, /addEventListener\('toggle'/, 'a page open does not count as an open of the owner');
+  // a file outside the project (an absolute or a ~ path) is not in Files changed: no view-in-diff button
+  assert.match(SRC, /it\.sum && !\/\^\[\/~\]\/\.test\(it\.sum\) && \(c\.p\.pr/);
   assert.match(SRC, /const state = it\.k === 'tool' \? \(!it\.done \? 'run' : it\.err \? 'err' : 'ok'\) : ''/);
-  // closed unless the owner opened it: only c.open gives the open attribute
-  assert.match(SRC, /const open = c\.open\.has\(it\.i\) \? ' open' : '';/);
   // the dot colours win over the base dot rule (same #clog scope)
   for (const k of ['ok', 'err', 'run']) assert.match(CSS, new RegExp('#clog \\.tdot\\.' + k + ' \\{'));
   assert.match(CSS, /\.tdot \{ display:none; \}/, 'the run log pane shows no dots');
@@ -47,4 +83,34 @@ test('the send button sits in the bottom row of the one message box', () => {
   assert.match(PANEL, /<span class="crowgap"><\/span>' \+\s*'<button id="cgo" class="csend"/);
   assert.match(CSS, /\.cinw > \.crow \{[^}]*flex-wrap:nowrap/);
   assert.match(PANEL, /'Queue another message\. The agent reads it after this step\.' : CHAT_HINT/);
+});
+
+test('the answer before the next message (or at the end) has no dot and no line', () => {
+  assert.match(CSS, /#citems > \.amsg\.agent\.tl:has\(\+ \.cyou\), #citems > \.amsg\.agent\.tl:last-child \{ background:none; padding-left:0;/);
+  assert.match(CSS, /#citems > \.amsg\.agent\.tl:has\(\+ \.cyou\) > \.tdot, #citems > \.amsg\.agent\.tl:last-child > \.tdot \{ display:none; \}/);
+});
+
+test('a failed command shows its exit code; a code block of an answer has a copy icon', () => {
+  assert.match(SRC, /it\.err \? '<span class="texit">' \+ esc\(\(\/\^Exit code \\d\+\/\.exec\(it\.out \|\| ''\) \|\| \['Failed'\]\)\[0\]\)/);
+  const exit = (out) => (/^Exit code \d+/.exec(out || '') || ['Failed'])[0];
+  assert.equal(exit('Exit code 2\nno such file'), 'Exit code 2');
+  assert.equal(exit('permission denied'), 'Failed');
+  assert.match(SRC, /'<button class="ccopy ccode" data-copycode="1" title="Copy this block" aria-label="Copy this block">' \+ icon\('copy', 'solo'\)/);
+  assert.match(PANEL, /b\.innerHTML = icon\(ok \? 'check' : 'x', 'solo'\);/);
+  assert.match(CSS, /\.cpre > \.ccode \{ opacity:\.75;/, 'shown without hover');
+});
+
+test('a finished step shows its time only when it took 1 s or more', () => {
+  assert.match(SRC, /it\.end && it\.at && new Date\(it\.end\) - new Date\(it\.at\) >= 1000 \? '<span class="ttook">'/);
+});
+
+test('a new item closes the step that opened as the newest one, unless the owner opened it', () => {
+  const closeOldSteps = new Function(cut('function closeOldSteps(', 'function chatItemHtml(') + '; return closeOldSteps;')();
+  const step = (i) => ({ dataset: { i: String(i) }, open: true, auto: true, removeAttribute() { this.auto = false; } });
+  const old = step(4), mine = step(5), newest = step(7);
+  const box = { querySelectorAll: (sel) => (assert.equal(sel, 'details.ctool[data-auto][open]'), [old, mine, newest]) };
+  closeOldSteps(box, { tail: 7, open: new Set([5]) });
+  assert.deepEqual([old.open, old.auto], [false, false], 'the older auto step closes');
+  assert.equal(mine.open, true, 'a step the owner opened stays open');
+  assert.equal(newest.open, true, 'the newest step stays open');
 });

@@ -62,3 +62,31 @@ export function lineRuns(tickets, now) {
     inLineMs: run.running === 0 && live >= total && at !== null ? Math.max(0, now - at) : null,
   }));
 }
+
+/**
+ * Gives the key of the dashboard chat that started a test run, or null. It walks up from the run's `pid` through
+ * `parents` (a Map pid → parent pid) and stops at the first pid of `chatPids` (a Map claude pid → chat key), at pid 1,
+ * at an unknown pid, or after 64 steps.
+ * Example: run 900 → zsh 800 → claude 700, with `chatPids` 700 → 'acme-web/chat-20261213-120000' → that key.
+ */
+export function chatOf(pid, parents, chatPids) {
+  let p = Number(pid);
+  for (let i = 0; i < 64 && p && p > 1; i++) {
+    if (chatPids.has(p)) return chatPids.get(p);
+    p = parents.get(p);
+  }
+  return null;
+}
+
+/**
+ * Reads `ps -A -o pid=,ppid=` output `out` into a Map pid → parent pid. Lines that are not two numbers are skipped.
+ * Example: "  700     1\n  800   700\n" → Map { 700 → 1, 800 → 700 }.
+ */
+export function parentsOf(out) {
+  const m = new Map();
+  for (const line of String(out || '').split('\n')) {
+    const [a, b] = line.trim().split(/\s+/).map(Number);
+    if (Number.isInteger(a) && Number.isInteger(b) && a > 0) m.set(a, b);
+  }
+  return m;
+}

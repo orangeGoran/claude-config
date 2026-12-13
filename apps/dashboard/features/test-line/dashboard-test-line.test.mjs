@@ -64,7 +64,12 @@ const fakeBtn = (title, classes = []) => {
  */
 const drawer = (answer, projScope, o = {}) => {
   const state = o.state || STATE;
-  const body = { innerHTML: '', buttons: [], querySelectorAll() {
+  const body = { innerHTML: '', buttons: [], links: [], querySelectorAll(sel) {
+    if (sel === '[data-open]') {
+      body.links = [...body.innerHTML.matchAll(/<span class="plink"[^>]* data-open="([^"]*)"/g)]
+        .map((m) => { const a = { dataset: { open: m[1] } }; a.addEventListener = (e, fn) => { a[e] = fn; }; return a; });
+      return body.links;
+    }
     body.buttons = [...body.innerHTML.matchAll(/<button class="tl-runnow" data-project="([^"]*)" data-branch="([^"]*)">/g)]
       .map((m) => { const b = { dataset: { project: m[1], branch: m[2] } }; b.addEventListener = (e, fn) => { b[e] = fn; }; return b; });
     return body.buttons;
@@ -81,7 +86,7 @@ const drawer = (answer, projScope, o = {}) => {
     if (url === '/api/suite/run') { posts.push(JSON.parse(init.body)); return reply(o.run ?? { ok: true, started: true }); }
     throw new Error('unknown url ' + url);
   };
-  const ctx = { projScope, state };
+  const ctx = { projScope, state, ...(o.ctx || {}) };
   const { renderTestLine, paintSuiteMark, pollSuite, pollPill } = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state',
     'closeLog', 'setBack', 'ctx', DRAWER_CODE)(
     (id) => els[id], fetchFake,
@@ -141,6 +146,58 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
     /\{ id: 'test-line', label: 'Test line', run: \(\) => byId\('testLineBtn'\)\.click\(\) \}/);
   assert.ok(readFileSync(new URL('../../page/js/main.js', import.meta.url), 'utf8')
     .includes("if (!FEATURE_PAGES['test-line']) document.getElementById('testLineBtn').hidden = true;"));
+});
+
+test('the Test line drawer: a run of a known plan links to it and opens its view; an unknown worktree stays text', async () => {
+  const run = (o) => ({ place: 1, project: 'acme-web', slug: null, folder: null, suite: 'full', pid: 100, parts: 1, running: 1,
+    waiting: 0, cores: 2, need: null, inLineMs: null, ...o });
+  const line = { cores: 14, budget: 10, defaultBudget: 10, saved: null, used: 2, oldSlots: 0, waitingRuns: 0, tickets: [{ number: 1 }],
+    runs: [run({ slug: '20261212-000000-demo' }), run({ place: 2, slug: 'sprint-x', pid: 200 }), run({ place: 3, pid: 300 })] };
+  const calls = [];
+  const known = new Set(['acme-web/20261212-000000-demo']);
+  const ctx = { find: (k) => (known.has(k) ? { key: k } : undefined), renderList: () => calls.push('list'), renderDetail: (f) => calls.push('detail ' + f) };
+  const d = drawer(line, '', { ctx });
+  await d.render();
+  const h = d.body.innerHTML;
+  assert.match(h, /acme-web <span class="plink" role="button" tabindex="0" data-open="acme-web\/20261212-000000-demo"[^>]*>20261212-000000-demo<\/span>/);
+  assert.match(h, /acme-web <span class="dim">sprint-x<\/span>/, 'a worktree with no plan row stays plain text');
+  assert.equal(d.body.links.length, 1);
+  d.body.links[0].click();
+  assert.equal(d.ctx.selected, 'acme-web/20261212-000000-demo');
+  assert.equal(d.ctx.tabPreviewNext, true);
+  assert.deepEqual(calls, ['list', 'detail true']);
+  // Enter opens it too; a plan that left the list does nothing
+  let prevented = false;
+  d.body.links[0].keydown({ key: 'Enter', preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(calls.length, 4);
+  known.clear();
+  d.body.links[0].click();
+  assert.equal(calls.length, 4);
+});
+
+test('the Test line drawer: a worktree row and the chat that started the run are links; a plan chat gets no second link', async () => {
+  const run = (o) => ({ place: 1, project: 'acme-web', slug: null, folder: null, suite: 'full', pid: 100, parts: 1, running: 1,
+    waiting: 0, cores: 2, need: null, inLineMs: null, chat: null, ...o });
+  const long = 'I need a window manager like the one in the editor, with tabs that split <b>left</b> and right';
+  const line = { cores: 14, budget: 10, defaultBudget: 10, saved: null, used: 2, oldSlots: 0, waitingRuns: 0, tickets: [{ number: 1 }],
+    runs: [run({ slug: 'sprint-x', chat: 'acme-web/chat-1' }), run({ place: 2, pid: 200, chat: 'acme-web/chat-2' }),
+      run({ place: 3, pid: 300, slug: '20261212-000000-demo', chat: 'acme-web/20261212-000000-demo' }),
+      run({ place: 4, pid: 400, chat: 'acme-web/chat-gone' })] };
+  const rows = { 'acme-web/wt.sprint-x': { key: 'acme-web/wt.sprint-x' }, 'acme-web/chat-1': { title: long },
+    'acme-web/chat-2': { title: 'Short chat' }, 'acme-web/20261212-000000-demo': { title: 'Demo plan' } };
+  const d = drawer(line, '', { ctx: { find: (k) => rows[k], renderList() {}, renderDetail() {} } });
+  await d.render();
+  const h = d.body.innerHTML;
+  assert.match(h, /acme-web <span class="plink"[^>]* data-open="acme-web\/wt\.sprint-x" title="open the worktree">sprint-x<\/span>/, 'the worktree row');
+  assert.match(h, /<div class="tl-chat"><span class="plink"[^>]* data-open="acme-web\/chat-1" title="open the chat: I need[^"]*&lt;b&gt;left/);
+  assert.match(h, /data-open="acme-web\/chat-1"[^>]*><svg[\s\S]*?<\/svg>I need a window manager like the one in the editor, with ta…<\/span>/, 'cut at 60');
+  assert.match(h, /data-open="acme-web\/chat-2"[^>]*><svg[\s\S]*?<\/svg>Short chat<\/span>/, 'a chat of a run in the main checkout');
+  assert.equal((h.match(/data-open="acme-web\/20261212-000000-demo"/g) || []).length, 1, 'a plan chat: only the plan link');
+  assert.doesNotMatch(h, /chat-gone/, 'a chat that is not a row of the page');
+  assert.ok(!h.includes('<b>left'), 'the title is escaped');
+  assert.deepEqual(d.body.links.map((a) => a.dataset.open),
+    ['acme-web/wt.sprint-x', 'acme-web/chat-1', 'acme-web/chat-2', 'acme-web/20261212-000000-demo']);
 });
 
 test('the Test line drawer: the Branch suites section on every path, ▶ Run now, a refused run, and the picker filter', async () => {

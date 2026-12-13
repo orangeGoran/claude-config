@@ -5,7 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sideStartHidden, sideStep, sidePressed, sideClick, sideState, initActivityBar, toggleSideBar, showSideBar, showChats } from '../page/js/shell/activity-bar.js';
+import { sideStartHidden, sideStep, sidePressed, sideClick, sideState, initActivityBar, toggleSideBar, showSideBar, showChats, revealSide, actTitles, viewKey, revealKey } from '../page/js/shell/activity-bar.js';
+import { initKeys as initPageKeys, VIEW_KEYS } from '../page/js/shell/keys.js';
 import { routerState, initRouter } from '../page/js/shell/router.js';
 import { CSS_FILES, pageCss } from '../page/styles.mjs';
 import { icon } from '../page/js/icons.js';
@@ -359,4 +360,119 @@ test('the divider drag measures from the list edge; the tour shows the list', ()
   assert.match(steps, /^const TOUR = \[\n  \{ el: \(\) => byId\('actbar'\), title: 'The icon bar',/);
   assert.match(steps, /ctx\.nativeMenu \? document\.querySelector\('\.mainhd \.hdl'\) : byId\('hdmenuBtn'\)/);
   assert.doesNotMatch(steps, /'home'/);
+});
+
+test('revealSide: shows the asked side view, saves it, leaves the Board and never hides the side bar', () => {
+  const p = fakePage({ saved: '1' });
+  p.boardOn = true;
+  revealSide('chats');
+  assert.equal(sideState.view, 'chats');
+  assert.equal(p.store.get('dash-side-view'), 'chats');
+  assert.equal(p.classes.has('sidehide'), false);
+  assert.equal(p.store.has('dash-side-hide'), false, 'the shown side bar is saved');
+  assert.equal(p.leaves, 1, 'the Board closes');
+  revealSide('chats');
+  assert.equal(p.classes.has('sidehide'), false, 'a second call does not hide the side bar');
+  revealSide('plans');
+  assert.equal(sideState.view, 'plans');
+});
+
+// the global keys over the fake page of fakePage(): every other element of byId() is a closed dummy
+function keysOn(page, over = {}) {
+  const dummy = { open: false, classList: { contains: () => false } };
+  const keydowns = [], calls = [];
+  document.addEventListener = (t, f) => { if (t === 'keydown') keydowns.push(f); };
+  document.querySelectorAll = () => [];
+  document.documentElement = { classList: { add() {} } };
+  globalThis.window = {};
+  const items = { 'acme/x': { key: 'acme/x', project: 'acme' }, 'solo/q1': { key: 'solo/q1', project: 'solo', kind: 'chat' } };
+  const ctx = { byId: (id) => page.els[id] || dummy, chatDraft: {}, chatImgs: {}, PAGE_BOOT: 'demo', chatGroups: () => [], chatsModel: () => ({ conductors: [], chats: [] }),
+    openChatRow() {}, openSession() {}, chatAnswered: {}, projScope: '', state: [], plans: [], pcs: [], selected: null,
+    find: (k) => items[k], revealInSide: (k) => calls.push(['revealInSide', k]), renderList: () => calls.push(['renderList']),
+    scrollToSelected: () => calls.push(['scroll']), revealChatRow: (k) => calls.push(['chatRow', k]),
+    tabs: { switchSession() {}, nextSession() {}, closeSession() {}, reopenSession() {}, IS_MAC: true },
+    palette: { getTabSw: () => null, tabSwStep() {}, tabSwEnd() {}, paletteOpen: () => false, openSearch() {}, closeSearch() {} }, ...over };
+  initPageKeys(ctx);
+  let prevented = 0;
+  const press = (e) => keydowns.forEach((f) => f({ ctrlKey: false, shiftKey: false, metaKey: false, altKey: false, key: '', code: '',
+    target: { closest: () => null }, preventDefault() { prevented++; }, stopPropagation() {}, ...e }));
+  return { ctx, calls, press, prevented: () => prevented };
+}
+
+test('⇧⌘E shows the open plan in the plan list, the open project chat in Chats, and with nothing open only the side bar', () => {
+  const p = fakePage({ saved: '1', view: 'chats' });
+  const k = keysOn(p, { selected: 'acme/x' });
+  k.press({ metaKey: true, shiftKey: true, code: 'KeyE', key: 'E' });
+  assert.equal(sideState.view, 'plans');
+  assert.equal(p.classes.has('sidehide'), false);
+  assert.deepEqual(k.calls, [['revealInSide', 'acme/x'], ['renderList'], ['scroll']], 'the folds open, then the list draws, then it scrolls');
+  k.ctx.selected = 'solo/q1';
+  k.calls.length = 0;
+  k.press({ metaKey: true, shiftKey: true, code: 'KeyE' });
+  assert.equal(sideState.view, 'chats');
+  assert.deepEqual(k.calls, [['chatRow', 'solo/q1']]);
+  k.ctx.selected = null;
+  k.calls.length = 0;
+  toggleSideBar();
+  k.press({ metaKey: true, shiftKey: true, code: 'KeyE' });
+  assert.equal(p.classes.has('sidehide'), false, 'nothing open: the side bar shows');
+  assert.equal(sideState.view, 'chats', 'in the view it had');
+  assert.deepEqual(k.calls, []);
+  k.press({ ctrlKey: true, shiftKey: true, code: 'KeyE' });
+  k.press({ metaKey: true, code: 'KeyE' });
+  assert.equal(k.prevented(), 3, 'Ctrl+Shift+E (on macOS) and ⌘E are not the key');
+  assert.equal(typeof window.dashboard.revealOpen, 'function');
+});
+
+test('⌥⌘1 … ⌥⌘4 show Plans, Chats, Ship and Stats; Alt+Shift+1 … 4 on other systems', () => {
+  assert.deepEqual(VIEW_KEYS, ['plans', 'chats', 'ship', 'stats']);
+  const p = fakePage({ saved: '1' });
+  const urls = [];
+  globalThis.location = { search: '' };
+  globalThis.history = { pushState: (a, b, url) => urls.push(url) };
+  const noop = () => {};
+  initRouter({ byId: (id) => p.els[id], loadInsights: noop, closeLog: noop, applyView: noop, renderEmptyDetail: noop, readUrl: noop,
+    revealInSide: noop, drawScopeBtn: noop, renderList: noop, renderDetail: noop, renderBoard: noop, scrollToSelected: noop });
+  const k = keysOn(p);
+  k.press({ metaKey: true, altKey: true, code: 'Digit2', key: '™' });
+  assert.equal(sideState.view, 'chats');
+  assert.equal(p.classes.has('sidehide'), false);
+  k.press({ metaKey: true, altKey: true, code: 'Digit2' });
+  assert.equal(p.classes.has('sidehide'), false, 'a second press never hides the side bar');
+  k.press({ metaKey: true, altKey: true, code: 'Digit1' });
+  assert.equal(sideState.view, 'plans');
+  k.press({ metaKey: true, altKey: true, shiftKey: true, code: 'Digit2' });
+  assert.equal(sideState.view, 'plans', '⌥⇧⌘2 is not the key');
+  k.press({ metaKey: true, altKey: true, code: 'Digit4' });
+  assert.equal(routerState.pageNow, 'insights');
+  k.press({ metaKey: true, altKey: true, code: 'Digit4' });
+  assert.deepEqual(urls, ['/insights'], 'a second press on Stats changes nothing');
+  k.press({ metaKey: true, altKey: true, code: 'Digit3' });
+  assert.equal(routerState.pageNow, 'dashboard');
+  assert.deepEqual(urls, ['/insights', '/dashboard']);
+  k.press({ altKey: true, shiftKey: true, code: 'Digit4' });
+  assert.equal(routerState.pageNow, 'dashboard', 'Alt+Shift+4 is the key only on other systems');
+  k.press({ metaKey: true, altKey: true, code: 'Digit5' });
+  assert.equal(k.prevented(), 6, 'only 1 … 4');
+  assert.equal(typeof window.dashboard.showView, 'function');
+});
+
+test('the icon bar hover texts name the keys of the system: ⌘ on macOS, Ctrl and Alt+Shift elsewhere', () => {
+  assert.deepEqual(actTitles(true), {
+    actPlans: 'Plans (⌥⌘1) · ⌘B: show or hide the side bar · ⇧⌘E: show the open plan or chat',
+    pageDash: 'Ship: the plans (⌥⌘3)',
+    pageIns: 'Stats: the run log (⌥⌘4)',
+  });
+  assert.deepEqual(actTitles(false), {
+    actPlans: 'Plans (Alt+Shift+1) · Ctrl+B: show or hide the side bar · Ctrl+Shift+E: show the open plan or chat',
+    pageDash: 'Ship: the plans (Alt+Shift+3)',
+    pageIns: 'Stats: the run log (Alt+Shift+4)',
+  });
+  assert.equal(viewKey(2, true), '⌥⌘2');
+  assert.equal(revealKey(false), 'Ctrl+Shift+E');
+  // initActivityBar writes the texts of this system on the buttons
+  const p = fakePage();
+  for (const [id, text] of Object.entries(actTitles())) assert.equal(p.els[id].title, text, id);
+  // page.html holds the macOS texts until the script runs
+  for (const [id, text] of Object.entries(actTitles(true))) assert.ok(PAGE.includes('id="' + id + '"') && PAGE.includes('title="' + text + '"'), id);
 });

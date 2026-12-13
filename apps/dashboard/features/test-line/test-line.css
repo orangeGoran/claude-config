@@ -5,6 +5,7 @@
   .tl-table td { padding:5px 6px; border-top:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; }
   .tl-table tr.tl-run td:first-child { color:var(--ok); font-weight:600; }
   .tl-hidden { padding:6px 12px; }
+  .tl-table .tl-chat { margin-top:2px; }
   /* Branch suites: the last result of each base and sprint branch, below the line; a red branch marks the ⋯ and 🧪 buttons */
   .tl-suite { padding:10px 0 4px; border-top:1px solid var(--line); margin-top:8px; overflow-x:auto; }
   .tl-suite > div { padding:0 12px 6px; overflow-wrap:anywhere; }

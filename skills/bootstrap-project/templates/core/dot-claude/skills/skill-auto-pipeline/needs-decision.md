@@ -13,6 +13,14 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
 2. **The questions that are left:**
 @@END@@
 
-When `/skill-2-implement` reports open questions: finish the phases that do not depend on them (verify the steps that were done), then set status `NEEDS DECISION — <n> questions`. Add a `## Questions` section with each question exactly as `/skill-2-implement` wrote it (ASD-STE100: the facts, one example step by step with real values, Option A (recommended) and Option B, why A). Do not document or ship. End the session. The owner answers, edits the plan, and resumes.
+When `/skill-2-implement` reports open questions: finish the phases that do not depend on them (verify the steps that were done), then set status `NEEDS DECISION — <n> questions`.
+@@IF MOD_DECISION_SHEET@@
+@@IF HAS_TICKETS@@
+   - **Questions for the PO.** When the plan's `- **Tickets**:` line names a ticket, a left question of the kind `open decision` whose options differ only in what users see or can do (product behavior), with no option that changes access, data, a contract, a deploy step or a configuration key, goes under `## Questions for the PO` in the report, not under `## Questions`. One line per question: `- **Q<n>:** <what> | Why: <why> | A (recommended): <a> | B: <b>` (no `|` inside a part, shorter than 2000 characters). `Q<n>` counts from 1 in a report; a later stop of the same run goes on after the highest number in the section, and the answered bullets stay, so a number is never used twice. A question that would need a number above 99 goes under `## Questions` for the owner.
+   - **Questions for the owner.** Every other left question goes under `## Questions`: `ticket against plan` (an answer line in the plan does not end it), `no rule`, and each kind that is not a product choice. At each stop, write `## Questions` new, with only the owner questions of this stop, and only when there is one.
+   - The `<n>` of the status counts the new questions of both sections. The conductor posts the PO questions with `dash ask-po`; after the PO answers, it writes the answers into the plan and resumes the run with `dash resume`.
+@@END@@
+@@END@@
+When owner questions are left, add a `## Questions` section with each owner question exactly as `/skill-2-implement` wrote it (ASD-STE100: the facts, one example step by step with real values, Option A (recommended) and Option B, why A). Do not document or ship. End the session. The owner answers, edits the plan, and resumes.
 
 A defect of another repo (`defects.md`, `## Defects in other repos`) is never a question of this section.

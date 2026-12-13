@@ -113,7 +113,7 @@ const watchProject = async (proj, projects, cache) => {
         const have = new Set(its.filter((q) => q.via === 'sub-issue').map((q) => q.id));
         const slugs = new Set(t.slugs || []);
         const lost = (Array.isArray(savedSubIds[t.key]) ? savedSubIds[t.key] : [])
-          .filter((id) => typeof id === 'string' && (slugs.has(id.replace(/-q\d{1,3}$/, '')) || slugs.has(id.replace(/-blocking-q\d{1,3}$/, ''))) && !have.has(id));
+          .filter((id) => typeof id === 'string' && (slugs.has(id.replace(/-q\d{1,3}$/, '')) || slugs.has(id.replace(/-(?:blocking|run)-q\d{1,3}$/, ''))) && !have.has(id));
         const savedStates = saved.questions?.states?.[t.key] || {};
         const held = { ...(c.held || {}) };
         if (lost.length) held[proj.name] = lost.map((id) => ({ id, state: typeof savedStates[id] === 'string' ? savedStates[id] : 'open' }));

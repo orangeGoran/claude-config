@@ -7,8 +7,8 @@ import { focusChat } from '../../../features/chat/panel.js';
 import { boardCol } from '../ship/board.js';
 import { starting } from '../ship/plan-rows.js';
 import { openSettings, settingsDirty } from '../../../features/settings/panel.js';
-import { openUrl } from './router.js';
-import { toggleSideBar, showChats } from './activity-bar.js';
+import { openUrl, routerState, showDashboard, showInsights } from './router.js';
+import { toggleSideBar, showChats, revealSide, sideState } from './activity-bar.js';
 import { askList, nextAsk, askState, keySheetHtml } from './key-sheet.js';
 
 export let nativeMenu = false;
@@ -30,6 +30,36 @@ export function goNextAsk() {
   askState.last = item.key;
   if (item.kind === 'plan') c.openSession(item.key);
   else c.openChatRow(item);
+}
+
+/** The views of ⌥⌘1 … ⌥⌘4 (Alt+Shift+1 … 4 on other systems), in the order of the icon bar. */
+export const VIEW_KEYS = ['plans', 'chats', 'ship', 'stats'];
+
+/**
+ * Shows one view of the icon bar and never hides it: 'plans' or 'chats' in the side bar, 'ship' (the Dashboard page) or
+ * 'stats' (the Insights page). ⌘B still hides the side bar.
+ */
+export function showView(view) {
+  if (view === 'plans' || view === 'chats') return revealSide(view);
+  if (view === 'ship' && routerState.pageNow !== 'dashboard') return showDashboard();
+  if (view === 'stats' && routerState.pageNow !== 'insights') return showInsights();
+}
+
+/**
+ * Shows the open plan or project chat in the side bar (⇧⌘E, Ctrl+Shift+E on other systems), as VS Code's
+ * "Reveal in Explorer": a project chat shows its row in the Chats view; a plan or worktree shows its row in the plan list
+ * (its folds open, a search that hides it is cleared) and scrolls it into view. With nothing open, it only shows the side bar.
+ */
+export function revealOpen() {
+  const c = keyCtx;
+  if (!c) return;
+  const p = c.selected ? c.find(c.selected) : null;
+  if (p && p.kind === 'chat') { revealSide('chats'); return c.revealChatRow(p.key); }
+  if (!p) return revealSide(sideState.view);
+  revealSide('plans');
+  c.revealInSide(p.key);
+  c.renderList();
+  c.scrollToSelected();
 }
 
 /** Opens the ? sheet (#keysdlg) with every key of the page; Esc or its ✕ closes it, and the focus goes back where it was. */
@@ -76,7 +106,8 @@ document.addEventListener('keydown', (e) => {
 
 /**
  * Registers global keys and the Mac app hooks. ctx: byId, chatDraft, chatImgs, PAGE_BOOT, chatGroups, chatsModel, openChatRow,
- * openSession, chatAnswered, tabs, palette, and the getters projScope, state, plans and pcs.
+ * openSession, chatAnswered, find, revealInSide, renderList, scrollToSelected, revealChatRow, tabs, palette, and the getters
+ * selected, projScope, state, plans and pcs.
  */
 export function initKeys(ctx) {
 keyCtx = ctx;
@@ -107,6 +138,13 @@ document.addEventListener('keydown', (e) => {
   if (open) return;
   // ⌘B (Ctrl+B elsewhere): the plan list. In Shipyard only the menu takes it (View → Side Bar), else it would hide and show again
   if (!nativeMenu && (IS_MAC ? e.metaKey : e.ctrlKey) && e.code === 'KeyB' && !e.altKey && !e.shiftKey) { e.preventDefault(); return toggleSideBar(); }
+  // ⇧⌘E (Ctrl+Shift+E elsewhere): the open plan or chat in the side bar
+  const cmd = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+  if (cmd && e.shiftKey && !e.altKey && e.code === 'KeyE') { e.preventDefault(); return revealOpen(); }
+  // ⌥⌘1 … ⌥⌘4 (Alt+Shift+1 … 4 elsewhere: Ctrl+Alt is AltGr on many keyboards): Plans, Chats, Ship, Stats
+  const viewMod = IS_MAC ? e.metaKey && e.altKey && !e.ctrlKey && !e.shiftKey : e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey;
+  const viewDigit = /^Digit([1-4])$/.exec(e.code);
+  if (viewMod && viewDigit) { e.preventDefault(); return showView(VIEW_KEYS[+viewDigit[1] - 1]); }
   const ctrlOnly = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey;
   const digit = /^Digit([1-9])$/.exec(e.code);
   if (ctrlOnly && digit) { e.preventDefault(); return switchSession(+digit[1]); }
@@ -177,5 +215,5 @@ window.dashboard = { switchSession: tabHook(switchSession), nextSession: tabHook
   focusChat: tabHook(focusChat), toggleBoard: tabHook(toggleBoard), toggleSideBar: tabHook(toggleSideBar), openSettings: tabHook(() => openSettings()),
   toggleScout: menuHook('scoutBtn'), toggleChecklist: menuHook('checkBtn'), toggleFleet: menuHook('fleetBtn'), toggleTestLine: menuHook('testLineBtn'), toggleNote: menuHook('noteBtn'), openQaReports: tabHook(openQaReports),
   addProject: menuHook('guidebtn'), toggleAlerts: menuHook('alertBtn'), toggleTheme: menuHook('themeBtn'), useNativeMenu,
-  nextAsk: tabHook(goNextAsk), showChats: tabHook(showChats), newSession: newHook, appStatus, openUrl };
+  nextAsk: tabHook(goNextAsk), showChats: tabHook(showChats), revealOpen: tabHook(revealOpen), showView: tabHook(showView), newSession: newHook, appStatus, openUrl };
 }
