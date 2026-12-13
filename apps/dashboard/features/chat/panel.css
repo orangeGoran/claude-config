@@ -96,6 +96,10 @@
   .ctool pre, .cnote pre, .cwait pre { white-space:pre-wrap; overflow-wrap:anywhere; }
   /* code in an answer keeps its lines (diagrams, tables) and scrolls sideways, as in VS Code */
   .amsg.agent pre { white-space:pre; overflow-x:auto; }
+  /* a [you] step of the owner: a checkbox that sends "N done"; a done step is dimmed and struck through */
+  .amsg.agent li.ostep label { cursor:pointer; }
+  .amsg.agent li.ostep input { margin:0 4px 0 0; vertical-align:-2px; cursor:pointer; accent-color:var(--ok); }
+  .amsg.agent li.ostep.done label { color:var(--dim); text-decoration:line-through; }
   /* Copy: on each code block, and for the whole answer; shown on hover or keyboard focus */
   .amsg.agent, .cpre { position:relative; }
   .ccopy { position:absolute; top:6px; right:6px; padding:2px 8px; font-size:calc(11.5px * var(--fs)); opacity:0; z-index:1; }

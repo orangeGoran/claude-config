@@ -1,5 +1,6 @@
 import { icon, setIconText } from '../../page/js/icons.js';
-import { chatItemHtml, chatTime } from './stream.js';
+import { chatItemHtml, chatTime, chatSendMsg } from './stream.js';
+import { ownerStepsKey, saveOwnerStep } from './owner-steps.js';
 import { bindEarlier, paintEarlier } from './earlier.js';
 let ctx;
 let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs;
@@ -209,6 +210,14 @@ function chatBind(p, root = byId('chat')) {
       return;
     }
     if (j) { e.preventDefault(); return chatJump(find(c.key) || c.p, j.dataset.jump); }
+    // a [you] step box: the tick is saved, and the agent gets "N done" (or "N not done" when the owner takes the tick back)
+    const box = e.target.closest && e.target.closest('input.ostepbox');
+    if (box) {
+      const row = box.closest('.amsg.agent[data-i]');
+      if (!row || c.view) return;
+      box.closest('li').classList.toggle('done', box.checked);
+      return chatSendMsg(c, saveOwnerStep(ownerStepsKey(c.key, c.session, row.dataset.i), +box.dataset.ostep, box.checked));
+    }
     // Show more under a long message of the owner, and "N more lines" in a tool output; a repaint keeps both open
     const f = e.target.closest && e.target.closest('.cfoldbtn');
     if (f) {
