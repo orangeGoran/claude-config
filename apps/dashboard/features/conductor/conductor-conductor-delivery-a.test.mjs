@@ -1,5 +1,5 @@
 import { test, beforeEach } from 'node:test';
-import { assert, readFileSync, mkdirSync, writeFileSync, existsSync, rmSync, realpathSync, watch, path, at, merged, DASH_RULE, sleep, WAIT_MS, freePort, home, port, envFor, startServer, stop, until, tick, ticks, settle, CHILD_MS, quiet, newHome, call, groupDir, readJson, world, two, server as sharedServer } from './conductor-helpers.mjs';
+import { assert, readFileSync, mkdirSync, writeFileSync, renameSync, existsSync, rmSync, realpathSync, watch, path, at, merged, DASH_RULE, sleep, WAIT_MS, freePort, home, port, envFor, startServer, stop, until, tick, ticks, settle, CHILD_MS, quiet, newHome, call, groupDir, readJson, world, two, server as sharedServer } from './conductor-helpers.mjs';
 
 let server;
 beforeEach(() => { server = sharedServer; });
@@ -388,9 +388,14 @@ test('e2e: the delivery fields of a body are not read: an owner message stays an
   await w.on(true);
   await w.send('warm');
   await w.idle();
-  // a paused conductor (as after 3 failures): the owner message resets it, whatever the body says
+  // a paused conductor (as after 3 failures): the owner message resets it, whatever the body says.
+  // The chat ends first: an open chat saves this file after its turn (the context answer comes after the result),
+  // and a save that read the file before (or during) the test's write would drop the pause.
+  await w.end();
   const a = w.ask();
-  writeFileSync(path.join(groupDir(w.g), 'ask', 'conductor.json'), JSON.stringify({ ...a, paused: true, fails: 3, gen: 1 }));
+  const file = path.join(groupDir(w.g), 'ask', 'conductor.json');
+  writeFileSync(file + '.tmp', JSON.stringify({ ...a, paused: true, fails: 3, gen: 1 }));
+  renameSync(file + '.tmp', file);
   const r = await w.send('x', { carry: 'batch', fromConductor: true, gen: 1 });
   assert.equal(r.body.ok, true);
   assert.equal(w.ask().paused, false);

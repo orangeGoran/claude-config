@@ -163,8 +163,6 @@ test('gateNow: the load check uses the test core budget of the pool (budget.json
 const GATE_ENV = ['DASH_LOAD_FILE', 'DASH_GATE_SLOW_MS'];
 const GATE_KEYS = ['budget', 'cores', 'load', 'memFree', 'open', 'reason', 'running'];
 const tick = () => new Promise((r) => setImmediate(r));
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
 /**
  * Runs `fn({ ctx, l, get, held, logs })` with the queue on, one project `demo`, a calm load file and the env values of
  * `env` (each restored after). `listPlans` gives [] at once, unless `held.on` is true: then it waits until `held.release()`
@@ -291,17 +289,22 @@ test('gateNow: DASH_GATE_SLOW_MS=0 logs the slow-check line, machine time before
   });
 });
 
-test('gateNow: the slow-check line names only the 3 slowest projects, slowest first', async () => {
+test('gateNow: the slow-check line names only the 3 slowest projects, slowest first', async (t) => {
+  // a made-up clock: each listPlans() moves it by the time of its project, so a busy machine cannot change the order
+  // (real sleeps of 120 and 200 ms measured 223 and 205 ms under load)
+  let clock = 0;
+  t.mock.method(performance, 'now', () => clock);
   await withGate({ DASH_GATE_SLOW_MS: '0' }, async ({ ctx, get, logs }) => {
     const wait = { fast: 0, mid: 40, slow: 120, slower: 200 };
     ctx.allProjects = () => Object.keys(wait).map((name) => projIn(ctx, { name }));
-    ctx.listPlans = (p) => sleep(wait[p.name]).then(() => []);
+    ctx.listPlans = async (p) => { clock += wait[p.name]; return []; };
     const r = await get(true);
     assert.equal(r.code, 200);
     const lines = logs.filter((x) => x.startsWith('launch gate: slow check'));
     assert.equal(lines.length, 1, logs.join('\n'));
     const names = [...lines[0].matchAll(/(\w+) plans \d+ ms/g)].map((m) => m[1]);
     assert.deepEqual(names, ['slower', 'slow', 'mid'], lines[0]);
+    assert.match(lines[0], /slowest: slower plans 200 ms live 0 ms, slow plans 120 ms live 0 ms, mid plans 40 ms live 0 ms\)$/);
   });
 });
 

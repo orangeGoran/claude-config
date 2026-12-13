@@ -308,12 +308,18 @@ const call = async (p, pathname, { method = 'GET', body, headers = {} } = {}) =>
 };
 const groupDir = (g, h = home) => path.join(h, '.claude', 'pipeline-dashboard', 'groups', g);
 // The server writes its JSON files in place (writeFileSync), so a read can catch a file that is half written:
-// a file that exists but does not parse is read again, and only a file that stays bad gives null.
+// a file that exists but does not parse is read again, and only a file that stays bad for READ_JSON_MS gives null.
+// The wait is by the clock, not by a count of reads: on a busy machine the server can stop between the truncate
+// and the write for longer than many fast reads take.
+const READ_JSON_MS = 2000;
 const readJson = (f) => {
-  for (let i = 0; i < 200; i++) {
+  const deadline = Date.now() + READ_JSON_MS;
+  for (;;) {
     try { return JSON.parse(readFileSync(f, 'utf8')); } catch { if (!existsSync(f)) return null; }
+    if (Date.now() >= deadline) return null;
+    // a short sleep that keeps readJson synchronous (w.ask() is read inside plain assertions)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
   }
-  return null;
 };
 const lineCount = (f) => (existsSync(f) ? readFileSync(f, 'utf8').split('\n').filter((l) => l.trim()).length : 0);
 // the relays of the chats of a group (or of every chat) of a server: their socket paths, from the chat meta files
