@@ -11,10 +11,14 @@
 // together hold at most the core budget.
 //
 // - The line: each run puts one ticket per part in the line (one hold of the line lock, in part
-//   order). The line order is the ticket number order. A ticket starts only when it is the first
-//   waiting ticket and its cores fit: min(need, budget) ≤ budget − the cores in use, or nothing is
-//   in use. A part runs only when its own ticket started; it gives the ticket back after its
-//   command and every process of its process group ended.
+//   order). The line order is the ticket number order. The first waiting ticket starts when its
+//   cores fit: min(need, budget) ≤ budget − the cores in use, or nothing is in use. When it does
+//   not fit, it is the blocker: the check writes the time "blocked" into its ticket once, and
+//   while the blocker waits less than the backfill time (CHECK_SLOT_BACKFILL_MS, default 2
+//   minutes; 0 = never), the later waiting tickets that fit start in the free cores, in number
+//   order. After that time no later ticket starts before it, so the running ones end and the
+//   blocker gets its cores. A part runs only when its own ticket started; it gives the ticket
+//   back after its command and every process of its process group ended.
 // - The budget: CHECK_SLOT_BUDGET (test hook), else <pool>/budget.json ({"cores": <n>}, read at
 //   each check), else max(1, floor(cores ÷ 2), cores − 4); never more than the core count.
 //   Running tickets keep their cores when the budget drops; only new starts use the new budget.
@@ -52,12 +56,14 @@
 //
 // Environment: CHECK_SLOT_DIR (pool folder, default ~/.cache/claude-check-slots), and the test
 // hooks CHECK_SLOT_CORES (the core count), CHECK_SLOT_BUDGET (the budget), CHECK_SLOT_HEARTBEAT_MS
-// (default 5000), CHECK_SLOT_STALE_MS (default 30000), CHECK_SLOT_POOL_ERROR_MS (default 60000).
+// (default 5000), CHECK_SLOT_STALE_MS (default 30000), CHECK_SLOT_POOL_ERROR_MS (default 60000),
+// CHECK_SLOT_BACKFILL_MS (default 120000; 0 = a strict line).
 // The child gets CHECK_SLOT_HELD=1 and CHECK_SLOT_WORKERS=<workers>.
 //
 // Pool files: ticket-<number, 12 digits>.lock (JSON {"pid", "start", "need", "part", "parts",
-// "state": "wait" | "run", "cores", "suite", "root", "at"}; "start" is the owner start time, the
-// text of ps -o lstart=; "cores" only with "run"; "suite" is full, e2e or one, "root" the git root
+// "state": "wait" | "run", "cores", "suite", "root", "at", "blocked"}; "start" is the owner start time, the
+// text of ps -o lstart=; "cores" only with "run"; "blocked" the time in ms when a waiting ticket
+// first did not fit as the first waiting ticket (written once, through a temp file and a rename); "suite" is full, e2e or one, "root" the git root
 // of the run, "at" the join time in ms (the line view reads them); made complete through a temp file and a hard link, rewritten to "run"
 // through a temp file and a rename, touched every 5 s by its owner), ticket-<number>.groups (one
 // process group id per line), line.seq (the last number given), budget.json, reclaim.lock/ (the
@@ -101,6 +107,15 @@ const LOCK_WAIT_MS = 10 * 1000;
 
 /** The age (ms) after which a ticket of a gone owner is stale, when CHECK_SLOT_STALE_MS is not set. */
 export const DEFAULT_STALE_MS = 30000;
+
+/** The time (ms) that later tickets may start past a blocked first ticket, when CHECK_SLOT_BACKFILL_MS is not set. */
+export const DEFAULT_BACKFILL_MS = 2 * 60 * 1000;
+
+/** Returns the backfill time: CHECK_SLOT_BACKFILL_MS when it is a whole number of at least 0 (0 = no backfill), else the default. */
+export function backfillMsOf(env) {
+  const v = String(env?.CHECK_SLOT_BACKFILL_MS ?? '');
+  return /^\d+$/.test(v) ? Number(v) : DEFAULT_BACKFILL_MS;
+}
 
 /** Returns the pool folder: CHECK_SLOT_DIR of env, else ~/.cache/claude-check-slots. */
 export function poolDirOf(env) {
@@ -639,12 +654,15 @@ export function enqueue(dir, parts, { afterSeq, holds = () => true } = {}) {
  * It frees the stale files (reclaimLocked), deletes the waiting tickets whose owner is gone
  * (PID not alive, or another start time), then rewrites each first waiting ticket to state
  * "run" with cores = min(need, budget) while those cores fit in budget − the cores in use, or
- * nothing is in use. It stops at the first ticket that does not fit. Returns { used }.
+ * nothing is in use. The first ticket that does not fit is the blocker: it gets the field
+ * "blocked" (now) once; while now − blocked < backfillMs, the later tickets that fit start too;
+ * else the check stops at the blocker. backfillMs 0 always stops there. Returns { used }.
+ * now and backfillMs are test hooks (default Date.now() and CHECK_SLOT_BACKFILL_MS).
  * The start times of the waiting owners come from one `ps` call for the whole check (starts,
  * a test hook in place of startsOf), so the line lock is not held for one ps call per owner.
  * This process needs no ps call: its own start time is known.
  */
-export function startHead(dir, staleMs, budget, { holds = () => true, starts = startsOf } = {}) {
+export function startHead(dir, staleMs, budget, { holds = () => true, starts = startsOf, now = Date.now(), backfillMs = backfillMsOf(process.env) } = {}) {
   reclaimLocked(dir, staleMs, { holds });
   const waiting = [];
   for (const f of ticketFiles(dir)) {
@@ -668,6 +686,9 @@ export function startHead(dir, staleMs, budget, { holds = () => true, starts = s
     return now != null && now !== info.start;
   };
   let used = coresInUse(dir, staleMs, budget);
+  // the blocker: the first waiting ticket that does not fit; later tickets start in the free cores
+  // only while it waits less than backfillMs, so the blocker gets its cores after that time
+  let blocker = false;
   for (const { f, file, s } of waiting) {
     if (ownerGone(s.info)) {
       if (!holds()) return { used };
@@ -677,7 +698,21 @@ export function startHead(dir, staleMs, budget, { holds = () => true, starts = s
     }
     const need = Number.isInteger(s.data.need) && s.data.need > 0 ? s.data.need : 1;
     const cores = Math.min(need, budget);
-    if (used > 0 && cores > budget - used) break;
+    if (used > 0 && cores > budget - used) {
+      if (blocker) continue;
+      blocker = true;
+      if (!(backfillMs > 0)) break;
+      let since = s.data.blocked;
+      if (!Number.isFinite(since)) {
+        if (!holds()) return { used };
+        since = now;
+        const tmpB = path.join(dir, `.tmp-${process.pid}-b${ticketNumber(f)}`);
+        writeFileSync(tmpB, JSON.stringify({ ...s.data, blocked: since }) + '\n');
+        renameSync(tmpB, file);
+      }
+      if (now - since >= backfillMs) break;
+      continue;
+    }
     if (!holds()) return { used };
     const tmp = path.join(dir, `.tmp-${process.pid}-r${ticketNumber(f)}`);
     writeFileSync(tmp, JSON.stringify({ ...s.data, state: 'run', cores }) + '\n');

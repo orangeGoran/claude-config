@@ -21,7 +21,7 @@ import process from 'node:process';
 import {
   parseArgs, fillMarks, shownCommand, commandProblem, shardCount, isStale, reclaim, breakReclaimLock,
   restoreIfFresh, suiteCommand, sameProcess, startOf, startsOf, splitArgs, budgetOf, needOf, enqueue, giveBack,
-  startHead, coresInUse, tryLineLock, withLineLock, lineTickets, liveOldSlots,
+  startHead, coresInUse, tryLineLock, withLineLock, lineTickets, liveOldSlots, backfillMsOf, DEFAULT_BACKFILL_MS,
 } from './check-slot.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-slot.mjs');
@@ -353,32 +353,77 @@ test('startsOf and startHead: one ps call for all waiting owners, the same text 
   }
 });
 
-test('startHead and coresInUse: the line starts in number order while the cores fit, and stops at the first that does not', () => {
+test('startHead and coresInUse: a strict line (backfill 0) starts in number order while the cores fit, and stops at the first that does not', () => {
   const r = repo();
   try {
     holdTicket(r, { number: 1, state: 'wait', need: 2 });
     holdTicket(r, { number: 2, state: 'wait', need: 3 });
     holdTicket(r, { number: 3, state: 'wait', need: 1 });
-    assert.deepEqual(startHead(r.pool, 30000, 4), { used: 2 });
+    assert.deepEqual(startHead(r.pool, 30000, 4, { backfillMs: 0 }), { used: 2 });
     assert.equal(readTicket(r, 1).state, 'run');
     assert.equal(readTicket(r, 2).state, 'wait', '3 cores do not fit in 4 - 2');
     assert.equal(readTicket(r, 3).state, 'wait', 'no ticket jumps the line');
+    assert.equal(readTicket(r, 2).blocked, undefined, 'a strict line writes no blocked time');
     assert.equal(coresInUse(r.pool, 30000, 4), 2);
     hold(r, 1);
     assert.equal(coresInUse(r.pool, 30000, 4), 4, 'a live old slot file counts as half the budget');
     rmSync(path.join(r.pool, 'slot-1.lock'));
     rmSync(ticketPath(r, 1));
-    startHead(r.pool, 30000, 4);
+    startHead(r.pool, 30000, 4, { backfillMs: 0 });
     assert.equal(readTicket(r, 2).state, 'run');
     assert.equal(readTicket(r, 3).state, 'run');
     rmSync(ticketPath(r, 2));
     rmSync(ticketPath(r, 3));
     holdTicket(r, { number: 4, state: 'wait', need: 6 });
-    startHead(r.pool, 30000, 4);
+    startHead(r.pool, 30000, 4, { backfillMs: 0 });
     assert.equal(readTicket(r, 4).state, 'run', 'the first ticket starts when nothing is in use');
     assert.equal(readTicket(r, 4).cores, 4, 'with at most the budget');
     assert.deepEqual(tmpFiles(r.pool), []);
   } finally { cleanup(r); }
+});
+
+test('startHead backfill: while the blocker waits less than the backfill time, later tickets that fit start; after it, none', () => {
+  const r = repo();
+  try {
+    // 1 core in use, a full suite (need 10) first in line, then small runs: the case of a busy machine
+    holdTicket(r, { number: 1, state: 'run', need: 1 });
+    holdTicket(r, { number: 2, state: 'wait', need: 10 });
+    holdTicket(r, { number: 3, state: 'wait', need: 2 });
+    holdTicket(r, { number: 4, state: 'wait', need: 8 });
+    holdTicket(r, { number: 5, state: 'wait', need: 1 });
+    const t0 = 1_000_000;
+    assert.deepEqual(startHead(r.pool, 30000, 10, { now: t0, backfillMs: 120000 }), { used: 4 });
+    assert.equal(readTicket(r, 2).state, 'wait', 'the blocker needs 10 of 9 free cores');
+    assert.equal(readTicket(r, 2).blocked, t0, 'the blocker gets its blocked time');
+    assert.equal(readTicket(r, 3).state, 'run', 'a later ticket that fits starts in the free cores');
+    assert.equal(readTicket(r, 3).cores, 2);
+    assert.equal(readTicket(r, 4).state, 'wait', '8 cores do not fit in the 7 left: it waits, and is no second blocker');
+    assert.equal(readTicket(r, 4).blocked, undefined, 'only the first ticket that does not fit gets a blocked time');
+    assert.equal(readTicket(r, 5).state, 'run', 'a ticket after a skipped one still starts when it fits');
+    // a later check keeps the first blocked time
+    holdTicket(r, { number: 6, state: 'wait', need: 1 });
+    startHead(r.pool, 30000, 10, { now: t0 + 60000, backfillMs: 120000 });
+    assert.equal(readTicket(r, 2).blocked, t0, 'the blocked time is written once');
+    assert.equal(readTicket(r, 6).state, 'run', 'still inside the backfill time');
+    // past the backfill time: nothing starts past the blocker, also when it fits
+    holdTicket(r, { number: 7, state: 'wait', need: 1 });
+    startHead(r.pool, 30000, 10, { now: t0 + 120000, backfillMs: 120000 });
+    assert.equal(readTicket(r, 7).state, 'wait', 'no ticket jumps the blocker after the backfill time');
+    // the running tickets end: the blocker starts with its cores
+    for (const n of [1, 3, 5, 6]) rmSync(ticketPath(r, n));
+    startHead(r.pool, 30000, 10, { now: t0 + 130000, backfillMs: 120000 });
+    assert.equal(readTicket(r, 2).state, 'run', 'the blocker starts when nothing is in use');
+    assert.equal(readTicket(r, 2).cores, 10);
+    assert.deepEqual(tmpFiles(r.pool), []);
+  } finally { cleanup(r); }
+});
+
+test('backfillMsOf: a whole number of at least 0 is kept (0 = a strict line), anything else gives the default', () => {
+  assert.equal(backfillMsOf({}), DEFAULT_BACKFILL_MS);
+  assert.equal(DEFAULT_BACKFILL_MS, 120000);
+  assert.equal(backfillMsOf({ CHECK_SLOT_BACKFILL_MS: '0' }), 0);
+  assert.equal(backfillMsOf({ CHECK_SLOT_BACKFILL_MS: '5000' }), 5000);
+  for (const bad of ['', '-1', '1.5', 'abc']) assert.equal(backfillMsOf({ CHECK_SLOT_BACKFILL_MS: bad }), DEFAULT_BACKFILL_MS, bad);
 });
 
 test('lineTickets: the live tickets in number order with their fields; bad, stale and gone files are skipped', () => {

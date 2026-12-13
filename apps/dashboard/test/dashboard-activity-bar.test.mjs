@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sideStartHidden, sideStep, sidePressed, sideClick, sideState, initActivityBar, toggleSideBar, showSideBar } from '../page/js/shell/activity-bar.js';
+import { sideStartHidden, sideStep, sidePressed, sideClick, sideState, initActivityBar, toggleSideBar, showSideBar, showChats } from '../page/js/shell/activity-bar.js';
 import { routerState, initRouter } from '../page/js/shell/router.js';
 import { CSS_FILES, pageCss } from '../page/styles.mjs';
 
@@ -98,6 +98,34 @@ test('💬 shows the Chats view, saves it and draws the list; a second 💬 hide
   // a saved Chats view comes back after a reload
   assert.equal(fakePage({ view: 'chats' }).classes.has('sidechats'), true);
   assert.equal(fakePage({ view: 'odd' }).classes.has('sidechats'), false, 'a bad saved value gives the plans');
+});
+
+test('showChats (View → Chats, D7): shows the Chats view from the plans, a hidden side bar or the Board, and never hides it', () => {
+  const p = fakePage();
+  showChats();
+  assert.equal(sideState.view, 'chats', 'from the plan list it switches to the chats');
+  assert.equal(p.classes.has('sidechats'), true);
+  assert.equal(p.classes.has('sidehide'), false);
+  assert.equal(p.store.get('dash-side-view'), 'chats');
+  // a second press keeps the Chats view on screen (a second 💬 click would hide the side bar)
+  showChats();
+  assert.equal(p.classes.has('sidehide'), false, 'a second showChats does not hide the side bar');
+  assert.equal(sideState.hidden, false);
+  assert.equal(p.store.has('dash-side-hide'), false);
+  assert.equal(sideState.view, 'chats');
+  // a hidden side bar shows again with the chats
+  toggleSideBar();
+  assert.equal(p.classes.has('sidehide'), true);
+  showChats();
+  assert.equal(p.classes.has('sidehide'), false, 'a hidden side bar shows again');
+  assert.equal(p.store.has('dash-side-hide'), false);
+  assert.equal(sideState.view, 'chats');
+  // the Board hides the side bar: showChats leaves the Board and shows the chats
+  p.boardOn = true;
+  showChats();
+  assert.equal(p.leaves, 1, 'the Board closes');
+  assert.equal(p.boardOn, false);
+  assert.equal(p.attrs['chatsBtn.aria-pressed'], 'true');
 });
 
 test('a narrow window: a chat row tap hides the side bar again', () => {
