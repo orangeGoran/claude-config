@@ -122,12 +122,18 @@ export function usageRoutes(ctx) {
     })().catch(() => {}).finally(() => { usageApiRun = null; });
     return usageApiRun;
   };
-  // hold / codexHold: the quota holds of the launch feature (null when the feature is missing)
-  const usageState = () => ({
-    claude: usageClaude(), codex: usageCodex(),
-    hold: launchNow()?.quotaHoldNow?.() ?? null,
-    codexHold: launchNow()?.codexHoldNow?.() ?? null,
-  });
+  // hold / codexHold: the quota holds of the launch feature (null when the feature is missing);
+  // the Codex hold gets this Codex reading, so one answer reads the Codex session files once.
+  // quotaPct: the saved limit (%) of the launch feature, so the header pills turn red at it (null when the feature is missing)
+  const usageState = () => {
+    const codex = usageCodex();
+    return {
+      claude: usageClaude(), codex,
+      hold: launchNow()?.quotaHoldNow?.() ?? null,
+      codexHold: launchNow()?.codexHoldNow?.(codex) ?? null,
+      quotaPct: launchNow()?.loadQuotaPct?.() ?? null,
+    };
+  };
 
   const routes = [
     { method: '*', path: '/api/usage', handler: async ({ res }) => { await usageClaudeRefresh(); return json(res, 200, usageState()); } },

@@ -193,6 +193,40 @@ test('gateNow: a weekly reading at the limit closes the gate with the quota reas
   }
 });
 
+test('codexHoldNow(reading): a given Codex reading is used, with no second read of the session files', () => {
+  const now = Date.now();
+  let reads = 0;
+  const ctx = fakeCtx({
+    usageNow: () => ({ usageClaudeRefresh: async () => {}, usageClaude: () => ({ windows: [], apiAt: null }),
+      usageCodex: () => { reads++; return { windows: [] }; } }),
+    enginesNow: () => ({ load: () => ({ implement: 'codex', test: 'claude', 'code-review': 'claude', 'test-review': 'claude' }) }),
+  });
+  try {
+    const l = launchRoutes(ctx);
+    const reading = { windows: [{ name: 'seven_day', pct: 93, resetsAt: now + 3600000, at: now }] };
+    assert.equal(l.codexHoldNow(reading).pct, 93);
+    assert.equal(reads, 0, 'the given reading, not a new read');
+    assert.equal(l.codexHoldNow(), null, 'with no reading it reads the files (here: no window)');
+    assert.equal(reads, 1);
+  } finally { ctx.done(); }
+});
+
+test('quotaWatch: one watcher step reads the Codex session files once, and saves the held Codex window', async () => {
+  const now = Date.now();
+  let reads = 0;
+  const ctx = fakeCtx({
+    usageNow: () => ({ usageClaudeRefresh: async () => {}, usageClaude: () => ({ windows: [], apiAt: null }),
+      usageCodex: () => { reads++; return { windows: [{ name: 'seven_day', pct: 93, resetsAt: now + 3600000, at: now }] }; } }),
+    enginesNow: () => ({ load: () => ({ implement: 'codex', test: 'claude', 'code-review': 'claude', 'test-review': 'claude' }) }),
+  });
+  try {
+    const l = launchRoutes(ctx);
+    await l.quotaWatch([]);
+    assert.equal(reads, 1, 'the step gives its reading to codexHoldNow');
+    assert.equal(JSON.parse(readFileSync(path.join(ctx.dir, 'quota-guard.json'), 'utf8')).codex, 'seven_day');
+  } finally { ctx.done(); }
+});
+
 test('gateNow: the load check uses the test core budget of the pool (budget.json), else its default', async () => {
   const pool = mkdtempSync(path.join(os.tmpdir(), 'routes-launch-pool-'));
   const ctx = fakeCtx({ ENV: { CHECK_SLOT_DIR: pool }, GAP_MS: 0 });

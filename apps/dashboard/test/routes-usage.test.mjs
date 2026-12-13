@@ -62,7 +62,7 @@ test('usage reads Codex limits from a session file', () => {
 
 test('missing usage files give empty data and the route returns it', async () => {
   const ctx = fakeCtx(), usage = usageRoutes(ctx);
-  const expected = { claude: { windows: [], apiAt: null }, codex: { windows: [] }, hold: null, codexHold: null };
+  const expected = { claude: { windows: [], apiAt: null }, codex: { windows: [] }, hold: null, codexHold: null, quotaPct: null };
   assert.deepEqual(usage.usageState(), expected);
   await usage.usageClaudeRefresh();
   await usage.routes[0].handler({ res: 'response' });
@@ -78,6 +78,25 @@ test('usageState gives the holds of the launch feature, or null when the feature
   const none = usageRoutes({ ...fakeCtx(), launchNow: () => undefined }).usageState();
   assert.equal(none.hold, null);
   assert.equal(none.codexHold, null);
+  assert.equal(none.quotaPct, null);
+});
+
+test('usageState gives the saved limit of the launch feature as quotaPct', () => {
+  const ctx = { ...fakeCtx(), launchNow: () => ({ quotaHoldNow: () => null, codexHoldNow: () => null, loadQuotaPct: () => 80 }) };
+  assert.equal(usageRoutes(ctx).usageState().quotaPct, 80);
+});
+
+test('usageState gives its Codex reading to codexHoldNow, so one answer reads the Codex session files once', () => {
+  const seen = [];
+  const ctx = { ...fakeCtx(), launchNow: () => ({ quotaHoldNow: () => null, codexHoldNow: (reading) => { seen.push(reading); return null; } }) };
+  const dir = path.join(ctx.HOME, '.codex', 'sessions', '2026', '01', '02');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'session.jsonl'), JSON.stringify({ payload: { rate_limits: {
+    limit_id: 'codex', primary: { window_minutes: 10080, used_percent: 93, resets_at: 0 } } } }) + '\n');
+  const s = usageRoutes(ctx).usageState();
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0], s.codex, 'the same object as the answer, not a second read');
+  assert.deepEqual(seen[0].windows.map(({ name, pct }) => ({ name, pct })), [{ name: 'seven_day', pct: 93 }]);
 });
 
 // A local fake of the usage API: each test sets the answer it gives.

@@ -325,6 +325,15 @@ test('the header usage: a Claude hold chip before the pills, a Codex hold chip a
   assert.match(h, /<span class="warn" title="Codex &quot;weekly&quot; quota" aria-label="Codex &quot;weekly&quot; quota">⏸ Codex steps on Claude<\/span>$/);
   const none = await paint({ claude: w, codex: w, hold: null, codexHold: null });
   assert.doesNotMatch(none, /⏸/);
+  // the pills turn red at the saved limit (quotaPct), else at 90 %
+  const at = (pct, quotaPct) => paint({ claude: { windows: [{ name: 'seven_day', pct }] }, codex: null, hold: null, codexHold: null, quotaPct });
+  assert.match(await at(82, 80), /^<span class="bad"/, '82 % with the limit at 80 % is red');
+  assert.match(await at(92, 95), /^<span class="warn"/, '92 % with the limit at 95 % is not red yet');
+  assert.match(await at(90, undefined), /^<span class="bad"/, 'no quotaPct: red at 90 %');
+  assert.match(await at(89, undefined), /^<span class="warn"/);
+  // the Codex pill uses the same saved limit
+  const codexAt = await paint({ claude: null, codex: { windows: [{ name: 'seven_day', pct: 82 }] }, hold: null, codexHold: null, quotaPct: 80 });
+  assert.match(codexAt, /<span class="bad" title="Codex/, 'Codex 82 % with the limit at 80 % is red');
 });
 
 test('the module rules: the narrow row rule, the shared leave, and no save on a narrow window', () => {

@@ -22,7 +22,8 @@ export const QUOTA_PROJ = { name: '(quota)' };
  * Gives `{ QUOTA_FILE, loadQuotaPct, quotaHoldNow, codexHoldNow, quotaWatch }`:
  * - `loadQuotaPct()`: the limit, an integer 50–100 from `gateFile`, else DEFAULT_QUOTA_PCT.
  * - `quotaHoldNow()`: the Claude hold of the gate now (`quotaHold()`), or null.
- * - `codexHoldNow()`: the Codex hold now (`codexHold()`), or null; a read that throws gives null.
+ * - `codexHoldNow(reading?)`: the Codex hold now (`codexHold()`), or null; a read that throws gives null. `reading` is a
+ *   `usageCodex()` result that the caller read already (so the session files are read once), else it reads them.
  * - `quotaWatch(projects)`: one watcher step. It saves the held windows in quota-guard.json, sends one `quota-hold`
  *   or `quota-open` event to the first project of each group, and one notification for a `quota-hold`.
  *   It runs only in the server that holds the watcher lock (the writes call `ctx.fence()`).
@@ -43,9 +44,9 @@ export function quotaGuard(ctx, gateFile) {
     }
   };
   const codexUsed = () => Object.values(ctx.enginesNow().load()).includes('codex');
-  const codexHoldNow = () => {
+  const codexHoldNow = (reading) => {
     try {
-      return codexHold({ win: codexNearWindow(ctx.usageNow().usageCodex(), Date.now(), loadQuotaPct()), codexUsed: codexUsed() });
+      return codexHold({ win: codexNearWindow(reading || ctx.usageNow().usageCodex(), Date.now(), loadQuotaPct()), codexUsed: codexUsed() });
     } catch (e) {
       console.log('quota: codex usage not read: ' + redact(e.message || e));
       return null;
@@ -104,8 +105,8 @@ export function quotaGuard(ctx, gateFile) {
     }
 
     // ---- Codex: the steps move to Claude, the launch goes on ----
-    let used, cw;
-    try { used = codexUsed(); cw = ctx.usageNow().usageCodex().windows || []; } catch (e) {
+    let used, reading, cw;
+    try { used = codexUsed(); reading = ctx.usageNow().usageCodex(); cw = reading.windows || []; } catch (e) {
       console.log('quota: codex usage not read: ' + redact(e.message || e));
       return;
     }
@@ -115,7 +116,7 @@ export function quotaGuard(ctx, gateFile) {
       if (savedC) { ctx.fence(); file.codex = null; ctx.writeJsonFile(QUOTA_FILE, { ...file }); }
       return;
     }
-    const ch = codexHoldNow();
+    const ch = codexHoldNow(reading);
     let nextC;
     if (ch) nextC = fresh(ch.at) ? ch.window : savedC;
     else if (savedC) {
