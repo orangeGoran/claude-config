@@ -13,8 +13,10 @@ export const QUESTION_KINDS = ['blocking', 'check-after-push', 'for-information'
 const MARKER_RE = new RegExp('<!--\\s*po-q\\s+id=([A-Za-z0-9._-]{1,160})\\s+plan=([A-Za-z0-9._-]{1,160})\\s+kind=('
   + QUESTION_KINDS.join('|') + ')\\s*-->');
 const ANY_MARKER_RE = /<!--\s*(?:po-q|skill-6-finish)\b/;
-const ANSWER_LINE_RE = /^\s*(?:[-*]\s+)?(\d{1,3}[A-Za-z](?:\s*[,;]\s*\d{1,3}[A-Za-z])*)(?=$|[\s.,;:)\-])/;
-const ID_LINE_RE = /^\s*(?:[-*]\s+)?([A-Za-z0-9._-]+-q\d{1,3})\s*[:=]?\s*([A-Za-z])(?=$|[\s.,;:)\-])/;
+// a line can start with one bold label of up to 60 characters before its tokens: `**PO, 13 Dec 2026.** 1A. …`
+const LABEL = '(?:\\*\\*[^*\\n]{1,60}\\*\\*\\s+)?';
+const ANSWER_LINE_RE = new RegExp('^\\s*(?:[-*]\\s+)?' + LABEL + '(\\d{1,3}[A-Za-z](?:\\s*[,;]\\s*\\d{1,3}[A-Za-z])*)(?=$|[\\s.,;:)\\-])');
+const ID_LINE_RE = new RegExp('^\\s*(?:[-*]\\s+)?' + LABEL + '([A-Za-z0-9._-]+-q\\d{1,3})\\s*[:=]?\\s*([A-Za-z])(?=$|[\\s.,;:)\\-])');
 /** The GitHub login rule: 1 to 39 letters, digits and single hyphens, no hyphen at the start or the end. */
 export const GITHUB_LOGIN_RE = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
 /** The maximum number of trusted logins of one group. */
