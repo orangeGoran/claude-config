@@ -2,6 +2,7 @@ import { icon } from '../../page/js/icons.js';
 import { paintEarlier } from './earlier.js';
 import { ownerStepsHtml, ownerStepsKey, loadOwnerSteps } from './owner-steps.js';
 import { commitOfferHtml, commitOfferKey, commitOfferSent } from './commit-offer.js';
+import { spinnerVerb, VERB_MS } from './spinner-verbs.js';
 let ctx;
 let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel;
 export function initChatStream(operations) {
@@ -11,6 +12,8 @@ export function initChatStream(operations) {
     const txt = runningFor(el.dataset.since);
     if (txt && el.textContent !== txt) el.textContent = txt;
   }), 20000);
+  // the verb of the working line changes by itself, also while no new event paints the chat
+  setInterval(() => document.querySelectorAll('.cwork .cverb').forEach((el) => { el.textContent = spinnerVerb() + '…'; }), VERB_MS);
 }
 /** Loads messages of the chat `c`: 'init' the last page, 'old' the page before the first one shown, 'new' what changed at the end. */
 async function chatLoad(c, how) {
@@ -368,7 +371,7 @@ function paintLive(c) {
     (st.landing || []).filter((l) => l.id > (c.landed || 0)).map((l) => '<div class="amsg agent mdc live tl">' + tdot() + md(l.text) + '</div>').join('') +
     (st.partial ? '<div class="amsg agent mdc live tl">' + tdot() + mdLive(st.partial) + '</div>' : '') +
     sentHtml(c.sent.slice(cut)) +
-    (st.busy && !(st.waits || []).length ? '<div class="aend cwork tl">' + tdot('run') + 'working…</div>'
+    (st.busy && !(st.waits || []).length ? '<div class="aend cwork tl">' + tdot('run') + '<span class="cverb">' + spinnerVerb() + '…</span></div>'
       // the turn ended, but a background agent or shell still runs: its end starts the next turn by itself
       : !st.busy && st.bg ? '<div class="aend cwork tl">' + tdot('run') + 'waiting for ' + (st.bg === 1 ? 'a background task' : st.bg + ' background tasks') + '…</div>' : '') +
     (st.error ? '<div class="aend bad tl">' + tdot('err') + esc(st.error) + '</div>' : '') +
