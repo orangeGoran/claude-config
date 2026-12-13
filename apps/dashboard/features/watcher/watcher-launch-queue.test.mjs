@@ -345,8 +345,9 @@ test('launch queue: Remove from line, and the bad requests of /api/unqueue', asy
 test('launch queue: off when the watcher is off — /api/launch-gate says so, /api/unqueue answers 409', async () => {
   const h = path.join(tmp, 'home-qoff');
   mkdirSync(path.join(h, '.claude'), { recursive: true });
-  const root = makeRepo('q-off', { plans: queuePlans('now') });
-  register([{ name: 'q-off', root }], h);
+  // its own repo folder: the DASH_QUEUE_MS=0 test above left its start in the args.log of the q-off folder
+  const root = makeRepo('q-watch-off', { plans: queuePlans('now') });
+  register([{ name: 'q-watch-off', root }], h);
   const [p, q] = [await freePort(), await freePort()];
   const s = await startServer(envFor(h, p, q, { DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
   extraServers.push(s);
@@ -355,12 +356,13 @@ test('launch queue: off when the watcher is off — /api/launch-gate says so, /a
     assert.equal(g.on, false);
     assert.equal(g.gate, null);
     const r = await fetch(`http://127.0.0.1:${p}/api/unqueue`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project: 'q-off', slug: 'now' }) });
+      body: JSON.stringify({ project: 'q-watch-off', slug: 'now' }) });
     assert.equal(r.status, 409);
     assert.deepEqual(await r.json(), { error: 'the launch queue is off' });
     // the queue is off: ▶ Launch starts at once, as before
-    assert.deepEqual(await launchIn('q-off', ['now'], 'pr', p), { ok: true });
+    assert.deepEqual(await launchIn('q-watch-off', ['now'], 'pr', p), { ok: true });
     await until(() => argsOf(root).length === 1, 'the start');
+    assert.deepEqual(argsOf(root), ['--to-pr now.md']);
     assert.equal(existsSync(queueDir(h)), false, 'no line written');
   } finally { await stop(s); }
 });

@@ -13,6 +13,8 @@
   #mergedcard .mchead h3 { flex:1; }
   #mergedcard .mcmin { background:none; border:0; color:var(--dim); font-size:20px; line-height:1; cursor:pointer; padding:0 4px; }
   #mergedcard .mcmin:hover { color:var(--fg); }
+  /* a narrow window: the card sits at the right edge, over the chat (there is no room left of it) */
+  @media (max-width:600px) { #mergedcard { right:16px; } }
   @keyframes toastIn { from { opacity:0; transform:translateY(8px); } }
   #tourblock { position:fixed; inset:0; z-index:30; }
   #tourhole { position:fixed; z-index:31; border-radius:10px; pointer-events:none;

@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  The dashboard gets two new keys. Control+Shift+A opens the next chat that asks you: the conductors first, then the lead chats of the sprints, the project chats and the other lead chats, then the plans whose chat asks; each press opens the next one, and the list follows the project pick. The ? key (outside a text box) opens a sheet with every key of the page. The 💬 Chats tooltip names Control+Shift+A, and the ⌘K palette has the action "Next ask" for the browsers that keep the key. Shipyard's View menu gets Chats (⇧⌘C) and Next Ask (⇧⌘A). After the merge, run npm run restart, then npm run build-app.
+internal: |
+  New page/js/shell/key-sheet.js (pure: KEYS, askList, nextAsk, askState, keySheetHtml) and key-sheet.css (in CSS_FILES). keys.js gets goNextAsk(), openKeySheet(), the Control+Shift+A and ? lines, #keysdlg in keysOwned() and the hooks nextAsk and showChats; it reads chatsModel and openChatRow from its context (FEATURE_PAGES in main.js). features/chat/chats-side.js exports openChatRow(item), which the row click calls. activity-bar.js exports showChats() (shows only, never hides). The palette gets the nextask action. main.swift gets View → Chats and View → Next Ask. docs/plans-dashboard.md lists the new keys; a test checks that KEYS and the doc key table name the same keys. New test: test/dashboard-keys.test.mjs; build.test.mjs and chats-side.test.mjs follow.
+customer:
+  en: Press Control+Shift+A to open the next chat that asks you, and press ? to see all keyboard shortcuts. In the Mac app, the View menu has Chats and Next Ask.

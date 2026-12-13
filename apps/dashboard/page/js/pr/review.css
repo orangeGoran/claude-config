@@ -72,12 +72,12 @@
   .rbar { position:sticky; top:0; z-index:3; display:grid; grid-template-columns:auto minmax(0,1fr) max-content;
           align-items:center; gap:10px; padding:5px 14px; background:var(--panel); border-bottom:1px solid var(--line); flex-shrink:0; }
   .rbar { min-height:calc(40px * var(--fs)); }
-  @media (max-width:600px) { .rbar { grid-template-columns:minmax(0,auto) minmax(0,1fr) max-content; } }
   #hdtabs .prtabs.off button { opacity:.55; cursor:default; }
   .rbar .rleft { display:flex; align-items:center; gap:4px; min-width:0; }
   .rbar .rright { display:flex; align-items:center; justify-content:flex-end; gap:2px; }
   .rbar .rname { font-weight:600; font-size:calc(13px * var(--fs)); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .rbar #rback { color:var(--accent); flex-shrink:0; white-space:nowrap; }
+  /* --stfg: the accent colour a step lighter (dark theme), so the small text keeps 4.5:1 on the panel */
+  .rbar #rback { color:var(--stfg); flex-shrink:0; white-space:nowrap; }
   .rbar .ppill { flex-shrink:0; margin:0 2px 0 4px; }
   #hdtabs .prtabs { margin:0; border:0; gap:2px; padding:2px; border-radius:8px; background:var(--input); }
   #hdtabs .prtabs button { padding:3px 12px; border:0; border-radius:6px; white-space:nowrap; }
@@ -102,6 +102,26 @@
   .prtabsrow .btns { margin:0; }
   #prview.pvfiles { flex:1; min-height:0; display:flex; }
   #prview.pvfiles .prfiles { flex:1; height:auto; min-height:0; border:0; border-radius:0; }
+  /* 600 px or less (a phone, a narrow Shipyard window): the review bar puts its actions on a second row, the file list
+     sits above the diff (a width dragged by hand does not apply), and the diff header wraps. After the base rules, so it wins. */
+  @media (max-width:600px) {
+    .rbar { grid-template-columns:minmax(0,auto) minmax(0,1fr); column-gap:6px; padding:5px 8px; }
+    /* one second row: the viewed count gives way (…) before a button moves to a third row */
+    .rbar .rright { grid-column:1 / -1; justify-content:flex-start; flex-wrap:nowrap; min-width:0; }
+    .rbar .seen { min-width:0; overflow:hidden; text-overflow:ellipsis; margin-right:auto; }
+    .rbar .btns { flex-wrap:nowrap; flex-shrink:0; }
+    .rbar #rback, .rbar #ract .ghbtn, .rbar #ract .rfbtn { padding:4px 6px; }
+    .rbar #ract button.merge, .rbar #ract button.primary { padding:4px 8px; margin-left:2px; }
+    .rbar #ract .chip { margin-right:2px; }
+    .rbar .ppill { flex-shrink:1; min-width:0; max-width:30vw; overflow:hidden; text-overflow:ellipsis; }
+    .prfiles { flex-direction:column; }
+    .ptree { width:auto !important; min-width:0; max-width:none; max-height:35%; border-right:0; border-bottom:1px solid var(--line); }
+    .tsplit { display:none; }
+    .pdiff { min-height:0; }
+    .pdhead { flex-wrap:wrap; row-gap:4px; }
+    .pdpath { flex-basis:100%; }
+    .pdhead [data-split] { display:none; }
+  }
   /* not pushed yet: what the worktree has that the PR on GitHub does not */
   #prview.pvfiles { flex-direction:column; }
   .lstrip { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:6px 12px; border-bottom:1px solid var(--line);

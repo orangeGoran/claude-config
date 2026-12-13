@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket,
-  sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, sprintReport,
+  sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, sprintReport, sprintBrief,
   KINDS, sprintBranchName, sprintBaseProblem,
   mergeDue, mergeNoted, mergeEvents, planBaseValues,
 } from './sprints.mjs';
@@ -52,6 +52,28 @@ test('mergeEvents: one event per distinct problem (D5)', () => {
 test('planBaseValues: the Base header values, without backticks', () => {
   assert.deepEqual(planBaseValues('# P\n\n- **Base**: `sprint/demo`\n\n## Goal\n- **Base**: main\n'), ['sprint/demo']);
   assert.deepEqual(planBaseValues('# P\n\n## Goal\n'), []);
+});
+
+test('sprintBrief: counts the tickets and lists the projects of the tickets and of their plans', () => {
+  const s = {
+    name: 's7-checkout', status: 'active', priority: 1, deadline: 1797616800000, deadlineText: '2026-12-18 18:00',
+    tickets: [
+      { ref: '#41', projects: [], plans: [], done: true },
+      { ref: '#42', projects: ['acme-web', 'acme-api'], plans: [], done: false },
+      { ref: '#43', projects: [], plans: [{ project: 'acme-api', slug: 'p43' }], done: false },
+      { ref: '#44', projects: [], plans: [], done: false },
+    ],
+  };
+  const b = sprintBrief(s);
+  assert.deepEqual(b, { name: 's7-checkout', status: 'active', priority: 1, deadline: 1797616800000, deadlineText: '2026-12-18 18:00',
+    ticketsDone: 1, ticketsTotal: 4, projects: ['acme-api', 'acme-web'] });
+  assert.equal('tickets' in b, false);
+  // a plan project alone is listed too
+  assert.deepEqual(sprintBrief({ ...s, tickets: [s.tickets[2]] }).projects, ['acme-api']);
+  const empty = sprintBrief({ name: 'x', status: 'proposed', priority: 2, deadline: null, deadlineText: null, tickets: [] });
+  assert.equal(empty.ticketsDone, 0);
+  assert.equal(empty.ticketsTotal, 0);
+  assert.deepEqual(empty.projects, []);
 });
 
 test('sprints.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {

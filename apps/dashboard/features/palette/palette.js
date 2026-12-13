@@ -153,6 +153,8 @@ const openHasPr = () => { const p = find(ctx.selected); return !!(p && p.pr); };
 const PALETTE_ACTIONS = [
   { id: 'new', label: 'New session: ask or plan', keys: IS_MAC ? '⌃N' : 'Alt+N', run: () => openNewSession() },
   { id: 'chats', label: 'Chats: show all', run: () => openSearch('chat') },
+  // the fallback where the browser keeps Control+Shift+A (Chrome on Windows and Linux)
+  { id: 'nextask', label: 'Next ask: the next chat that asks you', keys: IS_MAC ? '⌃⇧A' : '', run: () => ctx.goNextAsk() },
   { id: 'board', label: 'Board', run: () => byId('boardBtn').click() },
   { id: 'scout', label: 'Scout', run: () => byId('scoutBtn').click() },
   { id: 'checklist', label: 'Checklist', run: () => byId('checkBtn').click() },
@@ -271,7 +273,7 @@ export function paletteDraw(keep) {
   inp.setAttribute('aria-controls', 'pall');
   if (!paletteRows.length) {
     L.innerHTML = '<div class="pali none" role="option" aria-disabled="true">' +
-      (onlyChats && !ctx.pcs.length ? 'No chats yet. Press ' + (IS_MAC ? '⌃N' : 'Alt+N') + ' to ask about a project.' : 'No matches') + '</div>';
+      (onlyChats && !ctx.pcs.length ? 'No chats yet. Press ＋ New in 💬 Chats, or ' + (IS_MAC ? '⌃N' : 'Alt+N') + '.' : 'No matches') + '</div>';
     inp.removeAttribute('aria-activedescendant');
     return;
   }

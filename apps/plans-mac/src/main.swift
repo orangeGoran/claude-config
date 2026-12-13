@@ -621,6 +621,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
   @objc func settings(_ sender: Any?) { call("openSettings()") }
   @objc func board(_ sender: Any?) { call("toggleBoard()") }
   @objc func sideBar(_ sender: Any?) { call("toggleSideBar()") }
+  @objc func chats(_ sender: Any?) { call("showChats()") }
+  @objc func nextAsk(_ sender: Any?) { call("nextAsk()") }
   @objc func scout(_ sender: Any?) { call("toggleScout()") }
   @objc func checklist(_ sender: Any?) { call("toggleChecklist()") }
   @objc func fleet(_ sender: Any?) { call("toggleFleet()") }
@@ -686,6 +688,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
 
     let view = NSMenu(title: "View")
     item(view, NSMenuItem(title: "Side Bar", action: #selector(sideBar(_:)), keyEquivalent: "b"))
+    item(view, NSMenuItem(title: "Chats", action: #selector(chats(_:)), keyEquivalent: "C"))
+    item(view, NSMenuItem(title: "Next Ask", action: #selector(nextAsk(_:)), keyEquivalent: "A"))
     item(view, NSMenuItem(title: "Board", action: #selector(board(_:)), keyEquivalent: "B"))
     item(view, NSMenuItem(title: "Scout", action: #selector(scout(_:)), keyEquivalent: ""))
     item(view, NSMenuItem(title: "Checklist", action: #selector(checklist(_:)), keyEquivalent: ""))
