@@ -39,10 +39,10 @@ test('chatsModel: the conductor, then all leads and project chats in 💬 Chats;
   const m = chatsModel(chatGroups(st), [pc('q1', 'acme'), pc('q2', 'solo', { archived: true })], { projects: st });
   assert.deepEqual(m.conductors.map((r) => [r.key, r.name, r.state, r.sub]), [['group:demo-group/conductor', 'demo-group conductor', 'idle', 'idle']]);
   assert.equal(m.sprints, undefined, 'the model has no sprint group');
-  // asks first, then working, then idle (the project chat before the lead chat)
-  assert.deepEqual(m.chats.map((r) => r.key), ['lead:northwind/lead-1', 'lead:acme/lead-1', 'acme/q1', 'lead:acme/lead-2']);
-  assert.equal(m.chats[0].sub, 'asks you');
-  assert.deepEqual(m.archived.map((r) => r.key), ['solo/q2'], 'an archived chat is only in 📦 Archived');
+  // the project chats first, then the leads by project in slot order; the asking lead does not jump up
+  assert.deepEqual(m.chats.map((r) => r.key), ['acme/q1', 'lead:acme/lead-1', 'lead:acme/lead-2', 'lead:northwind/lead-1']);
+  assert.equal(m.chats.find((r) => r.key === 'lead:northwind/lead-1').sub, 'asks you');
+  assert.deepEqual(m.archived.map((r) => r.key), ['solo/q2'], 'an archived chat is only in Archived');
 });
 
 test('chatsModel: inside one state, a project chat comes before a lead chat', () => {
@@ -60,18 +60,23 @@ test('chatsModel: the conductor state and its ask text; no conductor gives no ro
   assert.deepEqual(ask(null), []);
 });
 
-test('chatsModel: the project chat states and the sort (state, then newest first)', () => {
+test('chatsModel: the project chat states and the sort (newest created first; the state and the last activity never move a row)', () => {
   const st = projects();
   const pcs = [
-    pc('old', 'solo', { lastActive: '2026-12-01T10:00:00Z' }),
-    pc('new', 'solo', { lastActive: '2026-12-10T10:00:00Z' }),
-    pc('busy', 'solo', { chatting: true }),
-    pc('waits', 'solo', { chatWaits: 1 }),
-    pc('done', 'solo'),
+    pc('old', 'solo', { createdAt: '2026-12-01T10:00:00Z', lastActive: '2026-12-12T10:00:00Z' }),
+    pc('new', 'solo', { createdAt: '2026-12-10T10:00:00Z', lastActive: '2026-12-10T11:00:00Z' }),
+    pc('busy', 'solo', { createdAt: '2026-12-05T10:00:00Z', chatting: true }),
+    pc('waits', 'solo', { createdAt: '2026-12-03T10:00:00Z', chatWaits: 1 }),
+    pc('done', 'solo', { createdAt: '2026-12-08T10:00:00Z' }),
   ];
   const m = chatsModel([], pcs, { projects: st, answered: new Set(['solo/done']) });
-  assert.deepEqual(m.chats.map((r) => [r.key, r.state]), [['solo/waits', 'asks'], ['solo/busy', 'working'], ['solo/done', 'answered'], ['solo/new', 'idle'], ['solo/old', 'idle']]);
-  assert.equal(m.chats[0].sub, 'solo · asks you');
+  assert.deepEqual(m.chats.map((r) => [r.key, r.state]), [['solo/new', 'idle'], ['solo/done', 'answered'], ['solo/busy', 'working'], ['solo/waits', 'asks'], ['solo/old', 'idle']]);
+  assert.equal(m.chats.find((r) => r.key === 'solo/waits').sub, 'solo · asks you');
+  // the leads come after the project chats, by project, in their slot order
+  const g = chatsModel(chatGroups(st), [pc('x', 'acme', { createdAt: '2026-12-01T10:00:00Z', chatWaits: 1 })], { projects: st });
+  assert.deepEqual(g.chats.map((r) => r.key), ['acme/x', 'lead:acme/lead-1', 'lead:acme/lead-2', 'lead:northwind/lead-1'], 'an asking lead does not jump up');
+  const a = chatsModel([], [pc('a1', 'solo', { archived: true, createdAt: '2026-12-01T10:00:00Z', lastActive: '2026-12-12T10:00:00Z' }), pc('a2', 'solo', { archived: true, createdAt: '2026-12-02T10:00:00Z' })], { projects: st });
+  assert.deepEqual(a.archived.map((r) => r.key), ['solo/a2', 'solo/a1'], 'archived: newest created first');
 });
 
 test('chatsModel: the project pick; a conductor shows when one project of its group is in the pick', () => {
@@ -83,7 +88,7 @@ test('chatsModel: the project pick; a conductor shows when one project of its gr
   assert.equal(nw.conductors.length, 1, 'the group conductor shows for one project of the group');
   assert.deepEqual(nw.chats.map((r) => r.key), ['lead:northwind/lead-1'], 'the acme chats and leads stay out');
   const grp = chatsModel(chatGroups(st), pcs, { scope: 'group:demo-group', projects: st });
-  assert.deepEqual(grp.chats.map((r) => r.key), ['lead:northwind/lead-1', 'lead:acme/lead-1', 'acme/a', 'lead:acme/lead-2']);
+  assert.deepEqual(grp.chats.map((r) => r.key), ['acme/a', 'lead:acme/lead-1', 'lead:acme/lead-2', 'lead:northwind/lead-1']);
 });
 
 test('chatsModel: the search matches the title, the project, the group and the ask text', () => {
@@ -99,7 +104,7 @@ test('chatsModel: the search matches the title, the project, the group and the a
   assert.deepEqual([none.conductors, none.chats, none.archived].map((l) => l.length), [0, 0, 0]);
 });
 
-test('chatsCount: conductors and 💬 Chats rows; 📦 Archived never counts', () => {
+test('chatsCount: conductors and 💬 Chats rows; Archived never counts', () => {
   const st = projects(info({ conductor: { asks: true, ask: null } }));
   const m = chatsModel(chatGroups(st), [pc('w', 'solo', { chatWaits: 1 }), pc('b', 'solo', { chatting: true }), pc('x', 'solo', { chatWaits: 1, archived: true })], { projects: st });
   assert.deepEqual(chatsCount(m), { asks: 3, unread: 0, working: 2 }, 'asks: conductor, northwind lead, chat w; working: acme lead-1, chat b');
@@ -107,7 +112,7 @@ test('chatsCount: conductors and 💬 Chats rows; 📦 Archived never counts', (
   const pcs = [pc('u', 'solo'), pc('v', 'solo'), pc('w', 'solo', { chatWaits: 1 }), pc('x', 'solo', { archived: true })];
   const answered = new Set(['solo/u', 'solo/v', 'solo/w', 'solo/x']);
   const u = chatsModel([], pcs, { projects: [{ name: 'solo' }], answered, unread: new Map([['solo/u', 3]]) });
-  assert.deepEqual(u.chats.map((r) => [r.key, r.unread]), [['solo/w', 1], ['solo/u', 3], ['solo/v', 1]], 'a missing count is 1');
+  assert.deepEqual(u.chats.map((r) => [r.key, r.unread]), [['solo/u', 3], ['solo/v', 1], ['solo/w', 1]], 'a missing count is 1');
   assert.deepEqual(chatsCount(u), { asks: 1, unread: 2, working: 0 });
 });
 
@@ -126,6 +131,9 @@ function fakeSide({ state = projects(), pcs = [], scope = '', selected = null, a
     markUnread: (k, on) => { page.calls.push(['markUnread', k, on]); if (on) { answered.add(k); unread.set(k, 1); } else { answered.delete(k); unread.delete(k); } },
     get state() { return state; }, get pcs() { return pcs; }, get projScope() { return scope; }, get selected() { return selected; },
     set ckChat(v) { page.ckChat = v; }, set ckChatGroup(v) { page.ckChatGroup = v; },
+    find: (k) => pcs.find((c) => c.key === k) && { ...pcs.find((c) => c.key === k), kind: 'chat' },
+    post: async (url, data) => { page.calls.push(['post', url, data]); return { ok: true }; },
+    closeSession: (k) => page.calls.push(['close', k]), refresh: async () => page.calls.push(['refresh']),
   });
   return page;
 }
@@ -305,7 +313,7 @@ test('shortAge: a short age for the right edge of a row', () => {
 
 test('chatsModel: an idle project chat shows only its project; a busy one adds its state', () => {
   const m = chatsModel([], [pc('i', 'solo'), pc('w', 'solo', { chatting: true })], { projects: [{ name: 'solo' }] });
-  assert.deepEqual(m.chats.map((r) => [r.key, r.sub]), [['solo/w', 'solo · working…'], ['solo/i', 'solo']]);
+  assert.deepEqual(m.chats.map((r) => [r.key, r.sub]), [['solo/i', 'solo'], ['solo/w', 'solo · working…']]);
 });
 
 test('renderChatSide: a project chat row shows its age and its state; a lead row shows no age', () => {
@@ -339,4 +347,21 @@ test('renderChatSide: the unread count, the hover toggle and Mark all read', () 
   assert.equal(p.els.chatRead.hidden, true);
   assert.doesNotMatch(p.els.chatlist.innerHTML, /csunread/);
   sideState.view = 'plans';
+});
+
+test('a project chat row has an archive button: it archives the chat and closes its tab; an archived row unarchives', async () => {
+  sideState.view = 'chats';
+  const p = fakeSide({ pcs: [pc('q1', 'solo'), pc('q2', 'solo', { archived: true })] });
+  renderChatSide();
+  const h = p.els.chatlist.innerHTML;
+  assert.match(h, /class="cstog csarc" data-chat-arch="1" data-key="solo\/q1" title="Archive this chat \(the transcript stays\)"/);
+  assert.doesNotMatch(h, /data-chat-arch="1" data-key="lead:/, 'a lead row gets no archive button');
+  const btn = { dataset: { key: 'solo/q1', chatArch: '1' }, disabled: false };
+  p.handlers['chatlist.click']({ target: { closest: (q) => (q === '[data-chat-arch]' ? btn : null) } });
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(btn.disabled, true, 'a second click waits for the answer');
+  assert.deepEqual(p.calls.filter((c) => c[0] !== 'openSession'), [
+    ['post', '/api/project-chat/archive', { project: 'solo', slug: 'q1', archived: true }], ['close', 'solo/q1'], ['refresh']]);
+  p.handlers['chatlist.click']({ target: { closest: (q) => (q === '[data-arch-fold]' ? {} : null) } });
+  assert.match(p.els.chatlist.innerHTML, /data-chat-arch="0" data-key="solo\/q2" title="Unarchive/);
 });

@@ -1,6 +1,7 @@
 import { esc } from '../text.js';
 import { slotReason } from '../slot-wait.js';
 import { scopeHas } from '../shell/scope.js';
+import { ARCHIVE_ICON } from '../chat-archive.js';
 
 let ctx;
 /** Sets the page operations and state used by the plan rows. */
@@ -76,7 +77,7 @@ export const autoChips = (p) => {
       w.text + ' ' + (w.met ? '✓' : '✗') + (w.error ? ' (' + w.error + ')' : '')).join('; ')) + '">⏳ waits</span>';
   if (p.validations) c += '<span class="chip ok">validated ×' + p.validations + '</span>';
   if (p.worktree) c += '<span class="chip">worktree</span>';
-  if (p.archived) c += '<span class="chip">📦 archived</span>';
+  if (p.archived) c += '<span class="chip">' + ARCHIVE_ICON + ' archived</span>';
   if (p.pr) c += ctx.prChip(p.pr);
   return c;
 };
@@ -107,7 +108,7 @@ export const matchesQ = (p, q) => {
   return matchesFields([p.file, p.title, p.project, ctx.projLook(p.project).short, p.client, ...p.tags,
     ...(p.pr ? ['#' + p.pr.number, 'pr' + p.pr.number, p.pr.title] : [])], q);
 };
-// "Done only" (the 📦 button next to the search): the list shows only the archived plans, remembered per browser
+// "Done only" (the Done button next to the search): the list shows only the archived plans, remembered per browser
 export const doneOnly = { on: false };
 try { doneOnly.on = localStorage.getItem('dash-done-only') === '1'; } catch {}
 /** Turns "Done only" on or off (`on`) and remembers it in this browser. */

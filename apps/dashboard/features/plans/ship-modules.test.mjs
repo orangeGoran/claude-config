@@ -147,7 +147,7 @@ test('a click on the group bar expands or shrinks the group', () => {
   assert.match(menu.groupBarHtml('team', {}, false, 'hide'), /and show its projects/);
 });
 
-test('the 📦 Done button turns "Done only" on and off and draws the list again', () => {
+test('the Done button turns "Done only" on and off and draws the list again', () => {
   const handlers = {}, el = (id) => ({ addEventListener: (type, f) => { handlers[id] = f; } });
   const doneOnly = { on: false };
   let draws = 0;

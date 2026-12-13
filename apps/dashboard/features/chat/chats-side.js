@@ -1,13 +1,12 @@
 import { scopeHas } from '../../page/js/shell/scope.js';
 import { esc } from '../../page/js/text.js';
 import { sideState } from '../../page/js/shell/activity-bar.js';
+import { setChatArchived } from '../../page/js/chat-archive.js';
 
 // --- 💬 Chats side view: the second view of the side bar, in the place of the plan list. It lists the conductors,
-// the project chats and the lead chats, and a folded 📦 Archived.
+// the project chats and the lead chats, and a folded Archived.
 // Data: chatsInfo on each project of a group in /api/state, and the project chats (pcs). Guide: docs/plans-dashboard.md, "Chats side view".
 
-/** The order of the row states in 💬 Chats: asks first, then working, answered, idle, off. */
-const STATE_RANK = { asks: 0, working: 1, answered: 2, idle: 3, off: 4 };
 /** The words of a row state. */
 const STATE_WORD = { asks: 'asks you', working: 'working…', answered: 'answered', idle: 'idle', off: 'off' };
 
@@ -34,6 +33,8 @@ const firstLine = (t) => String(t || '').split('\n').map((l) => l.trim()).find(B
 const hit = (q, ...texts) => !q || texts.some((t) => String(t || '').toLowerCase().includes(q));
 /** Gives the ms time of the last activity of a project chat (0 when not known). */
 const lastMs = (c) => Date.parse(c.lastActive || c.createdAt || '') || 0;
+/** Gives the ms time when a project chat was created (0 when not known). */
+const createdMs = (c) => Date.parse(c.createdAt || '') || 0;
 
 /**
  * Gives the short age of the ms time at, for the right edge of a row: "now", "5m", "3h", "2d", "4w".
@@ -52,7 +53,8 @@ export function shortAge(at, now = Date.now()) {
  * number of answers not read yet (a project chat row gets unread: that number, else 0).
  * A row is { key, kind: 'conductor' | 'lead' | 'chat', name, project, group, state, sub }. A project chat or lead row
  * shows when its project is in the pick; a conductor row shows when one project of its group is in the pick. 💬 Chats
- * sorts by state, then project chats newest first (an idle project chat shows only its project on the small line), then lead chats by project and slot. A search matches the title, the
+ * lists the project chats newest created first, then the lead chats by project and slot; a state change never moves a row (an idle
+ * project chat shows only its project on the small line). Archived is newest created first too. A search matches the title, the
  * project and the group.
  */
 export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', answered = new Set(), unread = new Map() } = {}) {
@@ -81,27 +83,24 @@ export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', ans
   for (const c of pcs || []) {
     if (!inPick(c.project)) continue;
     const state = c.chatWaits > 0 ? 'asks' : c.chatting ? 'working' : answered.has(c.key) ? 'answered' : 'idle';
-    const row = { key: c.key, kind: 'chat', name: c.title || c.slug || c.key, project: c.project, group: groupOf(c.project), state, sub: c.project + (state === 'idle' || state === 'answered' ? '' : ' · ' + STATE_WORD[state]), at: lastMs(c),
+    const row = { key: c.key, kind: 'chat', archived: !!c.archived, name: c.title || c.slug || c.key, project: c.project, group: groupOf(c.project), state, sub: c.project + (state === 'idle' || state === 'answered' ? '' : ' · ' + STATE_WORD[state]), at: lastMs(c), created: createdMs(c),
       unread: answered.has(c.key) ? Math.max(1, unread.get(c.key) || 1) : 0 };
     if (!hit(needle, row.name, row.project, row.group)) continue;
     (c.archived ? archived : chats).push(row);
   }
-  const byState = (a, b) => STATE_RANK[a.state] - STATE_RANK[b.state];
-  const pcOrder = (a, b) => byState(a, b) || b.at - a.at;
-  chats.sort(pcOrder);
-  archived.sort((a, b) => b.at - a.at);
-  // project chats first inside a state, then lead chats by project and slot (the leads keep their slot order)
-  const all = [...chats, ...leadsOut].sort((a, b) => byState(a, b)
-    || (a.kind === 'chat' ? 0 : 1) - (b.kind === 'chat' ? 0 : 1)
-    || (a.kind === 'chat' ? b.at - a.at : 0)
-    || (a.kind === 'lead' ? a.project.localeCompare(b.project) : 0));
-  return { conductors, chats: all, archived };
+  // a fixed order: a chat keeps its place when it works, answers or asks (the tint, the dot and the 💬 count show the state)
+  const byCreated = (a, b) => b.created - a.created || a.key.localeCompare(b.key);
+  chats.sort(byCreated);
+  archived.sort(byCreated);
+  // the leads keep their slot order inside a project (a stable sort)
+  leadsOut.sort((a, b) => a.project.localeCompare(b.project));
+  return { conductors, chats: [...chats, ...leadsOut], archived };
 }
 
 /**
  * Gives the counts of the 💬 icon: { asks, unread, working }. asks: the conductors that ask (once each) and the rows of
  * 💬 Chats that ask; unread: the rows of 💬 Chats with unread answers that do not ask; working: the rows that work.
- * 📦 Archived never counts.
+ * Archived never counts.
  */
 export function chatsCount(model) {
   const rows = [...model.conductors, ...model.chats];
@@ -154,8 +153,9 @@ const ICON = {
 /** The icons of the hover button of a row: an envelope with a dot (mark unread), a check (mark read). */
 const MARK_UNREAD = svg('<path d="M4.5 7.5h10M4.5 7.5v10h15v-5"/><path d="M4.5 8l7.5 5 3-2"/><circle cx="18.5" cy="6.5" r="2.2"/>');
 const MARK_READ = svg('<path d="M5 12.5l4.5 4.5L19 7.5"/>');
-/** The icon of the 📦 Archived fold: a box. */
+/** The archive icon (the Archived fold, the archive button of a row) and the unarchive icon (an arrow out of the box). */
 const ARCH_ICON = svg('<rect x="3.5" y="5" width="17" height="4" rx="1"/><path d="M5 9v10h14V9M10 12.5h4"/>');
+const UNARCH_ICON = svg('<rect x="3.5" y="5" width="17" height="4" rx="1"/><path d="M5 9v10h14V9M12 17.5v-5.5M9.5 14.5 12 12l2.5 2.5"/>');
 /** The words of the unread pill of a row. */
 const unreadWord = (n) => n + (n === 1 ? ' unread answer' : ' unread answers');
 /**
@@ -172,11 +172,15 @@ function rowHtml(r) {
   const toggle = r.kind === 'chat' ? '<button type="button" class="cstog" data-unread-toggle data-key="' + escA(r.key) + '" data-on="' + (un ? '0' : '1') +
     '" title="' + (un ? 'Mark as read' : 'Mark as unread') + '" aria-label="' + (un ? 'Mark as read: ' : 'Mark as unread: ') + escA(r.name) + '">' +
     (un ? MARK_READ : MARK_UNREAD) + '</button>' : '';
+  // a project chat row also gets an archive button (an archived row: unarchive); it closes the chat's tab
+  const arch = r.kind === 'chat' ? '<button type="button" class="cstog csarc" data-chat-arch="' + (r.archived ? '0' : '1') + '" data-key="' + escA(r.key) +
+    '" title="' + (r.archived ? 'Unarchive: show this chat in Chats again' : 'Archive this chat (the transcript stays)') + '" aria-label="' +
+    (r.archived ? 'Unarchive: ' : 'Archive: ') + escA(r.name) + '">' + (r.archived ? UNARCH_ICON : ARCH_ICON) + '</button>' : '';
   return '<div role="listitem" class="csli"><button type="button" class="csrow' + (un ? ' isunread' : '') + '" data-chat-row data-kind="' + r.kind + '" data-key="' + escA(r.key) +
     '" data-group="' + escA(r.group || '') + '" data-project="' + escA(r.project || '') + '" data-lead="' + escA(r.lead || '') + '"' + cur +
     ' data-state="' + r.state + '"><span class="csic" aria-hidden="true">' + ICON[r.kind] +
     '</span><span class="csmain"><span class="csname">' + esc(r.name) + '</span><span class="sub">' + esc(r.sub) + '</span>' +
-    '</span><span class="csmeta">' + (age ? '<span class="csage">' + age + '</span>' : '') + mark + '</span></button>' + toggle + '</div>';
+    '</span><span class="csmeta">' + (age ? '<span class="csage">' + age + '</span>' : '') + mark + '</span></button>' + toggle + arch + '</div>';
 }
 /** Gives the HTML of a section head with its row count. */
 const headHtml = (title, n) => '<div role="listitem" class="csgrp">' + title + ' <span class="cscnt">' + n + '</span></div>';
@@ -209,7 +213,7 @@ export function renderChatSide() {
   const html = listHtml(modelNow(q), q.trim());
   if (html === lastHtml || ctx.selectionIn(list)) return;
   lastHtml = html;
-  // a paint replaces the row buttons: put the keyboard focus back on the row with the same key (or the 📦 fold)
+  // a paint replaces the row buttons: put the keyboard focus back on the row with the same key (or the Archived fold)
   const act = typeof document === 'undefined' ? null : document.activeElement;
   const had = act && list.contains && list.contains(act) ? act : null;
   const key = had && had.dataset ? had.dataset.key : undefined;
@@ -234,7 +238,8 @@ export function openChatRow(item) {
 }
 
 /**
- * Wires the Chats side view. operations: byId, escA, selectionIn, openSession, openNewSession, showChecklist,
+ * Wires the Chats side view. operations: byId, escA, selectionIn, openSession, openNewSession, showChecklist, find, post,
+ * closeSession, refresh (the archive button of a row),
  * chatAnswered, chatUnread, markUnread, unreadChanged (draws the other views that show the marks), the getters state, pcs, projScope and selected, and the setters ckChat and ckChatGroup.
  */
 export function initChatsSide(operations) {
@@ -248,9 +253,15 @@ export function initChatsSide(operations) {
     renderChatSide();
   });
   byId('chatlist').addEventListener('click', (e) => {
+    const a = e.target.closest('[data-chat-arch]');
+    if (a) {
+      a.disabled = true;
+      setChatArchived(ctx.find(a.dataset.key), a.dataset.chatArch === '1', ctx).then(() => renderChatSide(), () => renderChatSide());
+      return;
+    }
     const t = e.target.closest('[data-unread-toggle]');
     if (t) { ctx.markUnread(t.dataset.key, t.dataset.on === '1'); ctx.unreadChanged?.(); return renderChatSide(); }
-    // a search keeps 📦 Archived open: the fold changes only with an empty search box, so it does not flip out of sight
+    // a search keeps Archived open: the fold changes only with an empty search box, so it does not flip out of sight
     if (e.target.closest('[data-arch-fold]')) { if (!(byId('chatq').value || '').trim()) archOpen = !archOpen; return renderChatSide(); }
     const b = e.target.closest('[data-chat-row]');
     if (b) openChatRow({ ...b.dataset });

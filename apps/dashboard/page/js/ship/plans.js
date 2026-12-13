@@ -1,3 +1,4 @@
+import { ARCHIVE_ICON } from '../chat-archive.js';
 let ctx;
 export function initPlans(operations) { ctx = operations; }
 
@@ -373,7 +374,7 @@ export function renderList() {
             : 'No plans yet — add a <code>.md</code> file to <code>' + ctx.esc(sp.plansDir) + '</code>.') + '</div>') +
           wtSectionHtml(pr, visWts.filter((w) => w.project === pr))) + '</div>';
     }
-  }).join('') + (arch.length ? '<div class="ghead">📦 Archived' + (filtering ? ' — ' + arch.length + ' match' +
+  }).join('') + (arch.length ? '<div class="ghead">' + ARCHIVE_ICON + ' Archived' + (filtering ? ' — ' + arch.length + ' match' +
     (arch.length === 1 ? '' : 'es') : '') + '</div><div class="pgrp">' +
     arch.map((p) => itemHtml(p, true)).join('') + '</div>'
     : ctx.doneOnly.on ? '<div class="emptyproj" style="padding:18px 16px">No done plans' + (filtering ? ' match the search.' : ' yet.') + '</div>' : '');
