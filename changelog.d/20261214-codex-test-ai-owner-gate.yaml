@@ -1,0 +1,15 @@
+kind: fixed
+audience: internal
+scope: pipeline-test
+summary: |
+  A Codex test step no longer gives up when the plan says that the owner runs the AI output check
+  (an owner gate). It writes one "owner gate: AI output" line and runs the scoped tests. Before,
+  the whole test step went to Claude, which wrote the same gate line after a much longer run.
+internal: |
+  `.codex/skills/pipeline-test` Step 2b.1: an owner gate in the plan's AI output subsection gives the
+  Summary line `- owner gate: AI output — <reason from the plan>` and `## Result: done`; a real AI
+  that cannot run (no key, service down) still gives `## Result: failed — AI output (<reason>)`.
+  `skill-3-test` Step 2b.1 item 6 writes the same line for a Claude test step. `skill-4-verify`
+  copies each `owner gate: AI output` or `BLOCKED — AI output` line of the report's `## Tests` section
+  under Open items, so the decision sheet shows it. `codex-step.mjs` is unchanged: it keeps every
+  Summary line under `## Tests`.

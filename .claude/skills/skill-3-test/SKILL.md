@@ -90,6 +90,7 @@ Run it when the plan's **Tests** section has an **AI output** subsection that is
 3. Measure each run as the plan says (for example the words of each field, the language, internal values such as `snake_case` names or enum values), and write the table: field, old value, limit, run 1, run 2, run 3.
 4. A run over a limit or with an internal value is a defect inside the plan: fix it (the prompt, the output clean-up or the screen, in the repo that owns it), then run the 3 runs again. At most 3 rounds; after that it is an open point, and the line is not met.
 5. The real AI cannot run (no key, the service is down) → stop and report `BLOCKED — AI output (<reason>)`. "Not checked" is not a result.
+6. The plan's AI output subsection says that the owner runs the check (an owner gate, for example "a headless run cannot call the AI") → do not run items 1–5 and do not stop. Report the line `owner gate: AI output — <the reason from the plan>` and continue with the next step.
 
 ### 2c — Lint and format
 
@@ -172,7 +173,7 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 - **Fixes made:** file and what changed.
 - **Failures by layer:** each failure with its layer (test, test data, frontend, backend, environment) and the action taken, or "None".
 - **Browser test:** rounds, the report page link, findings fixed, findings listed (sibling, other repo, outside the plan), and test data made (accounts, tenants, records). `None — <reason>` only when the plan's section says `None`; otherwise a browser test that did not run is `BLOCKED — browser test (<reason>)`, never "skipped".
-- **AI output:** the table of Step 2b.1 (field, old value, limit, run 1, run 2, run 3), or "None" when the plan has no AI output lines.
+- **AI output:** the table of Step 2b.1 (field, old value, limit, run 1, run 2, run 3), the `owner gate: AI output — <reason>` line of Step 2b.1 item 6, or "None" when the plan has no AI output lines.
 - **Open questions:** "none", or each one in ASD-STE100 (the facts, one example step by step, Option A (recommended) and Option B, why A).
 
 Next: `/skill-4-verify`.
