@@ -1,15 +1,21 @@
 // The route module of the 🧪 Test line: GET /api/test-line (the line of the machine) and POST /api/test-budget
 // (the test core budget setting). It reads only the pool folder, so it stays fast under load.
 // Guide: docs/plans-dashboard.md, "Test line".
+import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { lineNow, machineCores, saveBudget } from '../../core/test-line.mjs';
 import { redact } from '../../core/watch.mjs';
-import { lineRuns, whoOf } from './line-rows.mjs';
+import { chatOf, lineRuns, parentsOf, whoOf } from './line-rows.mjs';
 import { branchSuite } from './branch-suite.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const TEST_LINE_NEEDS = ['json', 'ENV', 'allProjects', 'tilde', 'holdsLock', 'fence', 'pipelineBase', 'worktreeOf', 'gitIn',
-  'gitRaw', 'dashPushNow', 'longSprints', 'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive'];
+  'gitRaw', 'dashPushNow', 'longSprints', 'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive', 'chatNow'];
+
+/** Gives a Map pid → parent pid of all processes (`ps -A -o pid=,ppid=`), or an empty Map when ps fails or takes over 2 s. */
+const psParents = () => new Promise((resolve) => {
+  execFile('ps', ['-A', '-o', 'pid=,ppid='], { timeout: 2000, maxBuffer: 4 * 1024 * 1024 }, (e, out) => resolve(e ? new Map() : parentsOf(out)));
+});
 
 /** Gives the real path of `p`, or `p` itself when it cannot be resolved (a deleted folder). */
 const realOf = (p) => { try { return realpathSync(p); } catch { return p; } };
@@ -18,7 +24,9 @@ const realOf = (p) => { try { return realpathSync(p); } catch { return p; } };
  * Makes the test-line area of one server from the server context `ctx` (the keys of TEST_LINE_NEEDS).
  * Gives `{ routes }`:
  * - `GET /api/test-line` → `{ cores, budget, defaultBudget, saved, used, oldSlots, tickets, runs, waitingRuns }`; each
- *   ticket gets `project`, `slug` (whoOf) and `folder` (the root with ~, null with no root). An error gives 500.
+ *   ticket gets `project`, `slug` (whoOf) and `folder` (the root with ~, null with no root). Each run gets `chat`: the
+ *   key of the open dashboard chat whose claude started it (chatOf over `parents()`, read only while a run and a chat
+ *   exist), else null. An error gives 500.
  * - `POST /api/test-budget` with `{"cores": n}` (a whole number from 1 to the cores) writes budget.json; `{"cores": null}`
  *   deletes it. Any other body gives 400; a write error gives 500.
  * - `GET /api/suite` → `{ branches }` (the rows of the branch suites, `suite.view()`). An error gives 500.
@@ -27,10 +35,18 @@ const realOf = (p) => { try { return realpathSync(p); } catch { return p; } };
  * `suite` is the branch suites of the server (branchSuite(ctx) by default; a test passes a fake). It is also given back,
  * so the watcher reaches it through `ctx.suiteNow()`.
  */
-export function testLineRoutes(ctx, { suite = branchSuite(ctx, {}) } = {}) {
+export function testLineRoutes(ctx, { suite = branchSuite(ctx, {}), parents = psParents } = {}) {
   const fail = (res, e) => {
     console.log('test line: ' + redact(e?.message || String(e)));
     return ctx.json(res, 500, { error: 'test line error' });
+  };
+
+  /** Gives `runs` with `chat` set on each run: the chat key of its claude process, else null. */
+  const withChats = async (runs) => {
+    const chatPids = new Map();
+    for (const [key, ch] of ctx.chatNow().chats) if (ch?.child?.pid) chatPids.set(ch.child.pid, key);
+    const tree = runs.length && chatPids.size ? await parents() : new Map();
+    return runs.map((r) => ({ ...r, chat: chatOf(r.pid, tree, chatPids) }));
   };
 
   const routes = [
@@ -45,7 +61,7 @@ export function testLineRoutes(ctx, { suite = branchSuite(ctx, {}) } = {}) {
           const who = t.root ? whoOf(t.root, projects, real) : null;
           return { ...t, project: who?.project ?? null, slug: who?.slug ?? null, folder: t.root ? ctx.tilde(t.root) : null };
         });
-        const runs = lineRuns(tickets, Date.now());
+        const runs = await withChats(lineRuns(tickets, Date.now()));
         return ctx.json(res, 200, { ...line, tickets, runs, waitingRuns: runs.filter((r) => r.waiting > 0).length });
       } catch (e) {
         return fail(res, e);

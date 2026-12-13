@@ -94,6 +94,10 @@
   .ccopy { position:absolute; top:6px; right:6px; padding:2px 8px; font-size:calc(11.5px * var(--fs)); opacity:0; z-index:1; }
   .cmsg { top:auto; bottom:6px; }
   .amsg.agent:hover > .cmsg, .cpre:hover > .ccopy, .ccopy:focus-visible { opacity:1; }
+  /* a code block of an answer: a copy icon in its top right corner, always shown (dim until hover) */
+  .cpre > .ccode { opacity:.75; top:5px; right:5px; padding:4px 5px; line-height:0; background:var(--codebg); border:0; border-radius:5px; color:var(--dim); }
+  .cpre > .ccode:hover, .cpre > .ccode:focus-visible { opacity:1; color:var(--fg); background:var(--hover); }
+  .amsg.agent .cpre > pre { padding-right:34px; }
   .cat { position:absolute; bottom:9px; right:64px; padding:1px 6px; border-radius:4px; background:var(--card); font-size:calc(10.5px * var(--fs)); color:var(--dim); opacity:0; pointer-events:none; }
   .amsg.agent:hover > .cat { opacity:1; }
   @media (hover: none) { .ccopy { opacity:.8; } }
@@ -111,6 +115,14 @@
   [data-c="clog"] .tdot.run { background:var(--accent); animation:cpulse 1s ease-in-out infinite; }
   @media (prefers-reduced-motion: reduce) { [data-c="clog"] .tdot.run { animation:none; } }
   [data-c="clog"] .tl.cwork::after { display:none; }
+  /* the answer (the agent's text right before the owner's next message, or the last item) is not a step: no dot, no line,
+     flush left at the full width, as in the VS Code panel. The step before it ends its line at its dot */
+  [data-c="citems"] > .amsg.agent.tl:has(+ .cyou), [data-c="citems"] > .amsg.agent.tl:last-child { background:none; padding-left:0; padding-top:6px; }
+  [data-c="citems"] > .amsg.agent.tl:has(+ .cyou) > .tdot, [data-c="citems"] > .amsg.agent.tl:last-child > .tdot { display:none; }
+  [data-c="citems"] > .tl:has(+ .amsg.agent:last-child), [data-c="citems"] > .tl:has(+ .amsg.agent + .cyou) { background-size:1px 14px; }
+  /* a failed command: its exit code as a small red label at the end of the header */
+  .texit { font-size:calc(11px * var(--fs)); color:var(--bad); border:1px solid color-mix(in srgb, var(--bad) 45%, transparent);
+           background:color-mix(in srgb, var(--bad) 12%, transparent); border-radius:6px; padding:0 6px; white-space:nowrap; }
   /* a tool step: name and plain description on one line, the took time and an open chevron at the end */
   [data-c="clog"] .ctool { font:calc(13px * var(--fs))/1.55 -apple-system,system-ui,sans-serif; }
   [data-c="clog"] .ctool > summary { display:flex; align-items:baseline; gap:6px; list-style:none; }

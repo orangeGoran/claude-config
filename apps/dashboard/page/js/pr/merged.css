@@ -30,7 +30,8 @@
   @media (prefers-reduced-motion: reduce) { #tourhole, #tourpop { transition:none; } }
   /* "Jump to bottom" over the foot of the chat and the run log */
   .jumpwrap { position:relative; height:0; flex-shrink:0; }
-  .jumpbtn { position:absolute; bottom:10px; left:50%; transform:translateX(-50%); z-index:3; white-space:nowrap;
+  /* centred with left/right and auto margins, not a transform: the pressed-button rule of buttons.css sets transform */
+  .jumpbtn { position:absolute; bottom:10px; left:0; right:0; width:max-content; margin:0 auto; z-index:3; white-space:nowrap;
              padding:4px 12px; border-radius:999px; font-size:calc(12px * var(--fs));
              background:var(--panel); border:1px solid var(--line); box-shadow:0 4px 14px rgba(0,0,0,.3); }
   .jumpbtn:hover { border-color:var(--accent); color:var(--accent); }

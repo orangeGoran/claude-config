@@ -40,6 +40,24 @@ export function sideClick(view, cur, hidden, blocked) {
   return !hidden && !blocked && view === cur ? 'hide' : 'show';
 }
 
+/** Gives true on macOS (the keys use ⌘ there, Ctrl elsewhere). */
+const onMac = () => typeof navigator !== 'undefined' && /Mac/.test(navigator.platform || '');
+/** Gives the key of icon bar view n (1 Plans, 2 Chats, 3 Ship, 4 Stats): ⌥⌘n on macOS (mac), Alt+Shift+n elsewhere. */
+export const viewKey = (n, mac = onMac()) => (mac ? '⌥⌘' : 'Alt+Shift+') + n;
+/** Gives the key that shows the open plan or chat in the side bar: ⇧⌘E on macOS (mac), Ctrl+Shift+E elsewhere. */
+export const revealKey = (mac = onMac()) => (mac ? '⇧⌘E' : 'Ctrl+Shift+E');
+/**
+ * Gives the hover texts of the icon bar buttons with their keys, by element id (actPlans, pageDash, pageIns). The 💬 text
+ * has counts, so drawChatsBtn() in features/chat/chats-side.js writes it with viewKey(2) and revealKey().
+ */
+export function actTitles(mac = onMac()) {
+  return {
+    actPlans: 'Plans (' + viewKey(1, mac) + ') · ' + (mac ? '⌘B' : 'Ctrl+B') + ': show or hide the side bar · ' + revealKey(mac) + ': show the open plan or chat',
+    pageDash: 'Ship: the plans (' + viewKey(3, mac) + ')',
+    pageIns: 'Stats: the run log (' + viewKey(4, mac) + ')',
+  };
+}
+
 /** The saved key of the side view: 'plans' or 'chats' (missing: 'plans'). */
 const VIEW_KEY = 'dash-side-view';
 
@@ -112,6 +130,14 @@ export function showSideBar() {
  */
 export function showSideView(view) {
   if (sideClick(view, sideState.view, sideState.hidden, blockedNow()) === 'hide') return toggleSideBar();
+  revealSide(view);
+}
+
+/**
+ * Shows the side view `view` ('plans' or 'chats') and never hides it (⌥⌘1, ⌥⌘2, ⇧⌘E): it saves the view, leaves a view
+ * that hides the side bar (Stats, the Board, Files changed) and shows the side bar.
+ */
+export function revealSide(view) {
   sideState.view = view;
   try { localStorage.setItem(VIEW_KEY, view); } catch {}
   leaveBlocking();
@@ -136,6 +162,7 @@ export function initActivityBar(operations) {
   try { saved = localStorage.getItem(SIDE_KEY); } catch {}
   try { sideState.view = localStorage.getItem(VIEW_KEY) === 'chats' ? 'chats' : 'plans'; } catch { sideState.view = 'plans'; }
   sideState.hidden = sideStartHidden(saved, narrow());
+  for (const [id, text] of Object.entries(actTitles())) { const b = byId(id); if (b) b.title = text; }
   applySide();
   // Stats, the Board and Files changed set a body class: 🗂 and 💬 follow them
   new MutationObserver(paintPressed).observe(document.body, { attributes: true, attributeFilter: ['class'] });

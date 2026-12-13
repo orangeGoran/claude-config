@@ -17,6 +17,8 @@ export const KEYS = [
   { group: 'Tabs', keys: 'Ctrl+Shift+T', what: 'Open the last closed tab again' },
   { group: 'Side bar and views', keys: 'Ctrl+`', what: 'Go back to the previous project or group pick' },
   { group: 'Side bar and views', keys: '⌘B (macOS), Ctrl+B (other systems)', what: 'Show or hide the side bar' },
+  { group: 'Side bar and views', keys: '⇧⌘E (macOS), Ctrl+Shift+E (other systems)', what: 'Show the open plan or chat in the side bar' },
+  { group: 'Side bar and views', keys: '⌥⌘1 … ⌥⌘4 (macOS), Alt+Shift+1 … 4 (other systems)', what: 'Show Plans, Chats, Ship or Stats' },
   { group: 'Side bar and views', keys: '?', what: 'Show this list of keys (not in a text box)' },
   { group: 'Chats', keys: '⌃N (macOS), Alt+N (other systems)', what: 'Open the new-session sheet' },
   { group: 'Chats', keys: 'Control+Shift+A', what: 'Open the next chat that asks you: conductors, lead chats, project chats, then plans' },

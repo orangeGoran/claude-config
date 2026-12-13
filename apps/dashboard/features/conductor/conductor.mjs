@@ -42,7 +42,8 @@ export const ROUNDS_MAX = 4;
 const VALUE_MAX = 200;
 const PROJECTS_SHOWN = 20;
 const BULLET_MAX = 300;
-const BULLETS_MAX = 50;
+/** The most bullets that sectionBullets() (so poQuestions()) gives of one section; later bullets are not read. */
+export const BULLETS_MAX = 50;
 
 /**
  * Gives the settings of one group from the raw conductor.json value `raw`: `{ on, freshAtTokens, gen, maxRounds, board, leadAuto }`.
@@ -139,7 +140,9 @@ export function eventLine(e) {
         // the head branch, not the title, tells the conductor that a PR is a merge-back PR (D10 of 3d-4)
         + (typeof x.branch === 'string' && x.branch.startsWith('sprint/') ? ' (from ' + val(x.branch) + ')' : '');
       break;
-    case 'run-outcome': t = p + ' plan ' + val(x.slug) + ': ' + val(x.outcome) + ' (was ' + val(x.previous) + ')' + madeText(x.tickets)
+    // the report status tells a NEEDS DECISION stop from the other needs-you outcomes (plan 4c-3 D10)
+    case 'run-outcome': t = p + ' plan ' + val(x.slug) + ': ' + val(x.outcome) + ' (was ' + val(x.previous) + ')'
+      + (x.status ? ' [' + val(x.status) + ']' : '') + madeText(x.tickets)
       + (x.limit ? ' — ' + val(x.limit) : ''); break;
     case 'quota-hold':
       t = x.engine === 'codex'
@@ -221,13 +224,17 @@ const prUpdateText = (p, x) => {
  * question id. Kind `check-after-push`: no shipped option → `check after push <id>: no shipped option known`; the
  * shipped option → `check after push <id>: the PO confirms the shipped <A>`; another option →
  * `check after push <id>: PO no, shipped <A>, wants <B>; follow-up ticket`. Kind `blocking` →
- * `blocking <id>: answer for plan <slug>; send it to a lead chat` (plan 4c-2 D8; `slug` is the event's plan).
- * Another kind, or no kind, gives ''. Each value is cut to 200 characters and has no line ends.
+ * `blocking <id>: answer for plan <slug>; send it to a lead chat` (plan 4c-2 D8; `slug` is the event's plan); an
+ * id that ends with `-run-q<n>` (a question of a stopped run) → `blocking <id>: answer for the stopped run of <slug>;
+ * run dash resume when all its PO questions have answers` (plan 4c-3 D5). Another kind, or no kind, gives ''. Each value is cut to 200 characters and has no line ends.
  * The kind names are the values of QUESTION_KINDS of features/checklist/questions.mjs (this file has no imports).
  */
 export function poAnswerNote(x) {
   const e = x && typeof x === 'object' ? x : {};
   const id = val(e.id);
+  if (e.kind === 'blocking' && /-run-q\d+$/.test(String(e.id ?? ''))) {
+    return 'blocking ' + id + ': answer for the stopped run of ' + val(e.slug) + '; run dash resume when all its PO questions have answers';
+  }
   if (e.kind === 'blocking') return 'blocking ' + id + ': answer for plan ' + val(e.slug) + '; send it to a lead chat';
   if (e.kind !== 'check-after-push') return '';
   if (!e.shipped) return 'check after push ' + id + ': no shipped option known';
@@ -350,7 +357,8 @@ export function batchText(events, { room = MESSAGE_MAX } = {}) {
  * event. A `po-answer` line with `PO no` gets one follow-up ticket request to a lead chat of the plan's project, with
  * `follow-up: <project> <id> …` notes for each state; the ticket is listed for the owner as not planned (plan 4c-1).
  * A plan with `## Questions for the PO` is pushed, its questions go out with `ask-po`, and it is not launched until
- * the PO answer is in the plan; a blocking answer goes to a lead chat (plan 4c-2 D9).
+ * the PO answer is in the plan; a blocking answer goes to a lead chat (plan 4c-2 D9). A run that stops with
+ * NEEDS DECISION gets `dash ask-po`, and `dash resume` after its PO answers; an owner question goes to the owner (plan 4c-3 D10).
  */
 export function introText({ group, projects, dashCmd }) {
   const names = (Array.isArray(projects) ? projects : []).map(String);
@@ -400,6 +408,7 @@ export function introText({ group, projects, dashCmd }) {
     'In an event, <project> lead chat is lead chat 1; lead-2 and lead-3 are 2 and 3.',
     'Questions in a lead\'s plan (## Questions for the owner): when an active sprint (goal, tickets, holds, cut rule), an earlier owner answer in the ledger notes or the owner\'s request decides one, and it is not about data loss, security or access, a breaking contract, production impact, or a fact that only the owner knows, answer it yourself: send <project> --lead <n> "Answer for <plan file>, question <k>: <choice>. Conductor decision, <source>: <one-line reason>.", note ' + group + ' "decided: <ticket> <question> — <choice> (<source>)", and list it in your next owner message under Decided by me:. Else ask the owner, and send the answer back the same way.',
     'A lead report with questions for the PO (## Questions for the PO): push, then ask-po <project> <slug>; never dash launch that plan until its lead reports no questions. Put a refusal of ask-po into your owner message; run ask-po … --forget q<n> only after the owner says so. A po-answer line with send it to a lead chat: send <project> --new "PO answer for .plans/<slug>.md, question Q<n>: <B>. Answer link: <url>. Move it to ## Decisions taken for the owner as - **PO (<url>):** Q<n> <B> — <the text of option <B> in its bullet>, and remove its bullet under ## Questions for the PO."; at its READY report, push and launch. A pushed plan that waits for the PO whose question is answered in ledger ' + group + ' --json (questions.items, id <slug>-blocking-q<n>) gets the same send.',
+    'A run-outcome line needs-you with [NEEDS DECISION …]: run dash ask-po <project> <slug>. It prints owner questions: <n>, open PO questions: <n> (ownerQuestions, open). A 409 the plan has no questions for the PO, or ownerQuestions 1: put the stop into your owner message (with open above 0, say that the PO is asked). open: 0 and ownerQuestions 0: dash resume <project> <slug> (it writes the PO answers into the run\'s plan and resumes the run). A po-answer line with answer for the stopped run of <slug>: dash resume <project> <slug>. A 409 no PO answer yet: wait for the next po-answer line. Another refusal: owner message.',
     'Name the plan file in each answer: any lead chat can apply it (when its own is working, send it with --new to a free one). Send the open answers before new work.',
     'An event line that you saw before is not a new event: a delivery can repeat lines.',
   ].join('\n');
