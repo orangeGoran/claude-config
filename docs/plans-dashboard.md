@@ -708,6 +708,7 @@ Events are written at most once: a crash can lose an event, but never repeats on
 | `sprint-confirmed`, `sprint-paused`, `sprint-resumed`, `sprint-ended` | `sprint` (the owner's Confirm, Pause, Resume or End in the checklist) |
 | `sprint-checkpoint` | `sprint`, `checkpoint` (its text), `id` (the first time the checkpoint is reached) |
 | `sprint-checkpoint-missed` | `sprint`, `checkpoint`, `id` (the first time its time passed before it was reached) |
+| `sprint-po-review` | `sprint`, `pull`, `error` (the PO review of a sprint PR was not requested) |
 
 A `triage-ticket` event comes once for each new open issue with the labels `from-pipeline` and `needs-triage` (see [Groups and the checklist](#groups-and-the-checklist)), with one notification that opens the checklist of the group. An issue that is closed and opened again gives a new event, but not while the list is full (100 issues): then the dashboard keeps the numbers it saw, so the issue does not notify again. The first read of a repo makes no event.
 
@@ -972,7 +973,7 @@ A checkpoint is reached when each of its tickets is done. A ticket is done when 
 
 The watcher checks the active sprints once per check. The first reach of a checkpoint gives one `sprint-checkpoint` event and one notification; the first miss (its time passed, not reached now and never reached before) gives one `sprint-checkpoint-missed` event and one notification; a reach after a miss gives the reach too. The state is in `groups/<group>/sprint-state.json`; it goes when the sprint ends (when the sprint has an open [sprint issue](#the-sprint-issue), when that issue is closed) or its file is removed. An edited checkpoint or deadline is a new checkpoint. A click on the notification opens the checklist of the group. When every repo of the group is muted (the group's 🔔 in the [project picker](#project-picker)), the events still come, with no notification.
 
-`GET /api/ledger` gives `sprints`: each active and proposed sprint and the 5 newest ended ones, with `name`, `path`, `status`, `priority`, `deadline`, `deadlineText`, `everythingElse`, `goal`, `tickets` (`ref`, `label`, `projects`, `done`, `doneByHand`: the time of the done-by-hand mark or null, `alsoIn`, `note`: the "Waits for" note `{ text, at }` or null, `plans`: `project`, `slug`, `title`, `step`, `pr`, `archived`), `checkpoints` (`id`, `at`, `text`, `refs`, `reached`, `missed`, `reachedAt`, `missedAt`), `holds`, `cut`, `errors`, `done`, `endedAt` (the file time of an ended sprint: the End, or a later edit; else null), `others` (`project`, `slug`, `title`) and `issue`: the [sprint issue](#the-sprint-issue) `{ repo, number, url, closed, error }`, or null.
+`GET /api/ledger` gives `sprints`: each active and proposed sprint and the 5 newest ended ones, with `name`, `path`, `status`, `priority`, `deadline`, `deadlineText`, `everythingElse`, `goal`, `tickets` (`ref`, `label`, `projects`, `done`, `doneByHand`: the time of the done-by-hand mark or null, `alsoIn`, `note`: the "Waits for" note `{ text, at }` or null, `plans`: `project`, `slug`, `title`, `step`, `pr`, `archived`), `checkpoints` (`id`, `at`, `text`, `refs`, `reached`, `missed`, `reachedAt`, `missedAt`), `holds`, `cut`, `errors`, `done`, `endedAt` (the file time of an ended sprint: the End, or a later edit; else null), `others` (`project`, `slug`, `title`) and `issue`: the [sprint issue](#the-sprint-issue) `{ repo, number, url, closed, error }`, or null, and `reviews`: the [PO review](#po-review-handoff) records of the sprint, `{ pull, url, requested, unconfirmed, error }` (`error` is null when the PR is merged or closed; a record file that cannot be read gives one entry with `pull: null` and `error: "the record file cannot be read"`).
 
 ### The sprint issue
 
@@ -1023,6 +1024,35 @@ A conflict aborts the merge: `origin/sprint/<name>` does not move, the worktree 
 
 The merge stops, with one `sprint-merge-stopped` event and the notification `The merge stopped: <reason>`, and changes nothing when: a merge is open in the worktree; the worktree has changes; the worktree has commits that are not on `origin/sprint/<name>`; the local branch `sprint/<name>` has commits that are not on origin; a killed git run left `index.lock` in the worktree; or the script stops. Each reason says what to do, for example `<worktree> has changes: commit or drop them, then run dash sprint-merge`. The server never resets or deletes your work.
 When `origin/sprint/<name>` is missing (a long sprint that has no branch yet), the merge stops quietly: the result `stopped` with the reason `origin/sprint/<name> is missing: run dash sprint-branch` goes into `sprint-merge.json`, but no event and no notification are sent.
+
+### PO review handoff
+
+When a PR of a sprint plan is ready, the dashboard asks the product owner (PO) for one review on GitHub and shows the handoff in the [sprint issue](#the-sprint-issue). The watcher step of the dashboard that holds the watcher lock sends the request; the conductor does not.
+
+Example (made-up values):
+
+1. Group `acme` has the active sprint `lang-demo` with the sprint issue `example/acme-api#88`. The trusted logins of the group (`groups/acme/questions.json`) are `ana-po`.
+2. The plan `20261212-100000-lang-api` (`- **Sprint**: lang-demo`) runs in mode "to PR". Ship opens the draft PR `example/acme-api#7`, the finish step writes `finish part 4: done`, and the status is `PR OPEN — https://github.com/example/acme-api/pull/7`.
+3. At the next tick, the dashboard sees: the plan is in an active sprint, its run is not live, its report has `finish part 4: done`, its status starts with `PR OPEN`, and the PR list (a good read) says #7 is open.
+4. It reads the PR (author `owner-bot`, state `open`, no requested reviewers). The reviewers are the trusted logins minus the author: `ana-po`.
+5. It saves a pending mark, then sends the review request for `ana-po`. GitHub notifies ana-po. The record in `groups/acme/po-review.json` gets `requested: ["ana-po"]` and `done: true`.
+6. In the same tick, the sprint issue gets the section `### Ready for PO review`: `#7 Language support API: review requested from ana-po. The decision sheet is in the PR body. PO questions: q1 answered 1B, q2 open.`
+7. Later ticks make no GitHub call for #7. A later finish run on the same PR does not ask again.
+8. Other case: the group has no trusted login. No request is sent. The sprint card shows `PO review: #7 no PO is set: add a trusted PO login to the group`, the issue section says `review not requested: no PO is set: add a trusted PO login to the group`, and the conductor gets one `sprint-po-review` event. When you add `ana-po`, the next tick sends the request and clears the error.
+
+Ready means: the plan's `Sprint:` line names an active or paused sprint of the group, its run is not live, its run report has the Timeline line `finish part 4: done`, its status starts with `PR OPEN`, and the PR list says the PR is open. A draft PR counts. An ended sprint gets no new request; its records stay in its last issue body.
+
+The reviewers are the trusted logins of the group, minus the PR author, at most 10. Only a collaborator of the repo can get a review request: GitHub refuses the other logins (HTTP 422), and the request still goes to the others.
+
+One request per PR, for ever. The record key is `<repo>#<number>`. A record is done when no request is pending or left and at least one login got a request. A later finish run, a new push or a review does not ask again; a person can ask again on GitHub. Before each request the dashboard saves a pending mark. A request whose answer is not clear (a 5xx, a timeout, or a pending mark found at a later tick) counts as sent and is not sent again: the error `request not confirmed for <logins>: check the reviewers of the PR on GitHub` shows. A login that GitHub already lists as a requested reviewer is not asked again.
+
+The step runs only when every GitHub project of the group has a good PR list read. It sends at most 5 requests per group per tick. When a request with several logins is refused, it sends one request per login; a refused login gives `not requested from <login>: <reason>`. A login that is no longer a trusted login of the group gets no request. A PR whose branch is not in the project's repo (a fork PR with the branch name of the plan) gets no request and the error `not requested: the PR branch is not in this repo`.
+
+Errors show on the sprint card (`PO review: #<n> <error>`, a link to the PR), in the issue section, and as one conductor event `sprint-po-review` each time the error text changes. A refused request, no PO, a PO who is the PR author, or a PR branch of another repo is tried again only when the trusted logins of the group change. A failed PR read is tried again after 10 minutes. When the PR is merged or closed, its error does not show any more. When the PR is open again, its error shows again and the logins left to send are sent. A record file that cannot be read stops the requests of its group, and each sprint card of the group shows `PO review: the record file cannot be read`.
+
+The review request is the only write on the PR: no comment, and the PR stays a draft. The issue section `### Ready for PO review` comes after Pull requests, one line per record of the sprint (at most 30, then `and <n> more`): the PR link and title, `review requested from <logins>` or `review not requested: <error>`, `The decision sheet is in the PR body.`, and the PO questions of the plan with their state. A sprint with no record has no section.
+
+The records are in `groups/<group>/po-review.json`, one per PR: `sprint`, `project`, `plan`, `url`, `title`, `requested`, `unconfirmed`, `refused`, `todo`, `done`, `error`, `at`, and when needed `posting`, `trusted`, `retryAfter` and `prClosed`.
 
 ### Merge-back of a long sprint
 

@@ -288,7 +288,8 @@ test('introText: names the sprint commands and the sprint rules', () => {
   const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
   for (const s of ['propose-sprint acme <name>', 'sprint acme <name>', '- **Sprint**: <name>', 'owner/repo#n', 'note line',
     'everything else waits', 'cut rule', 'you cannot confirm', 'Keep the holds', 'sprint-deadline acme <name> "YYYY-MM-DD HH:MM"', 'sprint-add acme <name>', 'never ask the owner to add it with Edit', 'sprint-done acme <name> <ref> [--undo]',
-    'Plan groups:', 'one /skill-1-plan request per plan group and repo', '(all tickets of the group)', 'never spans two checkpoints or cut levels'])
+    'Plan groups:', 'one /skill-1-plan request per plan group and repo', '(all tickets of the group)', 'never spans two checkpoints or cut levels',
+    'At a sprint PO review event, put the PR and the reason into your owner message.'])
     assert.ok(t.includes(s), s);
 });
 
@@ -309,6 +310,8 @@ test('eventLine: the sprint events', () => {
       '14:00 group:acme sprint lang-demo: the merge of origin/main into sprint/lang-demo has a conflict in acme-web: src/i18n.ts, README.md (worktree ~/wt/acme-web/sprint-lang-demo)'],
     [{ type: 'sprint-merge-stopped', repo: 'acme-api', base: 'main', reason: 'origin/sprint/lang-demo is missing: run dash sprint-branch' },
       '14:00 group:acme sprint lang-demo: the merge of origin/main into sprint/lang-demo stopped in acme-api: origin/sprint/lang-demo is missing: run dash sprint-branch'],
+    [{ type: 'sprint-po-review', pull: 'example/acme-api#7', error: 'no PO is set' },
+      '14:00 group:acme sprint lang-demo: PO review of example/acme-api#7: no PO is set'],
   ];
   for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, e.type);
 });

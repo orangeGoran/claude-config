@@ -179,8 +179,9 @@ const gitRemote = (root, name) => {
   git(root, 'remote', 'add', 'origin', 'https://github.com/example/' + name + '.git');
 };
 const argsOf = (root) => { const f = path.join(root, '.claude', 'scripts', 'args.log'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean) : []; };
-const report = (root, slug, status) =>
-  writeFileSync(path.join(root, '.plans', 'auto-runs', slug + '.md'), '# Auto-run: ' + slug + '\n\n## Status: ' + status + '\n');
+// writes the run report of `slug` with the Status line `status`; `extra` (optional) is added after the Status line
+const report = (root, slug, status, extra = '') =>
+  writeFileSync(path.join(root, '.plans', 'auto-runs', slug + '.md'), '# Auto-run: ' + slug + '\n\n## Status: ' + status + '\n' + extra);
 const stateDir = (name, h = home) => path.join(h, '.claude', 'pipeline-dashboard', 'state', name);
 const watchJson = (name, h = home) => { try { return JSON.parse(readFileSync(path.join(stateDir(name, h), 'watch.json'), 'utf8')); } catch { return null; } };
 // the watcher has seen the project and read its PR list once

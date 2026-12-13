@@ -185,12 +185,13 @@ const link = (text, url) => (url ? '[' + String(text).replace(/[[\]]/g, '\\$&') 
  * of the view (the caller filters them). Options: `group`, `name`, `status` (the sprint status), `full` (the question
  * source read only the first `ticketsMax` tickets of a repo), `ticketUrl(ticket)` (the link of a ticket, or null),
  * `repo` (the repo of the issue: a ticket of that repo shows as `#<n>`, a ticket of another repo as `owner/repo#<n>`),
- * `shipyardUrl` (the link of the sprint's checklist in Shipyard, or null: no link).
+ * `shipyardUrl` (the link of the sprint's checklist in Shipyard, or null: no link), `reviewText` (the "Ready for PO
+ * review" section of ./po-review.mjs reviewSection(), put after the Pull requests section; '' gives no section).
  * The Tickets table has the columns of the sprint card (#, Item, Ticket, Plan, State; no Repo and no Waits for: a plan names its repo only when the ticket has more than one), from
  * sprintRowFacts(); a done ticket stays in the table, with `✅ done` and each cell struck through. Caps: 4 PRs per ticket, 30 blockers, 30 questions per section, 50 PRs (then `and <n> more`); a block over BLOCK_MAX
  * characters keeps its first lines and ends with a cut line and END_MARK.
  */
-export function sprintIssueBody(view, questions, { group, name, status, full = false, ticketsMax = 0, ticketUrl, repo = null, shipyardUrl = null } = {}) {
+export function sprintIssueBody(view, questions, { group, name, status, full = false, ticketsMax = 0, ticketUrl, repo = null, shipyardUrl = null, reviewText = '' } = {}) {
   const tickets = view.tickets || [];
   const done = tickets.filter((t) => t.done).length;
   const urlOf = ticketUrl || ((t) => (t.repo ? 'https://github.com/' + t.repo + '/issues/' + t.number : null));
@@ -262,6 +263,7 @@ export function sprintIssueBody(view, questions, { group, name, status, full = f
     }
   }
   out.push('## Pull requests', '', ...table('| PR | State | Plan |', [...prs.values()], PRS_MAX), '');
+  if (reviewText) out.push(reviewText, '');
   const cps = (view.checkpoints || []).map((c) => {
     const reached = c.reached || !!c.reachedAt;
     return '- ' + (reached ? '[x] ' : '[ ] ') + safeText(c.text, 200) + (reached ? ' — reached' : (c.missed || c.missedAt) ? ' — missed' : '');
