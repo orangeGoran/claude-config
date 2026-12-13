@@ -26,7 +26,7 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
    6. **After the commit** (a run resumed from "commit" mode into "to PR" mode). Follow the sheet as in item 5.3, without `--fix` (its VALID Codex findings stay open items for the reviewer, so the one commit stays one commit), run the sheet check, then write `decision sheet: done (after the commit, no fixes; tree: <mark>)`.
    7. **After a failed gate.** Do not run the sheet again (its sheet file and its fixes are there). Run item 5.5 (Test gate) again on the files that `decision sheet: gate failed` names.
 6. **Commit** — one commit for the whole plan:
-   In `--stop-after=commit` mode only, before sub-item 1 (`git status --porcelain`), do the Final run of `## Unit-suite runs` (`unit-suite.md`), with its Fix round (its fix goes into the one commit). Still failing → `FAILED: commit`, the output under `## Diagnosis`, and no commit.
+   In `--stop-after=commit` mode only, before sub-item 1, apply the **Batched suite** of `## Unit-suite runs` (`unit-suite.md`).
    In `--stop-after=pr` mode, before the commit, do item 5.2 (Which case); it goes on to the commit only when a `decision sheet: done` entry has the tree mark of now.
    1. `git status --porcelain`. Every path must belong to this plan: the files it changed, its tests, the plan's move to `.plans/done/`, the doc edits of the Document phase, the decision sheet's fixes, and a changelog entry (with its version raise) if one was written. A path that does not belong (for example a tool's output file) → `FAILED: commit`, with the list under `## Diagnosis`.
    2. `git add -- <path> <path> …`, naming every path (a deleted or moved path too). Never `git add -A` or `git add .`.
