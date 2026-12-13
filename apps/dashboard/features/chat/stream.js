@@ -1,6 +1,7 @@
 import { icon } from '../../page/js/icons.js';
 import { paintEarlier } from './earlier.js';
 import { ownerStepsHtml, ownerStepsKey, loadOwnerSteps } from './owner-steps.js';
+import { commitOfferHtml, commitOfferKey, commitOfferSent } from './commit-offer.js';
 let ctx;
 let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel;
 export function initChatStream(operations) {
@@ -274,6 +275,8 @@ function chatItemBody(it, c) {
   // the [you] steps get checkboxes; a tick sends "N done" (panel.js). An earlier session is read-only, so its boxes are off
   if (it.k === 'agent') return '<div class="amsg agent mdc tl" data-i="' + it.i + '">' + tdot() +
     ownerStepsHtml(md(it.text), it.text, loadOwnerSteps(ownerStepsKey(c.key, c.view || c.session, it.i)), !!c.view) +
+    // an answer that ends with a git add block and a commit message block gets "Do it" (commit-offer.js)
+    commitOfferHtml(it.text, it.i, commitOfferSent(commitOfferKey(c.key, c.view || c.session, it.i)), !!c.view) +
     (it.at ? '<span class="cat">' + esc(clock(it.at)) + '</span>' : '') + '<button class="ccopy cmsg" data-copymsg="' + it.i + '" title="Copy the whole answer as Markdown">Copy</button></div>';
   if (it.k === 'think') return '<details class="cnote tl" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + tdot() + 'Thinking</summary><div class="mdc">' + md(it.text) + '</div></details>';
   // a tool step: its name and plain description on one line; open, the command and its output in one box

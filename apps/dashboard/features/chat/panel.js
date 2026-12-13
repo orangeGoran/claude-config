@@ -1,6 +1,7 @@
 import { icon, setIconText } from '../../page/js/icons.js';
 import { chatItemHtml, chatTime, chatSendMsg } from './stream.js';
 import { ownerStepsKey, saveOwnerStep } from './owner-steps.js';
+import { commitOffer, commitRequest, commitOfferKey, markCommitOfferSent } from './commit-offer.js';
 import { bindEarlier, paintEarlier } from './earlier.js';
 let ctx;
 let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs;
@@ -217,6 +218,16 @@ function chatBind(p, root = byId('chat')) {
       if (!row || c.view) return;
       box.closest('li').classList.toggle('done', box.checked);
       return chatSendMsg(c, saveOwnerStep(ownerStepsKey(c.key, c.session, row.dataset.i), +box.dataset.ostep, box.checked));
+    }
+    // "Do it" under an answer with a git add block and a commit message: the agent gets the request to run both
+    const doit = e.target.closest && e.target.closest('button.cdoit');
+    if (doit) {
+      const it = c.items[+doit.dataset.doit], offer = it && commitOffer(it.text);
+      if (!offer || c.view || doit.disabled) return;
+      markCommitOfferSent(commitOfferKey(c.key, c.session, doit.dataset.doit));
+      doit.disabled = true;
+      doit.textContent = 'Commit asked';
+      return chatSendMsg(c, commitRequest(offer));
     }
     // Show more under a long message of the owner, and "N more lines" in a tool output; a repaint keeps both open
     const f = e.target.closest && e.target.closest('.cfoldbtn');

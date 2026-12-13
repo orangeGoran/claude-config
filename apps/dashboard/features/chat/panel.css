@@ -100,6 +100,7 @@
   .amsg.agent li.ostep label { cursor:pointer; }
   .amsg.agent li.ostep input { margin:0 4px 0 0; vertical-align:-2px; cursor:pointer; accent-color:var(--ok); }
   .amsg.agent li.ostep.done label { color:var(--dim); text-decoration:line-through; }
+  .amsg.agent .cdoit { display:inline-block; margin:6px 0 2px; }
   /* Copy: on each code block, and for the whole answer; shown on hover or keyboard focus */
   .amsg.agent, .cpre { position:relative; }
   .ccopy { position:absolute; top:6px; right:6px; padding:2px 8px; font-size:calc(11.5px * var(--fs)); opacity:0; z-index:1; }
