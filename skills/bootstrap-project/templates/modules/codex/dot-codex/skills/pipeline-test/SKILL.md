@@ -20,7 +20,7 @@ Read `.claude/skills/skill-3-test/SKILL.md` and `.claude/skills/skill-auto-pipel
 - **Tests still failing after the fix loop.** Write `- failed: <file> — <one line>` under `## Test runs`, and `## Result: failed — tests failing`.
 - **Test commands.** Run tests only through the "Test (one file)" row. Never run a test runner bare (`node --test`, `npm test`, `vitest`): every test run waits in the machine-wide test line.
 - **A run that did not end.** When the "Test (one file)" row stopped before it ended (your own command limit, or a stop) and its output shows `[check-slot] in line:` with no `started after` line, the test did not run: never write a `- failed:` line for it. Write `- sandbox: <file> — test line wait` under `## Test runs`: the Claude test session runs it.
-- **"Test (full)".** Never run it: the Claude test session runs the full suite.
+- **"Test (full)".** Never run it: the plans dashboard runs the full suite as a batch after the merge.
 - **The "Test (one file)" row** runs `check-slot.mjs one`: it waits in the machine's test line and writes its ticket in `~/.cache/claude-check-slots/`. That write is the one write outside the worktree that is allowed (Limits). When the folder cannot be written, the row runs the command at once (`[check-slot] no line (pool: …)`); that is not a failure.
 - **`run_in_background`.** Run the command and wait for it.
 - **AskUserQuestion or "tell the owner".** Write only `## Result: failed — owner question (<one line>)`. The Claude test session asks it, so the question reaches **Needs decision**.
@@ -32,7 +32,7 @@ Read `.claude/skills/skill-3-test/SKILL.md` and `.claude/skills/skill-auto-pipel
 - **Test a function that is not exported through its public path.** Never skip it because it is not exported.
 - **Do not weaken a guard.** Never copy a shared helper and point a guard test at the copy. Never remove or relax an assertion to make a test pass.
 - **The `- scoped:` line is the run of all the scoped files of the gate,** not only the last file that you fixed. Run the gate again after the last fix.
-- **Do not run the full suite to see where you are.** The pipeline runs it.
+- **Do not run the full suite to see where you are.** The plans dashboard runs it as a batch after the merge.
 
 ## Limits
 
