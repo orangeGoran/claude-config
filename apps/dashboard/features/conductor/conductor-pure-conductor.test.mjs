@@ -174,14 +174,16 @@ test('introText: names the group, the projects and the commands', () => {
 test('introText: the PO question rule (plan 4c-2 D9)', () => {
   const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
   for (const s of ['ask-po <project> <slug>', 'Questions for the PO', 'never dash launch', 'send it to a lead chat', '- **PO (',
-    'ledger acme --json', '--forget q<n> only after the owner'])
+    'ledger acme --json', '--forget q<n> only after the owner', '<the text of option <B> in its bullet>'])
     assert.ok(t.includes(s), s);
+  assert.ok(!t.includes('<B> — <option text>'), 'the event gives only the letter, so the lead takes the text from the bullet (F6)');
   assert.ok(!t.includes('the owner or the PO'), 'the owner question line no longer names the PO');
 });
 
 test('leadIntroText: the PO question section and the PO answer form (plan 4c-2 D9)', () => {
   const t = leadIntroText({ project: 'acme-api', group: 'acme' });
-  for (const s of ['## Questions for the PO', '**Q<n>:**', 'A (recommended):', '- **PO (', '## Questions for the owner'])
+  for (const s of ['## Questions for the PO', '**Q<n>:**', 'A (recommended):', '- **PO (', '## Questions for the owner',
+    'take the option text from the question bullet'])
     assert.ok(t.includes(s), s);
 });
 
