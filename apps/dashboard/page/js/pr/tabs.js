@@ -63,21 +63,22 @@ const filesTitle = (p) => p.pr ? 'Files changed in PR #' + p.pr.number : 'Files 
  * Gives the HTML of the Files button of the plan view: it opens Files changed of plan p (its PR, or its worktree before
  * the PR exists). Gives '' when plan p has no files to show. bindPrTabs() binds its click (data-tab="files").
  */
-export const filesBtn = (p) => p && (p.pr || localOnly(p)) ? '<button type="button" id="filesBtn" class="filesbtn" data-tab="files" title="' + filesTitle(p) + '">' + filesLabel(p) + '</button>' : '';
+export const filesBtn = (p) => p && (p.pr || localOnly(p)) ? '<button type="button" data-v="filesBtn" class="filesbtn" data-tab="files" title="' + filesTitle(p) + '">' + filesLabel(p) + '</button>' : '';
 /**
  * Shows the open plan p in the window title and puts the file count on the Files button of the plan view, when the
- * count arrives after the view was drawn. p is null when no plan is open.
+ * count arrives after the view `v` was drawn. p is null when no plan is open.
  */
-export function drawHdTabs(p) {
+export function drawHdTabs(p, v = ctx.view) {
   ctx.setSelTitle(p);
-  const b = p && ctx.byId('filesBtn');
+  const b = p && v.$('filesBtn');
   if (b && (p.pr || localOnly(p))) {
     const label = filesLabel(p);
     if (b.innerHTML !== label) b.innerHTML = label;
   }
 }
-export function bindPrTabs(p) {
-  ctx.byId('detail').querySelectorAll('[data-tab]').forEach((el) => el.addEventListener('click', () => {
-    ctx.prTab[p.key] = el.dataset.tab; ctx.lastPrDraw = null; ctx.renderDetail(false);
+/** Binds the tab buttons (data-tab) of plan p in the view `v`: a click opens that tab of p in the same view. */
+export function bindPrTabs(p, v = ctx.view) {
+  v.root.querySelectorAll('[data-tab]').forEach((el) => el.addEventListener('click', () => {
+    ctx.prTab[p.key] = el.dataset.tab; v.prDraw = null; ctx.renderDetail(false, v);
   }));
 }

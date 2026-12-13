@@ -98,7 +98,7 @@ function leaveBlocking() {
     if (!view) return;
     if (view === 'insights') showDashboard();
     else if (view === 'board') ctx.leaveBoard();
-    else ctx.byId('rback')?.click();
+    else ctx.view.$('rback')?.click();
   }
 }
 

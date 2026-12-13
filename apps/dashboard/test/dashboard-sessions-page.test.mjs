@@ -134,7 +134,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /const PALETTE_ACTIONS = \[\s*\{ id: 'new', /);
   assert.match(page, /const find = [^;]*pcs\.find\(/);
   assert.match(page, /const hasChat = [^;]*p\.kind === 'chat'/);
-  assert.match(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(p\.kind === 'chat'\) \{ lastPrDraw = null; return renderProjectChatDetail\(p\); \}/);
+  assert.match(readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /if \(p\.kind === 'chat'\) \{ v\.prDraw = null; return renderProjectChatDetail\(p, v\); \}/);
   assert.match(page, /const items = onlyChats \? pcs : \[\.\.\.pcs, \.\.\.plans, \.\.\.wts\];/);
   assert.match(page, /const rows = paletteMatch\(inp\.value\.toLowerCase\(\), items, acts, tabs, paletteMode\);[\s\S]*?paletteSections\(rows, /);
   // the Chats button of the icon bar (an SVG line icon) opens the Chats side view; ⌘K "Chats: show all" still opens the palette chat list
@@ -146,8 +146,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /\{ id: 'chats', label: 'Chats: show all', run: \(\) => openSearch\('chat'\) \}/);
   // ‹ Back in the head of a project chat closes it (goHome) and keeps its tab
   const settingsPanel = readFileSync(new URL('../features/settings/panel.js', import.meta.url), 'utf8');
-  assert.match(settingsPanel, /<button type="button" id="pcBack" class="pcback" title="Close the chat\. Its tab stays in the top bar\.">‹ Back<\/button>/);
-  assert.match(settingsPanel, /byId\('pcBack'\)\.addEventListener\('click', \(\) => goHome\(\)\);/);
+  assert.match(settingsPanel, /<button type="button" data-v="pcBack" class="pcback" title="Close the chat\. Its tab stays in the top bar\.">‹ Back<\/button>/);
+  assert.match(settingsPanel, /v\.\$\('pcBack'\)\.addEventListener\('click', \(\) => goHome\(\)\);/);
   assert.match(page, /'No chats yet\. Press ＋ New in 💬 Chats, or '/);
   assert.match(page, /const acts = onlyChats \? \[\] :/);
   // every palette row starts with its kind
@@ -175,8 +175,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   const settings = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8');
   const det = settings.slice(settings.indexOf('function renderProjectChatDetail('), settings.indexOf('function upgradeStripOf('));
   // the archive itself (POST, close the tab only on an archive, refresh) is setChatArchived() of page/js/chat-archive.js
-  assert.match(det, /setChatArchived\(p, byId\('pcArch'\)\.dataset\.arch === '1', \{ post, closeSession, refresh \}\)/);
-  assert.match(det, /\$\{p\.archived\s*\? '<button id="pcArch" data-arch="0"[^\n]*' \+ icon\('unarchive'\) \+ 'Unarchive<\/button>'\s*: '<button id="pcArch" data-arch="1"[^\n]*' \+ ARCHIVE_ICON \+ 'Archive chat<\/button>'\}/);
+  assert.match(det, /setChatArchived\(p, v\.\$\('pcArch'\)\.dataset\.arch === '1', \{ post, closeSession, refresh \}\)/);
+  assert.match(det, /\$\{p\.archived\s*\? '<button data-v="pcArch" data-arch="0"[^\n]*' \+ icon\('unarchive'\) \+ 'Unarchive<\/button>'\s*: '<button data-v="pcArch" data-arch="1"[^\n]*' \+ ARCHIVE_ICON \+ 'Archive chat<\/button>'\}/);
   // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
   assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
   assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);

@@ -15,7 +15,9 @@ function byId(id) {
   });
   return nodes.get(id);
 }
-panel.initSettings({ byId, esc, escA: esc, projPill: () => '', chatTime: (x) => x });
+// the plan view (page/js/shell/view.js) of the fake page: its root is #detail, its parts come from byId
+const view = { root: byId('detail'), $: byId, id: (n) => n + '-v1', prDraw: null, sig: '', mono: {}, files: {} };
+panel.initSettings({ byId, view, esc, escA: esc, projPill: () => '', chatTime: (x) => x });
 
 test('alertBody reads current context values and handles a missing PR', () => {
   const old = { document: globalThis.document, window: globalThis.window, navigator: globalThis.navigator };
@@ -73,7 +75,7 @@ test('openSettings: reads GET /api/launch-gate once with no gate check, shows th
     const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? { on: true, maxRuns: 4, quotaPct: 85, minFreePct: 20, gapMs: 30000, items: [] } : null;
     return { ok: body != null, json: async () => body };
   };
-  panel.initSettings({ byId, esc, escA: esc, projPill: () => '', chatTime: (x) => x, setBack() {} });
+  panel.initSettings({ byId, view, esc, escA: esc, projPill: () => '', chatTime: (x) => x, setBack() {} });
   byId('logpane').classList.contains = () => false;
   try {
     await panel.openSettings();
@@ -109,7 +111,7 @@ test('Settings Save: a changed quota field posts only { quotaPct: 80 } and keeps
     // the registry save fails with an output, so the pane stays and Save can run again
     return url === '/api/launch-gate' ? { ok: true, maxRuns: 4, quotaPct: 80 } : { ok: false, output: 'not in this test' };
   };
-  panel.initSettings({ byId, esc, escA: esc, projPill: () => '', chatTime: (x) => x, setBack() {}, post });
+  panel.initSettings({ byId, view, esc, escA: esc, projPill: () => '', chatTime: (x) => x, setBack() {}, post });
   byId('logpane').classList.contains = () => false;
   try {
     await panel.openSettings();
@@ -148,7 +150,7 @@ test('guide uses current context state and paints the selected demo scene', () =
   globalThis.addEventListener = () => {};
   globalThis.setInterval = () => 0;
   let state = [];
-  const ctx = { byId, get state() { return state; }, projScope: '', boardOn: false, syncUrl() {}, ckGroups: () => [], routerState: {}, syncChat() {}, drawHdTabs() {}, drawSessionTabs() {}, groupOffer: () => false };
+  const ctx = { byId, view, get state() { return state; }, projScope: '', boardOn: false, syncUrl() {}, ckGroups: () => [], routerState: {}, syncChat() {}, drawHdTabs() {}, drawSessionTabs() {}, groupOffer: () => false };
   try {
     guide.initGuide(ctx);
     guide.renderEmptyDetail(false);

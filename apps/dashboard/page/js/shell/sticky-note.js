@@ -190,9 +190,9 @@ window.addEventListener('resize', () => { if (note.open) paintNote(); });
 // the clicked part only (noteDodge); a scroll there does not move it. A click or a scroll on the note itself keeps it in place.
 // The side pane (#logpane: logs, reports) opens left of the chat. It comes first and cuts the districts that start left of it at its left edge;
 // the chat right of it stays a district.
-// In the file view of a PR the file list (#ptree) is a district of its own: it cuts the middle page at its right edge
+// In the file view of a PR the file list ([data-v="ptree"]) is a district of its own: it cuts the middle page at its right edge
 // (at its bottom edge when the list sits above the diff, 600 px or less).
-const noteDistricts = [['pane', '#logpane'], ['list', 'aside'], ['tree', '#ptree'], ['main', '#detail'], ['main', '#board'], ['chat', '#chat']];
+const noteDistricts = [['pane', '#logpane'], ['list', 'aside'], ['tree', '[data-v="ptree"]'], ['main', '#detail'], ['main', '#board'], ['chat', '#chat']];
 const noteClickAt = {};
 /** Returns the visible districts of the page, with the time of the last click in each. An open side pane cuts the districts that start left of it at its left edge;
  * a district that starts at or right of its right edge (the chat) stays as it is.

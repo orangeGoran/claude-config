@@ -20,4 +20,4 @@
   body.review section#detail { background:none; border:0; border-radius:0; }
   body.review .rbar { background:var(--chrome); border-bottom:0; }
   body.review .lstrip { background:none; border-bottom:0; padding:2px 14px 8px; }
-  body.review #prview.pvfiles .prfiles { border:1px solid var(--line); border-radius:8px; background:var(--bg); overflow:hidden; }
+  body.review [data-v="prview"].pvfiles .prfiles { border:1px solid var(--line); border-radius:8px; background:var(--bg); overflow:hidden; }
