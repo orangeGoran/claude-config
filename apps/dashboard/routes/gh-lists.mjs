@@ -304,5 +304,5 @@ const questionsState = (group, stateProjects) => {
   return { source: 'github', items: sortQuestions(items), errors, full, note, trusted };
 };
 
-return { routes: [], PR_TTL, PR_JQ, prLists, triageLists, questionLists, gh, ghProblem, listOpenPrs, refreshPrList, prsFor, prOpenNow, refreshTriage, triageFor, triageReader, refreshQuestions, questionsFor, questionsState };
+return { routes: [], PR_TTL, PR_JQ, prLists, triageLists, questionLists, gh, ghProblem, listOpenPrs, refreshPrList, prsFor, prOpenNow, refreshTriage, triageFor, triageReader, refreshQuestions, questionsFor, questionsState, listSubIssues };
 }

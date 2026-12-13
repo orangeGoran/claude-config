@@ -523,7 +523,9 @@ test('PO sub-issues: HTTP 404 after a restart keeps the saved answers and the su
   setComments('pq-r404', 31, [poComment('s1-q1', 's1', 31), poReply(31, '1A')]);
   setComments('pq-r404', 40, [poReply(40, '1B')]);
   // a second sub-issue question with no answer: it is held as open
-  setSubs('pq-r404', 31, [poSub('pq-r404', 40, 's1-q1', 's1', { comments: 1 }), poSub('pq-r404', 41, 's1-q2', 's1')]);
+  // and a blocking question (id <slug>-blocking-q<n>) with no answer: it is held as open too
+  setSubs('pq-r404', 31, [poSub('pq-r404', 40, 's1-q1', 's1', { comments: 1 }), poSub('pq-r404', 41, 's1-q2', 's1'),
+    poSub('pq-r404', 42, 's1-blocking-q1', 's1', { body: poComment('s1-blocking-q1', 's1', 42, { kind: 'blocking' }).body })]);
   const failFile = path.join(ghData('pq-r404'), 'fail-subs-31');
   const K = 'example/pq-r404#31';
   try {
@@ -531,7 +533,7 @@ test('PO sub-issues: HTTP 404 after a restart keeps the saved answers and the su
     await baseline('pq-r404', [K]);
     assert.equal(watchJson('pq-r404').questions.states[K]['s1-q1'], 'answered:B');
     assert.equal(watchJson('pq-r404').questions.states[K]['s1-q2'], 'open');
-    assert.deepEqual(watchJson('pq-r404').questions.subIds, { [K]: ['s1-q1', 's1-q2'] });
+    assert.deepEqual(watchJson('pq-r404').questions.subIds, { [K]: ['s1-q1', 's1-q2', 's1-blocking-q1'] });
     writeFileSync(failFile, 'HTTP 404: Not Found');
     await restartMain();
     const errs = await settle(async () => { const e = await errorsOf('pq-r404-group'); return e.length && e; }, 'the 404 error after the restart');
@@ -547,9 +549,13 @@ test('PO sub-issues: HTTP 404 after a restart keeps the saved answers and the su
     const openQ = await ledgerItem('pq-r404-group', 's1-q2');
     assert.deepEqual([openQ.via, openQ.state, openQ.answer, openQ.n, openQ.note],
       ['sub-issue', 'open', null, 2, 'the sub-issue list gave HTTP 404; this is the saved state']);
+    // the blocking question is held as well (its id has the -blocking-q<n> form)
+    const blockQ = await ledgerItem('pq-r404-group', 's1-blocking-q1');
+    assert.deepEqual([blockQ.via, blockQ.state, blockQ.note],
+      ['sub-issue', 'open', 'the sub-issue list gave HTTP 404; this is the saved state']);
     await ticks(1);
     assert.equal(watchJson('pq-r404').questions.states[K]['s1-q1'], 'answered:B');
-    assert.deepEqual(watchJson('pq-r404').questions.subIds, { [K]: ['s1-q1', 's1-q2'] });
+    assert.deepEqual(watchJson('pq-r404').questions.subIds, { [K]: ['s1-q1', 's1-q2', 's1-blocking-q1'] });
     assert.deepEqual(await poEvents('pq-r404'), []);
     const n0 = subCalls('pq-r404', 31);
     unlinkSync(failFile);

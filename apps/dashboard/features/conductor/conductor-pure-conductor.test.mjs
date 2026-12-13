@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
+import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
 
 test('conductor.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('./conductor.mjs', import.meta.url), 'utf8');
@@ -166,8 +166,49 @@ test('introText: names the group, the projects and the commands', () => {
   // the merge-back command and its Sprints rule add at most 800 (.plans/20261212-013252-ordered-merge-back.md); the --engines
   // option and the sprint-engines command add at most 300 (.plans/20261212-211909-sprint-engines.md);
   // the PO follow-up rule adds at most 900 (.plans/20261212-222232-po-answer-followup.md); the --sprint option of jump
-  // adds at most 150 (.plans/20261212-015328-sprint-contracts-jump.md)
-  assert.ok(big.length < 14150, String(big.length));
+  // adds at most 150 (.plans/20261212-015328-sprint-contracts-jump.md);
+  // the PO question rule adds at most 900 (.plans/20261212-224014-po-blocking-questions.md)
+  assert.ok(big.length < 15050, String(big.length));
+});
+
+test('introText: the PO question rule (plan 4c-2 D9)', () => {
+  const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
+  for (const s of ['ask-po <project> <slug>', 'Questions for the PO', 'never dash launch', 'send it to a lead chat', '- **PO (',
+    'ledger acme --json', '--forget q<n> only after the owner', '<the text of option <B> in its bullet>'])
+    assert.ok(t.includes(s), s);
+  assert.ok(!t.includes('<B> — <option text>'), 'the event gives only the letter, so the lead takes the text from the bullet (F6)');
+  assert.ok(!t.includes('the owner or the PO'), 'the owner question line no longer names the PO');
+});
+
+test('leadIntroText: the PO question section and the PO answer form (plan 4c-2 D9)', () => {
+  const t = leadIntroText({ project: 'acme-api', group: 'acme' });
+  for (const s of ['## Questions for the PO', '**Q<n>:**', 'A (recommended):', '- **PO (', '## Questions for the owner',
+    'take the option text from the question bullet'])
+    assert.ok(t.includes(s), s);
+});
+
+test('parsePoQuestion: the D2 form, its options and the bad bullets (plan 4c-2 D2)', () => {
+  const goal = '**Q1:** Which columns go into the export | Why: the ticket names no columns, and finance and sales want different ones | A (recommended): date, number, amount | B: date, number, amount, customer';
+  assert.deepEqual(parsePoQuestion(goal), { n: 1, what: 'Which columns go into the export', why: 'the ticket names no columns, and finance and sales want different ones',
+    options: [{ letter: 'A', text: 'date, number, amount', recommended: true }, { letter: 'B', text: 'date, number, amount, customer', recommended: false }] });
+  assert.equal(parsePoQuestion('**Q2:** Sort order | A: newest | B: oldest').why, '');
+  assert.deepEqual(parsePoQuestion('**Q3:** Sort | A: a | B: b | C (recommended): c').options.map((o) => o.letter + o.recommended), ['Afalse', 'Bfalse', 'Ctrue']);
+  assert.equal(parsePoQuestion('**Q99:** x | A: a | B: b').n, 99);
+  for (const bad of ['Q1: no bold | A: a | B: b', '**Q0:** x | A: a | B: b', '**Q100:** x | A: a | B: b', '**Q1:**  | A: a | B: b',
+    '**Q1:** x | A: a', '**Q1:** x | B: b | A: a', '**Q1:** x | A (recommended): a | B (recommended): b', '**Q1:** x | A: | B: b',
+    '**Q1:** x | A: a | B: b | junk', null, ''])
+    assert.equal(parsePoQuestion(bad), null, String(bad));
+});
+
+test('poQuestions and parsePoQuestion: no cut below PO_BULLET_MAX, a bullet of that length is bad (plan 4c-2 D2)', () => {
+  assert.equal(PO_BULLET_MAX, 2000);
+  const mid = '**Q1:** ' + 'w'.repeat(700) + ' | A: a | B: ' + 'z'.repeat(780) + ' end';
+  assert.ok(mid.length > 1500 && mid.length < PO_BULLET_MAX);
+  const got = poQuestions('## Questions for the PO\n\n- ' + mid + '\n')[0];
+  assert.equal(got, mid);
+  assert.ok(parsePoQuestion(got).options[1].text.endsWith(' end'), 'the last option text is all there');
+  const full = '**Q1:** x | A: a | B: ' + 'z'.repeat(PO_BULLET_MAX);
+  assert.equal(parsePoQuestion(full.slice(0, PO_BULLET_MAX)), null);
 });
 
 test('poAnswerNote: the meaning of a PO answer per kind (plan 4c-1 D3)', () => {
@@ -175,7 +216,7 @@ test('poAnswerNote: the meaning of a PO answer per kind (plan 4c-1 D3)', () => {
   assert.equal(poAnswerNote(x), 'check after push s1-q1: PO no, shipped A, wants B; follow-up ticket');
   assert.equal(poAnswerNote({ ...x, choice: 'A' }), 'check after push s1-q1: the PO confirms the shipped A');
   assert.equal(poAnswerNote({ ...x, shipped: null }), 'check after push s1-q1: no shipped option known');
-  assert.equal(poAnswerNote({ ...x, kind: 'blocking' }), 'blocking s1-q1');
+  assert.equal(poAnswerNote({ ...x, id: 's1-blocking-q1', slug: 's1', kind: 'blocking' }), 'blocking s1-blocking-q1: answer for plan s1; send it to a lead chat');
   assert.equal(poAnswerNote({ ...x, kind: undefined }), '');
   assert.equal(poAnswerNote({ ...x, kind: 'for-information' }), '');
   assert.equal(poAnswerNote(null), '');
@@ -449,7 +490,7 @@ test('introText: the lead slots, the question rule and Decided by me (plan 3f D2
   const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
   for (const s of ['--lead <1-3>', 'send <project> [--new] [--lead <1-3>]', 'lead <project> [1|2|3]', 'sent to lead-2',
     'Answer for <plan file>', 'Conductor decision', 'Decided by me:', 'note acme "decided:',
-    'data loss', 'security', 'breaking contract', 'production', 'only the owner or the PO',
+    'data loss', 'security', 'breaking contract', 'production', 'a fact that only the owner knows',
     'lead chat is lead chat 1', 'lead-2 and lead-3 are 2 and 3', 'Name the plan file in each answer', 'Send the open answers before new work',
     'only after you read its reply'])
     assert.ok(t.includes(s), s);

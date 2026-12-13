@@ -6,7 +6,7 @@ import { redact, statMemo, parseWaitsFor } from '../../core/watch.mjs';
 import { parseTickets, repoOf } from '../../core/groups.mjs';
 import { parseSprintLine, plansSprintTicket, sprintBaseProblem } from '../sprints/sprints.mjs';
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
-import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, validRounds, validBoard } from './conductor.mjs';
+import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, poQuestions, validRounds, validBoard } from './conductor.mjs';
 
 /** The server context keys used by these routes. */
 export const CONDUCTOR_NEEDS = ['DASH_REPO', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json'];
@@ -587,6 +587,7 @@ const goList = async (proj) => {
       : existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug)) ? 'has a run or a worktree'
       : parseWaitsFor(text) ? 'has Waits for lines'
         : ownerQuestions(text).length ? 'has questions for the owner'
+        : poQuestions(text).length ? 'waits for the PO'
           : sprintHold(proj.group, text, proj.name) || sprints.mergeWait(proj.name, slug) || (await goContentHold(proj, file, r, { cached: true }));
     out.push({ project: proj.name, slug, at: r.at || null, decisions: Array.isArray(r.decisions) ? r.decisions.map(String) : [], held });
   }
@@ -630,6 +631,9 @@ const conductorLaunch = async (b) => {
   if (hasMasterMarker(text)) return no(409, 'a parent plan is never launched: launch its child plans');
   if (parseWaitsFor(text)) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
   if (ownerQuestions(text).length) return no(409, 'the plan has questions for the owner');
+  // a plan with questions for the PO waits for their answers (plan 4c-2 D6)
+  const pq = poQuestions(text).length;
+  if (pq) return no(409, 'the plan waits for the PO: ' + pq + (pq === 1 ? ' question' : ' questions'));
   const sprintWhy = sprintHold(proj.group, text, proj.name);
   if (sprintWhy) return no(409, sprintWhy);
   const st = loadMeta(proj)[slug]?.status;

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog } from './watcher-helpers.mjs';
 
+// one question for the PO (plan 4c-2 D2)
+const PO_SECTION = '## Questions for the PO\n\n- **Q1:** Default sort of the list | A (recommended): by date | B: by amount\n\n';
+
 test('dash launch: the watcher starts a pushed and validated go plan at its next check, for the conductor', async () => {
   const r = goRepo('go1', 'go1g', { alpha: goPlan() });
   try {
@@ -29,14 +32,15 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
   const r = goRepo('go2', 'go2g', {
     asks: goPlan(['D1 x'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'), novalid: goPlan(),
     waits: planText(['go2 PR #1 merged']), parkd: goPlan(), ran: goPlan(), failed: goPlan(), quiet: goPlan(),
+    poasks: goPlan(['D1 x'], PO_SECTION),
   });
   const gen = makeRepo('go2gen', { plans: { a: goPlan() }, pipeline: false });
   const solo = makeRepo('go2solo', { plans: { a: goPlan() } });
   register([{ name: 'go2gen', root: gen, group: 'go2g' }, { name: 'go2solo', root: solo }]);
   try {
     await seen('go2');
-    r.push('asks', 'novalid', 'parkd', 'ran', 'failed', 'quiet');
-    r.validate('asks', 'waits', 'parkd', 'ran', 'failed', 'quiet');
+    r.push('asks', 'novalid', 'parkd', 'ran', 'failed', 'quiet', 'poasks');
+    r.validate('asks', 'waits', 'parkd', 'ran', 'failed', 'quiet', 'poasks');
     park('go2', 'parkd');
     report(r.root, 'ran', 'RUNNING');
     // a launch of the watcher that failed before; the watcher keeps it in watch.json
@@ -48,6 +52,7 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
     }, 'the failed launch in watch.json');
     const want = [
       ['go2', 'asks', 409, 'the plan has questions for the owner'],
+      ['go2', 'poasks', 409, 'the plan waits for the PO: 1 question'],
       ['go2', 'novalid', 409, 'validate the plan first'],
       ['go2', 'waits', 409, 'the plan waits for its Waits for lines: the watcher starts it when they are met'],
       ['go2', 'parkd', 409, 'the plan is parked'],
@@ -75,7 +80,7 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
 });
 
 test('dash push: commits only the plan and its logs on the base branch and pushes them; dash launch pushes first (the push test of main, on the plan 3e push)', async () => {
-  const r = goRepo('gop', 'gopg', { fresh: goPlan(), asks: goPlan(['D1 x'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'), novalid: goPlan(), later: goPlan() });
+  const r = goRepo('gop', 'gopg', { fresh: goPlan(), asks: goPlan(['D1 x'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'), novalid: goPlan(), later: goPlan(), poonly: goPlan(['D1 x'], PO_SECTION) });
   const onOrigin = (rel) => { try { return git(r.root, 'rev-parse', 'origin/main:' + rel); } catch { return null; } };
   try {
     await seen('gop');
@@ -115,6 +120,11 @@ test('dash push: commits only the plan and its logs on the base branch and pushe
     // dash launch pushes a validated plan that is not on origin
     assert.equal((await launchGo('gop', 'later')).status, 200);
     assert.equal(onOrigin('.plans/later.md'), git(r.root, 'hash-object', '.plans/later.md'));
+    // a plan with only a question for the PO is pushed: the PO answers on the ticket of the pushed plan (plan 4c-2 D6)
+    r.validate('poonly');
+    d = dashRun('push', 'gop', 'poonly');
+    assert.equal(d.code, 0, d.stderr);
+    assert.equal(onOrigin('.plans/poonly.md'), git(r.root, 'hash-object', '.plans/poonly.md'));
   } finally { unregister(['gop']); }
 });
 
@@ -238,29 +248,30 @@ test('dash launch: the cached go list still shows a local edit, its undo and a n
 });
 
 test('dash launch: the held reasons of the go list, a worktree refusal, and the cleanup of old go files', async () => {
-  const r = goRepo('go6', 'go6g', { waitslater: goPlan(), asklater: goPlan(), wtlater: goPlan(), gone: goPlan(), wtonly: goPlan(), next: goPlan() });
+  const r = goRepo('go6', 'go6g', { waitslater: goPlan(), asklater: goPlan(), wtlater: goPlan(), gone: goPlan(), wtonly: goPlan(), next: goPlan(), polater: goPlan() });
   try {
     await seen('go6');
-    r.push('waitslater', 'asklater', 'wtlater', 'gone', 'wtonly', 'next');
-    r.validate('waitslater', 'asklater', 'wtlater', 'gone', 'wtonly', 'next');
+    r.push('waitslater', 'asklater', 'wtlater', 'gone', 'wtonly', 'next', 'polater');
+    r.validate('waitslater', 'asklater', 'wtlater', 'gone', 'wtonly', 'next', 'polater');
     // a run worktree of a plan: the folder that worktreeOf() reads (<parent of the repo>/worktrees/<repo>/<slug>)
     const wt = (slug) => mkdirSync(path.join(tmp, 'worktrees', 'go6', slug), { recursive: true });
     wt('wtonly');
     assert.deepEqual(await launchGo('go6', 'wtonly'), { status: 409, body: { error: 'the plan has a run already' } }, 'a worktree alone refuses');
     setLoad(HIGH);
-    for (const s of ['waitslater', 'asklater', 'wtlater', 'gone']) assert.equal((await launchGo('go6', s)).status, 200, s);
-    // after the go: a Waits for line, an owner question, a worktree, and a deleted plan file
+    for (const s of ['waitslater', 'asklater', 'wtlater', 'gone', 'polater']) assert.equal((await launchGo('go6', s)).status, 200, s);
+    // after the go: a Waits for line, an owner question, a worktree, a question for the PO, and a deleted plan file
     r.edit('waitslater', '# Plan: go\n\n- **Base**: main\n- **Waits for**: go6 PR #1 merged\n\n## Goal\n\nDo it.\n');
     r.edit('asklater', goPlan(['D1 one'], '## Questions for the owner\n\n- Q1 drop the table?\n\n'));
+    r.edit('polater', goPlan(['D1 one'], PO_SECTION));
     wt('wtlater');
     unlinkSync(path.join(r.root, '.plans', 'gone.md'));
     assert.deepEqual((await goList('go6g')).map((g) => [g.slug, g.held]).sort(),
-      [['asklater', 'has questions for the owner'], ['waitslater', 'has Waits for lines'], ['wtlater', 'has a run or a worktree']],
+      [['asklater', 'has questions for the owner'], ['polater', 'waits for the PO'], ['waitslater', 'has Waits for lines'], ['wtlater', 'has a run or a worktree']],
       'a go file whose plan is gone is not listed');
     assert.equal(existsSync(path.join(goDir('go6'), 'gone.json')), true);
     // the next dash launch removes the go file of the plan that is gone, and keeps the others
     assert.equal((await launchGo('go6', 'next')).status, 200);
-    assert.deepEqual(readdirSync(goDir('go6')).filter((n) => n.endsWith('.json')).sort(), ['asklater.json', 'next.json', 'waitslater.json', 'wtlater.json']);
+    assert.deepEqual(readdirSync(goDir('go6')).filter((n) => n.endsWith('.json')).sort(), ['asklater.json', 'next.json', 'polater.json', 'waitslater.json', 'wtlater.json']);
     await ticks(2);
     await quiet();
     assert.deepEqual(argsOf(r.root), [], 'the closed gate holds them all');
