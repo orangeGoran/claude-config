@@ -550,16 +550,23 @@ export function sprintsRoutes(ctx) {
         message: e.type === 'sprint-checkpoint' ? 'Checkpoint reached.' : 'Checkpoint missed: the conductor applies the cut rule.' },
       '?checklist=' + encodeURIComponent(group) + '&sprint=' + encodeURIComponent(e.sprint) + '&cp=' + encodeURIComponent(e.id));
   };
+  /** The last logged sync error line of each group, so a lasting error does not write the same server.log line each tick. */
+  const syncErrors = new Map();
   /**
    * The watcher's sprint step for `group`: when `st` is set, first the sprint issue sync (issues.sync(); a failure other
-   * than a lost watcher lock gives one log line), then checkpointStep(). The sync runs first, so a closed issue of this
-   * tick lets checkpointStep() drop the ended sprint's state in the same tick.
+   * than a lost watcher lock gives one log line, again only when its text changes or after a sync with no failure), then
+   * checkpointStep(). The sync runs first, so a closed issue of this tick lets checkpointStep() drop the ended sprint's
+   * state in the same tick.
    */
   const sprintTick = async (group, st, cache) => {
     if (st) {
-      try { await issues.sync(group, st, sprintsOnce(group, cache)); } catch (e) {
+      try {
+        await issues.sync(group, st, sprintsOnce(group, cache));
+        syncErrors.delete(group);
+      } catch (e) {
         if (e === ctx.LOST_LOCK) throw e;
-        console.log('sprint issue ' + group + ': ' + redact(String((e && e.message) || e)));
+        const line = 'sprint issue ' + group + ': ' + redact(String((e && e.message) || e));
+        if (syncErrors.get(group) !== line) { syncErrors.set(group, line); console.log(line); }
       }
     }
     await checkpointStep(group, st, cache);

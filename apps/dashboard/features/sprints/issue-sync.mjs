@@ -151,13 +151,13 @@ export function sprintIssueSync(ctx, { dir, savedOf, marksOf, timesOf }) {
       const mine = new Set(view.tickets.flatMap((t) => (t.plans || []).map((p) => p.project + '/' + p.slug)));
       const rec0 = recs[name] && typeof recs[name] === 'object' ? recs[name] : null;
       const d2 = issueRepo(s.sprint, reg);
-      const fallback = (rec0 && rec0.repo) || d2.repo || null;
-      const ticketUrl = (t) => {
-        const repo = t.repo || ((t.projects || []).length ? repoOfProject(t.projects[0]) : null) || fallback;
-        return repo ? 'https://github.com/' + repo + '/issues/' + t.number : null;
-      };
-      const block = sprintIssueBody(view, qs.items.filter((q) => mine.has(q.project + '/' + q.plan)),
-        { group, name, status, full: qs.full, ticketsMax: ctx.QUESTION_TICKETS_MAX, ticketUrl });
+      /** Gives the block; a ticket with no repo and no project links into the repo `fallback`. */
+      const render = (fallback) => sprintIssueBody(view, qs.items.filter((q) => mine.has(q.project + '/' + q.plan)),
+        { group, name, status, full: qs.full, ticketsMax: ctx.QUESTION_TICKETS_MAX, ticketUrl: (t) => {
+          const repo = t.repo || ((t.projects || []).length ? repoOfProject(t.projects[0]) : null) || fallback;
+          return repo ? 'https://github.com/' + repo + '/issues/' + t.number : null;
+        } });
+      let block = render((rec0 && rec0.repo) || d2.repo || null);
       let rec = rec0;
       if (!(rec && rec.number)) {
         // the create path (D3): a pending record, a marker search that must be complete, then the create
@@ -166,6 +166,7 @@ export function sprintIssueSync(ctx, { dir, savedOf, marksOf, timesOf }) {
         // a pending record keeps its repo (D2): a retry after a reorder of the tickets searches and creates there
         const tgt = rec && rec.creating && rec.repo && rec.repo.toLowerCase() !== d2.repo.toLowerCase()
           ? { repo: rec.repo, project: projectOf(rec.repo) } : d2;
+        block = render(tgt.repo);
         if (!times) times = timesOf(group);
         const start = searchStart(rec, (times.get(name) || {}).confirmed);
         if (!rec || !rec.creating) { rec = { repo: tgt.repo, creating: new Date(now).toISOString() }; put(name, rec); }
@@ -190,6 +191,8 @@ export function sprintIssueSync(ctx, { dir, savedOf, marksOf, timesOf }) {
         if (found) {
           rec = { repo: found.repo, number: found.number, url: found.url, hash: null, closed: false, gone: false, error: null, at: new Date().toISOString() };
           put(name, rec);
+          // the next tick links into the repo of the record: the same block now, so that tick sends no second PATCH
+          block = render(found.repo);
         } else if (incomplete) {
           fail(name, rec, NO_PROOF, { searchAfter: new Date(now + SEARCH_WAIT_MS).toISOString() });
           continue;

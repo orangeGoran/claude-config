@@ -621,10 +621,27 @@ test('tick: a lost watcher lock in the issue sync rejects the tick; another sync
   assert.equal(log.mock.callCount(), 0);
   done(a.ctx);
 
-  const b = withGh(async () => { throw new Error('boom'); });
-  await sprintsRoutes(b.ctx).tick('acme', [], new Map());
+  let err = 'boom';
+  const b = withGh(async () => { if (err) throw new Error(err); return { ok: false, output: 'HTTP 502' }; });
+  const bs = sprintsRoutes(b.ctx);
+  await bs.tick('acme', [], new Map());
   assert.equal(JSON.parse(readFileSync(b.stateFile, 'utf8')).gone, undefined, 'the checkpoint step ran');
   assert.deepEqual(log.mock.calls.map((c) => c.arguments[0]), ['sprint issue acme: boom']);
+  // F17: a lasting error logs once; a new text logs; a sync with no failure forgets the line, so the error logs again.
+  // The line is kept per group: a sync of the group beta (no sprints, no failure) does not forget the line of acme.
+  await bs.tick('beta', [], new Map());
+  await bs.tick('acme', [], new Map());
+  assert.equal(log.mock.calls.filter((c) => c.arguments[0] === 'sprint issue acme: boom').length, 1, 'the same error is not logged again');
+  err = 'bang';
+  await bs.tick('acme', [], new Map());
+  err = '';
+  await bs.tick('acme', [], new Map());
+  // the failed search of that sync saved a wait time: drop the record, so the next sync reaches gh again
+  rmSync(path.join(b.ctx.LEDGER_DIR, 'acme', 'sprint-issue.json'));
+  err = 'bang';
+  await bs.tick('acme', [], new Map());
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments[0]).filter((l) => /^sprint issue acme: (boom|bang)$/.test(l)),
+    ['sprint issue acme: boom', 'sprint issue acme: bang', 'sprint issue acme: bang']);
   done(b.ctx);
 });
 

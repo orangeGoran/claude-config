@@ -213,6 +213,10 @@ test('the search reads every repo of the group: the marked issue in the second r
   assert.equal(r.number, 12);
   // the edit path runs in the project of that repo
   assert.equal(a.of('patch')[0].project, 'acme-web');
+  // F16: the bare ticket links into the repo of the found issue, so the next sync has the same block and sends no PATCH
+  assert.match(a.of('patch')[0].input.body, /\(https:\/\/github\.com\/example\/acme-web\/issues\/41\)/);
+  await a.sync.sync(G, {}, [sprintOf('s1', 'active')]);
+  assert.equal(a.of('patch').length, 1, 'no second PATCH on the next sync');
 });
 
 test('a marked issue that an outsider wrote is not taken: the dashboard creates its own issue', async () => {
