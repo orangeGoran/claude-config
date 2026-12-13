@@ -167,8 +167,28 @@ test('introText: names the group, the projects and the commands', () => {
   // option and the sprint-engines command add at most 300 (.plans/20261212-211909-sprint-engines.md);
   // the PO follow-up rule adds at most 900 (.plans/20261212-222232-po-answer-followup.md); the --sprint option of jump
   // adds at most 150 (.plans/20261212-015328-sprint-contracts-jump.md);
-  // the PO question rule adds at most 900 (.plans/20261212-224014-po-blocking-questions.md)
-  assert.ok(big.length < 15050, String(big.length));
+  // the PO question rule adds at most 900 (.plans/20261212-224014-po-blocking-questions.md);
+  // the run question and resume rule adds at most 700 (.plans/20261212-230310-po-run-questions-resume.md)
+  assert.ok(big.length < 15750, String(big.length));
+});
+
+test('introText: the run question and resume rule (plan 4c-3 D10)', () => {
+  const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
+  for (const s of ['needs-you', 'NEEDS DECISION', 'dash ask-po', 'ownerQuestions', 'open: 0', 'answer for the stopped run',
+    'dash resume', 'no PO answer yet'])
+    assert.ok(t.includes(s), s);
+  const line = t.split('\n').find((l) => l.startsWith('A run-outcome line needs-you'));
+  assert.ok(line && line.length <= 700, String(line?.length));
+});
+
+test('poAnswerNote and eventLine: a run question and the status of a run outcome (plan 4c-3 D5, D10)', () => {
+  assert.equal(poAnswerNote({ kind: 'blocking', id: 's1-run-q2', slug: 's1' }),
+    'blocking s1-run-q2: answer for the stopped run of s1; run dash resume when all its PO questions have answers');
+  assert.equal(poAnswerNote({ kind: 'blocking', id: 's1-blocking-q1', slug: 's1' }), 'blocking s1-blocking-q1: answer for plan s1; send it to a lead chat');
+  assert.equal(eventLine({ at: at(14, 0), project: 'acme-api', type: 'run-outcome', slug: 'a-b', outcome: 'needs-you', previous: 'running',
+    status: 'NEEDS DECISION — 1 questions' }), '14:00 acme-api plan a-b: needs-you (was running) [NEEDS DECISION — 1 questions]');
+  assert.equal(eventLine({ at: at(14, 0), project: 'acme-api', type: 'run-outcome', slug: 'a-b', outcome: 'needs-you', previous: 'running' }),
+    '14:00 acme-api plan a-b: needs-you (was running)');
 });
 
 test('introText: the PO question rule (plan 4c-2 D9)', () => {

@@ -2,7 +2,7 @@
 // The dash CLI of the conductor: reads the checklist, the events and a plan of a running plans dashboard, adds a
 // note to a group's ledger.md, gives work to a lead chat, starts a plan through the watcher, pushes plan files, starts
 // a bootstrap upgrade, writes a Contracts jump plan, sends /merge-parent to a plan chat, posts the questions for the
-// PO of a plan (ask-po), asks the owner, sets the
+// PO of a plan or a stopped run (ask-po), resumes a stopped run after the PO answers (resume), asks the owner, sets the
 // validation rounds, proposes a sprint, reads one, sets the "Waits for" note of a sprint ticket, moves the deadline of
 // a sprint, adds a ticket to a sprint, makes the sprint branches of a long sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and
 // "Sprints".
@@ -19,6 +19,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]… [--sprint <name>]
 //   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] ask-po <project> <slug> [--forget q<n>]
+//   node apps/dashboard/dash.mjs [--port <n>] resume <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
 //   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex, …"]
@@ -53,6 +54,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]… [--sprint <name>]
   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] ask-po <project> <slug> [--forget q<n>]
+  node apps/dashboard/dash.mjs [--port <n>] resume <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex, …"]
@@ -292,7 +294,19 @@ const askPo = async (rest) => {
   // one line per question, in question order
   const rows = [...(d.exists || []).map((q) => [q.n, 'exists: q' + q.n + ' ' + q.url]),
     ...(d.posted || []).map((q) => [q.n, 'posted: q' + q.n + ' ' + q.url + (q.assignee === 'failed' ? ' (assignee failed)' : '')])];
-  console.log(rows.sort((a, b) => a[0] - b[0]).map((r) => r[1]).join('\n'));
+  const lines = rows.sort((a, b) => a[0] - b[0]).map((r) => r[1]);
+  // a stopped run (4c-3 D4): the counts tell the conductor whether to resume or to tell the owner
+  if (typeof d.ownerQuestions === 'number' && typeof d.open === 'number') lines.push('owner questions: ' + d.ownerQuestions + ', open PO questions: ' + d.open);
+  console.log(lines.join('\n'));
+};
+
+// resume (4c-3 D1): the server checks the PO answers, writes them into the worktree plan and resumes the run
+const resume = async (rest) => {
+  const [project, slug] = rest;
+  if (!project || !slug || rest.length > 2) bad();
+  const d = refused(await call('/api/conductor/resume', { method: 'POST', body: { project, slug } }));
+  const n = d.written ?? 0;
+  console.log('resumed: ' + d.slug + ' (' + n + ' PO answer' + (n === 1 ? '' : 's') + ' written)');
 };
 
 const ask = async (rest) => {
@@ -543,7 +557,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'merge-back': mergeBackCmd, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'merge-back': mergeBackCmd, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

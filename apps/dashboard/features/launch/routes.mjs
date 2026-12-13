@@ -140,6 +140,37 @@ export function launchRoutes(ctx) {
   const resumeFlag = (proj, slug, picked) =>
     modeFlag(proj, ctx.pipelineModes(proj).some((m) => m.id === picked)
       ? picked : (ctx.pipelineRunInfo(proj, slug) || {}).mode);
+  // "<project>/<slug>" of the resumes that check now: the owner's ▶ Resume and `dash resume` never start two launchers
+  const resuming = new Set();
+  /**
+   * Resumes the stopped pipeline run of `slug` (`auto-pipeline.sh --resume <slug> <mode flag>`). One path for
+   * `POST /api/resume` and `dash resume`. It refuses when a resume of the plan checks now or starts
+   * (`{ busy: 'resume' }`), when the run is live (`{ busy: 'live' }`) and when a PR update holds the plan
+   * (`{ busy: 'pr-update' }`). Then it calls the sync `before()` when given, with no await after the live check:
+   * a returned text stops the resume (`{ busy: 'stop', output }`), a throw gives `{ busy: 'write', output }`.
+   * Example: two calls at the same time → the first gives `{ ok: true }` and one launcher, the second `{ busy: 'resume' }`.
+   */
+  const resumeRun = async (proj, slug, mode, before) => {
+    const key = proj.name + '/' + slug;
+    if (resuming.has(key)) return { busy: 'resume' };
+    resuming.add(key);
+    try {
+      if (launches.get(key)?.state === 'starting') return { busy: 'resume' };
+      if (await ctx.pipelineLive(proj, slug)) return { busy: 'live' };
+      if (ctx.prUpdateHeld(proj, slug)) return { busy: 'pr-update' };
+      if (before) {
+        let stop;
+        try { stop = before(); } catch { return { busy: 'write', output: 'the plan in the worktree could not be written' }; }
+        if (stop) return { busy: 'stop', output: stop };
+      }
+      // a resume starts at once (not in line) but counts as a start: the next start from the line waits the gap (D3)
+      noteStart();
+      runLauncher(proj, ['--resume', slug, resumeFlag(proj, slug, mode)], [slug], ctx.enginesEnv(proj, resumePlanText(proj, slug)));
+      return { ok: true };
+    } finally { resuming.delete(key); }
+  };
+  // the refusal texts of resumeRun(), for its callers
+  const RESUME_BUSY = { resume: 'a resume of this plan runs now', live: 'the run is live' };
 
   // generic flavor: spawn the configured launcher command, capture log, track pid
   const launchGeneric = (proj, slug, launcherIdx) => {
@@ -685,10 +716,9 @@ export function launchRoutes(ctx) {
       ctx.json(res, 200, clearGenericRun(proj, b.slug))) },
     { method: 'POST', path: '/api/resume', handler: ctx.planPost(async ({ res, b, proj }) => {
       if (!proj.hasPipeline) return ctx.json(res, 400, { error: 'not a pipeline project' });
-      if (ctx.prUpdateHeld(proj, b.slug)) return ctx.json(res, 409, ctx.PR_UPDATE_BUSY);
-      // a resume starts at once (not in line) but counts as a start: the next start from the line waits the gap (D3)
-      noteStart();
-      runLauncher(proj, ['--resume', b.slug, resumeFlag(proj, b.slug, b.mode)], [b.slug], ctx.enginesEnv(proj, resumePlanText(proj, b.slug)));
+      const r = await resumeRun(proj, b.slug, b.mode);
+      if (r.busy === 'pr-update') return ctx.json(res, 409, ctx.PR_UPDATE_BUSY);
+      if (r.busy) return ctx.json(res, 409, { ok: false, output: RESUME_BUSY[r.busy] || r.output });
       return ctx.json(res, 200, { ok: true });
     }) },
     { method: 'POST', path: '/api/cleanup', handler: ctx.planPost(async ({ res, b, proj }) => {
@@ -698,7 +728,7 @@ export function launchRoutes(ctx) {
     }) },
   ];
   return {
-    routes, launches, launchPipeline, noteStart, loadLast, gateNow, lastGate: () => lastGate, testGateDelay, withStartLock,
+    routes, launches, launchPipeline, resumeRun, RESUME_BUSY, noteStart, loadLast, gateNow, lastGate: () => lastGate, testGateDelay, withStartLock,
     itemFile, readQueue, queuedLaunch, queueTick, busy,
     quotaHoldNow: quota.quotaHoldNow, codexHoldNow: quota.codexHoldNow, quotaWatch: quota.quotaWatch, loadQuotaPct: quota.loadQuotaPct,
   };
