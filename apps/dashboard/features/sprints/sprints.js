@@ -442,6 +442,19 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
   return h;
 }
 /**
+ * Gives the HTML of the PO review lines of a sprint card: one `<div class="bad">PO review: #<n> <error></div>` per item
+ * of `reviews` (the `reviews` field of a GET /api/ledger sprint) that has an error. The PR number links to the PR in a
+ * new tab; an item with no url gets no link. Gives '' when no item has an error. All text is escaped.
+ */
+function reviewLinesHtml(reviews) {
+  return (reviews || []).filter((r) => r && r.error).map((r) => {
+    const n = '#' + String(r.pull || '').split('#').pop();
+    const pr = r.url ? '<a href="' + ctx.escA(r.url) + '" target="_blank" rel="noopener">' + ctx.esc(n) + '</a>' : r.pull ? ctx.esc(n) : '';
+    return '<div class="bad">PO review: ' + (pr ? pr + ' ' : '') + ctx.esc(r.error) + '</div>';
+  }).join('');
+}
+
+/**
  * Gives the HTML of the "Sprints" box for the `sprints` items of GET /api/ledger (docs/plans-dashboard.md, "Sprints")
  * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. The cards are
  * grouped by state (active, paused, proposed, then the warning cards); with more than one card, the heading counts them
@@ -450,7 +463,8 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
  * filter pills of its sections (ctx.ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
  * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
  * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
- * and in the footer the holds and cut rule and the deadline (with "long · sprint/<name>" for a long sprint). Ended sprints are in sprintHistoryHtml(); an ended sprint
+ * in the footer the holds and cut rule and the deadline (with "long · sprint/<name>" for a long sprint); and after the
+ * footer one red line per PO review request with an error (reviewLinesHtml()). Ended sprints are in sprintHistoryHtml(); an ended sprint
  * that a plan still names gets a warning card here, with a closed fold (ckFolds key `sprint:<name>`) that shows its
  * table (sprintDetailHtml(), with no Next card). With `pick` (a sprint name; the sprint pill that is selected), only that
  * sprint gets its card and the warning cards stay; there is no count line and no group heading. The
@@ -542,7 +556,9 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name) : '') +
         // the sprint issue on GitHub (docs/plans-dashboard.md, "The sprint issue"), and its last error
         (s.issue && s.issue.url ? ' · <a href="' + ctx.escA(s.issue.url) + '" target="_blank" rel="noopener">issue #' + ctx.esc(String(s.issue.number || '')) + '</a>' : '') +
-        (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') + '</span></div></div>';
+        (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') + '</span></div>' +
+      // the PO review requests that failed or are not confirmed (docs/plans-dashboard.md, "PO review handoff")
+      reviewLinesHtml(s.reviews) + '</div>';
     groups[s.status].push(h);
   }
   const heads = [['active', 'Active'], ['paused', 'Paused'], ['proposed', 'Proposed'], ['fix', 'Plans that name no live sprint']].filter(([k]) => groups[k].length);

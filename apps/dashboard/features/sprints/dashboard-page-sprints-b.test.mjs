@@ -489,6 +489,27 @@ test('the page: the sprint card shows the sprint issue link and its error in the
   assert.ok(none.startsWith('deadline ') && !none.includes('issue'), none);
 });
 
+test('the page: the sprint card shows a PO review line for each review request with an error', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const url = 'https://github.com/example/acme-api/pull/7';
+  const rv = (over) => ({ pull: 'example/acme-api#7', url, requested: [], unconfirmed: [], error: null, ...over });
+  const noPo = t.sprintBoxHtml([sprintItem({ reviews: [rv({ error: 'no PO is set: add a <trusted> PO login to the group' })] })], now);
+  assert.ok(noPo.includes('<div class="bad">PO review: <a href="' + url + '" target="_blank" rel="noopener">#7</a> no PO is set: add a &lt;trusted&gt; PO login to the group</div>'), noPo);
+  // the line comes after the footer with the deadline, inside the card
+  assert.ok(noPo.indexOf('class="ck-sp-dl"') < noPo.indexOf('PO review:'), noPo);
+  const unconf = t.sprintBoxHtml([sprintItem({ reviews: [rv({ unconfirmed: ['ana-po'], error: 'request not confirmed for ana-po: check the reviewers of the PR on GitHub' })] })], now);
+  assert.ok(unconf.includes('#7</a> request not confirmed for ana-po: check the reviewers of the PR on GitHub</div>'), unconf);
+  const odd = t.sprintBoxHtml([sprintItem({ reviews: [rv({ url: url + '?a=1&b="x"', error: 'x' })] })], now);
+  assert.ok(odd.includes('<a href="' + url + '?a=1&amp;b=&quot;x&quot;" target="_blank"'), odd);
+  // the broken record file: no PR, no link
+  const broken = t.sprintBoxHtml([sprintItem({ reviews: [{ pull: null, url: null, requested: [], unconfirmed: [], error: 'the record file cannot be read' }] })], now);
+  assert.ok(broken.includes('<div class="bad">PO review: the record file cannot be read</div>'), broken);
+  assert.ok(!t.sprintBoxHtml([sprintItem({ reviews: [rv({ requested: ['ana-po'] })] })], now).includes('PO review'));
+  assert.ok(!t.sprintBoxHtml([sprintItem({ reviews: [] })], now).includes('PO review'));
+  assert.ok(!t.sprintBoxHtml([sprintItem()], now).includes('PO review'));
+});
+
 test('the page: the search shows every live sprint with a match, only the matching rows, open and not saved', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 12, 0);

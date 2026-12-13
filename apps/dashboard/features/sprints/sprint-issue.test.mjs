@@ -182,6 +182,21 @@ test('sprintIssueBody: the Tickets table has the columns and texts of the sprint
   assert.doesNotMatch(sprintIssueBody(v, [], { group: 'acme', name: 's1', status: 'active' }), /Open in Shipyard/);
 });
 
+test('sprintIssueBody: the review text comes after Pull requests and changes the hash; no review text keeps the old body', () => {
+  const opts = { group: 'acme', name: 's1', status: 'active' };
+  const review = '### Ready for PO review\n\n- [#7 p41](https://github.com/example/acme-api/pull/7): review requested from ana-po.';
+  const plain = sprintIssueBody(view(), [], opts);
+  const withReview = sprintIssueBody(view(), [], { ...opts, reviewText: review });
+  const prsAt = withReview.indexOf('## Pull requests\n');
+  const reviewAt = withReview.indexOf('### Ready for PO review');
+  const cpsAt = withReview.indexOf('## Checkpoints\n');
+  assert.ok(prsAt >= 0 && prsAt < reviewAt && reviewAt < cpsAt, withReview);
+  assert.equal(withReview.replace(review + '\n\n', ''), plain);
+  assert.notEqual(blockHash(withReview), blockHash(plain));
+  assert.equal(sprintIssueBody(view(), [], { ...opts, reviewText: '' }), plain);
+  assert.doesNotMatch(plain, /Ready for PO review/);
+});
+
 test('blockHash: same text same hash, one character changed another hash', () => {
   assert.equal(blockHash('abc'), blockHash('abc'));
   assert.notEqual(blockHash('abc'), blockHash('abd'));

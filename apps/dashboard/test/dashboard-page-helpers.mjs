@@ -27,6 +27,7 @@ const ckSprintParts = (appPick) => {
   pick(/^function sprintTicketHit\(t, q\) \{[\s\S]*?\n\}$/m), pick(/^function sprintPeekKeys\(s\) \{[\s\S]*?\n\}$/m), pick(/^function ckMatchCount\(list, q\) \{[\s\S]*?\n\}$/m),
   "const ckSearch = { q: '' };",
   pick(/^function sprintDetailHtml\(s, now, nxI, next, q = '', peek = false\) \{[\s\S]*?\n\}$/m),
+  pick(/^function reviewLinesHtml\(reviews\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null, pick = null, q = ''\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\), q = ''\) \{[\s\S]*?\n\}$/m),
   // the number texts of the history come from features/insights/insights-math.js

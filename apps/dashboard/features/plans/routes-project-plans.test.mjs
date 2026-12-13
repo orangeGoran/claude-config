@@ -43,6 +43,21 @@ test('report parsing, outcomes and pipeline phase', () => {
   writeFileSync(path.join(proj.autoRunsDir, 'one.md'), report);
   assert.deepEqual(api.pipelineRunInfo(proj, 'one').phase, { name: 'Verify', n: 3, of: 3 });
 });
+test('finishDone tells if the finish step of a to PR run ended', () => {
+  mkdirSync(proj.autoRunsDir, { recursive: true });
+  const head = '## Status: PR OPEN — https://example.test/pull/7\n- **Mode**: pr\n\n## Timeline\n\n';
+  writeFileSync(path.join(proj.autoRunsDir, 'fin.md'), head + '- 2026-12-12 10:00:00 — finish part 4: done (pushed abc1234, 0 needs you)\n');
+  assert.equal(api.pipelineRunInfo(proj, 'fin').finishDone, true);
+  writeFileSync(path.join(proj.autoRunsDir, 'part3.md'), head + '- 2026-12-12 10:00:00 — finish part 3: done\n');
+  assert.equal(api.pipelineRunInfo(proj, 'part3').finishDone, false);
+  // the text outside a list line does not count
+  writeFileSync(path.join(proj.autoRunsDir, 'prose.md'), head + 'The finish part 4: done line comes later.\n');
+  assert.equal(api.pipelineRunInfo(proj, 'prose').finishDone, false);
+  // a list line outside the Timeline (no time stamp) does not count
+  writeFileSync(path.join(proj.autoRunsDir, 'diag.md'), head + '\n## Diagnosis\n\n- the run wrote no finish part 4: done line\n');
+  assert.equal(api.pipelineRunInfo(proj, 'diag').finishDone, false);
+  assert.equal(api.pipelineRunInfo(proj, 'none'), null);
+});
 test('validation rounds count nonempty reports once per round', () => {
   assert.equal(api.validationRounds(proj, 'one'), 0);
   mkdirSync(proj.validDir, { recursive: true });

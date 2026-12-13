@@ -23,6 +23,8 @@ const ISSUE_SRC = readFileSync(new URL('./issue-sync.mjs', import.meta.url), 'ut
 const MERGE_SRC = readFileSync(new URL('./sprint-merge.mjs', import.meta.url), 'utf8');
 // merge-back.mjs too (mergeBack(ctx, …))
 const BACK_SRC = readFileSync(new URL('./merge-back.mjs', import.meta.url), 'utf8');
+// po-review-sync.mjs too (poReviewSync(ctx, …))
+const REVIEW_SRC = readFileSync(new URL('./po-review-sync.mjs', import.meta.url), 'utf8');
 
 /** The file API of CONDUCTOR_IO in server.mjs, on node:fs. */
 const IO = {
@@ -105,7 +107,7 @@ test('SPRINTS_NEEDS: the fake context has every key, and a missing key is named'
 });
 
 test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does not name', () => {
-  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC + '\n' + MERGE_SRC + '\n' + BACK_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
+  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC + '\n' + MERGE_SRC + '\n' + BACK_SRC + '\n' + REVIEW_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
   assert.ok(read.size > 0);
   for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT'])
     assert.ok(read.has(k), k);
@@ -114,7 +116,7 @@ test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does 
 });
 
 test('features/sprints/routes.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
-  const from = [...(SRC + '\n' + ISSUE_SRC).matchAll(/^import [\s\S]*? from '([^']+)';$/gm)].map((m) => m[1]);
+  const from = [...(SRC + '\n' + ISSUE_SRC + '\n' + REVIEW_SRC).matchAll(/^import [\s\S]*? from '([^']+)';$/gm)].map((m) => m[1]);
   assert.ok(from.length > 0);
   assert.deepEqual(from.filter((f) => !f.startsWith('node:') && !f.startsWith('.')), []);
 });
@@ -987,6 +989,29 @@ test('tick: a lost watcher lock in the issue sync rejects the tick; another sync
   assert.deepEqual(log.mock.calls.map((c) => c.arguments[0]).filter((l) => /^sprint issue acme: (boom|bang)$/.test(l)),
     ['sprint issue acme: boom', 'sprint issue acme: bang', 'sprint issue acme: bang']);
   done(b.ctx);
+});
+
+test('tick: a PO review step error gives one log line and the issue sync still runs; a lost lock in it rejects the tick', async (t) => {
+  const log = t.mock.method(console, 'log', () => {});
+  // the PO review step reads the group projects first, the issue sync second: `fail` makes only the first read throw
+  let fail = null, ghCalls = 0;
+  const ctx = fakeCtx({
+    allProjects: () => [{ name: 'acme-api', group: 'acme', root: '/tmp/acme-api', issuesUrl: 'https://github.com/example/acme-api/issues/' }],
+    prLists: { '/tmp/acme-api': { at: 1, error: '' } },
+    gh: async () => { ghCalls++; return { ok: false, output: 'HTTP 502' }; },
+    groupProjects: (g, list) => { const e = fail; fail = null; if (e) throw e; return list.filter((p) => p.group === g); },
+  });
+  writeSprint(ctx, 'live', 'active');
+  const s = sprintsRoutes(ctx);
+  fail = new Error('review boom');
+  await s.tick('acme', [], new Map());
+  assert.ok(ghCalls > 0, 'the issue sync ran after the failed PO review step');
+  fail = new Error('review boom');
+  await s.tick('acme', [], new Map());
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments[0]).filter((l) => l.startsWith('po review ')), ['po review acme: review boom']);
+  fail = ctx.LOST_LOCK;
+  await assert.rejects(s.tick('acme', [], new Map()), (e) => e === ctx.LOST_LOCK);
+  done(ctx);
 });
 
 test('tick: a sprint file that is only out of sight (stat error) keeps its state', async () => {

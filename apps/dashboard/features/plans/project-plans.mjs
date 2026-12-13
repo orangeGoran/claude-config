@@ -214,6 +214,10 @@ const runLimitOf = (logFile, content, outcome) => {
   return value;
 };
 // pipeline flavor: report lives in <plansDir>/auto-runs/<slug>.md
+/**
+ * Gives the run of plan `slug` of `proj` from its run report, or null when the plan has no report. `finishDone` is true
+ * when the Timeline has the line `finish part 4: done` (the finish step of a "to PR" run ended: the PR body is final).
+ */
 const pipelineRunInfo = (proj, slug) => {
   const report = path.join(proj.autoRunsDir, slug + '.md');
   if (!existsSync(report)) return null;
@@ -226,7 +230,7 @@ const pipelineRunInfo = (proj, slug) => {
   const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
   const outcome = !stale && r.outcome || outcomeOf(status);
   return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
-    phase: reportPhase(content, status, r.mode), outcome,
+    phase: reportPhase(content, status, r.mode), outcome, finishDone: timeline.some((l) => /\bfinish part 4: done\b/.test(l)),
     limit: runLimitOf(path.join(proj.autoRunsDir, slug + '.log'), content, outcome),
     opened: openedTickets(content), minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
 };
