@@ -3,11 +3,11 @@ import path from 'node:path';
 import os from 'node:os';
 
 /** The server context keys used by the history module. */
-export const HISTORY_NEEDS = ['planSessions', 'followVscodeCopy', 'loadChat', 'chats', 'defaultSession', 'chatLandSeq', 'chatLanded', 'CHAT_IMG_TYPES'];
+export const HISTORY_NEEDS = ['planSessions', 'followVscodeCopy', 'loadChat', 'chats', 'defaultSession', 'chatLandSeq', 'chatLanded', 'CHAT_IMG_TYPES', 'sessionsIn'];
 
 /** Makes the transcript readers from the server context. */
 export function historyRoutes(ctx) {
-  const { planSessions, followVscodeCopy, loadChat, chats, defaultSession, chatLandSeq, chatLanded, CHAT_IMG_TYPES } = ctx;
+  const { planSessions, followVscodeCopy, loadChat, chats, defaultSession, chatLandSeq, chatLanded, CHAT_IMG_TYPES, sessionsIn } = ctx;
   // --- the history: a transcript read as the panel shows it ---
   // The transcript is append-only JSONL, a few MB after a long run, so each look reads only
   // what was added since the last one. A tool call is one item; its result joins it later.
@@ -201,7 +201,31 @@ export function historyRoutes(ctx) {
     else lo = Math.max(0, hi - limit);
     return { total: all.length, first: lo, items: all.slice(lo, hi).map((it, n) => ({ ...it, i: lo + n })) };
   };
+  /** The most earlier sessions that a conductor chat lists. */
+  const EARLIER_MAX = 20;
+  /**
+   * Gives the earlier sessions of the conductor chat of `proj` (a group), newest first: each transcript in the
+   * group's transcript folder except the one that the chat shows now, as `{ id, at }` (`at`: last write, in ms).
+   * A conductor renews its session at its context limit, so its old messages live only in these files.
+   * Any other chat gives [].
+   */
+  const earlierSessions = (proj, slug) => {
+    if (!proj.isGroup) return [];
+    const tr = chatTranscript(proj, slug);
+    return sessionsIn(planSessions(proj, slug).transcriptDir, null).filter((s) => !tr || s.id !== tr.id)
+      .reverse().slice(0, EARLIER_MAX).map((s) => ({ id: s.id, at: s.mtime }));
+  };
+  /**
+   * Gives a page of the earlier session `id` of the conductor chat of `proj`, read-only (`view: true`), or null when
+   * `id` is not one of earlierSessions(). The page shows it in place of the live session; nothing is sent to it.
+   */
+  const viewHistory = (proj, slug, id, q) => {
+    if (!earlierSessions(proj, slug).some((s) => s.id === id)) return null;
+    const file = path.join(planSessions(proj, slug).transcriptDir, id + '.jsonl');
+    return { session: id, view: true, landed: 0, ...itemsPage(readTranscript(file, proj.root).items, q) };
+  };
   const chatHistory = (proj, slug, q) => {
+    if (q.view) return viewHistory(proj, slug, String(q.view), q) || { session: null, view: true, total: 0, first: 0, items: [], landed: 0 };
     const tr = chatTranscript(proj, slug);
     if (!tr) return { session: null, total: 0, first: 0, items: [], landed: chatLandSeq() };
     const items = readTranscript(tr.file, tr.wtPath).items, ch = chats.get(proj.name + '/' + slug);
@@ -230,5 +254,5 @@ export function historyRoutes(ctx) {
   };
 
   const routes = [];
-  return { routes, clip, toolInput, userItems, assistantItems, transcriptLine, readTranscript, chatTranscript, itemsPage, chatHistory, chatImage };
+  return { routes, clip, toolInput, userItems, assistantItems, transcriptLine, readTranscript, chatTranscript, itemsPage, chatHistory, chatImage, earlierSessions, viewHistory };
 }

@@ -1,5 +1,6 @@
 import { icon, setIconText } from '../../page/js/icons.js';
-import { chatItemHtml } from './stream.js';
+import { chatItemHtml, chatTime } from './stream.js';
+import { bindEarlier, paintEarlier } from './earlier.js';
 let ctx;
 let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs;
 export function initChatPanel(operations) {
@@ -117,6 +118,9 @@ function chatBind(p, root = byId('chat')) {
     '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat ' + p.slug + ' of ' + p.lead) + '">' + esc(p.lead + ' ' + p.slug) + '</span>'
       : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">' + icon('checklist') + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
       '<span class="dim cwho" data-c="cwho"></span><span class="cbase" data-c="cbase" hidden></span><span style="flex:1"></span>' +
+      // a conductor renews its session at its context limit: this button shows its earlier sessions, read-only (earlier.js)
+      (p.group ? '<button data-c="cearlier" class="cicon" aria-label="Previous session" title="Previous session: show the messages of the conductor\'s earlier sessions, read-only." hidden>' +
+        icon('history', 'solo') + '</button>' : '') +
       '<button data-c="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>' +
@@ -124,6 +128,7 @@ function chatBind(p, root = byId('chat')) {
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<circle cx="6" cy="5" r="2.2"/><circle cx="18" cy="5" r="2.2"/><circle cx="12" cy="19" r="2.2"/><path d="M6 7.2v1.8a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7.2M12 12v4.8"/></svg></button></div>' +
     '<div class="ctabs" data-c="ctabs" role="group" aria-label="Sessions of this chat" hidden></div>' +
+    (p.group ? '<div class="cview" data-c="cview" role="status" hidden></div>' : '') +
     '<div class="clog" data-c="clog" aria-live="polite"><div class="dim cmore" data-c="cmore"></div><div data-c="citems"></div>' +
       '<div data-c="clive"></div></div>' +
     '<div data-c="cwaits"></div>' +
@@ -177,6 +182,7 @@ function chatBind(p, root = byId('chat')) {
   c.$('cfork').addEventListener('click', () => post('/api/chat/fork', { ...chatWho(c.p) }));
   // a new event stream and a fresh history load, for when the view stops updating; the draft and pictures stay
   c.$('crefresh').addEventListener('click', () => chatRebind(c));
+  bindEarlier(c, () => { paintEarlier(c, chatTime, esc); chatLoad(c, 'init'); paintLive(c); });
   c.$('ctabs').addEventListener('click', (e) => {
     // × on a copy tab closes it; its claude stops, so a working copy asks first
     const x = e.target.closest('.ctabx');
