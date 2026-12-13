@@ -23,6 +23,7 @@ before(async () => { await setup(); server = sharedServer; });
 after(async () => { await cleanup(server); });
 
 import { ckSprintParts, sprintItem, sprintPage } from '../../test/dashboard-page-helpers.mjs';
+import { icon } from '../../page/js/icons.js';
 
 test('the page: sprintShareText gives the sprint table as chat text, and the card has the copy buttons', () => {
   const src = readFileSync(new URL('./sprint-share.js', import.meta.url), 'utf8');
@@ -60,11 +61,11 @@ test('the page: an active sprint card has Pause; a paused one has Resume, its Ne
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 15, 0);
   const h = t.sprintBoxHtml([sprintItem()], now);
-  assert.ok(h.includes('<button class="mini" data-sprint-act="paused" data-sprint="lang-demo">⏸ Pause</button>'));
+  assert.ok(h.includes('<button class="mini" data-sprint-act="paused" data-sprint="lang-demo">' + icon('pause') + 'Pause</button>'));
   const p = t.sprintBoxHtml([sprintItem({ status: 'paused' })], now);
   assert.ok(p.includes('<span class="chip warn">paused</span>'));
   assert.ok(!p.includes('data-sprint-act="paused"'), 'no Pause on a paused sprint');
-  assert.ok(p.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo">▶ Resume</button>'));
+  assert.ok(p.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo">' + icon('play') + 'Resume</button>'));
   assert.ok(p.includes('<div class="ck-nx-say">Paused: its plans do not start and the conductor gives it no new work.'), 'the Next card says what the pause does');
   assert.ok(p.includes('<table class="ck-tt">'), 'the ticket table stays');
   assert.ok(p.includes('data-sprint-act="ended" data-sprint="lang-demo">End sprint…</button>'));
@@ -82,7 +83,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(h.includes('<span class="ck-sp-name" role="button" tabindex="0" data-sprint-name="lang-demo" title="Click to copy the sprint name"><i class="ck-sdot ok" aria-hidden="true"></i><span class="ck-sp-nm">lang-demo</span></span><span class="chip ok">active</span><span class="ck-sp-meta">priority 1 · 3 h left</span>'));
   assert.ok(h.includes('<span class="ck-sp-meta bad">#41 missed</span>'));
   assert.ok(h.includes('data-sprint-act="open"'));
-  assert.match(h, /<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint lang-demo">⋯<\/summary><div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="ended" data-sprint="lang-demo">End sprint…<\/button>/);
+  assert.match(h, /<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint lang-demo"><svg class="ico solo"[^>]*>[\s\S]*?<\/svg><\/summary><div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="ended" data-sprint="lang-demo">End sprint…<\/button>/);
   assert.ok(!h.includes('data-sprint-act="active"'), 'no Confirm on an active sprint');
   assert.ok(!h.includes('data-sprint-act="discard"'), 'no Discard on an active sprint');
   // a proposed sprint: the ⋯ menu discards it instead of ending it
@@ -99,7 +100,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(h.includes('<i class="ck-bar-done" style="width:25.0%"></i><i class="ck-bar-go" style="left:25.0%;width:25.0%"></i>'));
   // the time line: ✗ for the missed checkpoint, ○/◎/! for the ones ahead, and the now mark
   assert.ok(h.includes('<div class="ck-now"'));
-  assert.ok(h.includes('<span class="ck-dot bad" aria-hidden="true">✗</span><span class="ck-mk-t" title="#41">#41 · 14:00</span><span class="ck-mk-s bad">missed 14:01</span>'));
+  assert.ok(h.includes('<span class="ck-dot bad" aria-hidden="true">' + icon('x', 'solo') + '</span><span class="ck-mk-t" title="#41">#41 · 14:00</span><span class="ck-mk-s bad">missed 14:01</span>'));
   assert.ok(h.includes('<span class="ck-mk-t" title="#41, #42, #50, #51">deadline · 18:00</span><span class="ck-mk-s">in 3 h</span>'), 'the deadline is 3 h ahead: ◎, not "soon"');
   // a checkpoint of many tickets: short refs (#n), at most 3 and "+n", the full list in the title
   const refs = ['example/acme-web#1126', 'example/acme-web#519', 'example/acme-web#200', 'example/acme-web#129', '#7'];
@@ -155,7 +156,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(!t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now).includes('data-sprint-act="active"'), 'no Confirm after a checkpoint time');
   assert.ok(p.includes('chip warn">proposed') && p.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>'));
   // a proposed sprint says in one line what Confirm does: its ticket count, and whether other plans wait
-  assert.ok(p.includes('Confirm</button> <button class="mini" data-sprint-act="discard" data-sprint="lang-demo">Discard…</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now.</div></div>'), 'Confirm and its info line are in the Next card');
+  assert.ok(p.includes('Confirm</button> <button class="mini" data-sprint-act="discard" data-sprint="lang-demo">Discard…</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">' + icon('info', 'solo') + '</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now.</div></div>'), 'Confirm and its info line are in the Next card');
   assert.equal(p.split('data-sprint-act="active"').length, 2, 'one Confirm button');
   assert.ok(!p.includes('Waiting for Confirm'), 'no waiting plans: no such group');
   const runs = t.sprintBoxHtml([sprintItem({ status: 'proposed', everythingElse: 'runs',
@@ -438,7 +439,7 @@ test('the page: sprintHistoryHtml folds each ended sprint with its result, its t
   // the summary: name, result, start → end with the span, ✎ Edit, and the numbers; the row is a closed fold
   assert.ok(h.includes('<details class="ck-hrow ck-sprint" data-ckfold="hist:lang-demo"><summary><span class="ck-hhead"><b class="ck-sp-name">lang-demo</b> <span class="chip warn">ended with 3 open</span>'), h);
   assert.ok(h.includes('<span class="dim">Mon 09:00 → 12:36 · 28 h</span>'), h);
-  assert.ok(h.includes('<button class="mini" data-sprint-act="open" data-sprint="lang-demo">✎ Edit</button>'));
+  assert.ok(h.includes('<button class="mini" data-sprint-act="open" data-sprint="lang-demo">' + icon('edit') + 'Edit</button>'));
   assert.ok(h.includes('<span class="ck-hnums">1/4 tickets done · 2 plans · 1 PR merged · 1 h 35 min of runs · 31.4M tokens · $39</span>'), h);
   // the fold: checkpoints, the tickets with the most tokens, and the sprint table with its copy buttons
   assert.ok(h.includes('<b>Checkpoints:</b> #41 ✓ 12:30 · ended before the deadline'));

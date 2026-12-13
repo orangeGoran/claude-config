@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 export function initSprintShare(operations) { ctx = operations; }
 
@@ -128,7 +129,7 @@ function bindSprintBox(body, group) {
       el.dataset.busy = '1';
       let ok = false;
       try { ok = await ctx.copyText(el.dataset.sprintName); } catch {}
-      nm.textContent = ok ? 'Copied ✓' : 'Copy failed';
+      nm.innerHTML = ok ? 'Copied' + icon('check', 'after') : 'Copy failed';
       setTimeout(() => { nm.textContent = el.dataset.sprintName; delete el.dataset.busy; }, 1200);
     };
     el.addEventListener('click', copy);
@@ -136,12 +137,12 @@ function bindSprintBox(body, group) {
   });
   // Copy image / Copy text of a sprint table; the button says the result for 1.5 s
   body.querySelectorAll('[data-sprint-copy]').forEach((b) => b.addEventListener('click', async () => {
-    const label = b.textContent, card = b.closest('.ck-sprint');
+    const label = b.innerHTML, card = b.closest('.ck-sprint');
     b.disabled = true;
     let ok = false;
     try { ok = !!card && await copySprint(card, b.dataset.sprintCopy); } catch {}
-    b.textContent = ok ? 'Copied ✓' : 'Copy failed';
-    setTimeout(() => { b.textContent = label; b.disabled = false; }, 1500);
+    b.innerHTML = ok ? icon('check') + 'Copied' : 'Copy failed';
+    setTimeout(() => { b.innerHTML = label; b.disabled = false; }, 1500);
   }));
   body.querySelectorAll('[data-sprint-act]').forEach((b) => b.addEventListener('click', async (e) => {
     // a button in a fold's summary (✎ Edit of a history row) does not open or close the fold

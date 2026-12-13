@@ -29,7 +29,7 @@ const prPage = (store = {}) => {
   const selectedSrc = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'pr', 'selected-lines.js'), 'utf8');
   const pick = (re) => { const m = selectedSrc.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
-  const body = [TEXT_SRC.BT, TEXT_SRC.esc, pageBlock(readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8'), 'let prSecOpen = {};', '} catch {}') + '} catch {}',
+  const body = [TEXT_SRC.BT, TEXT_SRC.esc, TEXT_SRC.icon, pageBlock(readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8'), 'let prSecOpen = {};', '} catch {}') + '} catch {}',
     pick(/^function splitPrBody\(body\) \{[\s\S]*?\n\}$/m),
     src.slice(src.indexOf('const savePrSec'), src.indexOf('// --- end pr body sections ---'))].join('\n');
   const ls = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
@@ -217,7 +217,7 @@ test('page modules: /page/js/main.js is the filled page script, sent as JavaScri
 
 test('page modules: the ✕ close button of the side pane is bound with a listener that closes the log', () => {
   const html = readFileSync(path.join(PAGE_DIR, 'page.html'), 'utf8'), js = readFileSync(path.join(PAGE_DIR, '../features/chat/log.js'), 'utf8');
-  assert.match(html, /<div id="logpane"[\s\S]*<button id="logClose">✕ close<\/button>/, 'the side pane has the ✕ button with its id');
+  assert.match(html, /<div id="logpane"[\s\S]*<button id="logClose">\{\{ico:x\}\}close<\/button>/, 'the side pane has the ✕ button with its id');
   assert.ok(js.includes("byId('logClose').addEventListener('click', () => closeLog());"), 'main.js binds it to closeLog()');
 });
 

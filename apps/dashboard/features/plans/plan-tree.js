@@ -1,4 +1,5 @@
 import { esc } from '../../page/js/text.js';
+import { icon } from '../../page/js/icons.js';
 
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
 
@@ -11,13 +12,24 @@ export const ROW0 = { depth: 0, shown: 0, drawn: 0, hidden: null, rails: [] };
  * `shown` is the number of child rows the row has, `drawn` the number of them drawn under it; `hidden`
  * ({ running, asks, queued }) counts the rows below a folded row that are not drawn. `rails` has one
  * entry per level above the row: true when the guide line of that level goes on below the row (the
- * last entry: true = ├, false = └). With `flat` (a search) every item is a top row.
+ * last entry: true = ├, false = └). With `flat` (a search) every item is a top row; with `flat` and `pool`
+ * (all plans of the project) each match keeps its parent chain from `pool`, every parent open, and a parent
+ * that only gives the chain is a row with `context: true`.
  * A child shows under its parent only when its parent chain ends at a top row: a plan that names itself
  * or sits in a cycle is a top row. A parent is open unless `folded` has its key; under a folded parent only
  * the `selected` row and its parents show.
  */
-export function planRows(items, folded, selected, flat, picked) {
-  if (flat) return items.map((p) => ({ p, ...ROW0 }));
+export function planRows(items, folded, selected, flat, picked, pool) {
+  if (flat && !pool) return items.map((p) => ({ p, ...ROW0 }));
+  if (flat) {
+    const hit = new Set(items.map((p) => p.key)), poolBy = new Map(pool.map((p) => [p.slug, p])), need = new Set(hit);
+    for (const p of items) {
+      for (let q = p.parent && p.parent !== p.slug && poolBy.get(p.parent); q && !need.has(q.key);
+        q = q.parent && q.parent !== q.slug && poolBy.get(q.parent)) need.add(q.key);
+    }
+    return planRows(pool.filter((p) => need.has(p.key)), new Set(), selected, false, picked)
+      .map((r) => (hit.has(r.p.key) ? r : { ...r, context: true }));
+  }
   const bySlug = new Map(items.map((p) => [p.slug, p]));
   const up = (p) => (p.parent && p.parent !== p.slug && bySlug.get(p.parent)) || null;
   // true when the chain of parents above p ends at a row with no parent (no cycle)
@@ -66,16 +78,16 @@ export function kidChips(p, row, open) {
   if (!p.kids || !p.kids.total) return '';
   const { done, total } = p.kids, pct = Math.round(done / total * 100);
   let c = row.shown ? '<button class="kidfold" data-kidfold="' + escA(p.key) + '" aria-expanded="' + open +
-    '" aria-label="' + (open ? 'Hide' : 'Show') + ' the child plans">' + (open ? '▾' : '▸') + '</button>' : '';
+    '" aria-label="' + (open ? 'Hide' : 'Show') + ' the child plans">' + icon(open ? 'chevDown' : 'chevRight', 'solo') + '</button>' : '';
   const todo = p.kids.todo || 0;
   c += '<span class="chip kidsc" title="' + done + ' of ' + total + ' child plans are in .plans/done/' +
     (todo ? '; ' + todo + ' of them are not written yet' : '') + '"><span class="kbar"><i style="width:' +
     pct + '%"></i></span>' + done + '/' + total + ' done</span>';
   const h = row.hidden;
   if (h) {
-    if (h.running) c += '<span class="chip live" title="Child plans that run now">● ' + h.running + ' running</span>';
-    if (h.asks) c += '<span class="chip bad" title="A child plan waits for your permission">🔐 asks you</span>';
-    if (h.queued) c += '<span class="chip st" title="Child plans ticked for the launch queue">☑ ' + h.queued + ' queued</span>';
+    if (h.running) c += '<span class="chip live" title="Child plans that run now">' + icon('dot') + h.running + ' running</span>';
+    if (h.asks) c += '<span class="chip bad" title="A child plan waits for your permission">' + icon('lock') + 'asks you</span>';
+    if (h.queued) c += '<span class="chip st" title="Child plans ticked for the launch queue">' + icon('checklist') + h.queued + ' queued</span>';
   }
   return c;
 }

@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 export function initSprints(operations) { ctx = operations; }
 
@@ -63,10 +64,10 @@ function sprintLineHtml(s, now) {
     low = p - last < 40 ? !low : false;
     last = p;
     const deadline = String(c.id || '').startsWith('deadline ');
-    const [cls, sym, sub] = c.reached ? ['ok', '✓', 'reached' + (c.reachedAt ? ' ' + ckWhen(c.reachedAt, now) : '')]
-      : c.missed ? ['bad', '✗', 'missed ' + ckWhen(c.missedAt || c.at, now)]
+    const [cls, sym, sub] = c.reached ? ['ok', icon('check', 'solo'), 'reached' + (c.reachedAt ? ' ' + ckWhen(c.reachedAt, now) : '')]
+      : c.missed ? ['bad', icon('x', 'solo'), 'missed ' + ckWhen(c.missedAt || c.at, now)]
       : c.at - now <= CK_SOON_MS ? ['warn', '!', 'in ' + ckSpan(c.at - now)]
-      : ['', deadline ? '◎' : '○', 'in ' + ckSpan(c.at - now)];
+      : ['', deadline ? icon('flag', 'solo') : '', 'in ' + ckSpan(c.at - now)];
     h += '<div class="ck-mk' + (p < 15 ? ' ck-l' : p > 85 ? ' ck-r' : '') + (low ? ' ck-low' : '') + '" style="left:' + p.toFixed(1) + '%">' +
       '<span class="ck-dot' + (cls ? ' ' + cls : '') + '" aria-hidden="true">' + sym + '</span>' +
       // a checkpoint of many tickets names 3 of them; the full list is in the title
@@ -236,7 +237,7 @@ function sprintRowHtml(t, n, now, next, live, sname) {
     : auto ? '<span class="dim">' + ctx.esc(auto) + '</span>' : '';
   // work done with no plan: the owner marks the ticket done by hand (and can take the mark back)
   const mark = (done, label, tip) => ' <button class="mini" data-sprint-done="' + (done ? '1' : '0') + '" data-sprint="' + ctx.escA(live) + '" data-ref="' + ctx.escA(t.ref || '') + '" title="' + ctx.escA(tip) + '">' + label + '</button>';
-  if (live && b === 'plan') waits += mark(true, '✓ Mark done', 'The work was done with no plan: count this ticket as done');
+  if (live && b === 'plan') waits += mark(true, icon('check') + 'Mark done', 'The work was done with no plan: count this ticket as done');
   else if (live && t.doneByHand) waits += '<span class="dim">marked done by hand' + (Date.parse(t.doneByHand) ? ' · ' + ctx.esc(ckWhen(Date.parse(t.doneByHand), now)) : '') + '</span>' + mark(false, 'Undo', 'Remove the done-by-hand mark');
   return '<tr class="ck-tr ck-tr-' + b + (next ? ' ck-tr-next' : '') + '"><td class="ck-tk-n">' + n + '</td>' +
     '<td class="ck-tk-l">' + ctx.esc(t.label || '') + (t.alsoIn || []).map((a) => ' <span class="chip warn">also in ' + ctx.esc(a.name) + '</span>').join('') + '</td>' +
@@ -259,19 +260,19 @@ function sprintNext(s, now, cond) {
   if (s.status === 'proposed') {
     // Discard removes the proposal (POST /api/sprint/discard): the owner never has to confirm a sprint they do not want
     const discard = ' ' + act('discard', 'Discard…', 'mini');
-    if ((s.errors || []).length) return you('Fix the errors in the file, then confirm the sprint.', act('open', '✎ Edit') + discard);
+    if ((s.errors || []).length) return you('Fix the errors in the file, then confirm the sprint.', act('open', icon('edit') + 'Edit') + discard);
     // the server refuses a Confirm after the deadline or a checkpoint time (POST /api/sprint/status)
     const late = !(s.deadline > now) ? 'The deadline' : (s.checkpoints || []).some((c) => c.at != null && c.at <= now && !String(c.id || '').startsWith('deadline ')) ? 'A checkpoint time' : '';
-    if (late) return you(late + ' has passed, so Confirm is refused. Change the time in the file first.', act('open', '✎ Edit') + discard);
+    if (late) return you(late + ' has passed, so Confirm is refused. Change the time in the file first.', act('open', icon('edit') + 'Edit') + discard);
     const n = (s.tickets || []).length;
     return you('Check the ' + n + ' ticket' + (n === 1 ? '' : 's') + ' and the deadline' + (s.deadlineText ? ' (' + ctx.esc(s.deadlineText) + ')' : '') + ', then click Confirm.',
       '<button class="mini primary" data-sprint-act="active" data-sprint="' + ctx.escA(name) + '" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>' + discard, sprintConfirmHtml(s));
   }
   // a paused sprint starts no plan and gets no new work from the conductor; runs that are already going finish
   if (s.status === 'paused') return you('Paused: its plans do not start and the conductor gives it no new work. Runs that are already going finish. Other plans can run' +
-    (s.everythingElse === 'runs' ? '.' : ', also while the sprint says everything else waits.'), act('active', '▶ Resume'));
+    (s.everythingElse === 'runs' ? '.' : ', also while the sprint says everything else waits.'), act('active', icon('play') + 'Resume'));
   if (s.status !== 'active') return null;
-  if ((s.errors || []).length) return you('Fix the errors in the file: until then the sprint holds nothing and its plans cannot start.', act('open', '✎ Edit'));
+  if ((s.errors || []).length) return you('Fix the errors in the file: until then the sprint holds nothing and its plans cannot start.', act('open', icon('edit') + 'Edit'));
   const f = sprintFacts(s, now);
   if (f.total && f.done === f.total) return you('All ' + f.total + ' tickets are done. End the sprint, so the other plans run again.', act('ended', 'End sprint…'));
   if (cond && !cond.on) return you('Nobody works on this sprint: the conductor is off.', '<button class="mini primary" data-ck-cond-on="1">Turn on the conductor</button>');
@@ -350,7 +351,7 @@ function sprintNextHtml(s, now, cond) {
  */
 function sprintConfirmHtml(s) {
   const n = (s.tickets || []).length;
-  return '<div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> ' + ctx.esc('Confirm starts the sprint: the conductor begins work on these ' + n +
+  return '<div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">' + icon('info', 'solo') + '</span> ' + ctx.esc('Confirm starts the sprint: the conductor begins work on these ' + n +
     ' ticket' + (n === 1 ? '' : 's') + ' in this order, and their plans start before ' + (s.everythingElse === 'runs' ? 'any other plans.' : 'other plans, which wait until the sprint ends.') +
     ' You push the plans and merge the PRs; each step that needs you shows in Needs you now.' +
     (s.kind === 'long' ? ' It is a long sprint: the conductor then makes the branch sprint/' + (s.name || '') + ' in each repo of the group, and its plans run and open PRs there.' : '')) + '</div>';
@@ -435,7 +436,7 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
   if (!search) h += sprintLineHtml(s, now) + next;
   const rows = tickets.map((t, i) => [t, i]).filter(([t]) => (search ? sprintTicketHit(t, q) : tab === 'all' || sprintBucket(t) === tab));
   // copy the table as a picture or as text, to share it in a chat (Telegram)
-  if (rows.length) h += '<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img" title="Copy the table as a picture">⧉ Copy image</button>' +
+  if (rows.length) h += '<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img" title="Copy the table as a picture">' + icon('copy') + 'Copy image</button>' +
     '<button class="mini" data-sprint-copy="text" title="Copy the table as plain text">Copy text</button></div>' +
     '<div class="ck-tt-wrap"><table class="ck-tt"><thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead><tbody>' +
     rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI, ['proposed', 'active', 'paused'].includes(s.status) ? name : '', sname)).join('') + '</tbody></table></div>';
@@ -550,9 +551,9 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         : f.soon ? '<span class="ck-sp-meta ck-soon">' + ctx.esc(cpName(f.next)) + ' due in ' + ctx.esc(ckSpan(f.next.at - now)) + '</span>' : '') +
       '<span class="ck-sp"></span>' +
       // Pause holds the sprint's plans and the conductor's work on it; Resume makes it active again (POST /api/sprint/status)
-      (s.status === 'active' ? btn('paused', name, '⏸ Pause') : s.status === 'paused' ? btn('active', name, '▶ Resume', 'mini primary') : '') +
-      btn('open', name, '✎ Edit') +
-      '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + ctx.escA(name) + '">⋯</summary>' +
+      (s.status === 'active' ? btn('paused', name, icon('pause') + 'Pause') : s.status === 'paused' ? btn('active', name, icon('play') + 'Resume', 'mini primary') : '') +
+      btn('open', name, icon('edit') + 'Edit') +
+      '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + ctx.escA(name) + '">' + icon('more', 'solo') + '</summary>' +
       '<div class="ck-menu-pop">' + (s.status === 'proposed' ? btn('discard', name, 'Discard proposal…', 'mini ck-danger')
         : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div></div>';
     // the Next card on top; its ticket's row is marked in the table, one row per ticket in the sprint's order
@@ -631,7 +632,7 @@ function sprintHistoryHtml(list, now = Date.now(), q = '') {
       return fold('ck-hrow ck-sprint', 'hist:' + name) + '<summary>' +
         '<span class="ck-hhead"><b class="ck-sp-name">' + ctx.esc(name) + '</b> <span class="chip ' + cls + '">' + ctx.esc(result) + '</span>' +
         (when ? ' <span class="dim">' + ctx.esc(when) + '</span>' : '') +
-        '<button class="mini" data-sprint-act="open" data-sprint="' + ctx.escA(name) + '">✎ Edit</button></span>' +
+        '<button class="mini" data-sprint-act="open" data-sprint="' + ctx.escA(name) + '">' + icon('edit') + 'Edit</button></span>' +
         '<span class="ck-hnums">' + ctx.esc(nums.join(' · ')) + '</span></summary>' +
         (cps.length ? '<div class="ck-hline"><b>Checkpoints:</b> ' + ctx.esc(cps.join(' · ')) + '</div>' : '') +
         (top.length ? '<div class="ck-hline"><b>Most tokens:</b> ' + ctx.esc(top.join(' · ')) + '</div>' : '') +

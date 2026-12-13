@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 
 export function initNotPushed(operations) {
@@ -46,13 +47,13 @@ function localStrip(p) {
   const L = ctx.prLocal[p.key];
   if (!L || L.d.none) return '';
   const d = L.d;
-  if (!d.ok) return '<div class="lstrip"><span class="lwarn">⚠️ Could not read the worktree: ' + ctx.esc(d.output || d.error || '') + '</span></div>';
+  if (!d.ok) return '<div class="lstrip"><span class="lwarn">' + icon('warn') + 'Could not read the worktree: ' + ctx.esc(d.output || d.error || '') + '</span></div>';
   if (d.noPr) {
     const parts = [d.ahead && plural(d.ahead, 'commit', 'commits'), d.dirty && plural(d.dirty, 'file', 'files') + ' not committed'].filter(Boolean);
     return '<div class="lstrip"><span class="ldot' + (p.live ? ' live' : '') + '"></span><span><b>No PR yet:</b> ' +
       ctx.esc(parts.join(' + ') || 'no changes') + ' on ' + ctx.esc(d.branch) + ', compared with ' + ctx.esc(d.base) +
       (p.live ? ' <span class="dim">· the run is working</span>' : '') + '</span>' +
-      (d.branch !== d.wanted ? '<span class="lwarn">⚠️ The worktree is on ' + ctx.esc(d.branch) + ', not ' + ctx.esc(d.wanted) + '.</span>' : '') + '</div>';
+      (d.branch !== d.wanted ? '<span class="lwarn">' + icon('warn') + 'The worktree is on ' + ctx.esc(d.branch) + ', not ' + ctx.esc(d.wanted) + '.</span>' : '') + '</div>';
   }
   const has = localOn(L), off = d.branch !== d.wanted;
   if (!has && !d.behind && !off) return '';
@@ -60,8 +61,8 @@ function localStrip(p) {
   const parts = [d.ahead && plural(d.ahead, 'commit', 'commits'), d.dirty && plural(d.dirty, 'file', 'files') + ' not committed'].filter(Boolean);
   let h = '<div class="lstrip"><span class="ldot' + (working ? ' live' : '') + '"></span><span><b>Not pushed yet:</b> ' +
     ctx.esc(parts.join(' + ') || 'nothing') + (working ? ' <span class="dim">· the agent is working</span>' : '') + '</span>';
-  if (off) h += '<span class="lwarn">⚠️ The worktree is on ' + ctx.esc(d.branch) + ', not ' + ctx.esc(d.wanted) + '.</span>';
-  if (d.behind) h += '<span class="lwarn">⚠️ The PR has ' + plural(d.behind, 'commit', 'commits') + ' that the worktree does not have. GitHub will refuse a push.</span>';
+  if (off) h += '<span class="lwarn">' + icon('warn') + 'The worktree is on ' + ctx.esc(d.branch) + ', not ' + ctx.esc(d.wanted) + '.</span>';
+  if (d.behind) h += '<span class="lwarn">' + icon('warn') + 'The PR has ' + plural(d.behind, 'commit', 'commits') + ' that the worktree does not have. GitHub will refuse a push.</span>';
   h += '<span style="flex:1"></span>';
   if (!has) return h + '</div>';
   // an option with a reason it cannot be picked is shown, greyed out, with that reason
@@ -75,10 +76,10 @@ function localStrip(p) {
     : d.behind ? 'The PR has commits the worktree does not have. Ask the agent to pull them first.'
     : !d.ahead ? 'Nothing is committed yet. Ask the agent to commit first.' : '';
   h += '<button id="ldiscard"' + (working ? ' disabled title="Wait until the agent stops."'
-    : ' title="Put the worktree back to the PR\u2019s head commit. Unpushed commits, edits and new files are deleted."') + '>↶ Discard local changes</button>';
+    : ' title="Put the worktree back to the PR\u2019s head commit. Unpushed commits, edits and new files are deleted."') + '>' + icon('undo') + 'Discard local changes</button>';
   h += '<button id="lpush" class="lpush"' + (why ? ' disabled title="' + ctx.escA(why) + '"'
     : ' title="' + ctx.escA('git push to ' + d.wanted + (d.dirty ? '. Edits that are not committed stay in the worktree.' : '')) + '"') +
-    '>⬆ ' + (d.ahead ? 'Push ' + plural(d.ahead, 'commit', 'commits') + ' to PR #' + d.number
+    '>' + icon('upload') + (d.ahead ? 'Push ' + plural(d.ahead, 'commit', 'commits') + ' to PR #' + d.number
       : d.dirty ? 'Commit first, then push' : 'Nothing to push') + '</button>';
   return h + '</div>';
 }

@@ -1,4 +1,4 @@
-// Unit tests of apps/dashboard/page/js/slot-wait.js, the run-strip group "🚦 Ready, waiting for a run slot"
+// Unit tests of apps/dashboard/page/js/slot-wait.js, the run-strip group "Ready, waiting for a run slot"
 // (a browser module that page/js/main.js imports), with made-up plan rows.
 //
 //   node --test apps/dashboard/features/launch/slot-wait.test.mjs
@@ -86,11 +86,11 @@ test('slotWaiting: false for a plan that does not wait for a run slot', () => {
   for (const [why, p] of Object.entries(no)) assert.equal(slotWaiting(p), false, why);
 });
 
-test('slotReason: a held plan is ⏸ held by you before every other reason', () => {
-  assert.equal(slotReason(row({ hold: HOLD })), '⏸ held by you');
-  assert.equal(slotReason(row({ hold: HOLD, launch: queued({ reason: 'waits for its chat' }), slotWhy: GATE })), '⏸ held by you');
-  assert.equal(slotReason(row({ hold: HOLD, go: { at: HOLD, held: 'held by you' } })), '⏸ held by you');
-  assert.equal(slotReason(row({ hold: HOLD, waits: met, chatting: true })), '⏸ held by you');
+test('slotReason: a held plan is held by you before every other reason', () => {
+  assert.equal(slotReason(row({ hold: HOLD })), 'held by you');
+  assert.equal(slotReason(row({ hold: HOLD, launch: queued({ reason: 'waits for its chat' }), slotWhy: GATE })), 'held by you');
+  assert.equal(slotReason(row({ hold: HOLD, go: { at: HOLD, held: 'held by you' } })), 'held by you');
+  assert.equal(slotReason(row({ hold: HOLD, waits: met, chatting: true })), 'held by you');
 });
 
 test('slotReason: in line — start order, chat, last check, launch.reason, fallback', () => {
@@ -116,7 +116,7 @@ test('slotReason: go plan — go.held, start order, chat, last check, fallback',
 test('slotReason: Waits for met — paused sprint, chat, last check, fallback', () => {
   // the watcher does not start a plan of a paused sprint by its Waits for lines (notNow(), sprintPaused())
   assert.equal(slotReason(row({ waits: met, sprint: 'lang-demo', sprintPaused: true, chatting: true, slotWhy: GATE })), 'sprint lang-demo is paused');
-  assert.equal(slotReason(row({ waits: met, sprint: 'lang-demo', sprintPaused: true, hold: HOLD })), '⏸ held by you');
+  assert.equal(slotReason(row({ waits: met, sprint: 'lang-demo', sprintPaused: true, hold: HOLD })), 'held by you');
   assert.equal(slotReason(row({ waits: met, chatting: true, slotWhy: GATE })), 'waits for its chat');
   assert.equal(slotReason(row({ waits: met, slotWhy: GATE })), 'last check: ' + GATE);
   assert.equal(slotReason(row({ waits: met })), 'starts at the next watcher check');
@@ -127,7 +127,7 @@ test('slotReason: Waits for met — the Sprint and Base problem of a long sprint
   const why = 'the plan is in the long sprint demo: its Base line must be sprint/demo';
   assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintBaseHold: why, chatting: true, slotWhy: GATE })), why);
   assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintBaseHold: why, sprintPaused: true })), why);
-  assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintBaseHold: why, hold: HOLD })), '⏸ held by you');
+  assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintBaseHold: why, hold: HOLD })), 'held by you');
   assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintBaseHold: null })), 'starts at the next watcher check');
 });
 
@@ -139,16 +139,16 @@ test('slotReason: the merge wait of a long sprint plan — after go.held, before
   assert.equal(slotReason(row({ go: go(null), sprintMergeWait: why, startAfter: 'hold-web/first-plan', slotWhy: GATE })), why);
   assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintMergeWait: why, sprintPaused: true, chatting: true, slotWhy: GATE })), why);
   assert.equal(slotReason(row({ waits: met, sprint: 'demo', sprintMergeWait: why, sprintBaseHold: 'base problem' })), 'base problem');
-  assert.equal(slotReason(row({ waits: met, sprintMergeWait: why, hold: HOLD })), '⏸ held by you');
-  assert.equal(slotReason(row({ go: go(null), sprintMergeWait: why, hold: HOLD })), '⏸ held by you');
+  assert.equal(slotReason(row({ waits: met, sprintMergeWait: why, hold: HOLD })), 'held by you');
+  assert.equal(slotReason(row({ go: go(null), sprintMergeWait: why, hold: HOLD })), 'held by you');
 });
 
 test('slotLabel: the way the plan waits, then its reason', () => {
-  assert.equal(slotLabel(row({ launch: queued({ position: 2 }), slotWhy: GATE })), '🚦 in line #2 — last check: ' + GATE);
-  assert.equal(slotLabel(row({ launch: queued({ position: null }) })), '🚦 in line #? — starts at the next check');
-  assert.equal(slotLabel(row({ go: { at: HOLD, held: null } })), '🚦 queued by the conductor — starts at the next watcher check');
-  assert.equal(slotLabel(row({ waits: met, slotWhy: GATE })), '🚦 Waits for met — last check: ' + GATE);
-  assert.equal(slotLabel(row({ waits: met, hold: HOLD })), '🚦 Waits for met — ⏸ held by you');
-  assert.equal(slotLabel(row({ hold: HOLD })), '⏸ held by you');
-  assert.equal(slotLabel(row({ hold: HOLD, waits: unmet })), '⏸ held by you');
+  assert.equal(slotLabel(row({ launch: queued({ position: 2 }), slotWhy: GATE })), 'in line #2 — last check: ' + GATE);
+  assert.equal(slotLabel(row({ launch: queued({ position: null }) })), 'in line #? — starts at the next check');
+  assert.equal(slotLabel(row({ go: { at: HOLD, held: null } })), 'queued by the conductor — starts at the next watcher check');
+  assert.equal(slotLabel(row({ waits: met, slotWhy: GATE })), 'Waits for met — last check: ' + GATE);
+  assert.equal(slotLabel(row({ waits: met, hold: HOLD })), 'Waits for met — held by you');
+  assert.equal(slotLabel(row({ hold: HOLD })), 'held by you');
+  assert.equal(slotLabel(row({ hold: HOLD, waits: unmet })), 'held by you');
 });

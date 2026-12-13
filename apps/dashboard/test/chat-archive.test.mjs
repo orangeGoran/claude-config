@@ -30,6 +30,6 @@ test('setChatArchived unarchives without closing the tab, and stops on a refused
 });
 
 test('the archive icon is a line drawing without an emoji', () => {
-  assert.match(ARCHIVE_ICON, /^<svg class="arcico"[^>]*aria-hidden="true">/);
+  assert.match(ARCHIVE_ICON, /^<svg class="ico"[^>]*aria-hidden="true">/);
   assert.doesNotMatch(ARCHIVE_ICON, /📦/);
 });

@@ -1,4 +1,5 @@
 import { scopeMuted } from '../../page/js/shell/scope.js';
+import { icon, setIconText } from '../../page/js/icons.js';
 let ctx;
 let byId, closeLog, setBack, esc, scopeHas;
 /** Sets the page operations, binds the Test line drawer button and starts the read of the branch suites (the red mark). */
@@ -10,7 +11,7 @@ export function initTestLine(operations) {
 }
 // --- 🧪 Test line drawer: the machine-wide line of test runs — the cores in use, the budget, and one row per run in
 // line order. Data: GET /api/test-line (the server groups the tickets into runs). Guide: docs/plans-dashboard.md, "Test line".
-const LINE_TITLE = '🧪 test line';
+const LINE_TITLE = 'test line';
 let lineTimer = null;   // the one reload timer of the drawer
 const MARK_IDS = ['hdmenuBtn', 'testLineBtn'];
 const markTitles = new Map();   // id → the title of the button before the red mark
@@ -80,7 +81,7 @@ function suiteHtml(s) {
     h += '<tr><td>' + esc(b.project) + '</td><td><code>' + esc(b.branch) + '</code></td><td class="' +
       (RESULT_CLASS[b.result] || '') + '">' + esc(resultText(b)) + '</td><td class="tl-nowrap"><code>' + esc((b.tip || '').slice(0, 7)) +
       '</code></td><td class="tl-nowrap">' + esc(when) + '</td><td>' + esc(failText(b)) + '</td><td><button class="tl-runnow" data-project="' +
-      attr(b.project) + '" data-branch="' + attr(b.branch) + '">▶ Run now</button></td></tr>';
+      attr(b.project) + '" data-branch="' + attr(b.branch) + '">' + icon('play') + 'Run now</button></td></tr>';
   }
   return h + '</tbody></table></div>';
 }
@@ -104,7 +105,7 @@ const lineShowing = () => byId('logpane').classList.contains('open') && byId('lo
 /** Opens the 🧪 Test line drawer in the side pane and draws it. */
 export function openTestLine() {
   closeLog(); setBack(null);
-  byId('logtitle').textContent = LINE_TITLE;
+  setIconText(byId('logtitle'), 'test', LINE_TITLE);
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading…</div>';
   renderTestLine();

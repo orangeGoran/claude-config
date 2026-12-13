@@ -12,7 +12,7 @@
   .csgrp { position:sticky; top:0; z-index:1; display:flex; align-items:center; gap:6px; width:100%; text-align:left;
            padding:10px 8px 4px; font-size:calc(11.5px * var(--fs)); font-weight:600; color:var(--dim); background:var(--panel); border:0; }
   .cscnt { font-weight:500; font-size:calc(10.5px * var(--fs)); padding:0 6px; border-radius:9px; background:var(--hover); color:var(--dim); line-height:1.6; }
-  .cschev { width:10px; font-size:calc(10px * var(--fs)); }
+  .cschev { width:12px; font-size:calc(10px * var(--fs)); }
   .csgrp.csfold { position:static; cursor:pointer; border-radius:6px; }
   .csgrp.csfold:hover { color:var(--fg); }
   .csnone { padding:14px 8px; }
@@ -23,7 +23,7 @@
   .csrow:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .csrow[aria-current="true"], .csrow[aria-current="true"]:hover { background:var(--sel); box-shadow:inset 3px 0 0 var(--accent); }
   /* plain line icons, as in the icon bar: grey, and the state color when the row needs a look */
-  .csico { display:block; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+  .csico { display:block; margin:0; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
   .csic { flex-shrink:0; display:grid; place-items:center; width:22px; color:var(--dim); }
   .csic .csico { width:calc(20px * var(--fs)); height:calc(20px * var(--fs)); }
   .csrow:hover .csic, .csrow[aria-current="true"] .csic { color:var(--fg); }

@@ -24,6 +24,7 @@ after(async () => { await cleanup(server); });
 
 import { ckSprintParts, sprintItem, sprintPage } from '../../test/dashboard-page-helpers.mjs';
 import { engineChoices, ENGINE_STEPS } from '../../engines.mjs';
+import { icon } from '../../page/js/icons.js';
 
 test('the page: checklistHtml shows the status row, a proposed sprint in Needs you now, the sprint chip, the Sprints box and the history', () => {
   const t = sprintPage();
@@ -47,7 +48,7 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   assert.ok(!h.includes('· long ·'), 'a short sprint row has no long marker');
   // the Confirm row says what Confirm does, as the Next card does; the long sentence only for a long sprint; none with errors
   const you1 = (x) => x.slice(x.indexOf('Needs you now'), x.indexOf('<div class="ck-view" data-ckv="sprint"'));
-  assert.ok(you1(h).includes('<div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">ⓘ</span> Confirm starts the sprint: the conductor begins work on these 4 tickets'));
+  assert.ok(you1(h).includes('<div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">' + icon('info', 'solo') + '</span> Confirm starts the sprint: the conductor begins work on these 4 tickets'));
   assert.ok(!you1(h).includes('It is a long sprint'));
   assert.ok(you1(long).includes('It is a long sprint: the conductor then makes the branch sprint/lang-demo in each repo of the group'));
   assert.ok(!you1(err).includes('ck-confirm'), 'a sprint with errors gets no Confirm info');
@@ -132,7 +133,7 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   const order = ['m9', 'm5', 'm3'].map((x) => you.indexOf('data-sopen="acme-web/' + x + '"'));
   assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], 'the merge order: ' + order);
   assert.ok(you.includes('<div class="ck-yrow"><span class="ppill">acme-web</span><a class="ck-yt" href="#" data-sopen="acme-web/m9" title="T m9">T m9</a>' +
-    '<span class="ck-ytag"><span class="chip">sprint lang-demo · item 1</span></span><a class="ck-pr" href="https://example.test/pull/9" target="_blank">PR #9 ↗</a></div>'));
+    '<span class="ck-ytag"><span class="chip">sprint lang-demo · item 1</span></span><a class="ck-pr" href="https://example.test/pull/9" target="_blank">PR #9' + icon('external', 'after') + '</a></div>'));
   // the plan with no open PR is in Review a plan, with a Review button and no PR link
   assert.ok(you.includes('data-sopen="acme-web/rv" title="T rv">T rv</a><span class="ck-ytag"></span><button class="mini ck-review" data-sopen="acme-web/rv">Review</button></div>'));
   // a pill shows one kind; a pill of a kind with no items shows all
@@ -152,7 +153,7 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
 test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one tab per chat with its state', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../features/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
-  const t = new Function('projPill', [TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
+  const t = new Function('projPill', [TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
     pick(/^const ckLeadState = .*$/m), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function ckChatTabsHtml\(K, ckChat\) \{[\s\S]*?\n\}$/m),
     'return { ckFolds, ckOpenAttr, ckChatTabsHtml };'].join('\n'))((name) => '<span class="ppill">' + name + '</span>');
   assert.equal(t.ckOpenAttr('goals', false), '');
@@ -189,7 +190,7 @@ test('the page: ledgerBody, groupNameFor and the group bar', () => {
   const leftMenu = readFileSync(new URL('../../features/plans/left-menu.js', import.meta.url), 'utf8').replaceAll('export ', '');
   const pickMenu = (re) => { const m = leftMenu.match(re); assert.ok(m, 'left-menu.js has ' + re); return m[0]; };
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
-  const t = new Function([TEXT_SRC.esc, pick(/^const escA = .*$/m), pick(/^const groupNameFor = [\s\S]*?;$/m),
+  const t = new Function([TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m), pick(/^const groupNameFor = [\s\S]*?;$/m),
     pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m), pickMenu(/^const groupFold = [\s\S]*?;$/m),
     pickMenu(/^function groupFoldNext\(g, names, closed\) \{[\s\S]*?\n\}$/m), pickMenu(/^const FOLD_SVG = [\s\S]*?;$/m), pickMenu(/^const GROUP_FOLD = \{[\s\S]*?\n\};$/m),
     pickMenu(/^function groupBarHtml\(group, info, on, fold = 'open', repos = 0\) \{[\s\S]*?\n\}$/m),
@@ -207,7 +208,7 @@ test('the page: ledgerBody, groupNameFor and the group bar', () => {
 
   const on = t.groupBarHtml('acme-product', { tickets: 2, needsYou: 1 }, true);
   assert.ok(on.includes('data-ckgroup="acme-product"') && on.includes('class="grpbar on"') && on.includes('aria-pressed="true"'));
-  assert.ok(on.includes('☑ acme-product') && on.includes('2 tickets') && on.includes('1 needs you'));
+  assert.ok(on.includes(icon('checklist') + 'acme-product') && on.includes('2 tickets') && on.includes('1 needs you'));
   const off = t.groupBarHtml('a"b', { tickets: 1, needsYou: 0 }, false);
   assert.ok(off.includes('1 ticket<') && !off.includes('needs you</span>') && off.includes('data-ckgroup="a&quot;b"') && off.includes('aria-pressed="false"'));
   assert.ok(t.groupBarHtml('g', undefined, false).includes('0 tickets'), 'a state from an older server has no groupInfo');

@@ -19,7 +19,7 @@ document.addEventListener('click', (e) => {
   if (!chip) return;
   e.preventDefault();
   const D = byId('seldlg');
-  byId('seldlgt').textContent = (chip.querySelector('b') || chip).textContent.replace(/^⧉s*/, '').trim();
+  byId('seldlgt').textContent = (chip.querySelector('b') || chip).textContent.trim();
   byId('seldlgnote').hidden = true;
   byId('seldlgbody').textContent = chip.dataset.seltext;
   D.showModal();

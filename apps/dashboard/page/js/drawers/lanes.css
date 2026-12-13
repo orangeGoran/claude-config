@@ -26,7 +26,7 @@
   .lanes .lrow.gone { opacity:.7; }
   .lanes .lsubt { color:var(--dim); font-size:calc(12px * var(--fs)); margin-top:1px; cursor:pointer;
                   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .lanes .lsubt::before { content:'▸'; display:inline-block; width:12px; transition:transform .15s; }
+  .lanes .lsubt::before { content:''; display:inline-block; width:.9em; height:.9em; vertical-align:-0.1em; background:currentColor; -webkit-mask:var(--chev-svg) center/contain no-repeat; mask:var(--chev-svg) center/contain no-repeat; transition:transform .15s; margin-right:3px; }
   .lanes .lsubt:hover { color:var(--fg); }
   .lanes .lsubt:focus-visible { outline:2px solid var(--link); outline-offset:2px; border-radius:3px; }
   .lanes .lrow.open .lsubt { white-space:normal; color:var(--fg); }

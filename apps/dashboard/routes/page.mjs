@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pageCss } from '../page/styles.mjs';
+import { fillIcons } from '../page/js/icons.js';
 import { LEAD_SLUG, EVENTS_HEAD } from '../features/conductor/conductor.mjs';
 
 /** The server context keys used by the page module. */
@@ -123,7 +124,7 @@ const { chat, shipyard, QA_PORT } = ctx;
 
 // The browser page lives in page/: page.html is the shell, and the CSS files of styles.mjs are inlined into it at startup. page/js/main.js (the
 // entry module) and the section modules of page/js/ are browser modules, read once at startup and served at /page/js/main.js
-// and /page/js/<file>. The server fills in the values the page needs from it: the icon and the QA port in the shell, the
+// and /page/js/<file>. The server fills in the values the page needs from it: the icon, the QA port and the {{ico:<name>}} line icons (icons.js) in the shell, the
 // boot id, the rings, the chat modes and the lead slug in main.js.
 const UI_DIR = fileURLToPath(new URL('../page/', import.meta.url));
 const uiFile = (f) => readFileSync(path.join(UI_DIR, f), 'utf8');
@@ -131,10 +132,10 @@ const fill = (s, mark, value) => s.split(mark).join(value); // split/join: no $-
 // The Shipyard icon (page/icon.svg, also the Mac app icon) as a data: URI, cut to its square: the 100 px margin of
 // the macOS icon grid would only make the 16 px tab icon smaller.
 const ICON_URI = 'data:image/svg+xml,' + encodeURIComponent(uiFile('icon.svg').replace('viewBox="0 0 1024 1024"', 'viewBox="100 100 824 824"'));
-const PAGE = fill(fill(fill(uiFile('page.html'),
+const PAGE = fillIcons(fill(fill(fill(uiFile('page.html'),
   '<!--@CSS-->', pageCss()),
   '{{QA_PORT}}', String(QA_PORT)),
-  '{{ICON}}', ICON_URI);
+  '{{ICON}}', ICON_URI));
 const APP_JS = fill(fill(fill(fill(fill(uiFile('js/main.js'),
   '/*@CHAT_MODES*/[]', JSON.stringify(chat.CHAT_MODES)),
   "/*@BOOT*/''", JSON.stringify(shipyard.BOOT)),

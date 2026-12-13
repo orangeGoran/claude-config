@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx, byId, paletteOpen, closeSearch, find, scopeHas, esc, escA, projPill, chatImgLoad, post, refresh, openSession, keepTab, focusChat, IS_MAC;
 // --- new session sheet ---
 // Pure functions of the ⌘N sheet (no document, no state), so the test runs them outside the page.
@@ -133,7 +134,7 @@ function paintSheetImgs() {
   const S = byId('newimgs');
   if (!S) return;
   S.innerHTML = sheetDraft.imgs.map((x, n) => '<span class="cimg"><img src="' + escA(x.url) + '" alt="Pasted image ' + (n + 1) + '" title="Goes with the first message.">' +
-    '<button type="button" data-imgx="' + n + '" aria-label="Do not send image ' + (n + 1) + '" title="Do not send this image">✕</button></span>').join('');
+    '<button type="button" data-imgx="' + n + '" aria-label="Do not send image ' + (n + 1) + '" title="Do not send this image">' + icon('x', 'solo') + '</button></span>').join('');
   S.querySelectorAll('[data-imgx]').forEach((b) => b.addEventListener('click', () => {
     sheetDraft.imgs.splice(+b.dataset.imgx, 1);
     paintSheetImgs();

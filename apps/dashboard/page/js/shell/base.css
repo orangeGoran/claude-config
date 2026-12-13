@@ -28,23 +28,21 @@
   header { padding:11px 20px; border-bottom:1px solid var(--line); display:flex;
            align-items:center; gap:14px; flex-shrink:0; }
   h1 { font-size:calc(15px * var(--fs)); margin:0; }
-  /* one header row of Shipyard: the ⋯ menu, Code, the project picker, the Plan · PR switch, the open-plan
-     tabs, then the status on the right. The buttons used less often are in the ⋯ menu (#hdmenu), so the row also holds
+  /* one header row of Shipyard: the ⋯ menu, Code, the project picker, the open-plan tabs, then the status on
+     the right. The buttons used less often are in the ⋯ menu (#hdmenu), so the row also holds
      the open-plan tabs */
   header.mainhd { padding:5px 14px; gap:10px; min-height:calc(40px * var(--fs)); }
-  /* the Plan / Files switch is in the header, in the plan and in Files changed. Its x does not move when the pick
-     changes (the picker has a fixed width) or when Files changed hides the plan list. The switch starts
-     at the plan list's right edge and follows it when the list is dragged; the open-plan tabs start right after it.
-     The switch stays (greyed) with no plan open or no PR, so the tabs never move */
+  /* the open-plan tabs start at the plan list's right edge and follow it when the list is dragged. Their x does not
+     move when the pick changes (the picker has a fixed width) or when Files changed hides the plan list */
   :root { --scw:calc(168px * var(--fs)); --asw:calc(400px * var(--fs)); }
   /* a window of 1200 px or less: the picker is narrower */
   @media (max-width:1200px) {
     :root { --scw:calc(128px * var(--fs)); }
   }
   /* the left group fits its content; alignHeaderSwitch() in shell/top-menu.js gives it a min-width that reaches the plan list's right edge, so
-     the switch starts in line with that edge; with no room it is as wide as its content */
+     the open-plan tabs start in line with that edge; with no room it is as wide as its content */
   .mainhd .hdl { display:flex; align-items:center; gap:10px; width:max-content; flex-shrink:0; white-space:nowrap; }
-  /* the project picker: one fixed width with or without ✕, so the switch after it never moves; a long name ends in … */
+  /* the project picker: one fixed width with or without ✕, so the tabs after it never move; a long name ends in … */
   .scopebox { width:var(--scw); flex-shrink:0; display:flex; min-width:0; }
   .scopebox #scopeBtn { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; }
   .scopebox.on #scopeBtn { border-color:var(--accent); border-top-right-radius:0; border-bottom-right-radius:0; }
@@ -85,14 +83,12 @@
   .scopemenu .scopebell { border:0; background:none; cursor:pointer; padding:2px 6px; border-radius:6px; opacity:.55; }
   .scopemenu .scopebell:hover, .scopemenu .scopebell:focus-visible { opacity:1; background:var(--sel); outline:none; }
   .scopemenu .scopebell[aria-pressed="true"] { opacity:1; }
-  #hdtabs { flex-shrink:0; white-space:nowrap; display:flex; }
   .mainhd .hright { display:flex; align-items:center; gap:8px; margin-left:auto; flex-shrink:0; min-width:0; }
   .mainhd .hright > * { white-space:nowrap; }
   /* a narrow window has no room for the fixed slots: the row gives them up and wraps, so it is never wider than the window */
   @media (max-width:600px) {
     header.mainhd { flex-wrap:wrap; }
     .mainhd .hdl { width:auto; flex-shrink:1; min-width:0; max-width:100%; flex-wrap:wrap; }
-    #hdtabs { min-width:0; }
     /* the clock and the usage pills (and the quota chips) wrap to a new line instead of leaving the screen */
     .mainhd .hright { flex-shrink:1; flex-wrap:wrap; max-width:100%; row-gap:4px; }
     .mainhd .hdusage { flex-wrap:wrap; row-gap:4px; max-width:100%; }
@@ -123,8 +119,16 @@
   #tabmenu > button { display:flex; justify-content:space-between; gap:16px; }
   #tabmenu kbd { color:var(--dim); font-size:calc(11px * var(--fs)); }
   #tabmenu .tmarc { display:inline-flex; align-items:center; gap:6px; }
-  /* the archive icon of chat-archive.js: text size, text color */
-  .arcico { width:1.1em; height:1.1em; flex:none; vertical-align:-0.15em; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+  #tabmenu .tmarc .ico { margin:0; }
+  /* the line icons of icons.js: text size, text color, a gap before the text ("solo": no gap; "after": the gap before it) */
+  .ico { width:1.15em; height:1.15em; flex:none; vertical-align:-0.2em; margin-inline-end:.35em; fill:none; stroke:currentColor;
+         stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
+  .ico .f { fill:currentColor; stroke:none; }
+  .ico.solo { margin-inline-end:0; }
+  .ico.after { margin-inline:.3em 0; }
+  /* the CSS fold chevron (a ::before or ::after of a fold): the chevRight shape of icons.js as a mask in the text color;
+     an open fold turns it down with transform:rotate(90deg) */
+  :root { --chev-svg:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 6l6 6-6 6'/%3E%3C/svg%3E"); }
   .hdmenu hr { border:0; border-top:1px solid var(--line); margin:4px 0; width:100%; }
   .hdmenu .hmfoot { font-size:calc(11px * var(--fs)); padding:4px 10px 2px; font-variant-numeric:tabular-nums; }
   .wrap { flex:1; display:flex; min-height:0; }

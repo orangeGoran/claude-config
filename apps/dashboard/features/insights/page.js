@@ -10,6 +10,7 @@ import { insPrPanel } from './pull-requests.js';
 import { insTopPanel } from './top.js';
 import { insSpeedPanel } from './speed.js';
 import { insRoundPanel, insFindPanel, insRevertPanel } from './quality.js';
+import { icon } from '../../page/js/icons.js';
 
 let ctx;
 /** Wires the Insights page to its shared page values. */
@@ -67,7 +68,7 @@ export function renderInsights() {
     return '<button class="insarrow" data-insstep="' + dir + '" aria-label="' + (dir < 0 ? 'Previous period' : 'Next period') + '"' +
       (nx ? ' title="' + escA(Object.values(insPeriodText(nx, now)).filter(Boolean).join(': ')) + '"' : ' disabled') + '>' + (dir < 0 ? '‹' : '›') + '</button>'; };
   const per = step(-1) + '<button id="insPerBtn" class="insperbtn" popovertarget="insperpop" aria-haspopup="true" title="Pick the period">' +
-    '<b>' + esc(pt.label) + '</b>' + (pt.sub ? '<span class="dim">' + esc(pt.sub) + '</span>' : '') + '<span class="dim">▾</span></button>' + step(1);
+    '<b>' + esc(pt.label) + '</b>' + (pt.sub ? '<span class="dim">' + esc(pt.sub) + '</span>' : '') + '<span class="dim">' + icon('chevDown', 'solo') + '</span></button>' + step(1);
   // the group chips: a click shows only the projects of the group, a second click shows all projects again
   const grps = insGroups(names).map(([g, members]) => { const on = insGroupOn(off, names, members);
     return '<button class="insgrp' + (on ? ' on' : '') + '" data-group="' + escA(g) + '" aria-pressed="' + on + '" title="' +

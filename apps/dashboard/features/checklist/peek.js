@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 // the open plan keys of a sprint, in the row order: sprintPeekKeys() of the sprints feature, which main.js passes in ctx
 const sprintPeekKeys = (s) => (ctx && ctx.sprintPeekKeys ? ctx.sprintPeekKeys(s) : []);
@@ -71,7 +72,7 @@ async function paintPeek() {
   const step = (sp && sp.step) || (p && p.status) || '';
   // the button holds the direction, not the key: a step reads the neighbour from the newest sprints (peekNeighbor())
   const btn = (k, dir, sym, title) => '<button class="mini" data-peek-step="' + dir + '" title="' + ctx.escA(title) + '" aria-label="' + ctx.escA(title) + '"' + (k ? '' : ' disabled') + '>' + sym + '</button>';
-  let h = '<div class="pk-in"><div class="pk-top"><button class="mini" data-peek-close aria-label="Close">✕</button>' +
+  let h = '<div class="pk-in"><div class="pk-top"><button class="mini" data-peek-close aria-label="Close">' + icon('x', 'solo') + '</button>' +
     '<span class="pk-pos" id="peekt">' + ctx.esc(name + ' · ' + (st.i >= 0 ? 'plan ' + (st.i + 1) + ' of ' + st.n : 'not in the sprint now')) + '</span>' +
     btn(st.prev, 'prev', '‹', 'Previous plan ([)') + btn(st.next, 'next', '›', 'Next plan (])') + '<span class="pk-sp"></span>' +
     '<button class="mini primary" data-peek-full' + (p ? '' : ' disabled') + '>Open full page</button></div>';
@@ -82,8 +83,8 @@ async function paintPeek() {
       h += '<div class="pk-file dim">' + ctx.esc(p.file || '') + '</div>' +
         '<h2 class="pk-title">' + ctx.projPill(p.project) + ctx.inline(p.title || p.slug) + '</h2>' +
         '<div class="pk-meta">' + (step ? '<span class="chip">' + ctx.esc(String(step).replace(/-/g, ' ')) + '</span>' : '') +
-        (p.pr && p.pr.number ? ' <a href="' + ctx.escA(p.pr.url || '#') + '" target="_blank" rel="noopener">PR #' + ctx.esc(String(p.pr.number)) + ' ↗</a>' : '') + '</div>' +
-        (p.summary ? '<div class="summary">💡 ' + ctx.esc(p.summary) + '</div>' : '') +
+        (p.pr && p.pr.number ? ' <a href="' + ctx.escA(p.pr.url || '#') + '" target="_blank" rel="noopener">PR #' + ctx.esc(String(p.pr.number)) + icon('external', 'after') + '</a>' : '') + '</div>' +
+        (p.summary ? '<div class="summary">' + icon('idea') + ctx.esc(p.summary) + '</div>' : '') +
         '<div class="mdc" id="peekmd">loading plan…</div>';
     } finally { ctx.mdState.issues = keep; }
   }

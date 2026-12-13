@@ -1,6 +1,7 @@
 // The settings card "Test cores (all projects)": the core budget of the machine-wide test line
 // (docs/plans-dashboard.md, "Test line"). The data comes from GET /api/test-line.
 import { esc } from './text.js';
+import { icon } from './icons.js';
 
 // esc() keeps quotes; an attribute value also needs them escaped
 const escAttr = (x) => esc(String(x)).replace(/"/g, '&quot;');
@@ -19,12 +20,12 @@ export function budgetCardHtml(line, value) {
     '<span class="plook"><input type="number" id="testBudget" min="1" max="' + escAttr(cores) + '" step="1" placeholder="' +
     escAttr(defaultBudget) + '" value="' + (value == null ? '' : escAttr(value)) + '" aria-label="test cores, all projects">' +
     '<span class="dim">1–' + esc(String(cores)) + '; empty = default</span>' +
-    '<button class="pbtn" id="testBudgetDefault" title="go back to the default budget">↺ default</button></span>' +
+    '<button class="pbtn" id="testBudgetDefault" title="go back to the default budget">' + icon('undo') + 'default</button></span>' +
     '</div><div class="pcard-foot">' +
     (saved > cores ? 'saved ' + esc(String(saved)) + ', cut to ' + esc(String(cores)) + ' cores. ' : '') +
     'Default ' + esc(String(defaultBudget)) + ' of ' + esc(String(cores)) + ' cores. Now: ' + esc(String(used)) + '/' +
     esc(String(budget)) + ' cores in use, ' + runs + (runs === 1 ? ' run waits.' : ' runs wait.') +
-    ' <button class="pbtn" id="testLineOpen">🧪 Open the test line</button></div></div>';
+    ' <button class="pbtn" id="testLineOpen">' + icon('test') + 'Open the test line</button></div></div>';
 }
 
 /**

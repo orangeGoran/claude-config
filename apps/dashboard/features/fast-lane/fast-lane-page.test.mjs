@@ -27,7 +27,7 @@ test('fastLaneOf: the run lane wins, a run with no lane ran full, no lane anywhe
 
 test('fastLaneChip: fast, full with its reason escaped, the launcher without --fast, the pick and the run lane', () => {
   const fast = fastLaneChip(row({}));
-  assert.match(fast, /⚡ fast/);
+  assert.match(fast, /<svg class="ico"[^>]*>[\s\S]*?<\/svg>fast<\/span>/);
   assert.match(fast, /chip fl-fast/);
 
   const noFlag = fastLaneChip(row({ fastLaunch: false }));

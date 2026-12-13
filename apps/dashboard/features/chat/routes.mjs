@@ -9,6 +9,20 @@ import { fileURLToPath } from 'node:url';
 /** The server context keys used by the chat module. */
 export const CHAT_NEEDS = ['CENTRAL', 'PORT', 'ENV', 'projByName', 'upgradeSession', 'transcriptDirFor', 'worktreeOf', 'sessionsIn', 'sessionIdsInLog', 'redact', 'chatAttach', 'chatEmit', 'chatEmitState', 'ledgerNow', 'historyNow'];
 
+/**
+ * Tells if `pgrep -lfP <claude pid>` output `out` shows a shell that a tool call started (a Bash
+ * call that still runs). Claude Code also keeps its own shell for the life of the session: a
+ * `/bin/sh -c exec 3<&0; ...` wrapper around a git helper, which ends when claude's stdin closes.
+ * That shell is not work: counted, it kept every chat from its idle close.
+ */
+export function toolShellIn(out) {
+  return String(out || '').split('\n').some((line) => {
+    const m = line.match(/^\d+\s+(\S+)(.*)$/);
+    if (!m || !/^-?(zsh|bash|sh)$/.test(path.basename(m[1]))) return false;
+    return !m[2].includes('exec 3<&0;');
+  });
+}
+
 /** Makes the chat helpers from the server context. */
 export function chatRoutes(ctx) {
   const { CENTRAL, PORT, ENV, projByName, upgradeSession, transcriptDirFor, worktreeOf, sessionsIn, sessionIdsInLog, redact, chatAttach, chatEmit, chatEmitState } = ctx;
@@ -155,7 +169,7 @@ export function chatRoutes(ctx) {
   // a background shell (Bash run_in_background) is a zsh/bash/sh child of claude; its MCP servers are not shells
   const shellsRunning = (pid) => new Promise((resolve) => {
     if (!pid) return resolve(false);
-    execFile('pgrep', ['-lP', String(pid)], (e, out) => resolve(/^\d+\s+-?(zsh|bash|sh)$/m.test(out || '')));
+    execFile('pgrep', ['-lfP', String(pid)], (e, out) => resolve(toolShellIn(out)));
   });
   const chatFile = (proj, slug) => path.join(proj.stateDir, 'ask', slug + '.json');
   const loadChat = (proj, slug) => {

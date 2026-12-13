@@ -159,8 +159,8 @@
   .ck-hrow > summary { cursor:pointer; list-style:none; display:flex; flex-direction:column; gap:2px; margin:0 -8px; padding:4px 8px; border-radius:6px; }
   .ck-hrow > summary::-webkit-details-marker { display:none; }
   .ck-hhead { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; }
-  .ck-hhead::before { content:'▸'; color:var(--dim); width:10px; }
-  .ck-hrow[open] .ck-hhead::before { content:'▾'; }
+  .ck-hhead::before { content:''; display:inline-block; width:.9em; height:.9em; vertical-align:-0.1em; background:currentColor; -webkit-mask:var(--chev-svg) center/contain no-repeat; mask:var(--chev-svg) center/contain no-repeat; transition:transform .15s; color:var(--dim); flex:none; }
+  .ck-hrow[open] .ck-hhead::before { transform:rotate(90deg); }
   .ck-hhead .mini { margin-left:auto; }
   .ck-hnums { color:var(--dim); padding-left:18px; }
   .ck-hline { margin:6px 0 0 18px; }

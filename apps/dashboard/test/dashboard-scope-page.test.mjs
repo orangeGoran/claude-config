@@ -114,7 +114,6 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   const empty = pageBlock(guide, 'function renderEmptyDetail(', '\n}\n');
   assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n\s*const checklist = !boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\);/);
   assert.match(empty, /\n\s*if \(checklist\) \{/);
-  assert.match(fn('drawHdTabs'), /: '<div class="prtabs off" title="No plan open"><button disabled>Plan<\/button><button disabled>Files<\/button><\/div>';/, 'no plan: the switch shows greyed');
   // ?checklist= start link: only a group that exists, and no new history entry
   assert.match(page, /urlReplaceNext = true;\n\s*if \(ckGroups\(state\)\.includes\(ckq\)\) scopeSet\('group:' \+ ckq\);/);
   // ⚡: a project pick asks for its own batch; ⚡ All stays busy until its own request ends

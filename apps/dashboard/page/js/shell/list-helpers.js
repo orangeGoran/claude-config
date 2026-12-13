@@ -1,9 +1,10 @@
 // A "Jump to bottom" button over the foot of a scrolling list, shown while the list is not at its end.
 // It sits in a zero-height box right after the list, so a repaint of the list keeps it.
+import { icon } from '../icons.js';
 function jumpToBottom(L) {
   const wrap = document.createElement('div');
   wrap.className = 'jumpwrap';
-  wrap.innerHTML = '<button class="jumpbtn" hidden title="Jump to the latest" aria-label="Jump to bottom">↓ Jump to bottom</button>';
+  wrap.innerHTML = '<button class="jumpbtn" hidden title="Jump to the latest" aria-label="Jump to bottom">' + icon('arrowDown') + 'Jump to bottom</button>';
   L.after(wrap);
   const b = wrap.firstChild;
   let queued = false;

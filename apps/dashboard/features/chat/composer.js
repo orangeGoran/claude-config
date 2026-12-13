@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 let byId, chatMetas, chatMetaKey, prDiff, esc, chatDraft, CHAT_MODES, chatSetMode, chatSendMsg, chatImgs, escA, paintSend;
 export function initChatComposer(operations) {
@@ -139,7 +140,7 @@ function paintImgs() {
   const S = byId('cimgs');
   if (!S || !ctx.ch) return;
   S.innerHTML = (chatImgs[ctx.ch.key] || []).map((x, n) => '<span class="cimg"><img src="' + escA(x.url) + '" alt="Pasted image ' + (n + 1) + '" title="Goes with the next message. Click to see it full size.">' +
-    '<button data-imgx="' + n + '" aria-label="Do not send image ' + (n + 1) + '" title="Do not send this image">✕</button></span>').join('');
+    '<button data-imgx="' + n + '" aria-label="Do not send image ' + (n + 1) + '" title="Do not send this image">' + icon('x', 'solo') + '</button></span>').join('');
   S.querySelectorAll('[data-imgx]').forEach((b) => b.addEventListener('click', () => {
     chatImgs[ctx.ch.key].splice(+b.dataset.imgx, 1);
     paintImgs();

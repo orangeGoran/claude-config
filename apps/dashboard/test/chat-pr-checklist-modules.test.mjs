@@ -9,12 +9,14 @@ import * as selected from '../features/pr/selected-lines.js';
 import * as local from '../features/pr/not-pushed.js';
 import * as tabs from '../page/js/pr/tabs.js';
 import * as body from '../features/pr/body-sections.js';
+import * as prView from '../features/pr/view.js';
 import * as merged from '../features/pr/merged-card.js';
 import * as sprints from '../features/sprints/sprints.js';
 import * as share from '../features/sprints/sprint-share.js';
 import * as jump from '../features/contracts-jump/jump-card.js';
 import * as view from '../features/checklist/view.js';
 import * as panel from '../features/checklist/panel.js';
+import { icon } from '../page/js/icons.js';
 
 const escA = (s) => esc(String(s)).replace(/"/g, '&quot;');
 
@@ -275,8 +277,8 @@ test('a folder in both groups folds and marks viewed only in its own group', asy
     const prBox = fakeEl({ dataset: { seendir: 'src', seengrp: 'pr' }, checked: true });
     const { html, viewed } = await drawFakeFiles(files, ['local:src'], { '[data-seendir]': [box, prBox] });
     // the folded "src" of "Not in the PR yet" hides a.js; the "src" of the PR group stays open and shows b.js
-    assert.match(html, /data-dir="local:src"><span class="chev">▸/);
-    assert.match(html, /data-dir="pr:src"><span class="chev">▾/);
+    assert.match(html, /data-dir="local:src"><span class="chev"><svg class="ico solo"[^>]*><path d="M9\.5 6l6 6-6 6"/);
+    assert.match(html, /data-dir="pr:src"><span class="chev"><svg class="ico solo"[^>]*><path d="M6 9\.5l6 6 6-6"/);
     assert.doesNotMatch(html, /data-file="src\/a\.js"/);
     assert.match(html, /data-file="src\/b\.js"/);
     assert.match(html, /data-seendir="src" data-seengrp="local"/);
@@ -521,8 +523,55 @@ test('monaco.js encodes the project and the head sha in the whole-file URLs', as
 test('PR chips show draft and merged states and file marks', () => {
   tabs.initPrTabs({ esc, prViewed: { 'local:a': { 'file.js': 'h1' } }, prRecheck: { 'local:a': { 'other.js': true } } });
   assert.match(tabs.prNumChip({ number: 12, state: 'OPEN', isDraft: true }), /#12 <small>draft/);
-  assert.match(tabs.prChip({ number: 12, state: 'MERGED' }), /✓ PR #12 · merged/);
-  assert.equal(tabs.marksText({ key: 'a' }, [{ path: 'file.js', hash: 'h1' }, { path: 'other.js', hash: 'h2' }]), '1 of 2 viewed · ⚑ 1 to recheck');
+  assert.match(tabs.prChip({ number: 12, state: 'MERGED' }), /<\/svg>PR #12 · merged/);
+  assert.equal(tabs.marksText({ key: 'a' }, [{ path: 'file.js', hash: 'h1' }, { path: 'other.js', hash: 'h2' }]), '1 of 2 viewed · ' + icon('flag') + '1 to recheck');
+});
+
+test('the Files button of the plan view: its count, its title, and none with no files to show', () => {
+  const els = {};
+  const ops = { esc, prData: {}, prDiff: {}, prLocal: {}, localOn: (l) => !!(l && l.base), byId: (id) => els[id] || null, titles: [], setSelTitle: (p) => ops.titles.push(p && p.key) };
+  tabs.initPrTabs(ops);
+  const pr = { key: 'acme/a', pr: { number: 42 } };
+  assert.equal(tabs.filesBtn(pr), '<button type="button" id="filesBtn" class="filesbtn" data-tab="files" title="Files changed in PR #42">Files</button>', 'no count yet: only "Files"');
+  ops.prData['acme/a'] = { changedFiles: 9 };
+  assert.match(tabs.filesBtn(pr), />Files <span class="n">9<\/span><\/button>$/, 'the PR count');
+  const wt = { key: 'acme/b', worktree: '/tmp/wt', kind: 'plan' };
+  ops.prLocal['acme/b'] = { base: ['x.js', 'y.js'] };
+  assert.match(tabs.filesBtn(wt), /title="Files the run changed in its worktree \(no PR yet\)">Files <span class="n">2<\/span>/, 'a run with a worktree and no PR');
+  assert.equal(tabs.filesBtn({ key: 'acme/c' }), '', 'no PR and no worktree: no button');
+  assert.equal(tabs.filesBtn(null), '');
+  // drawHdTabs puts a count that arrives later on the button, and sets the window title
+  els.filesBtn = { innerHTML: 'Files' };
+  ops.prData['acme/a'] = { changedFiles: 12 };
+  tabs.drawHdTabs(pr);
+  assert.equal(els.filesBtn.innerHTML, 'Files <span class="n">12</span>');
+  tabs.drawHdTabs(null);
+  assert.deepEqual(ops.titles, ['acme/a', null]);
+});
+
+test('drawPr: the size line shows above the body also for a body with no Checks and details block (an upgrade PR)', () => {
+  const el = (id) => ({ id, innerHTML: '', className: '', style: {}, addEventListener() {}, querySelectorAll: () => [] });
+  const els = { prview: el('prview'), prbody: el('prbody'), prdec: el('prdec') };
+  body.initPrBodySections({ BT: '`', esc, inline: esc, md: (x) => x });
+  const pr = { title: 'chore(claude): upgrade', number: 42, state: 'MERGED', baseRefName: 'main', headRefName: 'auto/up',
+    additions: 11429, deletions: 1741, changedFiles: 58, commits: 3, checks: { failed: [], running: 0, passed: 0 } };
+  const draw = (text) => {
+    prView.initPrView({ ...prViewOps(), prData: { 'acme/up': { ...pr, body: text } } });
+    prView.drawPr({ key: 'acme/up', project: 'acme' });
+    return els.prview.innerHTML;
+  };
+  const sizeLine = /<div class="prhead"><div class="prmeta"><b class="prtitle">chore\(claude\): upgrade<\/b>[\s\S]*?<div class="prsize"><span class="dim"><code>main<\/code> ← <code>auto\/up<\/code> · <\/span><span class="add">\+11429<\/span> <span class="del">−1741<\/span> <span class="dim">· 58 files · 3 commits<\/span><\/div><\/div>/;
+  const old = draw('## TLDR\nSafe to merge.');
+  assert.match(old, sizeLine, 'an older body: the size line is above the fold');
+  assert.match(old, /<details class="prmore" id="prmore" open><summary>PR description<\/summary><div class="mdc prbody" id="prbody">/, 'the fold holds only the body');
+  const secs = draw('## Summary\nx\n<details>\n<summary>Checks and details</summary>\nmore\n</details>');
+  assert.match(secs, sizeLine, 'a pipeline body: the same size line');
+  assert.doesNotMatch(secs, /prmore/);
+  function prViewOps() {
+    return { byId: (id) => els[id] || null, esc, prNotes: {}, prErr: {}, prSections: body.prSections,
+      splitPrBody: (t) => ({ pre: t, dec: '', post: '' }), prMoreOpen: {}, prStatusOpen: new Set(), prTaskRender: () => ({ render: (x) => x, count: () => 0 }),
+      mdState: {}, prSecIsOpen: () => true, prFoldOpen: {}, prBodyHtml: body.prBodyHtml, prSecOpen: {}, prMdOpen: {}, foldKeys: () => [] };
+  }
 });
 
 test('PR body parser preserves fenced headings and renders section and checks', () => {
@@ -639,12 +688,12 @@ test('sprint copy action formats the visible table as text', async () => {
   const cell = (text) => ({ cloneNode: () => ({ textContent: text, querySelectorAll: () => [] }) });
   const card = { querySelector: (sel) => sel === '.ck-sp-name' ? { textContent: 'One' } : null,
     querySelectorAll: (sel) => sel === '.ck-tt tbody tr' ? [{ cells: ['1', 'Fix', '#7', '@example-app', 'plan', 'running', 'review'].map(cell), className: 'ck-tr-going', classList: { contains: () => true } }] : [] };
-  const button = { textContent: 'Copy', dataset: { sprintCopy: 'text' }, closest: () => card, addEventListener: (_name, fn) => { click = fn; } };
+  const button = { innerHTML: 'Copy', dataset: { sprintCopy: 'text' }, closest: () => card, addEventListener: (_name, fn) => { click = fn; } };
   share.initSprintShare({ copyText: (text) => { copied = text; return true; } });
   share.bindSprintBox({ querySelectorAll: (sel) => sel === '[data-sprint-copy]' ? [button] : [] }, 'example-team');
   await click();
   assert.equal(copied, 'Sprint One\n👉 1. #7 Fix @example-app — running\n   Plan: plan\n   Waits for: review');
-  assert.equal(button.textContent, 'Copied ✓');
+  assert.equal(button.innerHTML, icon('check') + 'Copied');
 });
 
 test('a click on a sprint name copies the name and says so', async () => {
@@ -655,7 +704,7 @@ test('a click on a sprint name copies the name and says so', async () => {
   share.bindSprintBox({ querySelectorAll: (sel) => sel === '[data-sprint-name]' ? [name] : [] }, 'example-team');
   await on.click();
   assert.deepEqual(copied, ['lang-demo']);
-  assert.equal(nm.textContent, 'Copied ✓');
+  assert.equal(nm.innerHTML, 'Copied' + icon('check', 'after'));
   await on.click();
   assert.equal(copied.length, 1, 'a second click while it says Copied does nothing');
   delete name.dataset.busy;

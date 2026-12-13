@@ -1,6 +1,7 @@
 import { routerState } from './router.js';
 import { esc } from '../text.js';
 import { scopeHas, scopeRecentAdd, scopeRecentShown, scopeToUrl, scopeMenu, scopeMuted, muteNames } from './scope.js';
+import { icon, setIconText } from '../icons.js';
 
 let ctx, answer, selectionLive, renderList, byId, refresh;
 // the recent picks of the owner, newest first: the header shows them as one-click chips, Ctrl+` goes to the first one
@@ -90,7 +91,7 @@ export function drawScopeBtn() {
   const b = ctx.byId('scopeBtn');
   if (!b) return;
   const s = ctx.projScope, g = s.startsWith('group:') ? s.slice(6) : null;
-  b.innerHTML = !s ? 'All projects' : g ? '☑ ' + esc(g) : ctx.projPill(s) + ' ' + esc(s);
+  b.innerHTML = !s ? 'All projects' : g ? icon('checklist') + esc(g) : ctx.projPill(s) + ' ' + esc(s);
   b.title = !s ? 'All projects. Click to show one project or one group' : (g ? 'Group ' + g : s) + '. Click to pick another';
   b.closest('.scopebox')?.classList.toggle('on', !!s);
   ctx.byId('scopeClr').hidden = !s;
@@ -99,20 +100,20 @@ export function drawScopeBtn() {
     const rg = v.startsWith('group:') ? v.slice(6) : null;
     const name = rg ? 'group ' + rg : v;
     return '<span class="scoperc"><button class="hdbtn scoperc-go" data-recent="' + ctx.escA(v) + '" title="' + ctx.escA((rg ? 'Group ' + rg : v) + (i ? '' : ' (Ctrl+`)')) + '">' +
-      (rg ? '☑ ' + esc(rg) : ctx.projPill(v) + ' ' + esc(v)) + '</button>' +
+      (rg ? icon('checklist') + esc(rg) : ctx.projPill(v) + ' ' + esc(v)) + '</button>' +
       '<button class="hdbtn scoperc-x" data-recent-drop="' + ctx.escA(v) + '" title="' + ctx.escA('Remove ' + name + ' from the recent picks') + '" aria-label="' + ctx.escA('Remove ' + name + ' from the recent picks') + '">×</button></span>';
   }).join('');
   ctx.byId('q').placeholder = s ? 'search in ' + (g || s) + '…' : 'search plans, archived too…';
   const sa = ctx.byId('suggestAll');
   if (s && !g) {
     const e = ctx.state.find((x) => x.name === s);
-    sa.textContent = '⚡ ' + ctx.projLook(s).short;
+    setIconText(sa, 'bolt', ctx.projLook(s).short);
     sa.disabled = !(e && e.hasLanes);
     sa.title = e && e.hasLanes ? 'Suggest a parallel launch batch for ' + s
       : s + ' has no lane checker (.claude/scripts/plan-lanes.mjs), so no batch can be suggested';
   } else {
     sa.disabled = ctx.lanesAllBusy;
-    sa.textContent = ctx.lanesAllBusy ? '⚡ …' : '⚡ All';
+    setIconText(sa, 'bolt', ctx.lanesAllBusy ? '…' : 'All');
     sa.title = 'Suggest one parallel launch batch across all projects';
   }
 }
@@ -127,15 +128,15 @@ export function drawScopeMenu() {
   const counts = (v) => {
     const ps = ctx.plans.filter((p) => scopeHas(v, p.project, ctx.state));
     const wait = ps.filter((p) => !p.live && !p.launch && ctx.outOf(p) === 'needs-you').length, run = ps.filter((p) => p.live).length;
-    return (wait ? '<span class="chip ok" title="waiting on you">✓ ' + wait + '</span>' : '') +
-      (run ? '<span class="chip live" title="running">● ' + run + '</span>' : '');
+    return (wait ? '<span class="chip ok" title="waiting on you">' + icon('check') + wait + '</span>' : '') +
+      (run ? '<span class="chip live" title="running">' + icon('dot') + run + '</span>' : '');
   };
   const row = (r) => r.kind === 'client' ? '<div class="scopecl">' + esc(r.label) + '</div>'
     : '<button class="scoperow ' + r.kind + (r.indent ? ' ind' : '') + (r.value === ctx.projScope ? ' cur' : '') + '" data-scope="' + ctx.escA(r.value) + '"' +
       (r.value === ctx.projScope ? ' aria-current="true"' : '') + ' title="' + ctx.escA(r.kind === 'all' ? 'All projects' : r.kind === 'group' ? 'Group ' + r.label + ': ' + r.repos + (r.repos === 1 ? ' repo' : ' repos') : r.label) + '">' +
-      '<span class="scopeck">' + (r.value === ctx.projScope ? '✓' : '') + '</span>' +
+      '<span class="scopeck">' + (r.value === ctx.projScope ? icon('check', 'solo') : '') + '</span>' +
       (r.kind === 'all' ? '<span class="scopen">All projects</span>'
-        : r.kind === 'group' ? '<span class="scopen">☑ ' + esc(r.label) + '</span><span class="dim scoperepos">' + r.repos + (r.repos === 1 ? ' repo' : ' repos') + '</span>'
+        : r.kind === 'group' ? '<span class="scopen">' + icon('checklist') + esc(r.label) + '</span><span class="dim scoperepos">' + r.repos + (r.repos === 1 ? ' repo' : ' repos') + '</span>'
         : ctx.projPill(r.value) + '<span class="scopen">' + esc(r.label) + '</span>') +
       '<span class="scopecnt">' + counts(r.value) + '</span></button>';
   // a project or group row gets a 🔔 that mutes its alerts; "All projects" has none (the ⋯ menu switch does that)
@@ -144,7 +145,7 @@ export function drawScopeMenu() {
     const title = muted ? 'Alerts muted for ' + r.label + ': no sound, no notification. Click to turn them on'
       : r.kind === 'group' ? 'Mute the alerts of every repo in ' + r.label : 'Mute the alerts of ' + r.label;
     return '<button class="scopebell" data-mute="' + ctx.escA(r.value) + '" aria-pressed="' + muted + '"' + (ctx.muteBusy ? ' disabled' : '') +
-      ' title="' + ctx.escA(title) + '" aria-label="' + ctx.escA(title) + '">' + (muted ? '🔕' : '🔔') + '</button>';
+      ' title="' + ctx.escA(title) + '" aria-label="' + ctx.escA(title) + '">' + icon(muted ? 'bellOff' : 'bell', 'solo') + '</button>';
   };
   const line = (r) => r.kind === 'client' ? row(r) : '<div class="scopeline">' + row(r) + (r.kind === 'all' ? '' : bell(r)) + '</div>';
   let list = M.querySelector('.scoperows');

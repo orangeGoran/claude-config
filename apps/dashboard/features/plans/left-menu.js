@@ -1,16 +1,12 @@
 import { esc } from '../../page/js/text.js';
+import { icon } from '../../page/js/icons.js';
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
 let ctx;
 export function initLeftMenu(operations) {
   ctx = operations;
   initGroupDrag();
   ctx.byId('q').addEventListener('input', () => { ctx.renderList(); ctx.renderBoard(); });
-  ctx.byId('collapseAll').addEventListener('click', () => {
-    const names = ctx.state.map((s) => s.name);
-    if (names.every((n) => collapsedProjects.has(n))) collapsedProjects.clear();
-    else names.forEach((n) => collapsedProjects.add(n));
-    saveCollapsed(); ctx.renderList();
-  });
+  ctx.byId('doneOnly').addEventListener('click', () => { ctx.setDoneOnly(!ctx.doneOnly.on); ctx.renderList(); });
 }
 
 // collapsed project sections, remembered per browser
@@ -73,6 +69,12 @@ export function groupFoldNext(g, names, closed) {
   else { closed.delete('grp:' + g); names.forEach((n) => closed.delete(n)); }
   return groupFold(g, names, closed);
 }
+/** Expands or shrinks group `g` (a click on its bar): open → hide, min or hide → open. It changes `closed` and gives the new fold. */
+export function groupFoldToggle(g, names, closed) {
+  if (groupFold(g, names, closed) === 'open') closed.add('grp:' + g);
+  else { closed.delete('grp:' + g); names.forEach((n) => closed.delete(n)); }
+  return groupFold(g, names, closed);
+}
 // one 16 × 16 drawing per fold, so each sits in the middle of its button (text arrows have other sizes and baselines)
 const FOLD_SVG = (d) => '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="' + d +
   '" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
@@ -87,12 +89,12 @@ const GROUP_FOLD = {
  */
 export function groupBarHtml(group, info, on, fold = 'open', repos = 0) {
   const n = (info && info.tickets) || 0, you = (info && info.needsYou) || 0;
-  const [icon, tip] = GROUP_FOLD[fold] || GROUP_FOLD.open;
+  const [foldIco, tip] = GROUP_FOLD[fold] || GROUP_FOLD.open;
   return '<div class="grpbar' + (on ? ' on' : '') + '"><button class="grpfold" data-grpfold="' + escA(group) + '" data-fold="' + fold + '" title="' + tip +
-    '" aria-label="' + escA(group) + ': ' + tip + '">' + icon + '</button>' +
+    '" aria-label="' + escA(group) + ': ' + tip + '">' + foldIco + '</button>' +
     '<button class="grpopen" data-ckgroup="' + escA(group) + '" aria-pressed="' + !!on +
-    '" title="Open the checklist of ' + escA(group) + ': what needs you, each ticket across its repos, and the goals">' +
-    '<span class="grpname">☑ ' + esc(group) + '</span><span class="grpcnt">' + n + ' ticket' + (n === 1 ? '' : 's') +
+    '" title="Open the checklist of ' + escA(group) + ' and ' + (fold === 'open' ? 'hide' : 'show') + ' its projects">' +
+    '<span class="grpname">' + icon('checklist') + esc(group) + '</span><span class="grpcnt">' + n + ' ticket' + (n === 1 ? '' : 's') +
     (fold === 'hide' ? ' · ' + repos + ' repo' + (repos === 1 ? '' : 's') + ' hidden' : '') + '</span>' +
     (you ? '<span class="grpyou">' + you + ' needs you</span>' : '') + '</button></div>';
 }

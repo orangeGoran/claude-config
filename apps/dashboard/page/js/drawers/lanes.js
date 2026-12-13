@@ -1,3 +1,4 @@
+import { icon, setIconText } from '../icons.js';
 let ctx;
 let byId, find, escA, esc, inline, projLook, starting, inLine, ago, picked, renderBar, renderList, closeLog, renderDetail, copyText, setBack, drawScopeBtn;
 /** Sets the page operations for the lanes drawer. */
@@ -12,7 +13,7 @@ let lanesRuns = {};
 export let lanesAllBusy = false;   // an all-projects request (/api/lanes-all) is on its way: ⚡ All stays disabled
 try { lanesRuns = JSON.parse(localStorage.getItem('dash-lanes') || '{}'); } catch {}
 const saveLanes = () => { try { localStorage.setItem('dash-lanes', JSON.stringify(lanesRuns)); } catch {} };
-const lanesTitle = (scope) => '⚡ suggested launch batch — ' + (scope === '*' ? 'all projects' : scope);
+const lanesTitle = (scope) => 'suggested launch batch — ' + (scope === '*' ? 'all projects' : scope);
 // inline() turns #123 into a link to the repo of the plan opened last, and a link inside the
 // clickable subtitle would also unfold it: the subtitle shows the text only
 function noLinks(html) {
@@ -39,7 +40,7 @@ function laneRowHtml(projName, b, run) {
     '<div class="lmeta">' +
     (gone ? '<span class="chip live">' + gone + '</span>'
       : (v.claude || v.codex)
-        ? '<span class="chip ok">✓ validated ' + (v.claude || 0) + '× claude · ' + (v.codex || 0) + '× codex</span>'
+        ? '<span class="chip ok">' + icon('check') + 'validated ' + (v.claude || 0) + '× claude · ' + (v.codex || 0) + '× codex</span>'
         : '<span class="chip warn copycmd" data-copy="' + escA(vcmd) + '" title="click to copy: ' + escA(vcmd) + '">not validated · copy command</span>') +
     // the watcher can start a waiting plan by itself while this plan runs on the same files
     (b.sharesWithWaiting || []).map((w) => '<span class="chip warn" title="' +
@@ -53,7 +54,7 @@ function laneRowHtml(projName, b, run) {
 function laneCardHtml(p, run) {
   const look = escA(projLook(p.name).style);
   if (p.error) return '<div class="lcard pcx" style="' + look + '"><div class="lhead"><b>' + esc(p.name) + '</b></div>' +
-    '<div class="lnote">⚠️ ' + esc(p.error) + '</div></div>';
+    '<div class="lnote">' + icon('warn') + esc(p.error) + '</div></div>';
   // a plan that is starting or waits in the launch line (the gate holds it) is no suggestion any more:
   // it leaves the batch and shows under In flight, also in an analysis saved before its launch
   const launching = (b) => { const pl = find(p.name + '/' + b.slug); return !!pl && (starting(pl) || inLine(pl)); };
@@ -99,7 +100,7 @@ function renderLanes(scope) {
   }
   byId('logbody').innerHTML = '<div class="lanes">' +
     '<div class="lbar"><div class="lsum"><b id="lcount"></b><span class="lsub">analyzed ' + ago(run.at) + '</span></div>' +
-    '<button id="lrerun" title="Analyze the backlog again. Your ticks are cleared.">↻ Re-run</button>' +
+    '<button id="lrerun" title="Analyze the backlog again. Your ticks are cleared.">' + icon('refresh') + 'Re-run</button>' +
     '<button class="primary" id="queueAll"></button></div>' +
     cards + (idle.length ? '<p class="lidle">Nothing to start in ' + idle.map(esc).join(', ') + '.</p>' : '') + '</div>';
   wireLanes(scope);
@@ -119,7 +120,7 @@ function wireLanes(scope) {
   const relabel = () => {
     const n = boxes.filter((el) => el.checked).length, all = byId('queueAll');
     byId('lcount').textContent = boxes.length ? n + ' of ' + boxes.length + ' plans selected' : 'No plans can start now';
-    all.textContent = n && n === boxes.length && n > 1 ? '✓ Queue all ' + n : '✓ Queue ' + n;
+    setIconText(all, 'check', n && n === boxes.length && n > 1 ? 'Queue all ' + n : 'Queue ' + n);
     all.disabled = !n;
     body.querySelectorAll('[data-ball]').forEach((el) => {
       const mine = boxes.filter((b) => b.dataset.bproj === el.dataset.ball), on = mine.filter((b) => b.checked).length;
@@ -155,7 +156,7 @@ function wireLanes(scope) {
       const was = el.textContent, cmd = el.dataset.copy;
       el.dataset.busy = '1';
       const ok = await copyText(cmd);
-      if (ok) el.textContent = '✓ copied';
+      if (ok) setIconText(el, 'check', 'copied');
       else {
         el.textContent = cmd;               // show the real command so ⌘C grabs it
         const r = document.createRange(); r.selectNodeContents(el);
@@ -174,7 +175,7 @@ async function openLanes(scope, fresh) {
   ctx.logKey = null;
   setBack(null);
   const title = lanesTitle(scope);
-  byId('logtitle').textContent = title;
+  setIconText(byId('logtitle'), 'bolt', title);
   byId('logpane').classList.add('open');
   if (lanesRuns[scope] && !fresh) return renderLanes(scope);
   byId('logbody').textContent = 'analyzing plan backlog…';
@@ -189,7 +190,7 @@ async function openLanes(scope, fresh) {
   if (d.missing) {
     if (!here) return;
     closeLog();
-    byId('seldlgt').textContent = '⚠️ Can’t suggest a batch for all projects';
+    setIconText(byId('seldlgt'), 'warn', 'Can’t suggest a batch for all projects');
     const note = byId('seldlgnote');
     note.textContent = d.missing.map((m) => m.name).join(', ') + (d.missing.length === 1 ? ' has' : ' have') +
       ' no lane checker (.claude/scripts/plan-lanes.mjs), so the dashboard can’t tell which plans can run in parallel. ' +
@@ -198,7 +199,7 @@ async function openLanes(scope, fresh) {
     byId('seldlgbody').textContent = d.prompt;
     return byId('seldlg').showModal();
   }
-  if (d.error) { if (here) byId('logbody').textContent = '⚠️ ' + d.error; return; }
+  if (d.error) { if (here) setIconText(byId('logbody'), 'warn', d.error); return; }
   lanesRuns[scope] = { at: Date.now(), projects: scope === '*' ? d.projects : [{ ...d, name: scope }], on: [] };
   saveLanes();
   if (here) renderLanes(scope);

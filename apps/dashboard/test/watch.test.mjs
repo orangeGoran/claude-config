@@ -367,13 +367,14 @@ const autoChips = (() => {
     pick(/^const goWaits = .*$/m), pick(/^const goWhy = .*$/m),
     pick(/^const autoChips = \(p\) => \{[\s\S]*?\n\};$/m),
   ].join('\n');
-  return new Function('chatChip', 'prChip', 'slotReason', 'fastLaneChip', body + '\nreturn autoChips;')(() => '', () => '', slotReason, fastLaneChip);
+  // icon(): a stub that shows the icon name, so a check reads the chip as <i wait>waits
+  return new Function('chatChip', 'prChip', 'slotReason', 'fastLaneChip', 'icon', body + '\nreturn autoChips;')(() => '', () => '', slotReason, fastLaneChip, (n) => '<i ' + n + '>');
 })();
 const chipPlan = (extra = {}) => ({ waits: [{ text: 'api PR #7 merged', met: false, error: null }], run: null, live: false, launch: null, ...extra });
 
-test('the page: a waiting plan shows ⏳ waits with each condition and its error in the title', () => {
+test('the page: a waiting plan shows the waits chip (hourglass icon) with each condition and its error in the title', () => {
   const html = autoChips(chipPlan({ waits: [{ text: 'api PR #7 merged', met: true, error: null }, { text: 'nope PR #1 merged', met: false, error: 'unknown <project>' }] }));
-  assert.match(html, /⏳ waits/);
+  assert.match(html, /<i wait>waits/);
   assert.match(html, /title="Starts by itself when: api PR #7 merged ✓; nope PR #1 merged ✗ \(unknown &lt;project&gt;\)"/);
 });
 
@@ -385,14 +386,14 @@ test('the page: no waits chip without waits, when all are met, or once the plan 
     live: chipPlan({ live: true }),
     starting: chipPlan({ launch: { state: 'starting' } }),
     'in the launch line': chipPlan({ launch: { state: 'queued', position: 2, reason: 'runs 6/6' } }),
-  })) assert.doesNotMatch(autoChips(p), /⏳ waits/, why);
+  })) assert.doesNotMatch(autoChips(p), /<i wait>waits/, why);
 });
 
-test('the page: a fast plan of a project with a --fast launcher shows the ⚡ fast chip in its row', () => {
+test('the page: a fast plan of a project with a --fast launcher shows the fast chip (bolt icon) in its row', () => {
   const fast = { hasPipeline: true, fastLaunch: true, planLane: { value: 'fast', why: null, text: 'fast' } };
-  assert.match(autoChips(chipPlan({ waits: null, ...fast })), /⚡ fast/);
-  assert.doesNotMatch(autoChips(chipPlan({ waits: null, ...fast, hasPipeline: false })), /⚡ fast/, 'a generic launcher: no chip');
-  assert.doesNotMatch(autoChips(chipPlan({ waits: null })), /⚡ fast/, 'no lane line: no chip');
+  assert.match(autoChips(chipPlan({ waits: null, ...fast })), /<\/svg>fast<\/span>/);
+  assert.doesNotMatch(autoChips(chipPlan({ waits: null, ...fast, hasPipeline: false })), />fast<\/span>/, 'a generic launcher: no chip');
+  assert.doesNotMatch(autoChips(chipPlan({ waits: null })), />fast<\/span>/, 'no lane line: no chip');
 });
 
 // the drawer's laneRowHtml() and laneCardHtml() from main.js, with the real esc and escA and stub helpers
@@ -437,37 +438,37 @@ test('the drawer: a project with only waiting plans is not idle in the all-proje
   const m = src.match(/^function renderLanes\(scope\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has renderLanes');
   const box = { innerHTML: '' };
-  const renderLanes = new Function('lanesRuns', 'laneCardHtml', 'byId', 'wireLanes', 'ago', 'esc', m[0] + '\nreturn renderLanes;')(
+  const renderLanes = new Function('lanesRuns', 'laneCardHtml', 'byId', 'wireLanes', 'ago', 'esc', 'icon', m[0] + '\nreturn renderLanes;')(
     { '*': { at: 0, projects: [
       { name: 'acme-api', recommendedBatch: [], inFlight: [], lanes: [], waiting: [] },
       { name: 'acme-web', recommendedBatch: [], inFlight: [], lanes: [], waiting: [{ slug: 'ana-plan', conditions: ['acme-api PR #12 merged'] }] },
     ] } },
-    (p) => '<div class="lcard">' + p.name + '</div>', () => box, () => {}, () => 'now', (x) => x);
+    (p) => '<div class="lcard">' + p.name + '</div>', () => box, () => {}, () => 'now', (x) => x, (n) => '<i ' + n + '>');
   renderLanes('*');
   assert.match(box.innerHTML, /<div class="lcard">acme-web<\/div>/, 'the project with a waiting plan gets its card');
   assert.match(box.innerHTML, /Nothing to start in acme-api\./);
   assert.doesNotMatch(box.innerHTML, /Nothing to start in [^<]*acme-web/);
 });
 
-test('the page: a plan in the launch line shows 🚦 in line #n with the reason in the title', () => {
+test('the page: a plan in the launch line shows the queue icon and in line #n with the reason in the title', () => {
   const html = autoChips(chipPlan({ waits: null, launch: { state: 'queued', position: 2, reason: 'CPU load <15.2>/14' } }));
-  assert.match(html, /<span class="chip warn" title="CPU load &lt;15\.2&gt;\/14">🚦 in line #2<\/span>/);
-  assert.match(autoChips(chipPlan({ waits: null, launch: { state: 'queued', position: 1, reason: null } })), /title="starts at the next check">🚦 in line #1</);
+  assert.match(html, /<span class="chip warn" title="CPU load &lt;15\.2&gt;\/14"><i queue>in line #2<\/span>/);
+  assert.match(autoChips(chipPlan({ waits: null, launch: { state: 'queued', position: 1, reason: null } })), /title="starts at the next check"><i queue>in line #1</);
   assert.doesNotMatch(autoChips(chipPlan({ waits: null, live: true, launch: { state: 'queued', position: 1 } })), /in line/, 'a live run wins');
 });
 
 test('the page: a plan in line uses the fresh gate text, else the fallback', () => {
   assert.match(autoChips(chipPlan({ waits: null, slotWhy: 'all run slots are in use (run slots 3/3, CPU load 4.1/14)', launch: { state: 'queued', position: 1, reason: 'runs 3/3' } })),
-    /title="last check: all run slots are in use \(run slots 3\/3, CPU load 4\.1\/14\)">🚦 in line #1</);
-  assert.match(autoChips(chipPlan({ waits: null, go: { at: null, held: null } })), /title="Launched by the conductor: starts at the next watcher check">🚦 queued</);
+    /title="last check: all run slots are in use \(run slots 3\/3, CPU load 4\.1\/14\)"><i queue>in line #1</);
+  assert.match(autoChips(chipPlan({ waits: null, go: { at: null, held: null } })), /title="Launched by the conductor: starts at the next watcher check"><i queue>queued</);
 });
 
-test('the page: a held plan shows the ⏸ held chip; a plan that is not held does not', () => {
+test('the page: a held plan shows the held chip; a plan that is not held does not', () => {
   const held = autoChips(chipPlan({ waits: null, hold: '2026-12-07T12:00:00Z', launch: { state: 'queued', position: 1, reason: null } }));
-  assert.match(held, /<span class="chip warn" title="Held: nothing starts it until you click ▶ Release">⏸ held<\/span>/);
-  assert.match(held, /title="⏸ held by you">🚦 in line #1</);
-  assert.doesNotMatch(autoChips(chipPlan({ waits: null })), /⏸ held/);
-  assert.doesNotMatch(autoChips(chipPlan({ waits: null, hold: null })), /⏸ held/);
+  assert.match(held, /<span class="chip warn" title="Held: nothing starts it until you click ▶ Release"><i pause>held<\/span>/);
+  assert.match(held, /title="held by you"><i queue>in line #1</);
+  assert.doesNotMatch(autoChips(chipPlan({ waits: null })), /<i pause>held/);
+  assert.doesNotMatch(autoChips(chipPlan({ waits: null, hold: null })), /<i pause>held/);
 });
 
 test('capLines: keeps the last max lines', () => {
