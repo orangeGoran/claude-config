@@ -17,6 +17,8 @@ import { sprintText, parseSprint } from './sprints.mjs';
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 // sprint-branch.mjs reads the same context (sprintBranch(ctx, …)): the NEEDS scan reads both files
 const BRANCH_SRC = readFileSync(new URL('./sprint-branch.mjs', import.meta.url), 'utf8');
+// issue-sync.mjs reads the same context (sprintIssueSync(ctx, …)) too
+const ISSUE_SRC = readFileSync(new URL('./issue-sync.mjs', import.meta.url), 'utf8');
 
 /** The file API of CONDUCTOR_IO in server.mjs, on node:fs. */
 const IO = {
@@ -62,6 +64,10 @@ const fakeCtx = (over = {}) => {
     conductorSoon: (g) => calls.soon.push(g),
     fileState: realFileState,
     json: (res, code, obj) => calls.json.push({ res, code, obj }),
+    // the sprint issue part (./issue-sync.mjs): no read is known, so a tick with a state writes no issue
+    gh: never('gh'), ghProblem: (out) => String(out), LOST_LOCK: new Error('lost the watcher lock (test)'),
+    prLists: {}, questionLists: {}, ticketsToRead: () => [], questionsState: () => ({ items: [], full: false }),
+    QUESTION_KEEP_MS: 0, QUESTION_TICKETS_MAX: 20,
     ...over,
   };
   for (const k of SPRINTS_NEEDS) if (ctx[k] === undefined) ctx[k] = never(k);
@@ -94,14 +100,15 @@ test('SPRINTS_NEEDS: the fake context has every key, and a missing key is named'
 });
 
 test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does not name', () => {
-  const read = new Set([...(SRC + '\n' + BRANCH_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
+  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
   assert.ok(read.size > 0);
   for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow']) assert.ok(read.has(k), k);
+  for (const k of ['gh', 'ghProblem', 'questionsState', 'LOST_LOCK', 'prLists', 'questionLists', 'ticketsToRead', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX']) assert.ok(read.has(k), k);
   assert.deepEqual([...read].filter((k) => !SPRINTS_NEEDS.includes(k)), []);
 });
 
 test('features/sprints/routes.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
-  const from = [...SRC.matchAll(/^import [\s\S]*? from '([^']+)';$/gm)].map((m) => m[1]);
+  const from = [...(SRC + '\n' + ISSUE_SRC).matchAll(/^import [\s\S]*? from '([^']+)';$/gm)].map((m) => m[1]);
   assert.ok(from.length > 0);
   assert.deepEqual(from.filter((f) => !f.startsWith('node:') && !f.startsWith('.')), []);
 });
@@ -593,6 +600,32 @@ test('tick: drops the state of a gone sprint once, and writes nothing when nothi
   await s.tick('acme', null, new Map());
   assert.equal(ctx.calls.fence, 1);
   done(ctx);
+});
+
+test('tick: a lost watcher lock in the issue sync rejects the tick; another sync error gives one log line and the checkpoint step still runs', async (t) => {
+  const log = t.mock.method(console, 'log', () => {});
+  const withGh = (gh) => {
+    const ctx = fakeCtx({
+      allProjects: () => [{ name: 'acme-api', group: 'acme', root: '/tmp/acme-api', issuesUrl: 'https://github.com/example/acme-api/issues/' }],
+      prLists: { '/tmp/acme-api': { at: 1, error: '' } },
+      gh,
+    });
+    writeSprint(ctx, 'live', 'active');
+    const stateFile = path.join(ctx.LEDGER_DIR, 'acme', 'sprint-state.json');
+    writeFileSync(stateFile, JSON.stringify({ gone: { reached: {}, missed: {} } }));
+    return { ctx, stateFile };
+  };
+  const a = withGh(async () => { throw a.ctx.LOST_LOCK; });
+  await assert.rejects(sprintsRoutes(a.ctx).tick('acme', [], new Map()), (e) => e === a.ctx.LOST_LOCK);
+  assert.ok(JSON.parse(readFileSync(a.stateFile, 'utf8')).gone, 'no checkpoint step after a lost lock');
+  assert.equal(log.mock.callCount(), 0);
+  done(a.ctx);
+
+  const b = withGh(async () => { throw new Error('boom'); });
+  await sprintsRoutes(b.ctx).tick('acme', [], new Map());
+  assert.equal(JSON.parse(readFileSync(b.stateFile, 'utf8')).gone, undefined, 'the checkpoint step ran');
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments[0]), ['sprint issue acme: boom']);
+  done(b.ctx);
 });
 
 test('tick: a sprint file that is only out of sight (stat error) keeps its state', async () => {

@@ -525,7 +525,10 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         (s.cut ? '<div><b>Cut rule:</b> ' + ctx.esc(s.cut) + '</div>' : '') + '</details>'
       : '<span></span>') +
       '<span class="ck-sp-dl">deadline ' + ctx.esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') +
-        (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name) : '') + '</span></div></div>';
+        (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name) : '') +
+        // the sprint issue on GitHub (docs/plans-dashboard.md, "The sprint issue"), and its last error
+        (s.issue && s.issue.url ? ' · <a href="' + ctx.escA(s.issue.url) + '" target="_blank" rel="noopener">issue #' + ctx.esc(String(s.issue.number || '')) + '</a>' : '') +
+        (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') + '</span></div></div>';
     groups[s.status].push(h);
   }
   const heads = [['active', 'Active'], ['paused', 'Paused'], ['proposed', 'Proposed'], ['fix', 'Plans that name no live sprint']].filter(([k]) => groups[k].length);
