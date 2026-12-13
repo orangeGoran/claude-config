@@ -49,7 +49,9 @@ export function watchPageDividers(byId) {
   pairs.forEach(([, pane]) => { const p = pane(); if (p) obs.observe(p); });
   window.addEventListener('resize', () => {
     setAll();
-    const tree = byId('ptree'), bar = document.querySelector('.tsplit');
-    if (tree && bar) setDividerValue(bar, widthShare(tree.offsetWidth));
+    document.querySelectorAll('[data-v="ptree"]').forEach((tree) => {
+      const bar = tree.parentElement && tree.parentElement.querySelector('.tsplit');
+      if (bar) setDividerValue(bar, widthShare(tree.offsetWidth));
+    });
   });
 }

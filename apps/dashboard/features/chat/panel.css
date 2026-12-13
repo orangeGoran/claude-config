@@ -248,4 +248,4 @@
   .cmi b { font-family:ui-monospace,monospace; font-weight:600; }
   .cmi .dim { font-size:calc(11.5px * var(--fs)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .cmi.on, .cmi:hover { background:var(--sel); }
-  #ract { align-items:center; }
+  [data-v="ract"] { align-items:center; }

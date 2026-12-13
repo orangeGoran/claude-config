@@ -75,39 +75,40 @@ function localStrip(p) {
   const why = working ? 'Wait until the agent stops.' : off ? 'The worktree is on another branch.'
     : d.behind ? 'The PR has commits the worktree does not have. Ask the agent to pull them first.'
     : !d.ahead ? 'Nothing is committed yet. Ask the agent to commit first.' : '';
-  h += '<button id="ldiscard"' + (working ? ' disabled title="Wait until the agent stops."'
+  h += '<button data-v="ldiscard"' + (working ? ' disabled title="Wait until the agent stops."'
     : ' title="Put the worktree back to the PR\u2019s head commit. Unpushed commits, edits and new files are deleted."') + '>' + icon('undo') + 'Discard local changes</button>';
-  h += '<button id="lpush" class="lpush"' + (why ? ' disabled title="' + ctx.escA(why) + '"'
+  h += '<button data-v="lpush" class="lpush"' + (why ? ' disabled title="' + ctx.escA(why) + '"'
     : ' title="' + ctx.escA('git push to ' + d.wanted + (d.dirty ? '. Edits that are not committed stay in the worktree.' : '')) + '"') +
     '>' + icon('upload') + (d.ahead ? 'Push ' + plural(d.ahead, 'commit', 'commits') + ' to PR #' + d.number
       : d.dirty ? 'Commit first, then push' : 'Nothing to push') + '</button>';
   return h + '</div>';
 }
-function bindStrip(p, v) {
+/** Binds the strip of localStrip(p) inside the prview element `v` of the view `vw`. */
+function bindStrip(p, v, vw = ctx.view) {
   v.querySelectorAll('[data-lshow]').forEach((el) => el.addEventListener('click', () => {
     ctx.localShow = el.dataset.lshow;
     try { localStorage.setItem('dash-local-show', ctx.localShow); } catch {}
-    ctx.drawFilesView(p);
+    ctx.drawFilesView(p, vw);
   }));
   v.querySelectorAll('[data-lcmp]').forEach((el) => el.addEventListener('click', () => {
     ctx.localCmp = el.dataset.lcmp;
     try { localStorage.setItem('dash-local-cmp', ctx.localCmp); } catch {}
-    ctx.drawFilesView(p);
+    ctx.drawFilesView(p, vw);
   }));
-  const push = ctx.byId('lpush'), discard = ctx.byId('ldiscard');
-  if (push) push.addEventListener('click', () => localAct(p, 'push', push, 'Pushing…'));
+  const push = v.querySelector('[data-v="lpush"]'), discard = v.querySelector('[data-v="ldiscard"]');
+  if (push) push.addEventListener('click', () => localAct(p, 'push', push, 'Pushing…', vw));
   if (discard) discard.addEventListener('click', () => {
     const d = ctx.prLocal[p.key].d;
     if (!confirm('Discard everything that is not pushed in ' + d.wanted + '?\n\n' +
       [d.ahead && plural(d.ahead, 'commit', 'commits'), d.dirty && plural(d.dirty, 'file', 'files') + ' with edits or new'].filter(Boolean).join(', ') +
       ' will be deleted. The worktree goes back to PR #' + d.number + ' as it is on GitHub. This cannot be undone.')) return;
-    localAct(p, 'discard', discard, 'Discarding…');
+    localAct(p, 'discard', discard, 'Discarding…', vw);
   });
 }
-async function localAct(p, what, btn, label) {
+async function localAct(p, what, btn, label, vw) {
   const d = ctx.prLocal[p.key].d;
   ctx.busy(true);
-  document.querySelectorAll('.lstrip button').forEach((b) => { b.disabled = true; });
+  vw.root.querySelectorAll('.lstrip button').forEach((b) => { b.disabled = true; });
   btn.textContent = label;
   let r;
   try {
@@ -119,24 +120,24 @@ async function localAct(p, what, btn, label) {
   if (what === 'push' && r.ok) {
     // the PR has a new head now: read the state, then the PR and its diff, as ⟳ does
     while (ctx.ticking) await new Promise((res) => setTimeout(res, 100));
-    const before = ctx.lastPrDraw;
+    const before = vw.prDraw;
     await ctx.refresh();
-    if (ctx.lastPrDraw === before) { ctx.lastPrDraw = null; await ctx.renderDetail(true); }
+    if (vw.prDraw === before) { vw.prDraw = null; await ctx.renderDetail(true, vw); }
   } else {
     await loadLocal(p);
-    ctx.drawFilesView(p);
+    ctx.drawFilesView(p, vw);
   }
   ctx.busy(false);
 }
 let localTicking = false, localTimer = null;
 async function localTick() {
-  const p = ctx.selected && ctx.find(ctx.selected), v = ctx.byId('prview');
+  const vw = ctx.view, p = ctx.selected && ctx.find(ctx.selected), v = vw.$('prview');
   if (localTicking || ctx.monoDragging || document.hidden || !p || !p.worktree || !(p.pr || ctx.localOnly(p)) || ctx.prTab[p.key] !== 'files'
     || !v || !v.classList.contains('pvfiles') || ctx.selectionLive()) return;
   localTicking = true;
   try {
     const df = ctx.prDiff[p.key];
-    if (await loadLocal(p) && ctx.selected === p.key && ctx.prTab[p.key] === 'files' && df && !df.error) ctx.drawFilesView(p);
+    if (await loadLocal(p) && ctx.selected === p.key && ctx.prTab[p.key] === 'files' && df && !df.error) ctx.drawFilesView(p, vw);
   } finally { localTicking = false; }
 }
 const localSoon = () => { clearTimeout(localTimer); localTimer = setTimeout(localTick, 400); };
@@ -145,7 +146,7 @@ function chatJump(p, file) {
   if (!p || !(p.pr || ctx.localOnly(p))) return;
   ctx.prFile[p.key] = file;
   if (ctx.localShow !== 'all') ctx.localShow = 'all';
-  if (ctx.selected === p.key && ctx.prTab[p.key] === 'files' && ctx.byId('prview')) return ctx.drawFilesView(p);
+  if (ctx.selected === p.key && ctx.prTab[p.key] === 'files' && ctx.view.$('prview')) return ctx.drawFilesView(p);
   ctx.selected = p.key; ctx.prTab[p.key] = 'files'; ctx.lastPrDraw = null;
   ctx.renderList(); ctx.renderDetail(false);
 }

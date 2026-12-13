@@ -31,19 +31,20 @@ export const onbOpenCards = new Set();   // project roots whose row is expanded 
 const CHECK_SVG = '<svg viewBox="0 0 16 16"><path d="M3 8.5l3.2 3.2L13 4.5" fill="none" stroke="currentColor" ' +
   'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 const mark = (c) => '<span class="mk ' + (c.ok ? 'ok' : c.required ? 'bad' : 'warn') + '">' + (c.ok ? CHECK_SVG : '') + '</span>';
-// the open plan's project color as a band on top of the detail pane
-export function markDetailProject(name) {
-  const d = byId('detail');
+// the open plan's project color as a band on top of the view `vw` (shell/view.js)
+export function markDetailProject(name, vw = ctx.view) {
+  const d = vw.root;
   d.classList.toggle('pcx', !!name);
   d.style.removeProperty('--ph'); d.style.removeProperty('--pc');
   if (name) { const [k, v] = projLook(name).style.split(':'); d.style.setProperty(k, v); }
 }
 // with a group, the empty area shows its checklist (renderChecklist); `byUser` is true when the owner asked for it
-// (all projects: the group picked last; a group pick: that group; a single-project pick: no checklist)
-export function renderEmptyDetail(byUser) {
+// (all projects: the group picked last; a group pick: that group; a single-project pick: no checklist). It draws into the
+// view `vw` (shell/view.js)
+export function renderEmptyDetail(byUser, vw = ctx.view) {
   ctx.scopeKey = null;   // a plan opened again after this is checked against the pick again
   syncUrl();
-  markDetailProject(null);
+  markDetailProject(null, vw);
   const pickGroup = ctx.projScope.startsWith('group:') ? ctx.projScope.slice(6) : null;
   if (pickGroup) ctx.checkGroup = pickGroup;
   const checklist = !ctx.boardOn && ckGroups(ctx.state).length && (!ctx.projScope || pickGroup);
@@ -53,7 +54,7 @@ export function renderEmptyDetail(byUser) {
   drawHdTabs(null);
   drawSessionTabs();
   document.body.classList.remove('review');
-  const d = byId('detail');
+  const d = vw.root;
   if (checklist) {
     // the checklist stays on screen while its next answer loads: only a first paint shows "loading…"
     if (!(d.firstElementChild && d.firstElementChild.classList.contains('ckmain'))) {
@@ -72,7 +73,7 @@ export function renderEmptyDetail(byUser) {
     : '<div class="welcome"><h2>Hand off the work. Review the result.</h2><p>Describe a change in a plan ' +
       'file. Claude Code implements and tests it in the background. You come back to a diff.</p>' +
       '<button class="primary" data-guide="">Get started</button></div>';
-  byId('detail').querySelectorAll('[data-guide]').forEach((el) => el.addEventListener('click', () => openGuide(0)));
+  d.querySelectorAll('[data-guide]').forEach((el) => el.addEventListener('click', () => openGuide(0)));
 }
 export function openGuide(step) {
   onbStep = step || 0; onbPaintedStep = -1;

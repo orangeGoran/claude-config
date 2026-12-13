@@ -8,7 +8,7 @@ export function initMonaco(operations) { ctx = operations; }
 // Files changed opens. It gets the whole file at both sides, rebuilt from the head version and
 // the diff (fullHunks), so no second gh call. Offline it fails once and the table above stays.
 const MONACO = 'https://cdn.jsdelivr.net/npm/monaco-editor@0.52.2/min';
-let monaco = null, monacoLoad = null, monacoFailed = false, monoEd = null;
+let monaco = null, monacoLoad = null, monacoFailed = false;   // the editor of a view is vw.mono.ed (shell/view.js)
 /**
  * Saves the folded file groups of Files changed in the key `dash-closed-groups`, which main.js reads at start.
  * A blocked store (reading localStorage throws) or a full store does not stop the fold.
@@ -109,14 +109,14 @@ const monoLang = (file) => {
   return l ? l.id : 'plaintext';
 };
 // keepLine: the line to show at the top after a width redraw (one and two columns wrap differently, so no pixel top)
-function mountMonaco(cur, keepTop, keepLine) {
+function mountMonaco(cur, keepTop, keepLine, vw) {
   const narrow = !!ctx.narrowDiff();   // 600 px or less: one column, no minimap; the saved pick stays
   const rows = (cur.full || cur.hunks).flatMap((h) => h.lines);
   const text = (skip) => rows.filter((l) => l[0] !== skip).map((l) => l[3]).join('\n');
   const lang = monoLang(cur.path);
   const models = [monaco.editor.createModel(text('+'), lang), monaco.editor.createModel(text('-'), lang)];
   const fs = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--fs')) || 1;
-  const ed = monaco.editor.createDiffEditor(ctx.byId('mono'), {
+  const ed = monaco.editor.createDiffEditor(vw.$('mono'), {
     readOnly: true, originalEditable: false, automaticLayout: true, renderSideBySide: ctx.diffSplit && !narrow, splitViewDefaultRatio: ctx.diffRatio,
     useInlineViewWhenSpaceIsLimited: false, hideUnchangedRegions: { enabled: !ctx.diffFull && cur.hunks.length > 0 },
     wordWrap: 'on', diffWordWrap: 'on', scrollBeyondLastLine: false, fontSize: Math.round(12 * fs),
@@ -126,22 +126,22 @@ function mountMonaco(cur, keepTop, keepLine) {
   // room of the text (the new line numbers and the red and green lines stay)
   if (narrow) ed.getOriginalEditor().updateOptions({ lineNumbers: 'off', glyphMargin: false });
   ed.setModel({ original: models[0], modified: models[1] });
-  monoEd = { dispose: () => ed.dispose(), models, getModifiedEditor: () => ed.getModifiedEditor() };
+  vw.mono.ed = { dispose: () => ed.dispose(), models, getModifiedEditor: () => ed.getModifiedEditor() };
   // a repaint builds a new editor: the line dragged between the two sides is kept in diffRatio,
   // which the next editor opens with. Monaco's double-click goes back to the ratio it opened with,
   // so double-click is told to mean equal halves, as on the table's divider.
   const onSash = (e) => e.target.closest && e.target.closest('.monaco-sash.vertical');
-  ctx.byId('mono').addEventListener('pointerdown', (e) => {
+  vw.$('mono').addEventListener('pointerdown', (e) => {
     if (!onSash(e)) return;
     ctx.monoDragging = true;
     window.addEventListener('pointerup', () => requestAnimationFrame(() => {
       ctx.monoDragging = false;
       const box = ed.getModifiedEditor().getContainerDomNode().getBoundingClientRect();
-      const left = box.left - ctx.byId('mono')?.getBoundingClientRect().left;
+      const left = box.left - vw.$('mono')?.getBoundingClientRect().left;
       if (box.width && left > 0) ctx.setDiffRatio(left / (left + box.width), true);
     }), { capture: true, once: true });
   }, true);
-  ctx.byId('mono').addEventListener('dblclick', (e) => {
+  vw.$('mono').addEventListener('dblclick', (e) => {
     if (!onSash(e)) return;
     ctx.setDiffRatio(0.5, true);
     ed.updateOptions({ splitViewDefaultRatio: 0.5 });
@@ -213,10 +213,11 @@ function bindRuler(body, ruler) {
   paint();
 }
 // --- the 600 px switch: Monaco reads its columns and its minimap only when it opens, so a window that crosses
-// 600 px draws Files changed again. One listener per ctx; the reading place is kept as a line (Monaco) or as the
+// 600 px draws Files changed again. One listener per ctx and view; the reading place is kept as a line (Monaco) or as the
 // line numbers of the top table row, because one and two columns wrap differently.
-let filesP = null, narrowCtx = null, narrowOff = null, composingQ = false, widthPending = false, widthHold = null;
-let tablePlace = null;   // { body, o, n }: the top row of the table, read on scroll, before a width change
+// the width state of a view's Files changed is in vw.files (shell/view.js): filesP (the plan drawn), narrowCtx, narrowOff,
+// composingQ, widthPending, widthHold, tablePlace ({ body, o, n }: the top row of the table, read on scroll, before a
+// width change) and heldPlace (the place read when a width redraw started to wait for compositionend)
 // the old and the new line number of a table row (both layouts put them in the first two td.ln cells)
 const rowNums = (tr) => {
   const ln = tr.querySelectorAll('td.ln');
@@ -259,34 +260,34 @@ export function toTableRow(body, nums) {
   body.scrollTop += row.getBoundingClientRect().top - body.getBoundingClientRect().top;
   return true;
 }
-let heldPlace = null;   // the place read when a width redraw started to wait for compositionend
 // the reader's place now: the top line of Monaco, or the top row of the table
-function readPlace() {
-  const line = monoEd ? (monoEd.getModifiedEditor().getVisibleRanges()[0] || {}).startLineNumber : null;
-  const v = ctx.byId('prview'), body = v && v.querySelector('.pdbody');
+function readPlace(vw) {
+  const line = vw.mono.ed ? (vw.mono.ed.getModifiedEditor().getVisibleRanges()[0] || {}).startLineNumber : null;
+  const v = vw.$('prview'), body = v && v.querySelector('.pdbody');
   // the media rules already changed the layout when this runs: the row read on the last scroll is the reader's place
   const row = !body || !body.querySelector('.dtab') ? null
-    : tablePlace && tablePlace.body === body ? tablePlace : tableTop(body);
+    : vw.files.tablePlace && vw.files.tablePlace.body === body ? vw.files.tablePlace : tableTop(body);
   return { line, row };
 }
-function widthRedraw() {
-  if (!filesP || !ctx.byId('ptree')) return;
+function widthRedraw(vw) {
+  if (!vw.files.filesP || !vw.$('ptree')) return;
   // an input method builds a word in the file search: the redraw waits for compositionend. The place is read now,
   // because the new layout scrolls and wraps the old view while it waits
-  if (composingQ) {
-    if (!widthPending) heldPlace = readPlace();
-    widthPending = true;
+  if (vw.files.composingQ) {
+    if (!vw.files.widthPending) vw.files.heldPlace = readPlace(vw);
+    vw.files.widthPending = true;
     return;
   }
-  widthHold = heldPlace || readPlace();
-  heldPlace = null;
-  drawFilesView(filesP);
+  vw.files.widthHold = vw.files.heldPlace || readPlace(vw);
+  vw.files.heldPlace = null;
+  drawFilesView(vw.files.filesP, vw);
 }
-export function drawFilesView(p) {
-  const v = ctx.byId('prview'), df = ctx.prDiff[p.key];
+/** Draws Files changed of plan p (the file tree and the diff of the open file) into the prview part of the view `vw`. */
+export function drawFilesView(p, vw = ctx.view) {
+  const v = vw.$('prview'), df = ctx.prDiff[p.key];
   // the place of a width redraw is for this draw only: a draw that stops early must not give it to a later file
-  const hold = widthHold;
-  widthHold = null;
+  const hold = vw.files.widthHold;
+  vw.files.widthHold = null;
   if (!v || !df) return;
   v.className = 'pvfiles';
   v.style.padding = '';
@@ -294,24 +295,24 @@ export function drawFilesView(p) {
     v.innerHTML = '<div class="metabox">' + icon('warn') + ctx.esc(df.error) + '</div>';
     return;
   }
-  filesP = p;
-  if (narrowCtx !== ctx) {
+  vw.files.filesP = p;
+  if (vw.files.narrowCtx !== ctx) {
     // the fallback of a missing feature returns '', so only a function is called
-    if (typeof narrowOff === 'function') narrowOff();
-    narrowOff = ctx.watchNarrow(widthRedraw);
-    narrowCtx = ctx;
+    if (typeof vw.files.narrowOff === 'function') vw.files.narrowOff();
+    vw.files.narrowOff = ctx.watchNarrow(() => widthRedraw(vw));
+    vw.files.narrowCtx = ctx;
   }
   const L = ctx.prLocal[p.key], files = ctx.viewFiles(p, df), strip = ctx.localStrip(p);
   const cur = files.find((f) => f.path === ctx.prFile[p.key]) || files[0];
   if (!cur) {
     v.innerHTML = strip + '<div class="dim" style="padding:14px">No changed files' + (ctx.localShow !== 'all' ? ' in this filter' : '') + '.</div>';
-    ctx.bindStrip(p, v);
+    ctx.bindStrip(p, v, vw);
     return;
   }
   ctx.prFile[p.key] = cur.path;
   ctx.syncUrl();
-  const treeTop = ctx.byId('ptree') ? ctx.byId('ptree').scrollTop : 0;
-  const treeW = ctx.byId('ptree') ? ctx.byId('ptree').style.width : '';   // a width dragged by hand
+  const treeTop = vw.$('ptree') ? vw.$('ptree').scrollTop : 0;
+  const treeW = vw.$('ptree') ? vw.$('ptree').style.width : '';   // a width dragged by hand
   // folder tree like VS Code's: folders first, a folder with one subfolder and no files
   // shares its row ("domains/ai"), and a folder's box ticks every file under it
   const closed = ctx.prClosedDirs[p.key] = ctx.prClosedDirs[p.key] || new Set();
@@ -386,7 +387,7 @@ export function drawFilesView(p) {
   // a rename with no edits has no diff lines: show its body, read from the head version
   const pureRename = cur.st === 'R' && !cur.hunks.length && !cur.binary && !cur.noPatch;
   const mono = !monacoFailed && !cur.binary && (cur.hunks.length > 0 || pureRename) && !(cur.full === null && cur.fullErr);
-  if (mono && !monaco) loadMonaco().then(() => {}, () => {}).then(() => { if (ctx.prFile[p.key] === cur.path && ctx.byId('ptree')) drawFilesView(p); });
+  if (mono && !monaco) loadMonaco().then(() => {}, () => {}).then(() => { if (ctx.prFile[p.key] === cur.path && vw.$('ptree')) drawFilesView(p, vw); });
   const big = !mono && cur.n > 3000 && !cur.show;
   // whole file: added and deleted files are whole in the diff already; others need the head version
   const wantFull = pureRename || ((mono || ctx.diffFull) && cur.hunks.length && !big && (cur.st === 'M' || cur.st === 'R'));
@@ -399,20 +400,20 @@ export function drawFilesView(p) {
         cur.loading = false;
         cur.full = r.ok ? ctx.fullHunks(cur, r.text) : null;
         cur.fullErr = r.ok ? '' : r.output || r.error;
-        if (ctx.prFile[p.key] === cur.path && ctx.byId('ptree')) drawFilesView(p);
+        if (ctx.prFile[p.key] === cur.path && vw.$('ptree')) drawFilesView(p, vw);
       });
   }
-  if (ctx.byId('rseen')) ctx.byId('rseen').innerHTML = ctx.marksText(p, files);
+  if (vw.$('rseen')) vw.$('rseen').innerHTML = ctx.marksText(p, files);
   // a repaint of the same view keeps the diff where it was; a new file opens at its first change
   const view = cur.path + '|' + ctx.diffSplit + '|' + (wantFull && !!cur.full) + '|' + ctx.diffFull;
   const oldBody = v.querySelector('.pdbody');
-  const topNow = monoEd ? monoEd.getModifiedEditor().getScrollTop() : oldBody ? oldBody.scrollTop : null;
+  const topNow = vw.mono.ed ? vw.mono.ed.getModifiedEditor().getScrollTop() : oldBody ? oldBody.scrollTop : null;
   // the PR moved, so the whole file is read again: the Loading paint must not lose the place
   const loadingFull = wantFull && cur.full === undefined, fullView = cur.path + '|' + ctx.diffSplit + '|true|' + ctx.diffFull;
   const held = diffHeld[p.key];
   if (!loadingFull) delete diffHeld[p.key];
   else if (diffShown[p.key] === fullView && !(held && held.view === fullView)) {
-    const now = readPlace();
+    const now = readPlace(vw);
     diffHeld[p.key] = { view: fullView, top: topNow, line: now.line, row: now.row };
   }
   const heldNow = held && held.view === view ? held : null;
@@ -424,12 +425,12 @@ export function drawFilesView(p) {
   const rowKey = (r) => r.dataset.file || r.dataset.dir || r.dataset.grp;
   const focusKey = document.activeElement && document.activeElement.closest && document.activeElement.closest('.pf')
     ? rowKey(document.activeElement.closest('.pf')) : null;
-  const caret = document.activeElement && document.activeElement.id === 'pfq' ? document.activeElement.selectionStart : null;
-  v.innerHTML = strip + '<div class="prfiles"><div class="ptree" id="ptree">' +
-    '<div class="pfsearch"><input id="pfq" type="search" autocomplete="off" spellcheck="false" placeholder="search files…" aria-label="Search the changed files" ' +
+  const caret = document.activeElement && document.activeElement === vw.$('pfq') ? document.activeElement.selectionStart : null;
+  v.innerHTML = strip + '<div class="prfiles"><div class="ptree" data-v="ptree">' +
+    '<div class="pfsearch"><input data-v="pfq" type="search" autocomplete="off" spellcheck="false" placeholder="search files…" aria-label="Search the changed files" ' +
       'title="Type parts of a file name or folder. Esc clears." value="' + ctx.escA(ctx.prFileQ[p.key] || '') + '">' +
-      '<span id="pfcount" role="status">' + countText() + '</span></div>' +
-    '<div id="ptrows">' + tree + '</div></div>' +
+      '<span data-v="pfcount" role="status">' + countText() + '</span></div>' +
+    '<div data-v="ptrows">' + tree + '</div></div>' +
     '<div class="tsplit" role="separator" aria-orientation="vertical" tabindex="0"' + dividerAttrs(widthShare(ctx.treeWidth)) + ' aria-label="Divider between the file list and the diff" ' +
     'title="Drag to resize the file list. Double-click: default width."></div>' +
     '<div class="pdiff"><div class="pdhead"><span class="pdpath" title="' + ctx.escA(cur.path) + '">' + ctx.esc(cur.path) + '</span>' +
@@ -441,20 +442,20 @@ export function drawFilesView(p) {
       '<button class="flagbtn" data-flag="' + ctx.escA(cur.path) + '" aria-pressed="' + ctx.isRecheck(p, cur) + '" title="Come back to this file later (F)">' + icon('flag') + 'Recheck</button>' +
       '<label><input type="checkbox" data-seen="' + ctx.escA(cur.path) + '"' + (ctx.isViewed(p, cur) ? ' checked' : '') + '> Viewed</label></div>' +
     '<div class="pdmain"><div class="pdbody' + (showMono ? ' monoon' : '') + '" tabindex="0" aria-label="diff">' +
-      (showMono ? '<div class="mono" id="mono"></div>'
+      (showMono ? '<div class="mono" data-v="mono"></div>'
       : cur.binary ? '<div class="dim">Binary file — no diff to show.</div>'
       : cur.noPatch ? '<div class="dim">GitHub sends no diff for this file (binary or too large).</div>'
       : !cur.hunks.length && !pureRename ? '<div class="dim">' + (cur.st === 'R' ? 'Renamed, no content changes.' : 'No content changes.') + '</div>'
       : mono && !monaco ? '<div class="dim">Loading VS Code’s diff view…</div>'
-      : big ? '<div class="dim">Large diff (' + cur.n + ' lines). <button id="showbig">Show it</button></div>'
+      : big ? '<div class="dim">Large diff (' + cur.n + ' lines). <button data-v="showbig">Show it</button></div>'
       : wantFull && cur.full === undefined ? '<div class="dim">Loading the whole file…</div>'
       : (wantFull && cur.fullErr ? '<div class="dim">' + icon('warn') + 'Could not load the whole file (' + ctx.esc(cur.fullErr) +
           '). Showing the changes only.</div>' : '') +
         ctx.diffHtml(wantFull && cur.full ? { hunks: cur.full } : cur)) + '</div>' +
       (showMono ? '' : '<div class="druler" aria-hidden="true" title="Where the changes are. Click or drag to move there."></div>') + '</div></div></div>';
-  if (monoEd) { monoEd.dispose(); monoEd.models.forEach((m) => m.dispose()); monoEd = null; }
-  if (showMono) { mountMonaco(cur, keepTop, keepLine); diffShown[p.key] = view; }
-  ctx.byId('ptree').style.width = treeW || (ctx.treeWidth ? ctx.treeWidth + 'px' : '');
+  if (vw.mono.ed) { vw.mono.ed.dispose(); vw.mono.ed.models.forEach((m) => m.dispose()); vw.mono.ed = null; }
+  if (showMono) { mountMonaco(cur, keepTop, keepLine, vw); diffShown[p.key] = view; }
+  vw.$('ptree').style.width = treeW || (ctx.treeWidth ? ctx.treeWidth + 'px' : '');
   const body = v.querySelector('.pdbody'), tab = body.querySelector('.dtab');
   // size the two sides now: done later by the observer, the rewrap moves the lines after the jump
   body.querySelectorAll('.dwrap').forEach((w) => { w.dataset.obs = '1'; ctx.splitObs.observe(w); ctx.layoutSplit(w); });
@@ -476,35 +477,35 @@ export function drawFilesView(p) {
     body.addEventListener('scroll', () => {
       if (placeAsked || typeof requestAnimationFrame !== 'function') return;
       placeAsked = true;
-      requestAnimationFrame(() => { placeAsked = false; const nums = tableTop(body); if (nums) tablePlace = { body, ...nums }; });
+      requestAnimationFrame(() => { placeAsked = false; const nums = tableTop(body); if (nums) vw.files.tablePlace = { body, ...nums }; });
     });
   }
-  ctx.byId('ptree').scrollTop = treeTop;
+  vw.$('ptree').scrollTop = treeTop;
   // keyboard: ↑/↓ move, Enter opens a file or folds a folder, Space marks it viewed
   const back = focusKey && [...v.querySelectorAll('.pf')].find((r) => rowKey(r) === focusKey);
   if (back) back.focus({ preventScroll: true });
-  const search = ctx.byId('pfq');
+  const search = vw.$('pfq');
   // a repaint (a new local change, a file opened) must not take the box away from the typing
   if (caret != null) { search.focus({ preventScroll: true }); search.setSelectionRange(caret, caret); }
   // searching repaints only the tree: the open diff stays as it is
   const searchFiles = (text) => {
     ctx.prFileQ[p.key] = text;
-    const rowsBox = ctx.byId('ptrows');
+    const rowsBox = vw.$('ptrows');
     rowsBox.innerHTML = treeHtml();
     bindRows(rowsBox);
-    ctx.byId('pfcount').textContent = countText();
-    ctx.byId('ptree').scrollTop = 0;
+    vw.$('pfcount').textContent = countText();
+    vw.$('ptree').scrollTop = 0;
   };
   search.addEventListener('input', () => searchFiles(search.value));
   // a new box has no word in progress: a draw while a word was built must not hold the width redraw for ever
   // (this draw already reads the current width, so a waiting width redraw is done too)
-  composingQ = false; widthPending = false; heldPlace = null;
-  search.addEventListener('compositionstart', () => { composingQ = true; });
+  vw.files.composingQ = false; vw.files.widthPending = false; vw.files.heldPlace = null;
+  search.addEventListener('compositionstart', () => { vw.files.composingQ = true; });
   search.addEventListener('compositionend', () => {
-    composingQ = false;
+    vw.files.composingQ = false;
     // the box already holds the finished word, but its input event can come after compositionend (Safari):
     // keep the word first, so the redraw does not put the old text back in the new box
-    if (widthPending) { widthPending = false; ctx.prFileQ[p.key] = search.value; widthRedraw(); }
+    if (vw.files.widthPending) { vw.files.widthPending = false; ctx.prFileQ[p.key] = search.value; widthRedraw(vw); }
   });
   search.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && search.value) {   // only a second Esc leaves Files changed
@@ -512,24 +513,24 @@ export function drawFilesView(p) {
       search.value = '';
       searchFiles('');
     } else if (e.key === 'Enter') {
-      const first = ctx.byId('ptrows').querySelector('[data-file]');
+      const first = vw.$('ptrows').querySelector('[data-file]');
       if (first) first.click();
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       e.stopPropagation();   // the tree's own handler would move one row further
-      const first = ctx.byId('ptrows').querySelector('.pf');
+      const first = vw.$('ptrows').querySelector('.pf');
       if (first) first.focus();
     }
   });
-  ctx.byId('ptree').addEventListener('keydown', (e) => {
-    const rows = [...ctx.byId('ptree').querySelectorAll('.pf')];
+  vw.$('ptree').addEventListener('keydown', (e) => {
+    const rows = [...vw.$('ptree').querySelectorAll('.pf')];
     const i = rows.indexOf(document.activeElement);
     if (i < 0) return;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       const r = rows[i + (e.key === 'ArrowDown' ? 1 : -1)];
       if (r) r.focus();
-      else if (e.key === 'ArrowUp') ctx.byId('pfq').focus();
+      else if (e.key === 'ArrowUp') vw.$('pfq').focus();
     } else if (e.key === 'Enter') { e.preventDefault(); rows[i].click(); }
     else if (e.key === ' ') {
       e.preventDefault();
@@ -565,13 +566,13 @@ export function drawFilesView(p) {
       const all = files.filter((x) => inDir(x, cb.dataset.seendir, cb.dataset.seengrp)), n = all.filter((x) => ctx.isViewed(p, x)).length;
       cb.checked = n === all.length; cb.indeterminate = n > 0 && n < all.length;
     });
-    if (ctx.byId('rseen')) ctx.byId('rseen').innerHTML = ctx.marksText(p, files);
+    if (vw.$('rseen')) vw.$('rseen').innerHTML = ctx.marksText(p, files);
   };
   // scope is the whole view on a full paint, only the tree when a folder folds
   const bindRows = (scope) => {
     scope.querySelectorAll('[data-file]').forEach((el) => el.addEventListener('click', (e) => {
       if (e.target.matches('input')) return;
-      ctx.prFile[p.key] = el.dataset.file; drawFilesView(p);
+      ctx.prFile[p.key] = el.dataset.file; drawFilesView(p, vw);
     }));
     scope.querySelectorAll('[data-flag]').forEach((el) => el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -587,8 +588,8 @@ export function drawFilesView(p) {
     });
     // folding a folder or a group repaints only the tree: the open diff stays as it is
     const repaintTree = (attr, key) => {
-      const pt = ctx.byId('ptree'), top = pt.scrollTop;
-      const rowsBox = ctx.byId('ptrows');
+      const pt = vw.$('ptree'), top = pt.scrollTop;
+      const rowsBox = vw.$('ptrows');
       rowsBox.innerHTML = treeHtml();
       bindRows(rowsBox);
       pt.scrollTop = top;
@@ -610,18 +611,18 @@ export function drawFilesView(p) {
     }));
   };
   bindRows(v);
-  ctx.bindStrip(p, v);
+  ctx.bindStrip(p, v, vw);
   if (v.querySelector('.pf.fresh')) setTimeout(() => v.querySelectorAll('.pf.fresh').forEach((r) => r.classList.remove('fresh')), ctx.FRESH_MS);
   v.querySelectorAll('[data-split]').forEach((el) => el.addEventListener('click', () => {
     ctx.diffSplit = !ctx.diffSplit;
     try { localStorage.setItem('dash-diff-split', ctx.diffSplit ? '1' : '0'); } catch {}
-    drawFilesView(p);
+    drawFilesView(p, vw);
   }));
   v.querySelectorAll('[data-full]').forEach((el) => el.addEventListener('click', () => {
     ctx.diffFull = !ctx.diffFull;
     try { localStorage.setItem('dash-diff-full', ctx.diffFull ? '1' : '0'); } catch {}
-    drawFilesView(p);
+    drawFilesView(p, vw);
   }));
-  if (ctx.byId('showbig')) ctx.byId('showbig').addEventListener('click', () => { cur.show = true; drawFilesView(p); });
+  if (vw.$('showbig')) vw.$('showbig').addEventListener('click', () => { cur.show = true; drawFilesView(p, vw); });
 }
 
