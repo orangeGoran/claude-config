@@ -269,6 +269,7 @@ export function planQuestions(items, read, project) {
  * `readKeys` are the ticket keys with rows of a good read; `items` are the items of those tickets.
  * A read key moves to the end of `tickets` (the last 500 stay) and gets new states; another key keeps its states.
  * An event comes only on a ticket that was in the old `tickets`, when a question becomes answered or its choice changes.
+ * Each event also holds `text` (the raw question text, or '') and `question` (the question link, or null).
  */
 export function answerEvents(saved, readKeys, items) {
   const oldTickets = saved && Array.isArray(saved.tickets) ? saved.tickets : [];
@@ -290,7 +291,8 @@ export function answerEvents(saved, readKeys, items) {
     if (!saved || !known.has(q.ticket) || !st.startsWith('answered:')) continue;
     if ((oldStates[q.ticket] || {})[q.id] === st) continue;
     events.push({ type: 'po-answer', slug: q.plan, id: q.id, ticket: q.ticket, n: q.n, choice: q.answer.choice,
-      shipped: q.shipped, by: q.answer.by, url: q.answer.url, kind: q.kind });
+      shipped: q.shipped, by: q.answer.by, url: q.answer.url, kind: q.kind,
+      text: q.text || '', question: q.url || null });
   }
   return { next: { tickets, states }, events };
 }
