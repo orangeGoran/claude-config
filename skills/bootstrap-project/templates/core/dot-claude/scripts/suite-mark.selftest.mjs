@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, nameKey, isUnitTestPath, normalizeFailed } from './suite-mark.mjs';
+import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, nameKey, isUnitTestPath, normalizeFailed, importGraph } from './suite-mark.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'suite-mark.mjs');
 const REPORT = '.plans/auto-runs/20261201-090000-demo.md';
@@ -867,13 +867,14 @@ test('scope full: a file that no test names, or a key shorter than 3, is "no tes
     expect(res, 0);
     assert.deepEqual(outLines(res), ['scoped: 1 test files (2 changed files)', 'no test: src/feature/billing.js', 'src/app.test.js']);
   } finally { cleanup(r); }
+  // a key shorter than 3 finds no test by name, but the import is a graph link
   const s = scopeRepo({ 'src/ab.js': 'export const ab = 1;\n', 'test/ab-user.test.js': "import '../src/ab';\n" });
   try {
     s.put('src/ab.js', 'export const ab = 2;\n');
     const res = scope(s);
     expect(res, 0);
-    assert.equal(outLines(res)[1], 'no test: src/ab.js');
-    assert.ok(!res.stdout.includes('test/ab-user.test.js'), res.stdout);
+    assert.equal(outLines(res)[1], 'no test: none');
+    assert.ok(outLines(res).includes('test/ab-user.test.js'), res.stdout);
   } finally { cleanup(s); }
 });
 
@@ -887,13 +888,14 @@ test('scope full: a base name that is not unique takes the folder key; a root fi
     assert.ok(outLines(res).includes('test/alpha.test.js'), res.stdout);
     assert.ok(!res.stdout.includes('test/beta.test.js'), res.stdout);
   } finally { cleanup(r); }
+  // the root NOTES.md has no name key, but read('NOTES.md') is a path text from the root (a graph link)
   const n = scopeRepo({ 'NOTES.md': 'root notes\n', 'docs/NOTES.md': 'doc notes\n', 'test/notes.test.js': "read('NOTES.md');\n" });
   try {
     n.put('NOTES.md', 'root notes 2\n');
     const res = scope(n);
     expect(res, 0);
-    assert.equal(outLines(res)[1], 'no test: NOTES.md');
-    assert.ok(!res.stdout.includes('test/notes.test.js'), res.stdout);
+    assert.equal(outLines(res)[1], 'no test: none');
+    assert.ok(outLines(res).includes('test/notes.test.js'), res.stdout);
   } finally { cleanup(n); }
   assert.equal(nameKey('src/cases/case.service.ts', new Map([['case.service.ts', 1]])), 'case.service');
   assert.equal(nameKey('skills/skill-5-ship/SKILL.md', new Map([['SKILL.md', 2]])), 'skill-5-ship');
@@ -916,6 +918,14 @@ test('scope full: a changed test file is listed itself; a deleted file finds its
     expect(res, 0);
     assert.ok(outLines(res).includes('test/legacy.test.js'), res.stdout);
   } finally { cleanup(d); }
+  // a deleted file with a short key (no name key): only the graph target of the deleted path finds the test
+  const k = scopeRepo({ 'src/q.js': 'export const q = 1;\n', 'test/short.test.js': "import '../src/q';\n" });
+  try {
+    unlinkSync(k.file('src/q.js'));
+    const res = scope(k);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/short.test.js'), res.stdout);
+  } finally { cleanup(k); }
   const o = scopeRepo({ 'test/old.test.js': 'test("old", () => {});\n' });
   try {
     o.put('src/app.js', 'export const app = 1;\n');
@@ -950,20 +960,198 @@ test('scope full: end-to-end files (name part e2e, pipeline.e2ePaths) are never 
   assert.equal(isUnitTestPath('test/app.e2e-spec.ts', []), false);
 });
 
-test('scope full: half or more of all test files exits 1 with "too many tests"', () => {
-  const r = scopeRepo({ 'src/feature/shared.js': 'export const shared = 1;\n' });
+test('scope full: a change that most tests reach exits 0 and lists them all (no limit)', () => {
+  const imp = "import '../src/feature/shared.js';\n";
+  const r = scopeRepo({ 'src/feature/shared.js': 'export const shared = 1;\n', [filler(1)]: imp, [filler(2)]: imp, [filler(3)]: imp, [filler(4)]: imp });
   try {
     r.put('src/feature/shared.js', 'export const shared = 2;\n');
-    for (const i of [1, 2, 3, 4]) r.put(filler(i), 'test("filler shared", () => {});\n');
-    expect(scope(r), 1, /^too many tests: 5 of 7 test files$/m);
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 5 test files (2 changed files)', 'no test: none', 'src/app.test.js', filler(1), filler(2), filler(3), filler(4)]);
+    assert.doesNotMatch(res.stdout, /too many/);
   } finally { cleanup(r); }
-  // exactly half counts as too many: 4 of 8 test files
-  const h = scopeRepo({ 'src/feature/shared.js': 'export const shared = 1;\n', 'test/filler7.test.js': 'test("filler", () => {});\n' });
+});
+
+// the import graph of a temp repo: the importers of one path
+const importersOf = (r, p) => importGraph(r.dir, git(r.dir, 'ls-files', '-z').split('\0').filter((s) => s !== '')).get(p) ?? new Set();
+
+test('scope full: a test that reaches the file through another file is listed (the walk)', () => {
+  const r = scopeRepo({ 'src/feature/orders.js': 'export const orders = 1;\n', 'test/orders.test.js': "import './helpers.js';\n",
+    'test/helpers.js': "import '../src/feature/orders.js';\n" });
   try {
-    h.put('src/feature/shared.js', 'export const shared = 2;\n');
-    for (const i of [1, 2, 3]) h.put(filler(i), 'test("filler shared", () => {});\n');
-    expect(scope(h), 1, /^too many tests: 4 of 8 test files$/m);
-  } finally { cleanup(h); }
+    editOrders(r);
+    const res = scope(r);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/orders.test.js'), res.stdout);
+    // the test does not import the file itself
+    assert.ok(!importersOf(r, 'src/feature/orders.js').has('test/orders.test.js'));
+  } finally { cleanup(r); }
+});
+
+test('importGraph: a comma run of texts is one path; bare words, "/", "..", "../" and a template head "/" link no folder', () => {
+  const r = scopeRepo({ 'lib/server.js': 'export const server = 1;\n', 'src/feature/tax.js': 'export const tax = 1;\n',
+    'test/server.test.js': "const here = 1;\nstart(path.join(here, '..', 'lib', 'server.js'));\n",
+    'test/words.test.js': "use('lib');\nuse('src');\nconst parts = x.split('/');\nconst u = `/${slug}`;\n",
+    'src/feature/sub/dots.test.js': "use('..');\nuse('../');\n" });
+  try {
+    assert.ok(importersOf(r, 'lib/server.js').has('test/server.test.js'));
+    assert.ok(!importersOf(r, 'lib/server.js').has('test/words.test.js'));
+    assert.ok(!importersOf(r, 'src/app.js').has('test/words.test.js'));
+    assert.ok(!importersOf(r, 'src/feature/tax.js').has('src/feature/sub/dots.test.js'));
+  } finally { cleanup(r); }
+});
+
+test('scope full: a text that names a folder reaches every file below it', () => {
+  const text = "const dir = new URL('../src/feature/', import.meta.url);\n";
+  const r = scopeRepo({ 'src/feature/tax.js': 'export const tax = 1;\n', 'test/features.test.js': text });
+  try {
+    assert.ok(importersOf(r, 'src/feature/tax.js').has('test/features.test.js'));
+  } finally { cleanup(r); }
+  // an index file in the folder (that does not import tax.js) does not hide the other files
+  const i = scopeRepo({ 'src/feature/index.js': 'export {};\n', 'src/feature/tax.js': 'export const tax = 1;\n', 'test/features.test.js': text });
+  try {
+    assert.ok(importersOf(i, 'src/feature/tax.js').has('test/features.test.js'));
+    assert.ok(importersOf(i, 'src/feature/index.js').has('test/features.test.js'));
+  } finally { cleanup(i); }
+  const a = scopeRepo({ 'src/feature/orders.js': 'export const orders = 1;\n', 'test/features.test.js': text });
+  try {
+    a.put('src/feature/tax.js', 'export const tax = 1;\n');
+    const res = scope(a);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/features.test.js'), res.stdout);
+  } finally { cleanup(a); }
+});
+
+test('importGraph: an escaped backtick does not end a template literal, so the next import is still read', () => {
+  const r = scopeRepo({ 'src/feature/tax.js': 'export const tax = 1;\n',
+    'test/md.test.js': "const md = `run \\`npm test\\` first`;\nimport '../src/feature/tax.js';\nconst t = `done`;\n" });
+  try {
+    assert.ok(importersOf(r, 'src/feature/tax.js').has('test/md.test.js'));
+  } finally { cleanup(r); }
+});
+
+test('importGraph: a quote or a backtick in a comment does not hide the next import', () => {
+  const r = scopeRepo({ 'src/feature/tax.js': 'export const tax = 1;\n', 'src/feature/fee.js': 'export const fee = 1;\n',
+    'test/comment.test.js': "/* don't */ import '../src/feature/tax.js';\n// the ` key\nimport '../src/feature/fee.js';\nconst t = `done`;\n// see '../src/app.js'\n" });
+  try {
+    assert.ok(importersOf(r, 'src/feature/tax.js').has('test/comment.test.js'));
+    assert.ok(importersOf(r, 'src/feature/fee.js').has('test/comment.test.js'));
+    // a path in a comment is no link
+    assert.ok(!importersOf(r, 'src/app.js').has('test/comment.test.js'));
+  } finally { cleanup(r); }
+});
+
+test('importGraph: a quote or a backtick in a regex literal does not hide the next import; a division is no regex', () => {
+  const r = scopeRepo({ 'src/feature/tax.js': 'export const tax = 1;\n', 'src/feature/fee.js': 'export const fee = 1;\n',
+    'test/regex.test.js': "const quote = /'/; import '../src/feature/tax.js';\nconst tick = x.match(/[`]/);\nimport '../src/feature/fee.js';\nconst t = `done`;\nconst half = (a) / 2; const p = '../src/app.js'; const q = b / 2;\n" });
+  try {
+    assert.ok(importersOf(r, 'src/feature/tax.js').has('test/regex.test.js'));
+    assert.ok(importersOf(r, 'src/feature/fee.js').has('test/regex.test.js'));
+    assert.ok(importersOf(r, 'src/app.js').has('test/regex.test.js'));
+  } finally { cleanup(r); }
+});
+
+test('importGraph: a path text resolves against a parent folder of the file', () => {
+  const r = scopeRepo({ 'src/app/page/main.js': 'export const main = 1;\n',
+    'src/app/test/page.test.js': "const file = path.join(dirname(SCRIPT), 'page', 'main.js');\n" });
+  try {
+    assert.ok(importersOf(r, 'src/app/page/main.js').has('src/app/test/page.test.js'));
+  } finally { cleanup(r); }
+});
+
+test('scope full: a test the graph reaches and a non-JS test with the name key are both listed', () => {
+  const r = scopeRepo({ ...ORDERS, 'tests/orders_test.py': 'def test_orders():\n    assert True\n' });
+  try {
+    editOrders(r);
+    const res = scope(r);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/orders.test.js'), res.stdout);
+    assert.ok(outLines(res).includes('tests/orders_test.py'), res.stdout);
+  } finally { cleanup(r); }
+});
+
+test('importGraph: an import with no extension finds the file or its index; a .js name finds the .ts file', () => {
+  const r = scopeRepo({ 'src/cart/index.ts': 'export const cart = 1;\n', 'test/cart.test.ts': "import { cart } from '../src/cart';\n",
+    'src/money.ts': 'export const money = 1;\n', 'test/money.test.ts': "import { money } from '../src/money.js';\n" });
+  try {
+    assert.ok(importersOf(r, 'src/cart/index.ts').has('test/cart.test.ts'));
+    assert.ok(importersOf(r, 'src/money.ts').has('test/money.test.ts'));
+  } finally { cleanup(r); }
+});
+
+test('importGraph: the aliases of tsconfig.json (with comments, trailing commas and strings that look like them)', () => {
+  const tsconfig = [
+    '{',
+    '  // the aliases of the app',
+    '  "description": "see http://x.test/* {a,}",',
+    '  "compilerOptions": {',
+    '    "baseUrl": ".", /* the root */',
+    '    "paths": { "@app/*": ["src/*"], "@config": ["src/config/main.ts"], },',
+    '  },',
+    '}',
+    '',
+  ].join('\n');
+  const files = { 'src/user.ts': 'export const user = 1;\n', 'src/config/main.ts': 'export const config = 1;\n',
+    'test/user.test.ts': "import { user } from '@app/user';\n", 'test/config.test.ts': "import config from '@config';\n" };
+  const r = scopeRepo({ ...files, 'tsconfig.json': tsconfig });
+  try {
+    assert.ok(importersOf(r, 'src/user.ts').has('test/user.test.ts'));
+    assert.ok(importersOf(r, 'src/config/main.ts').has('test/config.test.ts'));
+  } finally { cleanup(r); }
+  // a byte order mark at the start of the file still gives the aliases
+  const m = scopeRepo({ ...files, 'tsconfig.json': String.fromCharCode(0xfeff) + tsconfig });
+  try {
+    assert.ok(importersOf(m, 'src/user.ts').has('test/user.test.ts'));
+  } finally { cleanup(m); }
+  // bad JSON: no aliases and no error; the name key still lists the test
+  const b = scopeRepo({ ...files, 'tsconfig.json': '{ "compilerOptions": \n' });
+  try {
+    assert.ok(!importersOf(b, 'src/user.ts').has('test/user.test.ts'));
+    b.put('src/user.ts', 'export const user = 2;\n');
+    const res = scope(b);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/user.test.ts'), res.stdout);
+  } finally { cleanup(b); }
+});
+
+test('scope full: the name key runs only for a file that no test reaches through the graph', () => {
+  const r = scopeRepo({ 'src/feature/report.js': 'export const report = 1;\n', 'test/report-text.test.js': 'test("the report text", () => {});\n' });
+  try {
+    r.put('src/feature/report.js', 'export const report = 2;\n');
+    const res = scope(r);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/report-text.test.js'), res.stdout);
+  } finally { cleanup(r); }
+  const o = scopeRepo({ ...ORDERS, 'test/other.test.js': '// orders are checked elsewhere\ntest("other", () => {});\n' });
+  try {
+    editOrders(o);
+    const res = scope(o);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/orders.test.js'), res.stdout);
+    assert.ok(!outLines(res).includes('test/other.test.js'), res.stdout);
+  } finally { cleanup(o); }
+});
+
+test('scope full: the walk goes on through a test file that another test imports', () => {
+  const r = scopeRepo({ 'src/q.js': 'export const q = 1;\n', 'test/shared.test.js': "import '../src/q.js';\n",
+    'test/a.test.js': "import './shared.test.js';\n" });
+  try {
+    r.put('src/q.js', 'export const q = 2;\n');
+    const res = scope(r);
+    expect(res, 0);
+    assert.ok(outLines(res).includes('test/shared.test.js'), res.stdout);
+    assert.ok(outLines(res).includes('test/a.test.js'), res.stdout);
+  } finally { cleanup(r); }
+});
+
+test('scope full: an import loop ends, and the test is listed once', () => {
+  const r = scopeRepo({ 'src/a.js': "import './b.js';\n", 'src/b.js': "import './a.js';\n", 'test/a.test.js': "import '../src/a.js';\n" });
+  try {
+    r.put('src/b.js', "import './a.js';\nexport const b = 2;\n");
+    const res = scope(r);
+    expect(res, 0);
+    assert.equal(outLines(res).filter((l) => l === 'test/a.test.js').length, 1, res.stdout);
+  } finally { cleanup(r); }
 });
 
 test('scope full: plans, changelog entries, snapshots and fixtures are not test files', () => {
@@ -1100,13 +1288,17 @@ test('scope full --report: a bad mark exits 2 and deletes no file', () => {
   } finally { cleanup(r); }
 });
 
-test('scope full --report: half or more of the test files since the mark still exits 1', () => {
+test('scope full --report: half or more of the test files since the mark exits 0 and lists them', () => {
   const r = scopeRepo();
   try {
     green(r);
     for (const i of [1, 2, 3, 4]) r.put(filler(i), 'test("filler other", () => {});\n');
     r.put('src/other.js', 'export const other = 2;\n');
-    expect(scope(r, '--report', REPORT), 1, /^too many tests: 4 of 7 test files$/m);
+    const res = scope(r, '--report', REPORT);
+    expect(res, 0);
+    const out = outLines(res);
+    assert.match(out[0], SINCE(4, 5));
+    assert.deepEqual(out.slice(2), [filler(1), filler(2), filler(3), filler(4)]);
   } finally { cleanup(r); }
 });
 
@@ -1354,6 +1546,16 @@ test('flaky full: a changed file with no test adds no touched test', () => {
     editOrders(r);
     r.put('NOTES.md', 'notes 2\n');
     expect(flaky(r, filler(1)), 0, /^rerun alone: 1 test files$/m);
+  } finally { cleanup(r); }
+});
+
+test('flaky full: a test that imports the changed file is touched; one that does not may run alone', () => {
+  // the filler reaches orders.js only through a helper, so its text holds no name key: only the graph touches it
+  const r = scopeRepo({ ...ORDERS, [filler(1)]: "import './h.js';\n", 'test/h.js': "import '../src/feature/orders.js';\n" });
+  try {
+    editOrders(r);
+    expect(flaky(r, filler(1)), 1, /^touched by the change: test\/filler1\.test\.js$/m);
+    expect(flaky(r, filler(2)), 0, /^rerun alone: 1 test files$/m);
   } finally { cleanup(r); }
 });
 

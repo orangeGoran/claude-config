@@ -30,12 +30,13 @@
 //          usage or an error. A run never skips the suite on exit 1 or 2. It only reads: it
 //          never writes or deletes a mark.
 // scope  — suite full only. Picks the scoped unit tests of the change (the paths that differ from
-//          the merge base with --base): a changed test file itself, else the test files whose text
-//          holds the name key of the path. Exit 0: line 1 "scoped: <k> test files (<n> changed
-//          files)", line 2 "no test: <list>" or "no test: none", then each test file on its own line;
-//          exit 1: "unknown submodule: …", "too many tests: <k> of <n> test files" or "odd test file
-//          name: …" (run the full suite); exit 2: usage, a bad answers file or pattern, a bad base or
-//          an error. With --report and a full mark, the change is the counted paths that differ
+//          the merge base with --base): a changed test file itself, else the test files that reach
+//          the path through the import graph (imports and path texts, directly or through other
+//          files), else the test files whose text holds the name key of the path. Exit 0: line 1
+//          "scoped: <k> test files (<n> changed files)", line 2 "no test: <list>" or "no test:
+//          none", then each test file on its own line; exit 1: "unknown submodule: …" or "odd test
+//          file name: …" (run the full suite); exit 2: usage, a bad answers file or pattern, a bad
+//          base or an error. With --report and a full mark, the change is the counted paths that differ
 //          from the mark (the version file of the mark counts), and line 1 adds " since the green
 //          run at <HH:MM>"; with --report and no mark file, the merge base as above; a bad mark is
 //          exit 2. --only tests (needs --report): exit 1 "no green run: <mark file>" when there is
@@ -405,16 +406,196 @@ export function nameKey(p, baseNameCount) {
   return key.length >= MIN_KEY ? key : null;
 }
 
+// a file that the import graph reads (JS and TS); the graph has no links out of other files
+const GRAPH_EXT_RE = /\.(?:[cm]?[jt]sx?)$/;
+const RESOLVE_EXTS = ['.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.mts', '.cts'];
+const JS_TO_TS = [[/\.js$/, ['.ts', '.tsx']], [/\.mjs$/, ['.mts']], [/\.cjs$/, ['.cts']]];
+// a quoted text with no newline, or a template literal (an escaped backtick does not end it); a
+// comment, or a regex literal (a "/" at a line start or after one of ( , = : [ ! & | ? { } ;),
+// outside a text matches first and gives no text, so a quote in it pairs with nothing
+const TEXT_RE = /\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|(?<=(?:^|[\n(,=:[!&|?{};])[ \t]*)\/(?![/*])(?:[^/\\\n[]|\\.|\[(?:[^\]\\\n]|\\.)*\])+\/|'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\[\s\S])*)`/g;
+
+/** Returns the JSON text with the comments and the trailing commas removed, both only outside a string. */
+function plainJson(text) {
+  const scan = (src, step) => {
+    let out = '';
+    for (let i = 0; i < src.length; i++) {
+      if (src[i] === '"') {
+        let j = i + 1;
+        while (j < src.length && src[j] !== '"') j += src[j] === '\\' ? 2 : 1;
+        out += src.slice(i, j + 1);
+        i = j;
+        continue;
+      }
+      const r = step(src, i);
+      if (r === null) out += src[i];
+      else { out += r.add; i = r.to; }
+    }
+    return out;
+  };
+  const noComments = scan(text, (s, i) => {
+    if (s[i] === '/' && s[i + 1] === '/') {
+      const end = s.indexOf('\n', i);
+      return end < 0 ? { add: '', to: s.length } : { add: '\n', to: end };
+    }
+    if (s[i] === '/' && s[i + 1] === '*') {
+      const end = s.indexOf('*/', i + 2);
+      return { add: ' ', to: end < 0 ? s.length : end + 1 };
+    }
+    return null;
+  });
+  return scan(noComments, (s, i) => (s[i] === ',' && /^,\s*[}\]]/.test(s.slice(i, i + 200)) ? { add: '', to: i } : null));
+}
+
 /**
- * Returns {byPath, testFiles}: for each path the sorted unit test files that test it (the path
- * itself when it is a unit test file that exists; else the unit test files whose text holds its
- * name key, case-sensitive; none for a deleted test file), and the sorted list of all unit test
- * files of the repo. Each test file is read once.
+ * Reads compilerOptions.paths and baseUrl of <root>/tsconfig.json, else <root>/jsconfig.json.
+ * Returns a list of {key, star, targets} (targets relative to the root). Returns [] when no file
+ * exists or the file does not parse.
+ */
+function tsAliases(root) {
+  for (const name of ['tsconfig.json', 'jsconfig.json']) {
+    const file = path.join(root, name);
+    if (!existsSync(file)) continue;
+    let opts;
+    // a byte order mark (editors on Windows write one) is not valid JSON; trimStart() removes it
+    try { opts = JSON.parse(plainJson(readFileSync(file, 'utf8').trimStart())).compilerOptions; } catch { return []; }
+    if (!opts || typeof opts !== 'object' || !opts.paths || typeof opts.paths !== 'object') return [];
+    const baseUrl = typeof opts.baseUrl === 'string' ? opts.baseUrl : '.';
+    const out = [];
+    for (const [key, list] of Object.entries(opts.paths)) {
+      if (!Array.isArray(list)) continue;
+      const star = key.endsWith('*');
+      const targets = list.filter((t) => typeof t === 'string').map((t) => path.posix.join(baseUrl, t));
+      out.push({ key: star ? key.slice(0, -1) : key, star, targets });
+    }
+    return out;
+  }
+  return [];
+}
+
+/** Returns the path texts of a JS or TS file: quoted texts, comma runs of them joined with "/", and template literals, not in comments or regex literals. */
+function pathTexts(text) {
+  const found = [];
+  for (const m of text.matchAll(TEXT_RE)) {
+    const start = m.index;
+    const end = start + m[0].length;
+    // a comment or a regex literal: no text
+    if (m[1] === undefined && m[2] === undefined && m[3] === undefined) continue;
+    if (m[3] !== undefined) {
+      const at = m[3].indexOf('${');
+      if (at < 0) found.push({ t: m[3], start, end, quoted: false });
+      else if (m[3].slice(0, at).endsWith('/')) found.push({ t: m[3].slice(0, at), start, end, quoted: false });
+      continue;
+    }
+    found.push({ t: m[1] ?? m[2], start, end, quoted: true });
+  }
+  const out = new Set();
+  let run = [];
+  const flush = () => {
+    if (run.length > 1) out.add(run.map((x) => x.t).join('/'));
+    run = [];
+  };
+  for (const x of found) {
+    out.add(x.t);
+    if (!x.quoted) { flush(); continue; }
+    const prev = run[run.length - 1];
+    if (prev && !/^\s*,\s*$/.test(text.slice(prev.end, x.start))) flush();
+    run.push(x);
+  }
+  flush();
+  return [...out].filter((t) => t !== '' && !t.startsWith('node:') && !t.includes('://') && !/\s/.test(t));
+}
+
+/**
+ * Returns the import graph of the repo: a Map from a repo path to the Set of repo paths that link
+ * to it (its importers). files = the repo files; extra = paths that do not exist any more but can
+ * be link targets (deleted files of the change). Only a JS or TS file that is not under .plans/ or
+ * changelog.d/ has links out: each import and each path text in it (a quoted text, a comma run of
+ * quoted texts joined with "/", a template literal; not in a comment or a regex literal) that resolves to a target file, against the
+ * folder of the file, the repo root, or (for a text with a "/") a parent folder of the file. A text
+ * may name a target with no extension, a folder with an index file, or a .js name of a .ts file. A
+ * text with a "/" that names a folder (from the folder of the file or the root) links to every file
+ * below it (a text that ends with "/" does so also when the folder has an index file); "..", "../",
+ * "/" and a bare word link no folder. The aliases of compilerOptions.paths
+ * in the root tsconfig.json or jsconfig.json resolve from the root.
+ */
+export function importGraph(root, files, extra = []) {
+  const targets = new Set([...files, ...extra]);
+  const below = new Map();
+  for (const f of targets) {
+    for (let d = path.posix.dirname(f); d !== '.' && d !== '/' && d !== ''; d = path.posix.dirname(d)) {
+      if (!below.has(d)) below.set(d, []);
+      below.get(d).push(f);
+    }
+  }
+  const aliases = tsAliases(root);
+  const graph = new Map();
+  const link = (to, from) => {
+    if (to === from) return;
+    if (!graph.has(to)) graph.set(to, new Set());
+    graph.get(to).add(from);
+  };
+  // the files a candidate path names; folder = the folder rule may apply; dirText = the text ends
+  // with "/" (a folder, never a module name), so the folder rule wins over an index file in it
+  const resolveOne = (c, folder, dirText) => {
+    const hits = [];
+    if (folder && dirText && below.has(c)) return below.get(c);
+    if (targets.has(c)) return [c];
+    for (const ext of RESOLVE_EXTS) {
+      if (targets.has(c + ext)) hits.push(c + ext);
+      if (targets.has(`${c}/index${ext}`)) hits.push(`${c}/index${ext}`);
+    }
+    if (hits.length) return hits;
+    for (const [re, exts] of JS_TO_TS) {
+      if (re.test(c)) for (const ext of exts) if (targets.has(c.replace(re, ext))) hits.push(c.replace(re, ext));
+    }
+    if (hits.length) return hits;
+    return folder && below.has(c) ? below.get(c) : [];
+  };
+  const clean = (c) => c.replace(/\/+$/, '');
+  const usable = (c) => c !== '' && c !== '.' && !c.startsWith('..') && !c.startsWith('/');
+  for (const file of files) {
+    if (!GRAPH_EXT_RE.test(file) || ignored(file)) continue;
+    let text;
+    try { text = readFileSync(path.join(root, file), 'utf8'); } catch { continue; }
+    const dir = path.posix.dirname(file);
+    const parents = [];
+    for (let d = path.posix.dirname(dir); dir !== '.' && d !== '.' && d !== '/'; d = path.posix.dirname(d)) parents.push(d);
+    for (const t of pathTexts(text)) {
+      const dirText = t.endsWith('/');
+      const last = t.replace(/\/$/, '').split('/').pop();
+      const folderText = t.includes('/') && !t.startsWith('/') && last !== '' && last !== '.' && last !== '..';
+      const cands = [[path.posix.join(dir, t), folderText], [path.posix.join('.', t), folderText]];
+      if (t.includes('/')) for (const d of parents) cands.push([path.posix.join(d, t), false]);
+      for (const a of aliases) {
+        if (a.star ? !t.startsWith(a.key) : t !== a.key) continue;
+        const rest = a.star ? t.slice(a.key.length) : '';
+        for (const target of a.targets) cands.push([path.posix.normalize(target.replace('*', rest)), false]);
+      }
+      for (const [raw, folder] of cands) {
+        const c = clean(raw);
+        if (!usable(c)) continue;
+        for (const to of resolveOne(c, folder, dirText)) link(to, file);
+      }
+    }
+  }
+  return graph;
+}
+
+/**
+ * Returns {byPath, testFiles}: for each path the sorted unit test files that test it, and the
+ * sorted list of all unit test files of the repo. The tests of a path: the path itself when it is
+ * a unit test file that exists; none for a deleted test file; else the unit test files that reach
+ * the path through the import graph (directly or through other files), plus the unit test files
+ * that the graph cannot read (not JS or TS) whose text holds the name key of the path
+ * (case-sensitive); when no test file reaches the path through the graph, the unit test files
+ * whose text holds the name key. Each file is read once.
  */
 export function testsOf(root, paths, e2ePatterns) {
   const files = repoFiles(root);
   const testFiles = files.filter((p) => isUnitTestPath(p, e2ePatterns)).sort();
   const testSet = new Set(testFiles);
+  const otherTests = testFiles.filter((t) => !GRAPH_EXT_RE.test(t));
   const texts = new Map();
   const textOf = (t) => {
     if (!texts.has(t)) texts.set(t, readFileSync(path.join(root, t), 'utf8'));
@@ -426,6 +607,23 @@ export function testsOf(root, paths, e2ePatterns) {
     const b = path.posix.basename(f);
     baseCount.set(b, (baseCount.get(b) ?? 0) + 1);
   }
+  const graph = importGraph(root, files, paths.filter((p) => !fileSet.has(p)));
+  // the unit test files that reach p through the graph, directly or through other files
+  const reachedTests = (p) => {
+    const seen = new Set([p]);
+    const queue = [p];
+    const found = [];
+    for (let i = 0; i < queue.length; i++) {
+      for (const from of graph.get(queue[i]) ?? []) {
+        if (seen.has(from)) continue;
+        seen.add(from);
+        // a test file can be a helper that other tests import: the walk goes on through it
+        if (testSet.has(from)) found.push(from);
+        queue.push(from);
+      }
+    }
+    return found;
+  };
   const byPath = new Map();
   for (const p of paths) {
     if (testSet.has(p)) { byPath.set(p, [p]); continue; }
@@ -435,7 +633,10 @@ export function testsOf(root, paths, e2ePatterns) {
     const base = path.posix.basename(p.replace(/\/+$/, ''));
     const count = (baseCount.get(base) ?? 0) + (fileSet.has(p) ? 0 : 1);
     const key = nameKey(p, new Map([[base, count]]));
-    byPath.set(p, key ? testFiles.filter((t) => textOf(t).includes(key)) : []);
+    const byKey = (list) => (key ? list.filter((t) => textOf(t).includes(key)) : []);
+    const reached = reachedTests(p);
+    // the name key runs over all test files only when no test reaches the path through the graph
+    byPath.set(p, reached.length ? [...new Set([...reached, ...byKey(otherTests)])].sort() : byKey(testFiles));
   }
   return { byPath, testFiles };
 }
@@ -445,8 +646,7 @@ export function testsOf(root, paths, e2ePatterns) {
  * full run), else the change against the merge base. Returns {tests, noTest, changed, since}
  * (tests sorted; noTest = the paths of the change with no test file; a deleted test file needs
  * none; since = the recordedAt of the mark, or null), or {reason}
- * when the full suite must run: "unknown submodule: …", "too many tests: <k> of <n> test files"
- * (half or more of all unit test files) or "odd test file name: …".
+ * when the full suite must run: "unknown submodule: …" or "odd test file name: …".
  */
 export function scopedTests(root, base, versionFile, mark = null) {
   const e2ePatterns = e2ePathsOf(root);
@@ -462,7 +662,7 @@ export function scopedTests(root, base, versionFile, mark = null) {
     ({ change, unknown } = changeOf(root, base, versionFile));
   }
   if (unknown.length) return { reason: `unknown submodule: ${listPaths(unknown)}` };
-  const { byPath, testFiles } = testsOf(root, change, e2ePatterns);
+  const { byPath } = testsOf(root, change, e2ePatterns);
   const tests = new Set();
   const noTest = [];
   for (const p of change) {
@@ -472,7 +672,6 @@ export function scopedTests(root, base, versionFile, mark = null) {
     if (!list.length && !(testShaped(p) && !existsSync(path.join(root, p)))) noTest.push(p);
   }
   const sorted = [...tests].sort();
-  if (sorted.length && sorted.length * 2 >= testFiles.length) return { reason: `too many tests: ${sorted.length} of ${testFiles.length} test files` };
   const odd = sorted.find((t) => /[\n\r]/.test(t));
   if (odd !== undefined) return { reason: `odd test file name: ${show(odd)}` };
   return { tests: sorted, noTest, changed: change.length, since: mark ? mark.recordedAt : null };
