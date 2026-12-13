@@ -163,6 +163,8 @@ test('merge-back: a squash-merged PR with new sprint commits opens again; a conf
     svc.commit('sprint/demo', { 'src/b.txt': 'b\n' });
     const r = await backPost('mbc');
     assert.deepEqual(sum(r.body), ['svcmc: opened #90 — sprint/demo got commits after #90 merged', 'appmc: waits for — svcmc']);
+    // the squash moved p1.md on main already: the new PR moves no plan
+    assert.deepEqual(r.body.repos[0].plans, { moves: [], notDone: [] });
     assert.equal(posts('svcmc').length, 1);
     // a new sprint commit that changes the line that the squash brought to main
     svc.commit('sprint/demo', { 'src/a.txt': 'uno\ntwo\nthree\n' });

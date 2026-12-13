@@ -204,12 +204,42 @@ async function oneRepo(ctx, push, it, w) {
   const rows = await readPrs();
   if (!rows) return failed('cannot read the PRs', 'pr read');
   if (rows.length >= 100) return failed('more than 99 merge-back PRs', 'pr read');
-  const r = await underLock(push, root, () => checks(ctx, it, w, rows, readPrs, res, failed));
-  return r === BUSY ? res('failed', { cause: 'a git step of ' + it.project + ' runs: try again' }) : r;
+  // the gh reads and the PR POST run outside the root lock: a pull of the checkout must not wait for GitHub (D8)
+  const open = await ctx.listOpenPrs(p, branch);
+  const r = await underLock(push, root, () => checks(ctx, it, w, rows, open, res, failed));
+  if (r === BUSY) return res('failed', { cause: 'a git step of ' + it.project + ' runs: try again' });
+  return r.post ? openPr(ctx, it, w, readPrs, res, failed, r.post) : r;
 }
 
-/** The git checks and the PR of one repo, under its root lock (oneRepo()). */
-async function checks(ctx, it, w, rows, readPrs, res, failed) {
+/**
+ * Opens the merge-back PR of one repo after its checks passed (oneRepo()), with no root lock: `post` is
+ * `{ body, after, plans }` from checks(). A lost POST answer is found by a second filtered read of the PRs.
+ */
+async function openPr(ctx, it, w, readPrs, res, failed, post) {
+  const { p, base } = it;
+  const { branch } = w;
+  const made = await ctx.gh(p, ['api', 'repos/{owner}/{repo}/pulls', '--method', 'POST',
+    '-f', 'title=chore(sprint): merge ' + branch + ' into ' + base, '-f', 'head=' + branch, '-f', 'base=' + base,
+    '-f', 'body=' + post.body, '--jq', '{number, url: .html_url}']);
+  let got = null;
+  if (made.ok) { try { const v = JSON.parse(made.out); if (v && Number.isInteger(v.number)) got = v; } catch {} }
+  if (!got) {
+    // the PR can have been made while its answer was lost: read the filtered list again
+    const again = await readPrs();
+    const o = again && again.filter((x) => x && x.headRefName === branch && x.baseRefName === base && x.state === 'OPEN')
+      .sort((a, b2) => (+b2.number || 0) - (+a.number || 0))[0];
+    if (!o) return failed('cannot open the PR', 'pr create');
+    got = { number: o.number, url: o.url };
+  }
+  try { Promise.resolve(ctx.refreshPrList(p)).catch(() => {}); } catch {}
+  return res('opened', { number: got.number, url: got.url, ...(post.after ? { cause: branch + ' got commits after #' + post.after + ' merged' } : {}), plans: post.plans });
+}
+
+/**
+ * The git checks of one repo, under its root lock (oneRepo()); `open` is the answer of listOpenPrs(). Gives the result
+ * of the repo, or `{ post: { body, after, plans } }` when its PR can open (openPr() opens it after the lock).
+ */
+async function checks(ctx, it, w, rows, open, res, failed) {
   const { p, base } = it;
   const { name, branch } = w;
   const root = p.root;
@@ -221,7 +251,6 @@ async function checks(ctx, it, w, rows, readPrs, res, failed) {
   if (!(await ctx.gitIn(root, ['fetch', '-q', 'origin', '+refs/heads/' + base + ':' + originBase])).ok) return failed('cannot fetch origin/' + base, 'fetch');
   if (!(await ctx.gitIn(root, ['fetch', '-q', 'origin', '+refs/heads/' + branch + ':' + originBranch])).ok) return failed('cannot fetch origin/' + branch, 'fetch');
   // D6: work that still lands on the sprint branch holds the repo
-  const open = await ctx.listOpenPrs(p, branch);
   if (!open || !open.ok) return failed('cannot read the open PRs', 'open PRs');
   const into = (open.prs || []).filter((x) => x && x.baseRefName === branch && x.state === 'OPEN');
   if (into.length) return res('held', { cause: 'open PRs to ' + branch + ': ' + into.map((x) => '#' + x.number).join(', ') });
@@ -257,11 +286,10 @@ async function checks(ctx, it, w, rows, readPrs, res, failed) {
   const baseTree = await ctx.gitIn(root, ['rev-parse', originBase + '^{tree}']);
   if (!baseTree.ok) return failed('cannot fetch origin/' + base, 'rev-parse');
   if (baseTree.out === tree) return res('nothing to merge');
-  // D4: the plans that the sprint finished leave .plans/ in this merge
-  const mb = await ctx.gitIn(root, ['merge-base', originBase, originBranch]);
-  if (!mb.ok || !SHA_RE.test(mb.out)) return failed(READ_MERGE, 'merge-base');
+  // D4: the plans that the sprint finished leave .plans/ in this merge: the files that the merge result adds to
+  // .plans/done/ of the base (not the sprint side since the fork: a squash merge put some of them on the base already)
   // --no-renames: git diff finds renames by default, and a moved plan must show as an added file
-  const added = await ctx.gitIn(root, ['diff', '--no-renames', '--name-only', '--diff-filter=A', mb.out, originBranch, '--', '.plans/done/']);
+  const added = await ctx.gitIn(root, ['diff', '--no-renames', '--name-only', '--diff-filter=A', originBase, tree, '--', '.plans/done/']);
   if (!added.ok) return failed(READ_MERGE, 'diff');
   const moves = added.out ? added.out.split('\n').filter(Boolean) : [];
   // D6: the plans of the sprint that are still in .plans/ after the merge (for the owner message; they hold nothing)
@@ -303,21 +331,7 @@ async function checks(ctx, it, w, rows, readPrs, res, failed) {
     '',
     'The owner merges this PR. The dashboard never merges it and never deletes ' + branch + '.',
   ].join('\n');
-  const made = await ctx.gh(p, ['api', 'repos/{owner}/{repo}/pulls', '--method', 'POST',
-    '-f', 'title=chore(sprint): merge ' + branch + ' into ' + base, '-f', 'head=' + branch, '-f', 'base=' + base,
-    '-f', 'body=' + body, '--jq', '{number, url: .html_url}']);
-  let got = null;
-  if (made.ok) { try { const v = JSON.parse(made.out); if (v && Number.isInteger(v.number)) got = v; } catch {} }
-  if (!got) {
-    // the PR can have been made while its answer was lost: read the filtered list again
-    const again = await readPrs();
-    const o = again && again.filter((x) => x && x.headRefName === branch && x.baseRefName === base && x.state === 'OPEN')
-      .sort((a, b2) => (+b2.number || 0) - (+a.number || 0))[0];
-    if (!o) return failed('cannot open the PR', 'pr create');
-    got = { number: o.number, url: o.url };
-  }
-  try { Promise.resolve(ctx.refreshPrList(p)).catch(() => {}); } catch {}
-  return res('opened', { number: got.number, url: got.url, ...(pr.after ? { cause: branch + ' got commits after #' + pr.after + ' merged' } : {}), plans });
+  return { post: { body, after: pr.after, plans } };
 }
 
 /**

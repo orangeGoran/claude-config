@@ -480,6 +480,24 @@ test('merge-back: opens the PR of the first repo, the next repo waits; the root 
   done(ctx);
 });
 
+test('merge-back: the gh reads and the PR POST run with the root lock free; the git checks run under it (D8)', async () => {
+  const held = [];
+  const lockNow = () => !!(t.locks.get('acme-api') || {}).push;
+  const t = backCtx({
+    git: (kind, project, args) => { if (project === 'acme-api') held.push(args[0] + ' ' + lockNow()); return backGit()(kind, project, args); },
+    gh: async (project, args) => {
+      held.push((args.includes('POST') ? 'POST ' : 'read ') + lockNow());
+      return args.includes('POST') ? { ok: true, out: '{"number":31,"url":"u"}' } : { ok: true, out: '[]' };
+    },
+  });
+  t.ctx.listOpenPrs = async () => { held.push('open PRs ' + lockNow()); return { ok: true, prs: [] }; };
+  writeLong(t.ctx, 'demo', 'ended');
+  assert.equal((await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' })).body.repos[0].result, 'opened');
+  for (const k of ['read', 'open PRs', 'POST']) assert.ok(held.includes(k + ' false') && !held.includes(k + ' true'), k);
+  for (const k of ['ls-remote', 'fetch', 'merge-tree']) assert.ok(held.includes(k + ' true') && !held.includes(k + ' false'), k);
+  done(t.ctx);
+});
+
 test('merge-back: an unreadable .claude/bootstrap.json counts as no role (rank 1), the walk goes on (D2)', async () => {
   const { ctx } = backCtx({ git: backGit() });
   // acme-api has a bad bootstrap.json, acme-web is the backend: acme-web (rank 0) comes first, acme-api (rank 1) waits
