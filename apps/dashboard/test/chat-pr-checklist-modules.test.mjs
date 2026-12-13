@@ -35,23 +35,22 @@ test('stream formats durations and ticket URLs', () => {
   assert.equal(stream.ticketUrl({ number: 7 }, ''), '');
 });
 
-test('composer menu filters and escapes commands and reads the current chat getter', () => {
+test('composer menu filters and escapes commands of the chat it gets', () => {
   const input = { value: '/pl', selectionStart: 3 };
   const menu = { hidden: true, querySelectorAll: () => [], querySelector: () => null };
-  let current = { key: 'a', p: { project: 'a' } };
-  composer.initChatComposer({ byId: (id) => id === 'cin' ? input : menu, esc,
-    get ch() { return current; }, chatMetaKey: (p) => p.project, prDiff: {},
+  const parts = { cin: input, cmenu: menu };
+  const chat = (key) => ({ key, p: { project: key }, menu: { items: [], at: 0, pick: 0 }, $: (n) => parts[n] });
+  composer.initChatComposer({ esc, chatMetaKey: (p) => p.project, prDiff: {},
     chatMetas: { a: { commands: [{ name: 'plan', description: '<b>unsafe</b>' }] }, b: { commands: [{ name: 'plugin' }] } } });
-  composer.chatMenu();
+  composer.chatMenu(chat('a'));
   assert.match(menu.innerHTML, /\/plan/);
   assert.match(menu.innerHTML, /&lt;b&gt;unsafe&lt;\/b&gt;/);
   assert.doesNotMatch(menu.innerHTML, /<b>unsafe<\/b>/);
-  current = { key: 'b', p: { project: 'b' } };
-  composer.chatMenu();
+  composer.chatMenu(chat('b'));
   assert.match(menu.innerHTML, /\/plugin/);
   assert.doesNotMatch(menu.innerHTML, /\/plan/);
   input.value = '/missing'; input.selectionStart = input.value.length;
-  composer.chatMenu();
+  composer.chatMenu(chat('b'));
   assert.equal(menu.hidden, true);
 });
 

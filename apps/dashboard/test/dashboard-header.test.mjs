@@ -106,7 +106,7 @@ test('the open-plan tabs start at the plan list\'s right edge and keep their x i
     assert.match(readFileSync(new URL('../features/' + file, import.meta.url), 'utf8'), /<div class="prtabs">' \+ filesBtn\(p\) \+ '<\/div>/, file + ': the Files button in the PR row');
   // the branch status line sits right above the chat box, under the waits
   const bind = pageBlock(readFileSync(path.join(dir, '../features/chat/panel.js'), 'utf8'), 'function chatBind(', '\n}\n');
-  assert.ok(bind.indexOf('id="cwaits"') < bind.indexOf('id="csyncl"') && bind.indexOf('id="csyncl"') < bind.indexOf('class="cbox"'), 'sync line above the box');
+  assert.ok(bind.indexOf('data-c="cwaits"') > 0 && bind.indexOf('data-c="cwaits"') < bind.indexOf('data-c="csyncl"') && bind.indexOf('data-c="csyncl"') < bind.indexOf('class="cbox"'), 'sync line above the box');
 });
 
 test('the header has the project picker after Code, the title is Shipyard, Code is an icon', async () => {

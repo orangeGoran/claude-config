@@ -6,15 +6,18 @@ export function initSelectedLines(operations) {
   ctx = operations;
   ({ prTabs, byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr } = operations);
   document.addEventListener('mouseup', (e) => {
+    // the selection goes to the chat that is on screen at the mouse up; a chat that left the page meanwhile gets nothing
+    const c = ctx.ch;
     // a conductor chat takes no selected lines (D10): no chip that the send then drops
-    if (!ctx.ch || chatNoPlan(ctx.ch.p) || !e.target.closest || !e.target.closest('#detail') || e.target.closest('.monaco-editor')) return;
+    if (!c || chatNoPlan(c.p) || !e.target.closest || !e.target.closest('#detail') || e.target.closest('.monaco-editor')) return;
     setTimeout(() => {
+      if (!c.live) return;
       const s = window.getSelection(), t = s ? String(s) : '';
-      if (!t.trim()) { if (ctx.chatSel && ctx.chatSel.from === 'dom') setChatSel(null); return; }
+      if (!t.trim()) { if (c.sel && c.sel.from === 'dom') setChatSel(null, c); return; }
       const n = s.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement);
       const inPlan = n && n.closest('#planmd'), inDiff = n && n.closest('.pdbody');
       setChatSel({ from: 'dom', side: inPlan ? 'plan' : inDiff ? 'new' : 'text',
-        file: inPlan ? ctx.ch.p.file : inDiff ? prFile[ctx.ch.key] || '' : '', text: t.slice(0, 20000) });
+        file: inPlan ? c.p.file : inDiff ? prFile[c.key] || '' : '', text: t.slice(0, 20000) }, c);
     });
   });
   byId('csplit').addEventListener('pointerdown', (e) => {
@@ -79,25 +82,33 @@ export function initSelectedLines(operations) {
 }
 
 // --- selected lines: from VS Code's diff view, the table diff or the plan text ---
-function setChatSel(s) { ctx.chatSel = s; paintSel(); }
-function paintSel() {
-  const S = byId('csel');
+/** Sets the selected lines `s` (null: none) of the chat `c` (default: the focused chat) and paints its chip. */
+function setChatSel(s, c = ctx.ch) {
+  if (!c) return;
+  c.sel = s;
+  paintSel(c);
+}
+/** Paints the chip of the selected lines of the chat `c` above its box; its × clears the lines of `c` only. */
+function paintSel(c) {
+  const S = c && c.$('csel');
   if (!S) return;
-  const s = ctx.chatSel;
+  const s = c.sel;
   if (!s) { S.innerHTML = ''; return; }
   const name = s.file ? s.file.slice(s.file.lastIndexOf('/') + 1) : 'selected text';
   const n = s.start ? s.end - s.start + 1 : s.text.split('\n').length;
   S.innerHTML = '<span class="cchip csel cview" data-seltext="' + escA(s.text) + '" title="Goes with the next message. Click to see all of it.">' + icon('copy') + '<b>' + esc(name) +
     (s.start ? ':' + s.start + (s.end > s.start ? '-' + s.end : '') : '') + '</b>' + (s.side === 'old' ? ' (before)' : '') +
     '<span class="dim">' + n + ' line' + (n === 1 ? '' : 's') + ' selected</span>' +
-    '<button id="cselx" aria-label="Do not send the selected lines" title="Do not send the selected lines">' + icon('x', 'solo') + '</button></span>';
-  byId('cselx').addEventListener('click', (e) => { e.stopPropagation(); setChatSel(null); });
+    '<button data-c="cselx" aria-label="Do not send the selected lines" title="Do not send the selected lines">' + icon('x', 'solo') + '</button></span>';
+  c.$('cselx').addEventListener('click', (e) => { e.stopPropagation(); setChatSel(null, c); });
 }
 function chatPickFromEditor(e, side, file, s) {
-  if (s.isEmpty()) { if (ctx.chatSel && ctx.chatSel.from === 'mono') setChatSel(null); return; }
+  const c = ctx.ch;
+  if (!c) return;
+  if (s.isEmpty()) { if (c.sel && c.sel.from === 'mono') setChatSel(null, c); return; }
   let end = s.endLineNumber;
   if (s.endColumn === 1 && end > s.startLineNumber) end--;
-  setChatSel({ from: 'mono', file, side, start: s.startLineNumber, end, text: e.getModel().getValueInRange(s) });
+  setChatSel({ from: 'mono', file, side, start: s.startLineNumber, end, text: e.getModel().getValueInRange(s) }, c);
 }
 // the side pane's width (logs, reports): the pane opens left of the chat, is dragged at its left edge and remembered
 /** Sets the width of the side pane to px (320 px to 90% of the window); 0 gives the default width. save: true remembers it in this browser.

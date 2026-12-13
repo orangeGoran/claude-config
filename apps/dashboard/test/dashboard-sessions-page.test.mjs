@@ -43,7 +43,7 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   assert.match(page, /function appStatus\(\) \{/);
   // the Mac app's ⌘L uses the one focusChat() of the page (a second declaration would replace it); ⇧⌘B works as the Board button
   assert.equal((page.match(/function focusChat\(/g) || []).length, 1, 'one focusChat()');
-  assert.match(page, /function focusChat\(\) \{\s*syncChat\(find\(selected\)\);\s*if \(byId\('cin'\)\) byId\('cin'\)\.focus\(\);\s*\}/);
+  assert.match(page, /function focusChat\(\) \{\s*syncChat\(find\(selected\)\);\s*ch\?\.\$\('cin'\)\?\.focus\(\);\s*\}/);
   assert.match(page, /function toggleBoard\(\) \{ byId\('boardBtn'\)\.click\(\); \}/);
   const settings = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8');
   // ⌘, (and the ⚙ button) on an open settings form with unsaved edits keeps the form; the dirty check is the one "＋ Add project" uses
