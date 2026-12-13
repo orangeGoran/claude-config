@@ -13,9 +13,13 @@ export function initChatPanel(operations) {
   // the divider can move while the chat keeps its width (a window resize, the plan list shown or hidden), so --paner follows the middle column too
   const mainCol = document.querySelector('.maincol');
   if (mainCol) hdObs.observe(mainCol);
-  setInterval(paintIdle, 30000);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && ctx.ch) chatLoad('new'); });
+  setInterval(() => boundChats().forEach(paintIdle), 30000);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') boundChats().forEach((c) => chatLoad(c, 'new')); });
 }
+// the chats that are on the page now: chatBind() adds a chat, chatUnbind() removes it
+const bound = new Set();
+/** Gives the bound chats (the chats on the page now), oldest first. */
+const boundChats = () => [...bound];
 /** Gives the distance in px from the right edge of the window (viewW wide) to the left edge of the chat divider csplit, or 0 when the chat is hidden. The side pane ends there. */
 const paneRight = (csplit, viewW) => (csplit.hidden || !csplit.offsetWidth ? 0 : Math.max(0, Math.round(viewW - csplit.getBoundingClientRect().left)));
 const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
@@ -30,9 +34,10 @@ const chatWho = (p) => (p.lead ? { lead: p.lead, slug: p.slug } : p.group ? { gr
 const chatQs = (p) => Object.entries(chatWho(p)).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
 /** Gives the key of a chat's commands and models in chatMetas: `lead:<project>`, `group:<group>` for a conductor, else the project. */
 const chatMetaKey = (p) => (p.lead ? 'lead:' + p.lead : p.group ? 'group:' + p.group : p.project);
-function chatHistPush(key, text) {
-  ctx.chatHistAt = -1;
-  const list = ctx.chatHist[key] || [];
+/** Saves `text` as the newest sent message of the chat `c` (ArrowUp steps back to it) and ends the history step of `c`. */
+function chatHistPush(c, text) {
+  c.hist.at = -1;
+  const key = c.key, list = ctx.chatHist[key] || [];
   if (list[list.length - 1] === text) return;
   delete ctx.chatHist[key]; ctx.chatHist[key] = [...list, text].slice(-100);   // newest chat last, so the cap drops the oldest chats
   const keys = Object.keys(ctx.chatHist);
@@ -43,7 +48,7 @@ function chatHistPush(key, text) {
 /** Shows the open plan's chat (it is always open when the plan has a session) and puts the cursor in its box. */
 function focusChat() {
   syncChat(find(ctx.selected));
-  if (byId('cin')) byId('cin').focus();
+  ctx.ch?.$('cin')?.focus();
 }
 function setChatWidth(px, save) {
   const C = byId('chat');
@@ -55,72 +60,95 @@ function setChatWidth(px, save) {
 function syncChat(p) {
   const show = hasChat(p);
   byId('chat').hidden = byId('csplit').hidden = !show;
-  if (!show) { if (ctx.ch) { ctx.ch.es.close(); ctx.ch = null; } holdChatLock(); return; }
+  if (!show) { if (ctx.ch) chatUnbind(ctx.ch); ctx.ch = null; return; }
   if (ctx.ch && ctx.ch.key === p.key) { ctx.ch.p = p; return; }
-  chatBind(p);
-  holdChatLock();
+  if (ctx.ch) chatUnbind(ctx.ch);
+  ctx.ch = chatBind(p);
 }
 // a lock tells the other tabs that this tab has the chat open, so they leave its alerts to this tab.
-// The browser drops the lock when the tab closes.
-function holdChatLock() {
-  const key = ctx.ch ? ctx.ch.key : null;
-  if ((ctx.chatLock ? ctx.chatLock.key : null) === key) return;
-  if (ctx.chatLock) ctx.chatLock.release();
-  ctx.chatLock = null;
-  if (!key || !navigator.locks) return;
+// The browser drops the lock when the tab closes; chatUnbind() drops it when the chat leaves the page.
+function holdChatLock(c) {
+  if (!navigator.locks) return;
   let release;
   const held = new Promise((r) => { release = r; });
-  ctx.chatLock = { key, release };
-  navigator.locks.request('dash-chat:' + key, { mode: 'shared' }, () => held).catch(() => {});
+  c.lock = { key: c.key, release };
+  navigator.locks.request('dash-chat:' + c.key, { mode: 'shared' }, () => held).catch(() => {});
 }
-function chatBind(p) {
-  if (ctx.ch) ctx.ch.es.close();
-  const c = ctx.ch = { p, key: p.key, items: {}, first: 0, total: 0, session: null, st: {}, open: new Set(), shut: new Set(), sent: [] };
+/** Takes the chat `c` off the page: its answers are dropped from now on (`c.live` is false), its event stream closes and its lock goes. */
+function chatUnbind(c) {
+  if (!c || !c.live) return;
+  c.live = false;
+  bound.delete(c);
+  if (c.es) c.es.close();
+  if (c.lock) { c.lock.release(); c.lock = null; }
+}
+/** Connects the chat `c` again in the same place: a new chat object, event stream and history load. The draft, the pictures
+ *  and the selected lines stay. The focused chat (`ctx.ch`) follows the new object. */
+function chatRebind(c) {
+  if (!c.live) return;
+  const focused = ctx.ch === c, sel = c.sel;
+  chatUnbind(c);
+  const n = chatBind(find(c.key) || c.p, c.root);
+  n.sel = sel;
+  paintSel(n);
+  if (focused) ctx.ch = n;
+  return n;
+}
+/**
+ * Draws the chat `p` into `root` (default: the page's #chat) and gives its chat object. Each part of the chat is found inside
+ * `root` with `c.$('<name>')` (a `data-c` attribute), never by an id, so two chats can be on the page. The object holds what
+ * belongs to this chat only: its history step, its / and @ menu, its selected lines and its lock.
+ */
+function chatBind(p, root = byId('chat')) {
+  const c = { p, key: p.key, root, $: (n) => root.querySelector('[data-c="' + n + '"]'), live: true,
+    items: {}, first: 0, total: 0, session: null, st: {}, open: new Set(), shut: new Set(), sent: [],
+    hist: { at: -1, list: [], draft: '' }, menu: { items: [], at: 0, pick: 0 }, sel: null, lock: null };
+  bound.add(c);
+  holdChatLock(c);
   // the chat is read now: the plan list and the 💬 Chats rows drop its "answered" mark at once, not at the next state tick
   if (chatAnswered.has(p.key)) { markAnswered(p.key, false); renderList(); ctx.renderChatSide(); }
-  const C = byId('chat');
+  const C = root;
   if (ctx.chatW) C.style.width = ctx.chatW + 'px';
   C.innerHTML =
     // a conductor or lead chat gets the chat tabs of its group above its head (paintCkChats() fills them)
-    (p.group || p.lead ? '<div class="ckchats" id="ckchats" role="group" aria-label="Chats of this group" hidden></div>' : '') +
+    (p.group || p.lead ? '<div class="ckchats" data-c="ckchats" role="group" aria-label="Chats of this group" hidden></div>' : '') +
     // the conductor chat gets the conductor bar under the tabs: state, switch, started plans and settings (paintCkChats() fills it)
-    (p.group ? '<div class="ckcond" id="ckcond" hidden></div>' : '') +
+    (p.group ? '<div class="ckcond" data-c="ckcond" hidden></div>' : '') +
     '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat ' + p.slug + ' of ' + p.lead) + '">' + esc(p.lead + ' ' + p.slug) + '</span>'
       : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">' + icon('checklist') + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
-      '<span class="dim cwho" id="cwho"></span><span class="cbase" id="cbase" hidden></span><span style="flex:1"></span>' +
-      '<button id="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
+      '<span class="dim cwho" data-c="cwho"></span><span class="cbase" data-c="cbase" hidden></span><span style="flex:1"></span>' +
+      '<button data-c="crefresh" class="cicon" aria-label="Refresh chat" title="Refresh: connect to the chat again and load its messages again. The rest of the page stays.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg></button>' +
-      '<button id="cfork" class="cicon" aria-label="Fork" title="Fork: the next message goes on in a copy of this session. The session so far stays as it is.">' +
+      '<button data-c="cfork" class="cicon" aria-label="Fork" title="Fork: the next message goes on in a copy of this session. The session so far stays as it is.">' +
       '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
       '<circle cx="6" cy="5" r="2.2"/><circle cx="18" cy="5" r="2.2"/><circle cx="12" cy="19" r="2.2"/><path d="M6 7.2v1.8a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7.2M12 12v4.8"/></svg></button></div>' +
-    '<div class="ctabs" id="ctabs" role="group" aria-label="Sessions of this chat" hidden></div>' +
-    '<div class="clog" id="clog" aria-live="polite"><div class="dim cmore" id="cmore"></div><div id="citems"></div>' +
-      '<div id="clive"></div></div>' +
-    '<div id="cwaits"></div>' +
+    '<div class="ctabs" data-c="ctabs" role="group" aria-label="Sessions of this chat" hidden></div>' +
+    '<div class="clog" data-c="clog" aria-live="polite"><div class="dim cmore" data-c="cmore"></div><div data-c="citems"></div>' +
+      '<div data-c="clive"></div></div>' +
+    '<div data-c="cwaits"></div>' +
     // the branch status sits right above the box, so its /merge-parent button is next to where you type
-    '<div class="csyncl" id="csyncl" role="status" hidden><span class="ic" id="csyncic" aria-hidden="true"></span><span class="tx" id="csynctx"></span>' +
-      '<button id="csync" hidden>/merge-parent</button></div>' +
-    '<div class="cbox"><div id="cmenu" class="cmenu" role="listbox" hidden></div><div id="csel"></div><div id="cimgs" class="cimgs"></div>' +
+    '<div class="csyncl" data-c="csyncl" role="status" hidden><span class="ic" data-c="csyncic" aria-hidden="true"></span><span class="tx" data-c="csynctx"></span>' +
+      '<button data-c="csync" hidden>/merge-parent</button></div>' +
+    '<div class="cbox"><div data-c="cmenu" class="cmenu" role="listbox" hidden></div><div data-c="csel"></div><div data-c="cimgs" class="cimgs"></div>' +
       // one rounded box: the text, then the menus, the context and the send button inside it, as in the VS Code extension
-      '<div class="cinw"><textarea id="cin" rows="2" aria-label="Message for the agent" placeholder="' + CHAT_HINT + '"></textarea>' +
-      '<div class="crow"><select id="cmode" aria-label="Permission mode" title="What the agent may do without asking (Shift+Tab switches)">' +
+      '<div class="cinw"><textarea data-c="cin" rows="2" aria-label="Message for the agent" placeholder="' + CHAT_HINT + '"></textarea>' +
+      '<div class="crow"><select data-c="cmode" aria-label="Permission mode" title="What the agent may do without asking (Shift+Tab switches)">' +
         CHAT_MODES.map(([v, l]) => '<option value="' + v + '"' + (v === ctx.chatMode ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
-        '<select id="cmodel" aria-label="Model"><option value="">Model: default</option></select>' +
-        '<span class="cctx" id="cctx" hidden></span><span class="cidle" id="cidle" hidden></span><span class="crowgap"></span>' +
-        '<button id="cgo" class="csend" aria-label="Send" title="Send (Enter)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div></div></div>';
-  const inp = byId('cin');
+        '<select data-c="cmodel" aria-label="Model"><option value="">Model: default</option></select>' +
+        '<span class="cctx" data-c="cctx" hidden></span><span class="cidle" data-c="cidle" hidden></span><span class="crowgap"></span>' +
+        '<button data-c="cgo" class="csend" aria-label="Send" title="Send (Enter)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button></div></div></div>';
+  const inp = c.$('cin');
   inp.value = chatDraft[p.key] || '';
-  ctx.chatHistAt = -1;
-  inp.addEventListener('input', () => { chatDraft[c.key] = inp.value; ctx.chatHistAt = -1; chatMenu(); });
-  inp.addEventListener('click', chatMenu);
-  inp.addEventListener('keydown', chatKey);
+  inp.addEventListener('input', () => { chatDraft[c.key] = inp.value; c.hist.at = -1; chatMenu(c); });
+  inp.addEventListener('click', () => chatMenu(c));
+  inp.addEventListener('keydown', (e) => chatKey(c, e));
   // a pasted or dropped picture goes with the next message, as in the VS Code extension
   inp.addEventListener('paste', (e) => {
     const d = e.clipboardData, fs = [...(d ? d.files : [])].filter((f) => f.type.startsWith('image/'));
     if (!fs.length) return;
     if (!d.types.includes('text/plain')) e.preventDefault();
-    chatAddImgs(fs);
+    chatAddImgs(c, fs);
   });
   const box = inp.closest('.cbox');
   box.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
@@ -128,28 +156,28 @@ function chatBind(p) {
     const fs = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/'));
     if (!fs.length) return;
     e.preventDefault();
-    chatAddImgs(fs);
+    chatAddImgs(c, fs);
   });
-  paintImgs();
-  inp.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== inp) byId('cmenu').hidden = true; }, 150));
+  paintImgs(c);
+  inp.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== inp) c.$('cmenu').hidden = true; }, 150));
   // one button: Send, Queue while the agent works, and Stop while it works and the box is empty
-  byId('cgo').addEventListener('click', () => {
-    if (sendIsStop()) post('/api/chat/stop', { ...chatWho(c.p) });
-    else chatSendMsg();
+  c.$('cgo').addEventListener('click', () => {
+    if (sendIsStop(c)) post('/api/chat/stop', { ...chatWho(c.p) });
+    else chatSendMsg(c);
   });
-  inp.addEventListener('input', paintSend);
-  byId('csync').addEventListener('click', (e) => {
+  inp.addEventListener('input', () => paintSend(c));
+  c.$('csync').addEventListener('click', (e) => {
     const d = prData[c.key];
     if (!d || !d.baseRefName) return;
     e.target.disabled = true;
-    chatSendMsg('/merge-parent ' + d.baseRefName);
+    chatSendMsg(c, '/merge-parent ' + d.baseRefName);
   });
-  paintSync();
-  paintSend();
-  byId('cfork').addEventListener('click', () => post('/api/chat/fork', { ...chatWho(c.p) }));
+  paintSync(c);
+  paintSend(c);
+  c.$('cfork').addEventListener('click', () => post('/api/chat/fork', { ...chatWho(c.p) }));
   // a new event stream and a fresh history load, for when the view stops updating; the draft and pictures stay
-  byId('crefresh').addEventListener('click', () => { if (ctx.ch === c) chatBind(find(c.key) || c.p); });
-  byId('ctabs').addEventListener('click', (e) => {
+  c.$('crefresh').addEventListener('click', () => chatRebind(c));
+  c.$('ctabs').addEventListener('click', (e) => {
     // × on a copy tab closes it; its claude stops, so a working copy asks first
     const x = e.target.closest('.ctabx');
     if (x) {
@@ -160,9 +188,9 @@ function chatBind(p) {
     const b = e.target.closest('.ctab');
     if (b && !b.disabled) post('/api/chat/switch', { ...chatWho(c.p), id: b.dataset.id });
   });
-  byId('cmode').addEventListener('change', (e) => chatSetMode(e.target.value, ctx.chatModel));
-  byId('cmodel').addEventListener('change', (e) => chatSetMode(ctx.chatMode, e.target.value));
-  const L = byId('clog');
+  c.$('cmode').addEventListener('change', (e) => chatSetMode(c, e.target.value, ctx.chatModel));
+  c.$('cmodel').addEventListener('change', (e) => chatSetMode(c, ctx.chatMode, e.target.value));
+  const L = c.$('clog');
   L.addEventListener('click', async (e) => {
     const j = e.target.closest && e.target.closest('.cjump');
     if (j && j.dataset.bg) {
@@ -203,7 +231,7 @@ function chatBind(p) {
     b.textContent = ok ? 'Copied' : 'Copy failed';
     setTimeout(() => { b.textContent = 'Copy'; }, 1400);
   });
-  L.addEventListener('scroll', () => { if (L.scrollTop < 150) chatLoad('old'); }, { passive: true });
+  L.addEventListener('scroll', () => { if (L.scrollTop < 150) chatLoad(c, 'old'); }, { passive: true });
   jumpToBottom(L);
   pinLastAsk(L);
   keepReadingPlace(L);
@@ -214,41 +242,44 @@ function chatBind(p) {
     // a preview step is open at first: a close is kept in c.shut, so a repaint does not open it again
     if (e.target.open) { c.open.add(+i); c.shut.delete(+i); } else { c.open.delete(+i); c.shut.add(+i); }
   }, true);
-  paintSel();
-  chatLoad('init');
-  chatMetaLoad(p);
+  paintSel(c);
+  chatLoad(c, 'init');
+  chatMetaLoad(c);
   c.es = new EventSource('/api/chat/events?' + chatQs(p));
   // after a reconnect (sleep, dashboard restart) the events of the gap are lost: load the end of the log again
-  c.es.addEventListener('open', () => { if (c.opened && ctx.ch === c) chatLoad('new'); c.opened = true; });
-  c.es.addEventListener('state', (e) => { if (ctx.ch === c) { chatState(JSON.parse(e.data)); localSoon(); } });
-  c.es.addEventListener('history', () => { if (ctx.ch === c) { chatLoad('new'); localSoon(); } });
+  c.es.addEventListener('open', () => { if (c.opened && c.live) chatLoad(c, 'new'); c.opened = true; });
+  c.es.addEventListener('state', (e) => { if (c.live) { chatState(c, JSON.parse(e.data)); localSoon(); } });
+  c.es.addEventListener('history', () => { if (c.live) { chatLoad(c, 'new'); localSoon(); } });
   c.es.addEventListener('delta', (e) => {
-    if (ctx.ch !== c) return;
+    if (!c.live) return;
     const d = JSON.parse(e.data);
     c.st.partial = d.reset ? '' : (c.st.partial || '') + d.text;
     if (d.landing) c.st.landing = d.landing;
-    paintLive();
+    paintLive(c);
   });
+  return c;
 }
-async function chatMetaLoad(p) {
+/** Loads the commands and models of the chat `c` once per project, then fills its model picker while `c` is on the page. */
+async function chatMetaLoad(c) {
+  const p = c.p;
   let m = chatMetas[chatMetaKey(p)];
   if (!m) {
     m = await fetch('/api/chat/meta?' + chatQs(p))
       .then((r) => r.json()).catch(() => null);
     if (m && m.ok) chatMetas[chatMetaKey(p)] = m;
   }
-  const S = byId('cmodel');
-  if (!m || !S || !ctx.ch || chatMetaKey(ctx.ch.p) !== chatMetaKey(p)) return;
+  const S = c.$('cmodel');
+  if (!m || !S || !c.live) return;
   S.innerHTML = (m.models.length ? m.models : [{ value: '', name: 'Model: default' }]).map((x) =>
     '<option value="' + escA(x.value === 'default' ? '' : x.value) + '" title="' + escA(x.description || '') + '">' + esc(x.name) + '</option>').join('');
   S.value = ctx.chatModel;
   if (S.value !== ctx.chatModel) S.value = '';
-  paintContext();
+  paintContext(c);
 }
 // the context meter beside the pickers. The window size comes from the session, or before its
 // first answer from the probe of that folder; without either it shows only the count.
-function paintContext() {
-  const c = ctx.ch, E = byId('cctx');
+function paintContext(c) {
+  const E = c && c.$('cctx');
   if (!c || !E) return;
   const x = c.st.context, max = (x && x.max) || (chatMetas[chatMetaKey(c.p)] || {}).contextMax || 0;
   E.hidden = !x;
@@ -264,8 +295,8 @@ function paintContext() {
 // the time since the session's last activity; past an hour the prompt cache has likely expired,
 // so the next message reads the whole context again at full price
 const CACHE_TTL_MS = 60 * 60 * 1000;
-function paintIdle() {
-  const c = ctx.ch, E = byId('cidle');
+function paintIdle(c) {
+  const E = c && c.$('cidle');
   if (!c || !E) return;
   const from = c.st.idleFrom;
   E.hidden = !from || !!c.st.busy;
@@ -309,13 +340,15 @@ function syncView(u, d, base) {
       'Click /merge-parent: the agent merges ' + base + ' in, fixes the conflicts, runs the checks and pushes.',
     button: true };
 }
-function paintSync() {
-  const L = byId('csyncl'), B = byId('csync'), K = byId('cbase');
-  if (!L || !B || !ctx.ch) return;
-  const p = find(ctx.ch.key), pr = p && p.pr, d = prData[ctx.ch.key];
+/** Paints the branch status line of the chat `c`; with no `c`, of every bound chat (the callers outside the chat do not know which chats are on the page). */
+function paintSync(c) {
+  if (!c) return boundChats().forEach(paintSync);
+  const L = c.$('csyncl'), B = c.$('csync'), K = c.$('cbase');
+  if (!L || !B || !c.live) return;
+  const p = find(c.key), pr = p && p.pr, d = prData[c.key];
   // the PR of the chat changed (a push, an update) or was never loaded: load it once, loadPr paints again
-  if (pr && pr.number && pr.state === 'OPEN' && (!d || d.from !== JSON.stringify(pr)) && !syncLoading.has(ctx.ch.key)) {
-    const key = ctx.ch.key;
+  if (pr && pr.number && pr.state === 'OPEN' && (!d || d.from !== JSON.stringify(pr)) && !syncLoading.has(c.key)) {
+    const key = c.key;
     syncLoading.add(key);
     loadPr(p).catch(() => {}).finally(() => syncLoading.delete(key));
   }
@@ -328,25 +361,25 @@ function paintSync() {
   K.title = 'Up to date with ' + base + ': no commits behind and no conflicts.';
   if (!v) return;
   L.className = 'csyncl ' + v.cls;
-  byId('csyncic').innerHTML = icon(v.ic, 'solo');
-  byId('csynctx').textContent = v.text;
+  c.$('csyncic').innerHTML = icon(v.ic, 'solo');
+  c.$('csynctx').textContent = v.text;
   L.title = v.title;
   B.hidden = !v.button;
   B.disabled = false;
   B.title = 'Sends /merge-parent ' + base + ' to this chat: the agent merges it in, fixes the conflicts, runs the checks and pushes.';
 }
 /** True when the one button of the box stops the agent: it works and the box has no text and no image. */
-function sendIsStop() {
-  const inp = byId('cin');
-  return !!(ctx.ch && ctx.ch.st.busy && inp && !inp.value.trim() && !(chatImgs[ctx.ch.key] || []).length);
+function sendIsStop(c) {
+  const inp = c && c.$('cin');
+  return !!(c && c.st.busy && inp && !inp.value.trim() && !(chatImgs[c.key] || []).length);
 }
 // the button inside the box: ↑ Send, ↑ Queue while the agent works, ■ Stop while it works and the box is empty
-function paintSend() {
-  const B = byId('cgo');
-  if (!B || !ctx.ch) return;
-  const stop = sendIsStop(), inp = byId('cin');
-  const empty = !inp.value.trim() && !(chatImgs[ctx.ch.key] || []).length;
-  const label = stop ? 'Stop' : ctx.ch.st.busy ? 'Queue' : 'Send';
+function paintSend(c) {
+  const B = c && c.$('cgo');
+  if (!B) return;
+  const stop = sendIsStop(c), inp = c.$('cin');
+  const empty = !inp.value.trim() && !(chatImgs[c.key] || []).length;
+  const label = stop ? 'Stop' : c.st.busy ? 'Queue' : 'Send';
   if (B.dataset.mode !== label) {
     B.dataset.mode = label;
     B.innerHTML = stop ? '<svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2" fill="currentColor"/></svg>'
@@ -354,17 +387,19 @@ function paintSend() {
   }
   B.className = 'csend' + (stop ? ' stop' : '');
   B.setAttribute('aria-label', label);
-  B.title = stop ? 'Stop the agent' : ctx.ch.st.busy ? 'Queue: the agent reads it when it finishes this step (Enter)' : 'Send (Enter)';
+  B.title = stop ? 'Stop the agent' : c.st.busy ? 'Queue: the agent reads it when it finishes this step (Enter)' : 'Send (Enter)';
   B.disabled = !stop && empty;
-  const hint = ctx.ch.st.busy ? 'Queue another message. The agent reads it after this step.' : CHAT_HINT;
+  const hint = c.st.busy ? 'Queue another message. The agent reads it after this step.' : CHAT_HINT;
   if (inp.placeholder !== hint) inp.placeholder = hint;
 }
-function chatSetMode(mode, model) {
+/** Sets the permission mode and the model for the chat `c`, and keeps them as the default of the next chat. */
+function chatSetMode(c, mode, model) {
   ctx.chatMode = mode; ctx.chatModel = model;
   try { localStorage.setItem('dash-chat-mode', mode); localStorage.setItem('dash-chat-model', model); } catch {}
-  byId('cmode').value = mode;
-  if (ctx.ch) post('/api/chat/mode', { ...chatWho(ctx.ch.p), mode, model: model || 'default' });
+  if (!c) return;
+  c.$('cmode').value = mode;
+  post('/api/chat/mode', { ...chatWho(c.p), mode, model: model || 'default' });
 }
 // 'init': the last page; 'old': the page before the first item shown; 'new': what changed at the end
 
-export { paneRight, hasChat, chatNoPlan, isEventMsg, chatWho, chatQs, chatMetaKey, chatHistPush, focusChat, setChatWidth, syncChat, paintContext, paintIdle, paintSync, paintSend, chatSetMode };
+export { paneRight, hasChat, chatNoPlan, isEventMsg, chatWho, chatQs, chatMetaKey, chatHistPush, focusChat, setChatWidth, syncChat, chatBind, chatUnbind, chatRebind, boundChats, paintContext, paintIdle, paintSync, paintSend, sendIsStop, chatSetMode };

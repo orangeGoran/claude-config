@@ -1,23 +1,23 @@
 import { icon } from '../../page/js/icons.js';
 let ctx;
-let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, setChatSel;
+let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel;
 export function initChatStream(operations) {
   ctx = operations;
-  ({ chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, setChatSel } = operations);
+  ({ chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel } = operations);
   setInterval(() => document.querySelectorAll('#runstrip .rtime[data-since]').forEach((el) => {
     const txt = runningFor(el.dataset.since);
     if (txt && el.textContent !== txt) el.textContent = txt;
   }), 20000);
 }
-async function chatLoad(how) {
-  const c = ctx.ch;
-  if (!c || (how === 'old' && (c.loadingOld || c.first <= 0))) return;
+/** Loads messages of the chat `c`: 'init' the last page, 'old' the page before the first one shown, 'new' what changed at the end. */
+async function chatLoad(c, how) {
+  if (!c || !c.live || (how === 'old' && (c.loadingOld || c.first <= 0))) return;
   // one reload of the end at a time: an older answer landing last would undo a newer one
   if (how !== 'old') {
     if (c.loading) { c.again = c.again === 'init' || how === 'init' ? 'init' : 'new'; return; }
     c.loading = true;
     try { await chatLoadEnd(c, how); } finally { c.loading = false; }
-    if (ctx.ch === c && c.again) { const next = c.again; c.again = null; chatLoad(next); }
+    if (c.live && c.again) { const next = c.again; c.again = null; chatLoad(c, next); }
     return;
   }
   return chatLoadEnd(c, how);
@@ -41,11 +41,11 @@ async function chatLoadEnd(c, how) {
   const r = await fetch('/api/chat/history?' + chatQs(c.p) + q)
     .then((x) => x.json()).catch(() => null);
   if (how === 'old') c.loadingOld = false;
-  if (ctx.ch !== c || !r) return;
-  if (how !== 'init' && r.session !== c.session) { if (how === 'old') chatLoad('init'); else c.again = 'init'; return; }
+  if (!c.live || !r) return;
+  if (how !== 'init' && r.session !== c.session) { if (how === 'old') chatLoad(c, 'init'); else c.again = 'init'; return; }
   if (how === 'old' && (c.first !== was.first || c.session !== was.session)) return;   // the list was redrawn meanwhile
   c.landed = Math.max(c.landed || 0, r.landed || 0);
-  const L = byId('clog'), box = byId('citems');
+  const L = c.$('clog'), box = c.$('citems');
   const atEnd = L.scrollHeight - L.scrollTop - L.clientHeight < 80;
   const html = (list) => list.map((it) => { c.items[it.i] = it; return chatItemHtml(it, c); }).join('');
   if (how === 'init') {
@@ -73,12 +73,12 @@ async function chatLoadEnd(c, how) {
     w.append(pre);
     w.insertAdjacentHTML('beforeend', '<button class="ccopy" data-copycode="1" title="Copy this block">Copy</button>');
   });
-  byId('cmore').textContent = c.first > 0 ? 'Scroll up for earlier messages' : '';
+  c.$('cmore').textContent = c.first > 0 ? 'Scroll up for earlier messages' : '';
   if (!c.total) box.innerHTML = '<div class="dim askempty">No messages in this session yet.</div>';
   // a sent message leaves the live area once the session log has it; when the agent is idle, it has read them all
   const said = Object.values(c.items).filter((it) => it.k === 'you');
   c.sent = c.sent.filter((s) => !(s.ok && !c.st.busy) && !said.some((it) => sentLanded(s, it)));
-  paintLive();
+  paintLive(c);
 }
 // True when the log message `it` is the sent message `s`. The spaces are compared loosely: the log
 // writes "/cmd\n\nargs" as "/cmd args", so an exact compare kept the bubble at the bottom for good.
@@ -286,15 +286,16 @@ function chatItemBody(it, c) {
   return it.body ? '<details class="cnote tl' + err + '" data-i="' + it.i + '"' + open + '><summary' + atTitle(it) + '>' + tdot(err.trim()) + esc(it.text) + '</summary><pre>' + esc(it.body) + '</pre></details>'
     : '<div class="cnote tl' + err + '" data-i="' + it.i + '"' + atTitle(it) + '>' + tdot(err.trim()) + esc(it.text) + '</div>';
 }
-function chatState(st) {
-  const c = ctx.ch, was = c.st;
+/** Takes a state event of the chat `c` (session, tabs, waits, busy) and paints the parts it changes. */
+function chatState(c, st) {
+  const was = c.st;
   c.st = st;
   const short = (id) => String(id || '').slice(0, 8);
   // the first 8 characters of the session id tell the chats apart; the full id is in the tooltip
-  byId('cwho').innerHTML = (st.live ? icon('dot') : '') + esc((st.session ? short(st.session) : '') +
+  c.$('cwho').innerHTML = (st.live ? icon('dot') : '') + esc((st.session ? short(st.session) : '') +
     (st.startedAt ? ' · started ' + chatTime(st.startedAt) : '') +
     (st.fork ? ' · next message: a copy' : st.current && st.current.copy ? ' · copy of ' + short(st.current.base) : ''));
-  byId('cwho').title = 'Session ' + (st.session || 'not started yet') + '. ' +
+  c.$('cwho').title = 'Session ' + (st.session || 'not started yet') + '. ' +
     (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
     (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');
   // a plan chat's tabs stay open while its agent works: the working claude goes on in its own tab.
@@ -304,7 +305,7 @@ function chatState(st) {
     chatNoPlan(c.p) ? 'session' : 'run');
   // paint the tabs only when they change: a new row on each state event drops the focus and the open tooltip.
   // During a turn only the open tab's tooltip changes (its last change time): then only the titles change.
-  const T = byId('ctabs');
+  const T = c.$('ctabs');
   if (T.dataset.html !== tabsHtml) {
     if (tabsTitlesOnly(T.dataset.html, tabsHtml)) {
       const fresh = document.createElement('div');
@@ -314,21 +315,22 @@ function chatState(st) {
     T.dataset.html = tabsHtml;
   }
   T.hidden = !tabsHtml;
-  byId('cfork').disabled = !!st.fork;
-  paintSend();
-  if (st.mode && st.mode !== ctx.chatMode) { ctx.chatMode = st.mode; byId('cmode').value = st.mode; }
-  if (st.session !== c.session && c.session != null) chatLoad('init');
-  else if (was.busy && !st.busy) chatLoad('new');
-  paintLive();
-  paintContext();
-  paintIdle();
-  paintWaits(st.waits || []);
+  c.$('cfork').disabled = !!st.fork;
+  paintSend(c);
+  if (st.mode && st.mode !== ctx.chatMode) { ctx.chatMode = st.mode; c.$('cmode').value = st.mode; }
+  if (st.session !== c.session && c.session != null) chatLoad(c, 'init');
+  else if (was.busy && !st.busy) chatLoad(c, 'new');
+  paintLive(c);
+  paintContext(c);
+  paintIdle(c);
+  paintWaits(c, st.waits || []);
   if (c.p) { const p = find(c.key); if (p) p.chatWaits = (st.waits || []).length; }
 }
-function paintLive() {
-  const c = ctx.ch, st = c.st, V = byId('clive');
+/** Paints the live end of the chat `c`: the sent messages, the answer being written and the working or error line. */
+function paintLive(c) {
+  const st = c.st, V = c.$('clive');
   if (!V) return;
-  const L = byId('clog'), atEnd = L.scrollHeight - L.scrollTop - L.clientHeight < 80;
+  const L = c.$('clog'), atEnd = L.scrollHeight - L.scrollTop - L.clientHeight < 80;
   const sentHtml = (list) => list.map((s) => chatItemHtml({ k: 'you', i: '', text: s.text, sel: s.sel, selText: s.selText, urls: s.urls }, c)
     .replace('>', '><div class="ctime">' + (!s.ok ? 'sending…' : s.queued ? 'queued: the agent reads it after this step' : 'sent') + '</div>')).join('');
   // the answer being written comes after a message sent to an idle agent, and before one that waits in the queue
@@ -348,8 +350,9 @@ function paintLive() {
   } finally { mdState.issues = keep; }
   if (atEnd) L.scrollTop = L.scrollHeight;
 }
-function paintWaits(waits) {
-  const W = byId('cwaits'), c = ctx.ch;
+/** Paints the permission cards and the questions of the agent of the chat `c`. */
+function paintWaits(c, waits) {
+  const W = c.$('cwaits');
   const sig = waits.map((w) => w.id).join();
   if (W.dataset.sig === sig) return;
   W.dataset.sig = sig;
@@ -379,13 +382,13 @@ function paintWaits(waits) {
   });
   W.querySelectorAll('[data-w]').forEach((card) => { if (card.querySelector('.cask')) askReady(card); });
   W.querySelectorAll('[data-a]').forEach((b) => b.addEventListener('click', () => {
-    const id = b.closest('[data-w]').dataset.w, a = +b.dataset.a, inp = byId('cin');
+    const id = b.closest('[data-w]').dataset.w, a = +b.dataset.a, inp = c.$('cin');
     if (a === 4) {
       const card = b.closest('[data-w]');
       if (stopIfNotReady(b, card.querySelector('.whyoff'), askOpen(card))) return;
       W.querySelectorAll('button').forEach((x) => (x.disabled = true));
       post('/api/chat/answer', { ...chatWho(c.p), id, allow: true, answers: askAnswers(b.closest('[data-w]')) })
-        .then((r) => { if (!r.ok) { W.dataset.sig = ''; paintWaits(waits); } });
+        .then((r) => { if (!r.ok && c.live) { W.dataset.sig = ''; paintWaits(c, waits); } });
       return;
     }
     const message = a === 0 && inp.value.trim() ? inp.value.trim() : undefined;
@@ -393,7 +396,7 @@ function paintWaits(waits) {
     W.querySelectorAll('button').forEach((x) => (x.disabled = true));
     post('/api/chat/answer', { ...chatWho(c.p), id, allow: a > 0, always: a === 2, edits: a === 3, message });
   }));
-  if (waits.length) byId('clog').scrollTop = byId('clog').scrollHeight;
+  if (waits.length) c.$('clog').scrollTop = c.$('clog').scrollHeight;
 }
 // AskUserQuestion: each question with its options as buttons (one or several, as the agent
 // allows) and a box for an answer of your own. Send answers is ready when every question has one.
@@ -430,39 +433,42 @@ function askReady(card) {
   clearHint(b, card.querySelector('.whyoff'));
 }
 // a command from a button goes as it is: the draft and the selected lines stay for the next message
-async function chatSendMsg(command) {
-  const c = ctx.ch, inp = byId('cin'), text = command || inp.value.trim();
-  const imgs = command || !c ? [] : chatImgs[c.key] || [];
-  if (!c || (!text && !imgs.length)) return;
-  byId('cmenu').hidden = true;
+/** Sends the box text of the chat `c` (or `command`, as a button sends it) with its pictures and selected lines. */
+async function chatSendMsg(c, command) {
+  if (!c || !c.live) return;
+  const inp = c.$('cin'), text = command || inp.value.trim();
+  const imgs = command ? [] : chatImgs[c.key] || [];
+  if (!text && !imgs.length) return;
+  c.$('cmenu').hidden = true;
   // a conductor chat takes no selected lines: it has no plan file and no worktree (D10)
-  const s = command || chatNoPlan(c.p) ? null : ctx.chatSel;
+  const s = command || chatNoPlan(c.p) ? null : c.sel;
   // shown at once; the session log has it only when the agent reads it
   const mine = { text, from: c.total, queued: !!c.st.busy,
     sel: s ? [(s.file ? s.file.slice(s.file.lastIndexOf('/') + 1) : 'selected text') +
       (s.start ? ':' + s.start + (s.end > s.start ? '-' + s.end : '') : '') + (s.side === 'old' ? ' (before)' : '')] : [],
     selText: s ? [s.text] : [], urls: imgs.map((x) => x.url) };
   c.sent.push(mine);
-  paintLive();
-  byId('clog').scrollTop = byId('clog').scrollHeight;
+  paintLive(c);
+  c.$('clog').scrollTop = c.$('clog').scrollHeight;
   const r = await post('/api/chat/send', { ...chatWho(c.p), text, mode: ctx.chatMode, model: ctx.chatModel || 'default',
     selection: s ? { file: s.file, side: s.side, start: s.start, end: s.end, text: s.text } : null,
     images: imgs.map((x) => ({ media_type: x.media_type, data: x.data })) });
   if (!r.ok) c.sent = c.sent.filter((x) => x !== mine);
   else { mine.ok = true; keepTab(c.key); }   // a message in a preview tab keeps it
-  if (ctx.ch === c) paintLive();
-  if (!r.ok || ctx.ch !== c) return;
+  if (c.live) paintLive(c);
+  if (!r.ok || !c.live) return;
   if (!command) {
-    if (text) chatHistPush(c.key, text);
+    if (text) chatHistPush(c, text);
     inp.value = ''; delete chatDraft[c.key];
     delete chatImgs[c.key];
-    if (ctx.ch === c) paintImgs();
-    setChatSel(null);
+    paintImgs(c);
+    c.sel = null;
+    paintSel(c);
   }
   c.st.partial = ''; c.st.busy = true; c.st.error = '';
-  paintLive();
-  paintIdle();
-  paintSend();
+  paintLive(c);
+  paintIdle(c);
+  paintSend(c);
 }
 
 export { chatLoad, chatTime, runningFor, minutesText, ticketUrl, planIssues, chatItemHtml, chatState, paintLive, chatSendMsg };

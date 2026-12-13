@@ -1,0 +1,15 @@
+kind: changed
+audience: both
+scope: dashboard-chat
+summary: |
+  The dashboard chat is now one object per chat, with its own place on the page. This prepares
+  split panes (several chats on one screen). The selected lines now stay with the chat of the plan
+  they were picked in.
+internal: |
+  Every function of features/chat/ that works on a chat gets the chat object c as its first argument
+  and finds its parts with c.$('<name>') (data-c inside c.root); the fixed chat ids (#cin, #clog, …) are gone.
+  chatBind(p, root) gives the object; chatUnbind(c), chatRebind(c) and boundChats() are new exports.
+  The history step, the / and @ menu, the selected lines and the Web Lock live on c; async answers check c.live.
+  paintSync() with no argument paints every bound chat. ctx.ch stays as the chat of the focused pane.
+customer:
+  en: Selected lines no longer carry over to the chat of another plan. Everything else in the chat works as before.

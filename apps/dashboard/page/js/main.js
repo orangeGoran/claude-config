@@ -244,12 +244,10 @@ try {
   chatModel = localStorage.getItem('dash-chat-model') || '';
 } catch {}
 let ch = null;        // the chat on screen: { p, key, items, first, total, session, st, es }
-let chatLock = null;  // the lock on that chat: { key, release }
-let chatSel = null;   // the lines that go with the next message
 const chatDraft = {}, chatImgs = {}, chatMetas = {};   // plan key -> unsent text, unsent images; project -> commands and models
 // sent messages per chat (plan key -> texts, oldest first); ArrowUp on the first line steps back through them, like a terminal.
-// chatHistList is fixed while you step: this chat's sends from the dashboard, then its messages from its log
-let chatHist = {}, chatHistAt = -1, chatHistDraft = '', chatHistList = [];
+// the step place of ArrowUp is per chat (c.hist in features/chat/panel.js)
+let chatHist = {};
 try {
   const h = JSON.parse(localStorage.getItem('dash-chat-hist') || '{}');
   chatHist = h && !Array.isArray(h) && typeof h === 'object' ? h : {};   // the old shared list cannot be split per chat: drop it
@@ -531,8 +529,6 @@ const chatOperations = {
   get chatMetaKey() { return chatMetaKey; },
   get prDiff() { return prDiff; },
   get chatSetMode() { return chatSetMode; },
-  get chatHistDraft() { return chatHistDraft; }, set chatHistDraft(v) { chatHistDraft = v; },
-  get chatHistList() { return chatHistList; }, set chatHistList(v) { chatHistList = v; },
   get find() { return find; },
   get byId() { return byId; },
   get chatAnswered() { return chatAnswered; },
@@ -589,10 +585,7 @@ const chatOperations = {
   get chatMode() { return chatMode; }, set chatMode(v) { chatMode = v; },
   get chatModel() { return chatModel; }, set chatModel(v) { chatModel = v; },
   get ch() { return ch; }, set ch(v) { ch = v; },
-  get chatLock() { return chatLock; }, set chatLock(v) { chatLock = v; },
-  get chatSel() { return chatSel; }, set chatSel(v) { chatSel = v; },
   get chatHist() { return chatHist; }, set chatHist(v) { chatHist = v; },
-  get chatHistAt() { return chatHistAt; }, set chatHistAt(v) { chatHistAt = v; },
   get state() { return state; }, set state(v) { state = v; },
   get plans() { return plans; }, set plans(v) { plans = v; },
   get wts() { return wts; }, set wts(v) { wts = v; },
@@ -633,7 +626,6 @@ const selectedLinesOperations = {
   get alertUser() { return alertUser; },
   get alertBody() { return alertBody; },
   get prErr() { return prErr; },
-  get chatSel() { return chatSel; }, set chatSel(v) { chatSel = v; },
   get ch() { return ch; }, set ch(v) { ch = v; },
   get chatW() { return chatW; }, set chatW(v) { chatW = v; },
   get selected() { return selected; }, set selected(v) { selected = v; },
@@ -754,7 +746,7 @@ initSelectedLines(selectedLinesOperations);
 initChatComposer(chatOperations);
 initChatPanel(chatOperations);
 initChatStream(chatOperations);
-const checklistOperations = { LEAD_SLUG, md, inline, mdState, get ckView() { return ckView; }, set ckView(v) { ckView = v; }, get ckSprintPick() { return ckSprintPick; }, set ckSprintPick(v) { ckSprintPick = v; }, get ckYouTab() { return ckYouTab; }, set ckYouTab(v) { ckYouTab = v; }, ckPillsHtml, sprintConfirmHtml, jumpCardHtml, ckJumpOff, sprintBoxHtml, sprintHistoryHtml, ledgerBody, sprintFacts, cpName, ckSpan, sprintNext, byId, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, ckGroups, get projScope() { return projScope; }, set projScope(v) { projScope = v; }, ckPick, get checkGroup() { return checkGroup; }, set checkGroup(v) { checkGroup = v; }, closeLog, get selected() { return selected; }, set selected(v) { selected = v; }, get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; }, applyView, scopeSet, renderList, markDetailProject, syncChat, drawHdTabs, drawSessionTabs, paintMergedCard, syncUrl, setPage, renderEmptyDetail, get ckBusy() { return ckBusy; }, set ckBusy(v) { ckBusy = v; }, get ckPending() { return ckPending; }, set ckPending(v) { ckPending = v; }, get ckGen() { return ckGen; }, set ckGen(v) { ckGen = v; }, get ckChatGroup() { return ckChatGroup; }, set ckChatGroup(v) { ckChatGroup = v; }, routerState, selectionIn, checklistHtml, ckFolds, ckShowView, ckShowSprint, renderDetail, bindJumpCard, bindSprintBox, ckChatTabsHtml, ckCondBarHtml, groupNameFor, saveGroups, refresh, esc, escA, projPill, ticketUrl, ckLeadState, ckOpenAttr, insMin, insTok, insUsd, ckSprintTab, copyText, post, renderChecklist, find, planIssues, keysOwned: () => keysOwnedNow(),paletteOpen, ckSearch, sprintTicketHit, ckMatchCount, sprintPeekKeys, get state() { return state; }, get ckChat() { return ckChat; }, set ckChat(v) { ckChat = v; } };
+const checklistOperations = { LEAD_SLUG, md, inline, mdState, get ckView() { return ckView; }, set ckView(v) { ckView = v; }, get ckSprintPick() { return ckSprintPick; }, set ckSprintPick(v) { ckSprintPick = v; }, get ckYouTab() { return ckYouTab; }, set ckYouTab(v) { ckYouTab = v; }, ckPillsHtml, sprintConfirmHtml, jumpCardHtml, ckJumpOff, sprintBoxHtml, sprintHistoryHtml, ledgerBody, sprintFacts, cpName, ckSpan, sprintNext, byId, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, ckGroups, get projScope() { return projScope; }, set projScope(v) { projScope = v; }, ckPick, get checkGroup() { return checkGroup; }, set checkGroup(v) { checkGroup = v; }, closeLog, get selected() { return selected; }, set selected(v) { selected = v; }, get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; }, applyView, scopeSet, renderList, markDetailProject, syncChat, drawHdTabs, drawSessionTabs, paintMergedCard, syncUrl, setPage, renderEmptyDetail, get ckBusy() { return ckBusy; }, set ckBusy(v) { ckBusy = v; }, get ckPending() { return ckPending; }, set ckPending(v) { ckPending = v; }, get ckGen() { return ckGen; }, set ckGen(v) { ckGen = v; }, get ckChatGroup() { return ckChatGroup; }, set ckChatGroup(v) { ckChatGroup = v; }, routerState, selectionIn, checklistHtml, ckFolds, ckShowView, ckShowSprint, renderDetail, bindJumpCard, bindSprintBox, ckChatTabsHtml, ckCondBarHtml, groupNameFor, saveGroups, refresh, esc, escA, projPill, ticketUrl, ckLeadState, ckOpenAttr, insMin, insTok, insUsd, ckSprintTab, copyText, post, renderChecklist, find, planIssues, keysOwned: () => keysOwnedNow(),paletteOpen, ckSearch, sprintTicketHit, ckMatchCount, sprintPeekKeys, get ch() { return ch; }, get state() { return state; }, get ckChat() { return ckChat; }, set ckChat(v) { ckChat = v; } };
 initJumpCard(checklistOperations);
 initChecklistView(checklistOperations);
 initChecklistPanel(checklistOperations);
