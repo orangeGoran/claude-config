@@ -1,0 +1,19 @@
+kind: fixed
+audience: internal
+scope: bootstrap-project
+summary: |
+  A test of one file no longer waits for a full test suite of another
+  pipeline run. The full suite held the whole test budget for 8 to 13 minutes
+  while the machine was about half idle, so single-file tests waited about
+  8 minutes each (about 300 minutes in two days). Now 2 cores stay free for
+  them, and two full suites still never run at the same time.
+internal: |
+  Templates only; a project gets it with `/bootstrap-project --upgrade`.
+  `check-slot.mjs` keeps a reserve of min(2, floor((budget - 1) / 2)) cores:
+  a full or e2e suite needs the budget minus the reserve (`suiteBudgetOf`),
+  shard parts share that suite budget, and `one` calls (need 1 or 2) start
+  next to a running suite. The suite budget stays more than half of the
+  budget, so a second suite does not fit. After the backfill time, a later
+  ticket with at most the reserve of cores still starts past a blocked suite
+  while all such small tickets together hold at most the reserve; a blocker
+  that needs more than the suite budget (an old ticket) keeps the strict line.

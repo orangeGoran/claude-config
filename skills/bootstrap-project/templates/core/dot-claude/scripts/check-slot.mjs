@@ -25,15 +25,19 @@
 //   not fit, it is the blocker: the check writes the time "blocked" into its ticket once, and
 //   while the blocker waits less than the backfill time (CHECK_SLOT_BACKFILL_MS, default 2
 //   minutes; 0 = never), the later waiting tickets that fit start in the free cores, in number
-//   order. After that time no later ticket starts before it, so the running ones end and the
-//   blocker gets its cores. A part runs only when its own ticket started; it gives the ticket
+//   order. After that time only a later ticket that holds at most the reserve (see the need)
+//   starts before it, and only while all such small tickets together hold at most the reserve;
+//   so the running suites end and the blocker gets its cores. A part runs only when its own ticket started; it gives the ticket
 //   back after its command and every process of its process group ended.
 // - The budget: CHECK_SLOT_BUDGET (test hook), else <pool>/budget.json ({"cores": <n>}, read at
 //   each check), else max(1, floor(cores ÷ 2), cores − 4); never more than the core count.
 //   Running tickets keep their cores when the budget drops; only new starts use the new budget.
-// - The need: a part of a suite with n > 1 shards: min(budget, max(2, ceil(budget ÷ n))); a suite
-//   with no shards: the budget; a filtered full or e2e call (extra arguments): min(budget, 2);
-//   one: min(budget, 2, the count of its paths), at least 1.
+// - The need: a full or e2e suite uses the suite budget: the budget − the reserve, where the
+//   reserve is min(2, floor((budget − 1) ÷ 2)). The reserve lets a one call start next to a
+//   running suite; the suite budget stays more than half of the budget, so two suites never run
+//   at the same time. A part of a suite with n > 1 shards: min(suite budget, max(2, ceil(suite
+//   budget ÷ n))); a suite with no shards: the suite budget; a filtered full or e2e call (extra
+//   arguments): min(budget, 2); one: min(budget, 2, the count of its paths), at least 1.
 // - Workers: the mark <workers> in the command gets the cores of the ticket, and the child gets
 //   them in CHECK_SLOT_WORKERS. A command with no <workers> mark runs with its own worker count;
 //   the line still holds its start.
@@ -236,15 +240,25 @@ export function budgetOf(env, cores, dir) {
 }
 
 /**
+ * Returns the cores of the budget that a full or e2e suite can use: the budget − the reserve,
+ * with the reserve min(2, floor((budget − 1) ÷ 2)). The reserve lets a one call start next to a
+ * running suite. The result stays more than half of the budget, so a second suite does not fit.
+ */
+export function suiteBudgetOf(budget) {
+  return budget - Math.min(2, Math.floor((budget - 1) / 2));
+}
+
+/**
  * Returns the cores that one ticket needs. A filtered full or e2e call: min(budget, 2). one:
- * min(budget, 2, paths), at least 1. A suite part with shards > 1: min(budget, max(2,
- * ceil(budget ÷ shards))). A suite with no shards: the budget.
+ * min(budget, 2, paths), at least 1. A suite part with shards > 1: min(suite budget, max(2,
+ * ceil(suite budget ÷ shards))). A suite with no shards: the suite budget (suiteBudgetOf).
  */
 export function needOf({ suite, shards = 1, paths = 1, filtered = false, budget }) {
   if (suite === 'one') return Math.max(1, Math.min(budget, 2, paths));
   if (filtered) return Math.min(budget, 2);
-  if (shards > 1) return Math.min(budget, Math.max(2, Math.ceil(budget / shards)));
-  return budget;
+  const sb = suiteBudgetOf(budget);
+  if (shards > 1) return Math.min(sb, Math.max(2, Math.ceil(sb / shards)));
+  return sb;
 }
 
 /**
@@ -534,6 +548,22 @@ export function reclaim(dir, staleMs, { beforeSlot } = {}) {
 }
 
 /**
+ * Returns the cores of the running tickets that are not stale and hold at most max cores each
+ * (the small tickets that fit in the reserve, see suiteBudgetOf).
+ */
+export function smallCoresInUse(dir, staleMs, max) {
+  let used = 0;
+  for (const f of ticketFiles(dir)) {
+    const file = path.join(dir, f);
+    const s = readLock(file);
+    if (!s || s.data?.state !== 'run' || lockIsStale(file, staleMs)) continue;
+    const c = Number.isInteger(s.data.cores) && s.data.cores > 0 ? s.data.cores : 1;
+    if (c <= max) used += c;
+  }
+  return used;
+}
+
+/**
  * Returns the cores in use in the pool: the sum of the cores of the running tickets that are
  * not stale, plus ceil(budget ÷ 2) for each old slot-<k>.lock file that is not stale.
  */
@@ -696,8 +726,14 @@ export function startHead(dir, staleMs, budget, { holds = () => true, starts = s
   };
   let used = coresInUse(dir, staleMs, budget);
   // the blocker: the first waiting ticket that does not fit; later tickets start in the free cores
-  // only while it waits less than backfillMs, so the blocker gets its cores after that time
+  // only while it waits less than backfillMs, so the blocker gets its cores after that time.
+  // After that time a later small ticket still starts when all small tickets stay in the reserve:
+  // they never take the cores of a blocker that needs at most the suite budget.
+  const reserve = budget - suiteBudgetOf(budget);
+  let small = reserve > 0 ? smallCoresInUse(dir, staleMs, reserve) : 0;
   let blocker = false;
+  let blockerCores = 0;
+  let strict = false;
   for (const { f, file, s } of waiting) {
     if (ownerGone(s.info)) {
       if (!holds()) return { used };
@@ -710,6 +746,7 @@ export function startHead(dir, staleMs, budget, { holds = () => true, starts = s
     if (used > 0 && cores > budget - used) {
       if (blocker) continue;
       blocker = true;
+      blockerCores = cores;
       if (!(backfillMs > 0)) break;
       let since = s.data.blocked;
       if (!Number.isFinite(since)) {
@@ -719,14 +756,16 @@ export function startHead(dir, staleMs, budget, { holds = () => true, starts = s
         writeFileSync(tmpB, JSON.stringify({ ...s.data, blocked: since }) + '\n');
         renameSync(tmpB, file);
       }
-      if (now - since >= backfillMs) break;
+      if (now - since >= backfillMs) strict = true;
       continue;
     }
+    if (strict && !(cores <= reserve && small + cores <= reserve && blockerCores <= budget - reserve)) continue;
     if (!holds()) return { used };
     const tmp = path.join(dir, `.tmp-${process.pid}-r${ticketNumber(f)}`);
     writeFileSync(tmp, JSON.stringify({ ...s.data, state: 'run', cores }) + '\n');
     renameSync(tmp, file);
     used += cores;
+    if (cores <= reserve) small += cores;
   }
   return { used };
 }
