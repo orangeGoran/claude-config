@@ -20,7 +20,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import process from 'node:process';
 import {
   parseArgs, fillMarks, shownCommand, commandProblem, shardCount, isStale, reclaim, breakReclaimLock,
-  restoreIfFresh, suiteCommand, sameProcess, startOf, startsOf, splitArgs, budgetOf, needOf, enqueue, giveBack,
+  restoreIfFresh, suiteCommand, sameProcess, startOf, startsOf, splitArgs, budgetOf, needOf, suiteBudgetOf, enqueue, giveBack,
   startHead, coresInUse, tryLineLock, withLineLock, lineTickets, liveOldSlots, backfillMsOf, DEFAULT_BACKFILL_MS,
   doneCode, doneLine, DEFAULT_WAIT_MS,
 } from './check-slot.mjs';
@@ -139,9 +139,9 @@ const stopAll = (ws) => { for (const w of ws) { if (w && w.code === null) w.chil
  * Writes a ticket file of the test process (or of pid) with the given need and state; a "run"
  * ticket holds cores = need. Returns its path.
  */
-function holdTicket(r, { need = 4, state = 'run', pid = process.pid, number = 1, start } = {}) {
+function holdTicket(r, { need = 4, state = 'run', pid = process.pid, number = 1, start, blocked } = {}) {
   const s = start ?? (pid === process.pid ? startOf(pid) : null);
-  const data = { pid, ...(s ? { start: s } : {}), need, part: 1, parts: 1, state, ...(state === 'run' ? { cores: need } : {}) };
+  const data = { pid, ...(s ? { start: s } : {}), need, part: 1, parts: 1, state, ...(state === 'run' ? { cores: need } : {}), ...(blocked !== undefined ? { blocked } : {}) };
   const file = ticketPath(r, number);
   writeFileSync(file, JSON.stringify(data) + '\n');
   return file;
@@ -237,12 +237,22 @@ test('budgetOf: the test hook, then budget.json, then max(1, floor(cores / 2), c
   } finally { cleanup(r); }
 });
 
-test('needOf: one and filtered calls take at most 2, shard parts share the budget, a suite with no shards takes it all', () => {
+test('suiteBudgetOf: keeps up to 2 cores free for one calls and stays more than half of the budget', () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 10, 14].map(suiteBudgetOf), [1, 2, 2, 3, 3, 4, 8, 12]);
+  for (let b = 1; b <= 32; b++) {
+    const sb = suiteBudgetOf(b);
+    assert.ok(sb > b - sb, `budget ${b}: a second suite must not fit next to the first`);
+    assert.ok(b - sb <= 2, `budget ${b}: the reserve is at most 2`);
+  }
+});
+
+test('needOf: one and filtered calls take at most 2, shard parts share the suite budget, a suite with no shards takes the suite budget', () => {
   assert.equal(needOf({ suite: 'one', paths: 1, budget: 10 }), 1);
   assert.equal(needOf({ suite: 'one', paths: 3, budget: 10 }), 2);
   assert.equal(needOf({ suite: 'full', shards: 12, budget: 10 }), 2);
-  assert.equal(needOf({ suite: 'full', shards: 2, budget: 10 }), 5);
-  assert.equal(needOf({ suite: 'full', shards: 1, budget: 10 }), 10);
+  assert.equal(needOf({ suite: 'full', shards: 2, budget: 10 }), 4);
+  assert.equal(needOf({ suite: 'full', shards: 1, budget: 10 }), 8);
+  assert.equal(needOf({ suite: 'e2e', shards: 1, budget: 10 }), 8);
   assert.equal(needOf({ suite: 'full', shards: 2, filtered: true, budget: 10 }), 2);
   for (const c of [{ suite: 'one', paths: 3 }, { suite: 'full', shards: 12 }, { suite: 'full', shards: 2 }, { suite: 'e2e', shards: 1 }, { suite: 'full', filtered: true }]) {
     assert.equal(needOf({ ...c, budget: 1 }), 1, JSON.stringify(c));
@@ -415,6 +425,33 @@ test('startHead backfill: while the blocker waits less than the backfill time, l
     startHead(r.pool, 30000, 10, { now: t0 + 130000, backfillMs: 120000 });
     assert.equal(readTicket(r, 2).state, 'run', 'the blocker starts when nothing is in use');
     assert.equal(readTicket(r, 2).cores, 10);
+    assert.deepEqual(tmpFiles(r.pool), []);
+  } finally { cleanup(r); }
+});
+
+test('startHead reserve: past the backfill time, small tickets still start while they stay in the reserve; the blocked suite then gets its cores', () => {
+  const r = repo();
+  try {
+    // budget 10: suite A runs with 8, suite B (need 8) waits past the backfill time, small runs behind it
+    const t0 = 1_000_000;
+    holdTicket(r, { number: 1, state: 'run', need: 8 });
+    holdTicket(r, { number: 2, state: 'wait', need: 8, blocked: t0 });
+    holdTicket(r, { number: 3, state: 'wait', need: 1 });
+    holdTicket(r, { number: 4, state: 'wait', need: 2 });
+    holdTicket(r, { number: 5, state: 'wait', need: 1 });
+    startHead(r.pool, 30000, 10, { now: t0 + 600000, backfillMs: 120000 });
+    assert.equal(readTicket(r, 2).state, 'wait', 'suite B needs 8 of 2 free cores');
+    assert.equal(readTicket(r, 3).state, 'run', 'a small ticket starts in the reserve past the backfill time');
+    assert.equal(readTicket(r, 4).state, 'wait', '1 + 2 cores do not fit in the reserve of 2');
+    assert.equal(readTicket(r, 5).state, 'run', 'the next small ticket that fits in the reserve starts');
+    holdTicket(r, { number: 6, state: 'wait', need: 1 });
+    startHead(r.pool, 30000, 10, { now: t0 + 610000, backfillMs: 120000 });
+    assert.equal(readTicket(r, 6).state, 'wait', 'the reserve is full');
+    // suite A ends while the small tickets still run: suite B fits next to them
+    rmSync(ticketPath(r, 1));
+    startHead(r.pool, 30000, 10, { now: t0 + 620000, backfillMs: 120000 });
+    assert.equal(readTicket(r, 2).state, 'run', 'the small tickets never take the cores of suite B');
+    assert.equal(readTicket(r, 2).cores, 8);
     assert.deepEqual(tmpFiles(r.pool), []);
   } finally { cleanup(r); }
 });
@@ -639,10 +676,10 @@ test('one run in a free line: the budget, the held env, the run line, nothing le
   try {
     const res = run(r, ['full']);
     assert.equal(res.status, 0, res.stdout + res.stderr);
-    assert.match(res.stdout, /args: --workers=4/);
-    assert.match(res.stdout, /CHECK_SLOT_WORKERS=4/);
+    assert.match(res.stdout, /args: --workers=3/, 'a full suite takes the budget minus the reserve');
+    assert.match(res.stdout, /CHECK_SLOT_WORKERS=3/);
     assert.match(res.stdout, /CHECK_SLOT_HELD=1/);
-    assert.match(res.stderr, /\[check-slot\] full: 1 ticket, 4 workers, budget 4: .*fake-suite\.mjs --workers=4\n/);
+    assert.match(res.stderr, /\[check-slot\] full: 1 ticket, 3 workers, budget 4: .*fake-suite\.mjs --workers=3\n/);
     assert.doesNotMatch(res.stderr, /in line:/);
     assert.deepEqual(tickets(r.pool), []);
     assert.deepEqual(groupFiles(r.pool), []);
@@ -718,8 +755,8 @@ test('a command with no <workers> mark: the run line says so', () => {
   try {
     const res = run(r, ['full']);
     assert.equal(res.status, 0, res.stdout + res.stderr);
-    assert.match(res.stderr.split('\n')[0], /^\[check-slot\] full: 1 ticket, 4 workers, budget 4: .* \(no <workers> mark: the runner picks its workers\)$/);
-    assert.match(res.stdout, /CHECK_SLOT_WORKERS=4/);
+    assert.match(res.stderr.split('\n')[0], /^\[check-slot\] full: 1 ticket, 3 workers, budget 4: .* \(no <workers> mark: the runner picks its workers\)$/);
+    assert.match(res.stdout, /CHECK_SLOT_WORKERS=3/);
   } finally { cleanup(r); }
 });
 
@@ -758,7 +795,7 @@ test('the wait line: a held budget → "in line" and no run; the budget given ba
     assert.equal(await w.exit, 0, w.out);
     assert.match(w.out, /started after \d+s/);
     assert.equal(w.out.split('in line:').length - 1, 1, 'the wait line is printed once');
-    assert.match(w.out, /args: --workers=4/);
+    assert.match(w.out, /args: --workers=3/);
   } finally { cleanup(r); }
 });
 
@@ -910,24 +947,24 @@ test('a budget that drops: running tickets keep their cores, new starts use the 
     writeFileSync(budget, JSON.stringify({ cores: 4 }));
     const a = launch(r, ['full'], { FAKE_WAIT_FILE: go });
     ws.push(a);
-    await until(() => /CHECK_SLOT_WORKERS=4/.test(a.out), 15000, 'A runs with 4');
+    await until(() => /CHECK_SLOT_WORKERS=3/.test(a.out), 15000, 'A runs with 3 (budget 4 minus the reserve)');
     writeFileSync(budget, JSON.stringify({ cores: 2 }));
     const b = launch(r, ['one', 'a.test.mjs']);
     ws.push(b);
     await until(() => /in line:/.test(b.out), 15000, 'B waits');
     await sleep(1500);
-    assert.doesNotMatch(b.out, /args:/, '4 cores in use do not leave 1 of 2');
+    assert.doesNotMatch(b.out, /args:/, '3 cores in use do not leave 1 of 2');
     writeFileSync(go, '');
     assert.equal(await a.exit, 0, a.out);
     assert.equal(await b.exit, 0, b.out);
     assert.match(b.out, /CHECK_SLOT_WORKERS=1/);
-    // a waiting suite with need 4 starts with the new budget of 2
+    // a waiting suite with need 3 starts with the new budget of 2
     writeFileSync(budget, JSON.stringify({ cores: 4 }));
-    const held = holdTicket(r, { number: 50, need: 1 });
+    const held = holdTicket(r, { number: 50, need: 2 });
     const c = launch(r, ['full']);
     ws.push(c);
     await until(() => /in line:/.test(c.out), 15000, 'C waits');
-    assert.equal(JSON.parse(readFileSync(path.join(r.pool, tickets(r.pool).at(-1)), 'utf8')).need, 4);
+    assert.equal(JSON.parse(readFileSync(path.join(r.pool, tickets(r.pool).at(-1)), 'utf8')).need, 3);
     writeFileSync(budget, JSON.stringify({ cores: 2 }));
     rmSync(held);
     assert.equal(await c.exit, 0, c.out);
@@ -1003,7 +1040,7 @@ test('stale tickets: an old run ticket of a dead PID does not block, a waiting t
     const res = run(r, ['full'], { CHECK_SLOT_STALE_MS: '30000' });
     assert.equal(res.status, 0, res.stderr);
     assert.ok(Date.now() - t0 < 15000);
-    assert.match(res.stdout, /--workers=4/);
+    assert.match(res.stdout, /--workers=3/);
     assert.doesNotMatch(res.stderr, /in line:/);
     assert.deepEqual(tickets(r.pool), []);
     assert.deepEqual(readdirSync(r.pool).filter((f) => f.startsWith('reclaim.lock')), []);
@@ -1230,6 +1267,25 @@ test('a pool error when a part ends: its ticket stays held, the give-back is tri
     assert.equal(await w.exit, 0, w.out);
     assert.deepEqual(tickets(r.pool), []);
   } finally { chmodSync(r.pool, 0o755); stopAll(w ? [w] : []); cleanup(r); }
+});
+
+test('the reserve: a one call starts next to a running full suite, a second full suite waits', async () => {
+  const r = repo({ test: `${NODE} fake-suite.mjs --workers=<workers>` });
+  const go = r.file('go');
+  const ws = [];
+  try {
+    const env = { CHECK_SLOT_CORES: '14', CHECK_SLOT_BUDGET: '10', FAKE_WAIT_FILE: go };
+    ws.push(launch(r, ['full'], env));
+    await until(() => /full: 1 ticket, 8 workers, budget 10: .*--workers=8/.test(ws[0].out), 15000, 'the full suite starts with 8 of 10 cores');
+    const one = run(r, ['one', 'a.test.mjs'], { CHECK_SLOT_CORES: '14', CHECK_SLOT_BUDGET: '10' });
+    assert.equal(one.status, 0, one.stderr);
+    assert.doesNotMatch(one.stderr, /in line:/, 'the one call did not wait');
+    ws.push(launch(r, ['full'], env));
+    await until(() => /in line:/.test(ws[1].out), 15000, 'the second full suite waits');
+    writeFileSync(go, '');
+    assert.equal(await ws[0].exit, 0, ws[0].out);
+    assert.equal(await ws[1].exit, 0, ws[1].out);
+  } finally { stopAll(ws); cleanup(r); }
 });
 
 test('filtered run: takes a ticket with need 2, the filter after the command, one child with shards', async () => {
