@@ -12,6 +12,7 @@
 //   raw-comments-<n>    the exact output of the comments call of issue n
 //   fail-comments-<n>   the comments call of issue n fails with the file's text
 //   created.json, fail-create   the answer of the PR POST (default #90), or that POST fails with the file's text
+//   no-pr          `gh pr view` fails with `no pull requests found`
 // the sprint issue (features/sprints/issue-sync.mjs):
 //   issue-<n>.json the issue n { number, title, body, state, html_url, updated_at }; POST and PATCH set updated_at to now
 //   next-issue     the number of the next created issue (default 1)
@@ -92,5 +93,7 @@ if (a[0] === 'api' && /\\/pulls$/.test(a[1]) && a.includes('POST')) {
   if (fs.existsSync(f('fail-comments-' + n))) fail('fail-comments-' + n);
   if (fs.existsSync(f('raw-comments-' + n))) process.stdout.write(read('raw-comments-' + n, ''));
   else process.stdout.write(JSON.parse(read('comments-' + n + '.json', '[]')).map((r) => JSON.stringify(r) + '\\n').join(''));
+} else if (a[0] === 'pr' && a[1] === 'view' && fs.existsSync(f('no-pr'))) {
+  process.stderr.write('no pull requests found'); process.exit(1);
 } else process.stdout.write('{}');
 `;

@@ -156,13 +156,14 @@ const notifySend = ({ title, subtitle, message }, query, { extra = [], group } =
  */
 /**
  * Shows a watcher notification (notifySend) for the project `proj` only while this server holds the watcher lock
- * (fence). Sends nothing for a muted project (registry `mute`).
+ * (fence). Sends nothing for a muted project (registry `mute`). `opts` (optional) goes to notifySend, for example
+ * `{ group: 'plans-quota' }` to replace the default group.
  */
-const notifyMac = (proj, parts, query) => {
+const notifyMac = (proj, parts, query, opts) => {
   // canNotify() first: with notifications off, no registry read
   if (!proj || !canNotify() || mutedNow(proj.name)) return;
   fence();
-  notifySend(parts, query);
+  notifySend(parts, query, opts);
 };
 const selQuery = (proj, slug) => '?sel=' + encodeURIComponent(proj.name + '/' + slug);
 // the tools whose ask shows its target, and the input field that holds it (as toolSummary reads it)

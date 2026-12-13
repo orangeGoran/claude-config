@@ -57,7 +57,9 @@ test('listPlans: a plan of a long sprint with the wrong Base line gets sprintBas
     const long = { name: 'demo', sprint: { status: 'active', kind: 'long', errors: [] } };
     const loads = [];
     const gapi = projectRunsRoutes({ ...ctx,
-      sprintsNow: () => ({ load: (g) => { loads.push(g); return [long]; } }),
+      sprintsNow: () => ({ load: (g) => { loads.push(g); return [long]; },
+        // the saved merge hold of the watcher (sprint-merge.mjs mergeWait()): the row carries it as sprintMergeWait
+        mergeWait: (p, s) => (p === gproj.name && s === 'in-demo' ? 'waits for the merge of origin/main into sprint/demo' : null) }),
       // a fake check (sprintBaseProblem() has its own tests in features/sprints): it proves the group, the plan text
       // and the loaded list reach it
       conductorNow: () => ({ sprintBaseHold: (g, text, list) => (g === 'acme' && list[0] === long && text.includes('- **Sprint**: demo')
@@ -67,8 +69,10 @@ test('listPlans: a plan of a long sprint with the wrong Base line gets sprintBas
     assert.deepEqual(by, { 'in-demo': 'the plan is in the long sprint demo: its Base line must be sprint/demo', 'no-sprint': null });
     // the sprint files are read once for all plans of the project
     assert.deepEqual(loads, ['acme']);
+    assert.deepEqual(Object.fromEntries(rows.map((r) => [r.slug, r.sprintMergeWait])),
+      { 'in-demo': 'waits for the merge of origin/main into sprint/demo', 'no-sprint': null });
     // a sprint list that cannot be read gives no hold (null), not a false one
-    const bad = projectRunsRoutes({ ...ctx, sprintsNow: () => ({ load: () => { throw new Error('unreadable'); } }),
+    const bad = projectRunsRoutes({ ...ctx, sprintsNow: () => ({ load: () => { throw new Error('unreadable'); }, mergeWait: () => null }),
       conductorNow: () => ({ sprintBaseHold: () => 'must not be called' }) });
     assert.ok((await bad.listPlans(gproj)).every((r) => r.sprintBaseHold === null));
   } finally { rmSync(gdir, { recursive: true, force: true }); }
