@@ -3,6 +3,18 @@
 // `mdState.prImg` is `{ project, number, repo }` while a PR body is drawn. A caller that changes a field puts the old value back.
 // `page/js/main.js` and the tests import it.
 import { BT, esc } from './text.js';
+import { icon } from './icons.js';
+
+/**
+ * The emoji that a Markdown text (a plan, a report, a PR body) uses for a page control, by the name of its line icon
+ * in `icons.js`. The page draws the icon in their place, so a text looks like the page; the Markdown file keeps the emoji.
+ * Example: `the 🧪 Test line drawer` → the `test` icon, then ` Test line drawer`.
+ */
+export const EMOJI_ICONS = Object.freeze({
+  '🧪': 'test', '💬': 'chat', '📄': 'report', '▶': 'play', '⏸': 'pause', '⋯': 'more', '⚡': 'bolt',
+  '⚠': 'warn', 'ℹ': 'info', '🔒': 'lock', '🔔': 'bell', '🔕': 'bellOff', '🗑': 'trash', '🔍': 'scout',
+});
+const EMOJI_RE = new RegExp('(' + Object.keys(EMOJI_ICONS).join('|') + ')️?', 'gu');
 
 /** The shared state that inline() reads when it is called: `issues` (the #123 links) and `prImg` (the PR pictures). */
 export const mdState = { issues: '', prImg: null };
@@ -31,6 +43,9 @@ export function inline(s) {
       : '<a href="' + href(u) + '" target="_blank">' + (altText || u) + '</a>');
     return '\u0000' + (parts.length - 1) + '\u0000';
   });
+  // an emoji of a page control becomes its line icon (inline code keeps the emoji); kept like inline code, so no later step
+  // writes into the SVG. 'solo': the text already has its space after the emoji.
+  s = s.replace(EMOJI_RE, (m, e) => { parts.push(icon(EMOJI_ICONS[e], 'solo')); return '\u0000' + (parts.length - 1) + '\u0000'; });
   s = s.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
   // a finished link is kept like inline code, so the bare-address and #123 steps never write a second tag into its href or its text
   const links = new Set();

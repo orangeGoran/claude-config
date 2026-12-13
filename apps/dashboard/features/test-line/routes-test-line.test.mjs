@@ -23,12 +23,28 @@ function fake() {
     ENV: { CHECK_SLOT_DIR: pool },
     allProjects: () => projects,
     tilde: (p) => p.replace(tmp, '~tmp'),
+    // the keys of the branch suites (the fake suite below does not read them)
+    holdsLock: () => true, fence: () => {}, pipelineBase: () => 'main', worktreeOf: (p, s) => path.join(tmp, 'wt', s),
+    gitIn: async () => ({ ok: true, out: '' }), gitRaw: async () => ({ ok: true, code: 0, out: '', err: '' }),
+    dashPushNow: () => null, longSprints: () => [], sprintsLoad: () => [], loadJson: (f, fb) => fb, notifyMac: () => {},
+    CENTRAL: path.join(tmp, 'central'), pidAlive: () => false,
   };
-  const { routes } = testLineRoutes(ctx);
+  const suiteCalls = [];
+  const suite = {
+    rows: [{ project: 'acme-web', branch: 'main', result: 'red' }],
+    answer: { code: 202, body: { ok: true, started: true } },
+    view(list) { suiteCalls.push({ view: list.map((p) => p.name) }); if (this.rows instanceof Error) throw this.rows; return this.rows; },
+    async runNow(project, branch) { suiteCalls.push({ runNow: [project, branch] }); return this.answer; },
+  };
+  const made = testLineRoutes(ctx, { suite });
+  const { routes } = made;
   const route = (method, p) => routes.find((r) => r.method === method && r.path === p).handler;
   const get = async () => { await route('GET', '/api/test-line')({ res: {} }); return calls.at(-1); };
   const post = async (b) => { await route('POST', '/api/test-budget')({ res: {}, b }); return calls.at(-1); };
-  return { tmp, pool, projects, ctx, get, post, done: () => rmSync(tmp, { recursive: true, force: true }) };
+  const getSuite = async () => { await route('GET', '/api/suite')({ res: {} }); return calls.at(-1); };
+  const runSuite = async (b) => { await route('POST', '/api/suite/run')({ res: {}, b }); return calls.at(-1); };
+  return { tmp, pool, projects, ctx, get, post, getSuite, runSuite, suite, suiteCalls, made,
+    done: () => rmSync(tmp, { recursive: true, force: true }) };
 }
 
 const ticket = (pool, n, data) => {
@@ -42,6 +58,46 @@ test('the needs: a full context has no problem, a context without allProjects na
     assert.deepEqual(contextProblems(f.ctx, TEST_LINE_NEEDS, 'test-line'), []);
     const { allProjects: _, ...less } = f.ctx;
     assert.deepEqual(contextProblems(less, TEST_LINE_NEEDS, 'test-line'), ['test-line needs allProjects']);
+  } finally { f.done(); }
+});
+
+test('the needs: the branch suite keys are listed; a context without CENTRAL names it', () => {
+  const f = fake();
+  try {
+    for (const k of ['holdsLock', 'fence', 'pipelineBase', 'worktreeOf', 'gitIn', 'gitRaw', 'dashPushNow', 'longSprints',
+      'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive']) assert.ok(TEST_LINE_NEEDS.includes(k), k);
+    const { CENTRAL: _, ...less } = f.ctx;
+    assert.deepEqual(contextProblems(less, TEST_LINE_NEEDS, 'test-line'), ['test-line needs CENTRAL']);
+  } finally { f.done(); }
+});
+
+test('GET /api/suite: the rows of suite.view() for every project; a view that throws gives 500', async () => {
+  const f = fake();
+  try {
+    assert.equal(f.made.suite, f.suite, 'the routes give the suite back');
+    let { code, obj } = await f.getSuite();
+    assert.deepEqual([code, obj], [200, { branches: f.suite.rows }]);
+    assert.deepEqual(f.suiteCalls, [{ view: ['acme-web', 'demo-api'] }]);
+    f.suite.rows = new Error('bad state');
+    ({ code, obj } = await f.getSuite());
+    assert.deepEqual([code, obj], [500, { error: 'suite error' }]);
+  } finally { f.done(); }
+});
+
+test('POST /api/suite/run: passes project and branch to runNow and answers its code; a bad body gives 400 with no call', async () => {
+  const f = fake();
+  try {
+    let { code, obj } = await f.runSuite({ project: 'acme-web', branch: 'main' });
+    assert.deepEqual([code, obj], [202, { ok: true, started: true }]);
+    assert.deepEqual(f.suiteCalls, [{ runNow: ['acme-web', 'main'] }]);
+    f.suite.answer = { code: 409, body: { ok: false, error: 'another run waits: try again when it starts' } };
+    ({ code, obj } = await f.runSuite({ project: 'acme-web', branch: 'sprint/lang-demo' }));
+    assert.deepEqual([code, obj.error], [409, 'another run waits: try again when it starts']);
+    for (const b of [{}, { project: 'acme-web' }, { branch: 'main' }, { project: '', branch: 'main' }, { project: 1, branch: 'main' }, [], 'x', null]) {
+      ({ code, obj } = await f.runSuite(b));
+      assert.deepEqual([code, obj], [400, { ok: false, error: 'project and branch are needed' }], JSON.stringify(b));
+    }
+    assert.equal(f.suiteCalls.length, 2);
   } finally { f.done(); }
 });
 
