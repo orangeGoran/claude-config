@@ -376,6 +376,27 @@ test('a project chat row has an archive button: it archives the chat and closes 
   assert.match(p.els.chatlist.innerHTML, /data-chat-arch="0" data-key="solo\/q2" title="Unarchive/);
 });
 
+test('the archive button folds the row away first, then archives (no jump of a row height in one frame)', async () => {
+  sideState.view = 'chats';
+  const p = fakeSide({ pcs: [pc('q1', 'solo'), pc('q2', 'solo')] });
+  renderChatSide();
+  let finish;
+  const anim = [];
+  const li = { style: {}, getBoundingClientRect: () => ({ height: 51 }),
+    animate: (frames, opts) => { anim.push([frames, opts]); return { finished: new Promise((r) => { finish = r; }) }; } };
+  const btn = { dataset: { key: 'solo/q1', chatArch: '1' }, disabled: false, closest: (q) => (q === '.csli' ? li : null) };
+  p.handlers['chatlist.click']({ target: { closest: (q) => (q === '[data-chat-arch]' ? btn : null) } });
+  assert.deepEqual(anim[0][0], [{ height: '51px', opacity: 1 }, { height: '0px', opacity: 0 }]);
+  assert.equal(li.style.overflow, 'clip');
+  assert.match(p.els.chatlist.innerHTML, /data-chat-arch="1" data-key="solo\/q1"/, 'the row stays in Chats while it folds');
+  assert.deepEqual(p.calls.filter((c) => c[0] === 'post'), [], 'nothing is posted before the fold ends');
+  finish();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.match(p.els.chatlist.innerHTML, /data-chat-arch="0" data-key="solo\/q1"/, 'after the fold the row is in Archived');
+  assert.equal(p.calls.filter((c) => c[0] === 'post').length, 1);
+  sideState.view = 'plans';
+});
+
 test('drawChatsBtn: a new conductor message is one unread answer, once; not while that chat is on screen; leads do not count as working', () => {
   const store = {};
   const prev = globalThis.localStorage;
@@ -427,4 +448,15 @@ test('revealChatRow (⇧⌘E): opens Archived for an archived chat, clears a sea
   assert.equal(p.els.chatq.value, 'solo', 'a search that shows the row stays');
   assert.deepEqual(scrolled.at(-1), ['solo/q1', 'nearest']);
   sideState.view = 'plans';
+});
+
+test('the row hover buttons and Jump to bottom are centred without a transform (the pressed-button rule sets transform)', () => {
+  const css = (f) => readFileSync(new URL(f, import.meta.url), 'utf8');
+  const rule = (text, sel) => (text.match(new RegExp('\\n\\s*' + sel.replace('.', '\\.') + ' \\{([^}]*)\\}')) || [])[1];
+  assert.match(css('../../page/js/shell/buttons.css'), /button:active[^{]*\{[^}]*transform:/, 'the pressed rule still moves a button');
+  for (const [file, sel] of [['./chats-side.css', '.cstog'], ['../../page/js/pr/merged.css', '.jumpbtn']]) {
+    const r = rule(css(file), sel);
+    assert.ok(r, sel + ' rule found');
+    assert.doesNotMatch(r, /transform/, sel + ' must not centre itself with a transform');
+  }
 });

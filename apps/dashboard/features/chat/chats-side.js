@@ -283,6 +283,20 @@ export function openChatRow(item) {
   if (kind === 'lead') { ctx.ckChat = { project, slug: lead }; ctx.ckChatGroup = group; return ctx.showChecklist(group); }
 }
 
+/** How long the fold of an archived row takes (ms). */
+const FOLD_MS = 160;
+/**
+ * Folds the list row `li` to zero height and then calls `done`. With no row, no Web Animations, or the reduced-motion
+ * setting, it calls `done` at once. The row stays folded until the next paint replaces it.
+ */
+function foldRow(li, done) {
+  const calm = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!li || typeof li.animate !== 'function' || calm) return done();
+  li.style.overflow = 'clip'; // clip, not hidden: hidden keeps the row margins from collapsing, so the rows below would move down 2 px first
+  const h = li.getBoundingClientRect().height;
+  li.animate([{ height: h + 'px', opacity: 1 }, { height: '0px', opacity: 0 }], { duration: FOLD_MS, easing: 'ease-in', fill: 'forwards' }).finished.then(done, done);
+}
+
 /**
  * Wires the Chats side view. operations: byId, escA, selectionIn, openSession, openNewSession, showChecklist, find, post,
  * closeSession, refresh (the archive button of a row),
@@ -303,7 +317,9 @@ export function initChatsSide(operations) {
     const a = e.target.closest('[data-chat-arch]');
     if (a) {
       a.disabled = true;
-      setChatArchived(ctx.find(a.dataset.key), a.dataset.chatArch === '1', { ...ctx, paint: renderChatSide }).then(() => renderChatSide(), () => renderChatSide());
+      // the row folds away first, so the rows below slide up instead of jumping a row height in one frame
+      foldRow(a.closest && a.closest('.csli'), () =>
+        setChatArchived(ctx.find(a.dataset.key), a.dataset.chatArch === '1', { ...ctx, paint: renderChatSide }).then(() => renderChatSide(), () => renderChatSide()));
       return;
     }
     const t = e.target.closest('[data-unread-toggle]');

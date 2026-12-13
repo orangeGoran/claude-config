@@ -68,9 +68,10 @@
               font-size:calc(10.5px * var(--fs)); font-weight:700; line-height:18px; text-align:center; font-variant-numeric:tabular-nums; }
   .csrow.isunread .csname { font-weight:600; }
   .csrow.isunread .csic { color:var(--fg); }
-  /* the hover button that marks a chat unread or read; it covers the age while the pointer is on the row */
+  /* the hover button that marks a chat unread or read; it covers the age while the pointer is on the row. Centred with
+     top/bottom and auto margins, not a transform: the pressed-button rule of buttons.css sets transform and would drop it */
   .csli { position:relative; }
-  .cstog { position:absolute; right:6px; top:50%; transform:translateY(-50%); display:none; place-items:center; width:26px; height:26px;
+  .cstog { position:absolute; right:6px; top:0; bottom:0; margin:auto 0; display:none; place-items:center; width:26px; height:26px;
            padding:0; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:var(--dim); cursor:pointer; }
   .cstog .csico { width:calc(15px * var(--fs)); height:calc(15px * var(--fs)); }
   .cstog:hover { color:var(--fg); background:var(--sel); }

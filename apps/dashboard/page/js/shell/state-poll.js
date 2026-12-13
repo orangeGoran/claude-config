@@ -1,4 +1,5 @@
 import { applyMuteLocal } from './scope.js';
+import { applyArchiveLocal, archiveLocal } from '../chat-archive.js';
 
 let ctx;
 /** Connects ctx.state polling to the page. */
@@ -51,6 +52,8 @@ export async function refreshOnce() {
     ctx.state = next;
     // a bell save of the last 15 s wins over an answer that started before it, until the server state agrees
     applyMuteLocal(ctx.state, muteLocal, Date.now());
+    // an archive click of the last 15 s wins the same way, so the row does not jump back
+    applyArchiveLocal(ctx.state, archiveLocal, Date.now());
     // a picked project or group that is gone falls back to all projects; the next syncUrl() replaces the URL
     const sv = scopeValid(ctx.projScope, ctx.state);
     if (sv !== ctx.projScope) { ctx.projScope = sv; saveScope(); }
