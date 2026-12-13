@@ -174,9 +174,12 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(start, /D\.close\(\); D\.innerHTML = '';/);
   assert.ok(start.indexOf('await waitForItem(key, refresh, find,') >= 0 && start.indexOf('await waitForItem(key, refresh, find,') < start.indexOf('openSession(key)'));
   // the textarea has its own key listener: the global one returns while the sheet owns the keys
-  assert.match(page, /if \(bgKeyOf\(e\)\) \{ e\.preventDefault\(\); sheetStart\(pick, true\); \} else if \(submitKeyOf\(e, IS_MAC\)\) \{ e\.preventDefault\(\); sheetStart\(pick\); \}/);
+  assert.match(page, /if \(bgKeyOf\(e\)\) \{ e\.preventDefault\(\); sheetStart\(pick, true\); \} else if \(submitKeyOf/);
   // Start in background: the sheet closes, the list refreshes, and the page does not open the new chat
-  assert.match(page, /byId\('newbg'\)\.addEventListener\('click', \(\) => sheetStart\(pick, true\)\);/);
+  assert.match(page, /<input type="checkbox" id="newbg"' \+ \(bgPicked\(\) \? ' checked' : ''\) \+ '> Start in background<\/label>/, 'a checkbox, as the merge box of a PR');
+  assert.match(page, /addEventListener\('submit', \(e\) => \{ e\.preventDefault\(\); sheetStart\(pick, byId\('newbg'\)\.checked\); \}\);/);
+  assert.match(page, /else if \(submitKeyOf\(e, IS_MAC\)\) \{ e\.preventDefault\(\); sheetStart\(pick, byId\('newbg'\)\.checked\); \}/);
+  assert.match(page, /localStorage\.setItem\('dash-new-bg', e\.target\.checked \? '1' : ''\)/, 'the checkbox is remembered in this browser');
   assert.ok(start.indexOf('if (bg) { refresh(); return; }') > start.indexOf("D.close(); D.innerHTML = '';") &&
     start.indexOf('if (bg) { refresh(); return; }') < start.indexOf('await waitForItem('), 'a background start closes the sheet and returns before it opens the chat');
   // the sheet offers only Ask and New plan: a ready plan launches from the board or the plan view

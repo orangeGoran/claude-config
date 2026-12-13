@@ -1,4 +1,5 @@
 import { icon } from '../../page/js/icons.js';
+import { paintEarlier } from './earlier.js';
 let ctx;
 let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel;
 export function initChatStream(operations) {
@@ -23,9 +24,11 @@ async function chatLoad(c, how) {
   return chatLoadEnd(c, how);
 }
 async function chatLoadEnd(c, how) {
-  let q = '';
+  // an earlier session (c.view) does not change: only the live session loads its new end
+  if (how === 'new' && c.view) return;
+  let q = c.view ? '&view=' + encodeURIComponent(c.view) : '';
   const was = { first: c.first, session: c.session };
-  if (how === 'old') { c.loadingOld = true; q = '&before=' + c.first; }
+  if (how === 'old') { c.loadingOld = true; q += '&before=' + c.first; }
   if (how === 'new' && c.session) {
     // from the first tool call still waiting for its result, else from the end
     let from = c.total;
@@ -42,6 +45,8 @@ async function chatLoadEnd(c, how) {
     .then((x) => x.json()).catch(() => null);
   if (how === 'old') c.loadingOld = false;
   if (!c.live || !r) return;
+  // the owner stepped to another session while this page loaded: its own load paints
+  if (!!r.view !== !!c.view || (r.view && r.session !== c.view)) return;
   if (how !== 'init' && r.session !== c.session) { if (how === 'old') chatLoad(c, 'init'); else c.again = 'init'; return; }
   if (how === 'old' && (c.first !== was.first || c.session !== was.session)) return;   // the list was redrawn meanwhile
   c.landed = Math.max(c.landed || 0, r.landed || 0);
@@ -333,7 +338,8 @@ function chatState(c, st) {
   c.$('cfork').disabled = !!st.fork;
   paintSend(c);
   if (st.mode && st.mode !== ctx.chatMode) { ctx.chatMode = st.mode; c.$('cmode').value = st.mode; }
-  if (st.session !== c.session && c.session != null) chatLoad(c, 'init');
+  paintEarlier(c, chatTime, esc);
+  if (st.session !== c.session && c.session != null && !c.view) chatLoad(c, 'init');
   else if (was.busy && !st.busy) chatLoad(c, 'new');
   paintLive(c);
   paintContext(c);

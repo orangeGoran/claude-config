@@ -1,7 +1,7 @@
 // Unit tests of history readers with a temporary transcript and fake context.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, statSync, utimesSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { historyRoutes, HISTORY_NEEDS } from '../routes/history.mjs';
@@ -18,6 +18,9 @@ const fakeCtx = () => {
     followVscodeCopy: (_proj, _slug, chat) => chat, loadChat: () => ({ current: { id: 'session' } }),
     chats: new Map(), defaultSession: () => null, chatLandSeq: () => 7,
     chatLanded: (chat, items) => { chat.landed = items.length; }, CHAT_IMG_TYPES: new Set(['image/png']),
+    // as sessionsIn() of routes/project-runs.mjs: the transcripts of a folder, oldest first
+    sessionsIn: (d) => readdirSync(d).filter((f) => f.endsWith('.jsonl')).map((f) => f.slice(0, -6))
+      .map((id) => ({ id, mtime: statSync(path.join(d, id + '.jsonl')).mtimeMs })).sort((a, b) => a.mtime - b.mtime),
   };
 };
 const line = (value) => JSON.stringify(value) + '\n';
@@ -111,4 +114,32 @@ test('missing transcript gives empty history and no image', () => {
   assert.deepEqual(history.readTranscript(path.join(ctx.dir, 'missing'), ctx.dir), { items: [] });
   assert.deepEqual(history.chatHistory(proj, 'demo', {}), { session: null, total: 0, first: 0, items: [], landed: 7 });
   assert.equal(history.chatImage(proj, 'demo', '01234567-89ab-cdef-0123-456789abcdef', '0'), null);
+});
+
+test('a conductor chat lists its earlier sessions and shows one read-only', () => {
+  const ctx = fakeCtx(), history = historyRoutes(ctx);
+  const group = { name: 'group:example', isGroup: true, root: ctx.dir };
+  // three sessions: two that a renewal ended, and the live one (loadChat names it: 'session')
+  const write = (id, text, sec) => {
+    const f = path.join(ctx.dir, id + '.jsonl');
+    writeFileSync(f, line({ type: 'user', message: { content: text }, timestamp: 't' + sec }));
+    utimesSync(f, sec, sec);
+  };
+  write('aaaa1111-0000-0000-0000-000000000000', 'Oldest note for Ana Example', 1000);
+  write('bbbb2222-0000-0000-0000-000000000000', 'Ticket 404 is ready', 2000);
+  write('session', 'Live event', 3000);
+  const list = history.earlierSessions(group, 'conductor');
+  assert.deepEqual(list.map((s) => s.id), ['bbbb2222-0000-0000-0000-000000000000', 'aaaa1111-0000-0000-0000-000000000000']);
+  assert.equal(list[0].at, 2000 * 1000);
+  const page = history.chatHistory(group, 'conductor', { view: 'bbbb2222-0000-0000-0000-000000000000' });
+  assert.equal(page.view, true);
+  assert.equal(page.session, 'bbbb2222-0000-0000-0000-000000000000');
+  assert.equal(page.items[0].text, 'Ticket 404 is ready');
+  // the live session is shown without view; it is not an earlier session
+  assert.equal(history.chatHistory(group, 'conductor', {}).items[0].text, 'Live event');
+  assert.deepEqual(history.chatHistory(group, 'conductor', { view: 'session' }).items, []);
+  // no path out of the folder, and no earlier sessions for a plan or lead chat
+  assert.deepEqual(history.chatHistory(group, 'conductor', { view: '../session' }).items, []);
+  assert.deepEqual(history.earlierSessions({ name: 'example', root: ctx.dir }, 'demo'), []);
+  assert.deepEqual(history.chatHistory({ name: 'example', root: ctx.dir }, 'demo', { view: 'bbbb2222-0000-0000-0000-000000000000' }).items, []);
 });

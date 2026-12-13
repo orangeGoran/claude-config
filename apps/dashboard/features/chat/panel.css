@@ -51,6 +51,13 @@
   .csyncl.live .ic { color:var(--run); }
   .ctabs { display:flex; gap:2px; padding:4px 8px 0; border-bottom:1px solid var(--line); overflow-x:auto; flex-shrink:0; }
   .ctabs[hidden] { display:none; }
+  /* a conductor's earlier session, shown read-only (earlier.js): the bar says which one, the live end and the box to type in hide */
+  .cview { display:flex; gap:6px; align-items:center; flex-wrap:wrap; padding:5px 10px; border-bottom:1px solid var(--line); background:var(--hover);
+    font-size:calc(12px * var(--fs)); flex-shrink:0; }
+  .cview[hidden] { display:none; }
+  .cview .cviewtx { color:var(--dim); }
+  .cview button { padding:2px 8px; }
+  .cviewing [data-c="clive"], .cviewing .cbox, .cviewing .csyncl { display:none; }
   .ctab { font:calc(11.5px * var(--fs)) ui-monospace,monospace; padding:3px 10px; border:1px solid transparent; border-bottom:0; border-radius:6px 6px 0 0;
     background:none; color:var(--dim); white-space:nowrap; }
   .ctab:hover { background:var(--hover); border-color:transparent; }

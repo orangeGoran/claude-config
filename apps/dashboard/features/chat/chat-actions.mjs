@@ -426,6 +426,8 @@ export function chatActionsRoutes(ctx) {
       context: ctx.chatSessionNow().chatContext(proj, slug, ch, a),
       idleFrom: chatIdleFrom(proj, slug),
       startedAt: chatStartedAt(proj, slug),
+      // a conductor's earlier sessions: the page shows one read-only (the Previous session button)
+      earlier: ctx.historyNow().earlierSessions(proj, slug),
     };
   };
   // when the session began: the time of the first item in its transcript (a copy keeps its base's start)
@@ -480,7 +482,7 @@ export function chatActionsRoutes(ctx) {
   // the GET chat paths: a plan chat, a conductor chat (`group`) or a lead chat (`lead`); chatGet() checks the chat
   { method: 'GET', path: '/api/chat', handler: chatGet(({ res, slug }, proj) => json(res, 200, chatState(proj, slug))) },
   { method: 'GET', path: '/api/chat/history', handler: chatGet(({ res, url, slug }, proj) => json(res, 200, ctx.historyNow().chatHistory(proj, slug,
-    Object.fromEntries(['from', 'before', 'limit'].map((k) => [k, url.searchParams.get(k)]))))) },
+    Object.fromEntries(['from', 'before', 'limit', 'view'].map((k) => [k, url.searchParams.get(k)]))))) },
   { method: 'GET', path: '/api/chat/meta', handler: chatGet(async ({ res, slug }, proj) => json(res, 200, await ctx.chatSessionNow().chatMeta(proj, slug))) },
   { method: 'GET', path: '/api/chat/image', handler: chatGet(({ res, url, slug }, proj) => {
     const im = ctx.historyNow().chatImage(proj, slug, url.searchParams.get('uuid') || '', url.searchParams.get('n') || '', url.searchParams.get('tool') || '');
