@@ -15,6 +15,7 @@
 //   fail-subs-<n>  the sub-issue call of issue n fails with the file's text
 //   created.json, fail-create   the answer of the PR POST (default #90), or that POST fails with the file's text
 //   no-pr          `gh pr view` fails with `no pull requests found`
+//   extra-gh.cjs   a module ({ a, f, read, fail }) that answers any other call (a test writes it)
 // the sprint issue (features/sprints/issue-sync.mjs):
 //   issue-<n>.json the issue n { number, title, body, state, html_url, updated_at }; POST and PATCH set updated_at to now
 //   next-issue     the number of the next created issue (default 1)
@@ -114,5 +115,7 @@ if (a[0] === 'api' && a[1] === '-X' && a[2] === 'POST' && /^repos\\/[^/]+\\/[^/]
   else process.stdout.write(JSON.parse(read('comments-' + n + '.json', '[]')).map((r) => JSON.stringify(r) + '\\n').join(''));
 } else if (a[0] === 'pr' && a[1] === 'view' && fs.existsSync(f('no-pr'))) {
   process.stderr.write('no pull requests found'); process.exit(1);
+} else if (fs.existsSync(f('extra-gh.cjs'))) {
+  require(f('extra-gh.cjs'))({ a, f, read, fail });
 } else process.stdout.write('{}');
 `;

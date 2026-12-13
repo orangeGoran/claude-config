@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { assert, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover, at, memIo, jl, tmp, two } from './conductor-helpers.mjs';
+import { assert, ownerDecisions, ownerQuestions, poQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover, at, memIo, jl, tmp, two } from './conductor-helpers.mjs';
 
 test('ownerDecisions and ownerQuestions: bullets, joined lines, fences, section ends, cuts', () => {
   const plan = [
@@ -27,6 +27,23 @@ test('ownerDecisions and ownerQuestions: bullets, joined lines, fences, section 
   assert.deepEqual(ownerQuestions('## Questions for the Owner:\n\n- Q1 drop the old table?\n- None of the rows move?\n'),
     ['Q1 drop the old table?', 'None of the rows move?']);
   assert.deepEqual(ownerDecisions('## decisions taken for the owner\n\n- D1 none\n'), ['D1 none']);
+});
+
+test('poQuestions: its own section, none bullets, fences, and its own cut (plan 4c-2 D2)', () => {
+  const plan = [
+    '# Plan: x', '', '## Questions for the owner', '', '- owner question, not for the PO', '',
+    '```', '## Questions for the PO', '- **Q9:** fenced, not a question | A: a | B: b', '```', '',
+    '## Questions for the PO', '', '- **Q1:** one | A: a | B: b', '- **Q2:** two | A: a | B: b', '', '## Steps', '', '- not a question',
+  ].join('\n');
+  assert.deepEqual(poQuestions(plan), ['**Q1:** one | A: a | B: b', '**Q2:** two | A: a | B: b']);
+  assert.deepEqual(poQuestions('## Questions for the PO\n\n- None\n'), []);
+  assert.deepEqual(poQuestions('# Plan\n\n## Steps\n\n- a\n'), []);
+  assert.deepEqual(poQuestions('## Questions for the owner\n\n- Q1 only for the owner?\n'), [], 'the owner section is not read');
+  assert.deepEqual(ownerQuestions(plan), ['owner question, not for the PO'], 'the owner reader does not read the PO section');
+  // the PO cut is 2000; ownerQuestions keeps the default cut of 300
+  const long = '**Q1:** ' + 'w'.repeat(500) + ' | A: a | B: ' + 'z'.repeat(400);
+  assert.equal(poQuestions('## Questions for the PO\n\n- ' + long + '\n')[0], long);
+  assert.equal(ownerQuestions('## Questions for the owner\n\n- ' + long + '\n')[0].length, 300);
 });
 
 test('noteEdit: append, insert before the next heading, fences, and a missing heading', () => {
