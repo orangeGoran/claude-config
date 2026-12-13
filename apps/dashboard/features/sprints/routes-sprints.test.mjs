@@ -19,6 +19,8 @@ const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 const BRANCH_SRC = readFileSync(new URL('./sprint-branch.mjs', import.meta.url), 'utf8');
 // issue-sync.mjs reads the same context (sprintIssueSync(ctx, …)) too
 const ISSUE_SRC = readFileSync(new URL('./issue-sync.mjs', import.meta.url), 'utf8');
+// merge-back.mjs too (mergeBack(ctx, …))
+const BACK_SRC = readFileSync(new URL('./merge-back.mjs', import.meta.url), 'utf8');
 
 /** The file API of CONDUCTOR_IO in server.mjs, on node:fs. */
 const IO = {
@@ -100,9 +102,10 @@ test('SPRINTS_NEEDS: the fake context has every key, and a missing key is named'
 });
 
 test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does not name', () => {
-  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
+  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC + '\n' + BACK_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
   assert.ok(read.size > 0);
-  for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow']) assert.ok(read.has(k), k);
+  for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList'])
+    assert.ok(read.has(k), k);
   for (const k of ['gh', 'ghProblem', 'questionsState', 'LOST_LOCK', 'prLists', 'questionLists', 'ticketsToRead', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX']) assert.ok(read.has(k), k);
   assert.deepEqual([...read].filter((k) => !SPRINTS_NEEDS.includes(k)), []);
 });
@@ -113,12 +116,13 @@ test('features/sprints/routes.mjs imports only Node built-ins and repo files (AG
   assert.deepEqual(from.filter((f) => !f.startsWith('node:') && !f.startsWith('.')), []);
 });
 
-test('routes: the ten /api/sprint rows, with no duplicate', () => {
+test('routes: the eleven /api/sprint rows, with no duplicate', () => {
   const ctx = fakeCtx();
   const { routes } = sprintsRoutes(ctx);
   assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), [
     'GET /api/sprint', 'POST /api/sprint', 'POST /api/sprint/status', 'POST /api/sprint/deadline', 'POST /api/sprint/ticket',
     'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/done', 'POST /api/sprint/open', 'POST /api/sprint/branch',
+    'POST /api/sprint/merge-back',
   ]);
   assert.deepEqual(routeProblems(routes), []);
   done(ctx);
@@ -405,6 +409,331 @@ test('POST /api/sprint/branch: the row sends the { code, body } of branch()', as
   done(ctx);
 });
 
+// ---------- POST /api/sprint/merge-back (ordered merge-back plan 3d-4) ----------
+
+const SHA = (c) => c.repeat(40);
+/**
+ * A fake context for POST /api/sprint/merge-back: branchCtx() plus GitHub fakes. `gh(project, args)` answers each gh
+ * call (default: no PRs and a POST that gives #31); `open` is the answer of listOpenPrs(). Both record their calls.
+ */
+const backCtx = ({ gh = null, open = { ok: true, prs: [] }, ...rest } = {}) => {
+  const t = branchCtx(rest);
+  const ghCalls = [];
+  const all = t.ctx.allProjects;
+  t.ctx.allProjects = () => all().map((p) => ({ ...p, issuesUrl: 'https://github.com/example/' + p.name + '/issues' }));
+  t.ctx.repoOf = (u) => ((u || '').match(/github\.com\/([^/]+\/[^/]+)\/issues$/) || [])[1] || null;
+  t.ctx.PR_JQ = '.[]';
+  t.ctx.gh = async (p, args) => {
+    ghCalls.push({ project: p.name, args });
+    if (gh) return gh(p.name, args);
+    return args.includes('POST') ? { ok: true, out: '{"number":31,"url":"https://example.test/pr/31"}' } : { ok: true, out: '[]' };
+  };
+  t.ctx.listOpenPrs = async () => open;
+  t.ctx.refreshPrList = () => {};
+  return { ...t, ghCalls };
+};
+/** git fakes of a repo whose sprint branch has one new commit that merges cleanly and moves no plan. */
+const backGit = (over = {}) => (kind, project, args) => {
+  const key = args[0];
+  if (over[key]) { const r = over[key](project, args, kind); if (r) return r; }
+  if (key === 'ls-remote') return { ok: true, code: 0, out: 'x', err: '' };
+  if (key === 'merge-tree') return { ok: true, code: 0, out: SHA('e') + '\n', err: '' };
+  if (key === 'rev-parse') return { ok: true, out: String(args[1]).endsWith('^{tree}') ? SHA('b') : SHA('a'), err: '' };
+  if (key === 'merge-base') return { ok: true, code: 0, out: SHA('c'), err: '' };
+  return { ok: true, code: 0, out: '', err: '' };
+};
+
+test('merge-back: the refusals, in order, with no git or gh call', async () => {
+  const { ctx, calls, ghCalls } = backCtx();
+  const s = sprintsRoutes(ctx);
+  assert.deepEqual(await s.mergeBack({ group: 'nope', name: 'demo' }), { code: 400, body: { error: 'bad group' } });
+  assert.deepEqual(await s.mergeBack({ group: 'acme', name: '../x' }), { code: 400, body: { error: 'bad name' } });
+  assert.deepEqual(await s.mergeBack({ group: 'acme', name: 'demo' }), { code: 404, body: { error: 'sprint not found' } });
+  writeLong(ctx, 'demo', 'active');
+  assert.deepEqual(await s.mergeBack({ group: 'acme', name: 'demo' }), { code: 409, body: { error: 'sprint demo is active: only an ended sprint merges back' } });
+  writeLong(ctx, 'quick', 'ended', 'short');
+  assert.deepEqual(await s.mergeBack({ group: 'acme', name: 'quick' }), { code: 409, body: { error: 'sprint quick is short: only a long sprint merges back' } });
+  // a bad Kind line reads as short: its error answers, not "is short"
+  writeLong(ctx, 'typo', 'ended');
+  const tf = path.join(sprintsOf(ctx), 'typo.md');
+  writeFileSync(tf, readFileSync(tf, 'utf8').replace('- **Kind**: long', '- **Kind**: lng'));
+  assert.deepEqual(await s.mergeBack({ group: 'acme', name: 'typo' }), { code: 409, body: { error: 'the sprint has errors: the Kind line is not short or long' } });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(ghCalls, []);
+  done(ctx);
+  const a = backCtx({ pipeline: false });
+  writeLong(a.ctx, 'demo', 'ended');
+  assert.deepEqual(await sprintsRoutes(a.ctx).mergeBack({ group: 'acme', name: 'demo' }), { code: 409, body: { error: 'the group has no pipeline repo' } });
+  done(a.ctx);
+  const b = backCtx({ owner: false });
+  writeLong(b.ctx, 'demo', 'ended');
+  assert.deepEqual(await sprintsRoutes(b.ctx).mergeBack({ group: 'acme', name: 'demo' }), { code: 200, body: { ok: false, output: 'not the owner (test)' } });
+  assert.deepEqual([...a.calls, ...b.calls, ...a.ghCalls, ...b.ghCalls], []);
+  done(b.ctx);
+});
+
+test('merge-back: opens the PR of the first repo, the next repo waits; the root lock is free after', async () => {
+  const { ctx, ghCalls, locks } = backCtx({ git: backGit() });
+  writeLong(ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r, { code: 200, body: { ok: true, branch: 'sprint/demo', done: false, repos: [
+    { project: 'acme-api', base: 'develop', result: 'opened', number: 31, url: 'https://example.test/pr/31', plans: { moves: [], notDone: [] } },
+    { project: 'acme-web', base: 'main', result: 'waits for', cause: 'acme-api' }] } });
+  const post = ghCalls.find((c) => c.args.includes('POST'));
+  assert.ok(post.args.includes('head=sprint/demo') && post.args.includes('base=develop'));
+  assert.ok(post.args.includes('title=chore(sprint): merge sprint/demo into develop'));
+  assert.deepEqual(ghCalls.map((c) => c.project), ['acme-api', 'acme-api']);
+  assert.equal(locks.get('acme-api').push, false);
+  done(ctx);
+});
+
+test('merge-back: the gh reads and the PR POST run with the root lock free; the git checks run under it (D8)', async () => {
+  const held = [];
+  const lockNow = () => !!(t.locks.get('acme-api') || {}).push;
+  const t = backCtx({
+    git: (kind, project, args) => { if (project === 'acme-api') held.push(args[0] + ' ' + lockNow()); return backGit()(kind, project, args); },
+    gh: async (project, args) => {
+      held.push((args.includes('POST') ? 'POST ' : 'read ') + lockNow());
+      return args.includes('POST') ? { ok: true, out: '{"number":31,"url":"u"}' } : { ok: true, out: '[]' };
+    },
+  });
+  t.ctx.listOpenPrs = async () => { held.push('open PRs ' + lockNow()); return { ok: true, prs: [] }; };
+  writeLong(t.ctx, 'demo', 'ended');
+  assert.equal((await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' })).body.repos[0].result, 'opened');
+  for (const k of ['read', 'open PRs', 'POST']) assert.ok(held.includes(k + ' false') && !held.includes(k + ' true'), k);
+  for (const k of ['ls-remote', 'fetch', 'merge-tree']) assert.ok(held.includes(k + ' true') && !held.includes(k + ' false'), k);
+  done(t.ctx);
+});
+
+test('merge-back: an unreadable .claude/bootstrap.json counts as no role (rank 1), the walk goes on (D2)', async () => {
+  const { ctx } = backCtx({ git: backGit() });
+  // acme-api has a bad bootstrap.json, acme-web is the backend: acme-web (rank 0) comes first, acme-api (rank 1) waits
+  for (const [n, text] of [['acme-api', '{ "registry": { "role": "backend" '], ['acme-web', '{ "registry": { "role": "backend" } }']]) {
+    mkdirSync(path.join(ctx.dir, 'repos', n, '.claude'), { recursive: true });
+    writeFileSync(path.join(ctx.dir, 'repos', n, '.claude', 'bootstrap.json'), text);
+  }
+  writeLong(ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos.map((x) => x.project + ': ' + x.result), ['acme-web: opened', 'acme-api: waits for']);
+  done(ctx);
+});
+
+test('merge-back: a second call for the same group while one runs gives try again; a third call after it runs', async () => {
+  let release;
+  const gate = new Promise((res) => { release = res; });
+  let waiting = true;
+  const { ctx } = backCtx({ git: backGit(), gh: async (project, args) => {
+    if (waiting && !args.includes('POST')) { waiting = false; await gate; }
+    return args.includes('POST') ? { ok: true, out: '{"number":31,"url":"u"}' } : { ok: true, out: '[]' };
+  } });
+  writeLong(ctx, 'demo', 'ended');
+  const s = sprintsRoutes(ctx);
+  const first = s.mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(await s.mergeBack({ group: 'acme', name: 'demo' }), { code: 200, body: { ok: false, output: 'a merge-back of acme runs: try again' } });
+  release();
+  assert.equal((await first).body.repos[0].result, 'opened');
+  const third = await s.mergeBack({ group: 'acme', name: 'demo' });
+  assert.equal(third.body.repos[0].result, 'opened');
+  done(ctx);
+});
+
+test('merge-back: a busy root gives failed try again with no git step there; the lock stays as it was', async () => {
+  const { ctx, calls, locks } = backCtx({ git: backGit(), busy: { 'acme-api': { push: false, pulls: 1 } } });
+  writeLong(ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.equal(r.body.ok, false);
+  assert.deepEqual(r.body.repos, [
+    { project: 'acme-api', base: 'develop', result: 'failed', cause: 'a git step of acme-api runs: try again' },
+    { project: 'acme-web', base: 'main', result: 'waits for', cause: 'acme-api' }]);
+  const steps = calls.filter((c) => c.project === 'acme-api').map((c) => c.args[0]);
+  for (const k of ['fetch', 'ls-remote', 'merge-tree']) assert.ok(!steps.includes(k), k);
+  assert.deepEqual(locks.get('acme-api'), { push: false, pulls: 1 });
+  done(ctx);
+});
+
+test('merge-back: a failed POST reads the PRs again: an open row gives opened; none gives failed with no gh output', async () => {
+  const secret = 'gh: HTTP 422 token sk-test-0000';
+  let reads = 0;
+  const openRow = { number: 77, url: 'https://example.test/pr/77', state: 'OPEN', headRefName: 'sprint/demo', baseRefName: 'develop' };
+  const t = backCtx({ git: backGit(), gh: async (project, args) => {
+    if (args.includes('POST')) return { ok: false, output: secret };
+    reads++;
+    return { ok: true, out: JSON.stringify(reads === 1 ? [] : [openRow]) };
+  } });
+  writeLong(t.ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos[0], { project: 'acme-api', base: 'develop', result: 'opened', number: 77, url: 'https://example.test/pr/77', plans: { moves: [], notDone: [] } });
+  assert.equal(r.body.ok, true);
+  done(t.ctx);
+  const u = backCtx({ git: backGit(), gh: async (project, args) => (args.includes('POST') ? { ok: false, output: secret } : { ok: true, out: '[]' }) });
+  writeLong(u.ctx, 'demo', 'ended');
+  const f = await sprintsRoutes(u.ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.equal(f.body.ok, false);
+  assert.deepEqual(f.body.repos[0], { project: 'acme-api', base: 'develop', result: 'failed', cause: 'cannot open the PR' });
+  assert.ok(!JSON.stringify(f.body).includes('sk-test') && !JSON.stringify(f.body).includes('422'));
+  done(u.ctx);
+});
+
+test('merge-back: a failed read of the plans that are not done fails the repo (no empty notDone list), and opens no PR', async () => {
+  const cause = 'cannot read the merge result';
+  const isTop = (args) => args[0] === 'ls-tree' && args[args.length - 1] === '.plans/';
+  // ls-tree of .plans/ in the merge result fails
+  const a = backCtx({ git: backGit({ 'ls-tree': (project, args) => (isTop(args) ? { ok: false, out: '', err: 'x' } : null) }) });
+  writeLong(a.ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(a.ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos[0], { project: 'acme-api', base: 'develop', result: 'failed', cause });
+  assert.equal(r.body.ok, false);
+  assert.ok(!a.ghCalls.some((c) => c.args.includes('POST')));
+  done(a.ctx);
+  // cat-file of a plan in .plans/ fails
+  const b = backCtx({ git: backGit({
+    'ls-tree': (project, args) => (isTop(args) ? { ok: true, code: 0, out: '100644 blob ' + SHA('d') + '\t.plans/p2.md', err: '' } : null),
+    'cat-file': (project, args) => (args[1] === 'blob' ? { ok: false, code: 128, out: '', err: 'x' } : null),
+  }) });
+  writeLong(b.ctx, 'demo', 'ended');
+  const f = await sprintsRoutes(b.ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(f.body.repos[0], { project: 'acme-api', base: 'develop', result: 'failed', cause });
+  assert.ok(!b.ghCalls.some((c) => c.args.includes('POST')));
+  done(b.ctx);
+});
+
+test('merge-back: a contracts repo that watches a submodule itself is still skipped (D2)', async () => {
+  const gitmodules = {
+    'acme-api': 'submodule.other.path other\nsubmodule.other.url https://github.com/example/tools.git',
+    'acme-web': 'submodule.contracts.path contracts\nsubmodule.contracts.url https://github.com/example/acme-api.git',
+  };
+  const openRow = { number: 58, url: 'https://example.test/pr/58', state: 'OPEN', headRefName: 'sprint/demo', baseRefName: 'main' };
+  const t = backCtx({
+    git: backGit({
+      config: (project) => ({ ok: true, code: 0, out: gitmodules[project], err: '' }),
+      remote: (project) => ({ ok: true, code: 0, out: 'https://github.com/example/' + project + '.git', err: '' }),
+    }),
+    gh: async (project) => ({ ok: true, out: JSON.stringify(project === 'acme-web' ? [openRow] : []) }),
+  });
+  const all = t.ctx.allProjects;
+  t.ctx.allProjects = () => all().map((p) => ({ ...p, watchSubmodules: p.name === 'acme-api' ? ['other'] : ['contracts'] }));
+  writeLong(t.ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos, [
+    { project: 'acme-api', base: 'develop', result: 'skipped', cause: 'the backend CI publishes the contracts' },
+    { project: 'acme-web', base: 'main', result: 'open', number: 58, url: 'https://example.test/pr/58' }]);
+  assert.ok(!t.ghCalls.some((c) => c.project === 'acme-api'));
+  done(t.ctx);
+});
+
+test('merge-back: a failed read of the open PRs fails the repo (D6 fails closed), opens no PR, the next repo waits', async () => {
+  const t = backCtx({ git: backGit(), open: { ok: false } });
+  writeLong(t.ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos, [
+    { project: 'acme-api', base: 'develop', result: 'failed', cause: 'cannot read the open PRs' },
+    { project: 'acme-web', base: 'main', result: 'waits for', cause: 'acme-api' }]);
+  assert.equal(r.body.ok, false);
+  assert.ok(!t.ghCalls.some((c) => c.args.includes('POST')));
+  done(t.ctx);
+});
+
+test('merge-back: a .gitmodules that cannot be read fails that frontend, every other repo waits for it, no gh call (D2)', async () => {
+  const t = backCtx({ git: backGit({ config: () => ({ ok: false, code: 128, out: '', err: 'x' }) }) });
+  const all = t.ctx.allProjects;
+  t.ctx.allProjects = () => all().map((p) => ({ ...p, watchSubmodules: p.name === 'acme-web' ? ['contracts'] : [] }));
+  writeLong(t.ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos, [
+    { project: 'acme-api', base: 'develop', result: 'waits for', cause: 'acme-web' },
+    { project: 'acme-web', base: 'main', result: 'failed', cause: 'cannot read .gitmodules of acme-web' }]);
+  assert.equal(r.body.ok, false);
+  assert.deepEqual(t.ghCalls, []);
+  done(t.ctx);
+});
+
+test('merge-back: a relative submodule URL is resolved against the frontend origin, so the contracts repo is skipped (D2)', async () => {
+  const t = backCtx({
+    git: backGit({
+      config: (project) => (project === 'acme-web'
+        ? { ok: true, code: 0, out: 'submodule.contracts.path contracts\nsubmodule.contracts.url ../acme-api.git', err: '' } : null),
+      remote: (project) => ({ ok: true, code: 0, out: 'https://github.com/example/' + project + '.git', err: '' }),
+    }),
+  });
+  const all = t.ctx.allProjects;
+  t.ctx.allProjects = () => all().map((p) => ({ ...p, watchSubmodules: p.name === 'acme-web' ? ['contracts'] : [] }));
+  writeLong(t.ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos[0], { project: 'acme-api', base: 'develop', result: 'skipped', cause: 'the backend CI publishes the contracts' });
+  assert.ok(!t.ghCalls.some((c) => c.project === 'acme-api'));
+  done(t.ctx);
+});
+
+test('merge-back: the PR body names the step, the repos before and after, and the plans that leave .plans/ (D7)', async () => {
+  const { ctx, ghCalls } = backCtx({ git: backGit() });
+  writeLong(ctx, 'demo', 'ended');
+  await sprintsRoutes(ctx).mergeBack({ group: 'acme', name: 'demo' });
+  const post = ghCalls.find((c) => c.args.includes('POST'));
+  const body = post.args.find((a) => String(a).startsWith('body='));
+  assert.equal(body, 'body=' + [
+    'Merge-back of the long sprint demo: step 1 of 2.', '',
+    'Before this repo: none.', 'After this repo: acme-web.', '',
+    'Plans that leave .plans/ in this merge:', '- none', '',
+    'The owner merges this PR. The dashboard never merges it and never deletes sprint/demo.'].join('\n'));
+  done(ctx);
+});
+
+test('merge-back: the failure causes of the PR read and the fetches; refreshPrList runs after a PR opens', async () => {
+  const first = async (opts) => {
+    const t = backCtx(opts);
+    writeLong(t.ctx, 'demo', 'ended');
+    const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' });
+    done(t.ctx);
+    assert.ok(!t.ghCalls.some((c) => c.args.includes('POST')));
+    return r.body.repos[0].result + ': ' + r.body.repos[0].cause;
+  };
+  assert.equal(await first({ git: backGit(), gh: async () => ({ ok: false, out: '' }) }), 'failed: cannot read the PRs');
+  assert.equal(await first({ git: backGit(), gh: async () => ({ ok: true, out: 'not json' }) }), 'failed: cannot read the PRs');
+  const many = JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ number: i + 1, state: 'CLOSED', headRefName: 'x', baseRefName: 'y' })));
+  assert.equal(await first({ git: backGit(), gh: async () => ({ ok: true, out: many }) }), 'failed: more than 99 merge-back PRs');
+  for (const b of ['develop', 'sprint/demo']) {
+    const fetch = (project, args) => (String(args[args.length - 1]).startsWith('+refs/heads/' + b + ':') ? { ok: false, code: 1, out: '', err: 'x' } : null);
+    assert.equal(await first({ git: backGit({ fetch }) }), 'failed: cannot fetch origin/' + b);
+  }
+  const t = backCtx({ git: backGit() });
+  const refreshed = [];
+  t.ctx.refreshPrList = (p) => { refreshed.push(p.name); };
+  writeLong(t.ctx, 'demo', 'ended');
+  await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(refreshed, ['acme-api']);
+  done(t.ctx);
+});
+
+test('merge-back: a contracts pin that the submodule does not have (cat-file -e fails) holds the frontend, not failed (D5)', async () => {
+  const t = backCtx({
+    git: backGit({
+      'ls-remote': (project) => (project === 'acme-api' ? { ok: false, code: 2, out: '', err: '' } : null),
+      'ls-tree': (project, args) => (args[args.length - 1] === 'contracts' ? { ok: true, code: 0, out: '160000 commit ' + SHA('f') + '\tcontracts', err: '' } : null),
+      'rev-parse': (project, args) => (args[1] === '--abbrev-ref' ? { ok: true, code: 0, out: 'origin/main', err: '' } : null),
+      'cat-file': (project, args) => (args[1] === '-e' ? { ok: false, code: 128, out: '', err: 'x' } : null),
+    }),
+  });
+  const all = t.ctx.allProjects;
+  t.ctx.allProjects = () => all().map((p) => ({ ...p, watchSubmodules: p.name === 'acme-web' ? ['contracts'] : [] }));
+  mkdirSync(path.join(t.ctx.dir, 'repos', 'acme-web', 'contracts'), { recursive: true });
+  writeFileSync(path.join(t.ctx.dir, 'repos', 'acme-web', 'contracts', '.git'), 'gitdir: ../.git/modules/contracts\n');
+  writeLong(t.ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' });
+  assert.deepEqual(r.body.repos.map((x) => x.project + ': ' + x.result + ' — ' + x.cause), [
+    'acme-api: skipped — no sprint/demo on origin',
+    'acme-web: held — the contracts pin of contracts is not on origin/main yet: move the pin on sprint/demo by hand to origin/main']);
+  assert.ok(!t.ghCalls.some((c) => c.args.includes('POST')));
+  done(t.ctx);
+});
+
+test('POST /api/sprint/merge-back: the row sends the { code, body } of mergeBack()', async () => {
+  const { ctx } = backCtx();
+  const row = sprintsRoutes(ctx).routes.find((r) => r.path === '/api/sprint/merge-back');
+  await row.handler({ res: 'R', b: { group: 'nope', name: 'demo' } });
+  assert.deepEqual(ctx.calls.json.map((c) => [c.code, c.obj]), [[400, { error: 'bad group' }]]);
+  done(ctx);
+});
+
 test('setStatus with no watcher lock sends no event; discard refuses an active sprint', () => {
   const ctx = fakeCtx();
   const s = sprintsRoutes(ctx);
@@ -436,12 +765,24 @@ test('setStatus: the confirm event of a long sprint names the kind', () => {
   assert.equal(s.propose(proposeBody('long-next', { kind: 'long' })).code, 200);
   assert.equal(s.setStatus({ group: 'acme', name: 'long-next', status: 'active' }).code, 200);
   assert.deepEqual(ctx.calls.events[0].list, [{ type: 'sprint-confirmed', sprint: 'long-next', kind: 'long' }]);
-  // only Confirm names the kind: Pause, Resume and End of a long sprint do not make the conductor run sprint-branch
+  // Confirm and End name the kind (sprint-branch, merge-back); Pause and Resume of a long sprint do not
   for (const status of ['paused', 'active', 'ended']) assert.equal(s.setStatus({ group: 'acme', name: 'long-next', status }).code, 200);
   assert.deepEqual(ctx.calls.events.slice(1).map((e) => e.list), [
     [{ type: 'sprint-paused', sprint: 'long-next' }],
     [{ type: 'sprint-resumed', sprint: 'long-next' }],
-    [{ type: 'sprint-ended', sprint: 'long-next' }],
+    [{ type: 'sprint-ended', sprint: 'long-next', kind: 'long' }],
+  ]);
+  done(ctx);
+});
+
+test('setStatus: the end event of a short sprint has no kind (merge-back D10)', () => {
+  const ctx = fakeCtx({ holdsLock: () => true });
+  const s = sprintsRoutes(ctx);
+  assert.equal(s.propose(proposeBody('short-next')).code, 200);
+  for (const status of ['active', 'ended']) assert.equal(s.setStatus({ group: 'acme', name: 'short-next', status }).code, 200);
+  assert.deepEqual(ctx.calls.events.map((e) => e.list), [
+    [{ type: 'sprint-confirmed', sprint: 'short-next' }],
+    [{ type: 'sprint-ended', sprint: 'short-next' }],
   ]);
   done(ctx);
 });

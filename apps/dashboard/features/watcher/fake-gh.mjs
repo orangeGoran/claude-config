@@ -11,10 +11,11 @@
 //   comments-<n>.json   the comment rows of issue n, in the QUESTION_JQ shape (one JSON line each; default: none)
 //   raw-comments-<n>    the exact output of the comments call of issue n
 //   fail-comments-<n>   the comments call of issue n fails with the file's text
+//   created.json, fail-create   the answer of the PR POST (default #90), or that POST fails with the file's text
 // the sprint issue (features/sprints/issue-sync.mjs):
 //   issue-<n>.json the issue n { number, title, body, state, html_url, updated_at }; POST and PATCH set updated_at to now
 //   next-issue     the number of the next created issue (default 1)
-//   fail-create    the create (`-X POST repos/<o>/<r>/issues`) fails with the file's text
+//   fail-create    the create (`-X POST repos/<o>/<r>/issues`) fails with the file's text (also the PR POST above)
 //   lost-create    the create writes the issue and then fails (the answer is lost)
 //   fail-patch     the edit (`-X PATCH repos/<o>/<r>/issues/<n>`) fails with the file's text
 //   patches-<n>.log  written by the fake: the JSON input of each good edit of issue n, one line each
@@ -31,7 +32,10 @@ const f = (n) => path.join(dir, n);
 const read = (n, d) => fs.existsSync(f(n)) ? fs.readFileSync(f(n), 'utf8') : d;
 const fail = (n) => { process.stderr.write(read(n, 'failed') + '\\n'); process.exit(1); };
 const stdin = () => { try { return JSON.parse(fs.readFileSync(0, 'utf8') || '{}'); } catch { return {}; } };
-if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
+if (a[0] === 'api' && /\\/pulls$/.test(a[1]) && a.includes('POST')) {
+  if (fs.existsSync(f('fail-create'))) fail('fail-create');
+  process.stdout.write(read('created.json', '{"number":90,"url":"https://example.test/pr/90"}'));
+} else if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
   if (fs.existsSync(f('fail-list'))) fail('fail-list');
   if (/state=open/.test(a[1]) && fs.existsSync(f('fail-open-list'))) fail('fail-open-list');
   const upd = /sort=updated/.test(a[1]) && fs.existsSync(f('updated.json'));

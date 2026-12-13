@@ -171,6 +171,7 @@ const KNOWN_USES = {
   'features/contracts-jump/watcher-contracts-jump.test.mjs': ['watcher'],
   'features/fleet/watcher-fleet.test.mjs': ['watcher'],
   'features/sprints/watcher-sprints.test.mjs': ['watcher'],
+  'features/sprints/watcher-merge-back.test.mjs': ['watcher'],
   'test/watcher-chat.test.mjs': ['watcher'],
   'features/conductor/watcher-dash-push.test.mjs': ['watcher'],
   // The watcher route test imports its builder.
@@ -188,6 +189,8 @@ const KNOWN_USES = {
   'features/chat/project-chat.mjs': ['contracts-jump'],
   // The registry parses contract subpaths.
   'routes/registry.mjs': ['contracts-jump'],
+  // The merge-back reads the submodule branch and the repo key of the contracts.
+  'features/sprints/merge-back.mjs': ['contracts-jump'],
   // Watcher tests create and inspect jump plans.
   // Project plan rows read the lane from run reports.
   'features/watcher/watcher-helpers.mjs': ['contracts-jump'],
