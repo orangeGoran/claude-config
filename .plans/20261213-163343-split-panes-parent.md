@@ -28,18 +28,22 @@ The dashboard shows only one tab at a time. The page keeps one open item (`ctx.s
 - **1A: a pane shows the full tab**, the same as one tab looks today: the Plan / Files changed switch and the chat. In a narrow pane the chat goes under the plan.
 - **2B: free splits, as in VS Code.** Any pane splits right or down, with no fixed limit. A tab dragged onto the edge of a pane splits it there; onto the middle, it moves into that pane. The line between two panes resizes them. Closing the last tab of a pane closes the pane.
 - **The tab strip moves from the header into each pane**, as in VS Code.
+- **Board, Checklist and Insights keep today's place** (2026-12-13, demo 2: `http://localhost:4898/plans-dashboard/artifacts/2026-12-13-split-panes-demo-2-board-checklist-and-the-same-plan-in-two-.html`): they cover the whole main area while open; the panes come back when they close.
+- **4A: one tab lives in one pane.** Opening a tab that is open in another pane gives that pane the focus, and the pane blinks once.
+- **One page, a pane object per pane** (no iframe per pane): each pane has its own chat object and its own plan view; one state poll and one Monaco load for the page. Taken by the agent; the owner asked for fewer technical questions.
+- **Ctrl+1 … Ctrl+8 open tab 1 … 8 of the focused pane**, as in VS Code.
+- **The Conductor panel and the run log pane stay one panel on the right of all panes.**
 
 ## Child plans (in order)
 
-1. **Two panes side by side** — not written yet. The base that the other plans build on, and the first thing the owner can try. The open item and the chat become one object per pane (no global `ctx.ch`, no fixed chat ids). **Split right** makes a second pane; each pane has its own tab strip and a full tab with its own live chat; **×** closes a pane and moves its tabs to the other pane. A click on a pane gives it the focus; the plan list, the palette and the tab keys act on the focused pane. The layout and the tabs of each pane are saved in the browser (replaces `dash-tabs`). A window of 600 px or less shows one pane.
+The single-item code is wide: about 45 page files read `ctx.selected`, `ctx.ch` or a fixed id of the plan view or the chat, and about 28 test files cut that code out or assert on those ids (an Explore sweep of 2026-12-13). `page/js/main.js` has 778 lines of its 800-line limit (`wc -l`). So the two-pane base is three plans: 1a and 1b change no behaviour, and 1c is the first one the owner can try.
+
+1a. **The chat as an object per pane** — `.plans/20261213-171245-chat-object-per-pane.md`, built in this session on branch `split-panes/chat-object` (not merged yet). `chatBind()` gets a root element; each chat function of `features/chat/` (panel, stream, composer) gets its chat object as an argument and finds its elements inside the chat's root, not by a fixed id; the selected lines, the history place, the Web Lock and the answered mark belong to the chat object. `ctx.ch` stays as "the chat of the focused pane" for the callers outside the chat (keys, alerts, checklist). Still one chat on screen; no visible change.
+1b. **The plan view as an object per pane** — not written yet. `renderDetail()` and the Files changed view (`features/pr/`: selected-lines, monaco, diff, dividers, not-pushed, worktree-view; `features/settings/panel.js` for project chats and upgrades) draw into a given root element; the Monaco diff editor, `lastPrDraw` and `lastDetailSig` belong to the view, not to the module. Still one view on screen; no visible change.
+1c. **Two panes side by side** — not written yet. A pane module outside `main.js` holds the panes, the focus and the per-pane tabs. **Split right** makes a second pane; each pane has its own tab strip (the header `#stabs` goes) and a full tab with its own live chat; **×** closes a pane and moves its tabs to the other pane. A click on a pane gives it the focus; the plan list, the palette and the tab keys act on the focused pane; 4A (a tab open in the other pane gives that pane the focus, and it blinks). Board, Checklist and Insights cover the panes. The layout and the tabs of each pane are saved in the browser (replaces `dash-tabs`). A window of 600 px or less shows one pane. The alerts count a chat as on screen when any pane shows it.
 2. **Free splits and drag and drop** — not written yet. Split down, any number of panes (a tree of rows and columns), the line between panes resizes them, drag a tab onto the tab strip of another pane, drag a tab or a plan list row onto the edge of a pane to split it there.
 3. **Keys, palette and Shipyard** — not written yet. ⌘\ splits right and ⌘⇧\ splits down, keys to go to pane 1…4, Ctrl+Tab inside the focused pane, palette actions (Split right, Split down, Move tab to the next pane, Close pane), the `window.dashboard` hooks and the Shipyard menu items, and the docs in `docs/plans-dashboard.md`.
 
 ## Open decisions
 
-Each child plan asks the owner the questions that touch it. Until then, the proposal is:
-
-- **Board, Checklist and Insights:** they take the whole main area while open; the panes come back when they close. (Plan 1.)
-- **One tab in two panes:** not possible. A tab lives in one pane; opening it again gives the focus to that pane. (Plan 1.)
-- **Ctrl+1 … Ctrl+8:** open tab 1 … 8 of the focused pane, as in VS Code. (Plan 1.)
-- **The Conductor panel and the run log pane:** stay one panel on the right of all panes. (Plan 1.)
+None. The owner wants UI choices as A/B switches in a clickable mockup, not as written questions.
