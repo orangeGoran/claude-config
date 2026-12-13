@@ -52,6 +52,8 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
       ckEdit: { addEventListener() {} },
     };
     const byId = (id) => els[id];
+    // the chat beside the checklist: paintCkChats() finds its tab row and conductor bar inside the chat (data-c)
+    const ch = { $: (n) => els[n] };
     const selectionIn = () => false;
     const esc = (x) => String(x);
     ${pick(/^const ckDrawer = .*$/m)}

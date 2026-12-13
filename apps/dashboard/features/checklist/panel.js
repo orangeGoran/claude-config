@@ -159,8 +159,7 @@ async function renderChecklist(byUser) {
     ctx.ckChat = null;
     body._ck = null;
     await renderChecklist(true);
-    const inp = ctx.byId('cin');
-    if (inp) inp.focus();
+    ctx.ch?.$('cin')?.focus();
   }));
   // a fold keeps its state over the refresh; a view tab (or "Open sprint") shows its view of the checklist
   body.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ctx.ckFolds.set(el.dataset.ckfold, el.open)));
@@ -201,11 +200,11 @@ async function renderChecklist(byUser) {
 }
 /**
  * Paints the chat tabs (ckChatTabsHtml()) of the conductor `K` of group `pick` above the chat beside the checklist, in
- * `#ckchats` of a conductor or lead chat. A tab click shows that chat and paints the checklist `body` again. It paints
+ * `ckchats` (data-c) of a conductor or lead chat. A tab click shows that chat and paints the checklist `body` again. It paints
  * only a changed tab row.
  */
 function paintCkChats(K, pick, body) {
-  const el = ctx.byId('ckchats');
+  const el = ctx.ch?.$('ckchats');
   const h = el ? ctx.ckChatTabsHtml(K, ctx.ckChat) : '';
   if (el && el._h !== h) {
     el._h = h;
@@ -218,8 +217,8 @@ function paintCkChats(K, pick, body) {
       renderChecklist(true);
     }));
   }
-  // the conductor bar is only in the conductor chat (a lead chat has no #ckcond)
-  const bar = ctx.byId('ckcond');
+  // the conductor bar is only in the conductor chat (a lead chat has no ckcond part)
+  const bar = ctx.ch?.$('ckcond');
   const b = bar ? ctx.ckCondBarHtml(K) : '';
   if (!bar || bar._h === b) return;
   bar._h = b;
