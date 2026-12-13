@@ -160,6 +160,108 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
   }
 });
 
+test('/api/run-usage: the Markdown summary of one run, the 400 answers, a missing log, a cache that follows the log, and the Codex total from the test home', async () => {
+  // a slug with no plan file, so the plan list of the shared server does not change; the files go in a finally
+  const slug = '20261120-100000-run-usage-demo';
+  const runs = path.join(plansDir, 'auto-runs');
+  const logFile = path.join(runs, slug + '.log'), reportFile = path.join(runs, slug + '.md');
+  const codexHome = path.join(home, '.codex');
+  const worktree = path.join(tmp, 'worktrees', 'demo', slug);
+  const base = new Date(2026, 10, 20, 10, 0, 0).getTime();
+  const T = (min) => new Date(base + min * 60000).toISOString();
+  const sid = 'sess-demo-route';
+  const asst = (id, min, inp, tools = []) => JSON.stringify({ type: 'assistant', session_id: sid, parent_tool_use_id: null, timestamp: T(min),
+    message: { id, usage: { input_tokens: inp, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 10 }, content: tools } });
+  const skill = (name) => ({ type: 'tool_use', id: 'toolu-demo-' + name, name: 'Skill', input: { skill: name } });
+  const result = (min, cost, input) => JSON.stringify({ type: 'result', session_id: sid, timestamp: T(min), model_usage_since_last_result: { 'model-demo': {
+    costUSD: cost, inputTokens: input, cacheCreationInputTokens: 0, cacheReadInputTokens: 0, outputTokens: 10 } } });
+  const usage = (q) => get('/api/run-usage?' + q);
+  try {
+    mkdirSync(runs, { recursive: true });
+    writeFileSync(reportFile, ['# Auto-pipeline run: demo', '', '- **Worktree**: `' + worktree + '`', '- **Launched**: 2026-11-20 10:00:00', '', '## Status: PR OPEN', ''].join('\n'));
+    writeFileSync(logFile, [JSON.stringify({ type: 'system', subtype: 'init', session_id: sid, timestamp: T(0) }),
+      asst('msg-demo-1', 1, 1000, [skill('skill-2-implement')]),
+      asst('msg-demo-2', 2, 500, [{ type: 'tool_use', id: 'toolu-demo-read', name: 'Read', input: { file_path: worktree + '/src/orders/notes.mjs' } }]),
+      JSON.stringify({ type: 'user', session_id: sid, parent_tool_use_id: null, timestamp: T(2),
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu-demo-read', content: 'x'.repeat(4000) }] } }),
+      result(3, 1.5, 1500)].join('\n') + '\n');
+    utimesSync(logFile, new Date(base + 60 * 60000), new Date(base + 60 * 60000));
+    // one Codex session of the run: worktree cwd, inside the window, the implement prompt, total 4200
+    const d = new Date(base + 2 * 60000), pad = (n) => String(n).padStart(2, '0');
+    const day = path.join(codexHome, 'sessions', String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate()));
+    mkdirSync(day, { recursive: true });
+    writeFileSync(path.join(day, 'rollout-demo-route.jsonl'), [
+      JSON.stringify({ type: 'session_meta', payload: { id: 'codex-demo-route', timestamp: d.toISOString(), cwd: worktree, originator: 'codex_exec' } }),
+      JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Use the pipeline-implement skill from this repository and follow it exactly.' }] } }),
+      JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: 4000, cached_input_tokens: 100, output_tokens: 200, reasoning_output_tokens: 0, total_tokens: 4200 } } } }),
+    ].join('\n') + '\n');
+
+    const ok = await usage(`project=demo&slug=${slug}`);
+    assert.equal(ok.status, 200);
+    assert.match(ok.headers.get('content-type'), /^text\/plain/);
+    const body = await ok.text();
+    for (const h of ['## Totals', '## Per step', '## Biggest files read (top 10)', '## Notes']) assert.ok(body.includes(h), h);
+    assert.match(body, /\| implement \|/, 'the step row');
+    assert.match(body, /4\.2k/, 'the Codex total of the session in the test home');
+    assert.match(body, /Codex tokens: 4\.2k \(1 session/);
+    assert.match(body, /\| 1 \| src\/orders\/notes\.mjs \| 1 \| 1\.0k \|/, 'a file of the worktree shows repo-relative');
+    assert.ok(!body.includes(home) && !body.includes(worktree), 'no local path in the body');
+
+    // the 400 answers (as /api/report) and a slug with no log
+    assert.deepEqual(await rtAnswer(await usage(`project=nope&slug=${slug}`)), { status: 400, body: { error: 'bad request' } });
+    assert.deepEqual(await rtAnswer(await usage('project=demo&slug=..%2Fx')), { status: 400, body: { error: 'bad request' } });
+    assert.deepEqual(await rtAnswer(await usage(`project=demo`)), { status: 400, body: { error: 'bad request' } });
+    const none = await usage('project=demo&slug=20261120-100000-no-such-run');
+    assert.equal(none.status, 200);
+    assert.equal(await none.text(), '(no run log)');
+
+    // the cache follows the log stamp: an append gives the new numbers at once
+    appendFileSync(logFile, [asst('msg-demo-3', 4, 7000, [skill('skill-3-test')]), result(5, 2.5, 7000)].join('\n') + '\n');
+    const grown = await (await usage(`project=demo&slug=${slug}`)).text();
+    assert.notEqual(grown, body);
+    assert.match(grown, /\| test \|/, 'the new step row');
+
+    // a log with no report: the Claude numbers still show
+    rmSync(reportFile);
+    const noReport = await usage(`project=demo&slug=${slug}`);
+    assert.equal(noReport.status, 200);
+    const nr = await noReport.text();
+    assert.match(nr, /Claude tokens: /);
+    assert.match(nr, /\| implement \|/);
+
+    // a read error (a folder in place of the report) is a 500 with a fixed text, and the server keeps answering
+    mkdirSync(reportFile);
+    assert.deepEqual(await rtAnswer(await usage(`project=demo&slug=${slug}`)), { status: 500, body: { error: 'Cannot read the run log. See the server log.' } });
+    assert.equal((await get('/api/state')).status, 200);
+  } finally {
+    rmSync(logFile, { force: true });
+    rmSync(reportFile, RM_RETRY);
+    rmSync(codexHome, RM_RETRY);
+  }
+});
+
+test('the page: the 📊 Usage button in the review, stuck and archived branches, and the run-usage pane kind as Markdown', async () => {
+  const detail = readFileSync(new URL('../plans/plan-detail.js', import.meta.url), 'utf8');
+  assert.match(detail, /const usage = \(\) => openLog\(p\.key, 'run-usage'\);/);
+  // one check per branch, so a missing branch fails
+  const branch = (from, to) => pageBlock(detail, from, to);
+  const review = branch("stt === 'review') {", "stt === 'stuck') {");
+  assert.match(review, /btn\('📋 Report', rep\);\s*btn\('📊 Usage', usage\);/, 'review');
+  const stuck = branch("stt === 'stuck') {", '} else {');
+  assert.match(stuck, /btn\('📋 Report', rep\);\s*btn\('📊 Usage', usage\);/, 'stuck');
+  const archived = branch('} else if (p.archived) {', '} else if (p.hasPipeline) {');
+  assert.match(archived, /if \(p\.hasPipeline\) btn\('📊 Usage', usage\);/, 'archived');
+  // a live run shows its tokens in the plan list: no button there
+  assert.doesNotMatch(branch("stt === 'live') {", "stt === 'review') {"), /📊 Usage/, 'live');
+  // the pane: report and run-usage render as Markdown, a "(no …" answer as plain text
+  const log = readFileSync(new URL('../chat/log.js', import.meta.url), 'utf8');
+  assert.match(log, /\(logKind === 'report' \|\| logKind === 'run-usage'\) && !\/\^\\\(no \/\.test\(t\.trim\(\)\)/);
+  const md = /\(logKind === 'report' \|\| logKind === 'run-usage'\) && !(\/\^\\\(no \/)\.test/.exec(log);
+  const re = new Function('return ' + md[1])();
+  for (const t of ['(no report yet)', '(no run log)', '(no finished session in the run log yet)']) assert.ok(re.test(t), t + ' takes the plain-text branch');
+  assert.ok(!re.test('## Totals'), 'a summary takes the Markdown branch');
+});
+
 const statsSource = () => ['page', 'panel-kit', 'weeks', 'phases', 'projects'].map((name) => readFileSync(new URL('./' + name + '.js', import.meta.url), 'utf8')).join('\n');
 
 // a fixed local "now" and made-up runs for the insights tests that also read the page (the others are in features/insights/insights-math.test.mjs)
