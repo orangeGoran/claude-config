@@ -21,6 +21,7 @@ export const KEYS = [
   { group: 'Side bar and views', keys: '⌥⌘1 … ⌥⌘4 (macOS), Alt+Shift+1 … 4 (other systems)', what: 'Show Plans, Chats, Ship or Stats' },
   { group: 'Side bar and views', keys: '?', what: 'Show this list of keys (not in a text box)' },
   { group: 'Chats', keys: '⌃N (macOS), Alt+N (other systems)', what: 'Open the new-session sheet' },
+  { group: 'Chats', keys: '⌥Enter (macOS), Alt+Enter (other systems)', what: 'In the new-session sheet: start the chat in the background and stay on this page' },
   { group: 'Chats', keys: 'Control+Shift+A', what: 'Open the next chat that asks you: conductors, lead chats, project chats, then plans' },
   { group: 'Checklist', keys: '/', what: 'Put the cursor in the checklist search box' },
   { group: 'Checklist', keys: '[ ]', what: 'In the plan peek: the previous or next plan of the sprint; Esc closes the peek' },

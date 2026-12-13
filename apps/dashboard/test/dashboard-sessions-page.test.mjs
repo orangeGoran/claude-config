@@ -83,7 +83,7 @@ test('the page: an event message of a conductor chat gets its own colour (isEven
 test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submitKeyOf, waitForItem)', async () => {
   const page = await pageText() + '\n' + readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/palette/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const t = new Function(pageBlock(page, '// --- new session sheet ---', '// --- end new session sheet ---') +
-    '; return { sheetProjects, newKeyOf, submitKeyOf, waitForItem };')();
+    '; return { sheetProjects, newKeyOf, submitKeyOf, bgKeyOf, waitForItem };')();
   // sheetProjects: the projects of the pick (the open project first when it is in the pick), then the other projects
   const st = [{ name: 'acme-api', group: 'acme' }, { name: 'solo' }, { name: 'acme-web', group: 'acme' }];
   const has = (scope, name, projects) => !scope || scope === name || (scope.startsWith('group:') && projects.find((p) => p.name === name)?.group === scope.slice(6));
@@ -114,6 +114,13 @@ test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submit
   assert.equal(t.submitKeyOf(e({ shiftKey: true }), true), false, 'Shift+Enter is a new line');
   assert.equal(t.submitKeyOf(e({ isComposing: true }), true), false);
   assert.equal(t.submitKeyOf(e({ altKey: true }), true), false);
+  // bgKeyOf: ⌥Enter / Alt+Enter starts in the background; no other modifier, never while an input method builds a word
+  assert.equal(t.bgKeyOf(e({ altKey: true })), true);
+  assert.equal(t.bgKeyOf(e({})), false, 'a plain Enter is the normal start');
+  assert.equal(t.bgKeyOf(e({ altKey: true, shiftKey: true })), false);
+  assert.equal(t.bgKeyOf(e({ altKey: true, metaKey: true })), false);
+  assert.equal(t.bgKeyOf(e({ altKey: true, ctrlKey: true })), false);
+  assert.equal(t.bgKeyOf(e({ altKey: true, isComposing: true })), false);
   // waitForItem: one refresh is not trusted
   let n = 0;
   assert.equal(await t.waitForItem('demo/chat-1', async () => { n++; }, () => n >= 3, async () => {}), true);
@@ -167,7 +174,11 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(start, /D\.close\(\); D\.innerHTML = '';/);
   assert.ok(start.indexOf('await waitForItem(key, refresh, find,') >= 0 && start.indexOf('await waitForItem(key, refresh, find,') < start.indexOf('openSession(key)'));
   // the textarea has its own key listener: the global one returns while the sheet owns the keys
-  assert.match(page, /ta\.addEventListener\('keydown', \(e\) => \{ if \(submitKeyOf\(e, IS_MAC\)\) \{ e\.preventDefault\(\); sheetStart\(pick\); \} \}\);/);
+  assert.match(page, /if \(bgKeyOf\(e\)\) \{ e\.preventDefault\(\); sheetStart\(pick, true\); \} else if \(submitKeyOf\(e, IS_MAC\)\) \{ e\.preventDefault\(\); sheetStart\(pick\); \}/);
+  // Start in background: the sheet closes, the list refreshes, and the page does not open the new chat
+  assert.match(page, /byId\('newbg'\)\.addEventListener\('click', \(\) => sheetStart\(pick, true\)\);/);
+  assert.ok(start.indexOf('if (bg) { refresh(); return; }') > start.indexOf("D.close(); D.innerHTML = '';") &&
+    start.indexOf('if (bg) { refresh(); return; }') < start.indexOf('await waitForItem('), 'a background start closes the sheet and returns before it opens the chat');
   // the sheet offers only Ask and New plan: a ready plan launches from the board or the plan view
   assert.match(page, /const NEW_CHOICES = \[\['ask', 'Ask about the project'\], \['plan', 'New plan'\]\];/);
   assert.doesNotMatch(page, /sheetLaunch|readyToLaunch/);

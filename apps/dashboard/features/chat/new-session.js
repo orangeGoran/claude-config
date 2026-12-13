@@ -26,6 +26,13 @@ function submitKeyOf(e, isMac) {
   return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
 }
 /**
+ * Gives true for the key that starts the sheet's chat in the background: ⌥Enter on macOS, Alt+Enter on another system.
+ * The page then stays where it is. Never while an input method builds a word.
+ */
+function bgKeyOf(e) {
+  return e.key === 'Enter' && e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.isComposing;
+}
+/**
  * Refreshes until `find(key)` gives the item, at most 20 more times with `wait(250)` between. One refresh is not enough:
  * refresh() returns at once while another refresh runs. Gives true when the item is there, else false.
  */
@@ -80,8 +87,11 @@ function openNewSession(choice, text) {
       (plan ? 'What should the plan do?' : 'Ask about the project… (paste or drop images here)') + '"></textarea>' +
     '<div id="newimgs" class="cimgs"></div>' +
     '<p class="bad" id="newerr" hidden></p>' +
-    '<div class="newf-acts"><span class="hint dim">Enter starts, Shift+Enter new line</span>' +
-    '<button type="button" id="newcancel">Cancel</button><button class="primary" type="submit" id="newgo"' +
+    '<div class="newf-acts"><span class="hint dim">Enter starts, ' + (IS_MAC ? '⌥' : 'Alt+') + 'Enter in background, Shift+Enter new line</span>' +
+    '<button type="button" id="newcancel">Cancel</button>' +
+    '<button type="button" id="newbg" title="Start the chat and stay on this page. The chat shows in the Chats section."' +
+      (firstOk ? '' : ' disabled') + '>Start in background</button>' +
+    '<button class="primary" type="submit" id="newgo"' +
       (firstOk ? '' : ' disabled') + '>Start chat</button></div></form>';
   D.innerHTML = '<div class="newform">' + head + body + '</div>';
   D.querySelectorAll('[data-choice]').forEach((el) => el.addEventListener('click', () => openNewSession(el.dataset.choice)));
@@ -90,13 +100,14 @@ function openNewSession(choice, text) {
   D.querySelectorAll('[data-newproj]').forEach((el) => el.addEventListener('click', () => {
     sheetDraft.proj = byId('newproj').value = el.dataset.newproj;
     D.querySelectorAll('[data-newproj]').forEach((b) => b.setAttribute('aria-pressed', String(b === el)));
-    byId('newgo').disabled = false;
+    byId('newgo').disabled = byId('newbg').disabled = false;
     ta.focus();
   }));
   if (ta) {
     ta.value = sheetDraft.text;
     ta.addEventListener('input', () => { sheetDraft.text = ta.value; });
     byId('newform').addEventListener('submit', (e) => { e.preventDefault(); sheetStart(pick); });
+    byId('newbg').addEventListener('click', () => sheetStart(pick, true));
     // a pasted or dropped picture goes with the first message, as in the chat box
     ta.addEventListener('paste', (e) => {
       const d = e.clipboardData, fs = [...(d ? d.files : [])].filter((f) => f.type.startsWith('image/'));
@@ -114,7 +125,9 @@ function openNewSession(choice, text) {
     });
     paintSheetImgs();
     // its own listener: the global keydown listener returns while the sheet owns the keys
-    ta.addEventListener('keydown', (e) => { if (submitKeyOf(e, IS_MAC)) { e.preventDefault(); sheetStart(pick); } });
+    ta.addEventListener('keydown', (e) => {
+      if (bgKeyOf(e)) { e.preventDefault(); sheetStart(pick, true); } else if (submitKeyOf(e, IS_MAC)) { e.preventDefault(); sheetStart(pick); }
+    });
   }
   if (!D.open) D.showModal();
   (ta || byId('newcancel')).focus();
@@ -141,21 +154,24 @@ function paintSheetImgs() {
     byId('newtext').focus();
   }));
 }
-/** Starts the project chat of the sheet; a second click or Enter while a start runs does nothing. */
-async function sheetStart(type) {
+/**
+ * Starts the project chat of the sheet; a second click or Enter while a start runs does nothing.
+ * With `bg` true, the sheet closes and the page stays where it is: the new chat only shows in the Chats section.
+ */
+async function sheetStart(type, bg = false) {
   const { chatMode, chatModel } = ctx;
   if (sheetBusy) return;
-  const D = byId('newdlg'), go = byId('newgo'), errEl = byId('newerr'), gen = sheetGen;
+  const D = byId('newdlg'), go = byId('newgo'), bgBtn = byId('newbg'), errEl = byId('newerr'), gen = sheetGen;
   const project = byId('newproj')?.value, text = byId('newtext').value;
   const images = sheetDraft.imgs.map((x) => ({ media_type: x.media_type, data: x.data }));
   if (!project) return;
-  sheetBusy = true; go.disabled = true; errEl.hidden = true;
+  sheetBusy = true; go.disabled = bgBtn.disabled = true; errEl.hidden = true;
   let r;
   try {
     r = await post('/api/project-chat', { project, type, text, images, mode: chatMode, model: chatModel || 'default' });
   } catch (e) {
     r = { error: String((e && e.message) || e) };
-  } finally { sheetBusy = false; if (document.contains(go)) go.disabled = false; }
+  } finally { sheetBusy = false; if (document.contains(go)) go.disabled = bgBtn.disabled = false; }
   // the sheet was closed and opened again while the start ran: the new sheet and its text are not this start's
   const same = gen === sheetGen;
   if (!r || !r.ok) {
@@ -168,6 +184,7 @@ async function sheetStart(type) {
   if (!same) { refresh(); return; }   // the chat shows in the Chats section; the open sheet stays as it is
   // empty, so no typed text stays in a closed text box
   D.close(); D.innerHTML = ''; sheetDraft = { text: '', proj: '', imgs: [] };
+  if (bg) { refresh(); return; }   // in the background: the page stays where it is
   const key = project + '/' + r.slug;
   if (!await waitForItem(key, refresh, find, (ms) => new Promise((res) => setTimeout(res, ms))))
     return alert('The chat started. Open it from the Chats section of ' + project + ' when it shows.');
