@@ -231,6 +231,56 @@ test('log loads escaped rows, requests updates, and reset starts a fresh load', 
   });
 });
 
+test('log: the run usage asks again at most every 30 s, an open asks at once, and a late answer of another pane paints nothing', async () => {
+  const { byId } = nodes(), urls = [];
+  const answers = { report: 'Report of Ana', 'run-usage': 'Usage of Ana' };
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  let hold = null;
+  await globals({ fetch: async (url) => {
+    urls.push(url);
+    const kind = /^\/api\/([a-z-]+)\?/.exec(url)[1];
+    if (hold && kind === 'run-usage') await hold;
+    return { text: async () => answers[kind] };
+  } }, async () => {
+    log.initLog({ byId, find: () => ({ project: 'demo-app', slug: 'plan' }), selectionIn: () => false, md: (t) => '<p>' + t + '</p>' });
+    log.openLog('demo-app/plan', 'run-usage'); await tick();
+    assert.equal(urls.length, 1);
+    assert.match(byId('logbody').innerHTML, /class="mdc logmd"><p>Usage of Ana/, 'the run usage is Markdown');
+    await log.loadLog();
+    assert.equal(urls.length, 1, 'a state tick inside 30 s asks nothing');
+    log.openLog('demo-app/plan', 'run-usage'); await tick();
+    assert.equal(urls.length, 2, 'an open asks at once');
+    let go;
+    hold = new Promise((r) => { go = r; });
+    log.openLog('demo-app/plan', 'run-usage');
+    log.openLog('demo-app/plan', 'report'); await tick();
+    assert.match(byId('logbody').innerHTML, /Report of Ana/);
+    go(); await tick(); await tick();
+    assert.match(byId('logbody').innerHTML, /Report of Ana/, 'the late run usage answer paints nothing');
+  });
+});
+
+test('log: the open run usage asks again after 30 s, and a "(no …)" answer is plain text', async () => {
+  const { byId } = nodes(), urls = [];
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  try {
+    await globals({ fetch: async (url) => { urls.push(url); return { text: async () => '(no run log)' }; } }, async () => {
+      log.initLog({ byId, find: () => ({ project: 'demo-app', slug: 'plan' }), selectionIn: () => false, md: (t) => '<p>' + t + '</p>' });
+      log.openLog('demo-app/plan', 'run-usage'); await tick();
+      assert.equal(urls.length, 1);
+      assert.equal(byId('logbody').textContent, '(no run log)');
+      assert.doesNotMatch(byId('logbody').innerHTML, /logmd/, 'a "(no …)" answer takes the plain-text branch');
+      now += 29_000; await log.loadLog();
+      assert.equal(urls.length, 1, 'inside 30 s: no new ask');
+      now += 2_000; await log.loadLog();
+      assert.equal(urls.length, 2, 'after 30 s: a state tick asks again');
+    });
+  } finally { Date.now = realNow; }
+});
+
 test('sticky note stays inside the viewport including an oversized note', () => {
   assert.deepEqual(noteClamp(-5, 400, 100, 80, 500, 300), { x: 0, y: 220 });
   assert.deepEqual(noteClamp(10, 10, 600, 400, 500, 300), { x: 0, y: 0 });
