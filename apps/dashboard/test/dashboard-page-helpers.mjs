@@ -58,7 +58,7 @@ const sprintPage = () => {
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   const body = [
-    TEXT_SRC.BT, TEXT_SRC.esc, pick(/^const escA = .*$/m),
+    TEXT_SRC.BT, TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m),
     'const md = (s) => inline(s);', pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),

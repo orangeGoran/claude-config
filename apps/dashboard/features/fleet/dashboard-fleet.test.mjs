@@ -60,12 +60,12 @@ test('GET and POST /api/fleet with the watcher off: a baseline, pause, refusals 
 test('the Fleet drawer: buttons by state, the picker filter, escaped text, one reload timer, and its ways in', async () => {
   const page = await pageText();
   // the drawer code of the served page, run with a made-up page: the side pane shows the drawer, fetch gives `answer`
-  const code = TEXT_SRC.esc + '\n' + pageBlock(page, 'const escA = ', '\n') + '\n' +
+  const code = TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' + pageBlock(page, 'const escA = ', '\n') + '\n' +
     readFileSync(new URL('../../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
     readFileSync(new URL('./drawer.js', import.meta.url), 'utf8').split("const FLEET_TITLE = '")[1].replace(/^/, "const FLEET_TITLE = '").replace('export function openFleet', 'function openFleet') + 'return renderFleet;';
   const drawer = (answer, projScope) => {
     const body = { innerHTML: '', querySelectorAll: () => [] };
-    const els = { logpane: { classList: { contains: () => true, add() {} } }, logtitle: { textContent: '🚢 fleet' }, logbody: body };
+    const els = { logpane: { classList: { contains: () => true, add() {} } }, logtitle: { textContent: 'fleet' }, logbody: body };
     const live = new Set();
     let next = 1;
     const render = new Function('byId', 'fetch', 'setTimeout', 'clearTimeout', 'projScope', 'state', 'closeLog', 'setBack', 'post', 'alert', 'ctx', code)(
@@ -110,7 +110,7 @@ test('the Fleet drawer: buttons by state, the picker filter, escaped text, one r
   await e.render();
   assert.match(e.body.innerHTML, /did not answer/);
   // the ways in: the ⋯ menu button, the palette entry, and the ?fleet=1 start link
-  assert.match(pageBlock(page, '<div id="hdmenu"', '</div>'), /id="fleetBtn"[^>]*>🚢 Fleet</);
+  assert.match(pageBlock(page, '<div id="hdmenu"', '</div>'), /id="fleetBtn"[^>]*><svg class="ico"[^>]*>[\s\S]*?<\/svg>Fleet</);
   assert.match(readFileSync(new URL('../palette/palette.js', import.meta.url), 'utf8'), /\{ id: 'fleet', label: 'Fleet', run: \(\) => byId\('fleetBtn'\)\.click\(\) \}/);
   assert.match(readFileSync(new URL('../../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /get\('fleet'\)\) \{\n\s*const fleetWhenPainted = \(\) => \(firstPaint \? openFleet\(\) : setTimeout\(fleetWhenPainted, 200\)\);/);
 });

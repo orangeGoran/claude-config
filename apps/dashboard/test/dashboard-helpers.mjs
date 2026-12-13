@@ -23,6 +23,7 @@ import { LAUNCH_NEEDS } from '../features/launch/routes.mjs';
 import { FAST_LANE_NEEDS } from '../features/fast-lane/routes.mjs';
 import * as insM from '../features/insights/insights-math.js';
 import * as textM from '../page/js/text.js';
+import * as iconsM from '../page/js/icons.js';
 import * as mdM from '../page/js/markdown.js';
 import { slotWaiting } from '../page/js/slot-wait.js';
 import { stopServer, endRelays, chatSocks, RM_RETRY } from './teardown.mjs';
@@ -311,8 +312,10 @@ const pageBlock = (page, from, to) => {
   assert.ok(a >= 0 && b > a, `the page has ${from} … ${to}`);
   return page.slice(a, b);
 };
-// the real BT and esc of the page (page/js/text.js), as source text for a harness that builds a new Function
-const TEXT_SRC = { BT: 'const BT = ' + JSON.stringify(textM.BT) + ';', esc: 'const esc = ' + textM.esc + ';' };
+// the real BT and esc of the page (page/js/text.js) and the line icons (page/js/icons.js: ICONS, icon(), setIconText(), which
+// needs esc), as source text for a harness that builds a new Function
+const TEXT_SRC = { BT: 'const BT = ' + JSON.stringify(textM.BT) + ';', esc: 'const esc = ' + textM.esc + ';',
+  icon: 'const ICONS = ' + JSON.stringify(iconsM.ICONS) + ';\n' + iconsM.icon + '\n' + iconsM.setIconText };
 
 // fetch() forbids setting Host, so raw http.request plays the hostile browser here
 const raw = (method, p, headers, data, toPort = port) => new Promise((resolve, reject) => {

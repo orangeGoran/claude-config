@@ -27,7 +27,7 @@ export function slotWaiting(p) {
 
 /**
  * Gives the reason why a waiting plan has not started.
- * A held plan: "⏸ held by you". A plan in line: its start order, its busy chat, the last gate check
+ * A held plan: "held by you". A plan in line: its start order, its busy chat, the last gate check
  * ("last check: <slotWhy>"), its `launch.reason`, else "starts at the next check".
  * A go plan: its `go.held`, its merge wait (`sprintMergeWait`), its start order, its busy chat, the last gate check,
  * else "starts at the next watcher check".
@@ -36,7 +36,7 @@ export function slotWaiting(p) {
  * else "starts at the next watcher check".
  */
 export function slotReason(p) {
-  if (p.hold) return '⏸ held by you';
+  if (p.hold) return 'held by you';
   if (inLine(p)) {
     // the chat fields of the row (chatting, chatWaits) are the same facts that the line reads for its 'wait'
     return orderWhy(p) || (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || p.launch.reason || 'starts at the next check';
@@ -53,13 +53,13 @@ export function slotReason(p) {
 
 /**
  * Gives the row text of a waiting plan: the way it waits, then its reason.
- * Example: a plan in line at place 1 → "🚦 in line #1 — last check: all run slots are in use (run slots 3/3, CPU load 4.1/10)".
- * A held plan that waits in no other way gives "⏸ held by you".
+ * Example: a plan in line at place 1 → "in line #1 — last check: all run slots are in use (run slots 3/3, CPU load 4.1/10)".
+ * A held plan that waits in no other way gives "held by you".
  */
 export function slotLabel(p) {
   const why = slotReason(p);
-  if (inLine(p)) return '🚦 in line #' + (p.launch.position || '?') + ' — ' + why;
-  if (goWaits(p)) return '🚦 queued by the conductor — ' + why;
-  if (waitsMet(p)) return '🚦 Waits for met — ' + why;
+  if (inLine(p)) return 'in line #' + (p.launch.position || '?') + ' — ' + why;
+  if (goWaits(p)) return 'queued by the conductor — ' + why;
+  if (waitsMet(p)) return 'Waits for met — ' + why;
   return why;
 }

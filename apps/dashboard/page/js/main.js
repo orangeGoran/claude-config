@@ -26,7 +26,7 @@ import { mdState, inline, md, mdLive, foldKeys } from './markdown.js';
 import { slotWaiting, slotLabel } from './slot-wait.js';
 import { setReady, stopIfNotReady, clearHint } from './not-ready.js';
 import { detailSig, detailTyping } from './detail-sig.js';
-import { setIconText } from './icons.js';
+import { icon, setIconText } from './icons.js';
 
 const emptyFeature = () => '';
 const { initSessionTabs = emptyFeature, tabsOpen = emptyFeature, tabsPreview = emptyFeature, tabsPrune = emptyFeature, tabsShown = emptyFeature, saveTabViews = emptyFeature, saveTabs = emptyFeature, sideDoubleClick = emptyFeature, keepTab = emptyFeature, tabTitle = emptyFeature, shownTabs = emptyFeature, drawSessionTabs = emptyFeature, openSession = emptyFeature, closeSession = emptyFeature, touchTab = emptyFeature, switchSession = emptyFeature, nextSession = emptyFeature, reopenSession = emptyFeature, IS_MAC = false } = FEATURE_PAGES.tabs || {};
@@ -198,7 +198,7 @@ function projLook(name) {
 const projStyle = (name) => ' style="' + escA(projLook(name).style) + '"';
 const projPill = (name) => '<span class="ppill pcx"' + projStyle(name) + ' title="' + escA(name) + '">' +
   esc(projLook(name).short) + '</span>';
-const openMark = '<span class="openmk">▶ open</span>';
+const openMark = '<span class="openmk">' + icon('play') + 'open</span>';
 // the automatic project color as #rrggbb (a color input takes only hex); same hsl as the .pcx rule
 function projAutoHex(name) {
   const m = /--ph:(\d+)/.exec(projLook(name).style);
@@ -322,7 +322,7 @@ byId('suggestAll').addEventListener('click', openSuggestAll);
 let lastStateRaw = '', firstPaint = false, ticking = false;
 const connMsg = (m) => {
   const el = byId('connmsg');
-  el.textContent = m || '';
+  if (m) setIconText(el, 'warn', m); else el.textContent = '';
   el.style.display = m ? '' : 'none';
 };
 initStatePoll({ connMsg, byId, selectionLive, muteLocal, scopeValid, scopeHas, scopeFor, knownPr, byLastActive, detailTyping, drawScopeBtn, renderChatSide, drawScopeMenu, checkAlerts, revealInSide, renderList, scrollToSelected, tabsPrune, find, drawSessionTabs, paletteOpen, paletteDraw, detailSig, renderDetail, renderEmptyDetail, renderBoard, routerState, projLook, insState, insPrKey, renderInsights, openGuide, renderBar, paintSync, loadLog, renderChecklist, saveScope: () => saveScope(), saveTabs,

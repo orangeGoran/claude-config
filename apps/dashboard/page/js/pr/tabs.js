@@ -1,3 +1,4 @@
+import { icon } from '../icons.js';
 let ctx;
 export function initPrTabs(operations) { ctx = operations; }
 
@@ -22,7 +23,7 @@ export const prNumChip = (pr) => {
 };
 export const prChip = (pr) => {
   const draft = pr.isDraft && pr.state === 'OPEN';
-  return '<span class="chip ' + (draft ? '' : PR_CHIP[pr.state] || '') + '">' + (pr.state === 'MERGED' ? '✓ ' : '') + 'PR #' + pr.number + ' · ' +
+  return '<span class="chip ' + (draft ? '' : PR_CHIP[pr.state] || '') + '">' + (pr.state === 'MERGED' ? icon('check') : '') + 'PR #' + pr.number + ' · ' +
     (draft ? 'draft' : String(pr.state).toLowerCase()) + '</span>';
 };
 
@@ -40,7 +41,7 @@ export const saveRecheck = () => { try { localStorage.setItem('dash-pr-recheck',
 export const isRecheck = (p, f) => !!(ctx.prRecheck[marksKey(p)] || {})[f.path];
 export const marksText = (p, files) => {
   const k = files.filter((x) => isRecheck(p, x)).length;
-  return files.filter((x) => isViewed(p, x)).length + ' of ' + files.length + ' viewed' + (k ? ' · ⚑ ' + k + ' to recheck' : '');
+  return files.filter((x) => isViewed(p, x)).length + ' of ' + files.length + ' viewed' + (k ? ' · ' + icon('flag') + k + ' to recheck' : '');
 };
 
 // the switch row of a plan with no PR (a Plan tab, and Files for a run with a worktree)

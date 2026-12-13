@@ -4,6 +4,7 @@ import { mdState, inline } from '../markdown.js';
 import { starting, inLine, notStarted, dotClass, autoChips, matchesQ } from './plan-rows.js';
 import { planIssues } from '../../../features/chat/stream.js';
 import { setPage } from '../shell/router.js';
+import { icon } from '../icons.js';
 
 let ctx, byId, closeLog, renderList, renderEmptyDetail, renderDetail, outOf, STATUSES, escA, projPill, picked, queuedLabel, find, scoutAct, renderBar;
 export function initBoard(value) {
@@ -120,8 +121,8 @@ const boardCard = (p, col) => {
     (col === 'ready' ? '<div class="bcacts"><label title="' + (p.hold ? 'Held: click ▶ Release first' : noQueue ? 'It has a worktree or runs already' : 'Queue it for ▶ Launch queued') +
       '"><input type="checkbox" data-bq="' + escA(p.key) + '"' + (picked.has(p.key) ? ' checked' : '') + (noQueue ? ' disabled' : '') + '> queue</label></div>' : '') +
     (col === 'proposed' ? '<div class="bcacts"><button class="mini primary" data-sc="confirm" data-k="' + escA(p.key) +
-      '" title="Start /skill-1-plan in a new chat that turns this proposal into a plan">✓ Confirm</button>' +
-      '<button class="mini" data-sc="dismiss" data-k="' + escA(p.key) + '" title="Archive it. The scout proposes it again only if it gets 2× worse.">✕ Dismiss</button></div>' : '') +
+      '" title="Start /skill-1-plan in a new chat that turns this proposal into a plan">' + icon('check') + 'Confirm</button>' +
+      '<button class="mini" data-sc="dismiss" data-k="' + escA(p.key) + '" title="Archive it. The scout proposes it again only if it gets 2× worse.">' + icon('x') + 'Dismiss</button></div>' : '') +
     '</article>';
 };
 export function renderBoard() {
@@ -149,10 +150,10 @@ export function renderBoard() {
       escA(pickName ? 'search in ' + pickName + '…' : 'search plans, archived too…') + '" aria-label="Search plans" value="' + escA(byId('q').value) + '">' +
     '<select id="bfTag" aria-label="Tag">' + tagOpts + '</select>' +
     '<label title="Archived plans older than 14 days"><input type="checkbox" id="bfArch"' + (boardF.archived ? ' checked' : '') + '> older archived</label>' +
-    (filtered ? '<button class="mini" id="bfClear">✕ clear filters</button>' : '') +
+    (filtered ? '<button class="mini" id="bfClear">' + icon('x') + 'clear filters</button>' : '') +
     '<span class="dim">' + list.length + ' plan' + (list.length === 1 ? '' : 's') + '</span>' +
     '<span style="flex:1"></span><span class="dim" id="bqcount">' + esc(queuedLabel()) + '</span>' +
-    '<button class="primary" id="bLaunch"' + (picked.size ? '' : ' disabled') + '>▶ Launch queued</button></div>';
+    '<button class="primary" id="bLaunch"' + (picked.size ? '' : ' disabled') + '>' + icon('play') + 'Launch queued</button></div>';
   const colHtml = BOARD_COLS.map(([id, name, why]) => {
     const all = cols[id], shown = id === 'done' ? all.slice(0, DONE_MAX) : all;
     return '<div class="bcol ' + id + '" data-col="' + id + '"><div class="bchead" title="' + escA(why) + '">' + name +

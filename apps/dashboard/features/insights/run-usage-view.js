@@ -2,6 +2,7 @@
 // row and folds for the verify sub-steps, the biggest files and the notes. Draws the JSON of
 // GET /api/run-usage?format=json ({ stats, notes }, stats from runStats() in run-stats.mjs). Pure: no DOM access.
 import { esc } from '../../page/js/text.js';
+import { icon } from '../../page/js/icons.js';
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
 
 const SUB = ' › ';
@@ -91,7 +92,7 @@ const bar = (f) => (has(f) ? '<span class="rubar" title="' + fmtPct(f) + ' of th
 
 function rowHtml(r, { sub = false, open = false } = {}) {
   const name = r.subs.length
-    ? '<button class="rufold" data-rugrp="' + escA(r.name) + '" aria-expanded="' + open + '">' + (open ? '▾' : '▸') + ' ' + esc(r.name) + '</button>'
+    ? '<button class="rufold" data-rugrp="' + escA(r.name) + '" aria-expanded="' + open + '">' + icon(open ? 'chevDown' : 'chevRight') + esc(r.name) + '</button>'
     : esc(sub ? r.name.slice(r.name.indexOf(SUB) + SUB.length) : r.name);
   const cls = sub ? ' class="rusub"' + (open ? '' : ' hidden') + ' data-rusub="' + escA(r.name.slice(0, r.name.indexOf(SUB))) + '"' : r.subs.length ? ' class="rugrp"' : '';
   return '<tr' + cls + '><td class="run">' + name + '</td><td class="rushare">' + bar(r.share) + '</td><td>' + fmtCost(r.cost) +

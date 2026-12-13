@@ -1,3 +1,4 @@
+import { icon } from '../icons.js';
 let ctx;
 
 /** Shows the date and time in the header, for example "Wed 9 Dec · 14:32". */
@@ -54,10 +55,10 @@ const usagePeek = async () => {
     u = await res.json();
   } catch { return; }
   if (!u || typeof u !== 'object') return;
-  ctx.byId('hdusage').innerHTML = holdChip(u.hold, 'bad', '⏸ no new runs')
+  ctx.byId('hdusage').innerHTML = holdChip(u.hold, 'bad', icon('pause') + 'no new runs')
     + usagePill('Claude', u.claude, 'No reading yet: sign in to Claude Code, or send a chat turn on this dashboard', u.quotaPct)
     + usagePill('Codex', u.codex, 'No Codex session found in ~/.codex/sessions', u.quotaPct)
-    + holdChip(u.codexHold, 'warn', '⏸ Codex steps on Claude');
+    + holdChip(u.codexHold, 'warn', icon('pause') + 'Codex steps on Claude');
 };
 // a quota hold of /api/usage (`hold`, `codexHold`) as a chip; its reason is the title; no hold gives ''
 const holdChip = (hold, cls, text) => hold && hold.reason

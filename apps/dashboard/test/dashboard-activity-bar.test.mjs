@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { sideStartHidden, sideStep, sidePressed, sideClick, sideState, initActivityBar, toggleSideBar, showSideBar, showChats } from '../page/js/shell/activity-bar.js';
 import { routerState, initRouter } from '../page/js/shell/router.js';
 import { CSS_FILES, pageCss } from '../page/styles.mjs';
+import { icon } from '../page/js/icons.js';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const PAGE = read('../page/page.html');
@@ -314,17 +315,17 @@ test('the header usage: a Claude hold chip before the pills, a Codex hold chip a
   const paint = async (answer) => {
     const el = { innerHTML: '' };
     const ctx = { byId: (id) => (id === 'hdusage' ? el : null), escA: esc, ago: () => 'now' };
-    await new Function('ctx', 'fetch', src)(ctx, async () => ({ ok: true, json: async () => answer }))();
+    await new Function('ctx', 'fetch', 'icon', src)(ctx, async () => ({ ok: true, json: async () => answer }), icon)();
     return el.innerHTML;
   };
   const w = { windows: [{ name: 'seven_day', pct: 94 }] };
   const h = await paint({ claude: w, codex: w, hold: { reason: 'weekly quota 94% - <b>no</b> new runs' }, codexHold: { reason: 'Codex "weekly" quota' } });
-  const stop = h.indexOf('⏸ no new runs'), codexPill = h.indexOf('<path fill="currentColor"'), codexChip = h.indexOf('⏸ Codex steps on Claude');
+  const stop = h.indexOf(icon('pause') + 'no new runs'), codexPill = h.indexOf('<path fill="currentColor"'), codexChip = h.indexOf(icon('pause') + 'Codex steps on Claude');
   assert.ok(stop >= 0 && codexPill > stop && codexChip > codexPill, 'order: Claude hold chip, pills, Codex hold chip');
   assert.match(h, /^<span class="bad" title="weekly quota 94% - &lt;b&gt;no&lt;\/b&gt; new runs"/);
-  assert.match(h, /<span class="warn" title="Codex &quot;weekly&quot; quota" aria-label="Codex &quot;weekly&quot; quota">⏸ Codex steps on Claude<\/span>$/);
+  assert.match(h, /<span class="warn" title="Codex &quot;weekly&quot; quota" aria-label="Codex &quot;weekly&quot; quota"><svg class="ico"[^>]*>[\s\S]*?<\/svg>Codex steps on Claude<\/span>$/);
   const none = await paint({ claude: w, codex: w, hold: null, codexHold: null });
-  assert.doesNotMatch(none, /⏸/);
+  assert.doesNotMatch(none, /no new runs|Codex steps on Claude/);
   // the pills turn red at the saved limit (quotaPct), else at 90 %
   const at = (pct, quotaPct) => paint({ claude: { windows: [{ name: 'seven_day', pct }] }, codex: null, hold: null, codexHold: null, quotaPct });
   assert.match(await at(82, 80), /^<span class="bad"/, '82 % with the limit at 80 % is red');

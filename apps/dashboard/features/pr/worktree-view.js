@@ -1,3 +1,4 @@
+import { setIconText } from '../../page/js/icons.js';
 let ctx;
 /** Sets the operations used by the worktree view. */
 export function initWorktreeView(operations) { ctx = operations; }
@@ -46,7 +47,7 @@ export function renderWtDetail(p, loadPr0) {
         'cd ' + s.dir + ' && claude --resume ' + s.id);
     const det = document.createElement('details');
     const sum = document.createElement('summary');
-    sum.textContent = '🧠 Agent sessions — ' + p.sessions.length + ', latest ' + new Date(last.mtime).toLocaleString();
+    setIconText(sum, 'history', 'Agent sessions — ' + p.sessions.length + ', latest ' + new Date(last.mtime).toLocaleString());
     det.appendChild(sum); det.appendChild(box);
     byId('sessbox').appendChild(det);
   }

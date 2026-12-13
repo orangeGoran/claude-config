@@ -149,8 +149,8 @@
   #mstat > summary { list-style:none; cursor:pointer; }
   #mstat > summary::-webkit-details-marker { display:none; }
   #mstat:not([open]) > summary { border-bottom:0; }
-  #mstat .mtoggle::after { content:' ▸'; }
-  #mstat[open] .mtoggle::after { content:' ▾'; }
+  #mstat .mtoggle::after { content:''; display:inline-block; width:.9em; height:.9em; vertical-align:-0.1em; background:currentColor; -webkit-mask:var(--chev-svg) center/contain no-repeat; mask:var(--chev-svg) center/contain no-repeat; transition:transform .15s; margin-left:.3em; }
+  #mstat[open] .mtoggle::after { transform:rotate(90deg); }
   #mstat > summary button { padding:3px 10px; font-size:calc(12.5px * var(--fs)); }
   .mbox:has(.mfoot) #mstat:not([open]) > summary { border-bottom:1px solid var(--line); }
   .prdec { margin-bottom:8px; }

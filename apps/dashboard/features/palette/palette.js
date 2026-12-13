@@ -7,6 +7,7 @@ import { openSettings } from '../settings/panel.js';
 import { openGuide } from '../settings/guide.js';
 import { esc } from '../../page/js/text.js';
 import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
+import { icon } from '../../page/js/icons.js';
 
 let ctx, byId, find, post, refresh, kindName, projPill, escA, openNewSession, renderDetail;
 // --- Ctrl+Tab switcher, as in VS Code: the tabs in the order of last use. Ctrl+Tab once and let go:
@@ -131,12 +132,12 @@ function paletteRowHtml(p) {
   // the PR number comes next and big: people look a PR up by its number
   return '<span class="palk">' + kindName(p) + '</span><div class="palp"><div class="pal1">' +
     (p.pr ? prNumChip(p.pr) : '') +
-    projPill(p.project) + '<b>' + (chat ? '💬 ' : '') + esc(tabTitle(p)) + '</b><span class="chip stabst ' + stc + '">' + esc(stw) + '</span>' +
-    (p.archived ? '<span class="chip">' + ARCHIVE_ICON + ' archived</span>' : '') + '</div>' +
+    projPill(p.project) + '<b>' + (chat ? icon('chat') : '') + esc(tabTitle(p)) + '</b><span class="chip stabst ' + stc + '">' + esc(stw) + '</span>' +
+    (p.archived ? '<span class="chip">' + ARCHIVE_ICON + 'archived</span>' : '') + '</div>' +
     '<div class="pal2 dim">' + facts.filter(Boolean).map(esc).join(' · ') + '</div></div>' +
     (chat ? '<button type="button" class="palarch" data-palarch="' + escA(p.key) + '" tabindex="-1" title="' +
       (p.archived ? 'Show this chat in Chats again' : 'Move this chat to Archived (the transcript stays)') + '">' +
-      (p.archived ? '↩ Unarchive' : ARCHIVE_ICON + ' Archive') + '</button>' : '');
+      (p.archived ? icon('unarchive') + 'Unarchive' : ARCHIVE_ICON + 'Archive') + '</button>' : '');
 }
 /** Archives (or unarchives) the project chat `key` from the palette row; the palette stays open and draws again. */
 async function paletteArchive(key) {
@@ -225,7 +226,7 @@ function paletteDragWire(L) {
       const to = find(palDrag)?.archived ? 'Chats' : 'Archived';
       if (!L.querySelector('[data-sec="' + to + '"]'))
         L.insertAdjacentHTML('beforeend', '<div class="palsec paldrop" data-sec="' + to + '">' +
-          (to === 'Archived' ? ARCHIVE_ICON + ' Drop here to archive' : '↩ Drop here to unarchive') + '</div>');
+          (to === 'Archived' ? ARCHIVE_ICON + 'Drop here to archive' : icon('unarchive') + 'Drop here to unarchive') + '</div>');
     });
     el.addEventListener('dragend', () => {
       palDrag = null; L.classList.remove('dragging'); clear();
@@ -286,7 +287,7 @@ export function paletteDraw(keep) {
     const head = '<div class="pali' + (on ? ' on' : '') + '" role="option" id="pali-' + n + '" data-n="' + n + '"' + drag + (on ? ' aria-selected="true"' : '') + '>';
     if (r.kind === 'new') {
       const q = inp.value.trim();
-      return hd + head + '<span class="palk">New</span><b>＋ ' + (q ? 'New chat: “' + esc(q) + '”' : 'New chat') + '</b><kbd>' + (IS_MAC ? '⌃N' : 'Alt+N') + '</kbd></div>';
+      return hd + head + '<span class="palk">New</span><b>' + icon('plus') + (q ? 'New chat: “' + esc(q) + '”' : 'New chat') + '</b><kbd>' + (IS_MAC ? '⌃N' : 'Alt+N') + '</kbd></div>';
     }
     if (r.kind === 'action') {
       const a = acts.find((x) => x.id === r.id);

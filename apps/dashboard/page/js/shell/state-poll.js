@@ -25,7 +25,7 @@ export async function refreshOnce() {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     raw = await res.text();
   } catch (e) {
-    connMsg('⚠️ reconnecting… ' + String((e && e.message) || e));
+    connMsg('reconnecting… ' + String((e && e.message) || e));
     if (!ctx.firstPaint) byId('side').innerHTML =
       '<div class="dim" style="padding:14px">waiting for the server…</div>';
     return; // leave ctx.lastStateRaw alone: a failed tick must not suppress the next good one
@@ -45,7 +45,7 @@ export async function refreshOnce() {
     } catch (e) {
       // e.g. the 500 path returning {error}. Report it and keep lastStateRaw unset,
       // so a later good payload still repaints instead of being deduped away.
-      connMsg('⚠️ bad /api/state payload — ' + String((e && e.message) || e));
+      connMsg('bad /api/state payload — ' + String((e && e.message) || e));
       return;
     }
     ctx.state = next;

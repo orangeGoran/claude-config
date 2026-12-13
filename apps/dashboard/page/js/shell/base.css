@@ -119,12 +119,16 @@
   #tabmenu > button { display:flex; justify-content:space-between; gap:16px; }
   #tabmenu kbd { color:var(--dim); font-size:calc(11px * var(--fs)); }
   #tabmenu .tmarc { display:inline-flex; align-items:center; gap:6px; }
+  #tabmenu .tmarc .ico { margin:0; }
   /* the line icons of icons.js: text size, text color, a gap before the text ("solo": no gap; "after": the gap before it) */
   .ico { width:1.15em; height:1.15em; flex:none; vertical-align:-0.2em; margin-inline-end:.35em; fill:none; stroke:currentColor;
          stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
   .ico .f { fill:currentColor; stroke:none; }
   .ico.solo { margin-inline-end:0; }
   .ico.after { margin-inline:.3em 0; }
+  /* the CSS fold chevron (a ::before or ::after of a fold): the chevRight shape of icons.js as a mask in the text color;
+     an open fold turns it down with transform:rotate(90deg) */
+  :root { --chev-svg:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 6l6 6-6 6'/%3E%3C/svg%3E"); }
   .hdmenu hr { border:0; border-top:1px solid var(--line); margin:4px 0; width:100%; }
   .hdmenu .hmfoot { font-size:calc(11px * var(--fs)); padding:4px 10px 2px; font-variant-numeric:tabular-nums; }
   .wrap { flex:1; display:flex; min-height:0; }

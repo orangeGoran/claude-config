@@ -126,14 +126,14 @@ test('plan tree: children nest under a folded parent, the open plan and what a f
   // chips
   const p = { key: 'demo/top', kids: { done: 3, total: 7 } };
   const closed = kidChips(p, { shown: 2, hidden: { running: 1, asks: 1, queued: 2 } }, false);
-  assert.match(closed, /data-kidfold="demo\/top" aria-expanded="false" aria-label="Show the child plans">▸/);
+  assert.match(closed, /data-kidfold="demo\/top" aria-expanded="false" aria-label="Show the child plans"><svg class="ico solo"[^>]*><path d="M9\.5 6l6 6-6 6"/);
   assert.match(closed, /width:43%/);
   assert.match(closed, /3\/7 done/);
-  assert.match(closed, /● 1 running/);
-  assert.match(closed, /🔐 asks you/);
-  assert.match(closed, /☑ 2 queued/);
+  assert.match(closed, /<svg class="ico"[^>]*>[\s\S]*?<\/svg>1 running/);
+  assert.match(closed, /<svg class="ico"[^>]*>[\s\S]*?<\/svg>asks you/);
+  assert.match(closed, /<svg class="ico"[^>]*>[\s\S]*?<\/svg>2 queued/);
   const opened = kidChips(p, { shown: 2, hidden: null }, true);
-  assert.match(opened, /aria-label="Hide the child plans">▾/);
+  assert.match(opened, /aria-label="Hide the child plans"><svg class="ico solo"[^>]*><path d="M6 9\.5l6 6 6-6"/);
   assert.doesNotMatch(opened, /running|asks you|queued/);
   // all children done (none drawn): the chip and no button
   const allDone = kidChips({ key: 'demo/top', kids: { done: 3, total: 3 } }, { shown: 0, hidden: null }, false);
@@ -237,7 +237,7 @@ test('the page: a NEEDS DECISION run shows Resume in its waiting-on-you buttons'
   assert.equal(waits({ run: null }), false);
   const detail = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const review = detail.slice(detail.indexOf("} else if (stt === 'review') {"), detail.indexOf("} else if (stt === 'stuck') {"));
-  assert.match(review, /if \(waitsForAnswer\(p\)\) btn\('⟳ Resume', \(\) => post\('\/api\/resume'/);
+  assert.match(review, /if \(waitsForAnswer\(p\)\) btn\(ib\('refresh', 'Resume'\), \(\) => post\('\/api\/resume'/);
 });
 
 
@@ -255,15 +255,15 @@ test('the page: the plan view draws the Lane switch, a pick saves, and the batch
 
 test('the page: the plan view of a held plan shows ▶ Release and no ▶ Launch; a waiting plan shows ⏸ Hold', () => {
   const src = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  assert.match(src, /if \(!p\.hold\) btn\('▶ Launch', async \(\) => \{\n\s+if \(!\(await laneSaved\(p\)\)\) return;/,
+  assert.match(src, /if \(!p\.hold\) btn\(ib\('play', 'Launch'\), async \(\) => \{\n\s+if \(!\(await laneSaved\(p\)\)\) return;/,
     'a held plan gets no ▶ Launch (the server answers 409); a launch waits for the saved lane pick');
-  assert.match(src, /if \(p\.hold \|\| slotWaiting\(p\)\)\n\s+btn\(p\.hold \? '▶ Release' : '⏸ Hold', \(\) => \{\n\s+\/\/[^\n]*\n\s+if \(!p\.hold && picked\.delete\(p\.key\)\) renderBar\(\);\n\s+post\('\/api\/hold', \{ project: p\.project, slug: p\.slug, hold: !p\.hold \}, true\);/);
+  assert.match(src, /if \(p\.hold \|\| slotWaiting\(p\)\)\n\s+btn\(p\.hold \? ib\('play', 'Release'\) : ib\('pause', 'Hold'\), \(\) => \{\n\s+\/\/[^\n]*\n\s+if \(!p\.hold && picked\.delete\(p\.key\)\) renderBar\(\);\n\s+post\('\/api\/hold', \{ project: p\.project, slug: p\.slug, hold: !p\.hold \}, true\);/);
 });
 
 
 test('the page: the plan view shows the usage limit note of a run under its last step', () => {
   const src = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  assert.match(src, /const limitLine = p\.run && p\.run\.limit \? '<div class="laststep">⚠ ' \+ esc\(p\.run\.limit\) \+ '<\/div>' : '';/,
+  assert.match(src, /const limitLine = p\.run && p\.run\.limit \? '<div class="laststep">' \+ icon\('warn'\) \+ esc\(p\.run\.limit\) \+ '<\/div>' : '';/,
     'the limit note of a run is escaped');
   assert.match(src, /\$\{withPr \? badges \+ lastStep \+ limitLine : ''\}/, 'the limit line follows the last step (with a PR)');
   assert.match(src, /\$\{withPr \? '' : lastStep \+ limitLine\}/, 'the limit line follows the last step (no PR)');

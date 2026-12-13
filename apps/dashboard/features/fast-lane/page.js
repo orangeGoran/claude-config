@@ -1,6 +1,7 @@
 // The fast-lane chip and switch of a plan (docs/plans-dashboard.md, "Pipeline modes and run reports").
 // Pure: page/js/main.js imports it, features/fast-lane/fast-lane-page.test.mjs tests it.
 import { esc } from '../../page/js/text.js';
+import { icon } from '../../page/js/icons.js';
 
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
 
@@ -33,7 +34,7 @@ export function fastLaneChip(p) {
       return '<span class="chip" title="Full pipeline: you picked full for this fast plan.">full (your pick)</span>';
   }
   if (l.value === 'fast')
-    return '<span class="chip fl-fast" title="Fast lane: one session, one light review, no test review, no finish step.">⚡ fast</span>';
+    return '<span class="chip fl-fast" title="Fast lane: one session, one light review, no test review, no finish step.">' + icon('bolt') + 'fast</span>';
   return '<span class="chip" title="' + escA('Full pipeline: ' + (l.why || 'the plan is not fast')) + '">full</span>';
 }
 

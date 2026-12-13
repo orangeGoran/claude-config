@@ -1,9 +1,10 @@
 // chat-archive.js — the archive icon of the page and the archive action of a project chat, shared by the chat
 // title strip, the ⌘K palette, the 💬 Chats side list and the tab right-click menu. A leaf module: no DOM access.
 
-/** The archive icon (a box with a lid and a handle), drawn in the text color at the text size. */
-export const ARCHIVE_ICON = '<svg class="arcico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="4" rx="1"/>' +
-  '<path d="M5 9v10h14V9M10 12.5h4"/></svg>';
+import { icon } from './icons.js';
+
+/** The archive icon (a box with a lid and a handle) of icons.js, drawn in the text color at the text size. */
+export const ARCHIVE_ICON = icon('archive');
 
 /**
  * Archives (`archived` true) or unarchives the project chat `p` (a /api/state item with kind 'chat') through

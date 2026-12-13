@@ -16,6 +16,7 @@ import * as share from '../features/sprints/sprint-share.js';
 import * as jump from '../features/contracts-jump/jump-card.js';
 import * as view from '../features/checklist/view.js';
 import * as panel from '../features/checklist/panel.js';
+import { icon } from '../page/js/icons.js';
 
 const escA = (s) => esc(String(s)).replace(/"/g, '&quot;');
 
@@ -276,8 +277,8 @@ test('a folder in both groups folds and marks viewed only in its own group', asy
     const prBox = fakeEl({ dataset: { seendir: 'src', seengrp: 'pr' }, checked: true });
     const { html, viewed } = await drawFakeFiles(files, ['local:src'], { '[data-seendir]': [box, prBox] });
     // the folded "src" of "Not in the PR yet" hides a.js; the "src" of the PR group stays open and shows b.js
-    assert.match(html, /data-dir="local:src"><span class="chev">▸/);
-    assert.match(html, /data-dir="pr:src"><span class="chev">▾/);
+    assert.match(html, /data-dir="local:src"><span class="chev"><svg class="ico solo"[^>]*><path d="M9\.5 6l6 6-6 6"/);
+    assert.match(html, /data-dir="pr:src"><span class="chev"><svg class="ico solo"[^>]*><path d="M6 9\.5l6 6 6-6"/);
     assert.doesNotMatch(html, /data-file="src\/a\.js"/);
     assert.match(html, /data-file="src\/b\.js"/);
     assert.match(html, /data-seendir="src" data-seengrp="local"/);
@@ -522,8 +523,8 @@ test('monaco.js encodes the project and the head sha in the whole-file URLs', as
 test('PR chips show draft and merged states and file marks', () => {
   tabs.initPrTabs({ esc, prViewed: { 'local:a': { 'file.js': 'h1' } }, prRecheck: { 'local:a': { 'other.js': true } } });
   assert.match(tabs.prNumChip({ number: 12, state: 'OPEN', isDraft: true }), /#12 <small>draft/);
-  assert.match(tabs.prChip({ number: 12, state: 'MERGED' }), /✓ PR #12 · merged/);
-  assert.equal(tabs.marksText({ key: 'a' }, [{ path: 'file.js', hash: 'h1' }, { path: 'other.js', hash: 'h2' }]), '1 of 2 viewed · ⚑ 1 to recheck');
+  assert.match(tabs.prChip({ number: 12, state: 'MERGED' }), /<\/svg>PR #12 · merged/);
+  assert.equal(tabs.marksText({ key: 'a' }, [{ path: 'file.js', hash: 'h1' }, { path: 'other.js', hash: 'h2' }]), '1 of 2 viewed · ' + icon('flag') + '1 to recheck');
 });
 
 test('the Files button of the plan view: its count, its title, and none with no files to show', () => {
@@ -687,12 +688,12 @@ test('sprint copy action formats the visible table as text', async () => {
   const cell = (text) => ({ cloneNode: () => ({ textContent: text, querySelectorAll: () => [] }) });
   const card = { querySelector: (sel) => sel === '.ck-sp-name' ? { textContent: 'One' } : null,
     querySelectorAll: (sel) => sel === '.ck-tt tbody tr' ? [{ cells: ['1', 'Fix', '#7', '@example-app', 'plan', 'running', 'review'].map(cell), className: 'ck-tr-going', classList: { contains: () => true } }] : [] };
-  const button = { textContent: 'Copy', dataset: { sprintCopy: 'text' }, closest: () => card, addEventListener: (_name, fn) => { click = fn; } };
+  const button = { innerHTML: 'Copy', dataset: { sprintCopy: 'text' }, closest: () => card, addEventListener: (_name, fn) => { click = fn; } };
   share.initSprintShare({ copyText: (text) => { copied = text; return true; } });
   share.bindSprintBox({ querySelectorAll: (sel) => sel === '[data-sprint-copy]' ? [button] : [] }, 'example-team');
   await click();
   assert.equal(copied, 'Sprint One\n👉 1. #7 Fix @example-app — running\n   Plan: plan\n   Waits for: review');
-  assert.equal(button.textContent, 'Copied ✓');
+  assert.equal(button.innerHTML, icon('check') + 'Copied');
 });
 
 test('a click on a sprint name copies the name and says so', async () => {
@@ -703,7 +704,7 @@ test('a click on a sprint name copies the name and says so', async () => {
   share.bindSprintBox({ querySelectorAll: (sel) => sel === '[data-sprint-name]' ? [name] : [] }, 'example-team');
   await on.click();
   assert.deepEqual(copied, ['lang-demo']);
-  assert.equal(nm.textContent, 'Copied ✓');
+  assert.equal(nm.innerHTML, 'Copied' + icon('check', 'after'));
   await on.click();
   assert.equal(copied.length, 1, 'a second click while it says Copied does nothing');
   delete name.dataset.busy;

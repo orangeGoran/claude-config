@@ -50,9 +50,9 @@ test('the run strip shows bootstrap upgrade runs: running, failed or waiting on 
   // the stale row shows its PR chip, like an ok row
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\(pr && \(u\.group === 'ok' \|\| u\.stale\) \? prNumChip\(pr\) : ''\)/);
   // renderList adds the upgrade rows to the groups of the pick
-  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('', '● Running now', sLive, [^\n]*, uLive\)/);
-  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('bc', '✕ Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
-  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('okc', '✓ Waiting on you', sReady, doneRow\('ok'\), uReady\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('', icon\('dot'\) \+ 'Running now', sLive, [^\n]*, uLive\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('bc', icon\('x'\) \+ 'Stopped, blocked or failed', sBad, doneRow\('bad'\), uBad\)/);
+  assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /stripGroup\('okc', icon\('check'\) \+ 'Waiting on you', sReady, doneRow\('ok'\), uReady\)/);
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /const ups = state\.filter\(\(s\) => scopeHas\(projScope, s\.name, state\)\)/);
 });
 

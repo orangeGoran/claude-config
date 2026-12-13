@@ -117,15 +117,15 @@ test('the page: ⏳ Starting shows only starting plans; the waiting group shows 
   assert.deepEqual(keys(run(ranked).waiting), ['demo/three', 'demo/one', 'demo/two']);
 });
 
-test('the page: the run strip has the 🚦 Ready, waiting for a run slot group with slotLabel rows and the Hold / Release button', () => {
+test('the page: the run strip has the Ready, waiting for a run slot group with slotLabel rows and the Hold / Release button', () => {
   const src = readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   const m = src.match(/^function renderList\(\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has renderList');
   const fn = m[0];
-  assert.match(fn, /stripGroup\('wc', '🚦 Ready, waiting for a run slot', sWaiting, waitRow, \[\], ordNote\)/);
-  assert.match(fn, /stripGroup\('wc', '⏳ Starting', sLaunching, \(p\) => stripRow\(p, 'warn', 'setting up…', ''\)\)/);
+  assert.match(fn, /stripGroup\('wc', icon\('queue'\) \+ 'Ready, waiting for a run slot', sWaiting, waitRow, \[\], ordNote\)/);
+  assert.match(fn, /stripGroup\('wc', icon\('wait'\) \+ 'Starting', sLaunching, \(p\) => stripRow\(p, 'warn', 'setting up…', ''\)\)/);
   assert.match(fn, /slotLabel\(p\)/);
-  assert.match(fn, /data-hold="' \+ escA\(p\.key\) \+ '" data-on="' \+ \(p\.hold \? '0' : '1'\) \+ '">' \+ \(p\.hold \? '▶ Release' : '⏸ Hold'\)/);
+  assert.match(fn, /data-hold="' \+ escA\(p\.key\) \+ '" data-on="' \+ \(p\.hold \? '0' : '1'\) \+ '">' \+ \(p\.hold \? icon\('play'\) \+ 'Release' : icon\('pause'\) \+ 'Hold'\)/);
   assert.match(fn, /post\('\/api\/hold', \{ project: p\.project, slug: p\.slug, hold: el\.dataset\.on === '1' \}, true\)/);
   assert.match(fn, /sWaiting\.length/, 'the strip shows when only waiting plans exist');
 });

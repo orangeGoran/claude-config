@@ -1,4 +1,5 @@
 import { esc } from '../../page/js/text.js';
+import { icon } from '../../page/js/icons.js';
 
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
 
@@ -77,16 +78,16 @@ export function kidChips(p, row, open) {
   if (!p.kids || !p.kids.total) return '';
   const { done, total } = p.kids, pct = Math.round(done / total * 100);
   let c = row.shown ? '<button class="kidfold" data-kidfold="' + escA(p.key) + '" aria-expanded="' + open +
-    '" aria-label="' + (open ? 'Hide' : 'Show') + ' the child plans">' + (open ? '▾' : '▸') + '</button>' : '';
+    '" aria-label="' + (open ? 'Hide' : 'Show') + ' the child plans">' + icon(open ? 'chevDown' : 'chevRight', 'solo') + '</button>' : '';
   const todo = p.kids.todo || 0;
   c += '<span class="chip kidsc" title="' + done + ' of ' + total + ' child plans are in .plans/done/' +
     (todo ? '; ' + todo + ' of them are not written yet' : '') + '"><span class="kbar"><i style="width:' +
     pct + '%"></i></span>' + done + '/' + total + ' done</span>';
   const h = row.hidden;
   if (h) {
-    if (h.running) c += '<span class="chip live" title="Child plans that run now">● ' + h.running + ' running</span>';
-    if (h.asks) c += '<span class="chip bad" title="A child plan waits for your permission">🔐 asks you</span>';
-    if (h.queued) c += '<span class="chip st" title="Child plans ticked for the launch queue">☑ ' + h.queued + ' queued</span>';
+    if (h.running) c += '<span class="chip live" title="Child plans that run now">' + icon('dot') + h.running + ' running</span>';
+    if (h.asks) c += '<span class="chip bad" title="A child plan waits for your permission">' + icon('lock') + 'asks you</span>';
+    if (h.queued) c += '<span class="chip st" title="Child plans ticked for the launch queue">' + icon('checklist') + h.queued + ' queued</span>';
   }
   return c;
 }

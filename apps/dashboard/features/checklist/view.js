@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 export function initChecklistView(operations) { ctx = operations; }
 
@@ -74,7 +75,7 @@ function checklistHtml(d, ckChat) {
     // the search text as typed (a space at the end stays in the box); a query of only spaces is no query
     const raw = String(ctx.ckSearch.q || ''), q = raw.trim();
     const hits = q ? ctx.ckMatchCount(d.sprints || [], q) : 0;
-    let h = '<div class="ckv"><div class="ck-head"><h2>☑ ' + ctx.esc(d.group) + '</h2><div class="dim">' +
+    let h = '<div class="ckv"><div class="ck-head"><h2>' + icon('checklist') + ctx.esc(d.group) + '</h2><div class="dim">' +
       (d.projects || []).map((p) => ctx.esc(p.name)).join(' · ') + ' — updates every 5 s</div>' +
       '<input id="ckq" class="ck-q" type="search" autocomplete="off" spellcheck="false" placeholder="Search the tickets of all sprints…  /" aria-label="Search the tickets of all sprints" value="' + ctx.escA(raw) + '">' +
       (q ? '<div class="ck-q-n">' + (hits === 1 ? '1 ticket matches' : hits + ' tickets match') + ' · Esc clears</div>' : '') + '</div>';
@@ -164,7 +165,7 @@ function checklistHtml(d, ckChat) {
             (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + (s.name || '')) : '') + (also ? ' · also in other sprints: ' + also + ' tickets' : '') + '</span>' +
             (errs ? ' <span class="bad">· ' + errs + (errs > 1 ? ' errors' : ' error') + ': fix the file first</span>' : '') + '</span>' +
             '<span class="ck-ybtns">' + (!errs ? '<button class="mini primary" data-sprint-act="active" data-sprint="' + ctx.escA(s.name) + '">Confirm</button>' : '') +
-            '<button class="mini" data-sprint-act="open" data-sprint="' + ctx.escA(s.name) + '">✎ Edit</button>' +
+            '<button class="mini" data-sprint-act="open" data-sprint="' + ctx.escA(s.name) + '">' + icon('edit') + 'Edit</button>' +
             '<button class="mini" data-sprint-act="discard" data-sprint="' + ctx.escA(s.name) + '">Discard…</button></span>' +
             // what Confirm does, as on the Next card (sprintConfirmHtml() of the sprints feature)
             (!errs ? ctx.sprintConfirmHtml(s) : '') + '</div>';
@@ -172,7 +173,7 @@ function checklistHtml(d, ckChat) {
       }
       if (merge.length && shows('merge')) {
         h += sec('merge', 'Merge', merge.length, 'sprint items first',
-          merge.map((r) => yRow(r, r.pr.url ? '<a class="ck-pr" href="' + ctx.escA(r.pr.url) + '" target="_blank">PR #' + ctx.esc(String(r.pr.number)) + ' ↗</a>'
+          merge.map((r) => yRow(r, r.pr.url ? '<a class="ck-pr" href="' + ctx.escA(r.pr.url) + '" target="_blank">PR #' + ctx.esc(String(r.pr.number)) + icon('external', 'after') + '</a>'
             : '<span class="ck-pr">PR #' + ctx.esc(String(r.pr.number)) + '</span>')).join(''));
       }
       if (review.length && shows('review')) {
@@ -183,7 +184,7 @@ function checklistHtml(d, ckChat) {
         h += sec('triage', 'Triage', tItems.length, 'a run could not tell which repo has the defect',
           // an issue title is text from anyone who can open an issue: escaped, no links
           tItems.map((i) => '<div class="ck-yrow ck-triage">' + ctx.projPill(i.project) + '<span class="ck-yt">' + ctx.esc(i.title) + '</span><span class="ck-ytag"></span>' +
-            '<a class="ck-pr" href="' + ctx.escA(i.url) + '" target="_blank">#' + ctx.esc(String(i.number)) + ' ↗</a></div>').join('') +
+            '<a class="ck-pr" href="' + ctx.escA(i.url) + '" target="_blank">#' + ctx.esc(String(i.number)) + icon('external', 'after') + '</a></div>').join('') +
           tErrors.map((e) => '<div class="bad">' + ctx.esc('Cannot read the triage tickets of ' + e.project + ': ' + e.error) + '</div>').join('') +
           (T.full ? '<p class="hint">A repo has more triage tickets: only its newest 100 are shown.</p>' : ''));
       }
@@ -204,7 +205,7 @@ function checklistHtml(d, ckChat) {
     const L = d.ledger || {};
     const text = L.error ? '' : ctx.ledgerBody(L.text);
     h += '<details class="ck-box ck-fold" data-ckfold="goals"' + ckOpenAttr('goals', false) + '><summary><h3>Goals &amp; rules <button class="mini" id="ckEdit" title="Open ' + ctx.escA(L.path || 'ledger.md') +
-      ' in VS Code (it is made when it is missing)">✎ Edit</button></h3></summary>' +
+      ' in VS Code (it is made when it is missing)">' + icon('edit') + 'Edit</button></h3></summary>' +
       (L.error ? '<div class="bad">' + ctx.esc(L.error) + '</div>'
         : text ? '<div class="ck-ledger">' + ctx.md(text) + '</div>'
         : '<div class="dim">Nothing written yet. ✎ Edit adds the goals and the rules (holds) of this group. Agents read them too.</div>') +

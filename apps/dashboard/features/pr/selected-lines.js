@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 let prTabs, byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr;
 
@@ -86,10 +87,10 @@ function paintSel() {
   if (!s) { S.innerHTML = ''; return; }
   const name = s.file ? s.file.slice(s.file.lastIndexOf('/') + 1) : 'selected text';
   const n = s.start ? s.end - s.start + 1 : s.text.split('\n').length;
-  S.innerHTML = '<span class="cchip csel cview" data-seltext="' + escA(s.text) + '" title="Goes with the next message. Click to see all of it.">⧉ <b>' + esc(name) +
+  S.innerHTML = '<span class="cchip csel cview" data-seltext="' + escA(s.text) + '" title="Goes with the next message. Click to see all of it.">' + icon('copy') + '<b>' + esc(name) +
     (s.start ? ':' + s.start + (s.end > s.start ? '-' + s.end : '') : '') + '</b>' + (s.side === 'old' ? ' (before)' : '') +
     '<span class="dim">' + n + ' line' + (n === 1 ? '' : 's') + ' selected</span>' +
-    '<button id="cselx" aria-label="Do not send the selected lines" title="Do not send the selected lines">✕</button></span>';
+    '<button id="cselx" aria-label="Do not send the selected lines" title="Do not send the selected lines">' + icon('x', 'solo') + '</button></span>';
   byId('cselx').addEventListener('click', (e) => { e.stopPropagation(); setChatSel(null); });
 }
 function chatPickFromEditor(e, side, file, s) {
@@ -178,7 +179,7 @@ async function renderPrTab(p, tab, force) {
     <h2 class="fname">${p.file}</h2>
     <div class="subtitle">${inline(p.title)}</div>
     <div class="prtabsrow">${prTabs(p, tab)}<span class="btns" id="ract"></span></div>
-    ${p.summary ? '<div class="summary prsum">💡 ' + esc(p.summary) + '</div>' : ''}`) + `
+    ${p.summary ? '<div class="summary prsum">' + icon('idea') + esc(p.summary) + '</div>' : ''}`) + `
     <div id="prview" class="dim" style="padding:16px 24px" data-of="${escA(p.key + tab + '#' + p.pr.number)}">loading PR #${p.pr.number}…</div>`;
   if (!again) {
     if (review) byId('rback').addEventListener('click', () => { prTab[p.key] = 'plan'; renderDetail(false); });

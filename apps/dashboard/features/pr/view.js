@@ -1,3 +1,4 @@
+import { icon } from '../../page/js/icons.js';
 let ctx;
 export function initPrView(operations) { ctx = operations; }
 
@@ -5,7 +6,7 @@ export function drawPr(p) {
   const { prData, byId, esc, prNotes, prErr, prSections, splitPrBody, prMoreOpen, prStatusOpen, closePr, prAct, setReady, clearHint, stopIfNotReady, prTaskRender, mdState, prSecIsOpen, prFoldOpen, prBodyHtml, prSecOpen, savePrSec, prMdOpen, foldKeys } = ctx;
   const d = prData[p.key], v = byId('prview');
   if (!v) return;
-  if (d.error) { v.innerHTML = '<div class="metabox">⚠️ ' + esc(d.error) + '</div>'; return; }
+  if (d.error) { v.innerHTML = '<div class="metabox">' + icon('warn') + esc(d.error) + '</div>'; return; }
   const open = d.state === 'OPEN', c = d.checks;
   v.className = 'pvpr';
   v.style.padding = '';
@@ -18,18 +19,18 @@ export function drawPr(p) {
     if (short) why.push(short);
   };
   if (open) {
-    if (d.isDraft) line('warn', '!', '<b>Draft</b> · mark it ready for review first', null, 'draft');
-    if (c.failed.length) line('bad', '✕', '<b>' + c.failed.length + ' check' + (c.failed.length > 1 ? 's' : '') + ' failed:</b> ' +
+    if (d.isDraft) line('warn', icon('warn', 'solo'), '<b>Draft</b> · mark it ready for review first', null, 'draft');
+    if (c.failed.length) line('bad', icon('x', 'solo'), '<b>' + c.failed.length + ' check' + (c.failed.length > 1 ? 's' : '') + ' failed:</b> ' +
       esc(c.failed.join(', ')) + (c.passed ? ' <span class="dim">· ' + c.passed + ' passed</span>' : ''), c.failed.join(', ') + ' failed',
       c.failed.length + ' check' + (c.failed.length > 1 ? 's' : '') + ' failed');
-    else if (c.running) line('warn', '●', '<b>' + c.running + ' check' + (c.running > 1 ? 's' : '') + ' still running</b>' +
+    else if (c.running) line('warn', icon('dot', 'solo'), '<b>' + c.running + ' check' + (c.running > 1 ? 's' : '') + ' still running</b>' +
       (c.passed ? ' <span class="dim">· ' + c.passed + ' passed</span>' : ''), c.running + ' checks still running', 'checks running');
-    else if (c.passed) line('ok', '✓', 'All ' + c.passed + ' checks passed');
-    if (d.reviewDecision === 'APPROVED') line('ok', '✓', 'Approved');
-    else if (d.reviewDecision === 'CHANGES_REQUESTED') line('bad', '✕', '<b>Changes requested</b>', 'changes were requested', 'changes requested');
-    else if (d.reviewDecision === 'REVIEW_REQUIRED') line('warn', '!', '<b>Review required</b> <span class="dim">· nobody has approved yet</span>', 'nobody has approved', 'review required');
-    if (d.mergeable === 'CONFLICTING') line('bad', '✕', '<b>Conflicts with ' + esc(d.baseRefName) + '</b> · resolve them in the worktree, then push', null, 'conflicts');
-    else if (d.mergeable === 'MERGEABLE') line('ok', '✓', 'No conflicts with <code>' + esc(d.baseRefName) + '</code>');
+    else if (c.passed) line('ok', icon('check', 'solo'), 'All ' + c.passed + ' checks passed');
+    if (d.reviewDecision === 'APPROVED') line('ok', icon('check', 'solo'), 'Approved');
+    else if (d.reviewDecision === 'CHANGES_REQUESTED') line('bad', icon('x', 'solo'), '<b>Changes requested</b>', 'changes were requested', 'changes requested');
+    else if (d.reviewDecision === 'REVIEW_REQUIRED') line('warn', icon('warn', 'solo'), '<b>Review required</b> <span class="dim">· nobody has approved yet</span>', 'nobody has approved', 'review required');
+    if (d.mergeable === 'CONFLICTING') line('bad', icon('x', 'solo'), '<b>Conflicts with ' + esc(d.baseRefName) + '</b> · resolve them in the worktree, then push', null, 'conflicts');
+    else if (d.mergeable === 'MERGEABLE') line('ok', icon('check', 'solo'), 'No conflicts with <code>' + esc(d.baseRefName) + '</code>');
     else line('dim', '…', 'GitHub is still checking for conflicts', null, 'checking conflicts');
   }
   // GitHub's own verdict: BLOCKED means a branch rule is not met (usually a required approval);
@@ -38,11 +39,11 @@ export function drawPr(p) {
   const behind = open && !d.isDraft && d.mergeable !== 'CONFLICTING' && d.mergeStateStatus === 'BEHIND';
   const rules = open && !d.isDraft && d.mergeable !== 'CONFLICTING' && d.mergeStateStatus === 'BLOCKED';
   const admin = !!(d.merge && d.merge.admin);
-  if (behind) line('bad', '✕', '<b>Not up to date with <code>' + esc(d.baseRefName) + '</code></b> · ' +
+  if (behind) line('bad', icon('x', 'solo'), '<b>Not up to date with <code>' + esc(d.baseRefName) + '</code></b> · ' +
     (d.behindBy > 0 ? esc(d.baseRefName) + ' has ' + d.behindBy + ' commit' + (d.behindBy > 1 ? 's' : '') + ' this branch does not have, and ' : '') +
     'the branch rules need them merged in first. Click <b>/merge-parent</b> in the chat to merge ' + esc(d.baseRefName) + ' in.',
     null, 'behind ' + d.baseRefName);
-  else if (rules) line('bad', '✕', '<b>GitHub blocks the merge</b> · ' + (d.reviewDecision === 'REVIEW_REQUIRED'
+  else if (rules) line('bad', icon('x', 'solo'), '<b>GitHub blocks the merge</b> · ' + (d.reviewDecision === 'REVIEW_REQUIRED'
     ? 'the branch rules need an approving review' : c.failed.length || c.running ? 'the branch rules need the checks to pass'
     : 'a branch rule is not met yet') + (admin ? '' : '. Ask someone to approve it on GitHub.'), null, 'blocked by branch rules');
   const blocked = d.isDraft || d.mergeable === 'CONFLICTING' || behind;
@@ -53,9 +54,9 @@ export function drawPr(p) {
   const notes = prNotes[p.key], err = prErr[p.key];
   // the status line: ready or not, and why, in a few words; the full list unfolds under it
   const head = canMerge
-    ? (why.length ? ['warn', '!', '<b>Ready to merge</b> <span class="dim">· ' + esc(why.join(' · ')) + '</span>']
-      : ['ok', '✓', '<b>Ready to merge</b>'])
-    : ['bad', '✕', '<b>Not ready to merge:</b> ' + esc(why.join(' · '))];
+    ? (why.length ? ['warn', icon('warn', 'solo'), '<b>Ready to merge</b> <span class="dim">· ' + esc(why.join(' · ')) + '</span>']
+      : ['ok', icon('check', 'solo'), '<b>Ready to merge</b>'])
+    : ['bad', icon('x', 'solo'), '<b>Not ready to merge:</b> ' + esc(why.join(' · '))];
   // the evidence-first body (a top-level "Checks and details" block) gets the section layout; any other body the old one
   const secs = prSections(d.body || '');
   const parts = secs ? null : splitPrBody(d.body || '');

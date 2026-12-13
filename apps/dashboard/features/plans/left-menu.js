@@ -1,4 +1,5 @@
 import { esc } from '../../page/js/text.js';
+import { icon } from '../../page/js/icons.js';
 const escA = (x) => esc(x).replace(/"/g, '&quot;');
 let ctx;
 export function initLeftMenu(operations) {
@@ -88,12 +89,12 @@ const GROUP_FOLD = {
  */
 export function groupBarHtml(group, info, on, fold = 'open', repos = 0) {
   const n = (info && info.tickets) || 0, you = (info && info.needsYou) || 0;
-  const [icon, tip] = GROUP_FOLD[fold] || GROUP_FOLD.open;
+  const [foldIco, tip] = GROUP_FOLD[fold] || GROUP_FOLD.open;
   return '<div class="grpbar' + (on ? ' on' : '') + '"><button class="grpfold" data-grpfold="' + escA(group) + '" data-fold="' + fold + '" title="' + tip +
-    '" aria-label="' + escA(group) + ': ' + tip + '">' + icon + '</button>' +
+    '" aria-label="' + escA(group) + ': ' + tip + '">' + foldIco + '</button>' +
     '<button class="grpopen" data-ckgroup="' + escA(group) + '" aria-pressed="' + !!on +
     '" title="Open the checklist of ' + escA(group) + ' and ' + (fold === 'open' ? 'hide' : 'show') + ' its projects">' +
-    '<span class="grpname">☑ ' + esc(group) + '</span><span class="grpcnt">' + n + ' ticket' + (n === 1 ? '' : 's') +
+    '<span class="grpname">' + icon('checklist') + esc(group) + '</span><span class="grpcnt">' + n + ' ticket' + (n === 1 ? '' : 's') +
     (fold === 'hide' ? ' · ' + repos + ' repo' + (repos === 1 ? '' : 's') + ' hidden' : '') + '</span>' +
     (you ? '<span class="grpyou">' + you + ' needs you</span>' : '') + '</button></div>';
 }

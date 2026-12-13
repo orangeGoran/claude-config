@@ -1,4 +1,5 @@
 import { dividerAttrs, widthShare } from '../../page/js/shell/divider-value.js';
+import { icon } from '../../page/js/icons.js';
 
 let ctx;
 export function initMonaco(operations) { ctx = operations; }
@@ -290,7 +291,7 @@ export function drawFilesView(p) {
   v.className = 'pvfiles';
   v.style.padding = '';
   if (df.error) {
-    v.innerHTML = '<div class="metabox">⚠️ ' + ctx.esc(df.error) + '</div>';
+    v.innerHTML = '<div class="metabox">' + icon('warn') + ctx.esc(df.error) + '</div>';
     return;
   }
   filesP = p;
@@ -349,7 +350,7 @@ export function drawFilesView(p) {
       }
       const full = prefix + name, key = grp ? grp + ':' + full : full, all = under(d), nSeen = all.filter((f) => ctx.isViewed(p, f)).length;
       tree += '<div class="pf" tabindex="0" style="--d:' + depth + '" data-dir="' + ctx.escA(key) + '">' +
-        '<span class="chev">' + (!fileQ() && closed.has(key) ? '▸' : '▾') + '</span>' +
+        '<span class="chev">' + icon(!fileQ() && closed.has(key) ? 'chevRight' : 'chevDown', 'solo') + '</span>' +
         '<input type="checkbox" tabindex="-1" aria-label="mark the folder as viewed" data-seendir="' + ctx.escA(full) + '"' +
         (grp ? ' data-seengrp="' + grp + '"' : '') + (nSeen === all.length ? ' checked' : '') +
         (nSeen && nSeen < all.length ? ' data-some="1"' : '') + ' title="mark everything in this folder as viewed">' +
@@ -363,7 +364,7 @@ export function drawFilesView(p) {
         '<input type="checkbox" tabindex="-1" aria-label="viewed" data-seen="' + ctx.escA(f.path) + '"' + (seen ? ' checked' : '') + ' title="viewed">' +
         '<span class="nm">' + ctx.esc(f.path.slice(f.path.lastIndexOf('/') + 1)) + '</span>' +
         '<button class="flag" tabindex="-1" data-flag="' + ctx.escA(f.path) + '" aria-pressed="' + ctx.isRecheck(p, f) + '" ' +
-          'title="Recheck this file later (F)" aria-label="recheck later">⚑</button>' + (LTAG[f.where] || '') +
+          'title="Recheck this file later (F)" aria-label="recheck later">' + icon('flag', 'solo') + '</button>' + (LTAG[f.where] || '') +
         '<span class="fst ' + f.st + '">' + f.st + '</span></div>';
     }
   };
@@ -373,7 +374,7 @@ export function drawFilesView(p) {
       const hits = list.filter(fileShown), shut = !fileQ() && ctx.closedGroups.has(grp);
       if (!hits.length) continue;
       if (label) tree += '<div class="pf pgrp" tabindex="0" role="button" aria-expanded="' + !shut + '" data-grp="' + grp + '" title="' + (shut ? 'Show' : 'Hide') + ' these files">' +
-        '<span class="chev">' + (shut ? '▸' : '▾') + '</span><span class="nm">' + ctx.esc(label) + ' · ' + hits.length + '</span></div>';
+        '<span class="chev">' + icon(shut ? 'chevRight' : 'chevDown', 'solo') + '</span><span class="nm">' + ctx.esc(label) + ' · ' + hits.length + '</span></div>';
       if (!label || !shut) walk(rootOf(hits), '', 0, grp);
     }
     return tree || '<div class="dim" style="padding:8px 12px">No file matches this search.</div>';
@@ -401,7 +402,7 @@ export function drawFilesView(p) {
         if (ctx.prFile[p.key] === cur.path && ctx.byId('ptree')) drawFilesView(p);
       });
   }
-  if (ctx.byId('rseen')) ctx.byId('rseen').textContent = ctx.marksText(p, files);
+  if (ctx.byId('rseen')) ctx.byId('rseen').innerHTML = ctx.marksText(p, files);
   // a repaint of the same view keeps the diff where it was; a new file opens at its first change
   const view = cur.path + '|' + ctx.diffSplit + '|' + (wantFull && !!cur.full) + '|' + ctx.diffFull;
   const oldBody = v.querySelector('.pdbody');
@@ -437,7 +438,7 @@ export function drawFilesView(p) {
         (ctx.diffFull ? 'Whole file' : 'Changes only') + '</button>' +
       '<button data-split title="Click to show ' + (ctx.diffSplit ? 'one column' : 'side by side') + '">' +
         (ctx.diffSplit ? 'Side by side' : 'One column') + '</button>' +
-      '<button class="flagbtn" data-flag="' + ctx.escA(cur.path) + '" aria-pressed="' + ctx.isRecheck(p, cur) + '" title="Come back to this file later (F)">⚑ Recheck</button>' +
+      '<button class="flagbtn" data-flag="' + ctx.escA(cur.path) + '" aria-pressed="' + ctx.isRecheck(p, cur) + '" title="Come back to this file later (F)">' + icon('flag') + 'Recheck</button>' +
       '<label><input type="checkbox" data-seen="' + ctx.escA(cur.path) + '"' + (ctx.isViewed(p, cur) ? ' checked' : '') + '> Viewed</label></div>' +
     '<div class="pdmain"><div class="pdbody' + (showMono ? ' monoon' : '') + '" tabindex="0" aria-label="diff">' +
       (showMono ? '<div class="mono" id="mono"></div>'
@@ -447,7 +448,7 @@ export function drawFilesView(p) {
       : mono && !monaco ? '<div class="dim">Loading VS Code’s diff view…</div>'
       : big ? '<div class="dim">Large diff (' + cur.n + ' lines). <button id="showbig">Show it</button></div>'
       : wantFull && cur.full === undefined ? '<div class="dim">Loading the whole file…</div>'
-      : (wantFull && cur.fullErr ? '<div class="dim">⚠️ Could not load the whole file (' + ctx.esc(cur.fullErr) +
+      : (wantFull && cur.fullErr ? '<div class="dim">' + icon('warn') + 'Could not load the whole file (' + ctx.esc(cur.fullErr) +
           '). Showing the changes only.</div>' : '') +
         ctx.diffHtml(wantFull && cur.full ? { hunks: cur.full } : cur)) + '</div>' +
       (showMono ? '' : '<div class="druler" aria-hidden="true" title="Where the changes are. Click or drag to move there."></div>') + '</div></div></div>';
@@ -564,7 +565,7 @@ export function drawFilesView(p) {
       const all = files.filter((x) => inDir(x, cb.dataset.seendir, cb.dataset.seengrp)), n = all.filter((x) => ctx.isViewed(p, x)).length;
       cb.checked = n === all.length; cb.indeterminate = n > 0 && n < all.length;
     });
-    if (ctx.byId('rseen')) ctx.byId('rseen').textContent = ctx.marksText(p, files);
+    if (ctx.byId('rseen')) ctx.byId('rseen').innerHTML = ctx.marksText(p, files);
   };
   // scope is the whole view on a full paint, only the tree when a folder folds
   const bindRows = (scope) => {

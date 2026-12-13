@@ -351,7 +351,7 @@ test('the page: openUpgradeReport fetches the report of its kind and names it in
 const collectChip = (() => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8').replace(/^export /gm, '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
-  return new Function([TEXT_SRC.esc, 'const escA = (x) => esc(x).replace(/"/g, "&quot;");',
+  return new Function([TEXT_SRC.esc, TEXT_SRC.icon, 'const escA = (x) => esc(x).replace(/"/g, "&quot;");',
     pick(/^function bootstrapCollectChip\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n') + '\nreturn bootstrapCollectChip;')();
 })();
 
@@ -359,33 +359,33 @@ test('the page: the collect chip shows the pending wave, the run, its PR and a f
   const H = '0123456789abcdef', wave = { hash: H, updates: 3, projects: 2 };
   const sp = (run, w = wave) => ({ bootstrapCollect: { wave: w, run } });
   assert.equal(collectChip('cc', { bootstrapCollect: null }), '');
-  assert.match(collectChip('cc', sp(null)), /data-bscollect="0123456789abcdef"[^>]*>Collect template updates \(3\) ▶</);
+  assert.match(collectChip('cc', sp(null)), /data-bscollect="0123456789abcdef"[^>]*>Collect template updates \(3\)<svg class="ico after"[^>]*>[\s\S]*?<\/svg></);
   assert.equal(collectChip('cc', sp(null, null)), '');
   assert.match(collectChip('cc', sp({ state: 'running', step: 'claude' })), />collecting…</);
   const pr = { state: 'pr', branch: 'auto/bootstrap-collect-' + H + '-2', pr: { number: 77, url: 'https://github.com/o/r/pull/77' } };
   const open = collectChip('cc', sp(pr));
   assert.match(open, /href="https:\/\/github\.com\/o\/r\/pull\/77"[^>]*>collect PR #77</);
   assert.match(open, /data-bsreport="cc" data-hash="0123456789abcdef-2" data-kind="bootstrap-collect"/);
-  assert.match(collectChip('cc', sp({ ...pr, prState: 'MERGED' })), />Collect template updates \(3\) ▶</);
+  assert.match(collectChip('cc', sp({ ...pr, prState: 'MERGED' })), />Collect template updates \(3\)<svg class="ico after"[^>]*>[\s\S]*?<\/svg></);
   const failed = collectChip('cc', sp({ state: 'failed', branch: 'auto/bootstrap-collect-' + H, error: 'git fetch failed' }, null));
   assert.match(failed, /data-bscollect=""[^>]*>collect failed</);
   assert.match(failed, /data-hash="0123456789abcdef" data-kind="bootstrap-collect"/);
   // failed before it picked its branch: the report of the wave's round-1 slug
-  assert.match(collectChip('cc', sp({ state: 'failed', branch: null, hash: H, error: 'x' })), /data-hash="0123456789abcdef" data-kind="bootstrap-collect"[^>]*>📄</);
+  assert.match(collectChip('cc', sp({ state: 'failed', branch: null, hash: H, error: 'x' })), /data-hash="0123456789abcdef" data-kind="bootstrap-collect"[^>]*><svg class="ico solo"[^>]*>[\s\S]*?<\/svg></);
   assert.ok(!/data-bsreport/.test(collectChip('cc', sp({ state: 'running', hash: H }))), 'a live run has no report button');
   // a retry repeats the wave of the failed run, not the newest pending wave
   assert.match(collectChip('cc', sp({ state: 'failed', hash: 'aaaaaaaaaaaaaaaa', error: 'x' })), /data-bscollect="aaaaaaaaaaaaaaaa"[^>]*>collect failed</);
   // a committed run with no pending wave: the start control resumes it
   const resume = collectChip('cc', { bootstrapCollect: { wave: null, resume: true, run: { state: 'committed', hash: H, branch: 'auto/bootstrap-collect-' + H } } });
-  assert.match(resume, /data-bscollect=""[^>]*>resume collect ▶</);
-  assert.match(resume, /data-kind="bootstrap-collect"[^>]*>📄/);
+  assert.match(resume, /data-bscollect=""[^>]*>resume collect<svg class="ico after"[^>]*>[\s\S]*?<\/svg></);
+  assert.match(resume, /data-kind="bootstrap-collect"[^>]*><svg class="ico solo"/);
 });
 
 // the page's bootstrapUpgradeChip() from main.js, with its escape helpers
 const upgradeChip = (() => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8').replace(/^export /gm, '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
-  const body = [TEXT_SRC.esc, 'const escA = (x) => esc(x).replace(/"/g, "&quot;");',
+  const body = [TEXT_SRC.esc, TEXT_SRC.icon, 'const escA = (x) => esc(x).replace(/"/g, "&quot;");',
     pick(/^function bootstrapUpgradeChip\(project, sp\) \{[\s\S]*?\n\}$/m),
     pick(/^function bootstrapRunChip\(project, sp, run\) \{[\s\S]*?\n\}$/m),
     pick(/^function bootstrapRunButtons\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n');
@@ -395,14 +395,14 @@ const upgradeChip = (() => {
 const runButtons = (() => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8').replace(/^export /gm, '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
-  return new Function([TEXT_SRC.esc, 'const escA = (x) => esc(x).replace(/"/g, "&quot;");',
+  return new Function([TEXT_SRC.esc, TEXT_SRC.icon, 'const escA = (x) => esc(x).replace(/"/g, "&quot;");',
     pick(/^function bootstrapRunButtons\(project, sp\) \{[\s\S]*?\n\}$/m)].join('\n') + '\nreturn bootstrapRunButtons;')();
 })();
 
 test('the page: the upgrade chip shows the run state, and only an open PR for the current hash', () => {
   const sp = (run) => ({ bootstrap: 'outdated', bootstrapHash: 'abc', bootstrapRun: run });
   const pr = (extra) => ({ state: 'pr', hash: 'abc', pr: { number: 41, url: 'https://github.com/o/r/pull/41' }, ...extra });
-  assert.match(upgradeChip('acme', sp(null)), /data-bsupgrade="acme"[^>]*>bootstrap update ▶</);
+  assert.match(upgradeChip('acme', sp(null)), /data-bsupgrade="acme"[^>]*>bootstrap update<svg class="ico after"[^>]*>[\s\S]*?<\/svg></);
   assert.match(upgradeChip('acme', sp({ state: 'running', step: 'claude' })), />upgrading…</);
   assert.ok(!/data-bsupgrade/.test(upgradeChip('acme', sp({ state: 'running' }))), 'a live run has no click');
   const open = upgradeChip('acme', sp(pr()));
@@ -415,7 +415,7 @@ test('the page: the upgrade chip shows the run state, and only an open PR for th
   for (const other of [{ ...up, archived: true }, { ...up, hash: 'old' }])
     assert.match(upgradeChip('acme', { ...sp(pr()), upgradeChat: other }), /href="https:\/\/github\.com\/o\/r\/pull\/41"/, JSON.stringify(other));
   for (const other of [pr({ prState: 'CLOSED' }), pr({ hash: 'old' }), pr({ hash: 'old', prState: 'MERGED' })])
-    assert.match(upgradeChip('acme', sp(other)), />bootstrap update ▶</, JSON.stringify(other));
+    assert.match(upgradeChip('acme', sp(other)), />bootstrap update<svg class="ico after"[^>]*>[\s\S]*?<\/svg></, JSON.stringify(other));
   // merged on GitHub but not pulled yet: no click, a run would fail at the answers check
   const merged = upgradeChip('acme', sp(pr({ prState: 'MERGED' })));
   assert.match(merged, />upgrade merged — pull</);
@@ -429,7 +429,7 @@ test('the page: an ended upgrade run gets a report button; a live run or a run w
   const H = '0123456789abcdef';
   // the buttons show also when the project is up to date (no chip)
   const sp = (run) => ({ bootstrap: '', bootstrapHash: H, bootstrapRun: run });
-  const button = /<button class="pbtn" data-bsreport="acme" data-hash="0123456789abcdef"[^>]*>📄<\/button>/;
+  const button = /<button class="pbtn" data-bsreport="acme" data-hash="0123456789abcdef"[^>]*><svg class="ico solo"[^>]*>[\s\S]*?<\/svg><\/button>/;
   for (const run of [{ state: 'pr', hash: H, pr: { number: 41, url: 'https://github.com/o/r/pull/41' } },
     { state: 'committed', hash: H }, { state: 'failed', hash: H, error: 'x' }])
     assert.match(runButtons('acme', sp(run)), button, run.state);
@@ -444,7 +444,7 @@ test('the page: an upgrade run with a session gets the chat button, after the re
   const H = '0123456789abcdef';
   const up = { slug: 'bootstrap-upgrade-' + H, hash: H, chatting: false };
   const h = runButtons('acme', { bootstrapRun: { state: 'pr', hash: H }, upgradeChat: up });
-  assert.match(h, /<button class="pbtn" data-upchat="acme\/bootstrap-upgrade-0123456789abcdef"[^>]*>💬<\/button>/);
+  assert.match(h, /<button class="pbtn" data-upchat="acme\/bootstrap-upgrade-0123456789abcdef"[^>]*><svg class="ico solo"[^>]*>[\s\S]*?<\/svg><\/button>/);
   assert.ok(h.indexOf('data-bsreport') < h.indexOf('data-upchat'));
   assert.match(runButtons('acme', { bootstrapRun: null, upgradeChat: { ...up, chatting: true } }), /class="pbtn live" data-upchat=/);
   assert.ok(!/data-upchat/.test(runButtons('acme', { bootstrapRun: { state: 'pr', hash: H }, upgradeChat: null })));

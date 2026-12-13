@@ -1,4 +1,5 @@
 import { ARCHIVE_ICON } from '../../page/js/chat-archive.js';
+import { icon } from '../../page/js/icons.js';
 let ctx;
 export function initPlanDetail(operations) { ctx = operations; }
 
@@ -49,9 +50,9 @@ export async function renderDetail(loadPlan) {
       ${p.launchers.map((l, i) => '<label><input type="radio" name="m" value="' + i + '" ' +
         (String(modeOf(p)) === String(i) ? 'checked' : '') + '>' +
         esc(l.label || 'launcher ' + (i + 1)) + '</label>').join('')}
-      <button id="editL">⚙ edit launchers</button></div>` : `
+      <button id="editL">${icon('settings')}edit launchers</button></div>` : `
     <div class="modes"><b>No launcher configured for ${esc(p.project)} yet.</b>
-      <button id="editL" class="primary">⚙ Set up launcher</button></div>`)
+      <button id="editL" class="primary">${icon('settings')}Set up launcher</button></div>`)
     : '';
   const pipelineModes = p.status !== 'proposed' && p.hasPipeline && !p.archived &&
     ((!p.run && !p.live) || (!p.live && outOf(p) === 'failed')) ? `
@@ -62,7 +63,7 @@ export async function renderDetail(loadPlan) {
   const badges = '<div class="badges">' + autoChips(p) + '</div>';
   const lastStep = p.run && p.run.lastEvent ? '<div class="laststep">last: ' + esc(p.run.lastEvent.slice(0, 200)) + '</div>' : '';
   // the usage limit that stopped or changed the run (runLimit() of core/watch.mjs)
-  const limitLine = p.run && p.run.limit ? '<div class="laststep">⚠ ' + esc(p.run.limit) + '</div>' : '';
+  const limitLine = p.run && p.run.limit ? '<div class="laststep">' + icon('warn') + esc(p.run.limit) + '</div>' : '';
   const planFold = '<details class="planfold" id="planfold" ' + (planOpen.has(p.key) ? 'open' : '') + '><summary>Show the full plan</summary>' +
     '<div class="planview"><div class="mdc" id="planmd">loading plan…</div></div></details>';
   byId('detail').innerHTML = `
@@ -80,7 +81,7 @@ export async function renderDetail(loadPlan) {
         ${STATUSES.map((s) => '<option ' + (p.status === s ? 'selected' : '') + '>' + s + '</option>').join('')}
       </select>
       <b>Tags:</b><span id="tagRow" class="chiprow">
-        ${p.tags.map((t) => '<span class="chip x" data-del="' + escA(t) + '">' + esc(t) + ' ✕</span>').join('')}</span>
+        ${p.tags.map((t) => '<span class="chip x" data-del="' + escA(t) + '">' + esc(t) + icon('x', 'after') + '</span>').join('')}</span>
       <input id="tagIn" list="tagOpts" placeholder="+ add tag ⏎" size="12">
       <datalist id="tagOpts">${TAG_SUGGESTIONS.map((t) => '<option>' + t + '</option>').join('')}</datalist>
     </div>
@@ -88,8 +89,8 @@ export async function renderDetail(loadPlan) {
     ${withPr ? planFold : ''}
     </div>
     ${mergedLine(p)}
-    ${p.summary ? '<div class="summary">💡 ' + esc(p.summary) + '</div>'
-      : p.summarizing ? '<div class="summary dim">💭 plain-language summary is being generated…</div>' : ''}
+    ${p.summary ? '<div class="summary">' + icon('idea') + esc(p.summary) + '</div>'
+      : p.summarizing ? '<div class="summary dim">' + icon('spark') + 'plain-language summary is being generated…</div>' : ''}
     ${withPr ? '' : lastStep + limitLine}
     ${p.live ? '' : launcherModes}${pipelineModes}${fastLaneSwitch(p)}
     ${!p.pr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '. Run <code>' +
@@ -116,6 +117,8 @@ export async function renderDetail(loadPlan) {
   const A = byId('actions');
   const moreWrap = document.createElement('span');
   moreWrap.style.cssText = 'display:none;gap:8px;flex-wrap:wrap';
+  /** A button label: the icon `name` of icons.js and the text (escaped). */
+  const ib = (name, text) => ({ html: icon(name) + esc(text) });
   const btn = (label, fn, cls, parent) => {
     const b = document.createElement('button');
     if (label.html) b.innerHTML = label.html; else b.textContent = label;
@@ -135,74 +138,74 @@ export async function renderDetail(loadPlan) {
   const clean = () => p.hasPipeline ? cleanupRun(p) : clearRun(p);
   const launchNow = () => post('/api/launch-generic',
     { project: p.project, slug: p.slug, launcher: +modeOf(p) }, true);
-  if (notStarted(p)) btn('⚠ Why it didn’t start', () => showLaunchError(p), 'danger');
+  if (notStarted(p)) btn(ib('warn', 'Why it didn’t start'), () => showLaunchError(p), 'danger');
   for (const l of (p.run && p.run.links) || []) {
     // the run's link to its own PR would open this tab: the GitHub button in the bar is the PR on the web
     if (p.pr && l.url.replace(/[/]+$/, '') === p.pr.url.replace(/[/]+$/, '')) continue;
     btn(l.label.replace(/^Ticket\s+(?=#)/i, ''), () => openRunLink(p, l.url), 'primary');
   }
   if (p.status === 'proposed' && !p.archived && stt === 'fresh') {
-    btn('✓ Confirm: plan it', () => scoutAct(p, 'confirm'), 'primary');
-    btn('✕ Dismiss', () => scoutAct(p, 'dismiss'), 'danger');
+    btn(ib('check', 'Confirm: plan it'), () => scoutAct(p, 'confirm'), 'primary');
+    btn(ib('x', 'Dismiss'), () => scoutAct(p, 'dismiss'), 'danger');
     btn(VSC_OPEN, vsc, null, moreWrap);
   } else if (stt === 'starting') {
-    btn('⏳ Starting… setting up the worktree', () => {}).disabled = true;
+    btn(ib('wait', 'Starting… setting up the worktree'), () => {}).disabled = true;
   } else if (stt === 'inline') {
-    btn('🚦 In line #' + (p.launch.position || '?') + ' — ' + lineWhy(p), () => {}).disabled = true;
-    btn('✕ Remove from line', () => post('/api/unqueue', { project: p.project, slug: p.slug }, true), 'danger');
+    btn(ib('queue', 'In line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)), () => {}).disabled = true;
+    btn(ib('x', 'Remove from line'), () => post('/api/unqueue', { project: p.project, slug: p.slug }, true), 'danger');
   } else if (p.archived) {
-    btn('↩ Unarchive plan', () => post('/api/unarchive', { project: p.project, slug: p.slug }, true));
+    btn(ib('back', 'Unarchive plan'), () => post('/api/unarchive', { project: p.project, slug: p.slug }, true));
     // an archived row has no p.run: a plan with no run log gets "(no run log)"
-    if (p.hasPipeline) btn('📊 Usage', usage);
+    if (p.hasPipeline) btn(ib('usage', 'Usage'), usage);
     btn(VSC_OPEN, vsc, null, moreWrap);
   } else if (p.hasPipeline) {
     if (stt === 'live') {
       // the worktree exists while the run works: its files are open to read in VS Code
-      btn('📋 Report', rep); btn('📄 Log', log); btn(VSC_OPEN, vsc);
+      btn(ib('report', 'Report'), rep); btn(ib('log', 'Log'), log); btn(VSC_OPEN, vsc);
     } else if (stt === 'review') {
-      btn('📋 Report', rep); btn('📊 Usage', usage); btn(VSC_OPEN, vsc);
+      btn(ib('report', 'Report'), rep); btn(ib('usage', 'Usage'), usage); btn(VSC_OPEN, vsc);
       // a run that stopped on questions continues after the answer (the skill says "the owner answers and resumes")
-      if (waitsForAnswer(p)) btn('⟳ Resume', () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch), 'primary');
-      btn('📄 Log', log, null, moreWrap);
-      btn('🗑 Clean up run', clean, 'danger', moreWrap);
+      if (waitsForAnswer(p)) btn(ib('refresh', 'Resume'), () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch), 'primary');
+      btn(ib('log', 'Log'), log, null, moreWrap);
+      btn(ib('trash', 'Clean up run'), clean, 'danger', moreWrap);
     } else if (stt === 'stuck') {
-      btn('📋 Report', rep); btn('📊 Usage', usage); btn('📄 Log', log);
-      btn('⟳ Resume', () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch));
+      btn(ib('report', 'Report'), rep); btn(ib('usage', 'Usage'), usage); btn(ib('log', 'Log'), log);
+      btn(ib('refresh', 'Resume'), () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch));
       btn(VSC_OPEN, vsc, null, moreWrap);
-      btn('🗑 Clean up run', clean, 'danger', moreWrap);
+      btn(ib('trash', 'Clean up run'), clean, 'danger', moreWrap);
     } else { // fresh: launch this one (it goes in the launch line when the queue is on), or queue it with others via the checkbox
-      if (p.worktree) { btn(VSC_OPEN, vsc); btn('🗑 Clean up run', clean, 'danger', moreWrap); }
+      if (p.worktree) { btn(VSC_OPEN, vsc); btn(ib('trash', 'Clean up run'), clean, 'danger', moreWrap); }
       else {
         // a held plan cannot launch (the server answers 409): its ▶ Release below comes first
-        if (!p.hold) btn('▶ Launch', async () => {
+        if (!p.hold) btn(ib('play', 'Launch'), async () => {
           if (!(await laneSaved(p))) return;
           picked.delete(p.key); renderBar();
           post('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] }).then(afterLaunch);
         }, 'primary');
-        btn({ html: ARCHIVE_ICON + ' Archive plan → done/' }, () => archive(p), 'danger', moreWrap);
+        btn({ html: ARCHIVE_ICON + 'Archive plan → done/' }, () => archive(p), 'danger', moreWrap);
       }
     }
   } else {
     if (stt === 'live') {
-      btn('📄 Log', log); btn(VSC_OPEN, vsc, null, moreWrap);
+      btn(ib('log', 'Log'), log); btn(VSC_OPEN, vsc, null, moreWrap);
     } else if (stt === 'review') {
-      btn('📄 Log', log); btn(VSC_OPEN, vsc);
-      btn('🗑 Clear run record', clean, 'danger', moreWrap);
-      btn({ html: ARCHIVE_ICON + ' Archive plan → done/' }, () => archive(p), 'danger', moreWrap);
+      btn(ib('log', 'Log'), log); btn(VSC_OPEN, vsc);
+      btn(ib('trash', 'Clear run record'), clean, 'danger', moreWrap);
+      btn({ html: ARCHIVE_ICON + 'Archive plan → done/' }, () => archive(p), 'danger', moreWrap);
     } else if (stt === 'stuck') {
-      btn('📄 Log', log);
-      if ((p.launchers || []).length) btn('▶ Launch again', launchNow);
+      btn(ib('log', 'Log'), log);
+      if ((p.launchers || []).length) btn(ib('play', 'Launch again'), launchNow);
       btn(VSC_OPEN, vsc, null, moreWrap);
-      btn('🗑 Clear run record', clean, 'danger', moreWrap);
+      btn(ib('trash', 'Clear run record'), clean, 'danger', moreWrap);
     } else { // fresh
-      if ((p.launchers || []).length) btn('▶ Launch now', launchNow, 'primary');
+      if ((p.launchers || []).length) btn(ib('play', 'Launch now'), launchNow, 'primary');
       btn(VSC_OPEN, vsc, null, moreWrap);
-      btn({ html: ARCHIVE_ICON + ' Archive plan → done/' }, () => archive(p), 'danger', moreWrap);
+      btn({ html: ARCHIVE_ICON + 'Archive plan → done/' }, () => archive(p), 'danger', moreWrap);
     }
   }
   // ▶ Release on a held plan (also one that ran since); ⏸ Hold on a plan that waits for a run slot (docs/plans-dashboard.md, "Launch queue")
   if (p.hold || slotWaiting(p))
-    btn(p.hold ? '▶ Release' : '⏸ Hold', () => {
+    btn(p.hold ? ib('play', 'Release') : ib('pause', 'Hold'), () => {
       // a held plan leaves the ▶ Launch queued pick (the server refuses a batch with a held plan)
       if (!p.hold && picked.delete(p.key)) renderBar();
       post('/api/hold', { project: p.project, slug: p.slug, hold: !p.hold }, true);
@@ -211,9 +214,9 @@ export async function renderDetail(loadPlan) {
   const showMore = (on) => {
     moreWrap.style.display = on ? 'inline-flex' : 'none';
     byId('morebox').hidden = !on;
-    mb.textContent = on ? '⋯ less' : '⋯ more';
+    mb.innerHTML = icon('more') + (on ? 'less' : 'more');
   };
-  const mb = btn('⋯ more', () => {
+  const mb = btn(ib('more', 'more'), () => {
     moreOpen.has(p.key) ? moreOpen.delete(p.key) : moreOpen.add(p.key);
     showMore(moreOpen.has(p.key));
   });
@@ -237,8 +240,8 @@ export async function renderDetail(loadPlan) {
       + 'steps, unverified claims, or decisions that deviate from the plan. Report findings ranked by severity."');
     const det = document.createElement('details');
     const sum = document.createElement('summary');
-    sum.textContent = '🧠 AI session history — ' + p.sessions.length + ' session(s), latest '
-      + new Date(last.mtime).toLocaleString();
+    sum.innerHTML = icon('history') + esc('AI session history — ' + p.sessions.length + ' session(s), latest '
+      + new Date(last.mtime).toLocaleString());
     det.appendChild(sum);
     det.appendChild(box);
     byId('sessbox').appendChild(det);

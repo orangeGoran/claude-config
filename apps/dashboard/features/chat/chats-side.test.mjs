@@ -179,7 +179,7 @@ test('renderChatSide: draws the list only in the Chats view, keeps a selection a
   assert.ok(h.indexOf('>Conductors <') >= 0 && h.indexOf('>Conductors <') < h.indexOf('>Chats <') && h.indexOf('>Chats <') < h.indexOf('</svg>Archived <'), 'the three groups in order');
   assert.ok(at('Conductors') >= 0 && at('Archived') > at('Conductors'), 'the heads are section heads');
   assert.doesNotMatch(h, /☑|🧭|💬|📦/, 'line icons, no emoji');
-  assert.match(h, /<span class="csic" aria-hidden="true"><svg class="csico"/, 'a row icon is an inline SVG');
+  assert.match(h, /<span class="csic" aria-hidden="true"><svg class="ico csico"/, 'a row icon is an inline SVG');
   assert.doesNotMatch(h, /Sprints|sprint-7|csbar|cslead/, 'no sprint group and no sprint row');
   assert.match(h, /data-key="solo\/q1" [^>]*aria-current="true"/);
   assert.match(h, /class="csrow" data-chat-row data-kind="lead" data-key="lead:northwind\/lead-1"/, 'an asking lead is a plain 💬 Chats row');
@@ -285,7 +285,7 @@ test('openChatRow: the next-ask key opens an item as a row click does (D2)', () 
 test('the page: the side view markup, the wiring and the CSS', () => {
   const page = read('../../page/page.html');
   const aside = page.slice(page.indexOf('<aside>'), page.indexOf('</aside>'));
-  assert.match(aside, /<div id="chatside" class="chatside">[\s\S]*<button id="chatNew" class="primary"[^>]*>＋ New<\/button>[\s\S]*<input id="chatq" type="search"[\s\S]*<div id="chatlist" role="list" aria-label="Chats"><\/div>/);
+  assert.match(aside, /<div id="chatside" class="chatside">[\s\S]*<button id="chatNew" class="primary"[^>]*>\{\{ico:plus\}\}New<\/button>[\s\S]*<input id="chatq" type="search"[\s\S]*<div id="chatlist" role="list" aria-label="Chats"><\/div>/);
   const main = read('../../page/js/main.js');
   assert.match(main, /const \{ initChatsSide = emptyFeature, renderChatSide = emptyFeature, chatGroups = \(\) => \[\] \} = FEATURE_PAGES\.chat \|\| \{\};/);
   // keys.js gets chatGroups from main.js (FEATURE_PAGES, with a fallback of no groups), not by an import of the feature

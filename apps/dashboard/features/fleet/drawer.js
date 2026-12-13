@@ -1,3 +1,4 @@
+import { setIconText } from '../../page/js/icons.js';
 let ctx;
 let byId, closeLog, setBack, esc, escA, scopeHas, post;
 /** Sets the page operations and binds the Fleet drawer button. */
@@ -8,13 +9,13 @@ export function initFleet(operations) {
 }
 // --- 🚢 Fleet drawer: the bootstrap upgrade wave of the current templates — the canary, each project's run and PR,
 // and Start wave, Pause/Resume, Retry canary, Next canary. Data: GET /api/fleet. Guide: docs/plans-dashboard.md, "Fleet waves".
-const FLEET_TITLE = '🚢 fleet';
+const FLEET_TITLE = 'fleet';
 let fleetTimer = null;   // the one reload timer of the drawer
 const fleetShowing = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === FLEET_TITLE;
 /** Opens the 🚢 Fleet drawer in the side pane and draws it. */
 export function openFleet() {
   closeLog(); setBack(null);
-  byId('logtitle').textContent = FLEET_TITLE;
+  setIconText(byId('logtitle'), 'fleet', FLEET_TITLE);
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading…</div>';
   renderFleet();
