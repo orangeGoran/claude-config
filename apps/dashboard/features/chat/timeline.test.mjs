@@ -104,6 +104,21 @@ test('a finished step shows its time only when it took 1 s or more', () => {
   assert.match(SRC, /it\.end && it\.at && new Date\(it\.end\) - new Date\(it\.at\) >= 1000 \? '<span class="ttook">'/);
 });
 
+test('a hover over a step line or its open box shows when it started, and while it runs says so', () => {
+  const atTitle = new Function('escA', 'clock', 'took', cut('const atTitle', '// a click on the chip') + '; return atTitle;')(
+    (s) => s, (at) => at.slice(11, 19), (ms) => Math.floor(ms / 1000) + 's');
+  const at = '2026-12-13T17:48:56Z';
+  assert.equal(atTitle({ k: 'tool', at, done: false }), ' title="Started 17:48:56, still running"');
+  assert.equal(atTitle({ k: 'tool', at, end: '2026-12-13T17:49:08Z', done: true }), ' title="Started 17:48:56, finished 17:49:08 (12s)"');
+  assert.equal(atTitle({ k: 'note', at }), ' title="17:48:56"');
+  assert.equal(atTitle({ k: 'tool' }), '');
+  assert.match(SRC, /'<div class="tbox"' \+ atTitle\(it\) \+ '>'/, 'the open box carries the same hover text');
+});
+
+test('an event message never folds, also when it is long', () => {
+  assert.match(SRC, /const fold = it\.k === 'you' && YOU_FOLD\(it\.text\) && !isEventMsg\(c\.p, it\.text\) \?/);
+});
+
 test('a new item closes the step that opened as the newest one, unless the owner opened it', () => {
   const closeOldSteps = new Function(cut('function closeOldSteps(', 'function chatItemHtml(') + '; return closeOldSteps;')();
   const step = (i) => ({ dataset: { i: String(i) }, open: true, auto: true, removeAttribute() { this.auto = false; } });

@@ -136,8 +136,10 @@ function ticketUrl(t, issuesUrl) {
   return issuesUrl ? issuesUrl + t.number : '';
 }
 // the strip draws again only when the state changes, so the running times of its live rows count on here
+// the start and end time of a chat item, shown on hover over its line and its open box
 const atTitle = (it) => !it.at ? '' : ' title="' + escA(it.end && it.end !== it.at
-  ? 'Started ' + clock(it.at) + ', finished ' + clock(it.end) + ' (' + took(new Date(it.end) - new Date(it.at)) + ')' : clock(it.at)) + '"';
+  ? 'Started ' + clock(it.at) + ', finished ' + clock(it.end) + ' (' + took(new Date(it.end) - new Date(it.at)) + ')'
+  : it.k === 'tool' && !it.done ? 'Started ' + clock(it.at) + ', still running' : clock(it.at)) + '"';
 // a click on the chip opens the text that went with the message
 const selChip = (label, text) => text
   ? '<button type="button" class="cchip cview" data-seltext="' + escA(text) + '" title="Show the text that went with this message">' + icon('copy') + esc(label) + '</button>'
@@ -253,7 +255,8 @@ function chatItemHtml(it, c) {
 }
 function chatItemBody(it, c) {
   const open = c.open.has(it.i) ? ' open' : '';
-  const fold = it.k === 'you' && YOU_FOLD(it.text) ? (c.open.has('y' + it.i) ? ' cfold open' : ' cfold') : '';
+  // an event message from the dashboard never folds: the owner reads it whole
+  const fold = it.k === 'you' && YOU_FOLD(it.text) && !isEventMsg(c.p, it.text) ? (c.open.has('y' + it.i) ? ' cfold open' : ' cfold') : '';
   const foldBtn = fold ? '<button class="cfoldbtn" data-fold="' + it.i + '" aria-label="' + (fold.includes('open') ? 'Show less' : 'Show more') + '" title="' + (fold.includes('open') ? 'Show less' : 'Show more') + '"></button>' : '';
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
     (isEventMsg(c.p, it.text) ? '<div class="amsg you event' + fold + '" title="Sent by the dashboard, not by you"><span class="evtag">event</span>' : '<div class="amsg you' + fold + '">') + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
@@ -288,7 +291,7 @@ function chatItemBody(it, c) {
       ? '<button class="cjump cbg" data-bg="' + escA(it.id) + '" title="Let this go on in the background, so the agent can continue">Run in background</button>' : '') +
     (/^(Edit|MultiEdit|Write|NotebookEdit)$/.test(it.name) && it.sum && !/^[/~]/.test(it.sum) && (c.p.pr || localOnly(c.p))
       ? '<button class="cjump" data-jump="' + escA(it.sum) + '" title="Open this file in Files changed">view in diff</button>' : '') + '</summary>' +
-    (body ? '<div class="tbox">' + body + '</div>' : '') + '</details>' +
+    (body ? '<div class="tbox"' + atTitle(it) + '>' + body + '</div>' : '') + '</details>' +
     // a picture the tool gave back shows under its row, also when the row is closed
     (it.img && it.imgTool ? '<div class="cimgs ctimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
       chatQs(c.p) + '&uuid=' + it.img + '&tool=' + encodeURIComponent(it.imgTool) + '&n=' + n +
