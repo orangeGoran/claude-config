@@ -88,9 +88,81 @@ export function outcomeEvents(prev, next) {
   for (const [slug, n] of Object.entries(next || {})) {
     const p = prev[slug];
     if (p && p.outcome === n.outcome && p.status === n.status) continue;
-    out.push({ type: 'run-outcome', slug, outcome: n.outcome, status: n.status, previous: p ? p.outcome : null });
+    const e = { type: 'run-outcome', slug, outcome: n.outcome, status: n.status, previous: p ? p.outcome : null };
+    if (n.limit) e.limit = n.limit;
+    out.push(e);
   }
   return out;
+}
+
+const CODEX_MOVED = /^- .* — (\S+) engine: codex → claude \(quota or rate limit\)$/;
+const LIMIT_WORDS = { seven_day: 'weekly', five_hour: '5-hour' };
+// the lines of the `## Timeline` section of a run report (up to the next `## ` heading)
+const timelineLines = (report) => {
+  const lines = String(report || '').split('\n');
+  const from = lines.findIndex((l) => /^## Timeline\b/.test(l));
+  if (from < 0) return [];
+  const out = [];
+  for (const l of lines.slice(from + 1)) { if (/^## /.test(l)) break; out.push(l); }
+  return out;
+};
+const jsonOf = (l) => { try { const o = JSON.parse(l); return o && typeof o === 'object' ? o : null; } catch { return null; } };
+
+/**
+ * Gives the usage limit notes of the current launch of a run, joined with `; `, or null.
+ * - Codex: each Timeline line of `report` after its last `resume requested` line (else the whole Timeline) that says
+ *   `<phase> engine: codex → claude (quota or rate limit)` gives `Codex limit: <phase> moved to Claude` (each phase once).
+ * - Claude: only when `outcome` is `'failed'`. It reads the lines of `logTail` after the first `system`/`init` line with the
+ *   session id of the last `system`/`init` line (the last Claude session; a session writes an init line per turn; the launcher's `/compact` session after the last `-> compacting session <id>` line, whose init lines carry that `<id>`,
+ *   does not count). When that session ended in an error (its last `result` line has `is_error: true`, or it has no
+ *   `result` line), its last `rate_limit_event` with the status `rejected` gives `stopped by the Claude <weekly|5-hour> limit`
+ *   (another limit type: `stopped by a Claude limit`); with no such event, an error result text that names a usage or rate
+ *   limit gives `stopped by a Claude limit`.
+ * Lines that are not JSON are skipped.
+ * Example: a Timeline line `- 21:40 — implement engine: codex → claude (quota or rate limit)` → `Codex limit: implement moved to Claude`.
+ */
+export function runLimit({ report, logTail, outcome } = {}) {
+  const notes = [];
+  let tl = timelineLines(report);
+  const resumed = tl.findLastIndex((l) => l.includes('resume requested'));
+  if (resumed >= 0) tl = tl.slice(resumed + 1);
+  for (const l of tl) {
+    const m = CODEX_MOVED.exec(l.trimEnd());
+    const note = m && 'Codex limit: ' + m[1] + ' moved to Claude';
+    if (note && !notes.includes(note)) notes.push(note);
+  }
+  if (outcome === 'failed') {
+    let lines = String(logTail || '').split('\n');
+    const isInit = (l) => l.includes('{"type":"system","subtype":"init"');
+    // the /compact session that the launcher runs after the last session (compact_session of auto-pipeline.sh) is not a
+    // session of the run: it resumes the session that `-> compacting session <id>` names, so its init lines carry that id.
+    // The lines from the marker up to the first init line of another session id (a later launch) do not count.
+    const mark = lines.findLastIndex((l) => l.startsWith('-> compacting session'));
+    if (mark >= 0) {
+      const id = lines[mark].split(' ')[3];
+      const next = lines.findIndex((l, i) => i > mark && isInit(l) && jsonOf(l)?.session_id !== id);
+      lines = [...lines.slice(0, mark), ...(next < 0 ? [] : lines.slice(next))];
+    }
+    // one session writes an init line per turn, all with its session id: the last session starts at its first init line
+    const last = lines.findLast(isInit);
+    if (last) {
+      const sid = jsonOf(last)?.session_id;
+      lines = lines.slice(lines.findIndex((l) => isInit(l) && jsonOf(l)?.session_id === sid) + 1);
+    }
+    const objs = lines.map(jsonOf).filter(Boolean);
+    const result = objs.findLast((o) => o.type === 'result');
+    if (!result || result.is_error === true) {
+      const rl = objs.findLast((o) => o.type === 'rate_limit_event');
+      const info = rl && rl.rate_limit_info;
+      if (info && info.status === 'rejected') {
+        const w = LIMIT_WORDS[info.rateLimitType];
+        notes.push(w ? 'stopped by the Claude ' + w + ' limit' : 'stopped by a Claude limit');
+      } else if (result && /usage limit|rate limit|limit reached/i.test(String(result.result ?? ''))) {
+        notes.push('stopped by a Claude limit');
+      }
+    }
+  }
+  return notes.length ? notes.join('; ') : null;
 }
 
 /**

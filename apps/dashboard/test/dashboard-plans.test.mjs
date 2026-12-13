@@ -261,6 +261,15 @@ test('the page: the plan view of a held plan shows ▶ Release and no ▶ Launch
 });
 
 
+test('the page: the plan view shows the usage limit note of a run under its last step', () => {
+  const src = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  assert.match(src, /const limitLine = p\.run && p\.run\.limit \? '<div class="laststep">⚠ ' \+ esc\(p\.run\.limit\) \+ '<\/div>' : '';/,
+    'the limit note of a run is escaped');
+  assert.match(src, /\$\{withPr \? badges \+ lastStep \+ limitLine : ''\}/, 'the limit line follows the last step (with a PR)');
+  assert.match(src, /\$\{withPr \? '' : lastStep \+ limitLine\}/, 'the limit line follows the last step (no PR)');
+});
+
+
 test('the page: a held plan has no queue box (sidebar, board, lanes), and a Hold takes it out of the pick', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8');
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /\$\{p\.live \|\| starting\(p\) \|\| inLine\(p\) \|\| p\.worktree \|\| p\.archived \|\| p\.hold \? 'disabled' : ''\}/, 'sidebar checkbox');

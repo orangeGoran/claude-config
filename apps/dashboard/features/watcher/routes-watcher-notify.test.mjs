@@ -68,3 +68,27 @@ test('notification parts remove links and muted projects skip delivery', () => {
   } finally { if (previous === undefined) delete process.env.DASH_NOTIFIER; else process.env.DASH_NOTIFIER = previous;
     if (disabled === undefined) delete process.env.DASH_NO_NOTIFY; else process.env.DASH_NO_NOTIFY = disabled; }
 });
+test('notifyMac passes its opts to the notifier: a group replaces plans-<query>', async () => {
+  const { api, proj, dir } = setup({ mutedNow: () => false });
+  assert.equal(api.takeLock(), true);
+  const script = path.join(dir, 'notifier.sh'), log = path.join(dir, 'notifier.log');
+  writeFileSync(script, '#!/bin/sh\necho "$@" >> "' + log + '"\n', { mode: 0o755 });
+  const readLog = () => { try { return readFileSync(log, 'utf8'); } catch { return ''; } };
+  const waitLines = async (n) => {
+    for (let i = 0; i < 1000 && readLog().split('\n').filter(Boolean).length < n; i++) await new Promise((ok) => setTimeout(ok, 5));
+    return readLog().split('\n').filter(Boolean);
+  };
+  const previous = process.env.DASH_NOTIFIER, disabled = process.env.DASH_NO_NOTIFY;
+  try {
+    process.env.DASH_NOTIFIER = script; delete process.env.DASH_NO_NOTIFY;
+    api.notifyMac(proj, { title: 'Claude quota', subtitle: 'weekly', message: 'Claude weekly quota at 94%: switch subscription' }, '', { group: 'plans-quota' });
+    const one = await waitLines(1);
+    assert.match(one[0], /-group plans-quota( |$)/);
+    api.notifyMac(proj, { title: 't', subtitle: 's', message: 'm' }, '');
+    const two = await waitLines(2);
+    assert.match(two[1], /-group plans-$/);
+  } finally {
+    if (previous === undefined) delete process.env.DASH_NOTIFIER; else process.env.DASH_NOTIFIER = previous;
+    if (disabled === undefined) delete process.env.DASH_NO_NOTIFY; else process.env.DASH_NO_NOTIFY = disabled;
+  }
+});
