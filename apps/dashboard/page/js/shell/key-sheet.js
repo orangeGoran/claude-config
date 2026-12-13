@@ -30,20 +30,20 @@ export const KEYS = [
 export const askState = { last: '' };
 
 /**
- * Gives the items that ask you, in the order of the Chats side view (D1): the conductors, the leads of each sprint, the
- * rows of 💬 Chats (never 📦 Archived), each with state 'asks', then the plans. Each key once (a lead can sit under two sprints).
+ * Gives the items that ask you, in the order of the Chats side view (D1): the conductors, then the rows of 💬 Chats
+ * (never 📦 Archived), each with state 'asks', then the plans. Each key once.
  * model: the chatsModel() result; plans: the plans whose chat asks, already filtered by the caller.
- * An item is { kind, key, group, project, lead, sprint }; a plan item is { kind: 'plan', key }.
+ * An item is { kind, key, group, project, lead }; a plan item is { kind: 'plan', key }.
  */
 export function askList(model, plans) {
   const out = [], seen = new Set();
-  const rows = [...(model.conductors || []), ...(model.sprints || []).flatMap((s) => s.leads || []), ...(model.chats || [])];
+  const rows = [...(model.conductors || []), ...(model.chats || [])];
   for (const r of rows) {
     if (r.state !== 'asks' || seen.has(r.key)) continue;
     seen.add(r.key);
     // a chatsModel() lead row carries its slot in lead; the key ('lead:<project>/<slot>') is the fallback
     const lead = r.kind === 'lead' ? r.lead || r.key.slice(r.key.lastIndexOf('/') + 1) : '';
-    out.push({ kind: r.kind, key: r.key, group: r.group || '', project: r.project || '', lead, sprint: '' });
+    out.push({ kind: r.kind, key: r.key, group: r.group || '', project: r.project || '', lead });
   }
   for (const p of plans || []) {
     if (seen.has(p.key)) continue;

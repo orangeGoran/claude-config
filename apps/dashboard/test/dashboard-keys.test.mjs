@@ -30,13 +30,12 @@ test('askList: the order of the Chats side view, each key once, only the rows th
   const lead = row('lead', 'lead:acme-api/lead-2', 'asks', { group: 'acme', project: 'acme-api' });
   const model = {
     conductors: [row('conductor', 'cond:acme', 'asks', { group: 'acme' }), row('conductor', 'cond:beta', 'idle', { group: 'beta' })],
-    sprints: [{ leads: [lead] }, { leads: [lead, row('lead', 'lead:acme-api/lead-3', 'working', { group: 'acme', project: 'acme-api' })] }],
-    chats: [row('lead', 'lead:acme-web/lead-1', 'asks', { group: 'acme', project: 'acme-web' }), row('pc', 'pc:acme-web/q1', 'asks', { project: 'acme-web' })],
+    chats: [lead, lead, row('lead', 'lead:acme-api/lead-3', 'working', { group: 'acme', project: 'acme-api' }), row('lead', 'lead:acme-web/lead-1', 'asks', { group: 'acme', project: 'acme-web' }), row('pc', 'pc:acme-web/q1', 'asks', { project: 'acme-web' })],
     archived: [row('pc', 'pc:acme-web/old', 'asks', { project: 'acme-web' })],
   };
   const list = askList(model, [{ key: 'acme-api/x' }, { key: 'pc:acme-web/q1' }]);
   assert.deepEqual(list.map((i) => i.key), ['cond:acme', 'lead:acme-api/lead-2', 'lead:acme-web/lead-1', 'pc:acme-web/q1', 'acme-api/x']);
-  assert.deepEqual(list[1], { kind: 'lead', key: 'lead:acme-api/lead-2', group: 'acme', project: 'acme-api', lead: 'lead-2', sprint: '' });
+  assert.deepEqual(list[1], { kind: 'lead', key: 'lead:acme-api/lead-2', group: 'acme', project: 'acme-api', lead: 'lead-2' });
   assert.equal(list[0].lead, '');
   assert.equal(list[3].lead, '');
   const own = askList({ chats: [row('lead', 'lead:acme-api/lead-4', 'asks', { group: 'acme', project: 'acme-api', lead: 'slot-4' })] }, []);
@@ -105,7 +104,7 @@ function keyCtx(byId, model, plans, opened) {
 
 test('Control+Shift+A and the nextAsk hook open the next item that asks, as a row click or a plan open does', async () => {
   const page = fakePage(), win = {}, opened = [];
-  const model = { conductors: [row('conductor', 'cond:acme', 'asks', { group: 'acme' })], sprints: [], chats: [] };
+  const model = { conductors: [row('conductor', 'cond:acme', 'asks', { group: 'acme' })], chats: [] };
   const plans = [{ key: 'acme-api/x', project: 'acme-api', chatWaits: 1 }, { key: 'acme-api/y', project: 'acme-api', chatWaits: 1, archived: true },
     { key: 'acme-api/z', project: 'acme-api', chatWaits: 0 }];
   await withGlobals({ document: page.document, window: win }, () => {
@@ -127,7 +126,7 @@ test('Control+Shift+A and the nextAsk hook open the next item that asks, as a ro
 
 test('next ask follows the project pick, ignores the plan search, and does nothing while the key sheet is open', async () => {
   const page = fakePage(), win = {}, opened = [], calls = [];
-  const model = { conductors: [], sprints: [], chats: [] };
+  const model = { conductors: [], chats: [] };
   const plans = [{ key: 'acme-api/x', project: 'acme-api', chatWaits: 1 }, { key: 'acme-web/w', project: 'acme-web', chatWaits: 1 }];
   await withGlobals({ document: page.document, window: win }, () => {
     askState.last = '';
@@ -152,7 +151,7 @@ test('next ask follows the project pick, ignores the plan search, and does nothi
 test('the ? key opens the key sheet only outside text boxes and dialogs', async () => {
   const page = fakePage(), win = {};
   await withGlobals({ document: page.document, window: win }, () => {
-    initKeys(keyCtx(page.byId, { conductors: [], sprints: [], chats: [] }, [], []));
+    initKeys(keyCtx(page.byId, { conductors: [], chats: [] }, [], []));
     const press = (target, extra = {}) => page.keydowns.forEach((f) => f({ ctrlKey: false, shiftKey: true, metaKey: false, altKey: false, key: '?', code: 'Slash',
       target, preventDefault() {}, stopPropagation() {}, ...extra }));
     press({ closest: (sel) => (sel === 'input, textarea, select' ? {} : null) });

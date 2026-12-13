@@ -345,21 +345,20 @@ Example: you read a plan in a wide Shipyard window. You press ⌘B: the plan lis
 ## Chats side view
 
 **Chats** in the icon bar shows every chat of the [project pick](#project-picker) in the side bar, in the place of the plan list. **Plans** brings the plan list back. A click on the icon of the view that shows hides the side bar, as ⌘B does. The browser keeps the view (`localStorage` key `dash-side-view`), also after a reload.
-The list has four groups, in this order:
+The list has three groups, in this order:
 
 - **☑ Conductors**: the conductor of each group of the pick. Its line shows `asks you: <the first line of its question>` while it waits for you.
-- **🏁 Sprints**: each live sprint, with its tickets (`3/8 tickets · due 2026-12-20 18:00 · active`) and a bar. The lead chats of its projects are indented under it.
-- **💬 Chats**: the project chats, and the lead chats that are not under a sprint.
+- **💬 Chats**: the project chats and the lead chats. Sprints are not in this list: open them in the [checklist](#groups-and-the-checklist).
 - **📦 Archived**: the archived project chats, folded. A click opens the fold.
 
 Each row has a dot: red `asks you`, blue `working…`, green `answered` (the agent finished while the chat was not open), an empty ring `idle`, and a faint dot `off` (a conductor that does not run). Inside a group, the rows that ask come first, then the rows that work, then answered, then idle. Project chats are newest first.
-The search box finds a chat by its title, its project, its group, its sprint and the conductor's question. A sprint that matches shows all its leads; a lead that matches shows its sprint. A search opens 📦 Archived.
+The search box finds a chat by its title, its project, its group and the conductor's question. A search opens 📦 Archived.
 **＋ New** opens the [new-session sheet](#new-session).
-A click on a row opens it: a project chat opens in a tab and fills the middle area; a conductor, a lead chat or a sprint opens the [checklist](#groups-and-the-checklist) of its group, with that chat (or that sprint) open. The open project chat is marked in the list.
+A click on a row opens it: a project chat opens in a tab and fills the middle area; a conductor or a lead chat opens the [checklist](#groups-and-the-checklist) of its group, with that chat open. The open project chat is marked in the list.
 An open project chat fills the middle area: its title strip is at the top, and the transcript and the message box fill the rest. **‹ Back** in the title strip closes the chat and keeps its tab (Esc on an open item does the same, except while the focus is in the chat). A plan, an upgrade chat and the checklist keep their chat in the right panel.
 The 💬 count follows the project pick: the conductors, the leads and the chats of the pick that ask you (red), or else those that work (blue). 📦 Archived never counts. The 💬 tooltip names Control+Shift+A, which opens the next item that asks you (see [Tabs and keyboard shortcuts](#tabs-and-keyboard-shortcuts)).
 On a narrow screen (600 px or less), a tap on a chat row opens it and hides the side bar again.
-The data comes from `/api/state`: each project of a group has the field `chatsInfo`: `{ group, conductor: { on, live, busy, asks, ask: { at, text } | null }, leads: [{ project, lead, live, busy, asks }], sprints: [{ name, status, priority, deadline, deadlineText, ticketsDone, ticketsTotal, projects }] }`. A project with no group has no `chatsInfo`.
+The data comes from `/api/state`: each project of a group has the field `chatsInfo`: `{ group, conductor: { on, live, busy, asks, ask: { at, text } | null }, leads: [{ project, lead, live, busy, asks }], sprints: [{ name, status, priority, deadline, deadlineText, ticketsDone, ticketsTotal, projects }] }`. The side view does not read `sprints`. A project with no group has no `chatsInfo`.
 Example: Ana picks the group `demo-group`. The conductor asks "Merge PR 12?", so 💬 shows a red 2 (with a lead chat that asks too). She clicks 💬: the conductor row shows `asks you: Merge PR 12?`. She clicks it: the checklist of `demo-group` opens with the conductor chat on the right.
 
 ## Tabs and keyboard shortcuts
@@ -380,7 +379,7 @@ When the open plan's PR is merged, a card on the right says so. On a window of 6
 | Ctrl+` | Go back to the previous project or group pick; press again to come back |
 | ⌘B (macOS), Ctrl+B (other systems) | Show or hide the side bar (the plan list); see [Icon bar and side bar](#icon-bar-and-side-bar) |
 | ⌃N (macOS), Alt+N (other systems) | Open the [new-session sheet](#new-session): ask about a project, start a new plan, or launch a ready plan |
-| Control+Shift+A | Open the next item that asks you, in the order of the [Chats side view](#chats-side-view): the conductors, the lead chats of the sprints, the project chats and the other lead chats, then the plans whose chat asks. Each press opens the next one; after the last one the list starts again. It follows the project pick, not the plan search box. With nothing that asks, it does nothing. It works also when a text box has the focus |
+| Control+Shift+A | Open the next item that asks you, in the order of the [Chats side view](#chats-side-view): the conductors, the rows of 💬 Chats (project chats and lead chats), then the plans whose chat asks. Each press opens the next one; after the last one the list starts again. It follows the project pick, not the plan search box. With nothing that asks, it does nothing. It works also when a text box has the focus |
 | ? | Show the list of all keys of the page. It works only when the focus is not in a text box and no sheet or menu is open; Esc or ✕ closes it |
 | / | Put the cursor in the search box of the checklist; see [Groups and the checklist](#groups-and-the-checklist) |
 | [ ] | In the plan peek of the checklist: open the previous or next plan of the sprint; Esc closes the peek; see [Groups and the checklist](#groups-and-the-checklist) |

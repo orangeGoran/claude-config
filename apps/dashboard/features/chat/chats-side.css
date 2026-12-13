@@ -15,7 +15,6 @@
            border-radius:0; color:var(--fg); cursor:pointer; font:inherit; }
   .csrow:hover { background:var(--hover); }
   .csrow[aria-current="true"], .csrow[aria-current="true"]:hover { background:var(--sel); box-shadow:inset 3px 0 0 var(--accent); }
-  .csrow.cslead { padding-left:30px; }
   .csic { flex-shrink:0; width:18px; text-align:center; }
   .csmain { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
   .csname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -26,8 +25,6 @@
   .csdot.answered { background:var(--ok); border-color:var(--ok); }
   .csdot.idle { border-color:var(--dim); }
   .csdot.off { opacity:.5; }
-  .csbar { display:block; height:4px; border-radius:2px; background:var(--line); overflow:hidden; margin-top:3px; }
-  .csbar i { display:block; height:100%; background:var(--ok); }
   /* ‹ Back above a project chat in the middle (renderProjectChatDetail in features/settings/panel.js) */
   .pcback { padding:2px 8px; margin-bottom:6px; font-size:calc(12px * var(--fs)); background:none; border:1px solid var(--line);
             border-radius:6px; color:var(--fg); cursor:pointer; }
