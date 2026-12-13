@@ -53,6 +53,7 @@ const fakeCtx = (over = {}) => {
   const never = (name) => () => { throw new Error('the test must not call ' + name); };
   const ctx = {
     dir, calls,
+    PORT: 4899,
     LEDGER_DIR: dir,
     CONDUCTOR_IO: IO,
     ledgerNow: () => ({ LEDGER_DIR: dir, CONDUCTOR_IO: IO }),
@@ -106,7 +107,7 @@ test('SPRINTS_NEEDS: the fake context has every key, and a missing key is named'
 test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does not name', () => {
   const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC + '\n' + MERGE_SRC + '\n' + BACK_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
   assert.ok(read.size > 0);
-  for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList'])
+  for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT'])
     assert.ok(read.has(k), k);
   for (const k of ['gh', 'ghProblem', 'questionsState', 'LOST_LOCK', 'prLists', 'questionLists', 'ticketsToRead', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX']) assert.ok(read.has(k), k);
   assert.deepEqual([...read].filter((k) => !SPRINTS_NEEDS.includes(k)), []);

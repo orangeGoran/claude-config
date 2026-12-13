@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   markerOf, END_MARK, RECENT_JQ, issueRepo, groupRepos, searchStart, searchRepos, isGone, findMarked, searchDone, prsKnown,
-  questionsKnown, spliceBlock, safeText, sprintIssueTitle, sprintIssueBody, blockHash, ticketState, BLOCK_MAX,
+  questionsKnown, spliceBlock, safeText, sprintIssueTitle, sprintIssueBody, blockHash, BLOCK_MAX,
 } from './sprint-issue.mjs';
 
 const api = { name: 'acme-api', root: '/tmp/acme-api', issuesUrl: 'https://github.com/example/acme-api/issues/' };
@@ -103,21 +103,21 @@ test('sprintIssueBody: markers, header, blockers, questions, PRs, and no clock t
   const b = sprintIssueBody(view(), qs, opts);
   assert.ok(b.startsWith(markerOf('acme', 's1') + '\n'), b);
   assert.ok(b.endsWith('\n' + END_MARK), b);
-  assert.match(b, /1\/3 tickets done/);
+  assert.match(b, /\*\*active\*\* · 1\/3 done · 1 in progress · deadline 2026-12-18 18:00/);
   const section = (title) => b.split('## ' + title + '\n')[1].split('\n## ')[0];
   assert.match(section('Blockers'), /plan acme-api\/p42 \(#42\) failed/);
   assert.match(section('Blockers'), /checkpoint missed: by 2026-12-15 12:00: #42/);
   assert.match(section('Blockers'), /hold: wait for the API key/);
-  assert.match(section('Open questions'), /\[Question 1\?\]\(https:\/\/github.com\/example\/acme-api\/issues\/41#c1\)/);
-  assert.match(section('Answered questions'), /2B by ana-po/);
+  assert.match(section('Open questions'), /\| \[Question 1\?\]\(https:\/\/github.com\/example\/acme-api\/issues\/41#c1\) \| p41 \(#41\) \| open \|/);
+  assert.match(section('Answered questions'), /\[2B by ana-po\]/);
   assert.doesNotMatch(b, /@ana-po/);
-  assert.match(section('Pull requests'), /#7\]\(https:\/\/github.com\/example\/acme-api\/pull\/7\) merged/);
-  assert.match(section('Tickets'), /#43.*needs plan/);
+  assert.match(section('Pull requests'), /\| ~~\[#7\]\(https:\/\/github.com\/example\/acme-api\/pull\/7\)~~ \| ~~✅ merged~~ \| ~~Plan 20261201-090000-p41~~ \||\| ~~\[#7\]\(https:\/\/github.com\/example\/acme-api\/pull\/7\)~~ \| ~~✅ merged~~ \|/);
+  assert.match(section('Tickets'), /#43.*\| needs plan \|/);
   assert.equal(sprintIssueBody(view(), qs, opts), b);
   assert.doesNotMatch(b, /\d{2}:\d{2}:\d{2}/);
   const many = Array.from({ length: 40 }, (_, i) => question(i + 10, 'open'));
   const open = sprintIssueBody(view(), many, opts).split('## Open questions\n')[1].split('\n## ')[0];
-  assert.equal(open.split('\n').filter((l) => l.startsWith('- [Question')).length, 30);
+  assert.equal(open.split('\n').filter((l) => l.startsWith('| [Question')).length, 30);
   assert.match(open, /- and 10 more/);
 });
 
@@ -131,7 +131,7 @@ test('sprintIssueBody: an unclear question shows with its note, an info question
 
 test('sprintIssueBody: a bracket in a question text does not break its link', () => {
   const b = sprintIssueBody(view(), [question(1, 'open', { text: 'Use option [A] or (B)?' })], { group: 'acme', name: 's1', status: 'active' });
-  assert.ok(b.includes('- [Use option \\[A\\] or (B)?](https://github.com/example/acme-api/issues/41#c1)'), b);
+  assert.ok(b.includes('| [Use option \\[A\\] or (B)?](https://github.com/example/acme-api/issues/41#c1) |'), b);
 });
 
 test('sprintIssueBody: caps the plans of a ticket and the blockers, and cuts a block over BLOCK_MAX', () => {
@@ -139,7 +139,7 @@ test('sprintIssueBody: caps the plans of a ticket and the blockers, and cuts a b
     { number: i + 1, state: 'OPEN', url: 'https://github.com/example/acme-api/pull/' + (i + 1) }));
   const small = { ...view(), tickets: [{ ...ticket('#41'), done: false, plans }] };
   const b = sprintIssueBody(small, [], { group: 'acme', name: 's1', status: 'active' });
-  assert.match(b.split('## Tickets\n')[1].split('\n## ')[0], /, and 3 more\)/);
+  assert.match(b.split('## Tickets\n')[1].split('\n## ')[0], /, and 4 more \|/);
   const blockers = b.split('## Blockers\n')[1].split('\n## ')[0];
   assert.equal(blockers.split('\n').filter((l) => l.startsWith('- plan ')).length, 8);
   // 10 tickets with 8 failed plans each: 80 plan blockers + 1 checkpoint + 1 hold are cut to 30
@@ -158,17 +158,28 @@ test('sprintIssueBody: caps the plans of a ticket and the blockers, and cuts a b
   assert.match(g, /- and more: the body is cut to stay under the GitHub size limit/);
 });
 
-test('ticketState: each state of D7', () => {
-  const t = (plans, done = false) => ({ done, plans });
-  const open = { number: 9, state: 'OPEN', url: 'u' };
-  assert.equal(ticketState(t([], true)), 'done');
-  assert.equal(ticketState(t([])), 'needs plan');
-  assert.equal(ticketState(t([plan('a', 'closed'), plan('b', 'running')])), 'failed');
-  assert.equal(ticketState(t([plan('a', 'needs-you')])), 'needs you');
-  assert.equal(ticketState(t([plan('a', 'needs-you', open)])), 'review PR');
-  assert.equal(ticketState(t([plan('a', 'waiting')])), 'in progress');
-  assert.equal(ticketState(t([plan('a', 'planned')])), 'planned');
-  assert.equal(ticketState(t([plan('a', 'done'), plan('b', 'planned')])), 'in progress');
+test('sprintIssueBody: the Tickets table has the columns and texts of the sprint card; a done row is struck through', () => {
+  const v = { ...view(), priority: 2, tickets: [
+    { ...ticket('#41', ['acme-api']), label: 'Login | SSO', done: true, plans: [plan('20261201-090000-p41', 'done', { number: 7, state: 'MERGED', url: 'https://github.com/example/acme-api/pull/7' })] },
+    { ...ticket('example/acme-web#42', ['acme-web'], 'example/acme-web'), done: false, plans: [plan('20261201-090000-p42', 'planned', null, 'acme-web')],
+      note: { text: 'waits: the API key', at: '2026-12-12T23:22:02.643Z' } },
+    { ...ticket('#43', ['acme-api']), done: false, plans: [] },
+  ] };
+  const b = sprintIssueBody(v, [], { group: 'acme', name: 's1', status: 'active', repo: 'example/acme-api',
+    ticketUrl: (t) => 'https://github.com/' + (t.repo || 'example/acme-api') + '/issues/' + t.number, shipyardUrl: 'http://127.0.0.1:4899/?checklist=acme' });
+  const rows = b.split('## Tickets\n')[1].split('\n## ')[0].trim().split('\n');
+  assert.equal(rows[0], '| # | Item | Ticket | Plan | State |');
+  // done: each cell struck through, ✅ done, the merged PR, and the | of the label escaped
+  assert.equal(rows[2], '| ~~1~~ | ~~Login \\| SSO~~ | ~~[#41](https://github.com/example/acme-api/issues/41)~~ | ~~merged: [#7](https://github.com/example/acme-api/pull/7)~~ | ~~✅ done~~ |');
+  // a ticket of another repo keeps its full ref; the plan shows by its short name; no Waits for column (no note)
+  assert.equal(rows[3], '| 2 | Label | [example/acme-web#42](https://github.com/example/acme-web/issues/42) | p42 | planned |');
+  assert.equal(rows[4], '| 3 | Label | [#43](https://github.com/example/acme-api/issues/43) | no plan: @​acme-api | needs plan |');
+  assert.doesNotMatch(b, /waits: the API key|a plan from the acme-api lead/);
+  assert.match(b, /\*\*active\*\* · 1\/3 done · 1 in progress · priority 2 · deadline 2026-12-18 18:00/);
+  assert.match(b, /\*\*The sprint needs 2 more runs\. 1 plan is already written, and 1 still has to be written\.\*\*/);
+  assert.ok(b.includes('[Open in Shipyard ↗](http://127.0.0.1:4899/?checklist=acme)'), b);
+  assert.doesNotMatch(b, /23:22/);
+  assert.doesNotMatch(sprintIssueBody(v, [], { group: 'acme', name: 's1', status: 'active' }), /Open in Shipyard/);
 });
 
 test('blockHash: same text same hash, one character changed another hash', () => {

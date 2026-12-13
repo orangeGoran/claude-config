@@ -153,7 +153,7 @@ export function sprintIssueSync(ctx, { dir, savedOf, marksOf, timesOf }) {
       const d2 = issueRepo(s.sprint, reg);
       /** Gives the block; a ticket with no repo and no project links into the repo `fallback`. */
       const render = (fallback) => sprintIssueBody(view, qs.items.filter((q) => mine.has(q.project + '/' + q.plan)),
-        { group, name, status, full: qs.full, ticketsMax: ctx.QUESTION_TICKETS_MAX, ticketUrl: (t) => {
+        { group, name, status, full: qs.full, ticketsMax: ctx.QUESTION_TICKETS_MAX, repo: fallback, shipyardUrl: 'http://127.0.0.1:' + ctx.PORT + '/?checklist=' + encodeURIComponent(group), ticketUrl: (t) => {
           const repo = t.repo || ((t.projects || []).length ? repoOfProject(t.projects[0]) : null) || fallback;
           return repo ? 'https://github.com/' + repo + '/issues/' + t.number : null;
         } });

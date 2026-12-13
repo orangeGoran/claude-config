@@ -27,7 +27,7 @@ import { redact } from '../../core/watch.mjs';
 export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow',
   'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive',
   'gh', 'ghProblem', 'questionsState', 'LOST_LOCK', 'prLists', 'questionLists', 'ticketsToRead', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX',
-  'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList'];
+  'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT'];
 
 /**
  * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).

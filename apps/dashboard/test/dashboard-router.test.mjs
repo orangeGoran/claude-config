@@ -35,6 +35,17 @@ test('refuses requests from other websites and from unknown host names', async (
   assert.equal(await raw('GET', '/api/state', { Host: `evil.example:${port}` }), 403);
   assert.equal(await registry(), before, 'nothing was saved');
 
+  // a link on another site (the sprint issue on GitHub) opens the page itself, and nothing else
+  const nav = { Host: self, 'Sec-Fetch-Site': 'cross-site', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document' };
+  assert.equal(await raw('GET', '/?checklist=shipyard', nav), 200);
+  assert.equal(await raw('GET', '/api/state', nav), 403, 'an API read from a link stays refused');
+  assert.equal(await raw('GET', '/dashboard', nav), 403, 'only the path / opens from a link');
+  assert.equal(await raw('GET', '/', { ...nav, 'Sec-Fetch-Dest': 'iframe' }), 403, 'a frame on another site stays refused');
+  assert.equal(await raw('GET', '/', { ...nav, 'Sec-Fetch-Mode': 'no-cors' }), 403);
+  assert.equal(await raw('POST', '/', { ...nav, 'Content-Type': 'text/plain' }, '{}'), 403, 'a form POST from another site stays refused');
+  assert.equal(await raw('POST', '/api/launchers', { ...nav, 'Content-Type': 'text/plain' }, launchers), 403);
+  assert.equal(await registry(), before, 'nothing was saved');
+
   // the dashboard's own page, under every local name it is served on
   assert.equal(await raw('GET', '/api/state', { Host: self, 'Sec-Fetch-Site': 'same-origin' }), 200);
   assert.equal(await raw('GET', '/api/state', { Host: `localhost:${port}` }), 200);

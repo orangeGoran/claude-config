@@ -3,6 +3,7 @@
 // features/sprints/issue-sync.mjs does the GitHub calls through ctx.gh().
 import { createHash } from 'node:crypto';
 import { repoOf, MEMBER_ASSOCIATIONS } from '../../core/groups.mjs';
+import { sprintRowFacts, sprintStatus } from './sprints.js';
 
 /** The `--jq` filter of the create call: the number and the web link of the new issue. */
 export const ISSUE_JQ = '{number, url: .html_url}';
@@ -18,7 +19,7 @@ export const BODY_JQ = '{body: (.body // ""), state}';
 export const END_MARK = '<!-- /shipyard-sprint -->';
 /** The most rows of one page of the recent issues, and the most pages that one search reads per repo. */
 export const PAGE_ROWS = 100, SEARCH_PAGES = 10;
-const QUESTIONS_MAX = 30, PRS_MAX = 50, BLOCKERS_MAX = 30, TICKET_PLANS_MAX = 5;
+const QUESTIONS_MAX = 30, PRS_MAX = 50, BLOCKERS_MAX = 30, TICKET_PLANS_MAX = 4;
 /** The most characters of the block: GitHub refuses a body over 65,536 characters, and text outside the block needs room. */
 export const BLOCK_MAX = 60000;
 
@@ -167,49 +168,62 @@ export function blockHash(block) {
 const workPlans = (plans) => { const w = (plans || []).filter((p) => !p.parent); return w.length ? w : plans || []; };
 const openPr = (p) => !!(p.pr && p.pr.state === 'OPEN');
 
-/** Gives the state text of one ticket of a sprintView() (D7). */
-export function ticketState(t) {
-  if (t.done) return 'done';
-  const plans = workPlans(t.plans);
-  if (!plans.length) return 'needs plan';
-  if (plans.some((p) => p.step === 'failed' || p.step === 'closed')) return 'failed';
-  const need = plans.filter((p) => p.step === 'needs-you');
-  if (need.some((p) => !openPr(p))) return 'needs you';
-  if (need.length) return 'review PR';
-  if (plans.some((p) => p.step === 'running' || p.step === 'waiting')) return 'in progress';
-  if (plans.every((p) => p.step === 'planned')) return 'planned';
-  return 'in progress';
-}
-
 /** Gives the first `max` lines of `lines`, and `and <n> more` when lines are left out. */
+/** Gives a Markdown table: the `head` row, its rule, the first `max` rows, then `and <n> more`; no rows gives `- none`. */
+const table = (head, rows, max) => (!rows.length ? ['- none']
+  : [head, head.replace(/[^|]+/g, ' --- '), ...rows.slice(0, max), ...(rows.length > max ? ['', '- and ' + (rows.length - max) + ' more'] : [])]);
 const capped = (lines, max) => (lines.length > max ? [...lines.slice(0, max), '- and ' + (lines.length - max) + ' more'] : lines);
+/** Makes text safe for a table cell: safeText(), and a backslash before each `|`, so it does not end the cell. */
+const cell = (s, max) => safeText(s, max).replace(/\|/g, '\\|');
 /** Gives a Markdown link; a `[` or `]` in the text gets a backslash, so it does not end the link text early. */
 const link = (text, url) => (url ? '[' + String(text).replace(/[[\]]/g, '\\$&') + '](' + url + ')' : text);
 
 /**
- * Gives the block of the sprint issue body (D7): the marker, the sections, END_MARK. It holds no clock time, so the
+ * Gives the block of the sprint issue body (D7): the marker, the status line, the status sentence of the sprint card
+ * (sprintStatus()), the Open in Shipyard link, the sections, END_MARK. It holds no clock time, so the
  * same input gives the same text. `view` is a sprintView() result; `questions` are questionsState() items of the plans
  * of the view (the caller filters them). Options: `group`, `name`, `status` (the sprint status), `full` (the question
- * source read only the first `ticketsMax` tickets of a repo), `ticketUrl(ticket)` (the link of a ticket, or null).
- * Caps: 5 plans per ticket, 30 blockers, 30 questions per section, 50 PRs (then `and <n> more`); a block over BLOCK_MAX
+ * source read only the first `ticketsMax` tickets of a repo), `ticketUrl(ticket)` (the link of a ticket, or null),
+ * `repo` (the repo of the issue: a ticket of that repo shows as `#<n>`, a ticket of another repo as `owner/repo#<n>`),
+ * `shipyardUrl` (the link of the sprint's checklist in Shipyard, or null: no link).
+ * The Tickets table has the columns of the sprint card (#, Item, Ticket, Plan, State; no Repo and no Waits for: a plan names its repo only when the ticket has more than one), from
+ * sprintRowFacts(); a done ticket stays in the table, with `✅ done` and each cell struck through. Caps: 4 PRs per ticket, 30 blockers, 30 questions per section, 50 PRs (then `and <n> more`); a block over BLOCK_MAX
  * characters keeps its first lines and ends with a cut line and END_MARK.
  */
-export function sprintIssueBody(view, questions, { group, name, status, full = false, ticketsMax = 0, ticketUrl } = {}) {
+export function sprintIssueBody(view, questions, { group, name, status, full = false, ticketsMax = 0, ticketUrl, repo = null, shipyardUrl = null } = {}) {
   const tickets = view.tickets || [];
   const done = tickets.filter((t) => t.done).length;
   const urlOf = ticketUrl || ((t) => (t.repo ? 'https://github.com/' + t.repo + '/issues/' + t.number : null));
-  const out = [markerOf(group, name), '', '**Status:** ' + safeText(status, 20) + ' · **Deadline:** ' + safeText(view.deadlineText || 'none', 40)
-    + ' · **' + done + '/' + tickets.length + ' tickets done**', ''];
+  const going = tickets.filter((t) => !t.done && (t.plans || []).some((p) => p.step !== 'done')).length;
+  const out = [markerOf(group, name), '', '**' + safeText(status, 20) + '** · ' + done + '/' + tickets.length + ' done' + (going ? ' · ' + going + ' in progress' : '')
+    + (view.priority != null ? ' · priority ' + safeText(view.priority, 10) : '') + ' · deadline ' + safeText(view.deadlineText || 'none', 40), ''];
+  const said = sprintStatus(view);
+  if (said) out.push('**' + safeText(said, 400) + '**', '');
+  if (shipyardUrl) out.push(link('Open in Shipyard ↗', shipyardUrl), '');
   out.push('## Goal', '', safeText(view.goal || 'No goal.', 1000), '');
   out.push('## Tickets', '');
-  for (const t of tickets) {
-    const all = (t.plans || []).filter((p) => !p.parent);
-    const plans = all.slice(0, TICKET_PLANS_MAX).map((p) => safeText(p.project + '/' + p.slug, 120)
-      + (p.pr && p.pr.number ? ' ' + link('PR #' + p.pr.number, p.pr.url) : ''));
-    if (all.length > TICKET_PLANS_MAX) plans.push('and ' + (all.length - TICKET_PLANS_MAX) + ' more');
-    out.push('- ' + link(safeText(t.ref, 60), urlOf(t)) + (t.label ? ' ' + safeText(t.label, 200) : '') + ': **' + ticketState(t) + '**'
-      + (plans.length ? ' (' + plans.join(', ') + ')' : ''));
-  }
+  /** Gives the ref text of ticket `t`: `#<n>` when its link is in the issue's repo, else its full ref. */
+  const refOf = (t, url) => {
+    const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/issues\/\d+$/.exec(url || '');
+    return Number.isInteger(t.number) && m && repo && m[1].toLowerCase() === String(repo).toLowerCase() ? '#' + t.number : t.ref;
+  };
+  const short = (slug) => String(slug).replace(/^\d{8}-\d{6}-/, '');
+  const pill = (p) => '@' + p;
+  if (tickets.length) out.push('| # | Item | Ticket | Plan | State |', '| --- | --- | --- | --- | --- |');
+  tickets.forEach((t, i) => {
+    const f = sprintRowFacts(t), url = urlOf(t), plans = t.plans || [];
+    const tag = (p) => (f.many ? cell(pill(p.project), 80) + ' ' : '');
+    let plan = f.open.slice(0, TICKET_PLANS_MAX).map((p) => tag(p) + cell(short(p.slug), 120) + (p.pr && p.pr.number ? ' ' + link('#' + p.pr.number, p.pr.url) : '')).join(', ');
+    if (f.open.length > TICKET_PLANS_MAX) plan += ', and ' + (f.open.length - TICKET_PLANS_MAX) + ' more';
+    if (!f.open.length && plans.length) plan = f.prs.length ? 'merged: ' + f.prs.map((p) => tag(p) + link('#' + p.pr.number, p.pr.url)).join(' ')
+      : plans.length + ' done plan' + (plans.length > 1 ? 's' : '');
+    if (f.missing.length && f.bucket !== 'done') plan += (plan ? ' · ' : '') + 'no plan: ' + f.missing.map((p) => cell(pill(p), 80)).join(' ');
+    if (!plan) plan = t.doneByHand ? 'done by hand' : 'no plan yet';
+    const item = cell(t.label || '', 200) + (t.alsoIn || []).map((x) => ' (also in ' + cell(x.name, 60) + ')').join('');
+    const cells = [String(i + 1), item, link(cell(refOf(t, url), 60), url), plan,
+      f.bucket === 'done' ? '✅ done' : cell(f.state, 40)];
+    out.push('| ' + cells.map((c) => (f.bucket === 'done' && c ? '~~' + c + '~~' : c)).join(' | ') + ' |');
+  });
   if (!tickets.length) out.push('- none');
   out.push('');
   const blockers = [];
@@ -224,24 +238,30 @@ export function sprintIssueBody(view, questions, { group, name, status, full = f
   for (const h of view.holds || []) blockers.push('- hold: ' + safeText(h, 300));
   out.push('## Blockers', '', ...(blockers.length ? capped(blockers, BLOCKERS_MAX) : ['- none']), '');
   const qs = questions || [];
-  const qWhere = (q) => safeText(q.project + '/' + q.plan, 120);
-  const open = qs.filter((q) => q.state === 'open' || q.state === 'unclear').map((q) => '- ' + link(safeText(q.text, 300), q.url) + ' (' + qWhere(q) + ')'
-    + (q.state === 'unclear' ? ' — unclear' + (q.note ? ': ' + safeText(q.note, 200) : '') : ''));
-  out.push('## Open questions', '', ...(open.length ? capped(open, QUESTIONS_MAX) : ['- none']));
+  /** Gives the Plan cell of question `q`: the short plan name and the ticket of that plan in this sprint. */
+  const qWhere = (q) => {
+    const tk = tickets.find((x) => (x.plans || []).some((p) => p.project === q.project && p.slug === q.plan));
+    return cell(short(q.plan), 120) + (tk ? ' (' + link(cell(refOf(tk, urlOf(tk)), 60), urlOf(tk)) + ')' : '');
+  };
+  const open = qs.filter((q) => q.state === 'open' || q.state === 'unclear').map((q) => '| ' + link(cell(q.text, 300), q.url) + ' | ' + qWhere(q) + ' | '
+    + (q.state === 'unclear' ? 'unclear' + (q.note ? ': ' + cell(q.note, 200) : '') : 'open') + ' |');
+  out.push('## Open questions', '', ...table('| Question | Plan | State |', open, QUESTIONS_MAX));
   if (full) out.push('', 'Only the PO questions of the first ' + ticketsMax + ' tickets of each repo are read.');
   out.push('');
-  const answered = qs.filter((q) => q.state === 'answered' && q.answer).map((q) => '- ' + safeText(q.text, 300) + ' (' + qWhere(q) + '): '
-    + link(safeText((Number.isInteger(q.n) ? q.n : '') + String(q.answer.choice || ''), 40) + ' by ' + safeText(String(q.answer.by || '').replace(/^@+/, ''), 60), q.answer.url));
-  out.push('## Answered questions', '', ...(answered.length ? capped(answered, QUESTIONS_MAX) : ['- none']), '');
+  const answered = qs.filter((q) => q.state === 'answered' && q.answer).map((q) => '| ' + cell(q.text, 300) + ' | ' + qWhere(q) + ' | '
+    + link(cell((Number.isInteger(q.n) ? q.n : '') + String(q.answer.choice || ''), 40) + ' by ' + cell(String(q.answer.by || '').replace(/^@+/, ''), 60), q.answer.url) + ' |');
+  out.push('## Answered questions', '', ...table('| Question | Plan | Answer |', answered, QUESTIONS_MAX), '');
   const prs = new Map();
   for (const t of tickets) {
     for (const p of t.plans || []) {
       if (!p.pr || !p.pr.number || (p.pr.state !== 'OPEN' && p.pr.state !== 'MERGED')) continue;
       const k = p.project + '#' + p.pr.number;
-      if (!prs.has(k)) prs.set(k, '- ' + link('#' + p.pr.number, p.pr.url) + ' ' + p.pr.state.toLowerCase() + ' · ' + safeText(p.project + ': ' + (p.title || p.slug), 200));
+      // a merged PR keeps its row, with ✅ and each cell struck through, as a done ticket
+      const prCells = [link('#' + p.pr.number, p.pr.url), p.pr.state === 'MERGED' ? '✅ merged' : 'open', cell(p.title || p.slug, 200)];
+      if (!prs.has(k)) prs.set(k, '| ' + prCells.map((c) => (p.pr.state === 'MERGED' ? '~~' + c + '~~' : c)).join(' | ') + ' |');
     }
   }
-  out.push('## Pull requests', '', ...(prs.size ? capped([...prs.values()], PRS_MAX) : ['- none']), '');
+  out.push('## Pull requests', '', ...table('| PR | State | Plan |', [...prs.values()], PRS_MAX), '');
   const cps = (view.checkpoints || []).map((c) => {
     const reached = c.reached || !!c.reachedAt;
     return '- ' + (reached ? '[x] ' : '[ ] ') + safeText(c.text, 200) + (reached ? ' — reached' : (c.missed || c.missedAt) ? ' — missed' : '');
