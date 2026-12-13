@@ -16,7 +16,7 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
    - A `POSSIBLE PRODUCTION BUG` from the test review does not stop the run. A revert check that did not put a file back byte for byte (its `git hash-object` before and after differ) does: set `FAILED: test-review`, name the file under `## Diagnosis`, and end the session.
 @@END@@
    - If its review loop (with the lint run after it) or its test review changed a file, run the regression gate: the Scoped gate of `## Unit-suite runs` (`unit-suite.md`), with `<gate>` = `regression gate`. The skill runs only the scoped tests of its fixes. A failure counts toward the failure budget. A fix round of this phase changes the tree: run the gate again after that round.
-   - Run every command in the plan's "@@PLAN_VERIFY@@" yourself, as bare commands, except "Test (full)": the Final run of `## Unit-suite runs` (`unit-suite.md`; at the end of the run, on the final tree) meets it; write the Timeline line `Test (full): met by the final unit-suite run`. A "Test (end to end)" command runs only when `node .claude/scripts/suite-mark.mjs check e2e --report <report>` does not exit 0 (when `check e2e` exits 1, the `covers e2e` rule at the end of this item decides before it runs); exit 0 → Timeline `Test (end to end): skipped — <its output>`. When it runs, it is wrapped in suite marks (no `check full`, no `record full` and no Flaky rule for the end-to-end suite). Right before it, run:
+   - Run every command in the plan's "@@PLAN_VERIFY@@" yourself, as bare commands, except "Test (full)": it runs as a batch (the **Batched suite** of `## Unit-suite runs` in `unit-suite.md`); write the Timeline line `Test (full): batched — <base>`. A "Test (end to end)" command runs only when `node .claude/scripts/suite-mark.mjs check e2e --report <report>` does not exit 0 (when `check e2e` exits 1, the `covers e2e` rule at the end of this item decides before it runs); exit 0 → Timeline `Test (end to end): skipped — <its output>`. When it runs, it is wrapped in suite marks (no `check full` and no `record full` for the end-to-end suite). Right before it, run:
 @@IF HAS_VERSION_BUMP@@
      `node .claude/scripts/suite-mark.mjs start e2e --report <report> --base origin/<base> --version-file @@CHANGELOG_VERSION_FILE@@`
 @@END@@
@@ -44,7 +44,7 @@ After the Verify phase with no cut, in `--stop-after=commit` or `pr`: read `phas
 
 ## If `--stop-after=verify`
 
-First, do the Final run of `## Unit-suite runs` (`unit-suite.md`), with its Fix round (nothing is committed). Still failing → `FAILED: verify`, the output under `## Diagnosis`, and end the session.
+First, apply the **Batched suite** of `## Unit-suite runs` (`unit-suite.md`).
 
 Before the "Take over" text: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target.
 

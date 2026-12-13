@@ -312,10 +312,10 @@ test('an upgrade of plan-lanes.mjs gives each kept CONFIG block one areaOf, and 
 // the count of each anchor in the old single SKILL.md, rendered once before the split
 const ANCHOR_COUNTS = {
   all: { '`RUNNING`': 9, '`IMPLEMENTED`': 3, '`TESTED`': 4, '`VERIFIED`': 5, '`DOCUMENTED`': 3, '`COMMITTED — READY TO PUSH`': 3, '`PR OPEN': 10, '`FAILED: ': 12, '`BLOCKED': 11,
-    '`NEEDS DECISION': 7, '`VERIFIED — AWAITING REVIEW`': 2, 'Test starts': 2, 'Verify starts': 2, 'Document starts': 2, 'Finish starts': 2, 'suite full runs between sessions; then': 2,
+    '`NEEDS DECISION': 7, '`VERIFIED — AWAITING REVIEW`': 2, 'Test starts': 2, 'Verify starts': 2, 'Document starts': 2, 'Finish starts': 2, 'suite full runs between sessions; then': 0,
     'item 5.2': 4, 'item 7.6': 6, '## Unit-suite runs': 9, '## Needs decision': 1, '## Defects in other repos': 4 },
   noSheet: { '`RUNNING`': 4, '`IMPLEMENTED`': 3, '`TESTED`': 4, '`VERIFIED`': 5, '`DOCUMENTED`': 2, '`COMMITTED — READY TO PUSH`': 2, '`PR OPEN': 5, '`FAILED: ': 10, '`BLOCKED': 10,
-    '`NEEDS DECISION': 7, '`VERIFIED — AWAITING REVIEW`': 2, 'Test starts': 2, 'Verify starts': 2, 'Document starts': 2, 'Finish starts': 0, 'suite full runs between sessions; then': 2,
+    '`NEEDS DECISION': 7, '`VERIFIED — AWAITING REVIEW`': 2, 'Test starts': 2, 'Verify starts': 2, 'Document starts': 2, 'Finish starts': 0, 'suite full runs between sessions; then': 0,
     'item 5.2': 0, 'item 7.6': 0, '## Unit-suite runs': 8, '## Needs decision': 1, '## Defects in other repos': 4 },
 };
 ANCHOR_COUNTS.noBrowser = { ...ANCHOR_COUNTS.all, '`BLOCKED': 9 };
@@ -370,7 +370,6 @@ test('the pipeline core names each file in Where you are; each file starts with 
         '| Test done, or `--start-at=verify` | `phase-verify.md` |',
         '| Verify done, or `--start-at=document` | `phase-document-commit.md` |',
         ...(r.k === 'noSheet' ? noSheet : sheet),
-        '| `--suite-result` | `unit-suite.md`, then the file of the phase that the suite cut names |',
         '| A resume after `NEEDS DECISION` | `needs-decision.md`, then the file of the first unfinished phase |',
       ], `${r.k}: the rows of Where you are`);
       for (const f of PIPELINE_FILES.slice(1)) {

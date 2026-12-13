@@ -376,11 +376,13 @@ test('the rendered skill-auto-pipeline has the Fresh sessions section, its optio
   try {
     const sap = pipelineOf(repo);
     const hint = sap.match(/^argument-hint: .*$/m)[0];
-    for (const o of ['[--fresh-sessions[=all]]', '[--start-at=test|verify|document|finish]', '[--handoff=<abs-path>]', '[--suite-result=<abs-path>]']) assert.ok(hint.includes(o), o);
+    for (const o of ['[--fresh-sessions[=all]]', '[--start-at=test|verify|document|finish]', '[--handoff=<abs-path>]']) assert.ok(hint.includes(o), o);
+    assert.ok(!hint.includes('--suite-result'), 'no suite result in the hint');
     const step0 = between(sap, '## Step 0', '**Resume:**');
-    for (const o of ['see **Fresh sessions** in this file', '`--fresh-sessions` or `--fresh-sessions=all`', '`--start-at=test|verify|document|finish`', '`--handoff=<path>`', '`--suite-result=<path>`', 'skipped with `--resume` and with `--start-at`']) assert.ok(step0.includes(o), o);
-    assert.ok(sap.includes('nobody is there to say "continue". Only exception: the cuts of **Fresh sessions** (also the suite cut).'));
-    assert.ok(sap.includes('`--suite-result` means a resume: apply these rules, then see **Fresh sessions** in this file and `unit-suite.md`, `## Suite cut entry (fresh sessions)`.'));
+    for (const o of ['see **Fresh sessions** in this file', '`--fresh-sessions` or `--fresh-sessions=all`', '`--start-at=test|verify|document|finish`', '`--handoff=<path>`', 'skipped with `--resume` and with `--start-at`']) assert.ok(step0.includes(o), o);
+    assert.ok(!step0.includes('--suite-result'), 'no suite result in Step 0');
+    assert.ok(sap.includes('nobody is there to say "continue". Only exception: the cuts of **Fresh sessions**.'));
+    assert.ok(!sap.includes('--suite-result'), 'no suite result in the pipeline skill');
     assert.ok(sap.includes('With `--handoff`, read the handoff file first, then the report. Take `git diff --stat` and the state of the findings from the tree and the report, not from the handoff file'));
     assert.ok(sap.includes('a cut comes only after a phase that ran in this session'));
     // each cut rule is in the file of the phase where the cut happens
@@ -396,47 +398,27 @@ test('the rendered skill-auto-pipeline has the Fresh sessions section, its optio
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the rendered skill-auto-pipeline has the cuts of every step, the suite cut and the suite result', () => {
+test('the rendered skill-auto-pipeline has the cuts of every step and no suite cut', () => {
   const on = bootstrapRepo(), off = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
   try {
     const sap = pipelineOf(on.repo);
     const fresh = between(sap, '## Fresh sessions', '## Report protocol');
-    for (const s of ['`--fresh-sessions=all`', 'AUTO_PIPELINE_FRESH_SESSIONS=3', '`- **Suite gate**: <gate>`',
+    for (const s of ['`--fresh-sessions=all`', 'AUTO_PIPELINE_FRESH_SESSIONS=3',
       '`--start-at=test` skips the Implement phase', '`--start-at=finish` skips items 1–7 and starts at item 7.5',
-      'With `--suite-result`, the entry point of cut (e) (`unit-suite.md`) wins over "run from that phase".',
-      'A session with plain `--fresh-sessions` writes no cut (0), (d) or (e) line']) assert.ok(fresh.includes(s), s);
-    // the cut lines are in the file of the phase where the cut happens; the suite cut entry is in unit-suite.md
+      'A session with plain `--fresh-sessions` writes no cut (0) or (d) line']) assert.ok(fresh.includes(s), s);
+    // the cut lines (0), (a), (b) and (d) are in the file of the phase where the cut happens
     const part = (f) => readF(on.repo, `.claude/skills/skill-auto-pipeline/${f}`);
     for (const s of ['`handoff: written; Test starts in a new session`', '`handoff: written; Verify starts in a new session`']) assert.ok(part('phase-implement-test.md').includes(s), s);
     assert.ok(part('phase-verify.md').includes('`handoff: written; Document starts in a new session`'));
     assert.ok(part('phase-ship-finish.md').includes('`handoff: written; Finish starts in a new session`'));
-    for (const want of ['With `--start-at=finish` and `--suite-result=<file>`, add `--suite-result <file>`', 'A finish that ends at its suite cut (status `RUNNING`, the suite cut line) ends the session: item 8 does not run']) assert.ok(part('phase-ship-finish.md').includes(want), want);
-    assert.ok(fresh.includes('(with `--suite-result`: at item 7.6, see (e))'));
-
-    const units = part('unit-suite.md');
-    assert.ok(between(units, '- **Scoped gate**', '- **Final run**').includes('For the gate `finish part 1`, do not do the full run; the caller writes its "full run left to the finish final run" Timeline line.'));
-    assert.ok(units.includes('\n## Suite cut entry (fresh sessions)\n'));
-    const entry = units.slice(units.indexOf('\n## Suite cut entry (fresh sessions)\n'));
-    for (const s of ['to the section **If `--stop-after=verify`** of `phase-verify.md`', 'to item 6 (Commit) of `phase-document-commit.md`', 'to item 5.2 (Which case) of `phase-document-commit.md`']) assert.ok(entry.includes(s), s);
-    assert.ok(entry.includes('in `--stop-after=pr` with `--start-at=document`, to item 5.2'));
-    assert.ok(entry.includes('in `--stop-after=pr` with `--start-at=finish` (a suite cut of `/skill-6-finish` Part 4): to item 7.6'));
-    const final = between(sap, '- **Final run**', '- **Flaky rule**');
-    const suiteResult = final.indexOf('**Suite result**'), suiteCut = final.indexOf('**Suite cut**'), before = final.indexOf('Right before it, run:');
-    assert.ok(suiteResult > 0 && suiteCut > suiteResult && before > suiteCut, 'both paragraphs come before "Right before it, run:"');
-    for (const s of ['`suite result read: exit 1`', 'its `exit:` is exactly 1', 'its `head:` equals `git rev-parse HEAD`',
-      '`git status --porcelain` lists no file that ships (a clean tree', 'a result already read',
-      'the suite is green only when that `record` exits 0',
-      'the gate is `final unit-suite run`', 'the report has no line with `suite full runs between sessions; then <phase> continues` for this `<phase>` yet',
-      'the command of the AGENTS.md "Test (full)" row is `node .claude/scripts/check-slot.mjs full`',
-      'in `--stop-after=pr`, `git status --porcelain` lists no file that ships',
-      'do not run `suite-mark.mjs start` or "Test (full)" yourself',
-      '`handoff: written; suite full runs between sessions; then <phase> continues (gate: <gate>)`']) assert.ok(final.includes(s), s);
-    assert.ok(final.includes('The gate `finish final run` (`/skill-6-finish` Part 4) gets the same Suite cut'));
-    // without the decision-sheet module: no finish cut, and the pr entry point is the Ship item
+    // no suite cut and no suite result, in both module variants
     const sapOff = pipelineOf(off.repo);
+    for (const t of [sap, sapOff]) {
+      for (const gone of ['--suite-result', 'Suite gate', 'suite full runs between sessions', '## Suite cut entry', 'cut (e)']) assert.ok(!t.includes(gone), gone);
+    }
+    // without the decision-sheet module: no finish cut
     assert.doesNotMatch(sapOff, /Finish starts/);
     for (const s of ['--start-at=finish', 'finish final run', 'skill-6-finish']) assert.ok(!sapOff.includes(s), s);
-    assert.ok(sapOff.includes('in `--stop-after=pr`, to item 7 (Ship)'));
     for (const t of [sap, sapOff]) assert.doesNotMatch(t, /@@/);
   } finally { for (const d of [on.dir, off.dir]) rmSync(d, { recursive: true, force: true }); }
 });

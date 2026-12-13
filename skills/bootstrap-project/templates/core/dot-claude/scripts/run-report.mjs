@@ -581,7 +581,8 @@ function applyRows(lines, rows) {
 
 /**
  * Returns the Checks line from the Verification rows and the part 2 "Checked by machines" lines,
- * by the counting rule of skill-5-ship Step 5.
+ * by the counting rule of skill-5-ship Step 5. A row whose result starts with `batched`
+ * (the Test (full) row of a pipeline run) is not counted.
  */
 export function checksLine(lines, part2) {
   const rank = { passed: 0, skipped: 1, failed: 2 };
@@ -592,6 +593,9 @@ export function checksLine(lines, part2) {
     for (let i = t.start; i < t.end; i++) {
       const cells = cellsOf(lines[i]);
       const result = cells.slice(1).join(' | ').trim();
+      // a batched row ("batched — main (…)") is no check of the PR: the plans dashboard
+      // runs that suite after the merge, so the row is not counted at all
+      if (/^\W*batched\b/i.test(result)) continue;
       // "not available yet" anywhere is skipped; "skipped" only as the leading word, so
       // "pass: 312 passed, 2 skipped" is a passed check, not a skipped one
       const s = /^\W*fail/i.test(result) ? 'failed'

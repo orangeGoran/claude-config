@@ -456,6 +456,13 @@ test('pr-body: the Checks line follows the rows and the Checked by machines line
   assert.match(r.body, /^Checks: 0 passed, 1 skipped: Codex$/m);
   r = rebuildBody(liveBody({ rows: ['| Codex | fail: 1 finding |'] }), sheet({ machines: ['⏭ Codex: skipped (quota).'] }), FINISH_REPORT, COMMITS);
   assert.match(r.body, /^Checks: 1 failed: Codex$/m);
+  // a batched Test (full) row is no check of the PR: it is not counted (not passed, not skipped)
+  const batched = '| Test (full) | batched — main (the dashboard runs the full suite on the tip of main after the merge) |';
+  r = rebuildBody(liveBody({ rows: [batched] }), sheet({ machines: ['⏭ Codex: skipped (quota).'] }), FINISH_REPORT, COMMITS);
+  assert.match(r.body, /^Checks: 0 passed, 1 skipped: Codex$/m);
+  // the Test (one file) row of a Scoped gate fallback counts as skipped, before the machine lines
+  r = rebuildBody(liveBody({ rows: [batched, '| Test (one file) | skipped: unknown submodule: libs/ui (batched) |'] }), sheet({ machines: ['⏭ Codex: skipped (quota).'] }), FINISH_REPORT, COMMITS);
+  assert.match(r.body, /^Checks: 0 passed, 2 skipped: Test \(one file\), Codex$/m);
 });
 
 test('pr-body: no backend route goes under Findings and a release coupling under After merge, once', () => {
