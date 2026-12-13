@@ -2,6 +2,9 @@ import { esc } from '../../page/js/text.js';
 import { chatItemHtml } from './stream.js';
 
 let md, logKind = 'log';
+// the server parses the whole run log for the run usage: the state tick asks again at most every 30 s (a live log changes each tick)
+const USAGE_RELOAD_MS = 30000;
+let usageAt = 0;
 export let drawerBack = null;
 // main.js reads the back action through this function: a copy of `drawerBack` would keep its first value
 export const drawerBackNow = () => drawerBack;
@@ -78,9 +81,10 @@ export async function loadLogItems(p, older) {
   if (changed) paintLog(c, older);
   if (c.wantOld) { c.wantOld = false; if (c.first > 0) loadLogItems(p, true); }
 }
+/** Opens the side pane for the plan `key` with the view `kind` (log, report, run-usage, …) and loads it at once. */
 export function openLog(key, kind) {
   setBack(null);
-  ctx.logKey = key; logKind = kind; resetLog(); byId('logbody')._raw = null; byId('logpane').classList.add('open'); loadLog();
+  ctx.logKey = key; logKind = kind; usageAt = 0; resetLog(); byId('logbody')._raw = null; byId('logpane').classList.add('open'); loadLog();
 }
 /**
  * Closes the drawer and empties it: a closed drawer keeps no old view, so no hidden copy of an element id (for example the
@@ -93,18 +97,29 @@ export function closeLog() {
 }
 /** Empties the log pane after a saved form, so its fields do not count as unsent work in appStatus(). */
 export function dropLogForm() { const el = byId('logbody'); el.innerHTML = ''; el._raw = null; }
+/**
+ * Loads the view of the open side pane again (the state tick calls it). A report and the run usage show as Markdown;
+ * the run usage asks the server at most every 30 s; an answer for a pane that changed in the meantime paints nothing.
+ */
 export async function loadLog() {
   const p = find(ctx.logKey);
   if (!p) return;
   byId('logtitle').textContent = logKind + ': [' + p.project + '] ' + p.slug;
   if (logKind === 'log') return loadLogItems(p);
+  if (logKind === 'run-usage') {
+    if (Date.now() - usageAt < USAGE_RELOAD_MS) return;
+    usageAt = Date.now();
+  }
+  const key = ctx.logKey, kind = logKind;
   const t = await (await fetch('/api/' + logKind + '?project=' + encodeURIComponent(p.project) + '&slug=' + encodeURIComponent(p.slug))).text();
+  // the owner opened another pane while the answer was on its way (the run usage can take a few seconds)
+  if (ctx.logKey !== key || logKind !== kind) return;
   const el = byId('logbody');
   if (el._raw === t || selectionIn(el)) return;
   const stick = el.scrollTop + el.clientHeight >= el.scrollHeight - 40;
   el._raw = t;
-  // a run report is a Markdown file: show it formatted, like the plan
-  if (logKind === 'report' && !/^(no report yet)$/.test(t.trim())) {
+  // a run report and the run usage are Markdown: show them formatted, like the plan; a one-line "(no …)" answer stays plain text
+  if ((logKind === 'report' || logKind === 'run-usage') && !/^\(no /.test(t.trim())) {
     const top = el.scrollTop;
     el.innerHTML = '<div class="mdc logmd">' + md(t) + '</div>';
     el.scrollTop = top;   // reports are read from the top; a 5 s reload keeps the place
