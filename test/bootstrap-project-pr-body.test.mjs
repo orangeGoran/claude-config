@@ -90,7 +90,7 @@ test('the decision sheet has Needs you first, then Decided by policy, then Check
   const def = bootstrapRepo();
   try {
     const sheet = skillOf(def.repo, 'decision-sheet');
-    for (const want of ['.claude/decision-policy.md', '## Step 3: Sort the items by the policy', '**Example, step by step:**', '(recommended)', '**Why I recommend A:**',
+    for (const want of ['.claude/decision-policy.md', '## Step 3: Sort the items by the policy', '**Example, step by step:**', '(recommended)', '**The options:**', '**Why A:**',
       'Decided in the plan: ', 'Only the Needs you items count', 'Needs you: none.', 'keep the new line unticked', 'its body wins over the file', 'gh issue view <n>',
       'is not a separate item']) {
       assert.ok(sheet.includes(want), want);
@@ -110,9 +110,12 @@ test('the decision sheet has Needs you first, then Decided by policy, then Check
     assert.equal(lines.find((l) => l.startsWith('## ')), '## Needs you');
     // GitHub shows each part of a Needs you item as its own paragraph: a blank line, then 2 spaces.
     // No blank line joins the lines into one paragraph; 6 spaces after a blank line is a code block.
-    // the owner sees the question and the two actions; the explanation is folded inside the item, at 2 spaces
-    assert.ok(shape.includes('Keep it?\n\n  ✔ Tick = keep option A. Nothing else to do.\n\n  ✘ Disagree = For option B, answer in the plan chat (💬): `1B`.'), 'the two action lines, each its own paragraph');
-    assert.ok(shape.includes('\n\n  <details><summary>Why, with an example</summary>\n\n  **The facts.**'), 'a blank line, then the fold, then the facts at 2 spaces');
+    // the owner decides from one overview table and one answer line; each item is a short box with its explanation folded at 2 spaces
+    assert.ok(shape.includes('\n\n| # | Question, in short | Option A (what the PR does now) | Option B |\n| --- | --- | --- | --- |\n| 1 |'), 'the overview table, after a blank line');
+    assert.ok(shape.includes('\n\n✔ Tick a box = keep option A. Nothing else to do. ✘ Option B = write the number and B in the plan chat (💬), for example `1B`.'), 'one answer line for all items');
+    assert.ok(shape.indexOf('| 1 |') < shape.indexOf('- [ ] 1.'), 'the table comes before the boxes');
+    assert.ok(!shape.includes('  ✔ Tick'), 'no action lines repeated in each item');
+    assert.ok(shape.includes('Keep it?\n\n  <details><summary>Why, with an example</summary>\n\n  **The facts.**'), 'a blank line, then the fold, then the facts at 2 spaces');
     assert.ok(shape.includes('(src/…:88)\n\n  </details>'), 'the fold closes inside the item');
     assert.ok(!shape.includes('Tick a box to keep option A'), 'the path to merge replaces the old last line');
     // the path to merge: a status that says what is left, then numbered steps, never a checkbox (the CI check counts boxes)
@@ -123,7 +126,7 @@ test('the decision sheet has Needs you first, then Decided by policy, then Check
     assert.ok(need.includes('3. Merge. After merge: see "After merge" below.'));
     assert.ok(status.includes('`Status: 🟢 nothing to answer, ready to merge`'));
     assert.ok(status.includes('never a checkbox: the CI check counts each box'));
-    assert.ok(shape.includes('\n\n  **Option A: '), 'option A is its own paragraph');
+    assert.ok(shape.includes('\n\n  **The options:**\n  - **A: '), 'the options are a list after a blank line');
     assert.ok(!/^ {6}\S/m.test(shape), 'no line of the shape is indented 6 spaces');
     const iNeed = shape.indexOf('## Needs you'), iPolicy = shape.indexOf('## Decided by policy'), iMachines = shape.indexOf('## Checked by machines');
     assert.ok(iNeed >= 0 && iNeed < iPolicy && iPolicy < iMachines, `${iNeed} ${iPolicy} ${iMachines}`);
@@ -196,7 +199,7 @@ test('the sheet text points to the plan chat, and the Codex line has no "add it 
   const def = bootstrapRepo();
   try {
     const sheet = skillOf(def.repo, 'decision-sheet');
-    assert.ok(sheet.includes('For option B, answer in the plan chat (💬)'));
+    assert.ok(sheet.includes('Option B = write the number and B in the plan chat (💬)'));
     assert.ok(sheet.includes('Untick a line that you do not agree with, and say why in the plan chat (💬).'));
     assert.ok(sheet.includes('⏭ Codex: skipped (<reason>).\n'), 'the Codex line ends at the reason');
     assert.ok(!sheet.includes('add it later'));
