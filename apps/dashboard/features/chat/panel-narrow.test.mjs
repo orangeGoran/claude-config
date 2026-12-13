@@ -10,7 +10,7 @@ import { pageCss } from '../../page/styles.mjs';
 const CSS = pageCss();
 const ANCHOR = 'body:not(.boardview) .mainrow { flex-direction:column; }';
 const OPEN = '@media (max-width:600px) {';
-const BASE = '#chat { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:70vw;';
+const BASE = '#chat { flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:min(70vw, calc(100% - 326px));';
 
 /** Gives the text of the chat's phone block: from its `@media` opener to its closing brace line. */
 const phoneBlock = () => {

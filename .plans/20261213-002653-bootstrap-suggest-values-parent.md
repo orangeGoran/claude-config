@@ -1,0 +1,34 @@
+# Plan: Bootstrap upgrade suggests the empty "find yourself" values — parent plan
+
+> **Master plan.** This file holds no implementation steps. Each plan below gets its own child plan through `/skill-1-plan`, and only those child plans are implemented. Each child plan names this file in its `- **Parent**:` line.
+
+- **Base**: main
+- **Tickets**: #246
+- **Sprint**: pipeline-diet-3b
+
+## Goal
+
+An upgrade (and a fresh setup) of the bootstrap-project scaffolding fills each "find yourself" value that is still empty and that the repo can answer, with a concrete value from the repo, proves it with a test run, and lists it in the report, so the owner only replies to undo one. Scope: `pipeline.unitPaths`, `pipeline.e2ePaths`, the `<workers>` mark in `stack.commands.test`, `testScoped` and `testE2e`, and `pipeline.shards.full` and `.e2e`.
+
+Today an upgrade asks only for the OWNER_VALUES of `render.mjs` (changelog.validateCmd, git.staging, project.remote). An empty optional list or a command with no `<workers>` mark is valid, so the render says nothing. Result in each bootstrapped project on this machine: the full unit suite is one test-line ticket that waits for the whole core budget, the runner picks its own worker count, and the Final run of the unit suite never skips.
+
+## Child plans (in order)
+
+1. **Suggestions in the script and the chat upgrade** — `.plans/20261213-002653-bootstrap-suggest-values.md`. A new script module `skills/bootstrap-project/scripts/suggest.mjs` finds the empty values and computes a suggestion from the repo (package scripts, lockfile, tracked files). `render.mjs` gets `--gaps` (list), `--take <keys>` (save the suggestions in `bootstrap.json` only), `--decline <keys>` (never suggest again) and `--line-free` (is the machine free for a time compare), and `--json` gets `gaps`. The chat upgrade (`SKILL.md`, `references/checklist.md`) saves each suggestion at once (the shard value right before its parts run), lists every saved value in a "💡 Values saved from the repo" table of the upgrade report, proves the values after the file apply (one piece and in parts: test count, and the wall time when the machine is free), and puts back a value that fails. The owner can try it at once with `/bootstrap-project --upgrade` in one repo.
+2. **Suggestions in the unattended upgrade PR** — not written yet. `upgrade-run.mjs` reads `gaps` from `render.mjs --json`, saves them with `--take` before the render, and writes a "💡 Values saved from the repo" section in the draft PR body. The proof needs test runs: the continued session of the upgrade PR (`references/unattended.md`) runs the same proof as plan 1 in the PR worktree and puts back a value that fails; an undo answer puts the old value back. Waits for plan 1 (it needs `--gaps`, `--take` and `--line-free`).
+
+## Decisions taken for the owner
+
+- **Owner (2026-12-13), 1A — a wrapped or monorepo test command:** never rewritten. When the package script is one direct runner call (`jest`, `vitest run`, `node --test`, `playwright test`), the suggestion calls that runner directly with the same arguments plus the flags, so "Test (full)" runs the same tests. A script with `&&`, `;`, `|`, `pnpm -r`, `--filter`, another script or an own wrapper gets no suggestion, and the report says why in one line.
+- **Owner (2026-12-13), 2A — shards for end-to-end suites:** the upgrade never suggests a value. The report shows one line "e2e shards: set by hand, only when the suite shares no state (no shared database, tenant setup or fixed ports)".
+- **Owner (2026-12-13), 3C — the shard count:** no fixed file minimum. The suggestion is 4 parts for the unit suite whenever the runner has a shard flag (not tied to the core budget: `bootstrap.json` is shared by every machine). The proof runs the suite as one piece and in parts and also compares the wall time: the shards stay only when the parts are faster; else `pipeline.shards.full` becomes 1 (not suggested again) and the report gives both times (for example "4 parts were slower: 95 s vs 90 s"). The time counts only when the machine is free (see "The machine is free test" below). When it is busy, the session waits up to 15 minutes for a free machine; still busy → the speed is not judged, the report says so, and the shard value goes back to empty, so the next upgrade suggests it again and measures then.
+- **Owner (2026-12-13), 4B — save at once, undo by reply:** each suggested value is saved at once (no OK first) and proved; the upgrade report lists every saved value with its old value for review. The owner replies only to undo one: an undo puts the old value back, and with "undo and decline" also adds the key to `pipeline.suggestDeclined`, so it is not suggested again. `--decline` stays. On a new or adopted setup, nothing is written to project files before the file approvals of Step 2: `--take` writes only `bootstrap.json`.
+- **Owner (2026-12-13), 5A — the proof:** runs in the session that saves the value; a value that fails or is not proven is put back by itself and named in the report.
+- **Which "find yourself" rows the mechanism covers** (lead chat, safe choice): the rows where an empty value costs time on every run and the repo answers it: the four fields above. The other rows (services, preflight, fast lane, board, PO) have no "empty is a cost" rule or need the owner; one entry in `suggest.mjs` adds a row later. Reason: keep the global skill short.
+- **No new trigger for existing projects** (lead chat, safe choice): the suggestions reach a project at its next upgrade (the next template wave, or `/bootstrap-project --upgrade` by hand). Reason: a new dashboard trigger is a separate change; the owner can run the upgrade in the 6 projects after plan 1.
+- **The "machine is free" test** (lead chat, safe choice, for 3C): `render.mjs <repo> --line-free` reads the test-line tickets (the reader of the template `check-slot.mjs`, as the dashboard's `core/test-line.mjs` does) and the 1-minute load average. Before each timed run: free = no ticket in the line and a load under a quarter of the cores, waiting up to 15 minutes (`--wait 900`, in the background). Right after each timed run: no ticket of another run (`--tickets-only`; the load still shows the run itself then). The timed runs and the other proof runs run one at a time. Reason: one read of existing files, no new service; a live pipeline run that holds test slots or builds shows in these signals.
+- **The proof order** (lead chat, safe choice, for 3C and 5A): the shard value is saved only right before the parts run, after the one-piece run; in an upgrade the proof runs after the files are applied, so it uses the current `check-slot.mjs`. A shard value that the project already has is not changed and not timed. Reason: the one-piece run needs no shard value, and an older `check-slot.mjs` may not read the command from `bootstrap.json`.
+
+## Open decisions
+
+None.

@@ -20,6 +20,13 @@ These rules apply in every repository unless the project's own CLAUDE.md says ot
 
 - **Split big work into several plans without asking.** When one piece of work clearly needs more than one PR (more than one layer or language, parts I can try on their own, about 10+ files), split it into ordered plans (phases) and do not ask "one plan or several?". Put first the plan that I can try soonest and that the later plans build on. Name all the plans in one short list, write that list into the project's parent plan (the file its AGENTS.md names as the parent plan), then write only the first one. The later plans must not live only in the chat. Ask only when the split itself is a real tradeoff (for example, two different orders with different risks).
 
+## Follow-up tickets
+
+- A follow-up ticket that a run, lead, review or validator creates is NOT planned or launched by default. Record it with its origin ticket and sprint (for example: "follow-up #225 from #202, sprint dashboard-navigation: chat cramped at 390 px - not planned") and list it for the owner.
+- Plan and fix a follow-up only when something is broken: a feature that does not work at any screen size, a crash, data loss, a security gap. Design polish, nice-to-have items and small layout issues wait for the owner.
+- Active sprint tickets always come first, also in a merge order.
+- Usage limits count for Claude and for Codex. Work that nobody asked for spends both.
+
 ## Git
 
 - **Never run `git add`, `git commit`, `git stash`, or `git reset`** unless explicitly asked in the current message. Default deliverable is a copy-paste-ready `git add` command for exactly the files the message covers, followed by a copy-paste-ready Conventional Commits message.

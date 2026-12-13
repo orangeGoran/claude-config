@@ -122,12 +122,12 @@ const pageHooks = () => {
   return [...m[1].matchAll(/(?:^|,)\s*(\w+)/g)].map((x) => x[1]);
 };
 
-test('every hook the Swift menu calls exists in the page, and the menu calls all eighteen', () => {
+test('every hook the Swift menu calls exists in the page, and the menu calls all twenty-one', () => {
   const called = [...new Set([...SWIFT.matchAll(/call\("(\w+)\(/g)].map((m) => m[1]))];
   const page = pageHooks();
   for (const name of called) assert.ok(page.includes(name), `the page has window.dashboard.${name}`);
-  assert.deepEqual(called.sort(), ['addProject', 'closeSession', 'focusChat', 'newSession', 'nextSession', 'openQaReports', 'openSearch',
-    'openSettings', 'reopenSession', 'switchSession', 'toggleAlerts', 'toggleBoard', 'toggleChecklist', 'toggleFleet', 'toggleNote', 'toggleScout', 'toggleSideBar', 'toggleTestLine', 'toggleTheme']);
+  assert.deepEqual(called.sort(), ['addProject', 'closeSession', 'focusChat', 'newSession', 'nextAsk', 'nextSession', 'openQaReports', 'openSearch',
+    'openSettings', 'reopenSession', 'showChats', 'switchSession', 'toggleAlerts', 'toggleBoard', 'toggleChecklist', 'toggleFleet', 'toggleNote', 'toggleScout', 'toggleSideBar', 'toggleTestLine', 'toggleTheme']);
 });
 
 test('the ⋯ menu items are in the menu bar, and the app tells the page to hide its ⋯ button', () => {
@@ -150,6 +150,7 @@ test('each menu key calls its hook', () => {
     5: 'switchSession(5)', 6: 'switchSession(6)', 7: 'switchSession(7)', 8: 'switchSession(8)', 9: 'switchSession(9)',
     '{': 'nextSession(-1)', '}': 'nextSession(1)', w: 'closeSession()', T: 'reopenSession()',
     k: 'openSearch()', l: 'focusChat()', b: 'toggleSideBar()', B: 'toggleBoard()', ',': 'openSettings()', n: 'newSession()',
+    C: 'showChats()', A: 'nextAsk()',
   };
   for (const [k, hook] of Object.entries(want)) assert.equal(keys[k], hook, `⌘${k} → ${hook}`);
 });
