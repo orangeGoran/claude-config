@@ -202,6 +202,14 @@ const watchProject = async (proj, projects, cache) => {
       const rec = conductor.loadGo(proj)[p.slug];
       goSeen.set(p.slug, rec && (await conductor.goSame(proj, path.join(proj.plansDir, p.file), rec.blob)) ? rec.blob : null);
     };
+    // a plan of a long sprint whose file is not on its sprint branch yet: the merge hold reason, checked before notNow() (3d-3a, D9)
+    const mergeSeen = new Map();
+    const mergeCheck = async (p) => {
+      if (!proj.group) return;
+      let text;
+      try { text = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { mergeSeen.delete(p.slug); return; }
+      mergeSeen.set(p.slug, await sprints.mergeCheck(proj, p.slug, text, cache));
+    };
     // the synchronous checks of a start: true when the plan must not start now
     const notNow = (p) => {
       const key = proj.name + '/' + p.slug, ch = chat.chats.get(key);
@@ -218,11 +226,15 @@ const watchProject = async (proj, projects, cache) => {
         if (nowConds || ownerQuestions(nowText).length || !rec || !goSeen.get(p.slug) || goSeen.get(p.slug) !== rec.blob) return true;
         // the sprint rules of dash launch hold the go plan too: a sprint confirmed after the launch counts (D12)
         if (proj.group && conductor.sprintHold(proj.group, nowText, proj.name)) return true;
+        // its file is not on origin/sprint/<x> yet: the merge of the base branch comes first (D9)
+        if (mergeSeen.get(p.slug)) return true;
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
       // a Waits for plan of a paused sprint waits too: the owner paused that work (docs/plans-dashboard.md, "Sprints")
       else if (proj.group && conductor.sprintPaused(proj.group, nowText)) return true;
       // a Waits for plan whose Sprint and Base lines do not agree with a long sprint waits too (long sprint plan, D4)
       else if (proj.group && conductor.sprintBaseHold(proj.group, nowText)) return true;
+      // a Waits for plan whose file is not on origin/sprint/<x> yet waits for the merge of the base branch (D9)
+      else if (mergeSeen.get(p.slug)) return true;
       // the owner may also have held the plan (⏸ Hold) during the awaits
       const m = loadMeta(proj)[p.slug];
       if (['parked', 'proposed'].includes(m?.status) || m?.hold) return true;
@@ -240,6 +252,8 @@ const watchProject = async (proj, projects, cache) => {
       if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
       // a plan before it in the start order can start: that plan goes first
       if (firstBlocker(order, ctx.startReady, proj.name + '/' + p.slug)) continue;
+      // the merge hold first: a closed gate must not hide the reason or delay the merge that the plan waits for (D9)
+      await mergeCheck(p);
       // the cheap checks first: the gate reads every project, so it runs only for a plan that can start.
       // A gate found closed in this tick stays closed for the rest of the tick (cache is per tick).
       if (cache.get('launch-gate-closed')) continue;
@@ -253,6 +267,7 @@ const watchProject = async (proj, projects, cache) => {
         await launch.testGateDelay();
         if (await pipelineLive(proj, p.slug)) return 'skip';
         await goCheck(p);
+        await mergeCheck(p);
         // from here to the launch no await: no request handler can start the plan in between
         fence();
         if (notNow(p)) return 'skip';

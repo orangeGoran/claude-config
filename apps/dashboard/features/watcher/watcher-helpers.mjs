@@ -73,6 +73,8 @@ if (a[0] === 'api' && /\\/pulls\\?/.test(a[1])) {
   if (fs.existsSync(f('fail-comments-' + n))) fail('fail-comments-' + n);
   if (fs.existsSync(f('raw-comments-' + n))) process.stdout.write(read('raw-comments-' + n, ''));
   else process.stdout.write(JSON.parse(read('comments-' + n + '.json', '[]')).map((r) => JSON.stringify(r) + '\\n').join(''));
+} else if (a[0] === 'pr' && a[1] === 'view' && fs.existsSync(f('no-pr'))) {
+  process.stderr.write('no pull requests found'); process.exit(1);
 } else process.stdout.write('{}');
 `;
 // a stand-in for claude in stream-json mode: a message starts a turn that ends only on an interrupt.

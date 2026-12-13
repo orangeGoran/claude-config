@@ -26,6 +26,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
+//   node apps/dashboard/dash.mjs [--port <n>] sprint-merge <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
 //
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
@@ -55,6 +56,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
   node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
+  node apps/dashboard/dash.mjs [--port <n>] sprint-merge <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
@@ -381,6 +383,31 @@ const sprintBranchCmd = async (rest) => {
   if (d.ok === false) process.exit(1);
 };
 
+/**
+ * Starts the merge of the base branch into sprint/<name> in every pipeline repo of the group now (POST
+ * /api/sprint/merge); the merges run in the background. Prints `started: <projects>` and `running: <projects>`, then
+ * one line per repo with its last result. Example: `sprint-merge acme demo` prints `started: acme-api, acme-web`,
+ * `acme-api: last pushed at 2026-12-14 09:05` and `acme-web: last conflict in src/i18n.ts`.
+ */
+const sprintMergeCmd = async (rest) => {
+  const [group, name] = rest;
+  if (!group || !name || rest.length !== 2) bad();
+  const d = refused(await call('/api/sprint/merge', { method: 'POST', body: { group, name } }));
+  const started = d.started || [], running = d.running || [], last = d.last || {};
+  const out = [];
+  if (started.length) out.push('started: ' + started.join(', '));
+  if (running.length) out.push('running: ' + running.join(', '));
+  const when = (at) => { const t = new Date(at); return Number.isNaN(t.getTime()) ? '--' : t.toLocaleDateString('sv-SE') + ' ' + hhmm(at); };
+  for (const p of [...started, ...running]) {
+    const e = last[p];
+    out.push(p + ': ' + (!e ? 'no merge yet'
+      : e.result === 'conflicts' ? 'last conflict in ' + (e.files || []).join(', ')
+        : e.result === 'stopped' ? 'last stopped: ' + (e.reason || 'unknown')
+          : 'last ' + e.result + ' at ' + when(e.at)));
+  }
+  console.log(out.join('\n'));
+};
+
 const board = async (rest) => {
   const [group, ...words] = rest;
   if (!group) bad();
@@ -404,7 +431,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

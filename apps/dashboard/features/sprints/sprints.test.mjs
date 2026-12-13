@@ -8,7 +8,51 @@ import {
   safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket,
   sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, sprintReport,
   KINDS, sprintBranchName, sprintBaseProblem,
+  mergeDue, mergeNoted, mergeEvents, planBaseValues,
 } from './sprints.mjs';
+
+test('mergeDue: no entry or another day is due; the same day is not', () => {
+  assert.equal(mergeDue(undefined, '2026-12-14'), true);
+  assert.equal(mergeDue(null, '2026-12-14'), true);
+  assert.equal(mergeDue({ day: '2026-12-14', result: 'pushed' }, '2026-12-14'), false);
+  assert.equal(mergeDue({ day: '2026-12-13' }, '2026-12-14'), true);
+});
+
+test('mergeNoted: the D5 key of a conflict or a stop; null for pushed and up-to-date', () => {
+  assert.equal(mergeNoted({ result: 'pushed' }), null);
+  assert.equal(mergeNoted({ result: 'up-to-date' }), null);
+  assert.equal(mergeNoted(null), null);
+  const a = mergeNoted({ result: 'conflicts', tip: 'abc123', files: ['src/i18n.ts', 'README.md'] });
+  assert.equal(a, 'conflicts:abc123:README.md,src/i18n.ts');
+  assert.equal(mergeNoted({ result: 'conflicts', tip: 'abc123', files: ['README.md', 'src/i18n.ts'] }), a);
+  assert.notEqual(mergeNoted({ result: 'conflicts', tip: 'def456', files: ['README.md', 'src/i18n.ts'] }), a);
+  assert.equal(mergeNoted({ result: 'stopped', reason: 'the merge script stopped' }), 'stopped:the merge script stopped');
+});
+
+test('mergeEvents: one event per distinct problem (D5)', () => {
+  const wt = '~/Workspace/worktrees/acme-web/sprint-lang-demo';
+  const conflict = { result: 'conflicts', tip: 't1', files: ['src/i18n.ts'] };
+  const ev = mergeEvents('lang-demo', 'acme-web', 'main', wt, undefined, conflict);
+  assert.deepEqual(ev, [{ type: 'sprint-merge-conflict', sprint: 'lang-demo', repo: 'acme-web', base: 'main', files: ['src/i18n.ts'], worktree: wt }]);
+  // the same conflict again: none
+  const saved = { noted: mergeNoted(conflict) };
+  assert.deepEqual(mergeEvents('lang-demo', 'acme-web', 'main', wt, saved, conflict), []);
+  // the owner fixed it: pushed clears the key, and no event; then a new conflict gives one event
+  assert.deepEqual(mergeEvents('lang-demo', 'acme-web', 'main', wt, saved, { result: 'pushed' }), []);
+  assert.equal(mergeEvents('lang-demo', 'acme-web', 'main', wt, { noted: null }, { result: 'conflicts', tip: 't2', files: ['src/i18n.ts'] }).length, 1);
+  // a conflict in other files on the same day: one event
+  assert.equal(mergeEvents('lang-demo', 'acme-web', 'main', wt, saved, { result: 'conflicts', tip: 't1', files: ['src/app.ts'] }).length, 1);
+  // a stop
+  const stop = { result: 'stopped', reason: 'origin/sprint/lang-demo is missing: run dash sprint-branch' };
+  assert.deepEqual(mergeEvents('lang-demo', 'acme-api', 'develop', wt, undefined, stop), [{
+    type: 'sprint-merge-stopped', sprint: 'lang-demo', repo: 'acme-api', base: 'develop', reason: stop.reason, worktree: wt }]);
+  assert.deepEqual(mergeEvents('lang-demo', 'acme-api', 'develop', wt, { noted: mergeNoted(stop) }, stop), []);
+});
+
+test('planBaseValues: the Base header values, without backticks', () => {
+  assert.deepEqual(planBaseValues('# P\n\n- **Base**: `sprint/demo`\n\n## Goal\n- **Base**: main\n'), ['sprint/demo']);
+  assert.deepEqual(planBaseValues('# P\n\n## Goal\n'), []);
+});
 
 test('sprints.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('./sprints.mjs', import.meta.url), 'utf8');
