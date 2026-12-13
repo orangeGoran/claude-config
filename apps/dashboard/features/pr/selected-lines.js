@@ -107,7 +107,7 @@ function setLogWidth(px, save) {
   L.style.width = w ? w + 'px' : ''; L.style.minWidth = w ? '0' : '';
   if (save) try { w ? localStorage.setItem('dash-log-w', w) : localStorage.removeItem('dash-log-w'); } catch {}
 }
-// the plan list's width: --asw on the root, so the header's Plan / Files slot follows it. Dragged and remembered.
+// the plan list's width: --asw on the root, so the header's open-plan tabs follow it. Dragged and remembered.
 function setSideWidth(px, save) {
   const R = document.documentElement.style;
   const w = px ? Math.round(Math.max(280, Math.min(px, window.innerWidth * 0.5))) : 0;
@@ -117,7 +117,7 @@ function setSideWidth(px, save) {
 async function loadPr(p) {
   const r = await answer(await fetch('/api/pr?project=' + encodeURIComponent(p.project) + '&number=' + encodeURIComponent(p.pr.number)));
   prData[p.key] = r.ok ? { ...r.pr, from: JSON.stringify(p.pr) } : { error: r.output || r.error, from: JSON.stringify(p.pr) };
-  if (ctx.selected === p.key) drawHdTabs(p, prTab[p.key]);   // the header switch shows the file count
+  if (ctx.selected === p.key) drawHdTabs(p);   // the Files button of the plan view shows the file count
   paintSync();
 }
 // Files of a run with no PR yet: the review layout of Files changed, filled only from the worktree
@@ -144,7 +144,7 @@ async function renderLocalTab(p) {
   busy(true);
   try {
     await loadLocal(p);
-    if (ctx.lastPrDraw === sig) { drawHdTabs(p, 'files'); drawFilesView(p); }
+    if (ctx.lastPrDraw === sig) { drawHdTabs(p); drawFilesView(p); }
   } finally { busy(false); }
 }
 async function renderPrTab(p, tab, force) {
@@ -198,12 +198,12 @@ async function renderPrTab(p, tab, force) {
 function drawBarAction(p, tab) {
   const d = prData[p.key], R = byId('ract');
   if (!R || !d || d.error) return;
-  // the PR's state when it is not simply open, then GitHub, then the one next step. In the Files changed bar the
-  // switch beside it shows the PR number already: the state is one word and GitHub is its logo, so the bar fits
+  // the PR's state when it is not simply open, then GitHub with the PR number, then the one next step. In the Files
+  // changed bar the state is one word, so the bar fits
   const inBar = tab === 'files';
   R.innerHTML = (d.state === 'OPEN' && !d.isDraft ? '' : inBar ? '<span class="chip ' + (prStateWord(d) === 'draft' ? '' : PR_CHIP[d.state] || '') + '">' + prStateWord(d) + '</span>' : prChip(d)) +
     '<a class="ghbtn" href="' + escA(d.url) + '" target="_blank" rel="noopener" ' +
-    'title="Open PR #' + d.number + ' on GitHub" aria-label="Open PR #' + d.number + ' on GitHub">' + GITHUB_SVG + (inBar ? '' : '&nbsp;#' + d.number) + '</a>';
+    'title="Open PR #' + d.number + ' on GitHub" aria-label="Open PR #' + d.number + ' on GitHub">' + GITHUB_SVG + '&nbsp;#' + d.number + '</a>';
   // Files changed has no header with the plan's actions: the worktree in VS Code is here
   if (tab === 'files') {
     const vs = document.createElement('button');

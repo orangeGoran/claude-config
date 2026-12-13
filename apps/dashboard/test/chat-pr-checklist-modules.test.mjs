@@ -9,6 +9,7 @@ import * as selected from '../features/pr/selected-lines.js';
 import * as local from '../features/pr/not-pushed.js';
 import * as tabs from '../page/js/pr/tabs.js';
 import * as body from '../features/pr/body-sections.js';
+import * as prView from '../features/pr/view.js';
 import * as merged from '../features/pr/merged-card.js';
 import * as sprints from '../features/sprints/sprints.js';
 import * as share from '../features/sprints/sprint-share.js';
@@ -523,6 +524,53 @@ test('PR chips show draft and merged states and file marks', () => {
   assert.match(tabs.prNumChip({ number: 12, state: 'OPEN', isDraft: true }), /#12 <small>draft/);
   assert.match(tabs.prChip({ number: 12, state: 'MERGED' }), /✓ PR #12 · merged/);
   assert.equal(tabs.marksText({ key: 'a' }, [{ path: 'file.js', hash: 'h1' }, { path: 'other.js', hash: 'h2' }]), '1 of 2 viewed · ⚑ 1 to recheck');
+});
+
+test('the Files button of the plan view: its count, its title, and none with no files to show', () => {
+  const els = {};
+  const ops = { esc, prData: {}, prDiff: {}, prLocal: {}, localOn: (l) => !!(l && l.base), byId: (id) => els[id] || null, titles: [], setSelTitle: (p) => ops.titles.push(p && p.key) };
+  tabs.initPrTabs(ops);
+  const pr = { key: 'acme/a', pr: { number: 42 } };
+  assert.equal(tabs.filesBtn(pr), '<button type="button" id="filesBtn" class="filesbtn" data-tab="files" title="Files changed in PR #42">Files</button>', 'no count yet: only "Files"');
+  ops.prData['acme/a'] = { changedFiles: 9 };
+  assert.match(tabs.filesBtn(pr), />Files <span class="n">9<\/span><\/button>$/, 'the PR count');
+  const wt = { key: 'acme/b', worktree: '/tmp/wt', kind: 'plan' };
+  ops.prLocal['acme/b'] = { base: ['x.js', 'y.js'] };
+  assert.match(tabs.filesBtn(wt), /title="Files the run changed in its worktree \(no PR yet\)">Files <span class="n">2<\/span>/, 'a run with a worktree and no PR');
+  assert.equal(tabs.filesBtn({ key: 'acme/c' }), '', 'no PR and no worktree: no button');
+  assert.equal(tabs.filesBtn(null), '');
+  // drawHdTabs puts a count that arrives later on the button, and sets the window title
+  els.filesBtn = { innerHTML: 'Files' };
+  ops.prData['acme/a'] = { changedFiles: 12 };
+  tabs.drawHdTabs(pr);
+  assert.equal(els.filesBtn.innerHTML, 'Files <span class="n">12</span>');
+  tabs.drawHdTabs(null);
+  assert.deepEqual(ops.titles, ['acme/a', null]);
+});
+
+test('drawPr: the size line shows above the body also for a body with no Checks and details block (an upgrade PR)', () => {
+  const el = (id) => ({ id, innerHTML: '', className: '', style: {}, addEventListener() {}, querySelectorAll: () => [] });
+  const els = { prview: el('prview'), prbody: el('prbody'), prdec: el('prdec') };
+  body.initPrBodySections({ BT: '`', esc, inline: esc, md: (x) => x });
+  const pr = { title: 'chore(claude): upgrade', number: 42, state: 'MERGED', baseRefName: 'main', headRefName: 'auto/up',
+    additions: 11429, deletions: 1741, changedFiles: 58, commits: 3, checks: { failed: [], running: 0, passed: 0 } };
+  const draw = (text) => {
+    prView.initPrView({ ...prViewOps(), prData: { 'acme/up': { ...pr, body: text } } });
+    prView.drawPr({ key: 'acme/up', project: 'acme' });
+    return els.prview.innerHTML;
+  };
+  const sizeLine = /<div class="prhead"><div class="prmeta"><b class="prtitle">chore\(claude\): upgrade<\/b>[\s\S]*?<div class="prsize"><span class="dim"><code>main<\/code> ← <code>auto\/up<\/code> · <\/span><span class="add">\+11429<\/span> <span class="del">−1741<\/span> <span class="dim">· 58 files · 3 commits<\/span><\/div><\/div>/;
+  const old = draw('## TLDR\nSafe to merge.');
+  assert.match(old, sizeLine, 'an older body: the size line is above the fold');
+  assert.match(old, /<details class="prmore" id="prmore" open><summary>PR description<\/summary><div class="mdc prbody" id="prbody">/, 'the fold holds only the body');
+  const secs = draw('## Summary\nx\n<details>\n<summary>Checks and details</summary>\nmore\n</details>');
+  assert.match(secs, sizeLine, 'a pipeline body: the same size line');
+  assert.doesNotMatch(secs, /prmore/);
+  function prViewOps() {
+    return { byId: (id) => els[id] || null, esc, prNotes: {}, prErr: {}, prSections: body.prSections,
+      splitPrBody: (t) => ({ pre: t, dec: '', post: '' }), prMoreOpen: {}, prStatusOpen: new Set(), prTaskRender: () => ({ render: (x) => x, count: () => 0 }),
+      mdState: {}, prSecIsOpen: () => true, prFoldOpen: {}, prBodyHtml: body.prBodyHtml, prSecOpen: {}, prMdOpen: {}, foldKeys: () => [] };
+  }
 });
 
 test('PR body parser preserves fenced headings and renders section and checks', () => {

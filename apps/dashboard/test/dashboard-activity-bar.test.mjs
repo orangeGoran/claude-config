@@ -242,7 +242,7 @@ test('the page: the icon bar before the plan list, and the header without the sw
   assert.equal((nav.match(/<svg class="actico" viewBox="0 0 24 24" aria-hidden="true">/g) || []).length, 5, 'five SVG icons');
   assert.doesNotMatch(nav, /\p{Extended_Pictographic}/u, 'no emoji icon');
   assert.match(pageCss(), /\.actico \{[^}]*stroke:currentColor;/, 'the icons take the text color');
-  const hdl = block(PAGE, '<div class="hdl">', '<div id="hdtabs">');
+  const hdl = block(PAGE, '<div class="hdl">', '<nav id="stabs"');
   for (const id of ['home', 'newBtn', 'chatsBtn']) assert.doesNotMatch(hdl, new RegExp('id="' + id + '"'), id + ' leaves the header');
 });
 

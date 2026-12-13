@@ -7,10 +7,10 @@ function paintHdClock() {
     ' · ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
 
-/** Makes the header's left group reach the plan list's right edge, so the Plan / Files switch starts in line with it.
+/** Makes the header's left group reach the plan list's right edge, so the open-plan tabs start in line with it.
  *  It measures the boxes, so any header padding works (the Mac app adds room for the window buttons). With no room,
  *  or with the plan list hidden, the group fits its content. Files changed hides the plan list too, but keeps its last
- *  right edge (alignHeaderSwitch.edge), so the switch stays at the same x when you switch between Plan and Files, also
+ *  right edge (alignHeaderSwitch.edge), so the tabs stay at the same x when you switch between Plan and Files, also
  *  when the header padding changes there (full screen, zoom). */
 export function alignHeaderSwitch() {
   const hdl = document.querySelector('.mainhd .hdl'), side = document.querySelector('aside');

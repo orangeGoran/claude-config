@@ -65,25 +65,19 @@
   body.dragging { cursor:col-resize; user-select:none; }
   .dtab tr.hk td { background:var(--thbg); color:var(--dim); padding:3px 8px; }
   .dtab td.a { background:var(--addbg); } .dtab td.d { background:var(--delbg); } .dtab td.e { background:var(--codebg); }
-  /* review mode: Files changed takes the whole width under the main header (the header keeps the Plan / Files switch and
+  /* review mode: Files changed takes the whole width under the main header (the header keeps the open-plan tabs and
      the usage, and the chat stays under it); one thin toolbar: back and title, the actions on the right */
   body.review aside, body.review #asplit { display:none; }
   body.review #detail { padding:0; display:flex; flex-direction:column; }
   .rbar { position:sticky; top:0; z-index:3; display:grid; grid-template-columns:auto minmax(0,1fr) max-content;
           align-items:center; gap:10px; padding:5px 14px; background:var(--panel); border-bottom:1px solid var(--line); flex-shrink:0; }
   .rbar { min-height:calc(40px * var(--fs)); }
-  #hdtabs .prtabs.off button { opacity:.55; cursor:default; }
   .rbar .rleft { display:flex; align-items:center; gap:4px; min-width:0; }
   .rbar .rright { display:flex; align-items:center; justify-content:flex-end; gap:2px; }
   .rbar .rname { font-weight:600; font-size:calc(13px * var(--fs)); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   /* --stfg: the accent colour a step lighter (dark theme), so the small text keeps 4.5:1 on the panel */
   .rbar #rback { color:var(--stfg); flex-shrink:0; white-space:nowrap; }
   .rbar .ppill { flex-shrink:0; margin:0 2px 0 4px; }
-  #hdtabs .prtabs { margin:0; border:0; gap:2px; padding:2px; border-radius:8px; background:var(--input); }
-  #hdtabs .prtabs button { padding:3px 12px; border:0; border-radius:6px; white-space:nowrap; }
-  #hdtabs .prtabs button:hover { color:var(--fg); }
-  #hdtabs .prtabs button.on { background:var(--sel); }
-  #hdtabs .prtabs .n { font:inherit; background:none; padding:0; margin-left:2px; color:var(--dim); }
   .rbar .seen { font-size:calc(12px * var(--fs)); font-variant-numeric:tabular-nums; color:var(--dim); white-space:nowrap; margin-right:8px; }
   .rbar .btns { margin:0; flex-wrap:nowrap; gap:2px; }
   .rbar #ract button.merge, .rbar #ract button.primary { padding:4px 12px; margin-left:6px; }

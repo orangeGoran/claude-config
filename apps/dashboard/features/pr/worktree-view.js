@@ -6,7 +6,7 @@ export function initWorktreeView(operations) { ctx = operations; }
 // (the same PR view and Files changed as a plan's). No plan text, status, tags or launch.
 /** Draws a worktree and its PR view. */
 export function renderWtDetail(p, loadPr0) {
-  const { byId, esc, projPill, inline, wtChips, ago, mergedLine, bindPrTabs, VSC_OPEN, post, addCopyRow, prTab, prData, drawBarAction, drawPr, busy, loadPr } = ctx;
+  const { byId, esc, projPill, inline, wtChips, ago, mergedLine, bindPrTabs, filesBtn, VSC_OPEN, post, addCopyRow, prTab, prData, drawBarAction, drawPr, busy, loadPr } = ctx;
   const withPr = !!p.pr;
   byId('detail').innerHTML = `
     <div class="dhead"><div class="dtitle">
@@ -14,7 +14,7 @@ export function renderWtDetail(p, loadPr0) {
       <h2 class="fname">${esc(p.name)}</h2>
       <div class="subtitle">${inline(p.title)}</div></div>
       <div class="btns" id="actions"></div></div>
-    ${withPr ? '<div class="prtabsrow"><div class="prtabs"></div><span class="btns" id="ract"></span></div>' : ''}
+    ${withPr ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div><span class="btns" id="ract"></span></div>' : ''}
     <div class="badges">${wtChips(p)}</div>
     <div class="metabox" style="flex-direction:column;align-items:stretch;gap:4px">
       <div><b>Branch:</b> <code>${esc(p.branch || '(detached)')}</code></div>

@@ -62,7 +62,7 @@ export function drawPr(p) {
   const moreOpen = parts && (prMoreOpen[p.key] != null ? prMoreOpen[p.key] : !parts.dec);
   const meta = '<div class="prmeta"><b class="prtitle">' + esc(d.title) + '</b> <span class="dim">#' + d.number + '</span>' +
     '<span style="flex:1"></span><span class="btns" id="practs"></span></div>';
-  const size = (lead) => '<span class="dim">' + lead + '<code>' + esc(d.baseRefName) + '</code> ← <code>' + esc(d.headRefName) + '</code> · </span>' +
+  const size = '<span class="dim"><code>' + esc(d.baseRefName) + '</code> ← <code>' + esc(d.headRefName) + '</code> · </span>' +
     '<span class="add">+' + d.additions + '</span> <span class="del">−' + d.deletions + '</span>' +
     ' <span class="dim">· ' + d.changedFiles + ' files · ' + d.commits + ' commits</span>';
   v.innerHTML =
@@ -80,12 +80,14 @@ export function drawPr(p) {
         '<button class="merge" id="mgo" aria-describedby="mwhy">Merge into ' + esc(d.baseRefName) + '</button>' +
         '<div class="whyoff" id="mwhy" role="status" hidden></div></div>' : '') +
       '</div>' : '') +
-    (secs ? '<div class="prhead">' + meta + '<div class="prsize">' + size('') + '</div></div>' +
-      '<div class="mdc prbody" id="prbody"></div>'
+    // the title, the PR actions and the size line show above the body in both layouts, so an older body (for example a
+    // bootstrap upgrade PR) shows the same stats as a pipeline PR
+    '<div class="prhead">' + meta + '<div class="prsize">' + size + '</div></div>' +
+    (secs ? '<div class="mdc prbody" id="prbody"></div>'
     : (parts.dec ? '<div class="mdc prbody prdec" id="prdec"></div>' : '') +
       '<details class="prmore" id="prmore"' + (moreOpen ? ' open' : '') + '><summary>' +
-        (parts.dec ? 'Full PR description' : 'PR description') + ' ' + size('· ') + '</summary>' +
-        meta + '<div class="mdc prbody" id="prbody"></div></details>');
+        (parts.dec ? 'Full PR description' : 'PR description') + '</summary>' +
+        '<div class="mdc prbody" id="prbody"></div></details>');
   byId('mstat')?.addEventListener('toggle', (e) => e.target.open ? prStatusOpen.add(p.key) : prStatusOpen.delete(p.key));
   byId('prmore')?.addEventListener('toggle', (e) => { prMoreOpen[p.key] = e.target.open; });
   const A = byId('practs');

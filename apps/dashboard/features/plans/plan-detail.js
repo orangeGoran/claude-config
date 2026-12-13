@@ -3,7 +3,7 @@ let ctx;
 export function initPlanDetail(operations) { ctx = operations; }
 
 export async function renderDetail(loadPlan) {
-  const { applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, prTabs, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText } = ctx;
+  const { applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText } = ctx;
   applyView();
   // every way to open a plan ends here: a plan opened from Insights switches to the Dashboard
   if (ctx.selected && routerState.pageNow !== 'dashboard') setPage('dashboard');
@@ -36,7 +36,7 @@ export async function renderDetail(loadPlan) {
   if (tab === 'pr') prTab[p.key] = tab = 'plan';   // the plan and its PR are one tab
   if (tab !== 'plan' && !p.pr && !(tab === 'files' && localOnly(p))) tab = 'plan';
   syncChat(p);
-  drawHdTabs(p, tab);
+  drawHdTabs(p);
   if (p.kind === 'chat') { ctx.lastPrDraw = null; return renderProjectChatDetail(p); }
   if (tab !== 'plan') return p.pr ? renderPrTab(p, tab, loadPlan) : renderLocalTab(p);
   ctx.lastPrDraw = null;
@@ -71,7 +71,8 @@ export async function renderDetail(loadPlan) {
       <h2 class="fname">${p.file}</h2>
       <div class="subtitle">${inline(p.title)}</div></div>
       <div class="btns" id="actions"></div></div>
-    ${withPr ? '<div class="prtabsrow"><div class="prtabs"></div><span class="btns" id="ract"></span></div>' : prTabs(p, 'plan') + badges}
+    ${withPr ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div><span class="btns" id="ract"></span></div>'
+    : (localOnly(p) ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div></div>' : '') + badges}
     <div id="morebox" ${moreOpen.has(p.key) ? '' : 'hidden'}>
     ${withPr ? badges + lastStep + limitLine : ''}
     <div class="metabox"><b>Status:</b>

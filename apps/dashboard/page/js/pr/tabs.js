@@ -43,33 +43,37 @@ export const marksText = (p, files) => {
   return files.filter((x) => isViewed(p, x)).length + ' of ' + files.length + ' viewed' + (k ? ' · ⚑ ' + k + ' to recheck' : '');
 };
 
-// inBar ('hd'): the switch of the main header and of the Files changed bar, the same in both, at the same place.
-// Without inBar: the switch row of a plan with no PR
-export const prTabs = (p, tab, inBar) => !p.pr && !ctx.hasChat(p) && !localOnly(p) ? '' : '<div class="prtabs">' + [
-  // the plan and its PR are one tab; in the review bar it is the way back, beside ‹ Plan
-  // short labels ("Plan #292", "Files 50"); the hover title keeps the full meaning
-  (!inBar || p.pr || localOnly(p)) && ['plan', ctx.kindName(p) + (p.pr ? ' <span class="n">#' + p.pr.number + '</span>' : ''),
-    ctx.kindName(p) + (p.pr ? ' and PR #' + p.pr.number : '')],
-  p.pr && ['files', 'Files' + ((n) => n != null ? ' <span class="n">' + n + '</span>' : '')(
-    ctx.prData[p.key] && ctx.prData[p.key].changedFiles != null ? ctx.prData[p.key].changedFiles
-      : ctx.prDiff[p.key] && ctx.prDiff[p.key].files ? ctx.prDiff[p.key].files.length : null), 'Files changed in the PR'],
-  localOnly(p) && ['files', 'Files' + (ctx.localOn(ctx.prLocal[p.key]) ? ' <span class="n">' + ctx.prLocal[p.key].base.length + '</span>' : ''),
-    'Files the run changed in its worktree (no PR yet)'],
+// the switch row of a plan with no PR (a Plan tab, and Files for a run with a worktree)
+export const prTabs = (p, tab) => !p.pr && !ctx.hasChat(p) && !localOnly(p) ? '' : '<div class="prtabs">' + [
+  // the plan and its PR are one tab; short labels ("Plan #292", "Files 50"); the hover title keeps the full meaning
+  ['plan', ctx.kindName(p) + (p.pr ? ' <span class="n">#' + p.pr.number + '</span>' : ''), ctx.kindName(p) + (p.pr ? ' and PR #' + p.pr.number : '')],
+  (p.pr || localOnly(p)) && ['files', filesLabel(p), filesTitle(p)],
 ].filter(Boolean).map(([id, label, title]) => '<button class="' + (id === tab ? 'on' : '') + '" data-tab="' + id + '" title="' + title + '">' + label + '</button>').join('') + '</div>';
-// the Plan / Files switch: it is only in the main header, which stays in Files changed too, so the switch never moves.
-// `tab` is the open tab ('plan' or 'files').
-export function drawHdTabs(p, tab) {
+/** Gives the count of changed files of plan p ("9"), or null while it is not known. */
+const filesCount = (p) => p.pr
+  ? (ctx.prData[p.key] && ctx.prData[p.key].changedFiles != null ? ctx.prData[p.key].changedFiles
+    : ctx.prDiff[p.key] && ctx.prDiff[p.key].files ? ctx.prDiff[p.key].files.length : null)
+  : ctx.localOn(ctx.prLocal[p.key]) ? ctx.prLocal[p.key].base.length : null;
+/** Gives the label of the Files button of plan p: "Files" and the count when it is known. */
+const filesLabel = (p) => 'Files' + ((n) => n != null ? ' <span class="n">' + n + '</span>' : '')(filesCount(p));
+/** Gives the hover title of the Files button of plan p. */
+const filesTitle = (p) => p.pr ? 'Files changed in PR #' + p.pr.number : 'Files the run changed in its worktree (no PR yet)';
+/**
+ * Gives the HTML of the Files button of the plan view: it opens Files changed of plan p (its PR, or its worktree before
+ * the PR exists). Gives '' when plan p has no files to show. bindPrTabs() binds its click (data-tab="files").
+ */
+export const filesBtn = (p) => p && (p.pr || localOnly(p)) ? '<button type="button" id="filesBtn" class="filesbtn" data-tab="files" title="' + filesTitle(p) + '">' + filesLabel(p) + '</button>' : '';
+/**
+ * Shows the open plan p in the window title and puts the file count on the Files button of the plan view, when the
+ * count arrives after the view was drawn. p is null when no plan is open.
+ */
+export function drawHdTabs(p) {
   ctx.setSelTitle(p);
-  const h = ctx.byId('hdtabs');
-  if (!h) return;
-  // an open plan with no PR gets the switch greyed out: its place in the row stays filled, and the tabs do not move
-  h.innerHTML = p && (p.pr || localOnly(p)) ? prTabs(p, tab === 'files' ? 'files' : 'plan', 'hd') : p ? '<div class="prtabs off" title="No PR yet: Files changed opens when the plan has a PR">' +
-    '<button class="on" disabled>' + ctx.kindName(p) + '</button><button disabled>Files</button></div>'
-    // no plan open: the switch shows greyed, so the open-plan tabs keep their place
-    : '<div class="prtabs off" title="No plan open"><button disabled>Plan</button><button disabled>Files</button></div>';
-  h.querySelectorAll('[data-tab]').forEach((el) => el.addEventListener('click', () => {
-    ctx.prTab[p.key] = el.dataset.tab; ctx.lastPrDraw = null; ctx.renderDetail(false);
-  }));
+  const b = p && ctx.byId('filesBtn');
+  if (b && (p.pr || localOnly(p))) {
+    const label = filesLabel(p);
+    if (b.innerHTML !== label) b.innerHTML = label;
+  }
 }
 export function bindPrTabs(p) {
   ctx.byId('detail').querySelectorAll('[data-tab]').forEach((el) => el.addEventListener('click', () => {

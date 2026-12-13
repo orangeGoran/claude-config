@@ -2,10 +2,11 @@ import { openLauncherSetup } from './launcher.js';
 import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
 import { budgetCardHtml, saveBudget } from '../../page/js/budget-card.js';
+import { setIconText } from '../../page/js/icons.js';
 let ctx;
-let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome;
+let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, filesBtn, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome;
 /** Wires the settings panel to the page operations. */
-export function initSettings(operations) { ctx = operations; ({ byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome } = operations); byId('settingsbtn').addEventListener('click', openSettings); }
+export function initSettings(operations) { ctx = operations; ({ byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, filesBtn, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome } = operations); byId('settingsbtn').addEventListener('click', openSettings); }
 // --- settings panel: edit the project registry from the app ---
 // the "bootstrap update" chip of an outdated project: it starts the unattended upgrade
 // (POST /api/bootstrap-upgrade) and then shows the state of that run
@@ -35,7 +36,7 @@ export function renderUpgradeDetail(p, loadPr0) {
       <h2 class="fname">${esc(p.slug)}</h2>
       <div class="subtitle">${inline(p.title)}</div></div>
       <div class="btns" id="actions"></div></div>
-    ${withPr ? '<div class="prtabsrow"><div class="prtabs"></div><span class="btns" id="ract"></span></div>' : ''}
+    ${withPr ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div><span class="btns" id="ract"></span></div>' : ''}
     <div class="metabox" style="flex-direction:column;align-items:stretch;gap:4px">
       <div><b>Session:</b> <code>${esc(p.session)}</code>${p.endedAt ? ' <span class="dim">· the run ended ' + esc(chatTime(p.endedAt)) + '</span>' : ''}</div>
       <div><b>Run folder:</b> <code>${esc(p.runDir)}</code> <span class="dim">${p.runFolderGone ? '(cleaned by the OS: the chat makes it again, empty)' : '(current/, stage/, merged/, decisions.json)'}</span></div>
@@ -189,7 +190,7 @@ export async function openSettings() {
   if (byId('logpane').classList.contains('open') && byId('saveReg') && settingsDirty()) return;
   ctx.logKey = null;
   setBack(null);
-  byId('logtitle').textContent = '⚙ settings — projects';
+  setIconText(byId('logtitle'), 'settings', 'settings — projects');
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
   const [reg, gi, ei, line] = await Promise.all([
