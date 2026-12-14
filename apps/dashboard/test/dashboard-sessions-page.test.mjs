@@ -83,7 +83,18 @@ test('the page: an event message of a conductor chat gets its own colour (isEven
 test('the page: the new-session sheet functions (sheetProjects, newKeyOf, submitKeyOf, waitForItem)', async () => {
   const page = await pageText() + '\n' + readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/palette/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const t = new Function(pageBlock(page, '// --- new session sheet ---', '// --- end new session sheet ---') +
-    '; return { sheetProjects, newKeyOf, submitKeyOf, bgKeyOf, waitForItem };')();
+    '; return { sheetProjects, newKeyOf, submitKeyOf, bgKeyOf, waitForItem, draftEmpty, draftToSave, draftFromSaved };')();
+  // the draft: empty test, saved form without the url, and back with the url
+  assert.equal(t.draftEmpty({ text: '  ', proj: 'demo', imgs: [] }), true, 'a project alone is no draft');
+  assert.equal(t.draftEmpty({ text: 'Hi', proj: '', imgs: [] }), false);
+  assert.equal(t.draftEmpty({ text: '', proj: '', imgs: [{}] }), false);
+  const img = { media_type: 'image/png', data: 'AAAA', url: 'data:image/png;base64,AAAA' };
+  const d = { text: 'Why?', proj: 'demo-api', imgs: [img] };
+  assert.deepEqual(t.draftToSave(d), { text: 'Why?', proj: 'demo-api', imgs: [{ media_type: 'image/png', data: 'AAAA' }] });
+  assert.deepEqual(t.draftToSave(d, false).imgs, [], 'a full store saves no images');
+  assert.deepEqual(t.draftFromSaved(JSON.parse(JSON.stringify(t.draftToSave(d)))), d, 'a saved draft comes back the same');
+  assert.deepEqual(t.draftFromSaved(null), { text: '', proj: '', imgs: [] });
+  assert.deepEqual(t.draftFromSaved({ text: 5, imgs: [{ data: 1 }, null] }), { text: '', proj: '', imgs: [] }, 'bad values give an empty draft');
   // sheetProjects: the projects of the pick (the open project first when it is in the pick), then the other projects
   const st = [{ name: 'acme-api', group: 'acme' }, { name: 'solo' }, { name: 'acme-web', group: 'acme' }];
   const has = (scope, name, projects) => !scope || scope === name || (scope.startsWith('group:') && projects.find((p) => p.name === name)?.group === scope.slice(6));
@@ -165,8 +176,8 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   // the start: no mode in the body, one start at a time, the dialog emptied, the item waited for before it opens
   const start = page.slice(page.indexOf('async function sheetStart('), page.indexOf('async function sheetLaunch('));
   assert.match(start, /if \(sheetBusy\) return;/);
-  // a start that answers after the sheet was closed and opened again does not close or empty the new sheet
-  assert.match(page, /if \(!D\.open\) \{ sheetDraft = \{ text: '', proj: '', imgs: \[\] \}; sheetGen\+\+; if \(text\) sheetDraft\.text = text; \}/);
+  // a start that answers after Clear does not close or empty the sheet; a sent draft is emptied (the project stays)
+  assert.match(start, /D\.close\(\); D\.innerHTML = ''; clearDraft\(\);/);
   assert.match(start, /gen = sheetGen;/);
   assert.ok(start.indexOf('if (!same) { refresh(); return; }') >= 0 && start.indexOf('if (!same) { refresh(); return; }') < start.indexOf("D.close(); D.innerHTML = '';"),
     'a stale start returns before it closes and empties the sheet');
@@ -199,11 +210,14 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(page, /if \(p\.kind === 'chat'\) return p\.chatting \? \['live', 'working'\] : chatAnswered\.has\(p\.key\) \? \['ok', 'answered'\] : \['', 'idle'\];/);
   assert.match(page, /: p\.kind === 'upgrade' \|\| p\.kind === 'chat' \? \(p\.chatting \? 'live' : ''\) : dotClass\(p\);/);
   assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /\(s\.chats \|\| \[\]\)\.some\(\(c\) => s\.name \+ '\/' \+ c\.slug === selected\)/, 'the pick follows an open project chat');
-  // a switch of the choice keeps the typed text and the picked project; a new open starts empty
+  // a switch of the choice, a close and a reload keep the draft (text, project, images); Clear empties text and images
   const open = page.slice(page.indexOf('function openNewSession('), page.indexOf('async function sheetStart('));
-  assert.match(open, /if \(!D\.open\) \{ sheetDraft = \{ text: '', proj: '', imgs: \[\] \}; sheetGen\+\+; if \(text\) sheetDraft\.text = text; \}/);
+  assert.doesNotMatch(open, /if \(!D\.open\) \{ sheetDraft = /, 'a new open does not empty the draft');
+  assert.match(page, /let sheetDraft = loadDraft\(\);/);
   assert.match(open, /ta\.value = sheetDraft\.text;/);
-  assert.match(open, /ta\.addEventListener\('input', \(\) => \{ sheetDraft\.text = ta\.value; \}\);/);
+  assert.match(open, /ta\.addEventListener\('input', \(\) => \{ sheetDraft\.text = ta\.value; saveDraft\(\); paintClear\(\); \}\);/);
+  assert.match(open, /<button type="button" id="newclear"[^>]*>Clear<\/button>/);
+  assert.match(open, /byId\('newclear'\)\.addEventListener\('click', \(\) => \{\s*clearDraft\(\);\s*if \(ta\) ta\.value = '';\s*paintSheetImgs\(\);/);
   // a pasted or dropped picture goes into the sheet's draft and with the start
   assert.match(open, /ta\.addEventListener\('paste', [\s\S]*?sheetAddImgs\(fs\);/);
   assert.match(open, /form\.addEventListener\('drop', [\s\S]*?sheetAddImgs\(fs\);/);

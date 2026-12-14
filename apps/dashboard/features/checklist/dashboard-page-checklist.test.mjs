@@ -67,6 +67,8 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const ckFolds = new Map();
     const ckChatTabsHtml = (K, chat) => { leadBtns.length = 0; leadBtns.push(button(''), button('acme-api', 'lead'), button('acme-api', 'lead-2'));
       return 'T:' + (K.leads || []).length + ':' + (chat ? chat.project + '/' + chat.slug : ''); };
+    const ckHiddenLeads = (K, hidden) => hidden, saveCkHidden = () => {};
+    let ckHidden = new Set();
     ${pick(/^function paintCkChats\(K, pick, body\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^function bindCkCond\(bar, pick, body\) \{[\s\S]*?\n\}$/m)}
     const bindJumpCard = () => {};

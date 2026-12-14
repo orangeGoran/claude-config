@@ -1,4 +1,5 @@
 import { openPeek, peekSyncSteps, bindCkSearch, ckSearch } from './peek.js';
+import { ckHiddenLeads } from './view.js';
 import { setIconText } from '../../page/js/icons.js';
 import { isCkKey, ckTabKey } from '../../page/js/shell/ck-tab.js';
 
@@ -204,6 +205,15 @@ async function renderChecklist(byUser) {
   ctx.bindSprintBox(body, pick);
   bindCkSearch(body, () => { body._ck = null; renderChecklist(true); });
 }
+const CK_HIDDEN_KEY = 'dash-ck-hidden-leads';
+// the lead tabs (`project/slot`) that the owner hid with ✕ in this browser; they show again when the lead works or asks
+let ckHidden = loadCkHidden();
+/** Gives the hidden lead tabs saved in this browser. */
+function loadCkHidden() {
+  try { const a = JSON.parse(localStorage.getItem(CK_HIDDEN_KEY) || '[]'); return new Set(Array.isArray(a) ? a.filter((x) => typeof x === 'string') : []); } catch { return new Set(); }
+}
+/** Saves the hidden lead tabs in this browser. */
+function saveCkHidden() { try { localStorage.setItem(CK_HIDDEN_KEY, JSON.stringify([...ckHidden])); } catch {} }
 /**
  * Paints the chat tabs (ckChatTabsHtml()) of the conductor `K` of group `pick` above the chat beside the checklist, in
  * `ckchats` (data-c) of a conductor or lead chat. A tab click shows that chat and paints the checklist `body` again. It paints
@@ -211,7 +221,10 @@ async function renderChecklist(byUser) {
  */
 function paintCkChats(K, pick, body) {
   const el = ctx.ch?.$('ckchats');
-  const h = el ? ctx.ckChatTabsHtml(K, ctx.ckChat) : '';
+  // a hidden lead that works or asks you shows again, also after it is idle again
+  const left = ckHiddenLeads(K, ckHidden);
+  if (left.size !== ckHidden.size) { ckHidden = left; saveCkHidden(); }
+  const h = el ? ctx.ckChatTabsHtml(K, ctx.ckChat, ckHidden) : '';
   if (el && el._h !== h) {
     el._h = h;
     el.innerHTML = h;
@@ -219,6 +232,13 @@ function paintCkChats(K, pick, body) {
     el.querySelectorAll('[data-lead]').forEach((b) => b.addEventListener('click', () => {
       ctx.ckChat = b.dataset.lead ? { project: b.dataset.lead, slug: b.dataset.slot || ctx.LEAD_SLUG } : null;
       ctx.ckChatGroup = pick;
+      body._ck = null;
+      renderChecklist(true);
+    }));
+    el.querySelectorAll('[data-hidelead]').forEach((b) => b.addEventListener('click', () => {
+      ckHidden.add(b.dataset.hidelead); saveCkHidden();
+      const c = ctx.ckChat;
+      if (c && c.project + '/' + c.slug === b.dataset.hidelead) ctx.ckChat = null;   // the hidden tab was open: show the conductor
       body._ck = null;
       renderChecklist(true);
     }));

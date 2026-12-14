@@ -41,22 +41,64 @@ async function waitForItem(key, refresh, find, wait) {
   for (let n = 0; n < 20 && !find(key); n++) { await wait(250); await refresh(); }
   return !!find(key);
 }
+/** Gives true when the draft `d` holds no text and no image (the picked project alone is not a draft). */
+function draftEmpty(d) {
+  return !(d && ((d.text || '').trim() || (d.imgs && d.imgs.length)));
+}
+/**
+ * Gives the saved form of the draft `d`: its text, project and images without the `url` (the url repeats the data).
+ * With `withImgs` false, the images stay out (for a browser store that is too full for them).
+ */
+function draftToSave(d, withImgs = true) {
+  return { text: d.text || '', proj: d.proj || '', imgs: withImgs ? (d.imgs || []).map((x) => ({ media_type: x.media_type, data: x.data })) : [] };
+}
+/** Gives the draft of the saved form `o` (bad or missing values give an empty draft); each image gets its `url` again. */
+function draftFromSaved(o) {
+  if (!o || typeof o !== 'object') return { text: '', proj: '', imgs: [] };
+  const imgs = Array.isArray(o.imgs) ? o.imgs.filter((x) => x && typeof x.media_type === 'string' && typeof x.data === 'string')
+    .slice(0, 10).map((x) => ({ media_type: x.media_type, data: x.data, url: 'data:' + x.media_type + ';base64,' + x.data })) : [];
+  return { text: typeof o.text === 'string' ? o.text : '', proj: typeof o.proj === 'string' ? o.proj : '', imgs };
+}
 // --- end new session sheet ---
+const DRAFT_KEY = 'dash-new-draft';
 const NEW_CHOICES = [['ask', 'Ask about the project'], ['plan', 'New plan']];
 let sheetBusy = false;
-// the typed text, the picked project and the pasted images of the open sheet: a switch to another choice keeps them; a new open starts empty
-let sheetDraft = { text: '', proj: '', imgs: [] };
-// goes up at each new open of the sheet: a start that answers after the sheet was closed and opened again leaves the new sheet alone
+// the typed text, the picked project and the pasted images of the sheet: a switch of the choice, a close and a reload keep them;
+// only Clear and a started chat empty them
+let sheetDraft = loadDraft();
+// goes up each time the draft is emptied: images that load after a Clear or a start do not go into the new draft
 let sheetGen = 0;
+/** Gives the draft saved in this browser, or an empty draft. */
+function loadDraft() {
+  try { return draftFromSaved(JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null')); } catch { return draftFromSaved(null); }
+}
+/** Saves the draft in this browser; when the store is too full for the images, it saves the text and the project only. */
+function saveDraft() {
+  try {
+    if (draftEmpty(sheetDraft) && !sheetDraft.proj) { localStorage.removeItem(DRAFT_KEY); return; }
+    try { localStorage.setItem(DRAFT_KEY, JSON.stringify(draftToSave(sheetDraft))); } catch { localStorage.setItem(DRAFT_KEY, JSON.stringify(draftToSave(sheetDraft, false))); }
+  } catch {}
+}
+/** Empties the text and the images of the draft; the picked project stays. */
+function clearDraft() {
+  sheetDraft = { text: '', proj: sheetDraft.proj, imgs: [] }; sheetGen++;
+  saveDraft();
+}
+/** Turns the Clear button on only when the draft has text or images. */
+function paintClear() {
+  const b = byId('newclear');
+  if (b) b.disabled = draftEmpty(sheetDraft);
+}
 /**
  * Opens the new-session sheet (⌃N or Alt+N, ⌘N in Shipyard, the palette) on the last choice used in this browser.
- * With text (the palette's "New chat" row), a new open starts with that text in the box.
+ * The sheet shows the last draft (text, project, images) until Clear or a started chat empties it.
+ * With text (the palette's "New chat" row), the box gets that text.
  */
 function openNewSession(choice, text) {
   const { state, projScope, selected } = ctx;
   if (paletteOpen()) closeSearch(false);
   const D = byId('newdlg');
-  if (!D.open) { sheetDraft = { text: '', proj: '', imgs: [] }; sheetGen++; if (text) sheetDraft.text = text; }
+  if (text) { sheetDraft.text = text; saveDraft(); }
   let pick = choice;
   if (!pick) { try { pick = localStorage.getItem('dash-new-choice'); } catch {} }
   if (!NEW_CHOICES.some(([id]) => id === pick)) pick = 'ask';
@@ -91,22 +133,30 @@ function openNewSession(choice, text) {
     // as the merge box of a PR: the option on the left, the buttons on the right
     '<div class="newf-acts"><label class="newf-bg" title="Start the chat and stay on this page. The chat shows in the Chats section.">' +
       '<input type="checkbox" id="newbg"' + (bgPicked() ? ' checked' : '') + '> Start in background</label>' +
+    '<button type="button" id="newclear" title="Empty the text and the images">Clear</button>' +
     '<button type="button" id="newcancel">Cancel</button>' +
     '<button class="primary" type="submit" id="newgo"' +
       (firstOk ? '' : ' disabled') + '>Start chat</button></div></form>';
   D.innerHTML = '<div class="newform">' + head + body + '</div>';
   D.querySelectorAll('[data-choice]').forEach((el) => el.addEventListener('click', () => openNewSession(el.dataset.choice)));
   byId('newcancel').addEventListener('click', () => D.close());
+  byId('newclear').addEventListener('click', () => {
+    clearDraft();
+    if (ta) ta.value = '';
+    paintSheetImgs();
+    (ta || byId('newcancel')).focus();
+  });
   const ta = byId('newtext');
   D.querySelectorAll('[data-newproj]').forEach((el) => el.addEventListener('click', () => {
     sheetDraft.proj = byId('newproj').value = el.dataset.newproj;
+    saveDraft();
     D.querySelectorAll('[data-newproj]').forEach((b) => b.setAttribute('aria-pressed', String(b === el)));
     byId('newgo').disabled = false;
     ta.focus();
   }));
   if (ta) {
     ta.value = sheetDraft.text;
-    ta.addEventListener('input', () => { sheetDraft.text = ta.value; });
+    ta.addEventListener('input', () => { sheetDraft.text = ta.value; saveDraft(); paintClear(); });
     byId('newform').addEventListener('submit', (e) => { e.preventDefault(); sheetStart(pick, byId('newbg').checked); });
     // the box stays as you left it in this browser
     byId('newbg').addEventListener('change', (e) => { try { localStorage.setItem('dash-new-bg', e.target.checked ? '1' : ''); } catch {} });
@@ -144,16 +194,19 @@ async function sheetAddImgs(files) {
   if (got.includes(null)) alert('⚠️ An image could not be read, or it is larger than 5 MB. It is not attached.');
   const list = sheetDraft.imgs = [...sheetDraft.imgs, ...got.filter(Boolean)];
   if (list.length > 10) { list.length = 10; alert('⚠️ One message takes at most 10 images. The rest are not attached.'); }
+  saveDraft();
   paintSheetImgs();
 }
 /** Draws the sheet's pasted images, each with a ✕ that takes it out. */
 function paintSheetImgs() {
+  paintClear();
   const S = byId('newimgs');
   if (!S) return;
   S.innerHTML = sheetDraft.imgs.map((x, n) => '<span class="cimg"><img src="' + escA(x.url) + '" alt="Pasted image ' + (n + 1) + '" title="Goes with the first message.">' +
     '<button type="button" data-imgx="' + n + '" aria-label="Do not send image ' + (n + 1) + '" title="Do not send this image">' + icon('x', 'solo') + '</button></span>').join('');
   S.querySelectorAll('[data-imgx]').forEach((b) => b.addEventListener('click', () => {
     sheetDraft.imgs.splice(+b.dataset.imgx, 1);
+    saveDraft();
     paintSheetImgs();
     byId('newtext').focus();
   }));
@@ -176,7 +229,7 @@ async function sheetStart(type, bg = false) {
   } catch (e) {
     r = { error: String((e && e.message) || e) };
   } finally { sheetBusy = false; if (document.contains(go)) go.disabled = false; }
-  // the sheet was closed and opened again while the start ran: the new sheet and its text are not this start's
+  // Clear was pressed while the start ran: the draft on screen now is not this start's
   const same = gen === sheetGen;
   if (!r || !r.ok) {
     // post() alerts r.output; a 400 answer ({ error }) has no output, so it shows here
@@ -186,8 +239,8 @@ async function sheetStart(type, bg = false) {
     return;
   }
   if (!same) { refresh(); return; }   // the chat shows in the Chats section; the open sheet stays as it is
-  // empty, so no typed text stays in a closed text box
-  D.close(); D.innerHTML = ''; sheetDraft = { text: '', proj: '', imgs: [] };
+  // the draft was sent: the next open starts with an empty box on the same project
+  D.close(); D.innerHTML = ''; clearDraft();
   if (bg) { refresh(); return; }   // in the background: the page stays where it is
   const key = project + '/' + r.slug;
   if (!await waitForItem(key, refresh, find, (ms) => new Promise((res) => setTimeout(res, ms))))

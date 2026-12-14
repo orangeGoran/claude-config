@@ -16,8 +16,10 @@ const ckLeadSlot = (l) => l.lead || ctx.LEAD_SLUG;
  * project and the slot), each with a dot for its state (red: asks you, blue: working, green: idle, grey: closed); a working
  * or asking tab also shows its state word, and a working dot pulses. The
  * tab of `ckChat` (`{ project, slug }`; null: the conductor) is the current one. Gives '' with no conductor field.
+ * An idle or closed lead tab gets a ✕ (`data-hidelead`, `project/slot`) that hides it; a key of `hidden` hides its tab
+ * while the lead is idle or closed and its tab is not the current one.
  */
-function ckChatTabsHtml(K, ckChat) {
+function ckChatTabsHtml(K, ckChat, hidden = new Set()) {
   if (!K) return '';
   const dot = (st) => '<i class="ckdot ' + (st === 'asks you' ? 'asks' : st === 'working' ? 'busy' : st === 'idle' ? 'idle' : 'off') + '" aria-hidden="true"></i>';
   const tab = (lead, slot, label, st) => {
@@ -27,7 +29,20 @@ function ckChatTabsHtml(K, ckChat) {
       (st === 'working' || st === 'asks you' ? '<span class="cktab-st ' + (st === 'working' ? 'busy' : 'asks') + '">' + ctx.esc(st) + '</span>' : '') + '</button>';
   };
   const cst = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
-  return tab('', '', 'Conductor', cst) + (K.leads || []).map((l) => tab(l.project, ckLeadSlot(l), ctx.projPill(l.project) + ' ' + ctx.esc(ckLeadSlot(l)), ckLeadState(l))).join('');
+  return tab('', '', 'Conductor', cst) + (K.leads || []).map((l) => {
+    const slot = ckLeadSlot(l), st = ckLeadState(l), key = l.project + '/' + slot, quiet = st === 'idle' || st === 'closed';
+    const cur = !!ckChat && ckChat.project === l.project && ckChat.slug === slot;
+    if (quiet && !cur && hidden.has(key)) return '';
+    const name = l.project + ' ' + slot;
+    return tab(l.project, slot, ctx.projPill(l.project) + ' ' + ctx.esc(slot), st) +
+      (quiet ? '<button type="button" class="cktab-x" data-hidelead="' + ctx.escA(key) + '" aria-label="Hide the tab of ' + ctx.escA(name) +
+        '" title="Hide this tab. It shows again when the lead works or asks you.">' + icon('x', 'solo') + '</button>' : '');
+  }).join('');
+}
+/** Gives the keys of `hidden` (`project/slot`) without the leads of `K` that work or ask you: their tab shows again for good. */
+function ckHiddenLeads(K, hidden) {
+  const loud = new Set(((K && K.leads) || []).filter((l) => l.live && (l.busy || l.asks)).map((l) => l.project + '/' + ckLeadSlot(l)));
+  return new Set([...hidden].filter((k) => !loud.has(k)));
 }
 /**
  * Gives the lines of the conductor's owner message `text` for the checklist. A message in one long paragraph (no line
@@ -338,4 +353,4 @@ function ckCondBarHtml(K) {
     ' <button class="mini" id="ckTrusted" data-trusted="' + ctx.escA((K.trusted || []).join(', ')) + '">' + ((K.trusted || []).length ? 'Change' : 'Add') + '</button></div></details>';
 }
 
-export { ckFolds, ckOpenAttr, ckLeadState, ckLeadSlot, ckChatTabsHtml, CK_ASK_SHORT, ckAskLines, ckAskHtml, checklistHtml, ckShowView, sprintPillsHtml, ckShowSprint, ckNowSprintHtml, ckCondBarHtml };
+export { ckFolds, ckOpenAttr, ckLeadState, ckLeadSlot, ckChatTabsHtml, ckHiddenLeads, CK_ASK_SHORT, ckAskLines, ckAskHtml, checklistHtml, ckShowView, sprintPillsHtml, ckShowSprint, ckNowSprintHtml, ckCondBarHtml };
