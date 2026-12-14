@@ -68,12 +68,13 @@ test('the page: serverRings() skips the page notification only where the server 
   assert.equal(on('Run needs you', { hasPipeline: false }), false);
   assert.equal(on('Run finished', { hasPipeline: true }), false);
   assert.equal(on('The agent answered', { hasPipeline: true }), false);
-  for (const t of ['The agent asks for permission', 'Run failed', 'Run needs you', 'Run finished', 'The agent answered'])
+  assert.equal(on('Upgrade PR stale', null), true, 'the watcher rings a stale upgrade PR of every project');
+  for (const t of ['Upgrade PR stale', 'The agent asks for permission', 'Run failed', 'Run needs you', 'Run finished', 'The agent answered'])
     assert.equal(off(t, { hasPipeline: true }), false, t);
   // alertUser stops before the system notification (the card and the chime stay), and checkAlerts passes the plan
   const alert = src.match(/^(?:export )?async function alertUser\([\s\S]*?\n\}$/m)[0];
-  assert.ok(alert.indexOf('if (serverRings(title, p)) return;') > alert.indexOf('chime();'));
-  assert.ok(alert.indexOf('if (serverRings(title, p)) return;') < alert.indexOf('new Notification('));
+  assert.ok(alert.indexOf('if (serverRings(title, p)) return true;') > alert.indexOf('chime();'));
+  assert.ok(alert.indexOf('if (serverRings(title, p)) return true;') < alert.indexOf('new Notification('));
   assert.match(src, /o === 'failed' \? 'bad' : o === 'needs-you' \? 'warn' : 'ok', p\);/);
   assert.match(src, /alertUser\('The agent asks for permission', alertBody\(p\), p\.key, 'chat', 'warn', p\);/);
 });

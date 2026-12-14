@@ -72,7 +72,7 @@ test('eventLine: one line per event type', () => {
     [{ type: 'submodule-behind', path: 'contracts', sprint: 'demo', pin: 'aaa1111', tip: 'bbb2222' }, '14:00 acme-api submodule contracts (sprint demo) is behind: pin aaa1111, upstream tip bbb2222'],
     [{ type: 'submodule-error', path: 'contracts', sprint: 'demo', reason: 'cannot read the submodule origin' }, '14:00 acme-api submodule contracts (sprint demo): cannot read the submodule origin'],
     [{ type: 'upgrade-stale', number: 333, prHash: 'fd64aab7de8d5137', hash: 'c17f8d6bae708870' },
-      '14:00 acme-api upgrade PR #333 is stale: the templates or the answers changed (fd64aab7 → c17f8d6b), start the upgrade again'],
+      '14:00 acme-api upgrade PR #333 is stale: the templates or the answers changed (fd64aab7 → c17f8d6b), it waits for the owner: Start upgrade in the dashboard alert'],
     [{ type: 'triage-ticket', number: 3 }, '14:00 acme-api triage-ticket'],
     [{ type: 'po-answer', project: 'acme-web', slug: 's1', n: 1, ticket: 'example/acme-web#31', choice: 'B', by: 'ana-po' },
       '14:00 acme-web plan s1: PO answered q1 on example/acme-web#31: B by ana-po'],

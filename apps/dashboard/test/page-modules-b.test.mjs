@@ -169,3 +169,16 @@ test('guide uses current context state and paints the selected demo scene', () =
     }
   }
 });
+
+test('newStaleUpgrades gives each stale upgrade PR once per templates hash', () => {
+  const run = { state: 'pr', hash: 'a'.repeat(16), pr: { number: 440, url: 'https://example.test/pr/440' }, prState: 'OPEN' };
+  const stale = { name: 'acme-api', bootstrap: 'outdated', bootstrapHash: 'b'.repeat(16), bootstrapRun: run,
+    upgradeChat: { hash: 'a'.repeat(16), slug: 'bootstrap-upgrade-' + 'a'.repeat(16) } };
+  const fresh = { name: 'acme-web', bootstrap: 'outdated', bootstrapHash: 'a'.repeat(16), bootstrapRun: run };
+  const got = alerts.newStaleUpgrades([stale, fresh, null], [], panel.upgradeStripOf);
+  assert.deepEqual(got, [{ name: 'acme-api', number: 440, seen: 'acme-api|' + 'b'.repeat(16), chat: 'acme-api/bootstrap-upgrade-' + 'a'.repeat(16) }]);
+  // a key that rang already gives nothing; a new templates hash rings again
+  assert.deepEqual(alerts.newStaleUpgrades([stale], [got[0].seen], panel.upgradeStripOf), []);
+  const again = alerts.newStaleUpgrades([{ ...stale, bootstrapHash: 'c'.repeat(16), upgradeChat: { ...stale.upgradeChat, archived: true } }], [got[0].seen], panel.upgradeStripOf);
+  assert.deepEqual(again, [{ name: 'acme-api', number: 440, seen: 'acme-api|' + 'c'.repeat(16), chat: '' }]);
+});

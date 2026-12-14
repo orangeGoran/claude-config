@@ -20,3 +20,4 @@
   .toast .tb { color:var(--dim); overflow-wrap:anywhere; }
   .toast .tx, .toast .th { background:none; border:0; color:var(--dim); cursor:pointer; font-size:16px; line-height:1; padding:0 3px; }
   .toast .tx:hover, .toast .th:hover { color:var(--fg); }
+  .toast .ta { margin-top:6px; }

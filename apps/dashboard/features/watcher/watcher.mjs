@@ -383,7 +383,7 @@ const watchProject = async (proj, projects, cache) => {
   // the query also makes the notifier's group key unique per project
   for (const e of events) if (e.type === 'upgrade-stale')
     notifyMac(proj, { title: [proj.short || proj.name, 'upgrade PR stale'].join(' · '), subtitle: 'PR #' + e.number,
-      message: 'The templates or the answers changed since PR #' + e.number + '. Start the upgrade again.' },
+      message: 'The templates or the answers changed since PR #' + e.number + '. Click Start upgrade in the dashboard alert when the templates are done.' },
     '?proj=' + encodeURIComponent(proj.name));
   // 8. the PR update after a merge, last: the state, events and notifications of steps 1 to 7 are out already
   const queued = Object.keys(next.prBases).length || Object.keys(next.prUpdates).length;

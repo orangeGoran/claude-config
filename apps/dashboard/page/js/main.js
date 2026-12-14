@@ -340,6 +340,7 @@ initBoard({ byId, closeLog, renderList, renderEmptyDetail, renderDetail, outOf, 
 // the Worktrees fold of a worktree item), and clear a search that hides it. Call renderList after it.
 initAlerts({ panes: panesApi,
   byId, esc, escA, focusChat, prTab, renderList, renderDetail, find, revealInSide, scrollToSelected, projLook, tabTitle, SERVER_RINGS, alertMuted, unseen, paintTitle, starting, outOf, markAnswered,
+  post, keepTab, openSession, upgradeStripOf,
   get ch() { return ch; }, get selected() { return selected; }, set selected(value) { selected = value; },
   set lastPrDraw(value) { view.prDraw = value; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; },
 });

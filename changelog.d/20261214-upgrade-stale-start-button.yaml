@@ -1,0 +1,15 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  When the templates change while an upgrade PR is open, the dashboard shows an "Upgrade PR stale"
+  alert card with a Start upgrade button. Click it when you are done with the templates. The
+  conductor no longer starts a stale upgrade again by itself, so an upgrade never starts while the
+  templates still change and the new PR never misses a later template change.
+internal: |
+  `newStaleUpgrades()` in `page/js/alerts/alerts.js` finds each STALE run strip row (`upgradeStripOf`)
+  once per `<project>|<templates hash>` (kept in localStorage `dash-upgrade-stale-seen`); only the tab
+  that rings marks it (`alertUser()` now returns false when another tab rings). An alert card can
+  carry one button (`act`: POST `/api/bootstrap-upgrade`; a click on the card opens the run's chat).
+  `serverRings()` skips the page notification of a stale upgrade when the watcher rings. The
+  `upgrade-stale` event line and the conductor intro say that the owner starts the stale upgrade.

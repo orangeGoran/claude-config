@@ -91,7 +91,8 @@ function paintCards() {
   list.innerHTML = shown.map((c) => {
     const at = new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     return '<div class="toast ' + ctx.escA(c.kind) + '" data-id="' + ctx.escA(c.id) + '"><div class="tt"><b>' + ctx.esc(c.title) +
-      '<span class="tm">' + at + '</span></b><div class="tb">' + ctx.esc(c.body) + '</div></div>' +
+      '<span class="tm">' + at + '</span></b><div class="tb">' + ctx.esc(c.body) + '</div>' +
+      (c.act ? '<button class="mini ta" title="' + ctx.escA(c.act.title || '') + '">' + ctx.esc(c.act.label) + '</button>' : '') + '</div>' +
       (c.open ? '<button class="th" title="Hide. It waits behind the 🔔 pill." aria-label="Hide">–</button>' : '') +
       '<button class="tx" title="Close" aria-label="Close">×</button></div>';
   }).join('');
@@ -103,10 +104,12 @@ function paintCards() {
   pill.title = !hidden.length ? 'Close every alert'
     : trayOpen ? 'Hide these alerts again' : 'Show the alerts you hid or did not get to';
 }
-function toast(title, body, key, tab, kind) {
+// `act`: an optional button on the card, { label, title, url, data, chat } (a POST of `data` to `url`; `chat` is the
+// session key that a click on the card opens instead of a plan)
+function toast(title, body, key, tab, kind, act) {
   const id = key + '|' + title;
   alertCards = alertCards.filter((c) => c.id !== id);
-  alertCards.push({ id, title, body, key, tab, kind, at: Date.now(), open: true });
+  alertCards.push({ id, title, body, key, tab, kind, act, at: Date.now(), open: true });
   saveCards(); paintCards();
 }
 /** Gives the body of an alert about plan p, read like its tab: "acme-web · PR #903 / Claim type: empty and clear fields". */
@@ -114,24 +117,63 @@ export function alertBody(p) { return ctx.projLook(p.project).short + (p.pr ? ' 
 /**
  * True when the server rings this alert on the Mac itself, so the page shows no system notification of it (the card
  * and the chime stay): a permission ask when the server rings asks, and a failed run or a run that needs you of a
- * pipeline project when the server's watcher rings run outcomes (it rings them only for pipeline projects).
+ * pipeline project when the server's watcher rings run outcomes (it rings them only for pipeline projects), and a stale
+ * upgrade PR when the watcher rings (it rings them for every project).
  */
 const serverRings = (title, p) => (title === 'The agent asks for permission' && !!ctx.SERVER_RINGS.asks)
-  || ((title === 'Run failed' || title === 'Run needs you') && !!ctx.SERVER_RINGS.runs && !!(p && p.hasPipeline));
-export async function alertUser(title, body, key, tab, kind = 'ok', p = null) {
-  if (!await ringsHere(key)) return;
+  || ((title === 'Run failed' || title === 'Run needs you') && !!ctx.SERVER_RINGS.runs && !!(p && p.hasPipeline))
+  || (title === 'Upgrade PR stale' && !!ctx.SERVER_RINGS.runs);
+/** Rings one alert in this tab when this tab is the one that rings it. Returns false when another tab rings it. */
+export async function alertUser(title, body, key, tab, kind = 'ok', p = null, act = null) {
+  if (!await ringsHere(key)) return false;
   // a muted project (registry `mute`) gets no card, no sound and no notification; checkAlerts() still updates
   // wasBusy, so an unmute does not ring for old changes. After the await, so a mute that lands while it waits counts.
-  if (ctx.alertMuted(ctx.find(key), key, ctx.state)) return;
+  if (ctx.alertMuted(ctx.find(key), key, ctx.state)) return true;
   if (!document.hasFocus()) { ctx.unseen.push(title + ' · ' + body.split(' / ')[0]); ctx.paintTitle(); }
   // no card for an answer you are looking at: the plan's chat is open on screen
-  if (!(tab === 'chat' && onScreen(key) && !document.hidden)) toast(title, body, key, tab, kind);
-  if (!alertsOn) return;
+  if (!(tab === 'chat' && onScreen(key) && !document.hidden)) toast(title, body, key, tab, kind, act);
+  if (!alertsOn) return true;
   chime();
-  if (serverRings(title, p)) return;
-  if (document.hasFocus() || !('Notification' in window) || Notification.permission !== 'granted') return;
+  if (serverRings(title, p)) return true;
+  if (document.hasFocus() || !('Notification' in window) || Notification.permission !== 'granted') return true;
   const n = new Notification(title, { body, tag: key + title });
-  n.onclick = () => { window.focus(); n.close(); openFromAlert(key, tab); };
+  n.onclick = () => { window.focus(); n.close(); if (act && act.chat) openChat(act.chat); else if (!act) openFromAlert(key, tab); };
+  return true;
+}
+function openChat(key) { ctx.keepTab(key); ctx.openSession(key); }
+/**
+ * Gives the stale bootstrap upgrade PRs of the project list `projects` that got no alert yet: one
+ * `{ name, number, seen, chat }` for each project whose run strip row (`stripOf`, upgradeStripOf of the settings
+ * feature) is STALE and whose `seen` key (`<name>|<templates hash>`) is not in `seen`. A new templates or answers
+ * change gives a new key, so the same PR rings again. `chat` is the key of the run's chat, or ''.
+ */
+export function newStaleUpgrades(projects, seen, stripOf) {
+  const out = [];
+  for (const s of Array.isArray(projects) ? projects : []) {
+    const u = s && stripOf(s);
+    if (!u || !u.stale) continue;
+    const key = s.name + '|' + s.bootstrapHash;
+    if (seen.includes(key)) continue;
+    const up = s.upgradeChat && !s.upgradeChat.archived && s.upgradeChat.hash === s.bootstrapRun.hash ? s.upgradeChat : null;
+    out.push({ name: s.name, number: s.bootstrapRun.pr.number, seen: key, chat: up ? s.name + '/' + up.slug : '' });
+  }
+  return out;
+}
+// the stale upgrade keys that rang already, kept in the browser so a reload does not ring them again
+const STALE_SEEN = 'dash-upgrade-stale-seen';
+function staleSeen() { try { return JSON.parse(localStorage.getItem(STALE_SEEN) || '[]'); } catch { return []; } }
+// an upgrade PR is stale when the templates or the answers changed after it opened. The server does not start the
+// upgrade again: the card's Start upgrade button does, when the owner says the templates are done.
+async function checkStaleUpgrades() {
+  if (typeof ctx.upgradeStripOf !== 'function') return;
+  for (const s of newStaleUpgrades(ctx.state, staleSeen(), ctx.upgradeStripOf)) {
+    const act = { label: 'Start upgrade', title: 'Start the upgrade run again with the templates and answers of now; it opens a new PR and closes PR #' + s.number,
+      url: '/api/bootstrap-upgrade', data: { project: s.name }, chat: s.chat };
+    const rang = await alertUser('Upgrade PR stale', ctx.projLook(s.name).short + ' · PR #' + s.number + ' / the templates or the answers changed. Start it again when they are done.',
+      s.name + '/bootstrap-upgrade', null, 'warn', null, act);
+    // only the tab that rings marks it, so a tab that does not ring cannot hide it from the tab that does
+    if (rang) { try { localStorage.setItem(STALE_SEEN, JSON.stringify([...staleSeen(), s.seen].slice(-50))); } catch {} }
+  }
 }
 export function checkAlerts() {
   // a project chat rings "answered" and "asks for permission" as a plan chat; it has no run, so the run alert never fires
@@ -150,6 +192,7 @@ export function checkAlerts() {
     if (was && waits > was.waits) alertUser('The agent asks for permission', alertBody(p), p.key, 'chat', 'warn', p);
     wasBusy[p.key] = { run, ask, waits };
   }
+  checkStaleUpgrades();
 }
 
 /** Connects alerts to the page and starts its listeners. */
@@ -164,7 +207,11 @@ ctx.byId('toastList').addEventListener('click', (e) => {
   if (!c) return;
   if (e.target.closest('.th')) return setCard(c.id, { open: false });
   setCard(c.id, 'remove');
-  if (!e.target.closest('.tx')) openFromAlert(c.key, c.tab);
+  if (e.target.closest('.ta')) { ctx.post(c.act.url, c.act.data, true); return; }
+  if (e.target.closest('.tx')) return;
+  // a card with a button belongs to no plan: a click opens its chat, when it has one
+  if (c.act) { if (c.act.chat) openChat(c.act.chat); return; }
+  openFromAlert(c.key, c.tab);
 });
 ctx.byId('toastPill').addEventListener('click', (e) => {
   if (e.target.closest('[data-clear]') || !alertCards.some((c) => !c.open)) { alertCards = []; saveCards(); }
