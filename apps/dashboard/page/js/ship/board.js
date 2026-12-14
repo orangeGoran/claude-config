@@ -1,7 +1,7 @@
 import { scopeHas } from '../shell/scope.js';
 import { esc } from '../text.js';
 import { mdState, inline } from '../markdown.js';
-import { starting, inLine, notStarted, dotClass, autoChips, matchesQ } from './plan-rows.js';
+import { starting, inLine, notStarted, dotClass, autoChips, matchesQ, markHits } from './plan-rows.js';
 import { planIssues } from '../../../features/chat/stream.js';
 import { setPage } from '../shell/router.js';
 import { icon } from '../icons.js';
@@ -169,6 +169,7 @@ export function renderBoard() {
   const typing = document.activeElement && document.activeElement.id === 'bq' ? document.activeElement.selectionStart : null;
   b.innerHTML = bar + '<div class="bcols">' + colHtml + '</div>';
   const cw = b.querySelector('.bcols');
+  markHits(cw, q);   // the searched text is marked on the cards
   cw.scrollLeft = sx;
   cw.querySelectorAll('.bclist').forEach((l, i) => { l.scrollTop = sy[i] || 0; });
   if (typing != null) { const i = byId('bq'); i.focus(); i.setSelectionRange(typing, typing); }

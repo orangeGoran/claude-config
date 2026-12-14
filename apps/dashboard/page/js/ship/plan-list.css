@@ -27,3 +27,5 @@
   /* a search keeps the parents of a match as dim rows, so the match shows where it sits in the tree */
   .item.ctxrow { opacity:.6; }
   .chiprow { display:flex; gap:4px; flex-wrap:wrap; margin-top:5px; align-items:center; }
+  /* the searched text in a row, the strip and the board (markHits() in plan-rows.js) */
+  mark.qhit { background:color-mix(in srgb, var(--warn) 35%, transparent); color:inherit; border-radius:2px; padding:0; }

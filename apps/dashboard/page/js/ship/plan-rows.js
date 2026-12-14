@@ -110,6 +110,39 @@ export const matchesQ = (p, q) => {
     ...(p.pr ? ['#' + p.pr.number, 'pr' + p.pr.number, p.pr.title] : []),
     ...(p.tickets || []).map((t) => (t.repo || '') + '#' + t.number), p.sprint], q);
 };
+/** Gives a regular expression that finds each word of the search text q in a shown text, as matchesFields does:
+ *  dashes, dots, underscores and spaces between the letters do not count. Gives null for an empty q or a PR link.
+ *  Example: q "case notfound" finds "case" and "not-found" in "20261111-195633-security-case-not-found.md". */
+export const hitRegex = (q) => {
+  if (prLinkOf(q)) return null;
+  const words = String(q || '').split(/\s+/).map(squash).filter(Boolean).sort((a, b) => b.length - a.length);
+  return words.length ? new RegExp(words.map((w) => [...w].join('[^\\p{L}\\p{N}]*')).join('|'), 'giu') : null;
+};
+/** Puts each hit of the search text q in the texts of root into a <mark class="qhit">. */
+export function markHits(root, q) {
+  const re = hitRegex(q);
+  if (!root || !re) return;
+  const skip = (n) => n.parentElement && n.parentElement.closest('script,style,textarea,mark') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: skip });
+  const nodes = [];
+  while (walk.nextNode()) nodes.push(walk.currentNode);
+  for (const n of nodes) {
+    const t = n.nodeValue;
+    const hits = [...t.matchAll(re)];
+    if (!hits.length) continue;
+    const f = document.createDocumentFragment();
+    let at = 0;
+    for (const m of hits) {
+      const k = document.createElement('mark');
+      k.className = 'qhit';
+      k.textContent = m[0];
+      f.append(t.slice(at, m.index), k);
+      at = m.index + m[0].length;
+    }
+    f.append(t.slice(at));
+    n.replaceWith(f);
+  }
+}
 // "Done only" (the Done button next to the search): the list shows only the archived plans, remembered per browser
 export const doneOnly = { on: false };
 try { doneOnly.on = localStorage.getItem('dash-done-only') === '1'; } catch {}

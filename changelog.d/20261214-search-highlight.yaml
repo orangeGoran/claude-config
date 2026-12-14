@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  A search in the plan list now marks the searched text in yellow: in the sidebar rows, the "Waiting on you" strip, the archived matches and the board cards. Each typed word is marked, also when dashes or dots sit between its letters (a search "casenotfound" marks "case-not-found").
+internal: |
+  New hitRegex(q) and markHits(root, q) in page/js/ship/plan-rows.js (same word rule as matchesFields; no marks for a pasted PR link). renderList() marks #side and #runstrip, renderBoard() marks .bcols. Style: mark.qhit in plan-list.css. Test: apps/dashboard/test/search-hits.test.mjs.

@@ -1,5 +1,6 @@
 import { ARCHIVE_ICON } from '../chat-archive.js';
 import { icon } from '../icons.js';
+import { markHits } from './plan-rows.js';
 let ctx;
 export function initPlans(operations) { ctx = operations; }
 
@@ -232,12 +233,13 @@ export function renderList() {
   if (ctx.startDrag) ctx.stripStale = true;
   else {
     rs.innerHTML = sh;
+    markHits(rs, sq);   // the searched text is marked in the rows
     // a planning row opens its lead chat in the conductor dock of the project's group
     rs.querySelectorAll('[data-plead]').forEach((el) => el.addEventListener('click', () => {
       const sp = ctx.state.find((x) => x.name === el.dataset.plead);
       ctx.ckChat = { project: el.dataset.plead, slug: el.dataset.pslot };
       ctx.ckChatGroup = sp && sp.group;
-      ctx.showChecklist(sp && sp.group);
+      ctx.showChecklist(sp && sp.group, false);
     }));
     rs.querySelectorAll('[data-upgo]').forEach((el) =>
       el.addEventListener('click', () => {
@@ -334,7 +336,10 @@ export function renderList() {
       const fold = ctx.groupFold(g, all, ctx.collapsedProjects);
       // a search shows its matches in a hidden group too
       const cards = fold === 'hide' && !filtering ? '' : projNames.filter((n) => groupOf(n) === g).map(card).join('');
-      return '<div class="grpbox' + (cards ? '' : ' folded') + '" data-grp="' + ctx.escA(g) + '">' + ctx.groupBarHtml(g, sp.groupInfo, ckOn === g, fold, all.length) + cards + '</div>';
+      // the live sprints of the group, under its bar; the row of the sprint that the open checklist tab shows is marked
+      const sprCur = ctx.selected === 'ck:' + g ? ctx.ckSprintPick || '' : null;
+      const sprints = ctx.grpSprintsHtml(g, (sp.chatsInfo || {}).sprints, sprCur);
+      return '<div class="grpbox' + (cards ? '' : ' folded') + '" data-grp="' + ctx.escA(g) + '">' + ctx.groupBarHtml(g, sp.groupInfo, ckOn === g, fold, all.length) + sprints + cards + '</div>';
     }).join('');
     function card(pr) {
       const items = vis.filter((p) => p.project === pr);
@@ -380,6 +385,7 @@ export function renderList() {
     (arch.length === 1 ? '' : 'es') : '') + '</div><div class="pgrp">' +
     arch.map((p) => itemHtml(p, true)).join('') + '</div>'
     : ctx.doneOnly.on ? '<div class="emptyproj" style="padding:18px 16px">No done plans' + (filtering ? ' match the search.' : ' yet.') + '</div>' : '');
+  markHits(ctx.byId('side'), filtering);   // the searched text is marked in the rows
   ctx.byId('side').querySelectorAll('[data-guide]').forEach((el) =>
     el.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -420,6 +426,9 @@ export function renderList() {
       ctx.groupFoldToggle(g, ctx.state.filter((s) => s.group === g).map((s) => s.name), ctx.collapsedProjects);
       ctx.saveCollapsed(); ctx.showChecklist(g); renderList();
     }));
+  // a sprint row opens its sprint in the checklist tab of its group (features/checklist/panel.js showSprint())
+  ctx.byId('side').querySelectorAll('[data-grpspr]').forEach((el) =>
+    el.addEventListener('click', () => ctx.showSprint(el.dataset.grpsprOf, el.dataset.grpspr)));
   ctx.byId('side').querySelectorAll('[data-grpfold]').forEach((el) =>
     el.addEventListener('click', (e) => {
       e.stopPropagation();
