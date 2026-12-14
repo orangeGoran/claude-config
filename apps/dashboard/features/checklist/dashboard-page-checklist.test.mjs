@@ -422,7 +422,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.ok(err.includes('Cannot read the ledger: &lt;EACCES&gt;'));
   assert.match(t.checklistHtml(goal({ ledger: { path: '~/x', exists: true, text: '## Goals\n\nA\n', truncated: true } })), /larger than 256 KB/);
   assert.equal(t.cur(), OTHER, 'mdState.issues is back after each call');
-  // the Contracts jump box is at the end of the Now view, only when the answer has watched paths
+  // the Contracts jump box is at the end of the now part, only when the answer has watched paths
   assert.ok(!h.includes('Contracts jump'), 'no contracts: no box');
   const j = t.checklistHtml(goal({ contracts: [{ project: 'acme-web', path: 'contracts', branch: 'main', pin: 'a'.repeat(40), tip: 'b'.repeat(40),
     state: 'now', recommended: [], drafts: [], blockers: [] }] }));
@@ -436,7 +436,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   const box = tr.slice(0, tr.indexOf('data-ckv="sprint"'));
   for (const s of ['Needs you now', 'ck-triage', '<b>Triage (1)</b>', 'href="https://github.com/acme/web/issues/89"', '>#89' + icon('external', 'after') + '</a>',
     '&lt;b&gt;Total&lt;/b&gt; is null', 'acme-api: HTTP 502 &lt;x&gt;', 'A repo has more triage tickets: only its newest 100 are shown.'])
-    assert.ok(box.includes(s), 'in the Now view: ' + s);
+    assert.ok(box.includes(s), 'in the now part: ' + s);
   assert.ok(!tr.includes('<b>Total</b>'), 'the issue title is escaped');
   assert.ok(!t.checklistHtml(goal({ chain: empty, triage: { items: [], errors: [], full: false } })).includes('Needs you now'),
     'no plan and no triage ticket: no box');

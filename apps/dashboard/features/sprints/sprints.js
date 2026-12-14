@@ -375,9 +375,44 @@ function ckPillsHtml(items, cur, attr, extra, right) {
  * 4 PRs from finished runs are also waiting for your merge."
  */
 function sprintStatus(s) {
+  const c = sprintCounts(s);
+  if (!c) return '';
+  if (!c.open) return 'All tickets are done.';
+  const { written, write, running, merge } = c, runs = written + write;
+  const pl = (n, one, many) => n + ' ' + (n === 1 ? one : many);
+  const out = [];
+  if (runs) {
+    out.push('The sprint needs ' + pl(runs, 'more run', 'more runs') + '.');
+    const parts = [];
+    if (written) parts.push(pl(written, 'plan is', 'plans are') + ' already written');
+    if (write) parts.push((written ? write + ' still ' + (write === 1 ? 'has' : 'have') : pl(write, 'plan still has', 'plans still have')) + ' to be written');
+    out.push(parts.join(', and ').replace(/^./, (ch) => ch.toUpperCase()) + '.');
+  } else out.push('No more runs to start.');
+  if (running) out.push(pl(running, 'run is', 'runs are') + ' going now.');
+  if (merge) out.push(pl(merge, 'PR', 'PRs') + ' from finished runs ' + (merge === 1 ? 'is' : 'are') + (runs || running ? ' also' : '') + ' waiting for your merge.');
+  return out.join(' ');
+}
+/**
+ * Gives the HTML of the short counts of the sprint `s` for the right side of the pill row of its card: the open PRs that
+ * wait for the owner's merge (in yellow), the runs still to start and the runs that go now, the same counts as
+ * sprintStatus(). Gives '' when no count is above 0. Example: 9 open PRs, 24 runs to start → "<b class="ck-c-warn">9 to
+ * merge</b> · 24 runs to start".
+ */
+function sprintCountsHtml(s) {
+  const c = sprintCounts(s);
+  if (!c || !c.open) return '';
+  const runs = c.written + c.write;
+  return [c.merge ? '<b class="ck-c-warn">' + c.merge + ' to merge</b>' : '', runs ? runs + ' run' + (runs === 1 ? '' : 's') + ' to start' : '',
+    c.running ? c.running + ' running' : ''].filter(Boolean).join(' · ');
+}
+/**
+ * Gives the counts of the sprint `s` that sprintStatus() and sprintCountsHtml() say, or null when it has no ticket:
+ * `open` (tickets not done), `written` (plans written but not run), `write` (repos of a ticket that still need a plan),
+ * `running` and `merge` (needs-you plans with an open PR). Each plan counts once; a parent plan does not count.
+ */
+function sprintCounts(s) {
   const tickets = s.tickets || [], open = tickets.filter((t) => !t.done);
-  if (!tickets.length) return '';
-  if (!open.length) return 'All tickets are done.';
+  if (!tickets.length) return null;
   // one plan can be under several tickets: count it once; a parent plan is never launched, so it is no run
   const seen = new Set(), plans = open.flatMap((t) => t.plans || []).filter((p) => {
     const k = p.project + '/' + p.slug;
@@ -389,19 +424,7 @@ function sprintStatus(s) {
   const running = plans.filter((p) => p.step === 'running').length;
   const merge = plans.filter((p) => p.step === 'needs-you' && p.pr && p.pr.state === 'OPEN').length;
   const write = open.reduce((n, t) => n + sprintNeed(t).length, 0);
-  const pl = (n, one, many) => n + ' ' + (n === 1 ? one : many);
-  const out = [];
-  const runs = written + write;
-  if (runs) {
-    out.push('The sprint needs ' + pl(runs, 'more run', 'more runs') + '.');
-    const parts = [];
-    if (written) parts.push(pl(written, 'plan is', 'plans are') + ' already written');
-    if (write) parts.push((written ? write + ' still ' + (write === 1 ? 'has' : 'have') : pl(write, 'plan still has', 'plans still have')) + ' to be written');
-    out.push(parts.join(', and ').replace(/^./, (c) => c.toUpperCase()) + '.');
-  } else out.push('No more runs to start.');
-  if (running) out.push(pl(running, 'run is', 'runs are') + ' going now.');
-  if (merge) out.push(pl(merge, 'PR', 'PRs') + ' from finished runs ' + (merge === 1 ? 'is' : 'are') + (runs || running ? ' also' : '') + ' waiting for your merge.');
-  return out.join(' ');
+  return { open: open.length, written, write, running, merge };
 }
 /**
  * Gives the HTML of the goal of the sprint `s`, with its links clickable (inline() of page/js/markdown.js): a bare address,
@@ -415,25 +438,48 @@ function sprintGoalHtml(s) {
   const sp = proj ? ctx.state.find((x) => x.name === proj) : null;
   const keep = ctx.mdState.issues;
   ctx.mdState.issues = (sp && sp.issuesUrl) || '';
-  try { return ctx.inline(String(s.goal)); } finally { ctx.mdState.issues = keep; }
+  try { return goalShortLinks(ctx.inline(String(s.goal))); } finally { ctx.mdState.issues = keep; }
+}
+// a GitHub issue or PR address: its repo and number make the short name
+const GOAL_GH = /^https:\/\/github\.com\/[^/]+\/([^/]+)\/(?:issues|pull)\/(\d+)\/?$/;
+/**
+ * Gives the goal HTML `html` (from inline()) with a short name for each bare address, so a long address does not fill the
+ * card; the full address stays in the link and in its tooltip. A GitHub issue or PR gets `<repo>#<n>`; another address
+ * with a label of 1 to 3 words and a colon right before it gets the label as its text (the label and colon go); another
+ * address gets its host and its last path part (cut at 24 characters). A link with its own text (`[text](…)`, `#12`)
+ * does not change. Example: `Review page: http://localhost:4898/x/review.html Ticket: https://github.com/example/acme-web/issues/1202`
+ * → `<a …>Review page</a> Ticket: <a …>acme-web#1202</a>`.
+ */
+function goalShortLinks(html) {
+  return String(html).replace(/(?:((?:[A-Za-z]+ ){0,2}[A-Za-z]+):\s*)?<a href="([^"]+)" target="_blank">([^<]+)<\/a>/g, (all, label, href, text) => {
+    if (text !== href) return all;
+    const raw = href.replace(/&amp;/g, '&');
+    const a = (t) => '<a href="' + href + '" target="_blank" title="' + ctx.escA(raw) + '">' + t + '</a>';
+    const gh = GOAL_GH.exec(raw);
+    if (gh) return (label ? label + ': ' : '') + a(ctx.esc(gh[1] + '#' + gh[2]));
+    if (label) return a(label);
+    let u;
+    try { u = new URL(raw); } catch { return all; }
+    const last = u.pathname.split('/').filter(Boolean).pop() || '';
+    const cut = last.length > 24 ? last.slice(0, 23) + '…' : last;
+    return a(ctx.esc(u.host + (cut ? (u.pathname.split('/').filter(Boolean).length > 1 ? '/…/' : '/') + cut : '')));
+  });
 }
 /**
- * Gives the HTML of the body of the sprint card of `s` at `now` (ms): its goal, its status sentence (sprintStatus()), the filter pills of its sections
- * (ctx.ckSprintTab) with the done count and a progress line, the time line of its checkpoints, `next` (the HTML of the Next
+ * Gives the HTML of the body of the sprint card of `s` at `now` (ms): its goal, the filter pills of its sections
+ * (ctx.ckSprintTab) with the done count and the short counts (sprintCountsHtml()) and a progress line, the time line of its checkpoints, `next` (the HTML of the Next
  * card, or ''), the Copy image and Copy text buttons, and the table of its tickets in the sprint's order (the row `nxI`
  * is marked as next; -1 marks none). An active sprint and the fold of an ended sprint both use it. With the search text
  * `q` (not only spaces), it shows only the rows that match (sprintTicketHit(); the pill filter does not apply, each row
- * keeps its number) and leaves out the goal, the status sentence, the pills with the progress line, the time line and
+ * keeps its number) and leaves out the goal, the pills with the progress line, the time line and
  * `next`. With `peek`, the plan links of the rows open the peek of this sprint (`data-peek-sprint`). All text is escaped.
  */
 function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
   const name = String(s.name || ''), tickets = s.tickets || [], f = sprintFacts(s, now);
   const sname = peek ? name : '';
-  // a search shows only the matching rows, with no goal, status, pills, time line or Next card
+  // a search shows only the matching rows, with no goal, pills, time line or Next card
   const search = !!String(q || '').trim();
   let h = !search && s.goal ? '<div class="ck-sprint-goal">' + sprintGoalHtml(s) + '</div>' : '';
-  const status = search ? '' : sprintStatus(s);
-  if (status) h += '<div class="ck-sprint-status">' + ctx.esc(status) + '</div>';
   // the sections and their counts; the filter shows one section (or all); a filter whose section went empty shows all
   const by = new Map(CK_TK_BUCKETS.map(([k]) => [k, []]));
   tickets.forEach((t, i) => by.get(sprintBucket(t)).push(i));
@@ -443,8 +489,10 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
   if (f.total && !search) {
     const pc = (k) => ((k / f.total) * 100).toFixed(1);
     h += ckPillsHtml([['all', 'All', f.total], ...secs.map(([k, label]) => [k, label, by.get(k).length])], tab, 'data-sprint-tab', ' data-sprint="' + ctx.escA(name) + '"',
-      f.done + '/' + f.total + ' done' + (f.going ? ' · ' + f.going + ' in progress' : '')) +
-      '<div class="ck-bar" role="progressbar" aria-label="Tickets done" aria-valuemin="0" aria-valuemax="' + f.total + '" aria-valuenow="' + f.done + '">' +
+      [f.done + '/' + f.total + ' done', sprintCountsHtml(s)].filter(Boolean).join(' · ')) +
+      // the status sentence is not shown; Copy image and Copy text read it (sprintShareData() of ./sprint-share.js)
+      '<div class="ck-bar" role="progressbar" aria-label="Tickets done" aria-valuemin="0" aria-valuemax="' + f.total + '" aria-valuenow="' + f.done + '"' +
+      ' data-sprint-status="' + ctx.escA(sprintStatus(s)) + '">' +
       '<i class="ck-bar-done" style="width:' + pc(f.done) + '%"></i><i class="ck-bar-go" style="left:' + pc(f.done) + '%;width:' + pc(f.going) + '%"></i></div>';
   }
   if (!search) h += sprintLineHtml(s, now) + next;
@@ -510,26 +558,51 @@ function sprintEnginesHtml(s) {
   }).join('') + '</div></div>';
 }
 /**
- * Gives the HTML of the sync line of the live long sprint `s` (`s.sync` of GET /api/ledger: one entry per pipeline repo,
- * syncOf() of ./sprint-merge.mjs) at `now` (ms), or '' when `s` has no `sync`. The line says if sprint/<name> lacks
- * commits of its base branch (per repo, with the count), names a running merge, and names the last conflict or stop of
- * a repo that is still behind. Its button (data-sprint-act="merge") starts the merge now (POST /api/sprint/merge), also
- * when the daily merge already ran; it is off while a merge runs, and the line has no button when every repo is up to date.
- * Example: web 3 behind develop → "Not up to date: sprint/demo lacks 3 commits of develop in acme-web." + "Merge develop now".
+ * Gives the parts of the sync state of the live long sprint `s` (`s.sync` of GET /api/ledger: one entry per pipeline
+ * repo, syncOf() of ./sprint-merge.mjs), or null when `s` has no `sync`: the repos that merge now (`running`), that lack
+ * base commits (`behind`), that are not checked yet (`unknown`), and that are still behind after a conflict or a stop
+ * (`problems`). `calm` is true when none merges, none is behind and none has a problem.
  */
-function sprintSyncHtml(s, now = Date.now()) {
+function sprintSyncParts(s) {
   const repos = Array.isArray(s && s.sync) ? s.sync : [];
-  if (!repos.length) return '';
-  const name = String(s.name || ''), branch = 'sprint/' + name;
+  if (!repos.length) return null;
   const bases = [...new Set(repos.map((r) => r.base).filter(Boolean))];
-  const baseText = bases.join(' / ') || 'the base branch';
-  const many = repos.length > 1;
-  const pl = (n) => n + ' commit' + (n === 1 ? '' : 's');
   const running = repos.filter((r) => r.running);
   const behind = repos.filter((r) => r.behind > 0);
   const unknown = repos.filter((r) => r.behind == null);
   // a conflict or stop counts only while the repo is still behind: a later merge by hand makes it old news
   const problems = repos.filter((r) => r.behind !== 0 && !r.running && (r.result === 'conflicts' || r.result === 'stopped'));
+  return { repos, baseText: bases.join(' / ') || 'the base branch', running, behind, unknown, problems,
+    calm: !running.length && !behind.length && !problems.length };
+}
+/**
+ * Gives the footer note of the sync state of the live long sprint `s` at `now` (ms), for the deadline line of its card:
+ * ` · up to date with <base> (<time>)`, ` · <base>: not checked yet`, or '' when the sprint has no `sync` or its sync
+ * line shows (sprintSyncHtml()). Plain text: the caller escapes it.
+ * Example: every repo 0 behind, checked 09:40 → " · up to date with develop (09:40)".
+ */
+function sprintSyncNote(s, now = Date.now()) {
+  const x = sprintSyncParts(s);
+  if (!x || !x.calm) return '';
+  if (x.unknown.length) return ' · ' + x.baseText + ': not checked yet';
+  const checked = x.repos.map((r) => Date.parse(r.checkedAt)).filter(Number.isFinite);
+  return ' · up to date with ' + x.baseText + (checked.length ? ' (' + ckWhen(Math.min(...checked), now) + ')' : '');
+}
+/**
+ * Gives the HTML of the sync line of the live long sprint `s` (sprintSyncParts()) at `now` (ms), or '' when `s` has no
+ * `sync` or its state is calm (up to date or not checked yet: sprintSyncNote() puts that into the footer). The line says
+ * which repos lack commits of the base branch (with the count) or names a running merge, and names the last conflict or
+ * stop of a repo that is still behind. Its button (data-sprint-act="merge") starts the merge now (POST
+ * /api/sprint/merge), also when the daily merge already ran; it is off while a merge runs.
+ * Example: web 3 behind develop → "Not up to date: sprint/demo lacks 3 commits of develop in acme-web." + "Merge develop now".
+ */
+function sprintSyncHtml(s, now = Date.now()) {
+  const x = sprintSyncParts(s);
+  if (!x || x.calm) return '';
+  const { repos, baseText, running, behind, problems } = x;
+  const name = String(s.name || ''), branch = 'sprint/' + name;
+  const many = repos.length > 1;
+  const pl = (n) => n + ' commit' + (n === 1 ? '' : 's');
   const btn = (label, cls, off) => '<button class="' + cls + '" data-sprint-act="merge" data-sprint="' + ctx.escA(name) + '"' +
     (off ? ' disabled' : '') + ' title="Merge origin/' + ctx.escA(baseText) + ' into ' + ctx.escA(branch) + ' in each repo now, also when the daily merge ran today">' + label + '</button>';
   let cls = 'dim', text;
@@ -539,17 +612,11 @@ function sprintSyncHtml(s, now = Date.now()) {
     cls = 'warn';
     text = icon('warn') + '<b>Not up to date:</b> ' + ctx.esc(branch) + ' lacks ' +
       behind.map((r) => ctx.esc(pl(r.behind) + ' of ' + r.base) + (many ? ' in ' + ctx.esc(r.project) : '')).join(', ') + '.';
-  } else if (unknown.length) {
-    text = 'Not checked yet if ' + ctx.esc(branch) + ' has all of ' + ctx.esc(baseText) + '.';
   } else {
-    const checked = repos.map((r) => Date.parse(r.checkedAt)).filter(Number.isFinite);
-    const at = checked.length ? Math.min(...checked) : NaN;
-    text = icon('check') + 'Up to date with ' + ctx.esc(baseText) + (Number.isFinite(at) ? ' · checked ' + ctx.esc(ckWhen(at, now)) : '');
+    // only a problem of a repo that is not checked yet is left: the problem lines below say it
+    text = 'Not checked yet if ' + ctx.esc(branch) + ' has all of ' + ctx.esc(baseText) + '.';
   }
-  // up to date: a merge has nothing to bring in, so the line offers no button
-  const upToDate = !running.length && !behind.length && !unknown.length;
-  const button = running.length ? btn('Merging…', 'mini', true)
-    : upToDate ? '' : btn('Merge ' + ctx.esc(baseText) + ' now', behind.length ? 'mini primary' : 'mini', false);
+  const button = running.length ? btn('Merging…', 'mini', true) : btn('Merge ' + ctx.esc(baseText) + ' now', behind.length ? 'mini primary' : 'mini', false);
   return '<div class="ck-sp-sync ' + cls + '"><span class="ck-sp-sync-t">' + text + '</span>' + button + '</div>' +
     problems.map((r) => '<div class="ck-sp-sync-bad bad">' + (many ? ctx.esc(r.project) + ': ' : '') +
       ctx.esc(r.result === 'conflicts' ? 'the last merge had a conflict in ' + (r.files || []).join(', ') + ': run /merge-parent ' + r.base + ' in the sprint worktree'
@@ -656,7 +723,7 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         (s.cut ? '<div><b>Cut rule:</b> ' + ctx.esc(s.cut) + '</div>' : '') + '</details>'
       : '<span></span>') +
       '<span class="ck-sp-dl">deadline ' + ctx.esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') +
-        (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name) : '') +
+        (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name + sprintSyncNote(s, now)) : '') +
         // the sprint issue on GitHub (docs/plans-dashboard.md, "The sprint issue"), and its last error
         (s.issue && s.issue.url ? ' · <a href="' + ctx.escA(s.issue.url) + '" target="_blank" rel="noopener">issue #' + ctx.esc(String(s.issue.number || '')) + '</a>' : '') +
         (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') + '</span>' + sprintEnginesHtml(s) + '</div>' +
@@ -723,4 +790,4 @@ function sprintHistoryHtml(list, now = Date.now(), q = '') {
  * `body`, after each paint of the checklist.
  */
 
-export { sprintSyncHtml, sprintGoalHtml, sprintRowFacts, sprintStatus, ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintConfirmHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };
+export { sprintSyncHtml, sprintSyncNote, sprintGoalHtml, sprintCountsHtml, sprintRowFacts, sprintStatus, ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintConfirmHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };

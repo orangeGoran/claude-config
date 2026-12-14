@@ -57,13 +57,12 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   const css = pageCss();
   assert.match(css, /\.ck-sprint-ask \{ grid-template-columns:minmax\(0, 1fr\) auto; \}/);
   assert.match(css, /@media \(max-width: 600px\) \{ \.ck-sprint-ask \{ grid-template-columns:minmax\(0, 1fr\); \} \.ck-sprint-ask \.ck-ybtns \{ flex-wrap:wrap; \} \}/);
-  // the top row: one pill per live sprint; the Now tab counts what needs you (a proposed sprint waits for Confirm)
+  // the top row: one pill per live sprint (a proposed sprint waits for Confirm); no view tabs under it
   assert.ok(h.indexOf('<div class="ck-strip ck-sppills" role="list" aria-label="Sprints">') < you, 'the sprint pills come first');
   assert.ok(h.includes('<button class="ck-spp cur" role="listitem" data-ckspr="lang-demo" title="Show sprint lang-demo"><span class="ck-spp-h"><i class="ck-sdot warn" aria-hidden="true"></i><b>lang-demo</b><span class="chip warn">proposed</span></span>'));
   assert.ok(h.includes('<span>1/4 done</span><span class="ck-spp-tag hot">2 need you</span>'), 'the needs-you plan and the Confirm');
   assert.ok(!h.includes('ck-stat'), 'no status cards');
-  assert.ok(h.includes('<div class="ck-pills ck-views" role="tablist" aria-label="Views of the checklist"><button class="ck-pill cur hot" role="tab" aria-selected="true" data-ckview="now">Now · 1 needs you</button>' +
-    '<button class="ck-pill" role="tab" aria-selected="false" data-ckview="sprint">Sprint</button></div>'));
+  assert.ok(!h.includes('ck-views') && !h.includes('data-ckview'), 'no Now and Sprint tabs');
   // an active sprint: its done count and a checkpoint that is due soon; a missed one wins
   const a = t.checklistHtml(base({ sprints: [future({ checkpoints: [{ ...sprintItem().checkpoints[0], ...at(3600e3), missed: false, missedAt: null }] })] }));
   assert.ok(a.includes('<i class="ck-sdot ok" aria-hidden="true"></i><b>lang-demo</b><span class="chip ok">active</span>'));
@@ -74,7 +73,7 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   const ord = t.checklistHtml(base({ sprints: [future({ name: 'p1', status: 'proposed' }), future({ name: 'z', status: 'paused' }), future({ name: 'a1' }), future({ name: 'old', status: 'ended' })] }));
   const pos = (n) => ord.indexOf('data-ckspr="' + n + '" title');
   assert.ok(pos('a1') >= 0 && pos('a1') < pos('z') && pos('z') < pos('p1') && pos('old') === -1, 'pill order');
-  // the Sprint view shows only the selected sprint: the first pill by default, else the owner's pick while it is live
+  // the sprint part shows only the selected sprint: the first pill by default, else the owner's pick while it is live
   assert.ok(ord.includes('<button class="ck-spp cur" role="listitem" data-ckspr="a1"'), 'the first pill is selected');
   assert.ok(ord.includes('data-sprint-name="a1"') && !ord.includes('data-sprint-name="z"') && !ord.includes('data-sprint-name="p1"'), 'only the card of a1');
   assert.ok(!ord.includes('ck-sp-grp') && !ord.includes('ck-sp-count'), 'no group headings and no count line');
@@ -85,26 +84,24 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   t.setPick('gone');
   assert.ok(t.checklistHtml(base({ sprints: [future({ name: 'a1' })] })).includes('data-sprint-name="a1"'), 'a pick that is not live falls back to the first pill');
   t.setPick('');
-  // no sprints field: no Sprints box and no history, but the Sprint view (goals, questions) and a "no active sprint" card
+  // no sprints field: no Sprints box and no history, but the sprint part (goals) shows
   const c = t.checklistHtml(base());
   assert.ok(!c.includes('>Sprints</h3>') && !c.includes('Sprint history'), 'no sprints field, no Sprints box');
   assert.ok(!c.includes('ck-sppills'), 'no sprint, no pills');
-  assert.ok(c.indexOf('<div class="ck-view" data-ckv="sprint" hidden>') < c.indexOf('Goals &amp; rules'), 'the goals are in the Sprint view');
-  // the history is in the Sprint view, after the sprint cards
+  assert.ok(c.includes('<div class="ck-view" data-ckv="sprint">') && c.indexOf('<div class="ck-view" data-ckv="sprint">') < c.indexOf('Goals &amp; rules'), 'the goals are in the sprint part');
+  // the history is in the sprint part, after the sprint cards
   const hist = t.checklistHtml(base({ sprints: [future(), sprintItem({ name: 'old', status: 'ended' })] }));
   assert.ok(hist.indexOf('>Sprints</h3>') < hist.indexOf('Sprint history') && hist.indexOf('Sprint history') < hist.indexOf('Goals &amp; rules'));
-  // two views: Now (Needs you now), Sprint (the sprints, the history and the goals); only Now shows
+  // one page: the now part (Needs you now), then the sprint part (the sprints, the history and the goals); both show
   const order = t.checklistHtml(base({ sprints: [future({ status: 'proposed' })], conductor: { on: true, leads: [], go: [] } }));
   const at2 = (x) => order.indexOf(x);
-  assert.ok(at2('<div class="ck-view" data-ckv="now">') < at2('Needs you now') && at2('Needs you now') < at2('<div class="ck-view" data-ckv="sprint" hidden>') &&
-    at2('<div class="ck-view" data-ckv="sprint" hidden>') < at2('>Sprints</h3>') && at2('>Sprints</h3>') < at2('Goals &amp; rules') && at2('<h3>Questions') === -1,
-    'the views and their parts');
+  assert.ok(at2('<div class="ck-view" data-ckv="now">') < at2('Needs you now') && at2('Needs you now') < at2('<div class="ck-view" data-ckv="sprint">') &&
+    at2('<div class="ck-view" data-ckv="sprint">') < at2('>Sprints</h3>') && at2('>Sprints</h3>') < at2('Goals &amp; rules') && at2('<h3>Questions') === -1,
+    'the parts in order');
   assert.ok(!order.includes('data-ckv="tickets"') && !order.includes('<h3>Tickets</h3>'), 'no Tickets view');
-  // the Now view ends with one line of the active sprint: its count, what is next and Open sprint
+  // no one-line sprint summary above the sprint card: the card itself shows right under Needs you now
   const nowLine = t.checklistHtml(base({ sprints: [future()] }));
-  assert.ok(nowLine.includes('<div class="ck-nowsp"><div class="ck-nowsp-h"><i class="ck-sdot ok" aria-hidden="true"></i><b>Sprint lang-demo</b><span class="dim">1/4 done · ') && /1\/4 done · [^<]+ left<\/span>/.test(nowLine) &&
-    nowLine.includes('<button class="mini" data-ckspr="lang-demo">Open sprint</button>') && nowLine.includes('<b>Next:</b> <span class="ck-tk-ref">#42</span> Language picker <span class="ck-nx-who warn">you</span>'));
-  assert.ok(nowLine.indexOf('ck-nowsp') < nowLine.indexOf('data-ckv="sprint"'), 'the sprint line is in the Now view');
+  assert.ok(!nowLine.includes('ck-nowsp') && !nowLine.includes('Open sprint</button>'), 'no sprint line in the now part');
 });
 
 test('the page: checklistHtml groups Needs you now by action, sorts the merges by sprint item, and folds the goals and questions', () => {
@@ -575,15 +572,14 @@ test('the page: the search shows every live sprint with a match, only the matchi
   assert.equal(t.sprintHistoryHtml([ended], now, 'codex'), '');
 });
 
-test('the page: checklistHtml with a query shows the Sprint view, the box with the query and the match line', () => {
+test('the page: checklistHtml with a query shows only the sprint part, the box with the query and the match line', () => {
   const t = sprintPage();
   const base = { group: 'acme', projects: [{ name: 'acme-api' }], ledger: { path: '~/x', exists: false, text: '' },
     chain: { tickets: [], untracked: [] }, questions: { items: [] }, sprints: [sprintItem()] };
-  t.setView('now');
   try {
     t.setQuery('picker ');
     const h = t.checklistHtml(base);
-    assert.ok(h.includes('<div class="ck-view" data-ckv="sprint">') && h.includes('<div class="ck-view" data-ckv="now" hidden>'), 'the Sprint view shows');
+    assert.ok(h.includes('<div class="ck-view" data-ckv="sprint">') && h.includes('<div class="ck-view" data-ckv="now" hidden>'), 'only the sprint part shows');
     assert.ok(h.includes('id="ckq"') && h.includes('value="picker "'), 'the box keeps the text as typed');
     assert.ok(h.includes('<div class="ck-q-n">1 ticket matches · Esc clears</div>'));
     t.setQuery('bug');
@@ -592,7 +588,7 @@ test('the page: checklistHtml with a query shows the Sprint view, the box with t
     assert.ok(t.checklistHtml(base).includes('No ticket matches “nothing-here”.'));
     t.setQuery('');
     const n = t.checklistHtml(base);
-    assert.ok(!n.includes('ck-q-n') && n.includes('<div class="ck-view" data-ckv="now">'), 'no query: the picked Now view');
+    assert.ok(!n.includes('ck-q-n') && n.includes('<div class="ck-view" data-ckv="now">') && n.includes('<div class="ck-view" data-ckv="sprint">'), 'no query: both parts show');
   } finally { t.setQuery(''); }
 });
 

@@ -23,14 +23,15 @@ const ckSprintParts = (appPick) => {
   pick(/^function sprintNext\(s, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function sprintNeedPlan\(t, i, need, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintNextHtml\(s, now, cond\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckPillsHtml\(items, cur, attr, extra, right\) \{[\s\S]*?\n\}$/m),
-  pick(/^function sprintStatus\(s\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintStatus\(s\) \{[\s\S]*?\n\}$/m), pick(/^function sprintCountsHtml\(s\) \{[\s\S]*?\n\}$/m), pick(/^function sprintCounts\(s\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintTicketHit\(t, q\) \{[\s\S]*?\n\}$/m), pick(/^function sprintPeekKeys\(s\) \{[\s\S]*?\n\}$/m), pick(/^function ckMatchCount\(list, q\) \{[\s\S]*?\n\}$/m),
   "const ckSearch = { q: '' };",
-  pick(/^function sprintGoalHtml\(s\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintGoalHtml\(s\) \{[\s\S]*?\n\}$/m), pick(/^const GOAL_GH = .*$/m), pick(/^function goalShortLinks\(html\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintDetailHtml\(s, now, nxI, next, q = '', peek = false\) \{[\s\S]*?\n\}$/m),
   pick(/^function followUpsHtml\(list\) \{[\s\S]*?\n\}$/m),
   pick(/^function reviewLinesHtml\(reviews\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintEnginesHtml\(s\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintSyncParts\(s\) \{[\s\S]*?\n\}$/m), pick(/^function sprintSyncNote\(s, now = Date.now\(\)\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintSyncHtml\(s, now = Date.now\(\)\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null, pick = null, q = ''\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\), q = ''\) \{[\s\S]*?\n\}$/m),
@@ -66,7 +67,7 @@ const sprintPage = () => {
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, ckFolds, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintNeed, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, sprintTicketHit, setYouTab: (k) => { ckYouTab = k; }, setPick: (v) => { ckSprintPick = v; }, setState: (v) => { state = v; }, setQuery: (v) => { ckSearch.q = v; } };')(
+  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, ckFolds, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintCountsHtml, sprintSyncNote, sprintNeed, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, sprintTicketHit, setYouTab: (k) => { ckYouTab = k; }, setPick: (v) => { ckSprintPick = v; }, setState: (v) => { state = v; }, setQuery: (v) => { ckSearch.q = v; } };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
 };
 

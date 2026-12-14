@@ -43,6 +43,21 @@ test('the page: sprintShareText gives the sprint table as chat text, and the car
   assert.ok(h.indexOf('data-sprint-copy') < h.indexOf('<table class="ck-tt">'));
 });
 
+test('the page: sprintShareData takes the status sentence from the progress line, which the card does not show', () => {
+  const src = readFileSync(new URL('./sprint-share.js', import.meta.url), 'utf8');
+  const m = src.match(/^function sprintShareData\(card\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'sprint-share.js has sprintShareData');
+  const data = new Function('ckCellText', m[0] + '\nreturn sprintShareData;')(() => '');
+  const el = (text, extra = {}) => ({ textContent: text, ...extra });
+  const parts = { '.ck-sp-name': el('lang-demo'), '.ck-pills-r': el('0/4 done · 1 to merge'), '[data-sprint-status]': el('', { dataset: { sprintStatus: 'No more runs to start. 1 PR from finished runs is waiting for your merge.' } }) };
+  const card = { querySelector: (sel) => parts[sel] || null, querySelectorAll: () => [] };
+  const d = data(card);
+  assert.equal(d.status, 'No more runs to start. 1 PR from finished runs is waiting for your merge.');
+  assert.equal(d.sub, '0/4 done · 1 to merge');
+  delete parts['[data-sprint-status]'];
+  assert.equal(data(card).status, '', 'a card with no tickets has no sentence');
+});
+
 test('the page: the Ticket cell of a sprint row links to the GitHub issue and shows only #n', () => {
   const t = sprintPage();
   t.setState([{ name: 'acme-web', issuesUrl: 'https://github.com/example/acme-web/issues/' }]);
@@ -94,7 +109,8 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(h.includes('<button class="ck-pill cur" role="tab" aria-selected="true" data-sprint-tab="all" data-sprint="lang-demo">All (4)</button>'));
   assert.ok(h.includes('data-sprint-tab="you" data-sprint="lang-demo">Needs you (1)</button>') && h.includes('data-sprint-tab="plan" data-sprint="lang-demo">Needs plan (2)</button>') &&
     h.includes('data-sprint-tab="done" data-sprint="lang-demo">Done (1)</button>') && !h.includes('data-sprint-tab="going"'), 'no pill for an empty section');
-  assert.ok(h.includes('<span class="ck-pills-r">1/4 done · 1 in progress</span>'));
+  // no open PR and no run to start (the tickets with no plan name no repo): only the done count
+  assert.ok(h.includes('<span class="ck-pills-r">1/4 done</span>'));
   // progress: 1 of 4 done (25 %), #42 has a plan that is not done (25 % in progress)
   assert.ok(h.includes('aria-valuemax="4" aria-valuenow="1"'));
   assert.ok(h.includes('<i class="ck-bar-done" style="width:25.0%"></i><i class="ck-bar-go" style="left:25.0%;width:25.0%"></i>'));
@@ -218,7 +234,11 @@ test('the page: sprintStatus says the runs left, the plans to write and the PRs 
   ] });
   assert.equal(t.sprintStatus(s), 'The sprint needs 5 more runs. 3 plans are already written, and 2 still have to be written. 1 run is going now. 1 PR from finished runs is also waiting for your merge.');
   const html = t.sprintBoxHtml([s], +new Date(2026, 11, 1, 12, 0));
-  assert.ok(html.includes('<div class="ck-sprint-status">The sprint needs 5 more runs.'), 'the card shows the sentence');
+  // the card shows short counts in the pill row; the sentence stays on the progress line for Copy image and Copy text
+  assert.ok(!html.includes('ck-sprint-status'), 'no sentence on the card');
+  assert.ok(html.includes('<span class="ck-pills-r">1/6 done · <b class="ck-c-warn">1 to merge</b> · 5 runs to start · 1 running</span>'), html.slice(html.indexOf('ck-pills-r'), html.indexOf('ck-pills-r') + 200));
+  assert.ok(html.includes(' data-sprint-status="The sprint needs 5 more runs.'), 'the sentence for Copy image');
+  assert.equal(t.sprintCountsHtml(sprintItem({ tickets: [{ ref: '#1', projects: [], done: true, plans: [] }] })), '', 'all done: no counts');
   assert.equal(t.sprintStatus(sprintItem({ tickets: [{ ref: '#3', projects: ['acme-web'], done: false, plans: [] }] })),
     'The sprint needs 1 more run. 1 plan still has to be written.');
   assert.equal(t.sprintStatus(sprintItem({ tickets: [{ ref: '#4', projects: ['acme-api'], done: false, plans: [p('needs-you', 'acme-api', open), p('needs-you', 'acme-web', open)] }] })),

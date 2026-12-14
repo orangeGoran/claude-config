@@ -34,13 +34,8 @@
   .ck-sec-hint { color:var(--dim); font-size:calc(12px * var(--fs)); }
   .ck-list > * + * { border-top:1px solid color-mix(in srgb, var(--line) 60%, transparent); }
   .ck-list > .bad, .ck-list > .hint { padding:4px 6px; margin:0; }
-  .ckv .ck-views { margin:0 0 14px; }
-  /* the Now view: nothing that needs you, and the one sprint line under Needs you now */
+  /* nothing that needs you */
   .ck-calm { color:var(--dim); }
-  .ck-nowsp { border:1px solid var(--line); border-radius:10px; padding:10px 14px; margin-bottom:14px; }
-  .ck-nowsp-h { display:flex; flex-wrap:wrap; align-items:center; gap:6px 10px; }
-  .ck-nowsp-next { margin-top:4px; display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 6px; overflow-wrap:anywhere; }
-  .ck-nowsp-next .ck-nx-who { margin-left:auto; }
   /* "Needs you now": title with a count, pills, Answer cards, then one bordered list per action */
   .ck-you-h { display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; }
   .ck-you-h h3 { margin:0; }

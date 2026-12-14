@@ -452,9 +452,8 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const openPeek = (...a) => peeks.push(a);
     const bindCkSearch = () => {};
     const document = { activeElement: null };
-    // the clickable parts of the painted checklist (by selector), the views and sprints shown, the full-page opens
-    const clickables = {}, views = [], sprints = [], opened = [];
-    const ckShowView = (b, v) => views.push(v);
+    // the clickable parts of the painted checklist (by selector), the sprints shown, the full-page opens
+    const clickables = {}, sprints = [], opened = [];
     const ckShowSprint = (b, s) => sprints.push(s);
     const closeLog = () => opened.push('closeLog');
     const renderList = () => opened.push('list');
@@ -475,7 +474,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const isCkKey = (key) => typeof key === 'string' && key.startsWith('ck:');
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, els, synced, ckSearch, clickables, views, sprints, opened, peeks, document,
+    return { renderChecklist, calls, els, synced, ckSearch, clickables, sprints, opened, peeks, document,
       get selected() { return selected; },
       set(o) { if ('groups' in o) state = o.groups.map((g, i) => ({ name: 'p' + i, group: g }));
         if ('pick' in o) checkGroup = o.pick; if ('sel' in o) sel = o.sel; if ('selected' in o) selected = o.selected;
@@ -610,33 +609,18 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   t.document.activeElement = null;
   delete t.clickables['#ckq'];
 
-  // a view tab or a sprint pill click while a query is set clears it; a tab click then paints again
+  // a sprint pill click while a query is set clears it; while an input method still builds a word, the word ends with
+  // the query, so the box does not keep the text of a query that is gone
   const mk = (dataset) => ({ dataset, on: {}, addEventListener(type, fn) { this.on[type] = fn; } });
-  const tab = mk({ ckview: 'now' }), pill = mk({ ckspr: 'lang-demo' });
+  const pill = mk({ ckspr: 'lang-demo' });
   const row = mk({ sopen: 'p0/x', peekSprint: 'lang-demo' }), you = mk({ sopen: 'p0/y' });
-  Object.assign(t.clickables, { '[data-ckview]': [tab], '[data-ckspr]': [pill], '[data-sopen]': [row, you] });
+  Object.assign(t.clickables, { '[data-ckspr]': [pill], '[data-sopen]': [row, you] });
   t.ckSearch.q = 'picker';
   const p14 = t.renderChecklist(true);
   t.calls[t.calls.length - 1].answer(15); await p14;
-  const asked2 = t.calls.length;
-  tab.on.click();
-  assert.equal(t.ckSearch.q, '', 'a tab click clears the query');
-  assert.deepEqual(t.views, ['now']);
-  assert.equal(t.calls.length, asked2 + 1, 'a tab click with a query paints again');
-  t.calls[t.calls.length - 1].answer(16); await flush();
-  tab.on.click();
-  assert.equal(t.calls.length, asked2 + 1, 'with no query a tab click only shows its view');
-  // a tab click while an input method still builds a word: the word ends with the query, and the paint comes, so the box
-  // does not keep the text of a query that is gone
   t.ckSearch.q = 'invoか'; t.ckSearch.composing = true;
-  tab.on.click();
-  assert.deepEqual([t.ckSearch.q, t.ckSearch.composing], ['', false], 'the word ends with the query');
-  assert.equal(t.calls.length, asked2 + 2, 'the tab click paints again');
-  t.calls[t.calls.length - 1].answer(17); await flush();
-  assert.equal(shown(), 'G:b/17', 'the paint is not held for the word');
-  t.ckSearch.q = 'codex';
   pill.on.click();
-  assert.deepEqual([t.ckSearch.q, t.sprints], ['', ['lang-demo']], 'a pill click clears the query');
+  assert.deepEqual([t.ckSearch.q, t.ckSearch.composing, t.sprints], ['', false, ['lang-demo']], 'a pill click clears the query and ends the word');
 
   // a sprint row link opens the peek; another plan link opens the full page
   const ev = { preventDefault() {}, stopPropagation() {} };

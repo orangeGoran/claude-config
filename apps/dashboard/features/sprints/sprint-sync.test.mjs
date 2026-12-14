@@ -1,9 +1,10 @@
-// Unit tests of sprintSyncHtml() of apps/dashboard/features/sprints/sprints.js: the sync line of a long sprint card.
+// Unit tests of sprintSyncHtml() and sprintSyncNote() of apps/dashboard/features/sprints/sprints.js: the sync line of a long
+// sprint card, and the footer note of its calm states.
 //
 //   node --test apps/dashboard/features/sprints/sprint-sync.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { initSprints, sprintSyncHtml } from './sprints.js';
+import { initSprints, sprintSyncHtml, sprintSyncNote } from './sprints.js';
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 initSprints({ esc, escA: esc });
@@ -18,11 +19,16 @@ test('sprintSyncHtml: no sync gives nothing; a repo behind gives "Not up to date
   assert.match(text(h), /Merge develop now/);
 });
 
-test('sprintSyncHtml: up to date still offers Merge now; a running merge turns the button off', () => {
+test('sprintSyncHtml: up to date and not checked show no line, only a footer note; a running merge turns the button off', () => {
   const now = Date.parse('2026-12-14T10:00:00.000Z');
-  const ok = sprintSyncHtml({ name: 'demo', sync: [repo('acme-api'), repo('acme-web')] }, now);
-  assert.match(text(ok), /Up to date with develop · checked \d\d:\d\d/);
-  assert.match(ok, /<button class="mini" data-sprint-act="merge"[^>]*>Merge develop now/);
+  const ok = { name: 'demo', sync: [repo('acme-api'), repo('acme-web')] };
+  assert.equal(sprintSyncHtml(ok, now), '', 'up to date: no line');
+  assert.match(sprintSyncNote(ok, now), /^ · up to date with develop \(\d\d:\d\d\)$/);
+  const unknown = { name: 'demo', sync: [repo('acme-web', { behind: null })] };
+  assert.equal(sprintSyncHtml(unknown, now), '', 'not checked yet: no line');
+  assert.equal(sprintSyncNote(unknown, now), ' · develop: not checked yet');
+  assert.equal(sprintSyncNote({ name: 'demo' }, now), '', 'no sync: no note');
+  assert.equal(sprintSyncNote({ name: 'demo', sync: [repo('acme-web', { behind: 3 })] }, now), '', 'the line shows: no note');
   const run = sprintSyncHtml({ name: 'demo', sync: [repo('acme-api'), repo('acme-web', { behind: 3, running: true })] }, now);
   assert.match(text(run), /Merging develop into sprint\/demo in acme-web…/);
   assert.match(run, /data-sprint-act="merge" data-sprint="demo" disabled/);
@@ -37,6 +43,8 @@ test('sprintSyncHtml: a conflict shows only while the repo is still behind; one 
   // fixed by hand: behind 0 hides the old stop
   const fixed = sprintSyncHtml({ name: 'demo', sync: [repo('acme-web', { result: 'stopped', reason: 'the merge script stopped' })] });
   assert.doesNotMatch(fixed, /stopped/);
-  // not counted yet
-  assert.match(text(sprintSyncHtml({ name: 'demo', sync: [repo('acme-web', { behind: null })] })), /Not checked yet if sprint\/demo has all of develop\./);
+  // not checked yet after a stop: the line shows, with the stop and the Merge button
+  const stopped = sprintSyncHtml({ name: 'demo', sync: [repo('acme-web', { behind: null, result: 'stopped', reason: 'the merge script stopped' })] });
+  assert.match(text(stopped), /Not checked yet if sprint\/demo has all of develop\.Merge develop now/);
+  assert.match(text(stopped), /the last merge stopped: the merge script stopped/);
 });

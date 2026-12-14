@@ -77,8 +77,9 @@ function ckAskHtml(text, since) {
 /**
  * Gives the HTML of the checklist for the GET /api/ledger answer `d`. `ckChat` is the lead chat slot that shows beside
  * the checklist, `{ project, slug }`, or null for the conductor chat.
- * The head holds the search box #ckq (ctx.ckSearch.q). With a query, the Sprint view shows (ckView does not change): every
- * live sprint and the ended sprints, only the tickets that match, a match count under the box, or a no-match line.
+ * The page is one column: "Needs you now" (the now part), then the sprint cards, the history and the goals (the sprint
+ * part). The head holds the search box #ckq (ctx.ckSearch.q). With a query, only the sprint part shows: every live sprint
+ * and the ended sprints, only the tickets that match, a match count under the box, or a no-match line.
  * It changes nothing outside itself: mdState.issues is empty while it runs (a bare #41 is not linked to the open plan's repo)
  * and has its old value again when it returns.
  */
@@ -108,23 +109,15 @@ function checklistHtml(d, ckChat) {
     const K0 = d.conductor || {}, ask = K0.ask, leadAsks = (K0.leads || []).filter((l) => l.asks);
     // a sprint that the conductor proposed waits for the owner's Confirm (docs/plans-dashboard.md, "Sprints")
     const proposed = (d.sprints || []).filter((s) => s.status === 'proposed');
-    // the sprint pills and the view tabs (ckView: now or sprint) start the checklist
+    // the sprint pills start the checklist
     const now = Date.now();
     const youN = (ask ? 1 : 0) + leadAsks.length + you.length + tItems.length + proposed.length;
-    const active = (d.sprints || []).filter((s) => s.status === 'active');
-    // two views: Now and Sprint (the Sprint view also holds the goals and the questions, so it is always there)
-    const views = ['now', 'sprint'];
-    // a query shows the Sprint view; ckView keeps the owner's tab, so a clear brings it back
-    const cur = q ? 'sprint' : views.includes(ctx.ckView) ? ctx.ckView : 'now';
-    // the top row: one pill per live sprint (a click shows it in the Sprint view); the Now tab counts what needs you
+    // the top row: one pill per live sprint (a click shows it in the sprint part)
     // the selected pill: the owner's last pick while that sprint is live, else the first pill (an active sprint first)
     const pills = ['active', 'paused', 'proposed'].flatMap((st) => (d.sprints || []).filter((s) => s.status === st)).map((s) => String(s.name || ''));
     const pick = pills.includes(ctx.ckSprintPick) ? ctx.ckSprintPick : pills[0] || null;
-    h += sprintPillsHtml(d.sprints || [], now, pick || '') +
-      '<div class="ck-pills ck-views" role="tablist" aria-label="Views of the checklist">' + [['now', 'Now'], ['sprint', 'Sprint']].map(([v, label]) =>
-        '<button class="ck-pill' + (v === cur ? ' cur' : '') + (v === 'now' && youN ? ' hot' : '') + '" role="tab" aria-selected="' + (v === cur) + '" data-ckview="' + v + '">' + label +
-        (v === 'now' && youN ? ' · ' + youN + ' need' + (youN === 1 ? 's' : '') + ' you' : '') + '</button>').join('') + '</div>';
-    // the views: each part of the checklist is in one view; only the view of ckView shows (the others are hidden)
+    h += sprintPillsHtml(d.sprints || [], now, pick || '');
+    // the two parts of the checklist: the now part, then the sprint part (a query hides the now part)
     const K = d.conductor;
     const top = h;
     h = '';
@@ -206,17 +199,16 @@ function checklistHtml(d, ckChat) {
       h += '</div>';
     }
     if (!youN && !tErrors.length) h += '<div class="ck-box ck-calm">Nothing needs you now.</div>';
-    h += ckNowSprintHtml(active, now, K || null);
     h += ctx.jumpCardHtml(d.contracts, ctx.ckJumpOff);
     const vNow = h;
-    // the Sprint view: the sprint cards, the folded history of the ended sprints, and the folded goals
+    // the sprint part: the sprint cards, the folded history of the ended sprints, and the folded goals
     // with a query: every live sprint (the pick does not apply), only the matching rows
     h = q ? ctx.sprintBoxHtml(d.sprints || [], now, (K && K.go) || [], K || null, null, q) + ctx.sprintHistoryHtml(d.sprints || [], now, q) +
       (hits ? '' : '<div class="ck-box ck-calm">No ticket matches “' + ctx.esc(q) + '”.</div>')
       : ctx.sprintBoxHtml(d.sprints || [], now, (K && K.go) || [], K || null, pick) + ctx.sprintHistoryHtml(d.sprints || [], now);
     const vSprint = h;
     h = '';
-    // the reference part folds at the end of the Sprint view: the goals
+    // the reference part folds at the end of the sprint part: the goals
     const L = d.ledger || {};
     const text = L.error ? '' : ctx.ledgerBody(L.text);
     h += '<details class="ck-box ck-fold" data-ckfold="goals"' + ckOpenAttr('goals', false) + '><summary><h3>Goals &amp; rules <button class="mini" id="ckEdit" title="Open ' + ctx.escA(L.path || 'ledger.md') +
@@ -225,34 +217,20 @@ function checklistHtml(d, ckChat) {
         : text ? '<div class="ck-ledger">' + ctx.md(text) + '</div>'
         : '<div class="dim">Nothing written yet. ✎ Edit adds the goals and the rules (holds) of this group. Agents read them too.</div>') +
       (L.truncated ? '<p class="hint">The file is larger than 256 KB: only its start is shown.</p>' : '') + '</details>';
-    const vw =(v, body) => '<div class="ck-view" data-ckv="' + v + '"' + (v === cur ? '' : ' hidden') + '>' + body + '</div>';
-    return top + vw('now', vNow) + vw('sprint', vSprint + h) + '</div>';
+    const vw = (v, body, off) => '<div class="ck-view" data-ckv="' + v + '"' + (off ? ' hidden' : '') + '>' + body + '</div>';
+    return top + vw('now', vNow, !!q) + vw('sprint', vSprint + h, false) + '</div>';
   } finally { ctx.mdState.issues = keep; }
 }
 // the kind of item that "Needs you now" shows (answer, confirm, merge, review, triage or all), for the open page only
 
-// the view of the checklist: now or sprint (saved per browser)
-
-/**
- * Shows the view `v` (now or sprint) of the checklist in `body` with no new request: it saves the view, shows
- * its part, hides the others and marks its tab as the current one.
- */
-function ckShowView(body, v) {
-  if (!body.querySelector('.ck-view[data-ckv="' + v + '"]')) return;
-  ctx.ckView = v;
-  try { localStorage.setItem('dash-ck-view', v); } catch {}
-  body.querySelectorAll('.ck-view').forEach((el) => { el.hidden = el.dataset.ckv !== v; });
-  body.querySelectorAll('.ck-views [data-ckview]').forEach((b) => { b.classList.toggle('cur', b.dataset.ckview === v); b.setAttribute('aria-selected', String(b.dataset.ckview === v)); });
-  body.scrollTop = 0;
-}
-// the sprint whose pill the owner clicked last (its fold opens in the Sprint view), for the open page only
+// the sprint whose pill the owner clicked last (the sprint part shows only that sprint), for the open page only
 
 /**
  * Gives the HTML of the sprint pills on top of the checklist for the `sprints` items of GET /api/ledger at `now` (ms):
  * one button per active, paused or proposed sprint, in that order (each group keeps the order of `list`). A pill holds a
  * state dot, the name, the state word, the done count with a small progress line, "<n> need you" (the plans of its
  * tickets in the needs-you step, each once; a proposed sprint: its Confirm), and a missed or due-soon checkpoint. The
- * pill of `cur` (a sprint name; the one the Sprint view shows) is the current one. A click (`data-ckspr`) selects it. Gives
+ * pill of `cur` (a sprint name; the one the sprint part shows) is the current one. A click (`data-ckspr`) selects it. Gives
  * '' with no such sprint. All text is escaped.
  */
 function sprintPillsHtml(list, now, cur) {
@@ -277,31 +255,13 @@ function sprintPillsHtml(list, now, cur) {
   }).join('') + '</div>';
 }
 /**
- * Shows the sprint `name` in `body`: it selects its pill (ckSprintPick), shows the Sprint view and paints the
- * checklist again, so the Sprint view holds only that sprint.
+ * Shows the sprint `name` in `body`: it selects its pill (ckSprintPick) and paints the checklist again, so the sprint
+ * part holds only that sprint.
  */
 function ckShowSprint(body, name) {
   ctx.ckSprintPick = name;
-  ctx.ckView = 'sprint';
-  try { localStorage.setItem('dash-ck-view', 'sprint'); } catch {}
   body._ck = null;
   ctx.renderChecklist(true);
-}
-/**
- * Gives the HTML of the one sprint line at the end of the Now view: the first active sprint of `active` at `now` (ms),
- * its done count and time left, what is next (sprintNext() with `cond`, the conductor) and an "Open sprint" button that
- * shows that sprint in the Sprint view (ckShowSprint()). Gives '' with no active sprint. All text is escaped.
- */
-function ckNowSprintHtml(active, now, cond) {
-  const s = (active || [])[0];
-  if (!s) return '';
-  const f = ctx.sprintFacts(s, now), x = ctx.sprintNext(s, now, cond);
-  const t = x && x.i >= 0 ? (s.tickets || [])[x.i] : null;
-  const left = Number.isFinite(s.deadline) ? (s.deadline > now ? ' · ' + ctx.ckSpan(s.deadline - now) + ' left' : ' · deadline passed') : '';
-  return '<div class="ck-nowsp"><div class="ck-nowsp-h"><i class="ck-sdot ok" aria-hidden="true"></i><b>Sprint ' + ctx.esc(String(s.name || '')) + '</b>' +
-    '<span class="dim">' + f.done + '/' + f.total + ' done' + ctx.esc(left) + '</span><span class="ck-sp"></span><button class="mini" data-ckspr="' + ctx.escA(String(s.name || '')) + '">Open sprint</button></div>' +
-    (x ? '<div class="ck-nowsp-next"><b>Next:</b> ' + (t ? '<span class="ck-tk-ref">' + ctx.esc(t.ref) + '</span> ' + ctx.esc(t.label || '') : x.text) +
-      ' <span class="ck-nx-who ' + x.cls + '">' + ctx.esc(x.who) + '</span></div>' : '') + '</div>';
 }
 /**
  * Gives the HTML of the conductor bar above the conductor chat for the conductor `K` of GET /api/ledger
@@ -353,4 +313,4 @@ function ckCondBarHtml(K) {
     ' <button class="mini" id="ckTrusted" data-trusted="' + ctx.escA((K.trusted || []).join(', ')) + '">' + ((K.trusted || []).length ? 'Change' : 'Add') + '</button></div></details>';
 }
 
-export { ckFolds, ckOpenAttr, ckLeadState, ckLeadSlot, ckChatTabsHtml, ckHiddenLeads, CK_ASK_SHORT, ckAskLines, ckAskHtml, checklistHtml, ckShowView, sprintPillsHtml, ckShowSprint, ckNowSprintHtml, ckCondBarHtml };
+export { ckFolds, ckOpenAttr, ckLeadState, ckLeadSlot, ckChatTabsHtml, ckHiddenLeads, CK_ASK_SHORT, ckAskLines, ckAskHtml, checklistHtml, sprintPillsHtml, ckShowSprint, ckCondBarHtml };

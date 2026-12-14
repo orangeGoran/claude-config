@@ -15,13 +15,13 @@ function ckCellText(td) {
 }
 /**
  * Gives what Copy image and Copy text of the sprint card `card` share: `{ title, sub, status, head, rows }`. `title` is
- * the sprint name, `sub` the done count and the time left, `status` the status sentence (sprintStatus()), `head` the column names, and `rows` one `{ cells, bucket, next }`
+ * the sprint name, `sub` the done count and the time left, `status` the status sentence (sprintStatus(), from the `data-sprint-status` of the progress line), `head` the column names, and `rows` one `{ cells, bucket, next }`
  * per table row shown now (the pill filter applies): the cell texts, the sprintBucket() key and the Next card mark.
  */
 function sprintShareData(card) {
   const txt = (sel) => { const e = card.querySelector(sel); return e ? e.textContent.replace(/\s+/g, ' ').trim() : ''; };
   const sub = [txt('.ck-pills-r'), ...[...card.querySelectorAll('.ck-sp-head .ck-sp-meta')].map((e) => e.textContent.trim())].filter(Boolean).join(' · ');
-  return { title: 'Sprint ' + txt('.ck-sp-name'), sub, status: txt('.ck-sprint-status'), head: [...card.querySelectorAll('.ck-tt thead th')].map((th) => th.textContent),
+  return { title: 'Sprint ' + txt('.ck-sp-name'), sub, status: (card.querySelector('[data-sprint-status]') || { dataset: {} }).dataset.sprintStatus || '', head: [...card.querySelectorAll('.ck-tt thead th')].map((th) => th.textContent),
     rows: [...card.querySelectorAll('.ck-tt tbody tr')].map((tr) => ({ cells: [...tr.cells].map(ckCellText),
       bucket: ((tr.className.match(/ck-tr-(\w+)/) || [])[1]) || '', next: tr.classList.contains('ck-tr-next') })) };
 }

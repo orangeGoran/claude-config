@@ -178,11 +178,6 @@ async function renderChecklist(byUser) {
     ckSearch.q = ''; ckSearch.composing = false; body._ck = null;
     return true;
   };
-  body.querySelectorAll('[data-ckview]').forEach((b) => b.addEventListener('click', () => {
-    const had = dropQuery();
-    ctx.ckShowView(body, b.dataset.ckview);
-    if (had) renderChecklist(true);
-  }));
   body.querySelectorAll('[data-ckspr]').forEach((b) => b.addEventListener('click', () => { dropQuery(); ctx.ckShowSprint(body, b.dataset.ckspr); }));
   ctx.byId('ckEdit').addEventListener('click', async (e) => {
     e.preventDefault();   // the button is in the summary of the Goals fold: a click edits, it does not fold
