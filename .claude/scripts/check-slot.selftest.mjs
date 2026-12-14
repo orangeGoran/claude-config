@@ -22,7 +22,7 @@ import {
   parseArgs, fillMarks, shownCommand, commandProblem, shardCount, isStale, reclaim, breakReclaimLock,
   restoreIfFresh, suiteCommand, sameProcess, startOf, startsOf, splitArgs, budgetOf, needOf, suiteBudgetOf, enqueue, giveBack,
   startHead, coresInUse, tryLineLock, withLineLock, lineTickets, liveOldSlots, backfillMsOf, DEFAULT_BACKFILL_MS,
-  doneCode, doneLine, DEFAULT_WAIT_MS,
+  doneCode, doneLine, DEFAULT_WAIT_MS, failLines, MAX_FAIL_LINES,
 } from './check-slot.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-slot.mjs');
@@ -61,6 +61,8 @@ if (env.FAKE_LOG) appendFileSync(env.FAKE_LOG, 'end ' + Date.now() + ' ' + (env.
 // FAKE_EXIT_SHARD: the shards that fail (a comma list); FAKE_EXIT_PLUS_SHARD=1: a failed shard exits 10 + its number
 const failing = env.FAKE_EXIT_SHARD ? env.FAKE_EXIT_SHARD.split(',').includes(shard) : false;
 const fail = env.FAKE_EXIT_SHARD ? (failing ? (env.FAKE_EXIT_PLUS_SHARD ? 10 + Number(shard) : 1) : 0) : Number(env.FAKE_EXIT || 0);
+// FAKE_FAIL_TEXT: the text that a failed shard prints before it exits ("<shard>" becomes its number)
+if (fail && env.FAKE_FAIL_TEXT) console.log(env.FAKE_FAIL_TEXT.split('<shard>').join(shard));
 process.exit(fail);
 `;
 
@@ -910,6 +912,44 @@ test('shards: output in shard order with each share, a summary line, no temp fil
     assert.match(res.stdout, /shard 3\/3 exit 13/);
     assert.match(res.stdout, /full: 3 shards, failed: 2, 3/);
     assert.deepEqual(tickets(r.pool), []);
+  } finally { cleanup(r); }
+});
+
+test('failLines: the node:test summary lines, else each ✖ or not ok line, trimmed and once', () => {
+  const node = [
+    '✖ bad two (0.3ms)', '  ✖ inner bad (0.1ms)', '✖ grp (0.2ms)', 'ℹ fail 2', '',
+    '✖ failing tests:', '', 'test at test/a.test.mjs:3:1', '✖ bad two (0.3ms)', '  AssertionError [ERR_ASSERTION]: 1 !== 2', '',
+    'test at test/a.test.mjs:4:31', '✖ inner bad (0.1ms)', '  Error: boom',
+  ].join('\n');
+  assert.deepEqual(failLines(node), ['test at test/a.test.mjs:3:1', '✖ bad two (0.3ms)', 'test at test/a.test.mjs:4:31', '✖ inner bad (0.1ms)']);
+  assert.deepEqual(failLines('ok 1 - fine\r\nnot ok 2 - broken\n  ✖ x (1ms)\n✖ x (1ms)\n'), ['not ok 2 - broken', '✖ x (1ms)']);
+  assert.deepEqual(failLines('✔ all good\nℹ fail 0\n'), []);
+});
+
+test('parts: each failed part gets its failing lines before the summary line; a part with none says so; more than 20 are cut', () => {
+  const r = repo({ test: `${NODE} fake-suite.mjs --shard=<shard>/<shards> --workers=<workers>`, shards: { full: 3 } });
+  try {
+    const text = ['✖ failing tests:', '', 'test at test/s<shard>.test.mjs:7:1', '✖ case <shard> (2ms)', '  AssertionError: no'].join('\n');
+    let res = run(r, ['full'], { FAKE_EXIT_SHARD: '1,3', FAKE_FAIL_TEXT: text });
+    assert.equal(res.status, 1, res.stdout);
+    const lines = res.stdout.trim().split('\n');
+    const end = lines.slice(lines.indexOf('[check-slot] failing in part 1/3 (exit 1):'));
+    assert.deepEqual(end, [
+      '[check-slot] failing in part 1/3 (exit 1):', 'test at test/s1.test.mjs:7:1', '✖ case 1 (2ms)',
+      '[check-slot] failing in part 3/3 (exit 1):', 'test at test/s3.test.mjs:7:1', '✖ case 3 (2ms)',
+      '[check-slot] full: 3 shards, failed: 1, 3', '[check-slot] done: exit 1',
+    ]);
+    // no failing line in the output: the block says where to look
+    res = run(r, ['full'], { FAKE_EXIT_SHARD: '2' });
+    assert.match(res.stdout, /^\[check-slot\] failing in part 2\/3 \(exit 1\): no "✖" or "not ok" line; read the output of the part above$/m);
+    // more than MAX_FAIL_LINES failing lines: the first ones and a count of the rest
+    const many = Array.from({ length: MAX_FAIL_LINES + 3 }, (_, k) => `not ok ${k + 1} - t${k + 1}`).join('\n');
+    res = run(r, ['full'], { FAKE_EXIT_SHARD: '2', FAKE_FAIL_TEXT: many });
+    assert.match(res.stdout, new RegExp(`not ok ${MAX_FAIL_LINES} - t${MAX_FAIL_LINES}\\n\\[check-slot\\] 3 more failing lines in part 2/3\\n`));
+    assert.doesNotMatch(res.stdout.slice(res.stdout.indexOf('[check-slot] failing in part')), new RegExp(`not ok ${MAX_FAIL_LINES + 1} `));
+    // a green run has no block
+    res = run(r, ['full']);
+    assert.doesNotMatch(res.stdout, /failing in part/);
   } finally { cleanup(r); }
 });
 
