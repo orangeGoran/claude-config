@@ -431,7 +431,8 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.doesNotMatch(sync, /location\.pathname \+/);
   assert.match(pageBlock(readFileSync(new URL('../../page/js/ship/board.js', import.meta.url), 'utf8'), 'function openBoard(', '\n}\n'), /^function openBoard\(\) \{\n  setPage\('dashboard'\);/);
   // the checklist paints in the big right area of the Dashboard, which Insights hides
-  assert.match(fn('showChecklist'), /setPage\('dashboard'\);[^\n]*\n  byId\('detail'\)\._ck = null;\n  renderEmptyDetail\(true\);/);
+  // an open plan is drawn again as its tab; with no plan open, the empty detail shows
+  assert.match(fn('showChecklist'), /setPage\('dashboard'\);[^\n]*\n  paintMergedCard\(null\);[^\n]*\n  byId\('detail'\)\._ck = null;\n  if \(selected\) return renderDetail\(true\);[^\n]*\n  renderEmptyDetail\(true\);/);
   // a state tick draws Insights again only when the project colours change, so the week tooltip stays
   assert.match(readFileSync(new URL('../../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('insState.', ''), /if \(routerState\.pageNow === 'insights'\) \{ projLook\(''\); if \(projLookKey !== insLookDrawn \|\| insPrKey\(\) !== insPrDrawn\) renderInsights\(\); \}/);
   assert.match(render, /projLook\(''\); insLookDrawn = projLookKey; insPrDrawn = insPrKey\(\);/);
