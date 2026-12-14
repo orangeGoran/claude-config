@@ -274,7 +274,8 @@ function chatItemBody(it, c) {
       : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
         chatQs(c.p) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'
       : it.imgs ? '<span class="cchip">' + icon('image') + (it.imgs === 1 ? 'image' : it.imgs + ' images') + '</span>' : '') +
-    (it.text ? (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) : '') + foldBtn + '</div></div>';
+    // the text has its own box: a fold clamps only the text, so a pasted image above it never hides it
+    (it.text ? '<div class="cytext">' + (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) + '</div>' : '') + foldBtn + '</div></div>';
   // the [you] steps get checkboxes; a tick sends "N done" (panel.js). An earlier session is read-only, so its boxes are off
   if (it.k === 'agent') return '<div class="amsg agent mdc tl" data-i="' + it.i + '">' + tdot() +
     ownerStepsHtml(md(it.text), it.text, loadOwnerSteps(ownerStepsKey(c.key, c.view || c.session, it.i)), !!c.view) +

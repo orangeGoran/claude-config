@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: chat
+summary: |
+  A long chat message with a pasted image now shows its first two lines of text when it is folded. Before, the image filled the folded card and the text was not visible until you opened it.
+internal: |
+  The fold capped the height of the whole `.amsg.you` card (about two lines). A 160 px image above the text filled that height. The text now has its own `.cytext` box in `chatItemBody()` (`features/chat/stream.js`), and the fold clamps only that box with `-webkit-line-clamp:2` (`features/chat/panel.css`).

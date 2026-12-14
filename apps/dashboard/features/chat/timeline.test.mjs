@@ -126,6 +126,12 @@ test('an event message never folds, also when it is long', () => {
   assert.match(SRC, /const fold = it\.k === 'you' && YOU_FOLD\(it\.text\) && !isEventMsg\(c\.p, it\.text\) \?/);
 });
 
+test('a folded message with a pasted image still shows its first lines: the fold clamps the text, not the card', () => {
+  assert.match(SRC, /'<div class="cytext">' \+/, 'the text of an owner message has its own box');
+  assert.match(CSS, /\.amsg\.you\.cfold:not\(\.open\) \.cytext \{[^}]*-webkit-line-clamp:2;[^}]*overflow:hidden;/);
+  assert.doesNotMatch(CSS, /\.amsg\.you\.cfold:not\(\.open\) \{[^}]*max-height/, 'a height cap on the card lets a 160 px image hide the text');
+});
+
 test('a new item closes the step that opened as the newest one, unless the owner opened it', () => {
   const closeOldSteps = new Function(cut('function closeOldSteps(', 'function chatItemHtml(') + '; return closeOldSteps;')();
   const step = (i) => ({ dataset: { i: String(i) }, open: true, auto: true, removeAttribute() { this.auto = false; } });
