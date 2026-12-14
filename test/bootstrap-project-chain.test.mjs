@@ -65,8 +65,8 @@ test('the chain pid file: written while the chain runs, removed at its end', { s
   const started = r.out.match(/pipeline session started \(pid (\d+)\)/);
   assert.ok(started, r.out);
   assert.equal(r.pidfile.length, 5, r.pidfile.join('\n'));
-  // the first session can start before the launcher writes the pid file; the sessions after the first cut see the live block
-  assert.deepEqual(r.pidfile.slice(1), Array(4).fill(`${started[1]} alive`));
+  // each session sees the live block (the fake claude waits for the file, so a busy machine gives no flake)
+  assert.deepEqual(r.pidfile, Array(5).fill(`${started[1]} alive`));
   for (let i = 0; i < 50 && existsSync(pidFile); i++) sleepMs(100);
   assert.ok(!existsSync(pidFile), 'the block removes its pid file at its end');
 });

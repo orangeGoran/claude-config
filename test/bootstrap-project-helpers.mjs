@@ -115,7 +115,7 @@ export const COMPACTION_LINE = /compaction skipped:|session compacted|compaction
 // with no wait. The suite cut line is the line of an old skill copy; it goes at the end of the file.
 // A /compact prompt records the --resume id and "ENDED <AUTO_PIPELINE_RUN_ENDED or unset>".
 // Each other prompt also records "WINDOW <CLAUDE_CODE_AUTO_COMPACT_WINDOW or unset>". With FAKE_PIDFILE, each other
-// prompt records "PIDFILE <pid> alive|dead" of that file. With FAKE_TRANSCRIPT_DIR it
+// prompt waits up to 5 s for that file, then records "PIDFILE <pid> alive|dead" of it. With FAKE_TRANSCRIPT_DIR it
 // writes a transcript. With FAKE_AUTO_COMPACT=<n>, session n compacts itself: after its init line it prints a
 // compact_boundary line (trigger auto) and a second init line with the same session id, and adds the boundary
 // to its transcript. Each call records "STRICT <prompt|compact> <yes|no>": yes when it got --strict-mcp-config.
@@ -138,6 +138,8 @@ printf 'PROMPT %s\\n' "$2" >> "${rec}"
 printf 'WINDOW %s\\n' "\${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-unset}" >> "${rec}"
 echo "STRICT prompt $strict" >> "${rec}"
 if [ -n "\${FAKE_PIDFILE:-}" ]; then
+  # the launcher writes the file right after it starts the chain; on a busy machine a session can start first
+  i=0; while [ ! -s "$FAKE_PIDFILE" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
   pid="$(cat "$FAKE_PIDFILE" 2>/dev/null || echo none)"
   if [ "$pid" != none ] && kill -0 "$pid" 2>/dev/null; then echo "PIDFILE $pid alive" >> "${rec}"; else echo "PIDFILE $pid dead" >> "${rec}"; fi
 fi
