@@ -36,3 +36,14 @@
   .grpf-name input { font:inherit; padding:6px 9px; }
   .grpf-pick { display:flex; align-items:center; gap:8px; padding:4px 0; font-family:ui-monospace, Menlo, monospace; font-weight:600; }
   .grpf-acts { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
+  /* the live sprints of a group under its bar (left-menu.js grpSprintsHtml()): one row per sprint; a click opens it in the checklist tab */
+  .grpspr { display:flex; flex-direction:column; gap:1px; margin:0 6px 6px; }
+  .grpsrow { display:flex; align-items:center; gap:8px; min-width:0; padding:4px 8px; border:0; border-radius:7px; background:none; color:var(--fg);
+             font:inherit; font-size:calc(12.5px * var(--fs)); text-align:left; cursor:pointer; }
+  .grpsrow:hover { background:var(--hover); }
+  .grpsrow.on { background:var(--sel); }
+  .grpsrow:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .grpsn { flex:1; min-width:0; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .grpsrow .chip { flex:none; font-size:calc(10.5px * var(--fs)); }
+  .grpsrow .ck-bar.ck-bar-mini { width:56px; }
+  .grpscnt { flex:none; color:var(--dim); font-size:calc(11.5px * var(--fs)); font-variant-numeric:tabular-nums; }

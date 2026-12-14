@@ -294,7 +294,7 @@ test('the page wiring of the peek and the search', () => {
   assert.ok(panel.includes("'|' + ckSearch.q + '|' + text"), 'the query is part of the paint key');
   assert.ok(panel.includes('nb.focus({ preventScroll: true })'), 'a paint keeps the focus in the box without a scroll to it');
   assert.ok(panel.includes('if (!byUser && ckSearch.composing) return;'), 'a tick paints nothing while a word is built');
-  const late = panel.indexOf('paint(ctx.checklistHtml(');
+  const late = panel.indexOf('paint(body, ctx.checklistHtml(');
   const guard = panel.lastIndexOf('if (ckSearch.composing) return;', late);
   assert.ok(guard > 0 && !panel.slice(guard, late).includes('await'), 'the composing check comes right before the paint');
 
@@ -319,26 +319,34 @@ test('the page wiring of the peek and the search', () => {
   assert.ok(!bind.slice(0, bind.indexOf('\n}')).includes('ckView'), 'the search never changes the picked view');
 });
 
-test('showChecklist: each open starts with no query, also the same group again after a project pick', async () => {
-  const { initChecklistPanel, showChecklist } = await import('./panel.js');
+test('showChecklist: each open starts with no query; it opens the sprints as a tab, or with tab false only picks the dock group', async () => {
+  const { initChecklistPanel, showChecklist, showSprint } = await import('./panel.js');
   const el = () => ({ innerHTML: '', _ck: null, addEventListener() {} });
   // the drawer is closed: renderChecklist() paints the dock, which a page with no .wrap does not have
   const els = { grpdlg: el(), detail: el(), logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' } };
   const calls = [];
   // the owner typed "invoice" in the checklist of group acme, then picked the project acme-api, and now picks acme again
-  const ops = { byId: (id) => els[id], state: [{ name: 'acme-api', group: 'acme' }, { name: 'acme-web', group: 'acme' }],
-    projScope: 'acme-api', ckGroups: (s) => [...new Set(s.map((p) => p.group))], ckPick: (g) => g[0],
+  const ops = { byId: (id) => els[id], state: [{ name: 'acme-api', group: 'acme' }, { name: 'acme-web', group: 'acme' }, { name: 'blog', group: 'news' }],
+    projScope: 'acme-api', ckGroups: (s) => [...new Set(s.map((p) => p.group))], ckPick: (g) => g[0], selected: 'acme-api/a',
     closeLog: () => calls.push('closeLog'), applyView() {}, scopeSet: (v) => calls.push('scope ' + v), renderList() {},
-    setPage() {}, paintMergedCard: (p) => calls.push('merged ' + p), renderEmptyDetail: () => calls.push('empty'),
-    renderDetail: (load) => calls.push('detail ' + load) };
+    setPage: (p) => calls.push('page ' + p), paintMergedCard: (p) => calls.push('merged ' + p), renderEmptyDetail: () => calls.push('empty'),
+    renderDetail: (load) => calls.push('detail ' + load), openSession: (k) => calls.push('open ' + k) };
   initChecklistPanel(ops);
   globalThis.window ??= {};   // no matchMedia: a wide screen
   ckSearch.q = 'invoice'; ckSearch.group = 'acme'; ckSearch.timer = setTimeout(() => assert.fail('the old redraw ran'), 50);
-  showChecklist('acme');
+  showChecklist('acme', false);
   assert.equal(ckSearch.q, '', 'the checklist opens with no query');
-  // a wide screen shows the checklist in the conductor dock (dock.js): the open plan, the pick and the merged card stay
-  assert.deepEqual(calls, [], 'no plan closes, the pick stays');
+  // tab false (a conductor row, a group pick): only the dock shows the group; the open plan and the pick stay
+  assert.deepEqual(calls, [], 'no plan closes, the pick stays, no tab opens');
   assert.equal(ops.checkGroup, 'acme', 'the dock shows the group');
-  assert.equal(ops.selected, undefined, 'no tab opens on the left');
   await new Promise((r) => setTimeout(r, 80));   // the redraw of the old query was stopped
+  // the group bar: the sprints of acme open as the tab ck:acme; the project pick acme-api holds the group, so it stays
+  showChecklist('acme');
+  assert.deepEqual(calls, ['closeLog', 'page dashboard', 'open ck:acme']);
+  // a sprint row of another group: that sprint is picked, the pick becomes its group, and its tab opens
+  calls.length = 0;
+  showSprint('news', 'tw');
+  assert.equal(ops.ckSprintPick, 'tw');
+  assert.equal(ops.checkGroup, 'news');
+  assert.deepEqual(calls, ['closeLog', 'page dashboard', 'scope group:news', 'open ck:news']);
 });

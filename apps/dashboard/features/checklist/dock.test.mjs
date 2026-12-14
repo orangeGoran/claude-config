@@ -36,12 +36,13 @@ test('initDock with no page makes nothing, and paintDock and dockOn then say no 
   assert.equal(dockOn(), false);
 });
 
-test('the dock CSS hides it with no group and on a narrow screen; Hide sprints gives the chat the whole column', () => {
+test('the dock CSS hides it with no group and on a narrow screen; Needs you now takes its height, the chat the rest', () => {
   const css = readFileSync(new URL('./dock.css', import.meta.url), 'utf8');
   assert.match(css, /#ckdock, #dsplit \{ display:none; \}/);
   assert.match(css, /body\.ckdock #ckdock \{ display:flex;/);
   assert.match(css, /@media \(max-width:600px\) \{ body\.ckdock #ckdock, body\.ckdock #dsplit \{ display:none; \} \}/);
-  assert.match(css, /#ckdock\.nosprint \.dck \{ display:none; \}/);
-  assert.match(css, /#ckdock\.nosprint \.dchat \{ flex:1 1 0; margin-top:0; \}/);
+  assert.match(css, /#ckdock \.dck \{ flex:0 1 auto; max-height:50%;/, 'the Needs you card takes the height it needs, at most half');
+  assert.match(css, /#ckdock \.dchat \{ flex:1 1 0;/, 'the chat fills the rest');
   assert.match(css, /#ckdock \.dchat \{ [^}]*width:auto !important;/, 'the width of a pane chat does not apply');
+  assert.doesNotMatch(css, /nosprint/, 'no Hide sprints: the sprints are a tab of the panes');
 });

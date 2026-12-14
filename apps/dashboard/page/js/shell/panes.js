@@ -167,6 +167,10 @@ function focusPane(i) {
   document.body.classList.toggle('review', b.el.classList.contains('review'));
   if (starting) return;
   ctx.applyView(); ctx.syncUrl(); ctx.renderList(); ctx.drawHdTabs?.(ctx.find(ctx.selected) || null, b.view);
+  // a checklist tab (shell/ck-tab.js) kept its last drawing while the pane had no focus: it paints a changed answer now.
+  // Not byUser: an answer that did not change keeps the drawing, so the press that gave the focus still clicks its button
+  const p = ctx.find(ctx.selected);
+  if (p && p.kind === 'ck') { ctx.checkGroup = p.ckGroup; ctx.renderChecklist?.(false); }
   save();
 }
 

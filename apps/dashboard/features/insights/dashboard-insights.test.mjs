@@ -430,8 +430,9 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.match(sync, /const url = '\/dashboard' \+/);
   assert.doesNotMatch(sync, /location\.pathname \+/);
   assert.match(pageBlock(readFileSync(new URL('../../page/js/ship/board.js', import.meta.url), 'utf8'), 'function openBoard(', '\n}\n'), /^function openBoard\(\) \{\n  setPage\('dashboard'\);/);
-  // the checklist is in the conductor dock, which shows on Insights too: showing it does not switch the page
-  assert.doesNotMatch(fn('showChecklist'), /setPage\(/);
+  // the dock alone (tab false) shows on Insights too and keeps the page; the checklist tab is a part of Ship, so it switches to it
+  const ckShow = fn('showChecklist');
+  assert.ok(ckShow.indexOf("setPage('dashboard')") > ckShow.indexOf('if (!tab) { renderList(); renderChecklist(true); return; }'), 'the dock path returns before the page switch');
   // a state tick draws Insights again only when the project colours change, so the week tooltip stays
   assert.match(readFileSync(new URL('../../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('insState.', ''), /if \(routerState\.pageNow === 'insights'\) \{ projLook\(''\); if \(projLookKey !== insLookDrawn \|\| insPrKey\(\) !== insPrDrawn\) renderInsights\(\); \}/);
   assert.match(render, /projLook\(''\); insLookDrawn = projLookKey; insPrDrawn = insPrKey\(\);/);

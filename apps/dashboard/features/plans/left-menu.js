@@ -27,8 +27,8 @@ export const saveFoldedParents = () => {
 // the Worktrees fold of a worktree item), and clear a search that hides it. Call renderList after it.
 export function revealInSide(key) {
   const p = ctx.find(key);
-  // a project chat has no sidebar row: it is in its tab and the 💬 list
-  if (!p || p.kind === 'chat') return;
+  // a project chat and a checklist tab have no sidebar row: they are in their tab and the 💬 list
+  if (!p || p.kind === 'chat' || p.kind === 'ck') return;
   const folds = p.kind === 'wt' ? [p.project, 'wt:' + p.project] : [p.project];
   const g = (ctx.state.find((s) => s.name === p.project) || {}).group;
   if (g) folds.push('grp:' + g);   // a hidden group shows its projects again
@@ -99,6 +99,34 @@ export function groupBarHtml(group, info, on, fold = 'open', repos = 0) {
     (you ? '<span class="grpyou">' + you + ' needs you</span>' : '') + '</button></div>';
 }
 
+/** The order of the sprint rows in a group box: as the sprint pills of the checklist tab. */
+const SPRINT_ORDER = ['active', 'paused', 'proposed'];
+/**
+ * Gives the HTML of the sprint rows of `group` in its sidebar box: one button per live sprint of `sprints` (the
+ * `chatsInfo.sprints` of /api/state), active first, then paused, then proposed. A row holds the state dot, the name, a
+ * state chip when the sprint is not active, a small progress line and the done count. The row of `cur` (the sprint that
+ * the open checklist tab shows; null: no checklist tab of the group is open) is marked; a `cur` that is no live sprint
+ * marks the first row, as the checklist tab then shows the first sprint. A click (`data-grpspr`) opens that sprint in the checklist tab. Gives '' with no
+ * live sprint. All text is escaped.
+ * Example: grpSprintsHtml('shop', [{ name: 'tw', status: 'active', ticketsDone: 1, ticketsTotal: 4 }], 'tw') gives one
+ * marked row "tw 1/4" with a green dot and a line at 25 %.
+ */
+export function grpSprintsHtml(group, sprints, cur) {
+  const list = SPRINT_ORDER.flatMap((st) => (Array.isArray(sprints) ? sprints : []).filter((s) => s && s.status === st));
+  if (!list.length) return '';
+  const mark = cur == null ? null : list.some((s) => String(s.name || '') === cur) ? cur : String(list[0].name || '');
+  return '<div class="grpspr" role="list" aria-label="' + escA('Sprints of ' + group) + '">' + list.map((s) => {
+    const name = String(s.name || ''), done = +s.ticketsDone || 0, total = +s.ticketsTotal || 0;
+    const pc = total ? ((done / total) * 100).toFixed(1) : '0';
+    const on = name === mark;
+    return '<button class="grpsrow' + (on ? ' on' : '') + '" role="listitem" data-grpspr="' + escA(name) + '" data-grpspr-of="' + escA(group) + '"' +
+      (on ? ' aria-current="true"' : '') + ' title="' + escA('Open sprint ' + name + ': ' + done + ' of ' + total + ' tickets done') + '">' +
+      '<i class="ck-sdot ' + (s.status === 'active' ? 'ok' : 'warn') + '" aria-hidden="true"></i><span class="grpsn">' + esc(name) + '</span>' +
+      (s.status !== 'active' ? '<span class="chip warn">' + esc(s.status) + '</span>' : '') +
+      '<span class="ck-bar ck-bar-mini" aria-hidden="true"><i class="ck-bar-done" style="width:' + pc + '%"></i></span>' +
+      '<span class="grpscnt">' + done + '/' + total + '</span></button>';
+  }).join('') + '</div>';
+}
 /** Tells if the sidebar offers "＋ Group these repos" for `client`: two or more of its projects in `projects` have no group. */
 export const groupOffer = (client, projects) => projects.filter((s) => s.client === client && !s.group).length >= 2;
 /**

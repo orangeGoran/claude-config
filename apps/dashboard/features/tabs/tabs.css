@@ -45,7 +45,7 @@
   .tabswi.on { box-shadow:inset 3px 0 0 var(--accent); }
   .tabswt { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .tabswi .stabn { display:none; }
-  /* a conductor tab of the conductor dock (features/checklist/dock.js): the checklist icon before the group name */
+  /* a checklist tab (shell/ck-tab.js) and a conductor tab of the conductor dock (features/checklist/dock.js): the checklist icon before the group name */
   .stabck { display:inline-flex; line-height:0; color:var(--dim); }
   .stab.on .stabck { color:var(--fg); }
   .stabck .ico { width:14px; height:14px; }

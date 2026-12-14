@@ -229,3 +229,29 @@ test('plansWaiting and drawPlansBtn: the plans of the pick in Needs you; red whe
   assert.equal(els.plansN.hidden, true, 'nothing waits: no badge');
   assert.match(els.actPlans.title, /^Plans · show or hide/);
 });
+
+test('grpSprintsHtml: the live sprints of a group as sidebar rows, active first, the open sprint marked', () => {
+  const sprints = [
+    { name: 'later', status: 'proposed', ticketsDone: 0, ticketsTotal: 2 },
+    { name: 'tw', status: 'active', ticketsDone: 1, ticketsTotal: 4 },
+    { name: 'held', status: 'paused', ticketsDone: 3, ticketsTotal: 3 },
+  ];
+  const h = menu.grpSprintsHtml('shop', sprints, 'held');
+  assert.match(h, /^<div class="grpspr" role="list" aria-label="Sprints of shop">/);
+  assert.deepEqual([...h.matchAll(/data-grpspr="([^"]+)"/g)].map((m) => m[1]), ['tw', 'held', 'later'], 'active, paused, proposed');
+  const row = (n) => h.slice(h.indexOf('data-grpspr="' + n + '"') - 40, h.indexOf('</button>', h.indexOf('data-grpspr="' + n + '"')));
+  assert.match(row('tw'), /ck-sdot ok/);
+  assert.match(row('tw'), /width:25\.0%/, '1 of 4 done');
+  assert.match(row('tw'), /<span class="grpscnt">1\/4<\/span>/);
+  assert.doesNotMatch(row('tw'), /chip/, 'an active sprint shows no state chip');
+  assert.match(row('held'), /class="grpsrow on"/, 'the open sprint is marked');
+  assert.match(row('held'), /aria-current="true"/);
+  assert.match(row('later'), /<span class="chip warn">proposed<\/span>/);
+  assert.match(h, /data-grpspr-of="shop"/, 'each row names its group');
+  // no checklist tab open (cur null): no row is marked; a pick that is no live sprint marks the first row, as the tab shows it
+  assert.doesNotMatch(menu.grpSprintsHtml('shop', sprints, null), /grpsrow on/);
+  assert.match(menu.grpSprintsHtml('shop', sprints, 'gone'), /class="grpsrow on" role="listitem" data-grpspr="tw"/);
+  assert.equal(menu.grpSprintsHtml('shop', [], 'tw'), '', 'no live sprint: no rows');
+  assert.equal(menu.grpSprintsHtml('shop', undefined, null), '');
+  assert.ok(!menu.grpSprintsHtml('<g>', [{ name: '<b>', status: 'active' }], null).includes('<b>'), 'the names are escaped');
+});

@@ -75,10 +75,12 @@ function ckAskHtml(text, since) {
  * The page is one column: "Needs you now" (the now part), then the sprint cards, the history and the goals (the sprint
  * part). The head holds the search box #ckq (ctx.ckSearch.q). With a query, only the sprint part shows: every live sprint
  * and the ended sprints, only the tickets that match, a match count under the box, or a no-match line.
+ * `part` picks what it gives: 'all' (the drawer of a phone), 'now' (only the now part, for the conductor dock) or
+ * 'sprint' (the head, the sprint pills and the sprint part, for the checklist tab of a pane).
  * It changes nothing outside itself: mdState.issues is empty while it runs (a bare #41 is not linked to the open plan's repo)
  * and has its old value again when it returns.
  */
-function checklistHtml(d, ckChat) {
+function checklistHtml(d, ckChat, part = 'all') {
   const keep = ctx.mdState.issues; ctx.mdState.issues = '';
   try {
     const hm = (at) => { const t = new Date(at); return isNaN(t) ? '--:--' : String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
@@ -213,6 +215,8 @@ function checklistHtml(d, ckChat) {
         : '<div class="dim">Nothing written yet. ✎ Edit adds the goals and the rules (holds) of this group. Agents read them too.</div>') +
       (L.truncated ? '<p class="hint">The file is larger than 256 KB: only its start is shown.</p>' : '') + '</details>';
     const vw = (v, body, off) => '<div class="ck-view" data-ckv="' + v + '"' + (off ? ' hidden' : '') + '>' + body + '</div>';
+    if (part === 'now') return '<div class="ckv">' + vw('now', vNow, false) + '</div>';
+    if (part === 'sprint') return top + vw('sprint', vSprint + h, false) + '</div>';
     return top + vw('now', vNow, !!q) + vw('sprint', vSprint + h, false) + '</div>';
   } finally { ctx.mdState.issues = keep; }
 }
@@ -250,12 +254,13 @@ function sprintPillsHtml(list, now, cur) {
   }).join('') + '</div>';
 }
 /**
- * Shows the sprint `name` in `body`: it selects its pill (ckSprintPick) and paints the checklist again, so the sprint
- * part holds only that sprint.
+ * Shows the sprint `name` in `body`: it selects its pill (ckSprintPick), marks its row in the sidebar and paints the
+ * checklist again, so the sprint part holds only that sprint.
  */
 function ckShowSprint(body, name) {
   ctx.ckSprintPick = name;
   body._ck = null;
+  ctx.renderList();   // the sprint rows of the sidebar mark the new pick
   ctx.renderChecklist(true);
 }
 /**

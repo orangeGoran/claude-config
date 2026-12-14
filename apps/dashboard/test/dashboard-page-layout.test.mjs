@@ -428,7 +428,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const ckmain = { classList: { contains: (c) => c === 'ckmain' } };
     const els = {
       detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (s) => clickables[s] || [], querySelector: (s) => clickables[s] || null },
-      logbody: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: () => [] },
+      logbody: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: () => [], querySelector: () => null },
       logpane: { classList: { contains: () => drawerOpen } }, logtitle: { get textContent() { return CK_DRAWER; } },
       ckEdit: { addEventListener() {} },
       ckTrusted: { value: '', addEventListener() {} }, ckTrustedSave: { addEventListener() {} },
@@ -475,7 +475,9 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const dock = { body: els.detail, pn: { ch: null } };
     const dockOn = () => !narrow && ckGroups(state).length > 0;
     const paintDock = () => { const g = ckGroups(state); return g.length ? ckPick(g) : null; };
+    const ckTabKey = (g) => 'ck:' + g;
     ${pick(/^const LEAD_SLUG = .*$/m)}
+    ${pick(/^function ckTargets\(pick\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
     return { renderChecklist, calls, els, synced, ckSearch, clickables, sprints, opened, peeks, document,
       get selected() { return selected; },

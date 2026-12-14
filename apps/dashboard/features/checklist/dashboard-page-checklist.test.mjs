@@ -35,8 +35,6 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     // a button with no slot has no data-slot (the sprint's Open <project> lead, and the Conductor tab)
     const button = (lead, slot) => ({ dataset: slot ? { lead, slot } : { lead }, on: null, addEventListener(type, fn) { this.on = fn; } });
     const leadBtns = [], bodyBtns = [], saved = [];
-    // Hide sprints / Show sprints at the end of the chat tab row
-    const sprintBtn = { on: null, addEventListener(type, fn) { this.on = fn; } };
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
     const fresh = { value: '200', on: null, addEventListener(type, fn) { this.on = fn; } };
@@ -49,7 +47,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
       // the conductor bar under the chat tabs: its rounds picker and its board button
       ckcond: { innerHTML: '', hidden: true, _h: null, popOpen: false, querySelector(sel) { return sel === '#ckRounds' ? rounds : sel === '#ckFresh' ? fresh : sel === '#ckBoard' ? boardBtn : sel === '#ckCondSet:popover-open' && this.popOpen ? {} : null; }, querySelectorAll: () => [] },
       // the chat tabs above the chat: their buttons are the lead buttons
-      ckchats: { innerHTML: '', hidden: true, _h: null, moved: [], insertBefore(n, ref) { this.moved.push([n, ref]); }, querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []), querySelector: (sel) => (sel === '[data-ck-sprints]' ? sprintBtn : null) },
+      ckchats: { innerHTML: '', hidden: true, _h: null, moved: [], append(n) { this.moved.push(n); }, querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []), querySelector: () => null },
       logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
       ckEdit: { addEventListener() {} },
     };
@@ -57,8 +55,9 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     // the chat of the conductor dock: paintCkChats() finds its tab row and conductor bar inside the chat (data-c)
     const ch = { $: (n) => els[n] };
     // the conductor dock of features/checklist/dock.js: its sprint fold body is els.detail here, and its chat place holds ch
-    const dock = { body: els.detail, pn: { ch }, sprintsOff: false };
-    const setDockSprints = (off) => { dock.sprintsOff = !!off; };
+    const dock = { body: els.detail, pn: { ch } };
+    // no checklist tab is open (selected is null): the dock is the only place that paints
+    const ckTabKey = (g) => 'ck:' + g;
     const dockOn = () => true;
     const selectionIn = () => false;
     const esc = (x) => String(x);
@@ -69,7 +68,8 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const paintDock = () => ckPick(ckGroups(state));
     // each paint gives new buttons, as the real page does
     // the checklist has the sprint's Open acme-api lead button (no slot); the chat tabs: Conductor, slot lead, slot lead-2
-    const checklistHtml = (d, chat) => { bodyBtns.length = 0; bodyBtns.push(button('acme-api')); return 'G' + (chat ? chat.project + '/' + chat.slug : ''); };
+    let lastPart = '';
+    const checklistHtml = (d, chat, part) => { lastPart = part; bodyBtns.length = 0; bodyBtns.push(button('acme-api')); return 'G' + (chat ? chat.project + '/' + chat.slug : ''); };
     const ckCondBarHtml = (K) => 'B';
     const ckFolds = new Map();
     const ckChatTabsHtml = (K, chat) => { leadBtns.length = 0; leadBtns.push(button(''), button('acme-api', 'lead'), button('acme-api', 'lead-2'));
@@ -103,8 +103,9 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: () => res({ ok: true, status: 200,
       text: async () => JSON.stringify({ group: 'acme', conductor: { board: 'example/1', leads: leadsNow } }) }) }));
     ${pick(/^const LEAD_SLUG = .*$/m)}
+    ${pick(/^function ckTargets\(pick\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, synced, posts, sprintBtn, dock, leadBtns, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
+    return { part: () => lastPart, renderChecklist, calls, synced, posts, dock, leadBtns, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -112,25 +113,17 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   const p = t.renderChecklist(true);
   await answerLast(); await p;
   assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' });
-  assert.ok(t.els.ckchats.innerHTML.startsWith('T:2:<button type="button" class="mini ck-sprtog" data-ck-sprints="1" aria-pressed="true"'), 'the chat tabs show above the conductor chat');
-  assert.ok(t.els.ckchats.innerHTML.endsWith('>Hide sprints</button>'), 'Hide sprints ends the tab row');
-  // the conductor bar moves into the tab row, before Hide sprints, so the tabs, the switch and ⚙ take one line
-  assert.deepEqual(t.els.ckchats.moved.at(-1), [t.els.ckcond, t.sprintBtn], 'the bar sits before Hide sprints');
-  // Hide sprints hides the checklist of the dock and the button says Show sprints; a second click shows it again
-  t.sprintBtn.on();
-  await answerLast();
-  assert.equal(t.dock.sprintsOff, true);
-  assert.ok(t.els.ckchats.innerHTML.endsWith('>Show sprints</button>'));
-  t.sprintBtn.on();
-  await answerLast();
-  assert.equal(t.dock.sprintsOff, false);
+  assert.equal(t.els.ckchats.innerHTML, 'T:2:', 'the chat tabs show above the conductor chat, with no Hide sprints: the sprints are in their own tab');
+  // the conductor bar moves to the end of the tab row, so the tabs, the switch and ⚙ take one line
+  assert.equal(t.els.ckchats.moved.at(-1), t.els.ckcond, 'the bar ends the tab row');
   assert.equal(t.els.ckchats.hidden, false);
+  assert.equal(t.part(), 'now', 'the dock paints only the now part of the checklist');
   // the acme-api lead tab: the lead chat shows beside the checklist, its tab is the current one, and the paint knows it
   t.leadBtns[1].on();
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead', lead: 'acme-api', slug: 'lead' });
   assert.equal(t.els.detail.innerHTML, '<div class="ckmain">Gacme-api/lead</div>');
-  assert.ok(t.els.ckchats.innerHTML.startsWith('T:2:acme-api/lead<button'));
+  assert.equal(t.els.ckchats.innerHTML, 'T:2:acme-api/lead');
   // the lead-2 tab: that slot's chat (plan 3f D6), and the paint key changes with the slot
   t.leadBtns[2].on();
   await answerLast();
@@ -237,7 +230,7 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
     TEXT_SRC.BT, TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m),
     pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
-    ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat, part = 'all'\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   const t = new Function('projPill', 'inline', 'md', 'mdState', body + '\nreturn { checklistHtml, ckCondBarHtml };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.md, mdM.mdState);
@@ -325,7 +318,7 @@ test('the page: ckCondBarHtml shows the conductor bar with its state, its switch
     TEXT_SRC.BT, TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m),
     'const md = (s) => inline(s);', pick(/^const CK_CHIP = .*$/m), pick(/^function ledgerBody\(text\) \{[\s\S]*?\n\}$/m),
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
-    ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat, part = 'all'\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   const t = new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, ckCondBarHtml };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
@@ -370,7 +363,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
     'const ckJumpOff = new Set();',
     pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick),
-    pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
+    pick(/^const LEAD_SLUG = .*$/m), pick(/^function checklistHtml\(d, ckChat, part = 'all'\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
   const t = new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, seen: () => seenIssues, cur: () => mdState.issues };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);

@@ -53,6 +53,13 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   assert.ok(you1(long).includes('It is a long sprint: the conductor then makes the branch sprint/lang-demo in each repo of the group'));
   assert.ok(!you1(err).includes('ck-confirm'), 'a sprint with errors gets no Confirm info');
   assert.match(pageCss(), /\.ck-sprint-ask \.ck-confirm \{ grid-column:1 \/ -1; margin:2px 0 0; \}/);
+  // the parts: 'now' (the conductor dock) holds only Needs you now; 'sprint' (the checklist tab) holds the head, the pills and the sprints
+  const now = t.checklistHtml(base({ sprints: [future({ status: 'proposed' })] }), null, 'now');
+  assert.ok(now.includes('Needs you now') && now.includes('data-ckv="now"'));
+  assert.ok(!now.includes('id="ckq"') && !now.includes('ck-sppills') && !now.includes('data-ckv="sprint"') && !now.includes('id="ckEdit"'), 'no search, pills, sprints or goals in the dock');
+  const spr = t.checklistHtml(base({ sprints: [future({ status: 'proposed' })] }), null, 'sprint');
+  assert.ok(spr.includes('id="ckq"') && spr.includes('ck-sppills') && spr.includes('data-ckv="sprint"') && spr.includes('id="ckEdit"'));
+  assert.ok(!spr.includes('id="ckYou"') && !spr.includes('data-ckv="now"'), 'no Needs you now in the tab: it is in the dock');
   // the Confirm row has two columns (text, buttons); at 600 px or less the buttons go under the text, so none is cut off at 390 px
   const css = pageCss();
   assert.match(css, /\.ck-sprint-ask \{ grid-template-columns:minmax\(0, 1fr\) auto; \}/);

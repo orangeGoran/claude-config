@@ -7,6 +7,27 @@ export function initPlanDetail(operations) { ctx = operations; }
 /** Draws the open item (`ctx.selected`) into the view `v` (shell/view.js): the plan, its PR tabs, a worktree, an upgrade
  *  or a project chat head. A view that has no focus (the other pane, shell/panes.js) draws its own key `v.key`.
  *  `loadPlan` loads the plan text and the PR again. */
+/** Draws the checklist tab `p` (shell/ck-tab.js) into the view `v`: the sprints of its group (the head with the search
+ *  box, the sprint pills, the sprint cards, the history and the goals). "Needs you now" and the conductor chat are in the
+ *  conductor dock (features/checklist/dock.js), so the tab has no chat of its own. The focused view paints through
+ *  renderChecklist() (`byUser`: the owner opened it, so it paints a new answer) and makes the tab's group the dock's group.
+ *  A view without the focus keeps its last drawing; it paints again when its pane gets the focus (shell/panes.js focusPane()). */
+function drawChecklistTab(p, v, focused, byUser) {
+  v.prDraw = null;
+  setReview(v, false);
+  ctx.markDetailProject(null, v);
+  const d = v.root;
+  if (!(d.firstElementChild && d.firstElementChild.classList.contains('ckmain'))) {
+    d.innerHTML = '<div class="ckmain"><span class="dim">loading…</span></div>';
+    d._ck = null;
+  }
+  if (!focused) return ctx.panes?.syncChat(v, null);
+  ctx.syncChat(null);
+  ctx.checkGroup = p.ckGroup;   // renderChecklist() paints the group of ckPick(): the group of this tab
+  ctx.drawHdTabs(null, v);
+  ctx.renderChecklist(byUser);
+}
+
 export async function renderDetail(loadPlan, v = ctx.view) {
   const { applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText } = ctx;
   // the focused view draws the open item (ctx.selected) and does the page-wide work; a pane without the focus
@@ -29,7 +50,9 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   } else {
     // a plan of another project (an alert, a link, the palette, Back) switches the pick to its project; a redraw of the
     // same plan never does. Before syncUrl(), so the URL holds the new pick
-    const sw = !p ? null : scopeOpenSwitch(ctx.projScope, ctx.scopeKey, p.key, p.project, ctx.state);
+    // a checklist tab picks its group, as showChecklist() does (all projects and a project of the group keep the pick)
+    const sw = !p ? null : p.kind === 'ck' ? (ctx.projScope && ctx.projScope !== 'group:' + p.ckGroup && (ctx.state.find((s) => s.name === ctx.projScope) || {}).group !== p.ckGroup ? 'group:' + p.ckGroup : null)
+      : scopeOpenSwitch(ctx.projScope, ctx.scopeKey, p.key, p.project, ctx.state);
     ctx.scopeKey = p ? p.key : null;
     if (sw !== null) scopeSet(sw);
     syncUrl();
@@ -47,6 +70,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     drawSessionTabs();
     paintMergedCard(p);
   }
+  if (p.kind === 'ck') return drawChecklistTab(p, v, focused, !!loadPlan);
   markDetailProject(p.project, v);
   mdState.issues = planIssues(p.project, p.issuesUrl);
   let tab = prTab[p.key] || 'plan';

@@ -279,8 +279,8 @@ export function openChatRow(item) {
   if (!ctx || !item) return;
   const { kind, key, group, project, lead } = item;
   if (kind === 'chat') return ctx.openSession(key);
-  if (kind === 'conductor') { ctx.ckChat = null; return ctx.showChecklist(group); }
-  if (kind === 'lead') { ctx.ckChat = { project, slug: lead }; ctx.ckChatGroup = group; return ctx.showChecklist(group); }
+  if (kind === 'conductor') { ctx.ckChat = null; return ctx.showChecklist(group, false); }
+  if (kind === 'lead') { ctx.ckChat = { project, slug: lead }; ctx.ckChatGroup = group; return ctx.showChecklist(group, false); }
 }
 
 /** How long the fold of an archived row takes (ms). */

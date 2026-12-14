@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The sprints of a group moved out of the conductor dock. In the sidebar, each live sprint is a row under its group bar (state dot, name, progress line, tickets done). A click opens that sprint as a checklist tab in the panes, as a plan opens; the group bar opens the same tab. The conductor dock on the right keeps only "Needs you now" and the conductor chat, and "Hide sprints" is gone.
+internal: |
+  page/js/shell/ck-tab.js comes back (ck:<group> tab item) with its uses in main.js find/kindName, session-tabs.js, plan-detail.js drawChecklistTab() (no pane chat: the conductor chat stays in the dock), panes.js focusPane() and left-menu.js revealInSide(). checklistHtml(d, ckChat, part) gives 'now' (dock), 'sprint' (tab) or 'all' (phone drawer). renderChecklist() fetches once and paints each place of ckTargets(). showChecklist(group, tab = true) opens the tab; the scope pick, the Chats rows and the planning row pass tab false (dock only). New showSprint(group, name) and left-menu.js grpSprintsHtml() (data from chatsInfo.sprints of /api/state). Removed: setDockSprints(), dash-dock-sprints-off and #ckdock.nosprint; the dock card takes its height (max 50 %) and the chat the rest.

@@ -83,7 +83,7 @@ export function setProjScope(v) {
   ctx.applyView();
   scopeSet(v);
   // a group pick also makes its group the group of the conductor dock (features/checklist/dock.js)
-  if (v.startsWith('group:')) ctx.showChecklist(v.slice(6));
+  if (v.startsWith('group:')) ctx.showChecklist(v.slice(6), false);
   if (ctx.selected) ctx.renderDetail(ctx.selected !== was); else ctx.renderEmptyDetail();
 }
 /** Draws the picker label, its ✕, the search placeholder and the ⚡ button for the pick. */

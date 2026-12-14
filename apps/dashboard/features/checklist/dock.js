@@ -1,19 +1,19 @@
 // dock.js — the conductor dock: a fixed column at the right edge of the page that always shows the conductors of the groups.
-// It looks like a pane: a tab row (one tab per group, in the style of the plan tabs), the checklist of the picked group on
-// top and its conductor chat under it, as a checklist tab in a narrow pane showed them. "Hide sprints" in the chat tab row
-// hides the checklist, so the chat fills the column. No plan or project chat opens here: they open in the panes on the left.
+// It looks like a pane: a tab row (one tab per group, in the style of the plan tabs), "Needs you now" of the picked group on
+// top and its conductor chat under it. The sprints of the group open as a checklist tab in the panes on the left
+// (page/js/shell/ck-tab.js), as plans and project chats do.
 // The dock shows only when a group exists and the screen is wider than 600 px; a phone keeps the checklist drawer.
 import { icon } from '../../page/js/icons.js';
 import { setDividerValue, widthShare } from '../../page/js/shell/divider-value.js';
 
-const DOCK_W_KEY = 'dash-dock-w', DOCK_OFF_KEY = 'dash-dock-sprints-off';
+const DOCK_W_KEY = 'dash-dock-w';
 /** The smallest width of the dock in px; the largest is DOCK_MAX of the window width. */
 export const DOCK_MIN = 320, DOCK_MAX = 0.6;
 const NARROW = '(max-width: 600px)';
 
 let ctx;
 /** The parts of the dock (initDock() makes them): `pn` is the chat place that syncChat(p, pn) of the chat feature fills. */
-export const dock = { el: null, split: null, tabs: null, ck: null, body: null, pn: null, sprintsOff: false };
+export const dock = { el: null, split: null, tabs: null, ck: null, body: null, pn: null };
 
 /** Gives the state word of a conductor `c` (the `conductor` of a chatsInfo of /api/state): asks, working, idle or off. */
 export const dockState = (c) => (!c ? 'off' : c.asks ? 'asks' : c.busy ? 'working' : c.on || c.live ? 'idle' : 'off');
@@ -68,12 +68,10 @@ export function initDock(operations) {
   // a div, not a section: the page CSS gives every section the padding of the page card
   const el = document.createElement('div');
   el.id = 'ckdock'; el.setAttribute('aria-label', 'Conductors');
-  try { dock.sprintsOff = localStorage.getItem(DOCK_OFF_KEY) === '1'; } catch {}
-  // the parts of a pane (page/js/shell/panes.js): the tab row, then the checklist card and the chat card under it
+  // the parts of a pane (page/js/shell/panes.js): the tab row, then the "Needs you now" card and the chat card under it
   el.innerHTML = '<div class="ptabs"><nav class="stabs" aria-label="Conductors"></nav></div>' +
     '<div class="dmain"><section class="dck"><div class="dbody"></div></section><div class="dsep" hidden></div>' +
     '<div class="dchat" role="region" hidden aria-label="Conductor chat"></div></div>';
-  el.classList.toggle('nosprint', dock.sprintsOff);
   wrap.append(split, el);
   Object.assign(dock, { el, split, tabs: el.querySelector('.stabs'), ck: el.querySelector('.dck'), body: el.querySelector('.dbody') });
   dock.pn = { chat: el.querySelector('.dchat'), csplit: el.querySelector('.dsep'), ch: null };
@@ -104,13 +102,6 @@ export function initDock(operations) {
     if (b) ctx.pickGroup(b.dataset.dockGroup);
   });
   ctx.watchChat?.(el);
-}
-
-/** Shows (`off` false) or hides the checklist of the dock, and saves the pick in this browser. */
-export function setDockSprints(off) {
-  dock.sprintsOff = !!off;
-  dock.el?.classList.toggle('nosprint', dock.sprintsOff);
-  try { localStorage.setItem(DOCK_OFF_KEY, dock.sprintsOff ? '1' : '0'); } catch {}
 }
 
 /**
