@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The conductor settings (Auto mode for lead chats, validation rounds, fresh session limit, board, PO logins) moved out of the conductor bar into a ⚙ button at the end of its top line. A click opens them in a small popover under the button; a click outside or Esc closes it. The bar now shows only the live state, so the conductor chat gets more room. The "Started by the conductor" fold shows only when the conductor started plans.
+internal: |
+  features/checklist/view.js ckCondBarHtml(): the top row gets button.ck-cond-gear (popovertarget="ckCondSet"); the settings go into div#ckCondSet.hdmenu.ck-cond-set[popover]; the ck-cond-more fold holds only the go list and is drawn only when K.go has items. features/checklist/panel.js: paintCkChats() skips the bar repaint while #ckCondSet is open; bindCkCond() places the popover under the button on beforetoggle and repaints the bar on close. CSS in cards.css. Test: dashboard-page-checklist.test.mjs.

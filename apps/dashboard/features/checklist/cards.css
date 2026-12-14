@@ -95,6 +95,10 @@
   .ck-cond-n { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
   .ck-cond-more > summary { cursor:pointer; color:var(--dim); margin-top:2px; }
   .ck-cond-more .ck-go { margin:4px 0; }
+  .ck-cond-gear { padding:2px 6px; }
+  /* the conductor settings: a popover under the ⚙ button (panel.js places it), so the bar holds only the live state */
+  .ck-cond-set { min-width:260px; padding:10px 12px; font-size:calc(12.5px * var(--fs)); }
+  .ck-cond-set .ck-rounds:first-of-type { margin-top:8px; }
   .ck-rounds { display:flex; align-items:center; gap:8px; margin:6px 0 0; }
   /* the token limit field: styled as the launch queue number field, as wide as its number */
   .ck-rounds input[type=number] { width:5.5em; background:var(--input); border:1px solid var(--line); border-radius:6px; padding:3px 6px; color:var(--fg); font:inherit; }

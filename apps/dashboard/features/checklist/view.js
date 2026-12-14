@@ -261,9 +261,10 @@ function ckShowSprint(body, name) {
 /**
  * Gives the HTML of the conductor bar above the conductor chat for the conductor `K` of GET /api/ledger
  * (docs/plans-dashboard.md, "The conductor"): its state, the events that wait, its context, its on/off switch, the
- * "paused" line, and a fold (ckFolds key `cond`) with the plans it started (each with its decisions) and the Settings
- * (the validation rounds, the range from the server, K.rounds; the board with Set board / Change; the extra trusted PO logins
- * K.trusted with Add / Change). Gives '' with no conductor. All text is escaped.
+ * "paused" line, a fold (ckFolds key `cond`) with the plans it started (each with its decisions), and a ⚙ button that
+ * opens the Settings popover #ckCondSet (Auto mode for lead chats; the validation rounds, the range from the server,
+ * K.rounds; the fresh-session limit; the board with Set board / Change; the extra trusted PO logins K.trusted with
+ * Add / Change). The settings are set once, so they take no room in the bar. Gives '' with no conductor. All text is escaped.
  */
 function ckCondBarHtml(K) {
   if (!K) return '';
@@ -278,17 +279,20 @@ function ckCondBarHtml(K) {
     '<label class="ck-switch" title="On: the conductor gets the events of this group and starts by itself">' +
     '<input type="checkbox" id="ckCond"' + (K.on ? ' checked' : '') + ' aria-label="Conductor on: it gets the events of this group and starts by itself">' +
     '<i aria-hidden="true"></i>' + (K.on ? 'on' : 'off') + '</label>' +
-    '<span class="ck-cond-n">' + ctx.esc(String(K.queued || 0)) + ' events wait' + contextHtml + '</span></div>' +
+    '<span class="ck-cond-n">' + ctx.esc(String(K.queued || 0)) + ' events wait' + contextHtml + '</span>' +
+    '<button type="button" class="mini ck-cond-gear" popovertarget="ckCondSet" aria-haspopup="true" title="Conductor settings" aria-label="Conductor settings">' +
+    icon('settings', 'solo') + '</button></div>' +
     (K.paused ? '<div class="bad">paused — send the conductor a message to go on</div>' : '') +
-    '<details class="ck-cond-more" data-ckfold="cond"' + ckOpenAttr('cond', false) + '><summary>' + (go.length ? 'Started by the conductor (' + go.length + ') · ' : '') + 'Settings</summary>' +
-    (go.length ? '<div class="ck-list ck-go">' + go.map((g) => {
+    (go.length ? '<details class="ck-cond-more" data-ckfold="cond"' + ckOpenAttr('cond', false) + '><summary>Started by the conductor (' + go.length + ')</summary>' +
+      '<div class="ck-list ck-go">' + go.map((g) => {
       const ds = g.decisions || [];
       return '<div class="ck-gorow"><div class="ck-yrow">' + ctx.projPill(g.project) + '<span class="ck-yt" title="' + ctx.escA(g.slug) + '">' + ctx.esc(g.slug) + '</span>' +
         (g.held ? '<span class="chip warn">held: ' + ctx.esc(g.held) + '</span>' : '<span class="dim">starts at the next check</span>') + '</div>' +
         // a decision is a Markdown bullet of the plan: inline() escapes it and shows its code and bold
         (ds.length ? '<details><summary>' + ds.length + ' decision' + (ds.length > 1 ? 's' : '') + ' taken for you</summary><ul>' + ds.map((x) => '<li>' + ctx.inline(x) + '</li>').join('') + '</ul></details>'
           : '<div class="ck-go-none">no decisions taken for you</div>') + '</div>';
-    }).join('') + '</div>' : '') +
+    }).join('') + '</div></details>' : '') +
+    '<div class="hdmenu ck-cond-set" id="ckCondSet" popover aria-label="Conductor settings"><b>Conductor settings</b>' +
     '<label class="ck-rounds" title="On: the lead chats run in the permission mode Auto, so most commands run without a card">' +
     '<input type="checkbox" id="ckLeadAuto"' + (K.leadAuto ? ' checked' : '') + '> Auto mode for lead chats</label>' +
         '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
@@ -305,7 +309,7 @@ function ckCondBarHtml(K) {
     // as po-answer events also when GitHub does not show them as members of the repo
     '<div class="ck-rounds" title="Answers of these GitHub logins count as PO answers, also when GitHub does not show them as members of the repo">' +
     ((K.trusted || []).length ? 'PO logins: ' + ctx.esc(K.trusted.join(', ')) : '<span class="dim">No extra PO logins</span>') +
-    ' <button class="mini" id="ckTrusted" data-trusted="' + ctx.escA((K.trusted || []).join(', ')) + '">' + ((K.trusted || []).length ? 'Change' : 'Add') + '</button></div></details>';
+    ' <button class="mini" id="ckTrusted" data-trusted="' + ctx.escA((K.trusted || []).join(', ')) + '">' + ((K.trusted || []).length ? 'Change' : 'Add') + '</button></div></div>';
 }
 
 export { ckFolds, ckOpenAttr, ckLeadState, ckLeadSlot, ckChatTabsHtml, CK_ASK_SHORT, ckAskLines, ckAskHtml, checklistHtml, sprintPillsHtml, ckShowSprint, ckCondBarHtml };

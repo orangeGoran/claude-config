@@ -35,6 +35,8 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     // a button with no slot has no data-slot (the sprint's Open <project> lead, and the Conductor tab)
     const button = (lead, slot) => ({ dataset: slot ? { lead, slot } : { lead }, on: null, addEventListener(type, fn) { this.on = fn; } });
     const leadBtns = [], bodyBtns = [], saved = [];
+    // Hide sprints / Show sprints at the end of the chat tab row
+    const sprintBtn = { on: null, addEventListener(type, fn) { this.on = fn; } };
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
     const fresh = { value: '200', on: null, addEventListener(type, fn) { this.on = fn; } };
@@ -47,7 +49,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
       // the conductor bar under the chat tabs: its rounds picker and its board button
       ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : sel === '#ckFresh' ? fresh : sel === '#ckBoard' ? boardBtn : null), querySelectorAll: () => [] },
       // the chat tabs above the chat: their buttons are the lead buttons
-      ckchats: { innerHTML: '', hidden: true, _h: null, querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []) },
+      ckchats: { innerHTML: '', hidden: true, _h: null, querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []), querySelector: (sel) => (sel === '[data-ck-sprints]' ? sprintBtn : null) },
       logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
       ckEdit: { addEventListener() {} },
     };
@@ -55,7 +57,8 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     // the chat of the conductor dock: paintCkChats() finds its tab row and conductor bar inside the chat (data-c)
     const ch = { $: (n) => els[n] };
     // the conductor dock of features/checklist/dock.js: its sprint fold body is els.detail here, and its chat place holds ch
-    const dock = { body: els.detail, pn: { ch } };
+    const dock = { body: els.detail, pn: { ch }, sprintsOff: false };
+    const setDockSprints = (off) => { dock.sprintsOff = !!off; };
     const dockOn = () => true;
     const selectionIn = () => false;
     const esc = (x) => String(x);
@@ -101,7 +104,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
       text: async () => JSON.stringify({ group: 'acme', conductor: { board: 'example/1', leads: leadsNow } }) }) }));
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { renderChecklist, calls, synced, posts, leadBtns, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
+    return { renderChecklist, calls, synced, posts, sprintBtn, dock, leadBtns, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -109,14 +112,23 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   const p = t.renderChecklist(true);
   await answerLast(); await p;
   assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' });
-  assert.equal(t.els.ckchats.innerHTML, 'T:2:', 'the chat tabs show above the conductor chat');
+  assert.ok(t.els.ckchats.innerHTML.startsWith('T:2:<button type="button" class="mini ck-sprtog" data-ck-sprints="1" aria-pressed="true"'), 'the chat tabs show above the conductor chat');
+  assert.ok(t.els.ckchats.innerHTML.endsWith('>Hide sprints</button>'), 'Hide sprints ends the tab row');
+  // Hide sprints hides the checklist of the dock and the button says Show sprints; a second click shows it again
+  t.sprintBtn.on();
+  await answerLast();
+  assert.equal(t.dock.sprintsOff, true);
+  assert.ok(t.els.ckchats.innerHTML.endsWith('>Show sprints</button>'));
+  t.sprintBtn.on();
+  await answerLast();
+  assert.equal(t.dock.sprintsOff, false);
   assert.equal(t.els.ckchats.hidden, false);
   // the acme-api lead tab: the lead chat shows beside the checklist, its tab is the current one, and the paint knows it
   t.leadBtns[1].on();
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead', lead: 'acme-api', slug: 'lead' });
   assert.equal(t.els.detail.innerHTML, '<div class="ckmain">Gacme-api/lead</div>');
-  assert.equal(t.els.ckchats.innerHTML, 'T:2:acme-api/lead');
+  assert.ok(t.els.ckchats.innerHTML.startsWith('T:2:acme-api/lead<button'));
   // the lead-2 tab: that slot's chat (plan 3f D6), and the paint key changes with the slot
   t.leadBtns[2].on();
   await answerLast();
@@ -281,13 +293,13 @@ test('the page: checklistHtml shows the owner ask, the lead chats, the rounds pi
 
   const g = t.ckCondBarHtml({ ...on, go: [{ project: 'acme-api', slug: '20261201-090000-language-support', at: 'x', decisions: ['D1 <i>one</i>', 'D2 two', '**D3** uses `x.md`'], held: null }] });
   assert.ok(g.includes('<strong>D3</strong> uses <code>x.md</code>') || g.includes('<b>D3</b> uses <code>x.md</code>'), 'a decision shows its Markdown: ' + g.slice(g.indexOf('D3') - 20, g.indexOf('D3') + 60));
-  assert.ok(g.includes('<summary>Started by the conductor (1) · Settings</summary>') && g.includes('<span class="ppill">acme-api</span><span class="ck-yt" title="20261201-090000-language-support">20261201-090000-language-support</span>'));
+  assert.ok(g.includes('<details class="ck-cond-more" data-ckfold="cond"><summary>Started by the conductor (1)</summary>') && g.includes('<span class="ppill">acme-api</span><span class="ck-yt" title="20261201-090000-language-support">20261201-090000-language-support</span>'));
   assert.ok(g.includes('<details><summary>3 decisions taken for you</summary>'));
   assert.ok(g.includes('starts at the next check'));
   assert.ok(g.includes('D1 &lt;i&gt;one&lt;/i&gt;') && g.includes('D2 two'));
   const held = t.ckCondBarHtml({ ...on, go: [{ project: 'acme-api', slug: 's', at: 'x', decisions: [], held: 'parked' }] });
   assert.ok(held.includes('held: parked') && !held.includes('starts at the next check'));
-  assert.ok(!t.ckCondBarHtml(on).includes('ck-go') && t.ckCondBarHtml(on).includes('<summary>Settings</summary>'), 'no go plans, no go list');
+  assert.ok(!t.ckCondBarHtml(on).includes('ck-go') && !t.ckCondBarHtml(on).includes('<details'), 'no go plans, no go list and no fold');
 });
 
 test('the page: every chat request names its chat through chatWho, chatQs or chatMetaKey', () => {
@@ -320,9 +332,14 @@ test('the page: ckCondBarHtml shows the conductor bar with its state, its switch
   assert.match(h, /<input type="checkbox" id="ckCond" checked aria-label="Conductor on: it gets the events of this group and starts by itself"><i aria-hidden="true"><\/i>on<\/label>/);
   assert.ok(h.includes('2 events wait'));
   assert.ok(h.includes('title="41000/200000 tokens: the conductor starts a fresh chat at the limit">context 21%</span>'), 'the context in percent, the numbers in the tooltip');
-  assert.ok(h.includes('<details class="ck-cond-more" data-ckfold="cond"><summary>Settings</summary><label class="ck-rounds" title="On: the lead chats run in the permission mode Auto'), 'the Auto mode switch folds away');
+  // the settings are set once: a ⚙ button in the top row opens them in a popover, so they take no room in the bar
+  assert.ok(h.includes('<button type="button" class="mini ck-cond-gear" popovertarget="ckCondSet" aria-haspopup="true" title="Conductor settings" aria-label="Conductor settings">'), 'the ⚙ button');
+  assert.ok(h.slice(0, h.indexOf('</div>')).includes('ck-cond-gear'), 'the ⚙ button is in the top row');
+  assert.ok(h.includes('<div class="hdmenu ck-cond-set" id="ckCondSet" popover aria-label="Conductor settings"><b>Conductor settings</b><label class="ck-rounds" title="On: the lead chats run in the permission mode Auto'), 'the Auto mode switch is in the popover');
     assert.ok(h.includes('<input type="checkbox" id="ckLeadAuto"> Auto mode for lead chats</label>'), 'the lead Auto switch is in the fold, off by default');
-  assert.ok(h.indexOf('id="ckRounds"') > h.indexOf('<summary>Settings</summary>') && h.indexOf('id="ckRounds"') < h.lastIndexOf('</details>'), 'the rounds picker folds away');
+  const pop = h.slice(h.indexOf('id="ckCondSet"'));
+  for (const id of ['ckLeadAuto', 'ckRounds', 'ckBoard', 'ckTrusted']) assert.ok(pop.includes('id="' + id + '"') && h.indexOf('id="' + id + '"') > h.indexOf('id="ckCondSet"'), id + ' is in the popover');
+  assert.ok(h.endsWith('</div></div>'), 'the popover closes the bar');
   assert.ok(!h.includes('paused —') && !h.includes('asks you'));
   assert.ok(t.ckCondBarHtml({ ...on, paused: true }).includes('paused — send the conductor a message to go on'));
   assert.ok(t.ckCondBarHtml({ ...on, asks: true }).includes('<span class="chip bad">asks you</span>'));

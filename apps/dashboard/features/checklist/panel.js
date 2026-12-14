@@ -1,14 +1,13 @@
 import { openPeek, peekSyncSteps, bindCkSearch, ckSearch } from './peek.js';
-import { dock, dockOn, initDock, paintDock, openDockFold } from './dock.js';
+import { dock, dockOn, initDock, paintDock, setDockSprints } from './dock.js';
 import { setIconText } from '../../page/js/icons.js';
 
 let ctx;
 export function initChecklistPanel(operations) { ctx = operations;
   ctx.byId('grpdlg').addEventListener('click', (e) => { if (e.target.id === 'grpdlg') e.currentTarget.close(); });
-  // the conductor dock at the right edge (dock.js): a tab picks its group, a fold toggle paints the count again
+  // the conductor dock at the right edge (dock.js): a tab picks its group
   initDock({ get state() { return ctx.state; }, ckGroups: ctx.ckGroups, ckPick: ctx.ckPick, esc: ctx.esc, escA: ctx.escA, watchChat: ctx.watchChat,
-    pickGroup: (g) => { ctx.ckChat = null; pickGroup(g); dock.body._ck = null; renderChecklist(true); },
-    toggled: () => { dock.body._ck = null; renderChecklist(true); } });
+    pickGroup: (g) => { ctx.ckChat = null; pickGroup(g); dock.body._ck = null; renderChecklist(true); } });
  }
 /** Makes `g` the group of the checklist and saves it in this browser. */
 function pickGroup(g) { ctx.checkGroup = g; try { localStorage.setItem('dash-check-group', g); } catch {} }
@@ -43,7 +42,8 @@ function showChecklist(group) {
     ctx.syncUrl();
     return;
   }
-  openDockFold();
+  // the owner asks for the checklist: a hidden one shows again
+  setDockSprints(false);
   if (dock.body) dock.body._ck = null;
   ctx.renderList();   // the group bar of the dock's group is marked
   renderChecklist(true);
@@ -134,7 +134,6 @@ async function renderChecklist(byUser) {
   if (!byUser && focused && focused.matches && focused.matches('select[data-sprint-engine]') && body.contains(focused) && document.hasFocus()) return;
   body._ck = key;
   paint(ctx.checklistHtml(d, ctx.ckChat));
-  if (!drawer) { const n = body.querySelector('#ckYou .ck-cnt'); paintDock(n ? +n.textContent || 0 : 0); }
   body.querySelectorAll('[data-lead]').forEach((btn) => btn.addEventListener('click', () => {
     // a button with no data-slot (the sprint's Open <project> lead) opens slot 1; data-lead="" is the Conductor button
     ctx.ckChat = btn.dataset.lead ? { project: btn.dataset.lead, slug: btn.dataset.slot || ctx.LEAD_SLUG } : null;
@@ -205,7 +204,11 @@ async function renderChecklist(byUser) {
  */
 function paintCkChats(K, pick, body) {
   const el = dock.pn?.ch?.$('ckchats');
-  const h = el ? ctx.ckChatTabsHtml(K, ctx.ckChat) : '';
+  const tabs = el ? ctx.ckChatTabsHtml(K, ctx.ckChat) : '';
+  // at the end of the row: hide or show the checklist above the chat (dock.js), so the chat fills the dock
+  const h = tabs ? tabs + '<button type="button" class="mini ck-sprtog" data-ck-sprints="1" aria-pressed="' + !dock.sprintsOff + '" title="' +
+    (dock.sprintsOff ? 'Show the sprint view above the chat' : 'Hide the sprint view: the chat fills the column. The conductor keeps working.') + '">' +
+    (dock.sprintsOff ? 'Show sprints' : 'Hide sprints') + '</button>' : '';
   if (el && el._h !== h) {
     el._h = h;
     el.innerHTML = h;
@@ -216,6 +219,11 @@ function paintCkChats(K, pick, body) {
       body._ck = null;
       renderChecklist(true);
     }));
+    el.querySelector('[data-ck-sprints]')?.addEventListener('click', () => {
+      setDockSprints(!dock.sprintsOff);
+      body._ck = null;
+      renderChecklist(true);
+    });
     // ✕ of the open idle or closed lead: show the conductor; the lead's tab goes until the lead works or asks again
     el.querySelectorAll('[data-closelead]').forEach((b) => b.addEventListener('click', () => {
       ctx.ckChat = null;
@@ -227,6 +235,8 @@ function paintCkChats(K, pick, body) {
   const bar = dock.pn?.ch?.$('ckcond');
   const b = bar ? ctx.ckCondBarHtml(K) : '';
   if (!bar || bar._h === b) return;
+  // an open settings popover keeps its bar: a new paint would close it; its close paints the bar again (bindCkCond)
+  if (bar.querySelector('#ckCondSet:popover-open')) return;
   bar._h = b;
   bar.innerHTML = b;
   bar.hidden = !b;
@@ -280,6 +290,17 @@ function bindCkCond(bar, pick, body) {
     return '';
   }));
   bar.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ctx.ckFolds.set(el.dataset.ckfold, el.open)));
+  // the settings popover opens under its ⚙ button, right-aligned to it; when it closes, the bar paints the news it held back
+  const set = bar.querySelector('#ckCondSet'), gear = bar.querySelector('.ck-cond-gear');
+  if (set && gear) {
+    set.addEventListener('beforetoggle', (e) => {
+      if (e.newState !== 'open') return;
+      const r = gear.getBoundingClientRect();
+      set.style.top = Math.round(r.bottom + 4) + 'px';
+      set.style.right = Math.max(8, Math.round(window.innerWidth - r.right)) + 'px';
+    });
+    set.addEventListener('toggle', (e) => { if (e.newState === 'closed') { bar._h = null; renderChecklist(true); } });
+  }
 }
 /**
  * Opens the board form of `group` (#boarddlg, built like #grpdlg): one field with the board `current` as owner/number.
