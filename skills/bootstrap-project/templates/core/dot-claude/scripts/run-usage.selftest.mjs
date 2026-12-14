@@ -639,6 +639,25 @@ test('--top: a compaction ends the carry; the /compact prompt inside the segment
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('--top: an automatic compaction (compact_boundary) inside the session ends the carry', () => {
+  const dir = tmp();
+  const r = analyze([
+    init(S1, 0),
+    asst({ id: 'msg-1', min: 0, inp: 10, tools: [read('src/c.mjs', 'toolu-acme-c1')] }),
+    toolResult([['toolu-acme-c1', 400]], 1),
+    asst({ id: 'msg-2', min: 2, inp: 20 }),
+    asst({ id: 'msg-3', min: 3, inp: 20 }),
+    JSON.stringify({ type: 'system', subtype: 'compact_boundary', session_id: S1, timestamp: T(4), compact_metadata: { trigger: 'auto' } }),
+    asst({ id: 'msg-4', min: 5, inp: 5 }),
+    asst({ id: 'msg-5', min: 6, inp: 5 }),
+    asst({ id: 'msg-6', min: 7, inp: 5 }),
+    result({ min: 8, models: cost(1), total: 1 }),
+  ], dir);
+  const top = topInputs(r.parsed);
+  assert.deepEqual(top.items.map((it) => [it.tool, it.target, it.later, it.carried]), [['Read', 'src/c.mjs', 2, 200]]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('--top on the CLI: default 20 lines, a number limits them, 0 exits 1; without --top no top tables', () => {
   const dir = tmp();
   const log = path.join(dir, 'run.log');

@@ -151,6 +151,8 @@ export function parseLog(text) {
     const sid = typeof o.session_id === 'string' && o.session_id ? o.session_id : (lastSid ?? '(none)');
     const ev = { kind: 'line', type: o.type, sid, ts };
     if (o.type === 'system' && o.subtype === 'init') ev.init = true;
+    // an automatic compaction inside the session: the context before it is gone
+    if (o.type === 'system' && o.subtype === 'compact_boundary') ev.compactBoundary = true;
     if (o.type === 'assistant' && o.message && typeof o.message === 'object') {
       const content = Array.isArray(o.message.content) ? o.message.content : [];
       ev.msgId = typeof o.message.id === 'string' ? o.message.id : null;
@@ -518,7 +520,8 @@ export function targetOf(tu) {
 /**
  * Lists what the main sessions put into their context: each tool result and each text input
  * (a skill body, a prompt), with its estimated tokens (chars / 4) and the main-session turns that
- * read it again after it came in (until the session ends or compacts). Carried = tokens × later
+ * read it again after it came in (until the session ends or compacts: a "-> compacting session"
+ * line or an automatic compact_boundary line). Carried = tokens × later
  * turns: the context reads that this input caused. Call phaseRows first (it sets ev.row).
  * Returns {items (largest carried first), byGroup, byTool, carried, contextRead}.
  */
@@ -528,6 +531,7 @@ export function topInputs(parsed) {
   const push = (m, sid, i) => { if (!m.has(sid)) m.set(sid, []); m.get(sid).push(i); };
   parsed.events.forEach((ev, i) => {
     if (ev.kind === 'compaction') { push(comps, ev.comp.sessionId ?? parsed.sessionIds[parsed.sessionIds.length - 1] ?? '(none)', i); return; }
+    if (ev.compactBoundary) { push(comps, ev.sid, i); return; }
     for (const tu of ev.toolUses || []) if (typeof tu.id === 'string') uses.set(tu.id, tu);
     if (!ev.usage || (ev.msgId && seen.has(ev.msgId))) return;
     if (ev.msgId) seen.add(ev.msgId);
