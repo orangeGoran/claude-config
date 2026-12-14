@@ -1,8 +1,10 @@
 // The after-merge card: one card per merged PR whose body has steps in its "After merge" box. The card stays until
 // each step is ticked; the server keeps the ticks (POST /api/after-merge), so a reload, a restart or another browser
 // shows the same card. The – button hides a card until the page loads again. A muted project shows no card.
+// The copy button of a step, and Copy steps, put the text on the clipboard, with the PR link, ready to paste to an agent.
 // Guide: docs/plans-dashboard.md, "After-merge card".
 import { icon } from '../../page/js/icons.js';
+import { copyText } from '../../page/js/shell/copy.js';
 let ctx;
 const hidden = new Set();   // the card keys hidden with –, until the page loads again
 let lastSig = '';
@@ -25,17 +27,32 @@ export function afterMergeCards(projects, muted, hiddenKeys) {
   return out;
 }
 
+/**
+ * Gives the clipboard text of the entry `e` (an after-merge entry of /api/state) of the project `project`.
+ * With a step index `step`, the text is that step; without it, the text is each open step, numbered.
+ * The text names the PR and its link, so an agent that gets it knows where the step comes from.
+ */
+export function afterMergeCopyText(project, e, step) {
+  const head = 'After-merge step' + (step == null ? 's' : '') + ' of ' + project + ' PR #' + e.number +
+    (e.title ? ' (' + e.title + ')' : '') + (e.url ? ': ' + e.url : '');
+  if (step != null) return head + '\n\n' + ((e.steps[step] || {}).text || '');
+  const open = e.steps.filter((x) => !x.done);
+  return head + '\n\n' + open.map((x, i) => (i + 1) + '. ' + x.text).join('\n');
+}
+
 /** Gives the HTML of one card (`c` of afterMergeCards()). `esc`/`escA` escape text and attributes; `short` gives the short project name. */
 export function afterMergeCardHtml(c, esc, escA, short) {
   const e = c.entry, left = e.steps.filter((x) => !x.done).length;
   const steps = e.steps.map((x, i) => '<li' + (x.done ? ' class="done"' : '') + '><label><input type="checkbox" data-amstep="' + i + '"' +
-    (x.done ? ' checked' : '') + '> ' + esc(x.text) + '</label></li>').join('');
+    (x.done ? ' checked' : '') + '> ' + esc(x.text) + '</label>' +
+    '<button class="amcopy" data-amcopy="' + i + '" title="Copy this step, with the PR link" aria-label="Copy step ' + (i + 1) + ' with the PR link">' + icon('copy') + '</button></li>').join('');
   return '<div class="toast warn amcard" data-amkey="' + escA(c.key) + '" data-amproj="' + escA(c.project) + '" data-amnum="' + e.number + '">' +
     '<div class="tt"><b>PR #' + e.number + ' merged: ' + left + ' step' + (left === 1 ? '' : 's') + ' left</b>' +
     '<div class="tb">' + esc(short(c.project)) + (e.title ? ' · ' + esc(e.title) : '') + '</div>' +
     '<div class="tb">After merge, by hand:</div><ol class="amsteps">' + steps + '</ol>' +
-    (e.url ? '<a class="mini ta" href="' + escA(e.url) + '" target="_blank" rel="noopener" title="Open the merged PR on GitHub">' + icon('external') + 'Open PR</a>' : '') +
-    '</div><button class="th" data-amhide title="Hide until the page loads again. The card comes back until you tick each step." aria-label="Hide">–</button></div>';
+    '<div class="amfoot"><button class="amact" data-amcopy="all" title="Copy the open steps, with the PR link">' + icon('copy') + '<span>Copy steps</span></button>' +
+    (e.url ? '<a class="amact" href="' + escA(e.url) + '" target="_blank" rel="noopener" title="Open the merged PR on GitHub">' + icon('external') + '<span>Open PR</span></a>' : '') +
+    '</div><span class="amlive" aria-live="polite"></span></div><button class="th" data-amhide title="Hide until the page loads again. The card comes back until you tick each step." aria-label="Hide">–</button></div>';
 }
 
 /** Paints the after-merge cards from the last /api/state (`ctx.state`). The state poll calls it after each answer. */
@@ -60,9 +77,32 @@ export function initAfterMerge(operations) {
   const list = document.createElement('div');
   list.id = 'amList';
   box.insertBefore(list, box.firstChild);
-  list.addEventListener('click', (ev) => {
+  list.addEventListener('click', async (ev) => {
     const card = ev.target.closest('.amcard');
-    if (!card || !ev.target.closest('[data-amhide]')) return;
+    if (!card) return;
+    const cp = ev.target.closest('[data-amcopy]');
+    if (cp) {
+      const c = afterMergeCards(ctx.state, () => false, new Set()).find((x) => x.key === card.dataset.amkey);
+      if (!c) return;
+      const ok = await copyText(afterMergeCopyText(c.project, c.entry, cp.dataset.amcopy === 'all' ? null : +cp.dataset.amcopy));
+      // the icon becomes a check mark (or the label says why not) for 1.5 s, next to the button; a live region tells screen readers
+      const svg = cp.querySelector('svg'), label = cp.querySelector('span'), was = svg && svg.outerHTML, wasText = label && label.textContent;
+      if (svg) svg.outerHTML = icon(ok ? 'check' : 'x');
+      if (label) label.textContent = ok ? 'Copied' : 'Copy failed';
+      cp.classList.add(ok ? 'copied' : 'copyfail');
+      const live = card.querySelector('.amlive');
+      if (live) live.textContent = ok ? 'Copied' : 'Copy failed';
+      clearTimeout(cp._t);
+      cp._t = setTimeout(() => {
+        const now = cp.querySelector('svg');
+        if (now && was) now.outerHTML = was;
+        if (label) label.textContent = wasText;
+        cp.classList.remove('copied', 'copyfail');
+        if (live) live.textContent = '';
+      }, 1500);
+      return;
+    }
+    if (!ev.target.closest('[data-amhide]')) return;
     hidden.add(card.dataset.amkey);
     paintAfterMerge();
   });

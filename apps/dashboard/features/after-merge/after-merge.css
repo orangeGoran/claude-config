@@ -6,4 +6,20 @@
   .amcard .amsteps li { margin:2px 0; }
   .amcard .amsteps li.done { color:var(--dim); text-decoration:line-through; }
   .amcard .amsteps input { margin:0 4px 0 0; vertical-align:-2px; }
-  .amcard a.mini { display:inline-block; text-decoration:none; }
+  /* a step: the copy icon sits at the right edge and shows on hover or focus (always on a touch screen), like a code block copy button */
+  .amcard .amsteps li { position:relative; padding-right:22px; }
+  .amcard .amcopy { position:absolute; top:0; right:0; display:grid; place-items:center; width:20px; height:20px; padding:0;
+                    background:none; border:0; border-radius:5px; color:var(--dim); cursor:pointer; opacity:0; transition:opacity .12s; }
+  .amcard .amsteps li:hover .amcopy, .amcard .amcopy:focus-visible, .amcard .amcopy.copied, .amcard .amcopy.copyfail { opacity:1; }
+  .amcard .amcopy:hover { color:var(--fg); background:var(--line); }
+  @media (hover:none) { .amcard .amcopy { opacity:.7; } }
+  .amcard .amcopy svg { width:14px; height:14px; }
+  /* the actions: two quiet links of the same look in one row */
+  .amcard .amfoot { display:flex; gap:14px; margin-top:6px; }
+  .amcard .amact { display:inline-flex; align-items:center; gap:5px; padding:2px 0; background:none; border:0; color:var(--link);
+                   font:inherit; cursor:pointer; text-decoration:none; }
+  .amcard .amact:hover span { text-decoration:underline; }
+  .amcard .amact svg { width:14px; height:14px; }
+  .amcard .copied { color:var(--ok); }
+  .amcard .copyfail { color:var(--bad); }
+  .amcard .amlive { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); }

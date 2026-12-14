@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterMergeSteps, loadAfterMerge, saveAfterMerge, addEntry, tickEntry, afterMergeFile, AFTER_MERGE_MAX } from './after-merge.mjs';
 import { afterMergeRoutes } from './routes.mjs';
-import { afterMergeCards, afterMergeCardHtml } from './card.js';
+import { afterMergeCards, afterMergeCardHtml, afterMergeCopyText } from './card.js';
 
 const BOX = ['## After merge', '> [!IMPORTANT]', '> Do these steps by hand after you merge:'];
 const body = (...section) => ['## Summary', 'Text.', '', '## Needs you', 'Needs you: none.', '', ...section, '',
@@ -132,4 +132,13 @@ test('card: one card per open entry; a muted project, a hidden card and a done e
   assert.ok(html.includes('<li class="done"><label><input type="checkbox" data-amstep="1" checked>'), 'a done step is ticked');
   assert.ok(html.includes('href="https://github.com/example/acme/pull/1"'));
   assert.ok(html.includes('data-amhide'), 'the – button');
+});
+
+test('copy: a step button per step and Copy steps; the text names the PR and its link', () => {
+  const e = { number: 7, title: 'Fix it', url: 'https://github.com/example/acme/pull/7', steps: [{ text: 'Post the comment on #5.', done: false }, { text: 'Old', done: true }, { text: 'Restart.', done: false }] };
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const html = afterMergeCardHtml({ key: 'acme-api#7', project: 'acme-api', entry: e }, esc, esc, () => 'api');
+  assert.ok(html.includes('data-amcopy="0"') && html.includes('data-amcopy="2"') && html.includes('data-amcopy="all"'));
+  assert.equal(afterMergeCopyText('acme-api', e, 0), 'After-merge step of acme-api PR #7 (Fix it): https://github.com/example/acme/pull/7\n\nPost the comment on #5.');
+  assert.equal(afterMergeCopyText('acme-api', e, null), 'After-merge steps of acme-api PR #7 (Fix it): https://github.com/example/acme/pull/7\n\n1. Post the comment on #5.\n2. Restart.');
 });
