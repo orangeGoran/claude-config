@@ -95,7 +95,7 @@ const addEvents = (proj, list) => {
   const lines = list.map((e) => JSON.stringify({ at, project: proj.name, ...e }) + '\n').join('');
   // the conductor's queue first, so a crash between the two writes repeats an event and never loses one (D5)
   // a queue that cannot be written loses the events for the conductor only: the event log and the later watcher steps go on
-  // a run that stays running (only its status text moved) is not news for the conductor (plan 3e D19)
+  // a run that only says it is running and an in-between lead reply are not news for the conductor (conductorSkips())
   const news = list.filter((e) => !conductorSkips(e));
   if (proj.group && news.length && ctx.ledgerNow().loadConductor(proj.group).on) {
     const qf = ctx.ledgerNow().conductorQueueFile(proj.group);

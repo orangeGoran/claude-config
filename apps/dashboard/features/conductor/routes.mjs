@@ -6,7 +6,8 @@ import { redact, statMemo, parseWaitsFor } from '../../core/watch.mjs';
 import { parseTickets, repoOf } from '../../core/groups.mjs';
 import { parseSprintLine, plansSprintTicket, sprintBaseProblem } from '../sprints/sprints.mjs';
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
-import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, poQuestions, validRounds, validBoard } from './conductor.mjs';
+import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, poQuestions, validRounds, validBoard, originRefs } from './conductor.mjs';
+import { envMs } from '../../core/env.mjs';
 
 /** The server context keys used by these routes. */
 export const CONDUCTOR_NEEDS = ['DASH_REPO', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json'];
@@ -204,16 +205,21 @@ const ASK_MAX = 8000;
 /** Gives the intro of a new lead chat session of the lead chat project `proj` in the slot `slug` (D9; plan 3f D7, D12). */
 const leadIntro = (proj, slug = LEAD_SLUG) => leadIntroText({ project: proj.project, group: proj.group, lead: slug, repos: groupRepos(proj.group) });
 /**
- * Gives `{ tickets: [{ ref, project }] }` for the ticket refs `refs` (`owner/repo#n`, lower case; `project`: the
- * project of `group` with that repo, else null), or `{}` when there are none.
+ * Gives `{ tickets: [{ ref, project }], origin, sprint }` for the ticket refs `refs` (`owner/repo#n`, lower case;
+ * `project`: the project of `group` with that repo, else null), or `{}` when there are none. The created tickets are
+ * follow-ups (#242): `origin` is originRefs() of `originTickets` (the tickets of the work that made them,
+ * `[{ repo, number }]`) with the GitHub repo of the project `originProject`, only when it is not empty; `sprint` is
+ * the sprint of that work, only when it is a non-empty string.
  */
-const groupTickets = (group, refs) => {
+const groupTickets = (group, refs, originTickets, sprint, originProject) => {
   if (!refs.length) return {};
   const repos = group ? groupRepos(group) : [];
+  const own = originProject ? repos.find((r) => r.project === originProject) : null;
+  const origin = originRefs(originTickets || [], own ? own.repo : undefined);
   return { tickets: refs.map((ref) => {
     const repo = ref.slice(0, ref.lastIndexOf('#'));
     return { ref, project: (repos.find((r) => r.repo.toLowerCase() === repo) || {}).project || null };
-  }) };
+  }), ...(origin.length ? { origin } : {}), ...(typeof sprint === 'string' && sprint ? { sprint } : {}) };
 };
 /** Gives the GitHub repos of the projects of `group`: `[{ project, repo }]` (`repo` as `owner/repo`), in registry order. */
 const groupRepos = (group) => allProjects().filter((p) => p.group === group)
@@ -255,16 +261,33 @@ const LEAD_PENDING_MAX = 100;
  * Gives the `pending` list of the lead chat state `a` with the lead chat event `e` (`lead-reply` or `lead-asks`) added
  * at its end, with the time now. The list keeps its newest LEAD_PENDING_MAX events. chatOnLine() saves it in the same
  * write as the key that makes the event happen once (`lastResultKey`, `lastAskId`), so a restart or a failed event
- * write never loses an event (D10).
+ * write never loses an event (D10). An in-between lead reply (`between: true`) is added too: addEvents() keeps it in
+ * events.jsonl and out of the conductor queue (#241).
  */
 const leadPendingAdd = (a, e) => [...(Array.isArray(a.pending) ? a.pending : []), { at: new Date().toISOString(), ...e }].slice(-LEAD_PENDING_MAX);
+/** The quiet time after which a held in-between lead reply is delivered late (#241 D3; DASH_LEAD_LATE_MS, ms). */
+const LEAD_LATE_MS = envMs('DASH_LEAD_LATE_MS', 30000, 600000);
+/** The age at which a held lead reply is delivered late also while a background task id stays open (#241 D3). */
+const LEAD_HOLD_MAX_MS = envMs('DASH_LEAD_HOLD_MAX_MS', 1800000, 86400000);
+// tells if the held reply `h` of the lead chat `ch` (undefined when the chat is not open) is due (#241 D3): at least
+// LEAD_LATE_MS old, and the chat is missing, or does not work and wrote no stream line for LEAD_LATE_MS, or the reply
+// is at least LEAD_HOLD_MAX_MS old and the chat is not in a turn and has no permission card (a lost background task id)
+const heldDue = (h, ch, now) => {
+  const age = now - Date.parse(h.heldAt);
+  if (!(age >= LEAD_LATE_MS)) return false;
+  if (!ch) return true;
+  if (!leadWorking(ch) && now - (ch.lastLineAt || 0) >= LEAD_LATE_MS) return true;
+  return age >= LEAD_HOLD_MAX_MS && !ch.busy && !ch.waits.size;
+};
 /**
  * Moves the waiting events of each lead chat slot (LEAD_SLUGS) of the lead chat project `lp` to its project's events
  * (and so to the conductor queue when the conductor is on), then tries a delivery. Only in the dashboard that holds the
  * watcher lock; else they wait for the next watcher tick (leadFlush). Each slot's list is read and shortened by itself:
  * the events go first and the list is shortened second, so a crash in between repeats an event and never loses one
- * (at least once, as the conductor queue). It never throws: an error in one slot is logged, its events stay for the
- * next try, and the loop goes on to the next slot.
+ * (at least once, as the conductor queue). Then, for every slot, a held in-between reply (`heldReply` of the chat
+ * file) that is due (heldDue()) goes to the events as a `lead-reply` with `late: true`, and the chat file loses it:
+ * the event first, the clear second, also at least once (#241 D3). It never throws: an error in one slot is logged,
+ * its events stay for the next try, and the loop goes on to the next slot.
  */
 const leadFlushOne = (lp) => {
   if (!lp) return;
@@ -278,12 +301,23 @@ const leadFlushOne = (lp) => {
   for (const slug of LEAD_SLUGS) {
     try {
       const list = loadChat(lp, slug).pending;
-      if (!Array.isArray(list) || !list.length) continue;
-      addEvents(real, list);
-      moved = true;
-      const now = loadChat(lp, slug);
-      saveChat(lp, slug, { ...now, pending: (Array.isArray(now.pending) ? now.pending : []).slice(list.length) });
+      if (Array.isArray(list) && list.length) {
+        addEvents(real, list);
+        moved = true;
+        const now = loadChat(lp, slug);
+        saveChat(lp, slug, { ...now, pending: (Array.isArray(now.pending) ? now.pending : []).slice(list.length) });
+      }
     } catch (err) { console.log('lead ' + lp.project + ' ' + slug + ': cannot add the event (' + redact(String(err.message || err)) + ')'); }
+    try {
+      const a = loadChat(lp, slug);
+      const h = a.heldReply;
+      if (!h || typeof h !== 'object' || !heldDue(h, chats.get(lp.name + '/' + slug), Date.now())) continue;
+      const { between: _b, heldAt: _h, ...e } = h;
+      addEvents(real, [{ ...e, late: true }]);
+      moved = true;
+      const { heldReply: _x, ...rest } = loadChat(lp, slug);
+      saveChat(lp, slug, rest);
+    } catch (err) { console.log('lead ' + lp.project + ' ' + slug + ': cannot add the late reply (' + redact(String(err.message || err)) + ')'); }
   }
   if (moved) try { conductorSoon(real.group); } catch (err) { console.log('lead ' + lp.project + ': ' + redact(String(err.message || err))); }
 };
