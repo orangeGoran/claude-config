@@ -261,34 +261,25 @@ function ckShowSprint(body, name) {
 /**
  * Gives the HTML of the conductor bar above the conductor chat for the conductor `K` of GET /api/ledger
  * (docs/plans-dashboard.md, "The conductor"): its state (the events that wait in its tooltip), its on/off switch, the
- * "paused" line, a fold (ckFolds key `cond`) with the plans it started (each with its decisions), and a ⚙ button that
- * opens the Settings popover #ckCondSet (Auto mode for lead chats; the validation rounds, the range from the server,
+ * "paused" chip, and a ⚙ button that opens the Settings popover #ckCondSet (Auto mode for lead chats; the validation rounds, the range from the server,
  * K.rounds; the fresh-session limit; the board with Set board / Change; the extra trusted PO logins K.trusted with
  * Add / Change). The settings are set once, so they take no room in the bar. Gives '' with no conductor. All text is escaped.
  */
 function ckCondBarHtml(K) {
   if (!K) return '';
   const st = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
-  const go = K.go || [];
   // the tab above names the conductor and shows its dot; the context is in the chat footer: the bar keeps only the state,
-  // the switch and ⚙, so it is one line also in a narrow dock. The events that wait are in the state's tooltip
+  // the switch and ⚙, and sits in the chat tab row (paintCkChats()). The events that wait are in the state's tooltip; the plans
+  // it started show their wait in the plan list
   return '<div class="ck-cond-top"><span class="' + (K.asks ? 'chip bad' : 'ck-cond-st') + '" title="' +
     ctx.escA(String(K.queued || 0) + ' events wait') + '">' + ctx.esc(st) + '</span>' +
     '<label class="ck-switch" title="On: the conductor gets the events of this group and starts by itself">' +
     '<input type="checkbox" id="ckCond"' + (K.on ? ' checked' : '') + ' aria-label="Conductor on: it gets the events of this group and starts by itself">' +
     '<i aria-hidden="true"></i>' + (K.on ? 'on' : 'off') + '</label>' +
     '<button type="button" class="mini ck-cond-gear" popovertarget="ckCondSet" aria-haspopup="true" title="Conductor settings" aria-label="Conductor settings">' +
-    icon('settings', 'solo') + '</button></div>' +
-    (K.paused ? '<div class="bad">paused — send the conductor a message to go on</div>' : '') +
-    (go.length ? '<details class="ck-cond-more" data-ckfold="cond"' + ckOpenAttr('cond', false) + '><summary>Started by the conductor (' + go.length + ')</summary>' +
-      '<div class="ck-list ck-go">' + go.map((g) => {
-      const ds = g.decisions || [];
-      return '<div class="ck-gorow"><div class="ck-yrow">' + ctx.projPill(g.project) + '<span class="ck-yt" title="' + ctx.escA(g.slug) + '">' + ctx.esc(g.slug) + '</span>' +
-        (g.held ? '<span class="chip warn">held: ' + ctx.esc(g.held) + '</span>' : '<span class="dim">starts at the next check</span>') + '</div>' +
-        // a decision is a Markdown bullet of the plan: inline() escapes it and shows its code and bold
-        (ds.length ? '<details><summary>' + ds.length + ' decision' + (ds.length > 1 ? 's' : '') + ' taken for you</summary><ul>' + ds.map((x) => '<li>' + ctx.inline(x) + '</li>').join('') + '</ul></details>'
-          : '<div class="ck-go-none">no decisions taken for you</div>') + '</div>';
-    }).join('') + '</div></details>' : '') +
+    icon('settings', 'solo') + '</button>' +
+    // the bar sits in the chat tab row: "paused" is a chip there, its tooltip says what to do
+    (K.paused ? '<span class="chip bad" title="Send the conductor a message to go on">paused</span>' : '') + '</div>' +
     '<div class="hdmenu ck-cond-set" id="ckCondSet" popover aria-label="Conductor settings"><b>Conductor settings</b>' +
     '<label class="ck-rounds" title="On: the lead chats run in the permission mode Auto, so most commands run without a card">' +
     '<input type="checkbox" id="ckLeadAuto"' + (K.leadAuto ? ' checked' : '') + '> Auto mode for lead chats</label>' +

@@ -200,19 +200,24 @@ async function renderChecklist(byUser) {
 /**
  * Paints the chat tabs (ckChatTabsHtml()) of the conductor `K` of group `pick` above the chat of the dock (dock.js), in
  * `ckchats` (data-c) of a conductor or lead chat. A tab click shows that chat and paints the checklist `body` again. It paints
- * only a changed tab row.
+ * only a changed tab row. The conductor bar (`ckcond`, only in the conductor chat) moves into that row, before Hide sprints,
+ * so the tabs, the state, the switch and ⚙ take one line. While the settings popover is open, nothing paints or moves.
  */
 function paintCkChats(K, pick, body) {
   const el = dock.pn?.ch?.$('ckchats');
+  const bar = dock.pn?.ch?.$('ckcond');
+  // an open settings popover keeps the row and the bar: a move or a new paint closes it; its close paints again (bindCkCond)
+  const setOpen = !!bar?.querySelector('#ckCondSet:popover-open');
   const tabs = el ? ctx.ckChatTabsHtml(K, ctx.ckChat) : '';
   // at the end of the row: hide or show the checklist above the chat (dock.js), so the chat fills the dock
   const h = tabs ? tabs + '<button type="button" class="mini ck-sprtog" data-ck-sprints="1" aria-pressed="' + !dock.sprintsOff + '" title="' +
     (dock.sprintsOff ? 'Show the sprint view above the chat' : 'Hide the sprint view: the chat fills the column. The conductor keeps working.') + '">' +
     (dock.sprintsOff ? 'Show sprints' : 'Hide sprints') + '</button>' : '';
-  if (el && el._h !== h) {
+  if (el && el._h !== h && !setOpen) {
     el._h = h;
     el.innerHTML = h;
     el.hidden = !h;
+    if (bar) el.insertBefore(bar, el.querySelector('[data-ck-sprints]'));
     el.querySelectorAll('[data-lead]').forEach((b) => b.addEventListener('click', () => {
       ctx.ckChat = b.dataset.lead ? { project: b.dataset.lead, slug: b.dataset.slot || ctx.LEAD_SLUG } : null;
       ctx.ckChatGroup = pick;
@@ -232,11 +237,8 @@ function paintCkChats(K, pick, body) {
     }));
   }
   // the conductor bar is only in the conductor chat (a lead chat has no ckcond part)
-  const bar = dock.pn?.ch?.$('ckcond');
   const b = bar ? ctx.ckCondBarHtml(K) : '';
-  if (!bar || bar._h === b) return;
-  // an open settings popover keeps its bar: a new paint would close it; its close paints the bar again (bindCkCond)
-  if (bar.querySelector('#ckCondSet:popover-open')) return;
+  if (!bar || bar._h === b || setOpen) return;
   bar._h = b;
   bar.innerHTML = b;
   bar.hidden = !b;
@@ -299,7 +301,7 @@ function bindCkCond(bar, pick, body) {
       set.style.top = Math.round(r.bottom + 4) + 'px';
       set.style.right = Math.max(8, Math.round(window.innerWidth - r.right)) + 'px';
     });
-    set.addEventListener('toggle', (e) => { if (e.newState === 'closed') { bar._h = null; renderChecklist(true); } });
+    set.addEventListener('toggle', (e) => { if (e.newState === 'closed') { bar._h = null; const row = bar.parentElement; if (row) row._h = null; renderChecklist(true); } });
   }
 }
 /**
