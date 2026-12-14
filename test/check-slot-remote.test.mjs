@@ -1,0 +1,564 @@
+// Tests of the test-worker spill of the template check-slot.mjs and check-slot-remote.mjs: the wrapper runs as a
+// child in a temp repo whose origin is a temp bare repo, with a fake coordinator on a free port.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
+import {
+  normalizeOrigin, remoteOutput,
+} from '../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
+import {
+  DONE_LINE_RE, startHead, startOf, tryLineLock, withLineLock,
+} from '../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
+
+const SCRIPTS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'skills', 'bootstrap-project', 'templates', 'core', 'dot-claude', 'scripts');
+const SCRIPT = path.join(SCRIPTS, 'check-slot.mjs');
+const NODE = `"${process.execPath}"`;
+const GIT_ENV = { GIT_AUTHOR_NAME: 'Ana Example', GIT_AUTHOR_EMAIL: 'ana@example.test', GIT_COMMITTER_NAME: 'Ana Example',
+  GIT_COMMITTER_EMAIL: 'ana@example.test', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+const WROOT = '/worker-home/jobs/100-1-1';
+
+// The fake suite: logs "start <shard or one> <args>" to FAKE_LOG and exits with FAKE_EXIT.
+const FAKE = `import { appendFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const part = process.env.CHECK_SLOT_PART ? ' CHECK_SLOT_PART=' + process.env.CHECK_SLOT_PART : '';
+if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, 'start ' + args.join(' ') + part + '\\n');
+console.log('local run: ' + args.join(' '));
+process.exitCode = Number(process.env.FAKE_EXIT || 0);
+`;
+
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } }).trim();
+const baseEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('CHECK_SLOT') && k !== 'CI'));
+
+/**
+ * Makes a temp repo (committed, pushed to a temp bare origin), a pool folder with no remote.json yet, and a log file.
+ * `shards`: pipeline.shards.full; `files`: the count of x<n>.test.mjs files.
+ */
+function repo({ shards, files = 3 } = {}) {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'check-slot-remote-')));
+  const root = path.join(dir, 'acme-web');
+  const origin = path.join(dir, 'origin.git');
+  const pool = path.join(dir, 'pool');
+  mkdirSync(path.join(root, '.claude'), { recursive: true });
+  mkdirSync(pool);
+  mkdirSync(path.join(dir, 'tmp'));
+  git(dir, 'init', '-q', '--bare', origin);
+  git(root, 'init', '-q', '-b', 'main');
+  git(root, 'remote', 'add', 'origin', origin);
+  const answers = { version: 1, project: { name: 'acme-web' }, stack: { commands: {
+    test: shards ? `${NODE} fake-suite.mjs --shard=<shard>/<shards>` : `${NODE} fake-suite.mjs full`,
+    testE2e: `${NODE} fake-suite.mjs e2e`, testScoped: `${NODE} fake-suite.mjs one`,
+  } }, ...(shards ? { pipeline: { shards: { full: shards } } } : {}) };
+  writeFileSync(path.join(root, '.claude', 'bootstrap.json'), JSON.stringify(answers, null, 2));
+  writeFileSync(path.join(root, 'fake-suite.mjs'), FAKE);
+  for (let i = 1; i <= files; i++) writeFileSync(path.join(root, `x${i}.test.mjs`), '');
+  git(root, 'add', '-A');
+  git(root, 'commit', '-q', '-m', 'base');
+  git(root, 'push', '-q', '-u', 'origin', 'main');
+  const log = path.join(dir, 'suite.log');
+  const env = { ...baseEnv(), CHECK_SLOT_DIR: pool, CHECK_SLOT_CORES: '8', CHECK_SLOT_BUDGET: '2', TMPDIR: path.join(dir, 'tmp'),
+    FAKE_LOG: log, CHECK_SLOT_OFFER_GAP_MS: '300', CHECK_SLOT_CONFIRM_MS: '500', CHECK_SLOT_LOST_MS: '800' };
+  return { dir, root, origin, pool, log, env, starts: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []) };
+}
+
+/** Writes the held ticket of the test process: a run ticket of 2 cores, so every part of the wrapper waits. */
+function hold(r) {
+  const file = path.join(r.pool, 'ticket-000000000001.lock');
+  writeFileSync(file, JSON.stringify({ pid: process.pid, start: startOf(process.pid), need: 2, part: 1, parts: 1, state: 'run', cores: 2 }) + '\n');
+  return () => rmSync(file, { force: true });
+}
+
+/** The wrapper's own ticket files (not the held one). */
+const ownTickets = (r) => readdirSync(r.pool).filter((f) => /^ticket-\d{12}\.lock$/.test(f) && f !== 'ticket-000000000001.lock');
+
+/** Writes remote.json of the fake coordinator (the pid of this test process is alive). */
+const remoteFile = (r, c, over = {}) => writeFileSync(path.join(r.pool, 'remote.json'), JSON.stringify({ url: c.url, pid: process.pid, ...over }));
+
+/** Starts the wrapper as its own process (stdout to `outFile` when given). */
+function launch(r, args, env = {}, { script = SCRIPT, outFile } = {}) {
+  const fd = outFile ? openSync(outFile, 'w') : null;
+  const child = spawn(process.execPath, [script, ...args], { cwd: r.root, env: { ...r.env, ...env }, stdio: ['ignore', fd ?? 'pipe', 'pipe'] });
+  if (fd !== null) closeSync(fd);
+  const res = { child, out: '', err: '', code: null };
+  child.stdout?.on('data', (d) => { res.out += d; });
+  child.stderr.on('data', (d) => { res.err += d; });
+  res.exit = new Promise((resolve) => child.on('exit', (code, sig) => { res.code = code ?? sig; resolve(res.code); }));
+  return res;
+}
+
+async function until(fn, ms = 20000, what = 'condition') {
+  const t0 = Date.now();
+  while (!fn()) {
+    if (Date.now() - t0 > ms) throw new Error(`timeout waiting for ${what}`);
+    await sleep(25);
+  }
+}
+
+/**
+ * Starts a fake coordinator. Each handler gets (body, n) (n: the count of calls of that kind, from 1) and gives a
+ * status, [status, object], 'drop' (the socket is closed with no answer) or { delay, answer }. Defaults: offer →
+ * reserved by mini, confirm → given, job → done with code 0, cancel → 200.
+ */
+async function coordinator(h = {}) {
+  const calls = { offer: [], confirm: [], job: [], cancel: [] };
+  const handlers = {
+    offer: () => [200, { state: 'reserved', worker: 'mini' }],
+    confirm: () => [200, { state: 'given' }],
+    job: () => [200, { state: 'done', worker: 'mini', code: 0, output: `${WROOT}/x1.test.mjs ok\n[check-slot] done: exit 0\n`, root: WROOT }],
+    cancel: () => 200,
+    ...h,
+  };
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (d) => chunks.push(d));
+    req.on('end', async () => {
+      const u = new URL(req.url, 'http://x');
+      const kind = u.pathname.replace('/api/workers/', '');
+      if (!calls[kind]) { res.writeHead(404); return res.end(); }
+      let body = null;
+      try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : { id: u.searchParams.get('id') }; } catch { body = null; }
+      if (kind === 'job') body = { id: u.searchParams.get('id') };
+      calls[kind].push({ ...body, at: Date.now() });
+      let a = handlers[kind](body, calls[kind].length);
+      if (a && typeof a === 'object' && !Array.isArray(a) && 'delay' in a) { await sleep(a.delay); a = a.answer; }
+      if (a === 'drop') return req.socket.destroy();
+      const [status, obj] = Array.isArray(a) ? a : [a, null];
+      res.writeHead(status, obj ? { 'content-type': 'application/json' } : {});
+      res.end(obj ? JSON.stringify(obj) : '');
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { url: `http://127.0.0.1:${server.address().port}`, calls, close: () => new Promise((r) => { server.closeAllConnections(); server.close(r); }) };
+}
+
+const doneLines = (text) => text.split('\n').filter((l) => /^\[check-slot\] done: exit/.test(l));
+
+test('a reserved part: the ticket leaves the line, the confirm, the "sent to worker" line, the remote output with the root replaced and the remote code', async () => {
+  for (const code of [0, 1]) {
+    const r = repo();
+    // code 1 also sends a cut output: the wrapper prints the cut line first (one part: on stderr)
+    const job = (b) => [200, { state: 'done', worker: 'mini', code, output: `${WROOT}/x1.test.mjs ok\n[check-slot] done: exit ${code}\n`, root: WROOT, id: b.id, ...(code ? { cut: 5 } : {}) }];
+    const c = await coordinator({ job });
+    const free = hold(r);
+    try {
+      remoteFile(r, c);
+      const outFile = path.join(r.dir, 'run.out');
+      const w = launch(r, ['full'], {}, { outFile });
+      assert.equal(await w.exit, code);
+      const out = readFileSync(outFile, 'utf8');
+      assert.match(w.err, /\[check-slot\] part 1\/1 sent to worker mini/);
+      if (code) assert.match(w.err, /\[check-slot\] output cut: the first 5 bytes are not shown/);
+      else assert.doesNotMatch(w.err, /output cut/);
+      assert.ok(out.includes(`${r.root}/x1.test.mjs ok`), out);
+      assert.ok(!out.includes(WROOT));
+      assert.deepEqual(doneLines(out), [`[check-slot] done: exit ${code}`], 'only the own done line');
+      assert.equal(c.calls.offer.length, 1);
+      const o = c.calls.offer[0];
+      assert.equal(o.origin, normalizeOrigin(r.origin));
+      assert.equal(o.sha, git(r.root, 'rev-parse', 'HEAD'));
+      assert.equal(o.suite, 'full');
+      assert.deepEqual([o.part, o.parts], [1, 1]);
+      assert.equal(o.need, 2, 'the need of the ticket: the suite budget of a budget of 2');
+      assert.match(o.id, new RegExp(`^${w.child.pid}-\\d+-1$`));
+      assert.deepEqual(c.calls.confirm.map((x) => x.id), [o.id]);
+      assert.deepEqual(r.starts(), [], 'no local run');
+      assert.deepEqual(ownTickets(r), []);
+      const wait = spawnSync(process.execPath, [SCRIPT, 'wait', outFile], { cwd: r.root, env: r.env, encoding: 'utf8' });
+      assert.equal(wait.status, code, 'check-slot.mjs wait gives the remote code');
+    } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+  }
+});
+
+test('a lost job: the lost line, the part runs locally after the held ticket ends', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ job: () => { free(); return [200, { state: 'lost', worker: 'mini' }]; }, offer: (b, n) => (n === 1 ? [200, { state: 'reserved', worker: 'mini' }] : 204) });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.match(w.err, /part 1\/1: worker mini lost; in line again/);
+    assert.deepEqual(r.starts(), ['start full']);
+    assert.ok(c.calls.cancel.some((x) => x.id === c.calls.offer[0].id), 'the lost job is cancelled');
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('a job answer 404 (the dashboard restarted) → the lost line, a cancel, and a local run', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ job: () => { free(); return 404; }, offer: (b, n) => (n === 1 ? [200, { state: 'reserved', worker: 'mini' }] : 204) });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.match(w.err, /part 1\/1: worker mini lost; in line again/);
+    assert.deepEqual(r.starts(), ['start full']);
+    assert.ok(c.calls.cancel.some((x) => x.id === c.calls.offer[0].id), 'the lost job is cancelled');
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('a refused job: the refused line, a local run, and no second offer', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ job: () => { setTimeout(free, 1500); return [200, { state: 'refused', worker: 'mini', reason: 'install command' }]; } });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.match(w.err, /part 1\/1: worker mini refused \(install command\); in line again/);
+    assert.deepEqual(r.starts(), ['start full']);
+    assert.equal(c.calls.offer.length, 1);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('an offer answer that never arrives → the same id again; 410 → the next try; no reservation until then', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({
+    offer: (b, n) => {
+      if (n === 1) return { delay: 2500, answer: [200, { state: 'reserved', worker: 'mini' }] };
+      if (n === 2) return 410;
+      setTimeout(free, 0);
+      return 204;
+    },
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    const ids = c.calls.offer.map((x) => x.id);
+    assert.equal(ids[1], ids[0], 'the same id after the timeout');
+    assert.equal(ids[2], ids[0].replace(/-1$/, '-2'));
+    assert.equal(c.calls.confirm.length, 0);
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('a lost first confirm answer: the part stays confirming with no ticket, the second confirm gives it to the worker once', async () => {
+  const r = repo();
+  const free = hold(r);
+  let ticketsAtConfirm2 = null;
+  const c = await coordinator({
+    confirm: (b, n) => {
+      if (n === 1) return 'drop';
+      ticketsAtConfirm2 = ownTickets(r);
+      return [200, { state: 'waiting' }];
+    },
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.confirm.length, 2);
+    assert.equal(c.calls.confirm[0].id, c.calls.confirm[1].id);
+    assert.deepEqual(ticketsAtConfirm2, [], 'no ticket in the line while it confirms');
+    assert.equal(c.calls.offer.length, 1);
+    assert.deepEqual(r.starts(), [], 'no local run');
+    assert.match(w.err, /sent to worker mini/);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('no confirm answer for CHECK_SLOT_CONFIRM_MS → a cancel, then one local run', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ confirm: () => 'drop', offer: (b, n) => (n === 1 ? [200, { state: 'reserved', worker: 'mini' }] : 204),
+    cancel: () => { setTimeout(free, 0); return 200; } });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.ok(c.calls.cancel.some((x) => x.id === c.calls.offer[0].id));
+    assert.deepEqual(r.starts(), ['start full']);
+    assert.doesNotMatch(w.err, /sent to worker/);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('a 204 and a network error each wait the offer gap; the network error sends the same id again', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({
+    offer: (b, n) => {
+      if (n === 1) return 204;
+      if (n === 2) return 'drop';
+      setTimeout(free, 0);
+      return 204;
+    },
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    const o = c.calls.offer;
+    assert.ok(o.length >= 3);
+    assert.ok(o[1].at - o[0].at >= 300, 'the gap after a 204');
+    assert.ok(o[2].at - o[1].at >= 300, 'the gap after a network error');
+    assert.equal(o[2].id, o[1].id);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('a 400 → no more offers in the run', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ offer: () => { setTimeout(free, 2000); return 400; } });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.offer.length, 1);
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the tree changes while the part waits → the reservation is cancelled, no confirm, no more offers, one local run', async () => {
+  const r = repo();
+  const free = hold(r);
+  // the owner edits a file after the start: the worker would test the old commit
+  const c = await coordinator({ offer: () => {
+    writeFileSync(path.join(r.root, 'x1.test.mjs'), '// changed\n');
+    setTimeout(free, 1500);
+    return [200, { state: 'reserved', worker: 'mini' }];
+  } });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.offer.length, 1);
+    assert.equal(c.calls.cancel[0]?.id, c.calls.offer[0].id);
+    assert.equal(c.calls.confirm.length, 0);
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('null job answers for longer than CHECK_SLOT_LOST_MS → the lost line and a local run', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ job: () => 'drop', offer: (b, n) => (n === 1 ? [200, { state: 'reserved', worker: 'mini' }] : 204),
+    cancel: () => { setTimeout(free, 0); return 200; } });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.match(w.err, /part 1\/1: worker mini lost; in line again/);
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('one: 20 files and one option make one offer with 21 args; an absolute path or a path outside the root makes no offer', async () => {
+  const r = repo({ files: 20 });
+  const files = Array.from({ length: 20 }, (_, i) => `x${i + 1}.test.mjs`);
+  let free = hold(r);
+  const c = await coordinator();
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['one', '--test-reporter=spec', ...files]);
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.offer.length, 1);
+    assert.equal(c.calls.offer[0].args.length, 21);
+    assert.deepEqual([c.calls.offer[0].suite, c.calls.offer[0].part, c.calls.offer[0].parts], ['one', 1, 1]);
+    free();
+    free = hold(r);
+    setTimeout(free, 2500);
+    const abs = launch(r, ['one', path.join(r.root, 'x1.test.mjs')]);
+    assert.equal(await abs.exit, 0);
+    assert.equal(c.calls.offer.length, 1, 'no offer for an absolute path');
+    free();
+    free = hold(r);
+    setTimeout(free, 2500);
+    const up = launch(r, ['one', '../origin.git']);
+    assert.equal(await up.exit, 0);
+    assert.equal(c.calls.offer.length, 1, 'no offer for a path outside the root');
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('one with 25 paths: part 2 goes to the worker with only its 5 paths and the options, part 1 runs here, each path once', async () => {
+  const r = repo({ files: 25 });
+  const files = Array.from({ length: 25 }, (_, i) => `x${i + 1}.test.mjs`);
+  const free = hold(r);
+  const c = await coordinator({
+    offer: (b, n) => { if (n === 1) return [200, { state: 'reserved', worker: 'mini' }]; setTimeout(free, 0); return 204; },
+    job: (b) => [200, { state: 'done', worker: 'mini', code: 0, output: 'remote part 2 ok\n', root: WROOT, id: b.id, cut: 7 }],
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['one', '--test-reporter=spec', ...files]);
+    assert.equal(await w.exit, 0);
+    const o = c.calls.offer[0];
+    assert.deepEqual([o.part, o.parts], [2, 2]);
+    assert.deepEqual(o.args.filter((a) => a.startsWith('-')), ['--test-reporter=spec']);
+    assert.deepEqual(o.args.filter((a) => !a.startsWith('-')), files.slice(20));
+    const local = r.starts();
+    assert.equal(local.length, 1);
+    const ran = local[0].split(' ').filter((a) => a.endsWith('.test.mjs'));
+    assert.deepEqual(ran, files.slice(0, 20));
+    assert.match(w.out, /\[check-slot\] output cut: the first 7 bytes are not shown\nremote part 2 ok/, 'more parts: the cut line is the first line of the part output');
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('a busy line lock at withdraw → false, a cancel, the part waits for its ticket, the next offer is the next try', async () => {
+  const r = repo();
+  const free = hold(r);
+  let lock = null;
+  const c = await coordinator({
+    // the held ticket ends only at the second offer, so the second offer always comes
+    offer: (b, n) => {
+      if (n === 1) { lock = tryLineLock(r.pool); return [200, { state: 'reserved', worker: 'mini' }]; }
+      setTimeout(free, 0);
+      return 204;
+    },
+    cancel: () => { lock?.free?.(); lock = null; return 200; },
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.cancel[0].id, c.calls.offer[0].id);
+    assert.ok(c.calls.offer.length >= 2, 'a second offer');
+    assert.equal(c.calls.offer[1].id, c.calls.offer[0].id.replace(/-1$/, '-2'));
+    assert.equal(c.calls.confirm.length, 0);
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { lock?.free?.(); free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the ticket starts here between the offer and the withdraw → a cancel and one local run', async () => {
+  const r = repo();
+  const free = hold(r);
+  // the held ticket ends at the offer, and the line starts the waiting ticket before the answer reaches the wrapper
+  const c = await coordinator({
+    offer: (b, n) => {
+      if (n > 1) return 204;
+      free();
+      return { delay: 400, answer: [200, { state: 'reserved', worker: 'mini' }] };
+    },
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    await until(() => c.calls.offer.length >= 1, 20000, 'the offer');
+    await withLineLock(r.pool, (holds) => startHead(r.pool, 10000, 2, { holds }));
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.cancel[0]?.id, c.calls.offer[0].id);
+    assert.equal(c.calls.confirm.length, 0);
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('no offer: a dirty tree, a HEAD only on a second remote, an origin with a login, no remote.json, CHECK_SLOT_NO_REMOTE=1, another URL, a dead pid', async () => {
+  const c = await coordinator();
+  const dead = execFileSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).trim();
+  const cases = {
+    dirty: (r) => { remoteFile(r, c); writeFileSync(path.join(r.root, 'x1.test.mjs'), 'changed\n'); },
+    secondRemote: (r) => {
+      remoteFile(r, c);
+      const other = path.join(r.dir, 'other.git');
+      git(r.dir, 'init', '-q', '--bare', other);
+      git(r.root, 'remote', 'add', 'other', other);
+      writeFileSync(path.join(r.root, 'new.txt'), 'new\n');
+      git(r.root, 'add', '-A');
+      git(r.root, 'commit', '-q', '-m', 'only on other');
+      git(r.root, 'push', '-q', 'other', 'main');
+    },
+    login: (r) => { remoteFile(r, c); git(r.root, 'remote', 'set-url', 'origin', 'https://ana:sk-test-0000@example.test/acme-web.git'); },
+    noFile: () => {},
+    noRemote: (r) => { remoteFile(r, c); r.env.CHECK_SLOT_NO_REMOTE = '1'; },
+    otherUrl: (r) => remoteFile(r, c, { url: c.url.replace('127.0.0.1', '100.64.0.10') }),
+    deadPid: (r) => remoteFile(r, c, { pid: Number(dead) }),
+  };
+  const repos = [];
+  try {
+    const results = await Promise.all(Object.entries(cases).map(async ([name, setup]) => {
+      const r = repo();
+      repos.push(r);
+      setup(r);
+      const free = hold(r);
+      setTimeout(free, 2500);
+      const w = launch(r, ['full']);
+      const code = await w.exit;
+      return { name, code, err: w.err, starts: r.starts() };
+    }));
+    for (const x of results) {
+      assert.equal(x.code, 0, x.name);
+      assert.match(x.err, /in line: /, x.name);
+      assert.doesNotMatch(x.err, /to worker|worker mini/, x.name);
+      assert.deepEqual(x.starts, ['start full'], x.name);
+    }
+    assert.equal(c.calls.offer.length, 0);
+  } finally { await c.close(); for (const r of repos) rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('3 shards that wait → the offer names the highest part', async () => {
+  const r = repo({ shards: 3 });
+  const free = hold(r);
+  const c = await coordinator({
+    offer: (b, n) => { if (n === 1) return [200, { state: 'reserved', worker: 'mini' }]; setTimeout(free, 0); return 204; },
+    job: (b) => [200, { state: 'done', worker: 'mini', code: 0, output: 'remote shard 3 ok\n', root: WROOT, id: b.id }],
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.deepEqual([c.calls.offer[0].part, c.calls.offer[0].parts], [3, 3]);
+    assert.deepEqual(r.starts().sort(), ['start --shard=1/3', 'start --shard=2/3']);
+    assert.match(w.out, /remote shard 3 ok/);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('CHECK_SLOT_PART=2/3 runs only shard 2 (its child does not get CHECK_SLOT_PART); 4/3 and a one run exit 2', async () => {
+  const r = repo({ shards: 3 });
+  try {
+    const w = launch(r, ['full'], { CHECK_SLOT_PART: '2/3' });
+    assert.equal(await w.exit, 0);
+    assert.deepEqual(r.starts(), ['start --shard=2/3']);
+    const bad = launch(r, ['full'], { CHECK_SLOT_PART: '4/3' });
+    assert.equal(await bad.exit, 2);
+    assert.match(bad.err, /full: CHECK_SLOT_PART must be <i>\/<shards> with shards = 3/);
+    const one = launch(r, ['one', 'x1.test.mjs'], { CHECK_SLOT_PART: '1/1' });
+    assert.equal(await one.exit, 2);
+    assert.deepEqual(r.starts(), ['start --shard=2/3']);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('SIGTERM while a part is with a worker → a cancel reaches the fake and the exit is 143', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ job: () => [200, { state: 'run', worker: 'mini' }] });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    await until(() => /sent to worker mini/.test(w.err), 20000, 'the part on the worker');
+    await until(() => c.calls.job.length >= 1, 20000, 'a job read');
+    w.child.kill('SIGTERM');
+    assert.equal(await w.exit, 143);
+    assert.ok(c.calls.cancel.some((x) => x.id === c.calls.offer[0].id));
+    assert.deepEqual(r.starts(), []);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('a copy of only check-slot.mjs with no remote.json runs as before', async () => {
+  const r = repo();
+  try {
+    const only = path.join(r.dir, 'only');
+    mkdirSync(only);
+    copyFileSync(SCRIPT, path.join(only, 'check-slot.mjs'));
+    const w = launch(r, ['full'], {}, { script: path.join(only, 'check-slot.mjs') });
+    assert.equal(await w.exit, 0);
+    assert.deepEqual(r.starts(), ['start full']);
+    assert.deepEqual(doneLines(w.out), ['[check-slot] done: exit 0']);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('remoteOutput and normalizeOrigin: the done lines go, the worker root becomes the root; SSH, a slash, a login, a query', () => {
+  const text = `${WROOT}/a.test.mjs ok\n[check-slot] done: exit 3\nlast\n`;
+  assert.equal(remoteOutput(text, WROOT, '/home/ana/acme-web', DONE_LINE_RE), '/home/ana/acme-web/a.test.mjs ok\nlast\n');
+  assert.equal(remoteOutput(text, WROOT, '/r', /^\[check-slot\] done: exit (\d+)$/gm), '/r/a.test.mjs ok\nlast\n');
+  assert.equal(normalizeOrigin('git@github.com:example/claude-config.git'), 'https://github.com/example/claude-config.git');
+  assert.equal(normalizeOrigin('https://GitHub.com/example/claude-config/'), 'https://github.com/example/claude-config');
+  assert.equal(normalizeOrigin('https://ana:sk-test-0000@github.com/example/claude-config.git'), null);
+  assert.equal(normalizeOrigin('https://github.com/example/claude-config.git?x=1'), null);
+  assert.equal(normalizeOrigin('http://github.com/example/claude-config.git'), null);
+  assert.equal(normalizeOrigin('/srv/git/acme-web.git/'), '/srv/git/acme-web.git');
+});

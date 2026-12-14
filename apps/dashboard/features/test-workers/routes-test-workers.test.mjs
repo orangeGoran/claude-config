@@ -1,0 +1,288 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { contextProblems } from '../../core/router.mjs';
+import { featureRoutes } from '../index.mjs';
+import { makeBook } from './book.mjs';
+import { BAD_BIND, TEST_WORKERS_NEEDS, bindOk, testWorkersRoutes } from './routes.mjs';
+
+const ORIGIN = 'https://github.com/example/claude-config.git';
+const SHA = 'c'.repeat(40);
+
+/** Gives a free port of 127.0.0.1 (listen on 0, read it, close). */
+const freePort = () => new Promise((resolve) => {
+  const s = net.createServer();
+  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
+
+/** A pid that is not alive: the pid of a child that already ended. */
+const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid;
+
+/** Makes a fake context in temp folders: one project `acme-web` with testWorkers and an SSH origin, one without. */
+function fake({ workers, remote } = {}) {
+  const tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'test-workers-')));
+  const pool = path.join(tmp, 'pool');
+  const central = path.join(tmp, 'central');
+  mkdirSync(pool, { recursive: true });
+  mkdirSync(central, { recursive: true });
+  if (workers !== undefined) writeFileSync(path.join(central, 'workers.json'), JSON.stringify(workers));
+  if (remote !== undefined) writeFileSync(path.join(pool, 'remote.json'), JSON.stringify(remote));
+  const calls = [];
+  const gitCalls = [];
+  const ctx = {
+    json: (res, code, obj) => { calls.push({ code, obj }); return obj; },
+    ENV: { CHECK_SLOT_DIR: pool },
+    allProjects: () => [
+      { name: 'acme-web', root: path.join(tmp, 'acme-web'), testWorkers: true },
+      { name: 'demo-api', root: path.join(tmp, 'demo-api'), testWorkers: false },
+    ],
+    gitRaw: async (root, args) => {
+      gitCalls.push([root, args]);
+      const out = root.endsWith('acme-web') ? 'git@github.com:example/claude-config.git\n' : 'https://github.com/example/demo-api.git\n';
+      return { ok: true, code: 0, out, err: '' };
+    },
+    CENTRAL: central,
+    PORT: 4898,
+  };
+  return { tmp, pool, central, ctx, calls, gitCalls, done: () => rmSync(tmp, { recursive: true, force: true }) };
+}
+
+/** A fake start: records its options; `fail` makes `ready` reject. */
+const fakeStart = (seen, { fail = false } = {}) => (opts) => {
+  seen.push(opts);
+  const ready = fail ? Promise.reject(Object.assign(new Error('in use'), { code: 'EADDRINUSE' })) : Promise.resolve();
+  ready.catch(() => {});
+  return { ready, close: async () => {} };
+};
+
+/** Builds the routes; gives a caller `(method, path, b, query)` → the last `{ code, obj }`. */
+function build(f, opts = {}) {
+  const lines = [];
+  const made = testWorkersRoutes(f.ctx, { log: (l) => lines.push(l), ...opts });
+  const call = async (method, p, b, query = '') => {
+    const r = made.routes.find((x) => x.method === method && x.path === p);
+    await r.handler({ res: {}, b, url: new URL('http://127.0.0.1' + p + query) });
+    return f.calls.at(-1);
+  };
+  return { made, call, lines };
+}
+
+const offer = (over = {}) => ({ id: '100-1-1', origin: ORIGIN, sha: SHA, suite: 'full', part: 1, parts: 1, args: [], need: 2, ...over });
+
+test('the needs: a full context has no problem; a context without PORT names it', () => {
+  const f = fake();
+  try {
+    assert.deepEqual(contextProblems(f.ctx, TEST_WORKERS_NEEDS, 'test-workers'), []);
+    const { PORT: _, ...less } = f.ctx;
+    assert.deepEqual(contextProblems(less, TEST_WORKERS_NEEDS, 'test-workers'), ['test-workers needs PORT']);
+  } finally { f.done(); }
+});
+
+test('featureRoutes() builds the entry with only ctx: no workers.json → no port and no remote.json', async () => {
+  const f = fake();
+  try {
+    const { FEATURES } = await import('../index.mjs');
+    const entry = FEATURES.find((e) => e.name === 'test-workers');
+    const built = featureRoutes([entry], f.ctx)['test-workers'];
+    assert.ok(built.routes.some((r) => r.path === '/api/workers/offer'));
+    await built.close();
+    assert.equal(existsSync(path.join(f.pool, 'remote.json')), false);
+  } finally { f.done(); }
+});
+
+test('no bind → no port starts; a left remote.json of a dead pid is deleted, one of a live other pid is kept', async () => {
+  const f = fake({ workers: {}, remote: { url: 'http://127.0.0.1:4898', pid: deadPid() } });
+  try {
+    const seen = [];
+    const { made } = build(f, { start: fakeStart(seen) });
+    assert.equal(seen.length, 0);
+    assert.equal(existsSync(path.join(f.pool, 'remote.json')), false);
+    await made.close();
+    writeFileSync(path.join(f.pool, 'remote.json'), JSON.stringify({ url: 'http://127.0.0.1:4898', pid: process.ppid }));
+    const again = build(f, { start: fakeStart(seen) });
+    assert.equal(existsSync(path.join(f.pool, 'remote.json')), true);
+    await again.made.close();
+    assert.equal(existsSync(path.join(f.pool, 'remote.json')), true, 'close keeps the file of another live pid');
+  } finally { f.done(); }
+});
+
+test('a bad bind logs the fixed line, starts no port and writes no remote.json; a left file of a dead pid is deleted', async () => {
+  for (const bind of ['0.0.0.0', '::', '192.168.1.10', '100.64.0.10']) {
+    const f = fake({ workers: { bind }, remote: { url: 'http://127.0.0.1:4898', pid: deadPid() } });
+    try {
+      const seen = [];
+      const { made, lines } = build(f, { start: fakeStart(seen), nets: () => ({ lo0: [{ address: '127.0.0.1' }] }) });
+      assert.deepEqual(lines, [BAD_BIND], bind);
+      assert.equal(seen.length, 0, bind);
+      await made.started;
+      assert.equal(existsSync(path.join(f.pool, 'remote.json')), false, bind);
+      await made.close();
+    } finally { f.done(); }
+  }
+});
+
+test('a port outside 1024–65535 or not a whole number logs the fixed line and starts no port', async () => {
+  for (const port of [80, 65536, 4897.5, '4897']) {
+    const f = fake({ workers: { bind: '127.0.0.1', port } });
+    try {
+      const seen = [];
+      const { made, lines } = build(f, { start: fakeStart(seen) });
+      assert.deepEqual(lines, ['test workers: port must be a whole number from 1024 to 65535'], String(port));
+      assert.equal(seen.length, 0, String(port));
+      await made.started;
+      assert.equal(existsSync(path.join(f.pool, 'remote.json')), false, String(port));
+      await made.close();
+    } finally { f.done(); }
+  }
+});
+
+test('bindOk: loopback, and a Tailscale address only when a local interface has it', () => {
+  const nets = () => ({ utun4: [{ address: '100.64.0.10' }, { address: 'fd7a:115c:a1e0::10' }] });
+  assert.equal(bindOk('127.0.0.1', nets), true);
+  assert.equal(bindOk('::1', nets), true);
+  assert.equal(bindOk('100.64.0.10', nets), true);
+  assert.equal(bindOk('fd7a:115c:a1e0::10', nets), true);
+  assert.equal(bindOk('100.64.0.11', nets), false);
+  assert.equal(bindOk('100.128.0.10', () => ({ x: [{ address: '100.128.0.10' }] })), false);
+});
+
+test('a real worker port on 127.0.0.1: a 64-hex token with mode 0600, kept on a second build; remote.json after listening; close deletes it', async () => {
+  const port = await freePort();
+  const f = fake({ workers: { bind: '127.0.0.1', port } });
+  try {
+    const first = build(f, { book: makeBook() });
+    await first.made.started;
+    const file = path.join(f.central, 'workers.json');
+    const conf = JSON.parse(readFileSync(file, 'utf8'));
+    assert.match(conf.token, /^[0-9a-f]{64}$/);
+    assert.equal(conf.port, port);
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+    const remote = JSON.parse(readFileSync(path.join(f.pool, 'remote.json'), 'utf8'));
+    assert.deepEqual(remote, { url: 'http://127.0.0.1:4898', pid: process.pid });
+    assert.equal((await first.call('GET', '/api/workers')).obj.port, port);
+    await first.made.close();
+    assert.equal(existsSync(path.join(f.pool, 'remote.json')), false);
+    const second = build(f, { book: makeBook() });
+    await second.made.started;
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).token, conf.token, 'the token is kept');
+    await second.made.close();
+  } finally { f.done(); }
+});
+
+test('a rejected ready → no remote.json', async () => {
+  const f = fake({ workers: { bind: '127.0.0.1', port: 4999 } });
+  try {
+    const { made, lines } = build(f, { start: fakeStart([], { fail: true }) });
+    await made.started;
+    assert.equal(existsSync(path.join(f.pool, 'remote.json')), false);
+    assert.ok(lines.some((l) => l.startsWith('test workers: no worker port')));
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('two live dashboards share a pool: the second one does not replace the remote.json of the first one', async () => {
+  const f = fake({ workers: { bind: '127.0.0.1', port: 4999 } });
+  try {
+    const { made, lines } = build(f, { start: fakeStart([]) });
+    // the other dashboard (a live pid) writes its file before this worker port is ready
+    const other = { url: 'http://127.0.0.1:4777', pid: process.ppid };
+    writeFileSync(path.join(f.pool, 'remote.json'), JSON.stringify(other));
+    await made.started;
+    assert.deepEqual(JSON.parse(readFileSync(path.join(f.pool, 'remote.json'), 'utf8')), other);
+    assert.ok(lines.includes('test workers: remote.json names another live dashboard; not replaced'));
+    await made.close();
+    assert.deepEqual(JSON.parse(readFileSync(path.join(f.pool, 'remote.json'), 'utf8')), other, 'close keeps it too');
+  } finally { f.done(); }
+});
+
+/** Builds routes with a book whose worker `mini` (budget 6) polls; gives the caller and the book. */
+function withWorker(f) {
+  const book = makeBook();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  const poll = book.wait('mini');
+  const b = build(f, { book });
+  return { ...b, book, poll };
+}
+
+test('an offer for an origin with no testWorkers project → 204; the SSH origin of the project and an https offer → reserved', async () => {
+  const f = fake();
+  try {
+    const { call, made } = withWorker(f);
+    assert.equal((await call('POST', '/api/workers/offer', offer({ origin: 'https://github.com/example/demo-api.git' }))).code, 204);
+    const r = await call('POST', '/api/workers/offer', offer());
+    assert.equal(r.code, 200);
+    assert.deepEqual(r.obj, { state: 'reserved', worker: 'mini' });
+    await call('POST', '/api/workers/offer', offer({ id: '100-2-1' }));
+    assert.equal(f.gitCalls.filter(([root]) => root.endsWith('acme-web')).length, 1, 'the origin is kept');
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('each bad body field → 400; an origin with a login → 400', async () => {
+  const f = fake();
+  try {
+    const { call, made } = withWorker(f);
+    const bad = [
+      { id: 'abc' }, { id: '1-2' }, { sha: 'abc' }, { sha: 'C'.repeat(40) }, { suite: 'unit' }, { part: 0 }, { part: 2, parts: 1 },
+      { parts: 17 }, { part: 1.5 }, { need: 0 }, { need: 65 }, { args: 'x' }, { args: Array(65).fill('a') }, { args: ['x'.repeat(4097)] },
+      { args: [1] }, { origin: 'https://ana:sk-test-0000@github.com/example/claude-config.git' }, { origin: 'ftp://example.test/x' },
+    ];
+    for (const over of bad) assert.equal((await call('POST', '/api/workers/offer', offer(over))).code, 400, JSON.stringify(over));
+    assert.equal((await call('POST', '/api/workers/offer', null)).code, 400);
+    assert.equal((await call('POST', '/api/workers/offer', offer({ args: Array(64).fill('a') }))).code, 200, '64 args are fine');
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('confirm of a dropped id → 410, an offer with that id → 410; job of an unknown id → 404', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const f = fake();
+  try {
+    const { call, made } = withWorker(f);
+    assert.equal((await call('POST', '/api/workers/offer', offer())).code, 200);
+    t.mock.timers.tick(10_000);
+    assert.equal((await call('POST', '/api/workers/confirm', { id: '100-1-1' })).code, 410);
+    assert.equal((await call('POST', '/api/workers/offer', offer())).code, 410);
+    assert.equal((await call('GET', '/api/workers/job', undefined, '?id=9-9-9')).code, 404);
+    assert.equal((await call('POST', '/api/workers/confirm', { id: 'x' })).code, 400);
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('confirm gives the job to the poll; cancel of a running job → the job answer lost and the worker beat gone (410)', async () => {
+  const f = fake();
+  try {
+    const { call, made, book, poll } = withWorker(f);
+    await call('POST', '/api/workers/offer', offer());
+    const c = await call('POST', '/api/workers/confirm', { id: '100-1-1' });
+    assert.deepEqual(c, { code: 200, obj: { state: 'given' } });
+    assert.equal((await poll.promise).id, '100-1-1');
+    assert.equal((await call('GET', '/api/workers/job', undefined, '?id=100-1-1')).obj.state, 'run');
+    assert.deepEqual((await call('POST', '/api/workers/cancel', { id: '100-1-1' })).obj, { ok: true });
+    assert.equal((await call('GET', '/api/workers/job', undefined, '?id=100-1-1')).obj.state, 'lost');
+    assert.equal(book.beat('mini', '100-1-1'), 'gone');
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('GET /api/workers lists a polling worker with its budget, OS and the cores its jobs hold', async () => {
+  const f = fake();
+  try {
+    const { call, made } = withWorker(f);
+    await call('POST', '/api/workers/offer', offer({ need: 4 }));
+    const r = await call('GET', '/api/workers');
+    assert.equal(r.code, 200);
+    assert.equal(r.obj.port, null);
+    const [w] = r.obj.workers;
+    assert.equal(w.name, 'mini');
+    assert.equal(w.budget, 6);
+    assert.equal(w.os, 'darwin');
+    assert.equal(w.polling, true);
+    assert.equal(w.held, 4);
+    await made.close();
+  } finally { f.done(); }
+});

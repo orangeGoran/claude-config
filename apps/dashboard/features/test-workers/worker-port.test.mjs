@@ -1,0 +1,158 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { makeBook } from './book.mjs';
+import { startWorkerPort } from './worker-port.mjs';
+
+const TOKEN = 'sk-test-' + '0'.repeat(56);
+
+/** Starts a worker port on 127.0.0.1 and a free port with a short poll; gives the book, a request helper and close. */
+async function start(pollMs = 300) {
+  const book = makeBook();
+  const lines = [];
+  const wp = startWorkerPort({ bind: '127.0.0.1', port: 0, token: TOKEN, book, log: (l) => lines.push(l), pollMs });
+  await wp.ready;
+  const port = wp.server.address().port;
+  /** Sends one request; gives `{ code, body }`. `abortAfter` (ms) closes the request early. */
+  const call = (method, p, { token = TOKEN, body, abortAfter } = {}) => new Promise((resolve, reject) => {
+    const headers = token === null ? {} : { authorization: 'Bearer ' + token };
+    const data = body === undefined ? null : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
+    if (data) headers['content-type'] = 'application/json';
+    const req = http.request({ host: '127.0.0.1', port, path: p, method, headers, agent: false }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8');
+        resolve({ code: res.statusCode, body: text ? JSON.parse(text) : null });
+      });
+    });
+    req.on('error', (e) => (abortAfter ? resolve({ code: 'aborted' }) : reject(e)));
+    if (abortAfter) setTimeout(() => req.destroy(), abortAfter);
+    req.end(data);
+  });
+  return { book, call, lines, close: () => wp.close() };
+}
+
+const spec = (id) => ({ id, origin: 'https://github.com/example/claude-config.git', sha: 'b'.repeat(40), suite: 'full',
+  part: 1, parts: 1, args: [], need: 2 });
+const NEXT = '/worker/next?name=mini&budget=6&os=darwin';
+
+test('no token, a wrong token of the same length and of another length → 401', async () => {
+  const s = await start();
+  try {
+    assert.equal((await s.call('GET', NEXT, { token: null })).code, 401);
+    assert.equal((await s.call('GET', NEXT, { token: 'sk-test-' + '1'.repeat(56) })).code, 401);
+    assert.equal((await s.call('GET', NEXT, { token: 'sk-test-0000' })).code, 401);
+  } finally { await s.close(); }
+});
+
+test('a bad name or budget → 400; an unknown path with the token → 404', async () => {
+  const s = await start();
+  try {
+    assert.equal((await s.call('GET', '/worker/next?name=bad%20name&budget=6')).code, 400);
+    assert.equal((await s.call('GET', '/worker/next?name=mini&budget=0')).code, 400);
+    assert.equal((await s.call('GET', '/worker/other')).code, 404);
+  } finally { await s.close(); }
+});
+
+test('next with no job → 204 after pollMs', async () => {
+  const s = await start(200);
+  try {
+    const t0 = Date.now();
+    assert.equal((await s.call('GET', NEXT)).code, 204);
+    assert.ok(Date.now() - t0 >= 180);
+  } finally { await s.close(); }
+});
+
+test('next while a confirmed job arrives → 200 with the job', async () => {
+  const s = await start(2000);
+  try {
+    const p = s.call('GET', NEXT);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(s.book.offer(spec('1-1-1')).state, 'reserved');
+    assert.equal(s.book.confirm('1-1-1'), 'given');
+    const r = await p;
+    assert.equal(r.code, 200);
+    assert.equal(r.body.id, '1-1-1');
+    assert.equal(r.body.sha, 'b'.repeat(40));
+  } finally { await s.close(); }
+});
+
+test('a second next of the same name ends the first with 204', async () => {
+  const s = await start(2000);
+  try {
+    const first = s.call('GET', NEXT);
+    await new Promise((r) => setTimeout(r, 100));
+    const second = s.call('GET', NEXT);
+    assert.equal((await first).code, 204);
+    await new Promise((r) => setTimeout(r, 50));
+    s.book.offer(spec('1-1-1'));
+    s.book.confirm('1-1-1');
+    assert.equal((await second).code, 200);
+  } finally { await s.close(); }
+});
+
+test('a client that closes its poll gets no job; the job stays for the next poll', async () => {
+  const s = await start(2000);
+  try {
+    assert.equal((await s.call('GET', NEXT, { abortAfter: 100 })).code, 'aborted');
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(s.book.workers()[0].polling, false, 'the closed poll was dropped');
+    // a reservation needs a live poll: take one, then close it before the confirm
+    const held = s.call('GET', NEXT, { abortAfter: 150 });
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(s.book.offer(spec('1-1-1')).state, 'reserved');
+    await held;
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(s.book.confirm('1-1-1'), 'waiting');
+    const r = await s.call('GET', NEXT);
+    assert.equal(r.code, 200);
+    assert.equal(r.body.id, '1-1-1');
+  } finally { await s.close(); }
+});
+
+test('done with a 13 MB body → 413; beat of a lost job → 410; beat of an unknown job → 404', async () => {
+  const s = await start(2000);
+  try {
+    const poll = s.call('GET', NEXT);
+    await new Promise((r) => setTimeout(r, 50));
+    s.book.offer(spec('1-1-1'));
+    s.book.confirm('1-1-1');
+    await poll;
+    const big = Buffer.from(JSON.stringify({ id: '1-1-1', code: 0, output: 'x'.repeat(13 * 1024 * 1024) }));
+    assert.equal((await s.call('POST', '/worker/done?name=mini', { body: big })).code, 413);
+    assert.equal((await s.call('POST', '/worker/beat?name=mini', { body: { id: '1-1-1' } })).code, 200);
+    s.book.cancel('1-1-1');
+    assert.equal((await s.call('POST', '/worker/beat?name=mini', { body: { id: '1-1-1' } })).code, 410);
+    assert.equal((await s.call('POST', '/worker/beat?name=mini', { body: { id: '9-9-9' } })).code, 404);
+  } finally { await s.close(); }
+});
+
+test('done of a running job → 200, and the job answer is done', async () => {
+  const s = await start(2000);
+  try {
+    const poll = s.call('GET', NEXT);
+    await new Promise((r) => setTimeout(r, 50));
+    s.book.offer(spec('1-1-1'));
+    s.book.confirm('1-1-1');
+    await poll;
+    const r = await s.call('POST', '/worker/done?name=mini', { body: { id: '1-1-1', code: 0, output: 'ok\n', root: '/tmp/job', cut: 0 } });
+    assert.equal(r.code, 200);
+    assert.equal(s.book.job('1-1-1').state, 'done');
+  } finally { await s.close(); }
+});
+
+test('a listen error rejects ready and logs one line', async () => {
+  const s = await start();
+  const book = makeBook();
+  const lines = [];
+  // a second listener on a port in use
+  const other = http.createServer();
+  await new Promise((r) => other.listen(0, '127.0.0.1', r));
+  try {
+    const wp = startWorkerPort({ bind: '127.0.0.1', port: other.address().port, token: TOKEN, book, log: (l) => lines.push(l) });
+    await assert.rejects(wp.ready);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^test workers: the worker port did not start/);
+  } finally { other.close(); await s.close(); }
+});
