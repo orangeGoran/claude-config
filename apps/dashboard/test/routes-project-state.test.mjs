@@ -27,7 +27,7 @@ const stateCtx = (over = {}) => ({
   conductorNow: () => ({ leadPlanning: () => [] }), projectPlansNow: () => ({ planBranches: {} }),
   listPlans: async () => [], worktreesFor: () => [], groupProjects: () => [],
   ledgerNow: () => ({ groupChats: () => ({ conductor: { on: true }, leads: [] }) }),
-  sprintsState: () => [], sprintBrief: (s) => s,
+  sprintsState: () => [], sprintBrief: (s) => s, afterMergeNow: () => ({ openOf: () => [] }),
   ...over,
 });
 test('fullState: a chats or sprints read error gives empty chatsInfo parts, logs once and hides the secret', async (t) => {

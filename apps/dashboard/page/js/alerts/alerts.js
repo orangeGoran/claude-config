@@ -193,6 +193,8 @@ export function checkAlerts() {
     wasBusy[p.key] = { run, ask, waits };
   }
   checkStaleUpgrades();
+  // the after-merge cards (features/after-merge): painted from each state answer, they ring nothing
+  if (typeof ctx.paintAfterMerge === 'function') ctx.paintAfterMerge();
 }
 
 /** Connects alerts to the page and starts its listeners. */

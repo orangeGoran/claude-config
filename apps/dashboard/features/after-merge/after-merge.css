@@ -1,0 +1,9 @@
+  /* the after-merge cards: above the alert cards, in the alert card look (.toast); a click on the card does not close it */
+  #amList { display:flex; flex-direction:column; gap:8px; width:100%; }
+  #amList:empty { display:none; }
+  .amcard { cursor:default; }
+  .amcard .amsteps { margin:4px 0 6px; padding-left:18px; }
+  .amcard .amsteps li { margin:2px 0; }
+  .amcard .amsteps li.done { color:var(--dim); text-decoration:line-through; }
+  .amcard .amsteps input { margin:0 4px 0 0; vertical-align:-2px; }
+  .amcard a.mini { display:inline-block; text-decoration:none; }

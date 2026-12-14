@@ -478,10 +478,26 @@ test('pr-body: no backend route goes under Findings and a release coupling under
   const b = r.body;
   assert.ok(b.includes('- Open: Backend gap: the list has no total. Why: in the PR body, no backend route'), b);
   assert.ok(b.includes('- q1 open: Keep the blue button?. Why: PO question, no ticket'), b);
-  assert.ok(b.includes('## After merge\n- Release coupling: needs acme-api PR 12 first\n'), b);
+  assert.ok(b.includes('## After merge\n> [!IMPORTANT]\n> Do these steps by hand after you merge:\n> - Release coupling: needs acme-api PR 12 first\n\n'), b);
   assert.ok(!/## After merge\nNone/.test(b));
   const again = rebuildBody(b, sheet({ policy }), report, COMMITS);
   assert.equal(again.body, b);
+});
+
+test('pr-body: a release coupling goes into the After merge box', () => {
+  const policy = [`- [x] 4. ${F4_TEXT} Rule: fix it in one more round. action: done (a1b2c3d)`,
+    '- [x] 6. Release coupling: needs acme-api PR 12 first. Rule: write the release rule. action: done (After merge)'];
+  const step = '> - Release coupling: needs acme-api PR 12 first';
+  // a box with a step: the new step goes after the last step of the box
+  const boxed = rebuildBody(liveBody({ afterMerge: ['> [!IMPORTANT]', '> Do these steps by hand after you merge:', '> - Restart the service.'] }), sheet({ policy }), FINISH_REPORT, COMMITS).body;
+  assert.ok(boxed.includes(`> Do these steps by hand after you merge:\n> - Restart the service.\n${step}\n\n`), boxed);
+  // None and a ticket line: the box comes first, with a blank line before the ticket line
+  const ticket = rebuildBody(liveBody({ afterMerge: ['None', '', 'Refs #7'] }), sheet({ policy }), FINISH_REPORT, COMMITS).body;
+  assert.ok(ticket.includes(`## After merge\n> [!IMPORTANT]\n> Do these steps by hand after you merge:\n${step}\n\nRefs #7\n`), ticket);
+  // a body of the old shape (plain steps, no box) keeps plain steps
+  const old = rebuildBody(liveBody({ afterMerge: ['- Restart the service.'] }), sheet({ policy }), FINISH_REPORT, COMMITS).body;
+  assert.ok(old.includes('## After merge\n- Restart the service.\n- Release coupling: needs acme-api PR 12 first\n'), old);
+  assert.ok(!old.includes('[!IMPORTANT]'), old);
 });
 
 test('pr-body fallbacks: each one gives a reason and no body', () => {

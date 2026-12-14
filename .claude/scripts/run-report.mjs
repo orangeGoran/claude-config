@@ -544,6 +544,37 @@ function addToBodySection(lines, heading, add, stop = () => false) {
   return fresh.length;
 }
 
+/** The first two lines of the `## After merge` box (a GitHub alert); each step under them is a `> - ` line. */
+export const AFTER_MERGE_BOX = ['> [!IMPORTANT]', '> Do these steps by hand after you merge:'];
+
+/**
+ * Adds steps (`- <text>` lines) to `## After merge`, once each. A section with only `None` or ticket lines
+ * gets the box first; a section of the old shape (plain `- ` steps, no box) keeps plain lines. Returns the
+ * count of added steps.
+ */
+function addAfterMerge(lines, add, stop = () => false) {
+  const at = headingAt(lines, 'After merge');
+  if (at < 0 || !add.length) return 0;
+  const end = () => { let i = at + 1; while (i < lines.length && !isHeading2(lines[i]) && !stop(lines[i])) i++; return i; };
+  const body = () => lines.slice(at + 1, end());
+  const hasBox = body().some((l) => l.trim() === AFTER_MERGE_BOX[0]);
+  const plain = !hasBox && body().some((l) => l.startsWith('- '));
+  if (plain) return addToBodySection(lines, 'After merge', add, stop);
+  const fresh = add.map((a) => `> ${a}`).filter((a) => !body().includes(a));
+  if (!fresh.length) return 0;
+  for (let i = at + 1; i < end(); i++) if (isNone(lines[i])) { lines.splice(i, 1); i--; }
+  if (!hasBox) {
+    // a blank line after the box: else Markdown reads a ticket line under it as a part of the box
+    const next = lines[at + 1] ?? '';
+    lines.splice(at + 1, 0, ...AFTER_MERGE_BOX, ...fresh, ...(next.trim() && !isHeading2(next) ? [''] : []));
+    return fresh.length;
+  }
+  let last = at + 1;
+  for (let i = at + 1; i < end(); i++) if (lines[i].startsWith('>')) last = i;
+  lines.splice(last + 1, 0, ...fresh);
+  return fresh.length;
+}
+
 /** Splits a table row into its cells (without the outer pipes). */
 const cellsOf = (row) => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim());
 const nameOf = (cell) => cell.replace(/`/g, '').trim();
@@ -709,7 +740,7 @@ export function rebuildBody(live, sheet, report, commits, rows = []) {
   }
   const stopAt = (l) => l.startsWith('Checks:') || l.trim() === '<details>' || l.trim().startsWith('<!--');
   addToBodySection(lines, 'Findings', findingsAdd, stopAt);
-  addToBodySection(lines, 'After merge', afterAdd, stopAt);
+  addAfterMerge(lines, afterAdd, stopAt);
 
   // verification rows and the Checks line
   applyRows(lines, rows);

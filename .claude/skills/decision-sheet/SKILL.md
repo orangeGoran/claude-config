@@ -108,9 +108,9 @@ Under it, after a blank line, the **path to merge**: the line `Your path to merg
 
 1. With Needs you items: `Answer the <n> question(s) below. A tick keeps option A (the recommended one).` With an unticked policy line: `Say why in the plan chat (💬) for each line that you unticked (in Checks and details).`
 2. With 1.: `The "Decision Sheet" check turns green by itself after your last tick.`
-3. `Merge. After merge: see "After merge" below.` (`skill-5-ship` Step 5 writes the real steps there.)
+3. `Merge. Then do the steps in the "After merge" box below.` (`skill-5-ship` Step 5 writes the step count here and the steps into the box.)
 
-With nothing left, the list has one step, `Merge. After merge: see "After merge" below.`, and an optional step before it: `Optional: open the report page and look at the pictures.` when the PR body has a report page.
+With nothing left, the list has one step, `Merge. Then do the steps in the "After merge" box below.`, and an optional step before it: `Optional: open the report page and look at the pictures.` when the PR body has a report page.
 
 ## Step 5: Write the sheet
 
@@ -126,7 +126,7 @@ Status: 🔴 1 question, then merge
 Your path to merge:
 1. Answer the 1 question below. A tick keeps option A (the recommended one).
 2. The "Decision Sheet" check turns green by itself after your last tick.
-3. Merge. After merge: see "After merge" below.
+3. Merge. Then do the steps in the "After merge" box below.
 
 | # | Question, in short | Option A (what the PR does now) | Option B |
 | --- | --- | --- | --- |

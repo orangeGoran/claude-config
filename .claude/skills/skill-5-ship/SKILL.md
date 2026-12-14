@@ -187,16 +187,20 @@ Report page: <the report page link from the browser test, `http://localhost:4898
 <the Status line and the items of the sheet's Needs you section, as the sheet writes them>
 <!-- decision-sheet:end -->
 
-<Part 1 holds the sheet's `## Needs you` section as the sheet writes it: its heading, its `Status:` line, its "Your path to merge" list, and its items with their indented lines and folds. Change only the last step of the path: write the real `## After merge` steps in short (`Merge. After merge: restart the service; QA on staging, then close #<n>.`), or `Merge. Nothing else.` when `## After merge` is `None` and the plan has no ticket. No item: the section as the sheet writes it (`Needs you: none.` in place of the list); never a second `None` line. The sheet is `<report dir>/<slug>-decision-sheet.md` (unattended) or the `/decision-sheet` output (interactive). No sheet was made: the heading `## Needs you`, then one line per question for the owner from the report's open items (the question format of `/skill-1-plan`), or the line `None`, and no markers.>
+<Part 1 holds the sheet's `## Needs you` section as the sheet writes it: its heading, its `Status:` line, its "Your path to merge" list, and its items with their indented lines and folds. Change only the last step of the path: `Merge, then do the <n> step(s) in the "After merge" box below.` when `## After merge` has steps, or `Merge. Nothing else.` when `## After merge` is `None` and the plan has no ticket. Never write the steps themselves into the path: they go into the box, where the owner sees them. No item: the section as the sheet writes it (`Needs you: none.` in place of the list); never a second `None` line. The sheet is `<report dir>/<slug>-decision-sheet.md` (unattended) or the `/decision-sheet` output (interactive). No sheet was made: the heading `## Needs you`, then one line per question for the owner from the report's open items (the question format of `/skill-1-plan`), or the line `None`, and no markers.>
+
+## After merge
+> [!IMPORTANT]
+> Do these steps by hand after you merge:
+> - <step>
+
+<The section comes right after `## Needs you`, so the owner reads it before the merge. One `> - <step>` line per manual step after the merge (for example a restart, a file the run cannot write under `.claude/`, a board column to add), under the two box lines above (a GitHub alert, drawn as a coloured box); never a checkbox. No step: the line `None` in place of the box.>
 
 ## Findings
 <one line per finding of the review loop, the Codex review and the browser test: `- F<n> fixed in <short sha>: <gist> (<file:line>)` or `- F<n> open: <gist>. Why: <reason>`. A browser-test finding keeps the number of its report page, as `B<n>`, so a later rewrite can match it. Then one line per test-review gap that a person must know (a `POSSIBLE PRODUCTION BUG`, a behavior with no test): `- Test gap: <behavior>. <why it matters>`. Known limits, backend follow-ups and the report's `D<n>` defects of another repo that have no ticket yet are `open` lines. `None` when there is none.>
 
 ## Architecture
 <a short tree from `git diff --name-status origin/<base>...HEAD`, grouped by folder, each file with `(new)`, `(changed)`, `(deleted)` or `(renamed from <old>)`. Leave out the plan file (also its move to `.plans/done/`) and the changelog entry. At most 30 lines: with more files, one line per folder with its counts (`src/invoices/ (3 new, 5 changed)`). Then one line each, only when there is one: new or changed endpoints, new or changed env values (the keys the diff adds to an env example or a config file), breaking changes (the plan's **Breaking changes** section).>
-
-## After merge
-<one line per manual step after the merge (for example a restart, a file the run cannot write under `.claude/`, a board column to add); never a checkbox. `None` when there is none.>
 
 Checks: all passed
 <The line above is one of `Checks: all passed`, `Checks: none counted` (no check was counted, for example only a batched row), `Checks: <n> passed, <n> skipped: <names>`, `Checks: <n> failed: <names>` or `Checks: <n> failed: <names>; <n> skipped: <names>`, from the Step 3 checks, the verification table and the sheet's "Checked by machines" lines. A Fail row or a 🔴 line counts as failed; a ⏭ line and a `not available yet` row count as skipped, except `⏭ Browser test: none` for a plan whose Browser test section is `None` (no check was required). A `Test (full)` or `Test (end to end)` row that ends with `(suite-mark covers)` (Step 3) counts as skipped too. A row whose result starts with `batched` (the `Test (full)` row of Step 3) is not counted. A failure is never only inside the block below.>

@@ -79,8 +79,8 @@ After the commit in `--stop-after=pr`: read `phase-ship-finish.md` and continue 
 @@IFNOT HAS_BROWSER_TEST@@
    - The links line (the last line of `## Summary`, no heading): the tickets of the plan, when it has any.
 @@END@@
-   - `## Needs you`: one line per open item of this report that the owner must answer (the open items of `## Verification` and `## Code review`, and the `## Questions` of an earlier `NEEDS DECISION`), else `None`. Then the line `Your path to merge:` and its numbered steps: answer the items above in a PR comment (only when there are items), push the branch and open the PR (the hand-off commands), merge, and the `## After merge` steps in short, or `Nothing else.`. Commit mode makes no sheet, so never write that a sheet checked it.
-   - `## Findings`, `## Architecture` and `## After merge`, as Step 5 says.
+   - `## Needs you`: one line per open item of this report that the owner must answer (the open items of `## Verification` and `## Code review`, and the `## Questions` of an earlier `NEEDS DECISION`), else `None`. Then the line `Your path to merge:` and its numbered steps: answer the items above in a PR comment (only when there are items), push the branch and open the PR (the hand-off commands), and `Merge, then do the <n> step(s) in the "After merge" box below.` (never the steps themselves), or `Merge. Nothing else.`. Commit mode makes no sheet, so never write that a sheet checked it.
+   - `## After merge` (the box), `## Findings` and `## Architecture`, as Step 5 says.
    - The `Checks:` line, then the collapsed `Checks and details` block: the plan file, the commit, the verification table and the test results.
 2. Before the hand-off: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target. A resume in "to PR" mode opens them (item 7.5, `phase-ship-finish.md`).
 3. Set status `COMMITTED — READY TO PUSH`, append the hand-off with the real worktree path, base, commit title and PR body path, and end the session. Do not run its commands yourself.

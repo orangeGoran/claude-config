@@ -7,7 +7,7 @@ import { LEDGER, CHAT_LEDGER, readLedger, insightsRuns, insightsChats, planCount
 import { redact } from '../core/watch.mjs';
 
 /** The server context keys used by project state. */
-export const PROJECT_STATE_NEEDS = ['loadRegistry', 'resolveProject', 'onboardingNow', 'pipelineModes', 'prLists', 'projectChatNow', 'conductorNow', 'listPlans', 'worktreesFor', 'projectPlansNow', 'groupProjects', 'STALE_RUN_MS', 'STATE_CACHE_MS', 'prsFor', 'allProjects', 'SUMMARY_MODEL', 'ENV', 'loadSummaries', 'saveSummaries', 'loadSummaryStyles', 'projByName', 'NO_SUMMARY', 'planFiles', 'ledgerNow', 'sprintsState', 'sprintBrief'];
+export const PROJECT_STATE_NEEDS = ['loadRegistry', 'resolveProject', 'onboardingNow', 'pipelineModes', 'prLists', 'projectChatNow', 'conductorNow', 'listPlans', 'worktreesFor', 'projectPlansNow', 'groupProjects', 'STALE_RUN_MS', 'STATE_CACHE_MS', 'prsFor', 'allProjects', 'SUMMARY_MODEL', 'ENV', 'loadSummaries', 'saveSummaries', 'loadSummaryStyles', 'projByName', 'NO_SUMMARY', 'planFiles', 'ledgerNow', 'sprintsState', 'sprintBrief', 'afterMergeNow'];
 
 // The texts of the chatsInfo errors that were logged once: a file that keeps failing does not log on every state build.
 const logged = new Set();
@@ -57,6 +57,8 @@ const fullState = async (keep = () => true) => {
         return { wave: onboarding.cachedPendingWaves()[0] || null, run, resume: run?.state !== 'running' && onboarding.collectNeedsResume(run) };
       })() : null,
       plans: await listPlans(proj),
+      // the open after-merge steps of merged PRs (the after-merge card)
+      afterMerge: ctx.afterMergeNow().openOf(proj),
       // a worktree on a branch that a plan names shows as that plan, not twice
       worktrees: proj.issuesUrl ? worktreesFor(proj)
         .filter((w) => !Object.values(projectPlans.planBranches[proj.root] || {}).includes(w.branch)) : [],

@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The after-merge steps of a PR are now hard to miss. The PR body shows them in a coloured "After merge" box right under "Needs you", and the last step of "Your path to merge" points to the box. After the merge, the dashboard shows a card "PR #N merged: K steps left" with a checkbox per step; the card stays (also after a reload or a restart) until every step is ticked.
+internal: |
+  skill-5-ship Step 5 (and its bootstrap template): `## After merge` moves after `## Needs you` and is a `> [!IMPORTANT]` box with one `> - <step>` line per step; the path step is `Merge, then do the <n> step(s) in the "After merge" box below.`. decision-sheet, phase-document-commit, contracts.md and AGENTS.md name the new order. run-report.mjs pr-body adds a release coupling into the box (addAfterMerge; an old plain section keeps plain lines). New feature apps/dashboard/features/after-merge/: afterMergeSteps() parses the section, the store is <stateDir>/after-merge.json, the watcher's pr-merged step calls onMerged() (gh api read; only a body of an OWNER, MEMBER or COLLABORATOR; a failed read stores nothing), GET /api/state gives `afterMerge` per project, POST /api/after-merge ticks a step and removes a finished entry, and card.js paints the cards above the alert cards. Tests in run-report.selftest.mjs, test/bootstrap-project-pr-body.test.mjs and features/after-merge/after-merge.test.mjs.

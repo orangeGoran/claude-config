@@ -531,6 +531,12 @@ Known limits:
 
 The dashboard server also sends macOS notifications, with no page open: when it starts a plan by itself, when such a start fails, when a `Waits for:` line has an error that you must fix, when a run of a pipeline project (with `.claude/scripts/auto-pipeline.sh`) needs you or failed, and when an open upgrade PR becomes stale. A notification reads like a tab: the title has the project label, what happened and the PR number (`acme-web · your turn · PR #903`), the line under it has the plan title, and the text has the detail without links. When Shipyard is installed and its notifications are allowed, Shipyard sends the notification: it shows the Shipyard icon, and a click opens that plan in the Shipyard window. Else `terminal-notifier` (`brew install terminal-notifier`) sends it, and a click opens that plan in the browser. With neither, `osascript` sends it, and a click opens Script Editor. The server also rings each permission ask of a chat (see [Mac app](#mac-app)). The page does not show its own desktop notification for an event that the server rings: a permission ask, and a failed run or a run that needs you of a pipeline project. The card and the sound stay. The page still shows its desktop notification for "Run finished", "The agent answered", the run outcomes of projects with a generic launcher, and every event when the server cannot ring (not macOS and no `DASH_NOTIFIER`, `DASH_NO_NOTIFY=1`, or the watcher off). `DASH_NO_NOTIFY=1` turns the server's notifications off. A muted project (🔕 in the [project picker](#project-picker)) sends no server notification (also no permission ask of its chats), and the page gives no alert for it.
 
+### After-merge card
+
+When the watcher sees that a PR is merged, it reads the `## After merge` box of the PR body. When the box has steps and the PR author has write access, a card **PR #N merged: K steps left** comes at the bottom right, above the alert cards.
+Tick each step when you did it. The server keeps the ticks (`<stateDir>/after-merge.json`), so a reload, a restart or another browser shows the same card. The card goes away when every step is ticked.
+**Open PR** opens the PR on GitHub. **–** hides the card until the page loads again. A muted project shows no card.
+
 ## Sticky note
 
 **Note** in the header's **⋯** menu (or "Sticky note" in the ⌘K palette) shows or hides one sticky note over the page. It stays on screen on every tab and plan.

@@ -40,6 +40,7 @@ const { insUsd = emptyFeature, insMin = emptyFeature, insPlanUsage = emptyFeatur
 const { initChecklistPanel = emptyFeature, showChecklist = emptyFeature, renderChecklist = emptyFeature, openGroupForm = emptyFeature, initChecklistView = emptyFeature, ckFolds = emptyFeature, ckOpenAttr = emptyFeature, ckLeadState = emptyFeature, ckChatTabsHtml = emptyFeature, checklistHtml = emptyFeature, ckShowSprint = emptyFeature, ckCondBarHtml = emptyFeature, initChecklistPeek = emptyFeature, ckSearch = { q: '' } } = FEATURE_PAGES.checklist || {};
 const { initNewSession = emptyFeature, openNewSession = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatsSide = emptyFeature, renderChatSide = emptyFeature, chatGroups = () => [] } = FEATURE_PAGES.chat || {};
+const { initAfterMerge = emptyFeature, paintAfterMerge = emptyFeature } = FEATURE_PAGES['after-merge'] || {};
 const { chatsModel = () => ({ conductors: [], chats: [], archived: [] }), openChatRow = emptyFeature, revealChatRow = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initLog = emptyFeature, drawerBackNow = () => null, setBack = emptyFeature, openLog = emptyFeature, closeLog = emptyFeature, dropLogForm = emptyFeature, loadLog = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatComposer = emptyFeature, chatMenu = emptyFeature, chatKey = emptyFeature, chatImgLoad = emptyFeature, chatAddImgs = emptyFeature, paintImgs = emptyFeature } = FEATURE_PAGES.chat || {};
@@ -340,10 +341,11 @@ initBoard({ byId, closeLog, renderList, renderEmptyDetail, renderDetail, outOf, 
 // the Worktrees fold of a worktree item), and clear a search that hides it. Call renderList after it.
 initAlerts({ panes: panesApi,
   byId, esc, escA, focusChat, prTab, renderList, renderDetail, find, revealInSide, scrollToSelected, projLook, tabTitle, SERVER_RINGS, alertMuted, unseen, paintTitle, starting, outOf, markAnswered,
-  post, keepTab, openSession, upgradeStripOf,
+  post, keepTab, openSession, upgradeStripOf, paintAfterMerge,
   get ch() { return ch; }, get selected() { return selected; }, set selected(value) { selected = value; },
   set lastPrDraw(value) { view.prDraw = value; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; },
 });
+initAfterMerge({ byId, esc, escA, projLook, alertMuted, post, get state() { return state; } });
 initRouter({ pageFromUrl, byId, loadInsights, closeLog, applyView, renderEmptyDetail, readUrl, revealInSide, drawScopeBtn,
   renderList, renderDetail, renderBoard, scrollToSelected, saveTabViews, saveScope: () => saveScope(), drawSessionTabs, openSettings, openScout, openFleet, get ckGroups() { return ckGroups; }, scopeSet, showChecklist, startTour, openGuide,
   get firstPaint() { return firstPaint; }, get state() { return state; },

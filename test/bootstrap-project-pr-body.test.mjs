@@ -123,7 +123,7 @@ test('the decision sheet has Needs you first, then Decided by policy, then Check
     assert.ok(need.includes('Status: 🔴 1 question, then merge'));
     assert.ok(need.includes('Your path to merge:\n1. Answer the 1 question below.'));
     assert.ok(need.includes('2. The "Decision Sheet" check turns green by itself after your last tick.'));
-    assert.ok(need.includes('3. Merge. After merge: see "After merge" below.'));
+    assert.ok(need.includes('3. Merge. Then do the steps in the "After merge" box below.'));
     assert.ok(status.includes('`Status: 🟢 nothing to answer, ready to merge`'));
     assert.ok(status.includes('never a checkbox: the CI check counts each box'));
     assert.ok(shape.includes('\n\n  **The options:**\n  - **A: '), 'the options are a list after a blank line');
@@ -561,11 +561,11 @@ test('a browser-test project: Step 2.5 runs each round in a new Sonnet subagent,
 });
 
 // ---------------------------------------------------------------------------
-// the PR body leads with the evidence: Summary with its links line, Needs you, Findings, Architecture, After merge, Checks
+// the PR body leads with the evidence: Summary with its links line, Needs you, After merge, Findings, Architecture, Checks
 // ---------------------------------------------------------------------------
 // the Step 5 body block of skill-5-ship: from "Sections:" to the next step (Step 5.5 only with a browser test)
 const bodyBlock = (ship) => between(ship, 'Sections:', ship.includes('## Step 5.5') ? '## Step 5.5' : '## Step 6');
-const BODY_ORDER = [/^## Summary$/m, /^Tickets: #<n>, #<m> · Report page: /m, /^## Needs you$/m, /^## Findings$/m, /^## Architecture$/m, /^## After merge$/m, /^Checks: all passed$/m, /<summary>Checks and details<\/summary>/];
+const BODY_ORDER = [/^## Summary$/m, /^Tickets: #<n>, #<m> · Report page: /m, /^## Needs you$/m, /^## After merge$/m, /^## Findings$/m, /^## Architecture$/m, /^Checks: all passed$/m, /<summary>Checks and details<\/summary>/];
 
 test('the PR body has the owner order, with the sheet in two parts and the old sections in the details block', () => {
   const { dir, repo } = bootstrapRepo(webUi);
@@ -585,8 +585,11 @@ test('the PR body has the owner order, with the sheet in two parts and the old s
     const doneWhen = between(block, '### Done when', '</details>');
     assert.ok(doneWhen.includes('Evidence: <comment link from Step 4>'), 'each Done when line links the ticket comment');
     assert.ok(block.indexOf('### Done when') > block.indexOf('<summary>Checks and details'), 'Done when is in the details block');
-    // part 1 gets the real After merge steps in the last step of the path
+    // the last step of the path points to the After merge box; the steps are only in the box, a GitHub alert
     assert.ok(block.includes('Change only the last step of the path'));
+    assert.ok(block.includes('`Merge, then do the <n> step(s) in the "After merge" box below.`'));
+    assert.ok(block.includes('Never write the steps themselves into the path'));
+    assert.ok(between(block, '## After merge', '## Findings').includes('> [!IMPORTANT]\n> Do these steps by hand after you merge:\n> - <step>'), 'the After merge box');
     const part1 = block.indexOf('<!-- decision-sheet:start v1 -->');
     const part2 = block.indexOf('<!-- decision-sheet:start v1 part=2 -->');
     assert.ok(part1 >= 0 && part1 < block.search(/^## Findings$/m), 'part 1 before Findings');
@@ -597,11 +600,11 @@ test('the PR body has the owner order, with the sheet in two parts and the old s
     // the visible Checks line names failures and skips; a failure is never hidden in the block (test review B5)
     assert.ok(block.includes('`Checks: <n> failed: <names>`'));
     assert.ok(block.includes('A failure is never only inside the block below'));
-    // the ticket lines are under After merge, before the Checks line (test review B17)
+    // the ticket lines are under After merge, after its box and before Findings (test review B17)
     const tickets = block.indexOf('To be closed after staging QA: #<n>');
-    assert.ok(tickets > block.search(/^## After merge$/m) && tickets < block.search(/^Checks: all passed$/m), 'ticket lines under After merge');
+    assert.ok(tickets > block.indexOf('> - <step>') && tickets < block.search(/^## Findings$/m), 'ticket lines under After merge');
     // Architecture comes from the diff; Findings lines have a fixed shape (test review B18)
-    assert.ok(between(block, '## Architecture', '## After merge').includes('git diff --name-status origin/<base>...HEAD'));
+    assert.ok(between(block, '## Architecture', 'Checks: all passed').includes('git diff --name-status origin/<base>...HEAD'));
     assert.ok(between(block, '## Findings', '## Architecture').includes('`- F<n> fixed in <short sha>: <gist> (<file:line>)`'));
     assert.doesNotMatch(block, /^## (Verification|Changes|Code review|Open points|Browser test)$/m);
     // the dashboard PR tab takes the first ## heading inside the first marked part as its decisions box
@@ -686,7 +689,7 @@ test('commit mode never claims a sheet and writes the body in the skill-5-ship o
     let last = -1;
     assert.ok(!commit.includes('`## Screens`'), 'commit mode writes no Screens section');
     assert.ok(commit.includes('Your path to merge:'), 'commit mode guides the owner too');
-    for (const name of ['## Summary', 'The links line', '## Needs you', '## Findings', '## Architecture', '## After merge', 'Checks and details']) {
+    for (const name of ['## Summary', 'The links line', '## Needs you', '## After merge', '## Findings', '## Architecture', 'Checks and details']) {
       const i = commit.indexOf(name, last + 1);
       assert.ok(i > last, `${name} in order`);
       last = i;
@@ -736,7 +739,7 @@ test('the gate rows, the decision sheet and AGENTS.md read the links line and th
     assert.ok(!sheet.includes("PR body's **Browser test** section"));
     assert.ok(sheet.includes('read every part between a'));
     assert.ok(!ship.includes('becomes a question ("choice nobody planned")'));
-    assert.ok(readF(repo, 'AGENTS.md').includes('(Summary with its links line, Needs you, Findings, Architecture, After merge'));
+    assert.ok(readF(repo, 'AGENTS.md').includes('(Summary with its links line, Needs you, After merge, Findings, Architecture'));
     // Step 4 keeps the comment link and the row results for the PR body, and no picture line (1A)
     const step4 = between(ship, '## Step 4', '## Step 5');
     assert.ok(step4.includes('Keep, for each ticket, the comment link and the result of each **Done when** row'));

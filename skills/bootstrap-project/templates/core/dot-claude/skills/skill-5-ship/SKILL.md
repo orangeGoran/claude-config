@@ -279,11 +279,22 @@ Tickets: #<n>, #<m>
 <the Status line and the items of the sheet's Needs you section, as the sheet writes them>
 <!-- decision-sheet:end -->
 
-<Part 1 holds the sheet's `## Needs you` section as the sheet writes it: its heading, its `Status:` line, its "Your path to merge" list, and its items with their indented lines and folds. Change only the last step of the path: write the real `## After merge` steps in short (`Merge. After merge: restart the service; QA on staging, then close #<n>.`), or `Merge. Nothing else.` when `## After merge` is `None` and the plan has no ticket. No item: the section as the sheet writes it (`Needs you: none.` in place of the list); never a second `None` line. The sheet is `<report dir>/<slug>-decision-sheet.md` (unattended) or the `/decision-sheet` output (interactive). No sheet was made: the heading `## Needs you`, then one line per question for the owner from the report's open items (the question format of `/skill-1-plan`), or the line `None`, and no markers.>
+<Part 1 holds the sheet's `## Needs you` section as the sheet writes it: its heading, its `Status:` line, its "Your path to merge" list, and its items with their indented lines and folds. Change only the last step of the path: `Merge, then do the <n> step(s) in the "After merge" box below.` when `## After merge` has steps, or `Merge. Nothing else.` when `## After merge` is `None` and the plan has no ticket. Never write the steps themselves into the path: they go into the box, where the owner sees them. No item: the section as the sheet writes it (`Needs you: none.` in place of the list); never a second `None` line. The sheet is `<report dir>/<slug>-decision-sheet.md` (unattended) or the `/decision-sheet` output (interactive). No sheet was made: the heading `## Needs you`, then one line per question for the owner from the report's open items (the question format of `/skill-1-plan`), or the line `None`, and no markers.>
 @@END@@
 @@IFNOT MOD_DECISION_SHEET@@
 ## Needs you
 <one line per question for the owner from the report's open items (the question format of `/skill-1-plan`), or `None`>
+@@END@@
+
+## After merge
+> [!IMPORTANT]
+> Do these steps by hand after you merge:
+> - <step>
+
+<The section comes right after `## Needs you`, so the owner reads it before the merge. One `> - <step>` line per manual step after the merge (for example a restart, a file the run cannot write under `.claude/`, a board column to add), under the two box lines above (a GitHub alert, drawn as a coloured box); never a checkbox. No step: the line `None` in place of the box.>
+@@IF HAS_TICKETS@@
+
+<after a blank line under the box, one line per ticket of the plan: `To be closed after staging QA: #<n>` when every "Done when" line of the ticket is met, else `Refs #<n>`. A "Done when" line that needs work in another repo (for example a backend PR) is met only when that PR is merged into its base branch: name the PR. An open PR in another repo makes the ticket `Refs #<n>`. Under each `Refs #<n>` line write `Done: <the met lines>. Open: <the lines still open, and the PR or ticket that carries each one>`. Never write a GitHub closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved) directly before `#<n>`: the PR base is the default branch, so GitHub would close the ticket at the merge, before QA checks it on staging. GitHub reads `To be closed #<n>` as "closed #<n>"; `To be closed after staging QA: #<n>` does not close it.>
 @@END@@
 
 ## Findings
@@ -293,13 +304,6 @@ Tickets: #<n>, #<m>
 <a short tree from `git diff --name-status origin/<base>...HEAD`, grouped by folder, each file with `(new)`, `(changed)`, `(deleted)` or `(renamed from <old>)`. Leave out the plan file (also its move to `.plans/done/`) and the changelog entry. At most 30 lines: with more files, one line per folder with its counts (`src/invoices/ (3 new, 5 changed)`). Then one line each, only when there is one: new or changed endpoints, new or changed env values (the keys the diff adds to an env example or a config file), breaking changes (the plan's **Breaking changes** section).>
 @@IF HAS_CONTRACTS@@
 <only when the branch changes @@CONTRACT_SOURCE@@ (`git diff --stat origin/<base>...HEAD -- @@CONTRACT_SOURCE@@`): one line per added or changed endpoint, field, status code or error code, with "breaking" or "not breaking", and who consumes it>
-@@END@@
-
-## After merge
-<one line per manual step after the merge (for example a restart, a file the run cannot write under `.claude/`, a board column to add); never a checkbox. `None` when there is none.>
-@@IF HAS_TICKETS@@
-
-<one line per ticket of the plan: `To be closed after staging QA: #<n>` when every "Done when" line of the ticket is met, else `Refs #<n>`. A "Done when" line that needs work in another repo (for example a backend PR) is met only when that PR is merged into its base branch: name the PR. An open PR in another repo makes the ticket `Refs #<n>`. Under each `Refs #<n>` line write `Done: <the met lines>. Open: <the lines still open, and the PR or ticket that carries each one>`. Never write a GitHub closing keyword (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved) directly before `#<n>`: the PR base is the default branch, so GitHub would close the ticket at the merge, before QA checks it on staging. GitHub reads `To be closed #<n>` as "closed #<n>"; `To be closed after staging QA: #<n>` does not close it.>
 @@END@@
 
 Checks: all passed
