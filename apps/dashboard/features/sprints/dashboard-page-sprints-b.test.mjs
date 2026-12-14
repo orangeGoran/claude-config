@@ -151,9 +151,8 @@ test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../features/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const t = new Function('projPill', [TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
-    pick(/^const ckLeadState = .*$/m), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function ckChatTabsHtml\(K, ckChat, hidden = new Set\(\)\) \{[\s\S]*?\n\}$/m),
-    pick(/^function ckHiddenLeads\(K, hidden\) \{[\s\S]*?\n\}$/m),
-    'return { ckFolds, ckOpenAttr, ckChatTabsHtml, ckHiddenLeads };'].join('\n'))((name) => '<span class="ppill">' + name + '</span>');
+    pick(/^const ckLeadState = .*$/m), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function ckChatTabsHtml\(K, ckChat\) \{[\s\S]*?\n\}$/m),
+    'return { ckFolds, ckOpenAttr, ckChatTabsHtml };'].join('\n'))((name) => '<span class="ppill">' + name + '</span>');
   assert.equal(t.ckOpenAttr('goals', false), '');
   assert.equal(t.ckOpenAttr('you-merge', true), ' open');
   t.ckFolds.set('goals', true); t.ckFolds.set('you-merge', false);
@@ -165,7 +164,7 @@ test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one
     { project: 'acme-e2e', lead: 'lead', live: true, busy: false, asks: true }] };
   const h = t.ckChatTabsHtml(K, null);
   assert.ok(h.startsWith('<button class="cktab cur" data-lead="" aria-pressed="true" title="idle"><i class="ckdot idle" aria-hidden="true"></i>Conductor</button>'));
-  assert.ok(h.includes('<button class="cktab" data-lead="acme-api" data-slot="lead" aria-pressed="false" title="closed"><i class="ckdot off" aria-hidden="true"></i><span class="ppill">acme-api</span> lead</button>'));
+  assert.ok(!h.includes('data-lead="acme-api"'), 'a closed lead that is not open has no tab');
   assert.ok(h.includes('data-lead="acme-web" data-slot="lead" aria-pressed="false" title="working"><i class="ckdot busy"'));
   assert.ok(h.includes('data-lead="acme-e2e" data-slot="lead" aria-pressed="false" title="asks you"><i class="ckdot asks"'));
   assert.ok(h.includes('<span class="ppill">acme-web</span> lead<span class="cktab-st busy">working</span></button>'), 'a working tab shows the word');
@@ -175,21 +174,16 @@ test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one
   // plan 3f D6: one tab per slot of a repo, each with its slot; only the shown slot is the current one
   const K2 = { live: true, leads: [{ project: 'acme-web', lead: 'lead', live: true }, { project: 'acme-web', lead: 'lead-2', live: true, asks: true }] };
   const w2 = t.ckChatTabsHtml(K2, { project: 'acme-web', slug: 'lead-2' });
-  assert.ok(w2.includes('<button class="cktab" data-lead="acme-web" data-slot="lead" aria-pressed="false" title="idle"><i class="ckdot idle" aria-hidden="true"></i><span class="ppill">acme-web</span> lead</button>'));
+  assert.ok(!w2.includes('data-slot="lead"'), 'an idle lead that is not open has no tab');
   assert.ok(w2.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead-2" aria-pressed="true" title="asks you"><i class="ckdot asks" aria-hidden="true"></i><span class="ppill">acme-web</span> lead-2<span class="cktab-st asks">asks you</span></button>'));
   assert.ok(!t.ckChatTabsHtml({ leads: [{ project: 'x', lead: '<b>', live: false }] }, null).includes('<b>'), 'the slot is escaped');
   assert.ok(t.ckChatTabsHtml({ asks: true, leads: [] }, null).includes('title="asks you"><i class="ckdot asks"'));
   assert.equal(t.ckChatTabsHtml(null, null), '', 'no conductor field, no tabs');
   assert.ok(!t.ckChatTabsHtml({ leads: [{ project: '<b>x</b>', live: false }] }, null).includes('data-lead="<b>'), 'the project is escaped in the attribute');
-  // ✕ hides an idle or closed lead tab; a working or asking lead, and the open tab, always show
-  assert.ok(h.includes('<span class="ppill">acme-api</span> lead</button><button type="button" class="cktab-x" data-hidelead="acme-api/lead" aria-label="Hide the tab of acme-api lead"'), 'a closed lead has ✕');
-  assert.ok(!h.includes('data-hidelead="acme-web/lead"') && !h.includes('data-hidelead="acme-e2e/lead"'), 'a working or asking lead has no ✕');
-  const hid = new Set(['acme-api/lead', 'acme-web/lead', 'acme-e2e/lead']);
-  const hh = t.ckChatTabsHtml(K, null, hid);
-  assert.ok(!hh.includes('data-lead="acme-api"'), 'a hidden closed lead is gone');
-  assert.ok(hh.includes('data-lead="acme-web"') && hh.includes('data-lead="acme-e2e"'), 'a hidden lead that works or asks shows');
-  assert.ok(t.ckChatTabsHtml(K, { project: 'acme-api', slug: 'lead' }, hid).includes('data-lead="acme-api"'), 'the open tab shows');
-  assert.deepEqual([...t.ckHiddenLeads(K, hid)], ['acme-api/lead'], 'a lead that works or asks leaves the hidden list');
+  // only the open tab of an idle or closed lead shows, with ✕ (back to the conductor); a working or asking lead has no ✕
+  const o = t.ckChatTabsHtml(K, { project: 'acme-api', slug: 'lead' });
+  assert.ok(o.includes('<button class="cktab cur" data-lead="acme-api" data-slot="lead" aria-pressed="true" title="closed"><i class="ckdot off" aria-hidden="true"></i><span class="ppill">acme-api</span> lead</button><button type="button" class="cktab-x" data-closelead="1" aria-label="Close the tab of acme-api lead"'), 'the open closed lead has ✕');
+  assert.equal((o.match(/data-closelead/g) || []).length, 1, 'only the open quiet tab has ✕: a working or asking lead has none');
 });
 
 test('the page: ledgerBody, groupNameFor and the group bar', () => {

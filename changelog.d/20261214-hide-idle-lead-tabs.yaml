@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The tab row above the conductor chat now shows a lead chat only while it works or asks you. Idle and closed lead chats have no tab, so the row stays short. A lead chat that you open from a sprint keeps its tab while it is open; its ✕ goes back to the conductor.
+internal: |
+  ckChatTabsHtml(K, ckChat) in apps/dashboard/features/checklist/view.js skips an idle or closed lead unless its tab is the open one; that tab gets ✕ (data-closelead), which sets ckChat to null. Removed: the per-browser hidden-lead list (ckHiddenLeads, localStorage dash-ck-hidden-leads) in view.js and panel.js. Tests: dashboard-page-sprints-b.test.mjs and dashboard-page-checklist.test.mjs.

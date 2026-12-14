@@ -11,15 +11,16 @@ const ckLeadState = (l) => (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 
 /** Gives the slot of the lead chat `l` (plan 3f D6); an answer of an older server has none: slot 1 (LEAD_SLUG). */
 const ckLeadSlot = (l) => l.lead || ctx.LEAD_SLUG;
 /**
- * Gives the HTML of the chat tabs above the chat beside the checklist: one tab for the conductor `K` (GET /api/ledger
+ * Gives the HTML of the chat tabs above the chat of the conductor dock: one tab for the conductor `K` (GET /api/ledger
  * `conductor`) and one per lead chat slot (plan 3f D6: `data-lead` the project, `data-slot` the slot, the label the
  * project and the slot), each with a dot for its state (red: asks you, blue: working, green: idle, grey: closed); a working
  * or asking tab also shows its state word, and a working dot pulses. The
  * tab of `ckChat` (`{ project, slug }`; null: the conductor) is the current one. Gives '' with no conductor field.
- * An idle or closed lead tab gets a ✕ (`data-hidelead`, `project/slot`) that hides it; a key of `hidden` hides its tab
- * while the lead is idle or closed and its tab is not the current one.
+ * An idle or closed lead has no tab: only a lead that works or asks you shows, and the open lead tab. The open tab of an
+ * idle or closed lead gets a ✕ (`data-closelead`) that shows the conductor again, and so removes the tab.
+ * Example: leads acme-api/lead (idle) and acme-web/lead (working), with the conductor open, give the tabs Conductor and acme-web lead.
  */
-function ckChatTabsHtml(K, ckChat, hidden = new Set()) {
+function ckChatTabsHtml(K, ckChat) {
   if (!K) return '';
   const dot = (st) => '<i class="ckdot ' + (st === 'asks you' ? 'asks' : st === 'working' ? 'busy' : st === 'idle' ? 'idle' : 'off') + '" aria-hidden="true"></i>';
   const tab = (lead, slot, label, st) => {
@@ -30,19 +31,13 @@ function ckChatTabsHtml(K, ckChat, hidden = new Set()) {
   };
   const cst = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
   return tab('', '', 'Conductor', cst) + (K.leads || []).map((l) => {
-    const slot = ckLeadSlot(l), st = ckLeadState(l), key = l.project + '/' + slot, quiet = st === 'idle' || st === 'closed';
+    const slot = ckLeadSlot(l), st = ckLeadState(l), quiet = st === 'idle' || st === 'closed';
     const cur = !!ckChat && ckChat.project === l.project && ckChat.slug === slot;
-    if (quiet && !cur && hidden.has(key)) return '';
-    const name = l.project + ' ' + slot;
+    if (quiet && !cur) return '';
     return tab(l.project, slot, ctx.projPill(l.project) + ' ' + ctx.esc(slot), st) +
-      (quiet ? '<button type="button" class="cktab-x" data-hidelead="' + ctx.escA(key) + '" aria-label="Hide the tab of ' + ctx.escA(name) +
-        '" title="Hide this tab. It shows again when the lead works or asks you.">' + icon('x', 'solo') + '</button>' : '');
+      (quiet ? '<button type="button" class="cktab-x" data-closelead="1" aria-label="Close the tab of ' + ctx.escA(l.project + ' ' + slot) +
+        '" title="Close this tab. It shows again when the lead works or asks you.">' + icon('x', 'solo') + '</button>' : '');
   }).join('');
-}
-/** Gives the keys of `hidden` (`project/slot`) without the leads of `K` that work or ask you: their tab shows again for good. */
-function ckHiddenLeads(K, hidden) {
-  const loud = new Set(((K && K.leads) || []).filter((l) => l.live && (l.busy || l.asks)).map((l) => l.project + '/' + ckLeadSlot(l)));
-  return new Set([...hidden].filter((k) => !loud.has(k)));
 }
 /**
  * Gives the lines of the conductor's owner message `text` for the checklist. A message in one long paragraph (no line
@@ -313,4 +308,4 @@ function ckCondBarHtml(K) {
     ' <button class="mini" id="ckTrusted" data-trusted="' + ctx.escA((K.trusted || []).join(', ')) + '">' + ((K.trusted || []).length ? 'Change' : 'Add') + '</button></div></details>';
 }
 
-export { ckFolds, ckOpenAttr, ckLeadState, ckLeadSlot, ckChatTabsHtml, ckHiddenLeads, CK_ASK_SHORT, ckAskLines, ckAskHtml, checklistHtml, sprintPillsHtml, ckShowSprint, ckCondBarHtml };
+export { ckFolds, ckOpenAttr, ckLeadState, ckLeadSlot, ckChatTabsHtml, CK_ASK_SHORT, ckAskLines, ckAskHtml, checklistHtml, sprintPillsHtml, ckShowSprint, ckCondBarHtml };

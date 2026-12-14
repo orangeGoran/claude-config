@@ -25,7 +25,7 @@ after(async () => { await cleanup(server); });
 import { ckSprintParts, sprintItem, sprintPage } from '../../test/dashboard-page-helpers.mjs';
 import { icon } from '../../page/js/icons.js';
 
-test('the page: the conductor bar posts the validation rounds, and the chat tabs switch the chat beside the checklist', async () => {
+test('the page: the conductor bar posts the validation rounds, and the chat tabs switch the chat of the conductor dock', async () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const body = `
@@ -43,7 +43,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const forms = [];
     const openBoardForm = (group, current, save) => forms.push({ group, current, save });
     const els = {
-      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : []) },
+      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : []), querySelector: () => null },
       // the conductor bar under the chat tabs: its rounds picker and its board button
       ckcond: { innerHTML: '', hidden: true, _h: null, querySelector: (sel) => (sel === '#ckRounds' ? rounds : sel === '#ckFresh' ? fresh : sel === '#ckBoard' ? boardBtn : null), querySelectorAll: () => [] },
       // the chat tabs above the chat: their buttons are the lead buttons
@@ -52,14 +52,18 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
       ckEdit: { addEventListener() {} },
     };
     const byId = (id) => els[id];
-    // the chat beside the checklist: paintCkChats() finds its tab row and conductor bar inside the chat (data-c)
+    // the chat of the conductor dock: paintCkChats() finds its tab row and conductor bar inside the chat (data-c)
     const ch = { $: (n) => els[n] };
+    // the conductor dock of features/checklist/dock.js: its sprint fold body is els.detail here, and its chat place holds ch
+    const dock = { body: els.detail, pn: { ch } };
+    const dockOn = () => true;
     const selectionIn = () => false;
     const esc = (x) => String(x);
     ${pick(/^const ckDrawer = .*$/m)}
     ${pick(/^const ckGroups = .*$/m)}
     ${pick(/^const ckPick = .*$/m)}
     ${pick(/^let ckChat = .*$/m)}
+    const paintDock = () => ckPick(ckGroups(state));
     // each paint gives new buttons, as the real page does
     // the checklist has the sprint's Open acme-api lead button (no slot); the chat tabs: Conductor, slot lead, slot lead-2
     const checklistHtml = (d, chat) => { bodyBtns.length = 0; bodyBtns.push(button('acme-api')); return 'G' + (chat ? chat.project + '/' + chat.slug : ''); };
@@ -67,8 +71,6 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const ckFolds = new Map();
     const ckChatTabsHtml = (K, chat) => { leadBtns.length = 0; leadBtns.push(button(''), button('acme-api', 'lead'), button('acme-api', 'lead-2'));
       return 'T:' + (K.leads || []).length + ':' + (chat ? chat.project + '/' + chat.slug : ''); };
-    const ckHiddenLeads = (K, hidden) => hidden, saveCkHidden = () => {};
-    let ckHidden = new Set();
     ${pick(/^function paintCkChats\(K, pick, body\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^function bindCkCond\(bar, pick, body\) \{[\s\S]*?\n\}$/m)}
     const bindJumpCard = () => {};
