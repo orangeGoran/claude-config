@@ -19,7 +19,11 @@
 #   - commits on an auto/* branch (the pipeline makes one commit for the plan there),
 #   - commits that stage only files under .plans/ (plans and validation files),
 #   - a commit that adds a plan to .plans/done/ (the plan is finished),
-#   - follow-up commits on a branch that already finished its plan.
+#   - follow-up commits on a branch that already finished its plan,
+#   - a commit that the owner asked for with "Do it: commit" in the dashboard: the
+#     dashboard writes an owner grant (the git dir's claude-owner-commit.json) with
+#     the paths of that git add; for 10 minutes, a commit whose staged files are
+#     all inside those paths passes.
 #
 set -euo pipefail
 
@@ -207,6 +211,31 @@ case "$BRANCH" in
   auto/*) exit 0 ;;
 esac
 
+# Allow a commit that the owner asked for in the dashboard ("Do it: commit"). The
+# dashboard server writes the grant { paths, at } when the owner clicks the button;
+# Claude never writes it. No -a/--all (it would add files the grant does not name),
+# the grant is at most 10 minutes old, and every staged path is a granted path or
+# inside a granted folder.
+if [ "$VERDICT" != "commit all" ]; then
+  GRANT=$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-path claude-owner-commit.json 2>/dev/null || true)
+  if [ -n "$GRANT" ] && [ -f "$GRANT" ]; then
+    STAGED=$(git -C "$REPO_ROOT" diff --cached --name-only 2>/dev/null || true)
+    # shellcheck disable=SC2016
+    if [ -n "$STAGED" ] && node -e '
+      const fs = require("fs");
+      const g = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+      const fresh = Number.isFinite(g.at) && Date.now() - g.at >= 0 && Date.now() - g.at < 10 * 60 * 1000;
+      const norm = (p) => String(p).replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+      const paths = Array.isArray(g.paths) ? g.paths.map(norm).filter(Boolean) : [];
+      const staged = process.argv[2].split("\n").filter(Boolean);
+      const ok = fresh && paths.length && staged.every((f) => paths.some((p) => f === p || f.startsWith(p + "/")));
+      process.exit(ok ? 0 : 1);
+    ' "$GRANT" "$STAGED" 2>/dev/null; then
+      exit 0
+    fi
+  fi
+fi
+
 # Allow plan-only commits (plan files and validation files are not production code).
 # Two conditions, both required: no -a/--all (it would add unstaged files that the
 # index check cannot see), and every staged path is under .plans/.
@@ -250,4 +279,7 @@ echo ""
 echo "Complete all steps before you commit:"
 echo "  /skill-1-plan → /skill-auto-validate-plan → /skill-2-implement → /skill-3-test → /skill-4-verify → /skill-5-ship"
 echo "Each step marks itself done with: bash .claude/scripts/workflow-complete-step.sh <plan-name> <implement|test|verify|document>"
+echo ""
+echo "An owner-asked commit passes only through the \"Do it: commit\" button of the dashboard chat"
+echo "(a grant for exactly those files, 10 minutes). Do not write that grant yourself: ask the owner."
 exit 2

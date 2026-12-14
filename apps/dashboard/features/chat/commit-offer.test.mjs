@@ -50,6 +50,6 @@ test('the chat draws the button and sends the request on a click', () => {
   const panel = readFileSync(new URL('./panel.js', import.meta.url), 'utf8');
   const index = readFileSync(new URL('../index.mjs', import.meta.url), 'utf8');
   assert.match(stream, /commitOfferHtml\(it\.text, it\.i, commitOfferSent\(commitOfferKey\(c\.key, c\.view \|\| c\.session, it\.i\)\), !!c\.view\)/);
-  assert.match(panel, /closest\('button\.cdoit'\)[\s\S]{0,400}chatSendMsg\(c, commitRequest\(offer\)\)/);
+  assert.match(panel, /closest\('button\.cdoit'\)[\s\S]{0,500}chatSendMsg\(c, commitRequest\(offer\), offer\.add\)/, 'the click sends the add line for the owner grant');
   assert.match(index, /'commit-offer\.js'/);
 });

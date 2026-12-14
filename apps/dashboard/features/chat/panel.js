@@ -235,7 +235,8 @@ function chatBind(p, root = byId('chat')) {
       markCommitOfferSent(commitOfferKey(c.key, c.session, doit.dataset.doit));
       doit.disabled = true;
       doit.textContent = 'Commit asked';
-      return chatSendMsg(c, commitRequest(offer));
+      // commitAdd: the server writes the owner grant, so the step gate lets this one commit pass
+      return chatSendMsg(c, commitRequest(offer), offer.add);
     }
     // Show more under a long message of the owner, and "N more lines" in a tool output; a repaint keeps both open
     const f = e.target.closest && e.target.closest('.cfoldbtn');

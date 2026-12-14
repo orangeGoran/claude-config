@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { mkdirSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs';
 import { leadPlanRequest } from '../../core/groups.mjs';
+import { grantOwnerCommit, dropOwnerCommit } from './owner-commit.mjs';
 
 /** The server context keys used by chat actions. */
 export const CHAT_ACTIONS_NEEDS = ['chatNow', 'chatSessionNow', 'historyNow', 'conductorNow', 'ledgerNow', 'localLocks', 'prUpdateHeld', 'tilde', 'pipelineLive', 'genericRunInfo', 'redact', 'json', 'safeName'];
@@ -453,6 +454,22 @@ export function chatActionsRoutes(ctx) {
     req.on('close', () => { clearInterval(ping); ctx.chatNow().chatClients.get(key)?.delete(res); });
   };
 
+  /**
+   * Sends the message `b` as chatMessage() does. With `b.commitAdd` (the git add line of a "Do it: commit" click), it
+   * first writes the owner grant of that commit in the chat's folder (owner-commit.mjs), and takes it back when the
+   * send fails. Only this owner route reads `commitAdd`: a conductor message to a lead never carries a grant.
+   */
+  const chatSendOwner = async (proj, slug, b) => {
+    let grant = null;
+    if (typeof b.commitAdd === 'string') {
+      grant = grantOwnerCommit(ctx.chatNow().planSessions(proj, slug).wtPath, b.commitAdd);
+      if (!grant.ok) return { ok: false, output: grant.error };
+    }
+    const r = await chatMessage(proj, slug, b);
+    if (grant && !(r && r.ok)) dropOwnerCommit(grant.file);
+    return r;
+  };
+
   const chatPost = (fn) => async (c) => {
     const k = ctx.ledgerNow().chatKind(c.b);
     if (k) {
@@ -492,7 +509,7 @@ export function chatActionsRoutes(ctx) {
   }) },
   { method: 'GET', path: '/api/chat/events', handler: chatGet(({ req, res, slug }, proj) => chatEvents(req, res, proj, slug)) },
   // the POST chat paths of a plan chat, a conductor chat (`group`) or a lead chat (`lead`): chatPost() checks the chat
-  { method: 'POST', path: '/api/chat/send', handler: chatPost(chatMessage) },
+  { method: 'POST', path: '/api/chat/send', handler: chatPost(chatSendOwner) },
   { method: 'POST', path: '/api/chat/answer', handler: chatPost(chatAnswer) },
   { method: 'POST', path: '/api/chat/stop', handler: chatPost(chatStop) },
   { method: 'POST', path: '/api/chat/background', handler: chatPost(chatBackground) },
