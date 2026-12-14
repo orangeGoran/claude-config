@@ -12,9 +12,10 @@
 // cache read of its first assistant line), then the average. Compaction streams get no line.
 // It also works on the log of a session that still runs (no result line yet).
 //
-// Reads the stream-json log that auto-pipeline.sh writes (.plans/auto-runs/<slug>.log) and
-// the subagent transcripts of its sessions (<projects-dir>/*/<session id>/subagents/,
-// default ~/.claude/projects). Prints one table per session: one row per phase (preflight,
+// Reads the stream-json log that auto-pipeline.sh writes (.plans/auto-runs/<slug>.log), the
+// transcripts of its sessions (<projects-dir>/*/<session id>.jsonl, for the final token counts:
+// the log has only the output count of the start of each message) and their subagent
+// transcripts (<projects-dir>/*/<session id>/subagents/, default ~/.claude/projects). Prints one table per session: one row per phase (preflight,
 // implement, test, verify › setup, verify › code-review, verify › test-review, ship), plus
 // "compaction" and "unattributed" when the run has them. A subagent counts in the row
 // of its Agent, Task or forked Skill call; nested subagents use the top parent row.
@@ -212,6 +213,45 @@ export function loadSubagents(sessionIds, projectsDir) {
     }
   }
   return { transcripts, warnings, unparsable };
+}
+
+/**
+ * Reads the final usage of the main sessions from their transcripts
+ * (<projectsDir>/<any folder>/<session id>.jsonl). The stream-json log gives each assistant line
+ * the usage of the start of its message (the output count is only the first tokens); the
+ * transcript has the final count. Returns {usage: Map<message id, tokens>, unparsable}. Of the
+ * lines of one message, the line with the highest output count wins. A session with no
+ * transcript gives no entry: its log usage stays.
+ */
+export function loadSessionUsage(sessionIds, projectsDir) {
+  const usage = new Map();
+  let unparsable = 0;
+  const folders = existsSync(projectsDir) ? readdirSync(projectsDir).filter((d) => {
+    try { return statSync(path.join(projectsDir, d)).isDirectory(); } catch { return false; }
+  }) : [];
+  for (const sid of sessionIds) {
+    for (const d of folders) {
+      const file = path.join(projectsDir, d, `${sid}.jsonl`);
+      if (!existsSync(file)) continue;
+      for (const raw of readFileSync(file, 'utf8').split('\n')) {
+        const t = raw.trim();
+        if (!t.startsWith('{')) continue;
+        let o;
+        try { o = JSON.parse(t); } catch { unparsable++; continue; }
+        const id = o?.message?.id;
+        if (o?.type !== 'assistant' || typeof id !== 'string' || !o.message.usage) continue;
+        const tokens = usageTokens(o.message.usage);
+        const had = usage.get(id);
+        if (!had || tokens.output > had.output) usage.set(id, tokens);
+      }
+    }
+  }
+  return { usage, unparsable };
+}
+
+/** Puts the final usage of the transcripts (loadSessionUsage) on the assistant lines of the log, by message id. */
+export function applySessionUsage(parsed, usage) {
+  for (const ev of parsed.events) if (ev.usage && ev.msgId && usage.has(ev.msgId)) ev.usage = usage.get(ev.msgId);
 }
 
 const newRow = (name) => ({ name, tokens: emptyTokens(), maxContext: 0, spans: [], active: 0, lines: 0, cost: null, fixedCost: null });
@@ -656,10 +696,12 @@ export function main(argv, { log = console.log, error = console.error } = {}) {
   const parsed = parseLog(text);
   if (start) { log(formatStart(startTurns(parsed))); return 0; }
   if (!parsed.results.length) { error('run-usage: no result line: incomplete log'); return 1; }
+  const sessions = loadSessionUsage(parsed.sessionIds, projectsDir);
+  applySessionUsage(parsed, sessions.usage);
   const subagents = loadSubagents(parsed.sessionIds, projectsDir);
   const report = phaseRows(parsed, subagents);
   const cost = applyCosts(parsed, report);
-  log(formatTables(report, cost, parsed.unparsable + subagents.unparsable));
+  log(formatTables(report, cost, parsed.unparsable + subagents.unparsable + sessions.unparsable));
   if (top !== null) log('\n' + formatTop(topInputs(parsed), top));
   return 0;
 }

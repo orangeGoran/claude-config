@@ -457,6 +457,28 @@ test('a one-message row between markers at 10:00 and 10:07: 7 wall minutes, 0 ac
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('the session transcript gives the final output count; a session with no transcript keeps the log count', () => {
+  const dir = tmp();
+  const log = path.join(dir, 'final.log');
+  // the log lines carry the output count of the start of each message (8 and 3)
+  writeFileSync(log, [
+    init(S1, 0), asst({ id: 'msg-acme-1', min: 1, cr: 100, out: 8, tools: [skill('skill-2-implement')] }), asst({ id: 'msg-acme-1', min: 1, cr: 100, out: 8 }), result({ min: 2, models: cost(1) }),
+    init(S2, 3), asst({ id: 'msg-acme-2', sid: S2, min: 4, cr: 100, out: 3, tools: [skill('skill-2-implement')] }), result({ sid: S2, min: 5, models: cost(1) }),
+  ].join('\n') + '\n');
+  // only S1 has a transcript: its lines of msg-acme-1 end at 500 output tokens; a bad line counts as unparsable
+  mkdirSync(path.join(dir, '-tmp-acme-api'), { recursive: true });
+  writeFileSync(path.join(dir, '-tmp-acme-api', `${S1}.jsonl`), [
+    asst({ id: 'msg-acme-1', cr: 100, out: 120 }), asst({ id: 'msg-acme-1', cr: 100, out: 500 }), '{bad',
+  ].join('\n') + '\n');
+  const out = runCli([log, '--projects-dir', dir]);
+  assert.equal(out.status, 0, out.stderr);
+  const total = (sid) => out.stdout.split('\n').find((l) => l.startsWith(`| ${sid} |`));
+  assert.match(total(S1), /^\| sess-acme-1 \| 0 \| 0 \| 100 \| 500 \| /);
+  assert.match(total(S2), /^\| sess-acme-2 \| 0 \| 0 \| 100 \| 3 \| /);
+  assert.match(out.stdout, /^1 unparsable lines skipped/m);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('cost with no weighted tokens goes to unattributed; the other rows show n/a', () => {
   const dir = tmp();
   const log = path.join(dir, 'zero.log');

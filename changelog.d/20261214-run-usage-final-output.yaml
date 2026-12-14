@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: run-usage
+summary: |
+  The run cost table now shows the real output tokens of each pipeline session. Before, it showed only a few percent of them (for example 7,667 instead of 244,601), so the cost split per phase was wrong.
+internal: |
+  The stream-json log gives each assistant line the usage of the start of its message. `run-usage.mjs` now reads the final usage of each main session from its transcript (`<projects-dir>/*/<session id>.jsonl`) by message id; a session with no transcript keeps the log value. The exact total cost did not change.
