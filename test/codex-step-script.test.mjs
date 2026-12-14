@@ -7,7 +7,7 @@ import process from 'node:process';
 import { bootstrapRepo, readF } from './bootstrap-project-helpers.mjs';
 
 const rows = [
-  '| Codex step: mark, check, stays and finish (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish>` |',
+  '| Codex step: mark, check, stays, finish and sort (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish or sort>` |',
   '| Test codex-step.mjs | `node --test .claude/scripts/codex-step.selftest.mjs` |',
 ];
 

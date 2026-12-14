@@ -345,7 +345,16 @@ test('rendering: the codex module adds the two pipeline skills; without it neith
     assert.ok(text.includes('Never edit the plan file.'));
     // the "Test (one file)" row writes its ticket in the test line pool: named as the one allowed write outside the worktree
     assert.ok(text.includes('The "Test (one file)" row** runs `check-slot.mjs one`'), `${p}: the one-file row and the test line`);
-    assert.ok(text.includes('The one exception: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`; never write there yourself.'), `${p}: the Limits exception`);
+    const exception = p === 'implement'
+      ? 'The one exception: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`; never write there yourself.'
+      : 'The two exceptions: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`, and `codex-step.mjs sort` makes a temporary worktree of the base in the temp folder and removes it; never write there, or make a worktree, yourself.';
+    assert.ok(text.includes(exception), `${p}: the Limits exception`);
+    if (p === 'test') {
+      // failures after the fix loop: read from the end of the output, sorted by codex-step.mjs sort; base failures and flaky files are no failure
+      for (const s of ['[check-slot] failing in part <i>/<n> (exit <code>):', 'node .claude/scripts/codex-step.mjs sort --worktree . --base origin/<base> --file <file>',
+        '`- base failure: <file>:<line> — <test name>`', '`- flaky: <file> — passed alone`', 'Only `- base failure:` and `- flaky:` lines → `## Result: done`',
+        'A `- base failure:` or `- flaky:` line of `codex-step.mjs sort` does not']) assert.ok(text.includes(s), `test: ${s}`);
+    }
     assert.doesNotMatch(text, /@@/);
   }
   assert.match(readF(on.repo, '.claude/scripts/auto-pipeline.sh'), /"\$cli" exec/);

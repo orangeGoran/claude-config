@@ -1,0 +1,18 @@
+kind: fixed
+audience: internal
+scope: pipeline-test
+summary: |
+  A Codex test step no longer sends the step back to Claude for tests that also fail on the base
+  branch, or that fail only when many tests run at the same time. It now runs each such test file
+  alone, and on the base branch, and lists it as "base failure" or "flaky" in the report. Before,
+  Claude ran the same 184 test files again (25 minutes) only to sort them.
+internal: |
+  `codex-step.mjs sort --worktree <dir> --base <ref> --file <f>…`: a file of the change (or a scoped
+  test of it, the `suite-mark.mjs flaky` rule) → `- failed: <f> — in the change`; else it runs alone
+  with `check-slot.mjs one` (passes → `- flaky: <f> — passed alone`), then alone in a temporary
+  worktree of the base in the temp folder (same failing tests → `- base failure: <f>:<line> — <test>`,
+  else `- failed:`). `codex-step.mjs finish` keeps both new lines (no fallback) and adds them under
+  `**Open items:**` in `## Tests`. `check-slot.mjs`: a run of more than one part prints the failing
+  lines of each failed part (`[check-slot] failing in part <i>/<n> (exit <code>):`) before its summary
+  line, so a cut tool output still shows them. `.codex/skills/pipeline-test` reads the failures there
+  and runs `sort` after the fix loop.

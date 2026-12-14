@@ -686,7 +686,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Lane check: plan | `node .claude/scripts/lane-check.mjs plan <plan .md>` |',
     '| Lane check: diff (pipeline runs) | `node .claude/scripts/lane-check.mjs diff --base <ref>` |',
     '| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |',
-    '| Codex step: mark, check, stays and finish (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish>` |',
+    '| Codex step: mark, check, stays, finish and sort (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish or sort>` |',
     '| Test codex-step.mjs | `node --test .claude/scripts/codex-step.selftest.mjs` |'];
   // the three test rows run their command in the machine-wide test line; the note shows the real command
   const slotSuite = { 'Test (full)': 'full', 'Test (one file)': 'one <file>', 'Test (end to end)': 'e2e' };

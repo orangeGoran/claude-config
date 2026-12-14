@@ -116,7 +116,7 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Lane check: plan | `node .claude/scripts/lane-check.mjs plan <plan .md>` |
 | Lane check: diff (pipeline runs) | `node .claude/scripts/lane-check.mjs diff --base <ref>` |
 | Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |
-| Codex step: mark, check, stays and finish (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish>` |
+| Codex step: mark, check, stays, finish and sort (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish or sort>` |
 | Test codex-step.mjs | `node --test .claude/scripts/codex-step.selftest.mjs` |
 | Measure /api/state under load | `node apps/dashboard/state-load.mjs load <port>` |
 | Compare /api/state of two dashboards | `node apps/dashboard/state-load.mjs compare <portA> <portB>` |

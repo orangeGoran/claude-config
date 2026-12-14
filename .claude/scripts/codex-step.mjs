@@ -7,6 +7,7 @@
 //   node .claude/scripts/codex-step.mjs stays --plan <plan file> [--handoff <file>]
 //   node .claude/scripts/codex-step.mjs finish --phase implement|test --report <r> --out <codex last message>
 //       --handoff <file> --plan <plan file> --base <ref> --worktree <dir> [--lint <file>]
+//   node .claude/scripts/codex-step.mjs sort --worktree <dir> --base <ref> --file <test file> [--file <test file> …]
 //
 // mark   — writes JSON to --out: HEAD, and each changed path of git status (also the ignored files under
 //          .claude/, .vscode/ and .codex/) with its status code and the hash of its content. A
@@ -20,12 +21,24 @@
 //          `codex` (a crash of node also exits 1, with no line, so the launcher keeps the step on Claude).
 // finish — reads the result block of the Codex skill (pipeline-implement or pipeline-test). A fallback case
 //          → exit 1 and one reason line, nothing written. Else writes the report section, the Timeline
-//          lines, the status, the handoff file and the cut line, and exits 0.
+//          lines, the status, the handoff file and the cut line, and exits 0. The `- base failure:` and
+//          `- flaky:` lines of ## Test runs are no fallback: they go to ## Tests (also under Open items)
+//          and to the handoff file.
+// sort   — sorts the test files that still fail after the fix loop of the Codex test step. Prints one
+//          result line per file (the form of ## Test runs): a file of the change, or a scoped test of
+//          it (suite-mark.mjs flaky rule) → `- failed: <file> — in the change`; else the file runs
+//          alone with "Test (one file)" (check-slot.mjs one): it passes → `- flaky: <file> — passed
+//          alone`; it fails → it runs alone in a temporary worktree of --base (a new folder in the
+//          temp folder, removed at the end; never the main checkout; a node_modules folder of the
+//          worktree root is linked into it): it fails there with the same failing tests →
+//          `- base failure: <file>:<line> — <test name>`; else `- failed: <file> — fails on the
+//          branch, not on <base>: <test name>`. Exit 0 when no line says `- failed:`, else 1.
 //
-// Exit 0 = done, 1 = refused or fallback, 2 = a bad call or an error.
+// Exit 0 = done, 1 = refused, fallback or a failed file (sort), 2 = a bad call or an error.
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
-import { execFileSync } from 'node:child_process';
-import { readFileSync, lstatSync, readlinkSync, realpathSync, existsSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync, lstatSync, readlinkSync, realpathSync, existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
@@ -34,14 +47,16 @@ import console from 'node:console';
 import { statusEntries, gitIn } from './ship.mjs';
 import { checkReport, addTimeline, writeAtomic } from './run-report.mjs';
 import { globToRegExp, globHit } from './lane-check.mjs';
+import { flakyFiles } from './suite-mark.mjs';
 
 const OPTIONS = {
   mark: { need: ['worktree', 'out'], may: [] },
   check: { need: ['worktree', 'mark', 'report', 'phase'], may: [] },
   stays: { need: ['plan'], may: ['handoff'] },
   finish: { need: ['phase', 'report', 'out', 'handoff', 'plan', 'base', 'worktree'], may: ['lint'] },
+  sort: { need: ['worktree', 'base', 'file'], may: [], many: ['file'] },
 };
-const USAGE = 'usage: codex-step.mjs <mark|check|stays|finish> [options] (see the head of the file)';
+const USAGE = 'usage: codex-step.mjs <mark|check|stays|finish|sort> [options] (see the head of the file)';
 
 /**
  * The folders that Codex must never change: Claude Code protects them, and Codex runs no Claude hooks.
@@ -57,10 +72,11 @@ export function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < args.length; i++) {
     const name = args[i].startsWith('--') ? args[i].slice(2) : '';
-    if (![...spec.need, ...spec.may].includes(name) || opts[name] !== undefined) throw new Error(`unknown or repeated option: ${args[i]}`);
+    const many = (spec.many || []).includes(name);
+    if (![...spec.need, ...spec.may].includes(name) || (opts[name] !== undefined && !many)) throw new Error(`unknown or repeated option: ${args[i]}`);
     const value = args[++i];
     if (value === undefined || value === '' || value.startsWith('--')) throw new Error(`bad value for --${name}`);
-    opts[name] = value;
+    opts[name] = many ? [...(opts[name] || []), value] : value;
   }
   for (const name of spec.need) if (opts[name] === undefined) throw new Error(`--${name} is missing`);
   if (opts.phase !== undefined && !['implement', 'test'].includes(opts.phase)) throw new Error('--phase must be implement or test');
@@ -298,6 +314,14 @@ function sectionLines(text, name) {
   return lines.slice(a, b);
 }
 
+/** The result lines of a test step that are no failure of the change: a failure that is on the base too, and a test that passed alone. */
+const NOT_THE_CHANGE = /^- (base failure|flaky): \S/;
+
+/** Returns the Open items lines of the `- base failure:` and `- flaky:` lines of ## Test runs (not from this change). */
+export function openItems(runs) {
+  return runs.filter((l) => NOT_THE_CHANGE.test(l)).map((l) => `${l} (not from this change)`);
+}
+
 /** Builds the handoff file text after a Codex step. */
 export function handoffText({ slug, plan, branch, worktree, base, mergeBase, diffStat, phase, res, oldHandoff, lintText }) {
   const next = phase === 'implement' ? 'Test' : 'Verify';
@@ -385,7 +409,11 @@ function finishCommand(opts, now) {
   const body = [`Engine: Codex (pipeline-${opts.phase}).`, '', ...res.summary, ''];
   // a `## Question <n>` heading would end the report section: it becomes `#### Question <n>` there
   if (opts.phase === 'implement') body.push('### Steps', '', ...res.steps, '', '### Open questions', '', ...res.questions.map((l) => l.replace(/^## (?=Question \d)/, '#### ')), '');
-  else body.push('### Test runs', '', ...res.runs, '');
+  else {
+    body.push('### Test runs', '', ...res.runs, '');
+    const open = openItems(res.runs);
+    if (open.length) body.push('**Open items:**', ...open, '');
+  }
   body.push('### Lint', '', ...res.lint);
   const lines = opts.phase === 'implement'
     ? res.steps.map((l) => l.replace(/^- /, ''))
@@ -400,6 +428,91 @@ function finishCommand(opts, now) {
   writeAtomic(file, text);
   console.log(`${opts.phase} engine: codex`);
   return 0;
+}
+
+/** Removes the run time at the end of a test name line: `✖ name (2.5ms)` → `name`. */
+const testName = (l) => l.replace(/^✖ /, '').replace(/^not ok \d+ - /, '').replace(/ \(\d+(\.\d+)?m?s\)$/, '').trim();
+
+/**
+ * Returns the failing tests of a test output: `[{ name, at }]`, where at is `<file>:<line>` or ''.
+ * With a node:test summary ("✖ failing tests:"), its `test at <file>:<line>:<col>` + `✖ <name>` pairs;
+ * else each `✖ <name>` or `not ok <n> - <name>` line, with no place. No duplicates, in their order.
+ */
+export function failingTests(text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim());
+  const found = new Map();
+  const at = lines.lastIndexOf('✖ failing tests:');
+  if (at >= 0) {
+    let place = '';
+    for (const l of lines.slice(at + 1)) {
+      const m = /^test at (\S+):(\d+):\d+$/.exec(l);
+      if (m) { place = `${m[1].replace(/^file:\/\//, '')}:${m[2]}`; continue; }
+      if (/^✖ \S/.test(l)) { const name = testName(l); if (!found.has(name)) found.set(name, place); place = ''; }
+    }
+  } else {
+    for (const l of lines) if (/^(✖ \S|not ok \d+ - \S)/.test(l)) { const name = testName(l); if (!found.has(name)) found.set(name, ''); }
+  }
+  return [...found].map(([name, place]) => ({ name, at: place }));
+}
+
+/** The "Test (one file)" row script: check-slot.mjs next to this script. */
+const CHECK_SLOT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'check-slot.mjs');
+
+/**
+ * Runs one test file alone with the "Test (one file)" row in a folder (the worktree, or the base worktree:
+ * check-slot.mjs reads the command from the .claude/bootstrap.json of that folder). Returns `{ code, out }`.
+ */
+function runAlone(cwd, file) {
+  const r = spawnSync(process.execPath, [CHECK_SLOT, 'one', file], { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  return { code: r.status ?? 1, out: `${r.stdout || ''}${r.stderr || ''}` };
+}
+
+/** Returns the last line of a text that is not empty and not the `[check-slot] done:` line. */
+const lastLine = (text) => String(text).split('\n').map((l) => l.trim()).filter((l) => l && !/^\[check-slot\] done:/.test(l)).at(-1) || 'no output';
+
+/**
+ * Sorts the test files that still fail after the fix loop (see sort at the head of the file).
+ * Returns the result lines, one per file, in the order of the files. runOne(cwd, file) → { code, out }
+ * runs one file alone (a test hook; the default is the "Test (one file)" row).
+ */
+export function sortFailures({ root, base, files, runOne = runAlone }) {
+  const lines = [];
+  let tree = null, tmp = null, treeError = null;
+  const baseTree = () => {
+    if (tree || treeError) return tree;
+    try {
+      tmp = mkdtempSync(path.join(os.tmpdir(), 'codex-base-'));
+      const dir = path.join(tmp, 'tree');
+      git(['worktree', 'add', '--detach', '--quiet', dir, base], root);
+      tree = dir;
+      if (existsSync(path.join(root, 'node_modules')) && !existsSync(path.join(dir, 'node_modules'))) symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'));
+    } catch (e) { treeError = String(e.stderr || e.message || e).trim().split('\n')[0]; }
+    return tree;
+  };
+  try {
+    for (const name of [...new Set(files)]) {
+      const fl = flakyFiles(root, base, null, [name]);
+      if (fl.reason) { lines.push(`- failed: ${name} — ${/^touched/.test(fl.reason) ? 'in the change' : fl.reason}`); continue; }
+      const file = fl.rerun[0];
+      const branch = runOne(root, file);
+      if (branch.code === 0) { lines.push(`- flaky: ${file} — passed alone`); continue; }
+      const branchTests = failingTests(branch.out);
+      if (!baseTree()) { lines.push(`- failed: ${file} — fails alone; no base check (${treeError})`); continue; }
+      const onBase = runOne(tree, file);
+      const first = branchTests[0];
+      if (onBase.code === 0) { lines.push(`- failed: ${file} — fails on the branch, not on ${base}${first ? `: ${first.name}` : ''}`); continue; }
+      const baseNames = new Set(failingTests(onBase.out).map((t) => t.name));
+      const extra = branchTests.find((t) => baseNames.size && !baseNames.has(t.name));
+      if (extra) { lines.push(`- failed: ${file} — fails on the branch, not on ${base}: ${extra.name}`); continue; }
+      const what = first ? first.name : lastLine(onBase.out);
+      lines.push(`- base failure: ${first?.at || file} — ${what}`);
+    }
+  } finally {
+    if (tree) { try { git(['worktree', 'remove', '--force', tree], root); } catch { /* the folder goes below */ } }
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+    if (tmp) { try { git(['worktree', 'prune'], root); } catch { /* git prunes it later */ } }
+  }
+  return lines;
 }
 
 /** Runs one command and returns its exit code. */
@@ -424,6 +537,12 @@ export function main(argv, now = new Date()) {
       if (!reason) { console.log('codex'); return 1; }
       console.log(reason);
       return 0;
+    }
+    if (cmd === 'sort') {
+      if (opts.base.startsWith('-')) throw new Error('--base is a ref');
+      const lines = sortFailures({ root: path.resolve(opts.worktree), base: opts.base, files: opts.file });
+      lines.forEach((l) => console.log(l));
+      return lines.some((l) => /^- failed: /.test(l)) ? 1 : 0;
     }
     return finishCommand(opts, now);
   } catch (e) {

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import process from 'node:process';
-import { parseResult, staysReason, changedPaths, isProtected, setSection, takeMark } from './codex-step.mjs';
+import { parseResult, staysReason, changedPaths, isProtected, setSection, takeMark, failingTests, openItems, sortFailures } from './codex-step.mjs';
 import { globToRegExp } from './lane-check.mjs';
 
 const SCRIPT = path.join(path.dirname(new URL(import.meta.url).pathname), 'codex-step.mjs');
@@ -321,6 +321,115 @@ repoTest('finish with a handoff write that fails leaves the report unchanged', (
   assert.deepEqual(readFileSync(path.join(root, REPORT)), before);
 });
 
+repoTest('finish test: a base failure and a flaky line are no fallback; they go to ## Tests, its Open items and the handoff', ({ finish, read }) => {
+  const runs = [
+    '- scoped: 184 test files, 2209 pass, 3 fail',
+    '- base failure: apps/insights.test.mjs:370 — the Ship / Stats switch',
+    '- flaky: apps/app-build.test.mjs — passed alone',
+  ];
+  const r = finish('test', `## Result: done\n\n## Summary\n\n- no test added\n\n## Test runs\n\n${runs.join('\n')}\n\n## Lint\n\nnot available yet\n`);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const report = read(REPORT);
+  assert.match(report, /^## Status: TESTED$/m);
+  assert.ok(report.includes(`### Test runs\n\n${runs.join('\n')}\n\n**Open items:**\n${runs[1]} (not from this change)\n${runs[2]} (not from this change)\n\n### Lint`), report);
+  assert.ok(read(HANDOFF).includes(`## Test commands and results\n\n${runs.join('\n')}\n`), read(HANDOFF));
+});
+
+repoTest('finish test: with no base failure or flaky line, ## Tests has no Open items', ({ finish, read }) => {
+  assert.equal(finish('test', '## Result: done\n\n## Summary\n\n- x\n\n## Test runs\n\n- scoped: 1 test files, 3 pass, 0 fail\n\n## Lint\n\nnone\n').status, 0);
+  assert.doesNotMatch(read(REPORT), /Open items/);
+});
+
+test('openItems: only the base failure and flaky lines, marked as not from this change', () => {
+  assert.deepEqual(openItems(['- scoped: 3 test files', '- base failure: a.test.mjs:3 — x', '- flaky: b.test.mjs — passed alone', '- flaky:', '- failed: c.test.mjs — y']),
+    ['- base failure: a.test.mjs:3 — x (not from this change)', '- flaky: b.test.mjs — passed alone (not from this change)']);
+});
+
+test('failingTests: the pairs of the node:test summary with their place, else the ✖ and not ok names', () => {
+  const node = ['✖ grp (0.2ms)', '  ✖ inner (0.1ms)', '✖ failing tests:', '', 'test at test/alpha.test.mjs:3:1', '✖ bad two (0.3ms)', '  AssertionError: 1 !== 2',
+    'test at file:///tmp/x/test/alpha.test.mjs:4:31', '✖ inner (0.1ms)'].join('\n');
+  assert.deepEqual(failingTests(node), [{ name: 'bad two', at: 'test/alpha.test.mjs:3' }, { name: 'inner', at: '/tmp/x/test/alpha.test.mjs:4' }]);
+  assert.deepEqual(failingTests('ok 1 - a\nnot ok 2 - broken one\n✖ other (5ms)\n'), [{ name: 'broken one', at: '' }, { name: 'other', at: '' }]);
+  assert.deepEqual(failingTests('✔ fine\n'), []);
+});
+
+/** Puts the test files on main (so they are no part of the change), then takes the branch to it and changes notes.test.mjs on the branch. */
+function sortRepo({ git, file }, extra = {}) {
+  git('checkout', '-q', 'main');
+  for (const f of ['alpha', 'beta', 'gamma', 'delta', 'notes']) file(`test/${f}.test.mjs`, `// ${f}\n`);
+  for (const [p, text] of Object.entries(extra)) file(p, text);
+  git('add', '.'); git('commit', '-qm', 'tests');
+  git('checkout', '-q', `auto/${SLUG}`);
+  git('merge', '-q', '--ff-only', 'main');
+  file('test/notes.test.mjs', '// notes, changed\n');
+  file('src/notes.js', 'export const note = 2;\n');
+}
+
+const FAIL = (pairs) => ['✖ failing tests:', ...pairs.flatMap(([at, name]) => ['', `test at ${at}:1`, `✖ ${name} (1ms)`, '  AssertionError: no'])].join('\n');
+
+repoTest('sortFailures: in the change, flaky, base failure, branch-only failure, and another failing test of the same file', (t) => {
+  sortRepo(t);
+  const calls = [];
+  const branchOut = {
+    'test/beta.test.mjs': FAIL([['test/beta.test.mjs:12', 'old bug']]),
+    'test/gamma.test.mjs': FAIL([['test/gamma.test.mjs:5', 'new bug']]),
+    'test/delta.test.mjs': FAIL([['test/delta.test.mjs:7', 'old one'], ['test/delta.test.mjs:9', 'new one']]),
+  };
+  const baseOut = { 'test/beta.test.mjs': branchOut['test/beta.test.mjs'], 'test/delta.test.mjs': FAIL([['test/delta.test.mjs:7', 'old one']]) };
+  let tree = null;
+  const runOne = (cwd, f) => {
+    const onBase = cwd !== t.root;
+    calls.push(`${onBase ? 'base' : 'branch'} ${f}`);
+    if (onBase) {
+      tree = cwd;
+      // the temporary worktree has the base content, not the branch change
+      assert.equal(readFileSync(path.join(cwd, 'src/notes.js'), 'utf8'), 'export const note = 1;\n');
+      return { code: baseOut[f] ? 1 : 0, out: baseOut[f] || '✔ fine' };
+    }
+    if (f === 'test/alpha.test.mjs') return { code: 0, out: '✔ fine' };
+    return { code: 1, out: branchOut[f] };
+  };
+  const lines = sortFailures({ root: t.root, base: 'main', files: ['test/notes.test.mjs', 'test/alpha.test.mjs', 'test/beta.test.mjs', 'test/gamma.test.mjs', 'test/delta.test.mjs', 'test/beta.test.mjs'], runOne });
+  assert.deepEqual(lines, [
+    '- failed: test/notes.test.mjs — in the change',
+    '- flaky: test/alpha.test.mjs — passed alone',
+    '- base failure: test/beta.test.mjs:12 — old bug',
+    '- failed: test/gamma.test.mjs — fails on the branch, not on main: new bug',
+    '- failed: test/delta.test.mjs — fails on the branch, not on main: new one',
+  ]);
+  // a file of the change and a flaky file never run on the base; each file runs once
+  assert.deepEqual(calls, ['branch test/alpha.test.mjs', 'branch test/beta.test.mjs', 'base test/beta.test.mjs', 'branch test/gamma.test.mjs', 'base test/gamma.test.mjs', 'branch test/delta.test.mjs', 'base test/delta.test.mjs']);
+  // the temporary worktree is gone, and git no longer lists it; the main checkout keeps its branch and its change
+  assert.ok(tree && !existsSync(tree));
+  assert.equal(t.git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+  assert.equal(t.git('branch', '--show-current'), `auto/${SLUG}`);
+  assert.equal(t.read('src/notes.js'), 'export const note = 2;\n');
+});
+
+repoTest('sortFailures: no failing test names on either side → a base failure with the file and the last line of the base run', (t) => {
+  sortRepo(t);
+  const lines = sortFailures({ root: t.root, base: 'main', files: ['test/beta.test.mjs'], runOne: () => ({ code: 1, out: 'SyntaxError: bad\n[check-slot] done: exit 1\n' }) });
+  assert.deepEqual(lines, ['- base failure: test/beta.test.mjs — SyntaxError: bad']);
+});
+
+repoTest('sort command: the real test line and a real base worktree; a base failure and a flaky file exit 0, a failed line exits 1', (t) => {
+  // the scoped command runs the file with node: alpha passes, beta fails on the branch and on main
+  const failing = `console.log(${JSON.stringify(FAIL([['test/beta.test.mjs:1', 'beta breaks']]))}); process.exit(1);\n`;
+  sortRepo(t, { '.claude/bootstrap.json': JSON.stringify({ stack: { commands: { testScoped: `"${process.execPath}" <file>` } } }), 'test/beta.test.mjs': failing });
+  const pool = mkdtempSync(path.join(tmpdir(), 'codex-step-pool-'));
+  try {
+    const env = { ...process.env, CHECK_SLOT_DIR: pool, CHECK_SLOT_CORES: '2' };
+    const sort = (...files) => spawnSync(process.execPath, [SCRIPT, 'sort', '--worktree', t.root, '--base', 'main', ...files.flatMap((f) => ['--file', f])], { cwd: t.root, env, encoding: 'utf8' });
+    let r = sort('test/alpha.test.mjs', 'test/beta.test.mjs');
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    assert.equal(r.stdout, '- flaky: test/alpha.test.mjs — passed alone\n- base failure: test/beta.test.mjs:1 — beta breaks\n');
+    r = sort('test/notes.test.mjs', 'src/notes.js');
+    assert.equal(r.status, 1, r.stderr + r.stdout);
+    assert.equal(r.stdout, '- failed: test/notes.test.mjs — in the change\n- failed: src/notes.js — not a test file: src/notes.js\n');
+    assert.equal(t.git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+  } finally { rmSync(pool, { recursive: true, force: true }); }
+});
+
 /** Runs finish with a fallback result and checks exit 1, the reason and the unchanged report bytes. */
 function fallback(name, phase, text, reason) {
   repoTest(name, ({ finish, root }) => {
@@ -335,6 +444,8 @@ function fallback(name, phase, text, reason) {
 
 fallback('finish test with a sandbox line falls back', 'test',
   '## Result: done\n\n## Summary\n\n- x\n\n## Test runs\n\n- scoped: 1 test files, 3 pass\n- sandbox: test/api.test.mjs — EPERM\n- failed: test/b.test.mjs — 1 fail\n\n## Lint\n\nnone\n', 'sandbox: test/api.test.mjs');
+fallback('finish test with a base failure, a flaky and a failed line falls back on the failed line', 'test',
+  '## Result: done\n\n## Summary\n\n- x\n\n## Test runs\n\n- scoped: 4 test files, 9 pass, 3 fail\n- base failure: test/a.test.mjs:3 — x\n- flaky: test/c.test.mjs — passed alone\n- failed: test/b.test.mjs — fails on the branch, not on main: y\n\n## Lint\n\nnone\n', 'tests failed: test/b.test.mjs');
 fallback('finish test with a failed line falls back', 'test',
   '## Result: done\n\n## Summary\n\n- x\n\n## Test runs\n\n- failed: test/b.test.mjs — 1 fail\n\n## Lint\n\nnone\n', 'tests failed: test/b.test.mjs');
 fallback('finish with Result failed falls back with its reason', 'implement', '## Result: failed — x\n', 'x');
@@ -381,4 +492,6 @@ repoTest('bad calls exit 2', ({ step }) => {
   assert.equal(step('stays', []).status, 2);
   assert.equal(step('check', ['--worktree', '.', '--mark', 'm', '--report', REPORT, '--phase', 'verify']).status, 2);
   assert.equal(step('finish', ['--phase', 'test']).status, 2);
+  assert.equal(step('sort', ['--worktree', '.', '--base', 'main']).status, 2);
+  assert.equal(step('sort', ['--worktree', '.', '--base', '-x', '--file', 'a.test.mjs']).status, 2);
 });

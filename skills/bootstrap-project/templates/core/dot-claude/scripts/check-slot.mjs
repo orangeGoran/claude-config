@@ -48,6 +48,11 @@
 //   than 20 paths are cut into parts of at most 20, each part gets all options, then its paths.
 //   With more than one part, the output of each part is printed after the part ended, in order,
 //   with the stdout lines "shard <i>/<n> exit <code>" and "<suite>: <n> shards, failed: …".
+//   Before that summary line, each failed part gets the line "failing in part <i>/<n> (exit
+//   <code>):" and the failing lines of its output (failLines: the "test at <file>:<line>" and
+//   "✖" lines of the node:test summary, else each "✖" or "not ok" line; at most 20 per part).
+//   A reader of a long output (a cut tool output, or the last 40 lines of wait) finds the
+//   failures there. A run of one part prints its output as it comes, with no such block.
 // - <file> (one only) becomes the arguments of the part ("$@" in the child shell); with no
 //   <file> mark the arguments go after the command.
 // - No line: in CI (CI set to a value other than empty, false or 0), inside a line run
@@ -880,7 +885,30 @@ function noLineReason(env) {
   return null;
 }
 
-/** Prints the part lines and the output of each part in part order, then the summary line. Returns the exit code. */
+/** The most failing lines that the end block of a run shows per failed part. */
+export const MAX_FAIL_LINES = 20;
+
+/**
+ * Returns the failing lines of a test output, trimmed, with no duplicates, in their order.
+ * With a node:test summary ("✖ failing tests:"), only its "test at <file>:<line>:<col>" and "✖ <name>"
+ * lines; else each line that starts with "✖" or "not ok" (other runners, the tap reporter).
+ */
+export function failLines(text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim());
+  const at = lines.lastIndexOf('✖ failing tests:');
+  const hits = at >= 0
+    ? lines.slice(at + 1).filter((l) => /^(test at \S|✖ \S)/.test(l))
+    : lines.filter((l) => /^(✖ \S|not ok\b)/.test(l));
+  return [...new Set(hits)];
+}
+
+/** Reads a part output file, or returns '' when it cannot be read. */
+const readOut = (file) => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
+
+/**
+ * Prints the part lines and the output of each part in part order, then the failing lines of each
+ * failed part (failLines), then the summary line. Returns the exit code.
+ */
 async function printParts(suite, parts, codes) {
   const n = parts.length;
   const failed = [];
@@ -888,6 +916,14 @@ async function printParts(suite, parts, codes) {
     if (codes[i] !== 0) failed.push(i + 1);
     process.stdout.write(`${PREFIX}shard ${i + 1}/${n} exit ${codes[i]}\n`);
     await copyOut(parts[i].out);
+  }
+  for (const i of failed) {
+    const lines = failLines(readOut(parts[i - 1].out));
+    const shown = lines.slice(0, MAX_FAIL_LINES);
+    const none = lines.length ? '' : ' no "✖" or "not ok" line; read the output of the part above';
+    process.stdout.write(`${PREFIX}failing in part ${i}/${n} (exit ${codes[i - 1]}):${none}\n`);
+    if (shown.length) process.stdout.write(`${shown.join('\n')}\n`);
+    if (lines.length > shown.length) process.stdout.write(`${PREFIX}${lines.length - shown.length} more failing lines in part ${i}/${n}\n`);
   }
   process.stdout.write(`${PREFIX}${suite}: ${n} shards, failed: ${failed.length ? failed.join(', ') : 'none'}\n`);
   return failed.length ? codes[failed[0] - 1] : 0;
