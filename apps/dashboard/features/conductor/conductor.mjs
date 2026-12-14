@@ -291,6 +291,20 @@ export function leadBetween({ ok, bg, tickets, parents } = {}) {
 }
 
 /**
+ * Tells if the held reply `h` (`{ heldAt }`) of the lead chat `ch` is due at `now` (#241 D3). `ch` is undefined when
+ * the chat is not open; `working` tells if the chat works (a turn, a permission card or a background task). Due: the
+ * reply is at least `lateMs` old, and the chat is missing, or does not work and wrote no stream line for `lateMs`, or
+ * the reply is at least `maxMs` old and the chat is not in a turn and has no permission card (a lost background task id).
+ */
+export function heldDue(h, ch, now, { lateMs, maxMs, working }) {
+  const age = now - Date.parse(h.heldAt);
+  if (!(age >= lateMs)) return false;
+  if (!ch) return true;
+  if (!working && now - (ch.lastLineAt || 0) >= lateMs) return true;
+  return age >= maxMs && !ch.busy && !ch.waits.size;
+}
+
+/**
  * Gives the `dash ledger` text of the `run` of one running chain row (`{ startedAt, phase, eta }`, see withRunTimes()
  * in server.mjs), or '': `, started 00:14, Verify 3/5, PR expected 01:26 (01:04-02:05, 40 past runs of the project)`.
  * With no ETA it says `PR time unknown`; an ETA that is past says `late` (the run takes longer than most past runs).

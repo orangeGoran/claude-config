@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { originRefs, leadBetween } from './conductor.mjs';
+import { originRefs, leadBetween, heldDue } from './conductor.mjs';
 import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
 
 test('conductor.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
@@ -459,6 +459,23 @@ test('leadBetween: a working reply while background tasks run, with no tickets a
   assert.equal(leadBetween({ ...base, tickets: ['example/acme-web#12'] }), false, 'tickets created');
   assert.equal(leadBetween({ ...base, parents: ['.plans/a-parent.md'] }), false, 'a changed parent plan');
   assert.equal(leadBetween(), false);
+});
+
+test('heldDue: a held lead reply is due after the quiet time, for a missing chat, and at the hold limit only when the chat is idle (#241 D3)', () => {
+  const now = Date.parse('2026-12-14T10:00:00Z');
+  const ago = (ms) => ({ heldAt: new Date(now - ms).toISOString() });
+  const opts = { lateMs: 1000, maxMs: 5000, working: false };
+  const idle = { busy: false, waits: new Set(), lastLineAt: now - 2000 };
+  assert.equal(heldDue(ago(500), undefined, now, opts), false, 'younger than the quiet time: held, also with no chat');
+  assert.equal(heldDue(ago(1500), undefined, now, opts), true, 'the chat is missing (a restart): due after the quiet time');
+  assert.equal(heldDue(ago(1500), idle, now, opts), true, 'the chat does not work and is quiet: due');
+  assert.equal(heldDue(ago(1500), { ...idle, lastLineAt: now - 200 }, now, opts), false, 'a recent stream line: held');
+  const bgOpen = { ...opts, working: true };
+  assert.equal(heldDue(ago(1500), idle, now, bgOpen), false, 'a background task is open: held before the hold limit');
+  assert.equal(heldDue(ago(6000), idle, now, bgOpen), true, 'the hold limit with an idle chat: due (a lost background task id)');
+  assert.equal(heldDue(ago(6000), { ...idle, busy: true }, now, bgOpen), false, 'the hold limit while the chat is in a turn: held');
+  assert.equal(heldDue(ago(6000), { ...idle, waits: new Set(['ask-1']) }, now, bgOpen), false, 'the hold limit with a permission card: held');
+  assert.equal(heldDue({ heldAt: 'not a date' }, idle, now, opts), false, 'a bad heldAt is never due');
 });
 
 test('eventLine: the origin and sprint of created tickets, and a late lead reply (#241, #242)', () => {

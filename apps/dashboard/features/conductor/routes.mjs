@@ -6,7 +6,7 @@ import { redact, statMemo, parseWaitsFor } from '../../core/watch.mjs';
 import { parseTickets, repoOf } from '../../core/groups.mjs';
 import { parseSprintLine, plansSprintTicket, sprintBaseProblem } from '../sprints/sprints.mjs';
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
-import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, poQuestions, validRounds, validBoard, originRefs } from './conductor.mjs';
+import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, poQuestions, validRounds, validBoard, originRefs, heldDue } from './conductor.mjs';
 import { envMs } from '../../core/env.mjs';
 
 /** The server context keys used by these routes. */
@@ -269,16 +269,6 @@ const leadPendingAdd = (a, e) => [...(Array.isArray(a.pending) ? a.pending : [])
 const LEAD_LATE_MS = envMs('DASH_LEAD_LATE_MS', 30000, 600000);
 /** The age at which a held lead reply is delivered late also while a background task id stays open (#241 D3). */
 const LEAD_HOLD_MAX_MS = envMs('DASH_LEAD_HOLD_MAX_MS', 1800000, 86400000);
-// tells if the held reply `h` of the lead chat `ch` (undefined when the chat is not open) is due (#241 D3): at least
-// LEAD_LATE_MS old, and the chat is missing, or does not work and wrote no stream line for LEAD_LATE_MS, or the reply
-// is at least LEAD_HOLD_MAX_MS old and the chat is not in a turn and has no permission card (a lost background task id)
-const heldDue = (h, ch, now) => {
-  const age = now - Date.parse(h.heldAt);
-  if (!(age >= LEAD_LATE_MS)) return false;
-  if (!ch) return true;
-  if (!leadWorking(ch) && now - (ch.lastLineAt || 0) >= LEAD_LATE_MS) return true;
-  return age >= LEAD_HOLD_MAX_MS && !ch.busy && !ch.waits.size;
-};
 /**
  * Moves the waiting events of each lead chat slot (LEAD_SLUGS) of the lead chat project `lp` to its project's events
  * (and so to the conductor queue when the conductor is on), then tries a delivery. Only in the dashboard that holds the
@@ -311,7 +301,8 @@ const leadFlushOne = (lp) => {
     try {
       const a = loadChat(lp, slug);
       const h = a.heldReply;
-      if (!h || typeof h !== 'object' || !heldDue(h, chats.get(lp.name + '/' + slug), Date.now())) continue;
+      const ch = chats.get(lp.name + '/' + slug);
+      if (!h || typeof h !== 'object' || !heldDue(h, ch, Date.now(), { lateMs: LEAD_LATE_MS, maxMs: LEAD_HOLD_MAX_MS, working: leadWorking(ch) })) continue;
       const { between: _b, heldAt: _h, ...e } = h;
       addEvents(real, [{ ...e, late: true }]);
       moved = true;
