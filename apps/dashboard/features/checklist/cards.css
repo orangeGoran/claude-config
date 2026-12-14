@@ -91,11 +91,9 @@
   .ck-set > summary { cursor:pointer; color:var(--fg); }
   /* the conductor bar above the conductor chat */
   .ckcond { padding:6px 10px; border-bottom:1px solid var(--line); background:var(--bg); flex-shrink:0; font-size:calc(12.5px * var(--fs)); max-height:45vh; overflow:auto; }
-  .ck-cond-name { display:inline-flex; align-items:center; gap:6px; }
-  .ck-cond-n { margin-left:auto; color:var(--dim); font-size:calc(12px * var(--fs)); }
   .ck-cond-more > summary { cursor:pointer; color:var(--dim); margin-top:2px; }
   .ck-cond-more .ck-go { margin:4px 0; }
-  .ck-cond-gear { padding:2px 6px; }
+  .ck-cond-gear { padding:2px 6px; margin-left:auto; }
   /* the conductor settings: a popover under the ⚙ button (panel.js places it), so the bar holds only the live state */
   .ck-cond-set { min-width:260px; padding:10px 12px; font-size:calc(12.5px * var(--fs)); }
   .ck-cond-set .ck-rounds:first-of-type { margin-top:8px; }

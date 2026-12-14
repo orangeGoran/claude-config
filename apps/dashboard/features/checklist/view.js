@@ -260,7 +260,7 @@ function ckShowSprint(body, name) {
 }
 /**
  * Gives the HTML of the conductor bar above the conductor chat for the conductor `K` of GET /api/ledger
- * (docs/plans-dashboard.md, "The conductor"): its state, the events that wait, its context, its on/off switch, the
+ * (docs/plans-dashboard.md, "The conductor"): its state (the events that wait in its tooltip), its on/off switch, the
  * "paused" line, a fold (ckFolds key `cond`) with the plans it started (each with its decisions), and a ⚙ button that
  * opens the Settings popover #ckCondSet (Auto mode for lead chats; the validation rounds, the range from the server,
  * K.rounds; the fresh-session limit; the board with Set board / Change; the extra trusted PO logins K.trusted with
@@ -268,18 +268,15 @@ function ckShowSprint(body, name) {
  */
 function ckCondBarHtml(K) {
   if (!K) return '';
-  const used = K.context && Number.isFinite(K.context.used) ? K.context.used : null;
-  const contextHtml = used == null ? '' : K.freshAtTokens > 0
-    ? ' · <span title="' + ctx.escA(used + '/' + K.freshAtTokens + ' tokens: the conductor starts a fresh chat at the limit') + '">context ' + Math.round((used / K.freshAtTokens) * 100) + '%</span>'
-    : ' · context ' + ctx.esc(String(used));
   const st = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
   const go = K.go || [];
-  return '<div class="ck-cond-top"><span class="ck-cond-name"><i class="ckdot ' + (st === 'asks you' ? 'asks' : st === 'working' ? 'busy' : st === 'idle' ? 'idle' : 'off') +
-    '" aria-hidden="true"></i><b>Conductor</b></span><span class="' + (K.asks ? 'chip bad' : 'ck-cond-st') + '">' + ctx.esc(st) + '</span>' +
+  // the tab above names the conductor and shows its dot; the context is in the chat footer: the bar keeps only the state,
+  // the switch and ⚙, so it is one line also in a narrow dock. The events that wait are in the state's tooltip
+  return '<div class="ck-cond-top"><span class="' + (K.asks ? 'chip bad' : 'ck-cond-st') + '" title="' +
+    ctx.escA(String(K.queued || 0) + ' events wait') + '">' + ctx.esc(st) + '</span>' +
     '<label class="ck-switch" title="On: the conductor gets the events of this group and starts by itself">' +
     '<input type="checkbox" id="ckCond"' + (K.on ? ' checked' : '') + ' aria-label="Conductor on: it gets the events of this group and starts by itself">' +
     '<i aria-hidden="true"></i>' + (K.on ? 'on' : 'off') + '</label>' +
-    '<span class="ck-cond-n">' + ctx.esc(String(K.queued || 0)) + ' events wait' + contextHtml + '</span>' +
     '<button type="button" class="mini ck-cond-gear" popovertarget="ckCondSet" aria-haspopup="true" title="Conductor settings" aria-label="Conductor settings">' +
     icon('settings', 'solo') + '</button></div>' +
     (K.paused ? '<div class="bad">paused — send the conductor a message to go on</div>' : '') +

@@ -327,11 +327,11 @@ test('the page: ckCondBarHtml shows the conductor bar with its state, its switch
     chain: { tickets: [], untracked: [] }, questions: { items: [] }, ...(conductor ? { conductor } : {}) });
   const on = { on: true, freshAtTokens: 200000, queued: 2, sending: 0, paused: false, live: false, busy: false, asks: false, context: { used: 41000, max: 1000000 } };
   const h = t.ckCondBarHtml(on);
-  assert.ok(h.startsWith('<div class="ck-cond-top"><span class="ck-cond-name"><i class="ckdot off" aria-hidden="true"></i><b>Conductor</b></span><span class="ck-cond-st">closed</span>'));
-  assert.ok(t.ckCondBarHtml({ ...on, live: true, busy: true }).includes('<i class="ckdot busy" aria-hidden="true"></i><b>Conductor</b></span><span class="ck-cond-st">working</span>'), 'the state of the conductor chat');
+  // the tab names the conductor and the chat footer shows the context: the bar starts with the state, the count is its tooltip
+  assert.ok(h.startsWith('<div class="ck-cond-top"><span class="ck-cond-st" title="2 events wait">closed</span>'));
+  assert.ok(t.ckCondBarHtml({ ...on, live: true, busy: true }).includes('<span class="ck-cond-st" title="2 events wait">working</span>'), 'the state of the conductor chat');
+  assert.ok(!h.includes('<b>Conductor</b>') && !h.includes('context') && !h.includes('ck-cond-n'), 'no name, no context, no count line');
   assert.match(h, /<input type="checkbox" id="ckCond" checked aria-label="Conductor on: it gets the events of this group and starts by itself"><i aria-hidden="true"><\/i>on<\/label>/);
-  assert.ok(h.includes('2 events wait'));
-  assert.ok(h.includes('title="41000/200000 tokens: the conductor starts a fresh chat at the limit">context 21%</span>'), 'the context in percent, the numbers in the tooltip');
   // the settings are set once: a ⚙ button in the top row opens them in a popover, so they take no room in the bar
   assert.ok(h.includes('<button type="button" class="mini ck-cond-gear" popovertarget="ckCondSet" aria-haspopup="true" title="Conductor settings" aria-label="Conductor settings">'), 'the ⚙ button');
   assert.ok(h.slice(0, h.indexOf('</div>')).includes('ck-cond-gear'), 'the ⚙ button is in the top row');
@@ -342,7 +342,7 @@ test('the page: ckCondBarHtml shows the conductor bar with its state, its switch
   assert.ok(h.endsWith('</div></div>'), 'the popover closes the bar');
   assert.ok(!h.includes('paused —') && !h.includes('asks you'));
   assert.ok(t.ckCondBarHtml({ ...on, paused: true }).includes('paused — send the conductor a message to go on'));
-  assert.ok(t.ckCondBarHtml({ ...on, asks: true }).includes('<span class="chip bad">asks you</span>'));
+  assert.ok(t.ckCondBarHtml({ ...on, asks: true }).includes('<span class="chip bad" title="2 events wait">asks you</span>'));
   assert.match(t.ckCondBarHtml({ ...on, on: false }), /<input type="checkbox" id="ckCond" aria-label="[^"]+"><i aria-hidden="true"><\/i>off<\/label>/);
   assert.equal(t.ckCondBarHtml(null), '', 'no conductor field, no bar');
   assert.ok(!t.checklistHtml(base(on)).includes('ckCond') && !t.checklistHtml(base(on)).includes('ck-cond'), 'the checklist has no conductor box');
