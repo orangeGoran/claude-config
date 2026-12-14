@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { codeBlocks, commitOffer, commitRequest, commitOfferKey, commitOfferSent, markCommitOfferSent, commitOfferHtml } from './commit-offer.js';
+import { codeBlocks, shellCommands, commitOffer, commitRequest, commitOfferKey, commitOfferSent, markCommitOfferSent, commitOfferHtml } from './commit-offer.js';
 
 const ANSWER = 'Tests pass.\n\n```\ngit add apps/a.js apps/a.test.mjs\n```\n\n```\nfeat(chat): tick [you] steps in an answer\n\nBody line.\n```\n';
 
@@ -52,4 +52,36 @@ test('the chat draws the button and sends the request on a click', () => {
   assert.match(stream, /commitOfferHtml\(it\.text, it\.i, commitOfferSent\(commitOfferKey\(c\.key, c\.view \|\| c\.session, it\.i\)\), !!c\.view\)/);
   assert.match(panel, /closest\('button\.cdoit'\)[\s\S]{0,500}chatSendMsg\(c, commitRequest\(offer\), offer\.add\)/, 'the click sends the add line for the owner grant');
   assert.match(index, /'commit-offer\.js'/);
+});
+
+test('shellCommands splits commands as a shell reads them and refuses other shell characters', () => {
+  assert.deepEqual(shellCommands('git add -- \\\n  a.js \\\n  b.js'), [['git', 'add', '--', 'a.js', 'b.js']]);
+  assert.deepEqual(shellCommands('git add a.js && git commit -m "fix: say \\"hi\\"\n\nbody; && x"'),
+    [['git', 'add', 'a.js'], ['git', 'commit', '-m', 'fix: say "hi"\n\nbody; && x']]);
+  assert.deepEqual(shellCommands("git commit -m 'fix: a'"), [['git', 'commit', '-m', 'fix: a']]);
+  for (const bad of ['git add a | x', 'git add a &', 'git add $(x)', 'git add *.js', 'git add a > f', 'git commit -m "open'])
+    assert.equal(shellCommands(bad), null, bad);
+});
+
+test('a multi-line git add -- block with a message block gives the offer as one plain add line', () => {
+  const src = '```\ngit add -- \\\n  apps/a.js \\\n  docs/b.md\n```\n\n```\nfeat(chat): x\n\nBody.\n```';
+  assert.deepEqual(commitOffer(src), { add: 'git add apps/a.js docs/b.md', msg: 'feat(chat): x\n\nBody.' });
+});
+
+test('one block with git add and git commit -m gives the offer, on two lines or with &&', () => {
+  assert.deepEqual(commitOffer('```\ngit add a.js b.js\ngit commit -m "docs(agents): x\n\nBody line."\n```'),
+    { add: 'git add a.js b.js', msg: 'docs(agents): x\n\nBody line.' });
+  assert.deepEqual(commitOffer('```bash\ngit add a.js && git commit -m "fix: x" -m "Body."\n```'), { add: 'git add a.js', msg: 'fix: x\n\nBody.' });
+});
+
+test('no offer for a block that also pushes or pulls, a glob, a quoted path, git add -p, or a commit with other flags', () => {
+  for (const s of [
+    '```\ngit add a.js\ngit commit -m "fix: x"\ngit push origin main\n```',
+    '```\ngit add a.js && git commit -m "fix: x" && git pull --no-rebase origin main &\n```',
+    "```\ngit add -- a.js '.plans/.validations/x-*'\n```\n```\nfix: x\n```",
+    "```\ngit add 'a b.js'\n```\n```\nfix: x\n```",
+    '```\ngit add -p a.js\n```\n```\nfix: x\n```',
+    '```\ngit add a.js\ngit commit --no-verify -m "fix: x"\n```',
+    '```\ngit add ../x.js\ngit commit -m "fix: x"\n```',
+  ]) assert.equal(commitOffer(s), null, s);
 });

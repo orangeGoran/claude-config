@@ -23,15 +23,83 @@ export function codeBlocks(src) {
 }
 
 /**
- * Gives the commit offer of an agent answer `src`, or null: the last block that is one `git add <paths>` line, and
- * the first block after it whose first line is a Conventional Commits head. A `git add -A` or `git add .` is no offer.
+ * Splits the shell text `src` into commands of words, as a shell reads them: "…" (with \\ escapes) and '…' quote,
+ * a backslash at a line end joins the lines, and a newline, `;` or `&&` ends a command. Gives null for any other shell
+ * character outside quotes (a pipe, a lone `&`, `||`, a redirection, `$`, a backtick, a glob).
+ * Example: 'git add a \\\n b && git commit -m "x y"' gives [['git','add','a','b'], ['git','commit','-m','x y']].
+ */
+export function shellCommands(src) {
+  const cmds = [[]];
+  let w = null, i = 0;
+  const s = String(src || '');
+  const end = () => { if (w !== null) { cmds[cmds.length - 1].push(w); w = null; } };
+  const next = () => { end(); if (cmds[cmds.length - 1].length) cmds.push([]); };
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === '\\' && s[i + 1] === '\n') { end(); i += 2; continue; }
+    if (ch === ' ' || ch === '\t') { end(); i++; continue; }
+    if (ch === '\n' || ch === ';') { next(); i++; continue; }
+    if (ch === '&' && s[i + 1] === '&') { next(); i += 2; continue; }
+    if (ch === '"') {
+      let t = '';
+      for (i++; i < s.length && s[i] !== '"'; i++) t += s[i] === '\\' && /["\\$`]/.test(s[i + 1] || '') ? s[++i] : s[i];
+      if (i >= s.length) return null;
+      w = (w || '') + t; i++; continue;
+    }
+    if (ch === "'") {
+      const j = s.indexOf("'", i + 1);
+      if (j < 0) return null;
+      w = (w || '') + s.slice(i + 1, j); i = j + 1; continue;
+    }
+    if (/[|&<>$`*?[\]{}()!~\\#]/.test(ch)) return null;
+    w = (w || '') + ch; i++;
+  }
+  end();
+  return cmds.filter((c) => c.length);
+}
+
+/** Tells if `p` is a plain path for a `git add`, as the server's owner grant (owner-commit.mjs) takes it: no option, no `.`, no `..`, not absolute, no space, quote or shell character. */
+const plainPath = (p) => !p.startsWith('-') && !/[\s'"`$*?[\]{}|;&<>\\()!~]/.test(p) && !/^\.\/*$/.test(p) && !p.split('/').includes('..') && !p.startsWith('/');
+
+/** Gives the one-line `git add <paths>` of the words `c` (`git add [--] <paths>`), or null for no plain add. */
+function addLine(c) {
+  if (!c || c[0] !== 'git' || c[1] !== 'add') return null;
+  const paths = c.slice(c[2] === '--' ? 3 : 2);
+  return paths.length && paths.every(plainPath) ? 'git add ' + paths.join(' ') : null;
+}
+
+/** Gives the message of the words `c` (`git commit -m <a> [-m <b>]`, joined by a blank line), or null. */
+function commitMsg(c) {
+  if (!c || c[0] !== 'git' || c[1] !== 'commit' || c.length < 4 || c.length % 2) return null;
+  const parts = [];
+  for (let i = 2; i < c.length; i += 2) {
+    if (c[i] !== '-m' && c[i] !== '--message') return null;
+    parts.push(c[i + 1]);
+  }
+  const msg = parts.join('\n\n').trim();
+  return COMMIT_HEAD_RE.test(msg) ? msg : null;
+}
+
+/**
+ * Gives the commit offer of an agent answer `src`, or null. Two forms count; the last block that has one wins:
+ * - a block that is one `git add <paths>` (also `git add -- \\` with one path per line), and the first block after
+ *   it whose first line is a Conventional Commits head;
+ * - one block with exactly that `git add` and then `git commit -m "<message>"` (on the next line or after `&&`).
+ * A `git add -A`, `git add .`, or a block with any other command (a push, a pull) is no offer.
  * Example: "```\ngit add a.js b.js\n```\n```\nfix(chat): x\n```" gives { add: 'git add a.js b.js', msg: 'fix(chat): x' }.
  */
 export function commitOffer(src) {
   const blocks = codeBlocks(src);
-  for (let i = blocks.length - 2; i >= 0; i--) {
-    const add = blocks[i];
-    if (!/^git add (?!-A\b|--all\b|\.(?:\s|$))\S[^\n]*$/.test(add)) continue;
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const cmds = shellCommands(blocks[i]);
+    if (!cmds) continue;
+    const add = addLine(cmds[0]);
+    if (!add) continue;
+    if (cmds.length === 2) {
+      const msg = commitMsg(cmds[1]);
+      if (msg) return { add, msg };
+    }
+    if (cmds.length !== 1) continue;
     const msg = blocks.slice(i + 1).find((b) => COMMIT_HEAD_RE.test(b));
     return msg ? { add, msg } : null;
   }
