@@ -1,0 +1,11 @@
+kind: changed
+audience: internal
+scope: pipeline
+summary: |
+  The pipeline launcher no longer runs the unit suite between two sessions and passes no
+  --suite-result. Every step starts in a fresh session that reads the handoff file. Projects
+  get this change with a bootstrap upgrade.
+internal: |
+  run_suite_between, suite_cut_unfollowed, the suite result files and the resume guard for a
+  suite job are gone from the auto-pipeline.sh template. An old suite cut line (from an old
+  skill copy) now ends the chain: the run ends ENDED unless its status is final.

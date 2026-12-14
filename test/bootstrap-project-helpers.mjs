@@ -105,16 +105,17 @@ export const chainReport = (mode = 'pr', status = 'RUNNING', timeline = []) => [
   `## Status: ${status}`, '', '## Timeline', '', '- 09:00:00 — preflight passed', ...timeline, ''].join('\n');
 export const CHAIN_FNS = ['now', 'sed_i', 'report_status', 'report_mode', 'set_report_line', 'is_final_status', 'sync_report_outcome', 'mark_ended_if_unfinished',
   'add_dir_args', 'deny_args', 'compact_instructions', 'session_dir', 'run_session_id', 'cut_lines', 'new_cut_line', 'phase_rank', 'next_fresh_phase', 'fresh_flag',
-  'compact_window', 'lean_start', 'context_tokens', 'compact_skip', 'compact_session', 'run_suite_between', 'codex_phase_for', 'codex_step', 'suite_cut_unfollowed', 'start_session'];
+  'compact_window', 'lean_start', 'context_tokens', 'compact_skip', 'compact_session', 'codex_phase_for', 'codex_step', 'start_session'];
 export const COMPACTION_LINE = /compaction skipped:|session compacted|compaction failed/;
 
 // A fake claude on a temp PATH. It records each prompt, prints an init line with a new session id,
 // and for each kind of prompt does what FAKE_FIRST, FAKE_TEST, FAKE_VERIFY, FAKE_DOCUMENT or
-// FAKE_FINISH say (a prompt with --suite-result= uses FAKE_AFTER_SUITE):
+// FAKE_FINISH say:
 // "<status>;<1 = write the handoff file>;<Test|Verify|Document|Finish = add the cut line>;<test|verify|document|finish = add the suite cut line>",
-// with no wait. With FAKE_INSERT_ABOVE=<heading line>, the suite cut line goes before that heading line
-// (as run-report.mjs timeline puts it inside ## Timeline), else at the end of the file. A /compact prompt records the --resume id and "ENDED <AUTO_PIPELINE_RUN_ENDED or unset>".
-// Each other prompt also records "WINDOW <CLAUDE_CODE_AUTO_COMPACT_WINDOW or unset>". With FAKE_TRANSCRIPT_DIR it
+// with no wait. The suite cut line is the line of an old skill copy; it goes at the end of the file.
+// A /compact prompt records the --resume id and "ENDED <AUTO_PIPELINE_RUN_ENDED or unset>".
+// Each other prompt also records "WINDOW <CLAUDE_CODE_AUTO_COMPACT_WINDOW or unset>". With FAKE_PIDFILE, each other
+// prompt records "PIDFILE <pid> alive|dead" of that file. With FAKE_TRANSCRIPT_DIR it
 // writes a transcript. With FAKE_AUTO_COMPACT=<n>, session n compacts itself: after its init line it prints a
 // compact_boundary line (trigger auto) and a second init line with the same session id, and adds the boundary
 // to its transcript. Each call records "STRICT <prompt|compact> <yes|no>": yes when it got --strict-mcp-config.
@@ -136,6 +137,10 @@ fi
 printf 'PROMPT %s\\n' "$2" >> "${rec}"
 printf 'WINDOW %s\\n' "\${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-unset}" >> "${rec}"
 echo "STRICT prompt $strict" >> "${rec}"
+if [ -n "\${FAKE_PIDFILE:-}" ]; then
+  pid="$(cat "$FAKE_PIDFILE" 2>/dev/null || echo none)"
+  if [ "$pid" != none ] && kill -0 "$pid" 2>/dev/null; then echo "PIDFILE $pid alive" >> "${rec}"; else echo "PIDFILE $pid dead" >> "${rec}"; fi
+fi
 n="$(grep -c '^PROMPT ' "${rec}")"
 id="sess-$n"
 boundary='{"type":"system","subtype":"compact_boundary","compactMetadata":{"trigger":"auto","preTokens":200000,"postTokens":30000}}'
@@ -151,8 +156,6 @@ if [ -n "\${FAKE_TRANSCRIPT_DIR:-}" ]; then
   [ "\${FAKE_AUTO_COMPACT:-}" != "$n" ] || echo "$boundary" >> "$FAKE_TRANSCRIPT_DIR/$id.jsonl"
 fi
 case "$2" in
-  *--start-at=finish*--suite-result=*) act="\${FAKE_AFTER_FINISH_SUITE:-}" ;;
-  *--suite-result=*) act="\${FAKE_AFTER_SUITE:-}" ;;
   *--start-at=test*) act="\${FAKE_TEST:-}" ;;
   *--start-at=verify*) act="\${FAKE_VERIFY:-}" ;;
   *--start-at=document*) act="\${FAKE_DOCUMENT:-}" ;;
@@ -167,46 +170,18 @@ if [ -n "$cut" ]; then echo "- $(date +%H:%M:%S) — handoff: written; $cut star
 if [ -n "$suite" ]; then
   gate="final unit-suite run"
   [ "$suite" != finish ] || gate="finish final run"
-  line="- $(date +%H:%M:%S) — handoff: written; suite full runs between sessions; then $suite continues (gate: $gate)"
-  if [ -n "\${FAKE_INSERT_ABOVE:-}" ]; then
-    FAKE_LINE="$line" awk -v h="$FAKE_INSERT_ABOVE" '$0 == h { print ENVIRON["FAKE_LINE"]; print ""; } { print }' "${report}" > "${report}.ins"
-    mv "${report}.ins" "${report}"
-  else
-    echo "$line" >> "${report}"
-  fi
+  echo "- $(date +%H:%M:%S) — handoff: written; suite full runs between sessions; then $suite continues (gate: $gate)" >> "${report}"
 fi
 exit 0
 `;
 
-// The fake core scripts of the worktree: check-slot.mjs records its argv and the command line of
-// its parent process, waits FAKE_SUITE_MS and exits FAKE_SUITE_EXIT; suite-mark.mjs records each
-// call, "start" exits FAKE_START_EXIT, "record" prints "recorded 3 files" and exits FAKE_RECORD_EXIT.
-// With FAKE_SUITE_COMMIT, check-slot.mjs makes an empty commit in the worktree while it runs.
-// With FAKE_PIDFILE, check-slot.mjs records "PIDFILE <pid> alive|dead" of that file.
-export const fakeCheckSlot = (rec) => `import { appendFileSync, readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-let parent = '';
-try { parent = execFileSync('ps', ['-o', 'command=', '-p', String(process.ppid)], { encoding: 'utf8' }).trim(); } catch {}
-appendFileSync(${JSON.stringify(rec)}, 'SLOT ' + process.argv.slice(2).join(' ') + '\\nPARENT ' + parent + '\\n');
-if (process.env.FAKE_PIDFILE) {
-  let pid = 'none', alive = false;
-  try { pid = readFileSync(process.env.FAKE_PIDFILE, 'utf8').trim(); process.kill(Number(pid), 0); alive = true; } catch {}
-  appendFileSync(${JSON.stringify(rec)}, 'PIDFILE ' + pid + ' ' + (alive ? 'alive' : 'dead') + '\\n');
-}
-console.log('fake suite');
-if (process.env.FAKE_SUITE_COMMIT) execFileSync('git', ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '-q', '--allow-empty', '-m', 'during the suite']);
-const ms = Number(process.env.FAKE_SUITE_MS || 0);
-if (ms) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-process.exit(Number(process.env.FAKE_SUITE_EXIT || 0));
+// The fake core scripts of the worktree: check-slot.mjs records "SLOT <argv>", suite-mark.mjs records
+// "MARK <argv>"; both exit 0. The launcher runs no suite, so a chain test expects no record of them.
+export const fakeCheckSlot = (rec) => `import { appendFileSync } from 'node:fs';
+appendFileSync(${JSON.stringify(rec)}, 'SLOT ' + process.argv.slice(2).join(' ') + '\\n');
 `;
 export const fakeSuiteMark = (rec) => `import { appendFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-const args = process.argv.slice(2);
-let parent = '';
-try { parent = execFileSync('ps', ['-o', 'command=', '-p', String(process.ppid)], { encoding: 'utf8' }).trim(); } catch {}
-appendFileSync(${JSON.stringify(rec)}, 'MARK ' + args.join(' ') + '\\nMARKPARENT ' + parent + '\\n');
-if (args[0] === 'start') process.exit(Number(process.env.FAKE_START_EXIT || 0));
-if (args[0] === 'record') { console.log('recorded 3 files'); process.exit(Number(process.env.FAKE_RECORD_EXIT || 0)); }
+appendFileSync(${JSON.stringify(rec)}, 'MARK ' + process.argv.slice(2).join(' ') + '\\n');
 `;
 
 // a test identity for the commits of the tests (made-up)
@@ -284,7 +259,6 @@ export function chainSetup({ git = false } = {}) {
   if (git) writeFileSync(path.join(bin, 'codex'), fakeCodex(codexRec), { mode: 0o755 });
   const report = path.join(runs, `${CHAIN_SLUG}.md`), log = path.join(runs, `${CHAIN_SLUG}.log`);
   const handoff = path.join(runs, `${CHAIN_SLUG}-handoff.md`), rec = path.join(c.dir, 'rec'), suiteRec = path.join(c.dir, 'suite-rec');
-  const result = path.join(runs, `${CHAIN_SLUG}-suite-result.txt`), suiteOut = path.join(runs, `${CHAIN_SLUG}-suite-full.out`);
   const tdir = path.join(home, '.claude/projects', wt.replace(/[^a-zA-Z0-9]/g, '-'));
   writeFileSync(path.join(bin, 'claude'), fakeClaude(rec, report, handoff), { mode: 0o755 });
   mkdirSync(path.join(wt, '.claude/scripts'), { recursive: true });
@@ -295,9 +269,9 @@ export function chainSetup({ git = false } = {}) {
   const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0, pre = '', codexFirst = '' } = {}) => {
     writeFileSync(report, chainReport(mode, 'RUNNING', timeline));
     writeFileSync(log, '');
-    for (const f of [rec, handoff, suiteRec, result, suiteOut, codexRec]) rmSync(f, { force: true });
+    for (const f of [rec, handoff, suiteRec, codexRec]) rmSync(f, { force: true });
     // the prompts and the report path go in through the environment, not the bash -c text: no
-    // ancestor command line of the suite may hold "skill-auto-pipeline <slug>.md"
+    // ancestor command line of a child process may hold "skill-auto-pipeline <slug>.md"
     const chainArg = chain === null ? (codexFirst ? ' ""' : '') : ' "$CHAIN_CHAIN"';
     const codexArg = codexFirst ? ` "${codexFirst}"` : '';
     const r = pipelineBash(c.repo, CHAIN_FNS,
@@ -323,16 +297,13 @@ export function chainSetup({ git = false } = {}) {
       log: readFileSync(log, 'utf8'),
       // the calls of the fake core scripts, in order: "SLOT <argv>", "MARK <argv>"
       suite: suite.filter((l) => l.startsWith('SLOT ') || l.startsWith('MARK ')),
-      pidfile: suite.filter((l) => l.startsWith('PIDFILE ')).map((l) => l.slice(8)),
-      parents: suite.filter((l) => l.startsWith('PARENT ')).map((l) => l.slice(7)),
-      // the parent command lines of the suite-mark calls (start, record)
-      markParents: suite.filter((l) => l.startsWith('MARKPARENT ')).map((l) => l.slice(11)),
-      result: existsSync(result) ? readFileSync(result, 'utf8') : null,
+      // "<pid> alive|dead" of the FAKE_PIDFILE file, one per prompt of the fake claude
+      pidfile: lines.filter((l) => l.startsWith('PIDFILE ')).map((l) => l.slice(8)),
       // the fake codex: one "CODEX" line per exec call, its ARG lines, PARENT and PIDS lines
       codex: existsSync(codexRec) ? readFileSync(codexRec, 'utf8').split('\n') : [],
     };
   };
-  return { ...c, run, base, handoff, report, result, suiteOut, suiteRec, wt, tdir, runs, main, bin, home, codexRec };
+  return { ...c, run, base, handoff, report, suiteRec, wt, tdir, runs, main, bin, home, codexRec };
 }
 
 // the three fixtures of the split: every module on, no decision sheet, no browser test (the example)

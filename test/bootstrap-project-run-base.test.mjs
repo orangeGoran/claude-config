@@ -241,7 +241,7 @@ test('rendered skills: verify takes --base, the phase files compare with origin/
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// ---- codex_step and run_suite_between ----
+// ---- codex_step ----
 
 const IMPL_DONE = ['## Result: done', '## Summary', '- notes.txt changed', '## Steps', '- Step 1: done — change the notes',
   '## Open questions', 'none', '## Lint', 'not available yet'].join('\n');
@@ -270,18 +270,6 @@ process.exit(r.status ?? 1);
     const finishes = readFileSync(argvRec, 'utf8').split('\n').filter((l) => l.startsWith('finish '));
     assert.ok(finishes.length >= 1, readFileSync(argvRec, 'utf8'));
     for (const f of finishes) assert.ok(f.includes(` --base origin/${want} `), f);
-  });
-}
-
-const SUITE_FAKE = { FAKE_FIRST: 'IMPLEMENTED;1;Test', FAKE_TEST: 'TESTED;1;Verify', FAKE_VERIFY: 'VERIFIED;1;Document', FAKE_DOCUMENT: 'VERIFIED;1;;document',
-  FAKE_FINISH: 'PR OPEN — https://github.com/acme/acme-api/pull/812;;', FAKE_AFTER_SUITE: 'PR OPEN — https://github.com/acme/acme-api/pull/812;1;Finish' };
-
-for (const [runBase, want] of [['sprint/demo', 'origin/sprint/demo'], ['', 'origin/develop']]) {
-  test(`run_suite_between: RUN_BASE=${runBase || '(empty)'} → suite-mark start full gets --base ${want}`, { skip: NO_JQ }, (t) => {
-    const s = chainSetup();
-    cleanup(t, s.dir);
-    const r = s.run({ env: { ...SUITE_FAKE, RUN_BASE: runBase } });
-    assert.ok(r.suite[0]?.startsWith(`MARK start full --report ${s.report} --base ${want}`), r.suite.join('\n'));
   });
 }
 
