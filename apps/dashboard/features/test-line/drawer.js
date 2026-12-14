@@ -238,18 +238,23 @@ function lineHtml(l) {
     return h + '<div class="setup">' + (l.oldSlots ? 'No ticket in the line: only old slot files hold cores.' : 'The line is empty.') + '</div>';
   }
   const shown = l.runs.filter((r) => !r.project || scopeHas(ctx.projScope, r.project, ctx.state));
-  h += '<table class="tl-table"><thead><tr><th>#</th><th>Who</th><th>Suite</th><th>State</th><th>In line</th></tr></thead><tbody>';
+  // all runs hidden: no empty table head, only the hidden runs line
+  if (shown.length) h += '<table class="tl-table"><thead><tr><th>#</th><th>Who</th><th>Suite</th><th>State</th><th>In line</th></tr></thead><tbody>';
   for (const r of shown) {
     h += '<tr' + (r.running ? ' class="tl-run"' : '') + '><td>' + esc(String(r.place)) + '</td><td>' + whoText(r) + '</td><td>' +
       esc(r.suite || '') + '</td><td>' + esc(stateText(r)) + '</td><td>' +
       (r.inLineMs != null ? 'in line ' + esc(waitText(r.inLineMs)) : '') +
       '</td></tr>';
   }
-  h += '</tbody></table>';
+  if (shown.length) h += '</tbody></table>';
   const hidden = l.runs.filter((r) => !shown.includes(r));
   if (hidden.length) {
+    // name the hidden projects and the runs that only wait, so "12/12 in use" over an empty table is clear
     const cores = hidden.reduce((n, r) => n + (r.cores || 0), 0);
-    h += '<div class="dim tl-hidden">' + plural(hidden.length, 'run', 'runs') + ' of projects the picker hides: ' + plural(cores, 'core', 'cores') + '</div>';
+    const waits = hidden.filter((r) => !r.running).length;
+    const projs = [...new Set(hidden.map((r) => r.project))].join(', ');
+    h += '<div class="dim tl-hidden">' + plural(hidden.length, 'run', 'runs') + ' of projects the picker hides (' + esc(projs) + '): ' +
+      plural(cores, 'core', 'cores') + (waits ? ', ' + waits + ' waiting' : '') + '</div>';
   }
   return h;
 }

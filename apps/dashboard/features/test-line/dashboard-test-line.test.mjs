@@ -116,7 +116,16 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
   assert.match(h, /runs 4 of 12 parts \(8 cores\), 8 wait/);
   assert.match(h, /waits, needs 1 core/);
   assert.match(h, /in line 1 min 12 s/);
-  assert.match(h, /1 run of projects the picker hides: 2 cores/);
+  assert.match(h, /1 run of projects the picker hides \(demo-api\): 2 cores</);
+  // every run hidden: no empty table, and the line names the projects and the waiting runs
+  const none = drawer({ ...line, runs: line.runs.filter((r) => r.project) }, 'other-app');
+  await none.render();
+  const nh = none.body.innerHTML;
+  assert.doesNotMatch(nh, /<table/, 'no empty table head');
+  assert.match(nh, /2 runs of projects the picker hides \(acme-web, demo-api\): 10 cores</);
+  const wait = drawer({ ...line, runs: [...line.runs, run({ place: 4, project: 'demo-api', pid: 400 })] }, 'acme-web');
+  await wait.render();
+  assert.match(wait.body.innerHTML, /2 runs of projects the picker hides \(demo-api\): 2 cores, 1 waiting</);
   assert.ok(!h.includes('<img'), 'the texts are escaped');
   assert.match(h, /&lt;img src=x&gt;/);
   assert.doesNotMatch(h, /old slot file/);
