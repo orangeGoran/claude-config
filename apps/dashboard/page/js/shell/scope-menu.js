@@ -82,8 +82,8 @@ export function setProjScope(v) {
     ctx.selected = ctx.boardOn ? null : ctx.tabsShown(ctx.sessionTabs, (k) => !!ctx.find(k) && scopeHas(v, ctx.find(k).project, ctx.state))[0] || null;
   ctx.applyView();
   scopeSet(v);
-  // on Stats (Insights) a group pick only sets the pick, as a project pick does: the checklist is a part of Ship
-  if (v.startsWith('group:') && !ctx.boardOn && routerState.pageNow !== 'insights') return ctx.showChecklist(v.slice(6));
+  // a group pick also makes its group the group of the conductor dock (features/checklist/dock.js)
+  if (v.startsWith('group:')) ctx.showChecklist(v.slice(6));
   if (ctx.selected) ctx.renderDetail(ctx.selected !== was); else ctx.renderEmptyDetail();
 }
 /** Draws the picker label, its ✕, the search placeholder and the ⚡ button for the pick. */

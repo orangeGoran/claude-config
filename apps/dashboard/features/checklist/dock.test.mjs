@@ -1,0 +1,47 @@
+// The conductor dock (dock.js): one tab per group with the state of its conductor; it makes nothing outside a page.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dockTabsHtml, dockState, initDock, paintDock, dockOn, dock } from './dock.js';
+
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const escA = (s) => esc(s).replace(/"/g, '&quot;');
+
+test('dockState gives the state of a conductor: asks, working, idle or off', () => {
+  assert.equal(dockState(undefined), 'off');
+  assert.equal(dockState({ asks: true, busy: true }), 'asks');
+  assert.equal(dockState({ busy: true }), 'working');
+  assert.equal(dockState({ on: true }), 'idle');
+  assert.equal(dockState({ live: true }), 'idle');
+  assert.equal(dockState({}), 'off');
+});
+
+test('dockTabsHtml gives one plan-style tab per group in order, the picked tab open, and the state dot of its conductor', () => {
+  const infos = [{ group: 'shop', conductor: { busy: true } }, { group: 'blog', conductor: { on: true, ask: { text: 'Start sprint b?' } } }];
+  const h = dockTabsHtml(['blog', 'shop', 'docs'], infos, 'shop', esc, escA);
+  const tabs = h.split('</div>').filter(Boolean);
+  assert.equal(tabs.length, 3);
+  assert.match(tabs[0], /^<div class="stab" role="presentation"><button class="stabgo" data-dock-group="blog" title="The conductor of blog: asks you">/);
+  assert.match(tabs[0], /<span class="stabn">blog<\/span><span class="dot stabdot bad"><\/span><span class="srt">asks you<\/span>/, 'a message for the owner: red dot');
+  assert.match(tabs[1], /^<div class="stab on" role="presentation"><button class="stabgo" data-dock-group="shop" aria-current="true"/);
+  assert.match(tabs[1], /<span class="dot stabdot live"><\/span><span class="srt">working<\/span>/, 'a working conductor: blue dot');
+  assert.match(tabs[2], /<span class="dot stabdot "><\/span><span class="srt">off<\/span>/, 'a group with no conductor info: no dot color');
+  assert.ok(!dockTabsHtml(['<b>'], [], '', esc, escA).includes('<b>'), 'the group name is escaped');
+});
+
+test('initDock with no page makes nothing, and paintDock and dockOn then say no dock', () => {
+  initDock({ ckGroups: () => ['shop'], ckPick: (g) => g[0], esc, escA, state: [] });
+  assert.equal(dock.el, null);
+  assert.equal(paintDock(), null);
+  assert.equal(dockOn(), false);
+});
+
+test('the dock CSS hides it with no group and on a narrow screen; Hide sprints gives the chat the whole column', () => {
+  const css = readFileSync(new URL('./dock.css', import.meta.url), 'utf8');
+  assert.match(css, /#ckdock, #dsplit \{ display:none; \}/);
+  assert.match(css, /body\.ckdock #ckdock \{ display:flex;/);
+  assert.match(css, /@media \(max-width:600px\) \{ body\.ckdock #ckdock, body\.ckdock #dsplit \{ display:none; \} \}/);
+  assert.match(css, /#ckdock\.nosprint \.dck \{ display:none; \}/);
+  assert.match(css, /#ckdock\.nosprint \.dchat \{ flex:1 1 0; margin-top:0; \}/);
+  assert.match(css, /#ckdock \.dchat \{ [^}]*width:auto !important;/, 'the width of a pane chat does not apply');
+});

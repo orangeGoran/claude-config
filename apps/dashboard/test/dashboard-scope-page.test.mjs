@@ -32,7 +32,7 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   // a pick made on Stats goes into the Dashboard query that Ship opens again, and drops a waiting plan outside the pick
   const set = fn('scopeSet');
   assert.match(set, /if \(routerState\.pageNow === 'insights'\) \{[\s\S]*q\.set\('proj', scopeToUrl\(v\)\);[\s\S]*q\.delete\(k\);[\s\S]*routerState\.dashSearch = '\?' \+ q;/);
-  assert.match(fn('setProjScope'), /if \(v\.startsWith\('group:'\) && !boardOn && routerState\.pageNow !== 'insights'\) return showChecklist/, 'a group pick on Stats stays on Stats');
+  assert.match(fn('setProjScope'), /if \(v\.startsWith\('group:'\)\) showChecklist\(v\.slice\(6\)\);\n\s*if \(selected\) renderDetail/, 'a group pick picks the dock group and keeps the page');
   assert.match(fn('renderDetail'), /if \(look && pv && !scopeHas\(projScope, pv\.project, state\)\) previewTab = null;\n\s*if \(look\) \(\{ tabs: sessionTabs, preview: previewTab \} = tabsPreview/, 'a hidden preview tab is kept, not replaced');
   // a state load that leaves the open plan outside the pick (its project left the group) switches the pick to the plan
   assert.match(pageBlock(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function refreshOnce(', '\n}\n'), /if \(sp && !scopeHas\(projScope, sp\.name, state\)\) \{ projScope = scopeFor\(projScope, sp\.name, state\); saveScope\(\); \}/);
@@ -81,10 +81,9 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   assert.match(list, /setMood\(\{ live: plans\.filter\(\(p\) => p\.live\)\.length, inflight: plans\.filter\(isInflight\)\.length,\n\s*bad: plans\.filter\(isBad\)\.length, ready: plans\.filter\(isReady\)\.length \}\);/);
   assert.match(list, /const inPick = plans\.filter\(\(p\) => scopeHas\(projScope, p\.project, state\)\);\n\s*const live = inPick\.filter/);
   assert.match(list, /const ready = inPick\.filter\(isReady\);/);
-  assert.match(list, /const ckOn = boardOn \? null : isCkKey\(selected\) \? selected\.slice\(CK_TAB\.length\)\n\s*: !selected \? \(projScope\.startsWith\('group:'\) \? projScope\.slice\(6\) : projScope \? null : ckPick\(ckGroups\(state\)\)\) : null;/);
+  assert.match(list, /const ckOn = ckPick\(ckGroups\(state\)\);/, 'the group bar of the dock\'s group is marked');
   // tabs: only the pick's tabs get a number; "+N other" shows also when every open tab is hidden
-  // a checklist tab shows while the pick holds its group (shell/ck-tab.js ckTabInScope)
-  assert.match(page, /const shownTabs = \(tabs = sessionTabs\) => tabsShown\(tabs, \(k\) => \{ const p = find\(k\);\n\s*return !!p && \(p\.kind === 'ck' \? ckTabInScope\(projScope, p\.ckGroup, state\) : scopeHas\(projScope, p\.project, state\)\); \}\);/);
+  assert.match(page, /const shownTabs = \(tabs = sessionTabs\) => tabsShown\(tabs, \(k\) => \{ const p = find\(k\);\n\s*return !!p && scopeHas\(projScope, p\.project, state\); \}\);/);
   const tabs = fn('drawStrip');
   assert.match(tabs, /S\.hidden = !list\.length && !hidden\.length;/);
   assert.match(tabs, /addEventListener\('click', \(\) => setProjScope\(''\)\)/);
@@ -92,8 +91,8 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   assert.match(fn('renderBoard'), /const base = plans\.filter\(\(p\) => scopeHas\(projScope, p\.project, state\) && shownArch\(p\)/);
   assert.match(fn('boardWithTag'), /scopeSet\(''\);\n\s*closeLog\(\); openBoard\(\);/, 'every proposal: all projects');
   // open plan: the same key never switches the pick (scopeKey), a new key outside the pick does
-  // a checklist tab (shell/ck-tab.js) picks its group; any other item switches to its project
-  assert.match(fn('renderDetail'), /const sw = !p \? null : p\.kind === 'ck' \? \(projScope && projScope !== 'group:' \+ p\.ckGroup \? 'group:' \+ p\.ckGroup : null\)\n\s*: scopeOpenSwitch\(projScope, scopeKey, p\.key, p\.project, state\);\n\s*scopeKey = p \? p\.key : null;/);
+  // an item outside the pick switches to its project
+  assert.match(fn('renderDetail'), /const sw = !p \? null : scopeOpenSwitch\(projScope, scopeKey, p\.key, p\.project, state\);\n\s*scopeKey = p \? p\.key : null;/);
   // URL: proj is always written; an owner pick pushes, a following pick replaces, a start link replaces everything
   const sync = fn('syncUrl');
   assert.match(sync, /proj: scopeToUrl\(projScope\) \};/);
@@ -107,15 +106,15 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   const set = fn('setProjScope');
   assert.match(set, /^function setProjScope\(v\) \{\n  scopePush = true;/);
   assert.match(set, /selected = boardOn \? null : tabsShown\(sessionTabs, \(k\) => !!find\(k\) && scopeHas\(v, find\(k\)\.project, state\)\)\[0\] \|\| null;/);
-  // checklist: the pick's own group first, and a single-project or other-group pick becomes the shown group
+  // checklist: the pick's own group first; the dock shows it and the pick stays
   const ck = fn('showChecklist');
   assert.match(ck, /const g = groups\.includes\(group\) \? group : groups\.includes\(own\) \? own : ckPick\(groups\);/);
-  assert.match(ck, /if \(g && projScope && projScope !== 'group:' \+ g\) scopeSet\('group:' \+ g\);/);
-  // empty area: a single-project pick shows no checklist, a group pick shows its own
+  assert.doesNotMatch(ck, /scopeSet\(/, 'the dock does not change the pick');
+  // empty area: no checklist there (it is in the dock); a group pick makes its group the dock's group
   const guide = readFileSync(new URL('../features/settings/guide.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const empty = pageBlock(guide, 'function renderEmptyDetail(', '\n}\n');
-  assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n[\s\S]*?const checklist = !boardOn && ckGroups\(state\)\.length && \(!projScope \|\| pickGroup\) && /);
-  assert.match(empty, /\n\s*if \(checklist\) \{/);
+  assert.match(empty, /if \(pickGroup\) checkGroup = pickGroup;\n\s*syncChat\(null\);/);
+  assert.doesNotMatch(empty, /renderChecklist/);
   // ?checklist= start link: only a group that exists, and no new history entry
   assert.match(page, /urlReplaceNext = true;\n\s*if \(ckGroups\(state\)\.includes\(ckq\)\) scopeSet\('group:' \+ ckq\);/);
   // ⚡: a project pick asks for its own batch; ⚡ All stays busy until its own request ends

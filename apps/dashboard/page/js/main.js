@@ -21,7 +21,6 @@ import { initActivityBar } from './shell/activity-bar.js';
 import { watchPageDividers } from './shell/divider-value.js';
 import { viewBind } from './shell/view.js';
 import { initPanes, panesApi } from './shell/panes.js';
-import { ckTabItem } from './shell/ck-tab.js';
 import { routerState, initRouter, applyPage, setPage, syncUrl, readUrl, linkActions } from './shell/router.js';
 // The page sections live in page/js/ as browser modules; main.js is the entry module and imports them.
 import { BT, esc } from './text.js';
@@ -158,9 +157,9 @@ initCopy();
 // view: the plan view of the focused pane (shell/view.js, shell/panes.js); lastDetailSig and lastPrDraw read its sig and prDraw
 let view = viewBind(byId('detail'));
 const find = (key) => plans.find((p) => p.key === key) || wts.find((w) => w.key === key) || ups.find((u) => u.key === key)
-  || pcs.find((c) => c.key === key) || ckTabItem(key, state);   // ck:<group>: the checklist tab of a group (shell/ck-tab.js)
+  || pcs.find((c) => c.key === key);
 // the name of an item's kind on its tabs: a plan, a worktree, the chat of a bootstrap upgrade run, or a project chat
-const kindName = (p) => p.kind === 'ck' ? 'Checklist' : p.kind === 'wt' ? 'Worktree' : p.kind === 'upgrade' ? 'Upgrade' : p.kind === 'chat' ? 'Chat' : 'Plan';
+const kindName = (p) => p.kind === 'wt' ? 'Worktree' : p.kind === 'upgrade' ? 'Upgrade' : p.kind === 'chat' ? 'Chat' : 'Plan';
 
 // the server sets run.outcome: 'running' | 'needs-you' | 'failed'
 const outOf = (p) => p.run ? p.run.outcome : null;
@@ -380,7 +379,7 @@ initLanes({ byId, find, escA, esc, inline, projLook, starting, inLine, ago, pick
 initNewSession({ byId, paletteOpen, closeSearch, find, scopeHas, esc, escA, projPill, chatImgLoad, post, refresh, openSession, keepTab, focusChat, IS_MAC, get state() { return state; }, get projScope() { return projScope; }, get selected() { return selected; }, get chatMode() { return chatMode; }, get chatModel() { return chatModel; } });
 
 // --- ☑ Checklist: one group of repos — what needs you, each ticket with its plans and PRs, the goals and rules
-// (ledger.md) and the questions. It fills the big right area when no plan is open; the group bar in the sidebar opens it.
+// (ledger.md) and the questions. It shows in the conductor dock at the right edge (features/checklist/dock.js); the group bar in the sidebar picks its group.
 // Data: GET /api/ledger. Guide: docs/plans-dashboard.md, "Groups and the checklist".
 let checkGroup = null;   // the group picked last, remembered per browser
 try { checkGroup = localStorage.getItem('dash-check-group'); } catch {}
@@ -405,7 +404,7 @@ const groupNameFor = (client) =>
 // a checkpoint due in this time or less is "soon": the time line and the status row show it in yellow
 // the filter of each sprint card, for the open page only
 const ckSprintTab = new Map();
-// the lead chat that shows beside the checklist, { project, slug } (null: the conductor chat), and the group it was opened in
+// the lead chat that shows in the conductor dock, { project, slug } (null: the conductor chat), and the group it was opened in
 let ckChat = null, ckChatGroup = null;
 let ckSprintPick = '';
 let ckYouTab = 'all';
@@ -749,7 +748,7 @@ initSelectedLines(selectedLinesOperations);
 initChatComposer(chatOperations);
 initChatPanel(chatOperations);
 initChatStream(chatOperations);
-const checklistOperations = { LEAD_SLUG, md, inline, mdState, get ckSprintPick() { return ckSprintPick; }, set ckSprintPick(v) { ckSprintPick = v; }, get ckYouTab() { return ckYouTab; }, set ckYouTab(v) { ckYouTab = v; }, ckPillsHtml, sprintConfirmHtml, jumpCardHtml, ckJumpOff, sprintBoxHtml, sprintHistoryHtml, ledgerBody, sprintFacts, cpName, ckSpan, sprintNext, byId, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, ckGroups, get projScope() { return projScope; }, set projScope(v) { projScope = v; }, ckPick, get checkGroup() { return checkGroup; }, set checkGroup(v) { checkGroup = v; }, closeLog, get selected() { return selected; }, set selected(v) { selected = v; }, get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; }, applyView, scopeSet, renderList, markDetailProject, syncChat, drawHdTabs, drawSessionTabs, paintMergedCard, syncUrl, setPage, renderEmptyDetail, get ckBusy() { return ckBusy; }, set ckBusy(v) { ckBusy = v; }, get ckPending() { return ckPending; }, set ckPending(v) { ckPending = v; }, get ckGen() { return ckGen; }, set ckGen(v) { ckGen = v; }, get ckChatGroup() { return ckChatGroup; }, set ckChatGroup(v) { ckChatGroup = v; }, routerState, selectionIn, checklistHtml, ckFolds, ckShowSprint, renderDetail, bindJumpCard, bindSprintBox, ckChatTabsHtml, ckCondBarHtml, groupNameFor, saveGroups, refresh, esc, escA, projPill, ticketUrl, ckLeadState, ckOpenAttr, insMin, insTok, insUsd, ckSprintTab, copyText, post, renderChecklist, find, planIssues, keysOwned: () => keysOwnedNow(),paletteOpen, ckSearch, sprintTicketHit, ckMatchCount, sprintPeekKeys, get ch() { return ch; }, get state() { return state; }, get ckChat() { return ckChat; }, set ckChat(v) { ckChat = v; } };
+const checklistOperations = { LEAD_SLUG, md, inline, mdState, get ckSprintPick() { return ckSprintPick; }, set ckSprintPick(v) { ckSprintPick = v; }, get ckYouTab() { return ckYouTab; }, set ckYouTab(v) { ckYouTab = v; }, ckPillsHtml, sprintConfirmHtml, jumpCardHtml, ckJumpOff, sprintBoxHtml, sprintHistoryHtml, ledgerBody, sprintFacts, cpName, ckSpan, sprintNext, byId, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, ckGroups, get projScope() { return projScope; }, set projScope(v) { projScope = v; }, ckPick, get checkGroup() { return checkGroup; }, set checkGroup(v) { checkGroup = v; }, closeLog, get selected() { return selected; }, set selected(v) { selected = v; }, get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; }, applyView, scopeSet, renderList, markDetailProject, syncChat, watchChat, drawHdTabs, drawSessionTabs, paintMergedCard, syncUrl, setPage, renderEmptyDetail, get ckBusy() { return ckBusy; }, set ckBusy(v) { ckBusy = v; }, get ckPending() { return ckPending; }, set ckPending(v) { ckPending = v; }, get ckGen() { return ckGen; }, set ckGen(v) { ckGen = v; }, get ckChatGroup() { return ckChatGroup; }, set ckChatGroup(v) { ckChatGroup = v; }, routerState, selectionIn, checklistHtml, ckFolds, ckShowSprint, renderDetail, bindJumpCard, bindSprintBox, ckChatTabsHtml, ckCondBarHtml, groupNameFor, saveGroups, refresh, esc, escA, projPill, ticketUrl, ckLeadState, ckOpenAttr, insMin, insTok, insUsd, ckSprintTab, copyText, post, renderChecklist, find, planIssues, keysOwned: () => keysOwnedNow(),paletteOpen, ckSearch, sprintTicketHit, ckMatchCount, sprintPeekKeys, get ch() { return ch; }, get state() { return state; }, get ckChat() { return ckChat; }, set ckChat(v) { ckChat = v; } };
 initJumpCard(checklistOperations);
 initChecklistView(checklistOperations);
 initChecklistPanel(checklistOperations);
@@ -757,7 +756,7 @@ initSprints(checklistOperations);
 initChecklistPeek(checklistOperations);
 initSprintShare(checklistOperations);
 initPlanDetail({ panes: panesApi, get view() { return view; }, applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText, renderChecklist, set checkGroup(v) { checkGroup = v; }, get selected() { return selected; }, get lastDetailSig() { return view.sig; }, set lastDetailSig(v) { view.sig = v; }, get projScope() { return projScope; }, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, get state() { return state; }, get tabPreviewNext() { return tabPreviewNext; }, set tabPreviewNext(v) { tabPreviewNext = v; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get lastPrDraw() { return view.prDraw; }, set lastPrDraw(v) { view.prDraw = v; } });
-initPanes({ byId, find, icon, renderChecklist, set checkGroup(v) { checkGroup = v; }, applyView, syncUrl, renderList, renderDetail, drawSessionTabs, drawHdTabs, saveTabs, tabsPrune, detailSig, syncChat, chatUnbind, boundChats, watchChat, bindTabStrip, bindChatDivider,
+initPanes({ byId, find, icon, applyView, syncUrl, renderList, renderDetail, drawSessionTabs, drawHdTabs, saveTabs, tabsPrune, detailSig, syncChat, chatUnbind, boundChats, watchChat, bindTabStrip, bindChatDivider,
   get state() { return state; }, get view() { return view; }, set view(v) { view = v; }, get selected() { return selected; }, set selected(v) { selected = v; }, get sessionTabs() { return sessionTabs; }, set sessionTabs(v) { sessionTabs = v; }, get previewTab() { return previewTab; }, set previewTab(v) { previewTab = v; }, get ch() { return ch; }, set ch(v) { ch = v; } });
 readUrl(true);
 drawScopeBtn();   // the stored or linked pick shows before the first state arrives

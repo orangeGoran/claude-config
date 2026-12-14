@@ -1,0 +1,18 @@
+  /* the conductor dock (dock.js): a fixed column at the right edge of the page row, built like a narrow pane: the tab row
+     (.ptabs, .stabs, .stab of the plan tabs), the checklist card on top and the chat card under it. It shows while a group
+     exists (body.ckdock) and on a screen wider than 600 px */
+  #ckdock, #dsplit { display:none; }
+  body.ckdock #ckdock { display:flex; flex-direction:column; flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:60vw; min-height:0; }
+  body.ckdock #dsplit { display:block; width:6px; }
+  @media (max-width:600px) { body.ckdock #ckdock, body.ckdock #dsplit { display:none; } }
+  #ckdock .dmain { flex:1 1 0; min-height:0; display:flex; flex-direction:column; }
+  /* the checklist card is a section with the padding of the page card (#detail); the chat card under it, as in a narrow
+     pane (page/js/shell/panes.css) */
+  #ckdock .dck { flex:1 1 0; min-height:0; background:var(--bg); border:1px solid var(--line); border-radius:8px; }
+  #ckdock .dchat { flex:0 1 max(55%, min(320px, 100% - 64px)); min-height:0; width:auto !important; margin-top:6px; padding:0; display:flex; flex-direction:column; overflow:hidden;
+                   background:var(--panel); border:1px solid var(--line); border-radius:8px; }
+  #ckdock .dchat[hidden], #ckdock .dsep { display:none; }
+  /* "Hide sprints" (the chat tab row): the chat fills the column */
+  #ckdock.nosprint .dck { display:none; }
+  #ckdock.nosprint .dchat { flex:1 1 0; margin-top:0; }
+  .ck-sprtog { margin:0 0 4px auto; align-self:center; }
