@@ -57,6 +57,26 @@ test('events keep the last 5000 and empty input writes nothing', () => {
   const rows = readFileSync(api.eventsFile(proj), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(rows.length, 5000); assert.equal(rows[0].n, 1); assert.equal(rows.at(-1).project, 'example');
 });
+test('events: a run that only says it is running and an in-between lead reply go to events.jsonl, not to the conductor queue', () => {
+  const queue = (dir) => path.join(dir, 'acme-queue.jsonl');
+  let qf = null;
+  const { api, dir } = setup({ ledgerNow: () => ({ loadConductor: (g) => ({ on: g === 'acme' }), conductorQueueFile: () => qf }) });
+  qf = queue(dir);
+  const proj = { name: 'acme-web', group: 'acme', stateDir: path.join(dir, 'state') };
+  assert.equal(api.takeLock(), true);
+  api.addEvents(proj, [
+    { type: 'run-outcome', slug: 'lang', outcome: 'running', previous: null },
+    { type: 'lead-reply', lead: 'lead', ok: true, text: 'still working', between: true },
+    { type: 'lead-reply', lead: 'lead', ok: true, text: 'done' },
+  ]);
+  const rows = readFileSync(api.eventsFile(proj), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(rows.map((r) => r.text || r.outcome), ['running', 'still working', 'done'], 'events.jsonl keeps every event');
+  const q = readFileSync(qf, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(q.map((r) => r.text), ['done'], 'only the final lead reply goes to the queue');
+  // a list of only skipped events writes no queue line
+  api.addEvents(proj, [{ type: 'run-outcome', slug: 'lang', outcome: 'running', previous: 'running' }]);
+  assert.equal(readFileSync(qf, 'utf8').trim().split('\n').length, 1);
+});
 test('notification parts remove links and muted projects skip delivery', () => {
   let mutedReads = 0;
   const { api, proj } = setup({ mutedNow: () => { mutedReads++; return true; } });

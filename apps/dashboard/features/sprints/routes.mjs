@@ -9,7 +9,7 @@
 // the conductor brings an ended long sprint back to the base branches (POST /api/sprint/merge-back, ./merge-back.mjs).
 // The watcher sprint step also keeps one GitHub issue per sprint current (./issue-sync.mjs), and asks the trusted
 // PO logins for a review of each finished sprint PR (./po-review-sync.mjs).
-import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlinkSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   safeSprintName, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView,
@@ -21,6 +21,7 @@ import { sprintIssueSync } from './issue-sync.mjs';
 import { poReviewSync } from './po-review-sync.mjs';
 import { sprintMerge } from './sprint-merge.mjs';
 import { mergeBack } from './merge-back.mjs';
+import { followUpReader, sprintFollowUps } from './follow-ups.mjs';
 import { ENGINE_STEPS, ENGINE_VALUES, ENGINE_GLOBAL, engineChoices } from '../../engines.mjs';
 import { planUsage, runMinutes } from '../../insights.mjs';
 import { safeGroup, planRows } from '../../core/groups.mjs';
@@ -259,6 +260,9 @@ export function sprintsRoutes(ctx) {
   /** The sprint issue part (./issue-sync.mjs): the record file, the sync of the watcher step and the `issue` field. */
   const issues = sprintIssueSync(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g), savedOf: loadSprintState, marksOf: loadSprintDone, timesOf: sprintTimes,
     recordsOf: (g, n) => reviews.recordsOf(g, n) });
+  /** The follow-up reader (./follow-ups.mjs): the tickets that lead chats and runs created, from the events.jsonl files. */
+  const followUps = followUpReader({ read: (f) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } },
+    stat: (f) => { try { return statSync(f); } catch { return null; } } });
 
   /**
    * Gives the `sprints` field of GET /api/ledger for `group`; `st` is the parsed /api/state body. Each sprint is its
@@ -266,7 +270,8 @@ export function sprintsRoutes(ctx) {
    * plans that are not archived, not done and not parent plans, and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps())
    * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null), and `issue` (its GitHub issue `{ repo, number,
    * url, closed, error }` of ./issue-sync.mjs, or null), and `reviews` (the PO review requests of its PRs `{ pull, url,
-   * requested, unconfirmed, error }` of ./po-review-sync.mjs; a `missing` entry gives []).
+   * requested, unconfirmed, error }` of ./po-review-sync.mjs; a `missing` entry gives []), and `followUps` (the tickets that
+   * its work created, sprintFollowUps() of ./follow-ups.mjs; a `missing` entry gives []; none with `liveOnly`).
    * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active and then paused by
    * priority and name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
    * With `liveOnly`, only the sprints with a status of LIVE_STATUSES (proposed, active, paused): no ended sprint, no
@@ -287,6 +292,7 @@ export function sprintsRoutes(ctx) {
     const times = files.some((s) => s.sprint.status === 'ended') ? sprintTimes(group) : new Map();
     const recs = issues.loadIssues(group);
     const rv = reviews.load(group);
+    const fu = liveOnly ? null : followUps.items(ctx.allProjects().filter((p) => p.group === group).map((p) => ctx.eventsFile(p)));
     const list = files.map((s) => {
       const v = sprintView(s.name, s.sprint, rows, saved[s.name], now, marks[s.name]);
       const report = s.sprint.status === 'ended' ? sprintReport(v, rows, { usage: planUsage, minutes: runMinutes, times: times.get(s.name) }) : null;
@@ -301,12 +307,13 @@ export function sprintsRoutes(ctx) {
         ...(report ? { report } : {}),
         issue: issues.issueOf(group, s.name, s.sprint.status, recs),
         reviews: reviews.reviewsOf(group, s.name, rv),
+        ...(fu ? { followUps: sprintFollowUps(s.name, s.sprint, fu, rows) } : {}),
       };
     });
     const have = new Set(files.map((s) => s.name));
     if (!liveOnly) for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
       list.push({ name, path: null, status: 'missing', priority: null, deadline: null, deadlineText: null, everythingElse: null,
-        goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name), issue: null, reviews: [] });
+        goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name), issue: null, reviews: [], followUps: [] });
     const RANK = { active: 0, paused: 1, proposed: 2, ended: 4 };
     const rank = (s) => RANK[s.status] ?? 3;
     const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);

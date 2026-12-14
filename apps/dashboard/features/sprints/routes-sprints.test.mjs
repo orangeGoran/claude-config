@@ -75,6 +75,8 @@ const fakeCtx = (over = {}) => {
     gh: never('gh'), ghProblem: (out) => String(out), LOST_LOCK: new Error('lost the watcher lock (test)'),
     prLists: {}, questionLists: {}, ticketsToRead: () => [], questionsState: () => ({ items: [], full: false }),
     QUESTION_KEEP_MS: 0, QUESTION_TICKETS_MAX: 20,
+    // the event log of a project in the temporary folder (sprintTimes() and the follow-up reader read it; missing by default)
+    eventsFile: (proj) => path.join(dir, proj.name.replace(':', '-') + '-events.jsonl'),
     ...over,
   };
   for (const k of SPRINTS_NEEDS) if (ctx[k] === undefined) ctx[k] = never(k);
@@ -881,11 +883,41 @@ test('state with liveOnly: only the proposed, active and paused sprints, no repo
   assert.deepEqual(live.map((x) => [x.name, x.status]), [['b-held', 'paused'], ['a-new', 'proposed']]);
   assert.ok(live.every((x) => !('report' in x)));
   assert.equal(reads, 0, 'liveOnly does not read the sprint event log');
+  assert.ok(live.every((x) => !('followUps' in x)), 'liveOnly reads no follow-ups');
   const all = s.state('acme', st);
   assert.ok(all.some((x) => x.name === 'old' && x.status === 'ended' && x.report), 'with no option the ended sprint stays, with its report');
-  assert.ok(all.some((x) => x.name === 'gone' && x.status === 'missing'));
-  assert.equal(reads, 1);
+  assert.ok(all.some((x) => x.name === 'gone' && x.status === 'missing' && Array.isArray(x.followUps) && !x.followUps.length));
+  // the sprint event log of the group, and the event log of each of the two projects for the follow-ups
+  assert.equal(reads, 3);
   done(ctx);
+});
+
+test('state: followUps of a sprint come from the event logs of the group projects; another sprint gets []', () => {
+  const ctx = fakeCtx();
+  const s = sprintsRoutes(ctx);
+  writeSprint(ctx, 'lang-demo', 'active', ['#202 Language @acme-web']);
+  writeSprint(ctx, 'other', 'proposed', ['#50 Other']);
+  writeFileSync(ctx.eventsFile({ name: 'acme-web' }), [
+    { at: '2026-12-14T09:00:00.000Z', project: 'acme-web', type: 'run-outcome', slug: 'lang', outcome: 'pr-open',
+      tickets: [{ ref: 'example/acme-web#225', project: 'acme-web' }], origin: ['#202'], sprint: 'lang-demo' },
+    { at: '2026-12-14T09:10:00.000Z', project: 'acme-web', type: 'run-outcome', slug: 'lang', outcome: 'pr-merged' },
+  ].map((e) => JSON.stringify(e)).join('\n') + '\n');
+  // a project of another group: its follow-up with the bare origin #50 matches the ticket #50 of `other` by number,
+  // so only the group filter keeps it out
+  const all = ctx.allProjects;
+  ctx.allProjects = () => [...all(), { name: 'beta-app', group: 'beta' }];
+  writeFileSync(ctx.eventsFile({ name: 'beta-app' }), JSON.stringify({ at: '2026-12-14T09:20:00.000Z', project: 'beta-app',
+    type: 'lead-reply', lead: 'lead', ok: true, tickets: [{ ref: 'example/beta-app#77', project: 'beta-app' }], origin: ['#50'] }) + '\n');
+  const list = s.state('acme', []);
+  assert.deepEqual(list.find((x) => x.name === 'lang-demo').followUps, [{ ref: 'example/acme-web#225',
+    url: 'https://github.com/example/acme-web/issues/225', project: 'acme-web', origin: ['#202'], from: 'run lang',
+    at: '2026-12-14T09:00:00.000Z', planned: false }]);
+  assert.deepEqual(list.find((x) => x.name === 'other').followUps, [], 'a follow-up of another group never shows');
+  done(ctx);
+});
+
+test('features/sprints/routes.mjs stays under 800 lines (apps/dashboard/AGENTS.md; the follow-up reader is its own module)', () => {
+  assert.ok(SRC.split('\n').length < 800, String(SRC.split('\n').length));
 });
 
 test('state: with no event log, an ended sprint ends at its file time and has no start', () => {

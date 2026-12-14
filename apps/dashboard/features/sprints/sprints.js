@@ -440,7 +440,23 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
     '<button class="mini" data-sprint-copy="text" title="Copy the table as plain text">Copy text</button></div>' +
     '<div class="ck-tt-wrap"><table class="ck-tt"><thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead><tbody>' +
     rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI, ['proposed', 'active', 'paused'].includes(s.status) ? name : '', sname)).join('') + '</tbody></table></div>';
+  if (!search) h += followUpsHtml(s.followUps);
   return h;
+}
+/**
+ * Gives the HTML of the Follow-ups list of a sprint card for `list` (the `followUps` field of a GET /api/ledger sprint):
+ * a `.ck-other-h` heading with the count and a note, then one `.ck-row ck-fu` row per item with its ref (a link to the
+ * issue in a new tab; no link when the item has no `url`), ` from <origin refs>` and a chip `planned` or `not planned`.
+ * Gives '' for an empty or missing list. All text is escaped. It has no side effects.
+ */
+function followUpsHtml(list) {
+  const items = Array.isArray(list) ? list.filter((x) => x && x.ref) : [];
+  if (!items.length) return '';
+  return '<div class="ck-other-h"><b>Follow-ups (' + items.length + ')</b> <span class="dim">tickets made by this work; planned only when something is broken</span></div>' +
+    items.map((x) => '<div class="ck-row ck-fu">' +
+      (x.url ? '<a href="' + ctx.escA(x.url) + '" target="_blank" rel="noopener">' + ctx.esc(x.ref) + '</a>' : ctx.esc(x.ref)) +
+      ((x.origin || []).length ? ' <span class="dim">from ' + ctx.esc(x.origin.join(', ')) + '</span>' : '') +
+      ' <span class="chip">' + (x.planned ? 'planned' : 'not planned') + '</span></div>').join('');
 }
 /**
  * Gives the HTML of the PO review lines of a sprint card: one `<div class="bad">PO review: #<n> <error></div>` per item

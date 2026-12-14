@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { chatRules, localRepos, permissionArgs, CHAT_RULES_RE } from '../../core/run-rules.mjs';
-import { changedParents, createdTickets } from '../conductor/conductor.mjs';
+import { changedParents, createdTickets, leadBetween } from '../conductor/conductor.mjs';
 import { chatTurnLine, appendChatTurn } from '../../insights.mjs';
 import { redact } from '../../core/watch.mjs';
 
@@ -298,11 +298,21 @@ export function chatSessionRoutes(ctx) {
             const text = String(j.result || '');
             // the parent plans that the lead changed, read from the whole reply: the event keeps only its start (#75)
             const parents = changedParents(text);
+            const tickets = createdTickets(text);
+            // a reply written while the lead's background tasks still run is an in-between reply: it stays in
+            // events.jsonl, and the chat file keeps it as heldReply until the next result (#241 D1, D3)
+            const between = leadBetween({ ok: ch.last.ok, bg: ch.bg.size, tickets, parents });
+            // the created tickets are follow-ups: their origin is the tickets of the last /skill-1-plan request (#242 D6)
+            const origin = a.planReq && Array.isArray(a.planReq.tickets) ? a.planReq.tickets : [];
+            const event = { type: 'lead-reply', lead: slug, ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
+              ...ctx.conductorNow().groupTickets(proj.group, tickets, origin, null, proj.project), ...(parents.length ? { parents } : {}),
+              ...(between ? { between: true } : {}) };
+            const { heldReply: _old, ...rest } = a;
             // the key, the reply and the waiting event in one write: a restart or a failed event write never loses the event
-            ctx.chatNow().saveChat(proj, slug, { ...a, lastResultKey: rk,
+            ctx.chatNow().saveChat(proj, slug, { ...rest, lastResultKey: rk,
               lastReply: { at: new Date().toISOString(), ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 8000) },
-              pending: ctx.conductorNow().leadPendingAdd(a, { type: 'lead-reply', lead: slug, ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
-                ...ctx.conductorNow().groupTickets(proj.group, createdTickets(text)), ...(parents.length ? { parents } : {}) }) });
+              pending: ctx.conductorNow().leadPendingAdd(a, event),
+              ...(between ? { heldReply: { ...event, heldAt: new Date().toISOString() } } : {}) });
             ctx.conductorNow().leadFlushOne(proj);
           }
         } catch (e) { console.log('lead ' + proj.project + ': ' + redact(String(e.message || e))); }
