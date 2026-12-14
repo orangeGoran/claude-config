@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterMergeSteps, loadAfterMerge, saveAfterMerge, addEntry, tickEntry, afterMergeFile, AFTER_MERGE_MAX } from './after-merge.mjs';
+import { afterMergeSteps, loadAfterMerge, saveAfterMerge, addEntry, tickEntry, dropEntry, afterMergeFile, AFTER_MERGE_MAX } from './after-merge.mjs';
 import { afterMergeRoutes } from './routes.mjs';
 import { afterMergeCards, afterMergeCardHtml, afterMergeCopyText } from './card.js';
 
@@ -96,7 +96,7 @@ test('POST /api/after-merge: ticks a step, removes a done entry, and refuses a b
   try {
     const proj = { name: 'acme-web', stateDir: path.join(dir, 'state') };
     saveAfterMerge(proj, addEntry([], 'acme-web', { number: 5 }, ['A.', 'B.']));
-    const { a } = area(null);
+    const { a, invalidated } = area(null);
     const route = a.routes.find((r) => r.path === '/api/after-merge');
     assert.equal(route.method, 'POST');
     const call = async (b, p = proj) => { const res = {}; await route.handler({ res, b, proj: p }); return res; };
@@ -107,6 +107,7 @@ test('POST /api/after-merge: ticks a step, removes a done entry, and refuses a b
     assert.equal(r1.code, 200);
     assert.deepEqual(r1.body.open.steps.map((s) => s.done), [true, false]);
     assert.deepEqual(a.openOf(proj)[0].steps.map((s) => s.done), [true, false]);
+    assert.equal(invalidated(), 1, 'a tick tells the state cache');
     const r2 = await call({ number: 5, step: 1, done: true });
     assert.equal(r2.body.open, null);
     assert.deepEqual(a.openOf(proj), []);
@@ -141,4 +142,28 @@ test('copy: a step button per step and Copy steps; the text names the PR and its
   assert.ok(html.includes('data-amcopy="0"') && html.includes('data-amcopy="2"') && html.includes('data-amcopy="all"'));
   assert.equal(afterMergeCopyText('acme-api', e, 0), 'After-merge step of acme-api PR #7 (Fix it): https://github.com/example/acme/pull/7\n\nPost the comment on #5.');
   assert.equal(afterMergeCopyText('acme-api', e, null), 'After-merge steps of acme-api PR #7 (Fix it): https://github.com/example/acme/pull/7\n\n1. Post the comment on #5.\n2. Restart.');
+});
+
+test('POST /api/after-merge close: removes the entry with open steps, 404 for an unknown PR, and refreshes the state', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'am-'));
+  try {
+    const proj = { name: 'acme-web', stateDir: path.join(dir, 'state') };
+    saveAfterMerge(proj, addEntry(addEntry([], 'acme-web', { number: 5 }, ['A.', 'B.']), 'acme-web', { number: 6 }, ['C.']));
+    const { a, invalidated } = area(null);
+    const route = a.routes.find((r) => r.path === '/api/after-merge');
+    const call = async (b) => { const res = {}; await route.handler({ res, b, proj }); return res; };
+    assert.equal((await call({ number: 9, close: true })).code, 404);
+    assert.equal((await call({ number: 5, close: 'yes' })).code, 400, 'close must be true');
+    assert.equal(invalidated(), 0);
+    assert.equal((await call({ number: 5, close: true })).code, 200);
+    assert.deepEqual(a.openOf(proj).map((e) => e.number), [6]);
+    assert.equal(invalidated(), 1, 'the state cache is told');
+    assert.equal(dropEntry([], 5), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('card: the × button closes for good, the – button hides', () => {
+  const e = { number: 7, title: '', url: '', steps: [{ text: 'A', done: false }] };
+  const html = afterMergeCardHtml({ key: 'acme-api#7', project: 'acme-api', entry: e }, String, String, () => 'api');
+  assert.ok(html.includes('data-amclose') && html.includes('data-amhide'));
 });

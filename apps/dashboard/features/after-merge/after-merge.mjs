@@ -67,6 +67,11 @@ export function addEntry(entries, project, pr, steps) {
   return [...entries, entry].slice(-AFTER_MERGE_MAX);
 }
 
+/** Gives the entries `entries` without the entry of PR `number` (the card is closed, done or not). Gives null when the PR has no entry. */
+export function dropEntry(entries, number) {
+  return entries.some((x) => x.number === number) ? entries.filter((x) => x.number !== number) : null;
+}
+
 /**
  * Gives the entries `entries` after the step with index `step` of PR `number` got `done`. An entry whose steps
  * are all done is removed. Gives null when the PR or the step does not exist.

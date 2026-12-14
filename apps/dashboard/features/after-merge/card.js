@@ -1,13 +1,14 @@
 // The after-merge card: one card per merged PR whose body has steps in its "After merge" box. The card stays until
 // each step is ticked; the server keeps the ticks (POST /api/after-merge), so a reload, a restart or another browser
-// shows the same card. The – button hides a card until the page loads again. A muted project shows no card.
+// shows the same card. The – button hides a card until the page loads again; the × button closes it for good, also with
+// open steps. A muted project shows no card.
 // The copy button of a step, and Copy steps, put the text on the clipboard, with the PR link, ready to paste to an agent.
 // Guide: docs/plans-dashboard.md, "After-merge card".
 import { icon } from '../../page/js/icons.js';
 import { copyText } from '../../page/js/shell/copy.js';
 let ctx;
 const hidden = new Set();   // the card keys hidden with –, until the page loads again
-let lastSig = '';
+let lastSig = null;   // the HTML of the last paint; null paints again, also an empty list
 
 /**
  * Gives the open after-merge entries of the project list `projects` (GET /api/state) that show a card:
@@ -52,7 +53,8 @@ export function afterMergeCardHtml(c, esc, escA, short) {
     '<div class="tb">After merge, by hand:</div><ol class="amsteps">' + steps + '</ol>' +
     '<div class="amfoot"><button class="amact" data-amcopy="all" title="Copy the open steps, with the PR link">' + icon('copy') + '<span>Copy steps</span></button>' +
     (e.url ? '<a class="amact" href="' + escA(e.url) + '" target="_blank" rel="noopener" title="Open the merged PR on GitHub">' + icon('external') + '<span>Open PR</span></a>' : '') +
-    '</div><span class="amlive" aria-live="polite"></span></div><button class="th" data-amhide title="Hide until the page loads again. The card comes back until you tick each step." aria-label="Hide">–</button></div>';
+    '</div><span class="amlive" aria-live="polite"></span></div><button class="th" data-amhide title="Hide until the page loads again. The card comes back until you tick each step." aria-label="Hide">–</button>' +
+    '<button class="tx" data-amclose title="Close for good, also with steps not done" aria-label="Close">×</button></div>';
 }
 
 /** Paints the after-merge cards from the last /api/state (`ctx.state`). The state poll calls it after each answer. */
@@ -102,6 +104,15 @@ export function initAfterMerge(operations) {
       }, 1500);
       return;
     }
+    if (ev.target.closest('[data-amclose]')) {
+      const left = card.querySelectorAll('[data-amstep]:not(:checked)').length;
+      if (left && !window.confirm('Close the card of PR #' + card.dataset.amnum + ' for good? ' + left + ' step' + (left === 1 ? ' is' : 's are') + ' not ticked.')) return;
+      hidden.add(card.dataset.amkey);   // goes at once; the server removes the entry
+      lastSig = null;
+      paintAfterMerge();
+      await ctx.post('/api/after-merge', { project: card.dataset.amproj, number: +card.dataset.amnum, close: true }, true);
+      return;
+    }
     if (!ev.target.closest('[data-amhide]')) return;
     hidden.add(card.dataset.amkey);
     paintAfterMerge();
@@ -110,7 +121,7 @@ export function initAfterMerge(operations) {
     const box = ev.target.closest('[data-amstep]'), card = ev.target.closest('.amcard');
     if (!box || !card) return;
     box.disabled = true;
-    lastSig = '';   // the next state answer paints again, also when the tick failed
+    lastSig = null;   // the next state answer paints again, also when the tick failed or the list is now empty
     await ctx.post('/api/after-merge', { project: card.dataset.amproj, number: +card.dataset.amnum, step: +box.dataset.amstep, done: box.checked }, true);
   });
 }
