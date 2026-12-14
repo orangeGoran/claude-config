@@ -154,6 +154,61 @@ test('edited files inside a submodule do not stop the merge; a moved submodule p
   } finally { t.done(); }
 });
 
+/**
+ * Makes a branch with the submodule `contracts` at c1 (pushed), then a second clone moves the pointer of the remote
+ * branch to c2 (as the Contracts Sync CI does), and main gets an unrelated change. With `pushSub: false`, c2 never
+ * reaches the submodule's origin, so `git submodule update` cannot check it out. Gives c1 and c2.
+ */
+function pointerAhead(t, { pushSub = true } = {}) {
+  const sub = path.join(t.dir, 'sub');
+  t.sh(t.dir, 'init', '--quiet', '-b', 'main', sub);
+  writeFileSync(path.join(sub, 'openapi.yml'), 'v: 1\n');
+  t.sh(sub, 'add', '-A');
+  t.sh(sub, 'commit', '--quiet', '-m', 'sub init');
+  const c1 = t.sh(sub, 'rev-parse', 'HEAD');
+  t.sh(t.work, 'submodule', 'add', '--quiet', sub, 'contracts');
+  t.sh(t.work, 'commit', '--quiet', '-m', 'add contracts');
+  t.sh(t.work, 'push', '--quiet', '-u', 'origin', 'auto/demo');
+  const ci = path.join(t.dir, 'ci');
+  t.sh(t.dir, 'clone', '--quiet', '--recurse-submodules', '-b', 'auto/demo', path.join(t.dir, 'origin.git'), ci);
+  writeFileSync(path.join(ci, 'contracts', 'openapi.yml'), 'v: 2\n');
+  t.sh(path.join(ci, 'contracts'), 'commit', '--quiet', '-am', 'sync');
+  const c2 = t.sh(path.join(ci, 'contracts'), 'rev-parse', 'HEAD');
+  if (pushSub) t.sh(path.join(ci, 'contracts'), 'push', '--quiet', 'origin', 'HEAD:refs/heads/sync');
+  t.sh(ci, 'commit', '--quiet', '-am', 'chore: sync contracts');
+  t.sh(ci, 'push', '--quiet', 'origin', 'auto/demo');
+  t.onMain('a.txt', 'changed on main\n');
+  return { c1, c2 };
+}
+
+test('a branch whose pointer is ahead of the submodule checkout keeps its pointer after the merge', () => {
+  const t = setup();
+  try {
+    const { c2 } = pointerAhead(t);
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Fast-forwarded/);
+    assert.match(r.out, /Submodules moved to the commit of the branch: contracts/);
+    assert.match(r.out, /RESULT: pushed/);
+    assert.equal(t.sh(t.work, 'rev-parse', 'HEAD:contracts'), c2, 'the merge keeps the branch pointer');
+    assert.equal(t.sh(t.work, 'rev-parse', 'origin/auto/demo:contracts'), c2, 'the pushed merge keeps it');
+    assert.equal(t.sh(path.join(t.work, 'contracts'), 'rev-parse', 'HEAD'), c2, 'the checkout follows the pointer');
+  } finally { t.done(); }
+});
+
+test('a submodule checkout that cannot move: the merge still keeps the branch pointer (git add skips the submodule)', () => {
+  const t = setup();
+  try {
+    const { c1, c2 } = pointerAhead(t, { pushSub: false });
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /cannot check out the branch commit in contracts/);
+    assert.match(r.out, /RESULT: pushed/);
+    assert.equal(t.sh(t.work, 'rev-parse', 'HEAD:contracts'), c2, 'the merge keeps the branch pointer');
+    assert.equal(t.sh(path.join(t.work, 'contracts'), 'rev-parse', 'HEAD'), c1, 'the checkout stays old');
+  } finally { t.done(); }
+});
+
 test('already up to date: nothing to merge, the unpushed branch commits are pushed', () => {
   const t = setup();
   try {

@@ -21,9 +21,10 @@ The user asked for this merge commit and this push by running the skill. That is
 - Clean merge: commits with Git's merge message, checks that the PR is still open, runs the changelog check, pushes.
 - The changelog check compares with `origin/<parent>`: `.claude/scripts/changelog-validate.mjs` gets `--base origin/<parent>` (and `--skip-required` with the `no-changelog` label); a project command from `changelog.d/AGENTS.md` or `AGENTS.md` gets `CHANGELOG_BASE_REF=origin/<parent>` (and `CHANGELOG_SKIP=true` with the label), as the changelog-gate workflow sets them.
 - A sprint branch (`sprint/**`) or a branch with no PR gets no changelog check and no version step: it only takes in its parent, so the check always fails there. The version keeps the side that moved.
+- Submodules: after the fast-forward and after the merge, each submodule checkout moves to the pointer of the branch (`git submodule update`). The commit never stages a submodule that did not conflict, so git's merged pointer stays, also when the checkout cannot move.
 - Prints `RESULT: pushed | up-to-date | conflicts | stopped`. Exit 0 done, 2 conflicts left for you, 1 stop.
 
-`node SCRIPT --finish -m "<message>"`: after you resolved the conflicts. It sets the version, checks that no conflict markers are left, stages the tracked changes (`git add -u`), commits with your message, then checks the PR state, runs the changelog check and pushes.
+`node SCRIPT --finish -m "<message>"`: after you resolved the conflicts. It sets the version, checks that no conflict markers are left, stages the tracked changes (`git add -u`; a submodule only while it is still unmerged), commits with your message, then checks the PR state, runs the changelog check and pushes.
 
 ## Steps
 

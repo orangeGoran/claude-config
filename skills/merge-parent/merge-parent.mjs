@@ -200,7 +200,7 @@ function publish({ branch, parent, pr, versionCase }) {
   const up = git('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}').ok;
   const p = up ? git('push', 'origin', branch) : git('push', '-u', 'origin', branch);
   if (!p.ok) {
-    git('fetch', '--quiet', 'origin', '+refs/heads/' + branch + ':refs/remotes/origin/' + branch);
+    git('fetch', '--quiet', '--no-recurse-submodules', 'origin', '+refs/heads/' + branch + ':refs/remotes/origin/' + branch);
     const mine = git('log', '--oneline', 'origin/' + branch + '..HEAD').out;
     const theirs = git('log', '--oneline', 'HEAD..origin/' + branch).out;
     stop('git push refused (the remote branch moved?). Never force.\nlocal only:\n' + mine + '\nremote only:\n' + theirs
@@ -222,6 +222,30 @@ function initSubmodules() {
   if (!paths.length) return;
   say('Submodules not checked out: ' + paths.join(', ') + ' → git submodule update --init');
   must(git('submodule', 'update', '--init', '--', ...paths), 'git submodule update --init');
+}
+
+/** Gives the paths of the submodules in the index (gitlinks, mode 160000), also the conflicted ones. */
+function submodulePaths() {
+  const paths = git('ls-files', '--stage').out.split('\n')
+    .filter((l) => l.startsWith('160000 ')).map((l) => l.slice(l.indexOf('\t') + 1));
+  return [...new Set(paths)];
+}
+
+/**
+ * Checks out, in each submodule whose checkout is not the commit of the index, the commit of the index.
+ * A fast-forward or a merge moves the pointer but never the checkout, so a later `git add` would stage the old
+ * checkout as the pointer. `skip` lists paths to leave alone (the conflicted ones). A failed checkout is only a
+ * note: commitAndPublish() never stages a submodule that the merge did not conflict on.
+ */
+function syncSubmodules(skip = []) {
+  if (!existsSync('.gitmodules')) return;
+  const paths = git('submodule', 'status').out.split('\n')
+    .filter((l) => l.startsWith('+')).map((l) => l.slice(1).trim().split(/\s+/)[1]).filter((p) => p && !skip.includes(p));
+  if (!paths.length) return;
+  const r = git('submodule', 'update', '--', ...paths);
+  if (r.ok) say('Submodules moved to the commit of the branch: ' + paths.join(', '));
+  else say('Note: cannot check out the branch commit in ' + paths.join(', ') + ' (the pointer stays as git merged it): '
+    + (r.err || r.out).split('\n').slice(-2).join(' '));
 }
 
 /** For the up-to-date path:'step' when an unpushed merge of the parent made a version step, else 'keep'. */
@@ -272,12 +296,14 @@ function start(argParent) {
   const hasRemote = !!git('ls-remote', '--heads', 'origin', 'refs/heads/' + branch).out;
   const refspecs = ['+refs/heads/' + parent + ':refs/remotes/origin/' + parent];
   if (hasRemote) refspecs.push('+refs/heads/' + branch + ':refs/remotes/origin/' + branch);
-  must(git('fetch', '--quiet', 'origin', ...refspecs), 'git fetch');
+  // only the branch refs: a submodule commit that cannot be fetched must not stop the run (syncSubmodules() fetches)
+  must(git('fetch', '--quiet', '--no-recurse-submodules', 'origin', ...refspecs), 'git fetch');
   if (hasRemote && +git('rev-list', '--count', 'HEAD..origin/' + branch).out > 0) {
     const ff = git('merge', '--ff-only', 'origin/' + branch);
     if (!ff.ok) stop('the remote branch moved and cannot fast-forward. The user decides.\nlocal only:\n'
       + git('log', '--oneline', 'origin/' + branch + '..HEAD').out + '\nremote only:\n' + git('log', '--oneline', 'HEAD..origin/' + branch).out);
     say('Fast-forwarded to origin/' + branch + '.');
+    syncSubmodules();
   }
   const incoming = +must(git('rev-list', '--count', 'HEAD..origin/' + parent), 'git rev-list');
   if (!incoming) {
@@ -291,6 +317,7 @@ function start(argParent) {
   if (!m.ok && !git('rev-parse', '-q', '--verify', 'MERGE_HEAD').ok) stop('git merge failed: ' + (m.err || m.out));
   const U = git('diff', '--name-only', '--diff-filter=U').out.split('\n').filter(Boolean);
   writeFileSync(statePath(), JSON.stringify({ branch, parent, pr, incoming }) + '\n');
+  syncSubmodules(U);
 
   if (U.length) {
     const files = U.map((p) => ({ path: p, text: existsSync(p) ? readFileSync(p, 'utf8') : null }));
@@ -314,8 +341,12 @@ function commitAndPublish({ branch, parent, pr, fields, message }) {
   say('version: ' + plan.why + (wrote.length ? ' (wrote ' + wrote.join(', ') + ')' : ''));
   const left = filesWithMarkers();
   if (left.length) stop('conflict markers are left in: ' + left.join(', '));
-  // the tree was clean before the merge, so every tracked change is the merge's; new files the agent added itself
-  must(git('add', '-u'), 'git add');
+  // the tree was clean before the merge, so every tracked change is the merge's; new files the agent added itself.
+  // A submodule is staged only while it is still unmerged: git add -u stages the checkout, not git's merged pointer,
+  // and a checkout that a fast-forward or the merge left behind would revert the pointer.
+  const U = git('diff', '--name-only', '--diff-filter=U').out.split('\n').filter(Boolean);
+  const keep = submodulePaths().filter((p) => !U.includes(p)).map((p) => ':(exclude,literal)' + p);
+  must(git('add', '-u', '--', '.', ...keep), 'git add');
   if (git('diff', '--name-only', '--diff-filter=U').out) stop('git still lists unmerged files: ' + git('diff', '--name-only', '--diff-filter=U').out);
   must(message ? git('commit', '-m', message) : git('commit', '--no-edit'), 'git commit');
   try { rmSync(statePath(), { force: true }); } catch {}

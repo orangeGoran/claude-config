@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: merge-parent
+summary: |
+  /merge-parent no longer reverts a submodule pointer (for example contracts/). Before, a merge of develop into a branch whose pointer was newer than the checked-out submodule committed the old checkout as the pointer.
+internal: |
+  Root cause: the fast-forward to origin/<branch> moved the pointer but not the submodule checkout, and commitAndPublish() ran git add -u, which stages the checkout. Now syncSubmodules() runs git submodule update after the fast-forward and after the merge (conflicted paths skipped; a failure is only a note), git add -u excludes every submodule that is not unmerged, and the script's fetch uses --no-recurse-submodules. Tests: two submodule cases in test/merge-parent-script.test.mjs.
