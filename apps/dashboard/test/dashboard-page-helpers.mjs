@@ -30,6 +30,7 @@ const ckSprintParts = (appPick) => {
   pick(/^function followUpsHtml\(list\) \{[\s\S]*?\n\}$/m),
   pick(/^function reviewLinesHtml\(reviews\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintEnginesHtml\(s\) \{[\s\S]*?\n\}$/m),
+  pick(/^function sprintSyncHtml\(s, now = Date.now\(\)\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintBoxHtml\(list, now = Date\.now\(\), go = \[\], cond = null, pick = null, q = ''\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\), q = ''\) \{[\s\S]*?\n\}$/m),
   // the number texts of the history come from features/insights/insights-math.js

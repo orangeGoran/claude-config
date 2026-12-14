@@ -496,6 +496,50 @@ function sprintEnginesHtml(s) {
   }).join('') + '</div></div>';
 }
 /**
+ * Gives the HTML of the sync line of the live long sprint `s` (`s.sync` of GET /api/ledger: one entry per pipeline repo,
+ * syncOf() of ./sprint-merge.mjs) at `now` (ms), or '' when `s` has no `sync`. The line says if sprint/<name> lacks
+ * commits of its base branch (per repo, with the count), names a running merge, and names the last conflict or stop of
+ * a repo that is still behind. Its button (data-sprint-act="merge") starts the merge now (POST /api/sprint/merge), also
+ * when the daily merge already ran; it is off while a merge runs.
+ * Example: web 3 behind develop → "Not up to date: sprint/demo lacks 3 commits of develop in acme-web." + "Merge develop now".
+ */
+function sprintSyncHtml(s, now = Date.now()) {
+  const repos = Array.isArray(s && s.sync) ? s.sync : [];
+  if (!repos.length) return '';
+  const name = String(s.name || ''), branch = 'sprint/' + name;
+  const bases = [...new Set(repos.map((r) => r.base).filter(Boolean))];
+  const baseText = bases.join(' / ') || 'the base branch';
+  const many = repos.length > 1;
+  const pl = (n) => n + ' commit' + (n === 1 ? '' : 's');
+  const running = repos.filter((r) => r.running);
+  const behind = repos.filter((r) => r.behind > 0);
+  const unknown = repos.filter((r) => r.behind == null);
+  // a conflict or stop counts only while the repo is still behind: a later merge by hand makes it old news
+  const problems = repos.filter((r) => r.behind !== 0 && !r.running && (r.result === 'conflicts' || r.result === 'stopped'));
+  const btn = (label, cls, off) => '<button class="' + cls + '" data-sprint-act="merge" data-sprint="' + ctx.escA(name) + '"' +
+    (off ? ' disabled' : '') + ' title="Merge origin/' + ctx.escA(baseText) + ' into ' + ctx.escA(branch) + ' in each repo now, also when the daily merge ran today">' + label + '</button>';
+  let cls = 'dim', text;
+  if (running.length) {
+    text = icon('refresh') + 'Merging ' + ctx.esc(baseText) + ' into ' + ctx.esc(branch) + (many ? ' in ' + ctx.esc(running.map((r) => r.project).join(', ')) : '') + '…';
+  } else if (behind.length) {
+    cls = 'warn';
+    text = icon('warn') + '<b>Not up to date:</b> ' + ctx.esc(branch) + ' lacks ' +
+      behind.map((r) => ctx.esc(pl(r.behind) + ' of ' + r.base) + (many ? ' in ' + ctx.esc(r.project) : '')).join(', ') + '.';
+  } else if (unknown.length) {
+    text = 'Not checked yet if ' + ctx.esc(branch) + ' has all of ' + ctx.esc(baseText) + '.';
+  } else {
+    const checked = repos.map((r) => Date.parse(r.checkedAt)).filter(Number.isFinite);
+    const at = checked.length ? Math.min(...checked) : NaN;
+    text = icon('check') + 'Up to date with ' + ctx.esc(baseText) + (Number.isFinite(at) ? ' · checked ' + ctx.esc(ckWhen(at, now)) : '');
+  }
+  const button = running.length ? btn('Merging…', 'mini', true)
+    : btn('Merge ' + ctx.esc(baseText) + ' now', behind.length ? 'mini primary' : 'mini', false);
+  return '<div class="ck-sp-sync ' + cls + '"><span class="ck-sp-sync-t">' + text + '</span>' + button + '</div>' +
+    problems.map((r) => '<div class="ck-sp-sync-bad bad">' + (many ? ctx.esc(r.project) + ': ' : '') +
+      ctx.esc(r.result === 'conflicts' ? 'the last merge had a conflict in ' + (r.files || []).join(', ') + ': run /merge-parent ' + r.base + ' in the sprint worktree'
+        : 'the last merge stopped: ' + (r.reason || 'no reason saved')) + '</div>').join('');
+}
+/**
  * Gives the HTML of the "Sprints" box for the `sprints` items of GET /api/ledger (docs/plans-dashboard.md, "Sprints")
  * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. The cards are
  * grouped by state (active, paused, proposed, then the warning cards); with more than one card, the heading counts them
@@ -578,6 +622,8 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
       groups[s.status].push(h);
       continue;
     }
+    // a live long sprint: is sprint/<name> behind its base, with "Merge <base> now"
+    h += sprintSyncHtml(s, now);
     h += sprintDetailHtml(s, now, nx && nx.i >= 0 ? nx.i : -1, sprintNextHtml(s, now, cond), '', true);
     // the go plans of dash launch that this sprint holds (the reason text of sprintHold() names the sprint)
     const held = (go || []).filter((g) => g.held && String(g.held).includes('sprint ' + name + ' '));
@@ -661,4 +707,4 @@ function sprintHistoryHtml(list, now = Date.now(), q = '') {
  * `body`, after each paint of the checklist.
  */
 
-export { sprintRowFacts, sprintStatus, ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintConfirmHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };
+export { sprintSyncHtml, sprintRowFacts, sprintStatus, ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintConfirmHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };

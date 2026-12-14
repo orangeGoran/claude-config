@@ -377,6 +377,13 @@ test('the page: a long sprint card names long and its branch, and its Confirm in
   // the footer of the card: the deadline line adds long and the branch
   const lh = t.sprintBoxHtml([fresh({ kind: 'long' })], now);
   assert.ok(lh.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits · long · sprint/lang-demo</span></div></div>'));
+  // a long sprint with its sync state: the sync line under the head, with Merge <base> now; a short one has none
+  const sync = [{ project: 'acme-web', base: 'develop', behind: 2, checkedAt: null, running: false, result: 'pushed', at: null }];
+  const ls = t.sprintBoxHtml([fresh({ kind: 'long', sync })], now);
+  assert.ok(ls.includes('<div class="ck-sp-sync warn">'));
+  assert.ok(ls.includes('sprint/lang-demo lacks 2 commits of develop.'));
+  assert.ok(ls.includes('data-sprint-act="merge" data-sprint="lang-demo"'));
+  assert.ok(!lh.includes('ck-sp-sync'));
   // the Confirm info of a proposed long sprint
   assert.ok(t.sprintNextHtml(fresh({ status: 'proposed', kind: 'long' }), now, { on: true }).includes(longSentence));
   // a short sprint: neither
@@ -480,7 +487,7 @@ test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, sho
     ckSprintTab,
   );
   const btn = (act, name) => { const b = { dataset: { sprintAct: act, sprint: name }, on: null, addEventListener: (ev, fn) => { b.on = fn; } }; return b; };
-  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo'), btn('discard', 'idea')];
+  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo'), btn('discard', 'idea'), btn('merge', 'lang-demo')];
   const condBtn = { dataset: { ckCondOn: '1' }, on: null, addEventListener: (ev, fn) => { condBtn.on = fn; } };
   const pill = { dataset: { sprintTab: 'plan', sprint: 'lang-demo' }, on: null, addEventListener: (ev, fn) => { pill.on = fn; } };
   const body = { _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-act]' ? buttons : sel === '[data-ck-cond-on]' ? [condBtn] : sel === '[data-sprint-tab]' ? [pill] : []) };
@@ -523,5 +530,15 @@ test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, sho
   assert.equal(body._ck, null);
   assert.equal(paints, 6);
   assert.equal(posts.length, 0);
+  // Merge <base> now of a long sprint: posts /api/sprint/merge with no question; another dashboard's answer is an alert
+  const askedBefore = asked.length;
+  await buttons[4].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/merge', { group: 'acme', name: 'lang-demo' }]);
+  assert.equal(buttons[4].disabled, true);
+  assert.equal(paints, 7);
+  answer = { ok: false, output: 'this dashboard does not run the watcher' };
+  await buttons[4].on();
+  assert.deepEqual(alerts.pop(), '⚠️ this dashboard does not run the watcher');
+  assert.equal(asked.length, askedBefore);
 });
 

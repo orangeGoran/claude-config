@@ -40,6 +40,12 @@
   .ck-sp-eng-i.own .ck-sp-eng-l { color:var(--accent); font-weight:600; }
   .ck-sp-eng-i.own select { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 10%, var(--input)); }
   .ck-sp-held, .ck-sp-more { margin:12px 0 0; }
+  /* the sync line of a long sprint: is sprint/<name> behind its base, and "Merge <base> now" */
+  .ck-sp-sync { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; margin:8px 0 0; font-size:calc(12.5px * var(--fs)); }
+  .ck-sp-sync.dim { color:var(--dim); }
+  .ck-sp-sync.warn .ck-sp-sync-t { color:var(--warn); }
+  .ck-sp-sync-t { flex:1 1 220px; min-width:0; }
+  .ck-sp-sync-bad { margin:4px 0 0; font-size:calc(12px * var(--fs)); }
   .ck-sp-held > summary, .ck-sp-more > summary { cursor:pointer; color:var(--dim); }
   .ck-sp-held ul { margin:4px 0 0; padding-left:18px; }
   /* the Next card: the ticket that comes next (or the whole sprint), who acts, what happens and at most one main button */

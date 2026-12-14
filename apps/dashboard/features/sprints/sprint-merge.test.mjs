@@ -617,3 +617,53 @@ test('childRunner: a script that ends gives its stdout and timedOut false', asyn
   writeFileSync(script, "console.log('RESULT: ' + process.argv[2]);\n");
   assert.deepEqual(await childRunner(process.env)(script, 'up-to-date', dir, 5000), { stdout: 'RESULT: up-to-date\n', timedOut: false });
 });
+
+test('syncOf: the watcher tick fetches and counts the base commits that the sprint branch lacks, at most once per 5 minutes', async () => {
+  const t = setup({ git: (kind, w, args) => (args[0] === 'rev-list' && args[2] === 'refs/remotes/origin/sprint/demo..refs/remotes/origin/main'
+    ? { ok: true, code: 0, out: (w === 'acme-web' ? '3' : '0') + '\n', err: '' } : null) });
+  // the daily merge is done for today: only the count runs
+  const day = new Date(), p2 = (n) => String(n).padStart(2, '0');
+  const today = day.getFullYear() + '-' + p2(day.getMonth() + 1) + '-' + p2(day.getDate());
+  t.writeState({ demo: { 'acme-api': { day: today, result: 'up-to-date' }, 'acme-web': { day: today, result: 'stopped', reason: 'x' } } });
+  assert.deepEqual(t.m.syncOf('acme', 'demo').map((r) => r.behind), [null, null]);
+  t.m.mergeTick('acme', new Map());
+  await new Promise((r) => setTimeout(r, 20));
+  const sync = t.m.syncOf('acme', 'demo');
+  assert.deepEqual(sync.map((r) => [r.project, r.base, r.behind, r.running, r.result]), [['acme-api', 'main', 0, false, 'up-to-date'], ['acme-web', 'main', 3, false, 'stopped']]);
+  assert.equal(sync[1].reason, 'x');
+  assert.ok(sync[1].checkedAt);
+  assert.equal(t.calls.run.length, 0);
+  const fetches = () => t.calls.git.filter((c) => c.args[0] === 'fetch').length;
+  assert.equal(fetches(), 2);
+  // a second tick within 5 minutes fetches nothing
+  t.m.mergeTick('acme', new Map());
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fetches(), 2);
+});
+
+test('syncOf: a merge counts again after its run, and a failed fetch keeps the last count', async () => {
+  let behind = '2', fetchOk = true;
+  const t = setup({ git: (kind, w, args) => {
+    if (args[0] === 'rev-list' && args[2] === 'refs/remotes/origin/sprint/demo..refs/remotes/origin/main') return { ok: true, code: 0, out: behind + '\n', err: '' };
+    if (args[0] === 'fetch' && !fetchOk) return { ok: false, code: 1, out: '', err: '' };
+    return null;
+  } });
+  await t.m.mergeRepo('acme', 'demo', t.projOf('acme-api'), 'command');
+  assert.equal(t.m.syncOf('acme', 'demo')[0].behind, 2);
+  behind = '0';
+  await t.m.mergeRepo('acme', 'demo', t.projOf('acme-api'), 'command');
+  assert.equal(t.m.syncOf('acme', 'demo')[0].behind, 0);
+  // the web repo: a failed fetch gives no count
+  fetchOk = false;
+  // the daily merge is done for today: only the count runs
+  const day = new Date(), p2 = (n) => String(n).padStart(2, '0');
+  const today = day.getFullYear() + '-' + p2(day.getMonth() + 1) + '-' + p2(day.getDate());
+  t.writeState({ demo: { 'acme-api': { day: today }, 'acme-web': { day: today } } });
+  behind = '5';
+  t.m.mergeTick('acme', new Map());
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(t.calls.run.length, 2);
+  assert.equal(t.m.syncOf('acme', 'demo')[1].behind, null);
+  // the api repo kept its count from the last merge (it was counted less than 5 minutes ago)
+  assert.equal(t.m.syncOf('acme', 'demo')[0].behind, 0);
+});

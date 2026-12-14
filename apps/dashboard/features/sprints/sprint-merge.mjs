@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, linkSyn
 import path from 'node:path';
 import { mergeDue, mergeNoted, mergeEvents, sprintBranchName, parseSprintLine, planBaseValues } from './sprints.mjs';
 import { redact } from '../../core/watch.mjs';
+import { envMs } from '../../core/env.mjs';
 
 /** The words of the last `RESULT:` line of merge-parent.mjs. */
 const WORDS = ['pushed', 'up-to-date', 'conflicts', 'stopped'];
@@ -19,6 +20,8 @@ const RUN_MS = 10 * 60000;
 const PLAN_TRY_MS = 10 * 60000;
 /** The most conflict file names that a result keeps (D6). */
 const FILES_MAX = 20;
+/** The shortest time between two behind counts of one sprint repo (each count fetches the base and the sprint branch). */
+const SYNC_MS = envMs('DASH_SPRINT_SYNC_MS', 5 * 60000, 24 * 3600000);
 
 /**
  * Makes the default script runner with the environment `env`. The runner `run(script, base, wt, timeoutMs, onSpawn)`
@@ -57,12 +60,14 @@ const localDay = (now = new Date()) => {
  * Makes the sprint merge of one server from the server context `ctx` and `load(group, cache)` (sprintsOnce() of
  * features/sprints/routes.mjs). `run` is the script runner (childRunner() by default; the tests pass a fake).
  * Gives `{ mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf }`:
- * - `mergeTick(group, cache)`: the watcher step; starts the daily merge of each due repo of each active long sprint.
+ * - `mergeTick(group, cache)`: the watcher step; starts the daily merge of each due repo of each active long sprint,
+ *   then the behind count of each repo (at most once in DASH_SPRINT_SYNC_MS, default 5 minutes).
  * - `mergeSprint(group, name, why)`: starts the merge of every pipeline repo of the sprint; gives `{ started, running }` at once.
  * - `mergeRepo(group, name, proj, why, after)`: one repo merge (a running merge of the same repo is reused).
  * - `fileWait(proj, slug, text, cache)`: the merge hold reason of a plan, or null (D9).
  * - `mergeWait(project, slug)`: the saved hold reason of fileWait(), or null.
  * - `lastOf(group, name)`: the saved repo entries of the sprint.
+ * - `syncOf(group, name)`: per pipeline repo, how many base commits the sprint branch lacks, the running merge and the last result.
  * Example: sprint lang-demo of group acme with repo acme-api (base develop): the first tick of 2026-12-14 runs the
  * script in <worktrees>/sprint-lang-demo, and `sprint-merge.json` gets `{ "lang-demo": { "acme-api": { "day":
  * "2026-12-14", "result": "pushed", … } } }`.
@@ -76,6 +81,8 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
   const waits = new Map();
   /** The last queued merge of each repo root: two merges of one repo (two sprints, a daily, a plan and a command merge) never fetch the same refs at once. */
   const repoChain = new Map();
+  /** The behind counts: `<group>/<name>/<project>` → `{ behind, base, at }` or `{ busy: true, at }` while a count runs. */
+  const behindMap = new Map();
   let tickSeq = 0;
 
   /** Gives the id of the watcher tick of `cache` (one id per tick, set on first use; a new id with no cache). */
@@ -300,6 +307,8 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
       patchRepo(all, name, proj.name, { result: r.result, at: new Date().toISOString(), baseTip: r.baseTip, files: r.files, reason: r.reason, noted });
     });
     if (wrote) tell(group, events);
+    // the script fetched the base and pushed the sprint branch: count again from the refs it left (no fetch)
+    await countBehind(group, name, proj, false);
     return r;
   };
 
@@ -327,6 +336,71 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
     mergeBusy.set(key, p);
     repoChain.set(proj.root, p);
     return p;
+  };
+
+  /**
+   * Counts the commits of origin/<base> that origin/sprint/<name> does not have in the repo `proj`, and saves the count
+   * for syncOf(). With `fetch`, it fetches both refs first (once per watcher tick and repo, shared with fileWait() through
+   * `cache`). A failed fetch or count, or a missing sprint branch, keeps the last count. It never rejects.
+   */
+  const countBehind = async (group, name, proj, fetch, cache = null) => {
+    const key = busyKey(group, name, proj.name);
+    const old = behindMap.get(key) || {};
+    const base = ctx.pipelineBase(proj), branch = sprintBranchName(name), root = proj.root;
+    const baseRef = 'refs/remotes/origin/' + base, sprintRef = 'refs/remotes/origin/' + branch;
+    try {
+      if (fetch) {
+        const fk = 'sprint-merge:fetch:' + proj.name + ':' + name;
+        let fetched = cache ? cache.get(fk) : null;
+        if (!fetched) {
+          fetched = ctx.gitIn(root, ['fetch', '-q', 'origin', '+refs/heads/' + base + ':' + baseRef, '+refs/heads/' + branch + ':' + sprintRef]);
+          if (cache) cache.set(fk, fetched);
+        }
+        if (!(await fetched).ok) { behindMap.set(key, { ...old, busy: false, at: Date.now() }); return; }
+      }
+      const r = await ctx.gitRaw(root, ['rev-list', '--count', sprintRef + '..' + baseRef]);
+      const n = r.code === 0 ? Number(r.out.trim()) : NaN;
+      behindMap.set(key, Number.isInteger(n) ? { behind: n, base, at: Date.now() } : { ...old, busy: false, at: Date.now() });
+    } catch {
+      behindMap.set(key, { ...old, busy: false, at: Date.now() });
+    }
+  };
+
+  /**
+   * Starts the behind count of each pipeline repo of each active or paused long sprint of `group` with no errors, at most
+   * once in SYNC_MS per repo, and not while its merge runs. The counts run in the background.
+   */
+  const syncTick = (group, cache) => {
+    const now = Date.now();
+    for (const s of load(group, cache)) {
+      if (s.sprint.kind !== 'long' || s.sprint.errors.length || !['active', 'paused'].includes(s.sprint.status)) continue;
+      for (const p of pipelineRepos(group)) {
+        const key = busyKey(group, s.name, p.name), old = behindMap.get(key);
+        if (mergeBusy.has(key) || (old && (old.busy || now - old.at < SYNC_MS))) continue;
+        behindMap.set(key, { ...(old || {}), busy: true, at: now });
+        countBehind(group, s.name, p, true, cache);
+      }
+    }
+  };
+
+  /**
+   * Gives the sync state of the sprint `name` of `group`, one entry per pipeline repo: `{ project, base, behind,
+   * checkedAt, running, result, at, files?, reason? }`. `behind` is the count of base commits that the sprint branch does
+   * not have (null when not counted yet); `running` is true while a merge of the repo runs; `result` and `at` are the
+   * last merge (null when none).
+   * Example: `[{ project: 'acme-web', base: 'develop', behind: 3, checkedAt: '2026-12-14T09:00:00.000Z', running: false,
+   * result: 'pushed', at: '2026-12-14T07:47:01.774Z' }]`.
+   */
+  const syncOf = (group, name) => {
+    const last = lastOf(group, name);
+    return pipelineRepos(group).map((p) => {
+      const key = busyKey(group, name, p.name), b = behindMap.get(key) || {}, e = last[p.name] || {};
+      return {
+        project: p.name, base: b.base || ctx.pipelineBase(p), behind: Number.isInteger(b.behind) ? b.behind : null,
+        checkedAt: Number.isInteger(b.behind) && b.at ? new Date(b.at).toISOString() : null, running: mergeBusy.has(key),
+        result: e.result || null, at: e.at || null, ...(e.files ? { files: e.files } : {}), ...(e.reason ? { reason: e.reason } : {}),
+      };
+    });
   };
 
   /** Gives the pipeline projects of `group`. */
@@ -366,6 +440,7 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
         prev = mergeRepo(group, s.name, p, 'daily', prev);
       }
     }
+    syncTick(group, cache);
   };
 
   /**
@@ -429,5 +504,5 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
     return s && typeof s === 'object' ? s : {};
   };
 
-  return { mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf };
+  return { mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf, syncOf };
 }

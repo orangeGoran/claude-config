@@ -150,6 +150,17 @@ function bindSprintBox(body, group) {
     const act = b.dataset.sprintAct, name = b.dataset.sprint;
     if (act === 'ended' && !confirm('End sprint ' + name + '?')) return;
     if (act === 'discard' && !confirm('Discard the proposed sprint ' + name + '? Its file is removed; the conductor can propose it again.')) return;
+    if (act === 'merge') {
+      // "Merge <base> now" of a long sprint: the merges run in the background; the sync line shows them (POST /api/sprint/merge)
+      b.disabled = true;
+      try {
+        const r = await ctx.post('/api/sprint/merge', { group, name });
+        if (!r || r.error || r.ok === false) alert('⚠️ ' + ((r && (r.error || r.output)) || 'Cannot start the merge.'));
+      } catch (e) { alert('⚠️ Cannot start the merge: ' + String((e && e.message) || e)); }
+      body._ck = null;
+      ctx.renderChecklist(true);
+      return;
+    }
     try {
       const r = act === 'open' ? await ctx.post('/api/sprint/open', { group, name })
         : act === 'discard' ? await ctx.post('/api/sprint/discard', { group, name })

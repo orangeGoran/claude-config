@@ -271,7 +271,7 @@ export function sprintsRoutes(ctx) {
    * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null), and `issue` (its GitHub issue `{ repo, number,
    * url, closed, error }` of ./issue-sync.mjs, or null), and `reviews` (the PO review requests of its PRs `{ pull, url,
    * requested, unconfirmed, error }` of ./po-review-sync.mjs; a `missing` entry gives []), and `followUps` (the tickets that
-   * its work created, sprintFollowUps() of ./follow-ups.mjs; a `missing` entry gives []; none with `liveOnly`).
+   * its work created, sprintFollowUps() of ./follow-ups.mjs; a `missing` entry gives []; none with `liveOnly`), and, for an active or paused long sprint, `sync` (syncOf() of ./sprint-merge.mjs: per pipeline repo the count of base commits that sprint/<name> lacks, the running merge and the last merge result).
    * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active and then paused by
    * priority and name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
    * With `liveOnly`, only the sprints with a status of LIVE_STATUSES (proposed, active, paused): no ended sprint, no
@@ -307,6 +307,8 @@ export function sprintsRoutes(ctx) {
         ...(report ? { report } : {}),
         issue: issues.issueOf(group, s.name, s.sprint.status, recs),
         reviews: reviews.reviewsOf(group, s.name, rv),
+        // a live long sprint: how far each repo's sprint branch is behind its base, and the running or last merge
+        ...(s.sprint.kind === 'long' && (s.sprint.status === 'active' || s.sprint.status === 'paused') ? { sync: merge.syncOf(group, s.name) } : {}),
         ...(fu ? { followUps: sprintFollowUps(s.name, s.sprint, fu, rows) } : {}),
       };
     });

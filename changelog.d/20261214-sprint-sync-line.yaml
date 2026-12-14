@@ -1,0 +1,14 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The card of a long sprint now says if its sprint branch is behind the base branch, for example
+  "Not up to date: sprint/demo lacks 3 commits of develop in acme-web". The new "Merge develop now"
+  button merges the base branch into the sprint branch at once, also when the daily merge already
+  ran, so an important fix on develop reaches the sprint the same hour.
+internal: |
+  `countBehind()` and `syncTick()` in `features/sprints/sprint-merge.mjs` fetch both refs at most
+  once in `DASH_SPRINT_SYNC_MS` (default 5 minutes) per repo, and again after each merge, and count
+  `origin/sprint/<name>..origin/<base>`. `syncOf()` gives `sync` on each active or paused long
+  sprint of GET /api/ledger. `sprintSyncHtml()` in `features/sprints/sprints.js` draws the line;
+  the button posts `/api/sprint/merge` (data-sprint-act="merge" in `sprint-share.js`).
