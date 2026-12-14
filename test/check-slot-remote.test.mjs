@@ -10,7 +10,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  normalizeOrigin, remoteOutput,
+  confirmPart, jobState, normalizeOrigin, remoteOutput,
 } from '../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import {
   DONE_LINE_RE, startHead, startOf, tryLineLock, withLineLock,
@@ -549,6 +549,53 @@ test('a copy of only check-slot.mjs with no remote.json runs as before', async (
     assert.deepEqual(r.starts(), ['start full']);
     assert.deepEqual(doneLines(w.out), ['[check-slot] done: exit 0']);
   } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('jobState: a done answer whose body comes 2.6 s after its headers is read; an answer with no headers gives null after about 2 s; a confirm body keeps the 2 s limit; a reader process ends at once', async () => {
+  const done = { state: 'done', worker: 'mini', code: 0, output: 'x'.repeat(1024 * 1024), root: WROOT };
+  const server = http.createServer((req, res) => {
+    if (req.url.includes('id=slow') || req.url === '/api/workers/confirm') {
+      req.resume();
+      const body = req.url === '/api/workers/confirm' ? { state: 'given' } : done;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.flushHeaders();
+      setTimeout(() => res.end(JSON.stringify(body)), 2600);
+    } else if (req.url.includes('id=fast')) {
+      res.writeHead(200, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify({ state: 'running', worker: 'mini' }));
+    }
+    // id=hang: no answer at all
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const remote = { url: `http://127.0.0.1:${server.address().port}` };
+  try {
+    const j = await jobState(remote, 'slow');
+    assert.equal(j?.state, 'done');
+    assert.equal(j.output.length, done.output.length);
+    const t0 = Date.now();
+    assert.equal(await jobState(remote, 'hang'), null);
+    const took = Date.now() - t0;
+    assert.ok(took >= 1800 && took < 6000, `the header limit is about 2 s, took ${took} ms`);
+    // the other calls keep 2 s for the body: a slow confirm body gives null (try again), not 'given'
+    assert.equal(await confirmPart(remote, 'slow-confirm'), null);
+    // a process that read one job answer ends at once: no 20 s body timer keeps it alive
+    const mod = path.join(SCRIPTS, 'check-slot-remote.mjs');
+    const code = `const { jobState } = await import(${JSON.stringify(new URL(`file://${mod}`).href)});
+const j = await jobState({ url: ${JSON.stringify(remote.url)} }, 'fast');
+console.log(j && j.state);`;
+    const t1 = Date.now();
+    const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['ignore', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    const exit = await new Promise((resolve) => child.on('close', resolve));
+    const childTook = Date.now() - t1;
+    assert.equal(exit, 0);
+    assert.equal(out.trim(), 'running');
+    assert.ok(childTook < 10000, `the reader process ends at once, took ${childTook} ms`);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
 
 test('remoteOutput and normalizeOrigin: the done lines go, the worker root becomes the root; SSH, a slash, a login, a query', () => {

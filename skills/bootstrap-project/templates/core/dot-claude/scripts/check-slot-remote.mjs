@@ -15,6 +15,8 @@ import console from 'node:console';
 
 const GIT_TIMEOUT_MS = 5000;
 const HTTP_TIMEOUT_MS = 2000;
+// a done job answer can hold up to 4 MB of output: its body gets more time than its headers
+const JOB_BODY_TIMEOUT_MS = 20000;
 
 /** Runs git in root with a 5 s timeout. Gives its stdout, or null on any error. */
 const git = (root, args) => new Promise((resolve) => {
@@ -75,22 +77,34 @@ export async function spillable(root, suite, args = []) {
   return { sha, origin };
 }
 
-/** Sends one request to the coordinator. Gives { status, body } (body: the JSON of a 200 answer, else null). Throws on a network error or a timeout. */
-async function call(remote, method, route, data) {
-  const res = await fetch(remote.url + route, {
-    method,
-    headers: data === undefined ? {} : { 'content-type': 'application/json' },
-    body: data === undefined ? undefined : JSON.stringify(data),
-    redirect: 'error',
-    signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
-  });
-  let body = null;
-  if (res.status === 200) {
-    try { body = await res.json(); } catch { body = null; }
-  } else {
-    try { await res.arrayBuffer(); } catch { /* the body is not needed */ }
+/**
+ * Sends one request to the coordinator. Gives { status, body } (body: the JSON of a 200 answer, else
+ * null; also null when the body does not arrive in bodyMs). The headers must arrive in 2 s, else it
+ * throws (as on a network error). bodyMs starts when the headers arrived (default 2 s).
+ */
+async function call(remote, method, route, data, bodyMs = HTTP_TIMEOUT_MS) {
+  const ctl = new AbortController();
+  let timer = setTimeout(() => ctl.abort(new Error('timeout')), HTTP_TIMEOUT_MS);
+  try {
+    const res = await fetch(remote.url + route, {
+      method,
+      headers: data === undefined ? {} : { 'content-type': 'application/json' },
+      body: data === undefined ? undefined : JSON.stringify(data),
+      redirect: 'error',
+      signal: ctl.signal,
+    });
+    clearTimeout(timer);
+    timer = setTimeout(() => ctl.abort(new Error('timeout')), bodyMs);
+    let body = null;
+    if (res.status === 200) {
+      try { body = await res.json(); } catch { body = null; }
+    } else {
+      try { await res.arrayBuffer(); } catch { /* the body is not needed */ }
+    }
+    return { status: res.status, body };
+  } finally {
+    clearTimeout(timer);
   }
-  return { status: res.status, body };
 }
 
 /**
@@ -124,11 +138,12 @@ export async function confirmPart(remote, id) {
 /**
  * Reads a job (GET /api/workers/job?id=). Gives the job answer `{ state, worker, code?, output?,
  * root?, reason?, cut? }`, `{ state: 'lost' }` on 404 (the dashboard restarted), or null on a
- * network error, a timeout or another answer.
+ * network error, a timeout or another answer. The headers get 2 s; the body (up to 4 MB of output
+ * in a done answer) gets 20 s after them.
  */
 export async function jobState(remote, id) {
   let r;
-  try { r = await call(remote, 'GET', `/api/workers/job?id=${encodeURIComponent(id)}`); } catch { return null; }
+  try { r = await call(remote, 'GET', `/api/workers/job?id=${encodeURIComponent(id)}`, undefined, JOB_BODY_TIMEOUT_MS); } catch { return null; }
   if (r.status === 404) return { state: 'lost' };
   if (r.status === 200 && r.body && typeof r.body.state === 'string') return r.body;
   return null;
