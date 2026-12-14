@@ -2,7 +2,7 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
 
 ## Fast run
 
-The launcher passes `--fast` only when the plan's lane line is `fast`. The run is one session: no cut, no handoff file, no suite run between sessions.
+The launcher passes `--fast` only when the plan's lane line is `fast`. The run is one session: no cut, no handoff file.
 When the report has a `lane: fast → full` Timeline line (a fall back happened), go to **Resume** first and apply its fall-back part. Never leave this file before that part ran.
 
 1. **Implement** — item 1 of `phase-implement-test.md` (read that file), with its open-question rule (`needs-decision.md`). Status `IMPLEMENTED`.

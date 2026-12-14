@@ -186,7 +186,7 @@ test('next_fresh_phase, fresh_args, cut_lines and new_cut_line alone', { skip: N
   assert.equal(phase('pr', 'BLOCKED: x', [cut('Verify')]), '|rc=0');
   assert.equal(phase('pr', 'TESTED', [cut('Verify')], { before: [cut('Verify')] }), '|rc=0', 'no new cut line');
   assert.equal(phase('pr', 'TESTED', [cut('Verify')], { file: false }), '|rc=0', 'no handoff file');
-  // the cuts of every step and the suite cut
+  // the cuts of every step; the suite cut line is the line of an old skill copy
   const suiteCut = (p, gate = 'final unit-suite run') => `- 09:40:00 — handoff: written; suite full runs between sessions; then ${p} continues (gate: ${gate})`;
   assert.equal(phase('pr', 'IMPLEMENTED', [cut('Test')]), 'test\n|rc=0');
   assert.equal(phase('pr', 'TESTED', [cut('Test')]), '|rc=0', 'Test starts with status TESTED');
@@ -194,39 +194,21 @@ test('next_fresh_phase, fresh_args, cut_lines and new_cut_line alone', { skip: N
   assert.equal(phase('commit', 'PR OPEN — x', [cut('Finish')]), '|rc=0', 'Finish starts in mode commit');
   assert.equal(phase('pr', 'RUNNING', [cut('Finish')]), '|rc=0', 'Finish starts with a status that is not PR OPEN');
   assert.equal(phase('verify', 'VERIFIED', [cut('Document')]), '|rc=0', 'Document starts in mode verify');
-  assert.equal(phase('verify', 'RUNNING', [suiteCut('verify')], { started: 'test verify' }), 'suite:verify\n|rc=0');
-  assert.equal(phase('pr', 'VERIFIED', [suiteCut('document')], { started: 'test verify document' }), 'suite:document\n|rc=0');
-  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { started: 'document suite:document' }), '|rc=0', 'one suite cut per phase');
-  assert.equal(phase('pr', 'RUNNING', [suiteCut('finish', 'finish final run')], { started: 'test verify document suite:document finish' }), 'suite:finish\n|rc=0');
-  assert.equal(phase('pr', 'RUNNING', [suiteCut('finish', 'finish final run')], { started: 'test verify document suite:document finish suite:finish' }), '|rc=0');
-  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { started: 'test verify document finish' }), '|rc=0');
-  assert.equal(phase('pr', 'RUNNING', [suiteCut('test')], { started: 'document' }), '|rc=0', 'a suite cut never goes back');
-  for (const st of ['FAILED: test', 'BLOCKED: x', 'NEEDS DECISION — 1 questions', 'ENDED — session exited before finishing; Resume']) {
+  // an old suite cut line starts no session, with a handoff file and any status
+  for (const st of ['VERIFIED', 'DOCUMENTED', 'RUNNING']) {
     assert.equal(phase('pr', st, [suiteCut('document')]), '|rc=0', st);
   }
-  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { before: [suiteCut('document')] }), '|rc=0', 'suite cut: no new cut line');
-  assert.equal(phase('pr', 'RUNNING', [suiteCut('document')], { file: false }), '|rc=0', 'suite cut: no handoff file');
   // the newest cut line wins over an older line of another kind
   assert.equal(phase('pr', 'VERIFIED', [cut('Verify'), cut('Document')], { started: 'verify' }), 'document\n|rc=0');
   assert.equal(phase('pr', 'TESTED', [cut('Verify'), cut('Document')]), '|rc=0', 'the newest line is Document starts, the status is TESTED');
-  assert.equal(phase('pr', 'VERIFIED', [cut('Document'), suiteCut('document')], { started: 'document' }), 'suite:document\n|rc=0');
-  // a step after a suite re-entry of an earlier phase goes on forward
-  assert.equal(phase('pr', 'PR OPEN — x', [cut('Finish')], { started: 'document suite:document' }), 'finish\n|rc=0');
-  // (a) the web report shape: run-report.mjs timeline puts the suite cut inside ## Timeline, above the
-  // older cut lines that a launcher or an Edit appended after ## Implementation
-  const web = (status) => [chainReport('pr', status, [suiteCut('document')]).trimEnd(), '', '## Implementation', '', '- files: 2 changed',
-    cut('Verify'), cut('Document'), ''].join('\n');
-  const older = [cut('Verify'), cut('Document')];
-  assert.equal(phase('pr', '', [], { text: web('DOCUMENTED'), before: older, started: 'test verify document' }), 'suite:document\n|rc=0', 'the cut line the session added');
-  // (b) the same report with an empty copy: the last cut line of the file (Document starts) and DOCUMENTED → nothing
-  assert.equal(phase('pr', '', [], { text: web('DOCUMENTED'), before: [], started: 'test verify document' }), '|rc=0');
+  assert.equal(phase('pr', 'VERIFIED', [cut('Document'), suiteCut('document')], { started: 'verify' }), '|rc=0', 'the newest line is the suite line');
   const newCut = (copyArg) => {
     const r = pipelineBash(s.repo, ['cut_lines', 'new_cut_line'], `new_cut_line "${s.report}" "${copyArg}"; echo "|rc=$?"`);
     assert.equal(r.status, 0, r.stderr);
     return r.stdout.trim();
   };
   // (d) a missing and an empty copy file: the last cut line of the file
-  writeFileSync(s.report, web('DOCUMENTED'));
+  writeFileSync(s.report, chainReport('pr', 'DOCUMENTED', [cut('Verify'), cut('Document')]));
   assert.equal(newCut(path.join(s.dir, 'no-copy.txt')), `${cut('Document')}\n|rc=0`);
   writeFileSync(copy, '');
   assert.equal(newCut(copy), `${cut('Document')}\n|rc=0`);
@@ -257,9 +239,6 @@ test('next_fresh_phase, fresh_args, cut_lines and new_cut_line alone', { skip: N
   assert.equal(fresh(`"${s.handoff}"`, { AUTO_PIPELINE_FRESH_SESSIONS: '1' }), '[ --fresh-sessions=all]');
   assert.equal(fresh(`"${s.handoff}"`, { AUTO_PIPELINE_FRESH_SESSIONS: '3' }), '[ --fresh-sessions]', '3 = the three-session chain');
   assert.equal(fresh(`"${s.handoff}" resume`, { AUTO_PIPELINE_FRESH_SESSIONS: '3' }), `[ --fresh-sessions --handoff=${s.handoff}]`);
-  // no old suite result on a resume: only the chain's next session gets --suite-result
-  writeFileSync(s.result, 'exit: 1\n');
-  assert.doesNotMatch(fresh(`"${s.handoff}" resume`), /--suite-result/);
   // the variable unset and one argument only: no unbound variable under set -u
   const src = readFileSync(path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
   const fn = (name) => src.match(new RegExp(`^${name}\\(\\) \\{[\\s\\S]*?^\\}`, 'm'))[0];
@@ -306,37 +285,24 @@ test('the launch and resume lines pass --fresh-sessions, the launch drops an old
     assert.ok(resume.includes('fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md" resume)"'));
     assert.ok(launch.includes('fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md")"'));
     assert.ok(launch.includes('  drop_suite_marks "$slug"\n  # a run never reads the handoff file of an earlier run\n  rm -f "$RUNS_DIR/$slug-handoff.md"\n'));
-    assert.ok(launch.includes('  rm -f "$RUNS_DIR/$slug-handoff.md"\n  rm -f "$RUNS_DIR/$slug-suite-full.out" "$RUNS_DIR/$slug-suite-result.txt"\n'), 'the launch drops an old suite result');
-    const cleanup = src.slice(src.indexOf('# --- subcommand: cleanup'), src.indexOf('# --- subcommand: resume'));
-    assert.ok(cleanup.includes('rm -f "$RUNS_DIR/$slug-suite-full.out" "$RUNS_DIR/$slug-suite-result.txt"'));
     for (const part of [resume, launch]) assert.match(part, /"\$report" "\$log" "\$run_settings" "\$chain"/);
     // the launch chain prompt is the launch prompt itself, set only when fresh sessions are on
     assert.ok(launch.includes('  [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$fresh_arg$engine_arg"\n'));
     assert.ok(resume.includes('--base=$run_base$related_arg$(fresh_flag)$engine_arg"'),'the resume chain prompt has no --resume and no --handoff');
-    // the resume guard sees a live session and a live suite between two sessions
+    // the resume guard sees a live session
     assert.ok(resume.includes('pgrep -f "claude -p /skill-auto-pipeline $plan_base"'));
-    assert.ok(resume.includes('pgrep -f "auto-pipeline suite: /skill-auto-pipeline $plan_base"'));
-    assert.ok(resume.includes('A suite run between two sessions of $slug is still running.'));
-    // the suite keeps sh (and its mark) in ps
-    const suiteFn = src.match(/^run_suite_between\(\) \{[\s\S]*?^\}/m)[0];
-    assert.ok(suiteFn.includes(`local tag="auto-pipeline suite: /skill-auto-pipeline $(basename "$2")"`));
-    assert.ok(suiteFn.includes(`sh -c 'node .claude/scripts/check-slot.mjs full; exit $?' "$tag"`));
-    // the rendered answers have a version file: the start line carries it, and no @@ is left
-    assert.ok(suiteFn.includes('node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/${RUN_BASE:-$BASE_BRANCH}" --version-file "package.json"'));
-    assert.doesNotMatch(src, /@@/);
-    const n = spawnSync('bash', ['-n', f], { encoding: 'utf8' });
-    assert.equal(n.status, 0, n.stderr);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('without a version bump the suite-mark start line of run_suite_between has no --version-file', () => {
-  const { dir, repo } = bootstrapRepo((p) => { delete p.changelog.versionFile; return p; });
-  try {
-    const f = path.join(repo, '.claude/scripts/auto-pipeline.sh');
-    const src = readFileSync(f, 'utf8');
-    const suiteFn = src.match(/^run_suite_between\(\) \{[\s\S]*?^\}/m)[0];
-    assert.ok(suiteFn.includes('node .claude/scripts/suite-mark.mjs start full --report "$2" --base "origin/${RUN_BASE:-$BASE_BRANCH}" )'), suiteFn);
-    assert.doesNotMatch(suiteFn, /--version-file/);
+    // the launcher runs no suite between two sessions: none of its names is left
+    for (const gone of ['run_suite_between', 'suite_cut_unfollowed', '--suite-result', 'auto-pipeline suite:', 'suite-result.txt', 'suite-full.out',
+      'suite full runs between sessions', 'between two sessions of', 'suite:*)', 'session ended at a suite cut']) {
+      assert.ok(!src.includes(gone), gone);
+    }
+    // the docs and the selftest of the change hold no suite between sessions (a missing file throws)
+    for (const rel of ['references/contracts.md', 'references/lessons.md', 'templates/core/dot-claude/skills/skill-auto-pipeline/phase-fast.md',
+      'templates/core/dot-claude/scripts/run-report.selftest.mjs']) {
+      const text = readFileSync(path.join(SKILL, rel), 'utf8');
+      for (const gone of ['between sessions', 'between two sessions', '--suite-result', 'suite-result.txt']) assert.ok(!text.includes(gone), `${rel}: ${gone}`);
+    }
+    // no @@ is left
     assert.doesNotMatch(src, /@@/);
     const n = spawnSync('bash', ['-n', f], { encoding: 'utf8' });
     assert.equal(n.status, 0, n.stderr);
@@ -364,7 +330,7 @@ test('the pilot parts are gone: no pilot text in the rendered files, no pilot sc
     assert.ok(!existsSync(path.join(root, 'scripts/handoff-pilot.mjs')));
     const usage = spawnSync('bash', [path.join(on.repo, '.claude/scripts/auto-pipeline.sh'), '--help'], { cwd: on.repo, encoding: 'utf8' });
     assert.match(usage.stdout, /AUTO_PIPELINE_FRESH_SESSIONS: unset or 1 \(default\) = every step starts in a fresh session/);
-    assert.match(usage.stdout, /; 3 = three sessions \(verify and ship fresh, the suite in the session\);/);
+    assert.match(usage.stdout, /^3 = three sessions \(verify and ship fresh\);$/m);
     assert.match(usage.stdout, /^0 = one session for the whole run\.$/m);
     const last = usage.stdout.trimEnd().split('\n').pop();
     assert.equal(last, 'A failure stops the launch with the reason, before the headless session starts.', 'the sed range ends at the last header line');
