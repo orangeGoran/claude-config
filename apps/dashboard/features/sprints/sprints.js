@@ -404,6 +404,20 @@ function sprintStatus(s) {
   return out.join(' ');
 }
 /**
+ * Gives the HTML of the goal of the sprint `s`, with its links clickable (inline() of page/js/markdown.js): a bare address,
+ * a Markdown link `[text](https://…)` and a bare `#123`, which goes to the issues address of the first project of the
+ * sprint's tickets. The rest of the text is escaped. Example: goal `Review page: http://localhost:4898/x.html, see #1202`
+ * of a sprint whose first ticket is in acme-web (issues at `https://github.com/example/acme-web/issues/`) gives two links,
+ * the second to `https://github.com/example/acme-web/issues/1202`.
+ */
+function sprintGoalHtml(s) {
+  const proj = (s.tickets || []).flatMap((t) => t.projects || [])[0];
+  const sp = proj ? ctx.state.find((x) => x.name === proj) : null;
+  const keep = ctx.mdState.issues;
+  ctx.mdState.issues = (sp && sp.issuesUrl) || '';
+  try { return ctx.inline(String(s.goal)); } finally { ctx.mdState.issues = keep; }
+}
+/**
  * Gives the HTML of the body of the sprint card of `s` at `now` (ms): its goal, its status sentence (sprintStatus()), the filter pills of its sections
  * (ctx.ckSprintTab) with the done count and a progress line, the time line of its checkpoints, `next` (the HTML of the Next
  * card, or ''), the Copy image and Copy text buttons, and the table of its tickets in the sprint's order (the row `nxI`
@@ -417,7 +431,7 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
   const sname = peek ? name : '';
   // a search shows only the matching rows, with no goal, status, pills, time line or Next card
   const search = !!String(q || '').trim();
-  let h = !search && s.goal ? '<div class="ck-sprint-goal">' + ctx.esc(s.goal) + '</div>' : '';
+  let h = !search && s.goal ? '<div class="ck-sprint-goal">' + sprintGoalHtml(s) + '</div>' : '';
   const status = search ? '' : sprintStatus(s);
   if (status) h += '<div class="ck-sprint-status">' + ctx.esc(status) + '</div>';
   // the sections and their counts; the filter shows one section (or all); a filter whose section went empty shows all
@@ -500,7 +514,7 @@ function sprintEnginesHtml(s) {
  * syncOf() of ./sprint-merge.mjs) at `now` (ms), or '' when `s` has no `sync`. The line says if sprint/<name> lacks
  * commits of its base branch (per repo, with the count), names a running merge, and names the last conflict or stop of
  * a repo that is still behind. Its button (data-sprint-act="merge") starts the merge now (POST /api/sprint/merge), also
- * when the daily merge already ran; it is off while a merge runs.
+ * when the daily merge already ran; it is off while a merge runs, and the line has no button when every repo is up to date.
  * Example: web 3 behind develop → "Not up to date: sprint/demo lacks 3 commits of develop in acme-web." + "Merge develop now".
  */
 function sprintSyncHtml(s, now = Date.now()) {
@@ -532,8 +546,10 @@ function sprintSyncHtml(s, now = Date.now()) {
     const at = checked.length ? Math.min(...checked) : NaN;
     text = icon('check') + 'Up to date with ' + ctx.esc(baseText) + (Number.isFinite(at) ? ' · checked ' + ctx.esc(ckWhen(at, now)) : '');
   }
+  // up to date: a merge has nothing to bring in, so the line offers no button
+  const upToDate = !running.length && !behind.length && !unknown.length;
   const button = running.length ? btn('Merging…', 'mini', true)
-    : btn('Merge ' + ctx.esc(baseText) + ' now', behind.length ? 'mini primary' : 'mini', false);
+    : upToDate ? '' : btn('Merge ' + ctx.esc(baseText) + ' now', behind.length ? 'mini primary' : 'mini', false);
   return '<div class="ck-sp-sync ' + cls + '"><span class="ck-sp-sync-t">' + text + '</span>' + button + '</div>' +
     problems.map((r) => '<div class="ck-sp-sync-bad bad">' + (many ? ctx.esc(r.project) + ': ' : '') +
       ctx.esc(r.result === 'conflicts' ? 'the last merge had a conflict in ' + (r.files || []).join(', ') + ': run /merge-parent ' + r.base + ' in the sprint worktree'
@@ -707,4 +723,4 @@ function sprintHistoryHtml(list, now = Date.now(), q = '') {
  * `body`, after each paint of the checklist.
  */
 
-export { sprintSyncHtml, sprintRowFacts, sprintStatus, ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintConfirmHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };
+export { sprintSyncHtml, sprintGoalHtml, sprintRowFacts, sprintStatus, ckSpan, ckWhen, sprintFacts, cpName, sprintNext, ckPillsHtml, sprintConfirmHtml, sprintBoxHtml, sprintHistoryHtml, sprintTicketHit, sprintPeekKeys, ckMatchCount };

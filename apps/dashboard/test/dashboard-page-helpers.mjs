@@ -12,7 +12,7 @@ const ckSprintParts = (appPick) => {
   return [
   pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m), pick(/^const ckLeadState = .*$/m),
   pick(/^const CK_ASK_SHORT = .*$/m), pick(/^function ckAskLines\(text\) \{[\s\S]*?\n\}$/m), pick(/^function ckAskHtml\(text, since\) \{[\s\S]*?\n\}$/m),
-  pick(/^function sprintConfirmHtml\(s\) \{[\s\S]*?\n\}$/m), "let ckYouTab = 'all';", "let ckView = 'now';", "let ckSprintPick = '';",
+  pick(/^function sprintConfirmHtml\(s\) \{[\s\S]*?\n\}$/m), "let ckYouTab = 'all';", "let ckSprintPick = '';",
   pick(/^function sprintPillsHtml\(list, now, cur\) \{[\s\S]*?\n\}$/m),
   pick(/^const CK_SOON_MS = .*$/m), pick(/^function ckSpan\(ms\) \{[\s\S]*?\n\}$/m),
   pick(/^function ckWhen\(at, now\) \{[\s\S]*?\n\}$/m), pick(/^function sprintFacts\(s, now\) \{[\s\S]*?\n\}$/m), pick(/^const cpName = \(c, max = Infinity\) => \{[\s\S]*?\n\};$/m),
@@ -26,6 +26,7 @@ const ckSprintParts = (appPick) => {
   pick(/^function sprintStatus\(s\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintTicketHit\(t, q\) \{[\s\S]*?\n\}$/m), pick(/^function sprintPeekKeys\(s\) \{[\s\S]*?\n\}$/m), pick(/^function ckMatchCount\(list, q\) \{[\s\S]*?\n\}$/m),
   "const ckSearch = { q: '' };",
+  pick(/^function sprintGoalHtml\(s\) \{[\s\S]*?\n\}$/m),
   pick(/^function sprintDetailHtml\(s, now, nxI, next, q = '', peek = false\) \{[\s\S]*?\n\}$/m),
   pick(/^function followUpsHtml\(list\) \{[\s\S]*?\n\}$/m),
   pick(/^function reviewLinesHtml\(reviews\) \{[\s\S]*?\n\}$/m),
@@ -35,7 +36,7 @@ const ckSprintParts = (appPick) => {
   pick(/^function sprintHistoryHtml\(list, now = Date\.now\(\), q = ''\) \{[\s\S]*?\n\}$/m),
   // the number texts of the history come from features/insights/insights-math.js
   String(insM.insMin), String(insM.insTok), String(insM.insUsd),
-  pick(/^function ckNowSprintHtml\(active, now, cond\) \{[\s\S]*?\n\}$/m), pick(/^function ckCondBarHtml\(K\) \{[\s\S]*?\n\}$/m),
+  pick(/^function ckCondBarHtml\(K\) \{[\s\S]*?\n\}$/m),
 ].join('\n');
 };
 // a sprint of GET /api/ledger `sprints` (the Goal example of plan 3c)
@@ -65,7 +66,7 @@ const sprintPage = () => {
     'const ckJumpOff = new Set();', pick(/^function jumpCardHtml\(items, off\) \{[\s\S]*?\n\}$/m),
     ckSprintParts(pick), pick(/^const LEAD_SLUG = .*$/m), pick(/^const ckLeadSlot = .*$/m), pick(/^function checklistHtml\(d, ckChat\) \{[\s\S]*?\n\}$/m),
   ].join('\n');
-  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, ckFolds, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintNeed, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, sprintTicketHit, setYouTab: (k) => { ckYouTab = k; }, setPick: (v) => { ckSprintPick = v; }, setState: (v) => { state = v; }, setQuery: (v) => { ckSearch.q = v; }, setView: (v) => { ckView = v; } };')(
+  return new Function('projPill', 'inline', 'mdState', body + '\nreturn { checklistHtml, ckFolds, sprintBoxHtml, sprintHistoryHtml, sprintLineHtml, sprintNextHtml, sprintStatus, sprintNeed, sprintBucket, sprintRowHtml, ckSprintTab, ckSpan, ckWhen, sprintTicketHit, setYouTab: (k) => { ckYouTab = k; }, setPick: (v) => { ckSprintPick = v; }, setState: (v) => { state = v; }, setQuery: (v) => { ckSearch.q = v; } };')(
     (name) => '<span class="ppill">' + name + '</span>', mdM.inline, mdM.mdState);
 };
 
