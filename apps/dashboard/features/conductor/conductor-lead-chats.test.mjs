@@ -174,6 +174,122 @@ test('e2e: the lead reply comes back as an event to the conductor, and dash lead
   await w.end();
 });
 
+// the conductor texts of one lead chat: each delivered lead-reply is one `<project> lead chat done…` part
+const doneLines = (w) => w.users().filter((u) => u.includes(w.api + ' lead chat done'));
+
+test('e2e: a lead reply while background tasks run stays in the events and is held; the final reply reaches the conductor', async () => {
+  const w = await world('cd-lbg');
+  const l = leadOf(w);
+  await w.on(true);
+  l.mark('bg-task');
+  assert.equal((await l.send('Plan #41')).body.ok, true);
+  const [ev] = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the in-between lead-reply event');
+  assert.equal(ev.between, true);
+  assert.equal(ev.text, 'ok 1');
+  const held = l.state().heldReply;
+  assert.ok(held && held.between === true && Number.isFinite(Date.parse(held.heldAt)), JSON.stringify(held));
+  // the background tasks end: the fake sends task_notification and a turn of its own, with the final reply
+  l.mark('bg-task', false);
+  l.mark('bg-done');
+  await until(async () => (await l.events('lead-reply')).length === 2, 'the final lead-reply event');
+  const final = (await l.events('lead-reply'))[1];
+  assert.equal('between' in final, false);
+  await until(() => doneLines(w).length, 'the conductor gets the final reply');
+  // the queue keeps the order of the events: the held reply would come first, so the one line is the final reply
+  assert.deepEqual(doneLines(w).map((u) => u.includes(w.api + ' lead chat done: ok 2')), [true], JSON.stringify(doneLines(w)));
+  assert.equal('heldReply' in l.state(), false, 'the next result clears the held reply');
+  await l.idle();
+  await l.end();
+  await w.on(false);
+  await w.idle();
+  await w.end();
+});
+
+test('e2e: a held reply goes to the conductor late when the background work ends with no final reply', async () => {
+  const w = await world('cd-llate');
+  const l = leadOf(w);
+  await w.on(true);
+  l.mark('bg-task');
+  l.mark('bg-quiet');
+  assert.equal((await l.send('Plan #41')).body.ok, true);
+  await until(async () => (await l.events('lead-reply')).length === 1, 'the in-between lead-reply event');
+  // one tick: the pending list is empty, the reply is still held
+  await tick();
+  assert.deepEqual(l.state().pending || [], []);
+  assert.ok(l.state().heldReply);
+  l.mark('bg-done');
+  await until(() => !existsSync(path.join(l.cdir, 'bg-done')), 'the background task ends');
+  await until(async () => (await l.chat()).bg === 0, 'the chat sees the task end');
+  // the task_notification line is new: a tick right away holds the reply (the chat was not quiet for DASH_LEAD_LATE_MS)
+  await tick();
+  assert.equal((await l.events('lead-reply')).filter((x) => x.late).length, 0, 'no late reply before the quiet time');
+  assert.ok(l.state().heldReply, 'the reply is still held before the quiet time');
+  // DASH_LEAD_LATE_MS is 1500 (envFor()): wait past it after the last fake line, then ask for one tick
+  await sleep(1800);
+  await tick();
+  const late = await until(async () => { const e = (await l.events('lead-reply')).filter((x) => x.late); return e.length && e; }, 'the late lead-reply event');
+  assert.equal(late.length, 1);
+  assert.equal('between' in late[0], false);
+  assert.equal('heldAt' in late[0], false);
+  await until(() => doneLines(w).some((u) => u.includes(w.api + ' lead chat done (late: its background work ended with no final reply): ok 1')),
+    'the conductor gets the late reply');
+  await tick();
+  assert.equal((await l.events('lead-reply')).filter((x) => x.late).length, 1, 'one more tick adds no second late reply');
+  assert.equal('heldReply' in l.state(), false);
+  l.mark('bg-task', false);
+  l.mark('bg-quiet', false);
+  await l.end();
+  await w.on(false);
+  await w.idle();
+  await w.end();
+});
+
+test('e2e: a held reply waits while a background task stays open, and goes out late at DASH_LEAD_HOLD_MAX_MS', async () => {
+  const w = await world('cd-lhold');
+  const l = leadOf(w);
+  await w.on(true);
+  l.mark('bg-task');
+  l.mark('bg-quiet');
+  assert.equal((await l.send('Plan #41')).body.ok, true);
+  await until(async () => (await l.events('lead-reply')).length === 1, 'the in-between lead-reply event');
+  const heldAt = Date.parse(l.state().heldReply.heldAt);
+  // past DASH_LEAD_LATE_MS (1500) and before DASH_LEAD_HOLD_MAX_MS (4000): the open task keeps the reply held
+  await sleep(Math.max(0, heldAt + 2500 - Date.now()));
+  await tick();
+  assert.equal((await l.events('lead-reply')).filter((x) => x.late).length, 0, 'no late reply while the task is open');
+  assert.ok(l.state().heldReply);
+  await sleep(Math.max(0, heldAt + 4500 - Date.now()));
+  await tick();
+  const late = await until(async () => { const e = (await l.events('lead-reply')).filter((x) => x.late); return e.length && e; }, 'the late lead-reply at the hold limit');
+  assert.equal(late.length, 1);
+  l.mark('bg-task', false);
+  l.mark('bg-quiet', false);
+  await l.end();
+  await w.on(false);
+  await w.idle();
+  await w.end();
+});
+
+test('e2e: a lead reply that names created tickets goes to the conductor at once, with the origin of the plan request', async () => {
+  const w = await world('cd-lbgtk', { github: true });
+  const l = leadOf(w);
+  await w.on(true);
+  l.mark('bg-task');
+  writeFileSync(path.join(l.cdir, 'reply.txt'), 'Plan: none\nTickets created: example/' + w.web + '#12');
+  assert.equal((await l.send('/skill-1-plan #202 --max-rounds 2')).body.ok, true);
+  const [ev] = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the lead-reply event');
+  assert.equal('between' in ev, false, 'a reply with tickets is no in-between reply');
+  assert.equal(ev.tickets.length, 1);
+  assert.deepEqual(ev.origin, ['example/' + w.api + '#202'], 'a bare origin gets the repo of the lead project');
+  await until(() => doneLines(w).some((u) => u.includes('example/' + w.web + '#12') && u.includes('; from example/' + w.api + '#202)')), 'the conductor gets the tickets with the origin');
+  assert.equal('heldReply' in l.state(), false);
+  l.mark('bg-task', false);
+  await l.end();
+  await w.on(false);
+  await w.idle();
+  await w.end();
+});
+
 test('e2e: a busy lead chat refuses dash send; a permission card gives one lead-asks event and shows in the checklist', async () => {
   const w = await world('cd-lbusy');
   const l = leadOf(w);

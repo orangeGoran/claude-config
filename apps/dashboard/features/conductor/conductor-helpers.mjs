@@ -96,6 +96,10 @@ else process.stdout.write('{}');
 //   ask-bash       with ask-tool: the permission is for Bash (gh issue view 373), not for Write
 //   reply.txt      the text of each result (default `ok <n>`)
 //   slow-exit      at its start: a SIGTERM is logged ({ term: true }) and claude exits only 4 s later
+//   bg-task        each turn starts one background task (task_started, is_backgrounded, task_id bg-<n>) before its result
+//   bg-done        while no turn runs and a background task is open: the file is removed, each open task ends
+//                  (task_notification), and claude starts a turn of its own
+//   bg-quiet       with bg-done: the tasks end, but claude starts no turn of its own
 // A result says `result: 'ok <n>'` (the text of the turn) and a `uuid` of its own.
 // the fake claude below ends when this test process ends (a cut-off run leaves no relay running)
 process.env.FAKE_OWNER_PID = String(process.pid);
@@ -119,6 +123,14 @@ else { const n = (has('count') ? +fs.readFileSync(f('count'), 'utf8') : 0) + 1; 
 const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 const ctx = () => +(has('ctx.txt') ? fs.readFileSync(f('ctx.txt'), 'utf8').trim() : '1000') || 1000;
 let turn = null, seq = 0;
+// the open background tasks of bg-task; bg-done ends them while no turn runs (bg-quiet: with no own turn after)
+const bgOpen = [];
+setInterval(() => {
+  if (turn || !bgOpen.length || !has('bg-done')) return;
+  try { fs.unlinkSync(f('bg-done')); } catch {}
+  for (const id of bgOpen.splice(0)) out({ type: 'system', subtype: 'task_notification', task_id: id, status: 'completed', session_id: sid });
+  if (!has('bg-quiet')) startTurn();
+}, 100).unref();
 const endTurn = (ok) => {
   const t = turn;
   if (!t) return;
@@ -139,6 +151,7 @@ const turnLines = () => {
   out({ type: 'system', subtype: 'init', session_id: sid, permissionMode: mode });
   out({ type: 'stream_event', session_id: sid, parent_tool_use_id: null, event: { type: 'message_start' } });
   out({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: 'm' + (++seq), role: 'assistant', content: [{ type: 'text', text: 'ok ' + seq }] } });
+  if (has('bg-task')) { const id = 'bg-' + seq; bgOpen.push(id); out({ type: 'system', subtype: 'task_started', is_backgrounded: true, task_id: id, session_id: sid }); }
   if (has('ask-tool')) {
     turn.ask = 'ask-' + sid + '-' + seq;
     out({ type: 'control_request', request_id: turn.ask, request: has('ask-bash')
@@ -206,7 +219,9 @@ const envFor = (h, p, extra = {}) => ({
   // no watcher timer: each test asks for its ticks (tick(), ticks(), settle())
   DASH_TEST_TICK: '1',
   // the test line budget of the gate: a throwaway pool, not the real one
-  DASH_LOAD_FILE: calmLoad(), CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), DASH_BRANCH_SUITE: '0', ...extra,
+  DASH_LOAD_FILE: calmLoad(), CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), DASH_BRANCH_SUITE: '0',
+  // a held in-between lead reply goes out late after 1.5 s of quiet, or after 4 s while a background task stays open
+  DASH_LEAD_LATE_MS: '1500', DASH_LEAD_HOLD_MAX_MS: '4000', ...extra,
 });
 // starts a server and waits until it answers; out() is what it printed
 const startServer = async (env) => {
