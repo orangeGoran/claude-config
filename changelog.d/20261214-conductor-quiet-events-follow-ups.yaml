@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard-conductor
+summary: |
+  The conductor gets fewer events: the first "running" line of a run and a lead reply written while background agents still run stay in the event log only. Tickets that a lead chat or a run creates are now follow-ups with their origin tickets and sprint; the conductor plans one only when something is broken, and each sprint card lists its follow-ups with a planned or not planned chip.
+internal: |
+  conductorSkips() also skips a run-outcome running with no previous and a lead-reply with between: true. A lead result with background tasks open (and no tickets or parent plans) writes between: true and keeps the reply as heldReply in the chat file; leadFlushOne() sends it late (late: true) after DASH_LEAD_LATE_MS (default 30000) of quiet with the work ended, or at DASH_LEAD_HOLD_MAX_MS (default 1800000). groupTickets() adds origin (the plan request or plan tickets) and sprint; the event line says "; from #202, sprint lang-demo". New features/sprints/follow-ups.mjs reads the group events.jsonl files (cached by size and mtime); GET /api/ledger gives each sprint followUps [{ ref, url, project, origin, from, at, planned }]. The conductor and lead intros carry the new follow-up rule.

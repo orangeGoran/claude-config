@@ -124,6 +124,7 @@
   .ck-tt-wrap.stack .ck-tr-next td:first-child { box-shadow:none; }
   .ck-other { border-left:3px solid var(--warn); padding-left:8px; }
   .ck-other.ck-wait { border-left-color:var(--run); }
+  .ck-fu { border-left:3px solid var(--line); padding-left:8px; overflow-wrap:anywhere; }
   .ck-other-h { margin:10px 0 2px; }
   .ck-other-h .dim { font-size:calc(12px * var(--fs)); }
   /* the one-line info text of what Confirm does, in the Next card of a proposed sprint */

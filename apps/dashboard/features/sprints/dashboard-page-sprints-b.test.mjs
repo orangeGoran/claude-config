@@ -522,6 +522,28 @@ test('the page: the sprint card shows a PO review line for each review request w
   assert.ok(!t.sprintBoxHtml([sprintItem()], now).includes('PO review'));
 });
 
+test('the page: the sprint card lists its follow-ups with a link, the origin and a planned chip; none in a search', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const fu = [
+    { ref: 'example/acme-web#225', url: 'https://github.com/example/acme-web/issues/225?a=1&b="x"', project: 'acme-web', origin: ['#202'], from: 'run lang', at: '2026-12-01T10:00:00.000Z', planned: false },
+    { ref: '#<226>', url: null, project: 'acme-web', origin: [], from: 'lead-1', at: '2026-12-01T09:00:00.000Z', planned: true },
+  ];
+  const h = t.sprintBoxHtml([sprintItem({ followUps: fu })], now);
+  assert.ok(h.includes('<div class="ck-other-h"><b>Follow-ups (2)</b> <span class="dim">tickets made by this work; planned only when something is broken</span></div>'), h);
+  assert.ok(h.includes('<div class="ck-row ck-fu"><a href="https://github.com/example/acme-web/issues/225?a=1&amp;b=&quot;x&quot;" target="_blank" rel="noopener">example/acme-web#225</a>' +
+    ' <span class="dim">from #202</span> <span class="chip">not planned</span></div>'), h);
+  assert.ok(h.includes('<div class="ck-row ck-fu">#&lt;226&gt; <span class="chip">planned</span></div>'), 'no url: no link; the ref is escaped');
+  // the list comes after the ticket table
+  assert.ok(h.indexOf('</table>') < h.indexOf('Follow-ups ('), h);
+  assert.ok(!t.sprintBoxHtml([sprintItem()], now).includes('ck-fu'), 'no follow-ups: no list');
+  assert.ok(!t.sprintBoxHtml([sprintItem({ followUps: [] })], now).includes('Follow-ups'));
+  assert.ok(!t.sprintBoxHtml([sprintItem({ followUps: fu })], now, [], null, null, 'picker').includes('ck-fu'), 'a search draws no list');
+  // an ended sprint shows its follow-up in the history fold
+  const hist = t.sprintHistoryHtml([sprintItem({ status: 'ended', followUps: [fu[0]] })], now);
+  assert.ok(hist.includes('<b>Follow-ups (1)</b>') && hist.includes('example/acme-web#225</a>'), hist);
+});
+
 test('the page: the search shows every live sprint with a match, only the matching rows, open and not saved', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 12, 0);

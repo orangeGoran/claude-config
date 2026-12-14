@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { originRefs, leadBetween, heldDue } from './conductor.mjs';
 import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
 
 test('conductor.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
@@ -168,8 +169,9 @@ test('introText: names the group, the projects and the commands', () => {
   // the PO follow-up rule adds at most 900 (.plans/20261212-222232-po-answer-followup.md); the --sprint option of jump
   // adds at most 150 (.plans/20261212-015328-sprint-contracts-jump.md);
   // the PO question rule adds at most 900 (.plans/20261212-224014-po-blocking-questions.md);
-  // the run question and resume rule adds at most 700 (.plans/20261212-230310-po-run-questions-resume.md)
-  assert.ok(big.length < 15750, String(big.length));
+  // the run question and resume rule adds at most 700 (.plans/20261212-230310-po-run-questions-resume.md);
+  // the follow-up rule and the in-between lead reply line add at most 550 (.plans/20261214-010017-conductor-quiet-events-and-follow-ups.md)
+  assert.ok(big.length < 16300, String(big.length));
 });
 
 test('introText: the run question and resume rule (plan 4c-3 D10)', () => {
@@ -426,12 +428,67 @@ test('eventLine: pr-update names the PR, its plan and the next step (plan 3e D20
   for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, JSON.stringify(e));
 });
 
-test('conductorSkips: only a run-outcome that stays running (plan 3e D19)', () => {
+test('conductorSkips: a run-outcome that only says running, and an in-between lead reply (plan 3e D19, #241)', () => {
   assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'running', previous: 'running' }), true);
   assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'needs-you', previous: 'running' }), false);
-  assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'running', previous: null }), false);
+  assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'running', previous: null }), true, 'running (was ): a new run');
+  assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'running' }), true, 'no previous');
+  assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'running', previous: 'needs-you' }), false, 'a resume still reaches the conductor');
   assert.equal(conductorSkips({ type: 'pr-merged', outcome: 'running', previous: 'running' }), false);
+  assert.equal(conductorSkips({ type: 'lead-reply', ok: true, text: 'Round 1 is running', between: true }), true);
+  assert.equal(conductorSkips({ type: 'lead-reply', ok: true, text: 'READY' }), false, 'a final reply');
+  assert.equal(conductorSkips({ type: 'lead-reply', ok: true, text: 'READY', between: false }), false);
+  assert.equal(conductorSkips({ type: 'lead-reply', ok: true, text: 'late', late: true }), false, 'a late reply');
   assert.equal(conductorSkips(null), false);
+});
+
+test('originRefs: the origin tickets with the repo of the origin project, lower case, once, at most 10 (#242)', () => {
+  const t = [{ repo: 'Example/Acme-Web', number: 202 }, { number: 7 }, { number: 7 }];
+  assert.deepEqual(originRefs(t), ['example/acme-web#202', '#7']);
+  assert.deepEqual(originRefs(t, 'Example/Acme-Api'), ['example/acme-web#202', 'example/acme-api#7']);
+  assert.equal(originRefs(Array.from({ length: 12 }, (_, i) => ({ number: i + 1 }))).length, 10);
+  assert.deepEqual(originRefs(null), []);
+  assert.deepEqual(originRefs([null, { number: 'x' }, {}]), [], 'bad items');
+});
+
+test('leadBetween: a working reply while background tasks run, with no tickets and no parent plans (#241 D1, D2)', () => {
+  const base = { ok: true, bg: 1, tickets: [], parents: [] };
+  assert.equal(leadBetween(base), true);
+  assert.equal(leadBetween({ ...base, ok: false }), false, 'a failed reply goes to the conductor');
+  assert.equal(leadBetween({ ...base, bg: 0 }), false, 'no background task: the final reply');
+  assert.equal(leadBetween({ ...base, tickets: ['example/acme-web#12'] }), false, 'tickets created');
+  assert.equal(leadBetween({ ...base, parents: ['.plans/a-parent.md'] }), false, 'a changed parent plan');
+  assert.equal(leadBetween(), false);
+});
+
+test('heldDue: a held lead reply is due after the quiet time, for a missing chat, and at the hold limit only when the chat is idle (#241 D3)', () => {
+  const now = Date.parse('2026-12-14T10:00:00Z');
+  const ago = (ms) => ({ heldAt: new Date(now - ms).toISOString() });
+  const opts = { lateMs: 1000, maxMs: 5000, working: false };
+  const idle = { busy: false, waits: new Set(), lastLineAt: now - 2000 };
+  assert.equal(heldDue(ago(500), undefined, now, opts), false, 'younger than the quiet time: held, also with no chat');
+  assert.equal(heldDue(ago(1500), undefined, now, opts), true, 'the chat is missing (a restart): due after the quiet time');
+  assert.equal(heldDue(ago(1500), idle, now, opts), true, 'the chat does not work and is quiet: due');
+  assert.equal(heldDue(ago(1500), { ...idle, lastLineAt: now - 200 }, now, opts), false, 'a recent stream line: held');
+  const bgOpen = { ...opts, working: true };
+  assert.equal(heldDue(ago(1500), idle, now, bgOpen), false, 'a background task is open: held before the hold limit');
+  assert.equal(heldDue(ago(6000), idle, now, bgOpen), true, 'the hold limit with an idle chat: due (a lost background task id)');
+  assert.equal(heldDue(ago(6000), { ...idle, busy: true }, now, bgOpen), false, 'the hold limit while the chat is in a turn: held');
+  assert.equal(heldDue(ago(6000), { ...idle, waits: new Set(['ask-1']) }, now, bgOpen), false, 'the hold limit with a permission card: held');
+  assert.equal(heldDue({ heldAt: 'not a date' }, idle, now, opts), false, 'a bad heldAt is never due');
+});
+
+test('eventLine: the origin and sprint of created tickets, and a late lead reply (#241, #242)', () => {
+  const tickets = [{ ref: 'example/acme-web#12', project: 'acme-web' }];
+  assert.equal(eventLine({ at: at(13, 24), project: 'acme-web', type: 'run-outcome', slug: 'a-b', outcome: 'needs-you', previous: 'running',
+    tickets, origin: ['#202'], sprint: 'lang-demo' }),
+  '13:24 acme-web plan a-b: needs-you (was running) (tickets created: example/acme-web#12 for acme-web; from #202, sprint lang-demo)');
+  assert.equal(eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', ok: true, text: 'ok', tickets, origin: ['#202'] }),
+    '09:05 acme-api lead chat done (tickets created: example/acme-web#12 for acme-web; from #202): ok');
+  assert.equal(eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', ok: true, text: 'ok', origin: ['#202'], sprint: 'lang-demo' }),
+    '09:05 acme-api lead chat done: ok', 'no tickets: no origin part');
+  assert.equal(eventLine({ at: at(9, 5), project: 'acme-api', type: 'lead-reply', lead: 'lead-2', ok: true, late: true, text: 'Round 1 is running' }),
+    '09:05 acme-api lead-2 chat done (late: its background work ended with no final reply): Round 1 is running');
 });
 
 test('upgradeLine: outdated with and with no run, error, and no line (plan 3e D10)', () => {
@@ -476,6 +533,22 @@ test('leadIntroText: the .plans/ limit, the ticket command with the group repos,
     assert.ok(t.includes(s), s);
   const none = leadIntroText({ project: 'acme-api', group: 'acme' });
   assert.ok(none.includes('cannot create tickets') && !none.includes('gh issue create'), 'a group with no GitHub repo');
+});
+
+test('leadIntroText: a created ticket is a follow-up, planned only when something is broken (#242)', () => {
+  const t = leadIntroText({ project: 'acme-api', group: 'acme', repos: [{ project: 'acme-api', repo: 'example/acme-api' }] });
+  assert.ok(t.includes('The conductor records each ticket as a follow-up'), t);
+  assert.ok(!t.includes('which plans it'), 'the old sentence is gone');
+});
+
+test('introText: the follow-up rule and the in-between lead reply line (#241, #242)', () => {
+  const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
+  for (const s of ['Each one is a follow-up', 'a feature that does not work at any screen size', 'a crash', 'data loss', 'a security gap',
+    'follow-up <ref> from <origin>, sprint <name>: <what> - not planned', 'see the ticket',
+    'A ticket that blocks an active sprint ticket: sprint-add it before that ticket and tell the owner',
+    'A lead-reply event comes at the end of a lead\'s work', 'stays in dash events and does not reach you', 'a late lead-reply'])
+    assert.ok(t.includes(s), s);
+  assert.ok(!t.includes('send that project the plan request'), 'the old plan-each-ticket rule is gone');
 });
 
 test('leadSlug and LEAD_SLUGS: slot 1 to 3, else null (plan 3f D1)', () => {

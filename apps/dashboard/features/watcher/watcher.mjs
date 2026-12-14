@@ -156,7 +156,12 @@ const watchProject = async (proj, projects, cache) => {
     const opened = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, p.run.opened || []]));
     const ot = runTicketEvents(outcomeEvents(saved.outcomes ?? null, next.outcomes), opened, saved.runTickets ?? null);
     next.runTickets = ot.seen;
-    events.push(...ot.events.map((e) => (e.tickets ? { ...e, ...conductor.groupTickets(proj.group, e.tickets) } : e)));
+    // the opened issues are follow-ups: their origin is the Tickets and Sprint lines of the run's plan (#242 D6)
+    events.push(...ot.events.map((e) => {
+      if (!e.tickets) return e;
+      const plan = bySlug.get(e.slug);
+      return { ...e, ...conductor.groupTickets(proj.group, e.tickets, plan && plan.tickets, plan && plan.sprint, proj.name) };
+    }));
   }
   // 4. what became of the plans the watcher started
   for (const [slug, rec] of Object.entries(next.launched)) {

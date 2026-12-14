@@ -319,16 +319,16 @@ test('map CLI: a launcher line after ## File map stays and is read; a bad line i
   const r = repo();
   try {
     expect(run(r, ['map', '--report', REPORT, '--line', MAP_A]), 0, /^map: 1 lines set$/m);
-    r.put(REPORT, `${r.read(REPORT).replace(/\n*$/, '\n')}- 2026-12-10 09:40:00 — suite full between sessions: started\n`);
+    r.put(REPORT, `${r.read(REPORT).replace(/\n*$/, '\n')}- 2026-12-10 09:40:00 — fresh session for verify started\n`);
     expect(run(r, ['map', '--report', REPORT, '--line', '- src/big.ts (900 lines): a 1-90']), 0, /^map: 1 lines set$/m);
     let text = r.read(REPORT);
-    assert.ok(text.endsWith('- 2026-12-10 09:40:00 — suite full between sessions: started\n'), text);
-    assert.ok(readReport(text).after.includes('suite full between sessions: started'));
+    assert.ok(text.endsWith('- 2026-12-10 09:40:00 — fresh session for verify started\n'), text);
+    assert.ok(readReport(text).after.includes('fresh session for verify started'));
     // a new path goes after the last map line, so the launcher line stays the last line
     expect(run(r, ['map', '--report', REPORT, '--line', '- src/other.ts (1200 lines): c 1-50']), 0, /^map: 1 lines set$/m);
     text = r.read(REPORT);
     assert.ok(text.includes('- src/big.ts (900 lines): a 1-90\n- src/other.ts (1200 lines): c 1-50\n'), text);
-    assert.ok(text.endsWith('- 2026-12-10 09:40:00 — suite full between sessions: started\n'), text);
+    assert.ok(text.endsWith('- 2026-12-10 09:40:00 — fresh session for verify started\n'), text);
     // a report whose File map is the last section: the launcher line below the map lines stays last
     const tail = '\n## File map\n\n- src/a.ts (900 lines): a 1-9\n- 2026-12-10 09:41:00 — fresh session for test started\n';
     const last = setMapLines(`## Timeline\n\n- 10:00:00 — x\n${tail}`, ['- src/b.ts (900 lines): b 1-9']).text;
