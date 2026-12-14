@@ -126,6 +126,11 @@ test('an event message never folds, also when it is long', () => {
   assert.match(SRC, /const fold = it\.k === 'you' && YOU_FOLD\(it\.text\) && !isEventMsg\(c\.p, it\.text\) \?/);
 });
 
+test('a long message of the owner shows whole until the owner folds it, and a repaint keeps the fold', () => {
+  assert.match(SRC, /\(c\.shut && c\.shut\.has\('y' \+ it\.i\) \? ' cfold' : ' cfold open'\)/);
+  assert.match(PANEL, /on \? c\.shut\.delete\('y' \+ f\.dataset\.fold\) : c\.shut\.add\('y' \+ f\.dataset\.fold\);/);
+});
+
 test('a folded message with a pasted image still shows its first lines: the fold clamps the text, not the card', () => {
   assert.match(SRC, /'<div class="cytext">' \+/, 'the text of an owner message has its own box');
   assert.match(CSS, /\.amsg\.you\.cfold:not\(\.open\) \.cytext \{[^}]*-webkit-line-clamp:2;[^}]*overflow:hidden;/);

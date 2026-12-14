@@ -209,7 +209,7 @@ function chatIssues(p) {
 }
 // the timeline dot of a step: gray for text, green for a finished tool, red for a failed one, pulsing for a running one
 const tdot = (cls = '') => '<span class="tdot' + (cls ? ' ' + cls : '') + '" aria-hidden="true"></span>';
-// a long message of the owner folds to two lines, with an open chevron at its right end
+// a long message of the owner shows whole, with a close chevron at its right end; a click folds it to two lines (c.shut has 'y' + i)
 const YOU_FOLD = (t) => String(t || '').length > 160 || String(t || '').split('\n').length > 2;
 // the tools whose step shows a preview at once (the command and its output, the new file, the change); the others are one closed line
 const PREVIEW_TOOLS = /^(Bash|Write|Edit)$/;
@@ -266,7 +266,7 @@ function chatItemHtml(it, c) {
 function chatItemBody(it, c) {
   const open = c.open.has(it.i) ? ' open' : '';
   // an event message from the dashboard never folds: the owner reads it whole
-  const fold = it.k === 'you' && YOU_FOLD(it.text) && !isEventMsg(c.p, it.text) ? (c.open.has('y' + it.i) ? ' cfold open' : ' cfold') : '';
+  const fold = it.k === 'you' && YOU_FOLD(it.text) && !isEventMsg(c.p, it.text) ? (c.shut && c.shut.has('y' + it.i) ? ' cfold' : ' cfold open') : '';
   const foldBtn = fold ? '<button class="cfoldbtn" data-fold="' + it.i + '" aria-label="' + (fold.includes('open') ? 'Show less' : 'Show more') + '" title="' + (fold.includes('open') ? 'Show less' : 'Show more') + '"></button>' : '';
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
     (isEventMsg(c.p, it.text) ? '<div class="amsg you event' + fold + '" title="Sent by the dashboard, not by you"><span class="evtag">event</span>' : '<div class="amsg you' + fold + '">') + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +

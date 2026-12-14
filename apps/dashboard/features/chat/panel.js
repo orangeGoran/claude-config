@@ -8,11 +8,13 @@ let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, 
 export function initChatPanel(operations) {
   ctx = operations;
   ({ EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs } = operations);
-  // the toasts and the side pane stay left of the chat at the right edge: the chat of the last pane (shell/panes.js)
+  // the toasts and the side pane stay left of the chat at the right edge: the chat of the last pane (shell/panes.js), and
+  // the conductor dock (#dsplit, features/checklist/dock.js) right of the panes
   hdObs = new ResizeObserver(() => {
     const C = (document.querySelectorAll ? [...document.querySelectorAll('.pchat')].pop() : null) || byId('chat'), S = C.previousElementSibling || byId('csplit');
-    document.body.style.setProperty('--chatw', (C.offsetWidth + S.offsetWidth) + 'px');
-    document.body.style.setProperty('--paner', paneRight(S, document.documentElement.clientWidth) + 'px');
+    const viewW = document.documentElement.clientWidth, D = document.getElementById ? document.getElementById('dsplit') : null, dockW = D ? paneRight(D, viewW) : 0;
+    document.body.style.setProperty('--chatw', (C.offsetWidth + S.offsetWidth + dockW) + 'px');
+    document.body.style.setProperty('--paner', (paneRight(S, viewW) || dockW) + 'px');
   });
   hdObs.observe(byId('chat'));
   // the divider can move while the chat keeps its width (a window resize, the plan list shown or hidden), so --paner follows the middle column too
@@ -242,7 +244,7 @@ function chatBind(p, root = byId('chat')) {
     const f = e.target.closest && e.target.closest('.cfoldbtn');
     if (f) {
       const on = f.closest('.amsg.cfold').classList.toggle('open');
-      on ? c.open.add('y' + f.dataset.fold) : c.open.delete('y' + f.dataset.fold);
+      on ? c.shut.delete('y' + f.dataset.fold) : c.shut.add('y' + f.dataset.fold);
       f.title = on ? 'Show less' : 'Show more';
       f.setAttribute('aria-label', f.title);
       return;
