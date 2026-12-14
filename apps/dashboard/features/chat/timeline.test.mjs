@@ -90,6 +90,13 @@ test('the answer before the next message (or at the end) has no dot and no line'
   assert.match(CSS, /\[data-c="citems"\] > \.amsg\.agent\.tl:has\(\+ \.cyou\) > \.tdot, \[data-c="citems"\] > \.amsg\.agent\.tl:last-child > \.tdot \{ display:none; \}/);
 });
 
+test('the working line has no timeline line to it; the step before it ends its line at its dot', () => {
+  assert.match(CSS, /\[data-c="clog"\] \.tl\.cwork \{ background:none; \}/);
+  assert.match(CSS, /\[data-c="clog"\] \.tl:has\(\+ \.cwork\), \[data-c="citems"\]:has\(\+ \[data-c="clive"\] > \.cwork:first-child\) > \.tl:last-child \{ background-size:1px 14px; \}/);
+  // the working line is the last row of the live end, so a new step lands before it
+  assert.match(SRC, /sentHtml\(c\.sent\.slice\(cut\)\) \+\s*\(st\.busy && !\(st\.waits \|\| \[\]\)\.length \? '<div class="aend cwork tl">'/);
+});
+
 test('a failed command shows its exit code; a code block of an answer has a copy icon', () => {
   assert.match(SRC, /it\.err \? '<span class="texit">' \+ esc\(\(\/\^Exit code \\d\+\/\.exec\(it\.out \|\| ''\) \|\| \['Failed'\]\)\[0\]\)/);
   const exit = (out) => (/^Exit code \d+/.exec(out || '') || ['Failed'])[0];
