@@ -122,11 +122,16 @@ function writeVersion(fields, plan) {
   return wrote;
 }
 
-/** Finds the changelog check command (Step 5 item 3). Returns `{ cmd, args }`, `{ shell }` or null. */
+/**
+ * Finds the changelog check command (Step 5 item 3). Returns `{ cmd, args }`, `{ shell, env }` or null. Both paths
+ * compare with origin/<parent>: the rendered script gets `--base`, a project command gets the variables that the
+ * changelog-gate workflow sets (CHANGELOG_BASE_REF, and CHANGELOG_SKIP=true with the no-changelog label).
+ */
 function changelogCommand(parent, labels) {
+  const skip = labels.includes('no-changelog');
   if (existsSync('.claude/scripts/changelog-validate.mjs')) {
     const args = ['.claude/scripts/changelog-validate.mjs', '--base', 'origin/' + parent];
-    if (labels.includes('no-changelog')) args.push('--skip-required');
+    if (skip) args.push('--skip-required');
     return { cmd: process.execPath, args, label: 'node ' + args.join(' ') };
   }
   const fromDoc = (file, test) => {
@@ -140,7 +145,10 @@ function changelogCommand(parent, labels) {
   };
   const shell = fromDoc('changelog.d/AGENTS.md', (l) => /must print .?PASS/.test(l))
     || fromDoc('AGENTS.md', (l) => /^\|[^|]*changelog[^|]*\|/i.test(l));
-  return shell ? { shell, label: shell } : null;
+  if (!shell) return null;
+  const vars = { CHANGELOG_BASE_REF: 'origin/' + parent, ...(skip ? { CHANGELOG_SKIP: 'true' } : {}) };
+  const label = Object.entries(vars).map(([k, v]) => k + '=' + v).join(' ') + ' ' + shell;
+  return { shell, env: { ...process.env, ...vars }, label };
 }
 
 /** Sorts the `x` lines of a changelog check: missing entry, version line, other. */
@@ -174,7 +182,7 @@ function publish({ branch, parent, pr, versionCase }) {
   if (skip) say('changelog check: skipped (' + skip + ')');
   else if (!c) say('changelog check: not available');
   else {
-    const r = c.shell ? run(c.shell, [], { shell: true }) : run(c.cmd, c.args);
+    const r = c.shell ? run(c.shell, [], { shell: true, env: c.env }) : run(c.cmd, c.args);
     const res = changelogLines(r.out);
     say('changelog check (' + c.label + '): ' + (res.pass ? 'PASS' : res.any ? 'FAIL' : 'no result'));
     for (const l of [...res.missing, ...res.version, ...res.other]) say('  x ' + l);

@@ -16,12 +16,12 @@ const ENV = { GIT_AUTHOR_NAME: 'Ana Example', GIT_AUTHOR_EMAIL: 'ana@example.tes
   GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'protocol.file.allow', GIT_CONFIG_VALUE_0: 'always' };
 
 /** Makes origin (bare), a `main` with package.json 1.4.0, and a clone. `pr`: null (no PR) or `{ state, base }`. */
-function setup({ pr = null, versionFile = "'package.json'" } = {}) {
+function setup({ pr = null, versionFile = "'package.json'", labels = [] } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'merge-parent-'));
   const bin = path.join(dir, 'bin');
   mkdirSync(bin);
   const ghText = pr
-    ? `#!/bin/sh\ncase "$*" in *"--jq .state"*) echo ${pr.state};; *) echo '{"number":7,"baseRefName":"${pr.base}","labels":[],"state":"${pr.state}"}';; esac\n`
+    ? `#!/bin/sh\ncase "$*" in *"--jq .state"*) echo ${pr.state};; *) echo '{"number":7,"baseRefName":"${pr.base}","labels":${JSON.stringify(labels.map((name) => ({ name })))},"state":"${pr.state}"}';; esac\n`
     : '#!/bin/sh\necho \'no pull requests found for branch "x"\' >&2\nexit 1\n';
   writeFileSync(path.join(bin, 'gh'), ghText);
   chmodSync(path.join(bin, 'gh'), 0o755);
@@ -259,4 +259,28 @@ test('a branch with no PR: no changelog check, no version step', () => {
     assert.match(r.out, /RESULT: pushed/);
     assert.equal(JSON.parse(readFileSync(path.join(t.work, 'package.json'), 'utf8')).version, '1.5.0');
   } finally { t.done(); }
+});
+
+test('a project changelog command (no changelog-validate.mjs) gets CHANGELOG_BASE_REF=origin/<parent> and CHANGELOG_SKIP', () => {
+  for (const labels of [[], ['no-changelog']]) {
+    const t = setup({ pr: { state: 'OPEN', base: 'sprint/demo-2' }, labels });
+    try {
+      // a sprint parent: the project command fails when it compares with another branch than the PR base
+      t.sh(t.work, 'checkout', '--quiet', '-b', 'sprint/demo-2', 'main');
+      t.sh(t.work, 'push', '--quiet', '-u', 'origin', 'sprint/demo-2');
+      t.sh(t.work, 'checkout', '--quiet', 'auto/demo');
+      t.sh(t.work, 'rm', '--quiet', '.claude/scripts/changelog-validate.mjs');
+      t.put('changelog.d/AGENTS.md', '- Check: `node check.mjs` must print PASS.\n');
+      t.put('check.mjs', "const b = process.env.CHANGELOG_BASE_REF, s = process.env.CHANGELOG_SKIP ?? 'unset';\n"
+        + "console.log('base=' + b + ' skip=' + s);\n"
+        + "console.log(b === 'origin/sprint/demo-2' ? 'PASS' : 'FAIL\\n  x compared with ' + b);\n");
+      t.sh(t.work, 'add', '-A');
+      t.sh(t.work, 'commit', '--quiet', '-m', 'project command');
+      const r = t.runScript();
+      assert.equal(r.code, 0, r.out);
+      const skip = labels.length ? ' CHANGELOG_SKIP=true' : '';
+      assert.ok(r.out.includes(`changelog check (CHANGELOG_BASE_REF=origin/sprint/demo-2${skip} node check.mjs): PASS`), r.out);
+      assert.match(r.out, /RESULT: (pushed|up-to-date)/);
+    } finally { t.done(); }
+  }
 });
