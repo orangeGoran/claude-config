@@ -3,6 +3,7 @@ import { paintEarlier } from './earlier.js';
 import { ownerStepsHtml, ownerStepsKey, loadOwnerSteps } from './owner-steps.js';
 import { commitOfferHtml, commitOfferKey, commitOfferSent } from './commit-offer.js';
 import { spinnerVerb, VERB_MS } from './spinner-verbs.js';
+import { toEnd } from './follow.js';
 let ctx;
 let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel;
 export function initChatStream(operations) {
@@ -56,13 +57,13 @@ async function chatLoadEnd(c, how) {
   if (how === 'old' && (c.first !== was.first || c.session !== was.session)) return;   // the list was redrawn meanwhile
   c.landed = Math.max(c.landed || 0, r.landed || 0);
   const L = c.$('clog'), box = c.$('citems');
-  const atEnd = L.scrollHeight - L.scrollTop - L.clientHeight < 80;
+  const atEnd = c.follow !== false;
   const html = (list) => list.map((it) => { c.items[it.i] = it; return chatItemHtml(it, c); }).join('');
   if (how !== 'old') c.tail = r.total - 1;   // the newest item: only it shows its preview open
   if (how === 'init') {
     c.session = r.session; c.items = {}; c.first = r.first; c.total = r.total;
     box.innerHTML = html(r.items);
-    L.scrollTop = L.scrollHeight;
+    toEnd(c, L);
   } else if (how === 'old') {
     const h = L.scrollHeight;
     c.first = r.first;
@@ -361,7 +362,7 @@ function chatState(c, st) {
 function paintLive(c) {
   const st = c.st, V = c.$('clive');
   if (!V) return;
-  const L = c.$('clog'), atEnd = L.scrollHeight - L.scrollTop - L.clientHeight < 80;
+  const L = c.$('clog'), atEnd = c.follow !== false;
   const sentHtml = (list) => list.map((s) => chatItemHtml({ k: 'you', i: '', text: s.text, sel: s.sel, selText: s.selText, urls: s.urls }, c)
     .replace('>', '><div class="ctime">' + (!s.ok ? 'sending…' : s.queued ? 'queued: the agent reads it after this step' : 'sent') + '</div>')).join('');
   // the answer being written comes after a message sent to an idle agent, and before one that waits in the queue
@@ -427,7 +428,7 @@ function paintWaits(c, waits) {
     W.querySelectorAll('button').forEach((x) => (x.disabled = true));
     post('/api/chat/answer', { ...chatWho(c.p), id, allow: a > 0, always: a === 2, edits: a === 3, message });
   }));
-  if (waits.length) c.$('clog').scrollTop = c.$('clog').scrollHeight;
+  if (waits.length) toEnd(c, c.$('clog'));
 }
 // AskUserQuestion: each question with its options as buttons (one or several, as the agent
 // allows) and a box for an answer of your own. Send answers is ready when every question has one.
@@ -483,7 +484,7 @@ async function chatSendMsg(c, command, commitAdd) {
     selText: s ? [s.text] : [], urls: imgs.map((x) => x.url) };
   c.sent.push(mine);
   paintLive(c);
-  c.$('clog').scrollTop = c.$('clog').scrollHeight;
+  toEnd(c, c.$('clog'));
   const r = await post('/api/chat/send', { ...chatWho(c.p), text, mode: ctx.chatMode, model: ctx.chatModel || 'default',
     selection: s ? { file: s.file, side: s.side, start: s.start, end: s.end, text: s.text } : null,
     images: imgs.map((x) => ({ media_type: x.media_type, data: x.data })), ...(commitAdd ? { commitAdd } : {}) });

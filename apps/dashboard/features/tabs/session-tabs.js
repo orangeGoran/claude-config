@@ -1,6 +1,6 @@
 import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 import { icon } from '../../page/js/icons.js';
-import { ckTabInScope } from '../../page/js/shell/ck-tab.js';
+import { ckTabInScope, isCkKey } from '../../page/js/shell/ck-tab.js';
 let ctx;
 // --- session tabs ---
 // Each plan or worktree item you open becomes a tab in the strip in the header row. A tab is its key
@@ -39,6 +39,13 @@ export function tabsPrune(tabs, known, projects) {
 }
 /** Gives the keys that known() accepts, in order: the tabs that show and get a number. */
 export function tabsShown(tabs, known) { return tabs.filter((k) => known(k)); }
+/** Gives the list with the keys that pinned() accepts first, sorted by key, then the other keys in their order. A pinned
+ *  tab (the checklist of a group) stays at the start of the strip, in the same order in every pane. Gives the same list
+ *  when the order does not change. */
+export function tabsPinFirst(tabs, pinned) {
+  const out = [...tabs.filter((k) => pinned(k)).sort(), ...tabs.filter((k) => !pinned(k))];
+  return out.every((k, i) => k === tabs[i]) ? tabs : out;
+}
 /** Gives a clean tab list from the saved JSON text: strings only, no duplicates. Bad text gives []. */
 function tabsLoad(raw) {
   let v;
@@ -86,11 +93,12 @@ function viewsLoad(raw, tabs) {
 }
 /** Gives the tab list after a bulk close from the tab menu of key. only: the tabs the strip shows (the project pick);
  *  the tabs it hides ("+N other") stay. what: 'others' closes the shown tabs but key, 'right' the shown tabs right of key,
- *  'all' every shown tab. Gives { tabs, closed } (closed in strip order). A key that does not show closes nothing. */
-function tabsCloseMany(tabs, shown, key, what) {
+ *  'all' every shown tab. A key that pinned() accepts never closes. Gives { tabs, closed } (closed in strip order).
+ *  A key that does not show closes nothing. */
+function tabsCloseMany(tabs, shown, key, what, pinned = () => false) {
   const i = shown.indexOf(key);
   if (i < 0) return { tabs, closed: [] };
-  const closed = what === 'all' ? shown : what === 'right' ? shown.slice(i + 1) : shown.filter((k) => k !== key);
+  const closed = (what === 'all' ? shown : what === 'right' ? shown.slice(i + 1) : shown.filter((k) => k !== key)).filter((k) => !pinned(k));
   return { tabs: tabs.filter((k) => !closed.includes(k)), closed };
 }
 // --- end session tabs ---
@@ -151,7 +159,8 @@ export function tabLabelHtml(p) {
     '<span class="dot stabdot ' + stc + '" title="' + ctx.escA(stw) + '"></span><span class="srt">' + ctx.esc(stw) + '</span>';
 }
 // only the tabs of the pick show and get a number; the other tabs stay open, hidden
-export const shownTabs = (tabs = ctx.sessionTabs) => tabsShown(tabs, (k) => { const p = ctx.find(k);
+// a checklist tab (the sprint view) is pinned: it shows first, has no ×, does not drag and does not move to another pane
+export const shownTabs = (tabs = ctx.sessionTabs) => tabsShown(tabsPinFirst(tabs, isCkKey), (k) => { const p = ctx.find(k);
   return !!p && (p.kind === 'ck' ? ckTabInScope(ctx.projScope, p.ckGroup, ctx.state) : ctx.scopeHas(ctx.projScope, p.project, ctx.state)); });
 export const IS_MAC = /Mac/.test(navigator.platform);
 // the key hint of the tab at index i of n tabs: ⌃1–⌃8, and ⌃9 on the last one after the 8th
@@ -182,14 +191,14 @@ function drawStrip({ S, tabs, sel, preview, focus }) {
   const hidden = tabs.filter((k) => !!ctx.find(k) && !list.includes(k));
   S.hidden = !list.length && !hidden.length;
   S.innerHTML = list.map((key, i) => {
-    const p = ctx.find(key), on = key === sel, prev = key === preview;
+    const p = ctx.find(key), on = key === sel, prev = key === preview, pin = isCkKey(key);
     const hint = focus ? tabHint(i, list.length) : '';
-    return '<div class="stab' + (on ? ' on' : '') + (prev ? ' prev' : '') + '" role="presentation" draggable="true" data-drag-tab="' + ctx.escA(key) + '">' +
+    return '<div class="stab' + (on ? ' on' : '') + (prev ? ' prev' : '') + (pin ? ' pin' : '') + '" role="presentation" draggable="' + !pin + '" data-drag-tab="' + ctx.escA(key) + '">' +
       '<button class="stabgo" data-go-tab="' + ctx.escA(key) + '"' + (on ? ' aria-current="true"' : '') + ' title="' +
         ctx.escA((p.title || p.file) + ' · ' + tabStatus(p)[1] + (hint ? ' · ' + hint : '') + '\n' + p.file +
           (prev ? '\nPreview: the next plan you open from the list takes this tab. Click the tab to keep it.' : '')) + '">' +
-      tabLabelHtml(p) + '</button>' +
-      '<button class="stabx" data-close-tab="' + ctx.escA(key) + '" aria-label="Close tab" title="Close tab' + (IS_MAC ? ' (⌃W)' : '') + '">×</button></div>';
+      tabLabelHtml(p) + '</button>' + (pin ? '' :
+      '<button class="stabx" data-close-tab="' + ctx.escA(key) + '" aria-label="Close tab" title="Close tab' + (IS_MAC ? ' (⌃W)' : '') + '">×</button>') + '</div>';
   }).join('') + (hidden.length ? '<button class="stabmore" data-scope-all title="' + ctx.escA('Open tabs of other projects (click: all projects):\n' +
     hidden.map((k) => ctx.find(k).project + ' · ' + tabTitle(ctx.find(k))).join('\n')) + '">+' + hidden.length + ' other</button>' : '');
   S.querySelector('[data-scope-all]')?.addEventListener('click', () => ctx.setProjScope(''));
@@ -198,6 +207,11 @@ function drawStrip({ S, tabs, sel, preview, focus }) {
   // a newly opened tab comes into view (a redraw for a ctx.state tick keeps the strip where you scrolled it),
   // and the strip keeps the keyboard focus the redraw took away
   const cur = S.querySelector('.stab.on .stabgo');
+  // the pinned tabs stick side by side at the left edge (each one right of the one before it), and a tab scrolled into
+  // view stops right of them, not under them
+  let pinW = 0;
+  for (const el of S.querySelectorAll('.stab.pin')) { el.style.left = pinW + 'px'; pinW += el.offsetWidth; }
+  S.style.scrollPaddingLeft = pinW ? pinW + 'px' : '';
   if (focus) {
     if (cur && sel !== stabsShownSel) cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     stabsShownSel = cur ? sel : null;
@@ -214,7 +228,7 @@ export function openSession(key) {
 /** Closes the tab of key (default: the open plan). The plan stays in the sidebar; its run goes on. */
 export function closeSession(key = ctx.selected) {
   const shown = shownTabs();
-  if (key == null || !shown.includes(key)) return;
+  if (key == null || !shown.includes(key) || isCkKey(key)) return;   // a pinned tab does not close
   const { next } = tabsClose(shown, key);
   ctx.sessionTabs = ctx.sessionTabs.filter((k) => k !== key);
   ctx.closedTabs = closedPush(ctx.closedTabs, key);
@@ -226,20 +240,22 @@ export function closeSession(key = ctx.selected) {
 /** Closes many tabs from the tab menu of key (see tabsCloseMany): only the tabs of the project pick.
  *  When the open plan closes, key opens (Close all: the home page). */
 function closeSessions(key, what) {
-  const { tabs, closed } = tabsCloseMany(ctx.sessionTabs, shownTabs(), key, what);
+  const { tabs, closed } = tabsCloseMany(ctx.sessionTabs, shownTabs(), key, what, isCkKey);
   if (!closed.length) return;
   ctx.sessionTabs = tabs;
   for (const k of closed) ctx.closedTabs = closedPush(ctx.closedTabs, k);
   saveTabs();
   if (!closed.includes(ctx.selected)) return drawSessionTabs();
-  if (what !== 'all') openSession(key); else ctx.goHome();
+  // Close all keeps the pinned tabs: the first one opens, else the home page
+  const pinned = shownTabs().find(isCkKey);
+  if (what !== 'all') openSession(key); else if (pinned) openSession(pinned); else ctx.goHome();
 }
 // right-click on a tab: Close, Close others, Close to the right, Close all, as in VS Code.
 // Only the tabs of the project pick close; the "+N other" tabs stay open.
 /** Moves the open plan's tab d places (1 or -1) along the strip, without wrap-around. */
 export function moveSession(d) {
   const shown = shownTabs(), i = shown.indexOf(ctx.selected), j = i + d;
-  if (i < 0 || j < 0 || j >= shown.length) return;
+  if (i < 0 || j < 0 || j >= shown.length || isCkKey(ctx.selected) || isCkKey(shown[j])) return;
   keepTab(ctx.selected);
   ctx.sessionTabs = tabsMove(ctx.sessionTabs, ctx.selected, shown[j], d > 0); saveTabs(); drawSessionTabs();
 }
@@ -281,9 +297,11 @@ export function bindTabStrip(S) {
     // a project chat tab also offers Archive chat (it closes the tab and moves the chat to Archived)
     const tp = ctx.find(key), chat = tp && tp.kind === 'chat' && !tp.archived;
     // split panes: Split right moves the tab into a new pane on the right; with two panes it moves to the other pane
-    const mv = ctx.panes?.menuMove?.(key);
-    M.innerHTML = (mv ? item('move', mv) + '<hr>' : '') + item('one', 'Close' + (IS_MAC ? ' <kbd>⌃W</kbd>' : '')) + item('others', 'Close others', shown.length < 2) +
-      item('right', 'Close to the right', i === shown.length - 1) + '<hr>' + item('all', 'Close all') +
+    // a pinned tab (the checklist) has no Close and no move; Close others and Close all leave the pinned tabs open
+    const pin = isCkKey(key), mv = !pin && ctx.panes?.menuMove?.(key), loose = shown.filter((k) => !isCkKey(k) && k !== key);
+    M.innerHTML = (mv ? item('move', mv) + '<hr>' : '') + (pin ? '' : item('one', 'Close' + (IS_MAC ? ' <kbd>⌃W</kbd>' : ''))) +
+      item('others', 'Close others', !loose.length) +
+      item('right', 'Close to the right', !shown.slice(i + 1).some((k) => !isCkKey(k))) + '<hr>' + item('all', 'Close all', !loose.length && pin) +
       (chat ? '<hr>' + item('archive', '<span class="tmarc">' + ARCHIVE_ICON + 'Archive chat</span>') : '');
     M.dataset.key = key;
     M.style.left = Math.min(e.clientX, innerWidth - 220) + 'px';
@@ -293,7 +311,7 @@ export function bindTabStrip(S) {
   });
   S.addEventListener('dragstart', (e) => {
     const t = e.target.closest && e.target.closest('[data-drag-tab]');
-    if (!t) return;
+    if (!t || isCkKey(t.dataset.dragTab)) return;
     dragTab = t.dataset.dragTab;
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', dragTab);
@@ -302,13 +320,13 @@ export function bindTabStrip(S) {
   S.addEventListener('dragover', (e) => {
     const t = dragTab && e.target.closest('[data-drag-tab]');
     S.querySelectorAll('.dropl, .dropr').forEach((el) => el.classList.remove('dropl', 'dropr'));
-    if (!t || t.dataset.dragTab === dragTab) return;
+    if (!t || t.dataset.dragTab === dragTab || isCkKey(t.dataset.dragTab)) return;   // nothing goes before a pinned tab
     e.preventDefault();
     t.classList.add(dropSide(t, e) ? 'dropr' : 'dropl');
   });
   S.addEventListener('drop', (e) => {
     const t = dragTab && e.target.closest('[data-drag-tab]');
-    if (!t) return;
+    if (!t || isCkKey(t.dataset.dragTab)) return;
     e.preventDefault();
     keepTab(dragTab);
     ctx.sessionTabs = tabsMove(ctx.sessionTabs, dragTab, t.dataset.dragTab, dropSide(t, e)); saveTabs(); drawSessionTabs();
@@ -327,7 +345,7 @@ try { ctx.sessionTabs = tabsLoad(localStorage.getItem('dash-tabs')); } catch {}
 // the preview tab: the next plan opened from the list takes its place; a click on it or a chat message keeps it
 ctx.previewTab = null;
 try { ctx.previewTab = localStorage.getItem('dash-tab-preview'); } catch {}
-if (!ctx.sessionTabs.includes(ctx.previewTab)) ctx.previewTab = null;
+if (!ctx.sessionTabs.includes(ctx.previewTab) || isCkKey(ctx.previewTab)) ctx.previewTab = null;   // a pinned tab is never the preview
 ctx.tabPreviewNext = false;   // set just before ctx.renderDetail by an open that only looks (a sidebar row, a board card)
 ctx.closedTabs = [];   // in memory only: Ctrl+Shift+T after a reload has nothing to reopen
 // the tabs in the order of last use, for Ctrl+Tab; kept across reloads

@@ -63,7 +63,8 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     // a preview tab that the pick hides stays open as a kept tab: the next look must not close it out of sight
     const pv = ctx.previewTab && find(ctx.previewTab);
     if (look && pv && !scopeHas(ctx.projScope, pv.project, ctx.state)) ctx.previewTab = null;
-    if (look) ({ tabs: ctx.sessionTabs, preview: ctx.previewTab } = tabsPreview(ctx.sessionTabs, ctx.previewTab, p.key));
+    // a checklist tab is pinned (features/tabs/session-tabs.js): never a preview tab, so a look cannot replace it
+    if (look && p.kind !== 'ck') ({ tabs: ctx.sessionTabs, preview: ctx.previewTab } = tabsPreview(ctx.sessionTabs, ctx.previewTab, p.key));
     else ctx.sessionTabs = tabsOpen(ctx.sessionTabs, p.key);
     if (ctx.sessionTabs !== was || ctx.previewTab !== wasPreview) saveTabs();
     touchTab(p.key);
