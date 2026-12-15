@@ -627,6 +627,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
   @objc func checklist(_ sender: Any?) { call("toggleChecklist()") }
   @objc func fleet(_ sender: Any?) { call("toggleFleet()") }
   @objc func testLine(_ sender: Any?) { call("toggleTestLine()") }
+  @objc func telegram(_ sender: Any?) { call("toggleTelegram()") }
   @objc func note(_ sender: Any?) { call("toggleNote()") }
   @objc func qaReports(_ sender: Any?) { call("openQaReports()") }
   @objc func addProject(_ sender: Any?) { call("addProject()") }
@@ -695,6 +696,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     item(view, NSMenuItem(title: "Checklist", action: #selector(checklist(_:)), keyEquivalent: ""))
     item(view, NSMenuItem(title: "Fleet", action: #selector(fleet(_:)), keyEquivalent: ""))
     item(view, NSMenuItem(title: "Test Line", action: #selector(testLine(_:)), keyEquivalent: ""))
+    item(view, NSMenuItem(title: "Telegram", action: #selector(telegram(_:)), keyEquivalent: ""))
     item(view, NSMenuItem(title: "Sticky Note", action: #selector(note(_:)), keyEquivalent: ""))
     item(view, NSMenuItem(title: "QA Reports", action: #selector(qaReports(_:)), keyEquivalent: ""))
     view.addItem(.separator())

@@ -773,7 +773,7 @@ node apps/dashboard/features/telegram/setup.mjs
 
 The setup command finds your chat id, saves it in `telegram.json` (mode 600), and sends a test message. The token stays in your home folder, never in the repo. The server sends only to that chat id.
 
-**Telegram** in the header's **⋯** menu opens the Telegram drawer. It shows the status (ready and the chat id, or the set-up steps), **Send test**, the **short** switch (each message sends only its first line), and the rules: what each one sends, who added it (By), **Edit** and **Delete**, and a form to add a rule.
+**Telegram** in the header's **⋯** menu (View → Telegram in Shipyard, "Telegram" in the ⌘K palette) opens the Telegram drawer. It shows the status (ready and the chat id, or the set-up steps), **Send test**, the **short** switch (each message sends only its first line), and the rules: what each one sends, who added it (By), **Edit** and **Delete**, and a form to add a rule.
 
 Tell the conductor in its chat what you want, for example "notify me on Telegram when the PRs of 0412-login and 0413-export are open". The conductor saves a rule with `dash notify --group <group> add`, so By shows its group. You can also run the commands yourself:
 
