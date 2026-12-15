@@ -113,7 +113,8 @@ test('submodule condition: starts when the pointer on origin/<base> contains the
   git(web, 'init', '-q', '-b', 'main');
   git(web, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', contracts, 'contracts');
   git(path.join(web, 'contracts'), 'checkout', '-q', c1);
-  git(web, 'add', 'contracts', '.gitmodules'); git(web, 'commit', '-qm', 'pointer at c1');
+  // the plans go to origin too: a met plan that is not on origin/main waits for the push (#313)
+  git(web, 'add', 'contracts', '.gitmodules', '.plans'); git(web, 'commit', '-qm', 'pointer at c1');
   git(web, 'remote', 'add', 'origin', origin); git(web, 'push', '-q', '-u', 'origin', 'main');
   setPrs('web13', []);
   register([{ name: 'web13', root: web }]);
