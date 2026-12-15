@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: run-usage
+summary: |
+  The run usage table shows the finish step (/skill-6-finish) as its own "finish" row. Before, its cost was in the "ship" row, so ship looked 3 times bigger than it was.
+internal: |
+  run-usage.mjs: a Read of .claude/skills/skill-6-finish/SKILL.md starts the finish row from any row (it was a ship entry marker in preflight only), and the ship skill reads inside finish (skill-5-ship, decision-sheet, changelog-entry) no longer switch back to ship. The dashboard run-usage popup and the insights ledger take the row names from the script, so they show the new row with no change. Template copy synced. Test: run-usage.selftest.mjs "a Read of skill-6-finish starts finish after ship".

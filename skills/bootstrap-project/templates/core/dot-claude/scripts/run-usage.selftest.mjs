@@ -342,6 +342,23 @@ test('a Read of changelog-entry starts ship; code-review outside verify starts n
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('a Read of skill-6-finish starts finish after ship; the ship skill reads inside finish keep the finish row', () => {
+  const dir = tmp();
+  const r = analyze([
+    asst({ id: 'msg-1', min: 0, inp: 1, tools: [skill('skill-2-implement')] }),
+    asst({ id: 'msg-2', min: 1, inp: 2, tools: [read('/tmp/wt/.claude/skills/skill-5-ship/SKILL.md')] }),
+    asst({ id: 'msg-3', min: 2, inp: 4, tools: [read('/tmp/wt/.claude/skills/skill-6-finish/SKILL.md')] }),
+    asst({ id: 'msg-4', min: 3, inp: 8, tools: [read('/tmp/wt/.claude/skills/skill-5-ship/SKILL.md')] }),
+    asst({ id: 'msg-5', min: 4, inp: 16, tools: [read('/tmp/wt/.claude/skills/decision-sheet/SKILL.md')] }),
+    result({ min: 5, models: cost(1) }),
+  ], dir);
+  const rows = rowsOf(r);
+  assert.deepEqual(Object.keys(rows).filter((k) => k !== 'preflight'), ['implement', 'ship', 'finish']);
+  assert.equal(rows.ship.tokens.input, 2);
+  assert.equal(rows.finish.tokens.input, 28);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('a compaction without a result line ends at the next session: its rows and tokens stay', () => {
   const dir = tmp();
   const r = analyze([
@@ -761,7 +778,7 @@ test('a Read of a step skill is an entry marker only', () => {
   const r = analyze([asst({ id: 'msg-1', inp: 1, tools: [read(entry('skill-4-verify'))] }), asst({ id: 'msg-2', inp: 2, tools: [skill('code-review')] }), asst({ id: 'msg-3', inp: 4, tools: [read(entry('skill-4-verify'))] }), asst({ id: 'msg-4', sid: S2, inp: 8, tools: [read(entry('skill-6-finish'))] }), asst({ id: 'msg-5', sid: S2, inp: 16, tools: [read(entry('skill-3-test'))] })], dir);
   const entries = analyze([asst({ id: 'msg-6', sid: 'session-implement-example', inp: 32, tools: [read(entry('skill-2-implement'))] }), asst({ id: 'msg-7', sid: 'session-test-example', inp: 64, tools: [read(entry('skill-3-test'))] })], dir);
   assert.equal(rowsOf(entries, 'session-implement-example').implement.tokens.input, 32); assert.equal(rowsOf(entries, 'session-test-example').test.tokens.input, 64);
-  assert.equal(rowsOf(r)['verify › setup'].tokens.input, 1); assert.equal(rowsOf(r)['verify › code-review'].tokens.input, 6); assert.equal(rowsOf(r, S2).ship.tokens.input, 24); assert.equal(rowsOf(r, S2).test, undefined); rmSync(dir, { recursive: true, force: true });
+  assert.equal(rowsOf(r)['verify › setup'].tokens.input, 1); assert.equal(rowsOf(r)['verify › code-review'].tokens.input, 6); assert.equal(rowsOf(r, S2).finish.tokens.input, 24); assert.equal(rowsOf(r, S2).ship, undefined); assert.equal(rowsOf(r, S2).test, undefined); rmSync(dir, { recursive: true, force: true });
 });
 test('the CLI on a log with a fork prints no unattributed row', () => {
   const dir = tmp(); putSub(dir, S1, 'acme-fork-1', null, 30); const log = path.join(dir, 'run.log');

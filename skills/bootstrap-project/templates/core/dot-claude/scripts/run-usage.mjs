@@ -16,7 +16,7 @@
 // transcripts of its sessions (<projects-dir>/*/<session id>.jsonl, for the final token counts:
 // the log has only the output count of the start of each message) and their subagent
 // transcripts (<projects-dir>/*/<session id>/subagents/, default ~/.claude/projects). Prints one table per session: one row per phase (preflight,
-// implement, test, verify › setup, verify › code-review, verify › test-review, ship), plus
+// implement, test, verify › setup, verify › code-review, verify › test-review, ship, finish), plus
 // "compaction" and "unattributed" when the run has them. A subagent counts in the row
 // of its Agent, Task or forked Skill call; nested subagents use the top parent row.
 // Unattributed holds transcripts without a resolved parent. Writes nothing.
@@ -39,7 +39,9 @@ const GAP_CAP_MS = 10 * 60 * 1000;
 const SKILL_PHASES = { 'skill-2-implement': 'implement', 'skill-3-test': 'test', 'skill-4-verify': 'verify' };
 const VERIFY_SUBS = { 'code-review': 'verify › code-review', 'test-review': 'verify › test-review' };
 const SHIP_READS = ['.claude/skills/skill-5-ship/SKILL.md', '.claude/skills/changelog-entry/SKILL.md', '.claude/skills/decision-sheet/SKILL.md'];
-const ENTRY_READS = { 'skill-2-implement': 'implement', 'skill-3-test': 'test', 'skill-4-verify': 'verify › setup', 'skill-6-finish': 'ship' };
+const ENTRY_READS = { 'skill-2-implement': 'implement', 'skill-3-test': 'test', 'skill-4-verify': 'verify › setup' };
+// a Read of the finish skill starts the finish row from any row; finish reads the ship skills too, so they do not end it
+const FINISH_READ = '.claude/skills/skill-6-finish/SKILL.md';
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 const tsOf = (o) => {
@@ -266,7 +268,8 @@ function markerOf(tu, current) {
   }
   if (tu.name === 'Read') {
     const p = String(tu.input?.file_path ?? '');
-    if (SHIP_READS.some((s) => p === s || p.endsWith('/' + s))) return 'ship';
+    if (p === FINISH_READ || p.endsWith('/' + FINISH_READ)) return 'finish';
+    if (current !== 'finish' && SHIP_READS.some((s) => p === s || p.endsWith('/' + s))) return 'ship';
     if (current === 'preflight') {
       for (const [skill, row] of Object.entries(ENTRY_READS)) {
         const entry = `.claude/skills/${skill}/SKILL.md`;
