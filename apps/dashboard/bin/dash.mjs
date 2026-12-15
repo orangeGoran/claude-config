@@ -32,7 +32,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-merge <group> <name>
-//   node apps/dashboard/dash.mjs [--port <n>] merge-back <group> <name>
+//   node apps/dashboard/dash.mjs [--port <n>] merge-back [--force] <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
 //
 // The port is --port, else DASH_PORT, else 4899. An answer that is not 200, or a refused write (`ok: false`), prints
@@ -68,7 +68,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
   node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] sprint-merge <group> <name>
-  node apps/dashboard/dash.mjs [--port <n>] merge-back <group> <name>
+  node apps/dashboard/dash.mjs [--port <n>] merge-back [--force] <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
@@ -502,9 +502,10 @@ const sprintMergeCmd = async (rest) => {
 };
 
 /**
- * One line of a merge-back repo result: the project, then the result with its PR number, URL or cause.
+ * One line of a merge-back repo result: the project, then the result with its PR number, URL or cause, then
+ * ` (forced: <text>)` when the owner forced the PR past the full suite hold.
  * @param {string} branch the sprint branch of the answer
- * @param {{ project: string, base: string, result: string, number?: number, url?: string, cause?: string }} r
+ * @param {{ project: string, base: string, result: string, number?: number, url?: string, cause?: string, forced?: string }} r
  * @returns {string}
  */
 const mergeBackLine = (branch, r) => {
@@ -522,14 +523,16 @@ const mergeBackLine = (branch, r) => {
     skipped: 'skipped: ' + why,
     'nothing to merge': 'nothing to merge',
   }[r.result];
-  return r.project + ': ' + (text ?? r.result);
+  return r.project + ': ' + (text ?? r.result) + (r.forced ? ' (forced: ' + r.forced + ')' : '');
 };
 
-// merge-back (3d-4 D3): one line per repo in walk order, the plan lines, the done line; exit 1 when a repo failed
+// merge-back (3d-4 D3): one line per repo in walk order, the plan lines, the done line; exit 1 when a repo failed.
+// --force (the first word) opens the next PR past the full suite hold.
 const mergeBackCmd = async (rest) => {
-  const [group, name] = rest;
-  if (!group || !name || rest.length !== 2) bad();
-  const d = await call('/api/sprint/merge-back', { method: 'POST', body: { group, name } });
+  const force = rest[0] === '--force';
+  const [group, name] = force ? rest.slice(1) : rest;
+  if (!group || !name || rest.length !== (force ? 3 : 2)) bad();
+  const d = await call('/api/sprint/merge-back', { method: 'POST', body: force ? { group, name, force: true } : { group, name } });
   // only the "not the owner" and busy answers have no repos
   if (!d || !Array.isArray(d.repos)) { refused(d); fail('refused'); }
   const out = d.repos.map((r) => mergeBackLine(d.branch, r));

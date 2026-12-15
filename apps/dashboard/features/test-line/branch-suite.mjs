@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import path from 'node:path';
-import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine } from './branch-suite-core.mjs';
+import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText } from './branch-suite-core.mjs';
 import { TEST_FILE_RE } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/suite-mark.mjs';
 import { lineNow, machineCores } from '../../core/test-line.mjs';
 import { envMs } from '../../core/env.mjs';
@@ -81,19 +81,25 @@ export function suiteRunner(env, { graceMs = 30000 } = {}) {
 /**
  * Makes the branch suites of one server from the server context `ctx` (the keys of TEST_LINE_NEEDS). `run` is the
  * child runner (suiteRunner() by default; the tests pass a fake), `now` the clock.
- * Gives `{ suiteTick, runNow, view, idle }`:
+ * Gives `{ suiteTick, runNow, view, idle, mergeBackRun, holdText }`:
  * - `suiteTick(projects, cache)`: the watcher step; starts one due branch when no suite is in the test line.
  * - `runNow(project, branch)`: ▶ Run now; gives `{ code, body }` (the codes of POST /api/suite/run).
  * - `view(projects)`: the `branches` list of GET /api/suite.
  * - `idle()`: a promise that resolves when no job runs and none waits.
+ * - `mergeBackRun(project, branch, tip, { sprint, peek })`: the suite check of a merge-back (dash merge-back); it
+ *   gives the verdict of the saved result of the tip, or starts or queues the run of the tip (synchronous).
+ * - `holdText(branch, verdict)`: the hold text of a verdict of mergeBackRun() (suiteHoldText()).
  * Example: base `main` of acme-web moved to e4f5a6b 61 minutes after its last run: the tick runs
  * `node .claude/scripts/check-slot.mjs full` in <worktrees>/suite-main-<hash>, and `suite/acme-web.json` gets
  * `{ branches: { main: { tip: 'e4f5a6b…', result: 'green', … } } }`.
  */
 export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = Date.now } = {}) {
-  /** The running job `{ project, branch, sha, why }`, or null (checked and set with no await between). */
+  /**
+   * The running job `{ project, branch, sha, why, mergeBack? }`, or null (checked and set with no await between).
+   * `mergeBack: { sprint }` marks a job that a merge-back waits for: its end sends one `sprint-suite` event.
+   */
   let job = null;
-  /** The one waiting ▶ Run now request `{ project, branch }`, or null. */
+  /** The one waiting request `{ project, branch, sha?, mergeBack? }` (▶ Run now, or a merge-back with its tip), or null. */
   let queued = null;
   /** The promise of the running job and of what it starts after it. */
   let current = null;
@@ -379,18 +385,44 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   };
 
   /**
-   * Runs one job `{ project, branch, sha, why }`: the claim (`running` with phase `setup`), the worktree, the install,
-   * the suite and the flaky check, then one write of the branch entry and `running: null`, then the notification.
-   * It never rejects: an error saves `stopped`. A busy root lock ends it with no result (the old entry stays).
+   * Sends the `sprint-suite` event of the job `j` that a merge-back waits for (`j.mergeBack` set) to its project `proj`
+   * (ctx.addEvents queues it for the group's conductor). `end` is `{ result, failed, reason }`; `failed` is the count.
+   * An error of addEvents is logged only.
+   */
+  const tellMergeBack = (proj, j, end) => {
+    if (!j.mergeBack) return;
+    try {
+      ctx.addEvents(proj, [{ type: 'sprint-suite', project: proj.name, sprint: j.mergeBack.sprint, result: end.result,
+        failed: end.failed || 0, ...(end.result === 'stopped' ? { reason: end.reason } : {}) }]);
+    } catch (e) { log(proj.name + ' ' + j.branch + ': the sprint-suite event is not sent (' + errText(e) + ')'); }
+  };
+
+  /**
+   * Runs one job `{ project, branch, sha, why, mergeBack? }`: the claim (`running` with phase `setup`), the worktree,
+   * the install, the suite and the flaky check, then one write of the branch entry and `running: null`, then the
+   * notification. It never rejects: an error saves `stopped`. A busy root lock ends it with no result (the old entry
+   * stays). A job that a merge-back waits for sends one `sprint-suite` event at each end (tellMergeBack()); the mark is
+   * read at the end, so a mark that mergeBackRun() set while the job ran counts.
    */
   const runJob = async (job) => {
-    const { project, branch, sha } = job;
+    const { project, branch } = job;
     const proj = projOf(project);
-    if (!proj) return;
+    if (!proj) {
+      // a project that left the registry has no events file
+      if (job.mergeBack) log(project + ' ' + branch + ': the merge-back run has no project');
+      return;
+    }
+    let end = stopped('the run stopped with an error: see the dashboard log');
+    try { end = await jobBody(job, proj); } finally { tellMergeBack(proj, job, end); }
+  };
+
+  /** The body of runJob() for the registered project `proj`; gives the end `{ result, failed, reason }` of the event. */
+  const jobBody = async (job, proj) => {
+    const { project, branch, sha } = job;
     const startedAt = now();
     const wt = wtOf(proj, branch);
     const prev = loadState(project).branches[branch] || {};
-    if (!(await updateState(project, (s) => { s.running = { branch, sha, phase: 'setup', pid: null, startedAt }; }))) return;
+    if (!(await updateState(project, (s) => { s.running = { branch, sha, phase: 'setup', pid: null, startedAt }; }))) return stopped('cannot save the suite state');
     let out = outOf(project, branch), treeOk = false, key = prev.installKey ?? null, r, fresh = false;
     /** Empties the output of the branch once, before the first child or the result (a busy root lock keeps the old output). */
     const freshOnce = () => { if (!fresh) { freshOutput(project, branch); fresh = true; } };
@@ -408,7 +440,7 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     };
     try {
       const tree = await ensureSuiteTree(proj, branch, sha, prev, out, child);
-      if (tree.busy) { await updateState(project, (s) => { s.running = null; }); return; }
+      if (tree.busy) { await updateState(project, (s) => { s.running = null; }); return stopped('a git step of ' + project + ' held the root lock'); }
       freshOnce();
       if (tree.result) r = tree;
       else {
@@ -434,7 +466,9 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       s.branches[branch] = entry;
       s.running = null;
     });
-    if (wrote) tell(proj, change, branch, entry);
+    if (!wrote) return stopped('cannot save the suite result');
+    tell(proj, change, branch, entry);
+    return { result: entry.result, failed: entry.failed.length, reason: entry.reason };
   };
 
   /** Starts `j` (already set as `job`) and, when it ends, the waiting request. */
@@ -450,14 +484,25 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       });
     current = p;
   };
-  /** Starts the waiting request `q` after a fresh tip read; a failed read or a branch that left origin drops it. */
+  /**
+   * Starts the waiting request `q`. A request with a `sha` (a merge-back) runs that sha with no tip read; else a fresh
+   * tip read gives the sha, and a failed read or a branch that left origin drops it (a dropped job that a merge-back
+   * marked meanwhile sends its `stopped` event).
+   */
   const startQueued = (q) => {
-    const j = { project: q.project, branch: q.branch, sha: null, why: 'owner' };
+    const j = { project: q.project, branch: q.branch, sha: q.sha ?? null, why: q.mergeBack ? 'merge-back' : 'owner',
+      ...(q.mergeBack ? { mergeBack: q.mergeBack } : {}) };
     startJob(j, async () => {
-      const proj = projOf(q.project);
-      const t = proj ? await tipsOf(proj, true) : { ok: false, tips: {} };
-      if (!t.ok || !t.tips[q.branch]) { log('the waiting run of ' + q.project + ' ' + q.branch + ' is dropped: no tip on origin'); return; }
-      j.sha = t.tips[q.branch];
+      if (!j.sha) {
+        const proj = projOf(q.project);
+        const t = proj ? await tipsOf(proj, true) : { ok: false, tips: {} };
+        if (!t.ok || !t.tips[q.branch]) {
+          log('the waiting run of ' + q.project + ' ' + q.branch + ' is dropped: no tip on origin');
+          if (proj) tellMergeBack(proj, j, stopped('cannot read the tip of ' + q.branch + ' on origin'));
+          return;
+        }
+        j.sha = t.tips[q.branch];
+      }
       await runJob(j);
     });
   };
@@ -548,24 +593,62 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   };
 
   /**
+   * The suite check of a merge-back of `branch` of `project` at the tip `tip` (the sprint `sprint`), synchronous (no
+   * await: a result that runJob() saves meanwhile is seen here, or the job that ends after it carries the mark). Gives:
+   * `{ off: true }` (DASH_BRANCH_SUITE=0, or not a pipeline project); `{ pass: true }` or `{ red: true, failed, reason }`
+   * (mergeBackVerdict() of the saved result); with `peek` (a forced walk) `{ wait: 'none' }`, with no start; else
+   * `{ wait: 'runs' }` (this branch runs this tip, or a job of no sha yet: it gets the mark; or a new start),
+   * `{ wait: 'queued' }` (the waiting request of this branch gets the tip and the mark, or a new waiting request),
+   * `{ wait: 'lock' }` (no watcher lock), `{ wait: 'leftover' }` (a suite of an earlier dashboard runs) or
+   * `{ wait: 'busy' }` (another request waits). "This branch" means the project and the branch both match.
+   * Example: no result of the tip `c…` of sprint/old-demo of acme-web, no job → the run starts, `{ wait: 'runs' }`.
+   */
+  const mergeBackRun = (project, branch, tip, { sprint, peek = false } = {}) => {
+    if (ctx.ENV.DASH_BRANCH_SUITE === '0' || !projOf(project)) return { off: true };
+    const v = mergeBackVerdict(loadState(project).branches[branch], tip);
+    if (!v.run) return v;
+    if (peek) return { wait: 'none' };
+    const mark = { sprint };
+    const same = (x) => !!x && x.project === project && x.branch === branch;
+    if (same(job) && (job.sha === tip || job.sha == null)) { job.mergeBack = mark; return { wait: 'runs' }; }
+    if (same(queued)) { queued.sha = tip; queued.mergeBack = mark; return { wait: 'queued' }; }
+    if (!ctx.holdsLock()) return { wait: 'lock' };
+    if (!job) {
+      for (const p of ctx.allProjects().filter((x) => x.hasPipeline)) {
+        const r = loadState(p.name).running;
+        if (r && (leftoverAlive(p, r) || setupFresh(r))) return { wait: 'leftover' };
+      }
+      start({ project, branch, sha: tip, why: 'merge-back', mergeBack: mark });
+      return { wait: 'runs' };
+    }
+    if (!queued) { queued = { project, branch, sha: tip, mergeBack: mark }; return { wait: 'queued' }; }
+    return { wait: 'busy' };
+  };
+
+  /**
    * Gives the rows of GET /api/suite for the pipeline projects of `projects`: one per branch of the last good tip read
-   * (the branches that origin has), or per saved branch before the first good read.
+   * (the branches that origin has), or per saved branch of branchesOf() before the first good read; then one row of the
+   * running and of the waiting branch when it is not listed (the branch of an ended sprint that a merge-back runs).
+   * `mergeBack` is true on a row whose job or waiting request a merge-back marked.
    */
   const view = (projects) => {
     const rows = [];
     for (const p of (projects || []).filter((x) => x.hasPipeline)) {
       const s = loadState(p.name), c0 = tipCache.get(p.name);
-      // a failed read with no good read before it has no tips: show the saved branches (a red one keeps its mark)
+      // a failed read with no good read before it has no tips: show the saved run branches (a red one keeps its mark)
       const c = c0 && (c0.ok || Object.keys(c0.tips).length) ? c0 : null;
-      const names = c ? c.branches.filter((b) => c.tips[b]) : Object.keys(s.branches);
+      const names = c ? c.branches.filter((b) => c.tips[b]) : (() => { const runs = branchesOf(p); return Object.keys(s.branches).filter((b) => runs.includes(b)); })();
+      const mine = (x, b) => !!x && x.project === p.name && x.branch === b;
+      for (const x of [job, queued]) if (x && x.project === p.name && !names.includes(x.branch)) names.push(x.branch);
       for (const b of names) {
         const e = s.branches[b] || {};
         rows.push({
           project: p.name, branch: b, result: e.result ?? null, tip: e.tip ?? null, startedAt: e.startedAt ?? null,
           endedAt: e.endedAt ?? null, counts: e.counts ?? null, failed: e.failed || [], flaky: e.flaky || [], reason: e.reason ?? null,
-          running: !!(job && job.project === p.name && job.branch === b) || !!(s.running && s.running.branch === b),
-          queued: !!(queued && queued.project === p.name && queued.branch === b),
+          running: mine(job, b) || !!(s.running && s.running.branch === b),
+          queued: mine(queued, b),
           due: dueBranch(e, c ? c.tips[b] : null, now(), waitMs()) === 'due',
+          mergeBack: (mine(job, b) && !!job.mergeBack) || (mine(queued, b) && !!queued.mergeBack),
         });
       }
     }
@@ -575,5 +658,5 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   /** Gives a promise that resolves when no job runs and none waits. */
   const idle = async () => { while (current) await current; };
 
-  return { suiteTick, runNow, view, idle };
+  return { suiteTick, runNow, view, idle, mergeBackRun, holdText: suiteHoldText };
 }

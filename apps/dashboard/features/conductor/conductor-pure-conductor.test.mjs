@@ -54,6 +54,17 @@ test('eventLine: one line per event type', () => {
     [{ type: 'pr-merged', number: 7, title: 'Invoice export', branch: 7 }, '14:00 acme-api PR #7 merged: Invoice export'],
     [{ type: 'sprint-ended', sprint: 'demo', kind: 'long' }, '14:00 acme-api sprint demo ended by the owner (long sprint: run merge-back)'],
     [{ type: 'sprint-ended', sprint: 'demo' }, '14:00 acme-api sprint demo ended by the owner'],
+    // the full suite of an ended sprint branch and a forced merge-back (.plans/20261213-224917-merge-back-suite-hold.md)
+    [{ type: 'sprint-suite', sprint: 'demo', result: 'red', failed: 2 },
+      '14:00 acme-api sprint demo: the full suite is red on the tip of sprint/demo (2 failed files) (run merge-back)'],
+    [{ type: 'sprint-suite', sprint: 'demo', result: 'red', failed: 0 },
+      '14:00 acme-api sprint demo: the full suite is red on the tip of sprint/demo (run merge-back)'],
+    [{ type: 'sprint-suite', sprint: 'demo', result: 'green' },
+      '14:00 acme-api sprint demo: the full suite is green on the tip of sprint/demo (run merge-back)'],
+    [{ type: 'sprint-suite', sprint: 'demo', result: 'stopped', reason: 'the run stopped with exit 2' },
+      '14:00 acme-api sprint demo: the full suite of sprint/demo stopped: the run stopped with exit 2 (tell the owner)'],
+    [{ type: 'merge-back-forced', sprint: 'demo', number: 31, cause: 'the full suite of sprint/demo is red' },
+      '14:00 acme-api sprint demo: merge-back PR #31 forced by the owner past: the full suite of sprint/demo is red'],
     [{ type: 'run-outcome', slug: 'a-b', outcome: 'needs-you', previous: 'running' }, '14:00 acme-api plan a-b: needs-you (was running)'],
     [{ type: 'wait-met', slug: 'a-b' }, '14:00 acme-api plan a-b: Waits for met'],
     [{ type: 'wait-reset', slug: 'alpha', was: ['x'], conditions: ['y'] }, '14:00 acme-api plan alpha: Waits for changed, checked again'],
@@ -149,6 +160,8 @@ test('introText: names the group, the projects and the commands', () => {
     'merge-back acme <name>', 'When a sprint ended event says long sprint, run merge-back',
     'run it again at each PR merged event from sprint/<name>', 'the owner merges it', 'After a try again line',
     'When it says done, tell the owner', 'You never merge',
+    // the sprint suite rule (.plans/20261213-224917-merge-back-suite-hold.md)
+    'At a sprint suite event that says run merge-back, run it again', 'Never pass --force',
     // the sprint card of a contracts line (.plans/20261212-015328-sprint-contracts-jump.md)
     '[--sprint <name>]', 'a line with (sprint <name>) needs --sprint <name>'])
     assert.ok(t.includes(s), s);
@@ -173,7 +186,7 @@ test('introText: names the group, the projects and the commands', () => {
   // the PO question rule adds at most 900 (.plans/20261212-224014-po-blocking-questions.md);
   // the run question and resume rule adds at most 700 (.plans/20261212-230310-po-run-questions-resume.md);
   // the follow-up rule and the in-between lead reply line add at most 550 (.plans/20261214-010017-conductor-quiet-events-and-follow-ups.md);
-  // the merge-order command adds at most 300
+  // the merge-order command adds at most 300; the sprint suite rule adds at most 200 (.plans/20261213-224917-merge-back-suite-hold.md)
   assert.ok(big.length < 16600, String(big.length));
 });
 

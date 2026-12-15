@@ -212,7 +212,8 @@ test('the Test line drawer: a worktree row and the chat that started the run are
 test('the Test line drawer: the Branch suites section on every path, ▶ Run now, a refused run, and the picker filter', async () => {
   const red = branchRow({ branch: 'sprint/lang-demo', result: 'red', failed: [{ file: 'test/a.test.mjs', line: 12 }],
     reason: '1 fail: test/a.test.mjs:12' });
-  const suite = { branches: [branchRow({}), red, branchRow({ project: 'demo-api', branch: 'main', result: null, running: true })] };
+  const suite = { branches: [branchRow({}), red, branchRow({ project: 'demo-api', branch: 'main', result: null, running: true }),
+    branchRow({ branch: 'sprint/old-demo', result: null, running: true, mergeBack: true })] };
   const emptyLine = { cores: 14, budget: 10, used: 0, oldSlots: 0, tickets: [], runs: [] };
   for (const [name, answer] of [['empty line', emptyLine], ['error answer', { error: 'test line error' }], ['no answer', new Error('down')]]) {
     const d = drawer(answer, 'acme-web', { suite });
@@ -224,8 +225,9 @@ test('the Test line drawer: the Branch suites section on every path, ▶ Run now
     assert.match(h, /<td><span class="tl-file" title="test\/a\.test\.mjs:12">a\.test\.mjs:12<\/span> · 1 fail: test\/a\.test\.mjs:12<\/td>/,
       name + ': the failed file in its own cell, its name shown and its full path in the title');
     assert.doesNotMatch(h, /demo-api/, name + ': the picker hides demo-api');
+    assert.match(h, /<code>sprint\/old-demo<\/code>/, name + ': the row of the merge-back run shows');
     assert.deepEqual(d.body.buttons.map((b) => b.dataset), [{ project: 'acme-web', branch: 'main' },
-      { project: 'acme-web', branch: 'sprint/lang-demo' }], name + ': one ▶ Run now per shown row');
+      { project: 'acme-web', branch: 'sprint/lang-demo' }], name + ': one ▶ Run now per shown row, none on the merge-back row');
   }
   // all projects: the running branch of demo-api shows
   const all = drawer(emptyLine, '', { suite });

@@ -25,6 +25,7 @@ after(async () => { await cleanup(server); });
 import { ckSprintParts, sprintItem, sprintPage } from '../../test/dashboard-page-helpers.mjs';
 import { engineChoices, ENGINE_STEPS } from '../../engines.mjs';
 import { icon } from '../../page/js/icons.js';
+import { mergeBackText } from './sprint-share.js';
 
 test('the page: checklistHtml shows the status row, a proposed sprint in Needs you now, the sprint chip, the Sprints box and the history', () => {
   const t = sprintPage();
@@ -550,6 +551,27 @@ test('the page: the sprint card lists its follow-ups with a link, the origin and
   // an ended sprint shows its follow-up in the history fold
   const hist = t.sprintHistoryHtml([sprintItem({ status: 'ended', followUps: [fu[0]] })], now);
   assert.ok(hist.includes('<b>Follow-ups (1)</b>') && hist.includes('example/acme-web#225</a>'), hist);
+});
+
+test('the page: an ended long sprint has Force merge-back…; mergeBackText gives one line per repo (.plans/20261213-224917-merge-back-suite-hold.md)', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const long = t.sprintHistoryHtml([sprintItem({ status: 'ended', kind: 'long' })], now);
+  assert.ok(long.includes('<button class="mini" data-sprint-force="lang-demo" title="Open the next merge-back PR even when the full suite of sprint/lang-demo is red or has not run.">' + icon('warn') + 'Force merge-back…</button>'), long);
+  // the button comes after ✎ Edit, in the head of the row's summary (before its line of numbers)
+  assert.ok(long.indexOf('data-sprint-act="open"') < long.indexOf('data-sprint-force') && long.indexOf('data-sprint-force') < long.indexOf('<span class="ck-hnums">'), long);
+  assert.ok(!t.sprintHistoryHtml([sprintItem({ status: 'ended', kind: 'short' })], now).includes('data-sprint-force'), 'a short sprint');
+  assert.ok(!t.sprintHistoryHtml([sprintItem({ status: 'ended' })], now).includes('data-sprint-force'), 'no kind');
+  assert.ok(t.sprintHistoryHtml([sprintItem({ status: 'ended', kind: 'long', name: 'a"b' })], now).includes('data-sprint-force="a&quot;b"'), 'the name is escaped');
+  assert.equal(mergeBackText({ ok: true, branch: 'sprint/lang-demo', done: false, forced: true, repos: [
+    { project: 'acme-api', base: 'main', result: 'merged', number: 30 },
+    { project: 'acme-web', base: 'main', result: 'opened', number: 31, forced: 'the full suite of sprint/lang-demo is red' },
+  ] }), 'acme-api: merged #30\nacme-web: opened #31 (forced)');
+  assert.equal(mergeBackText({ ok: true, done: false, repos: [{ project: 'acme-web', result: 'held', cause: 'the full suite runs now' }] }),
+    'acme-web: held: the full suite runs now');
+  assert.equal(mergeBackText({ ok: true, done: true, repos: [{ project: 'acme-api', result: 'merged', number: 30 }] }),
+    'acme-api: merged #30\ndone: every repo is merged');
+  assert.equal(mergeBackText({ ok: false, output: 'a merge-back of acme runs: try again' }), 'a merge-back of acme runs: try again');
 });
 
 test('the page: the search shows every live sprint with a match, only the matching rows, open and not saved', () => {
