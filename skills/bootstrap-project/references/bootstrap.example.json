@@ -195,6 +195,7 @@
       "^tsconfig\\.json$",
       "^jest\\.config\\."
     ],
+    "unitTestFiles": ["^src/.*\\.(test|spec)\\.ts$"],
     "shards": { "full": 1, "e2e": 1 },
     "services": [
       {
