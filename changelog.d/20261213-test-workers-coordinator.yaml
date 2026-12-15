@@ -1,0 +1,21 @@
+kind: added
+audience: both
+scope: test-workers
+summary: |
+  A test run that waits in the test line of this computer can now run on another
+  computer of the owner (a test worker, for example a Mac mini) through the plans
+  dashboard. It is off until the owner sets a bind address in workers.json and
+  marks a project with testWorkers. Only a clean commit that is on origin spills.
+internal: |
+  New dashboard feature `test-workers`: a job book, `POST /api/workers/offer|confirm|cancel`,
+  `GET /api/workers/job` and `GET /api/workers` on the main port, and a worker port
+  (default 4897, Bearer token, 50 s long poll) that listens only on the `bind` address of
+  `~/.claude/pipeline-dashboard/workers.json` and writes `<pool>/remote.json`.
+  New core script `check-slot-remote.mjs`; `check-slot.mjs` offers its waiting part with the
+  highest number, takes its ticket out of the line (`withdraw()`), confirms, and prints the
+  remote output as a local part. New env values: `CHECK_SLOT_PART`, `CHECK_SLOT_NO_REMOTE`,
+  and the test hooks `CHECK_SLOT_OFFER_GAP_MS`, `CHECK_SLOT_CONFIRM_MS`, `CHECK_SLOT_LOST_MS`.
+  New app `apps/test-worker/worker.mjs` (a hand-run worker with a home lock, a warm clone per
+  origin and refusals). New registry key `testWorkers: true`.
+customer:
+  en: Test runs that would wait on your laptop can now run on your other computer, such as a Mac mini. You turn this on in a settings file and start the worker command on the other computer.

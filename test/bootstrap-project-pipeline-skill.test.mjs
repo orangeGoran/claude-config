@@ -338,6 +338,7 @@ test('the core scripts and the changelog validator import process and console ex
       ['run-usage.selftest.mjs', ['process']], ['changelog-validate.mjs', ['process', 'console']], ['vscode-session-copy.mjs', ['process', 'console']],
       ['suite-mark.mjs', ['process', 'console']], ['suite-mark.selftest.mjs', ['process']],
       ['check-slot.mjs', ['process', 'console']], ['check-slot.selftest.mjs', ['process']],
+      ['check-slot-remote.mjs', ['process', 'console']],
       ['lane-check.mjs', ['process', 'console']], ['lane-check.selftest.mjs', ['process']]]) {
       const t = readF(c.repo, `.claude/scripts/${f}`);
       for (const n of names) assert.ok(t.includes(`import ${n} from 'node:${n}';`), `${f}: ${n}`);

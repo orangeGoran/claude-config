@@ -201,3 +201,7 @@ node .claude/scripts/check-slot.mjs one apps/dashboard/features/test-line/watche
 node .claude/scripts/check-slot.mjs one apps/dashboard/test/features.test.mjs
 node .claude/scripts/check-slot.mjs full
 ```
+
+## Decisions taken for the owner
+
+- Access or security: the worker runs offer test options unchecked: option B (allow only known test-runner options; the wrapper does not offer, the coordinator answers 400 and the worker refuses `options not allowed`), from the owner's answer in the plan chat. Decided by the owner.

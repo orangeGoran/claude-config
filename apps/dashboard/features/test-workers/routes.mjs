@@ -1,0 +1,215 @@
+// The route module of the test workers: the local endpoints for the check-slot wrapper (offer, confirm, job, cancel,
+// the worker list) on the main port, and the start of the worker port from ~/.claude/pipeline-dashboard/workers.json.
+// Guide: docs/plans-dashboard.md, "Test workers"; the files: skills/bootstrap-project/references/contracts.md, "Test line".
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import os from 'node:os';
+import path from 'node:path';
+import { poolDir } from '../../core/test-line.mjs';
+import { isAlive } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
+import { argsAllowed, normalizeOrigin } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
+import { makeBook } from './book.mjs';
+import { startWorkerPort } from './worker-port.mjs';
+
+/** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
+export const TEST_WORKERS_NEEDS = ['json', 'ENV', 'allProjects', 'gitRaw', 'CENTRAL', 'PORT'];
+
+/** The default port of the worker port. */
+export const WORKER_PORT = 4897;
+/** The log line of a bind address that fails the address rule (fixed text, no address). */
+export const BAD_BIND = 'test workers: bind must be a Tailscale or loopback address of this computer';
+const ORIGIN_KEEP_MS = 5 * 60 * 1000;
+const EXPIRE_MS = 5000;
+
+/** Gives true for an address in the Tailscale ranges 100.64.0.0/10 or fd7a:115c:a1e0::/48. */
+export function tailscaleAddress(a) {
+  const s = String(a || '').toLowerCase();
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (v4) return Number(v4[1]) === 100 && Number(v4[2]) >= 64 && Number(v4[2]) <= 127 && v4.slice(1).every((n) => Number(n) <= 255);
+  return s.startsWith('fd7a:115c:a1e0:');
+}
+
+/**
+ * Gives true when `bind` may carry the worker port: a loopback address (`127.0.0.1`, `::1`), or a Tailscale address
+ * that a local network interface has (`nets()` gives the shape of `os.networkInterfaces()`).
+ * Example: `0.0.0.0`, `::` and `192.168.1.10` give false.
+ */
+export function bindOk(bind, nets = os.networkInterfaces) {
+  if (bind === '127.0.0.1' || bind === '::1') return true;
+  if (!tailscaleAddress(bind)) return false;
+  const want = String(bind).toLowerCase();
+  return Object.values(nets() || {}).flat().some((n) => String(n?.address || '').toLowerCase() === want);
+}
+
+/** Reads a JSON file; gives null for a missing or bad file. */
+const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+
+/** Writes `text` to `file` through a temp file and a rename, so no reader gets a half file. `mode` sets the temp file mode. */
+function writeAtomic(file, text, mode) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = path.join(path.dirname(file), `.tmp-${process.pid}-${path.basename(file)}`);
+  let moved = false;
+  try {
+    writeFileSync(tmp, text, mode === undefined ? undefined : { mode });
+    renameSync(tmp, file);
+    moved = true;
+  } finally {
+    if (!moved) rmSync(tmp, { force: true });
+  }
+}
+
+/** Deletes `remote.json` of the pool when it names this process or a pid that is not alive. */
+function dropRemote(file) {
+  const j = readJson(file);
+  if (j === null) { rmSync(file, { force: true }); return; }
+  const pid = j?.pid;
+  if (pid === process.pid || !Number.isInteger(pid) || pid <= 0 || !isAlive(pid)) rmSync(file, { force: true });
+}
+
+/** Tells if `remote.json` of the pool names another dashboard that is alive (its file must stay as it is). */
+function otherLive(file) {
+  const pid = readJson(file)?.pid;
+  return Number.isInteger(pid) && pid > 0 && pid !== process.pid && isAlive(pid);
+}
+
+const ID_RE = /^[0-9]+-[0-9]+-[0-9]+$/;
+const SHA_RE = /^[0-9a-f]{40}$/;
+const SUITES = new Set(['full', 'e2e', 'one']);
+const whole = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
+
+/**
+ * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need }` with the normalized origin, or null.
+ * The args must pass argsAllowed() (only the known test-runner options and relative paths).
+ */
+export function offerOf(b) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
+  const { id, origin, sha, suite, part, parts, args, need } = b;
+  if (typeof id !== 'string' || !ID_RE.test(id)) return null;
+  if (typeof sha !== 'string' || !SHA_RE.test(sha)) return null;
+  if (!SUITES.has(suite)) return null;
+  if (!whole(part, 1, 16) || !whole(parts, 1, 16) || part > parts) return null;
+  if (!whole(need, 1, 64)) return null;
+  if (!Array.isArray(args) || args.length > 64 || !args.every((a) => typeof a === 'string' && a.length <= 4096)) return null;
+  if (!argsAllowed(args)) return null;
+  const o = typeof origin === 'string' ? normalizeOrigin(origin) : null;
+  if (!o) return null;
+  return { id, origin: o, sha, suite, part, parts, args, need };
+}
+
+/**
+ * Makes the test-workers area of one server from the server context `ctx` (the keys of TEST_WORKERS_NEEDS).
+ * At build it deletes a left `<pool>/remote.json` (pid rule), reads `<CENTRAL>/workers.json`, and with a good `bind`
+ * adds a missing token (mode 0600), starts the worker port (`start`) and writes `remote.json` after `ready`.
+ * Gives `{ routes, book, close, started }` (`started` resolves after the `remote.json` write or the listen error):
+ * - `POST /api/workers/offer` → 200 `{ state: 'reserved', worker }`, 204 (no worker free, or no project with
+ *   `testWorkers` has this origin), 400 (a bad body) or 410 (the id is known and its reservation ended).
+ * - `POST /api/workers/confirm` with `{ id }` → 200 `{ state: 'given' | 'waiting' }` or 410.
+ * - `GET /api/workers/job?id=` → the job answer of the book, or 404.
+ * - `POST /api/workers/cancel` with `{ id }` → 200 `{ ok }`.
+ * - `GET /api/workers` → `{ port, workers }` (`port` is null with no worker port).
+ * `close()` stops the worker port and the expire timer, and deletes `remote.json` (pid rule). Only tests call it.
+ */
+export function testWorkersRoutes(ctx, { book = makeBook(), start = startWorkerPort, nets = os.networkInterfaces, log = console.log } = {}) {
+  const remoteFile = path.join(poolDir(ctx.ENV), 'remote.json');
+  const workersFile = path.join(ctx.CENTRAL, 'workers.json');
+  let port = null;
+  let wp = null;
+  let started = Promise.resolve();
+
+  try { dropRemote(remoteFile); } catch { /* a pool that cannot be read: nothing to delete */ }
+  const conf = readJson(workersFile);
+  const bind = conf && typeof conf === 'object' ? conf.bind : undefined;
+  if (bind !== undefined && bind !== null && bind !== '') {
+    if (typeof bind !== 'string' || !bindOk(bind, nets)) {
+      log(BAD_BIND);
+    } else if (conf.port !== undefined && !whole(conf.port, 1024, 65535)) {
+      log('test workers: port must be a whole number from 1024 to 65535');
+    } else {
+      try {
+        let token = conf.token;
+        if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) {
+          token = randomBytes(32).toString('hex');
+          writeAtomic(workersFile, JSON.stringify({ ...conf, token }, null, 2) + '\n', 0o600);
+        }
+        chmodSync(workersFile, 0o600);
+        port = conf.port ?? WORKER_PORT;
+        wp = start({ bind, port, token, book, log });
+        started = wp.ready.then(() => {
+          // two dashboards that share a pool: the live file of the other one stays
+          if (otherLive(remoteFile)) { log('test workers: remote.json names another live dashboard; not replaced'); return; }
+          try {
+            writeAtomic(remoteFile, JSON.stringify({ url: `http://127.0.0.1:${ctx.PORT}`, pid: process.pid }) + '\n');
+          } catch {
+            log('test workers: remote.json could not be written');
+          }
+        }, () => {
+          log('test workers: no worker port; waiting test parts stay in the local line');
+          port = null;
+        });
+      } catch {
+        log('test workers: workers.json could not be written');
+        port = null;
+      }
+    }
+  }
+
+  const timer = setInterval(() => book.expire(), EXPIRE_MS);
+  timer.unref?.();
+
+  // origin per project root, kept 5 min: root → { origin, at }
+  const origins = new Map();
+  const originOf = async (root) => {
+    const kept = origins.get(root);
+    if (kept && Date.now() - kept.at < ORIGIN_KEEP_MS) return kept.origin;
+    const r = await ctx.gitRaw(root, ['remote', 'get-url', 'origin']);
+    const origin = r?.ok ? normalizeOrigin(String(r.out || '').trim()) : null;
+    origins.set(root, { origin, at: Date.now() });
+    return origin;
+  };
+  const projectHas = async (origin) => {
+    for (const p of ctx.allProjects()) {
+      if (p?.testWorkers !== true || !p.root) continue;
+      if (await originOf(p.root) === origin) return true;
+    }
+    return false;
+  };
+  const idOf = (b) => (b && typeof b === 'object' && typeof b.id === 'string' && ID_RE.test(b.id) ? b.id : null);
+
+  const routes = [
+    { method: 'POST', path: '/api/workers/offer', handler: async ({ res, b }) => {
+      const spec = offerOf(b);
+      if (!spec) return ctx.json(res, 400, { error: 'bad offer' });
+      if (!(await projectHas(spec.origin))) return ctx.json(res, 204, {});
+      const r = book.offer(spec);
+      if (!r) return ctx.json(res, 204, {});
+      if (r.state === 'expired') return ctx.json(res, 410, { state: 'expired' });
+      return ctx.json(res, 200, r);
+    } },
+    { method: 'POST', path: '/api/workers/confirm', handler: async ({ res, b }) => {
+      const id = idOf(b);
+      if (!id) return ctx.json(res, 400, { error: 'bad id' });
+      const r = book.confirm(id);
+      return r ? ctx.json(res, 200, { state: r }) : ctx.json(res, 410, { state: 'dropped' });
+    } },
+    { method: 'GET', path: '/api/workers/job', handler: async ({ res, url }) => {
+      const id = url?.searchParams?.get('id') || '';
+      if (!ID_RE.test(id)) return ctx.json(res, 400, { error: 'bad id' });
+      const j = book.job(id);
+      return j ? ctx.json(res, 200, j) : ctx.json(res, 404, { error: 'unknown job' });
+    } },
+    { method: 'POST', path: '/api/workers/cancel', handler: async ({ res, b }) => {
+      const id = idOf(b);
+      if (!id) return ctx.json(res, 400, { error: 'bad id' });
+      return ctx.json(res, 200, { ok: book.cancel(id) });
+    } },
+    { method: 'GET', path: '/api/workers', handler: async ({ res }) => ctx.json(res, 200, { port, workers: book.workers() }) },
+  ];
+
+  const close = async () => {
+    clearInterval(timer);
+    await started;
+    if (wp) await wp.close();
+    try { dropRemote(remoteFile); } catch { /* nothing to delete */ }
+  };
+  return { routes, book, close, started };
+}
