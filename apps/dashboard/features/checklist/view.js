@@ -11,15 +11,16 @@ const ckLeadState = (l) => (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 
 /** Gives the slot of the lead chat `l` (plan 3f D6); an answer of an older server has none: slot 1 (LEAD_SLUG). */
 const ckLeadSlot = (l) => l.lead || ctx.LEAD_SLUG;
 /**
- * Gives the HTML of the chat tabs above the chat beside the checklist: one tab for the conductor `K` (GET /api/ledger
+ * Gives the HTML of the chat tabs above the chat of the conductor dock: one tab for the conductor `K` (GET /api/ledger
  * `conductor`) and one per lead chat slot (plan 3f D6: `data-lead` the project, `data-slot` the slot, the label the
  * project and the slot), each with a dot for its state (red: asks you, blue: working, green: idle, grey: closed); a working
  * or asking tab also shows its state word, and a working dot pulses. The
  * tab of `ckChat` (`{ project, slug }`; null: the conductor) is the current one. Gives '' with no conductor field.
- * An idle or closed lead tab gets a ✕ (`data-hidelead`, `project/slot`) that hides it; a key of `hidden` hides its tab
- * while the lead is idle or closed and its tab is not the current one.
+ * An idle or closed lead has no tab: only a lead that works or asks you shows, and the open lead tab. The open tab of an
+ * idle or closed lead gets a ✕ (`data-closelead`) that shows the conductor again, and so removes the tab.
+ * Example: leads acme-api/lead (idle) and acme-web/lead (working), with the conductor open, give the tabs Conductor and acme-web lead.
  */
-function ckChatTabsHtml(K, ckChat, hidden = new Set()) {
+function ckChatTabsHtml(K, ckChat) {
   if (!K) return '';
   const dot = (st) => '<i class="ckdot ' + (st === 'asks you' ? 'asks' : st === 'working' ? 'busy' : st === 'idle' ? 'idle' : 'off') + '" aria-hidden="true"></i>';
   const tab = (lead, slot, label, st) => {
@@ -30,19 +31,13 @@ function ckChatTabsHtml(K, ckChat, hidden = new Set()) {
   };
   const cst = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
   return tab('', '', 'Conductor', cst) + (K.leads || []).map((l) => {
-    const slot = ckLeadSlot(l), st = ckLeadState(l), key = l.project + '/' + slot, quiet = st === 'idle' || st === 'closed';
+    const slot = ckLeadSlot(l), st = ckLeadState(l), quiet = st === 'idle' || st === 'closed';
     const cur = !!ckChat && ckChat.project === l.project && ckChat.slug === slot;
-    if (quiet && !cur && hidden.has(key)) return '';
-    const name = l.project + ' ' + slot;
+    if (quiet && !cur) return '';
     return tab(l.project, slot, ctx.projPill(l.project) + ' ' + ctx.esc(slot), st) +
-      (quiet ? '<button type="button" class="cktab-x" data-hidelead="' + ctx.escA(key) + '" aria-label="Hide the tab of ' + ctx.escA(name) +
-        '" title="Hide this tab. It shows again when the lead works or asks you.">' + icon('x', 'solo') + '</button>' : '');
+      (quiet ? '<button type="button" class="cktab-x" data-closelead="1" aria-label="Close the tab of ' + ctx.escA(l.project + ' ' + slot) +
+        '" title="Close this tab. It shows again when the lead works or asks you.">' + icon('x', 'solo') + '</button>' : '');
   }).join('');
-}
-/** Gives the keys of `hidden` (`project/slot`) without the leads of `K` that work or ask you: their tab shows again for good. */
-function ckHiddenLeads(K, hidden) {
-  const loud = new Set(((K && K.leads) || []).filter((l) => l.live && (l.busy || l.asks)).map((l) => l.project + '/' + ckLeadSlot(l)));
-  return new Set([...hidden].filter((k) => !loud.has(k)));
 }
 /**
  * Gives the lines of the conductor's owner message `text` for the checklist. A message in one long paragraph (no line
@@ -265,35 +260,27 @@ function ckShowSprint(body, name) {
 }
 /**
  * Gives the HTML of the conductor bar above the conductor chat for the conductor `K` of GET /api/ledger
- * (docs/plans-dashboard.md, "The conductor"): its state, the events that wait, its context, its on/off switch, the
- * "paused" line, and a fold (ckFolds key `cond`) with the plans it started (each with its decisions) and the Settings
- * (the validation rounds, the range from the server, K.rounds; the board with Set board / Change; the extra trusted PO logins
- * K.trusted with Add / Change). Gives '' with no conductor. All text is escaped.
+ * (docs/plans-dashboard.md, "The conductor"): its state (the events that wait in its tooltip), its on/off switch, the
+ * "paused" chip, and a ⚙ button that opens the Settings popover #ckCondSet (Auto mode for lead chats; the validation rounds, the range from the server,
+ * K.rounds; the fresh-session limit; the board with Set board / Change; the extra trusted PO logins K.trusted with
+ * Add / Change). The settings are set once, so they take no room in the bar. Gives '' with no conductor. All text is escaped.
  */
 function ckCondBarHtml(K) {
   if (!K) return '';
-  const used = K.context && Number.isFinite(K.context.used) ? K.context.used : null;
-  const contextHtml = used == null ? '' : K.freshAtTokens > 0
-    ? ' · <span title="' + ctx.escA(used + '/' + K.freshAtTokens + ' tokens: the conductor starts a fresh chat at the limit') + '">context ' + Math.round((used / K.freshAtTokens) * 100) + '%</span>'
-    : ' · context ' + ctx.esc(String(used));
   const st = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
-  const go = K.go || [];
-  return '<div class="ck-cond-top"><span class="ck-cond-name"><i class="ckdot ' + (st === 'asks you' ? 'asks' : st === 'working' ? 'busy' : st === 'idle' ? 'idle' : 'off') +
-    '" aria-hidden="true"></i><b>Conductor</b></span><span class="' + (K.asks ? 'chip bad' : 'ck-cond-st') + '">' + ctx.esc(st) + '</span>' +
+  // the tab above names the conductor and shows its dot; the context is in the chat footer: the bar keeps only the state,
+  // the switch and ⚙, and sits in the chat tab row (paintCkChats()). The events that wait are in the state's tooltip; the plans
+  // it started show their wait in the plan list
+  return '<div class="ck-cond-top"><span class="' + (K.asks ? 'chip bad' : 'ck-cond-st') + '" title="' +
+    ctx.escA(String(K.queued || 0) + ' events wait') + '">' + ctx.esc(st) + '</span>' +
     '<label class="ck-switch" title="On: the conductor gets the events of this group and starts by itself">' +
     '<input type="checkbox" id="ckCond"' + (K.on ? ' checked' : '') + ' aria-label="Conductor on: it gets the events of this group and starts by itself">' +
     '<i aria-hidden="true"></i>' + (K.on ? 'on' : 'off') + '</label>' +
-    '<span class="ck-cond-n">' + ctx.esc(String(K.queued || 0)) + ' events wait' + contextHtml + '</span></div>' +
-    (K.paused ? '<div class="bad">paused — send the conductor a message to go on</div>' : '') +
-    '<details class="ck-cond-more" data-ckfold="cond"' + ckOpenAttr('cond', false) + '><summary>' + (go.length ? 'Started by the conductor (' + go.length + ') · ' : '') + 'Settings</summary>' +
-    (go.length ? '<div class="ck-list ck-go">' + go.map((g) => {
-      const ds = g.decisions || [];
-      return '<div class="ck-gorow"><div class="ck-yrow">' + ctx.projPill(g.project) + '<span class="ck-yt" title="' + ctx.escA(g.slug) + '">' + ctx.esc(g.slug) + '</span>' +
-        (g.held ? '<span class="chip warn">held: ' + ctx.esc(g.held) + '</span>' : '<span class="dim">starts at the next check</span>') + '</div>' +
-        // a decision is a Markdown bullet of the plan: inline() escapes it and shows its code and bold
-        (ds.length ? '<details><summary>' + ds.length + ' decision' + (ds.length > 1 ? 's' : '') + ' taken for you</summary><ul>' + ds.map((x) => '<li>' + ctx.inline(x) + '</li>').join('') + '</ul></details>'
-          : '<div class="ck-go-none">no decisions taken for you</div>') + '</div>';
-    }).join('') + '</div>' : '') +
+    '<button type="button" class="mini ck-cond-gear" popovertarget="ckCondSet" aria-haspopup="true" title="Conductor settings" aria-label="Conductor settings">' +
+    icon('settings', 'solo') + '</button>' +
+    // the bar sits in the chat tab row: "paused" is a chip there, its tooltip says what to do
+    (K.paused ? '<span class="chip bad" title="Send the conductor a message to go on">paused</span>' : '') + '</div>' +
+    '<div class="hdmenu ck-cond-set" id="ckCondSet" popover aria-label="Conductor settings"><b>Conductor settings</b>' +
     '<label class="ck-rounds" title="On: the lead chats run in the permission mode Auto, so most commands run without a card">' +
     '<input type="checkbox" id="ckLeadAuto"' + (K.leadAuto ? ' checked' : '') + '> Auto mode for lead chats</label>' +
         '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
@@ -310,7 +297,7 @@ function ckCondBarHtml(K) {
     // as po-answer events also when GitHub does not show them as members of the repo
     '<div class="ck-rounds" title="Answers of these GitHub logins count as PO answers, also when GitHub does not show them as members of the repo">' +
     ((K.trusted || []).length ? 'PO logins: ' + ctx.esc(K.trusted.join(', ')) : '<span class="dim">No extra PO logins</span>') +
-    ' <button class="mini" id="ckTrusted" data-trusted="' + ctx.escA((K.trusted || []).join(', ')) + '">' + ((K.trusted || []).length ? 'Change' : 'Add') + '</button></div></details>';
+    ' <button class="mini" id="ckTrusted" data-trusted="' + ctx.escA((K.trusted || []).join(', ')) + '">' + ((K.trusted || []).length ? 'Change' : 'Add') + '</button></div></div>';
 }
 
-export { ckFolds, ckOpenAttr, ckLeadState, ckLeadSlot, ckChatTabsHtml, ckHiddenLeads, CK_ASK_SHORT, ckAskLines, ckAskHtml, checklistHtml, sprintPillsHtml, ckShowSprint, ckCondBarHtml };
+export { ckFolds, ckOpenAttr, ckLeadState, ckLeadSlot, ckChatTabsHtml, CK_ASK_SHORT, ckAskLines, ckAskHtml, checklistHtml, sprintPillsHtml, ckShowSprint, ckCondBarHtml };

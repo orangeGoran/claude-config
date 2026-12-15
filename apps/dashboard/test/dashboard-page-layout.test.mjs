@@ -419,7 +419,7 @@ test('the page: an outdated project with no GitHub origin keeps the copy-prompt 
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /sp\.bootstrap === 'outdated' && sp\.issuesUrl \? bootstrapUpgradeChip\(pr, sp\)/);
 });
 
-test('the page: renderChecklist paints only the newest answer and never a removed group, in the right area or the drawer', async () => {
+test('the page: renderChecklist paints only the newest answer and never a removed group, in the conductor dock or the drawer', async () => {
   const src = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const body = `
@@ -470,8 +470,11 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: (n) => res({ ok: true, status: 200,
       text: async () => JSON.stringify({ group: decodeURIComponent(url.split('group=')[1]), n }) }),
       fail: () => res({ ok: false, status: 502, text: async () => JSON.stringify({ error: 'boom' }) }) }));
-    // the checklist tab key test of page/js/shell/ck-tab.js (a ck:<group> tab key is no plan key)
-    const isCkKey = (key) => typeof key === 'string' && key.startsWith('ck:');
+    // the conductor dock of features/checklist/dock.js: its sprint fold body is els.detail here; it shows while a group
+    // exists on a wide screen, and paintDock() gives the picked group
+    const dock = { body: els.detail, pn: { ch: null } };
+    const dockOn = () => !narrow && ckGroups(state).length > 0;
+    const paintDock = () => { const g = ckGroups(state); return g.length ? ckPick(g) : null; };
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
     return { renderChecklist, calls, els, synced, ckSearch, clickables, sprints, opened, peeks, document,
@@ -517,19 +520,20 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   assert.equal(shown(), 'G:b/2', 'the answer for the removed group b does not paint');
   t.calls[t.calls.length - 1].answer(4); await Promise.all([p4, p5]);
   assert.equal(shown(), 'G:a/4');
-  // the right area shows the conductor chat of the picked group beside the checklist
+  // the dock shows the conductor chat of the picked group under the checklist
   assert.deepEqual(t.synced.at(-1), { key: 'group:a/conductor', group: 'a', slug: 'conductor' });
-  // a screen of 600 px or less, and the Insights page: no conductor chat (null closes the panel)
-  for (const o of [{ narrow: true }, { page: 'insights' }]) {
-    t.set(o);
-    const pn = t.renderChecklist(true);
-    t.calls[t.calls.length - 1].answer(4); await pn;
-    assert.equal(t.synced.at(-1), null, JSON.stringify(o));
-    t.set({ narrow: false, page: 'dashboard' });
-  }
-  const pw = t.renderChecklist(true);
-  t.calls[t.calls.length - 1].answer(4); await pw;
-  assert.deepEqual(t.synced.at(-1), { key: 'group:a/conductor', group: 'a', slug: 'conductor' }, 'a wide screen shows it again');
+  // the Insights page keeps the dock and its chat
+  t.set({ page: 'insights' });
+  const pi = t.renderChecklist(true);
+  t.calls[t.calls.length - 1].answer(4); await pi;
+  assert.deepEqual(t.synced.at(-1), { key: 'group:a/conductor', group: 'a', slug: 'conductor' }, 'Insights keeps the conductor chat');
+  t.set({ page: 'dashboard' });
+  // a screen of 600 px or less hides the dock: no request and no paint
+  t.set({ narrow: true });
+  const asks = t.calls.length;
+  await t.renderChecklist(true);
+  assert.equal(t.calls.length, asks, 'no request while the dock is hidden');
+  t.set({ narrow: false });
 
   // a refresh tick never paints over a text selection; a call by the owner does
   t.set({ sel: true });
@@ -542,14 +546,11 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   t.set({ sel: false });
 
 
-  // a plan opened while the answer is on its way: the answer does not paint over the plan
+  // a plan opened on the left: the dock still paints (it is not in the panes)
   const p6 = t.renderChecklist(true);
   t.set({ selected: 'p0/x' });
-  t.calls[t.calls.length - 1].answer(7); await p6;
+  t.calls[t.calls.length - 1].answer(6); await p6;
   assert.equal(shown(), 'G:a/6');
-  const before = t.calls.length;
-  await t.renderChecklist(true);
-  assert.equal(t.calls.length, before, 'no request while a plan is open');
   t.set({ selected: null });
 
   // a narrow screen: the drawer shows the checklist and gets the paint, the right area stays as it is

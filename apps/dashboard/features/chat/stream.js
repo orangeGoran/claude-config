@@ -209,7 +209,7 @@ function chatIssues(p) {
 }
 // the timeline dot of a step: gray for text, green for a finished tool, red for a failed one, pulsing for a running one
 const tdot = (cls = '') => '<span class="tdot' + (cls ? ' ' + cls : '') + '" aria-hidden="true"></span>';
-// a long message of the owner folds to two lines, with an open chevron at its right end
+// a long message of the owner shows whole, with a close chevron at its right end; a click folds it to two lines (c.shut has 'y' + i)
 const YOU_FOLD = (t) => String(t || '').length > 160 || String(t || '').split('\n').length > 2;
 // the tools whose step shows a preview at once (the command and its output, the new file, the change); the others are one closed line
 const PREVIEW_TOOLS = /^(Bash|Write|Edit)$/;
@@ -266,7 +266,7 @@ function chatItemHtml(it, c) {
 function chatItemBody(it, c) {
   const open = c.open.has(it.i) ? ' open' : '';
   // an event message from the dashboard never folds: the owner reads it whole
-  const fold = it.k === 'you' && YOU_FOLD(it.text) && !isEventMsg(c.p, it.text) ? (c.open.has('y' + it.i) ? ' cfold open' : ' cfold') : '';
+  const fold = it.k === 'you' && YOU_FOLD(it.text) && !isEventMsg(c.p, it.text) ? (c.shut && c.shut.has('y' + it.i) ? ' cfold' : ' cfold open') : '';
   const foldBtn = fold ? '<button class="cfoldbtn" data-fold="' + it.i + '" aria-label="' + (fold.includes('open') ? 'Show less' : 'Show more') + '" title="' + (fold.includes('open') ? 'Show less' : 'Show more') + '"></button>' : '';
   if (it.k === 'you') return '<div class="cyou" data-i="' + it.i + '">' + (it.at ? '<div class="ctime">' + esc(chatTime(it.at)) + '</div>' : '') +
     (isEventMsg(c.p, it.text) ? '<div class="amsg you event' + fold + '" title="Sent by the dashboard, not by you"><span class="evtag">event</span>' : '<div class="amsg you' + fold + '">') + (it.sel || []).map((s, n) => selChip(s, (it.selText || [])[n])).join('') +
@@ -274,7 +274,8 @@ function chatItemBody(it, c) {
       : it.img ? '<div class="cimgs">' + Array.from({ length: it.imgs }, (_, n) => '<span class="cimg"><img loading="lazy" src="/api/chat/image?' +
         chatQs(c.p) + '&uuid=' + it.img + '&n=' + n + '" alt="Pasted image ' + (n + 1) + '"></span>').join('') + '</div>'
       : it.imgs ? '<span class="cchip">' + icon('image') + (it.imgs === 1 ? 'image' : it.imgs + ' images') + '</span>' : '') +
-    (it.text ? (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) : '') + foldBtn + '</div></div>';
+    // the text has its own box: a fold clamps only the text, so a pasted image above it never hides it
+    (it.text ? '<div class="cytext">' + (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) + '</div>' : '') + foldBtn + '</div></div>';
   // the [you] steps get checkboxes; a tick sends "N done" (panel.js). An earlier session is read-only, so its boxes are off
   if (it.k === 'agent') return '<div class="amsg agent mdc tl" data-i="' + it.i + '">' + tdot() +
     ownerStepsHtml(md(it.text), it.text, loadOwnerSteps(ownerStepsKey(c.key, c.view || c.session, it.i)), !!c.view) +

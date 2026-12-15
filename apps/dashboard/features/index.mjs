@@ -20,6 +20,7 @@ import { sprintsRoutes, SPRINTS_NEEDS } from './sprints/routes.mjs';
 import { scoutRoutes, SCOUT_NEEDS } from './scout/routes.mjs';
 import { testLineRoutes, TEST_LINE_NEEDS } from './test-line/routes.mjs';
 import { afterMergeRoutes, AFTER_MERGE_NEEDS } from './after-merge/routes.mjs';
+import { testWorkersRoutes, TEST_WORKERS_NEEDS } from './test-workers/routes.mjs';
 
 import { routes as chatRoutes, NEEDS as CHAT_NEEDS } from './chat/index.mjs';
 import { routes as conductorRoutes, NEEDS as CONDUCTOR_NEEDS } from './conductor/index.mjs';
@@ -27,7 +28,7 @@ import { routes as watcherRoutes, NEEDS as WATCHER_NEEDS } from './watcher/index
 
 export const FEATURES = [
   { name: 'after-merge', routes: afterMergeRoutes, needs: AFTER_MERGE_NEEDS, css: ['after-merge.css'], page: ['card.js'] },
-  { name: 'checklist', routes: ledgerRoutes, needs: LEDGER_NEEDS, css: ['sidebar.css', 'cards.css', 'peek.css'], page: ['panel.js', 'view.js', 'peek.js'], oldPage: { 'panel.js': 'checklist/panel.js', 'view.js': 'checklist/view.js' } },
+  { name: 'checklist', routes: ledgerRoutes, needs: LEDGER_NEEDS, css: ['sidebar.css', 'cards.css', 'peek.css', 'dock.css'], page: ['panel.js', 'view.js', 'peek.js', 'dock.js'], oldPage: { 'panel.js': 'checklist/panel.js', 'view.js': 'checklist/view.js' } },
   { name: 'contracts-jump', routes: contractsJumpRoutes, needs: CONTRACTS_JUMP_NEEDS, css: ['jump-card.css'], page: ['jump-card.js'], oldPage: { 'jump-card.js': 'checklist/jump-card.js' } },
   { name: 'fast-lane', routes: fastLaneRoutes, needs: FAST_LANE_NEEDS, page: ['page.js'], oldPage: { 'page.js': 'fast-lane.js' } },
   { name: 'fleet', routes: fleetRoutes, needs: FLEET_NEEDS, css: ['fleet.css'], page: ['drawer.js'], oldPage: { 'drawer.js': 'drawers/fleet.js' } },
@@ -41,6 +42,7 @@ export const FEATURES = [
   { name: 'sprints', routes: sprintsRoutes, needs: SPRINTS_NEEDS, css: ['sprints.css'], page: ['sprints.js', 'sprint-share.js'], oldPage: { 'sprints.js': 'checklist/sprints.js', 'sprint-share.js': 'checklist/sprint-share.js' } },
   { name: 'tabs', css: ['tabs.css'], page: ['session-tabs.js'], oldPage: { 'session-tabs.js': 'shell/session-tabs.js' } },
   { name: 'test-line', routes: testLineRoutes, needs: TEST_LINE_NEEDS, css: ['test-line.css'], page: ['drawer.js'] },
+  { name: 'test-workers', routes: testWorkersRoutes, needs: TEST_WORKERS_NEEDS },
   { name: 'chat', routes: chatRoutes, needs: CHAT_NEEDS, css: ['panel.css', 'new-session.css', 'chats-side.css'], page: ['chats-side.js', 'commit-offer.js', 'composer.js', 'earlier.js', 'log.js', 'new-session.js', 'owner-steps.js', 'panel.js', 'spinner-verbs.js', 'stream.js'], oldPage: { 'composer.js': 'chat/composer.js', 'log.js': 'chat/log.js', 'new-session.js': 'chat/new-session.js', 'panel.js': 'chat/panel.js', 'stream.js': 'chat/stream.js' } },
   { name: 'conductor', routes: conductorRoutes, needs: CONDUCTOR_NEEDS },
   { name: 'watcher', routes: watcherRoutes, needs: WATCHER_NEEDS },

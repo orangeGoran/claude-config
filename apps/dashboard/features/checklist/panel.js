@@ -1,39 +1,35 @@
 import { openPeek, peekSyncSteps, bindCkSearch, ckSearch } from './peek.js';
-import { ckHiddenLeads } from './view.js';
+import { dock, dockOn, initDock, paintDock, setDockSprints } from './dock.js';
 import { setIconText } from '../../page/js/icons.js';
-import { isCkKey, ckTabKey } from '../../page/js/shell/ck-tab.js';
 
 let ctx;
 export function initChecklistPanel(operations) { ctx = operations;
   ctx.byId('grpdlg').addEventListener('click', (e) => { if (e.target.id === 'grpdlg') e.currentTarget.close(); });
+  // the conductor dock at the right edge (dock.js): a tab picks its group
+  initDock({ get state() { return ctx.state; }, ckGroups: ctx.ckGroups, ckPick: ctx.ckPick, esc: ctx.esc, escA: ctx.escA, watchChat: ctx.watchChat,
+    pickGroup: (g) => { ctx.ckChat = null; pickGroup(g); dock.body._ck = null; renderChecklist(true); } });
  }
+/** Makes `g` the group of the checklist and saves it in this browser. */
+function pickGroup(g) { ctx.checkGroup = g; try { localStorage.setItem('dash-check-group', g); } catch {} }
 
 // a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
 const CK_DRAWER = 'checklist';
 const ckDrawer = () => ctx.byId('logpane').classList.contains('open') && ctx.byId('logtitle').textContent === CK_DRAWER;
 /**
- * Shows the checklist of `group` (or of the group picked last) in the big right area: it closes the open plan,
- * the drawer and the board. With no group, the area shows how to make one. On a narrow screen it opens in the drawer.
- * Each open starts with no query (also a pick of the same group again, for example after a project pick).
+ * Shows the checklist of `group` (or of the group of the pick, or the group picked last): on a wide screen the conductor
+ * dock (dock.js) picks that group and opens its sprint fold; the panes on the left keep their plans. On a screen of 600 px
+ * or less the dock is hidden, and the checklist opens in the drawer (full width). Each show starts with no query.
  */
 function showChecklist(group) {
-  ctx.scopeKey = null;   // the narrow branch returns before renderEmptyDetail
-  // the owner opens the checklist: an old query (typed before a project pick, for example) does not hide tickets
   clearTimeout(ckSearch.timer); ckSearch.q = '';
-  // the group shown: `group`, else the group of the pick, else the group picked last (only groups that exist)
   const groups = ctx.ckGroups(ctx.state);
   const own = ctx.projScope.startsWith('group:') ? ctx.projScope.slice(6) : ctx.projScope ? (ctx.state.find((s) => s.name === ctx.projScope) || {}).group : null;
   const g = groups.includes(group) ? group : groups.includes(own) ? own : ctx.ckPick(groups);
-  if (g) { ctx.checkGroup = g; try { localStorage.setItem('dash-check-group', g); } catch {} }
-  // a wide screen opens the checklist of g as a tab of the focused pane (shell/ck-tab.js), as a plan opens; a phone keeps
-  // the drawer, and with no group the big right area says how to make one
-  const narrow = !!(window.matchMedia && matchMedia('(max-width: 600px)').matches);
-  ctx.closeLog(); ctx.selected = g && !narrow ? ckTabKey(g) : null; ctx.boardOn = false;
-  ctx.applyView();
-  // a single-project pick or another group's pick becomes this group, so the picker, the sidebar and the checklist agree
-  if (g && ctx.projScope && ctx.projScope !== 'group:' + g) ctx.scopeSet('group:' + g);
-  else ctx.renderList();
+  if (g) pickGroup(g);
   if (window.matchMedia && matchMedia('(max-width: 600px)').matches && groups.length) {
+    ctx.closeLog(); ctx.selected = null; ctx.boardOn = false;
+    ctx.applyView();
+    ctx.renderList();
     setIconText(ctx.byId('logtitle'), 'checklist', CK_DRAWER);
     ctx.byId('logpane').classList.add('open');
     ctx.byId('logbody').innerHTML = '<div class="ckmain"><span class="dim">loading…</span></div>';
@@ -46,14 +42,14 @@ function showChecklist(group) {
     ctx.syncUrl();
     return;
   }
-  ctx.setPage('dashboard');   // the big right area is a part of the Dashboard: from Insights it switches back
-  ctx.paintMergedCard(null);   // the merged card of the plan that was open goes with it, as in the drawer above
-  ctx.byId('detail')._ck = null;
-  if (ctx.selected) return ctx.renderDetail(true);   // the tab: renderDetail adds it and draws it (drawChecklistTab)
-  ctx.renderEmptyDetail(true);
+  // the owner asks for the checklist: a hidden one shows again
+  setDockSprints(false);
+  if (dock.body) dock.body._ck = null;
+  ctx.renderList();   // the group bar of the dock's group is marked
+  renderChecklist(true);
 }
 /**
- * Paints the checklist when the big right area shows it (no plan open, no board), or the drawer on a narrow screen.
+ * Paints the checklist in the conductor dock (dock.js), or in the drawer on a narrow screen.
  * `byUser` is true for a call the owner caused (a group bar click, an edit): it always paints a new answer.
  * A refresh tick paints only a changed answer, never over a text selection or a focused engine select of a sprint card.
  * A paint keeps the focus on the same engine select of a sprint card (the blur of one select calls it with `byUser`,
@@ -65,12 +61,15 @@ async function renderChecklist(byUser) {
   // while an input method builds a word in the search box, a tick paints nothing (compositionend paints)
   if (!byUser && ckSearch.composing) return;
   const drawer = ckDrawer();
-  const body = drawer ? ctx.byId('logbody') : ctx.byId('detail');
-  const showing = () => (drawer ? ckDrawer()
-    : (!ctx.selected || isCkKey(ctx.selected)) && !ctx.boardOn && !!body.firstElementChild && body.firstElementChild.classList.contains('ckmain'));
-  if (!showing()) return;
+  // the dock follows the groups of each state, also while the drawer shows the checklist
+  const dockPick = paintDock();
+  // the last group is gone: the dock hides, and its chat stream closes
+  if (!dockPick && dock.pn?.ch) ctx.syncChat(null, dock.pn);
+  const body = drawer ? ctx.byId('logbody') : dock.body;
+  const showing = () => (drawer ? ckDrawer() : dockOn());
+  if (!body || !showing()) return;
   const groups = ctx.ckGroups(ctx.state);
-  const pick = ctx.ckPick(groups);
+  const pick = dockPick || ctx.ckPick(groups);
   if (!pick) return;   // renderEmptyDetail shows how to make a group
   // a query belongs to the group it was typed in: another group opens with no query, in the tab the owner picked
   if (ckSearch.group !== pick) { if (ckSearch.group != null) { clearTimeout(ckSearch.timer); ckSearch.q = ''; } ckSearch.group = pick; }
@@ -120,12 +119,10 @@ async function renderChecklist(byUser) {
   if (ctx.ckChat && (ctx.ckChatGroup !== pick || !((d.conductor && d.conductor.leads) || [])
     .some((l) => l.project === ctx.ckChat.project && (l.lead || ctx.LEAD_SLUG) === ctx.ckChat.slug))) ctx.ckChat = null;
   const key = want + '|' + (ctx.ckChat ? ctx.ckChat.project + '/' + ctx.ckChat.slug : '') + '|' + ckSearch.q + '|' + text;
-  // the conductor chat (or a lead chat the owner opened) shows beside the checklist in the big right area, as a plan's
-  // chat beside the plan (D8); on a screen of 600 px or less there is no room for it: the conductor box says so;
-  // Insights hides the right area
-  if (!drawer) ctx.syncChat(ctx.routerState.pageNow === 'insights' || (window.matchMedia && matchMedia('(max-width: 600px)').matches) ? null
-    : ctx.ckChat ? { key: 'lead:' + ctx.ckChat.project + '/' + ctx.ckChat.slug, lead: ctx.ckChat.project, slug: ctx.ckChat.slug }
-      : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
+  // the conductor chat (or a lead chat the owner opened) shows in the dock under the sprint fold, on every page;
+  // the drawer of a phone has no room for it
+  if (!drawer) ctx.syncChat(ctx.ckChat ? { key: 'lead:' + ctx.ckChat.project + '/' + ctx.ckChat.slug, lead: ctx.ckChat.project, slug: ctx.ckChat.slug }
+    : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' }, dock.pn);
   if (!drawer) paintCkChats(d.conductor && { ...d.conductor, trusted: (d.questions && d.questions.trusted) || [] }, pick, body);
   if (key === body._ck || (!byUser && ctx.selectionIn(body))) return;
   // an answer that arrives while an input method builds a word is not painted: compositionend paints the newest one
@@ -161,12 +158,12 @@ async function renderChecklist(byUser) {
     body._ck = null;
     renderChecklist(true);
   }));
-  // "Reply in chat" of the conductor's message: the conductor chat shows beside the checklist, with the cursor in its box
+  // "Reply in chat" of the conductor's message: the conductor chat shows in the dock, with the cursor in its box
   body.querySelectorAll('[data-ck-reply]').forEach((btn) => btn.addEventListener('click', async () => {
     ctx.ckChat = null;
     body._ck = null;
     await renderChecklist(true);
-    ctx.ch?.$('cin')?.focus();
+    dock.pn?.ch?.$('cin')?.focus();
   }));
   // a fold keeps its state over the refresh; a view tab (or "Open sprint") shows its view of the checklist
   body.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ctx.ckFolds.set(el.dataset.ckfold, el.open)));
@@ -200,48 +197,48 @@ async function renderChecklist(byUser) {
   ctx.bindSprintBox(body, pick);
   bindCkSearch(body, () => { body._ck = null; renderChecklist(true); });
 }
-const CK_HIDDEN_KEY = 'dash-ck-hidden-leads';
-// the lead tabs (`project/slot`) that the owner hid with ✕ in this browser; they show again when the lead works or asks
-let ckHidden = loadCkHidden();
-/** Gives the hidden lead tabs saved in this browser. */
-function loadCkHidden() {
-  try { const a = JSON.parse(localStorage.getItem(CK_HIDDEN_KEY) || '[]'); return new Set(Array.isArray(a) ? a.filter((x) => typeof x === 'string') : []); } catch { return new Set(); }
-}
-/** Saves the hidden lead tabs in this browser. */
-function saveCkHidden() { try { localStorage.setItem(CK_HIDDEN_KEY, JSON.stringify([...ckHidden])); } catch {} }
 /**
- * Paints the chat tabs (ckChatTabsHtml()) of the conductor `K` of group `pick` above the chat beside the checklist, in
+ * Paints the chat tabs (ckChatTabsHtml()) of the conductor `K` of group `pick` above the chat of the dock (dock.js), in
  * `ckchats` (data-c) of a conductor or lead chat. A tab click shows that chat and paints the checklist `body` again. It paints
- * only a changed tab row.
+ * only a changed tab row. The conductor bar (`ckcond`, only in the conductor chat) moves into that row, before Hide sprints,
+ * so the tabs, the state, the switch and ⚙ take one line. While the settings popover is open, nothing paints or moves.
  */
 function paintCkChats(K, pick, body) {
-  const el = ctx.ch?.$('ckchats');
-  // a hidden lead that works or asks you shows again, also after it is idle again
-  const left = ckHiddenLeads(K, ckHidden);
-  if (left.size !== ckHidden.size) { ckHidden = left; saveCkHidden(); }
-  const h = el ? ctx.ckChatTabsHtml(K, ctx.ckChat, ckHidden) : '';
-  if (el && el._h !== h) {
+  const el = dock.pn?.ch?.$('ckchats');
+  const bar = dock.pn?.ch?.$('ckcond');
+  // an open settings popover keeps the row and the bar: a move or a new paint closes it; its close paints again (bindCkCond)
+  const setOpen = !!bar?.querySelector('#ckCondSet:popover-open');
+  const tabs = el ? ctx.ckChatTabsHtml(K, ctx.ckChat) : '';
+  // at the end of the row: hide or show the checklist above the chat (dock.js), so the chat fills the dock
+  const h = tabs ? tabs + '<button type="button" class="mini ck-sprtog" data-ck-sprints="1" aria-pressed="' + !dock.sprintsOff + '" title="' +
+    (dock.sprintsOff ? 'Show the sprint view above the chat' : 'Hide the sprint view: the chat fills the column. The conductor keeps working.') + '">' +
+    (dock.sprintsOff ? 'Show sprints' : 'Hide sprints') + '</button>' : '';
+  if (el && el._h !== h && !setOpen) {
     el._h = h;
     el.innerHTML = h;
     el.hidden = !h;
+    if (bar) el.insertBefore(bar, el.querySelector('[data-ck-sprints]'));
     el.querySelectorAll('[data-lead]').forEach((b) => b.addEventListener('click', () => {
       ctx.ckChat = b.dataset.lead ? { project: b.dataset.lead, slug: b.dataset.slot || ctx.LEAD_SLUG } : null;
       ctx.ckChatGroup = pick;
       body._ck = null;
       renderChecklist(true);
     }));
-    el.querySelectorAll('[data-hidelead]').forEach((b) => b.addEventListener('click', () => {
-      ckHidden.add(b.dataset.hidelead); saveCkHidden();
-      const c = ctx.ckChat;
-      if (c && c.project + '/' + c.slug === b.dataset.hidelead) ctx.ckChat = null;   // the hidden tab was open: show the conductor
+    el.querySelector('[data-ck-sprints]')?.addEventListener('click', () => {
+      setDockSprints(!dock.sprintsOff);
+      body._ck = null;
+      renderChecklist(true);
+    });
+    // ✕ of the open idle or closed lead: show the conductor; the lead's tab goes until the lead works or asks again
+    el.querySelectorAll('[data-closelead]').forEach((b) => b.addEventListener('click', () => {
+      ctx.ckChat = null;
       body._ck = null;
       renderChecklist(true);
     }));
   }
   // the conductor bar is only in the conductor chat (a lead chat has no ckcond part)
-  const bar = ctx.ch?.$('ckcond');
   const b = bar ? ctx.ckCondBarHtml(K) : '';
-  if (!bar || bar._h === b) return;
+  if (!bar || bar._h === b || setOpen) return;
   bar._h = b;
   bar.innerHTML = b;
   bar.hidden = !b;
@@ -295,6 +292,17 @@ function bindCkCond(bar, pick, body) {
     return '';
   }));
   bar.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ctx.ckFolds.set(el.dataset.ckfold, el.open)));
+  // the settings popover opens under its ⚙ button, right-aligned to it; when it closes, the bar paints the news it held back
+  const set = bar.querySelector('#ckCondSet'), gear = bar.querySelector('.ck-cond-gear');
+  if (set && gear) {
+    set.addEventListener('beforetoggle', (e) => {
+      if (e.newState !== 'open') return;
+      const r = gear.getBoundingClientRect();
+      set.style.top = Math.round(r.bottom + 4) + 'px';
+      set.style.right = Math.max(8, Math.round(window.innerWidth - r.right)) + 'px';
+    });
+    set.addEventListener('toggle', (e) => { if (e.newState === 'closed') { bar._h = null; const row = bar.parentElement; if (row) row._h = null; renderChecklist(true); } });
+  }
 }
 /**
  * Opens the board form of `group` (#boarddlg, built like #grpdlg): one field with the board `current` as owner/number.

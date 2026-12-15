@@ -1,6 +1,4 @@
 import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
-import { icon } from '../../page/js/icons.js';
-import { ckTabInScope } from '../../page/js/shell/ck-tab.js';
 let ctx;
 // --- session tabs ---
 // Each plan or worktree item you open becomes a tab in the strip in the header row. A tab is its key
@@ -125,7 +123,6 @@ export function keepTab(key) {
 }
 // the status word of a tab: what the agent or the run does now, and whose turn it is
 export function tabStatus(p) {
-  if (p.kind === 'ck') return ['', 'checklist'];
   if (p.chatWaits) return ['bad', 'asks you'];
   if (p.kind === 'wt') return p.agent === 'working' ? ['live', 'working'] : ['', 'idle'];
   if (p.kind === 'upgrade') return p.chatting ? ['live', 'working'] : ['', 'idle'];
@@ -143,8 +140,6 @@ export const tabTitle = (p) => String(p.title && p.title !== p.slug ? p.title : 
  *  then the status as a colored dot (the word is in its tooltip and for screen readers). The tab is short,
  *  so many tabs fit in the header row; the full title is in the tab's tooltip. */
 export function tabLabelHtml(p) {
-  // a checklist tab (shell/ck-tab.js): the checklist icon and the group name
-  if (p.kind === 'ck') return '<span class="stabck">' + icon('checklist') + '</span><span class="stabn">' + ctx.esc(p.ckGroup) + '</span>';
   const [stc, stw] = tabStatus(p);
   return ctx.projPill(p.project) + (p.pr ? '<span class="stabpr">#' + ctx.esc(String(p.pr.number)) + '</span>'
     : '<span class="stabn">' + ctx.esc(tabTitle(p)) + '</span>') +
@@ -152,12 +147,12 @@ export function tabLabelHtml(p) {
 }
 // only the tabs of the pick show and get a number; the other tabs stay open, hidden
 export const shownTabs = (tabs = ctx.sessionTabs) => tabsShown(tabs, (k) => { const p = ctx.find(k);
-  return !!p && (p.kind === 'ck' ? ckTabInScope(ctx.projScope, p.ckGroup, ctx.state) : ctx.scopeHas(ctx.projScope, p.project, ctx.state)); });
+  return !!p && ctx.scopeHas(ctx.projScope, p.project, ctx.state); });
 export const IS_MAC = /Mac/.test(navigator.platform);
 // the key hint of the tab at index i of n tabs: ⌃1–⌃8, and ⌃9 on the last one after the 8th
 const tabHint = (i, n) => !IS_MAC ? '' : i === n - 1 && n > 8 ? '⌃9' : i < 8 ? '⌃' + (i + 1) : '';
 // the dot of a tab or a palette row: a working worktree agent, a chat that asks you, else the run's dot
-export const sessionDot = (p) => p.kind === 'ck' ? '' : p.kind === 'wt' ? (p.agent === 'working' ? 'live' : '') : p.chatWaits ? 'warn'
+export const sessionDot = (p) => p.kind === 'wt' ? (p.agent === 'working' ? 'live' : '') : p.chatWaits ? 'warn'
   : p.kind === 'upgrade' || p.kind === 'chat' ? (p.chatting ? 'live' : '') : ctx.dotClass(p);
 /** Gives [attribute, key] of a tab-strip button (its go or close control), or null for any other element. */
 export const tabControlOf = (el) => !el || !el.dataset ? null : el.dataset.goTab != null ? ['data-go-tab', el.dataset.goTab]
@@ -323,7 +318,7 @@ export function initSessionTabs(value) {
   ctx = value;
 bindTabStrip(ctx.byId('stabs'));
 ctx.sessionTabs = [];
-try { ctx.sessionTabs = tabsLoad(localStorage.getItem('dash-tabs')); } catch {}
+try { ctx.sessionTabs = tabsLoad(localStorage.getItem('dash-tabs')).filter((k) => !k.startsWith('ck:')); } catch {}   // a checklist tab of an older page: the conductor dock shows the checklist now
 // the preview tab: the next plan opened from the list takes its place; a click on it or a chat message keeps it
 ctx.previewTab = null;
 try { ctx.previewTab = localStorage.getItem('dash-tab-preview'); } catch {}

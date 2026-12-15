@@ -27,8 +27,8 @@ export const saveFoldedParents = () => {
 // the Worktrees fold of a worktree item), and clear a search that hides it. Call renderList after it.
 export function revealInSide(key) {
   const p = ctx.find(key);
-  // a project chat and a checklist tab have no sidebar row: they are in their tab and the 💬 list
-  if (!p || p.kind === 'chat' || p.kind === 'ck') return;
+  // a project chat has no sidebar row: it is in its tab and the 💬 list
+  if (!p || p.kind === 'chat') return;
   const folds = p.kind === 'wt' ? [p.project, 'wt:' + p.project] : [p.project];
   const g = (ctx.state.find((s) => s.name === p.project) || {}).group;
   if (g) folds.push('grp:' + g);   // a hidden group shows its projects again

@@ -322,7 +322,8 @@ test('the page wiring of the peek and the search', () => {
 test('showChecklist: each open starts with no query, also the same group again after a project pick', async () => {
   const { initChecklistPanel, showChecklist } = await import('./panel.js');
   const el = () => ({ innerHTML: '', _ck: null, addEventListener() {} });
-  const els = { grpdlg: el(), detail: el() };
+  // the drawer is closed: renderChecklist() paints the dock, which a page with no .wrap does not have
+  const els = { grpdlg: el(), detail: el(), logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' } };
   const calls = [];
   // the owner typed "invoice" in the checklist of group acme, then picked the project acme-api, and now picks acme again
   const ops = { byId: (id) => els[id], state: [{ name: 'acme-api', group: 'acme' }, { name: 'acme-web', group: 'acme' }],
@@ -335,9 +336,9 @@ test('showChecklist: each open starts with no query, also the same group again a
   ckSearch.q = 'invoice'; ckSearch.group = 'acme'; ckSearch.timer = setTimeout(() => assert.fail('the old redraw ran'), 50);
   showChecklist('acme');
   assert.equal(ckSearch.q, '', 'the checklist opens with no query');
-  // the merged card of the plan that was open closes too (it stayed over the checklist on a wide screen)
-  // a wide screen opens the checklist as the tab ck:acme of the focused pane (shell/ck-tab.js): renderDetail draws it
-  assert.deepEqual(calls, ['closeLog', 'scope group:acme', 'merged null', 'detail true'], 'and opens as a tab, with no merged card');
-  assert.equal(ops.selected, 'ck:acme', 'the open item is the checklist tab of the group');
+  // a wide screen shows the checklist in the conductor dock (dock.js): the open plan, the pick and the merged card stay
+  assert.deepEqual(calls, [], 'no plan closes, the pick stays');
+  assert.equal(ops.checkGroup, 'acme', 'the dock shows the group');
+  assert.equal(ops.selected, undefined, 'no tab opens on the left');
   await new Promise((r) => setTimeout(r, 80));   // the redraw of the old query was stopped
 });

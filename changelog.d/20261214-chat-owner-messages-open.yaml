@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: chat
+summary: |
+  A long message that you wrote in a chat now shows in full. Before, it folded to two lines and you had to click the chevron to read it. The chevron still folds it, and the fold stays after a repaint.
+internal: |
+  `chatItemBody()` in `features/chat/stream.js` draws a long owner message with `cfold open` unless `c.shut` has `'y' + i`; the `.cfoldbtn` click in `features/chat/panel.js` adds or removes that key in `c.shut` (before: `c.open`, closed by default).

@@ -1,10 +1,10 @@
 import { setReview } from '../../page/js/shell/view.js';
 let ctx;
-let byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour;
+let byId, esc, escA, projLook, syncUrl, syncChat, drawHdTabs, drawSessionTabs, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour;
 /** Wires the setup guide to the page. */
 export function initGuide(operations) {
   ctx = operations;
-  ({ byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour } = operations);
+  ({ byId, esc, escA, projLook, syncUrl, syncChat, drawHdTabs, drawSessionTabs, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour } = operations);
   setInterval(recheckGuide, 5000);
   addEventListener('focus', recheckGuide);
 byId('onbsteps').addEventListener('click', (e) => {
@@ -39,35 +39,19 @@ export function markDetailProject(name, vw = ctx.view) {
   d.style.removeProperty('--ph'); d.style.removeProperty('--pc');
   if (name) { const [k, v] = projLook(name).style.split(':'); d.style.setProperty(k, v); }
 }
-// with a group, the empty area shows its checklist (renderChecklist); `byUser` is true when the owner asked for it
-// (all projects: the group picked last; a group pick: that group; a single-project pick: no checklist). It draws into the
-// view `vw` (shell/view.js)
+// the empty area says how to start; the checklist of a group is in the conductor dock (features/checklist/dock.js). A group
+// pick makes its group the dock's group. It draws into the view `vw` (shell/view.js); `byUser` is kept for the callers
 export function renderEmptyDetail(byUser, vw = ctx.view) {
   ctx.scopeKey = null;   // a plan opened again after this is checked against the pick again
   syncUrl();
   markDetailProject(null, vw);
   const pickGroup = ctx.projScope.startsWith('group:') ? ctx.projScope.slice(6) : null;
   if (pickGroup) ctx.checkGroup = pickGroup;
-  // with two panes, an empty pane shows the checklist only when the owner asked for it; then it covers the other pane
-  const two = (ctx.panes?.count() || 1) > 1;
-  const checklist = !ctx.boardOn && ckGroups(ctx.state).length && (!ctx.projScope || pickGroup) && (!two || !!byUser || document.body.classList.contains('paneone'));
-  document.body.classList[checklist && two ? 'add' : 'remove']('paneone');
-  // a group checklist keeps its conductor or lead chat (renderChecklist shows it); else the chat area is hidden
-  // on Insights the right area is hidden: its chat stream closes too
-  if (!checklist || routerState.pageNow === 'insights' || (ctx.ch && !chatNoPlan(ctx.ch.p))) syncChat(null);
+  syncChat(null);
   drawHdTabs(null);
   drawSessionTabs();
   setReview(vw, false);
   const d = vw.root;
-  if (checklist) {
-    // the checklist stays on screen while its next answer loads: only a first paint shows "loading…"
-    if (!(d.firstElementChild && d.firstElementChild.classList.contains('ckmain'))) {
-      d.innerHTML = '<div class="ckmain"><span class="dim">loading…</span></div>';
-      d._ck = null;
-    }
-    renderChecklist(byUser);
-    return;
-  }
   d._ck = null;
   // two or more projects of one client without a group: say what a group is for and where to make one
   const canGroup = ctx.state.some((s) => groupOffer(s.client, ctx.state));

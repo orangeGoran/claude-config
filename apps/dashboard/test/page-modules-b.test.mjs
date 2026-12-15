@@ -182,3 +182,17 @@ test('newStaleUpgrades gives each stale upgrade PR once per templates hash', () 
   const again = alerts.newStaleUpgrades([{ ...stale, bootstrapHash: 'c'.repeat(16), upgradeChat: { ...stale.upgradeChat, archived: true } }], [got[0].seen], panel.upgradeStripOf);
   assert.deepEqual(again, [{ name: 'acme-api', number: 440, seen: 'acme-api|' + 'c'.repeat(16), chat: '' }]);
 });
+
+test('pillParts offers Hide all while a card is open, and Clear all always', () => {
+  const card = (id, open) => ({ id, open });
+  const allOpen = alerts.pillParts([card('a', true), card('b', true)], false);
+  assert.equal(allOpen.hidden, false);
+  assert.match(allOpen.html, /class="clr solo" data-hide[^>]*>Hide all<\/span> <span class="clr" data-clear/);
+  const mixed = alerts.pillParts([card('a', true), card('b', false), card('c', false)], false);
+  assert.match(mixed.html, /2 hidden alerts .*data-hide.*data-clear/);
+  const allHidden = alerts.pillParts([card('a', false), card('b', false)], false);
+  assert.doesNotMatch(allHidden.html, /data-hide/, 'nothing open: no Hide all');
+  assert.match(allHidden.html, /data-clear/);
+  assert.match(alerts.pillParts([card('a', false)], true).html, /^Hide 1 /, 'the open tray keeps its Hide N');
+  assert.equal(alerts.pillParts([card('a', true)], false).hidden, true, 'one open card: no pill');
+});

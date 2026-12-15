@@ -204,7 +204,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(det, /\$\{p\.archived\s*\? '<button data-v="pcArch" data-arch="0"[^\n]*' \+ icon\('unarchive'\) \+ 'Unarchive<\/button>'\s*: '<button data-v="pcArch" data-arch="1"[^\n]*' \+ ARCHIVE_ICON \+ 'Archive chat<\/button>'\}/);
   // the sidebar holds no project chats (2A): no Chats section, and revealInSide leaves a chat alone
   assert.doesNotMatch(page, /pchatSectionHtml|pchatItemHtml|visibleChats|data-chatfold/);
-  assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat' \|\| p\.kind === 'ck'\) return;/);
+  assert.match(readFileSync(new URL('../features/plans/left-menu.js', import.meta.url), 'utf8'), /if \(!p \|\| p\.kind === 'chat'\) return;/);
   assert.match(readFileSync(new URL('../page/js/ship/plans.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', ''), /arch\.map\(\(p\) => itemHtml\(p, true\)\)/);
   // a project chat's tab: working, answered or idle (no run words), and its dot follows the chat only
   assert.match(page, /if \(p\.kind === 'chat'\) return p\.chatting \? \['live', 'working'\] : chatAnswered\.has\(p\.key\) \? \['ok', 'answered'\] : \['', 'idle'\];/);

@@ -42,6 +42,18 @@ test('registry helpers read, save, resolve and clean made-up projects', () => {
   assert.deepEqual(mod.pipelineModes({ hasPipeline: false }), []);
 });
 
+test('the testWorkers key survives only as true through cleanEntry() and resolveProject()', () => {
+  const ctx = fakeCtx(), mod = registryRoutes(ctx);
+  const on = mod.cleanEntry({ name: 'ana', root: ctx.dir, testWorkers: true }).entry;
+  assert.equal(on.testWorkers, true);
+  assert.equal(mod.resolveProject(on).testWorkers, true);
+  for (const value of ['yes', undefined]) {
+    const e = { name: 'ana', root: ctx.dir, ...(value === undefined ? {} : { testWorkers: value }) };
+    assert.equal(Object.hasOwn(mod.cleanEntry(e).entry, 'testWorkers'), false);
+    assert.equal(mod.resolveProject(e).testWorkers, false);
+  }
+});
+
 test('registry routes save settings, preserve mute and validate empty mute', async () => {
   const ctx = fakeCtx(), mod = registryRoutes(ctx), entry = { name: 'ana', root: ctx.dir, mute: true };
   mod.saveRegistry([entry]);

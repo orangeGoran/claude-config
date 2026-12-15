@@ -98,9 +98,10 @@
   .ctime { font-size:calc(10.5px * var(--fs)); color:var(--dim); }
   .amsg { padding:8px 12px; border-radius:10px; line-height:1.55; overflow-wrap:anywhere; }
   .amsg.you { background:var(--card); border:1px solid var(--line); white-space:pre-wrap; }
-  /* folded: two lines and a chevron at the right end of the card; open: the whole text */
+  /* folded: the images, two lines of text and a chevron at the right end of the card; open: the whole text.
+     The clamp is on the text box only: a clamp on the card let a pasted image fill the two lines and hide the text */
   .amsg.you.cfold { position:relative; padding-right:34px; }
-  .amsg.you.cfold:not(.open) { max-height:calc(3.1em + 16px); overflow:hidden; }
+  .amsg.you.cfold:not(.open) .cytext { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
   .cfoldbtn { position:absolute; right:6px; bottom:6px; width:22px; height:22px; padding:0; border:0; border-radius:6px; background:var(--card); cursor:pointer; display:grid; place-items:center; }
   .cfoldbtn:hover { background:var(--hover); }
   .cfoldbtn::before { content:''; width:6px; height:6px; margin-top:-3px; border:solid var(--dim); border-width:0 1.5px 1.5px 0; transform:rotate(45deg); }

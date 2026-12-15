@@ -14,7 +14,8 @@ const paneRule = () => {
 
 test('the chat observer sets --paner on the body', () => {
   const src = panelSrc;
-  assert.ok(src.includes("setProperty('--paner', paneRight(S, document.documentElement.clientWidth) + 'px')"));
+  // the conductor dock (#dsplit) sits right of the panes: with no pane chat, the side pane ends at the dock
+  assert.ok(src.includes("setProperty('--paner', (paneRight(S, viewW) || dockW) + 'px')"));
   // the chat at the right edge is the chat of the last pane (shell/panes.js), and S is the divider before it
   assert.ok(src.includes("const C = (document.querySelectorAll ? [...document.querySelectorAll('.pchat')].pop() : null) || byId('chat'), S = C.previousElementSibling || byId('csplit');"));
   assert.ok(src.includes("hdObs.observe(byId('chat'));"), 'the observer follows the chat width');

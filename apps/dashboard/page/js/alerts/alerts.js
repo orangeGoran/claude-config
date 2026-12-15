@@ -96,13 +96,24 @@ function paintCards() {
       (c.open ? '<button class="th" title="Hide. It waits behind the 🔔 pill." aria-label="Hide">–</button>' : '') +
       '<button class="tx" title="Close" aria-label="Close">×</button></div>';
   }).join('');
-  // the pill shows when cards are hidden, or when two or more cards are on screen, so "Clear all" is always in reach
-  pill.hidden = !hidden.length && alertCards.length < 2;
+  const pp = pillParts(alertCards, trayOpen);
+  pill.hidden = pp.hidden; pill.innerHTML = pp.html; pill.title = pp.title;
+}
+/**
+ * Gives the 🔔 pill of the alert cards `cards` as { hidden, html, title }. The pill shows when cards are hidden, or when
+ * two or more cards are on screen, so "Clear all" is always in reach; "Hide all" shows when one or more cards are open.
+ * `tray` is true while the hidden cards show.
+ */
+export function pillParts(cards, tray) {
+  const hidden = cards.filter((c) => !c.open), open = cards.length - hidden.length;
+  const hideAll = open ? '<span class="clr" data-hide title="Hide every open alert. They wait behind this pill.">Hide all</span>' : '';
   const clear = '<span class="clr" data-clear title="Close every alert">Clear all</span>';
-  pill.innerHTML = !hidden.length ? clear.replace('class="clr"', 'class="clr solo"')
-    : (trayOpen ? 'Hide ' + hidden.length : icon('bell') + hidden.length + ' hidden alert' + (hidden.length > 1 ? 's' : '')) + ' ' + clear;
-  pill.title = !hidden.length ? 'Close every alert'
-    : trayOpen ? 'Hide these alerts again' : 'Show the alerts you hid or did not get to';
+  const links = (hideAll ? hideAll + ' ' : '') + clear;
+  const html = !hidden.length ? links.replace('class="clr"', 'class="clr solo"')
+    : (tray ? 'Hide ' + hidden.length : icon('bell') + hidden.length + ' hidden alert' + (hidden.length > 1 ? 's' : '')) + ' ' + links;
+  const title = !hidden.length ? 'Hide or close every alert'
+    : tray ? 'Hide these alerts again' : 'Show the alerts you hid or did not get to';
+  return { hidden: !hidden.length && cards.length < 2, html, title };
 }
 // `act`: an optional button on the card, { label, title, url, data, chat } (a POST of `data` to `url`; `chat` is the
 // session key that a click on the card opens instead of a plan)
@@ -216,7 +227,9 @@ ctx.byId('toastList').addEventListener('click', (e) => {
   openFromAlert(c.key, c.tab);
 });
 ctx.byId('toastPill').addEventListener('click', (e) => {
-  if (e.target.closest('[data-clear]') || !alertCards.some((c) => !c.open)) { alertCards = []; saveCards(); }
+  if (e.target.closest('[data-hide]')) { alertCards.forEach((c) => { c.open = false; }); trayOpen = false; saveCards(); }
+  else if (e.target.closest('[data-clear]')) { alertCards = []; saveCards(); }
+  else if (!alertCards.some((c) => !c.open)) return;
   else trayOpen = !trayOpen;
   paintCards();
 });

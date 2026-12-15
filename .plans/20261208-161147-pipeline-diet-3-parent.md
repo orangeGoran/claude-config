@@ -152,6 +152,10 @@ From the compaction check (**Findings of the compaction check (2026-12-10)**). O
     - Later, when the log of item 13 has data: rank again from the log (the other files over 800 lines: `test/bootstrap-upgrade-run.test.mjs`, `skills/bootstrap-project/scripts/upgrade-run.mjs`, `apps/dashboard/test/insights.test.mjs`, `skills/browser-usability-test/scripts/lib.mjs`, `apps/dashboard/insights.mjs`, `apps/plans-mac/src/main.swift`, the template `run-report.mjs` and `suite-mark.selftest.mjs`).
 15. **Compaction defects** [19] — `.plans/20261210-102505-compaction-defects.md` (ticket orangeGoran/claude-config#117).
 
+From the token check of galileon-solver-api run 1126 (2026-12-14): the implement session read the whole plan 20 times after its 17 compactions, and each session start still carries 25.5k characters of skill list. Owner decisions 2026-12-14: 1A (the restore hook prints the plan parts itself), 2A (hide the unused bundled and repo skills in pipeline sessions only).
+
+16. **The plan parts after a compaction, and a shorter skill list** — `.plans/20261214-122554-compaction-restore-and-skill-list.md`. After a compaction in the Implement phase, the restore hook prints the plan header, the next open step and the section index in place of a whole-plan re-read; lean start hides 19 more skills that no run calls. Expected about 5% per run.
+
 ## Later (not a plan yet)
 
 - **Repeated reads inside one step.** A fresh session at every step does not remove this cost. Example: run `20261206-114058-tick-on-demand` of claude-config: the implement session read `apps/dashboard/test/watcher-tick.test.mjs` 22 times, and that file is 49% of all carried input (9.7M of 19.9M). A later plan decides between: (a) the handoff file names the files and line ranges that the next step needs, or (b) a skill rule asks for a Grep with line ranges before a whole-file Read.
