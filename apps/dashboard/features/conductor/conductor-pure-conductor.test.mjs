@@ -2,10 +2,18 @@ import { test } from 'node:test';
 import { originRefs, leadBetween, heldDue, hhmm } from './conductor.mjs';
 import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
 
-test('conductor.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
+test('conductor.mjs imports only its pure sibling ledger-file.mjs: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('./conductor.mjs', import.meta.url), 'utf8');
-  assert.doesNotMatch(src, /^\s*import\s/m);
+  // its only module links are to the pure ledger file helpers, and that file has no imports at all
+  const links = (text) => text.split('\n').map((l) => l.trim()).filter((l) => /^import\b/.test(l) || (/^export\b/.test(l) && /\sfrom\s/.test(l)));
+  assert.deepEqual(links(src), [
+    "export { readLines, moveLines, noteEdit, writeIfUnchanged, noteRecover, addNote } from './ledger-file.mjs';",
+    "import { headings } from './ledger-file.mjs';",
+  ].sort((a, b) => src.indexOf(a) - src.indexOf(b)));
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
+  const ledger = readFileSync(new URL('./ledger-file.mjs', import.meta.url), 'utf8');
+  assert.deepEqual(links(ledger), []);
+  assert.doesNotMatch(ledger, /\brequire\(|\bimport\(/);
   assert.equal(CONDUCTOR_SLUG, 'conductor');
   assert.match(SAVE_NOTES_TEXT, /dash note/);
 });

@@ -284,6 +284,42 @@ it('a failed report, then a run that turns green: the todo ticket fails; the red
   assert.deepEqual(main(t).pending, []);
 });
 
+it('a turn to green keeps a creating ticket: the marker search finds the issue, no create; both events name it', async () => {
+  const marker = markerOf('acme-web', 'main', C);
+  const t = setup({ tips: { main: D }, env: OFF, gh: (args) => (args[0] === 'api'
+    ? { ok: true, out: JSON.stringify([{ url: 'https://github.com/example/acme-web/issues/52', body: marker, association: 'OWNER' }]) } : null) });
+  t.writeState(redAt(C, { tip: C, state: 'creating', at: 'x' }, [redItem(C)]));
+  await t.s.runNow('acme-web', 'main');
+  await t.s.idle();
+  // a todo ticket fails on a turn to green; a creating one may exist on GitHub, so it is looked up, never failed blind
+  assert.equal(main(t).result, 'green');
+  assert.equal(creates(t).length, 0);
+  assert.equal(main(t).ticket.state, 'made');
+  assert.equal(main(t).ticket.ref, 'example/acme-web#52');
+  assert.deepEqual(t.calls.events.map((x) => [x.type, x.tip, x.ticket]),
+    [['suite-red', C, 'example/acme-web#52'], ['suite-green', D, 'example/acme-web#52']]);
+  assert.deepEqual(main(t).pending, []);
+});
+
+it('green → green clears an old culprit and culpritReason; the ticket and the waiting events stay, nothing is sent', async () => {
+  const t = setup({ tips: { main: C }, env: OFF });
+  const ticket = { tip: A, state: 'made', url: 'https://github.com/example/acme-web/issues/52', ref: 'example/acme-web#52' };
+  const waiting = [{ type: 'suite-green', branch: 'main', tip: A, ticket: 'example/acme-web#52' }];
+  const st = greenAt(A);
+  Object.assign(st.branches.main, { culprit: [{ file: FILE, sha: H2, pr: 41, title: 'Invoice filter (#41)' }], culpritReason: 'x', ticket, pending: waiting });
+  t.writeState(st);
+  await t.s.runNow('acme-web', 'main');
+  await t.s.idle();
+  const e = main(t);
+  assert.deepEqual([e.result, e.tip, e.green], ['green', C, C]);
+  assert.deepEqual(e.culprit, []);
+  assert.equal(e.culpritReason, null);
+  assert.deepEqual(e.ticket, ticket);
+  assert.deepEqual(e.pending, waiting);
+  assert.equal(t.calls.gh.length, 0);
+  assert.equal(t.calls.events.length, 0);
+});
+
 it('a waiting green event, then a new red turn: the green event keeps the ticket of its own red turn, the red event gets the new one', async () => {
   const t = setup({ tips: { main: D }, env: OFF });
   const green = { type: 'suite-green', branch: 'main', tip: C, ticket: 'example/acme-web#50' };
