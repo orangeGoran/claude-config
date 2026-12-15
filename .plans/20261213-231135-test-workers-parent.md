@@ -34,6 +34,8 @@ Example: the batch suite of `main` of a project with `pipeline.shards.full` = 12
 
 6. **Projects with an install step and submodules** — `.plans/20261215-133937-test-workers-install-and-submodules.md`. Ticket: orangegoran/claude-config#314. Waits for plan 3 merged (owner decision 2026-12-15, conductor chat: 1A, in sprint test-workers after #297). The worker keeps warm job folders per repo (`node_modules` stays; the install runs only on a new folder or a changed manifest or lock file; installs of one repo one at a time), runs the submodule update, and with `--gh-login` uses the gh login of the worker computer for private repos and SSH submodule URLs (owner decision 2: no new keys). Plan 2 and this plan merge in either order; the second runs `/merge-parent` and keeps the order checkout → patch → wrapper check → submodules → install → run.
 
+7. **Fix: the first real job is lost on the Mac mini worker** — `.plans/20261215-143707-test-workers-lost-first-job.md`. Ticket: orangegoran/claude-config#316 (from #295). A handed job counts as received only at its first beat, a job that the worker did not get goes to its next poll (at most 2 hands), the worker's poll timeout becomes 55 s, the expiry is stall-aware, the lost line names its reason, and the worker and the coordinator print one line per job. Conflicts in `book.mjs` and `worker.mjs` with plans 2, 3, 5 and 6 (listed in the plan); the plan that merges second runs `/merge-parent`.
+
 ## Open decisions
 
 - Plan 5: queue every waiting part of a run, not only the one with the highest number.
