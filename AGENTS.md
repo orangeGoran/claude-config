@@ -40,6 +40,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 - Doc comments on public functions, in ASD-STE100.
 - Add a package only with the owner's yes. Then install its latest version with the package manager, never type a version by hand.
 - No secrets in code, config fallbacks or fixtures.
+- **Mac-only tests carry the mark.** A test file that needs macOS (a macOS tool such as `plutil`, `launchctl` or `swiftc`, or a skip on another OS) has the line `// test-worker: macos-only` alone in its first 10 lines, so only a Mac test worker runs it. See "The Mac-only mark" in `docs/plans-dashboard.md`; `apps/plans-mac/test/build.test.mjs` shows it.
 - When `docs/code-conventions.md` exists, read it before you write code. It holds the project's code conventions.
 
 ## Plans
@@ -123,6 +124,7 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Migrate the run history to the insights run log | `node apps/dashboard/insights.mjs --migrate` |
 | Backfill the old chat turns into the chat usage log | `node apps/dashboard/insights.mjs --backfill-chats` |
 | Restart the dashboard service | `npm run restart` (the live chats keep running) |
+| Set up Telegram messages (after the token is in `~/.claude/pipeline-dashboard/telegram.json`) | `node apps/dashboard/features/telegram/setup.mjs` |
 | Read a group's checklist from the CLI | `node apps/dashboard/dash.mjs ledger <group>` |
 | Build and install the Mac app (Shipyard) | `npm run build-app` |
 | Run a test dashboard by hand | `DASH_PORT=4911 DASH_NO_OPEN=1 DASH_WATCH_MS=0 node apps/dashboard/server.mjs` (stop it by its PID) |

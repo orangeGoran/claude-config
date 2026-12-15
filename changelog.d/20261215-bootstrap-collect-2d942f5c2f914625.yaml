@@ -1,0 +1,12 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The bootstrap-project templates get 6 updates that the upgrade runs of the projects found: Code rule: Mac-only tests carry the test-worker mark; Headless run recovery: dead helper and compaction re-read; Handoff file lists the test-review report path (test-review module); Decision Sheet check also runs for PRs into sprint branches; Changelog Gate runs again when the PR base changes; Post-edit lint: node_modules/.bin commands and silent fresh worktree.
+internal: |
+  Code rule: Mac-only tests carry the test-worker mark: check-slot.mjs and check-slot-remote.mjs read the mark to choose the worker OS; without the rule an agent writes a Mac-only test with no mark, and it can go to a Linux worker and fail there. (core/AGENTS.md.tmpl)
+  Headless run recovery: dead helper and compaction re-read: Every headless run can lose a helper or compact inside a phase; without these lines the run waits on a dead helper or continues a phase from memory, and stops silently with status RUNNING. (core/dot-claude/skills/skill-auto-pipeline/SKILL.md)
+  Handoff file lists the test-review report path (test-review module): A fresh verify or ship session must find the test-review report from the handoff file; without its path the next session runs the test review again or misses it. The description also names the test review in the verify step. (core/dot-claude/skills/skill-auto-pipeline/SKILL.md)
+  Decision Sheet check also runs for PRs into sprint branches: The pipeline can open PRs into sprint/<name> branches and the decision-sheet skill handles such a base; without the sprint/** filter those PRs get no Decision Sheet check, so open decisions can be merged unseen. (modules/decision-sheet/dot-github/workflows/decision-sheet.yml)
+  Changelog Gate runs again when the PR base changes: The gate result depends on the PR base; a base change starts no run for the other event types, so a stale result of the old base stays on the head commit and a required check can show the wrong colour. (modules/changelog/dot-github/workflows/changelog-gate.yml)
+  Post-edit lint: node_modules/.bin commands and silent fresh worktree: A CONFIG command that calls node_modules/.bin/<tool> directly gets a readiness check that does not depend on PATH, and a fresh worktree with no install stays silent on every edit. The early exit applies only when every configured command is a node tool, so a project with non-node linters keeps its checks. (modules/post-edit-lint/dot-claude/scripts/post-edit-lint.sh)

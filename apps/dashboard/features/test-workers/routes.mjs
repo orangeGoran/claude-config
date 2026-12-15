@@ -75,15 +75,20 @@ function otherLive(file) {
 const ID_RE = /^[0-9]+-[0-9]+-[0-9]+$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const SUITES = new Set(['full', 'e2e', 'one']);
+const OSES = new Set(['darwin', 'any']);
 const whole = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 
 /**
- * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need }` with the normalized origin, or null.
+ * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need, os }` with the normalized origin, or null.
  * The args must pass argsAllowed() (only the known test-runner options and relative paths).
+ * `os` is 'darwin' (only a Mac worker can take the part) or 'any'; a missing `os` (a wrapper of plan 1, which
+ * does not know the Mac-only mark) is 'darwin'; another value gives null.
  */
 export function offerOf(b) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
   const { id, origin, sha, suite, part, parts, args, need } = b;
+  const needOs = b.os === undefined ? 'darwin' : b.os;
+  if (!OSES.has(needOs)) return null;
   if (typeof id !== 'string' || !ID_RE.test(id)) return null;
   if (typeof sha !== 'string' || !SHA_RE.test(sha)) return null;
   if (!SUITES.has(suite)) return null;
@@ -93,7 +98,7 @@ export function offerOf(b) {
   if (!argsAllowed(args)) return null;
   const o = typeof origin === 'string' ? normalizeOrigin(origin) : null;
   if (!o) return null;
-  return { id, origin: o, sha, suite, part, parts, args, need };
+  return { id, origin: o, sha, suite, part, parts, args, need, os: needOs };
 }
 
 /**

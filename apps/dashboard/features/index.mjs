@@ -21,6 +21,7 @@ import { scoutRoutes, SCOUT_NEEDS } from './scout/routes.mjs';
 import { testLineRoutes, TEST_LINE_NEEDS } from './test-line/routes.mjs';
 import { afterMergeRoutes, AFTER_MERGE_NEEDS } from './after-merge/routes.mjs';
 import { testWorkersRoutes, TEST_WORKERS_NEEDS } from './test-workers/routes.mjs';
+import { telegramRoutes, TELEGRAM_NEEDS } from './telegram/routes.mjs';
 
 import { routes as chatRoutes, NEEDS as CHAT_NEEDS } from './chat/index.mjs';
 import { routes as conductorRoutes, NEEDS as CONDUCTOR_NEEDS } from './conductor/index.mjs';
@@ -43,6 +44,7 @@ export const FEATURES = [
   { name: 'tabs', css: ['tabs.css'], page: ['session-tabs.js'], oldPage: { 'session-tabs.js': 'shell/session-tabs.js' } },
   { name: 'test-line', routes: testLineRoutes, needs: TEST_LINE_NEEDS, css: ['test-line.css'], page: ['drawer.js'] },
   { name: 'test-workers', routes: testWorkersRoutes, needs: TEST_WORKERS_NEEDS },
+  { name: 'telegram', routes: telegramRoutes, needs: TELEGRAM_NEEDS, css: ['telegram.css'], page: ['drawer.js'] },
   { name: 'chat', routes: chatRoutes, needs: CHAT_NEEDS, css: ['panel.css', 'new-session.css', 'chats-side.css'], page: ['chats-side.js', 'commit-offer.js', 'composer.js', 'earlier.js', 'follow.js', 'log.js', 'new-session.js', 'owner-steps.js', 'panel.js', 'spinner-verbs.js', 'stream.js'], oldPage: { 'composer.js': 'chat/composer.js', 'log.js': 'chat/log.js', 'new-session.js': 'chat/new-session.js', 'panel.js': 'chat/panel.js', 'stream.js': 'chat/stream.js' } },
   { name: 'conductor', routes: conductorRoutes, needs: CONDUCTOR_NEEDS },
   { name: 'watcher', routes: watcherRoutes, needs: WATCHER_NEEDS },

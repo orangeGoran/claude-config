@@ -2,6 +2,7 @@
 // commands, so no test talks to GitHub, AWS or the Anthropic API.
 //
 //   npm test
+// test-worker: macos-only
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';

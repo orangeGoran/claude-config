@@ -187,8 +187,9 @@ test('introText: names the group, the projects and the commands', () => {
   // the run question and resume rule adds at most 700 (.plans/20261212-230310-po-run-questions-resume.md);
   // the follow-up rule and the in-between lead reply line add at most 550 (.plans/20261214-010017-conductor-quiet-events-and-follow-ups.md);
   // the merge-order command adds at most 300; the sprint after each named ticket adds at most 300;
-  // the sprint suite rule adds at most 200 (.plans/20261213-224917-merge-back-suite-hold.md)
-  assert.ok(big.length < 17100, String(big.length));
+  // the sprint suite rule adds at most 200 (.plans/20261213-224917-merge-back-suite-hold.md);
+  // the notify command and the Telegram rule add at most 400 (features/telegram/)
+  assert.ok(big.length < 17500, String(big.length));
 });
 
 test('introText: the run question and resume rule (plan 4c-3 D10)', () => {

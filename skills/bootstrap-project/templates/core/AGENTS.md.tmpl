@@ -27,6 +27,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 - @@PACKAGE_RULE@@
 - No secrets in code, config fallbacks or fixtures.
 - When `docs/code-conventions.md` exists, read it before you write code. It holds the project's code conventions.
+- **Mac-only tests carry the mark.** A test file that needs macOS (a macOS tool such as `plutil`, `launchctl` or `swiftc`, or a skip on another OS) has the line `// test-worker: macos-only` (or `# test-worker: macos-only`) alone in its first 10 lines, so only a Mac test worker runs it (`.claude/scripts/check-slot.mjs` and `.claude/scripts/check-slot-remote.mjs` read it).
 
 ## Plans
 

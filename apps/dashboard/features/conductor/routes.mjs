@@ -10,7 +10,7 @@ import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG
 import { envMs } from '../../core/env.mjs';
 
 /** The server context keys used by these routes. */
-export const CONDUCTOR_NEEDS = ['DASH_REPO', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json'];
+export const CONDUCTOR_NEEDS = ['DASH_REPO', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json', 'telegramNow'];
 
 /** Gives the conductor and lead chat routes. */
 export function conductorRoutes(ctx) {
@@ -456,6 +456,8 @@ const conductorAsk = (b) => {
         message: 'Answer in the conductor chat.' }, '?checklist=' + encodeURIComponent(group));
       notified = true;
     } catch (e) { console.log('conductor ' + group + ': cannot notify (' + redact(String(e.message || e)) + ')'); }
+    // the owner's conductor-asks rule on Telegram (features/telegram/)
+    try { ctx.telegramNow()?.onConductorAsk(group, text); } catch (e) { console.log('conductor ' + group + ': telegram (' + redact(String(e.message || e)) + ')'); }
   }
   return { code: 200, body: { ok: true, notified } };
 };

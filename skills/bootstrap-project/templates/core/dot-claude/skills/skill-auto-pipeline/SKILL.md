@@ -1,10 +1,20 @@
 ---
 name: skill-auto-pipeline
 @@IF MOD_DECISION_SHEET@@
+@@IF MOD_TEST_REVIEW@@
+description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit + test review) → plan to done/ (and in "to PR" mode the decision sheet) → one commit for the whole plan → optionally /skill-5-ship to a draft PR and /skill-6-finish, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
+@@END@@
+@@IFNOT MOD_TEST_REVIEW@@
 description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ (and in "to PR" mode the decision sheet) → one commit for the whole plan → optionally /skill-5-ship to a draft PR and /skill-6-finish, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
 @@END@@
+@@END@@
 @@IFNOT MOD_DECISION_SHEET@@
+@@IF MOD_TEST_REVIEW@@
+description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit + test review) → plan to done/ → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
+@@END@@
+@@IFNOT MOD_TEST_REVIEW@@
 description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit) → plan to done/ → one commit for the whole plan → optionally /skill-5-ship to a draft PR, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
+@@END@@
 @@END@@
 disable-model-invocation: true
 argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions[=all]] [--start-at=test|verify|document|finish] [--handoff=<abs-path>] [--fast] [--code-review-engine=claude|codex] [--test-review-engine=claude|codex]"
@@ -44,7 +54,7 @@ After the PR opened, item 7.6 can add one fix commit, one merge commit and one c
 
 - Before you start a helper, check that its prompt has no unfilled placeholder (for example `<...>`, `TODO`, `FILES_PLACEHOLDER`, an empty list). Fill each one, or do not start the helper.
 - If a helper finished without doing its job, start a new one with corrected instructions, or do the work yourself. Never send a `SendMessage` correction to a helper that has finished, and do not wait for it to "resume".
-- Before you end a turn to wait for helpers, name each helper you wait for. Wait only for a helper whose "finished" notice has not arrived.
+- Before you end a turn to wait for helpers, name each helper you wait for. Wait only for a helper whose "finished" notice has not arrived. If an expected helper is not running any more, do its work yourself or start it again.
 
 **Owner decisions.** (1) Do what the plan says. (2) If the plan is silent and the choice is minor and conventional, follow the codebase and record the choice in the Timeline. (3) If the choice is significant (behavior, schema, an open decision in `@@PARENT_PLAN@@`, anything an external spec should define), do not guess: `/skill-2-implement` writes the question down and skips the dependent steps. See `needs-decision.md`, `## Needs decision`.
 @@IF MOD_DECISION_SHEET@@
@@ -102,7 +112,12 @@ Each step starts in a fresh session that reads the handoff file, not in one long
   `--start-at=finish` skips items 1–7 and starts at item 7.5, as a resume with a `PR: <url>` line.
 @@END@@
   Each needs `--handoff=<file>`: read the handoff file and the plan first, then run from that phase. Do not run a skipped phase again; its results are in the handoff file and the report.
+@@IF MOD_TEST_REVIEW@@
+- **The handoff file** is `<report dir>/<slug>-handoff.md`. Read each field from disk, never from memory: the plan path, the branch, the base commit (`git merge-base HEAD origin/<base>`), `git diff --stat`, each test command with its result and its suite mark (`node .claude/scripts/suite-mark.mjs check <suite> --report <report>`), the review findings so far with their status (fixed, deferred or rejected, with the reason), the decisions taken (a `## Decisions` section, one line each), the open owner questions (each exactly as written), the test-review report path, and the browser-retest scope. Write it with the Write tool; each rewrite replaces the whole file.
+@@END@@
+@@IFNOT MOD_TEST_REVIEW@@
 - **The handoff file** is `<report dir>/<slug>-handoff.md`. Read each field from disk, never from memory: the plan path, the branch, the base commit (`git merge-base HEAD origin/<base>`), `git diff --stat`, each test command with its result and its suite mark (`node .claude/scripts/suite-mark.mjs check <suite> --report <report>`), the review findings so far with their status (fixed, deferred or rejected, with the reason), the decisions taken (a `## Decisions` section, one line each), the open owner questions (each exactly as written), and the browser-retest scope. Write it with the Write tool; each rewrite replaces the whole file.
+@@END@@
 
 ## Report protocol
 
@@ -121,7 +136,7 @@ The report is the owner's window into this run. The plans dashboard reads it. Af
 
 ## Where you are
 
-This file is the core. The phase text is in other files of this folder. Before you start a phase, Read its file in this folder (`.claude/skills/skill-auto-pipeline/<file>`) with the Read tool, whole. Never run a phase from memory.
+This file is the core. The phase text is in other files of this folder. Before you start a phase, Read its file in this folder (`.claude/skills/skill-auto-pipeline/<file>`) with the Read tool, whole. Never run a phase from memory. After a compaction, read the core and the file of the current phase again.
 
 Find the first file from the `--start-at` option and the Timeline, not from the Status line (the preflight sets `RUNNING` on every resume):
 

@@ -108,6 +108,13 @@ async function renderChecklist(byUser) {
   if (ckSearch.group !== pick) { if (ckSearch.group != null) { clearTimeout(ckSearch.timer); ckSearch.q = ''; } ckSearch.group = pick; }
   // a tick waits for the request on its way only when that request asks for the same groups and pick;
   // else (a group was removed or added) it starts a newer one, so the old answer can no longer paint
+  // the chat that the dock shows: the lead chat the owner opened in this group, else the conductor chat of the group
+  if (ctx.ckChat && ctx.ckChatGroup !== pick) ctx.ckChat = null;
+  const dockChat = () => (ctx.ckChat ? { key: 'lead:' + ctx.ckChat.project + '/' + ctx.ckChat.slug, lead: ctx.ckChat.project, slug: ctx.ckChat.slug }
+    : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
+  // the chat shows at once and loads its messages while GET /api/ledger runs: its key does not need the answer
+  // (the answer only checks that a lead slot still exists). The drawer of a phone has no room for it.
+  if (!drawer) ctx.syncChat(dockChat(), dock.pn);
   const want = groups.join(',') + '|' + pick;
   if (!byUser && ctx.ckBusy && ctx.ckPending === want) return;
   const gen = ++ctx.ckGen;
@@ -152,10 +159,10 @@ async function renderChecklist(byUser) {
   if (ctx.ckChat && (ctx.ckChatGroup !== pick || !((d.conductor && d.conductor.leads) || [])
     .some((l) => l.project === ctx.ckChat.project && (l.lead || ctx.LEAD_SLUG) === ctx.ckChat.slug))) ctx.ckChat = null;
   const key = want + '|' + (ctx.ckChat ? ctx.ckChat.project + '/' + ctx.ckChat.slug : '') + '|' + ckSearch.q + '|' + text;
-  // the conductor chat (or a lead chat the owner opened) shows in the dock under "Needs you now", on every page;
-  // the drawer of a phone has no room for it
-  if (!drawer) ctx.syncChat(ctx.ckChat ? { key: 'lead:' + ctx.ckChat.project + '/' + ctx.ckChat.slug, lead: ctx.ckChat.project, slug: ctx.ckChat.slug }
-    : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' }, dock.pn);
+  // the conductor chat (or a lead chat the owner opened) shows in the dock under "Needs you now", on every page.
+  // It was bound before the request: this call changes it only when the shown lead slot is gone or the owner picked
+  // another chat while the request ran (syncChat() keeps a chat with the same key)
+  if (!drawer) ctx.syncChat(dockChat(), dock.pn);
   if (!drawer && dock.body) paintCkChats(d.conductor && { ...d.conductor, trusted: (d.questions && d.questions.trusted) || [] }, pick, dock.body);
   for (const [body, part] of targets) paintPart(body, part);
   /** Paints the part `part` of the checklist (checklistHtml()) into `body` and binds its controls. */
