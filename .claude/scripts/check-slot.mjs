@@ -63,6 +63,21 @@
 //   tickets, lets the running parts end and exits 2 ("cannot run: pool <error code>").
 // - The command runs through /bin/sh -c, in its own process group. The child shell writes its
 //   group id to the groups file of its ticket before the command starts.
+// - Test workers: when the pool folder has a remote.json of a live local dashboard
+//   ({"url": "http://127.0.0.1:<port>", "pid": <n>}) and CHECK_SLOT_NO_REMOTE is not 1, the run loads
+//   check-slot-remote.mjs. When the git root has no changes, HEAD is on an origin/* branch and the
+//   origin has no login, a waiting part (the highest part number first, one offer at a time, at
+//   most one offer every CHECK_SLOT_OFFER_GAP_MS after an answer with no worker) is offered to the
+//   dashboard. On a reservation the run takes the ticket out of the line only while it still waits
+//   (withdraw), then confirms (for up to CHECK_SLOT_CONFIRM_MS) and says "part <i>/<n> sent to
+//   worker <name>". It reads the job each poll and prints the worker's output as the output of the
+//   part (the worker's folder replaced by the root; "output cut: the first <n> bytes are not shown"
+//   first when the worker cut it). A lost job (or no answer for CHECK_SLOT_LOST_MS) says "part <i>/<n>:
+//   worker <name> lost; in line again", a refused job "part <i>/<n>: worker <name> refused (<reason>);
+//   in line again" (and no more offers in the run); both put the part in the line again. A signal
+//   cancels the jobs on workers. With no remote.json the run does no HTTP call and no git call.
+// - CHECK_SLOT_PART=<i>/<n> (a full or e2e suite with no arguments): run only shard i of the n
+//   shards (n must be the shard count of the suite); a test worker runs one part this way.
 //
 // Exit code: the exit code of the command (parts: 0 when every part exits 0, else the exit code
 // of the first failed part in part order); a child stopped by a signal → 128 + the signal number;
@@ -75,7 +90,9 @@
 // Environment: CHECK_SLOT_DIR (pool folder, default ~/.cache/claude-check-slots), and the test
 // hooks CHECK_SLOT_CORES (the core count), CHECK_SLOT_BUDGET (the budget), CHECK_SLOT_HEARTBEAT_MS
 // (default 5000), CHECK_SLOT_STALE_MS (default 30000), CHECK_SLOT_POOL_ERROR_MS (default 60000),
-// CHECK_SLOT_BACKFILL_MS (default 120000; 0 = a strict line).
+// CHECK_SLOT_BACKFILL_MS (default 120000; 0 = a strict line), CHECK_SLOT_OFFER_GAP_MS (default
+// 5000), CHECK_SLOT_CONFIRM_MS (default 10000), CHECK_SLOT_LOST_MS (default 30000);
+// CHECK_SLOT_PART (one shard) and CHECK_SLOT_NO_REMOTE=1 (no test workers).
 // The child gets CHECK_SLOT_HELD=1 and CHECK_SLOT_WORKERS=<workers>.
 //
 // Pool files: ticket-<number, 12 digits>.lock (JSON {"pid", "start", "need", "part", "parts",
@@ -809,6 +826,50 @@ export async function giveBack(dir, ticket, { beforeGiveBack } = {}) {
   return !r.busy && r.value;
 }
 
+/** The time (ms) that withdraw() tries the line lock, so a reservation of the coordinator does not end while it waits. */
+const WITHDRAW_LOCK_MS = 1000;
+
+/**
+ * Takes a waiting ticket out of the line under the line lock (as giveBack): it deletes the groups
+ * file and the ticket only when the ticket file still names this process and its state is still
+ * "wait". Returns true when it deleted the ticket; false for a "run" ticket, a ticket that is not
+ * its own or gone, a lock that stayed busy for waitMs (default 1 s), a lock that was lost, or a
+ * pool error. The caller then keeps the ticket in the line.
+ */
+export async function withdraw(dir, ticket, { waitMs = WITHDRAW_LOCK_MS } = {}) {
+  try {
+    const r = await withLineLock(dir, (holds) => {
+      if (!holds()) return false;
+      let d;
+      try { d = JSON.parse(readFileSync(ticket.file, 'utf8')); } catch { return false; }
+      if (d?.pid !== process.pid || d.state !== 'wait') return false;
+      if (!holds()) return false;
+      rmSync(ticket.groupsFile, { force: true });
+      rmSync(ticket.file, { force: true });
+      return true;
+    }, { waitMs });
+    return !r.busy && r.value === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Reads <dir>/remote.json, the file that the local dashboard writes while its test workers are on.
+ * Returns { url } only when url is http://127.0.0.1:<port> or http://localhost:<port> and the
+ * process of its pid is alive; else null (no file, a bad file, another URL, or a file left by a
+ * stopped dashboard). Example: {"url": "http://127.0.0.1:4899", "pid": 4242} → { url: 'http://127.0.0.1:4899' }.
+ */
+export function remoteOf(dir) {
+  let j;
+  try { j = JSON.parse(readFileSync(path.join(dir, 'remote.json'), 'utf8')); } catch { return null; }
+  const url = typeof j?.url === 'string' ? j.url : '';
+  const m = url.match(/^http:\/\/(?:127\.0\.0\.1|localhost):(\d{1,5})$/);
+  if (!m || !wholeIn(Number(m[1]), 1, 65535)) return null;
+  if (!Number.isInteger(j.pid) || j.pid <= 0 || !isAlive(j.pid)) return null;
+  return { url };
+}
+
 /** Waits until the process group is empty: SIGTERM after the direct child ended, SIGKILL after 10 s. */
 async function drainGroup(pgid, first = 'SIGTERM') {
   if (!groupAlive(pgid)) return;
@@ -932,6 +993,8 @@ async function printParts(suite, parts, codes) {
 /** The last stdout line of every run: "[check-slot] done: exit <code>". */
 export const doneLine = (code) => `${PREFIX}done: exit ${code}`;
 const DONE_RE = /^\[check-slot\] done: exit (\d+)$/gm;
+/** The done line as one line matches it (a non-global copy of the done pattern); main() passes it to check-slot-remote.mjs. */
+export const DONE_LINE_RE = new RegExp(DONE_RE.source);
 const TOOL_DONE_RE = /^\[exited with code (\d+)\]$/gm;
 /** The time (ms) that one wait call waits, when CHECK_SLOT_WAIT_MS is not set: below the 10-minute limit of a foreground Bash call. */
 export const DEFAULT_WAIT_MS = 540 * 1000;
@@ -988,11 +1051,24 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
   }
   const s = loadSuite(root, a.suite);
   if (s.error) { say(s.error); return 2; }
+  // CHECK_SLOT_PART=<i>/<n>: run only shard i of a full or e2e suite with n shards (a test worker runs one part)
+  let onlyPart = null;
+  if (env.CHECK_SLOT_PART !== undefined && env.CHECK_SLOT_PART !== '') {
+    const m = String(env.CHECK_SLOT_PART).match(/^(\d+)\/(\d+)$/);
+    const i = m ? Number(m[1]) : 0;
+    if (a.suite === 'one' || a.extra.length > 0 || !m || Number(m[2]) !== s.shards || i < 1 || i > s.shards) {
+      say(`${a.suite}: CHECK_SLOT_PART must be <i>/<shards> with shards = ${s.shards}`);
+      return 2;
+    }
+    onlyPart = i;
+  }
 
   // the parts: shards of a suite, the path parts of one, or one filtered part
   const filtered = a.suite !== 'one' && a.extra.length > 0;
   let parts;
-  if (a.suite === 'one') {
+  if (onlyPart !== null) {
+    parts = [{ args: [], paths: 1, shard: onlyPart, shards: s.shards }];
+  } else if (a.suite === 'one') {
     const split = splitArgs(a.extra, root);
     if (!split.paths) { say('one: give at least one test file'); return 2; }
     parts = split.parts.map((p) => ({ args: p.args, paths: p.paths, shard: 1, shards: 1 }));
@@ -1044,6 +1120,8 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       try {
         const filled = fillMarks(s.cmd, { workers, shard: p.shard, shards: p.shards });
         const childEnv = { ...env, CHECK_SLOT_HELD: '1', CHECK_SLOT_WORKERS: String(workers) };
+        // the part choice is for this wrapper only: a check-slot.mjs that a test starts must not get it
+        delete childEnv.CHECK_SLOT_PART;
         r = startChild(filled, groupsFile, p.args, { cwd: root, env: childEnv, stdio, fileMark });
       } finally {
         if (fd !== null) closeSync(fd);
@@ -1150,16 +1228,145 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
     let errSince = null;
     let poolFail = null;
 
+    // test workers: with a valid remote.json a waiting part can go to a worker of the local dashboard
+    // (check-slot-remote.mjs, loaded only here, so a copy of only this file keeps working)
+    const gapMs = envWhole(env.CHECK_SLOT_OFFER_GAP_MS, 1) ?? 5000;
+    const confirmMs = envWhole(env.CHECK_SLOT_CONFIRM_MS, 1) ?? 10000;
+    const lostMs = envWhole(env.CHECK_SLOT_LOST_MS, 1) ?? 30000;
+    let client = null;
+    let remote = null;
+    // undefined: not checked yet (the git checks run only when a part waits); null: the run does not spill
+    let spill;
+    let noSpill = false;
+    let nextOffer = 0;
+    if (env.CHECK_SLOT_NO_REMOTE !== '1') {
+      remote = remoteOf(dir);
+      if (remote) {
+        try { client = await import('./check-slot-remote.mjs'); } catch { client = null; }
+      }
+    }
+    /** The spill rule now: { sha, origin } or null (a git error is null). */
+    const spillNow = async () => { try { return await client.spillable(root, a.suite, a.extra); } catch { return null; } };
+    for (const p of parts) p.try = 1;
+    const LIVE = new Set(['wait', 'offering', 'confirming', 'remote']);
+    const idOf = (p) => `${process.pid}-${p.ticket.number}-${p.try}`;
+    // a part whose job ended without a result goes back to the line: the next line check enqueues it
+    const toLine = (p) => { p.state = 'wait'; p.toLine = true; p.job = null; p.try++; };
+    const reasonText = (r) => (typeof r === 'string' && /^[a-z ]{1,40}$/.test(r) ? r : 'unknown');
+    const endRemote = async (p, j) => {
+      const code = Number.isInteger(j.code) && j.code >= 0 && j.code <= 255 ? j.code : 1;
+      const text = client.remoteOutput(j.output, j.root, root, DONE_LINE_RE);
+      const cut = Number.isInteger(j.cut) && j.cut > 0 ? j.cut : 0;
+      if (n > 1) {
+        p.out = path.join(outDir, `shard-${p.i}.log`);
+        writeFileSync(p.out, (cut ? `${PREFIX}output cut: the first ${cut} bytes are not shown\n` : '') + text);
+      } else {
+        if (cut) say(`output cut: the first ${cut} bytes are not shown`);
+        if (text) {
+          const out = text.endsWith('\n') ? text : `${text}\n`;
+          if (!process.stdout.write(out)) await once(process.stdout, 'drain');
+        }
+      }
+      p.state = 'ended';
+      p.drained = Promise.resolve(code);
+    };
+    const confirmStep = async (p) => {
+      const c = await client.confirmPart(remote, p.job);
+      if (c === 'given' || c === 'waiting') {
+        p.state = 'remote';
+        p.nullSince = null;
+        say(`part ${p.i}/${n} sent to worker ${p.worker}`);
+        return;
+      }
+      if (c === 'dropped' || Date.now() - p.confirmSince >= confirmMs) {
+        await client.cancelJob(remote, p.job);
+        toLine(p);
+      }
+    };
+    // one step of the remote parts: read the jobs, confirm, then offer at most one waiting part
+    const spillStep = async (waitingNow) => {
+      for (const p of parts) {
+        if (p.state !== 'remote' || ctl.signal) continue;
+        const j = await client.jobState(remote, p.job);
+        if (j === null) {
+          p.nullSince ??= Date.now();
+          if (Date.now() - p.nullSince < lostMs) continue;
+        } else {
+          p.nullSince = null;
+        }
+        if (j?.state === 'done') { await endRemote(p, j); continue; }
+        if (j !== null && j.state !== 'lost' && j.state !== 'refused') continue;
+        await client.cancelJob(remote, p.job);
+        if (j?.state === 'refused') {
+          // the worker refuses for a reason of the commit or its setup: an offer again would only repeat it
+          noSpill = true;
+          say(`part ${p.i}/${n}: worker ${p.worker} refused (${reasonText(j.reason)}); in line again`);
+        } else {
+          say(`part ${p.i}/${n}: worker ${p.worker} lost; in line again`);
+        }
+        toLine(p);
+      }
+      for (const p of parts) if (p.state === 'confirming' && !ctl.signal) await confirmStep(p);
+      if (spill === null || noSpill || ctl.signal || Date.now() < nextOffer) return;
+      if (parts.some((p) => p.state === 'offering' || p.state === 'confirming')) return;
+      const p = waitingNow.filter((x) => x.state === 'wait' && !x.toLine).sort((x, y) => y.i - x.i)[0];
+      if (!p) return;
+      if (spill === undefined) spill = await spillNow();
+      if (!spill || ctl.signal) return;
+      const id = idOf(p);
+      const one = a.suite === 'one';
+      p.state = 'offering';
+      const r = await client.offerPart(remote, {
+        id, origin: spill.origin, sha: spill.sha, suite: a.suite, part: one ? p.i : p.shard, parts: one ? n : p.shards,
+        args: p.args, need: p.ticket.need,
+      });
+      p.state = 'wait';
+      if (r.kind === 'bad') { noSpill = true; return; }
+      if (r.kind === 'expired') { p.try++; return; }
+      if (r.kind !== 'reserved') { nextOffer = Date.now() + gapMs; return; }
+      // the tree or HEAD can change while the part waits: the worker would test an old commit, so check again
+      const nowSpill = await spillNow();
+      if (!nowSpill || nowSpill.sha !== spill.sha || nowSpill.origin !== spill.origin) {
+        noSpill = true;
+        await client.cancelJob(remote, id);
+        return;
+      }
+      // take the ticket out of the line only while it still waits; else the part runs here
+      if (ctl.signal || !(await withdraw(dir, p.ticket))) {
+        await client.cancelJob(remote, id);
+        p.try++;
+        return;
+      }
+      p.ticket.released = true;
+      p.state = 'confirming';
+      p.job = id;
+      p.worker = r.worker;
+      p.confirmSince = Date.now();
+      await confirmStep(p);
+    };
+    /** Cancels the jobs of the parts that are with a worker (a signal, a lasting pool error or a setup error). */
+    const cancelRemote = async () => {
+      for (const p of parts) {
+        if ((p.state === 'confirming' || p.state === 'remote') && client) {
+          await client.cancelJob(remote, p.job);
+          p.state = 'off';
+        }
+      }
+    };
+
     try {
       for (;;) {
         // start the parts whose tickets run; put a waiting ticket that is gone in the line again
         const gone = [];
+        const waitingNow = [];
         for (const p of parts) {
           if (p.state !== 'wait') continue;
+          if (p.toLine) { gone.push(p); continue; }
           // a pool error here is tried again at the next poll (the line check below counts its time)
           let l;
           try { l = readLock(p.ticket.file); } catch { continue; }
           if (!l) { gone.push(p); continue; }
+          if (l.data?.state === 'wait' && l.info?.pid === process.pid) waitingNow.push(p);
           if (l.data?.state !== 'run' || l.info?.pid !== process.pid) continue;
           if (ctl.signal) break;
           const w = Number.isInteger(l.data.cores) && l.data.cores > 0 ? l.data.cores : 1;
@@ -1172,11 +1379,14 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
           p.state = 'run';
           runPart(p, w, p.ticket.groupsFile).then(async () => { await release(p.ticket); ctl.wake?.(); });
         }
-        if (!parts.some((p) => p.state === 'wait') || ctl.signal) break;
-        if (!started && !waitSaid && info.used !== null) {
+        if (!parts.some((p) => LIVE.has(p.state)) || ctl.signal) break;
+        if (!started && !waitSaid && info.used !== null && parts.some((p) => p.state === 'wait')) {
           say(`in line: ${info.ahead} tickets ahead, ${info.used}/${budget} cores in use; waiting…`);
           waitSaid = true;
         }
+        if (client) await spillStep(waitingNow);
+        if (ctl.signal) break;
+        if (!parts.some((p) => LIVE.has(p.state))) continue;
         await nap(POLL_MS);
         if (ctl.signal) break;
         // a ticket of an ended part whose give-back hit a pool error is tried again
@@ -1186,10 +1396,12 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
           budget = budgetOf(env, cores, dir);
           const r = await withLineLock(dir, (holds) => {
             for (const p of gone) {
-              if (existsSync(p.ticket.file)) continue;
+              if (!p.toLine && existsSync(p.ticket.file)) continue;
               const made = enqueue(dir, [{ need: p.ticket.need, part: p.i, parts: n, suite: a.suite, root }], { holds });
               if (!made) return null;
-              say(`ticket ${p.ticket.number} was gone; in line again`);
+              // a part back from a worker said its own line already
+              if (!p.toLine) say(`ticket ${p.ticket.number} was gone; in line again`);
+              p.toLine = false;
               p.ticket.released = true;
               p.ticket = made[0];
               tickets.push(made[0]);
@@ -1208,12 +1420,15 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
     } catch (e) {
       // a setup error: stop the parts that run, and keep their tickets until their groups are empty
       for (const g of ctl.groups) { try { process.kill(-g, 'SIGTERM'); } catch { /* gone */ } }
+      await cancelRemote();
       await Promise.all(parts.filter((p) => p.drained).map((p) => p.drained));
       throw e;
     }
 
-    // a signal or a lasting pool error: give back the waiting tickets at once, let the running parts end
+    // a signal or a lasting pool error: cancel the jobs on workers, give back the waiting tickets at
+    // once, let the running parts end
     if (ctl.signal || poolFail) {
+      await cancelRemote();
       for (const p of parts) if (p.state === 'wait') { p.state = 'off'; await release(p.ticket); }
     }
     const codes = await Promise.all(parts.map((p) => p.drained ?? Promise.resolve(null)));

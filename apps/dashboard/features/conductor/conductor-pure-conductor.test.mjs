@@ -173,9 +173,9 @@ test('introText: names the group, the projects and the commands', () => {
   // the PO question rule adds at most 900 (.plans/20261212-224014-po-blocking-questions.md);
   // the run question and resume rule adds at most 700 (.plans/20261212-230310-po-run-questions-resume.md);
   // the follow-up rule and the in-between lead reply line add at most 550 (.plans/20261214-010017-conductor-quiet-events-and-follow-ups.md);
-  // the merge-order command adds at most 300
+  // the merge-order command adds at most 300; the sprint after each named ticket adds at most 300
   // the suite report rule adds at most 200 (.plans/20261213-224917-suite-culprit-ticket.md)
-  assert.ok(big.length < 16800, String(big.length));
+  assert.ok(big.length < 17100, String(big.length));
 });
 
 test('eventLine: suite-red and suite-green lines are reports (plan 20261213-224917-suite-culprit-ticket)', () => {
@@ -346,6 +346,11 @@ test('introText: the conductor sets sprint engines with --engines and sprint-eng
 test('introText: a reply names when the owner acts next', () => {
   const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
   for (const s of ['Never end a reply with only "nothing to do"', 'Next for you:', 'the event before it', 'PR expected time and range of its run line in dash ledger', 'Never write soon.']) assert.ok(t.includes(s), s);
+});
+
+test('introText: each ticket that the conductor names carries its sprint', () => {
+  const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
+  for (const s of ['write its sprint after it', '#352 (no sprint)', '**Sprint test-workers:** #296, #298']) assert.ok(t.includes(s), s);
 });
 
 test('runTimesText: the start, the phase and the PR time of a running row', () => {

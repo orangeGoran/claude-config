@@ -11,6 +11,7 @@
 // when the state of its open item changes (renderDetail with the pane's view draws the key of that view, `v.key`).
 // The layout is saved in the browser as `dash-panes` (see panesLoad).
 import { viewBind } from './view.js';
+import { isCkKey } from './ck-tab.js';
 
 let ctx = null;
 const panes = [];   // { el, strip, detail, csplit, chat, view, tabs, sel, preview, ch }; the focused pane's last four are in ctx
@@ -226,7 +227,7 @@ export function tabsInsert(tabs, key, ref, after = true) {
 /** Moves the tab `key` from the pane `from` into the pane `to`, next to its tab `ref`. The tab opens in `to`, and `to`
  *  gets the focus. `from` opens its next tab; a pane with no tab left closes. */
 async function moveTab(key, from, to, ref, after) {
-  if (!ctx || from === to || !panes.includes(from) || !panes.includes(to)) return;
+  if (!ctx || isCkKey(key) || from === to || !panes.includes(from) || !panes.includes(to)) return;
   // the focused pane's values live in ctx: put them into its pane object first
   const f = panes[F];
   f.tabs = ctx.sessionTabs; f.sel = ctx.selected; f.preview = ctx.previewTab; f.ch = ctx.ch;
@@ -255,7 +256,7 @@ async function moveTab(key, from, to, ref, after) {
 /** The tab menu item of the tab `key` of the focused pane: one pane → Split right (a new pane right of it takes the
  *  tab); two panes → Move to the other pane. Gives null when the tab cannot move (the only tab of the only pane). */
 function menuMove(key) {
-  if (!ctx || !ctx.sessionTabs.includes(key)) return null;
+  if (!ctx || isCkKey(key) || !ctx.sessionTabs.includes(key)) return null;   // a checklist tab is pinned to its pane
   if (panes.length < MAX) return ctx.sessionTabs.length > 1 ? 'Split right' : null;
   return 'Move to the other pane';
 }

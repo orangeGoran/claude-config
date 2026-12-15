@@ -1,14 +1,16 @@
 import { openPeek, peekSyncSteps, bindCkSearch, ckSearch } from './peek.js';
-import { dock, dockOn, initDock, paintDock } from './dock.js';
+import { dock, dockOn, initDock, paintDock, setDockLeads } from './dock.js';
 import { setIconText } from '../../page/js/icons.js';
 import { ckTabKey, isCkKey } from '../../page/js/shell/ck-tab.js';
 
 let ctx;
 export function initChecklistPanel(operations) { ctx = operations;
   ctx.byId('grpdlg').addEventListener('click', (e) => { if (e.target.id === 'grpdlg') e.currentTarget.close(); });
-  // the conductor dock at the right edge (dock.js): a tab picks its group
+  // the conductor dock at the right edge (dock.js): a group tab picks its group and shows its conductor, a lead tab
+  // (`{ project, slug }`, null: the conductor) shows that lead chat of the picked group
   initDock({ get state() { return ctx.state; }, ckGroups: ctx.ckGroups, ckPick: ctx.ckPick, esc: ctx.esc, escA: ctx.escA, watchChat: ctx.watchChat,
-    pickGroup: (g) => { ctx.ckChat = null; pickGroup(g); dock.body._ck = null; renderChecklist(true); } });
+    pickGroup: (g) => { ctx.ckChat = null; pickGroup(g); dock.body._ck = null; renderChecklist(true); },
+    pickLead: (lead) => { ctx.ckChat = lead; ctx.ckChatGroup = ctx.ckPick(ctx.ckGroups(ctx.state)); dock.body._ck = null; renderChecklist(true); } });
  }
 /** Makes `g` the group of the checklist and saves it in this browser. */
 function pickGroup(g) { ctx.checkGroup = g; try { localStorage.setItem('dash-check-group', g); } catch {} }
@@ -223,9 +225,17 @@ async function renderChecklist(byUser) {
   body.querySelectorAll('[data-sopen]').forEach((a) => a.addEventListener('click', (e) => {
     e.preventDefault(); e.stopPropagation();
     const openFull = (k) => { if (drawer) ctx.closeLog(); ctx.selected = k; ctx.renderList(); ctx.renderDetail(true); };
+    // a PR number of a Merge row opens the plan on its Files changed tab
+    if (a.dataset.ptab && ctx.prTab) ctx.prTab[a.dataset.sopen] = a.dataset.ptab;
     // a plan link of a sprint table row opens the peek; the other plan links open the full page
     if (a.dataset.peekSprint) openPeek(body, a.dataset.sopen, a.dataset.peekSprint, openFull);
     else openFull(a.dataset.sopen);
+  }));
+  // a ticket number of a Merge row opens its sprint in the checklist tab
+  body.querySelectorAll('[data-ck-tk-sprint]').forEach((a) => a.addEventListener('click', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (drawer) ctx.closeLog();
+    showSprint(pick, a.dataset.ckTkSprint);
   }));
   ctx.bindJumpCard(body);
   ctx.bindSprintBox(body, pick);
@@ -233,39 +243,22 @@ async function renderChecklist(byUser) {
   }
 }
 /**
- * Paints the chat tabs (ckChatTabsHtml()) of the conductor `K` of group `pick` above the chat of the dock (dock.js), in
- * `ckchats` (data-c) of a conductor or lead chat. A tab click shows that chat and paints the checklist `body` again. It paints
- * only a changed tab row. The conductor bar (`ckcond`, only in the conductor chat) moves to the end of that row,
- * so the tabs, the state, the switch and ⚙ take one line. While the settings popover is open, nothing paints or moves.
+ * Paints the lead tabs (ckChatTabsHtml()) of the conductor `K` of group `pick` into the tab row of the dock (dock.js),
+ * right after the group tab, and the conductor bar (`ckcond`, only in the conductor chat) into the row `ckchats` (data-c)
+ * above the chat: the state, the switch and ⚙ on one line. While the settings popover is open, the bar does not paint
+ * or move (that would close the popover).
  */
 function paintCkChats(K, pick, body) {
+  setDockLeads(ctx.ckChatTabsHtml(K, ctx.ckChat), !!ctx.ckChat, pick);
   const el = dock.pn?.ch?.$('ckchats');
   const bar = dock.pn?.ch?.$('ckcond');
-  // an open settings popover keeps the row and the bar: a move or a new paint closes it; its close paints again (bindCkCond)
-  const setOpen = !!bar?.querySelector('#ckCondSet:popover-open');
-  const tabs = el ? ctx.ckChatTabsHtml(K, ctx.ckChat) : '';
-  const h = tabs;
-  if (el && el._h !== h && !setOpen) {
-    el._h = h;
-    el.innerHTML = h;
-    el.hidden = !h;
-    if (bar) el.append(bar);
-    el.querySelectorAll('[data-lead]').forEach((b) => b.addEventListener('click', () => {
-      ctx.ckChat = b.dataset.lead ? { project: b.dataset.lead, slug: b.dataset.slot || ctx.LEAD_SLUG } : null;
-      ctx.ckChatGroup = pick;
-      body._ck = null;
-      renderChecklist(true);
-    }));
-    // ✕ of the open idle or closed lead: show the conductor; the lead's tab goes until the lead works or asks again
-    el.querySelectorAll('[data-closelead]').forEach((b) => b.addEventListener('click', () => {
-      ctx.ckChat = null;
-      body._ck = null;
-      renderChecklist(true);
-    }));
-  }
+  // an open settings popover keeps the bar: a move or a new paint closes it; its close paints again (bindCkCond)
+  if (!bar || bar.querySelector('#ckCondSet:popover-open')) return;
+  if (el && el._bar !== bar) { el._bar = bar; el.append(bar); }
   // the conductor bar is only in the conductor chat (a lead chat has no ckcond part)
-  const b = bar ? ctx.ckCondBarHtml(K) : '';
-  if (!bar || bar._h === b || setOpen) return;
+  const b = ctx.ckCondBarHtml(K);
+  if (el) el.hidden = !b;
+  if (bar._h === b) return;
   bar._h = b;
   bar.innerHTML = b;
   bar.hidden = !b;

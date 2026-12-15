@@ -130,7 +130,7 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   // the title with its count and where the items come from; one pill and one section per action
   assert.ok(you.startsWith('Needs you now <span class="ck-cnt">4</span></h3><span class="ck-you-scope">lang-demo + backlog</span>'));
   assert.ok(you.includes('data-ck-you-tab="all">All (4)</button>') && you.includes('data-ck-you-tab="merge">Merge (3)</button>') && you.includes('data-ck-you-tab="review">Review plan (1)</button>'));
-  assert.ok(you.includes('<div class="ck-sec ck-ysec-merge"><div class="ck-sec-h"><b>Merge (3)</b><span class="ck-sec-hint">sprint items first</span></div>'));
+  assert.ok(you.includes('<div class="ck-sec ck-ysec-merge"><div class="ck-sec-h"><b>Merge (3)</b><span class="ck-sec-hint">sprint items first · their runs are done</span></div>'));
   assert.ok(you.includes('<div class="ck-sec ck-ysec-review"><div class="ck-sec-h"><b>Review a plan (1)</b>'));
   assert.ok(!you.includes('ck-ask') && !you.includes('ck-ysec-confirm') && !you.includes('ck-ysec-triage') && !you.includes('data-ck-you-tab="answer"'), 'an empty kind does not show');
   // the merges: sprint items first in ticket order, then by PR number; each row is numbered and links its PR
@@ -141,13 +141,24 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   const tYou = told.slice(told.indexOf('Needs you now'), told.indexOf('>Sprints</h3>'));
   const tOrder = ['m3', 'm5', 'm9'].map((x) => tYou.indexOf('data-sopen="acme-web/' + x + '"'));
   assert.ok(tOrder[0] > 0 && tOrder[0] < tOrder[1] && tOrder[1] < tOrder[2], 'the conductor order: ' + tOrder);
-  assert.ok(tYou.includes('<b>Merge (3)</b><span class="ck-sec-hint">in the conductor\'s order</span>'));
+  // the conductor's order puts m3 (no sprint) first: one line for it, then one line for the sprint, no row moves
+  assert.ok(tYou.indexOf('Not in a sprint <span class="dim">· 1</span>') < tOrder[0] && tOrder[0] < tYou.indexOf('Sprint <b>lang-demo</b> <span class="dim">· 2</span>'));
+  assert.ok(tYou.includes('<b>Merge (3)</b><span class="ck-sec-hint">in the conductor\'s order · their runs are done</span>'));
   // an order that names none of the open PRs keeps the sprint order and its hint
   const stale = t.checklistHtml({ ...d, conductor: { mergeOrder: [{ project: 'acme-web', pr: 404 }] } });
-  assert.ok(stale.includes('<span class="ck-sec-hint">sprint items first</span>'));
+  assert.ok(stale.includes('<span class="ck-sec-hint">sprint items first · their runs are done</span>'));
   assert.ok(stale.indexOf('data-sopen="acme-web/m9"') < stale.indexOf('data-sopen="acme-web/m3"'));
-  assert.ok(you.includes('<div class="ck-yrow"><span class="ppill">acme-web</span><a class="ck-yt" href="#" data-sopen="acme-web/m9" title="T m9">T m9</a>' +
-    '<span class="ck-ytag"><span class="chip">sprint lang-demo · item 1</span></span><a class="ck-pr" href="https://example.test/pull/9" target="_blank">PR #9' + icon('external', 'after') + '</a></div>'));
+  // a Merge row: the project, the PR, its ticket numbers (from the chain), then the title; no sprint chip per row
+  // every part opens inside the dashboard: the PR number opens the Files changed tab, the ticket opens its sprint
+  assert.ok(you.includes('<div class="ck-yrow ck-mrow"><span class="ppill">acme-web</span><a class="ck-pr" href="#" data-sopen="acme-web/m9" data-ptab="files" title="Open the changes of PR #9">PR #9</a>' +
+    '<span class="ck-mtks"><a class="ck-mtk" href="#" data-ck-tk-sprint="lang-demo" title="x/y#41 · open sprint lang-demo">#41</a></span><a class="ck-yt" href="#" data-sopen="acme-web/m9" title="T m9">T m9</a></div>'));
+  const mergeSec = you.slice(you.indexOf('ck-ysec-merge'), you.indexOf('ck-ysec-review'));
+  assert.ok(!mergeSec.includes('target="_blank"') && !mergeSec.includes('example.test/pull'), 'no GitHub link in the Merge rows');
+  assert.ok(you.includes('data-sopen="acme-web/m3"') && you.includes('<span class="ck-mtks"></span><a class="ck-yt" href="#" data-sopen="acme-web/m3"'), 'a PR with no ticket has no number');
+  // the rows sit under one line per sprint, the PRs in no sprint last
+  const spLine = you.indexOf('<div class="ck-msp">Sprint <b>lang-demo</b> <span class="dim">· 2</span></div>'), noSp = you.indexOf('<div class="ck-msp">Not in a sprint <span class="dim">· 1</span></div>');
+  assert.ok(spLine > 0 && spLine < order[0] && order[1] < noSp && noSp < order[2], 'the sprint lines: ' + [spLine, noSp]);
+  assert.ok(!you.slice(you.indexOf('ck-ysec-merge'), you.indexOf('ck-ysec-review')).includes('class="chip"'), 'no sprint chip in a Merge row');
   // the plan with no open PR is in Review a plan, with a Review button and no PR link
   assert.ok(you.includes('data-sopen="acme-web/rv" title="T rv">T rv</a><span class="ck-ytag"></span><button class="mini ck-review" data-sopen="acme-web/rv">Review</button></div>'));
   // a pill shows one kind; a pill of a kind with no items shows all
@@ -164,7 +175,7 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   assert.ok(!h.includes('data-ckfold="questions"'), 'no Questions box');
 });
 
-test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one tab per chat with its state', () => {
+test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one dock tab per lead with its state', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../../features/chat/new-session.js', import.meta.url), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const t = new Function('projPill', [TEXT_SRC.esc, TEXT_SRC.icon, pick(/^const escA = .*$/m), pick(/^const ckFolds = .*$/m), pick(/^const ckOpenAttr = .*$/m),
@@ -179,27 +190,27 @@ test('the page: ckOpenAttr keeps the owner\'s fold, and ckChatTabsHtml shows one
   const K = { live: true, busy: false, asks: false, leads: [
     { project: 'acme-api', live: false, busy: false, asks: false }, { project: 'acme-web', lead: 'lead', live: true, busy: true, asks: false },
     { project: 'acme-e2e', lead: 'lead', live: true, busy: false, asks: true }] };
+  // the lead tabs of the dock row: plan-style tabs (.stab sub), no Conductor tab (the group tab shows the conductor)
   const h = t.ckChatTabsHtml(K, null);
-  assert.ok(h.startsWith('<button class="cktab cur" data-lead="" aria-pressed="true" title="idle"><i class="ckdot idle" aria-hidden="true"></i>Conductor</button>'));
+  assert.ok(!h.includes('Conductor') && !h.includes('data-lead=""'), 'no Conductor tab: the group tab of the dock is the conductor');
   assert.ok(!h.includes('data-lead="acme-api"'), 'a closed lead that is not open has no tab');
-  assert.ok(h.includes('data-lead="acme-web" data-slot="lead" aria-pressed="false" title="working"><i class="ckdot busy"'));
-  assert.ok(h.includes('data-lead="acme-e2e" data-slot="lead" aria-pressed="false" title="asks you"><i class="ckdot asks"'));
-  assert.ok(h.includes('<span class="ppill">acme-web</span> lead<span class="cktab-st busy">working</span></button>'), 'a working tab shows the word');
-  assert.ok(h.includes('<span class="ppill">acme-e2e</span> lead<span class="cktab-st asks">asks you</span></button>'), 'an asking tab shows the word');
+  assert.ok(h.includes('<div class="stab sub" role="presentation"><button class="stabgo" data-lead="acme-web" data-slot="lead" title="The lead acme-web lead: working"><span class="ppill">acme-web</span><span class="stabn">lead</span><span class="dot stabdot live"></span><span class="srt">working</span></button></div>'), 'a working lead: blue dot');
+  assert.ok(h.includes('data-lead="acme-e2e" data-slot="lead" title="The lead acme-e2e lead: asks you"><span class="ppill">acme-e2e</span><span class="stabn">lead</span><span class="dot stabdot bad"></span>'), 'an asking lead: red dot');
   const w = t.ckChatTabsHtml(K, { project: 'acme-web', slug: 'lead' });
-  assert.ok(w.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead" aria-pressed="true"') && w.includes('<button class="cktab" data-lead="" aria-pressed="false"'), 'the lead tab is the current one');
-  // plan 3f D6: one tab per slot of a repo, each with its slot; only the shown slot is the current one
+  assert.ok(w.includes('<div class="stab sub on" role="presentation"><button class="stabgo" data-lead="acme-web" data-slot="lead" aria-current="true"'), 'the lead tab is the open one');
+  assert.equal((w.match(/ on"/g) || []).length, 1, 'only one open tab');
+  // plan 3f D6: one tab per slot of a repo, each with its slot; only the shown slot is the open one
   const K2 = { live: true, leads: [{ project: 'acme-web', lead: 'lead', live: true }, { project: 'acme-web', lead: 'lead-2', live: true, asks: true }] };
   const w2 = t.ckChatTabsHtml(K2, { project: 'acme-web', slug: 'lead-2' });
   assert.ok(!w2.includes('data-slot="lead"'), 'an idle lead that is not open has no tab');
-  assert.ok(w2.includes('<button class="cktab cur" data-lead="acme-web" data-slot="lead-2" aria-pressed="true" title="asks you"><i class="ckdot asks" aria-hidden="true"></i><span class="ppill">acme-web</span> lead-2<span class="cktab-st asks">asks you</span></button>'));
-  assert.ok(!t.ckChatTabsHtml({ leads: [{ project: 'x', lead: '<b>', live: false }] }, null).includes('<b>'), 'the slot is escaped');
-  assert.ok(t.ckChatTabsHtml({ asks: true, leads: [] }, null).includes('title="asks you"><i class="ckdot asks"'));
+  assert.ok(w2.includes('<div class="stab sub on" role="presentation"><button class="stabgo" data-lead="acme-web" data-slot="lead-2" aria-current="true"'));
+  assert.ok(!t.ckChatTabsHtml({ leads: [{ project: 'x', lead: '<b>', live: true, busy: true }] }, null).includes('<b>'), 'the slot is escaped');
+  assert.equal(t.ckChatTabsHtml({ asks: true, leads: [] }, null), '', 'no lead, no tabs');
   assert.equal(t.ckChatTabsHtml(null, null), '', 'no conductor field, no tabs');
-  assert.ok(!t.ckChatTabsHtml({ leads: [{ project: '<b>x</b>', live: false }] }, null).includes('data-lead="<b>'), 'the project is escaped in the attribute');
+  assert.ok(!t.ckChatTabsHtml({ leads: [{ project: '<b>x</b>', live: true, busy: true }] }, null).includes('data-lead="<b>'), 'the project is escaped in the attribute');
   // only the open tab of an idle or closed lead shows, with ✕ (back to the conductor); a working or asking lead has no ✕
   const o = t.ckChatTabsHtml(K, { project: 'acme-api', slug: 'lead' });
-  assert.ok(o.includes('<button class="cktab cur" data-lead="acme-api" data-slot="lead" aria-pressed="true" title="closed"><i class="ckdot off" aria-hidden="true"></i><span class="ppill">acme-api</span> lead</button><button type="button" class="cktab-x" data-closelead="1" aria-label="Close the tab of acme-api lead"'), 'the open closed lead has ✕');
+  assert.ok(o.includes('<div class="stab sub on" role="presentation"><button class="stabgo" data-lead="acme-api" data-slot="lead" aria-current="true" title="The lead acme-api lead: closed"><span class="ppill">acme-api</span><span class="stabn">lead</span><span class="dot stabdot "></span><span class="srt">closed</span></button><button type="button" class="stabx" data-closelead="1" aria-label="Close the tab of acme-api lead"'), 'the open closed lead has ✕');
   assert.equal((o.match(/data-closelead/g) || []).length, 1, 'only the open quiet tab has ✕: a working or asking lead has none');
 });
 
