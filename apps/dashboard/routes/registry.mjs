@@ -47,6 +47,7 @@ const resolveProject = (p) => {
     mute: p.mute === true,
     watchSubmodules: parseSubPaths(p.watchSubmodules).paths,
     autoUpdatePrs: p.autoUpdatePrs !== false,
+    testWorkers: p.testWorkers === true,
     launchers: Array.isArray(p.launchers) ? p.launchers : [],
     hasPipeline: existsSync(launcherScript), launcherScript,
     hasLanes: existsSync(path.join(root, '.claude/scripts/plan-lanes.mjs')),
@@ -183,6 +184,8 @@ const cleanEntry = (e) => {
   if (safeGroup(g)) entry.group = g;
   // optional: false turns off the PR update after a merge (on by default)
   if (e.autoUpdatePrs === false) entry.autoUpdatePrs = false;
+  // optional: true lets a waiting test part of this project run on a test worker (docs/plans-dashboard.md, "Test workers")
+  if (e.testWorkers === true) entry.testWorkers = true;
   let warning;
   if (!existsSync(expand(entry.root)))
     warning = entry.name + ': root does not exist: ' + entry.root;

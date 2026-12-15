@@ -1,0 +1,217 @@
+// The job book of the test workers: which worker waits, which job it holds, and the result of each job.
+// Pure: no I/O, the time comes from `now`, so a test drives it with a fake clock.
+// Guide: docs/plans-dashboard.md, "Test workers".
+
+/** The time (ms) that a reservation waits for its confirm before it is dropped. */
+export const RESERVE_MS = 10 * 1000;
+/** The time (ms) that a running job can go without a beat before it is lost. */
+export const BEAT_MS = 30 * 1000;
+/** The time (ms) that a confirmed job waits for the next poll of its worker before it is lost. */
+export const WAITING_MS = 60 * 1000;
+/** The time (ms) that the book keeps an ended job (for the wrapper) and its id (for the expired answer). */
+export const KEEP_MS = 10 * 60 * 1000;
+/** The most output bytes that the book keeps of one job: the last 4 MB. */
+export const OUTPUT_MAX = 4 * 1024 * 1024;
+
+const HOLDS = new Set(['reserved', 'waiting', 'run']);
+const ENDED = new Set(['done', 'lost', 'refused', 'dropped', 'cancelled']);
+
+/**
+ * Keeps the last `max` bytes of a UTF-8 text. The cut moves forward to the next character start.
+ * Gives `{ text, cut }` with `cut` the count of bytes really dropped (0 when nothing was cut).
+ */
+export function lastBytes(text, max = OUTPUT_MAX) {
+  const buf = Buffer.from(String(text ?? ''), 'utf8');
+  if (buf.length <= max) return { text: buf.toString('utf8'), cut: 0 };
+  let start = buf.length - max;
+  while (start < buf.length && (buf[start] & 0xc0) === 0x80) start++;
+  return { text: buf.subarray(start).toString('utf8'), cut: start };
+}
+
+/**
+ * Makes an empty job book. `now` (default Date.now) gives the time in ms.
+ * Gives:
+ * - `seen(name, { budget, os })`: notes a worker that asks for work.
+ * - `wait(name, alive)` → `{ promise, drop() }`: the long poll of a worker. The promise gives a job
+ *   (`{ id, origin, sha, suite, part, parts, args }`) or null. A second wait of the same name ends the
+ *   first with null. `drop()` ends it with null; a job that is not handed stays for the next poll.
+ *   `alive()` (default always true) is asked before a job is handed; false drops the poll.
+ * - `offer(spec)` → `{ state: 'reserved', worker }`, `{ state: 'expired' }` (the id is known and its
+ *   reservation ended) or null (no worker free). A worker takes a spec when it has a live poll and
+ *   its free cores (budget − the cores of its reserved, waiting and running jobs) are at least
+ *   min(need, budget). The same id again gives the same answer.
+ * - `confirm(id)` → 'given' (handed to the waiting poll), 'waiting' (kept for the next poll, at most
+ *   60 s) or null (the reservation is gone or unknown).
+ * - `beat(name, id)` and `done(name, id, body)` → 'ok', 'gone' (lost, cancelled, dropped or another
+ *   worker's job) or 'unknown'. A beat or done of a job that is already done gives 'ok' and changes
+ *   nothing. A done body is `{ code, output, root, cut }` or `{ refused: '<reason>' }`.
+ * - `cancel(id)` → true when the id is known. The job is gone for its worker.
+ * - `job(id)` → the job answer `{ state, worker, code?, output?, root?, cut?, reason? }` (a dropped or
+ *   cancelled job is 'lost'), or null for an unknown id.
+ * - `workers()` → `[{ name, budget, os, polling, held, jobs, seen }]`.
+ * - `expire()`: drops reservations with no confirm for 10 s, loses waiting jobs after 60 s and
+ *   running jobs with no beat for 30 s, and forgets ended jobs after 10 min. Every other call runs it first.
+ */
+export function makeBook({ now = Date.now } = {}) {
+  const workers = new Map();
+  const jobs = new Map();
+
+  const workerOf = (name) => {
+    let w = workers.get(name);
+    if (!w) { w = { name, budget: 1, os: '', seen: now(), poll: null }; workers.set(name, w); }
+    return w;
+  };
+  const heldBy = (name) => {
+    let held = 0;
+    for (const j of jobs.values()) if (j.worker === name && HOLDS.has(j.state)) held += j.hold;
+    return held;
+  };
+  const end = (j, state) => { j.state = state; j.endedAt = now(); };
+  const payload = (j) => {
+    const { id, origin, sha, suite, part, parts, args } = j.spec;
+    return { id, origin, sha, suite, part, parts, args };
+  };
+  /** Hands the job to the worker's poll when it has a live one. Gives true when handed. */
+  const hand = (j) => {
+    const w = workers.get(j.worker);
+    const poll = w?.poll;
+    if (!poll) return false;
+    w.poll = null;
+    if (!poll.alive()) { poll.resolve(null); return false; }
+    j.state = 'run';
+    j.beat = now();
+    poll.resolve(payload(j));
+    return true;
+  };
+
+  const expire = () => {
+    const t = now();
+    for (const [id, j] of jobs) {
+      if (j.state === 'reserved' && t - j.at >= RESERVE_MS) end(j, 'dropped');
+      else if (j.state === 'waiting' && t - j.at >= WAITING_MS) end(j, 'lost');
+      else if (j.state === 'run' && t - j.beat >= BEAT_MS) end(j, 'lost');
+      else if (ENDED.has(j.state) && t - j.endedAt >= KEEP_MS) jobs.delete(id);
+    }
+    for (const [name, w] of workers) {
+      if (!w.poll && t - w.seen >= KEEP_MS && heldBy(name) === 0) workers.delete(name);
+    }
+  };
+
+  return {
+    seen(name, { budget, os }) {
+      expire();
+      const w = workerOf(name);
+      w.budget = budget;
+      w.os = os;
+      w.seen = now();
+    },
+
+    wait(name, alive = () => true) {
+      expire();
+      const w = workerOf(name);
+      w.seen = now();
+      if (w.poll) { const old = w.poll; w.poll = null; old.resolve(null); }
+      let resolve;
+      const promise = new Promise((r) => { resolve = r; });
+      const poll = { resolve, alive };
+      w.poll = poll;
+      // a confirmed job that waits for this worker goes out at once, the oldest first
+      const next = [...jobs.values()].filter((j) => j.worker === name && j.state === 'waiting').sort((x, y) => x.at - y.at)[0];
+      if (next) hand(next);
+      const drop = () => { if (w.poll === poll) { w.poll = null; resolve(null); } };
+      return { promise, drop };
+    },
+
+    offer(spec) {
+      expire();
+      const known = jobs.get(spec.id);
+      if (known) return HOLDS.has(known.state) ? { state: 'reserved', worker: known.worker } : { state: 'expired' };
+      let best = null;
+      for (const w of workers.values()) {
+        if (!w.poll) continue;
+        const free = w.budget - heldBy(w.name);
+        const hold = Math.min(spec.need, w.budget);
+        if (free >= hold && (!best || free > best.free)) best = { w, free, hold };
+      }
+      if (!best) return null;
+      jobs.set(spec.id, { id: spec.id, spec, worker: best.w.name, hold: best.hold, state: 'reserved', at: now() });
+      return { state: 'reserved', worker: best.w.name };
+    },
+
+    confirm(id) {
+      expire();
+      const j = jobs.get(id);
+      if (!j || j.state === 'dropped' || j.state === 'cancelled') return null;
+      if (j.state === 'reserved') {
+        if (hand(j)) return 'given';
+        j.state = 'waiting';
+        j.at = now();
+        return 'waiting';
+      }
+      if (j.state === 'waiting') return 'waiting';
+      if (j.state === 'lost' && j.beat === undefined) return null;
+      return 'given';
+    },
+
+    beat(name, id) {
+      expire();
+      const j = jobs.get(id);
+      if (!j) return 'unknown';
+      if (j.worker !== name) return 'gone';
+      if (j.state === 'done') return 'ok';
+      if (j.state !== 'run') return 'gone';
+      j.beat = now();
+      return 'ok';
+    },
+
+    done(name, id, body) {
+      expire();
+      const j = jobs.get(id);
+      if (!j) return 'unknown';
+      if (j.worker !== name) return 'gone';
+      if (j.state === 'done' || j.state === 'refused') return 'ok';
+      if (j.state !== 'run') return 'gone';
+      if (typeof body?.refused === 'string') {
+        j.reason = body.refused;
+        end(j, 'refused');
+        return 'ok';
+      }
+      const { text, cut } = lastBytes(body?.output);
+      j.code = Number.isInteger(body?.code) ? body.code : 1;
+      j.output = text;
+      j.root = typeof body?.root === 'string' ? body.root : '';
+      j.cut = (Number.isInteger(body?.cut) && body.cut > 0 ? body.cut : 0) + cut;
+      end(j, 'done');
+      return 'ok';
+    },
+
+    cancel(id) {
+      expire();
+      const j = jobs.get(id);
+      if (!j) return false;
+      if (HOLDS.has(j.state)) end(j, 'cancelled');
+      return true;
+    },
+
+    job(id) {
+      expire();
+      const j = jobs.get(id);
+      if (!j) return null;
+      const base = { worker: j.worker };
+      if (HOLDS.has(j.state)) return { state: j.state, ...base };
+      if (j.state === 'done') return { state: 'done', ...base, code: j.code, output: j.output, root: j.root, cut: j.cut };
+      if (j.state === 'refused') return { state: 'refused', ...base, reason: j.reason };
+      return { state: 'lost', ...base };
+    },
+
+    workers() {
+      expire();
+      return [...workers.values()].map((w) => ({
+        name: w.name, budget: w.budget, os: w.os, polling: !!w.poll, held: heldBy(w.name),
+        jobs: [...jobs.values()].filter((j) => j.worker === w.name && HOLDS.has(j.state)).length, seen: w.seen,
+      }));
+    },
+
+    expire,
+  };
+}

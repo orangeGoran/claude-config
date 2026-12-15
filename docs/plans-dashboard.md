@@ -89,6 +89,7 @@ Projects live in `~/.claude/pipeline-projects.json`. Copy [`scripts/pipeline-pro
 | `client` | no | grouping header in the sidebar (default `Default`) |
 | `group` | no | repos that share work: each group gets one ledger and one ☑ Checklist (see [Groups and the checklist](#groups-and-the-checklist)) |
 | `mute` | no | `true` stops the alerts of the project: no page alert and no macOS notification from the server (set by the 🔔 in the [project picker](#project-picker); ⚙ Settings keeps it) |
+| `testWorkers` | no | `true` lets a waiting test part of this project go to a test worker of this dashboard (see [Test workers](#test-workers)); any other value means no |
 | `watchSubmodules` | no | submodule paths that the watcher checks once a minute (see [Contracts jump](#contracts-jump)) |
 | `autoUpdatePrs` | no | `false` turns off the PR update after a merge (default: on for pipeline projects); the ⚙ Settings checkbox "update open auto/ PRs after a merge" (see [Waits for and the event watcher](#waits-for-and-the-event-watcher)) |
 | `plansDir` | no | folder holding the `*.md` plans (default `<root>/.plans`) |
@@ -209,6 +210,29 @@ Example: the computer has 14 cores and the budget is 10. A `full` run of `acme-w
 - **The project picker.** The drawer shows the runs of the projects that the picker holds and the runs with no project. The other runs fold into one line: `<n> runs of projects the picker hides: <k> cores`. The head line always counts all cores.
 - **Old slot files.** A project whose `check-slot.mjs` is not upgraded yet uses `slot-<k>.lock` files. Each live file counts as half the budget, and the head line adds `· <n> old slot files (projects not upgraded)`. A ticket of an old wrapper has no folder: its row shows `pid <pid>`. `/bootstrap-project --upgrade` gives a project the new wrapper.
 - `GET /api/test-line` gives the line; `POST /api/test-budget` with `{"cores": <n>}` or `{"cores": null}` saves the setting.
+
+### Test workers
+
+A test worker is another computer (for example a Mac mini) that runs the waiting test parts of this computer. The dashboard is the coordinator: the wrapper offers a waiting part to it, and a worker asks it for work. The worker gets the code from origin by its commit, not from this computer.
+
+Example: the laptop has the address `100.64.0.10`, the Mac mini is `mini` with a budget of 6 cores.
+
+1. The owner writes `{"bind": "100.64.0.10"}` into `~/.claude/pipeline-dashboard/workers.json` and restarts the dashboard. The dashboard adds a token to that file, listens on `100.64.0.10:4897` (the worker port), and writes `<pool>/remote.json` (`{"url": "http://127.0.0.1:4899", "pid": <its pid>}`).
+2. On the Mac mini the owner runs `node apps/test-worker/worker.mjs --url http://laptop:4897 --token-file ~/.config/claude-test-worker/token --repo https://github.com/example/claude-config.git`. It asks `GET /worker/next?name=mini&budget=6&os=darwin`, and the request waits up to 50 s.
+3. The branch suite starts `check-slot.mjs full` on `main` at `e4f5a6b`. Two pipeline runs hold 8 of the 10 cores, so its part waits.
+4. The wrapper offers the part (`POST /api/workers/offer`). The registry entry has `testWorkers: true` and `mini` has 6 free cores, so the dashboard reserves them.
+5. The wrapper takes its ticket out of the line (only while it still waits), confirms, and prints `[check-slot] part 1/1 sent to worker mini`.
+6. The Mac mini fetches origin into its warm clone, checks out `e4f5a6b` in a job folder, runs `node .claude/scripts/check-slot.mjs full` there (in its own test line), and sends the exit code and the output back.
+7. The wrapper prints the output with the worker's job folder replaced by its own folder, and exits with the worker's code.
+
+- **What spills.** A run whose git root has no changes, whose HEAD is on an `origin/*` branch, and whose origin has no login. A run with changes stays local. A run whose test options are not on the allow list stays local too: only test filters and limits (`--test-name-pattern`, `--test-skip-pattern`, `--test-only`, `--test-timeout`, `--test-shard`, `--testNamePattern`, `--grep`, `-t`, `-k`, `-g`), `--test-reporter` with a built-in reporter, and relative test paths with no `..` go to a worker. The dashboard answers 400 to another offer, and the worker refuses it. The wrapper offers its waiting part with the highest number, one offer at a time; after an answer with no worker it offers again after 5 s.
+- **The setup.** Tailscale on both computers, with an access rule that lets the workers reach only port 4897 of the laptop. `workers.json` (mode 0600): `bind` (a Tailscale or loopback address of this computer; any other address logs `test workers: bind must be a Tailscale or loopback address of this computer` and starts no worker port), `port` (1024–65535, default 4897) and `token` (the dashboard adds it). Copy the token into the token file of the worker. Set `testWorkers: true` on the registry entry of each project that may spill.
+- **The worker command.** `node apps/test-worker/worker.mjs --url <url> --token-file <file> --repo <origin>` (`--repo` again for each more origin), with the options `--name` (default: the host name), `--home` (default `~/.cache/claude-test-worker`) and `--budget <cores>` (writes the budget of the worker's own test line). The URL must be `https:`, or `http:` with a host that resolves only to Tailscale or loopback addresses. One worker per home folder.
+- **The refusals.** The worker refuses an origin that is not in `--repo`, a commit that is on no origin branch, a project with an install command or submodules, test options that are not on the allow list, and a commit whose wrapper has no `check-slot-remote.mjs`. The wrapper prints `part <i>/<n>: worker <name> refused (<reason>); in line again`, runs the part locally, and offers nothing more in that run.
+- **A lost worker.** A worker with no beat for 30 s loses its job. The wrapper prints `part <i>/<n>: worker <name> lost; in line again` and runs the part locally. A dashboard restart also loses the jobs on workers.
+- **The output limit.** A worker sends the last 4 MB of the output. A cut output starts with `[check-slot] output cut: the first <n> bytes are not shown`.
+- **The limits.** Only clean runs on an origin branch spill. The worker is a hand-run command, not a service. A project with submodules or an install command always runs locally.
+- `GET /api/workers` gives the worker port and the workers that the dashboard knows.
 
 **Branch suites.** The dashboard that runs the [event watcher](#waits-for-and-the-event-watcher) runs the full unit suite of each pipeline project on the tip of each branch that plans merge into. It runs one branch at a time.
 
