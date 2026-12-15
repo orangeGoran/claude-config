@@ -14,6 +14,8 @@ const NARROW = '(max-width: 600px)';
 let ctx;
 /** The parts of the dock (initDock() makes them): `pn` is the chat place that syncChat(p, pn) of the chat feature fills. */
 export const dock = { el: null, split: null, tabs: null, ck: null, body: null, pn: null };
+/** The lead tabs of the dock row (setDockLeads()): their HTML, the group they belong to, and if one of them is open. */
+const leads = { h: '', group: null, open: false };
 
 /** Gives the state word of a conductor `c` (the `conductor` of a chatsInfo of /api/state): asks, working, idle or off. */
 export const dockState = (c) => (!c ? 'off' : c.asks ? 'asks' : c.busy ? 'working' : c.on || c.live ? 'idle' : 'off');
@@ -22,19 +24,22 @@ export const dockState = (c) => (!c ? 'off' : c.asks ? 'asks' : c.busy ? 'workin
  * Gives the HTML of the dock tabs, in the markup of the plan tabs (.stab, features/tabs/session-tabs.js): one tab per group
  * of `groups` (names, in this order) with the checklist icon, the group name and the status dot of its conductor from
  * `infos` (the chatsInfo of each group, from /api/state): red when it asks you (a permission or a message for you), blue
- * while it works, none when it is idle or off. The tab of `pick` is the open one. All text is escaped.
+ * while it works, none when it is idle or off. A group tab shows the conductor of its group. The lead tabs `leadTabs`
+ * (ckChatTabsHtml() of view.js) come right after the tab of `pick`, so the group and its chats are one row. The tab of
+ * `pick` is the open one, unless `leadOpen` says that a lead tab is open. All text is escaped.
  * Example: dockTabsHtml(['shop'], [{ group: 'shop', conductor: { busy: true } }], 'shop', esc, escA) gives one open tab
  * with a blue dot and the hidden word "working".
  */
-export function dockTabsHtml(groups, infos, pick, esc, escA) {
+export function dockTabsHtml(groups, infos, pick, esc, escA, leadTabs = '', leadOpen = false) {
   const by = new Map((infos || []).map((i) => [i.group, i]));
   return groups.map((g) => {
-    const c = (by.get(g) || {}).conductor, st = dockState(c), on = g === pick;
+    const c = (by.get(g) || {}).conductor, st = dockState(c), on = g === pick && !leadOpen;
     const asks = !!(c && (c.asks || c.ask));
     const [dot, word] = asks ? ['bad', 'asks you'] : st === 'working' ? ['live', 'working'] : ['', st];
     return '<div class="stab' + (on ? ' on' : '') + '" role="presentation"><button class="stabgo" data-dock-group="' + escA(g) + '"' +
       (on ? ' aria-current="true"' : '') + ' title="' + escA('The conductor of ' + g + ': ' + word) + '"><span class="stabck">' + icon('checklist') +
-      '</span><span class="stabn">' + esc(g) + '</span><span class="dot stabdot ' + dot + '"></span><span class="srt">' + esc(word) + '</span></button></div>';
+      '</span><span class="stabn">' + esc(g) + '</span><span class="dot stabdot ' + dot + '"></span><span class="srt">' + esc(word) + '</span></button></div>' +
+      (g === pick ? leadTabs : '');
   }).join('');
 }
 
@@ -98,8 +103,13 @@ export function initDock(operations) {
   });
   window.addEventListener('resize', () => setDividerValue(split, widthShare(el.offsetWidth)));
   dock.tabs.addEventListener('click', (e) => {
-    const b = e.target.closest && e.target.closest('[data-dock-group]');
-    if (b) ctx.pickGroup(b.dataset.dockGroup);
+    const t = e.target.closest ? e.target : null;
+    const b = t && t.closest('[data-dock-group]');
+    if (b) return ctx.pickGroup(b.dataset.dockGroup);
+    // ✕ of an open idle or closed lead shows the conductor; a lead tab shows its lead chat
+    if (t && t.closest('[data-closelead]')) return ctx.pickLead(null);
+    const l = t && t.closest('[data-lead]');
+    if (l) ctx.pickLead({ project: l.dataset.lead, slug: l.dataset.slot });
   });
   ctx.watchChat?.(el);
 }
@@ -115,7 +125,17 @@ export function paintDock() {
   if (!groups.length) return null;
   const pick = ctx.ckPick(groups);
   const infos = (ctx.state || []).map((p) => p && p.chatsInfo).filter((i) => i && i.group);
-  const h = dockTabsHtml(groups, infos, pick, ctx.esc, ctx.escA);
+  const mine = leads.group === pick;
+  const h = dockTabsHtml(groups, infos, pick, ctx.esc, ctx.escA, mine ? leads.h : '', mine && leads.open);
   if (dock.tabs._h !== h) { dock.tabs._h = h; dock.tabs.innerHTML = h; }
   return pick;
+}
+
+/**
+ * Sets the lead tabs `h` (ckChatTabsHtml() of view.js) of the group `group` in the dock row, and `open` true when one of
+ * them is the open chat, then paints the row again. The tabs show only while `group` is the picked group.
+ */
+export function setDockLeads(h, open, group) {
+  Object.assign(leads, { h: h || '', open: !!open, group });
+  paintDock();
 }

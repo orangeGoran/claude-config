@@ -29,6 +29,16 @@ test('dockTabsHtml gives one plan-style tab per group in order, the picked tab o
   assert.ok(!dockTabsHtml(['<b>'], [], '', esc, escA).includes('<b>'), 'the group name is escaped');
 });
 
+test('dockTabsHtml puts the lead tabs right after the picked group tab, and a lead tab that is open closes the group tab', () => {
+  const lead = '<div class="stab sub on" role="presentation"><button class="stabgo" data-lead="acme-web" data-slot="lead">L</button></div>';
+  const h = dockTabsHtml(['blog', 'shop', 'docs'], [], 'shop', esc, escA, lead, true);
+  const at = (s) => h.indexOf(s);
+  assert.ok(at('data-dock-group="shop"') < at('data-lead="acme-web"') && at('data-lead="acme-web"') < at('data-dock-group="docs"'), 'the lead tab follows its group tab');
+  assert.equal((h.match(/data-lead=/g) || []).length, 1, 'the lead tabs show once, only after the picked group');
+  assert.match(h, /<div class="stab" role="presentation"><button class="stabgo" data-dock-group="shop" title=/, 'the open lead tab closes the group tab');
+  assert.match(dockTabsHtml(['shop'], [], 'shop', esc, escA, lead, false), /<div class="stab on" role="presentation"><button class="stabgo" data-dock-group="shop" aria-current="true"/, 'the conductor shows: the group tab is open');
+});
+
 test('initDock with no page makes nothing, and paintDock and dockOn then say no dock', () => {
   initDock({ ckGroups: () => ['shop'], ckPick: (g) => g[0], esc, escA, state: [] });
   assert.equal(dock.el, null);

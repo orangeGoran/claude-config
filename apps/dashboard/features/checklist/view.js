@@ -11,32 +11,28 @@ const ckLeadState = (l) => (!l.live ? 'closed' : l.asks ? 'asks you' : l.busy ? 
 /** Gives the slot of the lead chat `l` (plan 3f D6); an answer of an older server has none: slot 1 (LEAD_SLUG). */
 const ckLeadSlot = (l) => l.lead || ctx.LEAD_SLUG;
 /**
- * Gives the HTML of the chat tabs above the chat of the conductor dock: one tab for the conductor `K` (GET /api/ledger
- * `conductor`) and one per lead chat slot (plan 3f D6: `data-lead` the project, `data-slot` the slot, the label the
- * project and the slot), each with a dot for its state (red: asks you, blue: working, green: idle, grey: closed); a working
- * or asking tab also shows its state word, and a working dot pulses. The
- * tab of `ckChat` (`{ project, slug }`; null: the conductor) is the current one. Gives '' with no conductor field.
- * An idle or closed lead has no tab: only a lead that works or asks you shows, and the open lead tab. The open tab of an
- * idle or closed lead gets a ✕ (`data-closelead`) that shows the conductor again, and so removes the tab.
- * Example: leads acme-api/lead (idle) and acme-web/lead (working), with the conductor open, give the tabs Conductor and acme-web lead.
+ * Gives the HTML of the lead tabs of the conductor `K` (GET /api/ledger `conductor`) for the tab row of the conductor dock
+ * (dock.js puts them right after the tab of their group, whose tab shows the conductor). One tab per lead chat slot
+ * (plan 3f D6: `data-lead` the project, `data-slot` the slot, the label the project and the slot) in the markup of the plan
+ * tabs (.stab, class `sub`: a child of the group tab), with the state dot (red: asks you, blue: working, none: idle or closed)
+ * and the state word for screen readers and the tooltip. The tab of `ckChat` (`{ project, slug }`; null: the conductor) is
+ * the open one. An idle or closed lead has no tab: only a lead that works or asks you shows, and the open lead tab. The open
+ * tab of an idle or closed lead gets a ✕ (`data-closelead`) that shows the conductor again, and so removes the tab.
+ * Gives '' with no conductor field.
+ * Example: leads acme-api/lead (idle) and acme-web/lead (working), with the conductor open, give one tab: acme-web lead.
  */
 function ckChatTabsHtml(K, ckChat) {
   if (!K) return '';
-  const dot = (st) => '<i class="ckdot ' + (st === 'asks you' ? 'asks' : st === 'working' ? 'busy' : st === 'idle' ? 'idle' : 'off') + '" aria-hidden="true"></i>';
-  const tab = (lead, slot, label, st) => {
-    const cur = lead ? !!ckChat && ckChat.project === lead && ckChat.slug === slot : !ckChat;
-    return '<button class="cktab' + (cur ? ' cur' : '') + '" data-lead="' + ctx.escA(lead) + '"' + (lead ? ' data-slot="' + ctx.escA(slot) + '"' : '') +
-      ' aria-pressed="' + cur + '" title="' + ctx.escA(st) + '">' + dot(st) + label +
-      (st === 'working' || st === 'asks you' ? '<span class="cktab-st ' + (st === 'working' ? 'busy' : 'asks') + '">' + ctx.esc(st) + '</span>' : '') + '</button>';
-  };
-  const cst = K.asks ? 'asks you' : K.busy ? 'working' : K.live ? 'idle' : 'closed';
-  return tab('', '', 'Conductor', cst) + (K.leads || []).map((l) => {
+  return (K.leads || []).map((l) => {
     const slot = ckLeadSlot(l), st = ckLeadState(l), quiet = st === 'idle' || st === 'closed';
     const cur = !!ckChat && ckChat.project === l.project && ckChat.slug === slot;
     if (quiet && !cur) return '';
-    return tab(l.project, slot, ctx.projPill(l.project) + ' ' + ctx.esc(slot), st) +
-      (quiet ? '<button type="button" class="cktab-x" data-closelead="1" aria-label="Close the tab of ' + ctx.escA(l.project + ' ' + slot) +
-        '" title="Close this tab. It shows again when the lead works or asks you.">' + icon('x', 'solo') + '</button>' : '');
+    const dot = st === 'asks you' ? 'bad' : st === 'working' ? 'live' : '';
+    return '<div class="stab sub' + (cur ? ' on' : '') + '" role="presentation"><button class="stabgo" data-lead="' + ctx.escA(l.project) + '" data-slot="' + ctx.escA(slot) + '"' +
+      (cur ? ' aria-current="true"' : '') + ' title="' + ctx.escA('The lead ' + l.project + ' ' + slot + ': ' + st) + '">' + ctx.projPill(l.project) +
+      '<span class="stabn">' + ctx.esc(slot) + '</span><span class="dot stabdot ' + dot + '"></span><span class="srt">' + ctx.esc(st) + '</span></button>' +
+      (quiet ? '<button type="button" class="stabx" data-closelead="1" aria-label="Close the tab of ' + ctx.escA(l.project + ' ' + slot) +
+        '" title="Close this tab. It shows again when the lead works or asks you.">' + icon('x', 'solo') + '</button>' : '') + '</div>';
   }).join('');
 }
 /**
@@ -187,14 +183,20 @@ function checklistHtml(d, ckChat, part = 'all') {
         for (const t of C.tickets || []) for (const p of t.plans || []) {
           const k = p.project + '/' + p.slug;
           if (!tks.has(k)) tks.set(k, []);
-          if (!tks.get(k).some((x) => x.key === t.key)) tks.get(k).push(t);
+          if (!tks.get(k).includes(t.key)) tks.get(k).push(t.key);
         }
-        const tkHtml = (r) => (tks.get(r.project + '/' + r.slug) || []).map((t) => {
-          const n = '#' + String(t.key).split('#').pop();
-          return t.url ? '<a class="ck-mtk" href="' + ctx.escA(t.url) + '" target="_blank">' + ctx.esc(n) + '</a>' : '<span class="ck-mtk">' + ctx.esc(n) + '</span>';
-        }).join(' ');
-        const prHtml = (r) => r.pr.url ? '<a class="ck-pr" href="' + ctx.escA(r.pr.url) + '" target="_blank">PR #' + ctx.esc(String(r.pr.number)) + icon('external', 'after') + '</a>'
-          : '<span class="ck-pr">PR #' + ctx.esc(String(r.pr.number)) + '</span>';
+        // every part of a Merge row opens inside the dashboard, no GitHub link: the PR number opens the plan on its
+        // Files changed tab, a ticket number opens the plan's sprint, the title opens the plan
+        const tkHtml = (r) => {
+          const sp = (where(r) || {}).name || r.sprint || '';
+          return (tks.get(r.project + '/' + r.slug) || []).map((key) => {
+            const n = ctx.esc('#' + String(key).split('#').pop());
+            return sp ? '<a class="ck-mtk" href="#" data-ck-tk-sprint="' + ctx.escA(sp) + '" title="' + ctx.escA(key + ' · open sprint ' + sp) + '">' + n + '</a>'
+              : '<span class="ck-mtk" title="' + ctx.escA(key) + '">' + n + '</span>';
+          }).join(' ');
+        };
+        const prHtml = (r) => '<a class="ck-pr" href="#" data-sopen="' + ctx.escA(r.project + '/' + r.slug) + '" data-ptab="files" title="Open the changes of PR #' +
+          ctx.escA(String(r.pr.number)) + '">PR #' + ctx.esc(String(r.pr.number)) + '</a>';
         // one row: the project, the PR, its tickets, then the title (it gets the rest of the line)
         const mRow = (r) => '<div class="ck-yrow ck-mrow">' + ctx.projPill(r.project) + prHtml(r) + '<span class="ck-mtks">' + tkHtml(r) + '</span>' +
           '<a class="ck-yt" href="#" data-sopen="' + ctx.escA(r.project + '/' + r.slug) + '" title="' + ctx.escA(r.title || r.slug) + '">' + ctx.inline(r.title || r.slug) + '</a></div>';

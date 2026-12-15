@@ -98,7 +98,7 @@
   .ck-set > summary { cursor:pointer; color:var(--fg); }
   /* the conductor bar above the conductor chat */
   .ckcond { padding:6px 10px; border-bottom:1px solid var(--line); background:var(--bg); flex-shrink:0; font-size:calc(12.5px * var(--fs)); max-height:45vh; overflow:auto; }
-  /* in the chat tab row (paintCkChats()): the state, the switch and ⚙ sit right of the tabs, at the end of the row */
+  /* in the row above the conductor chat (paintCkChats()): the state, the switch and ⚙ sit at the end of the row */
   .ckchats > .ckcond { margin:0 0 4px auto; align-self:center; padding:0 4px; border:0; background:none; max-height:none; overflow:visible; }
   .ckchats .ck-cond-top { flex-wrap:nowrap; gap:8px; }
   .ck-cond-gear { padding:2px 6px; }
@@ -119,22 +119,8 @@
   .ck-fold > summary h3::before { content:''; display:inline-block; width:.9em; height:.9em; vertical-align:-0.1em; background:currentColor; -webkit-mask:var(--chev-svg) center/contain no-repeat; mask:var(--chev-svg) center/contain no-repeat; transition:transform .15s; color:var(--dim); font-size:calc(11px * var(--fs)); }
   .ck-fold[open] > summary h3::before { transform:rotate(90deg); }
   .ck-fold[open] > summary { margin-bottom:8px; }
-  /* the chat tabs above a conductor or lead chat: which chat shows, and the state of each */
+  /* the row above a conductor chat (paintCkChats()): it holds only the conductor bar; the chats of the group are tabs of the dock row */
   .ckchats { display:flex; flex-wrap:wrap; gap:2px; padding:6px 8px 0; border-bottom:1px solid var(--line); flex-shrink:0; background:var(--bg); }
-  .cktab { display:inline-flex; align-items:center; gap:6px; padding:5px 10px; border:1px solid transparent; border-bottom:none; border-radius:8px 8px 0 0;
-           background:transparent; color:var(--dim); font:inherit; font-size:calc(12px * var(--fs)); cursor:pointer; margin-bottom:-1px; }
-  .cktab:hover { color:var(--fg); }
-  .cktab.cur { background:var(--panel); border-color:var(--line); color:var(--fg); font-weight:600; }
-  .cktab .ppill { margin:0; }
-  .cktab-x { align-self:center; display:inline-flex; padding:2px; margin:0 4px 0 -8px; border:none; border-radius:4px; background:transparent; color:var(--dim); cursor:pointer; }
-  .cktab-x:hover, .cktab-x:focus-visible { color:var(--fg); background:color-mix(in srgb, var(--fg) 10%, transparent); }
-  .ckdot { width:8px; height:8px; border-radius:50%; background:var(--dot); flex:none; }
-  .ckdot.idle { background:var(--ok); } .ckdot.busy { background:var(--run); } .ckdot.asks { background:var(--bad); }
-  .cktab .ckdot.busy { box-shadow:0 0 7px var(--run); animation:pulse 1.5s ease-in-out infinite; }
-  .cktab-st { font-size:calc(10.5px * var(--fs)); font-weight:600; padding:0 6px; border-radius:8px; }
-  .cktab-st.busy { color:var(--run); background:color-mix(in srgb, var(--run) 14%, transparent); }
-  .cktab-st.asks { color:var(--bad); background:color-mix(in srgb, var(--bad) 14%, transparent); }
-  @media (prefers-reduced-motion: reduce) { .cktab .ckdot.busy { animation:none; } }
   .sc-steps > li[data-stag] { cursor:pointer; border-radius:6px; }
   .sc-steps > li[data-stag]:hover { background:var(--sel); }
   .sc-skip.res summary { color:var(--ok); }
