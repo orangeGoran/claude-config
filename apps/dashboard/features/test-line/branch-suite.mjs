@@ -8,7 +8,9 @@ import { spawn } from 'node:child_process';
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import path from 'node:path';
-import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine } from './branch-suite-core.mjs';
+import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine, CHECK_SLOT, ONE_MS } from './branch-suite-core.mjs';
+import { suiteEvent } from './culprit-core.mjs';
+import { culpritSearch, suiteTicket } from './culprit.mjs';
 import { TEST_FILE_RE } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/suite-mark.mjs';
 import { lineNow, machineCores } from '../../core/test-line.mjs';
 import { envMs } from '../../core/env.mjs';
@@ -16,8 +18,6 @@ import { redact } from '../../core/watch.mjs';
 
 /** The time of the full run, the wait in the test line included. */
 const FULL_MS = 4 * 3600000;
-/** The time of the flaky check of one file, the wait in the test line included. */
-const ONE_MS = 3600000;
 /** The time of an install or a submodule update. */
 const SETUP_MS = 20 * 60000;
 /** The age below which a saved `setup` phase with no live PID can still have a git child of gitIn(). */
@@ -26,8 +26,6 @@ const SETUP_GRACE_MS = 5 * 60000;
 const TIP_READ_MS = 20000;
 /** The longest suite output line that readMarks() keeps; a failure or count line is much shorter. */
 const LINE_MAX = 64 * 1024;
-/** The check-slot.mjs of a project, from its root. */
-const CHECK_SLOT = '.claude/scripts/check-slot.mjs';
 
 /**
  * Gives the environment of the suite children: `env` with GIT_TERMINAL_PROMPT=0 and without NODE_TEST_CONTEXT (a
@@ -191,11 +189,17 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   const wtOf = (proj, branch) => ctx.worktreeOf(proj, suiteTreeName(branch));
   /** Tells if the saved `running` of `proj` has a live child: its saved PID or the PID of its lock file. */
   const leftoverAlive = (proj, r) => [r.pid, lockChild(wtOf(proj, r.branch))].some((pid) => Number.isInteger(pid) && ctx.pidAlive(pid));
-  /** Tells if the saved `running` `r` is in phase `setup` for less than SETUP_GRACE_MS (a git child of gitIn() can still run). */
+  /**
+   * Tells if the saved `running` `r` is in phase `setup` or `culprit` for less than SETUP_GRACE_MS since its last phase
+   * change (`phaseAt`, else the job start): a git child of gitIn() (a checkout) has no PID record and can still run.
+   */
   const setupFresh = (r) => {
-    const t = typeof r.startedAt === 'number' ? r.startedAt : Date.parse(r.startedAt);
-    return r.phase === 'setup' && Number.isFinite(t) && now() - t < SETUP_GRACE_MS;
+    const at = r.phaseAt ?? r.startedAt;
+    const t = typeof at === 'number' ? at : Date.parse(at);
+    return (r.phase === 'setup' || r.phase === 'culprit') && Number.isFinite(t) && now() - t < SETUP_GRACE_MS;
   };
+  /** Gives the sha of the last green or flaky run of the saved entry `old` (a plan-1 entry has it in `tip`), or null. */
+  const greenOf = (old) => old.green ?? ((old.result === 'green' || old.result === 'flaky') ? old.tip ?? null : null);
 
   /**
    * Gives the run branches of `proj`: its base branch, then sprint/<name> of each long sprint that is active, or paused
@@ -296,8 +300,13 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     // the fetch runs in the suite worktree with no root lock (the plan's choice): the root lock would make an
     // after-merge pullRoot() and a conductor push skip while the fetch runs; a clash on the ref lock only stops this run
     if (!(await ctx.gitIn(wt, fetchArgs(branch))).ok) return stopped('cannot fetch origin/' + branch + ' of ' + proj.name);
-    if (!(await ctx.gitIn(wt, ['checkout', '-q', '-f', '--detach', sha])).ok) return stopped('cannot check out ' + sha.slice(0, 7) + ' in ' + tw);
-    return (await submodules(wt, out, child)) || { wt, made: false };
+    return (await checkoutAt(wt, sha, out, child)) || { wt, made: false };
+  };
+
+  /** Checks out `sha` detached in the suite worktree `wt`, then its submodules; gives a `stopped` result or null. */
+  const checkoutAt = async (wt, sha, out, child) => {
+    if (!(await ctx.gitIn(wt, ['checkout', '-q', '-f', '--detach', sha])).ok) return stopped('cannot check out ' + sha.slice(0, 7) + ' in ' + (ctx.tilde ? ctx.tilde(wt) : wt));
+    return submodules(wt, out, child);
   };
 
   /** Runs `git submodule update --init --recursive` in `wt` when it has a .gitmodules file; gives a stopped result or null. */
@@ -371,9 +380,10 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     if (!change) return;
     try {
       const failed = entry.failed || [];
+      const likely = (entry.culprit || []).find((c) => c && Number.isInteger(c.pr));
       const message = change === 'green' ? 'suite green again'
-        : failed.length ? failed.length + ' fail: ' + failed.slice(0, 2).map((f) => f.file + (f.line ? ':' + f.line : '')).join(', ')
-          : entry.reason || 'the suite failed';
+        : (failed.length ? failed.length + ' fail: ' + failed.slice(0, 2).map((f) => f.file + (f.line ? ':' + f.line : '')).join(', ')
+          : entry.reason || 'the suite failed') + (likely ? ' · likely PR #' + likely.pr : '');
       ctx.notifyMac(proj, { title: (proj.short || proj.name) + ' · suite ' + change, subtitle: branch, message });
     } catch (e) { log(proj.name + ': notification failed (' + errText(e) + ')'); }
   };
@@ -390,17 +400,19 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     const startedAt = now();
     const wt = wtOf(proj, branch);
     const prev = loadState(project).branches[branch] || {};
-    if (!(await updateState(project, (s) => { s.running = { branch, sha, phase: 'setup', pid: null, startedAt }; }))) return;
-    let out = outOf(project, branch), treeOk = false, key = prev.installKey ?? null, r, fresh = false;
+    if (!(await updateState(project, (s) => { s.running = { branch, sha, phase: 'setup', pid: null, startedAt, phaseAt: startedAt }; }))) return;
+    let out = outOf(project, branch), treeOk = false, key = prev.installKey ?? null, r, fresh = false, culp = null;
     /** Empties the output of the branch once, before the first child or the result (a busy root lock keeps the old output). */
     const freshOnce = () => { if (!fresh) { freshOutput(project, branch); fresh = true; } };
+    /** Sets the phase of the saved `running` and the time of the change. */
+    const phaseNow = (s, phase) => { if (s.running) { if (s.running.phase !== phase) s.running.phaseAt = now(); s.running.phase = phase; } };
     /** Runs one child of the job: sets the phase and its PID (lock file first, synchronously), then clears the PID. */
     const child = async (phase, cmd, args, cwd, file, ms) => {
       freshOnce();
-      await updateState(project, (s) => { if (s.running) s.running.phase = phase; });
+      await updateState(project, (s) => phaseNow(s, phase));
       const res = await run(cmd, args, cwd, file, ms, (pid) => {
         noteChild(wt, pid);
-        updateState(project, (s) => { if (s.running) { s.running.phase = phase; s.running.pid = pid; } });
+        updateState(project, (s) => { phaseNow(s, phase); if (s.running) s.running.pid = pid; });
       });
       dropChild(wt);
       await updateState(project, (s) => { if (s.running) s.running.pid = null; });
@@ -416,6 +428,19 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
         const inst = await installIn(wt, tree.made, prev, out, child);
         key = inst.key;
         r = inst.stopped || await suiteIn(project, branch, wt, out, child);
+        if (r.result === 'red' && r.failed.length && noteChange(prev.noted, 'red') === 'red') {
+          if (!String(((bootOf(wt).stack || {}).commands || {}).testScoped || '').trim()) {
+            culp = { culprit: [], culpritReason: 'no Test (one file) command: no culprit search' };
+          } else {
+            // a checkout through gitIn has no PID record: each one sets phaseAt, so setupFresh() covers it
+            const checkout = async (s) => { await updateState(project, (st) => { phaseNow(st, 'culprit'); if (st.running) st.running.phaseAt = now(); }); return checkoutAt(wt, s, out, child); };
+            // a failed install leaves the dependencies of no known commit: a null key makes the next run install again
+            const install = async (w) => { const i = await installIn(w, false, { installKey: key }, out, child); if (i.stopped) key = null; else if (i.key) key = i.key; return i.stopped || null; };
+            await updateState(project, (st) => phaseNow(st, 'culprit'));
+            culp = await culpritSearch({ ctx, proj, repo: ctx.repoOf(proj.issuesUrl), branch, wt, child, checkout, install, green: greenOf(prev),
+              tip: sha, failed: r.failed, flakyOut: (i) => flakyOutOf(project, branch, 'culprit-' + (i + 1)), now });
+          }
+        }
       }
     } catch (e) {
       log(project + ' ' + branch + ': ' + errText(e));
@@ -427,14 +452,72 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       const old = s.branches[branch] || {};
       change = noteChange(old.noted, r.result);
       const noted = change || ((r.result === 'green' || r.result === 'flaky') && !old.noted ? 'green' : old.noted);
+      const greenNow = r.result === 'green' || r.result === 'flaky';
+      // the culprit, the ticket and the events of the red turn; `pending` is never cleared by a result write
+      let culprit = old.culprit ?? [], culpritReason = old.culpritReason ?? null, ticket = old.ticket ?? null;
+      const pending = Array.isArray(old.pending) ? [...old.pending] : [];
+      if (change === 'red') {
+        culprit = culp ? culp.culprit : [];
+        culpritReason = culp ? culp.culpritReason : r.reason || null;
+        ticket = { tip: sha, state: 'todo' };
+      } else if (greenNow) {
+        culprit = []; culpritReason = null;
+        if (change === 'green' && ticket && ticket.state === 'todo') ticket = { tip: ticket.tip, state: 'failed', error: 'green again before the ticket was written' };
+      }
       entry = { ...old, tip: r.result === 'stopped' ? old.tip ?? null : sha, startedAt, endedAt: now(), result: r.result,
         counts: r.counts || null, failed: r.failed || [], flaky: r.flaky || [], reason: r.reason || null, out,
-        worktree: treeOk ? wt : old.worktree ?? null, installKey: key, noted };
+        worktree: treeOk ? wt : old.worktree ?? null, installKey: key, noted, green: greenNow ? sha : greenOf(old),
+        culprit, culpritReason, ticket, pending };
       if (!noted) delete entry.noted;
+      const ev = suiteEvent(change, branch, entry);
+      if (ev) entry.pending = [...pending, ev];
       s.branches[branch] = entry;
       s.running = null;
     });
-    if (wrote) tell(proj, change, branch, entry);
+    if (!wrote) return;
+    tell(proj, change, branch, entry);
+    if (change === 'red' || change === 'green') await reportJob(project, branch);
+  };
+
+  /**
+   * Does the follow-up work of the branch `branch` of `project` that waits in its saved entry: the next ticket step
+   * (suiteTicket()), then the waiting events of `pending`, oldest first. A suite-red event waits while the ticket of its
+   * tip is `todo` or `creating`. Each event is removed from `pending` before addEvents() sends it, so it goes at most
+   * once. It never rejects; an error is logged.
+   */
+  const reportJob = async (project, branch) => {
+    const proj = projOf(project);
+    if (!proj) return;
+    const busy = (t) => !!t && (t.state === 'todo' || t.state === 'creating');
+    try {
+      const e = loadState(project).branches[branch];
+      if (e && busy(e.ticket)) {
+        const save = (v) => updateState(project, (s) => { if (s.branches[branch]) s.branches[branch].ticket = v; });
+        const next = await suiteTicket(ctx, proj, branch, e, save);
+        if (next !== e.ticket) await save(next);
+      }
+    } catch (err) { log(project + ' ' + branch + ': ticket: ' + errText(err)); }
+    try {
+      for (;;) {
+        const e = loadState(project).branches[branch] || {};
+        const list = Array.isArray(e.pending) ? e.pending : [];
+        if (!list.length) return;
+        const item = list[0], t = e.ticket || null;
+        if (item && item.type === 'suite-red' && busy(t) && t.tip === item.tip) return;
+        const made = t && t.state === 'made' ? t.ref ?? null : null;
+        // a later red turn that waits in `pending` owns the current ticket: a green event before it keeps its own ref
+        const later = !!t && list.slice(1).some((x) => x && x.type === 'suite-red' && x.tip === t.tip);
+        const ev = { ...item, ticket: item && item.type === 'suite-red' ? (t && t.tip === item.tip ? made : null) : (later ? item.ticket ?? null : made) };
+        const first = JSON.stringify(item);
+        let removed = false;
+        const ok = await updateState(project, (s) => {
+          const b = s.branches[branch];
+          if (b && Array.isArray(b.pending) && b.pending.length && JSON.stringify(b.pending[0]) === first) { b.pending = b.pending.slice(1); removed = true; }
+        });
+        if (!ok || !removed) return;
+        try { ctx.addEvents(proj, [ev]); } catch (err) { log(project + ' ' + branch + ': event not sent (' + errText(err) + ')'); }
+      }
+    } catch (err) { log(project + ' ' + branch + ': events: ' + errText(err)); }
   };
 
   /** Starts `j` (already set as `job`) and, when it ends, the waiting request. */
@@ -478,11 +561,29 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
         if (!s.running || s.running.branch !== r.branch || s.running.startedAt !== r.startedAt) return;
         const old = s.branches[r.branch] || {};
         s.branches[r.branch] = { ...old, startedAt: r.startedAt, endedAt: now(), result: 'stopped',
-          reason: 'the run ended without a result (dashboard restart)' };
+          reason: 'the run ended without a result (dashboard restart)', green: greenOf(old) };
         s.running = null;
       });
     }
     return block;
+  };
+
+  /**
+   * The restart catch-up over `pipes`: for the first branch whose entry has a ticket `todo` or `creating`, or a waiting
+   * event in `pending`, it starts one `report` job (reportJob(); claimed with no await between). Gives true when it
+   * started one (the tick then starts nothing more).
+   */
+  const catchUp = (pipes) => {
+    for (const p of pipes) {
+      for (const [b, e] of Object.entries(loadState(p.name).branches)) {
+        const t = e && e.ticket;
+        if (!(t && (t.state === 'todo' || t.state === 'creating')) && !(e && Array.isArray(e.pending) && e.pending.length)) continue;
+        if (job || !ctx.holdsLock()) return true;
+        startJob({ project: p.name, branch: b, sha: null, why: 'report' }, () => reportJob(p.name, b));
+        return true;
+      }
+    }
+    return false;
   };
 
   /** Tells if a full or end-to-end suite holds a ticket in the test line. */
@@ -497,7 +598,8 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     try {
       if (!ctx.holdsLock() || job) return;
       const pipes = (projects || []).filter((p) => p.hasPipeline);
-      if (await recover(pipes) || off() || lineBusy()) return;
+      // the catch-up runs before the off() check, as the recovery does: a ticket or an event of a red turn is not a suite run
+      if (await recover(pipes) || catchUp(pipes) || off() || lineBusy()) return;
       // all tip reads at once: a hanging origin costs the watcher tick one TIP_READ_MS, not one per project
       const reads = await Promise.all(pipes.map((p) => tipsOf(p, false, cache)));
       for (const [i, p] of pipes.entries()) {
@@ -541,7 +643,8 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       start({ project, branch, sha: t.tips[branch], why: 'owner' });
       return { code: 202, body: { ok: true, started: true } };
     }
-    if (job.project === project && job.branch === branch) return { code: 200, body: { ok: true, running: true } };
+    // a report job is no run of its branch: the run waits for it (202 queued)
+    if (job.why !== 'report' && job.project === project && job.branch === branch) return { code: 200, body: { ok: true, running: true } };
     if (queued && queued.project === project && queued.branch === branch) return { code: 200, body: { ok: true, queued: true } };
     if (!queued) { queued = { project, branch }; return { code: 202, body: { ok: true, queued: true } }; }
     return no(409, 'another run waits: try again when it starts');
@@ -554,16 +657,22 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   const view = (projects) => {
     const rows = [];
     for (const p of (projects || []).filter((x) => x.hasPipeline)) {
-      const s = loadState(p.name), c0 = tipCache.get(p.name);
+      const s = loadState(p.name), c0 = tipCache.get(p.name), repo = ctx.repoOf(p.issuesUrl);
       // a failed read with no good read before it has no tips: show the saved branches (a red one keeps its mark)
       const c = c0 && (c0.ok || Object.keys(c0.tips).length) ? c0 : null;
       const names = c ? c.branches.filter((b) => c.tips[b]) : Object.keys(s.branches);
       for (const b of names) {
         const e = s.branches[b] || {};
+        // the culprit and the ticket belong to the red turn: shown only while the branch is noted red
+        const isRed = e.noted === 'red', t = isRed && e.ticket && typeof e.ticket === 'object' ? e.ticket : null;
+        const culprit = isRed && Array.isArray(e.culprit) ? e.culprit.map((x) => ({ ...x,
+          url: repo && Number.isInteger(x.pr) && x.pr > 0 ? 'https://github.com/' + repo + '/pull/' + x.pr : null })) : [];
         rows.push({
           project: p.name, branch: b, result: e.result ?? null, tip: e.tip ?? null, startedAt: e.startedAt ?? null,
           endedAt: e.endedAt ?? null, counts: e.counts ?? null, failed: e.failed || [], flaky: e.flaky || [], reason: e.reason ?? null,
-          running: !!(job && job.project === p.name && job.branch === b) || !!(s.running && s.running.branch === b),
+          culprit, culpritReason: isRed ? e.culpritReason ?? null : null,
+          ticket: t ? { state: t.state ?? null, url: t.url ?? null, ref: t.ref ?? null, error: t.error ?? null } : null,
+          running: !!(job && job.why !== 'report' && job.project === p.name && job.branch === b) || !!(s.running && s.running.branch === b),
           queued: !!(queued && queued.project === p.name && queued.branch === b),
           due: dueBranch(e, c ? c.tips[b] : null, now(), waitMs()) === 'due',
         });

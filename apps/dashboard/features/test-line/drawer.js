@@ -70,12 +70,41 @@ function fileHtml(file, line) {
   const at = line ? ':' + line : '';
   return '<span class="tl-file" title="' + attr(file + at) + '">' + esc(String(file).split('/').pop() + at) + '</span>';
 }
-/** Gives the HTML of the "Failed or reason" cell: the failed files with their lines, the flaky files and the reason. */
+/** Gives the link HTML of `url` with the text `text` (a new tab). */
+const linkHtml = (url, text) => '<a href="' + attr(url) + '" target="_blank" rel="noopener">' + esc(text) + '</a>';
+/**
+ * Gives the likely-PR part of a failed file from its culprit item `c`: a PR link, `likely #<pr>` with no URL, or
+ * `likely <sha 7>` with no PR; an item with a reason (or none) gives ''. Example: pr 41 with a URL → ` · likely #41` (a link).
+ */
+function culpritHtml(c) {
+  if (!c || !c.sha) return '';
+  if (Number.isInteger(c.pr) && c.pr > 0) return ' · likely ' + (c.url ? linkHtml(c.url, '#' + c.pr) : esc('#' + c.pr));
+  return ' · likely ' + esc(String(c.sha).slice(0, 7));
+}
+/** Gives the ticket part of a row from its ticket `t`: a link for a made ticket, the error of a failed one, `being written` else. */
+function ticketHtml(t) {
+  if (!t || !t.state) return '';
+  if (t.state === 'made' && t.url) {
+    const n = /\/issues\/(\d+)$/.exec(t.url);
+    return linkHtml(t.url, 'ticket ' + (n ? '#' + n[1] : t.ref || ''));
+  }
+  if (t.state === 'failed') return esc('ticket: ' + (t.error || 'not written'));
+  if (t.state === 'todo' || t.state === 'creating') return esc('ticket: being written');
+  return '';
+}
+/**
+ * Gives the HTML of the "Failed or reason" cell: the failed files with their lines and their likely PR, the flaky
+ * files, the reason, the culprit-search reason and the follow-up ticket.
+ */
 function failHtml(b) {
   const parts = [];
-  if (b.failed?.length) parts.push(b.failed.map((f) => fileHtml(f.file, f.line)).join(', '));
+  const culprit = Array.isArray(b.culprit) ? b.culprit : [];
+  if (b.failed?.length) parts.push(b.failed.map((f) => fileHtml(f.file, f.line) + culpritHtml(culprit.find((c) => c.file === f.file))).join(', '));
   if (b.flaky?.length) parts.push('flaky: ' + b.flaky.map((f) => fileHtml(f)).join(', '));
   if (b.reason) parts.push(esc(b.reason));
+  if (b.culpritReason && b.culpritReason !== b.reason) parts.push(esc(b.culpritReason));
+  const t = ticketHtml(b.ticket);
+  if (t) parts.push(t);
   return parts.join(' · ');
 }
 /**

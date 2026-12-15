@@ -265,6 +265,37 @@ test('the Test line drawer: the Branch suites section on every path, ▶ Run now
   const css = readFileSync(new URL('./test-line.css', import.meta.url), 'utf8');
   assert.match(css, /\.tl-table td\.tl-nowrap \{ white-space:nowrap; overflow-wrap:normal; \}/);});
 
+test('the Test line drawer: the likely PR and the follow-up ticket of a red branch, escaped; a green row shows neither', async () => {
+  const emptyLine = { cores: 14, budget: 10, used: 0, oldSlots: 0, tickets: [], runs: [] };
+  const failed = [{ file: 'test/a.test.mjs', line: 12 }, { file: 'test/b.test.mjs', line: 3 }, { file: 'test/c.test.mjs', line: 7 }];
+  const culprit = [{ file: 'test/a.test.mjs', sha: 'c'.repeat(40), pr: 41, title: '<b>Invoice filter (#41)</b>', url: 'https://github.com/example/acme-web/pull/41' },
+    { file: 'test/b.test.mjs', sha: 'd'.repeat(40), pr: null, title: 'fix: no number', url: null },
+    { file: 'test/c.test.mjs', reason: 'not searched (only the first 3 files are)' }];
+  const made = { state: 'made', url: 'https://github.com/example/acme-web/issues/52', ref: 'example/acme-web#52', error: null };
+  const row = (extra) => branchRow({ result: 'red', failed, culprit, reason: null, ...extra });
+  const html = async (b) => { const d = drawer(emptyLine, '', { suite: { branches: [b] } }); await d.render(); return d.body.innerHTML; };
+  const h = await html(row({ ticket: made }));
+  assert.ok(h.includes('a.test.mjs:12</span> · likely <a href="https://github.com/example/acme-web/pull/41" target="_blank" rel="noopener">#41</a>'), h);
+  assert.ok(h.includes('b.test.mjs:3</span> · likely ddddddd'), 'no PR: the short sha');
+  assert.ok(h.includes('c.test.mjs:7</span>, ') || h.includes('c.test.mjs:7</span> · '), 'a file with a reason gets no likely part');
+  assert.ok(!h.includes('c.test.mjs:7</span> · likely'), 'a file with a reason and no sha gets no likely part');
+  assert.ok(!h.includes('likely PR'), 'no "likely PR" text in the cell');
+  assert.ok(h.includes('<a href="https://github.com/example/acme-web/issues/52" target="_blank" rel="noopener">ticket #52</a>'), h);
+  assert.ok(!h.includes('<b>Invoice'), 'the title never reaches the cell unescaped');
+  // a failed ticket shows its error (escaped); a todo or creating ticket shows that it is being written
+  const f = await html(row({ ticket: { state: 'failed', url: null, ref: null, error: 'gh is <b>not</b> logged in' } }));
+  assert.ok(f.includes('ticket: gh is &lt;b&gt;not&lt;/b&gt; logged in'), f);
+  for (const state of ['todo', 'creating']) assert.ok((await html(row({ ticket: { state, url: null, ref: null, error: null } }))).includes('ticket: being written'), state);
+  // the culprit reason shows once, also when it equals the reason
+  const r = await html(row({ culprit: [], culpritReason: 'no green run of main before this one', ticket: null }));
+  assert.ok(r.includes(' · no green run of main before this one'), r);
+  const same = await html(row({ culprit: [], reason: 'x happened', culpritReason: 'x happened', ticket: null }));
+  assert.equal(same.split('x happened').length, 2, 'the same text once');
+  // a green row (the server sends [], null and null) shows neither
+  const g = await html(branchRow({ result: 'green', culprit: [], culpritReason: null, ticket: null }));
+  assert.ok(!g.includes('likely') && !g.includes('ticket'), g);
+});
+
 test('the Test line red mark: set and cleared with the old titles, muted projects, and the Scout flag', async () => {
   const hdmenu = fakeBtn('More', ['flag']), testLine = fakeBtn('Test line');
   const d = drawer({ runs: [] }, '', { hdmenu, testLine });

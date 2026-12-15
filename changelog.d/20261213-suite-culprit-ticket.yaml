@@ -1,0 +1,22 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  When a branch suite turns red, the dashboard now finds the merge that most likely broke each
+  failed test file: it runs the file alone at the first-parent commits since the last green run, by
+  halves (at most 3 files, about 2 hours). The red notification adds `· likely PR #41`. Each turn to
+  red writes one follow-up ticket in the project's GitHub repo (label `from-pipeline`, a marker
+  line, no local paths), and the project's events get one `suite-red` event, and one `suite-green`
+  event when the branch is green again. The conductor lists these lines for the owner as not
+  planned and plans nothing. The 🧪 Test line drawer row shows the likely PR and the ticket as links.
+internal: |
+  New `features/test-line/culprit-core.mjs` (bisectNext, prOfSubject, noPaths, ticketTitle,
+  ticketBody, markerOf, suiteEvent) and `culprit.mjs` (culpritSearch, prOf, findTicket, suiteTicket).
+  `branch-suite.mjs`: checkoutAt, the `green` field (greenOf, also kept by recover), the culprit
+  phase in runJob (`running.phaseAt`, setupFresh covers it), reportJob (the ticket, then each
+  `pending` event, removed from state before addEvents), and catchUp in suiteTick after recover
+  (also with `DASH_BRANCH_SUITE=0`). A report job does not count as a run of its branch in view and
+  runNow. `GET /api/suite` rows get `culprit`, `culpritReason` and `ticket` while the branch is red.
+  `TEST_LINE_NEEDS` gets `gh`, `ghProblem`, `addEvents` and `repoOf`; CHECK_SLOT and ONE_MS move to
+  `branch-suite-core.mjs`. `eventLine()` gets the `suite-red` and `suite-green` cases and
+  `introText()` one sentence. The branch suite test harness moved to `branch-suite-helpers.mjs`.

@@ -3,7 +3,7 @@
 // /api/suite/run. The suite is a made-up runner (test/run.mjs) that the flag file test/mode.txt makes pass or fail.
 import { test } from 'node:test';
 import { assert, mkdirSync, writeFileSync, readFileSync, existsSync, path, git, tmp, until, tick, quiet, unregister,
-  makeRepo, tickServer, envFor, BASE_SCRIPT } from '../watcher/watcher-helpers.mjs';
+  makeRepo, tickServer, envFor, events, BASE_SCRIPT } from '../watcher/watcher-helpers.mjs';
 import { suiteTreeName } from './branch-suite-core.mjs';
 
 const CHECK_SLOT = new URL('../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs', import.meta.url);
@@ -68,6 +68,24 @@ test('branch suites: a tick runs the due base branch green, a red push runs red,
     assert.deepEqual(red.failed, [{ file: 'test/a.test.mjs', line: 3 }]);
     assert.deepEqual(red.flaky, []);
 
+    // the culprit search: one commit since the green run, so the culprit is the fail commit with no one-file run;
+    // the bare origin is not on github.com, so the ticket fails with no gh call; one suite-red event goes out
+    const failSha = git(w.root, 'rev-parse', 'HEAD');
+    assert.deepEqual(red.culprit, [{ file: 'test/a.test.mjs', sha: failSha, pr: null, title: 'fail', url: null }]);
+    const ticketed = await until(async () => { const b = await branchOf(p, name); return b?.ticket?.state === 'failed' && b; },
+      'the failed ticket of main');
+    assert.equal(ticketed.ticket.state, 'failed');
+    assert.equal(ticketed.ticket.error, 'no GitHub repo');
+    assert.equal(ticketed.ticket.url, null);
+    assert.equal(ticketed.ticket.ref, null);
+    const reds = async () => (await events(name, p)).filter((e) => e.type === 'suite-red' && e.branch === 'main');
+    const redEvents = await until(async () => { const l = await reds(); return l.length && l; }, 'the suite-red event of main');
+    assert.equal(redEvents.length, 1);
+    assert.equal(redEvents[0].tip, failSha);
+    assert.equal(redEvents[0].ticket, null);
+    assert.deepEqual(redEvents[0].failed, [{ file: 'test/a.test.mjs', line: 3 }]);
+    assert.deepEqual(redEvents[0].culprit, [{ file: 'test/a.test.mjs', sha: failSha, pr: null, title: 'fail' }]);
+
     // ▶ Run now: the refusals, then a run of main
     const bad = await runPost(p, { project: name });
     assert.equal(bad.status, 400);
@@ -82,6 +100,9 @@ test('branch suites: a tick runs the due base branch green, a red push runs red,
     assert.deepEqual(await started.json(), { ok: true, started: true });
     await until(async () => { const b = await branchOf(p, name); return !b.running && b.endedAt > red.endedAt; }, 'the result of ▶ Run now');
     assert.equal((await branchOf(p, name)).result, 'red');
+    // red → red: no second suite-red event
+    await quiet();
+    assert.equal((await reds()).length, 1, 'no second suite-red event after ▶ Run now');
 
     // a cross-site request is refused on both routes
     assert.equal((await runPost(p, { project: name, branch: 'main' }, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);

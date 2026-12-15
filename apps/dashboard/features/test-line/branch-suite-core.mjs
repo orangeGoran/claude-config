@@ -4,6 +4,11 @@
 import { createHash } from 'node:crypto';
 import { normalizeFailed } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/suite-mark.mjs';
 
+/** The check-slot.mjs of a project, from its root. */
+export const CHECK_SLOT = '.claude/scripts/check-slot.mjs';
+/** The time of one one-file run (the flaky check, a culprit step), the wait in the test line included. */
+export const ONE_MS = 3600000;
+
 /** Gives the sha1 hex of `text`. */
 const sha1 = (text) => createHash('sha1').update(String(text)).digest('hex');
 

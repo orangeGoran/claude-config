@@ -10,7 +10,8 @@ import { branchSuite } from './branch-suite.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const TEST_LINE_NEEDS = ['json', 'ENV', 'allProjects', 'tilde', 'holdsLock', 'fence', 'pipelineBase', 'worktreeOf', 'gitIn',
-  'gitRaw', 'dashPushNow', 'longSprints', 'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive', 'chatNow'];
+  'gitRaw', 'dashPushNow', 'longSprints', 'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive', 'chatNow',
+  'gh', 'ghProblem', 'addEvents', 'repoOf'];
 
 /** Gives a Map pid → parent pid of all processes (`ps -A -o pid=,ppid=`), or an empty Map when ps fails or takes over 2 s. */
 const psParents = () => new Promise((resolve) => {
@@ -29,7 +30,9 @@ const realOf = (p) => { try { return realpathSync(p); } catch { return p; } };
  *   exist), else null. An error gives 500.
  * - `POST /api/test-budget` with `{"cores": n}` (a whole number from 1 to the cores) writes budget.json; `{"cores": null}`
  *   deletes it. Any other body gives 400; a write error gives 500.
- * - `GET /api/suite` → `{ branches }` (the rows of the branch suites, `suite.view()`). An error gives 500.
+ * - `GET /api/suite` → `{ branches }` (the rows of the branch suites, `suite.view()`). While a branch is noted red, a row
+ *   also has `culprit` (each item `{ file, sha, pr, title, url }` or `{ file, reason }`), `culpritReason` and `ticket`
+ *   (`{ state, url, ref, error }`); else `[]`, null and null. An error gives 500.
  * - `POST /api/suite/run` with `{"project": "<name>", "branch": "<branch>"}` → the code and body of `suite.runNow()`;
  *   a bad body gives 400.
  * `suite` is the branch suites of the server (branchSuite(ctx) by default; a test passes a fake). It is also given back,

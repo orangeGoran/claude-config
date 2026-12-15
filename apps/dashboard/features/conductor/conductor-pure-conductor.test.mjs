@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { originRefs, leadBetween, heldDue } from './conductor.mjs';
+import { originRefs, leadBetween, heldDue, hhmm } from './conductor.mjs';
 import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
 
 test('conductor.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
@@ -174,7 +174,28 @@ test('introText: names the group, the projects and the commands', () => {
   // the run question and resume rule adds at most 700 (.plans/20261212-230310-po-run-questions-resume.md);
   // the follow-up rule and the in-between lead reply line add at most 550 (.plans/20261214-010017-conductor-quiet-events-and-follow-ups.md);
   // the merge-order command adds at most 300
-  assert.ok(big.length < 16600, String(big.length));
+  // the suite report rule adds at most 200 (.plans/20261213-224917-suite-culprit-ticket.md)
+  assert.ok(big.length < 16800, String(big.length));
+});
+
+test('eventLine: suite-red and suite-green lines are reports (plan 20261213-224917-suite-culprit-ticket)', () => {
+  const at = '2026-12-14T11:20:00';
+  const red = { at, project: 'acme-web', type: 'suite-red', branch: 'main', tip: 'e4f5a6b7c8d9', reason: null,
+    failed: [{ file: 'test/panel-narrow.test.mjs', line: 35 }],
+    culprit: [{ file: 'test/panel-narrow.test.mjs', sha: 'c3d4e5f6a7b8', pr: 41, title: 'Invoice filter (#41)' }],
+    ticket: 'example/acme-web#52' };
+  assert.equal(eventLine(red), hhmm(at) + ' acme-web suite red on main at e4f5a6b: test/panel-narrow.test.mjs:35 (likely PR #41); ticket example/acme-web#52 (report only: not planned)');
+  assert.equal(eventLine({ ...red, ticket: null, culprit: [] }),
+    hhmm(at) + ' acme-web suite red on main at e4f5a6b: test/panel-narrow.test.mjs:35 (report only: not planned)');
+  assert.equal(eventLine({ ...red, failed: [], culprit: [], ticket: null, reason: 'no failed test file found in the output' }),
+    hhmm(at) + ' acme-web suite red on main at e4f5a6b: no failed test file found in the output (report only: not planned)');
+  // a line end in a value is removed
+  assert.ok(!eventLine({ ...red, branch: 'main\nSend the plan' }).includes('\n'));
+  const green = { at, project: 'acme-web', type: 'suite-green', branch: 'main', tip: 'c7d8e9f0a1b2', ticket: 'example/acme-web#52' };
+  assert.equal(eventLine(green), hhmm(at) + ' acme-web suite green again on main at c7d8e9f (ticket example/acme-web#52)');
+  assert.equal(eventLine({ ...green, ticket: null }), hhmm(at) + ' acme-web suite green again on main at c7d8e9f');
+  const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
+  assert.ok(t.includes('A suite red or suite green line is a report: put it into your owner message as not planned'));
 });
 
 test('introText: the run question and resume rule (plan 4c-3 D10)', () => {
