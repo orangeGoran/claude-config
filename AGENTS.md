@@ -40,6 +40,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 - Doc comments on public functions, in ASD-STE100.
 - Add a package only with the owner's yes. Then install its latest version with the package manager, never type a version by hand.
 - No secrets in code, config fallbacks or fixtures.
+- **Mac-only tests carry the mark.** A test file that needs macOS (a macOS tool such as `plutil`, `launchctl` or `swiftc`, or a skip on another OS) has the line `// test-worker: macos-only` alone in its first 10 lines, so only a Mac test worker runs it. See "The Mac-only mark" in `docs/plans-dashboard.md`; `apps/plans-mac/test/build.test.mjs` shows it.
 - When `docs/code-conventions.md` exists, read it before you write code. It holds the project's code conventions.
 
 ## Plans

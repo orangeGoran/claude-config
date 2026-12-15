@@ -104,14 +104,17 @@ async function coordinator({ beat = () => 200, done = () => 200, next = () => nu
   return { url: `http://127.0.0.1:${server.address().port}`, calls, close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }) };
 }
 
-/** Makes a worker with a temp home and pool and short test hooks. */
-function worker(c, { env = {}, repos = [normalizeOrigin(origin)], ...over } = {}) {
+/**
+ * Makes a worker with a temp home and pool and short test hooks. `platform` is 'darwin' unless a test sets it, so
+ * the job tests (jobs with no os) also run on a Linux computer.
+ */
+function worker(c, { env = {}, repos = [normalizeOrigin(origin)], platform = 'darwin', ...over } = {}) {
   const home = mkdtempSync(path.join(tmp, 'home-'));
   const pool = mkdtempSync(path.join(tmp, 'pool-'));
   const jobEnv = { ...process.env, ...GIT_ENV, CHECK_SLOT_DIR: pool, CHECK_SLOT_BUDGET: '4', ...env };
   delete jobEnv.CHECK_SLOT_HELD;
   delete jobEnv.CI;
-  const w = makeWorker({ url: c.url, token: TOKEN, repos, name: 'mini', home, env: jobEnv, log: () => {},
+  const w = makeWorker({ url: c.url, token: TOKEN, repos, name: 'mini', home, env: jobEnv, log: () => {}, platform,
     beatMs: 100, doneRetryMs: 100, doneMaxMs: 3000, backoffMs: [50, 100], pollTimeoutMs: 5000, ...over });
   return { w, home, pool };
 }
@@ -173,6 +176,25 @@ test('an offer option that is not on the list → refused before the clone; a na
     assert.equal(existsSync(path.join(home, 'repos')), false, 'nothing was cloned');
     await w.runJob(job(shas.main, { args: ['--test-name-pattern=jobState'] }));
     assert.equal(c.calls.done[2].refused, undefined);
+  } finally { await c.close(); }
+});
+
+test('on linux: a job with os darwin or with no os → needs macos before the clone; os any runs; on darwin os darwin runs', async () => {
+  const c = await coordinator();
+  try {
+    const { w, home } = worker(c, { platform: 'linux' });
+    await w.runJob(job(shas.main, { os: 'darwin' }));
+    await w.runJob(job(shas.main));
+    assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.os, REFUSED.os]);
+    assert.equal(REFUSED.os, 'needs macos');
+    assert.equal(existsSync(path.join(home, 'repos')), false, 'nothing was cloned');
+    await w.runJob(job(shas.main, { os: 'any' }));
+    assert.equal(c.calls.done[2].refused, undefined);
+    assert.equal(c.calls.done[2].code, 0);
+    const mac = worker(c, { platform: 'darwin' });
+    await mac.w.runJob(job(shas.main, { os: 'darwin' }));
+    assert.equal(c.calls.done[3].refused, undefined);
+    assert.equal(c.calls.done[3].code, 0);
   } finally { await c.close(); }
 });
 

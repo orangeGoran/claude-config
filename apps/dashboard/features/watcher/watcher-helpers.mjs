@@ -210,10 +210,13 @@ const readItemFile = (name, slug, h = home) => JSON.parse(readFileSync(itemPath(
 const resetGate = async () => { rmSync(queueDir(), { recursive: true, force: true }); setLoad(CALM); await setCap(6); };
 // a PO question's comments are read again after QUESTION_TTL = 5 watcher ticks (server.mjs): a second read waits this long
 const QUESTION_MS = 5 * TICK + 200;
-/** Stops the main server, starts it again on the same port, and asks one tick, so it holds the watcher lock again. */
-const restartMain = async () => {
+/**
+ * Stops the main server, starts it again on the same port with the env of mainEnv() and the values of `extra` (they win),
+ * and asks one tick, so it holds the watcher lock again.
+ */
+const restartMain = async (extra = {}) => {
   await stop(server);
-  server = await startServer(mainEnv());
+  server = await startServer({ ...mainEnv(), ...extra });
   await tick();
 };
 

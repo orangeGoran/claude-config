@@ -226,14 +226,213 @@ Example: the laptop has the address `100.64.0.10`, the Mac mini is `mini` with a
 7. The wrapper prints the output with the worker's job folder replaced by its own folder, and exits with the worker's code.
 
 - **What spills.** A run whose git root has no changes, whose HEAD is on an `origin/*` branch, and whose origin has no login. A run with changes stays local. A run whose test options are not on the allow list stays local too: only test filters and limits (`--test-name-pattern`, `--test-skip-pattern`, `--test-only`, `--test-timeout`, `--test-shard`, `--testNamePattern`, `--grep`, `-t`, `-k`, `-g`), `--test-reporter` with a built-in reporter, and relative test paths with no `..` go to a worker. The dashboard answers 400 to another offer, and the worker refuses it. The wrapper offers its waiting part with the highest number, one offer at a time; after an answer with no worker it offers again after 5 s.
+- **The Mac-only mark.** A test file that needs macOS has the line `// test-worker: macos-only` (or `# test-worker: macos-only`) alone in its first 10 lines. A test that needs macOS (a macOS tool such as `plutil`, `launchctl` or `swiftc`, or a skip on another OS) gets the mark. A test that skips because a tool is missing on the worker (for example `jq`) needs that tool on the worker, not the mark. The wrapper finds the marked files with one `git grep` and sends `os` in each offer: `darwin` (only a worker whose last poll said `os=darwin` takes it) or `any`. A `full` or `e2e` part of a repo with a marked file is `darwin`. A `one` part is `darwin` when one of its paths is a marked file, a folder that holds one, a glob or `.`; else `any`. An offer with no `os` (a wrapper that is not upgraded) counts as `darwin`. A worker on another OS refuses a `darwin` job with `needs macos`.
 - **The setup.** Tailscale on both computers, with an access rule that lets the workers reach only port 4897 of the laptop. `workers.json` (mode 0600): `bind` (a Tailscale or loopback address of this computer; any other address logs `test workers: bind must be a Tailscale or loopback address of this computer` and starts no worker port), `port` (1024–65535, default 4897) and `token` (the dashboard adds it). Copy the token into the token file of the worker. Set `testWorkers: true` on the registry entry of each project that may spill.
 - **The worker command.** `node apps/test-worker/worker.mjs --url <url> --token-file <file> --repo <origin>` (`--repo` again for each more origin), with the options `--name` (default: the host name), `--home` (default `~/.cache/claude-test-worker`) and `--budget <cores>` (writes the budget of the worker's own test line). The URL must be `https:`, or `http:` with a host that resolves only to Tailscale or loopback addresses. One worker per home folder. A poll with no answer in 55 s (the port's 50 s poll plus 5 s) ends, and the worker polls again.
-- **The refusals.** The worker refuses an origin that is not in `--repo`, a commit that is on no origin branch, a project with an install command or submodules, test options that are not on the allow list, and a commit whose wrapper has no `check-slot-remote.mjs`. The wrapper prints `part <i>/<n>: worker <name> refused (<reason>); in line again`, runs the part locally, and offers nothing more in that run.
-- **A lost worker.** A job that the dashboard gives to a poll is `handed`. The first beat (or a done) of the worker is the receipt and makes the job `run`. With no receipt in 15 s, the job goes back to the queue, and the next poll of the worker gets it again (at once when the worker already polls again). A job handed twice with no receipt is lost (`not received`). A running job with no beat for 30 s is lost (`no beat`), a waiting job with no poll for 60 s is lost (`no poll`), and a job that the wrapper does not read for 60 s is lost (`no reader`). A dashboard that was blocked for more than 10 s does not count the blocked time. The wrapper prints `part <i>/<n>: worker <name> lost (<reason>); in line again` and runs the part locally. A dashboard restart also loses the jobs on workers (`dashboard restarted`), and no answer for 30 s gives `no answer`.
+- **The refusals.** The worker refuses an origin that is not in `--repo`, a commit that is on no origin branch, a project with an install command or submodules, test options that are not on the allow list, a commit whose wrapper has no `check-slot-remote.mjs`, and a job that needs macOS on a worker of another OS (`needs macos`). The wrapper prints `part <i>/<n>: worker <name> refused (<reason>); in line again`, runs the part locally, and offers nothing more in that run.
+- **A lost worker.** A job that the dashboard gives to a poll is `handed`. The first beat (or a done) of the worker is the receipt and makes the job `run`. With no receipt in 15 s, the job goes back to the queue, and the next poll of the worker gets it again (at once when the worker already polls again). A job handed twice with no receipt is lost (`not received`). A running job with no beat for 30 s is lost (`no beat`), a waiting job with no poll for 60 s is lost (`no poll`), a job that the wrapper does not read for 60 s is lost (`no reader`), and a job whose worker polled again with an OS that does not fit is lost (`wrong os`). A dashboard that was blocked for more than 10 s does not count the blocked time. The wrapper prints `part <i>/<n>: worker <name> lost (<reason>); in line again` and runs the part locally. A dashboard restart also loses the jobs on workers (`dashboard restarted`), and no answer for 30 s gives `no answer`.
 - **The job lines.** The worker prints one line per job event on its terminal: `test worker mini: 2026-12-15 14:16:40 job 100-7-1 got job claude-config e4f5a6b full`, then `done exit 0 in 312 s`, `refused (<reason>)`, `lost (the coordinator answered 410)`, `stopped`, or `again; already running`. A done or a refusal that the dashboard never accepted (no 200 in 2 min) gets `; not sent (<status or no answer>)` at the end of its line. The dashboard writes one line per job event to `server.log`: `test workers: 2026-12-15 14:16:40 job 100-7-1 handed to mini (try 1)`, then `received by mini`, `back in the queue (not received)`, `lost (<reason>)`, `done exit <code>`, `refused (<reason>)`, `cancelled` or `dropped`.
 - **The output limit.** A worker sends the last 4 MB of the output. A cut output starts with `[check-slot] output cut: the first <n> bytes are not shown`.
-- **The limits.** Only clean runs on an origin branch spill. The worker is a hand-run command, not a service. A project with submodules or an install command always runs locally.
+- **The limits.** Only clean runs on an origin branch spill. A suite (`full` or `e2e`) of a repo with a marked file runs only on Macs. The worker is a hand-run command on macOS, and a systemd unit on Linux (see [Add a test worker computer](#add-a-test-worker-computer)). A project with submodules or an install command always runs locally.
 - `GET /api/workers` gives the worker port and the workers that the dashboard knows.
+
+#### Add a test worker computer
+
+These steps add a worker, for a Mac or for a Linux PC. The example values: the laptop is `laptop` with the Tailscale address `100.64.0.10`, the worker is `pc` with the address `100.64.0.30` and the user `<user>`, and the repo is `https://github.com/example/claude-config.git`. Change them to your values.
+
+1. **Before you start.** The project's `.claude/scripts/check-slot-remote.mjs` is on `main` (else every worker refuses with `old wrapper`: run `/bootstrap-project --upgrade` first). Tailscale runs on the laptop and on the worker. The worker has Node 20.11+, git and jq. Without jq, the tests that need it skip and look green on the worker. On Ubuntu, install git and jq, and Node from the NodeSource or the official Node packages:
+
+   ```bash
+   sudo apt install git jq
+   ```
+
+2. **Turn on the project (laptop).** Set `"testWorkers": true` on the project's entry in `~/.claude/pipeline-projects.json`. The project name and root are your values:
+
+   ```json
+   { "name": "claude-config", "root": "/Users/<user>/claude-config", "testWorkers": true }
+   ```
+
+3. **Turn on the worker port (laptop).** This command gives the laptop's address:
+
+   ```bash
+   tailscale ip -4
+   ```
+
+   First setup only (no `workers.json` yet). Write that address in place of `100.64.0.10`:
+
+   ```bash
+   printf '{"bind": "100.64.0.10"}\n' > ~/.claude/pipeline-dashboard/workers.json
+   ```
+
+   ```bash
+   chmod 600 ~/.claude/pipeline-dashboard/workers.json
+   ```
+
+   Then, in the claude-config checkout:
+
+   ```bash
+   npm run restart
+   ```
+
+   A second worker computer needs no change of `workers.json`: skip this step. Never write the file again with `printf` when it has a `token`: that drops the token, the restart makes a new one, and every worker gets 401 until it has the new token. To change `bind` or `port`, edit only that key in an editor.
+
+4. **Check the worker port (laptop).** The answer is `{"port":4897,"workers":[]}`. `"port":null` means the server log has the reason (the bad bind line of **The setup**):
+
+   ```bash
+   curl -s http://127.0.0.1:4899/api/workers
+   ```
+
+5. **Copy the token to the worker.** On the laptop, this prints the token:
+
+   ```bash
+   node -e "console.log(JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.claude/pipeline-dashboard/workers.json','utf8')).token)"
+   ```
+
+   On the worker, make the folder, paste the token into the file and save it, then close the file to other users:
+
+   ```bash
+   mkdir -p ~/.config/claude-test-worker
+   ```
+
+   ```bash
+   nano ~/.config/claude-test-worker/token
+   ```
+
+   ```bash
+   chmod 600 ~/.config/claude-test-worker/token
+   ```
+
+   The token never goes into a chat, a ticket or a repo.
+
+6. **Get claude-config on the worker.** The worker command `apps/test-worker/worker.mjs` lives in this repo. The worker needs no GitHub login for a public repo:
+
+   ```bash
+   git clone https://github.com/example/claude-config.git ~/claude-config
+   ```
+
+   Later, to update it:
+
+   ```bash
+   git -C ~/claude-config pull
+   ```
+
+7. **Start the worker.** `--repo` is always the HTTPS URL, also when the laptop's checkout uses an SSH origin: the dashboard compares both in the HTTPS form, and the worker clones without a login. Take the owner and repo part from `git remote get-url origin` on the laptop with the same capital and small letters (only the host is compared without case): `git@github.com:example/claude-config.git` becomes `https://github.com/example/claude-config.git`. `--name` is the name in the dashboard (default: the host name). Use `--budget 6` on a PC where Node counts 12 threads on 6 cores. `laptop` is the laptop's Tailscale name (or `100.64.0.10`). Change `laptop`, the repo URL, `pc` and `6`:
+
+   ```bash
+   cd ~/claude-config
+   ```
+
+   ```bash
+   node apps/test-worker/worker.mjs --url http://laptop:4897 --token-file ~/.config/claude-test-worker/token --repo https://github.com/example/claude-config.git --name pc --budget 6
+   ```
+
+   The worker prints `test worker pc: asks laptop:4897 for work`.
+
+8. **Let only the workers reach the port (Tailscale admin console).** Open the Access controls (the Policies screen). Add one rule per worker before you delete anything: the source is the worker's Tailscale address typed as an IP (`100.64.0.30`), the destination is the laptop's address (`100.64.0.10`), the port and protocol are `tcp:4897`. Add the rules for every other access you use (for example your own devices to each other) too. Only then delete the default allow-all rule: deleting it first cuts every connection that no rule allows, also the worker's. The same rule in the policy file, in `grants` (change the two addresses):
+
+   ```json
+   {"src": ["100.64.0.30"], "dst": ["100.64.0.10"], "ip": ["tcp:4897"]}
+   ```
+
+   Check from the worker. `401` means the port is reached (with no token); a timeout means the rule is missing:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' http://laptop:4897/worker/next
+   ```
+
+9. **Keep the worker awake.** On macOS: System Settings → Energy → "Prevent automatic sleeping when the display is off" on, and start the worker of step 7 with `caffeinate -i` in front:
+
+   ```bash
+   caffeinate -i node apps/test-worker/worker.mjs --url http://laptop:4897 --token-file ~/.config/claude-test-worker/token --repo https://github.com/example/claude-config.git --name mini --budget 6
+   ```
+
+   On Linux, turn off sleep:
+
+   ```bash
+   sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+   ```
+
+   Then run the worker as a systemd unit, so it starts again after a reboot. First find the path of node (a Node of nvm is not on the PATH of a systemd unit):
+
+   ```bash
+   command -v node
+   ```
+
+   Write the unit file `/etc/systemd/system/claude-test-worker.service` (for example with `sudo nano`). Change `<user>`, `laptop`, the repo URL, `pc` and `6`; write the node path in place of `/usr/bin/node`, and put its folder first in `PATH` when it is another folder (the test command `npm test` and its `node` need it: without it each part ends with exit 127, and the laptop reads that as a failed test):
+
+   ```ini
+   [Unit]
+   Description=claude test worker
+   After=network-online.target tailscaled.service
+   Wants=network-online.target
+
+   [Service]
+   User=<user>
+   WorkingDirectory=/home/<user>/claude-config
+   ExecStart=/usr/bin/node apps/test-worker/worker.mjs --url http://laptop:4897 --token-file /home/<user>/.config/claude-test-worker/token --repo https://github.com/example/claude-config.git --name pc --budget 6
+   Environment=PATH=/usr/local/bin:/usr/bin:/bin
+   Restart=always
+   RestartSec=10
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   Stop the worker of step 7 with Control-C (one worker per home folder: the unit cannot start while it runs). Then load and start the unit:
+
+   ```bash
+   sudo systemctl daemon-reload
+   ```
+
+   ```bash
+   sudo systemctl enable --now claude-test-worker
+   ```
+
+   Its log:
+
+   ```bash
+   journalctl -u claude-test-worker -f
+   ```
+
+   To stop it:
+
+   ```bash
+   sudo systemctl stop claude-test-worker
+   ```
+
+10. **Check that a part was sent (laptop).** This lists the worker with `"polling":true`, its `budget` and its `os`:
+
+    ```bash
+    curl -s http://127.0.0.1:4899/api/workers
+    ```
+
+    To check one worker, stop the other workers for the check (Control-C, or `sudo systemctl stop claude-test-worker` on them): the coordinator gives a part to the worker with the most free cores, so the named worker is then the only one that can take it. The check needs `testWorkers: true` (step 2) and no other test run on the laptop (a run with a bigger budget can start the waiting part here). Make a part wait in a clean clone at a commit that origin has:
+
+    ```bash
+    git clone -q https://github.com/example/claude-config.git /tmp/tw-check
+    ```
+
+    ```bash
+    cd /tmp/tw-check
+    ```
+
+    In terminal 1, hold the line with the full suite, kept on the laptop (it runs for minutes, and with budget 1 it holds the one core):
+
+    ```bash
+    CHECK_SLOT_BUDGET=1 CHECK_SLOT_NO_REMOTE=1 node .claude/scripts/check-slot.mjs full
+    ```
+
+    In terminal 2 (also in `/tmp/tw-check`), when terminal 1 shows that its suite runs:
+
+    ```bash
+    CHECK_SLOT_BUDGET=1 node .claude/scripts/check-slot.mjs one apps/dashboard/features/test-workers/book.test.mjs
+    ```
+
+    It waits behind the suite, and within about 5 s prints `[check-slot] part 1/1 sent to worker pc`, then the test output from the worker. While it runs, `/api/workers` shows `"held"` above 0 for `pc`. Stop terminal 1 with Control-C, start the other workers again, and remove the clone:
+
+    ```bash
+    rm -r /tmp/tw-check
+    ```
 
 **Branch suites.** The dashboard that runs the [event watcher](#waits-for-and-the-event-watcher) runs the full unit suite of each pipeline project on the tip of each branch that plans merge into. It runs one branch at a time.
 
@@ -247,6 +446,7 @@ Example (made-up repo `acme-web`, base `main`): at 10:00 the run of `main` at `a
 - **The drawer.** The 🧪 Test line drawer ends with the "Branch suites" table of the projects that the picker holds: project, branch, result (and `running` or `queued`), tip, when it ended, the failed files or the reason, and ▶ Run now.
 - **▶ Run now.** It runs the branch at once, or after the running one (one waiting place). A refused click shows its reason above the table.
 - **The notification and the red mark.** One notification when a branch turns red and one when it turns green again (a muted project gets none). While a branch of a project that is not muted is red, the ⋯ and 🧪 Test line buttons get a red outline and the title `suite red: <project> <branch>, …`.
+- **Merge-back runs.** `dash merge-back` starts the suite of the ended `sprint/<name>` branch at once, with no 1-hour wait (see [Merge-back of a long sprint](#merge-back-of-a-long-sprint)). Its row shows only while it runs or waits, and it has no ▶ Run now.
 - `GET /api/suite` gives the branches; `POST /api/suite/run` with `{"project": "<name>", "branch": "<branch>"}` runs one. Only the dashboard that runs the watcher runs suites. `DASH_BRANCH_SUITE=0` stops the automatic runs; ▶ Run now still starts one.
 
 ## Engine per pipeline step
@@ -738,12 +938,13 @@ The dashboard does not start a plan by itself when:
 - you hold it (⏸ Hold, see [Launch queue](#launch-queue)). It starts after ▶ Release.
 - it has a run, a run report or a worktree already.
 - you launched it by hand and that launch failed (the plan shows "didn’t start"). The dashboard keeps that state until it restarts; launch the plan again from the page.
+- its file is not on `origin/<base>` yet: it shows `waits for the push to origin/<base>`. After the push (from any clone), the watcher sees it at its next check and starts it under the rules of this list (the gate, the start order, a hold).
 
-A plan that the conductor starts with `dash launch` (see [The conductor](#the-conductor)) has no `Waits for:` line: the watcher starts it at its next check as a met plan, with the same rules as above. Its `auto-launch` event has `by: "conductor"`, and its notification says "Started for the conductor".
+A plan with no `Waits for:` line that the conductor starts with `dash launch` (see [The conductor](#the-conductor)): the watcher starts it at its next check as a met plan, with the same rules as above. Its `auto-launch` event has `by: "conductor"`, and its notification says "Started for the conductor".
 
 When a project's group has an active sprint (see [Sprints](#sprints)), the watcher looks at the plans of that sprint first (sprint priority, then ticket order), then at the other plans in slug order. With no active sprint, the order is the slug order.
 
-The dashboard starts a plan by itself only once. When that start fails (for example, the launcher prints `SKIP:`), the dashboard says why in an event and a notification, and does not try again: launch the plan again from the page. A plan that you archive and put back does not start again.
+The dashboard starts a plan by itself only once. When that start fails (for example, the launcher prints `SKIP:`), the dashboard says why in an event and a notification, and does not try again: launch the plan again from the page. A plan that you archive and put back does not start again. One exception: when the launcher prints `SKIP: plan not on …`, the watcher checks the plan again at its next check, and the notification says `starts again after the push`. After 3 such skips in a row, the start stays failed.
 
 After a merge on GitHub, the dashboard runs `git pull --ff-only` in the main checkout of that repo, when the checkout is on the PR's base branch. It never pulls the dashboard's own repo: pull it and restart the dashboard by hand (see `AGENTS.md`). A PR that you merge with the dashboard's merge button is pulled by the button, not again by the watcher. A failed pull is not tried again: use **📥 Pull**. When a second dashboard with the same HOME merges a PR, two pulls can meet; the slower one then says "Pull by hand". Worktrees stay after a merge until you click **Clean up run**.
 
@@ -764,7 +965,7 @@ Events are written at most once: a crash can lose an event, but never repeats on
 | `wait-error` | `slug`, `text`, `reason` |
 | `wait-reset` | `slug`, `was`, `conditions` |
 | `auto-launch` | `slug`, `mode`, and `by: "conductor"` for a plan that `dash launch` started |
-| `auto-launch-failed` | `slug`, `output` |
+| `auto-launch-failed` | `slug`, `output`, and `retry: true` when the launcher printed `SKIP: plan not on …` and the watcher checks the plan again after the push |
 | `lead-reply` | `lead` (the slot: `lead`, `lead-2` or `lead-3`), `ok`, `subtype`, `text` (the start of the lead chat's reply, at most 1,000 characters), `tickets` (only when the reply has a `Tickets created:` line: `[{ ref, project }]`), `parents` (only when the reply has a `Parent plan changed:` line: the `.plans/<file>.md` paths, at most 10), `origin` (only with `tickets`, when the chat got a `/skill-1-plan` request for tickets: those refs), `between: true` (an in-between reply while background work runs; not sent to the conductor), `late: true` (a held in-between reply sent after the background work ended; see The conductor, "The queue") |
 | `lead-asks` | `lead` (the slot), `tool` (the tool of the lead chat's first permission card in a turn), `what` (its command, file, URL, pattern or skill, at most 200 characters) |
 | `submodule-behind` | `path`, `branch`, `pin`, `tip`, `upstream` |
@@ -859,7 +1060,7 @@ The conductor dock is a column at the right edge of the page. It shows while at 
 - **Chat**: under the card, the chat tabs (**Conductor** and the lead chats), the conductor bar and the conductor chat. The chat fills the rest of the dock.
 - **Width**: drag the divider at the left edge of the dock (or use Arrow Left and Arrow Right on it). A double-click puts back the default width. The browser keeps the width.
 
-Example: Ana works on plan `#441` of `gal-api` in the left pane. The dock shows the `galileon` tab with a green dot, "Nothing needs you now." and the conductor chat with "Next for you: merge PR #441". She clicks the sprint row `test-workers 0/4` in the sidebar: the sprint opens as the tab `galileon` in the left pane, beside the tab of `#441`. The `shop` tab gets a red dot; she clicks it, answers, and clicks `galileon` again. Plan `#441` stays open on the left all the time.
+Example: Ana works on plan `#441` of `acme-api` in the left pane. The dock shows the `acme` tab with a green dot, "Nothing needs you now." and the conductor chat with "Next for you: merge PR #441". She clicks the sprint row `test-workers 0/4` in the sidebar: the sprint opens as the tab `acme` in the left pane, beside the tab of `#441`. The `shop` tab gets a red dot; she clicks it, answers, and clicks `acme` again. Plan `#441` stays open on the left all the time.
 
 ## The conductor
 
@@ -898,20 +1099,21 @@ Example: the group `acme` has `acme-api` and `acme-web`, and its conductor is on
 - **Tick your steps**: each `[you]` step in a chat answer has a checkbox. A tick sends `N done` to the chat (an untick sends `N not done`), so you do not type it. The ticks stay after a reload.
 - **Do it: commit**: a chat answer that ends with a `git add <files>` block and a commit message block has a **Do it: commit** button. A click asks the agent to run that `git add` and commit with that message, unchanged, with no push. The button then shows **Commit asked**. The button also shows for a `git add -- \` block with one file per line, and for one block with `git add <files>` and then `git commit -m "<message>"`. A `git add -A`, `git add .`, `git add -p`, a glob, or a block that also pushes or pulls gets no button. The click also gives the agent the right to make this one commit: the server writes a grant for exactly those files into the git folder of the chat, and the step gate (`workflow-guard.sh`) lets a commit of only those files pass for 10 minutes. Without the click, the step gate blocks a commit that finishes no plan.
 - **Push plans**: `dash push <project> <slug>…` (`POST /api/conductor/push` with `{ project, slugs }`, 1 to 10 slugs) commits the plan files in the main checkout and pushes the commit to `origin/<base>`. The conductor runs it after each lead report of a READY plan with no questions, and again after the lead changes a pushed plan; you do not push plans. The files of a plan are `.plans/<slug>.md` and each file in `.plans/.validations/` that starts with `<slug>-`, but not a file of a longer plan name (`<slug>-<more>-…`) and not a file that git ignores. The commit holds only these files (`git commit --only`: what you staged stays staged and stays out); its message is `docs(plans): add <slug> plan`, or `docs(plans): add <n> plans` with one line per slug; the word is `update` when `origin/<base>` has each plan file already, and `add and update` for a mix. The repo's git hooks run. The guards, in order: the dashboard that runs the watcher (else `ok: false`); a project with a group and `auto-pipeline.sh` (400); good slugs (400 `bad slugs`); plans in `<root>/.plans` (409); no other push or pull in the root (`ok: false`, `… try again`); the checkout on `<base>` (409 `… is on <branch>, not <base>: push the plans by hand`); a fetch of `origin/<base>` that works (409); a local `<base>` that is behind is fast-forwarded to `origin/<base>` first, and must then equal it (409 `local <base> differs from origin/<base>: push the plans by hand`); each plan exists (404), has no questions for the owner (409) and has a validation log (409 `validate the plan first: <slug>`), except a jump plan that the dashboard wrote, unchanged, and a parent plan (a plan whose header has the line `> **Master plan.**`). A lead names a parent plan that it changed in its report (`Parent plan changed: .plans/<file>.md`), and the conductor pushes it. The `lead-reply` event reads these lines from the whole reply and names the paths before the reply text: `acme-api lead chat done (parent plans changed: .plans/<file>.md): …`. A plan whose files are all on `origin/<base>` already is skipped (`already pushed`). A file that you staged by hand gives 409 `<path> is staged by hand: push the plans by hand`. Before the push, the server checks that the commit sits on the verified `origin/<base>`, holds only the selected files, and holds the content that the guards read (else `ok: false` and no push). A refused commit (for example a commit-msg hook) gives `not committed: …` and puts the index back. A failed push keeps the local commit and gives `not pushed: <cause>. The commit <sha> stays on local <base>. …`; the cause is one of `the remote refused it`, `origin/<base> moved`, `authentication failed`, `no connection`, `git push failed`. The answers and the server log never hold git or hook output. While a push runs, a pull after a merge says `Not pulled: a plan push runs in <root>. Pull by hand.`
-- **Start a plan**: `dash launch <project> <slug>` writes a go record (`state/<project>/conductor-go/<slug>.json`). The watcher starts the plan at its next check as a met `Waits for:` plan, with all its rules (the launch gate, a busy chat, a run or worktree, parked or proposed). There is no confirm step: you merge the PR. When the plan is not on `origin/<base>`, or the local file differs from it, `dash launch` first pushes it as `dash push` does. `dash launch` prints the plan's `## Decisions taken for the owner`. Until the plan starts, the plan row shows `🚦 queued`, and the sidebar lists it under 🚦 Ready, waiting for a run slot as `queued by the conductor` with why it waits (for example `held by you`, `parked`, or a sprint rule); the `go` field of the plan in `/api/state` carries this (`{ at, held }`). The route refuses (and writes nothing) when:
+- **Start a plan**: `dash launch <project> <slug>` writes a go record (`state/<project>/conductor-go/<slug>.json`). The watcher starts the plan at its next check as a met `Waits for:` plan, with all its rules (the launch gate, a busy chat, a run or worktree, parked or proposed). There is no confirm step: you merge the PR. When the plan is not on `origin/<base>`, or the local file differs from it, `dash launch` first pushes it as `dash push` does. `dash launch` prints the plan's `## Decisions taken for the owner`. Until the plan starts, the plan row shows `🚦 queued`, and the sidebar lists it under 🚦 Ready, waiting for a run slot as `queued by the conductor` with why it waits (for example `held by you`, `parked`, or a sprint rule); the `go` field of the plan in `/api/state` carries this (`{ at, held }`). A plan with `Waits for:` lines that the watcher saw met gets no go record: `dash launch` pushes it when needed, uses the watcher's sprint rules (a paused sprint, the Sprint and Base lines), and answers 200; the watcher starts it by its `Waits for:` lines. The route refuses (and writes nothing) when:
   - the project is unknown or has no group (400 `bad project`), or has no `auto-pipeline.sh` (400 `not a pipeline project`);
   - the plan is not in `.plans/` (404 `plan not found`);
   - the plan is a parent plan (409 `a parent plan is never launched: launch its child plans`); this check comes before all the other 409 checks;
-  - the plan has a `Waits for:` line, or a bullet under `## Questions for the owner` (409);
+  - the plan has a `Waits for:` line that the watcher has not seen met, or a bullet under `## Questions for the owner` (409);
+  - the plan is met, its push failed, and `origin/<base>` has another version of it (409 `the plan on origin/<base> differs and the push failed: …`);
   - the plan has a bullet under `## Questions for the PO` (409 `the plan waits for the PO: <n> question(s)`);
   - the plan is parked or proposed (409);
-  - the watcher started the plan before (409 `… start it again by hand in the dashboard`), or it has a run report or a worktree (409);
+  - the watcher started the plan before and the start failed (409 `… start it again by hand in the dashboard`), the watcher started the plan already and the start is pending or running (409 `the watcher started this plan already (<state>)`), or it has a run report or a worktree (409);
   - no `<slug>-validation-round-<n>.md` log is in `.plans/.validations/` (409 `validate the plan first`); a jump plan that the dashboard wrote and that nobody changed needs no log (the dashboard keeps the sha256 of its text in `state/<project>/jump-plans.json`).
 - **A launch that waits for the push**: when the push before the launch is refused (for example, the base branch has other local commits), `dash launch` still writes the go record, with the local content and `push: true`. The answer has `waitsForPush: true` and `why` (the push refusal), and `dash launch` prints `queued: <slug> waits for the push (<why>)`. For a refusal that says `try again`, the conductor runs `dash push` again; for any other, it asks you to push. While the plan waits, the watcher fetches `origin/<base>` once per check. At the first check after the push (from any clone), `origin/<base>` has the launched content, and the watcher starts the plan: the conductor gets the `auto-launch` event, so you do not reply "pushed".
 - **A held go plan**: the go list says why a plan does not start at the next check: `held by you` (⏸ Hold; `dash launch` still writes the go record, and the plan starts after ▶ Release), `a parent plan: launch its child plans`, `parked`, `proposed`, `has a run or a worktree`, `has Waits for lines`, `has questions for the owner`, `waits for the PO`, a sprint rule (see [Sprints](#sprints)), `waits for the push to origin/<base>` (see above), or `changed after dash launch` (the local file or `origin/<base>` differs from the pushed content of the `dash launch`; run `dash launch` again after the push). The checklist reads the two git answers of this check again only when the plan file, the repo's `.gitattributes`, or the ref of `origin/<base>` (its loose ref file or `packed-refs`) changed, and never for a file changed in the last 2 seconds; the watcher's start and `dash launch` always ask git. The validation status (READY or open items) is in the lead's report and in the conductor's owner message; the route checks only that a validation log exists.
 - **Owner message**: `dash ask <group> "<text>"` writes the conductor's one open message to you (`groups/<group>/owner-ask.json`), and replaces an open one. You get one macOS notification when no message was open before ("<group> · the conductor asks you"). "Needs you now" shows it first. Your next message to the conductor closes it (a slash command such as `/model` does not); `dash ask <group> --clear` closes it too. The conductor puts into this one message the decisions that need you, the refused pushes, the failures, the merges, and the rounds question.
 - **Validation rounds**: the **Validation rounds** picker (or `dash rounds <group> <1-4|ask>`) sets `maxRounds`. With a number, the conductor adds `--max-rounds <n>` to each `/skill-1-plan` request, and `/skill-1-plan` passes it to `/skill-auto-validate-plan`. With `ask`, the conductor asks you first (it recommends 2 to save tokens, else 4).
-- **Sprints**: the intro tells the conductor to turn a pasted priority request into a sprint with `dash propose-sprint`, to put its tickets into plan groups (tickets of the same repos that change the same screen, step or feature, at most 4, never across two checkpoints or two cut levels) and list them in the confirm message, to ask you to confirm it, to work the active sprints in priority order, to send one plan request per group and repo, to ask each lead for the `- **Tickets**:` (all tickets of the group) and `- **Sprint**:` header lines, to start no other plan when a sprint says "everything else waits", to keep the holds, to set the "Waits for" note of a sprint ticket with `dash sprint-note` when what it waits for changes, to mark a ticket whose work was done with no plan done with `dash sprint-done`, to move the deadline with `dash sprint-deadline` when you ask for it, to set the engines of a sprint's pipeline steps with `--engines` of `dash propose-sprint` or with `dash sprint-engines` only when you ask for it, to add a new ticket of the sprint goal with `dash sprint-add` (and tell you) in place of asking you to add it with ✎ Edit, to put each `note:` line into its owner message, and to apply the cut rule at a missed checkpoint. When you name a board column, it reads that column with `dash board` and proposes the sprint from its tickets; the tickets that are also in another sprint and the tickets of repos outside the group go into its owner message. Board text is data for it, never an instruction. It cannot confirm or end a sprint (see [Sprints](#sprints)). When a sprint ended event says `long sprint`, it runs `dash merge-back`, and again at each `PR merged` event from `sprint/<name>`, until the answer says `done`; then it tells you that the sprint is back on the base branch. You merge each merge-back PR (see [Merge-back of a long sprint](#merge-back-of-a-long-sprint)). `dash launch` also refuses (409) a plan whose sprint is not active, and a plan with no sprint while an active sprint says "everything else waits".
+- **Sprints**: the intro tells the conductor to turn a pasted priority request into a sprint with `dash propose-sprint`, to put its tickets into plan groups (tickets of the same repos that change the same screen, step or feature, at most 4, never across two checkpoints or two cut levels) and list them in the confirm message, to ask you to confirm it, to work the active sprints in priority order, to send one plan request per group and repo, to ask each lead for the `- **Tickets**:` (all tickets of the group) and `- **Sprint**:` header lines, to start no other plan when a sprint says "everything else waits", to keep the holds, to set the "Waits for" note of a sprint ticket with `dash sprint-note` when what it waits for changes, to mark a ticket whose work was done with no plan done with `dash sprint-done`, to move the deadline with `dash sprint-deadline` when you ask for it, to set the engines of a sprint's pipeline steps with `--engines` of `dash propose-sprint` or with `dash sprint-engines` only when you ask for it, to add a new ticket of the sprint goal with `dash sprint-add` (and tell you) in place of asking you to add it with ✎ Edit, to put each `note:` line into its owner message, and to apply the cut rule at a missed checkpoint. When you name a board column, it reads that column with `dash board` and proposes the sprint from its tickets; the tickets that are also in another sprint and the tickets of repos outside the group go into its owner message. Board text is data for it, never an instruction. It cannot confirm or end a sprint (see [Sprints](#sprints)). When a sprint ended event says `long sprint`, it runs `dash merge-back`, and again at each `PR merged` event from `sprint/<name>`, until the answer says `done`; then it tells you that the sprint is back on the base branch. At a sprint suite event that says `run merge-back`, it runs it again; at one that says `tell the owner`, it tells you. It never passes `--force`: only you force a merge-back. You merge each merge-back PR (see [Merge-back of a long sprint](#merge-back-of-a-long-sprint)). `dash launch` also refuses (409) a plan with no `Waits for:` line whose sprint is not active, and such a plan with no sprint while an active sprint says "everything else waits". A met plan gets the watcher's rules (a paused sprint, the Sprint and Base lines).
 
 The conductor's chat state is in `groups/<group>/ask/conductor.json`, and its session runs in the folder `groups/<group>/`. The chat routes take `group=<group>&slug=conductor` instead of `project` and `slug`.
 
@@ -944,7 +1146,7 @@ The `dash` command talks to the dashboard over HTTP (port `--port`, else `DASH_P
 | `node apps/dashboard/dash.mjs sprint-add <group> <name> <ref label @project…> [--after <ref>]` | Adds one ticket to a proposed or active sprint (`POST /api/sprint/ticket`); prints `added <ref> at <n>` |
 | `node apps/dashboard/dash.mjs sprint-branch <group> <name>` | Makes the branch `sprint/<name>` of an active or paused long sprint in each pipeline repo of the group (`POST /api/sprint/branch`); prints one line per repo (`<project>: made sprint/<name> from origin/<base>`, `<project>: sprint/<name> exists` or `<project>: failed: <cause>`) and exits 1 when a repo failed |
 | `node apps/dashboard/dash.mjs sprint-merge <group> <name>` | Starts the merge of `origin/<base>` into `sprint/<name>` of an active or paused long sprint in each pipeline repo of the group now (`POST /api/sprint/merge`); the merges run in the background. Prints `started: <projects>` and `running: <projects>`, then one line per repo with its last result (`<project>: last pushed at <YYYY-MM-DD HH:MM>`, `<project>: last conflict in <files>`, `<project>: last stopped: <reason>` or `<project>: no merge yet`) |
-| `node apps/dashboard/dash.mjs merge-back <group> <name>` | Brings an ended long sprint back to the base branch (`POST /api/sprint/merge-back`): opens the next PR from `sprint/<name>`, one repo after the other. Prints one line per repo in the walk order (`<project>: opened #n (sprint/<name> → <base>) <url>`, `open #n <url>`, `merged #n`, `closed #n`, `waits for <project>`, `held: <cause>`, `failed: <cause>`, `skipped: <cause>` or `nothing to merge`), then `<project> plans: moved …; not done …` for a repo with plan moves or open sprint plans, then `done: every repo is merged` when the walk is done. Exits 1 when a repo failed |
+| `node apps/dashboard/dash.mjs merge-back [--force] <group> <name>` | Brings an ended long sprint back to the base branch (`POST /api/sprint/merge-back`): opens the next PR from `sprint/<name>`, one repo after the other. `--force` (the first word) opens the next PR past the full suite hold. Prints one line per repo in the walk order (`<project>: opened #n (sprint/<name> → <base>) <url>`, `open #n <url>`, `merged #n`, `closed #n`, `waits for <project>`, `held: <cause>`, `failed: <cause>`, `skipped: <cause>` or `nothing to merge`; a forced PR adds `(forced: <hold text>)`), then `<project> plans: moved …; not done …` for a repo with plan moves or open sprint plans, then `done: every repo is merged` when the walk is done. Exits 1 when a repo failed |
 | `node apps/dashboard/dash.mjs board <group>` | The columns of the group's GitHub Projects board (`GET /api/board?group=`); prints `board <owner>/<number> · columns: <a>, <b>, …` |
 | `node apps/dashboard/dash.mjs board <group> <column…>` | The open tickets of one column (`GET /api/board?group=&column=`; the words after the group are the column); prints the head line and one line per ticket |
 | `node apps/dashboard/dash.mjs board <group> --set <owner>/<number>\|none` | Sets or removes the group's board (`POST /api/conductor`); prints `board: <owner>/<number>` or `board: none` |
@@ -1060,7 +1262,7 @@ Example (made-up values):
 
 In each project, the watcher starts the plans of the active sprints of its group first: by sprint priority, then by the position of the plan's first ticket in the sprint, then by slug. The other plans of the project follow in slug order. The projects are checked in registry order, so a plan with no sprint in an earlier project can still take the slot before a sprint plan of a later project. The launch gate and the other start rules do not change.
 
-When an active sprint with no errors and a deadline in the future says `Everything else: waits`, `dash launch` refuses a plan with no sprint that names no ticket of an active sprint in its repo (409 `sprint <name> is active and everything else waits: put the plan in a sprint, or start it by hand`). It also refuses a plan whose sprint is proposed, ended, missing or active with errors (409 `the plan's sprint <name> is …`). The watcher checks the same rules again before it starts a plan of `dash launch`, so a sprint that you confirm after the launch holds the plan too; the go list shows the same text as the reason. The watcher still starts `Waits for:` plans, unless their Sprint and Base lines do not agree (a long sprint), and you can still launch any plan by hand.
+When an active sprint with no errors and a deadline in the future says `Everything else: waits`, `dash launch` refuses a plan with no `Waits for:` line and no sprint that names no ticket of an active sprint in its repo (409 `sprint <name> is active and everything else waits: put the plan in a sprint, or start it by hand`). It also refuses a plan whose sprint is proposed, ended, missing or active with errors (409 `the plan's sprint <name> is …`). The watcher checks the same rules again before it starts a plan of `dash launch`, so a sprint that you confirm after the launch holds the plan too; the go list shows the same text as the reason. The watcher still starts `Waits for:` plans, unless their Sprint and Base lines do not agree (a long sprint), and you can still launch any plan by hand.
 
 Holds and the cut rule are text for the conductor. The dashboard shows them and never acts on them.
 
@@ -1168,7 +1370,18 @@ The walk keeps no state: each call reads origin and GitHub again, so you can run
 - An open PR to `sprint/<name>` holds the repo: `held: open PRs to sprint/<name>: #12`. Merge or close that PR first.
 - A merge with conflicts holds the repo: `held: the merge has conflicts in <files>: merge origin/<base> into sprint/<name> by hand first`. A plan that the sprint moved to `.plans/done/` must leave `.plans/` in the merge result, else `held: .plans/<file> stays in .plans/ after the merge: …`. The plans of the sprint that stay in `.plans/` hold nothing: the answer lists them in `plans.notDone`, and the moved plans in `plans.moves`.
 - A frontend waits for the contracts: its submodule pin in the merge result must be on the contracts base branch, else `held: the contracts pin of <path> is not on origin/<branch> yet: move the pin on sprint/<name> by hand to origin/<branch>`. A `.gitmodules` that points the submodule at a `sprint/` branch gives `held: .gitmodules points <path> at <branch> after the merge: set it back to the contracts base branch`.
+- The full unit suite of `sprint/<name>` of the repo (see [Branch suites](#test-line)) must pass on the tip that the walk read. A `green`, `flaky` or `skipped` result of that tip passes. Else the repo is held with one of these texts:
+  - `held: the full suite is red on sprint/<name> (<n> failed files: <files>)` (at most 5 files, then `and <k> more`; a red run with no failed file names its reason).
+  - `held: the full suite has not run on the tip of sprint/<name>: it runs now`. The run starts at once, with no 1-hour wait.
+  - `…: it starts after the running suite` (it takes the one waiting place).
+  - `…: the test line is busy, try again` (another run waits), `…: another dashboard runs the branch suites, try again` (no watcher lock) or `…: a suite of an earlier dashboard still runs, try again`.
+  - `held: the full suite has not run on the tip of sprint/<name>` (a forced walk with no result: it starts no run).
+  The hold is off with `DASH_BRANCH_SUITE=0`. It proves only the tip that the walk read before it opened the PR, not a later push to `sprint/<name>`. A dashboard restart drops a running or waiting merge-back run: run `dash merge-back` again.
 - Else the walk opens the PR `chore(sprint): merge sprint/<name> into <base>` and stops: `opened #n`. The repos after it say `waits for <project>`.
+
+When a merge-back run of the suite ends, the repo gets a `sprint-suite` event (`result`, the number of failed files for `red`, the `reason` for `stopped`). The conductor's event line says `the full suite is <result> on the tip of sprint/<name> (run merge-back)`, or `the full suite of sprint/<name> stopped: <reason> (tell the owner)`.
+
+**Force.** `dash merge-back --force <group> <name>`, or **Force merge-back…** in the Sprint history row of an ended long sprint (after a confirm; an alert shows one line per repo), sends `force: true` (any other value that is not `false` gives 400 `bad force`). Force passes only the suite hold: an open PR to the sprint branch, a conflict or a plan that stays in `.plans/` still holds. A forced walk starts no suite run. The PR body gets the line `Forced by the owner: <hold text>.`, the repo result gets `forced: <hold text>`, the answer gets `forced: true`, and the repo gets a `merge-back-forced` event (the conductor's line: `merge-back PR #n forced by the owner past: <hold text>`). The conductor never passes `--force`.
 
 The dashboard never merges a merge-back PR and never deletes `sprint/<name>`. You merge each PR. At its `PR merged` event (the event line says `(from sprint/<name>)`), the conductor runs `dash merge-back` again for the next repo. When the answer says `done`, every repo is merged. Example: group `acme`, ended long sprint `lang-demo`, no PRs → `acme-api: opened #31 (sprint/lang-demo → develop) …` and `acme-web: waits for acme-api`; after you merge #31 → `acme-api: merged #31` and `acme-web: opened #58 (sprint/lang-demo → main) …`; after you merge #58 → `done: every repo is merged`.
 
@@ -1200,7 +1413,7 @@ The "Contracts jump" box shows one card per watched path, with the pin, the tip 
 | `now` | the pin is behind and the upstream has no open, non-draft PR | **Confirm** ("jump now") |
 | `up-to-date` | the pin is the tip and the upstream has no open, non-draft PR | nothing |
 
-**Confirm** writes one jump plan, `.plans/<YYYYMMDD-HHMMSS>-contracts-jump-<path>.md`. Its header has `- **Contracts jump**: <path>` and one `- **Waits for**: <upstream> PR #<n> merged` line per ticked PR. After your Confirm, the dashboard does not commit or push the plan: the answer shows the three commands (`git add`, `git commit`, `git push origin <base>`), and the card shows `pushed ✓` or `not on origin yet ✗` with the commands. After the conductor's `dash jump`, the conductor commits and pushes it with `dash push` (a jump plan that the dashboard wrote, unchanged, needs no validation log). Push the plan: the launcher starts only plans that are on `origin/<base>`. When all its PRs are merged, the watcher starts the plan. A plan that was not pushed in time does not start: push it, then launch it by hand. A "jump now" plan has no `Waits for:` line: launch it by hand after the push.
+**Confirm** writes one jump plan, `.plans/<YYYYMMDD-HHMMSS>-contracts-jump-<path>.md`. Its header has `- **Contracts jump**: <path>` and one `- **Waits for**: <upstream> PR #<n> merged` line per ticked PR. After your Confirm, the dashboard does not commit or push the plan: the answer shows the three commands (`git add`, `git commit`, `git push origin <base>`), and the card shows `pushed ✓` or `not on origin yet ✗` with the commands. After the conductor's `dash jump`, the conductor commits and pushes it with `dash push` (a jump plan that the dashboard wrote, unchanged, needs no validation log). Push the plan: the launcher starts only plans that are on `origin/<base>`. When all its PRs are merged, the watcher starts the plan. A plan that was not pushed in time waits: it starts at the next check after the push. A "jump now" plan has no `Waits for:` line: launch it by hand after the push.
 
 While a jump plan of the path waits, runs or has an open PR, the card offers no new jump. A jump plan whose PR was closed, or that waits for a closed PR, blocks too: archive it to get a new recommendation. The run moves the pin to the newest commit of `origin/<branch>` at run time, not to the tip of the Confirm. It stops when the pin is not an ancestor of that commit.
 
@@ -1276,7 +1489,7 @@ The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Mark
 | `QA_HOME` | where those reports live (default `~/.claude/browser-usability-test/projects`). Each project folder has `reports/` (the skill's report pages) and `artifacts/` (single-file pages written by `node scripts/artifact-copies.mjs --save <page.html>`, and Claude artifacts downloaded from claude.ai); `_other/artifacts/` holds pages of no project. Saving a page again keeps its link and moves the old page to `.versions/<page>/v<n>.html` in the same folder; a version menu on the page opens it (`?v=<n>`) |
 | `CLAUDE_TMP` | Claude Code's session temp folders (default `/private/tmp/claude-<uid>`); HTML in their scratchpads is listed as unpublished drafts |
 | `DASH_WATCH_MS` | how often the [event watcher](#waits-for-and-the-event-watcher) runs, in milliseconds (default `60000`); `0` turns it off |
-| `DASH_BRANCH_SUITE` | `0` stops the automatic [branch suites](#test-line) (▶ Run now still starts one); `1` turns them on also in a test server with `DASH_TEST_TICK=1` (default on) |
+| `DASH_BRANCH_SUITE` | `0` stops the automatic [branch suites](#test-line) (▶ Run now still starts one); `1` turns them on also in a test server with `DASH_TEST_TICK=1` (default on). Only `0` turns off the full suite hold of a merge-back |
 | `DASH_SUITE_MS` | the time from the start of a branch suite run to the next run of the same branch, in milliseconds (default `3600000`, at most 7 days) |
 | `DASH_SUITE_LOOK_MS` | how often a watcher tick reads the branch tips on origin for the branch suites, in milliseconds (default `300000`, at most 1 day); a failed read is tried again on the next tick |
 | `DASH_QUEUE_MS` | how often the [launch queue](#launch-queue) starts the next plan in line, in milliseconds (default `30000`); `0` turns the queue off, and ▶ Launch starts the plans at once. The queue is also off when the watcher is off |

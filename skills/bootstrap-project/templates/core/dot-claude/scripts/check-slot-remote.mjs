@@ -6,6 +6,10 @@
 // the line, confirms, and reads the job until it is done. This file has the git checks and the HTTP
 // calls; the line rules stay in check-slot.mjs. It imports nothing from check-slot.mjs.
 //
+// The Mac-only mark: a test file that needs macOS has a line that is only `// test-worker: macos-only`
+// (or the `#` form) in its first 10 lines. macOnlyOf() gives the OS of an offer from these marks:
+// 'darwin' (only a Mac worker can take the part) or 'any'.
+//
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { execFile } from 'node:child_process';
 import path from 'node:path';
@@ -56,6 +60,74 @@ const git = (root, args) => new Promise((resolve) => {
   execFile('git', args, { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
     (e, out) => resolve(e ? null : String(out)));
 });
+
+/**
+ * The Mac-only mark as a JS RegExp: a line that is only `// test-worker: macos-only` or `# test-worker: macos-only`.
+ * The blank characters are those of `[[:space:]]` in MAC_ONLY_GREP (also the CR of a CRLF line).
+ */
+export const MAC_ONLY_RE = /^[ \t\v\f\r]*(\/\/|#)[ \t\v\f\r]*test-worker:[ \t\v\f\r]*macos-only[ \t\v\f\r]*$/;
+/** The mark counts only in the first MAC_ONLY_LINES lines of a file. */
+export const MAC_ONLY_LINES = 10;
+// the same rule as MAC_ONLY_RE, in the POSIX form of git grep -E (a line holds no LF)
+const MAC_ONLY_GREP = '^[[:space:]]*(//|#)[[:space:]]*test-worker:[[:space:]]*macos-only[[:space:]]*$';
+
+/**
+ * Finds the files of root that have the Mac-only mark in their first MAC_ONLY_LINES lines, with one
+ * `git grep` (tracked files, and untracked files that git does not ignore). Gives a Set of paths
+ * relative to root with `/` separators (empty when no file has the mark), or null when git fails.
+ */
+export function markedFiles(root) {
+  return new Promise((resolve) => {
+    // grep.column=false: a user setting grep.column=true adds a column field, and the parse below then misses files
+    execFile('git', ['-c', 'grep.column=false', 'grep', '-z', '-n', '-I', '--no-color', '--untracked', '-E', MAC_ONLY_GREP],
+      { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      (e, out) => {
+        // exit 1 is "no match", not an error
+        if (e) { resolve(e.code === 1 && !e.killed && !String(out ?? '') ? new Set() : null); return; }
+        const set = new Set();
+        // each match: <path> NUL <line> NUL <text> LF; the text cannot hold a LF
+        const fields = String(out).split('\0');
+        for (let i = 0; i + 1 < fields.length; i += 2) {
+          const file = i === 0 ? fields[i] : fields[i].slice(fields[i].indexOf('\n') + 1);
+          const line = Number(fields[i + 1]);
+          if (file && Number.isInteger(line) && line <= MAC_ONLY_LINES) set.add(file.split(path.sep).join('/'));
+        }
+        resolve(set);
+      });
+  });
+}
+
+/**
+ * Gives the OS that a part needs: 'darwin' (only a Mac worker can take it) or 'any'.
+ * - No marked file in root → 'any'.
+ * - full or e2e → 'darwin' when root has a marked file (a suite part runs files known only after the cut).
+ * - one → 'darwin' when a path argument (relative to root, a selector `::<name>` or `:<line>` cut off)
+ *   is a marked file, a folder that holds one (both compared without case), or holds a glob character
+ *   (`*`, `?`, `[`); else 'any'.
+ *   Option arguments (they start with -) do not count; the value of an option given as its own
+ *   argument counts as a path (the safe side).
+ * - A git error → 'darwin'.
+ * `marked` (optional) is the answer of markedFiles(root) that the caller has already; a run with several
+ * parts reads the marks once and gives them to each call. Without it, the call reads them itself.
+ */
+export async function macOnlyOf(root, suite, args = [], marked) {
+  if (marked === undefined) marked = await markedFiles(root);
+  if (marked === null) return 'darwin';
+  if (marked.size === 0) return 'any';
+  if (suite !== 'one') return 'darwin';
+  // the paths compare without case: on a Mac `Apps/Mac/x.test.mjs` opens `apps/mac/x.test.mjs` (the safe side elsewhere)
+  const lower = [...marked].map((f) => f.toLowerCase());
+  const hit = (a) => {
+    if (typeof a !== 'string' || a === '' || a.startsWith('-')) return false;
+    const p = a.replace(/::.*$/, '').replace(/:\d+(?::\d+)?$/, '');
+    if (/[*?[]/.test(p)) return true;
+    const rel = path.relative(root, path.resolve(root, p)).split(path.sep).join('/').toLowerCase();
+    if (rel === '') return true;
+    for (const f of lower) if (f === rel || f.startsWith(`${rel}/`)) return true;
+    return false;
+  };
+  return (Array.isArray(args) ? args : []).some(hit) ? 'darwin' : 'any';
+}
 
 /**
  * Gives the origin URL in one form that two computers can compare, or null when it must not leave

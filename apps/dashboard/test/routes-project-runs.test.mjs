@@ -77,3 +77,23 @@ test('listPlans: a plan of a long sprint with the wrong Base line gets sprintBas
     assert.ok((await bad.listPlans(gproj)).every((r) => r.sprintBaseHold === null));
   } finally { rmSync(gdir, { recursive: true, force: true }); }
 });
+test('listPlans: the push wait of watch.json pushWaits is the row field pushWait (#313)', async () => {
+  const pdir = mkdtempSync(path.join(os.tmpdir(), 'runs-push-'));
+  try {
+    const pproj = { ...proj, root: pdir, plansDir: path.join(pdir, 'plans'), doneDir: path.join(pdir, 'done'),
+      validDir: path.join(pdir, 'valid'), stateDir: path.join(pdir, 'state'), runsFile: path.join(pdir, 'state/runs.json') };
+    mkdirSync(pproj.plansDir, { recursive: true });
+    for (const s of ['a', 'b']) writeFileSync(path.join(pproj.plansDir, s + '.md'), '# Plan: ' + s + '\n');
+    const wfile = path.join(pdir, 'watch.json');
+    const papi = projectRunsRoutes({ ...ctx, watchFile: () => wfile });
+    writeFileSync(wfile, JSON.stringify({ pushWaits: { a: 'waits for the push to origin/main' } }));
+    const pushOf = async () => Object.fromEntries((await papi.listPlans(pproj)).map((r) => [r.slug, r.pushWait]));
+    assert.deepEqual(await pushOf(), { a: 'waits for the push to origin/main', b: null });
+    // a value that is not a string gives null
+    writeFileSync(wfile, JSON.stringify({ pushWaits: { a: true, b: { why: 'x' } } }));
+    assert.deepEqual(await pushOf(), { a: null, b: null });
+    // no watch.json gives null
+    rmSync(wfile);
+    assert.deepEqual(await pushOf(), { a: null, b: null });
+  } finally { rmSync(pdir, { recursive: true, force: true }); }
+});

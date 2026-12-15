@@ -12,6 +12,15 @@ const BUTTON_MARK_MS = 60 * 60 * 1000;
 const OWN_REPO_NOTE = "Not pulled: this is the dashboard's own repo. Pull and restart by hand (AGENTS.md).";
 const ledgerFailed = new Map();   // "project/slug" -> { src, at, log } of a run the insights ledger could not read
 const ledgerLogged = new Set();   // the log paths whose ledger error is logged already
+// the start of the launcher line of .claude/scripts/auto-pipeline.sh (and its template copy) for a plan that is not on
+// origin/<base>: `SKIP: plan not on $BASE_REF: .plans/$plan_base — push it first`. A push fixes it, so the watcher
+// checks the plan again (#313); every other SKIP stays failed
+const NOT_ON_ORIGIN_SKIP = 'SKIP: plan not on ';
+// "project/slug" -> the launcher skips `SKIP: plan not on …` in a row that the watcher tried again. After
+// PUSH_RETRY_MAX of them the start stays failed: a push check that does not agree with the launcher (for example
+// another base branch) must not start the launcher at each tick
+const pushRetries = new Map();
+const PUSH_RETRY_MAX = 3;
 
 /** One watcher tick for one project: PR events, run outcomes, waits and auto-starts. */
 const watchProject = async (proj, projects, cache) => {
@@ -20,7 +29,7 @@ const watchProject = async (proj, projects, cache) => {
   const tickAt = new Date().toISOString();
   const saved = loadWatch(proj);
   const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, waits: { ...saved.waits }, errors: { ...saved.errors },
-    prBases: { ...saved.prBases }, prUpdates: { ...saved.prUpdates }, prStops: { ...saved.prStops } };
+    prBases: { ...saved.prBases }, prUpdates: { ...saved.prUpdates }, prStops: { ...saved.prStops }, pushWaits: { ...saved.pushWaits } };
   const events = [];
   // 1. PRs: saved before any pull, so a crash never pulls twice
   const rows = await readUpdatedPrs(proj, saved);
@@ -165,15 +174,24 @@ const watchProject = async (proj, projects, cache) => {
       return { ...e, ...conductor.groupTickets(proj.group, e.tickets, plan && plan.tickets, plan && plan.sprint, proj.name) };
     }));
   }
-  // 4. what became of the plans the watcher started
+  // 4. what became of the plans the watcher started. A failed start stays failed (the watcher starts a plan only
+  // once), except a launcher skip because the plan is not on origin/<base>: the record goes, so the next tick checks
+  // the plan again and starts it after the push (#313)
   for (const [slug, rec] of Object.entries(next.launched)) {
     const inPlans = existsSync(path.join(proj.plansDir, slug + '.md')), inDone = existsSync(path.join(proj.doneDir, slug + '.md'));
-    if (!inPlans && !inDone) { delete next.launched[slug]; continue; }
-    if (rec.state !== 'pending') continue;
+    const rk = proj.name + '/' + slug;
+    if (!inPlans && !inDone) { delete next.launched[slug]; pushRetries.delete(rk); continue; }
+    if (rec.state !== 'pending') { pushRetries.delete(rk); continue; }
     const p = bySlug.get(slug);
     if (!p) { if (inDone) next.launched[slug] = { ...rec, state: 'started' }; continue; }
     if (p.run || p.live) next.launched[slug] = { ...rec, state: 'started' };
-    else if (p.launch && p.launch.state === 'failed') {
+    else if (p.launch && p.launch.state === 'failed' && String(p.launch.output || '').startsWith(NOT_ON_ORIGIN_SKIP)
+      && (pushRetries.get(rk) || 0) < PUSH_RETRY_MAX) {
+      pushRetries.set(rk, (pushRetries.get(rk) || 0) + 1);
+      delete next.launched[slug];
+      launch.launches.delete(proj.name + '/' + slug);
+      events.push({ type: 'auto-launch-failed', slug, output: redact(p.launch.output), retry: true });
+    } else if (p.launch && p.launch.state === 'failed') {
       next.launched[slug] = { ...rec, state: 'failed' };
       events.push({ type: 'auto-launch-failed', slug, output: redact(p.launch.output || 'the launcher failed') });
     } else if (!p.launch && Date.now() - Date.parse(rec.at) > PENDING_MS) {
@@ -277,6 +295,26 @@ const watchProject = async (proj, projects, cache) => {
       try { text = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { mergeSeen.delete(p.slug); return; }
       mergeSeen.set(p.slug, await sprints.mergeCheck(proj, p.slug, text, cache));
     };
+    // a met Waits for plan whose file is not on origin/<base> yet: the push hold reason, checked before notNow() (#313).
+    // The launcher's own check (`git cat-file -e "$BASE_REF:.plans/$plan_base"`, a path from the repo top); exit codes
+    // only. No origin ref, a go plan or a plans folder that is not <root>/.plans: no hold. One fetch per tick, only
+    // while the path is missing, so a push from any clone counts
+    const pushSeen = new Map();
+    const pushCheck = async (p) => {
+      let reason = null;
+      if (!isGo(p.slug) && path.resolve(proj.plansDir) === path.resolve(proj.root, '.plans')) {
+        const base = pipelineBase(proj);
+        const missing = async () => (await gitRaw(proj.root, ['rev-parse', '--verify', '--quiet', 'origin/' + base])).ok
+          && !(await gitRaw(proj.root, ['cat-file', '-e', 'origin/' + base + ':.plans/' + p.file])).ok;
+        if (await missing()) {
+          await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]));
+          if (await missing()) reason = 'waits for the push to origin/' + base;
+        }
+      }
+      pushSeen.set(p.slug, reason);
+      if (reason) next.pushWaits[p.slug] = reason;
+      else delete next.pushWaits[p.slug];
+    };
     // the synchronous checks of a start: true when the plan must not start now
     const notNow = (p) => {
       const key = proj.name + '/' + p.slug, ch = chat.chats.get(key);
@@ -304,6 +342,8 @@ const watchProject = async (proj, projects, cache) => {
       else if (proj.group && conductor.sprintBaseHold(proj.group, nowText)) return true;
       // a Waits for plan whose file is not on origin/sprint/<x> yet waits for the merge of the base branch (D9)
       else if (mergeSeen.get(p.slug)) return true;
+      // a met plan whose file is not on origin/<base> waits for the push: the launcher would skip it (#313)
+      else if (pushSeen.get(p.slug)) return true;
       // the owner may also have held the plan (⏸ Hold) during the awaits
       const m = loadMeta(proj)[p.slug];
       if (['parked', 'proposed'].includes(m?.status) || m?.hold) return true;
@@ -316,6 +356,15 @@ const watchProject = async (proj, projects, cache) => {
     const keysOf = (p) => (p.tickets || []).map((t) => ticketKey(t, proj.issuesUrl, proj.name).key);
     // the owner's start order wins over the sprints (docs/plans-dashboard.md, "Start order")
     const order = loadOrder();
+    // the push hold reason is fresh for every met plan, also one behind another plan in the start order or after the
+    // loop's break; the reasons of plans that cannot start by their Waits for lines go. A busy chat only delays the
+    // start (notNow), so a plan that chats keeps its push reason: the row shows it before "waits for its chat"
+    const pushable = (p) => !isGo(p.slug) && canAutoLaunch({ ...p, chatting: false, chatWaits: 0 }, waitsOf.get(p.slug), next.launched, 0, 1);
+    for (const slug of Object.keys(next.pushWaits)) {
+      const p = bySlug.get(slug);
+      if (!p || next.launched[slug] || !pushable(p)) delete next.pushWaits[slug];
+    }
+    for (const p of plans) if (pushable(p)) await pushCheck(p);
     for (const p of byOrder(slotOrder(plans, sprintsNow, keysOf), (x) => proj.name + '/' + x.slug, order)) {
       // the cap of runs is in the gate now (gateNow), so canAutoLaunch gets no count of its own
       if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
@@ -339,6 +388,7 @@ const watchProject = async (proj, projects, cache) => {
         await goCheck(p);
         await poCheck(p);
         await mergeCheck(p);
+        await pushCheck(p);
         // from here to the launch no await: no request handler can start the plan in between
         fence();
         if (notNow(p)) return 'skip';
@@ -357,6 +407,8 @@ const watchProject = async (proj, projects, cache) => {
       break;
     }
   }
+  // no auto-pipeline.sh any more: no plan starts by itself, so no push wait stays in watch.json
+  else next.pushWaits = {};
   // 7. state, then events, then notifications: a crash can lose an event, never repeat one
   saveWatch(proj, next);
   for (const k of [...launchedNow.keys()]) if (k.startsWith(proj.name + '/')) launchedNow.delete(k);
@@ -365,7 +417,7 @@ const watchProject = async (proj, projects, cache) => {
   const note = (slug, what, detail) => notifyMac(proj, notifyParts(proj, slug, bySlug.get(slug), what, detail), selQuery(proj, slug));
   for (const e of events) {
     if (e.type === 'auto-launch') note(e.slug, 'started', e.by === 'conductor' ? 'Started for the conductor' : 'Started by the plans watcher');
-    else if (e.type === 'auto-launch-failed') note(e.slug, 'did not start', e.output);
+    else if (e.type === 'auto-launch-failed') note(e.slug, 'did not start', e.retry ? e.output + ' — starts again after the push' : e.output);
     else if (e.type === 'run-outcome' && (e.outcome === 'needs-you' || e.outcome === 'failed')) {
       const was = (saved.outcomes || {})[e.slug];
       const prOpen = (s) => /^PR OPEN/i.test(String(s || ''));

@@ -143,6 +143,18 @@ test('slotReason: the merge wait of a long sprint plan — after go.held, before
   assert.equal(slotReason(row({ go: go(null), sprintMergeWait: why, hold: HOLD })), 'held by you');
 });
 
+test('slotReason: the push wait of a met plan — after the hold, the Sprint and Base problem and the merge wait, before the chat (#313)', () => {
+  // the watcher does not start a met plan whose file is not on origin/<base> yet (watcher.mjs pushCheck())
+  const why = 'waits for the push to origin/main';
+  assert.equal(slotReason(row({ waits: met, pushWait: why })), why);
+  assert.equal(slotReason(row({ waits: met, pushWait: why, sprintBaseHold: 'base problem' })), 'base problem');
+  assert.equal(slotReason(row({ waits: met, pushWait: why, sprintMergeWait: 'waits for the merge of origin/main into sprint/demo' })),
+    'waits for the merge of origin/main into sprint/demo');
+  assert.equal(slotReason(row({ waits: met, pushWait: why, hold: HOLD })), 'held by you');
+  assert.equal(slotReason(row({ waits: met, pushWait: why, chatting: true, slotWhy: GATE })), why);
+  assert.equal(slotLabel(row({ waits: met, pushWait: why })), 'Waits for met — ' + why);
+});
+
 test('slotLabel: the way the plan waits, then its reason', () => {
   assert.equal(slotLabel(row({ launch: queued({ position: 2 }), slotWhy: GATE })), 'in line #2 — last check: ' + GATE);
   assert.equal(slotLabel(row({ launch: queued({ position: null }) })), 'in line #? — starts at the next check');

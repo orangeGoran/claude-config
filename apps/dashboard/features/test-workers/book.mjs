@@ -23,6 +23,12 @@ const HOLDS = new Set(['reserved', 'waiting', 'handed', 'run']);
 const ENDED = new Set(['done', 'lost', 'refused', 'dropped', 'cancelled']);
 
 /**
+ * Tells if the OS of the worker's last poll fits the spec: an 'any' spec fits every worker; a 'darwin'
+ * spec (also a spec with no os, from a wrapper of plan 1) fits only a worker that polled with os=darwin.
+ */
+export const osFits = (w, spec) => spec.os === 'any' || w.os === 'darwin';
+
+/**
  * Keeps the last `max` bytes of a UTF-8 text. The cut moves forward to the next character start.
  * Gives `{ text, cut }` with `cut` the count of bytes really dropped (0 when nothing was cut).
  */
@@ -51,15 +57,18 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - `seen(name, { budget, os })`: notes a worker that asks for work. Its old poll ends with null (a new request of
  *   the worker means it does not read the old one).
  * - `wait(name, alive)` → `{ promise, drop() }`: the long poll of a worker. The promise gives a job
- *   (`{ id, origin, sha, suite, part, parts, args }`) or null. A second wait of the same name ends the
+ *   (`{ id, origin, sha, suite, part, parts, args, os }`) or null. A second wait of the same name ends the
  *   first with null before any job is handed. `drop()` ends it with null; a job that is not handed stays for the
- *   next poll. `alive()` (default always true) is asked before a job is handed; false drops the poll.
+ *   next poll. `alive()` (default always true) is asked before a job is handed; false drops the poll. The waiting
+ *   jobs of the worker are tried oldest first; a job whose OS does not fit this poll ends as lost (`wrong os`).
  * - `offer(spec)` → `{ state: 'reserved', worker }`, `{ state: 'expired' }` (the id is known and its
- *   reservation ended) or null (no worker free). A worker takes a spec when it has a live poll and
- *   its free cores (budget − the cores of its reserved, waiting, handed and running jobs) are at least
- *   min(need, budget). The same id again gives the same answer.
+ *   reservation ended) or null (no worker free). A worker takes a spec when it has a live poll, its
+ *   free cores (budget − the cores of its reserved, waiting, handed and running jobs) are at least
+ *   min(need, budget), and its OS fits (`osFits()`: `spec.os` 'any', or a worker that polled with
+ *   os=darwin; a spec with no os counts as 'darwin'). The same id again gives the same answer.
  * - `confirm(id)` → 'given' (handed to the waiting poll), 'waiting' (kept for the next poll, at most
- *   60 s) or null (the reservation is gone or unknown).
+ *   60 s) or null (the reservation is gone or unknown, or the job ended as lost because the worker
+ *   polled again with an OS that does not fit).
  * - `beat(name, id)` and `done(name, id, body)` → 'ok', 'gone' (lost, cancelled, dropped or another
  *   worker's job) or 'unknown'. A beat or done of a job that is already done gives 'ok' and changes
  *   nothing. A done body is `{ code, output, root, cut }` or `{ refused: '<reason>' }`.
@@ -67,7 +76,7 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   keeps its state and reason.
  * - `job(id)` → the job answer `{ state, worker, code?, output?, root?, cut?, reason? }` (a dropped or
  *   cancelled job is 'lost'), or null for an unknown id. A lost answer has the reason: `no beat`, `not received`,
- *   `no poll`, `no reader`, `cancelled` or `dropped`. A read of a held job marks it as read.
+ *   `no poll`, `no reader`, `wrong os`, `cancelled` or `dropped`. A read of a held job marks it as read.
  * - `workers()` → `[{ name, budget, os, polling, held, jobs, seen }]`.
  * - `expire()`: drops reservations with no confirm for 10 s, sends a handed job with no receipt for 15 s back to
  *   the queue (lost after 2 hands), loses waiting jobs after 60 s, running jobs with no beat for 30 s and held jobs
@@ -99,15 +108,23 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
     j.endedAt = now();
     say(state, { id: j.id, worker: j.worker, reason: j.reason, code: j.code });
   };
+  /** Tells if the worker can take the spec: a live poll, min(need, budget) free cores, and an OS that fits. */
+  const fits = (w, spec) => !!w.poll && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec);
   const payload = (j) => {
     const { id, origin, sha, suite, part, parts, args } = j.spec;
-    return { id, origin, sha, suite, part, parts, args };
+    return { id, origin, sha, suite, part, parts, args, os: j.spec.os ?? 'darwin' };
   };
-  /** Hands the job to the worker's poll when it has a live one. Gives true when handed. */
+  /**
+   * Hands the job to the worker's poll when it has a live one. Gives true when handed. When the OS of
+   * the worker's last poll does not fit the job (it polled again with another OS after the reservation),
+   * the job ends as lost (its cores are free, the wrapper puts the part in its line again) and the poll
+   * stays for the next job.
+   */
   const hand = (j) => {
     const w = workers.get(j.worker);
     const poll = w?.poll;
     if (!poll) return false;
+    if (!osFits(w, j.spec)) { j.reason = 'wrong os'; end(j, 'lost'); return false; }
     w.poll = null;
     if (!poll.alive()) { poll.resolve(null); return false; }
     j.state = 'handed';
@@ -185,9 +202,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       const promise = new Promise((r) => { resolve = r; });
       const poll = { resolve, alive };
       w.poll = poll;
-      // a confirmed job that waits for this worker goes out at once, the oldest first
-      const next = [...jobs.values()].filter((j) => j.worker === name && j.state === 'waiting').sort((x, y) => x.at - y.at)[0];
-      if (next) hand(next);
+      // a confirmed job that waits for this worker goes out at once, the oldest first; a job that does not
+      // fit the OS of this poll ends as lost, and the next one is tried
+      const waiting = [...jobs.values()].filter((j) => j.worker === name && j.state === 'waiting').sort((x, y) => x.at - y.at);
+      for (const j of waiting) if (w.poll !== poll || hand(j)) break;
       const drop = () => { if (w.poll === poll) { w.poll = null; resolve(null); } };
       return { promise, drop };
     },
@@ -198,10 +216,9 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       if (known) return HOLDS.has(known.state) ? { state: 'reserved', worker: known.worker } : { state: 'expired' };
       let best = null;
       for (const w of workers.values()) {
-        if (!w.poll) continue;
+        if (!fits(w, spec)) continue;
         const free = w.budget - heldBy(w.name);
-        const hold = Math.min(spec.need, w.budget);
-        if (free >= hold && (!best || free > best.free)) best = { w, free, hold };
+        if (!best || free > best.free) best = { w, free, hold: Math.min(spec.need, w.budget) };
       }
       if (!best) return null;
       jobs.set(spec.id, { id: spec.id, spec, worker: best.w.name, hold: best.hold, state: 'reserved', at: now() });
@@ -215,6 +232,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       if (j.state === 'reserved') {
         j.read = now();
         if (hand(j)) return 'given';
+        // hand() ended the job as lost: the OS of the worker changed after the reservation
+        if (j.state === 'lost') return null;
         j.state = 'waiting';
         j.at = now();
         return 'waiting';

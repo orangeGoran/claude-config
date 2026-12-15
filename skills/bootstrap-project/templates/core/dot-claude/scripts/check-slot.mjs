@@ -75,7 +75,9 @@
 //   first when the worker cut it). A lost job says "part <i>/<n>: worker <name> lost (<reason>); in
 //   line again" (the dashboard's reason, "dashboard restarted" on a 404, "no answer" after no answer
 //   for CHECK_SLOT_LOST_MS; "lost; in line again" when the answer has no valid reason), a refused job "part <i>/<n>: worker <name> refused (<reason>);
-//   in line again" (and no more offers in the run); both put the part in the line again. A signal
+//   in line again" (and no more offers in the run); both put the part in the line again. Each offer
+//   has os: 'darwin' when the part runs a file with the Mac-only mark (`// test-worker: macos-only`
+//   in its first 10 lines; a full or e2e part when the repo has such a file), else 'any'. A signal
 //   cancels the jobs on workers. With no remote.json the run does no HTTP call and no git call.
 // - CHECK_SLOT_PART=<i>/<n> (a full or e2e suite with no arguments): run only shard i of the n
 //   shards (n must be the shard count of the suite); a test worker runs one part this way.
@@ -1248,6 +1250,8 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
     }
     /** The spill rule now: { sha, origin } or null (a git error is null). */
     const spillNow = async () => { try { return await client.spillable(root, a.suite, a.extra); } catch { return null; } };
+    /** The OS that a part with these arguments needs ('darwin' or 'any'; an error is 'darwin'). */
+    const osNow = async (args, marks) => { try { return await client.macOnlyOf(root, a.suite, args, marks); } catch { return 'darwin'; } };
     for (const p of parts) p.try = 1;
     const LIVE = new Set(['wait', 'offering', 'confirming', 'remote']);
     const idOf = (p) => `${process.pid}-${p.ticket.number}-${p.try}`;
@@ -1317,14 +1321,24 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       if (parts.some((p) => p.state === 'offering' || p.state === 'confirming')) return;
       const p = waitingNow.filter((x) => x.state === 'wait' && !x.toLine).sort((x, y) => y.i - x.i)[0];
       if (!p) return;
-      if (spill === undefined) spill = await spillNow();
+      if (spill === undefined) {
+        spill = await spillNow();
+        // the OS of each part, once per run: 'darwin' when it runs a file with the Mac-only mark
+        if (spill) {
+          // one git grep for the whole run (null: not known, so each part is 'darwin')
+          let marks;
+          try { marks = await client.markedFiles(root); } catch { marks = null; }
+          if (a.suite === 'one') for (const q of parts) q.os = await osNow(q.args, marks);
+          else { const runOs = await osNow(a.extra, marks); for (const q of parts) q.os = runOs; }
+        }
+      }
       if (!spill || ctl.signal) return;
       const id = idOf(p);
       const one = a.suite === 'one';
       p.state = 'offering';
       const r = await client.offerPart(remote, {
         id, origin: spill.origin, sha: spill.sha, suite: a.suite, part: one ? p.i : p.shard, parts: one ? n : p.shards,
-        args: p.args, need: p.ticket.need,
+        args: p.args, need: p.ticket.need, os: p.os ?? 'darwin',
       });
       p.state = 'wait';
       if (r.kind === 'bad') { noSpill = true; return; }

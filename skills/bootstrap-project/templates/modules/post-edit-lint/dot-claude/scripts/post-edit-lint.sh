@@ -61,14 +61,34 @@ case "$FILE" in
 esac
 cd "$REPO_ROOT" || exit 0
 
+# is_node_cmd <command>: true when the command runs a tool from node_modules
+# (npx / bunx / pnpm / yarn / npm, or a node_modules/.bin path).
+is_node_cmd() {
+  case "${1%% *}" in
+    npx|bunx|pnpm|yarn|npm|node_modules/.bin/*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# No install at all (fresh worktree): when every configured command is a node tool,
+# skip before any tool check. A stale install without the tools is still reported.
+if [ ! -d node_modules ]; then
+  all_node=1
+  for c in "$LINT_FIX_FILE_CMD" "$FORMAT_FILE_CMD" "$TYPECHECK_CMD"; do
+    [ -z "$c" ] || is_node_cmd "$c" || all_node=0
+  done
+  [ "$all_node" = 0 ] || exit 0
+fi
+
 # tool_ready <command words...>: true when the tool of the command can run here.
-# For npx / pnpm exec / yarn / bunx, the tool must be in node_modules/.bin, so an
-# npx call never downloads a package in the middle of an edit. Options before the
-# tool (--filter=<dir>, -C <dir>, --prefix <dir>) are skipped; a folder they name is
-# searched too.
+# A node_modules/.bin path must be executable. For npx / pnpm exec / yarn / bunx the
+# tool must be in node_modules/.bin, so an npx call never downloads a package in the
+# middle of an edit. Options before the tool (--filter=<dir>, -C <dir>, --prefix <dir>)
+# are skipped; a folder they name is searched too.
 tool_ready() {
   local words=("$@") tool="" dir="" script="" i=1 w
   case "${words[0]}" in
+    node_modules/.bin/*) [ -x "${words[0]}" ]; return ;;
     npx|bunx|pnpm|yarn|npm) ;;
     *) command -v "${words[0]}" >/dev/null 2>&1; return ;;
   esac

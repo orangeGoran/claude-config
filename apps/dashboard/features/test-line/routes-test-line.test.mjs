@@ -28,7 +28,7 @@ function fake() {
     gitIn: async () => ({ ok: true, out: '' }), gitRaw: async () => ({ ok: true, code: 0, out: '', err: '' }),
     dashPushNow: () => null, longSprints: () => [], sprintsLoad: () => [], loadJson: (f, fb) => fb, notifyMac: () => {},
     CENTRAL: path.join(tmp, 'central'), pidAlive: () => false,
-    chatNow: () => ({ chats: proc.chats }),
+    chatNow: () => ({ chats: proc.chats }), addEvents: () => {},
   };
   // the open chats and the process tree that GET /api/test-line reads; a test sets them
   const proc = { chats: new Map(), tree: new Map(), reads: 0 };
@@ -68,7 +68,7 @@ test('the needs: the branch suite keys are listed; a context without CENTRAL nam
   const f = fake();
   try {
     for (const k of ['holdsLock', 'fence', 'pipelineBase', 'worktreeOf', 'gitIn', 'gitRaw', 'dashPushNow', 'longSprints',
-      'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive', 'chatNow']) assert.ok(TEST_LINE_NEEDS.includes(k), k);
+      'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive', 'chatNow', 'addEvents']) assert.ok(TEST_LINE_NEEDS.includes(k), k);
     const { CENTRAL: _, ...less } = f.ctx;
     assert.deepEqual(contextProblems(less, TEST_LINE_NEEDS, 'test-line'), ['test-line needs CENTRAL']);
   } finally { f.done(); }
