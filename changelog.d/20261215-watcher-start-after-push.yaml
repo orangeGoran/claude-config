@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard-watcher
+summary: |
+  A plan whose "Waits for" lines are met, but whose file is not on origin yet, now waits for the push and starts at the next check after it, from any clone. The plan row shows "waits for the push to origin/<base>". A start that the launcher skipped as "plan not on origin" is tried again after the push, and the notification says "starts again after the push". The conductor's dash launch now accepts a met plan: it pushes the plan when needed and the watcher starts it by its "Waits for" lines (#313).
+internal: |
+  watcher.mjs: new pushCheck() (one fetch per tick, exit codes only) saves `pushWaits` in watch.json and holds the plan in notNow(); step 4 drops the launched record of a launch that failed with `SKIP: plan not on ` so the plan is checked again (event `retry: true`, at most 3 in a row). listPlans() gives the row field `pushWait`, and slotReason() shows it. conductorLaunch() accepts a plan whose Waits for lines watch.json saw met (same lines): no go record, the watcher's sprint rules (paused sprint, Sprint and Base lines), and 409 `the plan on origin/<base> differs and the push failed: …` when an older origin copy stays.

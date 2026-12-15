@@ -651,6 +651,8 @@ test('PR update: a refused push stops with a git hint and leaves the branch', as
 
 test('PR update: the watcher does not auto-start a plan that a PR update holds', async () => {
   const w = prWorld('pu-autostart', { plans: { 'pr-h': planText(['pu-autostart PR #40 merged']) } });
+  // the plan goes to origin: a met plan that is not on origin/main waits for the push (#313)
+  git(w.root, 'add', '.plans/pr-h.md'); git(w.root, 'commit', '-qm', 'plan pr-h'); git(w.root, 'push', '-q', 'origin', 'main');
   const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)'], { stdio: 'ignore' });
   try {
     const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
