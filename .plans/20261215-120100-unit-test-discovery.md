@@ -3,6 +3,8 @@
 - **Base**: main
 - **Parent**: `.plans/20261215-120000-codex-test-fallbacks-parent.md`
 - **Lane**: full (off: pipeline.fastLane is not set)
+- **Tickets**: #310
+- **Sprint**: pipeline-diet-3b
 
 ## Goal
 
