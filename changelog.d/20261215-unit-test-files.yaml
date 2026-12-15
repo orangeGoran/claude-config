@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: suite-mark
+summary: |
+  A project can now tell the scoped test gate which test files its unit test runner really finds. Before, a test-shaped file that the runner never runs (for example a live-spec file outside the runner folder) could end up in a scoped run, the runner printed "No tests found" and failed, and the Codex test step handed the work back to Claude.
+internal: |
+  New optional answer `pipeline.unitTestFiles` (list of regular expression texts) in `.claude/bootstrap.json`. When it is set, `suite-mark.mjs scope full`, `scope full --only tests` and `flaky full` count a file as a unit test file only when its name is test-shaped, it is not end to end, and it matches one pattern. With no list the behaviour is as before. New export `unitTestFilesOf()`; `isUnitTestPath()` and `testsOf()` take an optional list argument. A deleted unit test file that another test still imports (a helper) now scopes that test. `render.mjs` checks the list; contracts.md, checklist.md and the example answers file describe it. The repo's own `.claude/` copies update with `/bootstrap-project --upgrade`.

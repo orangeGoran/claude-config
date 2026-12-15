@@ -49,6 +49,9 @@
 //          file; exit 1: "not a test file: …", "unknown submodule: …" or "touched by the change: …";
 //          exit 2: usage, a bad answers file or pattern, a bad base or an error.
 //          flaky takes no --report; scope and flaky only read: they never write or delete a mark.
+//          For scope and flaky, a unit test file is a test file by its name that is not end to end
+//          and, when pipeline.unitTestFiles of <repo root>/.claude/bootstrap.json is set, matches
+//          one of its patterns.
 //
 // The files: the changes against the merge base (git diff, committed or not) plus the untracked
 // files that git does not ignore. Edits under .plans/ and changelog.d/ and the version field of
@@ -363,6 +366,16 @@ export function unitPathsOf(root) {
   return pathsOf(root, 'unitPaths');
 }
 
+/**
+ * Reads pipeline.unitTestFiles of <root>/.claude/bootstrap.json and returns the list of RegExp (the
+ * test files that the unit runner finds; [] = every unit test file by its name). Returns [] when
+ * the file, the pipeline key or the field is missing. Throws when the file is not valid JSON, the
+ * field is not a list of texts, or a text is not a valid regular expression.
+ */
+export function unitTestFilesOf(root) {
+  return pathsOf(root, 'unitTestFiles');
+}
+
 /** Returns the paths of changed that match one of the patterns, in their order. */
 export function coveredPaths(changed, patterns) {
   return changed.filter((p) => patterns.some((re) => re.test(p)));
@@ -378,9 +391,17 @@ function testShaped(p) {
   return TEST_FILE_RE.test(p) && TEST_EXT_RE.test(p);
 }
 
-/** Returns true for a path that is a unit test file by its name: a test file, not ignored and not end to end. */
-export function isUnitTestPath(p, e2ePatterns) {
-  return !ignored(p) && testShaped(p) && !E2E_PART_RE.test(p) && !e2ePatterns.some((re) => re.test(p));
+/** Returns true when the list of unit test file patterns is empty or one of its patterns matches the path p. */
+function inUnitList(p, unitTestPatterns) {
+  return !unitTestPatterns.length || unitTestPatterns.some((re) => re.test(p));
+}
+
+/**
+ * Returns true for a path that is a unit test file: a test file by its name, not ignored, not end
+ * to end and, when unitTestPatterns (pipeline.unitTestFiles) is not empty, a match of one of them.
+ */
+export function isUnitTestPath(p, e2ePatterns, unitTestPatterns = []) {
+  return !ignored(p) && testShaped(p) && !E2E_PART_RE.test(p) && !e2ePatterns.some((re) => re.test(p)) && inUnitList(p, unitTestPatterns);
 }
 
 /** Returns the files of the repo that exist: tracked plus untracked, not ignored by git. */
@@ -652,16 +673,18 @@ export function importGraph(root, files, extra = []) {
 /**
  * Returns {byPath, testFiles}: for each path the sorted unit test files that test it, and the
  * sorted list of all unit test files of the repo. The tests of a path: the path itself and the unit
- * test files that reach it through the import graph, when it is a unit test file that exists; none
- * for a deleted test file; else the unit test files that reach
+ * test files that reach it through the import graph, when it is a unit test file that exists; only
+ * the unit test files that reach it through the import graph (no name key) for a deleted unit test
+ * file, for example a deleted helper (a deleted test-shaped file outside pipeline.unitTestFiles is
+ * treated like any other path); else the unit test files that reach
  * the path through the import graph (directly or through other files), plus the unit test files
  * that the graph cannot read (not JS or TS) whose text holds the name key of the path
  * (case-sensitive); when no test file reaches the path through the graph, the unit test files
  * whose text holds the name key. Each file is read once.
  */
-export function testsOf(root, paths, e2ePatterns) {
+export function testsOf(root, paths, e2ePatterns, unitTestPatterns = []) {
   const files = repoFiles(root);
-  const testFiles = files.filter((p) => isUnitTestPath(p, e2ePatterns)).sort();
+  const testFiles = files.filter((p) => isUnitTestPath(p, e2ePatterns, unitTestPatterns)).sort();
   const testSet = new Set(testFiles);
   const otherTests = testFiles.filter((t) => !GRAPH_EXT_RE.test(t));
   const texts = new Map();
@@ -696,8 +719,8 @@ export function testsOf(root, paths, e2ePatterns) {
   for (const p of paths) {
     // a test file can be a helper that other tests import (for example __tests__/setup.js): they are its tests too
     if (testSet.has(p)) { byPath.set(p, [...new Set([p, ...reachedTests(p)])].sort()); continue; }
-    // a deleted test file needs no test: its name key selects nothing
-    if (!fileSet.has(p) && testShaped(p)) { byPath.set(p, []); continue; }
+    // a deleted unit test file: only the tests that still import it (a deleted helper); its name key selects nothing
+    if (!fileSet.has(p) && testShaped(p) && inUnitList(p, unitTestPatterns)) { byPath.set(p, reachedTests(p).sort()); continue; }
     // the path itself counts once, also when it is deleted (no longer a repo file)
     const base = path.posix.basename(p.replace(/\/+$/, ''));
     const count = (baseCount.get(base) ?? 0) + (fileSet.has(p) ? 0 : 1);
@@ -713,12 +736,13 @@ export function testsOf(root, paths, e2ePatterns) {
 /**
  * Picks the scoped unit tests of the change: the change since the mark when mark is set (a green
  * full run), else the change against the merge base. Returns {tests, noTest, changed, since}
- * (tests sorted; noTest = the paths of the change with no test file; a deleted test file needs
- * none; since = the recordedAt of the mark, or null), or {reason}
+ * (tests sorted; noTest = the paths of the change with no test file; a deleted unit test file that
+ * no test imports needs none; since = the recordedAt of the mark, or null), or {reason}
  * when the full suite must run: "unknown submodule: …" or "odd test file name: …".
  */
 export function scopedTests(root, base, versionFile, mark = null) {
   const e2ePatterns = e2ePathsOf(root);
+  const unitTestPatterns = unitTestFilesOf(root);
   let change;
   let unknown;
   if (mark) {
@@ -731,14 +755,14 @@ export function scopedTests(root, base, versionFile, mark = null) {
     ({ change, unknown } = changeOf(root, base, versionFile));
   }
   if (unknown.length) return { reason: `unknown submodule: ${listPaths(unknown)}` };
-  const { byPath } = testsOf(root, change, e2ePatterns);
+  const { byPath } = testsOf(root, change, e2ePatterns, unitTestPatterns);
   const tests = new Set();
   const noTest = [];
   for (const p of change) {
     const list = byPath.get(p);
     for (const t of list) tests.add(t);
-    // deleting a test file cannot break another test
-    if (!list.length && !(testShaped(p) && !existsSync(path.join(root, p)))) noTest.push(p);
+    // deleting a unit test file that no test imports cannot break another test
+    if (!list.length && !(testShaped(p) && inUnitList(p, unitTestPatterns) && !existsSync(path.join(root, p)))) noTest.push(p);
   }
   const sorted = [...tests].sort();
   const odd = sorted.find((t) => /[\n\r]/.test(t));
@@ -752,9 +776,9 @@ export function scopedTests(root, base, versionFile, mark = null) {
  * (__tests__/setup.js → setup), or that name is shorter than 3 characters. A helper can break the
  * tests that load it, so it is not a test file that can run alone.
  */
-function helperTests(root, tests, e2ePatterns) {
+function helperTests(root, tests, e2ePatterns, unitTestPatterns = []) {
   if (!tests.length) return [];
-  const testFiles = repoFiles(root).filter((p) => isUnitTestPath(p, e2ePatterns));
+  const testFiles = repoFiles(root).filter((p) => isUnitTestPath(p, e2ePatterns, unitTestPatterns));
   const texts = new Map();
   const textOf = (t) => {
     if (!texts.has(t)) texts.set(t, readFileSync(path.join(root, t), 'utf8'));
@@ -770,19 +794,20 @@ function helperTests(root, tests, e2ePatterns) {
 
 /**
  * Checks that only unit test files changed since the green full run. Returns null when each path
- * that differs from the mark is a unit test file by its name (the disk is not read, so a deleted
- * unit test file passes and a deleted end-to-end file does not) that no other unit test file
+ * that differs from the mark is a unit test file by its name and pipeline.unitTestFiles (the disk is
+ * not read, so a deleted unit test file passes and a deleted end-to-end file does not) that no other unit test file
  * names (helperTests), and no path under .plans/ or changelog.d/ that differs from the merge base
  * of HEAD and base matches pipeline.unitPaths. Else returns the list of the other paths, sorted.
  */
 export function onlyTests(root, mark, base) {
   const e2ePatterns = e2ePathsOf(root);
+  const unitTestPatterns = unitTestFilesOf(root);
   const mb = oneLine(git(['merge-base', 'HEAD', base], root));
   // the paths the marks ignore count when a pattern names them (the same rule as covers full)
   const extra = coveredPaths(changedPaths(root, mb).filter((x) => ignored(x)), unitPathsOf(root));
   const changed = changedEntries(root, mark).map((x) => x.p);
-  const other = changed.filter((p) => !isUnitTestPath(p, e2ePatterns));
-  const helpers = helperTests(root, changed.filter((p) => isUnitTestPath(p, e2ePatterns)), e2ePatterns);
+  const other = changed.filter((p) => !isUnitTestPath(p, e2ePatterns, unitTestPatterns));
+  const helpers = helperTests(root, changed.filter((p) => isUnitTestPath(p, e2ePatterns, unitTestPatterns)), e2ePatterns, unitTestPatterns);
   const all = [...new Set([...other, ...helpers, ...extra])].sort();
   return all.length ? all : null;
 }
@@ -822,14 +847,15 @@ export function normalizeFailed(root, name, testFiles, files = testFiles) {
  */
 export function flakyFiles(root, base, versionFile, names) {
   const e2ePatterns = e2ePathsOf(root);
+  const unitTestPatterns = unitTestFilesOf(root);
   const files = repoFiles(root);
-  const testFiles = files.filter((p) => isUnitTestPath(p, e2ePatterns));
+  const testFiles = files.filter((p) => isUnitTestPath(p, e2ePatterns, unitTestPatterns));
   const norm = names.map((n) => ({ n, f: normalizeFailed(root, n, testFiles, files) }));
   const bad = norm.filter((x) => x.f === null).map((x) => x.n);
   if (bad.length) return { reason: `not a test file: ${listPaths(bad)}` };
   const { change, unknown } = changeOf(root, base, versionFile);
   if (unknown.length) return { reason: `unknown submodule: ${listPaths(unknown)}` };
-  const { byPath } = testsOf(root, change, e2ePatterns);
+  const { byPath } = testsOf(root, change, e2ePatterns, unitTestPatterns);
   const touched = new Set(change);
   for (const list of byPath.values()) for (const t of list) touched.add(t);
   const rerun = [...new Set(norm.map((x) => x.f))];

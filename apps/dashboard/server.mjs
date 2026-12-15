@@ -104,7 +104,7 @@ Environment
                       0 turns it off — set it for a test dashboard with the real HOME)
   DASH_BRANCH_SUITE=0 no automatic branch suites (the full unit suite of each base and
                       sprint branch; Run now still starts one); 1 turns them on also
-                      with DASH_TEST_TICK=1
+                      with DASH_TEST_TICK=1; only 0 turns off the merge-back suite hold
   DASH_SUITE_MS=<n>   time from the start of a branch suite run to the next run of
                       the same branch, in ms (default 3600000)
   DASH_SUITE_LOOK_MS=<n>
