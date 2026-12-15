@@ -1,3 +1,6 @@
+> **Dropped by the owner (2026-12-15).** Not built: PR #325 was closed without merge, and #276 was closed as not planned. The Test line drawer already shows a red branch and its failed files.
+
+
 # Plan: the culprit search and the follow-up ticket of a red branch suite
 
 - **Base**: main

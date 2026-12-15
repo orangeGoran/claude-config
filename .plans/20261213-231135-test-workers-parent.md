@@ -10,7 +10,7 @@ Example: the batch suite of `main` of a project with `pipeline.shards.full` = 12
 
 ## Owner decisions (2026-12-13, chat)
 
-- **Spillover for every run.** Any ticket of the test line (a part of a full suite, a part of a branch suite job, a `one` scoped run, the flaky check, a one-file run of the culprit search) runs on this Mac when its cores fit. When it would wait and a worker has free cores, it goes to the worker. (The owner chose this over "only parts of a full suite": the pipelines now run mostly small scoped runs.)
+- **Spillover for every run.** Any ticket of the test line (a part of a full suite, a part of a branch suite job, a `one` scoped run, the flaky check) runs on this Mac when its cores fit. When it would wait and a worker has free cores, it goes to the worker. (The owner chose this over "only parts of a full suite": the pipelines now run mostly small scoped runs.)
 - **Pull workers over HTTP.** A worker process on each extra computer asks a coordinator in the dashboard for work, with a token. Ready for the cloud move (same worker, new address; see the batched-full-suite parent, "The job shape is ready for other PCs").
 - **The code reaches the worker by git.** A run at a commit that origin has (the branch suites, their flaky checks) is fetched by the worker from GitHub. A run with uncommitted changes (a pipeline worktree) sends the base commit and a patch; the worker keeps a warm clone per project.
 - **3A — claude-config first.** A project setting turns the workers on per project; claude-config first (a public repo: the worker needs no GitHub login). Other projects one at a time later.
@@ -36,7 +36,7 @@ Example: the batch suite of `main` of a project with `pipeline.shards.full` = 12
 
 7. **Fix: the first real job is lost on the Mac mini worker** — `.plans/20261215-143707-test-workers-lost-first-job.md`. Ticket: orangegoran/claude-config#316 (from #295). A handed job counts as received only at its first beat, a job that the worker did not get goes to its next poll (at most 2 hands), the worker's poll timeout becomes 55 s, the expiry is stall-aware, the lost line names its reason, and the worker and the coordinator print one line per job. Conflicts in `book.mjs` and `worker.mjs` with plans 2, 3, 5 and 6 (listed in the plan); the plan that merges second runs `/merge-parent`.
 
-8. **Fix: a branch suite that a free worker can take waits behind a local suite** — `.plans/20261215-161225-branch-suite-spill-slot.md`. Ticket: orangegoran/claude-config#319. Waits for PR #318 (#275) and the culprit plan (#276) merged, because all three change the one job slot of `branch-suite.mjs`. One job slot per project; a suite of a project with `testWorkers` starts when a Mac worker is free, also while another project's suite waits for local cores (at most one such spill job); one local full suite at a time stays. Changes decision 2A of the batched-full-suite parent.
+8. **Fix: a branch suite that a free worker can take waits behind a local suite** — `.plans/20261215-161225-branch-suite-spill-slot.md`. Ticket: orangegoran/claude-config#319. Waits for PR #318 (#275) merged, because both change the one job slot of `branch-suite.mjs` (the culprit plan #276 was dropped by the owner on 2026-12-15). One job slot per project; a suite of a project with `testWorkers` starts when a Mac worker is free, also while another project's suite waits for local cores (at most one such spill job); one local full suite at a time stays. Changes decision 2A of the batched-full-suite parent.
 
 ## Open decisions
 
