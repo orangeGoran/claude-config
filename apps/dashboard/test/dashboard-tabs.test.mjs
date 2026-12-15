@@ -82,7 +82,7 @@ test('session tabs: open, close, number, step, prune, load and the closed stack'
 test('Ctrl+Tab switcher and tab menu: order of last use, start row, saved views, close others in the pick', async () => {
   const page = readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('export ', '');
   const t = new Function(pageBlock(page, '// --- session tabs ---', '// --- end session tabs ---') +
-    'return { mruTouch, tabsByUse, switchStart, viewsLoad, tabsCloseMany };')();
+    'return { mruTouch, tabsByUse, switchStart, viewsLoad, tabsCloseMany, tabsPinFirst };')();
   // the last opened tab goes first, an older copy goes away, the list keeps 50 keys
   assert.deepEqual(t.mruTouch(['a', 'b', 'c'], 'c'), ['c', 'a', 'b']);
   const same = ['a', 'b'];
@@ -114,6 +114,16 @@ test('Ctrl+Tab switcher and tab menu: order of last use, start row, saved views,
   assert.deepEqual(t.tabsCloseMany(all, pick, 'demo/c', 'right').closed, [], 'the last tab has nothing to its right');
   assert.deepEqual(t.tabsCloseMany(all, pick, 'demo/a', 'all').tabs, ['old/x']);
   assert.deepEqual(t.tabsCloseMany(all, pick, 'old/x', 'others'), { tabs: all, closed: [] }, 'a hidden tab closes nothing');
+
+  // the checklist tab (ck:<group>) is pinned: it goes first and no bulk close takes it
+  const pin = (k) => k.startsWith('ck:');
+  assert.deepEqual(t.tabsPinFirst(['demo/a', 'ck:shop', 'demo/b'], pin), ['ck:shop', 'demo/a', 'demo/b']);
+  const first = ['ck:shop', 'demo/a'];
+  assert.equal(t.tabsPinFirst(first, pin), first, 'already first: the same list');
+  const withCk = ['ck:shop', 'demo/a', 'demo/b'];
+  assert.deepEqual(t.tabsCloseMany(withCk, withCk, 'demo/b', 'others', pin), { tabs: ['ck:shop', 'demo/b'], closed: ['demo/a'] });
+  assert.deepEqual(t.tabsCloseMany(withCk, withCk, 'ck:shop', 'all', pin), { tabs: ['ck:shop'], closed: ['demo/a', 'demo/b'] });
+  assert.deepEqual(t.tabsCloseMany(withCk, withCk, 'demo/a', 'all', () => false).closed, withCk, 'no pin rule: all close');
 });
 
 test('the page: revealInSide opens the folds and clears a search that hide a plan or a worktree item', () => {
