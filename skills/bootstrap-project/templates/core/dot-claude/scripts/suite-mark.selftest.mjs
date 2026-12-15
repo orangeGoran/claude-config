@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, generatedSubmodulesOf, nameKey, isUnitTestPath, normalizeFailed, importGraph } from './suite-mark.mjs';
+import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, unitTestFilesOf, generatedSubmodulesOf, nameKey, isUnitTestPath, normalizeFailed, importGraph } from './suite-mark.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'suite-mark.mjs');
 const REPORT = '.plans/auto-runs/20261201-090000-demo.md';
@@ -1005,6 +1005,15 @@ test('scope full: a changed test file is listed itself; a deleted file finds its
     expect(res, 0);
     assert.deepEqual(outLines(res), ['scoped: 0 test files (1 changed files)', 'no test: none']);
   } finally { cleanup(n); }
+  // a deleted test helper that another test still imports scopes that test (it now fails to load)
+  const h = scopeRepo({ 'src/__tests__/setup.js': 'export const user = "Ana Example";\n', 'src/__tests__/app.test.js': "import './setup.js';\n" });
+  try {
+    h.put('src/app.js', 'export const app = 1;\n');
+    unlinkSync(h.file('src/__tests__/setup.js'));
+    const res = scope(h);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 1 test files (1 changed files)', 'no test: none', 'src/__tests__/app.test.js']);
+  } finally { cleanup(h); }
 });
 
 test('scope full: end-to-end files (name part e2e, pipeline.e2ePaths) are never scoped unit tests', () => {
@@ -1717,4 +1726,160 @@ test('reuse: a merge of the base that brought only .plans/ keeps the green mark;
     git(r.dir, 'merge', '-q', '--no-edit', 'main');
     expect(check(r), 1, /^changed: src\/other\.js$/m);
   } finally { cleanup(r); }
+});
+
+// pipeline.unitTestFiles: three test files import src/feature/orders; only the .spec.js file under
+// src/ is in the list (the runner finds only it). Each case puts src/app.js back to its base text.
+const UNIT_FILES = {
+  'src/feature/orders.js': 'export const orders = 1;\n',
+  'src/feature/orders.spec.js': "import './orders';\n",
+  'test/live/orders.live-spec.js': "import '../../src/feature/orders';\n",
+  'scripts/orders.test.mjs': "import '../src/feature/orders';\n",
+};
+const unitFilesAnswers = (unitTestFiles) => JSON.stringify({ pipeline: { unitTestFiles } }, null, 2) + '\n';
+const SPEC_ONLY = unitFilesAnswers(['^src/.*\\.spec\\.js$']);
+const listRepo = (text = SPEC_ONLY, extra = {}) => {
+  const r = scopeRepo({ ...UNIT_FILES, ...(text === null ? {} : { [ANSWERS]: text }), ...extra });
+  r.put('src/app.js', 'export const app = 1;\n');
+  return r;
+};
+
+test('scope full: with pipeline.unitTestFiles, only the files the runner finds are scoped', () => {
+  const r = listRepo();
+  try {
+    editOrders(r);
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 1 test files (1 changed files)', 'no test: none', 'src/feature/orders.spec.js']);
+  } finally { cleanup(r); }
+});
+
+test('scope full: with no pipeline.unitTestFiles, or an empty list, every test file by its name is scoped', () => {
+  for (const text of [null, unitFilesAnswers([])]) {
+    const r = listRepo(text);
+    try {
+      editOrders(r);
+      const res = scope(r);
+      expect(res, 0);
+      assert.deepEqual(outLines(res), ['scoped: 3 test files (1 changed files)', 'no test: none',
+        'scripts/orders.test.mjs', 'src/feature/orders.spec.js', 'test/live/orders.live-spec.js']);
+    } finally { cleanup(r); }
+  }
+});
+
+test('scope full: a changed test-shaped file outside pipeline.unitTestFiles is not listed as a test itself', () => {
+  const r = listRepo();
+  try {
+    r.put('test/live/orders.live-spec.js', "import '../../src/feature/orders';\n// two\n");
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 0 test files (1 changed files)', 'no test: test/live/orders.live-spec.js']);
+  } finally { cleanup(r); }
+});
+
+test('scope full: a deleted helper outside pipeline.unitTestFiles still scopes the listed test that imports it', () => {
+  const r = listRepo(SPEC_ONLY, { 'test/live/helper.live-spec.js': 'export const user = "Ana Example";\n',
+    'src/feature/orders.spec.js': "import './orders';\nimport '../../test/live/helper.live-spec.js';\n" });
+  try {
+    unlinkSync(r.file('test/live/helper.live-spec.js'));
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 1 test files (1 changed files)', 'no test: none', 'src/feature/orders.spec.js']);
+  } finally { cleanup(r); }
+});
+
+test('scope full: a deleted test-shaped file outside pipeline.unitTestFiles keeps the name-key rule of any other path', () => {
+  // the comment names the helper but is no import: only the name key reaches it
+  const r = listRepo(SPEC_ONLY, { 'test/live/helper.live-spec.js': 'export const user = "Ana Example";\n',
+    'src/feature/notes.spec.js': '// reads the helper.live-spec fixtures\n' });
+  try {
+    unlinkSync(r.file('test/live/helper.live-spec.js'));
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 1 test files (1 changed files)', 'no test: none', 'src/feature/notes.spec.js']);
+  } finally { cleanup(r); }
+});
+
+test('scope full: a deleted test-shaped file outside pipeline.unitTestFiles that no test reaches goes on the no test line', () => {
+  const r = listRepo(SPEC_ONLY, { 'test/live/old.live-spec.js': 'export const user = "Ana Example";\n' });
+  try {
+    unlinkSync(r.file('test/live/old.live-spec.js'));
+    const res = scope(r);
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['scoped: 0 test files (1 changed files)', 'no test: test/live/old.live-spec.js']);
+  } finally { cleanup(r); }
+});
+
+test('scope full: a file in pipeline.unitTestFiles that is also end to end stays out', () => {
+  const r = listRepo(unitFilesAnswers(['^src/']), { 'src/feature/orders.e2e-spec.js': "import './orders';\n" });
+  try {
+    editOrders(r);
+    const res = scope(r);
+    expect(res, 0);
+    assert.ok(!res.stdout.includes('src/feature/orders.e2e-spec.js'), res.stdout);
+    assert.ok(outLines(res).includes('src/feature/orders.spec.js'), res.stdout);
+  } finally { cleanup(r); }
+});
+
+test('scope full --only tests: a changed file outside pipeline.unitTestFiles exits 1; a listed test exits 0', () => {
+  const r = listRepo();
+  try {
+    green(r);
+    r.put('test/live/orders.live-spec.js', "import '../../src/feature/orders';\n// two\n");
+    expect(onlyTestsScope(r), 1, /^not only test files: test\/live\/orders\.live-spec\.js$/m);
+  } finally { cleanup(r); }
+  const c = listRepo();
+  try {
+    green(c);
+    c.put('src/feature/orders.spec.js', "import './orders';\n// two\n");
+    const res = onlyTestsScope(c);
+    expect(res, 0);
+    assert.deepEqual(outLines(res).slice(1), ['no test: none', 'src/feature/orders.spec.js']);
+  } finally { cleanup(c); }
+});
+
+test('scope full --only tests: a listed test that only a test outside pipeline.unitTestFiles names is not a helper', () => {
+  const r = listRepo(SPEC_ONLY, { 'test/live/orders.live-spec.js': "import '../../src/feature/orders';\n// shares data with orders.spec\n" });
+  try {
+    green(r);
+    r.put('src/feature/orders.spec.js', "import './orders';\n// two\n");
+    expect(onlyTestsScope(r), 0);
+  } finally { cleanup(r); }
+});
+
+test('flaky full: a test-shaped file outside pipeline.unitTestFiles is "not a test file"', () => {
+  const r = listRepo();
+  try {
+    expect(flaky(r, 'test/live/orders.live-spec.js'), 1, /^not a test file: test\/live\/orders\.live-spec\.js$/m);
+    const res = flaky(r, 'src/feature/orders.spec.js');
+    expect(res, 0);
+    assert.deepEqual(outLines(res), ['rerun alone: 1 test files', 'src/feature/orders.spec.js']);
+  } finally { cleanup(r); }
+});
+
+test('unitTestFilesOf: [] for a missing file or field; throws on a list that is not texts and on a bad pattern', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'suite-mark-answers-'));
+  try {
+    assert.deepEqual(unitTestFilesOf(dir), []);
+    mkdirSync(path.join(dir, '.claude'));
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: {} }));
+    assert.deepEqual(unitTestFilesOf(dir), []);
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: { unitTestFiles: null } }));
+    assert.deepEqual(unitTestFilesOf(dir), []);
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: { unitTestFiles: '^src/' } }));
+    assert.throws(() => unitTestFilesOf(dir), /pipeline\.unitTestFiles is not a list of texts/);
+    writeFileSync(path.join(dir, ANSWERS), JSON.stringify({ pipeline: { unitTestFiles: [1] } }));
+    assert.throws(() => unitTestFilesOf(dir), /pipeline\.unitTestFiles is not a list of texts/);
+    writeFileSync(path.join(dir, ANSWERS), unitFilesAnswers(['(']));
+    assert.throws(() => unitTestFilesOf(dir), /pipeline\.unitTestFiles: "\(" is not a valid regular expression/);
+    writeFileSync(path.join(dir, ANSWERS), unitFilesAnswers(['^src/.*\\.spec\\.ts$']));
+    assert.deepEqual(unitTestFilesOf(dir).map(String), ['/^src\\/.*\\.spec\\.ts$/']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('isUnitTestPath: the third argument (pipeline.unitTestFiles) narrows the test files', () => {
+  assert.equal(isUnitTestPath('src/a.spec.ts', [], [/^src\//]), true);
+  assert.equal(isUnitTestPath('test/live/a.live-spec.ts', [], [/^src\//]), false);
+  assert.equal(isUnitTestPath('src/a.ts', [], [/^src\//]), false);
+  assert.equal(isUnitTestPath('test/live/a.live-spec.ts', []), true);
 });
