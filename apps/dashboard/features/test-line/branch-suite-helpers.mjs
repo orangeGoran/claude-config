@@ -1,5 +1,6 @@
-// The test harness of the branch suites (branch-suite.test.mjs, branch-suite-culprit.test.mjs): a fake server context
-// over a temporary folder, fake git and gh answers, and a fake child runner. All data is made up.
+// The shared fake context of the branch suite tests (branch-suite.test.mjs, branch-suite-culprit.test.mjs,
+// branch-suite-merge-back.test.mjs): a fake server context over a temporary folder, fake git and gh answers, and a fake
+// child runner. All data is made up. Not a test file: npm test does not run it alone.
 import { test, after } from 'node:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -10,12 +11,13 @@ import { suiteTreeName } from './branch-suite-core.mjs';
 
 /** One test with a 30 s timeout: a wait that never ends fails its test, not the whole run. */
 export const it = (name, fn) => test(name, { timeout: 30000 }, fn);
+/** The temporary folders of the tests; an `after()` hook removes them. */
 export const DIRS = [];
 after(() => { for (const d of DIRS) rmSync(d, { recursive: true, force: true }); });
 
 export const T0 = Date.UTC(2026, 11, 13, 10, 0, 0);
 export const MIN = 60000;
-export const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40);
+export const A = 'a'.repeat(40), B = 'b'.repeat(40), C = 'c'.repeat(40), D = 'd'.repeat(40);
 export const GREEN_OUT = 'ℹ tests 3\nℹ pass 3\nℹ fail 0\nℹ skipped 0\n';
 export const FILES = ['test/a.test.mjs', 'test/b.test.mjs', 'test/helper.mjs', 'src/x.mjs', 'package.json'];
 export const BOOT = { stack: { commands: { test: 'node --test', testScoped: 'node --test <file>' } } };
@@ -24,7 +26,10 @@ export const ok = (out = '') => ({ ok: true, code: 0, out, err: '' });
 export const bad = () => ({ ok: false, code: 1, out: '', err: 'fail' });
 /** Waits (at most 5 s) until `fn()` is true. */
 export const until = async (fn) => { const end = Date.now() + 5000; while (!fn()) { if (Date.now() > end) throw new Error('until: timed out'); await new Promise((r) => setTimeout(r, 5)); } };
+/** Gives `{ p, open }`: a promise and the function that resolves it. */
 export const gate = () => { let open; const p = new Promise((r) => { open = r; }); return { p, open }; };
+/** Gives the text of `f`, or '' when it cannot be read. */
+export const readOrEmpty = (f) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } };
 /** The rule of ghProblem() in routes/gh-lists.mjs. */
 export const ghProblem = (out) => /ENOENT/.test(out) ? 'gh is not installed'
   : /auth login|not logged/i.test(out) ? 'gh is not logged in' : out.split('\n')[0].slice(0, 160);
@@ -42,6 +47,8 @@ const ghDefault = (args) => {
  * answer; `answer(call)` is the fake runner's answer `{ code, timedOut, text }` (a promise is awaited; `call.head` is
  * the checked-out commit, `call.culprit` is true for a run of the culprit search). A made worktree gets `boot` as its
  * .claude/bootstrap.json, the files of FILES and a check-slot.mjs unless `slot` is false.
+ * The fake addEvents records each event in `calls.events` as `{ proj: <name>, ...event }`; `addEvents(proj, list)`
+ * replaces it.
  * Culprit and ticket options: `history` (the `{ sha, subject }` list after the green tip, for `rev-list --first-parent`,
  * `rev-parse <sha>^1` and `log -1 --format=%s`), `missing` (sha → a test file that the worktree misses at that commit),
  * `gh(args)` (a gh answer; null gives the default), `eventsThrow` (addEvents throws), `lockAfter` (the Nth state write
@@ -50,7 +57,7 @@ const ghDefault = (args) => {
 export const setup = ({ tips = { main: A, 'sprint/lang-demo': B }, git = () => null, answer = null, env = {}, lock = true,
   longs = [{ name: 'lang-demo', branch: 'sprint/lang-demo', active: true }], sprints = [], boot = BOOT, slot = true,
   projects = ['acme-web'], history = null, missing = {}, gh = null, eventsThrow = false, lockAfter = 0, group = 'acme',
-  issuesUrl = ISSUES_URL } = {}) => {
+  issuesUrl = ISSUES_URL, addEvents = null } = {}) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'branch-suite-'));
   DIRS.push(dir);
   const calls = { git: [], run: [], notes: [], loads: 0, busy: [], lockSeen: [], firstGit: undefined, gh: [], events: [], order: [], writes: 0 };
@@ -135,11 +142,11 @@ export const setup = ({ tips = { main: A, 'sprint/lang-demo': B }, git = () => n
       return (o.gh && await o.gh(args)) || ghDefault(args);
     },
     ghProblem,
-    addEvents: (proj, list) => {
+    addEvents: addEvents || ((proj, list) => {
       calls.order.push('event');
       calls.events.push(...list.map((e) => ({ proj: proj.name, ...e })));
       if (o.eventsThrow) throw new Error('events.jsonl is not writable');
-    },
+    }),
     repoOf,
   };
   const wtOf = (b, p = 'acme-web') => path.join(dir, 'wt', p, suiteTreeName(b));
@@ -160,11 +167,12 @@ export const setup = ({ tips = { main: A, 'sprint/lang-demo': B }, git = () => n
   const writeState = (st, p = 'acme-web') => { mkdirSync(path.dirname(stateFile(p)), { recursive: true }); writeFileSync(stateFile(p), JSON.stringify(st)); };
   const tick = async () => { await s.suiteTick(ctx.allProjects(), new Map()); await s.idle(); };
   const fulls = () => calls.run.filter((c) => c.kind === 'full');
-  return { dir, ctx, calls, s, o, state, writeState, wtOf, fill, alive, busy, proj, tick, fulls,
+  return { dir, ctx, calls, s, o, state, writeState, wtOf, fill, alive, busy, proj, tick, fulls, stateFile,
     setNow: (t) => { clock = t; }, setLock: (v) => { lockNow = v; } };
 };
-export const readOrEmpty = (f) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } };
+/** A runner answer of a red full run: one failure line per file of `files`. */
 export const red = (files) => ({ code: 1, text: files.map((f) => '  test at ' + f + '\n').join('') + 'ℹ tests 3\nℹ pass 2\nℹ fail 1\nℹ skipped 0\n' });
 /** A runner answer: the full run gives `full`, each one-file run gives `one(file, call)`. */
 export const by = (full, one = () => ({ code: 0 })) => (c) => (c.kind === 'full' ? full : c.kind === 'one' ? one(c.args[2], c) : null);
+/** Gives the saved `main` entry of acme-web. */
 export const main = (t) => t.state().branches.main;

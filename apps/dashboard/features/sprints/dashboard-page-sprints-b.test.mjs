@@ -25,6 +25,7 @@ after(async () => { await cleanup(server); });
 import { ckSprintParts, sprintItem, sprintPage } from '../../test/dashboard-page-helpers.mjs';
 import { engineChoices, ENGINE_STEPS } from '../../engines.mjs';
 import { icon } from '../../page/js/icons.js';
+import { mergeBackText } from './sprint-share.js';
 
 test('the page: checklistHtml shows the status row, a proposed sprint in Needs you now, the sprint chip, the Sprints box and the history', () => {
   const t = sprintPage();
@@ -561,6 +562,67 @@ test('the page: the sprint card lists its follow-ups with a link, the origin and
   // an ended sprint shows its follow-up in the history fold
   const hist = t.sprintHistoryHtml([sprintItem({ status: 'ended', followUps: [fu[0]] })], now);
   assert.ok(hist.includes('<b>Follow-ups (1)</b>') && hist.includes('example/acme-web#225</a>'), hist);
+});
+
+test('the page: an ended long sprint has Force merge-back…; mergeBackText gives one line per repo (.plans/20261213-224917-merge-back-suite-hold.md)', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const long = t.sprintHistoryHtml([sprintItem({ status: 'ended', kind: 'long' })], now);
+  assert.ok(long.includes('<button class="mini" data-sprint-force="lang-demo" title="Open the next merge-back PR even when the full suite of sprint/lang-demo is red or has not run.">' + icon('warn') + 'Force merge-back…</button>'), long);
+  // the button comes after ✎ Edit, in the head of the row's summary (before its line of numbers)
+  assert.ok(long.indexOf('data-sprint-act="open"') < long.indexOf('data-sprint-force') && long.indexOf('data-sprint-force') < long.indexOf('<span class="ck-hnums">'), long);
+  assert.ok(!t.sprintHistoryHtml([sprintItem({ status: 'ended', kind: 'short' })], now).includes('data-sprint-force'), 'a short sprint');
+  assert.ok(!t.sprintHistoryHtml([sprintItem({ status: 'ended' })], now).includes('data-sprint-force'), 'no kind');
+  assert.ok(t.sprintHistoryHtml([sprintItem({ status: 'ended', kind: 'long', name: 'a"b' })], now).includes('data-sprint-force="a&quot;b"'), 'the name is escaped');
+  assert.equal(mergeBackText({ ok: true, branch: 'sprint/lang-demo', done: false, forced: true, repos: [
+    { project: 'acme-api', base: 'main', result: 'merged', number: 30 },
+    { project: 'acme-web', base: 'main', result: 'opened', number: 31, forced: 'the full suite of sprint/lang-demo is red' },
+  ] }), 'acme-api: merged #30\nacme-web: opened #31 (forced)');
+  assert.equal(mergeBackText({ ok: true, done: false, repos: [{ project: 'acme-web', result: 'held', cause: 'the full suite runs now' }] }),
+    'acme-web: held: the full suite runs now');
+  assert.equal(mergeBackText({ ok: true, done: true, repos: [{ project: 'acme-api', result: 'merged', number: 30 }] }),
+    'acme-api: merged #30\ndone: every repo is merged');
+  assert.equal(mergeBackText({ ok: false, output: 'a merge-back of acme runs: try again' }), 'a merge-back of acme runs: try again');
+});
+
+test('the page: Force merge-back… drawn again by a state tick while its walk runs stays disabled (F11, .plans/20261213-224917-merge-back-suite-hold.md)', async () => {
+  const src = readFileSync(new URL('./sprint-share.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const m = src.match(/^function bindSprintBox\(body, group\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'sprint-share.js has bindSprintBox');
+  const forceBusy = new Set(), posts = [], alerts = [];
+  let paints = 0, answer, fail;
+  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'mergeBackText', 'forceBusy', m[0] + '\nreturn { bindSprintBox };')(
+    (url, data) => { posts.push([url, data]); return new Promise((r, j) => { answer = r; fail = j; }); },
+    () => true, (x) => alerts.push(x), () => { paints++; }, mergeBackText, forceBusy);
+  const draw = (name = 'lang-demo', group = 'acme') => {
+    const b = { dataset: { sprintForce: name }, disabled: false, on: null, addEventListener: (ev, fn) => { b.on = fn; } };
+    t.bindSprintBox({ _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-force]' ? [b] : []) }, group);
+    return b;
+  };
+  const first = draw();
+  assert.equal(first.disabled, false);
+  const walk = first.on({ preventDefault() {} });
+  assert.deepEqual(posts, [['/api/sprint/merge-back', { group: 'acme', name: 'lang-demo', force: true }]]);
+  const again = draw();
+  assert.equal(again.disabled, true, 'the button of the tick is disabled while the POST runs');
+  assert.equal(draw('other-demo').disabled, false, 'another sprint of the group is not busy');
+  assert.equal(draw('lang-demo', 'beta').disabled, false, 'the same sprint name in another group is not busy');
+  // not awaited: a second walk would wait for an answer that never comes; the POST would be sent at once
+  const second = again.on({ preventDefault() {} });
+  assert.equal(posts.length, 1, 'a click on the drawn-again button posts nothing');
+  await second;
+  answer({ ok: true, done: false, repos: [{ project: 'acme-web', result: 'opened', number: 90, forced: 'red' }] });
+  await walk;
+  assert.deepEqual(alerts, ['acme-web: opened #90 (forced)']);
+  assert.equal(paints, 1);
+  assert.equal(draw().disabled, false, 'after the answer the button is enabled again');
+  // a failed POST also ends the busy state
+  const failed = draw().on({ preventDefault() {} });
+  assert.equal(draw().disabled, true);
+  fail(new Error('network down'));
+  await failed;
+  assert.equal(alerts.pop(), '⚠️ Cannot run the merge-back: network down');
+  assert.equal(draw().disabled, false, 'after a failed POST the button is enabled again');
 });
 
 test('the page: the search shows every live sprint with a match, only the matching rows, open and not saved', () => {

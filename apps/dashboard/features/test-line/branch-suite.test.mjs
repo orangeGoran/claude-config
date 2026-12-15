@@ -7,10 +7,9 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { branchSuite, suiteRunner, suiteEnv } from './branch-suite.mjs';
+import { suiteRunner, suiteEnv } from './branch-suite.mjs';
 import { suiteTreeName } from './branch-suite-core.mjs';
 import { it, DIRS, T0, MIN, A, B, C, GREEN_OUT, FILES, BOOT, ok, bad, until, gate, setup, readOrEmpty, red, by, main } from './branch-suite-helpers.mjs';
-
 
 // ---- tick ----
 

@@ -264,8 +264,8 @@ export function checkParams(p) {
       }
     }
   }
-  // suite-mark.mjs covers e2e and covers full read these lists when they run
-  for (const key of ['e2ePaths', 'unitPaths']) {
+  // suite-mark.mjs reads these lists when it runs (covers, scope full and flaky full)
+  for (const key of ['e2ePaths', 'unitPaths', 'unitTestFiles']) {
     const list = p.pipeline?.[key];
     if (list === undefined) continue;
     if (!strList(list)) { errs.push(`pipeline.${key} must be a list of texts`); continue; }

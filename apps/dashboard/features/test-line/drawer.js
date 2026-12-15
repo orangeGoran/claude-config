@@ -109,7 +109,8 @@ function failHtml(b) {
 }
 /**
  * Gives the "Branch suites" section from the GET /api/suite answer `s`: one row per branch of the projects that the
- * picker holds, with ▶ Run now; a failed answer gives one line.
+ * picker holds, with ▶ Run now (not on the row of a merge-back run, `mergeBack`: POST /api/suite/run refuses that
+ * branch); a failed answer gives one line.
  */
 function suiteHtml(s) {
   if (!s || !Array.isArray(s.branches)) return '<div class="tl-suite dim">Branch suites: the dashboard did not answer.</div>';
@@ -123,8 +124,8 @@ function suiteHtml(s) {
     const when = b.endedAt ? waitText(Math.max(0, Date.now() - b.endedAt)) + ' ago' : '';
     h += '<tr><td>' + esc(b.project) + '</td><td><code>' + esc(b.branch) + '</code></td><td class="' +
       (RESULT_CLASS[b.result] || '') + '">' + esc(resultText(b)) + '</td><td class="tl-nowrap"><code>' + esc((b.tip || '').slice(0, 7)) +
-      '</code></td><td class="tl-nowrap">' + esc(when) + '</td><td>' + failHtml(b) + '</td><td><button class="tl-runnow" data-project="' +
-      attr(b.project) + '" data-branch="' + attr(b.branch) + '">' + icon('play') + 'Run now</button></td></tr>';
+      '</code></td><td class="tl-nowrap">' + esc(when) + '</td><td>' + failHtml(b) + '</td><td>' + (b.mergeBack ? '' : '<button class="tl-runnow" data-project="' +
+      attr(b.project) + '" data-branch="' + attr(b.branch) + '">' + icon('play') + 'Run now</button>') + '</td></tr>';
   }
   return h + '</tbody></table></div>';
 }

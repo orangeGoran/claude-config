@@ -30,7 +30,8 @@ const realOf = (p) => { try { return realpathSync(p); } catch { return p; } };
  *   exist), else null. An error gives 500.
  * - `POST /api/test-budget` with `{"cores": n}` (a whole number from 1 to the cores) writes budget.json; `{"cores": null}`
  *   deletes it. Any other body gives 400; a write error gives 500.
- * - `GET /api/suite` → `{ branches }` (the rows of the branch suites, `suite.view()`). While a branch is noted red, a row
+ * - `GET /api/suite` → `{ branches }` (the rows of the branch suites, `suite.view()`; `mergeBack: true` on the row of
+ *   an ended sprint branch that a merge-back run holds, which has no ▶ Run now). While a branch is noted red, a row
  *   also has `culprit` (each item `{ file, sha, pr, title, url }` or `{ file, reason }`), `culpritReason` and `ticket`
  *   (`{ state, url, ref, error }`); else `[]`, null and null. An error gives 500.
  * - `POST /api/suite/run` with `{"project": "<name>", "branch": "<branch>"}` → the code and body of `suite.runNow()`;

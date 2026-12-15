@@ -40,6 +40,48 @@ export function dueBranch(last, tip, now, waitMs) {
   return null;
 }
 
+/**
+ * Gives the merge-back verdict of the saved branch entry `entry` for the tip `tip`: `{ pass: true }` when the entry is
+ * of the tip and its result is `green`, `flaky` or `skipped`; `{ red: true, failed, reason }` when the entry is of the
+ * tip and red; else `{ run: true }` (no entry, another tip, `stopped`, or an unknown result).
+ * Example: `{ tip: 'c…', result: 'red', failed: [{ file: 'test/a.test.mjs', line: 3 }] }`, tip `c…` → `{ red: true, … }`.
+ */
+export function mergeBackVerdict(entry, tip) {
+  if (!entry || typeof entry !== 'object' || !tip || entry.tip !== tip) return { run: true };
+  if (entry.result === 'green' || entry.result === 'flaky' || entry.result === 'skipped') return { pass: true };
+  if (entry.result === 'red') return { red: true, failed: Array.isArray(entry.failed) ? entry.failed : [], reason: entry.reason ?? null };
+  return { run: true };
+}
+
+/** The most failed files that a suite hold text names. */
+const HOLD_FILES = 5;
+/** The end of the hold text per `wait` value of mergeBackRun(). */
+const WAIT_TEXT = {
+  runs: ': it runs now',
+  queued: ': it starts after the running suite',
+  busy: ': the test line is busy, try again',
+  lock: ': another dashboard runs the branch suites, try again',
+  leftover: ': a suite of an earlier dashboard still runs, try again',
+  none: '',
+};
+
+/**
+ * Gives the merge-back hold text of `branch` for the verdict `v`: `{ red, failed, reason }` or `{ wait }` with `wait`
+ * one of `runs`, `queued`, `busy`, `lock`, `leftover` or `none` (a forced walk with no result of the tip).
+ * Example: `sprint/lang-demo`, `{ red: true, failed: [{ file: 'test/a.test.mjs' }] }` →
+ * `the full suite is red on sprint/lang-demo (1 failed files: test/a.test.mjs)`.
+ */
+export function suiteHoldText(branch, v) {
+  if (v && v.red) {
+    const files = (Array.isArray(v.failed) ? v.failed : []).map((f) => (f && typeof f === 'object' ? f.file : f)).filter(Boolean);
+    if (!files.length) return 'the full suite is red on ' + branch + ' (' + (v.reason || 'no failed test file found') + ')';
+    const more = files.length > HOLD_FILES ? ' and ' + (files.length - HOLD_FILES) + ' more' : '';
+    return 'the full suite is red on ' + branch + ' (' + files.length + ' failed files: ' + files.slice(0, HOLD_FILES).join(', ') + more + ')';
+  }
+  const end = v && Object.hasOwn(WAIT_TEXT, v.wait) ? WAIT_TEXT[v.wait] : '';
+  return 'the full suite has not run on the tip of ' + branch + end;
+}
+
 /** The failure lines of the test runners: [regex, index of the file group, index of the line group or 0]. */
 const FAIL_LINES = [
   [/^\s*test at (.+):(\d+):\d+\s*$/, 1, 2],          // node test, spec reporter
