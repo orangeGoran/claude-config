@@ -21,6 +21,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] ask-po <project> <slug> [--forget q<n>]
 //   node apps/dashboard/dash.mjs [--port <n>] resume <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
+//   node apps/dashboard/dash.mjs [--port <n>] merge-order <group> <project>#<pr>… | --clear
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
 //   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex, …"]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
@@ -56,6 +57,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] ask-po <project> <slug> [--forget q<n>]
   node apps/dashboard/dash.mjs [--port <n>] resume <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
+  node apps/dashboard/dash.mjs [--port <n>] merge-order <group> <project>#<pr>… | --clear
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex, …"]
   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
@@ -319,6 +321,15 @@ const ask = async (rest) => {
   console.log(clear ? 'cleared' : 'asked');
 };
 
+/** Saves the order in which the owner merges the open PRs of a group, or removes it with --clear (POST /api/conductor/merge-order); prints `saved: <n> PRs` or `cleared`. */
+const mergeOrder = async (rest) => {
+  const [group, ...prs] = rest;
+  if (!group || !prs.length) bad();
+  const clear = prs.length === 1 && prs[0] === '--clear';
+  const d = refused(await call('/api/conductor/merge-order', { method: 'POST', body: clear ? { group, clear: true } : { group, prs } }));
+  console.log(clear ? 'cleared' : 'saved: ' + d.count + (d.count === 1 ? ' PR' : ' PRs'));
+};
+
 const rounds = async (rest) => {
   const [group, v] = rest;
   // the range comes from conductor.mjs (ROUNDS_MIN to ROUNDS_MAX), as the server checks it
@@ -557,7 +568,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'merge-back': mergeBackCmd, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'merge-back': mergeBackCmd, board };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

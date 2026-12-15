@@ -133,6 +133,8 @@ test('introText: names the group, the projects and the commands', () => {
     '--max-rounds', 'never ask the owner to push', 'not a new event', 'one dash command per call, written out in full',
     'no AI attribution', 'lead-asks event', 'do not put it in your owner message', 'type \\n between two lines', 'Never one long paragraph',
     'sprint-note acme <name> <ref>',
+    // the merge order that Needs you now follows
+    'merge-order acme <project>#<pr>', 'Needs you now shows the Merge rows in this order',
     // plan 3e: the new commands, acting alone, the owner only for big decisions, the go, the push rule
     'push <project> <slug>', 'upgrade <project>', 'jump <project> <path>', 'merge-parent <project> <slug>', 'Act on your own',
     'Write to the owner only for a merge', 'Decide a simple question with low consequences yourself', 'go all', '[conductor]', '[you]',
@@ -170,8 +172,9 @@ test('introText: names the group, the projects and the commands', () => {
   // adds at most 150 (.plans/20261212-015328-sprint-contracts-jump.md);
   // the PO question rule adds at most 900 (.plans/20261212-224014-po-blocking-questions.md);
   // the run question and resume rule adds at most 700 (.plans/20261212-230310-po-run-questions-resume.md);
-  // the follow-up rule and the in-between lead reply line add at most 550 (.plans/20261214-010017-conductor-quiet-events-and-follow-ups.md)
-  assert.ok(big.length < 16300, String(big.length));
+  // the follow-up rule and the in-between lead reply line add at most 550 (.plans/20261214-010017-conductor-quiet-events-and-follow-ups.md);
+  // the merge-order command adds at most 300
+  assert.ok(big.length < 16600, String(big.length));
 });
 
 test('introText: the run question and resume rule (plan 4c-3 D10)', () => {

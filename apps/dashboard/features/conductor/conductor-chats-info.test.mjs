@@ -53,3 +53,17 @@ test('e2e: /api/state gives chatsInfo with the conductor, the leads and the live
   for (const l of led.conductor.leads) assert.ok(Array.isArray(l.waits), 'a lead of /api/ledger keeps waits');
   assert.ok(led.sprints.some((s) => s.name === 's8-old' && s.status === 'ended'), 'the ended sprint stays in /api/ledger');
 });
+
+test('e2e: dash merge-order saves the merge order, and GET /api/ledger gives it as conductor.mergeOrder', async () => {
+  const w = await world('cd-merge-order');
+  const ledger = async () => (await call(port, '/api/ledger?group=' + w.g)).body.conductor.mergeOrder;
+  assert.deepEqual(await ledger(), [], 'no order yet');
+  let r = await call(port, '/api/conductor/merge-order', { method: 'POST', body: { group: w.g, prs: [w.web + '#12', w.api + '#7'] } });
+  assert.deepEqual(r, { status: 200, body: { ok: true, count: 2 } });
+  assert.deepEqual(await ledger(), [{ project: w.web, pr: 12 }, { project: w.api, pr: 7 }]);
+  r = await call(port, '/api/conductor/merge-order', { method: 'POST', body: { group: w.g, prs: ['nobody-else#3'] } });
+  assert.deepEqual(r, { status: 400, body: { error: 'nobody-else is not a project of the group' } });
+  r = await call(port, '/api/conductor/merge-order', { method: 'POST', body: { group: w.g, clear: true } });
+  assert.deepEqual(r, { status: 200, body: { ok: true, cleared: true } });
+  assert.deepEqual(await ledger(), []);
+});

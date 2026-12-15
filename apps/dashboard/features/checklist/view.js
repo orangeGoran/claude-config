@@ -136,7 +136,12 @@ function checklistHtml(d, ckChat, part = 'all') {
       const merge = you.filter((r) => r.pr && String(r.pr.state || '').toUpperCase() === 'OPEN');
       const review = you.filter((r) => !merge.includes(r));
       const rank = (r) => (where(r) ? where(r).rank : 1e9);
-      merge.sort((a, b) => rank(a) - rank(b) || (+a.pr.number || 0) - (+b.pr.number || 0));
+      // the conductor's merge order (dash merge-order) comes first, so this list and its owner message agree;
+      // a PR that it does not name follows, by sprint item, then by PR number
+      const told = new Map((K0.mergeOrder || []).map((x, i) => [x.project + '#' + x.pr, i]));
+      const pos = (r) => { const i = told.get(r.project + '#' + r.pr.number); return i === undefined ? 1e9 : i; };
+      merge.sort((a, b) => pos(a) - pos(b) || rank(a) - rank(b) || (+a.pr.number || 0) - (+b.pr.number || 0));
+      const byConductor = merge.some((r) => pos(r) < 1e9);
       const nAnswer = (ask ? 1 : 0) + leadAsks.length;
       const kinds = [['answer', 'Answer', nAnswer], ['confirm', 'Confirm', proposed.length], ['merge', 'Merge', merge.length],
         ['review', 'Review plan', review.length], ['triage', 'Triage', tItems.length]].filter((k) => k[2] || (k[0] === 'triage' && tErrors.length));
@@ -177,7 +182,7 @@ function checklistHtml(d, ckChat, part = 'all') {
         }).join(''));
       }
       if (merge.length && shows('merge')) {
-        h += sec('merge', 'Merge', merge.length, 'sprint items first',
+        h += sec('merge', 'Merge', merge.length, byConductor ? 'in the conductor\'s order' : 'sprint items first',
           merge.map((r) => yRow(r, r.pr.url ? '<a class="ck-pr" href="' + ctx.escA(r.pr.url) + '" target="_blank">PR #' + ctx.esc(String(r.pr.number)) + icon('external', 'after') + '</a>'
             : '<span class="ck-pr">PR #' + ctx.esc(String(r.pr.number)) + '</span>')).join(''));
       }

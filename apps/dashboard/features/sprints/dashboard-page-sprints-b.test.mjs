@@ -136,6 +136,16 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   // the merges: sprint items first in ticket order, then by PR number; each row is numbered and links its PR
   const order = ['m9', 'm5', 'm3'].map((x) => you.indexOf('data-sopen="acme-web/' + x + '"'));
   assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], 'the merge order: ' + order);
+  // the conductor's merge order (dash merge-order) comes first, then the PRs that it does not name, by sprint item
+  const told = t.checklistHtml({ ...d, conductor: { mergeOrder: [{ project: 'acme-web', pr: 3 }, { project: 'acme-web', pr: 404 }, { project: 'acme-web', pr: 5 }] } });
+  const tYou = told.slice(told.indexOf('Needs you now'), told.indexOf('>Sprints</h3>'));
+  const tOrder = ['m3', 'm5', 'm9'].map((x) => tYou.indexOf('data-sopen="acme-web/' + x + '"'));
+  assert.ok(tOrder[0] > 0 && tOrder[0] < tOrder[1] && tOrder[1] < tOrder[2], 'the conductor order: ' + tOrder);
+  assert.ok(tYou.includes('<b>Merge (3)</b><span class="ck-sec-hint">in the conductor\'s order</span>'));
+  // an order that names none of the open PRs keeps the sprint order and its hint
+  const stale = t.checklistHtml({ ...d, conductor: { mergeOrder: [{ project: 'acme-web', pr: 404 }] } });
+  assert.ok(stale.includes('<span class="ck-sec-hint">sprint items first</span>'));
+  assert.ok(stale.indexOf('data-sopen="acme-web/m9"') < stale.indexOf('data-sopen="acme-web/m3"'));
   assert.ok(you.includes('<div class="ck-yrow"><span class="ppill">acme-web</span><a class="ck-yt" href="#" data-sopen="acme-web/m9" title="T m9">T m9</a>' +
     '<span class="ck-ytag"><span class="chip">sprint lang-demo · item 1</span></span><a class="ck-pr" href="https://example.test/pull/9" target="_blank">PR #9' + icon('external', 'after') + '</a></div>'));
   // the plan with no open PR is in Review a plan, with a Review button and no PR link

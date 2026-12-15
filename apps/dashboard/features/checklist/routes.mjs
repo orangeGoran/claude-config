@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { safeGroup, buildChain, ledgerTemplate, repoOf, relatedRepos } from '../../core/groups.mjs';
 import { questionSettings } from './questions.mjs';
 import { CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX, conductorSettings, readLines, addNote, noteRecover } from '../../features/conductor/conductor.mjs';
+import { MERGE_ORDER_FILE, readMergeOrder } from '../../features/conductor/merge-order.mjs';
 import { runEtaNow } from '../../insights.mjs';
 import { redact } from '../../core/watch.mjs';
 
@@ -243,7 +244,8 @@ const groupChats = (group) => {
  * the queue and in the `sending` file, the pause, the state of its chat (`live`, `busy`, `asks`), its context
  * (`{ used, max }` or null), the open owner message (`ask`), one `leads` entry per lead chat slot of each project of
  * the group (`lead` always, `lead-2` and `lead-3` once they have a state file or a live chat), and the
- * go records that the watcher has not started (`go`, oldest first, each with the reason it is `held` or null).
+ * go records that the watcher has not started (`go`, oldest first, each with the reason it is `held` or null), and the
+ * merge order that the conductor saved with dash merge-order (`mergeOrder`, `[{ project, pr }]`, [] when there is none).
  * A file that cannot be read counts as empty: the checklist must still load.
  */
 const conductorState = async (group) => {
@@ -276,6 +278,8 @@ const conductorState = async (group) => {
     sending: count(conductorSendingFile(group)),
     paused: !!a.paused, live: !!ch, busy: !!(ch && ch.busy), asks: !!(ch && ch.waits.size > 0), context,
     ask, leads, go,
+    // the Merge rows of "Needs you now" follow it; a file that cannot be read gives []
+    mergeOrder: (() => { try { return readMergeOrder(CONDUCTOR_IO.read(path.join(LEDGER_DIR, group, MERGE_ORDER_FILE))); } catch { return []; } })(),
     // the range of the validation rounds picker: the page takes it from here, not from a copy of its own
     rounds: { min: ROUNDS_MIN, max: ROUNDS_MAX },
     // the range of the token limit field (freshAtTokens), for the same reason
