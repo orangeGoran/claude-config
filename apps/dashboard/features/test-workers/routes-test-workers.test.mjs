@@ -8,7 +8,7 @@ import path from 'node:path';
 import { contextProblems } from '../../core/router.mjs';
 import { featureRoutes } from '../index.mjs';
 import { makeBook } from './book.mjs';
-import { BAD_BIND, TEST_WORKERS_NEEDS, bindOk, testWorkersRoutes } from './routes.mjs';
+import { BAD_BIND, TEST_WORKERS_NEEDS, bindOk, jobLine, testWorkersRoutes } from './routes.mjs';
 
 const ORIGIN = 'https://github.com/example/claude-config.git';
 const SHA = 'c'.repeat(40);
@@ -263,7 +263,7 @@ test('confirm gives the job to the poll; cancel of a running job → the job ans
     const c = await call('POST', '/api/workers/confirm', { id: '100-1-1' });
     assert.deepEqual(c, { code: 200, obj: { state: 'given' } });
     assert.equal((await poll.promise).id, '100-1-1');
-    assert.equal((await call('GET', '/api/workers/job', undefined, '?id=100-1-1')).obj.state, 'run');
+    assert.equal((await call('GET', '/api/workers/job', undefined, '?id=100-1-1')).obj.state, 'handed');
     assert.deepEqual((await call('POST', '/api/workers/cancel', { id: '100-1-1' })).obj, { ok: true });
     assert.equal((await call('GET', '/api/workers/job', undefined, '?id=100-1-1')).obj.state, 'lost');
     assert.equal(book.beat('mini', '100-1-1'), 'gone');
@@ -285,6 +285,67 @@ test('GET /api/workers lists a polling worker with its budget, OS and the cores 
     assert.equal(w.os, 'darwin');
     assert.equal(w.polling, true);
     assert.equal(w.held, 4);
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('jobLine: one timestamped line per job event; a reason outside [a-z ] prints unknown', () => {
+  const at = new Date(2026, 11, 15, 14, 18, 2);
+  assert.equal(jobLine('lost', { id: '1-2-1', worker: 'mini', reason: 'no beat' }, at), 'test workers: 2026-12-15 14:18:02 job 1-2-1 lost (no beat)');
+  const pre = 'test workers: 2026-12-15 14:18:02 job 1-2-1 ';
+  assert.equal(jobLine('handed', { id: '1-2-1', worker: 'mini', hands: 2 }, at), pre + 'handed to mini (try 2)');
+  assert.equal(jobLine('received', { id: '1-2-1', worker: 'mini' }, at), pre + 'received by mini');
+  assert.equal(jobLine('again', { id: '1-2-1', worker: 'mini' }, at), pre + 'back in the queue (not received)');
+  assert.equal(jobLine('done', { id: '1-2-1', worker: 'mini', code: 0 }, at), pre + 'done exit 0');
+  assert.equal(jobLine('refused', { id: '1-2-1', worker: 'mini', reason: 'origin not allowed' }, at), pre + 'refused (origin not allowed)');
+  assert.equal(jobLine('cancelled', { id: '1-2-1', worker: 'mini', reason: 'cancelled' }, at), pre + 'cancelled');
+  assert.equal(jobLine('dropped', { id: '1-2-1', worker: 'mini', reason: 'dropped' }, at), pre + 'dropped');
+  for (const reason of ['no\nbeat', 'sk-test-0000', 'a'.repeat(200), undefined]) {
+    assert.equal(jobLine('refused', { id: '1-2-1', worker: 'mini', reason }, at), pre + 'refused (unknown)', JSON.stringify(reason));
+  }
+});
+
+test('with no book option, the book has the stall rule: a 40 s gap of the clock does not lose a running job', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const f = fake();
+  try {
+    const { made } = build(f);
+    const { book } = made;
+    book.seen('mini', { budget: 6, os: 'darwin' });
+    const poll = book.wait('mini');
+    book.offer(offer());
+    assert.equal(book.confirm('100-1-1'), 'given');
+    assert.equal((await poll.promise).id, '100-1-1');
+    assert.equal(book.beat('mini', '100-1-1'), 'ok');
+    t.mock.timers.tick(40_000);
+    assert.equal(book.beat('mini', '100-1-1'), 'ok', 'the gap is a stall, not 40 s with no beat');
+    assert.equal(book.job('100-1-1').state, 'run');
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('with no book option, a job handed through the worker port and beaten writes the handed and received lines', async () => {
+  const port = await freePort();
+  const f = fake({ workers: { bind: '127.0.0.1', port } });
+  try {
+    const { made, call, lines } = build(f);
+    await made.started;
+    const { token } = JSON.parse(readFileSync(path.join(f.central, 'workers.json'), 'utf8'));
+    const headers = { authorization: 'Bearer ' + token };
+    const poll = fetch(`http://127.0.0.1:${port}/worker/next?name=mini&budget=6&os=darwin`, { headers });
+    for (let i = 0; i < 200 && !made.book.workers().some((w) => w.polling); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal((await call('POST', '/api/workers/offer', offer())).code, 200);
+    assert.deepEqual((await call('POST', '/api/workers/confirm', { id: '100-1-1' })).obj, { state: 'given' });
+    const got = await poll;
+    assert.equal((await got.json()).id, '100-1-1');
+    const beat = await fetch(`http://127.0.0.1:${port}/worker/beat?name=mini`, {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify({ id: '100-1-1' }),
+    });
+    assert.equal(beat.status, 200);
+    const jobLines = lines.filter((l) => / job 100-1-1 /.test(l));
+    assert.equal(jobLines.length, 2, jobLines.join('\n'));
+    assert.match(jobLines[0], /^test workers: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d job 100-1-1 handed to mini \(try 1\)$/);
+    assert.match(jobLines[1], /^test workers: \d{4}-\d\d-\d\d \d\d:\d\d:\d\d job 100-1-1 received by mini$/);
     await made.close();
   } finally { f.done(); }
 });

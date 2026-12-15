@@ -7,7 +7,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
-  checkedLookup, cleanHome, main, makeWorker, REFUSED, tailOf, takeLock, urlOk,
+  BACKOFF_MS, checkedLookup, cleanHome, main, makeWorker, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
 } from '../worker.mjs';
 import { normalizeOrigin } from '../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 
@@ -72,7 +72,8 @@ after(() => rmSync(tmp, { recursive: true, force: true }));
 
 /**
  * Starts a fake coordinator on 127.0.0.1 and a free port. `beat(n)` and `done(n, body)` give the status of the n-th call
- * (0 drops the answer). Gives `{ url, calls, close }`.
+ * (0 drops the answer). `next(n)` gives the job of the n-th poll, null (204 after 30 ms), 'redirect' or 'hold' (no
+ * answer). Gives `{ url, calls, close }`.
  */
 async function coordinator({ beat = () => 200, done = () => 200, next = () => null } = {}) {
   const calls = { beat: [], done: [], next: [], other: [], auth: [] };
@@ -91,6 +92,8 @@ async function coordinator({ beat = () => 200, done = () => 200, next = () => nu
         calls.next.push(Object.fromEntries(u.searchParams));
         const job = next(calls.next.length);
         if (job === 'redirect') { res.writeHead(302, { location: 'http://127.0.0.1:9/x' }); return res.end(); }
+        // 'hold': the poll gets no answer (a poll that the coordinator does not end)
+        if (job === 'hold') return undefined;
         return job ? answer(200, job) : setTimeout(() => answer(204), 30);
       }
       calls.other.push(u.pathname);
@@ -245,13 +248,44 @@ test('a 410 or a 404 on done ends the done rule at once: one done, and the job f
   for (const status of [410, 404]) {
     const c = await coordinator({ done: () => status });
     try {
-      const { w, home } = worker(c);
+      const lines = [];
+      const { w, home } = worker(c, { log: (l) => lines.push(l) });
       const j = job(shas.main);
       await w.runJob(j);
       assert.equal(c.calls.done.length, 1, String(status));
+      assert.match(lines.at(-1), new RegExp(` job ${j.id} lost \\(the coordinator answered ${status}\\)$`), lines.join('\n'));
+      assert.equal(lines.some((l) => / done exit /.test(l)), false, 'a done that did not count logs no done line');
       assert.equal(existsSync(path.join(home, 'jobs', j.id)), false, String(status));
     } finally { await c.close(); }
   }
+});
+
+test('a done that the coordinator never accepts logs its line with not sent (status or no answer)', async () => {
+  for (const [answer, why] of [[500, '500'], [0, 'no answer']]) {
+    const c = await coordinator({ done: () => answer });
+    try {
+      const lines = [];
+      const { w } = worker(c, { repos: ['https://github.com/example/other.git'], doneMaxMs: 250, log: (l) => lines.push(l) });
+      const j = job(shas.main);
+      await w.runJob(j);
+      assert.ok(c.calls.done.length >= 2, 'the done rule tried again');
+      assert.match(lines.at(-1), new RegExp(` job ${j.id} refused \\(${REFUSED.origin}\\); not sent \\(${why}\\)$`), lines.join('\n'));
+    } finally { await c.close(); }
+  }
+});
+
+test('a beat and a done that both get 410 log the lost line once, and no stopped line', async () => {
+  const c = await coordinator({ beat: () => 410, done: () => 410 });
+  try {
+    const lines = [];
+    const { w } = worker(c, { repos: ['https://github.com/example/other.git'], log: (l) => lines.push(l) });
+    const j = job(shas.main);
+    await w.runJob(j);
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(c.calls.beat.length >= 1 && c.calls.done.length, 1, 'the beat and the done were both sent');
+    assert.equal(lines.filter((l) => / lost \(the coordinator answered 410\)$/.test(l)).length, 1, lines.join('\n'));
+    assert.equal(lines.some((l) => / stopped$/.test(l)), false);
+  } finally { await c.close(); }
 });
 
 test('a 413 on done → one more done with at most 1 MB of output', async () => {
@@ -491,6 +525,118 @@ test('tailOf(): reads only the last bytes of a big output file, at a character s
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// --- the job lines (#316) ---
+
+const STAMP = String.raw`\d{4}-\d\d-\d\d \d\d:\d\d:\d\d`;
+
+test('a job of an allowed origin logs got job and done exit; a refused origin logs refused', async () => {
+  const c = await coordinator();
+  try {
+    const lines = [];
+    const { w } = worker(c, { log: (l) => lines.push(l) });
+    const j = job(shas.main);
+    await w.runJob(j);
+    assert.equal(lines.length, 2, lines.join('\n'));
+    assert.match(lines[0], new RegExp(`^test worker mini: ${STAMP} job ${j.id} got job origin ${shas.main.slice(0, 7)} full$`));
+    assert.match(lines[1], new RegExp(`^test worker mini: ${STAMP} job ${j.id} done exit 0 in \\d+ s$`));
+
+    const part = job(shas.main, { part: 2, parts: 3 });
+    await w.runJob(part);
+    assert.match(lines[2], new RegExp(`job ${part.id} got job origin ${shas.main.slice(0, 7)} full part 2/3$`));
+
+    const other = worker(c, { repos: ['https://github.com/example/other.git'], log: (l) => lines.push(l) });
+    const r = job(shas.main);
+    await other.w.runJob(r);
+    assert.match(lines.at(-1), new RegExp(`^test worker mini: ${STAMP} job ${r.id} refused \\(origin not allowed\\)$`));
+  } finally { await c.close(); }
+});
+
+test('a 410 or a 404 beat while the job runs logs only the lost line; stop() of a running job logs stopped', async () => {
+  for (const status of [410, 404]) {
+    const log = path.join(tmp, `log-lost-line-${status}`);
+    const c = await coordinator({ beat: () => (existsSync(log) ? status : 200) });
+    try {
+      const lines = [];
+      const { w } = worker(c, { env: { FAKE_LOG: log, FAKE_SLEEP: '20000' }, log: (l) => lines.push(l) });
+      await w.runJob(job(shas.main, { part: 1, parts: 3 }));
+      assert.equal(lines.filter((l) => l.endsWith(` lost (the coordinator answered ${status})`)).length, 1, lines.join('\n'));
+      assert.equal(lines.some((l) => / stopped$/.test(l)), false);
+    } finally { await c.close(); }
+  }
+
+  const startLog = path.join(tmp, 'log-stopped-line');
+  const c2 = await coordinator();
+  try {
+    const lines = [];
+    const { w } = worker(c2, { env: { FAKE_LOG: startLog, FAKE_SLEEP: '20000' }, log: (l) => lines.push(l) });
+    const run = w.runJob(job(shas.main, { part: 1, parts: 3 }));
+    for (let i = 0; i < 200 && !existsSync(startLog); i++) await new Promise((r) => setTimeout(r, 50));
+    w.stop();
+    await run;
+    assert.match(lines.at(-1), new RegExp(`^test worker mini: ${STAMP} job \\S+ stopped$`));
+    assert.equal(lines.some((l) => / lost /.test(l)), false);
+  } finally { await c2.close(); }
+});
+
+test('the same job id from two polls while the first runs → one run, one done, one again line', async () => {
+  const log = path.join(tmp, 'log-twice');
+  let w;
+  const twice = job(shas.main, { part: 1, parts: 3 });
+  const c = await coordinator({
+    next: (i) => {
+      if (i <= 2) return twice;
+      if (c.calls.done.length) setTimeout(() => w.stop(), 0);
+      return null;
+    },
+  });
+  try {
+    const lines = [];
+    const made = worker(c, { env: { FAKE_LOG: log, FAKE_SLEEP: '500' }, log: (l) => lines.push(l) });
+    w = made.w;
+    await w.loop();
+    assert.equal(readFileSync(log, 'utf8').split('\n').filter(Boolean).length, 1, 'one run');
+    assert.equal(c.calls.done.length, 1);
+    assert.equal(lines.filter((l) => l.endsWith(`job ${twice.id} again; already running`)).length, 1, lines.join('\n'));
+  } finally { await c.close(); }
+});
+
+test('the poll timeout and the back-off defaults: 55000 and 5000', () => {
+  assert.equal(POLL_TIMEOUT_MS, 55000);
+  assert.equal(BACKOFF_MS[0], 5000);
+  assert.match(stamp(new Date(2026, 11, 15, 9, 5, 7)), /^2026-12-15 09:05:07$/);
+});
+
+test('makeWorker with no pollTimeoutMs sends its poll with the request timeout POLL_TIMEOUT_MS (55 s)', async (t) => {
+  let w;
+  const c = await coordinator({ next: () => { setTimeout(() => w.stop(), 0); return null; } });
+  try {
+    const spy = t.mock.method(http, 'request');
+    w = worker(c, { pollTimeoutMs: undefined }).w;
+    await w.loop();
+    const polls = spy.mock.calls.map((x) => x.arguments[0]).filter((o) => String(o?.path).startsWith('/worker/next'));
+    assert.ok(polls.length >= 1, 'the worker polled');
+    assert.deepEqual([...new Set(polls.map((o) => o.timeout))], [55000]);
+  } finally { await c.close(); }
+});
+
+test('a poll that the coordinator never answers ends after pollTimeoutMs, and the worker asks again', async () => {
+  let w;
+  const c = await coordinator({
+    next: (i) => {
+      if (i === 1) return 'hold';
+      setTimeout(() => w.stop(), 0);
+      return null;
+    },
+  });
+  try {
+    w = worker(c, { pollTimeoutMs: 300 }).w;
+    const t0 = Date.now();
+    await w.loop();
+    assert.ok(c.calls.next.length >= 2, 'the next poll arrived');
+    assert.ok(Date.now() - t0 < 5000);
+  } finally { await c.close(); }
 });
 
 test('normalizeOrigin(): SSH, trailing slash, a login → null', () => {

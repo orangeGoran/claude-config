@@ -174,18 +174,30 @@ test('a reserved part: the ticket leaves the line, the confirm, the "sent to wor
   }
 });
 
-test('a lost job: the lost line, the part runs locally after the held ticket ends', async () => {
+/** Runs one full suite whose part gets the lost job answer `answer`; gives the stderr of the run. */
+async function lostRun(answer) {
   const r = repo();
   const free = hold(r);
-  const c = await coordinator({ job: () => { free(); return [200, { state: 'lost', worker: 'mini' }]; }, offer: (b, n) => (n === 1 ? [200, { state: 'reserved', worker: 'mini' }] : 204) });
+  const c = await coordinator({ job: () => { free(); return [200, answer]; }, offer: (b, n) => (n === 1 ? [200, { state: 'reserved', worker: 'mini' }] : 204) });
   try {
     remoteFile(r, c);
     const w = launch(r, ['full']);
     assert.equal(await w.exit, 0);
-    assert.match(w.err, /part 1\/1: worker mini lost; in line again/);
     assert.deepEqual(r.starts(), ['start full']);
     assert.ok(c.calls.cancel.some((x) => x.id === c.calls.offer[0].id), 'the lost job is cancelled');
+    return w.err;
   } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+}
+
+test('a lost job: the lost line, the part runs locally after the held ticket ends', async () => {
+  assert.match(await lostRun({ state: 'lost', worker: 'mini' }), /part 1\/1: worker mini lost; in line again/);
+});
+
+test('a lost job with a reason names it; a reason outside [a-z ] gives the line with no reason', async () => {
+  assert.match(await lostRun({ state: 'lost', worker: 'mini', reason: 'no beat' }), /part 1\/1: worker mini lost \(no beat\); in line again/);
+  const bad = await lostRun({ state: 'lost', worker: 'mini', reason: 'no\nbeat sk-test-0000' });
+  assert.match(bad, /part 1\/1: worker mini lost; in line again/);
+  assert.doesNotMatch(bad, /sk-test-0000/);
 });
 
 test('a job answer 404 (the dashboard restarted) → the lost line, a cancel, and a local run', async () => {
@@ -196,7 +208,7 @@ test('a job answer 404 (the dashboard restarted) → the lost line, a cancel, an
     remoteFile(r, c);
     const w = launch(r, ['full']);
     assert.equal(await w.exit, 0);
-    assert.match(w.err, /part 1\/1: worker mini lost; in line again/);
+    assert.match(w.err, /part 1\/1: worker mini lost \(dashboard restarted\); in line again/);
     assert.deepEqual(r.starts(), ['start full']);
     assert.ok(c.calls.cancel.some((x) => x.id === c.calls.offer[0].id), 'the lost job is cancelled');
   } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
@@ -343,7 +355,7 @@ test('null job answers for longer than CHECK_SLOT_LOST_MS → the lost line and 
     remoteFile(r, c);
     const w = launch(r, ['full']);
     assert.equal(await w.exit, 0);
-    assert.match(w.err, /part 1\/1: worker mini lost; in line again/);
+    assert.match(w.err, /part 1\/1: worker mini lost \(no answer\); in line again/);
     assert.deepEqual(r.starts(), ['start full']);
   } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
 });
