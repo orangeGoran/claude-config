@@ -859,7 +859,7 @@ The conductor dock is a column at the right edge of the page. It shows while at 
 - **Chat**: under the card, the chat tabs (**Conductor** and the lead chats), the conductor bar and the conductor chat. The chat fills the rest of the dock.
 - **Width**: drag the divider at the left edge of the dock (or use Arrow Left and Arrow Right on it). A double-click puts back the default width. The browser keeps the width.
 
-Example: Ana works on plan `#441` of `gal-api` in the left pane. The dock shows the `galileon` tab with a green dot, "Nothing needs you now." and the conductor chat with "Next for you: merge PR #441". She clicks the sprint row `test-workers 0/4` in the sidebar: the sprint opens as the tab `galileon` in the left pane, beside the tab of `#441`. The `shop` tab gets a red dot; she clicks it, answers, and clicks `galileon` again. Plan `#441` stays open on the left all the time.
+Example: Ana works on plan `#441` of `acme-api` in the left pane. The dock shows the `acme` tab with a green dot, "Nothing needs you now." and the conductor chat with "Next for you: merge PR #441". She clicks the sprint row `test-workers 0/4` in the sidebar: the sprint opens as the tab `acme` in the left pane, beside the tab of `#441`. The `shop` tab gets a red dot; she clicks it, answers, and clicks `acme` again. Plan `#441` stays open on the left all the time.
 
 ## The conductor
 

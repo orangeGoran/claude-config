@@ -233,6 +233,13 @@ it('view: the merge-back run has a row while it runs (mergeBack, running); after
   const rows = t.s.view(t.ctx.allProjects());
   assert.deepEqual(rows.filter((r) => r.branch === OLD), []);
   assert.ok(rows.every((r) => r.mergeBack === false));
+  // a poll after the failed read takes the branches of that read: no branchesOf() (no longSprints read) per poll
+  const longSprints = t.ctx.longSprints;
+  let looks = 0;
+  t.ctx.longSprints = (...a) => { looks++; return longSprints(...a); };
+  t.s.view(t.ctx.allProjects());
+  t.s.view(t.ctx.allProjects());
+  assert.equal(looks, 0, 'a poll reads no long sprints');
 });
 
 it('view: a queued merge-back request has a row with queued and mergeBack', async () => {

@@ -627,7 +627,8 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
 
   /**
    * Gives the rows of GET /api/suite for the pipeline projects of `projects`: one per branch of the last good tip read
-   * (the branches that origin has), or per saved branch of branchesOf() before the first good read; then one row of the
+   * (the branches that origin has), or per saved run branch before the first good read (the branches of the last failed
+   * read, so a poll runs no branchesOf(); branchesOf() only before the first read); then one row of the
    * running and of the waiting branch when it is not listed (the branch of an ended sprint that a merge-back runs).
    * `mergeBack` is true on a row whose job or waiting request a merge-back marked.
    */
@@ -637,7 +638,7 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       const s = loadState(p.name), c0 = tipCache.get(p.name);
       // a failed read with no good read before it has no tips: show the saved run branches (a red one keeps its mark)
       const c = c0 && (c0.ok || Object.keys(c0.tips).length) ? c0 : null;
-      const names = c ? c.branches.filter((b) => c.tips[b]) : (() => { const runs = branchesOf(p); return Object.keys(s.branches).filter((b) => runs.includes(b)); })();
+      const names = c ? c.branches.filter((b) => c.tips[b]) : (() => { const runs = c0 ? c0.branches : branchesOf(p); return Object.keys(s.branches).filter((b) => runs.includes(b)); })();
       const mine = (x, b) => !!x && x.project === p.name && x.branch === b;
       for (const x of [job, queued]) if (x && x.project === p.name && !names.includes(x.branch)) names.push(x.branch);
       for (const b of names) {
