@@ -41,11 +41,15 @@ const resolveSubUrl = (url, origin) => {
 
 /**
  * Makes the handler of POST /api/sprint/merge-back from the server context `ctx` and `load` (loadSprints() of
- * features/sprints/routes.mjs). The handler takes the body `{ group, name }` and gives a promise of `{ code, body }`.
+ * features/sprints/routes.mjs). The handler takes the body `{ group, name, force? }` and gives a promise of
+ * `{ code, body }`. `force: true` opens the next PR past the full suite hold (only that hold); another value that is
+ * not `false` gives 400 `bad force`.
  * It works only for an ended long sprint, in a group with a pipeline repo, in the dashboard that owns the conductors,
  * one walk per group at a time. The walk reads the state of each repo again from origin and GitHub, in the order of
  * mergeBackOrder(), and acts on the first repo that is not done: it opens that repo's PR, or stops at an open, closed or
- * held one. The body is `{ ok, branch, done, repos: [{ project, base, result, number?, url?, cause?, plans? }] }`.
+ * held one. The body is `{ ok, branch, done, forced?, repos: [{ project, base, result, number?, url?, cause?, plans?,
+ * forced? }] }`: a repo that opened its PR past the suite hold has `forced` (the hold text), gets a
+ * `merge-back-forced` event, and the body gets `forced: true`.
  * Example: group acme, ended long sprint lang-demo, no PRs → `acme-api: opened #31`, `acme-web: waits for acme-api`;
  * after #31 merged → `acme-api: merged #31`, `acme-web: opened #58`.
  */
@@ -58,6 +62,8 @@ export function mergeBack(ctx, { load }) {
     if (!ctx.groupChatProj(group)) return no(400, 'bad group');
     const name = b.name;
     if (!safeSprintName(name)) return no(400, 'bad name');
+    if (b.force !== undefined && typeof b.force !== 'boolean') return no(400, 'bad force');
+    const force = b.force === true;
     const s = load(group).find((x) => x.name === name);
     if (!s) return no(404, 'sprint not found');
     const st = s.sprint.status;
@@ -75,8 +81,15 @@ export function mergeBack(ctx, { load }) {
     mergeBackBusy.add(group);
     try {
       const branch = sprintBranchName(name);
-      const repos = await walk(ctx, projects, name, branch);
-      return { code: 200, body: { ok: repos.every((r) => r.result !== 'failed'), branch, done: mergeBackDone(repos), repos } };
+      const repos = await walk(ctx, projects, name, branch, force);
+      for (const r of repos) {
+        if (!r.forced || r.result !== 'opened') continue;
+        try {
+          ctx.addEvents(projects.find((p) => p.name === r.project), [{ type: 'merge-back-forced', project: r.project, sprint: name, number: r.number, cause: r.forced }]);
+        } catch (e) { console.log('merge-back ' + r.project + ': the merge-back-forced event is not sent (' + ((e && e.message) || e) + ')'); }
+      }
+      const forced = repos.some((r) => r.forced);
+      return { code: 200, body: { ok: repos.every((r) => r.result !== 'failed'), branch, done: mergeBackDone(repos), repos, ...(forced ? { forced: true } : {}) } };
     } finally {
       mergeBackBusy.delete(group);
     }
@@ -99,7 +112,7 @@ const underLock = async (push, root, fn) => {
 /**
  * Builds the repo list of the walk (D2) and walks it (D3). Gives one result per project, in the merge-back order.
  */
-async function walk(ctx, projects, name, branch) {
+async function walk(ctx, projects, name, branch, force) {
   const push = ctx.dashPushNow();
   const items = [];
   // a .claude/bootstrap.json that cannot be read counts as no role (rank 1, plan D2)
@@ -134,7 +147,7 @@ async function walk(ctx, projects, name, branch) {
   for (let i = 0; i < order.length; i++) {
     const it = order[i];
     if (stop) { out.push({ project: it.project, base: it.base, result: 'waits for', cause: stop }); continue; }
-    const r = await oneRepo(ctx, push, it, { name, branch, order, index: i });
+    const r = await oneRepo(ctx, push, it, { name, branch, order, index: i, force });
     out.push(r);
     if (!mergeBackDone([r])) stop = it.project;
   }
@@ -177,7 +190,11 @@ async function subUrls(ctx, push, it) {
 
 /**
  * Gives the merge-back result of one repo (D3–D7, D9): `it` is an item of the walk, `w` is
- * `{ name, branch, order, index }`. The git checks run under the root lock of the repo.
+ * `{ name, branch, order, index, force }`. The git checks run under the root lock of the repo. After the lock, the
+ * full suite of the sprint tip must be green (`mergeBackRun()` of the branch suites, through `ctx.suiteNow()`): else
+ * the repo is held with the suite text, and the suite starts when it has no result of the tip. With `force`, the repo
+ * opens its PR past the suite hold (no suite start), with the line `Forced by the owner: <text>.` in the PR body, and an
+ * opened result gets `forced: <text>`.
  */
 async function oneRepo(ctx, push, it, w) {
   const { p, base } = it;
@@ -208,12 +225,22 @@ async function oneRepo(ctx, push, it, w) {
   const open = await ctx.listOpenPrs(p, branch);
   const r = await underLock(push, root, () => checks(ctx, it, w, rows, open, res, failed));
   if (r === BUSY) return res('failed', { cause: 'a git step of ' + it.project + ' runs: try again' });
-  return r.post ? openPr(ctx, it, w, readPrs, res, failed, r.post) : r;
+  if (!r.post) return r;
+  // the full suite of the tip is the last check, after the root lock (the suite job takes the same lock)
+  const suite = ctx.suiteNow();
+  const v = suite.mergeBackRun(it.project, branch, r.post.tip, { sprint: w.name, peek: w.force });
+  if (v.off || v.pass) return openPr(ctx, it, w, readPrs, res, failed, r.post);
+  const text = suite.holdText(branch, v);
+  if (!w.force) return res('held', { cause: text, plans: r.post.plans });
+  const lines = r.post.body.split('\n');
+  const body = [...lines.slice(0, -1), 'Forced by the owner: ' + text + '.', '', lines[lines.length - 1]].join('\n');
+  const opened = await openPr(ctx, it, w, readPrs, res, failed, { ...r.post, body });
+  return opened.result === 'opened' ? { ...opened, forced: text } : opened;
 }
 
 /**
  * Opens the merge-back PR of one repo after its checks passed (oneRepo()), with no root lock: `post` is
- * `{ body, after, plans }` from checks(). A lost POST answer is found by a second filtered read of the PRs.
+ * `{ body, after, plans, tip }` from checks(). A lost POST answer is found by a second filtered read of the PRs.
  */
 async function openPr(ctx, it, w, readPrs, res, failed, post) {
   const { p, base } = it;
@@ -237,7 +264,8 @@ async function openPr(ctx, it, w, readPrs, res, failed, post) {
 
 /**
  * The git checks of one repo, under its root lock (oneRepo()); `open` is the answer of listOpenPrs(). Gives the result
- * of the repo, or `{ post: { body, after, plans } }` when its PR can open (openPr() opens it after the lock).
+ * of the repo, or `{ post: { body, after, plans, tip } }` when its PR can open (`tip`: the sprint tip sha that the
+ * suite check of oneRepo() reads; openPr() opens the PR after the lock).
  */
 async function checks(ctx, it, w, rows, open, res, failed) {
   const { p, base } = it;
@@ -331,7 +359,7 @@ async function checks(ctx, it, w, rows, open, res, failed) {
     '',
     'The owner merges this PR. The dashboard never merges it and never deletes ' + branch + '.',
   ].join('\n');
-  return { post: { body, after: pr.after, plans } };
+  return { post: { body, after: pr.after, plans, tip: tip.out } };
 }
 
 /**

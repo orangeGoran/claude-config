@@ -743,7 +743,8 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
  * Gives the HTML of the folded "Sprint history" box for the ended items of `list` (GET /api/ledger `sprints`) at
  * `now` (ms), or '' with no ended sprint. Each sprint is one closed fold (ckFolds key `hist:<name>`). Its summary has
  * the name, the result chip ("done on time", "deadline missed" or "ended with <n> open"), the start and end time with
- * the span between them (only the end when the start is not known), ✎ Edit, and one line of numbers from its `report`
+ * the span between them (only the end when the start is not known), ✎ Edit, Force merge-back… for a long sprint
+ * (data-sprint-force: the next merge-back PR opens past the full suite hold), and one line of numbers from its `report`
  * (sprintReport() of the server): tickets done, plans, PRs merged, run time, tokens and cost (a number that is not
  * known is left out). The fold shows the result of each checkpoint, the 3 tickets with the most tokens, and the sprint
  * table (sprintDetailHtml(), with no Next card; its plan links open the peek). It has no `also in` chips: an ended
@@ -777,7 +778,10 @@ function sprintHistoryHtml(list, now = Date.now(), q = '') {
       return fold('ck-hrow ck-sprint', 'hist:' + name) + '<summary>' +
         '<span class="ck-hhead"><b class="ck-sp-name">' + ctx.esc(name) + '</b> <span class="chip ' + cls + '">' + ctx.esc(result) + '</span>' +
         (when ? ' <span class="dim">' + ctx.esc(when) + '</span>' : '') +
-        '<button class="mini" data-sprint-act="open" data-sprint="' + ctx.escA(name) + '">' + icon('edit') + 'Edit</button></span>' +
+        '<button class="mini" data-sprint-act="open" data-sprint="' + ctx.escA(name) + '">' + icon('edit') + 'Edit</button>' +
+        // a long sprint merges back through PRs: the owner can force the next PR past the full suite hold
+        (s.kind === 'long' ? '<button class="mini" data-sprint-force="' + ctx.escA(name) + '" title="Open the next merge-back PR even when the full suite of sprint/' +
+          ctx.escA(name) + ' is red or has not run.">' + icon('warn') + 'Force merge-back…</button>' : '') + '</span>' +
         '<span class="ck-hnums">' + ctx.esc(nums.join(' · ')) + '</span></summary>' +
         (cps.length ? '<div class="ck-hline"><b>Checkpoints:</b> ' + ctx.esc(cps.join(' · ')) + '</div>' : '') +
         (top.length ? '<div class="ck-hline"><b>Most tokens:</b> ' + ctx.esc(top.join(' · ')) + '</div>' : '') +
