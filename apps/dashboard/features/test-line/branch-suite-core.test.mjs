@@ -3,9 +3,42 @@
 //   node --test apps/dashboard/features/test-line/branch-suite-core.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine } from './branch-suite-core.mjs';
+import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText } from './branch-suite-core.mjs';
 
 const MIN = 60000;
+
+test('mergeBackVerdict: green, flaky and skipped of the tip pass; red of the tip is red; all else runs', () => {
+  const C = 'c'.repeat(40), A = 'a'.repeat(40);
+  for (const result of ['green', 'flaky', 'skipped']) assert.deepEqual(mergeBackVerdict({ tip: C, result }, C), { pass: true }, result);
+  const failed = [{ file: 'test/a.test.mjs', line: 3 }];
+  assert.deepEqual(mergeBackVerdict({ tip: C, result: 'red', failed, reason: 'r1' }, C), { red: true, failed, reason: 'r1' });
+  assert.deepEqual(mergeBackVerdict({ tip: C, result: 'red' }, C), { red: true, failed: [], reason: null });
+  assert.deepEqual(mergeBackVerdict({ tip: A, result: 'red', failed }, C), { run: true }, 'red of another tip');
+  assert.deepEqual(mergeBackVerdict({ tip: A, result: 'green' }, C), { run: true }, 'green of another tip');
+  assert.deepEqual(mergeBackVerdict({ tip: C, result: 'stopped' }, C), { run: true }, 'stopped of the tip');
+  assert.deepEqual(mergeBackVerdict({ tip: C, result: 'odd' }, C), { run: true }, 'an unknown result');
+  assert.deepEqual(mergeBackVerdict(undefined, C), { run: true }, 'no entry');
+  assert.deepEqual(mergeBackVerdict('red', C), { run: true }, 'not an object');
+  assert.deepEqual(mergeBackVerdict({ tip: null, result: 'green' }, null), { run: true }, 'no tip');
+});
+
+test('suiteHoldText: the seven hold texts; 5 files named, then and <k> more; the reason with no file', () => {
+  const b = 'sprint/lang-demo', not = 'the full suite has not run on the tip of sprint/lang-demo';
+  assert.equal(suiteHoldText(b, { red: true, failed: [{ file: 'test/a.test.mjs', line: 3 }, { file: 'test/b.test.mjs', line: null }] }),
+    'the full suite is red on sprint/lang-demo (2 failed files: test/a.test.mjs, test/b.test.mjs)');
+  const seven = Array.from({ length: 7 }, (_, i) => ({ file: 'test/f' + (i + 1) + '.test.mjs' }));
+  assert.equal(suiteHoldText(b, { red: true, failed: seven }),
+    'the full suite is red on sprint/lang-demo (7 failed files: test/f1.test.mjs, test/f2.test.mjs, test/f3.test.mjs, test/f4.test.mjs, test/f5.test.mjs and 2 more)');
+  assert.equal(suiteHoldText(b, { red: true, failed: [], reason: 'no failed test file found in the output' }),
+    'the full suite is red on sprint/lang-demo (no failed test file found in the output)');
+  assert.equal(suiteHoldText(b, { wait: 'runs' }), not + ': it runs now');
+  assert.equal(suiteHoldText(b, { wait: 'queued' }), not + ': it starts after the running suite');
+  assert.equal(suiteHoldText(b, { wait: 'busy' }), not + ': the test line is busy, try again');
+  assert.equal(suiteHoldText(b, { wait: 'lock' }), not + ': another dashboard runs the branch suites, try again');
+  assert.equal(suiteHoldText(b, { wait: 'leftover' }), not + ': a suite of an earlier dashboard still runs, try again');
+  assert.equal(suiteHoldText(b, { wait: 'none' }), not);
+  assert.doesNotMatch(suiteHoldText(b, { wait: 'none' }), /it runs now/);
+});
 
 test('suiteTreeName: the branch with - for /, and 8 hex of its sha1; two similar names give two folders', () => {
   assert.match(suiteTreeName('main'), /^suite-main-[0-9a-f]{8}$/);

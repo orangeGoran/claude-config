@@ -39,10 +39,11 @@ export function tabsPrune(tabs, known, projects) {
 }
 /** Gives the keys that known() accepts, in order: the tabs that show and get a number. */
 export function tabsShown(tabs, known) { return tabs.filter((k) => known(k)); }
-/** Gives the list with the keys that pinned() accepts first (in their order), then the other keys. A pinned tab (the
- *  checklist of a group) stays at the start of the strip. Gives the same list when the order does not change. */
+/** Gives the list with the keys that pinned() accepts first, sorted by key, then the other keys in their order. A pinned
+ *  tab (the checklist of a group) stays at the start of the strip, in the same order in every pane. Gives the same list
+ *  when the order does not change. */
 export function tabsPinFirst(tabs, pinned) {
-  const out = [...tabs.filter((k) => pinned(k)), ...tabs.filter((k) => !pinned(k))];
+  const out = [...tabs.filter((k) => pinned(k)).sort(), ...tabs.filter((k) => !pinned(k))];
   return out.every((k, i) => k === tabs[i]) ? tabs : out;
 }
 /** Gives a clean tab list from the saved JSON text: strings only, no duplicates. Bad text gives []. */
@@ -206,6 +207,11 @@ function drawStrip({ S, tabs, sel, preview, focus }) {
   // a newly opened tab comes into view (a redraw for a ctx.state tick keeps the strip where you scrolled it),
   // and the strip keeps the keyboard focus the redraw took away
   const cur = S.querySelector('.stab.on .stabgo');
+  // the pinned tabs stick side by side at the left edge (each one right of the one before it), and a tab scrolled into
+  // view stops right of them, not under them
+  let pinW = 0;
+  for (const el of S.querySelectorAll('.stab.pin')) { el.style.left = pinW + 'px'; pinW += el.offsetWidth; }
+  S.style.scrollPaddingLeft = pinW ? pinW + 'px' : '';
   if (focus) {
     if (cur && sel !== stabsShownSel) cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     stabsShownSel = cur ? sel : null;

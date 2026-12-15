@@ -1,5 +1,6 @@
 import { test } from 'node:test';
-import { assert, git, tmp, makeRepo, prRow, setPrs, register, unregister, seen, writeSprint, dashRun, ghCalls, ghData, port, path, writeFileSync, mkdirSync, rmSync, existsSync } from '../watcher/watcher-helpers.mjs';
+import { assert, git, tmp, makeRepo, prRow, setPrs, register, unregister, seen, writeSprint, dashRun, ghCalls, ghData, port, path, writeFileSync, mkdirSync, rmSync, existsSync,
+  readFileSync, home, until, events, ofType, restartMain } from '../watcher/watcher-helpers.mjs';
 
 // ---------- long sprints: POST /api/sprint/merge-back and dash merge-back (plan 3d-4, D1–D9) ----------
 
@@ -367,4 +368,96 @@ test('merge-back: the frontend waits until its contracts pin is on the contracts
     assert.deepEqual(sum((await backPost('mbg4')).body), ['appmg4: held — ' + notYet]);
     assert.equal(posts('appmg4').length, 0);
   } finally { unregister(['appmg', 'ctrmg', 'appmg2', 'appmg3', 'appmg4']); }
+});
+
+// ---------- the full suite hold of a merge-back (.plans/20261213-224917-merge-back-suite-hold.md) ----------
+// These tests restart the main server with DASH_BRANCH_SUITE empty: the hold is on, and DASH_TEST_TICK=1 keeps the
+// automatic suite runs off. Each test ends with restartMain() (DASH_BRANCH_SUITE=0 again).
+
+/** The suite state file of the project `name` in the main HOME. */
+const suiteFile = (name) => path.join(home, '.claude', 'pipeline-dashboard', 'suite', name + '.json');
+/** Writes the suite state of `name` with one entry for sprint/demo. */
+const writeSuite = (name, entry) => {
+  mkdirSync(path.dirname(suiteFile(name)), { recursive: true });
+  writeFileSync(suiteFile(name), JSON.stringify({ v: 1, running: null, branches: { 'sprint/demo': entry } }, null, 2) + '\n');
+};
+/** A red result of the tip `tip` with one failed file. */
+const redAt = (tip) => ({ tip, result: 'red', failed: [{ file: 'test/a.test.mjs', line: 3 }], reason: null, startedAt: 1765600000000, endedAt: 1765600060000 });
+const RED_TEXT = 'the full suite is red on sprint/demo (1 failed files: test/a.test.mjs)';
+/** POST /api/sprint/merge-back with the body fields `extra`: gives { status, body }. */
+const backPostWith = async (group, extra) => {
+  const r = await fetch(`http://127.0.0.1:${port}/api/sprint/merge-back`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ group, name: 'demo', ...extra }) });
+  return { status: r.status, body: await r.json() };
+};
+
+test('merge-back suite hold: a red tip holds with no PR; a tip with no result starts the suite, and the PR opens after its end', async () => {
+  const red = mbRepo('svcms1', { role: 'backend' });
+  const fresh = mbRepo('svcms2');
+  writeSprint('mbs1', 'demo', ENDED);
+  writeSprint('mbs2', 'demo', ENDED);
+  try {
+    await restartMain({ DASH_BRANCH_SUITE: '' });
+    await enroll('mbs1', [red]);
+    await enroll('mbs2', [fresh]);
+    writeSuite('svcms1', redAt(red.tip()));
+    assert.deepEqual(sum((await backPost('mbs1')).body), ['svcms1: held — ' + RED_TEXT]);
+    assert.equal(posts('svcms1').length, 0, 'no PR POST');
+    // a green result of an old sha: the tip has no result; the suite starts at once and ends skipped (no stack)
+    writeSuite('svcms2', { tip: 'a'.repeat(40), result: 'green', failed: [], startedAt: 1765600000000, endedAt: 1765600060000 });
+    assert.deepEqual(sum((await backPost('mbs2')).body), ['svcms2: held — the full suite has not run on the tip of sprint/demo: it runs now']);
+    assert.equal(posts('svcms2').length, 0);
+    await until(async () => ofType(await events('svcms2'), 'sprint-suite').length === 1, 'the sprint-suite event of svcms2');
+    const ev = ofType(await events('svcms2'), 'sprint-suite')[0];
+    assert.equal(ev.result, 'skipped');
+    assert.equal(ev.sprint, 'demo');
+    assert.deepEqual(sum((await backPost('mbs2')).body), ['svcms2: opened #90']);
+    assert.equal(posts('svcms2').length, 1);
+  } finally {
+    unregister(['svcms1', 'svcms2']);
+    await restartMain();
+  }
+});
+
+test('merge-back suite hold: force opens past a red tip with the PR body line and one event; a bad force is 400; a conflict still holds', async () => {
+  const forced = mbRepo('svcms3', { role: 'backend' });
+  const con = mbRepo('svcms4');
+  writeSprint('mbs3', 'demo', ENDED);
+  writeSprint('mbs4', 'demo', ENDED);
+  try {
+    await restartMain({ DASH_BRANCH_SUITE: '' });
+    await enroll('mbs3', [forced]);
+    await enroll('mbs4', [con]);
+    writeSuite('svcms3', redAt(forced.tip()));
+    const before = readFileSync(suiteFile('svcms3'), 'utf8');
+    // a bad force: 400, with no git or gh call
+    const calls = ghCalls('svcms3');
+    for (const force of ['yes', 1, null, 'true']) assert.deepEqual(await backPostWith('mbs3', { force }), { status: 400, body: { error: 'bad force' } }, String(force));
+    assert.equal(ghCalls('svcms3'), calls, 'no gh call');
+    const r = await backPostWith('mbs3', { force: true });
+    assert.equal(r.status, 200);
+    assert.deepEqual(sum(r.body), ['svcms3: opened #90']);
+    assert.equal(r.body.repos[0].forced, RED_TEXT);
+    assert.equal(r.body.forced, true);
+    assert.equal(posts('svcms3').length, 1);
+    assert.ok(ghCalls('svcms3').includes('Forced by the owner: ' + RED_TEXT + '.'), ghCalls('svcms3'));
+    const evs = await events('svcms3');
+    assert.deepEqual(ofType(evs, 'merge-back-forced').map((e) => [e.sprint, e.number, e.cause]), [['demo', 90, RED_TEXT]]);
+    // a forced walk starts no suite run
+    assert.equal(ofType(evs, 'sprint-suite').length, 0);
+    assert.equal(readFileSync(suiteFile('svcms3'), 'utf8'), before, 'the suite state is unchanged');
+    // dash merge-back --force prints the forced text (the fake list has no open row yet, so the walk posts again)
+    const d = dashRun('merge-back', '--force', 'mbs3', 'demo');
+    assert.equal(d.code, 0, d.stderr);
+    assert.deepEqual(d.stdout.trim().split('\n'), ['svcms3: opened #90 (sprint/demo → main) https://example.test/pr/90 (forced: ' + RED_TEXT + ')',
+      'svcms3 plans: moved .plans/done/p1.md']);
+    // a conflict holds before the suite check, also with force
+    con.commit('sprint/demo', { 'src/a.txt': 'ONE\ntwo\nthree\n' });
+    con.commit('main', { 'src/a.txt': 'uno\ntwo\nthree\n' });
+    writeSuite('svcms4', redAt(con.tip()));
+    assert.deepEqual(sum((await backPostWith('mbs4', { force: true })).body), ['svcms4: held — the merge has conflicts in src/a.txt' + BY_HAND]);
+    assert.equal(posts('svcms4').length, 0);
+  } finally {
+    unregister(['svcms3', 'svcms4']);
+    await restartMain();
+  }
 });

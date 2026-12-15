@@ -3,6 +3,19 @@ let ctx;
 export function initSprintShare(operations) { ctx = operations; }
 
 /**
+ * Gives the plain text of a merge-back answer (POST /api/sprint/merge-back) for an alert: one line per repo
+ * (`<project>: <result>[ #n][: cause][ (forced)]`), then `done: every repo is merged` when `d.done`. An answer with no
+ * `repos` gives its `output` (or its `error`).
+ */
+export function mergeBackText(d) {
+  if (!d || !Array.isArray(d.repos)) return String((d && (d.output || d.error)) || 'No answer from the merge-back.');
+  const lines = d.repos.map((r) => String(r.project) + ': ' + String(r.result) + (r.number != null ? ' #' + r.number : '') +
+    (r.cause ? ': ' + r.cause : '') + (r.forced ? ' (forced)' : ''));
+  if (d.done) lines.push('done: every repo is merged');
+  return lines.join('\n');
+}
+
+/**
  * Gives the plain text of the sprint table cell `td`: each project pill as `@<project>`, the plans of the Plan cell
  * separated by commas, and the white space made single.
  */
@@ -116,9 +129,11 @@ async function copySprint(card, kind) {
   const r = await ctx.post('/api/clipboard-image', { png: url.slice(url.indexOf(',') + 1) });
   return !!(r && r.ok);
 }
+/** The `<group>\n<name>` keys of the Force merge-back walks that run now (their POST has not answered yet). */
+const forceBusy = new Set();
 /**
  * Binds the buttons of the sprint cards in `body` for the group `group`: the name copy, Copy image and Copy text,
- * the sprint actions, Mark done, the engine selects, the filter pills and the conductor buttons of the Next card.
+ * the sprint actions, Force merge-back… of an ended long sprint, Mark done, the engine selects, the filter pills and the conductor buttons of the Next card.
  */
 function bindSprintBox(body, group) {
   // a click (or Enter or Space) on a sprint name copies the name; the name says the result for 1.2 s
@@ -170,6 +185,28 @@ function bindSprintBox(body, group) {
     body._ck = null;
     ctx.renderChecklist(true);
   }));
+  // Force merge-back… of an ended long sprint: the next PR opens past the full suite hold (POST /api/sprint/merge-back, force)
+  body.querySelectorAll('[data-sprint-force]').forEach((b) => {
+    const name = b.dataset.sprintForce, key = group + '\n' + name;
+    // a state tick draws the button again while its walk runs: the new button stays disabled too
+    if (forceBusy.has(key)) b.disabled = true;
+    b.addEventListener('click', async (e) => {
+      // the button is in a fold's summary: it does not open or close the fold
+      if (e) e.preventDefault();
+      if (forceBusy.has(key)) return;
+      if (!confirm('Force the merge-back of sprint ' + name + '? The next PR opens even when the full suite of sprint/' + name + ' is red or has not run.')) return;
+      // the walk can take a while (git, gh): a second click does not start a second merge-back
+      b.disabled = true;
+      forceBusy.add(key);
+      try {
+        const r = await ctx.post('/api/sprint/merge-back', { group, name, force: true });
+        alert(mergeBackText(r));
+      } catch (e) { alert('⚠️ Cannot run the merge-back: ' + String((e && e.message) || e)); }
+      finally { forceBusy.delete(key); }
+      body._ck = null;
+      ctx.renderChecklist(true);
+    });
+  });
   // ✓ Mark done / Undo of a sprint row: a ticket whose work was done with no plan (POST /api/sprint/done)
   body.querySelectorAll('[data-sprint-done]').forEach((b) => b.addEventListener('click', async () => {
     const done = b.dataset.sprintDone === '1', name = b.dataset.sprint, ref = b.dataset.ref;

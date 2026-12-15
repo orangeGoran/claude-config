@@ -422,9 +422,16 @@ const SHA = (c) => c.repeat(40);
 /**
  * A fake context for POST /api/sprint/merge-back: branchCtx() plus GitHub fakes. `gh(project, args)` answers each gh
  * call (default: no PRs and a POST that gives #31); `open` is the answer of listOpenPrs(). Both record their calls.
+ * `suite` is the answer of the fake `mergeBackRun()` of `ctx.suiteNow()` (default `{ off: true }`); its calls are in
+ * `suiteCalls`, and its `holdText()` gives a fake text.
  */
-const backCtx = ({ gh = null, open = { ok: true, prs: [] }, ...rest } = {}) => {
+const backCtx = ({ gh = null, open = { ok: true, prs: [] }, suite = { off: true }, ...rest } = {}) => {
   const t = branchCtx(rest);
+  const suiteCalls = [];
+  t.ctx.suiteNow = () => ({
+    mergeBackRun: (...a) => { suiteCalls.push(a); return suite; },
+    holdText: (b, v) => 'suite hold on ' + b + ': ' + (v.wait || 'red'),
+  });
   const ghCalls = [];
   const all = t.ctx.allProjects;
   t.ctx.allProjects = () => all().map((p) => ({ ...p, issuesUrl: 'https://github.com/example/' + p.name + '/issues' }));
@@ -437,7 +444,7 @@ const backCtx = ({ gh = null, open = { ok: true, prs: [] }, ...rest } = {}) => {
   };
   t.ctx.listOpenPrs = async () => open;
   t.ctx.refreshPrList = () => {};
-  return { ...t, ghCalls };
+  return { ...t, ghCalls, suiteCalls };
 };
 /** git fakes of a repo whose sprint branch has one new commit that merges cleanly and moves no plan. */
 const backGit = (over = {}) => (kind, project, args) => {
@@ -739,6 +746,106 @@ test('POST /api/sprint/merge-back: the row sends the { code, body } of mergeBack
   await row.handler({ res: 'R', b: { group: 'nope', name: 'demo' } });
   assert.deepEqual(ctx.calls.json.map((c) => [c.code, c.obj]), [[400, { error: 'bad group' }]]);
   done(ctx);
+});
+
+test('merge-back suite hold: red or a started run holds the repo with no PR POST; off and pass open it', async () => {
+  const first = async (suite) => {
+    const t = backCtx({ git: backGit(), suite });
+    writeLong(t.ctx, 'demo', 'ended');
+    const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo' });
+    done(t.ctx);
+    return { r, t };
+  };
+  const red = await first({ red: true, failed: [{ file: 'test/a.test.mjs', line: 3 }], reason: null });
+  assert.deepEqual(red.r.body.repos[0], { project: 'acme-api', base: 'develop', result: 'held', cause: 'suite hold on sprint/demo: red', plans: { moves: [], notDone: [] } });
+  assert.equal(red.r.body.repos[1].result, 'waits for');
+  assert.ok(!red.t.ghCalls.some((c) => c.args.includes('POST')));
+  // the suite check gets the project, the branch, the tip that checks() read, the sprint and no peek
+  assert.deepEqual(red.t.suiteCalls, [['acme-api', 'sprint/demo', SHA('a'), { sprint: 'demo', peek: false }]]);
+  assert.equal(red.r.body.forced, undefined);
+  assert.deepEqual(red.t.ctx.calls.events, []);
+  const runs = await first({ wait: 'runs' });
+  assert.equal(runs.r.body.repos[0].result + ': ' + runs.r.body.repos[0].cause, 'held: suite hold on sprint/demo: runs');
+  assert.ok(!runs.t.ghCalls.some((c) => c.args.includes('POST')));
+  for (const suite of [{ off: true }, { pass: true }]) {
+    const x = await first(suite);
+    assert.equal(x.r.body.repos[0].result, 'opened', JSON.stringify(suite));
+    assert.equal(x.r.body.repos[0].forced, undefined);
+    assert.ok(x.t.ghCalls.some((c) => c.args.includes('POST')));
+  }
+});
+
+test('merge-back suite hold: a hold before the suite check (an open PR to the sprint branch) does not ask the suite, also with force', async () => {
+  for (const force of [false, true]) {
+    const t = backCtx({ git: backGit(), suite: { red: true, failed: [], reason: 'x' }, open: { ok: true, prs: [{ number: 9, baseRefName: 'sprint/demo', state: 'OPEN' }] } });
+    writeLong(t.ctx, 'demo', 'ended');
+    const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo', force });
+    assert.equal(r.body.repos[0].result + ': ' + r.body.repos[0].cause, 'held: open PRs to sprint/demo: #9');
+    assert.deepEqual(t.suiteCalls, []);
+    assert.ok(!t.ghCalls.some((c) => c.args.includes('POST')));
+    done(t.ctx);
+  }
+});
+
+test('merge-back force: a red suite opens the PR with the forced line, the forced fields and one merge-back-forced event', async () => {
+  const t = backCtx({ git: backGit(), suite: { red: true, failed: [{ file: 'test/a.test.mjs', line: 3 }], reason: null } });
+  writeLong(t.ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo', force: true });
+  assert.equal(r.body.forced, true);
+  assert.deepEqual(r.body.repos[0], { project: 'acme-api', base: 'develop', result: 'opened', number: 31, url: 'https://example.test/pr/31',
+    plans: { moves: [], notDone: [] }, forced: 'suite hold on sprint/demo: red' });
+  assert.deepEqual(t.suiteCalls, [['acme-api', 'sprint/demo', SHA('a'), { sprint: 'demo', peek: true }]]);
+  const body = t.ghCalls.find((c) => c.args.includes('POST')).args.find((a) => String(a).startsWith('body='));
+  const lines = body.split('\n');
+  assert.equal(lines[lines.length - 3], 'Forced by the owner: suite hold on sprint/demo: red.');
+  assert.equal(lines[lines.length - 1], 'The owner merges this PR. The dashboard never merges it and never deletes sprint/demo.');
+  assert.deepEqual(t.ctx.calls.events.map((e) => [e.proj.name, e.list]), [['acme-api', [{ type: 'merge-back-forced', project: 'acme-api', sprint: 'demo', number: 31, cause: 'suite hold on sprint/demo: red' }]]]);
+  done(t.ctx);
+  // force with a passing suite: no forced field, no event, the PR body has no forced line
+  const u = backCtx({ git: backGit(), suite: { pass: true } });
+  writeLong(u.ctx, 'demo', 'ended');
+  const p = await sprintsRoutes(u.ctx).mergeBack({ group: 'acme', name: 'demo', force: true });
+  assert.equal(p.body.forced, undefined);
+  assert.equal(p.body.repos[0].forced, undefined);
+  assert.ok(!u.ghCalls.find((c) => c.args.includes('POST')).args.some((a) => String(a).includes('Forced by the owner')));
+  assert.deepEqual(u.ctx.calls.events, []);
+  done(u.ctx);
+});
+
+test('merge-back force: a failed PR open gets no forced field and no event; a throwing addEvents keeps the answer', async (tc) => {
+  const logs = tc.mock.method(console, 'log', () => {});
+  const t = backCtx({ git: backGit(), suite: { wait: 'none' }, gh: async (project, args) => (args.includes('POST') ? { ok: false, out: '' } : { ok: true, out: '[]' }) });
+  writeLong(t.ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo', force: true });
+  assert.equal(r.body.repos[0].result, 'failed');
+  assert.equal(r.body.repos[0].forced, undefined);
+  assert.equal(r.body.forced, undefined);
+  assert.deepEqual(t.ctx.calls.events, []);
+  done(t.ctx);
+  const u = backCtx({ git: backGit(), suite: { wait: 'none' } });
+  u.ctx.addEvents = () => { throw new Error('disk full'); };
+  writeLong(u.ctx, 'demo', 'ended');
+  const f = await sprintsRoutes(u.ctx).mergeBack({ group: 'acme', name: 'demo', force: true });
+  assert.equal(f.body.repos[0].forced, 'suite hold on sprint/demo: none');
+  assert.equal(f.body.forced, true);
+  assert.ok(logs.mock.calls.some((c) => /merge-back-forced event is not sent \(disk full\)/.test(String(c.arguments[0]))));
+  done(u.ctx);
+});
+
+test('merge-back force: a value that is not true or false gives 400 bad force with no git or gh call; false is no force', async () => {
+  for (const force of ['yes', 1, null, 'true']) {
+    const t = backCtx({ git: backGit() });
+    writeLong(t.ctx, 'demo', 'ended');
+    assert.deepEqual(await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo', force }), { code: 400, body: { error: 'bad force' } }, String(force));
+    assert.deepEqual([...t.calls, ...t.ghCalls, ...t.suiteCalls], []);
+    done(t.ctx);
+  }
+  const t = backCtx({ git: backGit(), suite: { wait: 'queued' } });
+  writeLong(t.ctx, 'demo', 'ended');
+  const r = await sprintsRoutes(t.ctx).mergeBack({ group: 'acme', name: 'demo', force: false });
+  assert.equal(r.body.repos[0].result, 'held');
+  assert.equal(t.suiteCalls[0][3].peek, false);
+  done(t.ctx);
 });
 
 test('setStatus with no watcher lock sends no event; discard refuses an active sprint', () => {

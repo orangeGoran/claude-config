@@ -118,6 +118,7 @@ test('Ctrl+Tab switcher and tab menu: order of last use, start row, saved views,
   // the checklist tab (ck:<group>) is pinned: it goes first and no bulk close takes it
   const pin = (k) => k.startsWith('ck:');
   assert.deepEqual(t.tabsPinFirst(['demo/a', 'ck:shop', 'demo/b'], pin), ['ck:shop', 'demo/a', 'demo/b']);
+  assert.deepEqual(t.tabsPinFirst(['ck:shop', 'demo/a', 'ck:blog'], pin), ['ck:blog', 'ck:shop', 'demo/a'], 'pins by name: every pane the same order');
   const first = ['ck:shop', 'demo/a'];
   assert.equal(t.tabsPinFirst(first, pin), first, 'already first: the same list');
   const withCk = ['ck:shop', 'demo/a', 'demo/b'];
