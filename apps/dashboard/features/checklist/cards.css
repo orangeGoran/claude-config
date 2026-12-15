@@ -74,6 +74,13 @@
   @media (max-width: 600px) { .ck-sprint-ask { grid-template-columns:minmax(0, 1fr); } .ck-sprint-ask .ck-ybtns { flex-wrap:wrap; } }
   @media (max-width: 600px) { .ck-yrow.ck-sprint-ask { grid-template-columns:minmax(0, 1fr); } .ck-sprint-ask .ck-ybtns { justify-content:flex-start; } }
   .ck-pr { text-decoration:none; white-space:nowrap; }
+  /* a Merge row: project, PR, tickets, then the title; the rows sit under one line per sprint */
+  .ck-yrow.ck-mrow { grid-template-columns:auto auto auto minmax(0, 1fr); }
+  .ck-mrow .ck-yt { color:var(--dim); }
+  .ck-mtks { white-space:nowrap; color:var(--dim); }
+  .ck-mtk { text-decoration:none; }
+  .ck-msp { margin:6px 0 2px; font-size:calc(12px * var(--fs)); }
+  .ck-msp:first-child { margin-top:0; }
   .ck-review { color:var(--ok); border-color:var(--ok); }
   .ck-triage .ck-yt { white-space:normal; }
   /* the conductor card: state and switch on top, lead chats and started plans in sections, settings and counts in the footer */

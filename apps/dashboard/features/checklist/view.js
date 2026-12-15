@@ -182,9 +182,32 @@ function checklistHtml(d, ckChat, part = 'all') {
         }).join(''));
       }
       if (merge.length && shows('merge')) {
-        h += sec('merge', 'Merge', merge.length, byConductor ? 'in the conductor\'s order' : 'sprint items first',
-          merge.map((r) => yRow(r, r.pr.url ? '<a class="ck-pr" href="' + ctx.escA(r.pr.url) + '" target="_blank">PR #' + ctx.esc(String(r.pr.number)) + icon('external', 'after') + '</a>'
-            : '<span class="ck-pr">PR #' + ctx.esc(String(r.pr.number)) + '</span>')).join(''));
+        // the tickets of each plan (chain ticket keys `<repo>#<n>`), shown as #<n> after the PR, as the conductor writes them
+        const tks = new Map();
+        for (const t of C.tickets || []) for (const p of t.plans || []) {
+          const k = p.project + '/' + p.slug;
+          if (!tks.has(k)) tks.set(k, []);
+          if (!tks.get(k).some((x) => x.key === t.key)) tks.get(k).push(t);
+        }
+        const tkHtml = (r) => (tks.get(r.project + '/' + r.slug) || []).map((t) => {
+          const n = '#' + String(t.key).split('#').pop();
+          return t.url ? '<a class="ck-mtk" href="' + ctx.escA(t.url) + '" target="_blank">' + ctx.esc(n) + '</a>' : '<span class="ck-mtk">' + ctx.esc(n) + '</span>';
+        }).join(' ');
+        const prHtml = (r) => r.pr.url ? '<a class="ck-pr" href="' + ctx.escA(r.pr.url) + '" target="_blank">PR #' + ctx.esc(String(r.pr.number)) + icon('external', 'after') + '</a>'
+          : '<span class="ck-pr">PR #' + ctx.esc(String(r.pr.number)) + '</span>';
+        // one row: the project, the PR, its tickets, then the title (it gets the rest of the line)
+        const mRow = (r) => '<div class="ck-yrow ck-mrow">' + ctx.projPill(r.project) + prHtml(r) + '<span class="ck-mtks">' + tkHtml(r) + '</span>' +
+          '<a class="ck-yt" href="#" data-sopen="' + ctx.escA(r.project + '/' + r.slug) + '" title="' + ctx.escA(r.title || r.slug) + '">' + ctx.inline(r.title || r.slug) + '</a></div>';
+        // a sprint line over each run of rows of one sprint; the rows keep their order (the conductor's order stays exact)
+        const runs = [];
+        for (const r of merge) {
+          const nm = (where(r) || {}).name || r.sprint || '';
+          if (!runs.length || runs[runs.length - 1].nm !== nm) runs.push({ nm, rows: [] });
+          runs[runs.length - 1].rows.push(r);
+        }
+        h += sec('merge', 'Merge', merge.length, (byConductor ? 'in the conductor\'s order' : 'sprint items first') + ' · their runs are done',
+          runs.map((g) => '<div class="ck-msp">' + (g.nm ? 'Sprint <b>' + ctx.esc(g.nm) + '</b>' : 'Not in a sprint') +
+            ' <span class="dim">· ' + g.rows.length + '</span></div>' + g.rows.map(mRow).join('')).join(''));
       }
       if (review.length && shows('review')) {
         h += sec('review', 'Review a plan', review.length, 'open the plan to unblock it',
