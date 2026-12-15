@@ -31,7 +31,8 @@ export function slotWaiting(p) {
  * ("last check: <slotWhy>"), its `launch.reason`, else "starts at the next check".
  * A go plan: its `go.held`, its merge wait (`sprintMergeWait`), its start order, its busy chat, the last gate check,
  * else "starts at the next watcher check".
- * A plan with met `Waits for:` lines: its Sprint and Base problem (`sprintBaseHold`), its merge wait, its paused sprint
+ * A plan with met `Waits for:` lines: its Sprint and Base problem (`sprintBaseHold`), its merge wait, its push wait
+ * (`pushWait`: the plan file is not on origin/<base> yet), its paused sprint
  * ("sprint <name> is paused"), its busy chat, the last gate check,
  * else "starts at the next watcher check".
  */
@@ -46,6 +47,8 @@ export function slotReason(p) {
   if (p.sprintBaseHold) return p.sprintBaseHold;
   // the watcher does not start a plan whose file is not on its sprint branch yet: the merge comes first (3d-3a, D9)
   if (p.sprintMergeWait) return p.sprintMergeWait;
+  // the watcher does not start a met plan whose file is not on origin/<base> yet: the push comes first (#313)
+  if (p.pushWait) return p.pushWait;
   // the watcher does not start a plan of a paused sprint by its Waits for lines (docs/plans-dashboard.md, "Sprints")
   if (p.sprintPaused) return 'sprint ' + p.sprint + ' is paused';
   return (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';

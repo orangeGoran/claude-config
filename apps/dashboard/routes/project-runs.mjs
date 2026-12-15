@@ -229,6 +229,8 @@ const listPlans = async (proj) => {
         sprintBaseHold: proj.group && sprintList ? conductor.sprintBaseHold(proj.group, content, sprintList) : null,
         // the plan file is not on origin/sprint/<x> yet: the watcher waits for the merge of the base branch (sprint-merge.mjs, D9)
         sprintMergeWait: proj.group ? sprints.mergeWait(proj.name, slug) : null,
+        // a met plan whose file is not on origin/<base> yet: the watcher waits for the push (watch.json pushWaits, #313)
+        pushWait: (w && typeof w === 'object' && w.pushWaits && typeof w.pushWaits[slug] === 'string') ? w.pushWaits[slug] : null,
         // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
         slotWhy: live || !launch.lastGate() || Date.now() - launch.lastGate().at > GATE_FRESH_MS ? null : gateText(launch.lastGate()),
         tags: meta[slug]?.tags || [],

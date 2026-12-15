@@ -1,7 +1,7 @@
 // dash ask-po and the watcher hold of a plan that waits for the PO (plan 4c-2: .plans/20261212-224014-po-blocking-questions.md).
 import { test } from 'node:test';
 import { assert, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, path, git, tmp, extraServers, envFor, startServer, stop, ticks, settle, quiet,
-  register, unregister, ghData, ago, prRow, setPrs, makeRepo, argsOf, report, stateDir, seen, notes, ghCalls, dashRun, freePort, home, port } from '../watcher/watcher-helpers.mjs';
+  register, unregister, ghData, ago, prRow, setPrs, makeRepo, argsOf, report, stateDir, watchJson, seen, notes, ghCalls, dashRun, freePort, home, port } from '../watcher/watcher-helpers.mjs';
 import { parseMarker } from '../checklist/questions.mjs';
 
 // the fake gh calls that FAKE_GH does not know: `issue create`, `issue edit` and `issue list`, one JSON line each in
@@ -378,13 +378,13 @@ test('watcher: a met Waits for plan with a question for the PO does not start, a
   } finally { unregister([name, api]); }
 });
 
-test('watcher: a met Waits for plan whose origin copy cannot be read (an origin remote, a missing ref) does not start; a project with no git repo starts it', async () => {
+test('watcher: a met Waits for plan whose origin copy cannot be read (an origin remote, a missing ref) does not start; a plan that is not on origin waits for the push; a project with no git repo starts it', async () => {
   const name = 'apo8', api = 'apo8-api', bare = 'apo8-bare';
   const apiRoot = makeRepo(api, { pipeline: false });
   setPrs(api, [prRow(1, 'MERGED')]);
   register([{ name: api, root: apiRoot }]);
   // no question for the PO, but the Base branch `nope` is not on origin: the origin read fails with a missing ref.
-  // The plan `loc` is never pushed: its path is not on origin/main (the ref is there), so origin does not hold it
+  // The plan `loc` is never pushed: its path is not on origin/main (the ref is there), so the push check holds it (#313)
   const r = poRepo(name, { met: poPlan([], { waits: api + ' PR #1 merged' }).replace('- **Base**: main', '- **Base**: nope'),
     loc: poPlan([], { waits: api + ' PR #1 merged' }) });
   // the same plan in a folder that is not a git repo: there is no origin copy, so nothing holds it; there, the plan
@@ -400,11 +400,10 @@ test('watcher: a met Waits for plan whose origin copy cannot be read (an origin 
     const started = await settle(() => argsOf(bareRoot).length && argsOf(bareRoot), 'the start of the plan with no origin');
     assert.equal(started.length, 1);
     assert.match(started[0], /met\.md$/);
-    await settle(() => argsOf(r.root).length, 'the start of the plan that is not on origin');
+    assert.equal(await settle(() => watchJson(name)?.pushWaits?.loc, 'the push wait of the plan that is not on origin'), 'waits for the push to origin/main');
     await ticks(3);
     await quiet();
-    assert.equal(argsOf(r.root).length, 1, 'a missing origin ref holds the plan met');
-    assert.match(argsOf(r.root)[0], /loc\.md$/, 'a plan path that is not on origin starts');
+    assert.deepEqual(argsOf(r.root), [], 'a missing origin ref holds the plan met; a plan path that is not on origin waits for the push');
     assert.equal(argsOf(bareRoot).length, 1, 'a question for the PO in the local file only holds the plan');
     assert.match(argsOf(bareRoot)[0], /met\.md$/);
   } finally { unregister([name, api, bare]); }

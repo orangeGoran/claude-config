@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, statSync } from 'node:fs';
-import { redact, statMemo, parseWaitsFor } from '../../core/watch.mjs';
+import { redact, statMemo, parseWaitsFor, sameConditions } from '../../core/watch.mjs';
 import { parseTickets, repoOf } from '../../core/groups.mjs';
 import { parseSprintLine, plansSprintTicket, sprintBaseProblem } from '../sprints/sprints.mjs';
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
@@ -641,6 +641,10 @@ const pushPlan = async (proj, slug) => {
  * Writes a go record for the plan `b.slug` of the project `b.project` (POST /api/conductor/launch, D1–D5): the
  * watcher starts the plan at its next check, with all its guards. Refuses with the 400/404/409 answers of D2; a parent
  * plan (hasMasterMarker()) is always refused first with `409 a parent plan is never launched: launch its child plans` (#75).
+ * A plan with `Waits for:` lines is accepted only when the watcher saw the same lines met (watch.json `met` and `waits`):
+ * it gets the watcher's sprint rules (paused sprint, Sprint and Base lines), is pushed when origin does not have it, and
+ * gets no go record, because the watcher starts it by its Waits for lines (#313). When its push fails while
+ * origin/<base> has another version, the answer is 409 `the plan on origin/<base> differs and the push failed: …`.
  * Returns `{ code, body }` of the HTTP answer; on success the body has the plan's decisions taken for the owner.
  */
 const conductorLaunch = async (b) => {
@@ -654,17 +658,31 @@ const conductorLaunch = async (b) => {
   let text;
   try { text = readFileSync(file, 'utf8'); } catch { return no(404, 'plan not found'); }
   if (hasMasterMarker(text)) return no(409, 'a parent plan is never launched: launch its child plans');
-  if (parseWaitsFor(text)) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
+  // a plan with Waits for lines is accepted only when the watcher saw the same lines met: the watcher then starts it
+  // by those lines, with no go record (#313)
+  const conds = parseWaitsFor(text), w = loadWatch(proj);
+  const metNow = !!conds && !!w.met?.[slug] && Array.isArray(w.waits?.[slug]) && sameConditions(w.waits[slug], conds)
+    && w.waits[slug].every((x) => x && x.met === true);
+  if (conds && !metNow) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
   if (ownerQuestions(text).length) return no(409, 'the plan has questions for the owner');
   // a plan with questions for the PO waits for their answers (plan 4c-2 D6)
   const pq = poQuestions(text).length;
   if (pq) return no(409, 'the plan waits for the PO: ' + pq + (pq === 1 ? ' question' : ' questions'));
-  const sprintWhy = sprintHold(proj.group, text, proj.name);
-  if (sprintWhy) return no(409, sprintWhy);
+  if (conds) {
+    // a met plan gets the sprint rules of the watcher's Waits-for start: a paused sprint, and the Sprint and Base lines
+    if (sprintPaused(proj.group, text)) return no(409, "the plan's sprint " + parseSprintLine(text) + ' is paused');
+    const baseWhy = sprintBaseHold(proj.group, text);
+    if (baseWhy) return no(409, baseWhy);
+  } else {
+    const sprintWhy = sprintHold(proj.group, text, proj.name);
+    if (sprintWhy) return no(409, sprintWhy);
+  }
   const st = loadMeta(proj)[slug]?.status;
   if (st === 'parked' || st === 'proposed') return no(409, 'the plan is ' + st);
-  const launched = loadWatch(proj).launched || {};
-  if (launched[slug]) return no(409, 'the watcher started this plan before (' + (launched[slug].state || 'unknown') + '): start it again by hand in the dashboard');
+  const launched = w.launched || {};
+  // a start that failed needs the owner's hand; a start that is pending or running needs nothing
+  if (launched[slug]?.state === 'failed') return no(409, 'the watcher started this plan before (failed): start it again by hand in the dashboard');
+  if (launched[slug]) return no(409, 'the watcher started this plan already (' + (launched[slug].state || 'unknown') + ')');
   if (existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has a run already');
   // a jump plan that the server wrote, unchanged, needs no validation log (plan 3e D6)
   if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, text)) return no(409, 'validate the plan first');
@@ -682,6 +700,13 @@ const conductorLaunch = async (b) => {
   // a plan that is still not on origin waits for the owner's push: the watcher fetches origin and starts it then
   const waitsPush = (await goBlob(proj, rel)) !== local;
   const decisions = ownerDecisions(text);
+  if (conds) {
+    // a met plan starts from its origin copy: an older version there, with a failed push, would run the old plan
+    if (waitsPush && (await goBlob(proj, rel)) !== null) return no(409, 'the plan on origin/' + base + ' differs and the push failed: ' + (pushWhy || 'no reason'));
+    // no go record: the watcher starts the plan by its Waits for lines (its push hold waits for a plan not on origin)
+    return { code: 200, body: { ok: true, queued: true, slug, decisions,
+      ...(waitsPush ? { waitsForPush: true, why: pushWhy || 'origin/' + base + ' does not have the local plan' } : {}) } };
+  }
   // the go files that the watcher will ignore: their plan started or is gone
   for (const s of Object.keys(loadGo(proj)))
     if (s !== slug && (launched[s] || !existsSync(path.join(proj.plansDir, s + '.md')))) dropGo(proj, s);

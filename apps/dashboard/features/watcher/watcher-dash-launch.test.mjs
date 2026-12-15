@@ -165,6 +165,84 @@ test('dash launch: a plan that it cannot push waits for the owner\'s push, and t
   } finally { unregister(['go8']); }
 });
 
+// a plan with decisions and one Waits for line (and optional header lines, for example a Sprint line)
+const metPlan = (waits, lines = []) => '# Plan: go\n\n- **Base**: main\n' + lines.map((l) => l + '\n').join('') + '- **Waits for**: ' + waits
+  + '\n\n## Decisions taken for the owner\n\n- D1 one\n\n## Goal\n\nDo it.\n';
+
+test('dash launch: a plan whose Waits for lines the watcher saw met is accepted with no go record, and starts by its Waits for lines (#313)', async () => {
+  // the closed gate stops the watcher from starting a met plan in the tick that saves met
+  setLoad(HIGH);
+  const api = makeRepo('ml-api', { pipeline: false });
+  setPrs('ml-api', [prRow(1, 'MERGED'), prRow(2, 'OPEN')]);
+  register([{ name: 'ml-api', root: api }]);
+  const MET = 'ml-api PR #1 merged';
+  const r = goRepo('ml', 'mlg', {
+    pushed: metPlan(MET), unpushed: metPlan(MET), edited: metPlan(MET), failed: metPlan(MET),
+    paused: metPlan(MET, ['- **Sprint**: mlsp']), notmet: metPlan('ml-api PR #2 merged'),
+    // (h) two Base values: the Sprint and Base rule refuses it; (i) a proposed sprint: the met plan still starts
+    based: metPlan(MET, ['- **Base**: sprint/mlx']), propd: metPlan(MET, ['- **Sprint**: mlprop']),
+  });
+  const e = goRepo('mle', 'mleg', { older: metPlan(MET), nocopy: metPlan(MET) });
+  const onOrigin = (root, slug) => { try { return git(root, 'rev-parse', 'origin/main:.plans/' + slug + '.md'); } catch { return null; } };
+  try {
+    writeSprint('mlg', 'mlsp', { status: 'paused' });
+    writeSprint('mlg', 'mlprop', { status: 'proposed' });
+    r.push('pushed', 'edited', 'failed', 'paused', 'notmet', 'based', 'propd');
+    r.validate('pushed', 'unpushed', 'edited', 'failed', 'paused', 'notmet', 'based', 'propd');
+    e.push('older'); e.validate('older', 'nocopy');
+    await settle(() => { const m = watchJson('ml')?.met; return m?.pushed && m.unpushed && m.edited && m.failed && m.paused && m.based && m.propd; }, 'the met plans of ml');
+    await settle(() => { const m = watchJson('mle')?.met; return m?.older && m.nocopy; }, 'the met plans of mle');
+    // (e) the push fails (a local commit that is not on origin): an older origin copy refuses, no origin copy waits for the push
+    e.edit('older', metPlan(MET) + '\nchanged\n');
+    git(e.root, 'commit', '-q', '--allow-empty', '-m', 'local only');
+    const older = await launchGo('mle', 'older');
+    assert.equal(older.status, 409);
+    assert.match(older.body.error, /^the plan on origin\/main differs and the push failed: local main differs from origin\/main/);
+    const nocopy = await launchGo('mle', 'nocopy');
+    assert.equal(nocopy.status, 200);
+    const { why, ...rest } = nocopy.body;
+    assert.deepEqual(rest, { ok: true, queued: true, slug: 'nocopy', decisions: ['D1 one'], waitsForPush: true });
+    assert.match(why, /local main differs from origin\/main/, 'the answer names why the push failed');
+    assert.equal(existsSync(goDir('mle')), false, 'no go record for mle');
+    unregister(['mle']);
+    // (d) a launch of the watcher that failed before, in watch.json
+    await settle(() => {
+      const w = watchJson('ml');
+      if (w?.launched?.failed?.state === 'failed') return true;
+      if (w) writeFileSync(path.join(stateDir('ml'), 'watch.json'), JSON.stringify({ ...w, launched: { ...w.launched, failed: { at: ago(0), mode: 'pr', state: 'failed' } } }));
+      return false;
+    }, 'the failed launch in watch.json');
+    // (c) the Waits for line changes after the met check
+    r.edit('edited', metPlan('ml-api PR #2 merged'));
+    // (a) a pushed met plan
+    assert.deepEqual(await launchGo('ml', 'pushed'), { status: 200, body: { ok: true, queued: true, slug: 'pushed', decisions: ['D1 one'] } });
+    // (b) a met plan that is not pushed: dash launch pushes it
+    assert.deepEqual(await launchGo('ml', 'unpushed'), { status: 200, body: { ok: true, queued: true, slug: 'unpushed', decisions: ['D1 one'] } });
+    assert.equal(onOrigin(r.root, 'unpushed'), git(r.root, 'hash-object', '.plans/unpushed.md'));
+    const WAITS = 'the plan waits for its Waits for lines: the watcher starts it when they are met';
+    assert.deepEqual(await launchGo('ml', 'edited'), { status: 409, body: { error: WAITS } }, '(c)');
+    assert.deepEqual(await launchGo('ml', 'failed'), { status: 409, body: { error: 'the watcher started this plan before (failed): start it again by hand in the dashboard' } }, '(d)');
+    assert.deepEqual(await launchGo('ml', 'paused'), { status: 409, body: { error: "the plan's sprint mlsp is paused" } }, '(f)');
+    assert.deepEqual(await launchGo('ml', 'notmet'), { status: 409, body: { error: WAITS } }, '(g)');
+    assert.deepEqual(await launchGo('ml', 'based'), { status: 409, body: { error: "the plan's Base header line is not one good value" } }, '(h)');
+    // the sprint rules of a plan with no Waits for line (sprint mlprop is proposed) do not hold a met plan
+    assert.deepEqual(await launchGo('ml', 'propd'), { status: 200, body: { ok: true, queued: true, slug: 'propd', decisions: ['D1 one'] } }, '(i)');
+    assert.equal(existsSync(goDir('ml')), false, 'a met plan gets no go record');
+    // the watcher starts the three accepted plans by their Waits for lines, not as go plans
+    setLoad(CALM);
+    await settle(() => argsOf(r.root).length === 3, 'the three starts');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(r.root).sort(), ['--to-pr propd.md', '--to-pr pushed.md', '--to-pr unpushed.md']);
+    const ev = ofType(await events('ml'), 'auto-launch');
+    assert.deepEqual(ev.map((x) => [x.slug, x.by]).sort(), [['propd', undefined], ['pushed', undefined], ['unpushed', undefined]]);
+    // a plan that the watcher started already is not a plan to start again by hand
+    const again = await launchGo('ml', 'pushed');
+    assert.equal(again.status, 409);
+    assert.match(again.body.error, /^the watcher started this plan already \((pending|started)\)$/);
+  } finally { setLoad(CALM); unregister(['ml', 'mle', 'ml-api']); }
+});
+
 test('dash launch: the gate holds a go plan; a plan parked after the go waits; dash launch prints the decisions', async () => {
   const r = goRepo('go3', 'go3g', { held: goPlan(), parked: goPlan(['P1 only']) });
   try {

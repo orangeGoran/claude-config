@@ -116,6 +116,111 @@ test('a failed auto-start is reported with redacted text and a notification, and
   assert.equal(ofType(await events('web7'), 'auto-launch').length, 1);
 });
 
+// a pipeline repo `name` with a local bare origin and one pushed commit; its plans stay local unless `pushed` names them
+const originRepo = (name, plans, script) => {
+  const root = makeRepo(name, { plans, ...(script ? { script } : {}) });
+  const origin = path.join(tmp, name + '-origin.git');
+  git(tmp, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(root, 'init', '-q', '-b', 'main');
+  git(root, 'remote', 'add', 'origin', origin);
+  git(root, 'commit', '-q', '--allow-empty', '-m', 'start');
+  git(root, 'push', '-q', '-u', 'origin', 'main');
+  return { root, origin };
+};
+
+test('a met plan that is not on origin waits for the push, then starts once (#313)', async () => {
+  const api = makeRepo('ps1-api', { pipeline: false });
+  setPrs('ps1-api', [prRow(1, 'MERGED')]);
+  const text = planText(['ps1-api PR #1 merged']);
+  const web = originRepo('ps1-web', { met: text });
+  setPrs('ps1-web', []);
+  try {
+    register([{ name: 'ps1-api', root: api }, { name: 'ps1-web', root: web.root }]);
+    assert.equal(await settle(() => watchJson('ps1-web')?.pushWaits?.met, 'the push wait'), 'waits for the push to origin/main');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), [], 'a plan that is not on origin does not start');
+    assert.equal((await plan('ps1-web', 'met')).pushWait, 'waits for the push to origin/main');
+    assert.deepEqual(ofType(await events('ps1-web'), 'auto-launch-failed'), [], 'no launcher skip');
+    // the push comes from another clone: only the watcher's fetch sees it
+    const other = path.join(tmp, 'ps1-web-other');
+    git(tmp, 'clone', '-q', web.origin, other);
+    mkdirSync(path.join(other, '.plans'), { recursive: true });
+    writeFileSync(path.join(other, '.plans', 'met.md'), text);
+    git(other, 'add', '.plans/met.md'); git(other, 'commit', '-qm', 'plan met'); git(other, 'push', '-q', 'origin', 'main');
+    assert.deepEqual(await settle(() => argsOf(web.root).length && argsOf(web.root), 'the start after the push'), ['--to-pr met.md']);
+    assert.equal(await settle(() => !watchJson('ps1-web')?.pushWaits?.met, 'the push wait to go'), true);
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), ['--to-pr met.md'], 'started once');
+  } finally { unregister(['ps1-api', 'ps1-web']); }
+});
+
+test('a start skipped as not on origin starts again at the next check (#313)', async () => {
+  const api = makeRepo('ps2-api', { pipeline: false });
+  setPrs('ps2-api', [prRow(1, 'MERGED')]);
+  // the launcher counts its calls; its first call prints the real launcher SKIP line and exits 0, later calls log their arguments
+  const skipOnce = 'd="$(dirname "$0")"\nn=$(cat "$d/count" 2>/dev/null || echo 0)\necho $((n + 1)) > "$d/count"\n'
+    + 'if [ ! -f "$d/skipped" ]; then touch "$d/skipped"; echo "SKIP: plan not on origin/main: .plans/again.md — push it first"; exit 0; fi\n';
+  const script = PIPE_SCRIPT.replace('echo "$*"', skipOnce + 'echo "$*"');
+  const web = originRepo('ps2-web', { again: planText(['ps2-api PR #1 merged']) }, script);
+  git(web.root, 'add', '.plans/again.md'); git(web.root, 'commit', '-qm', 'plan again'); git(web.root, 'push', '-q', 'origin', 'main');
+  setPrs('ps2-web', []);
+  const count = () => { try { return Number(readFileSync(path.join(web.root, '.claude', 'scripts', 'count'), 'utf8').trim()); } catch { return 0; } };
+  try {
+    register([{ name: 'ps2-api', root: api }, { name: 'ps2-web', root: web.root }]);
+    const ev = await settle(async () => { const e = ofType(await events('ps2-web'), 'auto-launch-failed'); return e.length && e; }, 'auto-launch-failed');
+    assert.equal(ev.length, 1);
+    assert.equal(ev[0].retry, true);
+    assert.match(ev[0].output, /^SKIP: plan not on origin\/main: \.plans\/again\.md/);
+    await settle(() => notes().some((l) => l.includes('-title ps2-web · did not start -subtitle ') && l.includes('starts again after the push')
+      && l.includes('%2Fagain')), 'the retry notification');
+    await settle(() => count() >= 2 && argsOf(web.root).length === 1, 'the second start');
+    assert.ok(['pending', 'started'].includes(watchJson('ps2-web').launched.again.state), 'the second start is not failed');
+    await ticks(3);
+    await quiet();
+    assert.equal(count(), 2, 'two launcher calls only');
+    assert.deepEqual(argsOf(web.root), ['--to-pr again.md']);
+    assert.equal(ofType(await events('ps2-web'), 'auto-launch-failed').length, 1);
+  } finally { unregister(['ps2-api', 'ps2-web']); }
+});
+
+test('a launcher that always skips as not on origin is tried again 3 times only, then the start stays failed (#313)', async () => {
+  const api = makeRepo('ps4-api', { pipeline: false });
+  setPrs('ps4-api', [prRow(1, 'MERGED')]);
+  // the plan is on origin, so the push check lets it start, but the launcher always prints the skip line
+  const skipAlways = 'd="$(dirname "$0")"\nn=$(cat "$d/count" 2>/dev/null || echo 0)\necho $((n + 1)) > "$d/count"\n'
+    + 'echo "SKIP: plan not on origin/main: .plans/stuck.md — push it first"; exit 0\n';
+  const script = PIPE_SCRIPT.replace('echo "$*"', skipAlways + 'echo "$*"');
+  const web = originRepo('ps4-web', { stuck: planText(['ps4-api PR #1 merged']) }, script);
+  git(web.root, 'add', '.plans/stuck.md'); git(web.root, 'commit', '-qm', 'plan stuck'); git(web.root, 'push', '-q', 'origin', 'main');
+  setPrs('ps4-web', []);
+  const count = () => { try { return Number(readFileSync(path.join(web.root, '.claude', 'scripts', 'count'), 'utf8').trim()); } catch { return 0; } };
+  try {
+    register([{ name: 'ps4-api', root: api }, { name: 'ps4-web', root: web.root }]);
+    await settle(() => watchJson('ps4-web')?.launched?.stuck?.state === 'failed', 'the failed start after the retries');
+    await ticks(3);
+    await quiet();
+    assert.equal(count(), 4, 'one start and 3 retries');
+    const ev = ofType(await events('ps4-web'), 'auto-launch-failed');
+    assert.deepEqual([ev.filter((e) => e.retry).length, ev.filter((e) => !e.retry).length], [3, 1], 'three retries, then one failed start');
+  } finally { unregister(['ps4-api', 'ps4-web']); }
+});
+
+test('a project with no auto-pipeline.sh keeps no push wait in watch.json (#313)', async () => {
+  const root = makeRepo('ps3-web', { pipeline: false, plans: { met: planText(['ps3-api PR #1 merged']) } });
+  setPrs('ps3-web', []);
+  // a push wait of the time when the project still had its launcher
+  mkdirSync(stateDir('ps3-web'), { recursive: true });
+  writeFileSync(path.join(stateDir('ps3-web'), 'watch.json'), JSON.stringify({ pushWaits: { met: 'waits for the push to origin/main' } }));
+  try {
+    register([{ name: 'ps3-web', root }]);
+    assert.equal(await settle(() => { const w = watchJson('ps3-web'); return !!w?.checkedAt && Object.keys(w.pushWaits || {}).length === 0; },
+      'the push wait to go'), true);
+    assert.equal((await plan('ps3-web', 'met')).pushWait, null);
+  } finally { unregister(['ps3-web']); }
+});
+
 test('a plan parked, or its Waits for line removed, while the watcher checks it does not start', async () => {
   const api = makeRepo('api23', { pipeline: false });
   setPrs('api23', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
@@ -138,6 +243,74 @@ test('a plan parked, or its Waits for line removed, while the watcher checks it 
   assert.deepEqual(argsOf(web), [], 'the parked plan did not start');
   assert.deepEqual(argsOf(web2), [], 'the plan without its line did not start');
   unregister(['api23', 'web23', 'web23b']);
+});
+
+test('a met plan that chats and is not on origin keeps its push wait on the row (#313 F11)', async () => {
+  const api = makeRepo('ps5-api', { pipeline: false });
+  setPrs('ps5-api', [prRow(1, 'OPEN')]);
+  const web = originRepo('ps5-web', { talk: planText(['ps5-api PR #1 merged']) });
+  setPrs('ps5-web', []);
+  mkdirSync(path.join(stateDir('ps5-web'), 'ask'), { recursive: true });
+  writeFileSync(path.join(stateDir('ps5-web'), 'ask', 'talk.json'), JSON.stringify({ root: true }));
+  try {
+    register([{ name: 'ps5-api', root: api }, { name: 'ps5-web', root: web.root }]);
+    await seen('ps5-web');
+    assert.deepEqual(await post('/api/chat/send', { project: 'ps5-web', slug: 'talk', text: 'hold on' }), { ok: true });
+    await settle(async () => (await plan('ps5-web', 'talk')).chatting, 'the chat to be busy');
+    setPrs('ps5-api', [prRow(1, 'MERGED')]);
+    await settle(async () => ofType(await events('ps5-web'), 'wait-met').length, 'wait-met');
+    assert.equal(await settle(() => watchJson('ps5-web')?.pushWaits?.talk, 'the push wait while the chat works'), 'waits for the push to origin/main');
+    const row = await plan('ps5-web', 'talk');
+    assert.equal(row.chatting, true, 'the chat still works');
+    assert.equal(row.pushWait, 'waits for the push to origin/main', 'the row keeps the push reason while the plan chats');
+    await ticks(2);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), [], 'no start while the chat works');
+  } finally {
+    await post('/api/chat/stop', { project: 'ps5-web', slug: 'talk' });
+    unregister(['ps5-api', 'ps5-web']);
+  }
+});
+
+test('a met plan of a project whose plans folder is not <root>/.plans gets no push hold (#313 B18)', async () => {
+  const api = makeRepo('ps6-api', { pipeline: false });
+  setPrs('ps6-api', [prRow(1, 'MERGED')]);
+  const web = originRepo('ps6-web', {});
+  // the plans live in a folder of their own, so the launcher's .plans path check does not apply to them
+  const own = path.join(web.root, 'work-plans');
+  mkdirSync(path.join(own, 'auto-runs'), { recursive: true });
+  writeFileSync(path.join(own, 'own.md'), planText(['ps6-api PR #1 merged']));
+  setPrs('ps6-web', []);
+  try {
+    register([{ name: 'ps6-api', root: api }, { name: 'ps6-web', root: web.root, plansDir: own }]);
+    assert.deepEqual(await settle(() => argsOf(web.root).length && argsOf(web.root), 'the start'), ['--to-pr own.md']);
+    assert.deepEqual(watchJson('ps6-web').pushWaits || {}, {}, 'no push wait');
+  } finally { unregister(['ps6-api', 'ps6-web']); }
+});
+
+test('a plan removed and added again gets 3 new retries after a not-on-origin skip (#313 B19)', async () => {
+  const api = makeRepo('ps7-api', { pipeline: false });
+  setPrs('ps7-api', [prRow(1, 'MERGED')]);
+  // launcher calls 1-3 and 5-7 print the skip line, calls 4 and 8 log their arguments
+  const skipSome = 'd="$(dirname "$0")"\nn=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))\necho $n > "$d/count"\n'
+    + 'case $n in 4|8) ;; *) echo "SKIP: plan not on origin/main: .plans/back.md — push it first"; exit 0 ;; esac\n';
+  const script = PIPE_SCRIPT.replace('echo "$*"', skipSome + 'echo "$*"');
+  const text = planText(['ps7-api PR #1 merged']);
+  const web = originRepo('ps7-web', { back: text }, script);
+  git(web.root, 'add', '.plans/back.md'); git(web.root, 'commit', '-qm', 'plan back'); git(web.root, 'push', '-q', 'origin', 'main');
+  setPrs('ps7-web', []);
+  const file = path.join(web.root, '.plans', 'back.md');
+  try {
+    register([{ name: 'ps7-api', root: api }, { name: 'ps7-web', root: web.root }]);
+    await settle(() => argsOf(web.root).length === 1, 'the start after 3 retries');
+    // the plan goes (its launched record goes too), then comes back: the watcher starts it again
+    unlinkSync(file);
+    await settle(() => !watchJson('ps7-web')?.launched?.back, 'the launched record to go');
+    writeFileSync(file, text);
+    await settle(() => argsOf(web.root).length === 2, 'the second start after 3 new retries');
+    const ev = ofType(await events('ps7-web'), 'auto-launch-failed');
+    assert.deepEqual([ev.filter((e) => e.retry).length, ev.filter((e) => !e.retry).length], [6, 0], 'six retries, no failed start');
+  } finally { unregister(['ps7-api', 'ps7-web']); }
 });
 
 test('a parked plan never starts by itself', async () => {
