@@ -5,7 +5,7 @@ import { capLines, redact } from '../../core/watch.mjs';
 import { conductorSkips } from '../conductor/conductor.mjs';
 import { NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst } from '../../../scout/scout.mjs';
 
-export const WATCHER_NOTIFY_NEEDS = ['CENTRAL', 'PORT', 'WATCH_LOCK', 'loadJson', 'pidAlive', 'mutedNow', 'ledgerNow', 'chatNow'];
+export const WATCHER_NOTIFY_NEEDS = ['CENTRAL', 'PORT', 'WATCH_LOCK', 'loadJson', 'pidAlive', 'mutedNow', 'ledgerNow', 'chatNow', 'telegramNow'];
 export const LOST_LOCK = new Error('lost the watcher lock');
 export const ASK_BUTTONS = new Set(['Bash']);
 
@@ -105,6 +105,8 @@ const addEvents = (proj, list) => {
     } catch (e) { console.log('conductor ' + proj.group + ': cannot queue ' + news.length + ' events (' + redact(String(e.message || e)) + ')'); }
   }
   appendFileSync(f, lines);
+  // the owner's Telegram rules (plan done, run failed): after the event log, so a Telegram error never loses an event
+  try { ctx.telegramNow()?.onEvents(proj, list); } catch (e) { console.log('telegram ' + proj.name + ': ' + redact(String(e.message || e))); }
   let t = '';
   try { t = readFileSync(f, 'utf8'); } catch {}
   if (t.split('\n').length - 1 > EVENTS_KEPT) {

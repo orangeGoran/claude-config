@@ -1,0 +1,12 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard can send one-way Telegram messages for the rules that the owner sets: a plan's PR opened or
+  merged, a usage percent, a failed run with an urgency line, no runs for a time, and a conductor question.
+internal: |
+  New feature folder `apps/dashboard/features/telegram/` (rules, routes, setup command). `dash notify` and
+  `GET`/`POST /api/notify` manage the rules in `~/.claude/pipeline-dashboard/telegram-rules.json`. The token and
+  chat id are in `telegram.json` (outside the repo). The watcher's addEvents(), its tick and the conductor's ask
+  call the feature. Requests use node:https with a 2.5 s address-family wait, because fetch() in the busy
+  server gave ETIMEDOUT on networks with no IPv6 route.

@@ -69,7 +69,9 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] sprint-merge <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] merge-back [--force] <group> <name>
-  node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none`;
+  node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
+  node apps/dashboard/dash.mjs [--port <n>] notify list | remove <id> | send <text…>
+  node apps/dashboard/dash.mjs [--port <n>] notify add plan-done <slug…> [--merged] | quota <pct…> [--engine claude|codex] | run-failed | idle [minutes] | conductor-asks`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
 const fail = (msg) => { console.error('dash: ' + msg); process.exit(1); };
@@ -319,6 +321,44 @@ const ask = async (rest) => {
   const text = words.join(' ').replace(/\\n/g, '\n');
   refused(await call('/api/conductor/ask', { method: 'POST', body: clear ? { group, clear: true } : { group, text } }));
   console.log(clear ? 'cleared' : 'asked');
+};
+
+/**
+ * The owner's Telegram rules (GET and POST /api/notify): list prints `telegram: ready|not set up` and one line per
+ * rule, add prints the new rule line, remove prints `removed`, send sends one text and prints `sent`.
+ */
+const notify = async (rest) => {
+  const [action, ...words] = rest;
+  if (action === 'list' && !words.length) {
+    const d = await call('/api/notify');
+    console.log((d.ready ? 'telegram: ready' : 'telegram: not set up') + '\n' + (d.rules.map((r) => r.line).join('\n') || 'no rules'));
+    return;
+  }
+  if (action === 'remove' && words.length === 1) { await call('/api/notify', { method: 'POST', body: { action: 'remove', id: words[0] } }); console.log('removed'); return; }
+  if (action === 'send' && words.length) {
+    refused(await call('/api/notify', { method: 'POST', body: { action: 'send', text: words.join(' ').replace(/\\n/g, '\n') } }));
+    console.log('sent');
+    return;
+  }
+  if (action !== 'add' || !words.length) bad();
+  const [kind, ...more] = words;
+  const flag = (name) => { const i = more.indexOf(name); if (i < 0) return null; const v = more[i + 1]; more.splice(i, 2); return v ?? ''; };
+  let rule;
+  if (kind === 'plan-done') {
+    const merged = more.includes('--merged');
+    rule = { kind, plans: more.filter((w) => w !== '--merged'), merged };
+  } else if (kind === 'quota') {
+    const engine = flag('--engine');
+    rule = { kind, at: more.map(Number), ...(engine != null ? { engine } : {}) };
+  } else if (kind === 'idle') {
+    if (more.length > 1) bad();
+    rule = { kind, ...(more.length ? { minutes: Number(more[0]) } : {}) };
+  } else {
+    if (more.length) bad();
+    rule = { kind };
+  }
+  const d = await call('/api/notify', { method: 'POST', body: { action: 'add', rule } });
+  console.log('added: ' + d.line);
 };
 
 /** Saves the order in which the owner merges the open PRs of a group, or removes it with --clear (POST /api/conductor/merge-order); prints `saved: <n> PRs` or `cleared`. */
@@ -571,7 +611,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'merge-back': mergeBackCmd, board };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'merge-back': mergeBackCmd, board, notify };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

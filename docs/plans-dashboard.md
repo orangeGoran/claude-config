@@ -18,6 +18,7 @@ A single-file, dependency-free Node server that lists the `*.md` plan files of e
 | Run it at login on https://shipyard.test | `scripts/setup-macos.sh` — see [Install](#install-it-to-run-at-login-macos) |
 | **Apply my code changes to shipyard.test** | `npm run restart` in this repo — see [After editing](#after-editing-the-dashboard-code) |
 | Read the logs | `~/.claude/pipeline-dashboard/server.log` |
+| Get Telegram messages | see [Telegram](#telegram) |
 | Run the tests | `npm test` |
 | See what the runs cost | open /insights, or click **Stats** in the icon bar — see [Insights](#insights) |
 | Uninstall | see [Uninstall](#uninstall) |
@@ -754,6 +755,39 @@ Known limits:
 **Alerts off** in the header's **⋯** menu turns on a short sound when a run stops (needs you, failed or finished) the chat agent finishes an answer, or the chat agent asks for permission. When the dashboard tab is not in front, a desktop notification comes too; clicking it opens that plan. The browser asks once for permission to show notifications. The setting is remembered in this browser, and alerts need the dashboard open in a tab (a background tab can be up to a minute late).
 
 The dashboard server also sends macOS notifications, with no page open: when it starts a plan by itself, when such a start fails, when a `Waits for:` line has an error that you must fix, when a run of a pipeline project (with `.claude/scripts/auto-pipeline.sh`) needs you or failed, and when an open upgrade PR becomes stale. A notification reads like a tab: the title has the project label, what happened and the PR number (`acme-web · your turn · PR #903`), the line under it has the plan title, and the text has the detail without links. When Shipyard is installed and its notifications are allowed, Shipyard sends the notification: it shows the Shipyard icon, and a click opens that plan in the Shipyard window. Else `terminal-notifier` (`brew install terminal-notifier`) sends it, and a click opens that plan in the browser. With neither, `osascript` sends it, and a click opens Script Editor. The server also rings each permission ask of a chat (see [Mac app](#mac-app)). The page does not show its own desktop notification for an event that the server rings: a permission ask, and a failed run or a run that needs you of a pipeline project. The card and the sound stay. The page still shows its desktop notification for "Run finished", "The agent answered", the run outcomes of projects with a generic launcher, and every event when the server cannot ring (not macOS and no `DASH_NOTIFIER`, `DASH_NO_NOTIFY=1`, or the watcher off). `DASH_NO_NOTIFY=1` turns the server's notifications off. A muted project (🔕 in the [project picker](#project-picker)) sends no server notification (also no permission ask of its chats), and the page gives no alert for it.
+
+### Telegram
+
+The server can send you Telegram messages, one way, only for the rules that you set. It does not copy the macOS notifications.
+
+Set it up once:
+
+1. In Telegram, open **@BotFather**, send `/newbot`, and copy the token that it gives.
+2. Open your new bot and press **Start**.
+3. Save the token and run the setup command in this repo:
+
+```
+printf '{"token":"%s"}\n' 'PASTE_TOKEN' > ~/.claude/pipeline-dashboard/telegram.json
+node apps/dashboard/features/telegram/setup.mjs
+```
+
+The setup command finds your chat id, saves it in `telegram.json` (mode 600), and sends a test message. The token stays in your home folder, never in the repo. The server sends only to that chat id.
+
+Tell the conductor in its chat what you want, for example "notify me on Telegram when the PRs of 0412-login and 0413-export are open". The conductor saves a rule with `dash notify add`. You can also run the commands yourself:
+
+| Command | Sends |
+| --- | --- |
+| `dash notify add plan-done <slug…> [--merged]` | one message per plan when its PR opens (with `--merged`: when it merges), with `2 of 3 done`; the rule goes away when all its plans are done |
+| `dash notify add quota <pct…> [--engine claude\|codex]` | one message when the Claude or Codex usage of a window reaches a percent, once per threshold per usage period |
+| `dash notify add run-failed` | a failed run, with its reason and an urgency line: `URGENT` when another plan waits for it or its ticket is in an active sprint, else `Can wait` |
+| `dash notify add idle [minutes]` | one message when no plan has run in any project for that time (default 15 minutes) |
+| `dash notify add conductor-asks` | the conductor's question to you (`dash ask`) |
+| `dash notify list` / `remove <id>` | shows the rules / removes one |
+| `dash notify send "<text>"` | one free message |
+
+`dash` is `node apps/dashboard/dash.mjs`. A new rules file starts with `run-failed`, `quota 80 90` and `conductor-asks`. The rules and their sent state are in `~/.claude/pipeline-dashboard/telegram-rules.json`. Only the server that runs the watcher sends rule messages. A muted project sends no `run-failed` message. A send that fails writes `telegram: send failed …` to the server log.
+
+Example: you add `quota 60 80 90`. At 10:00 the Claude weekly usage is 82%: one message `Claude weekly usage 82% (alert at 80%)`. At 10:01 it is 84%: no message. At 15:00 it is 91%: one message for 90%. After the weekly reset, the thresholds count again.
 
 ### After-merge card
 
