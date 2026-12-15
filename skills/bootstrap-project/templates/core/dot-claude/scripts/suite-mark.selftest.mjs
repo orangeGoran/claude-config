@@ -1695,6 +1695,15 @@ test('flaky full: a test that imports the changed file is touched; one that does
   } finally { cleanup(r); }
 });
 
+test('flaky full: a test that imports a deleted test helper is touched; another test may run alone', () => {
+  const r = scopeRepo({ 'src/__tests__/setup.js': 'export const user = "Ana Example";\n', 'src/__tests__/app.test.js': "import './setup.js';\n" });
+  try {
+    unlinkSync(r.file('src/__tests__/setup.js'));
+    expect(flaky(r, 'src/__tests__/app.test.js'), 1, /^touched by the change: src\/__tests__\/app\.test\.js$/m);
+    expect(flaky(r, filler(1)), 0, /^rerun alone: 1 test files$/m);
+  } finally { cleanup(r); }
+});
+
 test('flaky full: no --file, another suite or --report is a usage error', () => {
   const r = scopeRepo();
   try {
