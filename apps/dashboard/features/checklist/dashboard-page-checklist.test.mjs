@@ -25,7 +25,7 @@ after(async () => { await cleanup(server); });
 import { ckSprintParts, sprintItem, sprintPage } from '../../test/dashboard-page-helpers.mjs';
 import { icon } from '../../page/js/icons.js';
 
-test('the page: the conductor bar posts the validation rounds, and the chat tabs switch the chat of the conductor dock', async () => {
+test('the page: the conductor bar posts the validation rounds, and the lead tabs of the dock row switch the chat of the conductor dock', async () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const body = `
@@ -34,7 +34,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const ckmain = { classList: { contains: (c) => c === 'ckmain' } };
     // a button with no slot has no data-slot (the sprint's Open <project> lead, and the Conductor tab)
     const button = (lead, slot) => ({ dataset: slot ? { lead, slot } : { lead }, on: null, addEventListener(type, fn) { this.on = fn; } });
-    const leadBtns = [], bodyBtns = [], saved = [];
+    const bodyBtns = [], saved = [];
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
     const fresh = { value: '200', on: null, addEventListener(type, fn) { this.on = fn; } };
@@ -46,8 +46,8 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
       detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : []), querySelector: () => null },
       // the conductor bar under the chat tabs: its rounds picker and its board button
       ckcond: { innerHTML: '', hidden: true, _h: null, popOpen: false, querySelector(sel) { return sel === '#ckRounds' ? rounds : sel === '#ckFresh' ? fresh : sel === '#ckBoard' ? boardBtn : sel === '#ckCondSet:popover-open' && this.popOpen ? {} : null; }, querySelectorAll: () => [] },
-      // the chat tabs above the chat: their buttons are the lead buttons
-      ckchats: { innerHTML: '', hidden: true, _h: null, moved: [], append(n) { this.moved.push(n); }, querySelectorAll: (sel) => (sel === '[data-lead]' ? leadBtns : []), querySelector: () => null },
+      // the row above the chat: it holds only the conductor bar
+      ckchats: { hidden: true, moved: [], append(n) { this.moved.push(n); } },
       logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
       ckEdit: { addEventListener() {} },
     };
@@ -72,8 +72,11 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     const checklistHtml = (d, chat, part) => { lastPart = part; bodyBtns.length = 0; bodyBtns.push(button('acme-api')); return 'G' + (chat ? chat.project + '/' + chat.slug : ''); };
     const ckCondBarHtml = (K) => 'B';
     const ckFolds = new Map();
-    const ckChatTabsHtml = (K, chat) => { leadBtns.length = 0; leadBtns.push(button(''), button('acme-api', 'lead'), button('acme-api', 'lead-2'));
-      return 'T:' + (K.leads || []).length + ':' + (chat ? chat.project + '/' + chat.slug : ''); };
+    const ckChatTabsHtml = (K, chat) => 'T:' + (K.leads || []).length + ':' + (chat ? chat.project + '/' + chat.slug : '');
+    // the lead tabs go to the tab row of the dock (dock.js); a lead tab click there calls pickLead() of initChecklistPanel()
+    const dockLeads = [];
+    const setDockLeads = (h, open, group) => dockLeads.push([h, open, group]);
+    const pickLead = ${pick(/pickLead: \(lead\) => \{[^\n]*?renderChecklist\(true\); \}/).replace('pickLead: ', '')};
     ${pick(/^function paintCkChats\(K, pick, body\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^function bindCkCond\(bar, pick, body\) \{[\s\S]*?\n\}$/m)}
     const bindJumpCard = () => {};
@@ -105,7 +108,7 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^function ckTargets\(pick\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
-    return { part: () => lastPart, renderChecklist, calls, synced, posts, dock, leadBtns, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
+    return { part: () => lastPart, renderChecklist, calls, synced, posts, dock, dockLeads, pickLead, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -113,19 +116,19 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   const p = t.renderChecklist(true);
   await answerLast(); await p;
   assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' });
-  assert.equal(t.els.ckchats.innerHTML, 'T:2:', 'the chat tabs show above the conductor chat, with no Hide sprints: the sprints are in their own tab');
-  // the conductor bar moves to the end of the tab row, so the tabs, the switch and ⚙ take one line
-  assert.equal(t.els.ckchats.moved.at(-1), t.els.ckcond, 'the bar ends the tab row');
+  assert.deepEqual(t.dockLeads.at(-1), ['T:2:', false, 'acme'], 'the lead tabs go to the dock row, after the group tab, with the group tab open');
+  // the conductor bar moves into the row above the chat, once
+  assert.deepEqual(t.els.ckchats.moved, [t.els.ckcond], 'the bar is in the row above the chat');
   assert.equal(t.els.ckchats.hidden, false);
   assert.equal(t.part(), 'now', 'the dock paints only the now part of the checklist');
   // the acme-api lead tab: the lead chat shows beside the checklist, its tab is the current one, and the paint knows it
-  t.leadBtns[1].on();
+  t.pickLead({ project: 'acme-api', slug: 'lead' });
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead', lead: 'acme-api', slug: 'lead' });
   assert.equal(t.els.detail.innerHTML, '<div class="ckmain">Gacme-api/lead</div>');
-  assert.equal(t.els.ckchats.innerHTML, 'T:2:acme-api/lead');
+  assert.deepEqual(t.dockLeads.at(-1), ['T:2:acme-api/lead', true, 'acme'], 'the lead tab is open, the group tab is not');
   // the lead-2 tab: that slot's chat (plan 3f D6), and the paint key changes with the slot
-  t.leadBtns[2].on();
+  t.pickLead({ project: 'acme-api', slug: 'lead-2' });
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead-2', lead: 'acme-api', slug: 'lead-2' });
   assert.equal(t.els.detail.innerHTML, '<div class="ckmain">Gacme-api/lead-2</div>');
@@ -140,8 +143,8 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   t.bodyBtns[0].on();
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead', lead: 'acme-api', slug: 'lead' });
-  // the Conductor tab goes back
-  t.leadBtns[0].on();
+  // ✕ of the lead tab (pickLead(null)) goes back to the conductor
+  t.pickLead(null);
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' });
   // the rounds picker saves a number, and "ask" as null
@@ -177,14 +180,16 @@ test('the page: the conductor bar posts the validation rounds, and the chat tabs
   assert.equal(t.els.ckcond.innerHTML, 'B', 'the conductor bar shows under the chat tabs');
   // an open settings popover: a new lead tab does not paint the row or move the bar (that would close the popover)
   t.els.ckcond.popOpen = true;
-  const row = t.els.ckchats.innerHTML, moves = t.els.ckchats.moved.length;
+  const moves = t.els.ckchats.moved.length, barH = t.els.ckcond._h;
+  t.els.ckcond._h = 'old';
   t.setLeads([{ project: 'acme-api', lead: 'lead' }]);
   const pr = t.renderChecklist(true); await answerLast(); await pr;
-  assert.equal(t.els.ckchats.innerHTML, row, 'the tab row waits while the settings are open');
+  assert.equal(t.els.ckcond._h, 'old', 'the bar waits while the settings are open');
   assert.equal(t.els.ckchats.moved.length, moves, 'the bar does not move while the settings are open');
+  assert.equal(t.dockLeads.at(-1)[0], 'T:1:', 'the dock row still paints: the popover is not in it');
   t.els.ckcond.popOpen = false;
   const pr2 = t.renderChecklist(true); await answerLast(); await pr2;
-  assert.notEqual(t.els.ckchats.innerHTML, row, 'the row paints after the settings close');
+  assert.equal(t.els.ckcond._h, barH, 'the bar paints after the settings close');
 });
 
 test('the page: chatWho, chatQs and chatMetaKey name a plan chat by project and a conductor chat by group', () => {
@@ -393,8 +398,10 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.ok(h.includes('acme-api · acme-web — updates every 5 s'));
   // "Needs you now" lists a plan in two tickets once, with its PR; a waiting plan is in no list (no Tickets box)
   const you = h.slice(h.indexOf('Needs you now'), h.indexOf('data-ckv="sprint"'));
-  assert.equal(you.split('data-sopen="acme-api/20261127-100000-invoice-export"').length - 1, 1);
-  assert.ok(you.includes('<a class="ck-pr" href="https://example.test/pull/7" target="_blank">PR #7' + icon('external', 'after') + '</a>'));
+  assert.equal(you.split('class="ck-yt" href="#" data-sopen="acme-api/20261127-100000-invoice-export"').length - 1, 1);
+  assert.ok(you.includes('<a class="ck-pr" href="#" data-sopen="acme-api/20261127-100000-invoice-export" data-ptab="files" title="Open the changes of PR #7">PR #7</a>'));
+  // a plan in no sprint: its two tickets show as plain numbers, each once
+  assert.ok(you.includes('<span class="ck-mtks"><span class="ck-mtk" title="example/acme-api#41">#41</span> <span class="ck-mtk" title="example/acme-api#52">#52</span></span>'));
   assert.ok(!h.includes('invoice-screen') && !h.includes('<h3>Tickets</h3>'), 'a waiting plan is not shown');
   assert.ok(!h.includes('No PO questions on the tickets of this group yet.'), 'no Questions box');
   assert.ok(!h.includes('None yet. Questions from agents'));
@@ -429,11 +436,11 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   ] }], untracked: [] } }));
   assert.ok(!x.includes('<img'), 'markup is escaped');
   assert.ok(!x.includes('onmouseover="'), 'a " in a URL is &quot;');
-  // the escaped values are still shown: the group name, the title and the PR URL
+  // the escaped values are still shown: the group name and the title; the PR URL is not in the card (the PR opens inside)
   const shownBad = '&lt;img src=x onerror=alert(1)&gt;';
   assert.ok(x.includes('<h2>' + icon('checklist') + shownBad + '</h2>'), 'the group name is shown, escaped');
   assert.ok(x.includes('data-sopen="acme-api/s1"') && x.split(shownBad).length > 2, 'the title is shown, escaped');
-  assert.ok(x.includes('href="https://github.com/x/y&quot;onmouseover=&quot;a/issues/41" target="_blank">PR #9' + icon('external', 'after') + '</a>'), 'the PR URL is kept, escaped');
+  assert.ok(!x.includes('github.com/x/y') && x.includes('data-sopen="acme-api/s1" data-ptab="files" title="Open the changes of PR #9">PR #9</a>'), 'no PR URL, the PR opens the plan');
 
   for (const ledger of [{ path: '~/x', exists: false, text: '', truncated: false },
     { path: '~/x', exists: true, text: '# Ledger: acme-product\n\nGoals, holds and notes of this group. x\n\n## Goals\n\n## Holds\n\n## Notes\n', truncated: false }])

@@ -5,6 +5,9 @@
   body.ckdock #ckdock { display:flex; flex-direction:column; flex:0 0 auto; width:calc(460px * var(--fs)); min-width:320px; max-width:60vw; min-height:0; }
   body.ckdock #dsplit { display:block; width:6px; }
   @media (max-width:600px) { body.ckdock #ckdock, body.ckdock #dsplit { display:none; } }
+  /* a lead tab (ckChatTabsHtml() of view.js) sits right after its group tab, joined to it by a short line: a child of the group */
+  #ckdock .stab.sub { margin-left:-2px; }
+  #ckdock .stab.sub::before { content:''; width:8px; height:1px; margin-left:2px; background:var(--dim); flex:none; }
   #ckdock .dmain { flex:1 1 0; min-height:0; display:flex; flex-direction:column; }
   /* the "Needs you now" card takes the height it needs, at most half of the column (it scrolls then); the chat card under
      it fills the rest, as in a narrow pane (page/js/shell/panes.css) */

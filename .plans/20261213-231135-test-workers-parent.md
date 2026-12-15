@@ -36,9 +36,12 @@ Example: the batch suite of `main` of a project with `pipeline.shards.full` = 12
 
 7. **Fix: the first real job is lost on the Mac mini worker** — `.plans/20261215-143707-test-workers-lost-first-job.md`. Ticket: orangegoran/claude-config#316 (from #295). A handed job counts as received only at its first beat, a job that the worker did not get goes to its next poll (at most 2 hands), the worker's poll timeout becomes 55 s, the expiry is stall-aware, the lost line names its reason, and the worker and the coordinator print one line per job. Conflicts in `book.mjs` and `worker.mjs` with plans 2, 3, 5 and 6 (listed in the plan); the plan that merges second runs `/merge-parent`.
 
+8. **Fix: a branch suite that a free worker can take waits behind a local suite** — `.plans/20261215-161225-branch-suite-spill-slot.md`. Ticket: orangegoran/claude-config#319. Waits for PR #318 (#275) and the culprit plan (#276) merged, because all three change the one job slot of `branch-suite.mjs`. One job slot per project; a suite of a project with `testWorkers` starts when a Mac worker is free, also while another project's suite waits for local cores (at most one such spill job); one local full suite at a time stays. Changes decision 2A of the batched-full-suite parent.
+
 ## Open decisions
 
 - Plan 5: queue every waiting part of a run, not only the one with the highest number.
+- Plan 8: more than one spill branch suite at a time (plan 8 allows one), and Linux workers for the branch suites of projects with no Mac-only file (plan 8 counts only Mac workers).
 
 - A suite part of a repo with a Mac-only file runs only on a Mac (plan 3). A later plan can split such a part: Linux runs the unmarked files, a Mac the marked ones.
 - The worker as a service so it starts after a reboot: plan 3's guide has a systemd unit for the PC; launchd on the Mac mini is open.
