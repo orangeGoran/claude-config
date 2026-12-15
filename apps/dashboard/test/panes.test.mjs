@@ -391,7 +391,7 @@ test('ck-tab: a pane without the focus keeps its last sprints drawing and has no
   assert.ok(!log.some((x) => x.startsWith('renderChecklist')), 'no paint into the focused pane');
 });
 
-test('ck-tab: the focus on a pane with a sprints tab paints its changed answer; the tab moves to the other pane', async () => {
+test('ck-tab: the focus on a pane with a sprints tab paints its changed answer; the tab is pinned and stays in its pane', async () => {
   const page = fakePage();
   const ck = ckTabItem('ck:shop', CK_STATE);
   const { g, ctx, calls } = fakeCtx(page, { 'ck:shop': ck, 'shop-api/a': { rev: 1 } });
@@ -402,6 +402,8 @@ test('ck-tab: the focus on a pane with a sprints tab paints its changed answer; 
   click(page.pane, '.psplit');   // pane 2 has the focus
   press(page.pane);   // back to pane 1, which shows the checklist tab
   assert.deepEqual(painted.at(-1), ['shop', false], 'its group, and only a changed answer (the press still clicks)');
+  assert.equal(panesApi.menuMove('ck:shop'), null, 'the tab menu offers no Split right or Move');
   await panesApi.moveOut('ck:shop');
-  assert.deepEqual([g.sessionTabs, g.selected], [['ck:shop'], 'ck:shop'], 'the checklist tab lives in the other pane now');
+  assert.deepEqual([g.sessionTabs, g.selected], [['shop-api/a', 'ck:shop'], 'ck:shop'], 'the checklist tab stays in its pane');
+  assert.ok(panesApi.menuMove('shop-api/a'), 'a plan tab can still move');
 });

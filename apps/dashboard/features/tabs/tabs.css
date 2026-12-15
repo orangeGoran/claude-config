@@ -22,6 +22,11 @@
   .stab.on.dropl { box-shadow:inset 2px 0 0 var(--accent), inset 0 2px 0 var(--accent); }
   .stab.on.dropr { box-shadow:inset -2px 0 0 var(--accent), inset 0 2px 0 var(--accent); }
   .stab.on .stabn { font-weight:600; }
+  /* a pinned tab (the checklist, session-tabs.js) stays in view while the strip scrolls: it sticks to the left edge and
+     covers the tabs that scroll under it, so it needs the color of the row (--chrome) or of the page (open tab) */
+  .stab.pin { position:sticky; left:0; z-index:1; background:var(--chrome); }   /* left: each pin's offset, set by drawStrip() */
+  .stab.pin:hover { background:linear-gradient(var(--hover), var(--hover)) var(--chrome); }
+  .stab.pin.on { background:var(--bg); }
   .stab button { border:0; background:none; color:inherit; font:inherit; cursor:pointer; padding:3px 6px; }
   .stabgo { display:flex; align-items:center; gap:6px; min-width:0; font-size:calc(12.5px * var(--fs)); color:var(--dim); }
   .stab.on .stabgo { color:var(--fg); }

@@ -3,6 +3,7 @@ import { chatItemHtml, chatTime } from './stream.js';
 import { ownerStepsKey, saveOwnerStep } from './owner-steps.js';
 import { commitOffer, commitRequest, commitOfferKey, markCommitOfferSent } from './commit-offer.js';
 import { bindEarlier, paintEarlier } from './earlier.js';
+import { bindFollow } from './follow.js';
 let ctx;
 let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs;
 export function initChatPanel(operations) {
@@ -123,9 +124,10 @@ function chatBind(p, root = byId('chat')) {
   const C = root;
   if (ctx.chatW) C.style.width = ctx.chatW + 'px';
   C.innerHTML =
-    // a conductor or lead chat gets the chat tabs of its group above its head (paintCkChats() fills them)
-    (p.group || p.lead ? '<div class="ckchats" data-c="ckchats" role="group" aria-label="Chats of this group" hidden></div>' : '') +
-    // the conductor chat gets the conductor bar under the tabs: state, switch, started plans and settings (paintCkChats() fills it)
+    // a conductor or lead chat gets a row above its head; paintCkChats() moves the conductor bar into it (the chats of the
+    // group are tabs of the dock row, dock.js)
+    (p.group || p.lead ? '<div class="ckchats" data-c="ckchats" role="group" aria-label="Conductor" hidden></div>' : '') +
+    // the conductor chat gets the conductor bar: state, switch, started plans and settings (paintCkChats() fills it)
     (p.group ? '<div class="ckcond" data-c="ckcond" hidden></div>' : '') +
     '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat ' + p.slug + ' of ' + p.lead) + '">' + esc(p.lead + ' ' + p.slug) + '</span>'
       : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">' + icon('checklist') + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
@@ -276,6 +278,7 @@ function chatBind(p, root = byId('chat')) {
     setTimeout(() => { b.textContent = 'Copy'; }, 1400);
   });
   L.addEventListener('scroll', () => { if (L.scrollTop < 150) chatLoad(c, 'old'); }, { passive: true });
+  bindFollow(c, L);
   jumpToBottom(L);
   pinLastAsk(L);
   keepReadingPlace(L);
