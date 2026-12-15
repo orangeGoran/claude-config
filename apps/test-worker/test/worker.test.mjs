@@ -160,6 +160,19 @@ test('an origin not in --repo → refused, no clone', async () => {
   } finally { await c.close(); }
 });
 
+test('an offer option that is not on the list → refused before the clone; a name pattern runs', async () => {
+  const c = await coordinator();
+  try {
+    const { w, home } = worker(c);
+    await w.runJob(job(shas.main, { args: ['--import=data:text/javascript,process.exit(7)'] }));
+    await w.runJob(job(shas.main, { args: ['../outside.test.mjs'] }));
+    assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.args, REFUSED.args]);
+    assert.equal(existsSync(path.join(home, 'repos')), false, 'nothing was cloned');
+    await w.runJob(job(shas.main, { args: ['--test-name-pattern=jobState'] }));
+    assert.equal(c.calls.done[2].refused, undefined);
+  } finally { await c.close(); }
+});
+
 test('a sha that origin lacks, and a sha of a deleted branch that the warm clone still has → commit not on origin', async () => {
   const c = await coordinator();
   try {

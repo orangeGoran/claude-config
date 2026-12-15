@@ -21,7 +21,7 @@ import { pathToFileURL } from 'node:url';
 import {
   budgetOf, isAlive, poolDirOf, startOf, DONE_LINE_RE,
 } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
-import { normalizeOrigin } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
+import { argsAllowed, normalizeOrigin } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 
 /** The most output bytes that one done sends: the last 4 MB. */
 export const OUTPUT_MAX = 4 * 1024 * 1024;
@@ -30,7 +30,7 @@ export const OUTPUT_SMALL = 1024 * 1024;
 /** The refusal texts (fixed, no URL and no git output). */
 export const REFUSED = {
   origin: 'origin not allowed', commit: 'commit not on origin', install: 'install command', submodules: 'submodules',
-  wrapper: 'old wrapper', setup: 'setup failed',
+  wrapper: 'old wrapper', setup: 'setup failed', args: 'options not allowed',
 };
 const NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
 const GIT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -299,6 +299,8 @@ export function makeWorker({
     };
     try {
       if (!origin || !repos.includes(origin)) { await finish({ refused: REFUSED.origin }); return; }
+      // the coordinator checks the args too; the worker checks again before it clones or runs anything
+      if (!argsAllowed(job.args ?? [])) { await finish({ refused: REFUSED.args }); return; }
       const setup = await serial(key, async () => {
         if (j.stopped) return 'stopped';
         mkdirSync(path.join(home, 'repos'), { recursive: true });

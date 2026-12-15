@@ -10,7 +10,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  confirmPart, jobState, normalizeOrigin, remoteOutput,
+  argsAllowed, confirmPart, jobState, normalizeOrigin, OFFER_OPTIONS, remoteOutput,
 } from '../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import {
   DONE_LINE_RE, startHead, startOf, tryLineLock, withLineLock,
@@ -372,6 +372,12 @@ test('one: 20 files and one option make one offer with 21 args; an absolute path
     const up = launch(r, ['one', '../origin.git']);
     assert.equal(await up.exit, 0);
     assert.equal(c.calls.offer.length, 1, 'no offer for a path outside the root');
+    free();
+    free = hold(r);
+    setTimeout(free, 2500);
+    const imp = launch(r, ['one', '--import=data:text/javascript,1', 'x1.test.mjs']);
+    assert.equal(await imp.exit, 0);
+    assert.equal(c.calls.offer.length, 1, 'no offer for an option that is not on the list');
   } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
 });
 
@@ -596,6 +602,19 @@ console.log(j && j.state);`;
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('argsAllowed: the listed options, built-in reporters and relative paths pass; code-loading options, other reporters and paths outside fail', () => {
+  for (const o of OFFER_OPTIONS) assert.equal(argsAllowed([o]), true, o);
+  assert.equal(argsAllowed([]), true);
+  assert.equal(argsAllowed(['--test-name-pattern=a|b', '--test-timeout=60000', '-t', 'my test', 'test/a.test.mjs', 'b.test.mjs::name', 'c.test.mjs:12:3', '--test-reporter=spec']), true);
+  for (const bad of [
+    '--import=data:text/javascript,1', '--import', '--require=./x.cjs', '-r', '--inspect', '--test-reporter=./evil.mjs',
+    '--test-reporter', '--test-reporter-destination=out.txt', '-tfoo', '-t=foo', '--loader=x', '--experimental-loader=x',
+    '/etc/x.test.mjs', '../x.test.mjs', 'a/../../x.test.mjs', 'a\\..\\x.test.mjs', '', 'a\0b',
+  ]) assert.equal(argsAllowed(['ok.test.mjs', bad]), false, JSON.stringify(bad));
+  assert.equal(argsAllowed('x'), false);
+  assert.equal(argsAllowed([1]), false);
 });
 
 test('remoteOutput and normalizeOrigin: the done lines go, the worker root becomes the root; SSH, a slash, a login, a query', () => {

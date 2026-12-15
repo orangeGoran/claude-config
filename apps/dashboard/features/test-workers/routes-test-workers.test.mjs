@@ -229,11 +229,13 @@ test('each bad body field → 400; an origin with a login → 400', async () => 
     const bad = [
       { id: 'abc' }, { id: '1-2' }, { sha: 'abc' }, { sha: 'C'.repeat(40) }, { suite: 'unit' }, { part: 0 }, { part: 2, parts: 1 },
       { parts: 17 }, { part: 1.5 }, { need: 0 }, { need: 65 }, { args: 'x' }, { args: Array(65).fill('a') }, { args: ['x'.repeat(4097)] },
-      { args: [1] }, { origin: 'https://ana:sk-test-0000@github.com/example/claude-config.git' }, { origin: 'ftp://example.test/x' },
+      { args: [1] }, { args: ['--import=data:text/javascript,1'] }, { args: ['--test-reporter=./x.mjs'] }, { args: ['--inspect'] },
+      { args: ['/etc/x.test.mjs'] }, { args: ['a/../../x.test.mjs'] }, { origin: 'https://ana:sk-test-0000@github.com/example/claude-config.git' }, { origin: 'ftp://example.test/x' },
     ];
     for (const over of bad) assert.equal((await call('POST', '/api/workers/offer', offer(over))).code, 400, JSON.stringify(over));
     assert.equal((await call('POST', '/api/workers/offer', null)).code, 400);
     assert.equal((await call('POST', '/api/workers/offer', offer({ args: Array(64).fill('a') }))).code, 200, '64 args are fine');
+    assert.equal((await call('POST', '/api/workers/offer', offer({ id: '100-2-1', args: ['--test-name-pattern=x', '-t', 'a b', 'test/a.test.mjs::name'] }))).code, 200, 'known options and relative paths are fine');
     await made.close();
   } finally { f.done(); }
 });

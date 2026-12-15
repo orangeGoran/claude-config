@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { poolDir } from '../../core/test-line.mjs';
 import { isAlive } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
-import { normalizeOrigin } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
+import { argsAllowed, normalizeOrigin } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import { makeBook } from './book.mjs';
 import { startWorkerPort } from './worker-port.mjs';
 
@@ -77,7 +77,10 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 const SUITES = new Set(['full', 'e2e', 'one']);
 const whole = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
 
-/** Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need }` with the normalized origin, or null. */
+/**
+ * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need }` with the normalized origin, or null.
+ * The args must pass argsAllowed() (only the known test-runner options and relative paths).
+ */
 export function offerOf(b) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
   const { id, origin, sha, suite, part, parts, args, need } = b;
@@ -87,6 +90,7 @@ export function offerOf(b) {
   if (!whole(part, 1, 16) || !whole(parts, 1, 16) || part > parts) return null;
   if (!whole(need, 1, 64)) return null;
   if (!Array.isArray(args) || args.length > 64 || !args.every((a) => typeof a === 'string' && a.length <= 4096)) return null;
+  if (!argsAllowed(args)) return null;
   const o = typeof origin === 'string' ? normalizeOrigin(origin) : null;
   if (!o) return null;
   return { id, origin: o, sha, suite, part, parts, args, need };

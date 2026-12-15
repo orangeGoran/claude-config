@@ -18,6 +18,39 @@ const HTTP_TIMEOUT_MS = 2000;
 // a done job answer can hold up to 4 MB of output: its body gets more time than its headers
 const JOB_BODY_TIMEOUT_MS = 20000;
 
+/**
+ * The test-runner options that an offer can carry: test filters and limits only, none of them loads
+ * code. A long option also takes the `--name=value` form; a short option only its bare form.
+ */
+export const OFFER_OPTIONS = Object.freeze([
+  '--test-name-pattern', '--test-skip-pattern', '--test-only', '--test-timeout', '--test-shard',
+  '--testNamePattern', '--grep', '-t', '-k', '-g',
+]);
+// --test-reporter loads a module for any other value
+const REPORTERS = new Set(['spec', 'tap', 'dot', 'junit', 'lcov']);
+
+/**
+ * Tells if the arguments of an offer are safe for a test worker to run. Gives true when each one is
+ * an option of OFFER_OPTIONS, `--test-reporter=<built-in reporter>`, or a relative path with no `..`
+ * part (also with a test selector `<path>::<name>` or `<path>:<line>`, or the value of the option
+ * before it). Gives false for anything else, for example `--import=data:...` or `/etc/x`.
+ */
+export function argsAllowed(args) {
+  if (!Array.isArray(args)) return false;
+  return args.every((a) => {
+    if (typeof a !== 'string' || a === '' || a.includes('\0')) return false;
+    if (a.startsWith('-')) {
+      if (!a.startsWith('--')) return OFFER_OPTIONS.includes(a);
+      const eq = a.indexOf('=');
+      const name = eq < 0 ? a : a.slice(0, eq);
+      if (name === '--test-reporter') return eq > 0 && REPORTERS.has(a.slice(eq + 1));
+      return OFFER_OPTIONS.includes(name);
+    }
+    const p = a.replace(/::.*$/, '').replace(/:\d+(?::\d+)?$/, '');
+    return !path.isAbsolute(p) && !p.split(/[\\/]/).includes('..');
+  });
+}
+
 /** Runs git in root with a 5 s timeout. Gives its stdout, or null on any error. */
 const git = (root, args) => new Promise((resolve) => {
   execFile('git', args, { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
@@ -54,7 +87,7 @@ export function normalizeOrigin(url) {
 /**
  * Tells if a run can go to a test worker. Gives `{ sha, origin }`, or null when the git root has
  * changes (`git status --porcelain`), no `origin/*` branch has HEAD, the origin is null after
- * normalizeOrigin(), a git call fails, or an argument that does not start with - is an absolute
+ * normalizeOrigin(), a git call fails, argsAllowed() refuses the arguments, or an argument that does not start with - is an absolute
  * path or a path outside the root, also with a test selector (`<path>::<name>`, `<path>:<line>`):
  * the worker does not have that file.
  */
@@ -65,6 +98,7 @@ export async function spillable(root, suite, args = []) {
     const rel = path.relative(root, path.resolve(root, p));
     return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
   };
+  if (!argsAllowed(args)) return null;
   if (args.some((a) => typeof a === 'string' && !a.startsWith('-') && outside(a))) return null;
   const status = await git(root, ['--no-optional-locks', 'status', '--porcelain']);
   if (status === null || status.trim()) return null;
