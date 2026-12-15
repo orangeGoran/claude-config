@@ -1,0 +1,57 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { FOLLOW_AT_END, followAfter, bindFollow, toEnd } from './follow.js';
+
+// a log of 2000 px content in a 500 px box: the end is at top 1500
+const at = (top, height = 2000) => ({ top, height, view: 500 });
+
+test('a small scroll up near the end stops the follow', () => {
+  // 40 px up: inside the old 80 px zone that pulled the owner back
+  assert.equal(followAfter(true, at(1500), at(1460)), false);
+});
+
+test('a scroll down that ends near the end starts the follow again', () => {
+  assert.equal(followAfter(false, at(1200), at(1500 - FOLLOW_AT_END + 1)), true);
+});
+
+test('a scroll down that stays far from the end keeps the follow off', () => {
+  assert.equal(followAfter(false, at(800), at(1000)), false);
+});
+
+test('a scroll up from a shorter content keeps the follow on', () => {
+  // the streamed answer starts again (reset): the browser moves the top up by itself
+  assert.equal(followAfter(true, at(1500), at(1300, 1800)), true);
+});
+
+test('a scroll down from older messages loaded above does not start the follow', () => {
+  assert.equal(followAfter(false, at(100), at(900, 2800)), false);
+});
+
+// a fake log element: enough of the DOM for bindFollow
+function fakeLog() {
+  const on = {};
+  const L = { scrollTop: 1500, scrollHeight: 2000, clientHeight: 500, clientWidth: 600,
+    addEventListener: (name, fn) => { on[name] = fn; } };
+  return { L, fire: (name, e = {}) => on[name](e) };
+}
+
+test('a wheel step up stops the follow before the scroll event comes', () => {
+  const c = {}, { L, fire } = fakeLog();
+  bindFollow(c, L);
+  assert.equal(c.follow, true);
+  fire('wheel', { deltaY: -10 });
+  assert.equal(c.follow, false);
+});
+
+test('a scroll back to the end follows again, and toEnd follows at once', () => {
+  const c = {}, { L, fire } = fakeLog();
+  bindFollow(c, L);
+  L.scrollTop = 1000; fire('scroll');
+  assert.equal(c.follow, false);
+  L.scrollTop = 1500; fire('scroll');
+  assert.equal(c.follow, true);
+  c.follow = false;
+  toEnd(c, L);
+  assert.equal(c.follow, true);
+  assert.equal(L.scrollTop, 2000);
+});

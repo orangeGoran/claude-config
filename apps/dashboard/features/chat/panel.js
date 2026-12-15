@@ -3,6 +3,7 @@ import { chatItemHtml, chatTime } from './stream.js';
 import { ownerStepsKey, saveOwnerStep } from './owner-steps.js';
 import { commitOffer, commitRequest, commitOfferKey, markCommitOfferSent } from './commit-offer.js';
 import { bindEarlier, paintEarlier } from './earlier.js';
+import { bindFollow } from './follow.js';
 let ctx;
 let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs;
 export function initChatPanel(operations) {
@@ -276,6 +277,7 @@ function chatBind(p, root = byId('chat')) {
     setTimeout(() => { b.textContent = 'Copy'; }, 1400);
   });
   L.addEventListener('scroll', () => { if (L.scrollTop < 150) chatLoad(c, 'old'); }, { passive: true });
+  bindFollow(c, L);
   jumpToBottom(L);
   pinLastAsk(L);
   keepReadingPlace(L);

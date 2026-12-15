@@ -131,7 +131,7 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   // the title with its count and where the items come from; one pill and one section per action
   assert.ok(you.startsWith('Needs you now <span class="ck-cnt">4</span></h3><span class="ck-you-scope">lang-demo + backlog</span>'));
   assert.ok(you.includes('data-ck-you-tab="all">All (4)</button>') && you.includes('data-ck-you-tab="merge">Merge (3)</button>') && you.includes('data-ck-you-tab="review">Review plan (1)</button>'));
-  assert.ok(you.includes('<div class="ck-sec ck-ysec-merge"><div class="ck-sec-h"><b>Merge (3)</b><span class="ck-sec-hint">sprint items first</span></div>'));
+  assert.ok(you.includes('<div class="ck-sec ck-ysec-merge"><div class="ck-sec-h"><b>Merge (3)</b><span class="ck-sec-hint">sprint items first · their runs are done</span></div>'));
   assert.ok(you.includes('<div class="ck-sec ck-ysec-review"><div class="ck-sec-h"><b>Review a plan (1)</b>'));
   assert.ok(!you.includes('ck-ask') && !you.includes('ck-ysec-confirm') && !you.includes('ck-ysec-triage') && !you.includes('data-ck-you-tab="answer"'), 'an empty kind does not show');
   // the merges: sprint items first in ticket order, then by PR number; each row is numbered and links its PR
@@ -142,13 +142,21 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   const tYou = told.slice(told.indexOf('Needs you now'), told.indexOf('>Sprints</h3>'));
   const tOrder = ['m3', 'm5', 'm9'].map((x) => tYou.indexOf('data-sopen="acme-web/' + x + '"'));
   assert.ok(tOrder[0] > 0 && tOrder[0] < tOrder[1] && tOrder[1] < tOrder[2], 'the conductor order: ' + tOrder);
-  assert.ok(tYou.includes('<b>Merge (3)</b><span class="ck-sec-hint">in the conductor\'s order</span>'));
+  // the conductor's order puts m3 (no sprint) first: one line for it, then one line for the sprint, no row moves
+  assert.ok(tYou.indexOf('Not in a sprint <span class="dim">· 1</span>') < tOrder[0] && tOrder[0] < tYou.indexOf('Sprint <b>lang-demo</b> <span class="dim">· 2</span>'));
+  assert.ok(tYou.includes('<b>Merge (3)</b><span class="ck-sec-hint">in the conductor\'s order · their runs are done</span>'));
   // an order that names none of the open PRs keeps the sprint order and its hint
   const stale = t.checklistHtml({ ...d, conductor: { mergeOrder: [{ project: 'acme-web', pr: 404 }] } });
-  assert.ok(stale.includes('<span class="ck-sec-hint">sprint items first</span>'));
+  assert.ok(stale.includes('<span class="ck-sec-hint">sprint items first · their runs are done</span>'));
   assert.ok(stale.indexOf('data-sopen="acme-web/m9"') < stale.indexOf('data-sopen="acme-web/m3"'));
-  assert.ok(you.includes('<div class="ck-yrow"><span class="ppill">acme-web</span><a class="ck-yt" href="#" data-sopen="acme-web/m9" title="T m9">T m9</a>' +
-    '<span class="ck-ytag"><span class="chip">sprint lang-demo · item 1</span></span><a class="ck-pr" href="https://example.test/pull/9" target="_blank">PR #9' + icon('external', 'after') + '</a></div>'));
+  // a Merge row: the project, the PR, its ticket numbers (from the chain), then the title; no sprint chip per row
+  assert.ok(you.includes('<div class="ck-yrow ck-mrow"><span class="ppill">acme-web</span><a class="ck-pr" href="https://example.test/pull/9" target="_blank">PR #9' + icon('external', 'after') + '</a>' +
+    '<span class="ck-mtks"><span class="ck-mtk">#41</span></span><a class="ck-yt" href="#" data-sopen="acme-web/m9" title="T m9">T m9</a></div>'));
+  assert.ok(you.includes('data-sopen="acme-web/m3"') && you.includes('<span class="ck-mtks"></span><a class="ck-yt" href="#" data-sopen="acme-web/m3"'), 'a PR with no ticket has no number');
+  // the rows sit under one line per sprint, the PRs in no sprint last
+  const spLine = you.indexOf('<div class="ck-msp">Sprint <b>lang-demo</b> <span class="dim">· 2</span></div>'), noSp = you.indexOf('<div class="ck-msp">Not in a sprint <span class="dim">· 1</span></div>');
+  assert.ok(spLine > 0 && spLine < order[0] && order[1] < noSp && noSp < order[2], 'the sprint lines: ' + [spLine, noSp]);
+  assert.ok(!you.slice(you.indexOf('ck-ysec-merge'), you.indexOf('ck-ysec-review')).includes('class="chip"'), 'no sprint chip in a Merge row');
   // the plan with no open PR is in Review a plan, with a Review button and no PR link
   assert.ok(you.includes('data-sopen="acme-web/rv" title="T rv">T rv</a><span class="ck-ytag"></span><button class="mini ck-review" data-sopen="acme-web/rv">Review</button></div>'));
   // a pill shows one kind; a pill of a kind with no items shows all
