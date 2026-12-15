@@ -5,8 +5,9 @@
 //
 // The worker asks the worker port of a dashboard for work (a long poll), fetches the commit of a job
 // from origin into a warm clone, runs the part through the check-slot.mjs of that commit (so its own
-// core budget holds), and sends the exit code and the output back. Guide: docs/plans-dashboard.md,
-// "Test workers".
+// core budget holds), and sends the exit code and the output back. A job with os 'darwin' (a part that
+// runs a test with the Mac-only mark) is refused on another OS with "needs macos". Guide:
+// docs/plans-dashboard.md, "Test workers".
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
@@ -30,7 +31,7 @@ export const OUTPUT_SMALL = 1024 * 1024;
 /** The refusal texts (fixed, no URL and no git output). */
 export const REFUSED = {
   origin: 'origin not allowed', commit: 'commit not on origin', install: 'install command', submodules: 'submodules',
-  wrapper: 'old wrapper', setup: 'setup failed', args: 'options not allowed',
+  wrapper: 'old wrapper', setup: 'setup failed', args: 'options not allowed', os: 'needs macos',
 };
 const NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
 const GIT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -196,13 +197,15 @@ const nap = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Makes a worker. Options: `url`, `token`, `repos` (normalized origins), `name`, `home`, `env` (the environment of
- * the jobs; also gives the pool folder), `resolve` (the DNS lookup of `checkedLookup`), `log`, and the test hooks
+ * the jobs; also gives the pool folder), `resolve` (the DNS lookup of `checkedLookup`), `log`, `platform` (default
+ * process.platform; only the `needs macos` check reads it: a job whose os is not 'any' needs 'darwin'; the poll always
+ * sends process.platform as `os`), and the test hooks
  * `beatMs` (10000), `doneRetryMs` (5000), `doneMaxMs` (120000), `backoffMs` ([5000, 30000]), `pollTimeoutMs` (70000).
  * Gives `{ loop(), stop(), runJob(job), jobs }`: `loop()` asks for work until `stop()`, then waits until the running
  * jobs cleaned up (so the home lock stays until then); `stop()` stops the job groups by PID and sends no done.
  */
 export function makeWorker({
-  url, token, repos, name, home, env = process.env, resolve = dns.lookup, log = (l) => console.error(l),
+  url, token, repos, name, home, env = process.env, resolve = dns.lookup, log = (l) => console.error(l), platform = process.platform,
   beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = [5000, 30000], pollTimeoutMs = 70000,
 }) {
   const base = new URL(url);
@@ -301,6 +304,8 @@ export function makeWorker({
       if (!origin || !repos.includes(origin)) { await finish({ refused: REFUSED.origin }); return; }
       // the coordinator checks the args too; the worker checks again before it clones or runs anything
       if (!argsAllowed(job.args ?? [])) { await finish({ refused: REFUSED.args }); return; }
+      // a job that needs macOS (also a job with no os, from a coordinator of plan 1) runs only on a Mac
+      if (job.os !== 'any' && platform !== 'darwin') { await finish({ refused: REFUSED.os }); return; }
       const setup = await serial(key, async () => {
         if (j.stopped) return 'stopped';
         mkdirSync(path.join(home, 'repos'), { recursive: true });

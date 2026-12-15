@@ -102,7 +102,7 @@ async function running() {
   const f = fake();
   f.book.seen('mini', { budget: 6, os: 'linux' });
   const poll = f.book.wait('mini');
-  f.book.offer(spec('1-1-1'));
+  f.book.offer({ ...spec('1-1-1'), os: 'any' });
   f.book.confirm('1-1-1');
   await poll.promise;
   return f;
@@ -176,6 +176,87 @@ test('a cut inside a multibyte character moves to the next character start', () 
   assert.equal(r.text, 'é');
   assert.equal(r.cut, 4);
   assert.deepEqual(lastBytes('abc', 3), { text: 'abc', cut: 0 });
+});
+
+const osSpec = (id, os, need = 2) => ({ ...spec(id, need), ...(os === undefined ? {} : { os }) });
+
+test('the OS filter: darwin only to a darwin poll, any to the most free cores, no os counts as darwin, the last poll OS counts', async () => {
+  const { book } = fake();
+  book.seen('pc', { budget: 6, os: 'linux' });
+  book.wait('pc');
+  assert.equal(book.offer(osSpec('1-1-1', 'darwin')), null, 'only a linux worker polls');
+  assert.equal(book.offer(osSpec('1-1-2', undefined)), null, 'no os counts as darwin');
+  book.seen('mini', { budget: 2, os: 'darwin' });
+  book.wait('mini');
+  assert.deepEqual(book.offer(osSpec('1-2-1', 'darwin')), { state: 'reserved', worker: 'mini' }, 'the darwin worker, also with fewer free cores');
+  book.cancel('1-2-1');
+  assert.deepEqual(book.offer(osSpec('1-3-1', 'any')), { state: 'reserved', worker: 'pc' }, 'any: the most free cores');
+  book.cancel('1-3-1');
+  // mini polls again as linux: it takes no darwin offer any more
+  book.seen('mini', { budget: 2, os: 'linux' });
+  book.wait('mini');
+  assert.equal(book.offer(osSpec('1-4-1', 'darwin')), null);
+});
+
+test('the job handed to a poll has os (darwin for a spec with no os)', async () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  for (const [id, os, want] of [['1-1-1', 'any', 'any'], ['1-2-1', 'darwin', 'darwin'], ['1-3-1', undefined, 'darwin']]) {
+    const poll = book.wait('mini');
+    book.offer(osSpec(id, os));
+    book.confirm(id);
+    assert.equal((await poll.promise).os, want, id);
+    book.done('mini', id, { code: 0, output: '' });
+  }
+});
+
+test('a waiting darwin job whose worker polls again as linux ends lost; the poll stays open and the cores are free', async () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  const first = book.wait('mini');
+  book.offer(osSpec('1-1-1', 'darwin'));
+  first.drop();
+  assert.equal(book.confirm('1-1-1'), 'waiting');
+  book.seen('mini', { budget: 6, os: 'linux' });
+  const poll = book.wait('mini');
+  assert.equal(await settled(poll.promise), 'pending', 'the poll gets no job');
+  assert.equal(book.job('1-1-1').state, 'lost');
+  assert.equal(book.workers()[0].held, 0);
+  assert.equal(book.workers()[0].polling, true);
+  assert.deepEqual(book.offer(osSpec('1-2-1', 'any')), { state: 'reserved', worker: 'mini' });
+  assert.equal(book.confirm('1-2-1'), 'given');
+  assert.equal((await poll.promise).id, '1-2-1', 'the open poll takes a fitting job');
+});
+
+test('a reservation whose worker polls again as linux before the confirm: confirm gives null, the job stays lost, held 0', async () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  book.wait('mini');
+  assert.equal(book.offer(osSpec('1-1-1', 'darwin')).state, 'reserved');
+  book.seen('mini', { budget: 6, os: 'linux' });
+  book.wait('mini');
+  assert.equal(book.confirm('1-1-1'), null);
+  assert.equal(book.job('1-1-1').state, 'lost');
+  assert.equal(book.confirm('1-1-1'), null, 'a second confirm too');
+  assert.equal(book.job('1-1-1').state, 'lost');
+  assert.equal(book.workers()[0].held, 0);
+});
+
+test('two waiting jobs (the older darwin, the newer any) and a linux poll: the older ends lost, the poll gets the newer', async () => {
+  const { book, tick } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  const first = book.wait('mini');
+  book.offer(osSpec('1-1-1', 'darwin'));
+  book.offer(osSpec('1-2-1', 'any'));
+  first.drop();
+  assert.equal(book.confirm('1-1-1'), 'waiting');
+  tick(1000);
+  assert.equal(book.confirm('1-2-1'), 'waiting');
+  book.seen('mini', { budget: 6, os: 'linux' });
+  const poll = book.wait('mini');
+  assert.equal((await poll.promise).id, '1-2-1');
+  assert.equal(book.job('1-1-1').state, 'lost');
+  assert.equal(book.job('1-2-1').state, 'run');
 });
 
 test('workers() lists a polling worker with its budget, OS and held cores', () => {
