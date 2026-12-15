@@ -2,7 +2,6 @@ import path from 'node:path';
 import http from 'node:http';
 import https from 'node:https';
 import { readFileSync } from 'node:fs';
-import { redact } from '../../core/watch.mjs';
 
 /** The Telegram Bot API base address. DASH_TELEGRAM_API replaces it (a test points it at a fake server). */
 export const telegramApi = () => process.env.DASH_TELEGRAM_API || 'https://api.telegram.org';
@@ -19,17 +18,6 @@ export const loadTelegram = (file) => {
   try { c = JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
   if (!c || typeof c !== 'object' || typeof c.token !== 'string' || !c.token.trim()) return null;
   return { token: c.token.trim(), chatId: c.chatId ?? null, short: c.short === true };
-};
-
-/**
- * Gives the plain text of one Telegram message: the title, then (not in short mode) the subtitle, the message and
- * the link, one per line. redact() hides secrets in the texts; the link stays whole.
- */
-export const telegramText = ({ title, subtitle, message }, link, short = false) => {
-  const parts = (short ? [title] : [title, subtitle, message !== title ? message : '']).map((p) => redact(String(p || '')).trim());
-  // the link is the dashboard's own address (no secret); redact() would cut its query
-  if (!short && link) parts.push(String(link));
-  return parts.filter(Boolean).join('\n');
 };
 
 // the wait (ms) of each address family before the next one: the default 250 ms runs out while the busy dashboard

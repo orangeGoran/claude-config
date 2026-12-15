@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { readRules, checkRule, nextId, ruleLine, eventTexts, urgencyLine, quotaTexts, idleText, DEFAULT_RULES } from './rules.mjs';
+import { readRules, checkRule, sameRule, nextId, ruleLine, eventTexts, urgencyLine, quotaTexts, idleText, DEFAULT_RULES } from './rules.mjs';
 import { telegramRoutes, TELEGRAM_NEEDS } from './routes.mjs';
 
 const PROJ = { name: 'shop-api', short: 'shop' };
@@ -17,10 +17,11 @@ test('readRules gives the default rules for a missing file, and keeps an empty l
 });
 
 test('checkRule accepts each kind and refuses bad input', () => {
-  assert.deepEqual(checkRule({ kind: 'plan-done', plans: ['0412-login', '0412-login.md', 'x'] }).rule, { kind: 'plan-done', plans: ['0412-login', 'x'], merged: false, done: [] });
-  assert.deepEqual(checkRule({ kind: 'quota', at: [90, 60, 80], engine: 'codex' }).rule, { kind: 'quota', at: [60, 80, 90], engine: 'codex' });
-  assert.deepEqual(checkRule({ kind: 'idle' }).rule, { kind: 'idle', minutes: 15 });
-  assert.deepEqual(checkRule({ kind: 'run-failed' }).rule, { kind: 'run-failed' });
+  assert.deepEqual(checkRule({ kind: 'plan-done', plans: ['0412-login', '0412-login.md', 'x'] }).rule, { kind: 'plan-done', plans: ['0412-login', 'x'], merged: false, done: [], by: 'you' });
+  assert.deepEqual(checkRule({ kind: 'quota', at: [90, 60, 80], engine: 'codex', by: 'Shop' }).rule, { kind: 'quota', at: [60, 80, 90], engine: 'codex', by: 'shop' });
+  assert.deepEqual(checkRule({ kind: 'idle' }).rule, { kind: 'idle', minutes: 15, by: 'you' });
+  assert.deepEqual(checkRule({ kind: 'run-failed' }).rule, { kind: 'run-failed', by: 'you' });
+  assert.ok(checkRule({ kind: 'run-failed', by: '../x' }).error);
   for (const bad of [{ kind: 'x' }, { kind: 'plan-done', plans: [] }, { kind: 'plan-done', plans: ['../etc'] }, { kind: 'quota', at: [0] },
     { kind: 'quota', at: [50], engine: 'gpt' }, { kind: 'quota', at: [1.5] }, { kind: 'idle', minutes: 2 }]) assert.ok(checkRule(bad).error, JSON.stringify(bad));
 });
@@ -28,8 +29,22 @@ test('checkRule accepts each kind and refuses bad input', () => {
 test('nextId and ruleLine', () => {
   assert.equal(nextId([]), 'r1');
   assert.equal(nextId([{ id: 'r2' }, { id: 'r7' }]), 'r8');
-  assert.equal(ruleLine({ id: 'r4', kind: 'plan-done', plans: ['a', 'b'], merged: true, done: ['a'] }), 'r4 plan-done a b --merged (1 of 2 done)');
-  assert.equal(ruleLine({ id: 'r2', kind: 'quota', at: [80, 90] }), 'r2 quota 80 90');
+  assert.equal(ruleLine({ id: 'r4', kind: 'plan-done', plans: ['a', 'b'], merged: true, done: ['a'], by: 'shop' }), 'r4 plan-done a b --merged (1 of 2 done) · by shop');
+  assert.equal(ruleLine({ id: 'r2', kind: 'quota', at: [80, 90] }), 'r2 quota 80 90 · by you');
+});
+
+test('sameRule: the same kind and values, whoever added it; a plan-done rule of another group is another rule', () => {
+  assert.ok(sameRule({ id: 'r1', kind: 'run-failed', by: 'you' }, { kind: 'run-failed', by: 'shop' }));
+  assert.ok(sameRule({ kind: 'quota', at: [80, 90], by: 'you' }, { kind: 'quota', at: [80, 90], by: 'shop' }));
+  assert.ok(!sameRule({ kind: 'quota', at: [80, 90] }, { kind: 'quota', at: [80, 90], engine: 'codex' }));
+  assert.ok(sameRule({ kind: 'plan-done', plans: ['b', 'a'], merged: false, done: ['a'], by: 'shop' }, { kind: 'plan-done', plans: ['a', 'b'], merged: false, by: 'shop' }));
+  assert.ok(!sameRule({ kind: 'plan-done', plans: ['a'], by: 'shop' }, { kind: 'plan-done', plans: ['a'], by: 'blog' }));
+});
+
+test('a plan-done rule of a conductor counts only the PRs of its own group', () => {
+  const rules = [{ id: 'r4', kind: 'plan-done', plans: ['0412-login'], merged: false, done: [], by: 'shop' }];
+  assert.deepEqual(eventTexts(rules, { ...PROJ, group: 'blog' }, [opened(87, '0412-login')]).texts, []);
+  assert.equal(eventTexts(rules, { ...PROJ, group: 'shop' }, [opened(87, '0412-login')]).texts.length, 1);
 });
 
 test('a plan-done rule sends one text per plan PR, counts the plans, and leaves when all are done', () => {
@@ -136,10 +151,22 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
     assert.deepEqual((await post({ action: 'send', text: 'hi' })).body.ok, false);
     writeFileSync(path.join(central, 'telegram.json'), JSON.stringify({ token: '000000:test-token-0000', chatId: 42 }));
     assert.equal((await get()).ready, true);
-    assert.deepEqual((await get()).rules.map((r) => r.line), ['r1 run-failed', 'r2 quota 80 90', 'r3 conductor-asks']);
+    assert.deepEqual((await get()).rules.map((r) => r.line), ['r1 run-failed · by you', 'r2 quota 80 90 · by you', 'r3 conductor-asks · by you']);
+    assert.equal((await get()).chatId, 42);
 
     const added = await post({ action: 'add', rule: { kind: 'plan-done', plans: ['0413-export'] } });
-    assert.deepEqual(added.body, { ok: true, line: 'r4 plan-done 0413-export (0 of 1 done)' });
+    assert.deepEqual(added.body, { ok: true, line: 'r4 plan-done 0413-export (0 of 1 done) · by you' });
+    // an equal rule from a conductor gives the one that exists
+    assert.deepEqual((await post({ action: 'add', rule: { kind: 'run-failed', by: 'shop' } })).body, { ok: true, existing: true, line: 'r1 run-failed · by you' });
+    // a conductor's rule: the conductor can change it, another conductor cannot, the owner can
+    assert.equal((await post({ action: 'add', rule: { kind: 'idle', minutes: 30, by: 'shop' } })).body.line, 'r5 idle 30 · by shop');
+    assert.equal((await post({ action: 'update', id: 'r5', by: 'blog', rule: { kind: 'idle', minutes: 40 } })).code, 409);
+    assert.equal((await post({ action: 'remove', id: 'r1', by: 'shop' })).code, 409);
+    assert.equal((await post({ action: 'update', id: 'r5', by: 'shop', rule: { kind: 'idle', minutes: 40 } })).body.line, 'r5 idle 40 · by shop');
+    assert.equal((await post({ action: 'update', id: 'r5', rule: { kind: 'idle', minutes: 45 } })).body.line, 'r5 idle 45 · by shop');
+    assert.equal((await post({ action: 'update', id: 'r5', rule: { kind: 'idle', minutes: 1 } })).code, 400);
+    assert.equal((await post({ action: 'update', id: 'r99', rule: { kind: 'idle' } })).code, 404);
+    assert.equal((await post({ action: 'remove', id: 'r5' })).body.ok, true);
     assert.equal((await post({ action: 'add', rule: { kind: 'quota', at: [] } })).code, 400);
     assert.equal((await post({ action: 'remove', id: 'r3' })).body.ok, true);
     assert.equal((await post({ action: 'remove', id: 'r3' })).code, 404);
@@ -162,6 +189,14 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
     await tg.onTick([proj]);
     await new Promise((r) => setTimeout(r, 100));
     assert.equal(sent.length, 4);
+    // short mode: only the first line, and the token and the chat id stay in telegram.json
+    assert.equal((await post({ action: 'settings', short: 'yes' })).code, 400);
+    assert.equal((await post({ action: 'settings', short: true })).body.ok, true);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(central, 'telegram.json'), 'utf8')), { token: '000000:test-token-0000', chatId: 42, short: true });
+    assert.equal((await get()).short, true);
+    tg.onEvents(proj, [{ ...failed, slug: '20261215-101010-0415-audit' }]);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(sent.at(-1).text, 'shop · run failed · 20261215-101010-0415-audit');
   } finally {
     delete process.env.DASH_TELEGRAM_API;
     fake.close();

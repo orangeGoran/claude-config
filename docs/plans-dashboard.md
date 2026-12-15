@@ -773,7 +773,9 @@ node apps/dashboard/features/telegram/setup.mjs
 
 The setup command finds your chat id, saves it in `telegram.json` (mode 600), and sends a test message. The token stays in your home folder, never in the repo. The server sends only to that chat id.
 
-Tell the conductor in its chat what you want, for example "notify me on Telegram when the PRs of 0412-login and 0413-export are open". The conductor saves a rule with `dash notify add`. You can also run the commands yourself:
+**Telegram** in the header's **⋯** menu opens the Telegram drawer. It shows the status (ready and the chat id, or the set-up steps), **Send test**, the **short** switch (each message sends only its first line), and the rules: what each one sends, who added it (By), **Edit** and **Delete**, and a form to add a rule.
+
+Tell the conductor in its chat what you want, for example "notify me on Telegram when the PRs of 0412-login and 0413-export are open". The conductor saves a rule with `dash notify --group <group> add`, so By shows its group. You can also run the commands yourself:
 
 | Command | Sends |
 | --- | --- |
@@ -782,10 +784,10 @@ Tell the conductor in its chat what you want, for example "notify me on Telegram
 | `dash notify add run-failed` | a failed run, with its reason and an urgency line: `URGENT` when another plan waits for it or its ticket is in an active sprint, else `Can wait` |
 | `dash notify add idle [minutes]` | one message when no plan has run in any project for that time (default 15 minutes) |
 | `dash notify add conductor-asks` | the conductor's question to you (`dash ask`) |
-| `dash notify list` / `remove <id>` | shows the rules / removes one |
+| `dash notify list` / `update <id> <rule>` / `remove <id>` | shows the rules / changes one (the same words as add) / removes one |
 | `dash notify send "<text>"` | one free message |
 
-`dash` is `node apps/dashboard/dash.mjs`. A new rules file starts with `run-failed`, `quota 80 90` and `conductor-asks`. The rules and their sent state are in `~/.claude/pipeline-dashboard/telegram-rules.json`. Only the server that runs the watcher sends rule messages. A muted project sends no `run-failed` message. A send that fails writes `telegram: send failed …` to the server log.
+`dash` is `node apps/dashboard/dash.mjs`. A rule equal to one that exists (the same kind and values) is not added again: two conductors that ask for the same thing give one message. A conductor (`--group <group>`) changes and removes only its own rules; you change every rule. A conductor's `plan-done` rule counts only the PRs of its own group's projects. A new rules file starts with `run-failed`, `quota 80 90` and `conductor-asks`. The rules and their sent state are in `~/.claude/pipeline-dashboard/telegram-rules.json`. Only the server that runs the watcher sends rule messages. A muted project sends no `run-failed` message. A send that fails writes `telegram: send failed …` to the server log.
 
 Example: you add `quota 60 80 90`. At 10:00 the Claude weekly usage is 82%: one message `Claude weekly usage 82% (alert at 80%)`. At 10:01 it is 84%: no message. At 15:00 it is 91%: one message for 90%. After the weekly reset, the thresholds count again.
 

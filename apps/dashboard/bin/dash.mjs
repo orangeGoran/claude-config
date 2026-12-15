@@ -70,8 +70,9 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] sprint-merge <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] merge-back [--force] <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
-  node apps/dashboard/dash.mjs [--port <n>] notify list | remove <id> | send <text…>
-  node apps/dashboard/dash.mjs [--port <n>] notify add plan-done <slug…> [--merged] | quota <pct…> [--engine claude|codex] | run-failed | idle [minutes] | conductor-asks`;
+  node apps/dashboard/dash.mjs [--port <n>] notify [--group <group>] list | remove <id> | send <text…>
+  node apps/dashboard/dash.mjs [--port <n>] notify [--group <group>] add <rule> | update <id> <rule>
+    <rule>: plan-done <slug…> [--merged] | quota <pct…> [--engine claude|codex] | run-failed | idle [minutes] | conductor-asks`;
 
 const bad = () => { console.error(USAGE); process.exit(2); };
 const fail = (msg) => { console.error('dash: ' + msg); process.exit(1); };
@@ -325,40 +326,54 @@ const ask = async (rest) => {
 
 /**
  * The owner's Telegram rules (GET and POST /api/notify): list prints `telegram: ready|not set up` and one line per
- * rule, add prints the new rule line, remove prints `removed`, send sends one text and prints `sent`.
+ * rule, add and update print the rule line, remove prints `removed`, send sends one text and prints `sent`.
+ * `--group <group>` (a conductor) marks a new rule as the group's, and refuses to change a rule of another owner.
  */
 const notify = async (rest) => {
-  const [action, ...words] = rest;
-  if (action === 'list' && !words.length) {
+  const words = [...rest];
+  const gi = words.indexOf('--group');
+  const by = gi < 0 ? undefined : words[gi + 1];
+  if (gi >= 0) { if (!by) bad(); words.splice(gi, 2); }
+  const [action, ...more] = words;
+  const post = (body) => call('/api/notify', { method: 'POST', body: by ? { ...body, by } : body });
+  if (action === 'list' && !more.length) {
     const d = await call('/api/notify');
     console.log((d.ready ? 'telegram: ready' : 'telegram: not set up') + '\n' + (d.rules.map((r) => r.line).join('\n') || 'no rules'));
     return;
   }
-  if (action === 'remove' && words.length === 1) { await call('/api/notify', { method: 'POST', body: { action: 'remove', id: words[0] } }); console.log('removed'); return; }
-  if (action === 'send' && words.length) {
-    refused(await call('/api/notify', { method: 'POST', body: { action: 'send', text: words.join(' ').replace(/\\n/g, '\n') } }));
+  if (action === 'remove' && more.length === 1) { refused(await post({ action: 'remove', id: more[0] })); console.log('removed'); return; }
+  if (action === 'send' && more.length) {
+    refused(await post({ action: 'send', text: more.join(' ').replace(/\\n/g, '\n') }));
     console.log('sent');
     return;
   }
-  if (action !== 'add' || !words.length) bad();
-  const [kind, ...more] = words;
-  const flag = (name) => { const i = more.indexOf(name); if (i < 0) return null; const v = more[i + 1]; more.splice(i, 2); return v ?? ''; };
-  let rule;
-  if (kind === 'plan-done') {
-    const merged = more.includes('--merged');
-    rule = { kind, plans: more.filter((w) => w !== '--merged'), merged };
-  } else if (kind === 'quota') {
-    const engine = flag('--engine');
-    rule = { kind, at: more.map(Number), ...(engine != null ? { engine } : {}) };
-  } else if (kind === 'idle') {
-    if (more.length > 1) bad();
-    rule = { kind, ...(more.length ? { minutes: Number(more[0]) } : {}) };
-  } else {
-    if (more.length) bad();
-    rule = { kind };
+  if (action === 'add' && more.length) {
+    const d = refused(await post({ action: 'add', rule: { ...notifyRule(more), ...(by ? { by } : {}) } }));
+    console.log((d.existing ? 'exists: ' : 'added: ') + d.line);
+    return;
   }
-  const d = await call('/api/notify', { method: 'POST', body: { action: 'add', rule } });
-  console.log('added: ' + d.line);
+  if (action === 'update' && more.length > 1) {
+    const d = refused(await post({ action: 'update', id: more[0], rule: notifyRule(more.slice(1)) }));
+    console.log('updated: ' + d.line);
+    return;
+  }
+  bad();
+};
+/** Gives the rule of the words `<kind> …` of dash notify add or update. Example: ['quota', '80', '90'] → { kind: 'quota', at: [80, 90] }. */
+const notifyRule = (words) => {
+  const [kind, ...more] = words;
+  if (kind === 'plan-done') return { kind, plans: more.filter((w) => w !== '--merged'), merged: more.includes('--merged') };
+  if (kind === 'quota') {
+    const i = more.indexOf('--engine');
+    const engine = i < 0 ? null : more.splice(i, 2)[1] ?? '';
+    return { kind, at: more.map(Number), ...(engine != null ? { engine } : {}) };
+  }
+  if (kind === 'idle') {
+    if (more.length > 1) bad();
+    return { kind, ...(more.length ? { minutes: Number(more[0]) } : {}) };
+  }
+  if (more.length) bad();
+  return { kind };
 };
 
 /** Saves the order in which the owner merges the open PRs of a group, or removes it with --clear (POST /api/conductor/merge-order); prints `saved: <n> PRs` or `cleared`. */

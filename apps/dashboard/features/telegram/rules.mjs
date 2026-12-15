@@ -16,6 +16,9 @@ export const ENGINES = ['claude', 'codex'];
 const PERIOD_SHIFT_MS = 10 * 60000;
 const WINDOW_LABEL = { five_hour: '5-hour', seven_day: 'weekly' };
 const SLUG_RX = /^[a-z0-9][a-z0-9-]{0,120}$/;
+const BY_RX = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+/** The owner of the rules that the owner adds (the page or dash notify with no --group). */
+export const BY_OWNER = 'you';
 
 /** Gives `{ rules, state }` of the rules file text `raw` (an object or null). A missing file gives the default rules. */
 export const readRules = (raw) => {
@@ -28,8 +31,16 @@ export const readRules = (raw) => {
  * plan-done: `plans` (1 to 20 slugs, with or without the time stamp), `merged` (true: wait for the merge).
  * quota: `at` (1 to 5 whole percents, 1 to 100), `engine` (claude, codex, or none for both).
  * idle: `minutes` (5 to 1440). run-failed and conductor-asks take nothing.
+ * `by` is who added the rule: a conductor's group name, or `you` (the default).
  */
 export const checkRule = (input) => {
+  const r = checkKind(input);
+  if (r.error) return r;
+  const by = input.by == null || input.by === '' ? BY_OWNER : String(input.by).toLowerCase();
+  if (!BY_RX.test(by)) return { error: 'by must be a group name' };
+  return { rule: { ...r.rule, by } };
+};
+const checkKind = (input) => {
   const kind = input && input.kind;
   if (!RULE_KINDS.includes(kind)) return { error: 'kind must be one of: ' + RULE_KINDS.join(', ') };
   if (kind === 'plan-done') {
@@ -51,11 +62,22 @@ export const checkRule = (input) => {
   return { rule: { kind } };
 };
 
+/**
+ * Tells if the rules `a` and `b` send the same messages: the same kind and the same values. `id`, `by` and `done` do
+ * not count, except for plan-done, where `by` limits the projects (a conductor's rule matches only its group).
+ */
+export const sameRule = (a, b) => {
+  const key = (r) => JSON.stringify([r.kind, [...(r.plans || [])].sort(), !!r.merged, r.at || [], r.engine || '', r.minutes ?? '',
+    r.kind === 'plan-done' ? r.by || BY_OWNER : '']);
+  return key(a) === key(b);
+};
+
 /** Gives the next free rule id (`r<n>`) of `rules`. */
 export const nextId = (rules) => 'r' + (Math.max(0, ...rules.map((r) => Number(String(r.id).slice(1)) || 0)) + 1);
 
-/** Gives one line per rule for `dash notify list`. Example: `r4 plan-done 0412-login 0413-export (1 of 2 done)`. */
-export const ruleLine = (r) => {
+/** Gives one line per rule for `dash notify list`. Example: `r4 plan-done 0412-login 0413-export (1 of 2 done) · by shop`. */
+export const ruleLine = (r) => ruleText(r) + ' · by ' + (r.by || BY_OWNER);
+const ruleText = (r) => {
   if (r.kind === 'plan-done') return r.id + ' plan-done ' + r.plans.join(' ') + (r.merged ? ' --merged' : '') + ' (' + (r.done || []).length + ' of ' + r.plans.length + ' done)';
   if (r.kind === 'quota') return r.id + ' quota ' + r.at.join(' ') + (r.engine ? ' --engine ' + r.engine : '');
   if (r.kind === 'idle') return r.id + ' idle ' + r.minutes;
@@ -81,6 +103,8 @@ export const eventTexts = (rules, proj, events, { urgency = () => '' } = {}) => 
       const slug = branchSlug(e.branch);
       for (const r of out) {
         if (r.kind !== 'plan-done' || r.merged !== (e.type === 'pr-merged')) continue;
+        // a conductor's rule names the plans of its own group only
+        if (r.by && r.by !== BY_OWNER && proj.group !== r.by) continue;
         const want = r.plans.find((p) => samePlan(slug, p) && !(r.done || []).includes(p));
         if (!want) continue;
         r.done = [...(r.done || []), want];
