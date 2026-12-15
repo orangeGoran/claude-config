@@ -1,6 +1,7 @@
 // Tests for apps/plans-mac/build.mjs and the source of Shipyard, the Mac app. No test starts the app.
 //
 //   npm test
+// test-worker: macos-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

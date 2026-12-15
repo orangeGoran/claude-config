@@ -1,0 +1,18 @@
+kind: added
+audience: both
+scope: test-workers
+summary: |
+  A Linux computer can now be a test worker too. A test file that needs macOS gets the
+  line `// test-worker: macos-only` in its first 10 lines, and its parts go only to a Mac
+  worker. A full suite of a repo with such a file runs only on Macs. The guide "Add a test
+  worker computer" in docs/plans-dashboard.md gives the steps, with a systemd unit for Linux.
+internal: |
+  `check-slot-remote.mjs` has `markedFiles(root)` (one `git grep -z`) and
+  `macOnlyOf(root, suite, args)`; the wrapper sends `os` (`darwin` or `any`) in each offer.
+  `offerOf()` accepts `os` (missing = `darwin`, another value = 400). The book gives a
+  `darwin` part only to a worker whose last poll said `os=darwin`; a reserved or waiting job
+  whose worker polls again with another OS ends `lost`, and `confirm()` gives null for it.
+  The job payload has `os`. The worker has the option `platform` and refuses a job that is not
+  `any` on another OS with `needs macos`. Four Mac-only tests carry the mark.
+customer:
+  en: You can now add a Linux computer as a test worker. Tests that need a Mac still run only on your Macs, and a new guide shows each setup step.

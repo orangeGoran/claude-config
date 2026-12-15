@@ -2,13 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { contextProblems } from '../../core/router.mjs';
 import { featureRoutes } from '../index.mjs';
 import { makeBook } from './book.mjs';
-import { BAD_BIND, TEST_WORKERS_NEEDS, bindOk, testWorkersRoutes } from './routes.mjs';
+import { BAD_BIND, TEST_WORKERS_NEEDS, bindOk, offerOf, testWorkersRoutes } from './routes.mjs';
 
 const ORIGIN = 'https://github.com/example/claude-config.git';
 const SHA = 'c'.repeat(40);
@@ -269,6 +270,68 @@ test('confirm gives the job to the poll; cancel of a running job → the job ans
     assert.equal(book.beat('mini', '100-1-1'), 'gone');
     await made.close();
   } finally { f.done(); }
+});
+
+test('offerOf: os darwin and any are kept, no os gives darwin, another value gives null', () => {
+  assert.equal(offerOf(offer({ os: 'any' })).os, 'any');
+  assert.equal(offerOf(offer({ os: 'darwin' })).os, 'darwin');
+  assert.equal(offerOf(offer()).os, 'darwin', 'a wrapper of plan 1 sends no os');
+  for (const v of ['linux', '', 1, null]) assert.equal(offerOf(offer({ os: v })), null, JSON.stringify(v));
+});
+
+test('the offer route answers 400 to os linux', async () => {
+  const f = fake();
+  try {
+    const { call, made } = withWorker(f);
+    assert.equal((await call('POST', '/api/workers/offer', offer({ os: 'linux' }))).code, 400);
+    await made.close();
+  } finally { f.done(); }
+});
+
+/** Sends GET /worker/next to a real worker port; gives `{ req, answer }` (answer: a promise of `{ code, body }`). */
+function poll(port, token, name, wos) {
+  let req;
+  const answer = new Promise((resolve, reject) => {
+    req = http.request({ host: '127.0.0.1', port, path: `/worker/next?name=${name}&budget=6&os=${wos}`, headers: { authorization: `Bearer ${token}` }, agent: false }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => { const t = Buffer.concat(chunks).toString('utf8'); resolve({ code: res.statusCode, body: t ? JSON.parse(t) : null }); });
+    });
+    req.on('error', (e) => (req.destroyed ? resolve({ code: 'aborted' }) : reject(e)));
+    req.end();
+  });
+  return { req, answer };
+}
+
+test('a real worker port: a darwin offer with only a linux poll → 204; a darwin poll gets the job with os darwin', async () => {
+  const port = await freePort();
+  const f = fake({ workers: { bind: '127.0.0.1', port } });
+  const book = makeBook();
+  const { call, made } = build(f, { book });
+  const polls = [];
+  try {
+    await made.started;
+    const token = JSON.parse(readFileSync(path.join(f.central, 'workers.json'), 'utf8')).token;
+    const polling = (name) => book.workers().some((w) => w.name === name && w.polling);
+    const until = async (fn) => { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > 5000) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 20)); } };
+    polls.push(poll(port, token, 'pc', 'linux'));
+    await until(() => polling('pc'));
+    assert.equal((await call('POST', '/api/workers/offer', offer({ os: 'darwin' }))).code, 204);
+    const mini = poll(port, token, 'mini', 'darwin');
+    polls.push(mini);
+    await until(() => polling('mini'));
+    const r = await call('POST', '/api/workers/offer', offer({ id: '100-2-1', os: 'darwin' }));
+    assert.deepEqual(r, { code: 200, obj: { state: 'reserved', worker: 'mini' } });
+    assert.deepEqual((await call('POST', '/api/workers/confirm', { id: '100-2-1' })).obj, { state: 'given' });
+    const got = await mini.answer;
+    assert.equal(got.code, 200);
+    assert.equal(got.body.id, '100-2-1');
+    assert.equal(got.body.os, 'darwin');
+  } finally {
+    for (const p of polls) p.req.destroy();
+    await made.close();
+    f.done();
+  }
 });
 
 test('GET /api/workers lists a polling worker with its budget, OS and the cores its jobs hold', async () => {

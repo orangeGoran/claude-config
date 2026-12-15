@@ -226,13 +226,212 @@ Example: the laptop has the address `100.64.0.10`, the Mac mini is `mini` with a
 7. The wrapper prints the output with the worker's job folder replaced by its own folder, and exits with the worker's code.
 
 - **What spills.** A run whose git root has no changes, whose HEAD is on an `origin/*` branch, and whose origin has no login. A run with changes stays local. A run whose test options are not on the allow list stays local too: only test filters and limits (`--test-name-pattern`, `--test-skip-pattern`, `--test-only`, `--test-timeout`, `--test-shard`, `--testNamePattern`, `--grep`, `-t`, `-k`, `-g`), `--test-reporter` with a built-in reporter, and relative test paths with no `..` go to a worker. The dashboard answers 400 to another offer, and the worker refuses it. The wrapper offers its waiting part with the highest number, one offer at a time; after an answer with no worker it offers again after 5 s.
+- **The Mac-only mark.** A test file that needs macOS has the line `// test-worker: macos-only` (or `# test-worker: macos-only`) alone in its first 10 lines. A test that needs macOS (a macOS tool such as `plutil`, `launchctl` or `swiftc`, or a skip on another OS) gets the mark. A test that skips because a tool is missing on the worker (for example `jq`) needs that tool on the worker, not the mark. The wrapper finds the marked files with one `git grep` and sends `os` in each offer: `darwin` (only a worker whose last poll said `os=darwin` takes it) or `any`. A `full` or `e2e` part of a repo with a marked file is `darwin`. A `one` part is `darwin` when one of its paths is a marked file, a folder that holds one, a glob or `.`; else `any`. An offer with no `os` (a wrapper that is not upgraded) counts as `darwin`. A worker on another OS refuses a `darwin` job with `needs macos`.
 - **The setup.** Tailscale on both computers, with an access rule that lets the workers reach only port 4897 of the laptop. `workers.json` (mode 0600): `bind` (a Tailscale or loopback address of this computer; any other address logs `test workers: bind must be a Tailscale or loopback address of this computer` and starts no worker port), `port` (1024–65535, default 4897) and `token` (the dashboard adds it). Copy the token into the token file of the worker. Set `testWorkers: true` on the registry entry of each project that may spill.
 - **The worker command.** `node apps/test-worker/worker.mjs --url <url> --token-file <file> --repo <origin>` (`--repo` again for each more origin), with the options `--name` (default: the host name), `--home` (default `~/.cache/claude-test-worker`) and `--budget <cores>` (writes the budget of the worker's own test line). The URL must be `https:`, or `http:` with a host that resolves only to Tailscale or loopback addresses. One worker per home folder.
-- **The refusals.** The worker refuses an origin that is not in `--repo`, a commit that is on no origin branch, a project with an install command or submodules, test options that are not on the allow list, and a commit whose wrapper has no `check-slot-remote.mjs`. The wrapper prints `part <i>/<n>: worker <name> refused (<reason>); in line again`, runs the part locally, and offers nothing more in that run.
+- **The refusals.** The worker refuses an origin that is not in `--repo`, a commit that is on no origin branch, a project with an install command or submodules, test options that are not on the allow list, a commit whose wrapper has no `check-slot-remote.mjs`, and a job that needs macOS on a worker of another OS (`needs macos`). The wrapper prints `part <i>/<n>: worker <name> refused (<reason>); in line again`, runs the part locally, and offers nothing more in that run.
 - **A lost worker.** A worker with no beat for 30 s loses its job. The wrapper prints `part <i>/<n>: worker <name> lost; in line again` and runs the part locally. A dashboard restart also loses the jobs on workers.
 - **The output limit.** A worker sends the last 4 MB of the output. A cut output starts with `[check-slot] output cut: the first <n> bytes are not shown`.
-- **The limits.** Only clean runs on an origin branch spill. The worker is a hand-run command, not a service. A project with submodules or an install command always runs locally.
+- **The limits.** Only clean runs on an origin branch spill. A suite (`full` or `e2e`) of a repo with a marked file runs only on Macs. The worker is a hand-run command on macOS, and a systemd unit on Linux (see [Add a test worker computer](#add-a-test-worker-computer)). A project with submodules or an install command always runs locally.
 - `GET /api/workers` gives the worker port and the workers that the dashboard knows.
+
+#### Add a test worker computer
+
+These steps add a worker, for a Mac or for a Linux PC. The example values: the laptop is `laptop` with the Tailscale address `100.64.0.10`, the worker is `pc` with the address `100.64.0.30` and the user `<user>`, and the repo is `https://github.com/example/claude-config.git`. Change them to your values.
+
+1. **Before you start.** The project's `.claude/scripts/check-slot-remote.mjs` is on `main` (else every worker refuses with `old wrapper`: run `/bootstrap-project --upgrade` first). Tailscale runs on the laptop and on the worker. The worker has Node 20.11+, git and jq. Without jq, the tests that need it skip and look green on the worker. On Ubuntu, install git and jq, and Node from the NodeSource or the official Node packages:
+
+   ```bash
+   sudo apt install git jq
+   ```
+
+2. **Turn on the project (laptop).** Set `"testWorkers": true` on the project's entry in `~/.claude/pipeline-projects.json`. The project name and root are your values:
+
+   ```json
+   { "name": "claude-config", "root": "/Users/<user>/claude-config", "testWorkers": true }
+   ```
+
+3. **Turn on the worker port (laptop).** This command gives the laptop's address:
+
+   ```bash
+   tailscale ip -4
+   ```
+
+   First setup only (no `workers.json` yet). Write that address in place of `100.64.0.10`:
+
+   ```bash
+   printf '{"bind": "100.64.0.10"}\n' > ~/.claude/pipeline-dashboard/workers.json
+   ```
+
+   ```bash
+   chmod 600 ~/.claude/pipeline-dashboard/workers.json
+   ```
+
+   Then, in the claude-config checkout:
+
+   ```bash
+   npm run restart
+   ```
+
+   A second worker computer needs no change of `workers.json`: skip this step. Never write the file again with `printf` when it has a `token`: that drops the token, the restart makes a new one, and every worker gets 401 until it has the new token. To change `bind` or `port`, edit only that key in an editor.
+
+4. **Check the worker port (laptop).** The answer is `{"port":4897,"workers":[]}`. `"port":null` means the server log has the reason (the bad bind line of **The setup**):
+
+   ```bash
+   curl -s http://127.0.0.1:4899/api/workers
+   ```
+
+5. **Copy the token to the worker.** On the laptop, this prints the token:
+
+   ```bash
+   node -e "console.log(JSON.parse(require('fs').readFileSync(require('os').homedir()+'/.claude/pipeline-dashboard/workers.json','utf8')).token)"
+   ```
+
+   On the worker, make the folder, paste the token into the file and save it, then close the file to other users:
+
+   ```bash
+   mkdir -p ~/.config/claude-test-worker
+   ```
+
+   ```bash
+   nano ~/.config/claude-test-worker/token
+   ```
+
+   ```bash
+   chmod 600 ~/.config/claude-test-worker/token
+   ```
+
+   The token never goes into a chat, a ticket or a repo.
+
+6. **Get claude-config on the worker.** The worker command `apps/test-worker/worker.mjs` lives in this repo. The worker needs no GitHub login for a public repo:
+
+   ```bash
+   git clone https://github.com/example/claude-config.git ~/claude-config
+   ```
+
+   Later, to update it:
+
+   ```bash
+   git -C ~/claude-config pull
+   ```
+
+7. **Start the worker.** `--repo` is always the HTTPS URL, also when the laptop's checkout uses an SSH origin: the dashboard compares both in the HTTPS form, and the worker clones without a login. Take the owner and repo part from `git remote get-url origin` on the laptop with the same capital and small letters (only the host is compared without case): `git@github.com:example/claude-config.git` becomes `https://github.com/example/claude-config.git`. `--name` is the name in the dashboard (default: the host name). Use `--budget 6` on a PC where Node counts 12 threads on 6 cores. `laptop` is the laptop's Tailscale name (or `100.64.0.10`). Change `laptop`, the repo URL, `pc` and `6`:
+
+   ```bash
+   cd ~/claude-config
+   ```
+
+   ```bash
+   node apps/test-worker/worker.mjs --url http://laptop:4897 --token-file ~/.config/claude-test-worker/token --repo https://github.com/example/claude-config.git --name pc --budget 6
+   ```
+
+   The worker prints `test worker pc: asks laptop:4897 for work`.
+
+8. **Let only the workers reach the port (Tailscale admin console).** Open the Access controls (the Policies screen). Add one rule per worker before you delete anything: the source is the worker's Tailscale address typed as an IP (`100.64.0.30`), the destination is the laptop's address (`100.64.0.10`), the port and protocol are `tcp:4897`. Add the rules for every other access you use (for example your own devices to each other) too. Only then delete the default allow-all rule: deleting it first cuts every connection that no rule allows, also the worker's. The same rule in the policy file, in `grants` (change the two addresses):
+
+   ```json
+   {"src": ["100.64.0.30"], "dst": ["100.64.0.10"], "ip": ["tcp:4897"]}
+   ```
+
+   Check from the worker. `401` means the port is reached (with no token); a timeout means the rule is missing:
+
+   ```bash
+   curl -s -o /dev/null -w '%{http_code}\n' http://laptop:4897/worker/next
+   ```
+
+9. **Keep the worker awake.** On macOS: System Settings → Energy → "Prevent automatic sleeping when the display is off" on, and start the worker of step 7 with `caffeinate -i` in front:
+
+   ```bash
+   caffeinate -i node apps/test-worker/worker.mjs --url http://laptop:4897 --token-file ~/.config/claude-test-worker/token --repo https://github.com/example/claude-config.git --name mini --budget 6
+   ```
+
+   On Linux, turn off sleep:
+
+   ```bash
+   sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+   ```
+
+   Then run the worker as a systemd unit, so it starts again after a reboot. First find the path of node (a Node of nvm is not on the PATH of a systemd unit):
+
+   ```bash
+   command -v node
+   ```
+
+   Write the unit file `/etc/systemd/system/claude-test-worker.service` (for example with `sudo nano`). Change `<user>`, `laptop`, the repo URL, `pc` and `6`; write the node path in place of `/usr/bin/node`, and put its folder first in `PATH` when it is another folder (the test command `npm test` and its `node` need it: without it each part ends with exit 127, and the laptop reads that as a failed test):
+
+   ```ini
+   [Unit]
+   Description=claude test worker
+   After=network-online.target tailscaled.service
+   Wants=network-online.target
+
+   [Service]
+   User=<user>
+   WorkingDirectory=/home/<user>/claude-config
+   ExecStart=/usr/bin/node apps/test-worker/worker.mjs --url http://laptop:4897 --token-file /home/<user>/.config/claude-test-worker/token --repo https://github.com/example/claude-config.git --name pc --budget 6
+   Environment=PATH=/usr/local/bin:/usr/bin:/bin
+   Restart=always
+   RestartSec=10
+
+   [Install]
+   WantedBy=multi-user.target
+   ```
+
+   Stop the worker of step 7 with Control-C (one worker per home folder: the unit cannot start while it runs). Then load and start the unit:
+
+   ```bash
+   sudo systemctl daemon-reload
+   ```
+
+   ```bash
+   sudo systemctl enable --now claude-test-worker
+   ```
+
+   Its log:
+
+   ```bash
+   journalctl -u claude-test-worker -f
+   ```
+
+   To stop it:
+
+   ```bash
+   sudo systemctl stop claude-test-worker
+   ```
+
+10. **Check that a part was sent (laptop).** This lists the worker with `"polling":true`, its `budget` and its `os`:
+
+    ```bash
+    curl -s http://127.0.0.1:4899/api/workers
+    ```
+
+    To check one worker, stop the other workers for the check (Control-C, or `sudo systemctl stop claude-test-worker` on them): the coordinator gives a part to the worker with the most free cores, so the named worker is then the only one that can take it. The check needs `testWorkers: true` (step 2) and no other test run on the laptop (a run with a bigger budget can start the waiting part here). Make a part wait in a clean clone at a commit that origin has:
+
+    ```bash
+    git clone -q https://github.com/example/claude-config.git /tmp/tw-check
+    ```
+
+    ```bash
+    cd /tmp/tw-check
+    ```
+
+    In terminal 1, hold the line with the full suite, kept on the laptop (it runs for minutes, and with budget 1 it holds the one core):
+
+    ```bash
+    CHECK_SLOT_BUDGET=1 CHECK_SLOT_NO_REMOTE=1 node .claude/scripts/check-slot.mjs full
+    ```
+
+    In terminal 2 (also in `/tmp/tw-check`), when terminal 1 shows that its suite runs:
+
+    ```bash
+    CHECK_SLOT_BUDGET=1 node .claude/scripts/check-slot.mjs one apps/dashboard/features/test-workers/book.test.mjs
+    ```
+
+    It waits behind the suite, and within about 5 s prints `[check-slot] part 1/1 sent to worker pc`, then the test output from the worker. While it runs, `/api/workers` shows `"held"` above 0 for `pc`. Stop terminal 1 with Control-C, start the other workers again, and remove the clone:
+
+    ```bash
+    rm -r /tmp/tw-check
+    ```
 
 **Branch suites.** The dashboard that runs the [event watcher](#waits-for-and-the-event-watcher) runs the full unit suite of each pipeline project on the tip of each branch that plans merge into. It runs one branch at a time.
 

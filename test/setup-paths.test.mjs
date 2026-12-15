@@ -3,6 +3,7 @@
 // only the lines that build the plist and pick the port, on temp files.
 //
 //   npm test
+// test-worker: macos-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';

@@ -1,6 +1,7 @@
 // Tests for apps/dashboard/restart.mjs. They only read plist text: no test talks to launchctl.
 //
 //   npm test
+// test-worker: macos-only
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

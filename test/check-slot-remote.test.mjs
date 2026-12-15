@@ -10,7 +10,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  argsAllowed, confirmPart, jobState, normalizeOrigin, OFFER_OPTIONS, remoteOutput,
+  argsAllowed, confirmPart, jobState, MAC_ONLY_LINES, MAC_ONLY_RE, macOnlyOf, markedFiles, normalizeOrigin, OFFER_OPTIONS, remoteOutput,
 } from '../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import {
   DONE_LINE_RE, startHead, startOf, tryLineLock, withLineLock,
@@ -22,6 +22,8 @@ const NODE = `"${process.execPath}"`;
 const GIT_ENV = { GIT_AUTHOR_NAME: 'Ana Example', GIT_AUTHOR_EMAIL: 'ana@example.test', GIT_COMMITTER_NAME: 'Ana Example',
   GIT_COMMITTER_EMAIL: 'ana@example.test', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
 const WROOT = '/worker-home/jobs/100-1-1';
+// the Mac-only mark as the first line of a file (built in a one-line string: this file itself has no mark line)
+const MARK = '// test-worker: macos-only\n';
 
 // The fake suite: logs "start <shard or one> <args>" to FAKE_LOG and exits with FAKE_EXIT.
 const FAKE = `import { appendFileSync } from 'node:fs';
@@ -39,7 +41,7 @@ const baseEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]
  * Makes a temp repo (committed, pushed to a temp bare origin), a pool folder with no remote.json yet, and a log file.
  * `shards`: pipeline.shards.full; `files`: the count of x<n>.test.mjs files.
  */
-function repo({ shards, files = 3 } = {}) {
+function repo({ shards, files = 3, marked = [] } = {}) {
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'check-slot-remote-')));
   const root = path.join(dir, 'acme-web');
   const origin = path.join(dir, 'origin.git');
@@ -56,7 +58,7 @@ function repo({ shards, files = 3 } = {}) {
   } }, ...(shards ? { pipeline: { shards: { full: shards } } } : {}) };
   writeFileSync(path.join(root, '.claude', 'bootstrap.json'), JSON.stringify(answers, null, 2));
   writeFileSync(path.join(root, 'fake-suite.mjs'), FAKE);
-  for (let i = 1; i <= files; i++) writeFileSync(path.join(root, `x${i}.test.mjs`), '');
+  for (let i = 1; i <= files; i++) writeFileSync(path.join(root, `x${i}.test.mjs`), marked.includes(i) ? MARK : '');
   git(root, 'add', '-A');
   git(root, 'commit', '-q', '-m', 'base');
   git(root, 'push', '-q', '-u', 'origin', 'main');
@@ -627,4 +629,132 @@ test('remoteOutput and normalizeOrigin: the done lines go, the worker root becom
   assert.equal(normalizeOrigin('https://github.com/example/claude-config.git?x=1'), null);
   assert.equal(normalizeOrigin('http://github.com/example/claude-config.git'), null);
   assert.equal(normalizeOrigin('/srv/git/acme-web.git/'), '/srv/git/acme-web.git');
+});
+
+/** Makes a temp git repo with the given files ({ path: text }) committed; `untracked` files are written after the commit. */
+function markRepo(files, untracked = {}) {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'check-slot-mark-')));
+  git(root, 'init', '-q', '-b', 'main');
+  const write = (o) => {
+    for (const [p, text] of Object.entries(o)) {
+      mkdirSync(path.dirname(path.join(root, p)), { recursive: true });
+      writeFileSync(path.join(root, p), text);
+    }
+  };
+  write(files);
+  git(root, 'add', '-A');
+  git(root, 'commit', '-q', '-m', 'base');
+  write(untracked);
+  return root;
+}
+
+test('macOnlyOf and markedFiles: no mark → any; the suite rule; the one rule (file, selector, folder, glob, options); the # form; line 11; text around the mark; untracked and ignored; not a repo; a : in a path', async () => {
+  const plain = markRepo({ 'a.test.mjs': 'x\n' });
+  const root = markRepo({
+    'apps/mac/build.test.mjs': MARK + 'x\n',
+    'apps/web/web.test.mjs': 'x\n',
+    'tools/hash.sh': '#!/bin/sh\n# test-worker: macos-only\n',
+    'late.test.mjs': `${'x\n'.repeat(MAC_ONLY_LINES)}${MARK}`,
+    'last.test.mjs': `${'x\n'.repeat(MAC_ONLY_LINES - 1)}${MARK}`,
+    'inline.test.mjs': "const x = '// test-worker: macos-only';\n",
+    'odd:name.test.mjs': `  ${MARK}`,
+    '.gitignore': 'ignored/\n',
+  }, { 'new/new.test.mjs': MARK, 'ignored/i.test.mjs': MARK });
+  const notRepo = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'check-slot-norepo-')));
+  try {
+    for (const suite of ['full', 'e2e', 'one']) assert.equal(await macOnlyOf(plain, suite, ['a.test.mjs']), 'any', suite);
+    assert.deepEqual([...await markedFiles(plain)], []);
+    assert.deepEqual([...await markedFiles(root)].sort(), ['apps/mac/build.test.mjs', 'last.test.mjs', 'new/new.test.mjs', 'odd:name.test.mjs', 'tools/hash.sh']);
+    assert.equal(MAC_ONLY_RE.test('// test-worker: macos-only'), true);
+    assert.equal(MAC_ONLY_RE.test("const x = '// test-worker: macos-only'"), false);
+    for (const suite of ['full', 'e2e']) {
+      assert.equal(await macOnlyOf(root, suite, []), 'darwin', suite);
+      assert.equal(await macOnlyOf(root, suite, ['--test-name-pattern=web']), 'darwin', `${suite} with a filter`);
+    }
+    const one = (...args) => macOnlyOf(root, 'one', args);
+    assert.equal(await one('apps/mac/build.test.mjs'), 'darwin');
+    assert.equal(await one('apps/mac/build.test.mjs::builds'), 'darwin');
+    assert.equal(await one('apps/mac/build.test.mjs:12'), 'darwin');
+    assert.equal(await one('./apps/mac/build.test.mjs'), 'darwin');
+    assert.equal(await one('apps/web/web.test.mjs'), 'any');
+    assert.equal(await one('apps/mac'), 'darwin', 'the folder of the marked file');
+    assert.equal(await one('apps'), 'darwin', 'a parent folder');
+    assert.equal(await one('apps/web'), 'any', 'a sibling folder');
+    assert.equal(await one('.'), 'darwin');
+    assert.equal(await one('apps/*/web.test.mjs'), 'darwin', 'a glob');
+    assert.equal(await one('tools/hash.sh'), 'darwin', 'the # form');
+    assert.equal(await one('last.test.mjs'), 'darwin', 'the mark in line 10 (the last line that counts)');
+    assert.equal(await one('late.test.mjs'), 'any', 'the mark in line 11');
+    assert.equal(await one('inline.test.mjs'), 'any', 'the mark inside a line with other text');
+    assert.equal(await one('new/new.test.mjs'), 'darwin', 'an untracked, not ignored file');
+    assert.equal(await one('ignored/i.test.mjs'), 'any', 'an ignored file');
+    assert.equal(await one('odd:name.test.mjs'), 'darwin', 'a path with a : is split right');
+    assert.equal(await one('Apps/Mac/build.test.mjs'), 'darwin', 'a path in other case (a Mac opens it)');
+    assert.equal(await one('APPS'), 'darwin', 'a folder in other case');
+    git(root, 'config', 'grep.column', 'true');
+    assert.deepEqual([...await markedFiles(root)].sort(), ['apps/mac/build.test.mjs', 'last.test.mjs', 'new/new.test.mjs', 'odd:name.test.mjs', 'tools/hash.sh'], 'grep.column=true changes nothing');
+    assert.equal(MAC_ONLY_RE.test('// test-worker: macos-only\r'), true, 'the CR of a CRLF line, as git grep');
+    assert.equal(await one('--test-name-pattern=macos-only', 'apps/web/web.test.mjs'), 'any', 'an option is no path');
+    assert.equal(await one('--test-name-pattern', 'apps', 'apps/web/web.test.mjs'), 'darwin', 'the value of an option given as its own argument counts as a path');
+    assert.equal(await markedFiles(notRepo), null);
+    for (const suite of ['full', 'one']) assert.equal(await macOnlyOf(notRepo, suite, ['a.test.mjs']), 'darwin', suite);
+  } finally {
+    for (const d of [plain, root, notRepo]) rmSync(d, { recursive: true, force: true });
+  }
+});
+
+test('the repo\'s own marks: exactly the 4 Mac-only test files have a mark line', async () => {
+  const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+  assert.deepEqual([...await markedFiles(repoRoot)].sort(), [
+    'apps/dashboard/test/restart.test.mjs', 'apps/plans-mac/test/build.test.mjs', 'apps/scout/test/scout.test.mjs', 'test/setup-paths.test.mjs',
+  ]);
+});
+
+test('the offer os: a one part of a marked file → darwin, of an unmarked file → any; full in a repo with a mark → darwin; 25 paths: part 2 with no mark → any', async () => {
+  const r = repo({ files: 25, marked: [1] });
+  const files = Array.from({ length: 25 }, (_, i) => `x${i + 1}.test.mjs`);
+  let free = hold(r);
+  const c = await coordinator();
+  try {
+    remoteFile(r, c);
+    for (const [args, want] of [[['one', 'x1.test.mjs'], 'darwin'], [['one', 'x2.test.mjs'], 'any'], [['full'], 'darwin']]) {
+      const before = c.calls.offer.length;
+      const w = launch(r, args);
+      assert.equal(await w.exit, 0, w.err);
+      assert.equal(c.calls.offer.length, before + 1, args.join(' '));
+      assert.equal(c.calls.offer.at(-1).os, want, args.join(' '));
+    }
+    free();
+    free = hold(r);
+    const c2 = await coordinator({ offer: (b, n) => { if (n === 1) return [200, { state: 'reserved', worker: 'pc' }]; setTimeout(free, 0); return 204; } });
+    try {
+      remoteFile(r, c2);
+      const w = launch(r, ['one', ...files]);
+      assert.equal(await w.exit, 0, w.err);
+      const o = c2.calls.offer[0];
+      assert.deepEqual([o.part, o.parts, o.os], [2, 2, 'any'], 'part 2 holds x21 to x25, none marked');
+      const part1 = c2.calls.offer.slice(1).filter((later) => later.part === 1);
+      assert.ok(part1.length > 0, 'part 1 was offered after part 2');
+      for (const later of part1) assert.equal(later.os, 'darwin', 'part 1 holds the marked x1');
+    } finally { await c2.close(); }
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the offer os: an old check-slot-remote.mjs with no markedFiles or macOnlyOf → darwin, also for an unmarked file', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator();
+  try {
+    const old = path.join(r.dir, 'old');
+    mkdirSync(old);
+    copyFileSync(SCRIPT, path.join(old, 'check-slot.mjs'));
+    const real = JSON.stringify(new URL(`file://${path.join(SCRIPTS, 'check-slot-remote.mjs')}`).href);
+    // an old client: every export of the real one except markedFiles and macOnlyOf
+    writeFileSync(path.join(old, 'check-slot-remote.mjs'), `export { OFFER_OPTIONS, argsAllowed, normalizeOrigin, spillable, offerPart, confirmPart, jobState, cancelJob, remoteOutput } from ${real};\n`);
+    remoteFile(r, c);
+    const w = launch(r, ['one', 'x2.test.mjs'], {}, { script: path.join(old, 'check-slot.mjs') });
+    assert.equal(await w.exit, 0, w.err);
+    assert.equal(c.calls.offer.length, 1);
+    assert.equal(c.calls.offer[0].os, 'darwin', 'no mark reader: the part counts as Mac-only');
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
 });
