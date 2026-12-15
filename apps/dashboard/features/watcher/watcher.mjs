@@ -357,12 +357,14 @@ const watchProject = async (proj, projects, cache) => {
     // the owner's start order wins over the sprints (docs/plans-dashboard.md, "Start order")
     const order = loadOrder();
     // the push hold reason is fresh for every met plan, also one behind another plan in the start order or after the
-    // loop's break; the reasons of plans that cannot start by their Waits for lines go
+    // loop's break; the reasons of plans that cannot start by their Waits for lines go. A busy chat only delays the
+    // start (notNow), so a plan that chats keeps its push reason: the row shows it before "waits for its chat"
+    const pushable = (p) => !isGo(p.slug) && canAutoLaunch({ ...p, chatting: false, chatWaits: 0 }, waitsOf.get(p.slug), next.launched, 0, 1);
     for (const slug of Object.keys(next.pushWaits)) {
       const p = bySlug.get(slug);
-      if (!p || next.launched[slug] || isGo(slug) || !canAutoLaunch(p, waitsOf.get(slug), next.launched, 0, 1)) delete next.pushWaits[slug];
+      if (!p || next.launched[slug] || !pushable(p)) delete next.pushWaits[slug];
     }
-    for (const p of plans) if (!isGo(p.slug) && canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) await pushCheck(p);
+    for (const p of plans) if (pushable(p)) await pushCheck(p);
     for (const p of byOrder(slotOrder(plans, sprintsNow, keysOf), (x) => proj.name + '/' + x.slug, order)) {
       // the cap of runs is in the gate now (gateNow), so canAutoLaunch gets no count of its own
       if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
