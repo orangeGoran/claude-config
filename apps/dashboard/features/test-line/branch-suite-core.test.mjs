@@ -8,14 +8,17 @@ import { installKey as coreInstallKey } from '../../core/install-step.mjs';
 
 const MIN = 60000;
 
-test('freeWorkers: polling or seen < 60 s, held 0, a Mac (darwin or empty os); a non-array gives []', () => {
+test('freeWorkers: not off, polling or seenAt < 60 s, held 0, a Mac (darwin or empty os); a non-array gives []', () => {
   const now = 10 * 3600000;
-  const w = (o) => ({ name: 'mini-test', budget: 6, os: 'darwin', polling: true, held: 0, seen: now, ...o });
+  const w = (o) => ({ name: 'mini-test', budget: 6, os: 'darwin', polling: true, held: 0, seenAt: now, off: false, ...o });
   assert.deepEqual(freeWorkers([w()], now), ['mini-test'], 'polling, held 0, darwin');
   assert.deepEqual(freeWorkers([w({ held: 6 })], now), [], 'held 6');
   assert.deepEqual(freeWorkers([w({ held: 1 })], now), [], 'held 1');
-  assert.deepEqual(freeWorkers([w({ polling: false, seen: now - 30000 })], now), ['mini-test'], 'seen 30 s ago');
-  assert.deepEqual(freeWorkers([w({ polling: false, seen: now - 61000 })], now), [], 'seen 61 s ago');
+  assert.deepEqual(freeWorkers([w({ polling: false, seenAt: now - 30000 })], now), ['mini-test'], 'seen 30 s ago');
+  assert.deepEqual(freeWorkers([w({ polling: false, seenAt: now - 61000 })], now), [], 'seen 61 s ago');
+  const { seenAt: _, ...noSeenAt } = w({ polling: false });
+  assert.deepEqual(freeWorkers([{ ...noSeenAt, seen: now }], now), [], 'only the old seen field, no poll');
+  assert.deepEqual(freeWorkers([w({ off: true })], now), [], 'off, polling, held 0');
   assert.deepEqual(freeWorkers([w({ os: 'linux' })], now), [], 'linux');
   assert.deepEqual(freeWorkers([w({ os: '' })], now), ['mini-test'], 'empty os');
   assert.deepEqual(freeWorkers([w(), w({ name: 'pc-test', os: 'linux' })], now), ['mini-test'], 'only the Mac of two');

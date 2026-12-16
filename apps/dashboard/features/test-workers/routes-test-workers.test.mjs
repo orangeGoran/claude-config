@@ -345,11 +345,14 @@ test('the offer route answers 400 to os linux', async () => {
   } finally { f.done(); }
 });
 
-/** Sends GET /worker/next to a real worker port; gives `{ req, answer }` (answer: a promise of `{ code, body }`). */
-function poll(port, token, name, wos) {
+/**
+ * Sends GET /worker/next to a real worker port; gives `{ req, answer }` (answer: a promise of `{ code, body }`).
+ * `extra` (default 'budget=6') replaces the `budget=6` part of the query, for example `budget=6&caps=patch&speed=70000…`.
+ */
+function poll(port, token, name, wos, extra = 'budget=6') {
   let req;
   const answer = new Promise((resolve, reject) => {
-    req = http.request({ host: '127.0.0.1', port, path: `/worker/next?name=${name}&budget=6&os=${wos}`, headers: { authorization: `Bearer ${token}` }, agent: false }, (res) => {
+    req = http.request({ host: '127.0.0.1', port, path: `/worker/next?name=${name}&${extra}&os=${wos}`, headers: { authorization: `Bearer ${token}` }, agent: false }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => { const t = Buffer.concat(chunks).toString('utf8'); resolve({ code: res.statusCode, body: t ? JSON.parse(t) : null }); });
@@ -592,6 +595,30 @@ test('a real worker port with the here option: start() once after started, GET /
     await made.close();
     assert.equal(here.stops, 1);
   } finally { f.done(); }
+});
+
+test('the default book gets the score of this computer: a slower worker gets a new offer only after the wait (202)', async () => {
+  const port = await freePort();
+  const f = fake({ workers: { bind: '127.0.0.1', port } });
+  const now = Date.now();
+  const here = fakeHere({ ms: 35000, at: now, v: 1 });
+  // no book option: the default book of testWorkersRoutes()
+  const { call, made } = build(f, { here });
+  let pc = null;
+  try {
+    await made.started;
+    const token = JSON.parse(readFileSync(path.join(f.central, 'workers.json'), 'utf8')).token;
+    const until = async (fn) => { const t0 = Date.now(); while (!fn()) { if (Date.now() - t0 > 5000) throw new Error('timeout'); await new Promise((r) => setTimeout(r, 20)); } };
+    pc = poll(port, token, 'pc', 'darwin', `budget=6&caps=patch&speed=70000&speedAt=${now}&speedV=1`);
+    await until(() => made.book.workers().some((w) => w.name === 'pc' && w.polling));
+    assert.deepEqual(made.book.workers().find((w) => w.name === 'pc').speed, { ms: 70000, at: now, v: 1 });
+    const r = await call('POST', '/api/workers/offer', offer());
+    assert.deepEqual(r, { code: 202, obj: { state: 'queued' } }, 'the slow-worker wait, not a reservation for pc');
+  } finally {
+    pc?.req.destroy();
+    await made.close();
+    f.done();
+  }
 });
 
 test('a worker port whose listen fails (the port is taken) with the here option → start() is never called', async () => {

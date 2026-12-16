@@ -10,7 +10,7 @@ import path from 'node:path';
 import { it, T0, MIN, A, until, gate, setup } from './branch-suite-helpers.mjs';
 
 /** A free Mac test worker of the fake book. */
-const MAC = { name: 'mini-test', budget: 6, os: 'darwin', polling: true, held: 0, jobs: 0, seen: T0 };
+const MAC = { name: 'mini-test', budget: 6, os: 'darwin', polling: true, held: 0, jobs: 0, seenAt: T0 };
 const API = new Set(['acme-api']);
 /** Tells if the runner call `c` runs in a suite worktree of `project`. */
 const inProj = (c, project) => c.cwd.includes(path.sep + project + path.sep);
@@ -87,7 +87,7 @@ it('no free worker (held, linux, seen 2 min ago), or no test workers: a busy lin
   const cases = [
     ['held 6', { workers: [{ ...MAC, held: 6 }] }, 0],
     ['linux', { workers: [{ ...MAC, os: 'linux' }] }, 0],
-    ['seen 2 min ago', { workers: [{ ...MAC, polling: false, seen: T0 - 2 * MIN }] }, 0],
+    ['seen 2 min ago', { workers: [{ ...MAC, polling: false, seenAt: T0 - 2 * MIN }] }, 0],
     ['no test workers', { workers: [MAC], testWorkers: new Set() }, 0],
     ['a free Mac', { workers: [MAC] }, 1],
   ];

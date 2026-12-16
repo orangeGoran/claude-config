@@ -28,6 +28,10 @@ export const RECEIPT_MS = 15 * 1000;
 export const MAX_HANDS = 2;
 /** The time (ms) that a held job can go with no read of its wrapper (`confirm()` or `job()`) before it is lost. */
 export const READ_MS = 60 * 1000;
+/** The expected run time (ms) of a part on this computer when the book kept no run time of the same part. */
+export const DEFAULT_LOCAL_MS = 60 * 1000;
+/** The most parts whose last run time the book keeps; the oldest key goes first. */
+export const RUN_KEYS = 200;
 
 const HOLDS = new Set(['reserved', 'waiting', 'handed', 'run']);
 const ENDED = new Set(['done', 'lost', 'refused', 'dropped', 'cancelled']);
@@ -40,6 +44,31 @@ export const osFits = (w, spec) => spec.os === 'any' || w.os === 'darwin';
 
 /** Tells if the worker can take a patch job: only a worker whose last poll named `caps=patch`. A clean spec fits every worker. */
 export const capsFit = (w, spec) => spec.patch !== true || (Array.isArray(w.caps) && w.caps.includes('patch'));
+
+/**
+ * Gives the valid speed score (ms) of the worker `w`, or null: valid only when `benchV` is a number, `w.speed` is an
+ * object, its `v` is `benchV` (a score of another workload version counts as no score) and its `ms` is a finite
+ * number above 0.
+ * Example: speedOf({ speed: { ms: 40000, at: 1, v: 1 } }, 1) → 40000; with `v` 2, `ms` 0, or `benchV` null → null.
+ */
+export function speedOf(w, benchV) {
+  if (typeof benchV !== 'number') return null;
+  const s = w?.speed;
+  if (!s || typeof s !== 'object' || s.v !== benchV) return null;
+  return typeof s.ms === 'number' && Number.isFinite(s.ms) && s.ms > 0 ? s.ms : null;
+}
+
+/**
+ * Gives the time (ms) that a queued part waits before a worker slower than this computer can take it:
+ * `(workerMs / hereMs − 1) × expectMs`, with no rounding. Gives 0 when a score is null, `hereMs` ≤ 0, or the
+ * worker is not slower (`workerMs` ≤ `hereMs`).
+ * Example: slowWait(70000, 35000, 122500) → 122500; slowWait(30000, 35000, 60000) → 0.
+ */
+export function slowWait(workerMs, hereMs, expectMs) {
+  if (workerMs === null || workerMs === undefined || hereMs === null || hereMs === undefined) return 0;
+  if (hereMs <= 0 || workerMs <= hereMs) return 0;
+  return (workerMs / hereMs - 1) * expectMs;
+}
 
 /**
  * Keeps the last `max` bytes of a UTF-8 text. The cut moves forward to the next character start.
@@ -63,6 +92,11 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - `note(event, fields)` (default no-op): gets one call per job event: `handed` `{ id, worker, hands }`,
  *   `received` and `again` `{ id, worker }`, and `lost`, `done`, `refused`, `cancelled`, `dropped`
  *   `{ id, worker, reason, code }`. An error of `note` never changes a job.
+ * - `benchV` (default null) is the workload version of the speed score (BENCH_V); a score is valid only with this
+ *   `v`. With null no score is valid, and the match uses only the free cores.
+ * - `hereSpeed()` (default `() => null`) gives the speed score `{ ms, at, v }` of this computer, or null; an error
+ *   counts as null. The match reads it at most once per run, and only while a job is queued; a done of a scored
+ *   worker reads it once.
  * The job states: `reserved` → `handed` (given to a poll) or `waiting` (kept for the next poll) → `run` (the first
  * beat or a done is the receipt) → `done`, `refused` or `lost`. A handed job with no receipt for 15 s goes back to
  * `waiting` (and to a live poll of its worker at once), at most 2 hands; a late receipt of a `waiting` job that was
@@ -70,7 +104,7 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * Gives:
  * - `seen(name, { budget, os, caps, speed })`: notes a worker that asks for work (`caps`: the words of its poll, for
  *   example `['patch']`; `speed`: its speed score `{ ms, at, v }` of the poll, or null). Its old poll ends with null
- *   (a new request of the worker means it does not read the old one). The speed does not change the match.
+ *   (a new request of the worker means it does not read the old one). The match reads the speed (see the match).
  * - `wait(name, alive)` → `{ promise, drop() }`: the long poll of a worker. The promise gives a job
  *   (`{ id, origin, sha, suite, part, parts, args, os }`) or null. A second wait of the same name ends the
  *   first with null before any job is handed. `drop()` ends it with null; a job that is not handed stays for the
@@ -86,8 +120,16 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   jobs oldest first and reserves each one that a worker can take now: not off, a live poll, free cores
  *   (budget − the cores of its reserved, waiting, handed and running jobs) of at least min(need, budget),
  *   and an OS that fits (`osFits()`: `spec.os` 'any', or a worker that polled with os=darwin; a spec with
- *   no os counts as 'darwin'); of those, the worker with the most free cores. A job that does not fit
+ *   no os counts as 'darwin'). Of those, a worker with a valid score (`speedOf()`) comes first, the lowest ms
+ *   first, then the most free cores; a worker with no valid score comes after, the most free cores first; a full
+ *   tie keeps the book order. The slow-worker wait: when this computer has a valid score, a scored worker that is
+ *   slower takes a queued job only when the job was queued `slowWait(workerMs, hereMs, expected)` ms or more
+ *   (`expected`: the kept run time of the same part, else DEFAULT_LOCAL_MS). A job that does not fit (or waits)
  *   stays queued and does not block a later, smaller one. The 10 s confirm window starts at the reservation.
+ * - The run-time history: a done job (not a refusal) of a worker with a valid score, while this computer has a
+ *   valid score, keeps its run time (the first hand to the done) scaled to this computer (`time × hereMs /
+ *   workerMs`), per part (origin, suite, part, parts and args), at most RUN_KEYS parts, the oldest dropped first.
+ *   The history is in memory only.
  * - `confirm(id)` → 'given' (handed to the waiting poll), 'waiting' (kept for the next poll, at most
  *   60 s) or null (the reservation is gone or unknown, the id is still queued, or the job ended as lost
  *   because the worker polled again with an OS that does not fit).
@@ -126,11 +168,20 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   60 s, running jobs with no beat for 30 s and held jobs with no read for 60 s, forgets ended jobs after
  *   10 min, then runs the match. An off worker is never forgotten. Every other call runs it first.
  */
-export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchStoreMax = PATCH_STORE_MAX } = {}) {
+export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchStoreMax = PATCH_STORE_MAX, benchV = null, hereSpeed = () => null } = {}) {
   const workers = new Map();
   const jobs = new Map();
+  // the scaled run time (ms) of the last done job of each part, oldest key first
+  const runs = new Map();
   let off = new Set();
   let last = now();
+
+  /** The valid speed score (ms) of this computer, or null; an error of `hereSpeed()` gives null. */
+  const hereMs = () => {
+    try { return speedOf({ speed: hereSpeed() }, benchV); } catch { return null; }
+  };
+  /** The key of a part in the run-time history. */
+  const runKey = (spec) => JSON.stringify([spec.origin, spec.suite, spec.part, spec.parts, spec.args]);
 
   /** Calls `note`; its error never stops the book. */
   const say = (event, fields) => {
@@ -199,6 +250,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     if (!poll.alive()) { poll.resolve(null); return false; }
     j.state = 'handed';
     j.handedAt = now();
+    // the run time counts from the first hand only
+    j.firstAt ??= now();
     j.hands = (j.hands || 0) + 1;
     j.beat = now();
     poll.resolve(payload(j));
@@ -213,24 +266,43 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   /** Tells if a beat or done of the job's worker is its receipt: a handed job, or a waiting job that was handed before. */
   const receivable = (j) => j.state === 'handed' || (j.state === 'waiting' && (j.hands || 0) >= 1);
 
-  /** The free worker for the spec now: the one with the most free cores that fits(), or null. */
-  const bestFor = (spec) => {
-    let best = null;
+  /**
+   * The worker for the queued job `j` now, or null: of the workers that fit(), the scored ones first (the lowest
+   * ms, then the most free cores), then the unscored ones (the most free cores); a stable sort keeps the book order
+   * on a full tie. A scored worker slower than this computer (`here` ms) is skipped while the job waited less
+   * than slowWait().
+   */
+  const bestFor = (spec, j, here) => {
+    const list = [];
     for (const w of workers.values()) {
       if (!fits(w, spec)) continue;
-      const free = w.budget - heldBy(w.name);
-      if (!best || free > best.free) best = { w, free, hold: Math.min(spec.need, w.budget) };
+      list.push({ w, free: w.budget - heldBy(w.name), ms: speedOf(w, benchV), hold: Math.min(spec.need, w.budget) });
     }
-    return best;
+    list.sort((a, b) => {
+      if ((a.ms === null) !== (b.ms === null)) return a.ms === null ? 1 : -1;
+      if (a.ms !== null && a.ms !== b.ms) return a.ms - b.ms;
+      return b.free - a.free;
+    });
+    const key = runKey(spec);
+    const expected = runs.has(key) ? runs.get(key) : DEFAULT_LOCAL_MS;
+    const waited = now() - j.queuedAt;
+    for (const c of list) {
+      if (c.ms !== null && waited < slowWait(c.ms, here, expected)) continue;
+      return c;
+    }
+    return null;
   };
   /**
    * Reserves the queued jobs that a worker can take now, oldest first (the insertion order of the job
    * map). A job that does not fit stays queued, and the walk goes on. The confirm window starts here.
    */
   const match = () => {
+    // read at most once per run, and only when a job is queued: the score of this computer can come from a file
+    let here;
     for (const j of jobs.values()) {
       if (j.state !== 'queued') continue;
-      const best = bestFor(j.spec);
+      if (here === undefined) here = hereMs();
+      const best = bestFor(j.spec, j, here);
       if (!best) continue;
       j.state = 'reserved';
       j.worker = best.w.name;
@@ -253,8 +325,11 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       const gap = t - last;
       for (const j of jobs.values()) {
         // a queued entry keeps its place: the stall is no time without a read
-        if (j.state === 'queued') { j.alive += gap; continue; }
+        // and the stall is no wait time of the slow-worker wait
+        if (j.state === 'queued') { j.alive += gap; j.queuedAt += gap; continue; }
         if (!HOLDS.has(j.state)) continue;
+        // the stall is no run time either (a job that was never handed has no firstAt)
+        if (j.firstAt !== undefined) j.firstAt += gap;
         if (j.state === 'reserved' || j.state === 'waiting') j.at += gap;
         if (j.patchAt !== undefined) j.patchAt += gap;
         if (j.state === 'handed' || j.state === 'run') { j.handedAt += gap; j.beat += gap; }
@@ -334,7 +409,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       }
       if (!known(spec)) return null;
       // the end of the queue: an older queued job that fits takes the cores first
-      const j = { id: spec.id, spec, state: 'queued', alive: now() };
+      // queuedAt: the slow-worker wait counts from the first offer
+      const j = { id: spec.id, spec, state: 'queued', alive: now(), queuedAt: now() };
       // a patch job waits for its upload from the reservation on (reserveLimit() counts from j.at)
       if (spec.patch === true) j.patch = 'wait';
       jobs.set(spec.id, j);
@@ -432,6 +508,15 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       j.output = text;
       j.root = typeof body?.root === 'string' ? body.root : '';
       j.cut = (Number.isInteger(body?.cut) && body.cut > 0 ? body.cut : 0) + cut;
+      // the run-time history: the run time from the first hand, scaled to this computer
+      const workerMs = speedOf(workers.get(name), benchV);
+      const here = typeof j.firstAt === 'number' && workerMs !== null ? hereMs() : null;
+      if (here !== null) {
+        const key = runKey(j.spec);
+        runs.delete(key);
+        runs.set(key, ((now() - j.firstAt) * here) / workerMs);
+        if (runs.size > RUN_KEYS) runs.delete(runs.keys().next().value);
+      }
       end(j, 'done');
       match();
       return 'ok';

@@ -187,7 +187,8 @@ export function offerOf(b) {
  * Gives `{ routes, book, close, started }` (`started` resolves after the `remote.json` write or the listen error):
  * - `POST /api/workers/offer` → 200 `{ state: 'reserved', worker }` (a worker is free now, or the queued id was
  *   reserved), 202 `{ state: 'queued' }` (no worker free now, but a worker whose OS (and for a patch offer, caps)
- *   fits has a poll now or was seen in the last 60 s; the same id again gives 202 and keeps the entry alive), 204
+ *   fits has a poll now or was seen in the last 60 s, or only a worker slower than this computer is free and the
+ *   slow-worker wait of the book is not over; the same id again gives 202 and keeps the entry alive), 204
  *   (no such worker, or no project with `testWorkers` has this origin), 400 (a bad body) or 410 (the id is known
  *   and its reservation ended).
  * - `POST /api/workers/patch` with `{ id, sha256, data }` (data in base64) → 200 `{ ok: true }`, 400, 404, 409, 410,
@@ -209,18 +210,22 @@ export function offerOf(b) {
  * option replaces the built one (tests). A listen error, or a `remote.json` of another live dashboard (which measures
  * this computer itself), builds and starts nothing.
  * `close()` stops the worker port, the expire timer and the speed check, and deletes `remote.json` (pid rule). Only tests call it.
- * With no `book` option it makes the book with the stall rule (`stallMs` twice the 5 s expire timer) and writes one
+ * With no `book` option it makes the book with the stall rule (`stallMs` twice the 5 s expire timer), the placement by
+ * speed (`benchV` BENCH_V, `hereSpeed` the score of the speed check, null before it starts) and writes one
  * `jobLine()` per job event to `log`.
  */
 export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = os.networkInterfaces, log = console.log, here } = {}) {
-  book ??= makeBook({ stallMs: 2 * EXPIRE_MS, note: (e, f) => log(jobLine(e, f)) });
+  // the speed check of this computer: built and started only after the worker port listens
+  let live = null;
+  book ??= makeBook({
+    stallMs: 2 * EXPIRE_MS, note: (e, f) => log(jobLine(e, f)),
+    benchV: BENCH_V, hereSpeed: () => live?.state()?.speed ?? null,
+  });
   const remoteFile = path.join(poolDir(ctx.ENV), 'remote.json');
   const workersFile = path.join(ctx.CENTRAL, 'workers.json');
   let port = null;
   let wp = null;
   let started = Promise.resolve();
-  // the speed check of this computer: built and started only after the worker port listens
-  let live = null;
   const startHere = () => {
     live = here ?? makeHereSpeed({
       file: path.join(ctx.CENTRAL, 'test-speed.json'),
