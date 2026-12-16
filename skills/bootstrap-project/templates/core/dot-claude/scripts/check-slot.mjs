@@ -67,7 +67,11 @@
 //   ({"url": "http://127.0.0.1:<port>", "pid": <n>}) and CHECK_SLOT_NO_REMOTE is not 1, the run loads
 //   check-slot-remote.mjs. When the origin has no login, a waiting part (the highest part number first, one offer at a time, at
 //   most one offer every CHECK_SLOT_OFFER_GAP_MS after an answer with no worker) is offered to the
-//   dashboard. On a reservation the run takes the ticket out of the line only while it still waits
+//   dashboard. When no worker is free but one is known, the dashboard queues the part (202): the run
+//   sends no more offers while the part is queued, reads its entry at each poll, and its ticket stays
+//   in the line. A ticket that starts here first, a signal or a lost entry cancels the entry (a lost
+//   entry: the next offer after the gap, with the next try id). On a reservation (the offer answer,
+//   or a read of the queued part) the run takes the ticket out of the line only while it still waits
 //   (withdraw), then confirms (for up to CHECK_SLOT_CONFIRM_MS) and says "part <i>/<n> sent to
 //   worker <name>". It reads the job each poll and prints the worker's output as the output of the
 //   part (the worker's folder replaced by the root; "output cut: the first <n> bytes are not shown"
@@ -80,14 +84,15 @@
 //   cancels the jobs on workers. With no remote.json the run does no HTTP call and no git call.
 //   The git checks run again before each offer. A run whose tree has changes, or whose HEAD is not on
 //   an origin branch, offers with patch: true and the base commit (HEAD when origin has it, else the
-//   newest ancestor that origin has), when the root has no .gitmodules. After the reservation the part
-//   is "patching": the patch (local commits, changed tracked files, new files that git does not
+//   newest ancestor that origin has), when the root has no .gitmodules. After the reservation (the
+//   offer answer, or the read of a queued part) the part is "patching": the patch (local commits, changed tracked files, new files that git does not
 //   ignore; at most CHECK_SLOT_PATCH_MAX bytes) is built and sent in the background, then the run
 //   withdraws and confirms as above and says "part <i>/<n> sent to worker <name> (with changes)".
 //   A patch that cannot go says "part <i>/<n>: changes too big for a worker; runs here" or "part
 //   <i>/<n>: changes not sent (<no coordinator support | patch build failed | upload refused | too
 //   slow>); runs here" and makes no more offers ("too slow": the build and the upload passed
-//   CHECK_SLOT_PATCH_WINDOW_MS from the offer, so the reservation would end first); a full store, a dropped reservation or a network error offers
+//   CHECK_SLOT_PATCH_WINDOW_MS from the offer, or for a queued part from its last read that gave
+//   "queued", so the reservation would end first); a full store, a dropped reservation or a network error offers
 //   again after the gap. When the line starts the ticket of a patching part, the run cancels its job
 //   and runs the part here at once.
 // - CHECK_SLOT_PART=<i>/<n> (a full or e2e suite with no arguments): run only shard i of the n
@@ -871,6 +876,20 @@ export async function withdraw(dir, ticket, { waitMs = WITHDRAW_LOCK_MS } = {}) 
 }
 
 /**
+ * Reads the ticket file with no lock: true when it still names this process and its state is
+ * "wait". After a withdraw() that gave false, true means the line lock was busy (or lost) and the
+ * ticket still waits; false means it runs, is gone, or the read failed.
+ */
+export function stillWaits(ticket) {
+  try {
+    const d = JSON.parse(readFileSync(ticket.file, 'utf8'));
+    return d?.pid === process.pid && d.state === 'wait';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Reads <dir>/remote.json, the file that the local dashboard writes while its test workers are on.
  * Returns { url } only when url is http://127.0.0.1:<port> or http://localhost:<port> and the
  * process of its pid is alive; else null (no file, a bad file, another URL, or a file left by a
@@ -1272,8 +1291,9 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
     /** The OS that a part with these arguments needs ('darwin' or 'any'; an error is 'darwin'). */
     const osNow = async (args, marks) => { try { return await client.macOnlyOf(root, a.suite, args, marks); } catch { return 'darwin'; } };
     for (const p of parts) p.try = 1;
+    // queued: the part waits in the dashboard's queue (p.job), and its ticket still waits in the line;
     // patching: a reserved patch offer whose patch is built and sent in the background (p.patchJob)
-    const LIVE = new Set(['wait', 'offering', 'patching', 'confirming', 'remote']);
+    const LIVE = new Set(['wait', 'offering', 'queued', 'patching', 'confirming', 'remote']);
     const idOf = (p) => `${process.pid}-${p.ticket.number}-${p.try}`;
     // a part whose job ended without a result goes back to the line: the next line check enqueues it
     const toLine = (p) => { p.state = 'wait'; p.toLine = true; p.job = null; p.withPatch = false; p.try++; };
@@ -1353,7 +1373,91 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
         toLine(p);
       }
     };
-    // one step of the remote parts: read the jobs, confirm, then offer at most one waiting part
+    /**
+     * Ends the queue entry of a queued part: cancels its job and sets the part back to wait. Its
+     * ticket never left the line, so it does not go through toLine(). `again` (a lost entry) gives the
+     * next offer the next try id, after the gap.
+     */
+    const unqueue = async (p, again = false) => {
+      await client.cancelJob(remote, p.job);
+      p.state = 'wait';
+      p.job = null;
+      if (again) { p.try++; nextOffer = Date.now() + gapMs; }
+    };
+    /**
+     * Cancels the job of an offer whose answer did not arrive (`p.unsure`): the dashboard can have
+     * queued or reserved it. The next offer sends the same id and finds that entry; this cancel is for
+     * a part that leaves the wait state first (it runs here, its ticket is gone, or the run stops).
+     */
+    const dropUnsure = async (p) => {
+      if (!p.unsure || !client) return;
+      const id = p.unsure;
+      p.unsure = null;
+      await client.cancelJob(remote, id);
+    };
+    /**
+     * Takes a reservation of the part (from the offer answer, or from the job read of a queued part):
+     * checks the tree again, takes the ticket out of the line only while it still waits, and confirms
+     * (with `confirmNow` false the part stays `confirming`, and the confirm loop of the same step sends
+     * the one confirm). On each failure exit it cancels the job and sets the part back to wait: a changed
+     * tree stops the offers of the run; a ticket that left the wait state (or a signal) gives the next
+     * offer the next try id. A queued part (`confirmNow` false) whose ticket still waits after a busy
+     * line lock stays queued with its reservation: the next read gives `reserved` again and tries again
+     * (the dashboard drops the reservation after its confirm window, and the read then gives lost).
+     * A patch offer (a tree with changes) does not withdraw here: the part goes to `patching`, builds and
+     * sends its patch in the background, and patchStep() withdraws and confirms after the upload. The
+     * patch window counts from `from`: the offer time, or for a queued part the start of the last read
+     * that still gave `queued` (the dashboard reserved it after that, and its patch wait counts from
+     * the reservation).
+     */
+    const takeReserved = async (p, id, worker, confirmNow = true, from = Date.now()) => {
+      // the tree or HEAD can change while the part waits: the worker would test an old commit, so check again
+      const nowSpill = await spillNow();
+      if (!nowSpill || nowSpill.sha !== spill.sha || nowSpill.origin !== spill.origin || nowSpill.dirty !== spill.dirty) {
+        noSpill = true;
+        await client.cancelJob(remote, id);
+        p.state = 'wait';
+        p.job = null;
+        return;
+      }
+      if (spill.dirty === true) {
+        // build and send the patch in the background: the poll goes on, so the other parts still start here;
+        // a build that cannot start (an old check-slot-remote.mjs) is a build failure
+        p.state = 'patching';
+        p.job = id;
+        p.worker = worker;
+        p.withPatch = true;
+        p.patchResult = null;
+        const left = () => from + (patchWindowMs ?? client.PATCH_WINDOW_MS) - Date.now();
+        const job = (async () => {
+          const b = await client.buildPatch(root, spill.sha, { max: patchMax ?? client.PATCH_MAX, ms: Math.min(client.PATCH_BUILD_MS, left()) });
+          if (b.error) return { build: b.error };
+          if (ctl.signal) return { upload: 'error' };
+          return { upload: await client.uploadPatch(remote, id, b, Math.min(client.PATCH_UPLOAD_MS, left())) };
+        })().catch(() => ({ build: 'failed' }));
+        p.patchJob = job;
+        job.then((res) => { if (p.patchJob === job) p.patchResult = res; ctl.wake?.(); });
+        return;
+      }
+      p.withPatch = false;
+      // take the ticket out of the line only while it still waits; else the part runs here
+      if (ctl.signal || !(await withdraw(dir, p.ticket))) {
+        // a busy line lock: a queued part keeps its place and its reservation for the next read
+        if (!confirmNow && !ctl.signal && p.state === 'queued' && stillWaits(p.ticket)) return;
+        await client.cancelJob(remote, id);
+        p.state = 'wait';
+        p.job = null;
+        p.try++;
+        return;
+      }
+      p.ticket.released = true;
+      p.state = 'confirming';
+      p.job = id;
+      p.worker = worker;
+      p.confirmSince = Date.now();
+      if (confirmNow) await confirmStep(p);
+    };
+    // one step of the remote parts: read the jobs, read the queued parts, confirm, then offer at most one waiting part
     const spillStep = async (waitingNow) => {
       for (const p of parts) {
         if (p.state !== 'remote' || ctl.signal) continue;
@@ -1380,11 +1484,31 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
         }
         toLine(p);
       }
+      // a queued part: read its entry (the read keeps it alive) until a worker is reserved for it
+      for (const p of parts) {
+        if (p.state !== 'queued' || ctl.signal) continue;
+        // a worker refused a part of this run: a reservation would only repeat it
+        if (noSpill) { await unqueue(p); continue; }
+        const askedAt = Date.now();
+        const j = await client.jobState(remote, p.job);
+        if (j === null) {
+          p.nullSince ??= Date.now();
+          if (Date.now() - p.nullSince < lostMs) continue;
+        } else {
+          p.nullSince = null;
+        }
+        // the reservation comes after this read: a patch window of a later reservation counts from here
+        if (j?.state === 'queued') { p.queuedAt = askedAt; continue; }
+        // the confirm loop below sends its one confirm in this step
+        if (j?.state === 'reserved' && typeof j.worker === 'string') { await takeReserved(p, p.job, j.worker, false, p.queuedAt); continue; }
+        // lost (also a 404: the dashboard restarted), another state, or no answer for lostMs
+        await unqueue(p, true);
+      }
       for (const p of parts) if (p.state === 'confirming' && !ctl.signal) await confirmStep(p);
       for (const p of parts) if (p.state === 'patching' && p.patchResult && !ctl.signal) await patchStep(p);
       if (noSpill || ctl.signal || Date.now() < nextOffer) return;
-      // one offer, patch build or confirm at a time per run
-      if (parts.some((p) => p.state === 'offering' || p.state === 'patching' || p.state === 'confirming')) return;
+      // one offer, queued part, patch build or confirm at a time per run
+      if (parts.some((p) => p.state === 'offering' || p.state === 'queued' || p.state === 'patching' || p.state === 'confirming')) return;
       const p = waitingNow.filter((x) => x.state === 'wait' && !x.toLine).sort((x, y) => y.i - x.i)[0];
       if (!p) return;
       // the spill rule before each offer: a run that got changes while it waited sends a patch offer
@@ -1412,52 +1536,23 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
         args: p.args, need: p.ticket.need, os: p.os ?? 'darwin', ...(withPatch ? { patch: true } : {}),
       });
       p.state = 'wait';
+      // no answer: the dashboard can hold an entry of this id (the same id goes again after the gap)
+      p.unsure = r.kind === 'error' ? id : null;
       if (r.kind === 'bad') { noSpill = true; return; }
       if (r.kind === 'expired') { p.try++; return; }
+      // one offer per part: the part waits in the dashboard's queue, and the next polls read its entry
+      if (r.kind === 'queued') { p.state = 'queued'; p.job = id; p.nullSince = null; p.queuedAt = offeredAt; return; }
       if (r.kind !== 'reserved') { nextOffer = Date.now() + gapMs; return; }
-      // the tree or HEAD can change while the part waits: the worker would test an old commit, so check again
-      const nowSpill = await spillNow();
-      if (!nowSpill || nowSpill.sha !== spill.sha || nowSpill.origin !== spill.origin || nowSpill.dirty !== spill.dirty) {
-        noSpill = true;
-        await client.cancelJob(remote, id);
-        return;
-      }
-      if (withPatch) {
-        // build and send the patch in the background: the poll goes on, so the other parts still start here;
-        // a build that cannot start (an old check-slot-remote.mjs) is a build failure
-        p.state = 'patching';
-        p.job = id;
-        p.worker = r.worker;
-        p.withPatch = true;
-        p.patchResult = null;
-        const left = () => offeredAt + (patchWindowMs ?? client.PATCH_WINDOW_MS) - Date.now();
-        const job = (async () => {
-          const b = await client.buildPatch(root, spill.sha, { max: patchMax ?? client.PATCH_MAX, ms: Math.min(client.PATCH_BUILD_MS, left()) });
-          if (b.error) return { build: b.error };
-          if (ctl.signal) return { upload: 'error' };
-          return { upload: await client.uploadPatch(remote, id, b, Math.min(client.PATCH_UPLOAD_MS, left())) };
-        })().catch(() => ({ build: 'failed' }));
-        p.patchJob = job;
-        job.then((res) => { if (p.patchJob === job) p.patchResult = res; ctl.wake?.(); });
-        return;
-      }
-      // take the ticket out of the line only while it still waits; else the part runs here
-      if (ctl.signal || !(await withdraw(dir, p.ticket))) {
-        await client.cancelJob(remote, id);
-        p.try++;
-        return;
-      }
-      p.ticket.released = true;
-      p.state = 'confirming';
-      p.job = id;
-      p.worker = r.worker;
-      p.withPatch = false;
-      p.confirmSince = Date.now();
-      await confirmStep(p);
+      await takeReserved(p, id, r.worker, true, offeredAt);
     };
-    /** Cancels the jobs of the parts that are with a worker (a signal, a lasting pool error or a setup error). */
+    /**
+     * Cancels the jobs of the parts that are with a worker or in the dashboard's queue (a signal, a
+     * lasting pool error or a setup error). A queued part goes back to wait, so its ticket is given back.
+     */
     const cancelRemote = async () => {
       for (const p of parts) {
+        await dropUnsure(p);
+        if (p.state === 'queued' && client) { await unqueue(p); continue; }
         if ((p.state === 'confirming' || p.state === 'patching' || p.state === 'remote') && client) {
           await client.cancelJob(remote, p.job);
           p.state = 'off';
@@ -1478,15 +1573,24 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
             try { pl = readLock(p.ticket.file); } catch { pl = null; }
             if (pl?.data?.state === 'run' && pl.info?.pid === process.pid) await patchBack(p, {});
           }
-          if (p.state !== 'wait') continue;
+          // a queued part's ticket still waits in the line: it is read as the ticket of a waiting part
+          if (p.state !== 'wait' && p.state !== 'queued') continue;
           if (p.toLine) { gone.push(p); continue; }
           // a pool error here is tried again at the next poll (the line check below counts its time)
           let l;
           try { l = readLock(p.ticket.file); } catch { continue; }
-          if (!l) { gone.push(p); continue; }
-          if (l.data?.state === 'wait' && l.info?.pid === process.pid) waitingNow.push(p);
+          if (!l) {
+            if (p.state === 'queued') await unqueue(p);
+            await dropUnsure(p);
+            gone.push(p);
+            continue;
+          }
+          if (l.data?.state === 'wait' && l.info?.pid === process.pid && p.state === 'wait') waitingNow.push(p);
           if (l.data?.state !== 'run' || l.info?.pid !== process.pid) continue;
           if (ctl.signal) break;
+          // the line started the ticket first: the part runs here, and its queue entry ends
+          if (p.state === 'queued') await unqueue(p);
+          await dropUnsure(p);
           const w = Number.isInteger(l.data.cores) && l.data.cores > 0 ? l.data.cores : 1;
           if (!started) {
             started = true;

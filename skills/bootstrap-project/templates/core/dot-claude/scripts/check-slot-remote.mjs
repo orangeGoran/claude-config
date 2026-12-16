@@ -345,8 +345,10 @@ async function call(remote, method, route, data, bodyMs = HTTP_TIMEOUT_MS) {
 
 /**
  * Offers a waiting part to the coordinator (POST /api/workers/offer). Gives `{ kind: 'reserved',
- * worker }` on 200, `{ kind: 'none' }` on 204, `{ kind: 'expired' }` on 410, `{ kind: 'bad' }` on
- * 400, `{ kind: 'error' }` on a network error or a timeout (2 s), else `{ kind: 'other' }`.
+ * worker }` on 200, `{ kind: 'queued' }` on 202 (no worker free now: the part waits in the
+ * coordinator's queue; read it with jobState()), `{ kind: 'none' }` on 204, `{ kind: 'expired' }` on
+ * 410, `{ kind: 'bad' }` on 400, `{ kind: 'error' }` on a network error or a timeout (2 s), else
+ * `{ kind: 'other' }`.
  * The body has `patch: true` only when `body.patch` is true (a run with changes); else it has no patch key.
  */
 export async function offerPart(remote, body) {
@@ -355,6 +357,8 @@ export async function offerPart(remote, body) {
   let r;
   try { r = await call(remote, 'POST', '/api/workers/offer', sent); } catch { return { kind: 'error' }; }
   if (r.status === 200 && r.body?.state === 'reserved' && typeof r.body.worker === 'string') return { kind: 'reserved', worker: r.body.worker };
+  // call() reads a body only on 200: the status alone says queued
+  if (r.status === 202) return { kind: 'queued' };
   if (r.status === 204) return { kind: 'none' };
   if (r.status === 410) return { kind: 'expired' };
   if (r.status === 400) return { kind: 'bad' };
