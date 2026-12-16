@@ -158,6 +158,58 @@ test('Files of a run with no PR yet on a sprint base: the base and the diff come
   } finally { writeFileSync(reg, was); }
 });
 
+test('Files of a run with no PR yet on a stacked base: an auto/ Base with a good Final base line is the base', async () => {
+  const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env,
+    GIT_AUTHOR_NAME: 'Ana Example', GIT_AUTHOR_EMAIL: 'ana@example.test', GIT_COMMITTER_NAME: 'Ana Example', GIT_COMMITTER_EMAIL: 'ana@example.test' } });
+  const root = path.join(tmp, 'noprstack'), origin = path.join(tmp, 'noprstack-origin.git');
+  const slug = '20261216-120000-stacked-run', parent = '20261216-110000-parent-run';
+  const wt = path.join(tmp, 'worktrees', 'noprstack', slug);
+  mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
+  mkdirSync(path.join(root, '.plans', 'auto-runs'), { recursive: true });
+  git(tmp, 'init', '-q', '--bare', origin);
+  git(root, 'init', '-q', '-b', 'develop');
+  writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), '#!/bin/sh\nBASE_BRANCH="develop"\nexit 0\n', { mode: 0o755 });
+  writeFileSync(path.join(root, 'a.txt'), 'a\n');
+  writeFileSync(path.join(root, '.plans', slug + '.md'), '# Stacked run\n');
+  writeFileSync(path.join(root, '.gitignore'), '.plans/auto-runs/\n');
+  git(root, 'add', '-A'); git(root, 'commit', '-qm', 'base');
+  git(root, 'remote', 'add', 'origin', origin);
+  git(root, 'push', '-q', 'origin', 'develop');
+  // auto/<parent> (the branch of the open parent PR) has one commit more than develop
+  git(root, 'checkout', '-q', '-b', 'auto/' + parent);
+  writeFileSync(path.join(root, 'parent-only.txt'), 'p\n');
+  git(root, 'add', 'parent-only.txt'); git(root, 'commit', '-qm', 'parent commit');
+  git(root, 'push', '-q', 'origin', 'auto/' + parent);
+  git(root, 'checkout', '-q', 'develop');
+  git(root, 'worktree', 'add', '-q', '-b', 'auto/' + slug, wt, 'origin/auto/' + parent);
+  const rp = path.join(root, '.plans', 'auto-runs', slug + '.md');
+  const reportWith = (lines) => writeFileSync(rp, '# Auto-pipeline run: ' + slug + '\n\n- **Branch**: `auto/' + slug + '`\n' + lines.join('\n') + '\n\n## Status: RUNNING\n');
+  reportWith(['- **Base**: `auto/' + parent + '`', '- **Final base**: `develop`', '- **Stacked on**: #400']);
+  // the run: one new file, not committed
+  writeFileSync(path.join(wt, 'run.txt'), 'r\n');
+  const reg = path.join(home, '.claude', 'pipeline-projects.json'), was = readFileSync(reg, 'utf8');
+  writeFileSync(reg, JSON.stringify({ projects: [...JSON.parse(was).projects,
+    { name: 'noprstack', client: 'Test', root, plansDir: path.join(root, '.plans'), launchers: [] }] }));
+  try {
+    const r = await (await get('/api/local?project=noprstack&slug=' + slug)).json();
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.noPr, true);
+    assert.equal(r.base, 'auto/' + parent, 'the stacked base comes from the report');
+    assert.match(r.vsBase, /\+\+\+ b\/run\.txt/, 'the run file is in the diff');
+    assert.doesNotMatch(r.vsBase, /parent-only\.txt/, 'the commit of the parent branch is not in the diff');
+    // no Final base line, a Final base that is not a run base, a bad branch name, or the run's own branch: the launcher's base
+    for (const lines of [['- **Base**: `auto/' + parent + '`'],
+      ['- **Base**: `auto/' + parent + '`', '- **Final base**: `staging`'],
+      ['- **Base**: `auto/' + parent + '.lock`', '- **Final base**: `develop`'],
+      ['- **Base**: `auto/' + slug + '`', '- **Final base**: `develop`']]) {
+      reportWith(lines);
+      const bad = await (await get('/api/local?project=noprstack&slug=' + slug)).json();
+      assert.equal(bad.ok, true, JSON.stringify(bad));
+      assert.equal(bad.base, 'develop', lines.join(' '));
+    }
+  } finally { writeFileSync(reg, was); }
+});
+
 test("a plan that names its branch shows that branch's PR, and its worktree leaves the worktrees section", async () => {
   const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env,
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });

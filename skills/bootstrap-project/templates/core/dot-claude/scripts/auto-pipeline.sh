@@ -11,7 +11,7 @@
 # CONFIG block below; the rest is the same in every repo.
 #
 # Usage:
-#   bash .claude/scripts/auto-pipeline.sh [--stop-at-verify | --full | --to-pr] [--fast] [--trust-worktree] <plan-file>...
+#   bash .claude/scripts/auto-pipeline.sh [--stop-at-verify | --full | --to-pr] [--fast] [--trust-worktree] [--stack-on=auto/<slug>] <plan-file>...
 #   bash .claude/scripts/auto-pipeline.sh --resume <slug> [--stop-at-verify | --full | --to-pr]
 #   bash .claude/scripts/auto-pipeline.sh --status
 #   bash .claude/scripts/auto-pipeline.sh --cleanup <slug>
@@ -24,6 +24,7 @@
 #   --fast            run the fast lane (one session, short chain) when the plan's lane line is "fast"; else a full run
 #   (no mode flag)    asks in a terminal [default: stop at verify]
 #   --trust-worktree  mark each new worktree trusted in ~/.claude.json, without the terminal question
+#   --stack-on=auto/<slug>  start the one plan from origin/auto/<slug> (an open PR on the plan base); its PR goes to that branch
 #   --status          list all runs and their status
 #   --cleanup <slug>  remove a run's worktree and auto/<slug> branch (after merge)
 #   --describe        print the modes as JSON (read by the plans dashboard)
@@ -125,7 +126,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,49p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,50p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -185,6 +186,93 @@ base_problem() { # $1 = base
   if [ "${1-}" = "$BASE_BRANCH" ]; then return 0; fi
   if printf '%s\n' "${1-}" | grep -Eq '^sprint/[a-z0-9][a-z0-9-]{0,39}$'; then return 0; fi
   printf 'Base "%s" is not %s or sprint/<name>\n' "${1-}" "$BASE_BRANCH"
+  return 0
+}
+
+# Prints the reason why a value cannot be the stacked base of a run, or nothing when it can. A
+# stacked base is auto/<slug>: <slug> matches ^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$, has no "..",
+# does not end in ".lock", and is not the run's own slug. The dashboard's runBase() uses the same
+# rules. Returns 0.
+stack_problem() { # $1 = branch, $2 = the run's own slug
+  local b="${1-}" s re='^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$'
+  s="${b#auto/}"
+  if [ "$s" = "$b" ] || ! [[ "$s" =~ $re ]] || [[ "$s" == *..* ]] || [[ "$s" == *.lock ]] || [ "$s" = "${2-}" ]; then
+    printf -- '--stack-on "%s" is not auto/<slug>\n' "$b"
+  fi
+  return 0
+}
+
+# Prints the value of the first `- **Final base**:` line of a report (the base where a stacked
+# run lands), as report_base does. Prints nothing when the report has no such line. Returns 0.
+report_final_base() { # $1 = report
+  sed -n 's|^- \*\*Final base\*\*: *||p' "${1:-}" 2>/dev/null | head -n 1 | tr -d '`\r' | sed 's/[[:space:]]*$//' || true
+}
+
+# Prints the value of the first `- **Stacked on**:` line of a report (#<n> of the parent PR), as
+# report_base does. Prints nothing when the report has no such line. Returns 0.
+report_stacked_on() { # $1 = report
+  sed -n 's|^- \*\*Stacked on\*\*: *||p' "${1:-}" 2>/dev/null | head -n 1 | tr -d '`\r' | sed 's/[[:space:]]*$//' || true
+}
+
+# Prints why the Base line of a report cannot be the base of a resume or of --chat-rules, or
+# nothing when it can. No Base line gives $BASE_BRANCH; an empty value stays empty. A good value
+# is a run base (base_problem), or a stacked base (stack_problem, with the slug of the report file
+# name) together with a Final base line that is a run base. Returns 0.
+report_base_problem() { # $1 = report
+  local rb fb
+  rb="$(report_base "$1")"
+  [ -n "$rb" ] || grep -q '^- \*\*Base\*\*:' "$1" 2>/dev/null || rb="$BASE_BRANCH"
+  [ -n "$(base_problem "$rb")" ] || return 0
+  fb="$(report_final_base "$1")"
+  if [ -z "$(stack_problem "$rb" "$(basename "$1" .md)")" ] && [ -n "$fb" ] && [ -z "$(base_problem "$fb")" ]; then return 0; fi
+  printf 'The report'"'"'s Base "%s" is not %s or sprint/<name>\n' "$rb" "$BASE_BRANCH"
+  return 0
+}
+
+# Prints the base where the run of a report lands: the Final base of a good stacked pair (see
+# report_base_problem), else the report Base when it is a run base, else $BASE_BRANCH. Read only:
+# a bad value never stops the caller. Returns 0.
+report_landed_base() { # $1 = report
+  local rb fb
+  rb="$(report_base "$1")"
+  fb="$(report_final_base "$1")"
+  if [ -n "$rb" ] && [ -z "$(stack_problem "$rb" "$(basename "$1" .md)")" ] && [ -n "$fb" ] && [ -z "$(base_problem "$fb")" ]; then
+    printf '%s\n' "$fb"; return 0
+  fi
+  if [ -n "$rb" ] && [ -z "$(base_problem "$rb")" ]; then printf '%s\n' "$rb"; return 0; fi
+  printf '%s\n' "$BASE_BRANCH"
+  return 0
+}
+
+# Asks GitHub for the open PR whose head is the stacked branch. Prints `ok <number>` when exactly
+# one open PR of this repo has that head and goes to the plan base, else `bad <reason>`. The gh
+# error text goes to a temp file in $RUNS_DIR, which is removed after the read. Returns 0.
+stack_pr_of() { # $1 = branch, $2 = plan base
+  local err out first count fork prbase n
+  if ! command -v gh >/dev/null 2>&1; then
+    printf 'bad gh cannot read the PRs of %s: gh not found\n' "$1"; return 0
+  fi
+  err="$(mktemp "$RUNS_DIR/.stack-gh.XXXXXX")"
+  if ! out="$(cd "$REPO" && gh pr list --head "$1" --state open --json number,baseRefName,isCrossRepository --limit 2 2>"$err")"; then
+    first="$(head -n 1 "$err" 2>/dev/null || true)"
+    rm -f "$err"
+    printf 'bad gh cannot read the PRs of %s: %s\n' "$1" "${first:-gh failed}"; return 0
+  fi
+  rm -f "$err"
+  count="$(printf '%s' "$out" | jq -r 'if type == "array" then length else "x" end' 2>/dev/null || true)"
+  case "$count" in
+    0) printf 'bad %s has no open PR\n' "$1"; return 0 ;;
+    1) ;;
+    ''|*[!0-9]*) printf 'bad gh gave no PR number for %s\n' "$1"; return 0 ;;
+    *) printf 'bad %s has %s open PRs\n' "$1" "$count"; return 0 ;;
+  esac
+  fork="$(printf '%s' "$out" | jq -r '.[0].isCrossRepository' 2>/dev/null || true)"
+  if [ "$fork" = true ]; then printf 'bad the PR of %s comes from a fork\n' "$1"; return 0; fi
+  prbase="$(printf '%s' "$out" | jq -r '.[0].baseRefName // ""' 2>/dev/null || true)"
+  if [ "$prbase" != "$2" ]; then printf 'bad the PR of %s goes to %s, not to %s\n' "$1" "$prbase" "$2"; return 0; fi
+  n="$(printf '%s' "$out" | jq -r '.[0].number // ""' 2>/dev/null || true)"
+  if ! [[ "$n" =~ ^[0-9]+$ ]]; then printf 'bad gh gave no PR number for %s\n' "$1"; return 0; fi
+  printf 'ok %s\n' "$n"
   return 0
 }
 
@@ -1311,7 +1399,9 @@ JSON
     run_base="$(report_base "$RUNS_DIR/$slug.md")"
     # only a missing line means $BASE_BRANCH; an empty value fails the check below
     [ -n "$run_base" ] || grep -q '^- \*\*Base\*\*:' "$RUNS_DIR/$slug.md" || run_base="$BASE_BRANCH"
-    [ -z "$(base_problem "$run_base")" ] || { echo "The report's Base \"$run_base\" is not $BASE_BRANCH or sprint/<name>" >&2; exit 1; }
+    # a run base, or a stacked base auto/<slug> with a good Final base line
+    problem="$(report_base_problem "$RUNS_DIR/$slug.md")"
+    [ -z "$problem" ] || { echo "$problem" >&2; exit 1; }
     RUN_BASE="$run_base"
     tmp="$(mktemp)"
     trap 'rm -f "$tmp"' EXIT
@@ -1341,9 +1431,9 @@ if [ "${1:-}" = "--status" ]; then
     for r in "$RUNS_DIR"/*.md; do
       case "$r" in *-pr-body.md|*-pr-body-live.md|*-test-review.md|*-ticket-D[0-9]*.md|*-handoff.md) continue ;; esac
       slug="$(basename "$r" .md)"
-      # the run base of the report; a missing line or a bad value reads as $BASE_BRANCH (read only)
-      rb="$(report_base "$r")"
-      { [ -n "$rb" ] && [ -z "$(base_problem "$rb")" ]; } || rb="$BASE_BRANCH"
+      # where the run lands: the Final base of a stacked run, else the report base;
+      # a missing line or a bad value reads as $BASE_BRANCH (read only)
+      rb="$(report_landed_base "$r")"
       if git -C "$REPO" cat-file -e "origin/$rb:.plans/done/$slug.md" 2>/dev/null; then
         landed="$(git -C "$REPO" log -1 --format=%h "origin/$rb" -- ".plans/done/$slug.md" 2>/dev/null || true)"
         note="landed in ${landed:-origin/$rb}$([ -d "$(existing_worktree "$slug")" ] && echo ' — needs --cleanup' || true)"
@@ -1416,9 +1506,9 @@ if [ "${1:-}" = "--cleanup" ]; then
   if [ -f "$RUNS_DIR/$slug.md" ]; then
     # the commit that put the plan in .plans/done/ on origin/<base>, when there is one: the PR
     # merges on GitHub and the local base branch is often behind (the --status fallback reads origin too)
-    # the run base of the report; a missing line or a bad value reads as $BASE_BRANCH (read only)
-    rb="$(report_base "$RUNS_DIR/$slug.md")"
-    { [ -n "$rb" ] && [ -z "$(base_problem "$rb")" ]; } || rb="$BASE_BRANCH"
+    # where the run lands: the Final base of a stacked run, else the report base;
+    # a missing line or a bad value reads as $BASE_BRANCH (read only)
+    rb="$(report_landed_base "$RUNS_DIR/$slug.md")"
     landed="$(git -C "$REPO" log -1 --format=%h "origin/$rb" -- ".plans/done/$slug.md" 2>/dev/null || true)"
     sed_i "s|^## Status:.*|## Status: CLEANED — ${landed:+shipped in $landed, }worktree and branch removed $(date +%Y-%m-%d)|" "$RUNS_DIR/$slug.md"
     sed_i '/^- \*\*Outcome\*\*:/d' "$RUNS_DIR/$slug.md"
@@ -1452,7 +1542,9 @@ if [ "${1:-}" = "--resume" ]; then
   run_base="$(report_base "$report")"
   # only a missing line means $BASE_BRANCH; an empty value fails the check below
   [ -n "$run_base" ] || grep -q '^- \*\*Base\*\*:' "$report" || run_base="$BASE_BRANCH"
-  [ -z "$(base_problem "$run_base")" ] || { echo "The report's Base \"$run_base\" is not $BASE_BRANCH or sprint/<name>"; exit 1; }
+  # a run base, or a stacked base auto/<slug> with a good Final base line
+  problem="$(report_base_problem "$report")"
+  [ -z "$problem" ] || { echo "$problem"; exit 1; }
   need_tools
   # an untrusted main checkout: a warning, never a stop
   warn_if_untrusted
@@ -1520,6 +1612,10 @@ fi
 STOP_AFTER=""
 TRUST_WT="ask"
 FAST="no"
+# --stack-on: STACK_SET says that the option was given, apart from its value (an empty value is refused)
+STACK_SET="no"
+STACK_ON=""
+STACK_NEEDS="REFUSED: --stack-on needs auto/<slug> (write --stack-on=auto/<slug>)"
 PLANS=()
 for arg in "$@"; do
   case "$arg" in
@@ -1528,6 +1624,11 @@ for arg in "$@"; do
     --to-pr) STOP_AFTER="pr" ;;
     --fast) FAST="yes" ;;
     --trust-worktree) TRUST_WT="yes" ;;
+    --stack-on) echo "$STACK_NEEDS"; exit 1 ;;
+    --stack-on=*)
+      [ "$STACK_SET" = no ] || { echo "REFUSED: --stack-on is given twice"; exit 1; }
+      STACK_SET="yes"
+      STACK_ON="${arg#--stack-on=}" ;;
     -h|--help) usage ;;
     *) PLANS+=("$arg") ;;
   esac
@@ -1537,6 +1638,11 @@ done
 if [ "$ONE_RUN_AT_A_TIME" = 1 ] && [ "${#PLANS[@]}" -gt 1 ]; then
   echo "REFUSED: one run at a time (ONE_RUN_AT_A_TIME=1 in the CONFIG block): launch one plan, not ${#PLANS[@]}."
   exit 1
+fi
+# a stacked launch: a value, and one plan (its PR goes to the stacked branch)
+if [ "$STACK_SET" = yes ]; then
+  [ -n "$STACK_ON" ] || { echo "$STACK_NEEDS"; exit 1; }
+  if [ "${#PLANS[@]}" -gt 1 ]; then echo "REFUSED: --stack-on takes one plan, not ${#PLANS[@]}."; exit 1; fi
 fi
 check_install_tool
 refuse_if_run_live
@@ -1633,6 +1739,37 @@ for plan in "${PLANS[@]}"; do
       echo "SKIP: $slug — the plan is done on $run_ref already"; continue
     fi
   fi
+  # a stacked run (--stack-on): the worktree and the PR use the branch of an open PR on the plan
+  # base; the plan base stays the final base, where the work lands after that PR merges
+  final_base="$run_base"
+  stacked_pr=""
+  if [ "$STACK_SET" = yes ]; then
+    problem="$(stack_problem "$STACK_ON" "$slug")"
+    [ -z "$problem" ] || { echo "SKIP: $slug — $problem"; continue; }
+    pr_check="$(stack_pr_of "$STACK_ON" "$final_base")"
+    if [ "${pr_check%% *}" != ok ]; then
+      echo "SKIP: $slug — ${pr_check#bad }"; continue
+    fi
+    stacked_pr="${pr_check#ok }"
+    # the fetch output is not printed: it can hold a remote URL with a token
+    if ! git -C "$REPO" fetch --quiet origin "+refs/heads/$STACK_ON:refs/remotes/origin/$STACK_ON" >/dev/null 2>&1; then
+      echo "SKIP: $slug — git fetch origin $STACK_ON failed: the branch is not on origin, or no connection"; continue
+    fi
+    if ! git -C "$REPO" cat-file -e "origin/$STACK_ON:.claude/skills/skill-auto-pipeline/SKILL.md" 2>/dev/null; then
+      echo "SKIP: $slug — the pipeline skill is not on origin/$STACK_ON"; continue
+    fi
+    # the worktree must hold the plan as a tracked file: the same blob as on $BASE_REF
+    plan_blob_run="$(git -C "$REPO" rev-parse --verify --quiet "origin/$STACK_ON:.plans/$plan_base" 2>/dev/null || true)"
+    plan_blob_base="$(git -C "$REPO" rev-parse --verify --quiet "$BASE_REF:.plans/$plan_base" 2>/dev/null || true)"
+    if [ -z "$plan_blob_run" ] || [ "$plan_blob_run" != "$plan_blob_base" ]; then
+      echo "SKIP: $slug — the plan on origin/$STACK_ON is missing or differs from $BASE_REF: merge $final_base into $STACK_ON first"; continue
+    fi
+    if git -C "$REPO" cat-file -e "origin/$STACK_ON:.plans/done/$plan_base" 2>/dev/null; then
+      echo "SKIP: $slug — the plan is done on origin/$STACK_ON already"; continue
+    fi
+    run_base="$STACK_ON"
+    run_ref="origin/$STACK_ON"
+  fi
   problem="$(lanes_problem "$slug")"
   [ -z "$problem" ] || { echo "SKIP: preflight failed for $slug — $problem"; continue; }
 
@@ -1690,12 +1827,17 @@ for plan in "${PLANS[@]}"; do
     fi
   fi
 
+  # a stacked run: the Final base and Stacked on lines come right after the Base line
+  base_lines="- **Base**: \`$run_base\`"
+  [ "$STACK_SET" != yes ] || base_lines="$base_lines
+- **Final base**: \`$final_base\`
+- **Stacked on**: #$stacked_pr"
   cat > "$report" <<EOF
 # Auto-pipeline run: $slug
 
 - **Plan**: .plans/$plan_base
 - **Branch**: \`$branch\`
-- **Base**: \`$run_base\`
+$base_lines
 - **Worktree**: \`$wt\`
 - **Log**: \`.plans/auto-runs/$slug.log\`
 - **Mode**: $STOP_AFTER ($(mode_label "$STOP_AFTER"))
