@@ -738,7 +738,7 @@ export function makeWorker({
 
 /**
  * Removes the work left by a crash: `git worktree prune` in each warm clone, then `<home>/jobs` (the output files).
- * The warm folders (`<home>/trees`) and the setup logs (`<home>/logs`) stay; warmFolders() checks the warm folders.
+ * The warm folders (`<home>/trees`) and the setup logs (`<home>/logs`) stay; warmFolders() checks them.
  */
 export async function cleanHome(home, env = process.env) {
   const repos = path.join(home, 'repos');
@@ -751,8 +751,8 @@ export async function cleanHome(home, env = process.env) {
  * number name count. A folder with a `<n>.busy` mark (a job of a killed worker, or a crash inside `git worktree add`)
  * and a folder that is not a working worktree (`git rev-parse --show-toplevel` fails or names another path) are
  * removed: first the folder, then its `.busy`, `.install-key` and setup log files, then `git worktree prune` in the
- * clone. A `.busy` or `.install-key` file with no folder is deleted. An error with one folder logs one line and skips
- * it. Gives `{ free, next }` for makeWorker(): `free[key]` the good folder numbers, lowest first; `next[key]` the larger
+ * clone. A `.busy` or `.install-key` file with no folder is deleted. A `<key>-<n>-setup.log` of `<home>/logs` with no
+ * good warm folder (the log of a refused job) is deleted. An error with one folder logs one line and skips it. Gives `{ free, next }` for makeWorker(): `free[key]` the good folder numbers, lowest first; `next[key]` the larger
  * of the `next` file and the highest number on disk + 1, so a dropped number is never used again.
  * Example: `trees/3f2a1b9c0d4e/` with `1`, `2`, `2.busy` → `{ free: { '3f2a1b9c0d4e': [1] }, next: { '3f2a1b9c0d4e': 3 } }`.
  */
@@ -760,7 +760,7 @@ export async function warmFolders(home, env = process.env, log = (l) => console.
   const free = {}, next = {};
   const trees = path.join(home, 'trees');
   let keys = [];
-  try { keys = readdirSync(trees); } catch { return { free, next }; }
+  try { keys = readdirSync(trees); } catch { /* no warm folders yet */ }
   for (const key of keys) {
     const dir = path.join(trees, key);
     let names;
@@ -799,6 +799,15 @@ export async function warmFolders(home, env = process.env, log = (l) => console.
     }
     const clone = path.join(home, 'repos', key);
     if (dropped && existsSync(clone)) await git(clone, ['worktree', 'prune'], env);
+  }
+  // the setup log of a refused job outlives its folder until this start (the install failed line names it)
+  const logs = path.join(home, 'logs');
+  let logNames = [];
+  try { logNames = readdirSync(logs); } catch { /* no logs yet */ }
+  for (const nm of logNames) {
+    const m = /^([0-9a-f]+)-(\d+)-setup\.log$/.exec(nm);
+    if (!m || free[m[1]]?.includes(Number(m[2]))) continue;
+    try { rmSync(path.join(logs, nm), { force: true }); } catch { log(`test worker: cannot delete the setup log ${nm}; skipped`); }
   }
   return { free, next };
 }

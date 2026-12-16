@@ -146,6 +146,28 @@ test('a failed install → refused install failed, no test run, no key file, the
   } finally { await c.close(); }
 });
 
+test('a worker start deletes the setup log of a refused job and keeps the log of a warm folder', async () => {
+  const c = await coordinator();
+  try {
+    const { w, home, env } = fx.worker(c, { repos: [r.norm] });
+    await w.runJob(job(shas.failing));
+    await w.runJob(job(shas.a));
+    const logs = path.join(home, 'logs');
+    assert.deepEqual(readdirSync(logs).sort(), [`${r.key}-1-setup.log`, `${r.key}-2-setup.log`], 'the refused job keeps its log');
+    writeFileSync(path.join(logs, 'notes.txt'), 'owner notes\n');
+    const said = [];
+    assert.deepEqual((await warmFolders(home, env, (l) => said.push(l))).free[r.key], [2]);
+    assert.deepEqual(readdirSync(logs).sort(), [`${r.key}-2-setup.log`, 'notes.txt'], 'only the log with no warm folder is gone');
+    assert.deepEqual(said, []);
+    // a home with logs and no trees folder
+    const bare = path.join(tmp, `home-logs-${++n}`);
+    mkdirSync(path.join(bare, 'logs'), { recursive: true });
+    writeFileSync(path.join(bare, 'logs', `${r.key}-1-setup.log`), 'old\n');
+    assert.deepEqual(await warmFolders(bare, env), { free: {}, next: {} });
+    assert.deepEqual(readdirSync(path.join(bare, 'logs')), []);
+  } finally { await c.close(); }
+});
+
 test('runStep: a timed-out step fails also with exit 0, and the child that ignores SIGTERM is stopped by SIGKILL', async () => {
   const dir = path.join(tmp, `step-${++n}`);
   mkdirSync(dir);
@@ -349,6 +371,26 @@ test('the install gets the gh config, CHECK_SLOT_NO_REMOTE=1 and no CI or CHECK_
   } finally { await c.close(); }
 });
 
+test('each git call of the worker gets the gh config: clone, worktree, submodules, fetch, checkout, clean', async () => {
+  const c = await coordinator();
+  try {
+    const gh = path.join(tmp, `gh-spy-${++n}`);
+    writeFileSync(gh, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const spy = path.join(tmp, `git-spy-${++n}.log`);
+    const bin = gitSpy('bin-spy', spy);
+    const { w } = fx.worker(c, { repos: [r.norm], env: { ...FILE_ENV, PATH: [bin, process.env.PATH].join(path.delimiter) }, ghPath: gh });
+    await w.runJob(job(shas.subA));
+    await w.runJob(job(shas.subB));
+    assert.deepEqual(c.calls.done.map((d) => d.code), [0, 0]);
+    const calls = lines(spy).map((l) => l.split(' '));
+    for (const k of ['clone', 'branch -r', 'worktree add', 'submodule sync', 'submodule update', 'submodule foreach', 'submodule status', 'fetch', 'checkout', 'clean']) {
+      const hits = calls.filter(([, a, b]) => a === k || `${a} ${b}` === k);
+      assert.ok(hits.length, `${k} ran`);
+      assert.deepEqual([...new Set(hits.map(([count]) => count))], ['5'], `${k}: the worker count 1 plus the 4 gh keys`);
+    }
+  } finally { await c.close(); }
+});
+
 test('a moved submodule commit changes the install key: the install runs again', async () => {
   const c = await coordinator();
   try {
@@ -442,12 +484,21 @@ test('submodules: checked out, moved, removed with the commit; a missing URL →
   } finally { await c.close(); }
 });
 
-test('two jobs with a submodule at the same time both pass', async () => {
+test('two jobs with a submodule at the same time both pass, and their submodule steps run one at a time', async () => {
   const c = await coordinator();
   try {
-    const { w } = fx.worker(c, { repos: [r.norm], env: { ...FILE_ENV, FAKE_SLEEP: '300' } });
+    const spy = path.join(tmp, `git-spy-slow-${++n}.log`);
+    const bin = gitSpy('bin-slow', spy, { slow: true });
+    const { w } = fx.worker(c, { repos: [r.norm], env: { ...FILE_ENV, FAKE_SLEEP: '300', PATH: [bin, process.env.PATH].join(path.delimiter) } });
     await Promise.all([w.runJob(job(shas.subA)), w.runJob(job(shas.subB))]);
     assert.deepEqual(c.calls.done.map((d) => d.code), [0, 0]);
+    const steps = lines(spy);
+    assert.equal(steps.length, 12, 'sync, update and foreach of two folders, each a start and an end line');
+    // one at a time: each start line comes right before the end line of the same step
+    for (let i = 0; i < steps.length; i += 2) {
+      assert.match(steps[i], /^start (sync|update|foreach)$/, steps.join('\n'));
+      assert.equal(steps[i + 1], steps[i].replace('start', 'end'), steps.join('\n'));
+    }
   } finally { await c.close(); }
 });
 
@@ -510,6 +561,20 @@ function binWith(name, { ghText = null, gitText = null } = {}) {
   return bin;
 }
 
+/**
+ * Makes a bin folder whose `git` writes one line to `spyLog` per call and then runs the real git. The line is
+ * `<GIT_CONFIG_COUNT or -> <arg 1> <arg 2>`; with `slow`, only a submodule step (not status) writes lines:
+ * `start <step>`, then 0.3 s later, after the real git, `end <step>`. `ghText` as binWith().
+ */
+function gitSpy(name, spyLog, { slow = false, ghText = null } = {}) {
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const q = (s) => `'${s.replaceAll("'", "'\\''")}'`;
+  const body = slow
+    ? `if [ "$1" = submodule ] && [ "$2" != status ]; then\n  echo "start $2" >> ${q(spyLog)}\n  sleep 0.3\n  ${q(realGit)} "$@"\n  c=$?\n  echo "end $2" >> ${q(spyLog)}\n  exit $c\nfi\n`
+    : `echo "\${GIT_CONFIG_COUNT:--} $1 $2" >> ${q(spyLog)}\n`;
+  return binWith(name, { ghText, gitText: `#!/bin/sh\n${body}exec ${q(realGit)} "$@"\n` });
+}
+
 test('--gh-login: a gh that is not logged in, no gh, an old git, a path with a space → exit 2 with the line, no lock', async () => {
   const tokenFile = path.join(tmp, 'token-gh');
   writeFileSync(tokenFile, TOKEN + '\n');
@@ -543,18 +608,31 @@ test('ghLogin: a gh file with no x bit and a gh folder earlier in PATH are skipp
   assert.deepEqual(await ghLogin({ ...process.env, PATH: under }), { ghPath: path.join(under, 'gh') });
 });
 
-test('--gh-login with a logged-in gh: the worker starts and asks for work; SIGTERM ends it', async () => {
-  const c = await coordinator();
-  const bin = binWith('bin-login', { ghText: '#!/bin/sh\nexit 0\n' });
+test('--gh-login with a logged-in gh: the worker starts, its job clones with the gh config; SIGTERM ends it', async () => {
+  const first = job(shas.a, { os: 'any' });
+  const c = await coordinator({ next: (i) => (i === 1 ? first : null) });
+  const spy = path.join(tmp, `git-spy-main-${++n}.log`);
+  const bin = gitSpy('bin-login', spy, { ghText: '#!/bin/sh\nexit 0\n' });
   const home = path.join(tmp, `home-gh-ok-${++n}`);
+  // a setup log with no warm folder: the start (warmFolders) deletes it
+  const oldLog = path.join(home, 'logs', `${r.key}-9-setup.log`);
+  mkdirSync(path.dirname(oldLog), { recursive: true });
+  writeFileSync(oldLog, 'old\n');
   const tokenFile = path.join(tmp, 'token-gh-ok');
   writeFileSync(tokenFile, TOKEN + '\n');
-  const env = { ...process.env, PATH: bin, CHECK_SLOT_DIR: path.join(tmp, `pool-gh-${n}`) };
+  // node of the fake suite after the bin folder, so the gh and git of the bin folder come first
+  const env = { ...process.env, ...fx.gitEnv, PATH: [bin, path.dirname(process.execPath)].join(path.delimiter), CHECK_SLOT_DIR: path.join(tmp, `pool-gh-${n}`) };
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_CONFIG_') && k !== 'GIT_CONFIG_GLOBAL' && k !== 'GIT_CONFIG_NOSYSTEM') delete env[k];
   delete env.CHECK_SLOT_HELD;
+  delete env.CI;
   const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', r.origin, '--home', home, '--gh-login'],
     { env, stdio: 'ignore' });
   try {
-    assert.ok(await until(() => c.calls.next.length >= 1), 'the worker polled');
+    assert.ok(await until(() => c.calls.done.length >= 1, 30000), 'the job ended');
+    assert.equal(c.calls.done[0].code, 0);
+    const clones = lines(spy).filter((l) => l.split(' ')[1] === 'clone');
+    assert.deepEqual(clones.map((l) => l.split(' ')[0]), ['4'], 'main() gives the gh path to the worker: 4 gh keys');
+    assert.equal(existsSync(oldLog), false, 'main() runs warmFolders() at start');
     const ended = new Promise((res) => child.on('exit', res));
     process.kill(child.pid, 'SIGTERM');
     assert.equal(await ended, 0);
