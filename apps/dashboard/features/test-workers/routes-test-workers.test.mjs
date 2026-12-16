@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -395,6 +396,47 @@ test('GET /api/workers lists a polling worker with its budget, OS and the cores 
   } finally { f.done(); }
 });
 
+// --- patch offers and POST /api/workers/patch (a run with uncommitted changes) ---
+
+/** Builds routes with a book whose worker `mini` polls with the patch caps. */
+function withPatchWorker(f, book = makeBook()) {
+  book.seen('mini', { budget: 6, os: 'darwin', caps: ['patch'] });
+  const poll = book.wait('mini');
+  return { ...build(f, { book }), book, poll };
+}
+const PATCH_DATA = Buffer.from('diff --git a/x.txt b/x.txt\n');
+const upload = (over = {}) => ({ id: '100-1-1', sha256: createHash('sha256').update(PATCH_DATA).digest('hex'), data: PATCH_DATA.toString('base64'), ...over });
+
+test('an offer with patch "yes" → 400; a patch offer with only a worker without caps → 204; with a caps worker → reserved', async () => {
+  const f = fake();
+  try {
+    const plain = withWorker(f);
+    assert.equal((await plain.call('POST', '/api/workers/offer', offer({ patch: 'yes' }))).code, 400);
+    assert.equal((await plain.call('POST', '/api/workers/offer', offer({ patch: true }))).code, 204);
+    await plain.made.close();
+    const caps = withPatchWorker(f);
+    assert.deepEqual((await caps.call('POST', '/api/workers/offer', offer({ id: '100-2-1', patch: true }))).obj, { state: 'reserved', worker: 'mini' });
+    await caps.made.close();
+  } finally { f.done(); }
+});
+
+test('POST /api/workers/patch: good body 200 twice; confirm before 409, after 200', async () => {
+  const f = fake();
+  try {
+    const { call, made, poll } = withPatchWorker(f);
+    await call('POST', '/api/workers/offer', offer({ patch: true }));
+    assert.equal((await call('POST', '/api/workers/confirm', { id: '100-1-1' })).code, 409);
+    assert.deepEqual(await call('POST', '/api/workers/patch', upload()), { code: 200, obj: { ok: true } });
+    assert.equal((await call('POST', '/api/workers/patch', upload())).code, 200, 'the same upload again');
+    const otherData = Buffer.from('diff --git a/y.txt b/y.txt\n');
+    const other = { data: otherData.toString('base64'), sha256: createHash('sha256').update(otherData).digest('hex') };
+    assert.equal((await call('POST', '/api/workers/patch', upload(other))).code, 409, 'another patch for the same id');
+    assert.deepEqual((await call('POST', '/api/workers/confirm', { id: '100-1-1' })).obj, { state: 'given' });
+    assert.deepEqual((await poll.promise).patch, { sha256: upload().sha256, bytes: PATCH_DATA.length });
+    await made.close();
+  } finally { f.done(); }
+});
+
 const offFile = (f) => path.join(f.central, 'test-workers-off.json');
 const readFile = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : null);
 
@@ -412,6 +454,28 @@ test('POST /api/workers/switch off: 200, the file holds mini, an offer only mini
   } finally { f.done(); }
 });
 
+test('POST /api/workers/patch refusals: 400, 413, 404, 410 and an empty patch 200', async () => {
+  const f = fake();
+  try {
+    const { call, made } = withPatchWorker(f);
+    await call('POST', '/api/workers/offer', offer({ patch: true }));
+    assert.equal((await call('POST', '/api/workers/patch', upload({ sha256: 'd'.repeat(64) }))).code, 400, 'a wrong sha256 for the data');
+    assert.equal((await call('POST', '/api/workers/patch', upload({ sha256: 'xyz' }))).code, 400, 'a bad sha256 text');
+    assert.equal((await call('POST', '/api/workers/patch', upload({ data: 'A'.repeat(11_184_813) }))).code, 413);
+    assert.equal((await call('POST', '/api/workers/patch', upload({ data: 'not base64!' }))).code, 400);
+    assert.equal((await call('POST', '/api/workers/patch', upload({ data: 1 }))).code, 400);
+    assert.equal((await call('POST', '/api/workers/patch', upload({ id: '9-9-9' }))).code, 404);
+    const empty = { sha256: createHash('sha256').update(Buffer.alloc(0)).digest('hex'), data: '' };
+    assert.equal((await call('POST', '/api/workers/patch', upload(empty))).code, 200, 'an empty patch');
+    await call('POST', '/api/workers/offer', offer({ id: '100-2-1', need: 1 }));
+    assert.equal((await call('POST', '/api/workers/patch', upload({ id: '100-2-1' }))).code, 400, 'a clean offer');
+    await call('POST', '/api/workers/offer', offer({ id: '100-3-1', need: 1, patch: true }));
+    await call('POST', '/api/workers/cancel', { id: '100-3-1' });
+    assert.equal((await call('POST', '/api/workers/patch', upload({ id: '100-3-1' }))).code, 410, 'a cancelled reservation');
+    await made.close();
+  } finally { f.done(); }
+});
+
 test('POST /api/workers/switch: a bad body → 400 and no file change; the same off twice → one entry', async () => {
   const f = fake();
   try {
@@ -423,6 +487,18 @@ test('POST /api/workers/switch: a bad body → 400 and no file change; the same 
     assert.equal((await call('POST', '/api/workers/switch', { name: 'mini', on: false })).code, 200);
     assert.equal((await call('POST', '/api/workers/switch', { name: 'mini', on: false })).code, 200);
     assert.deepEqual(JSON.parse(readFileSync(offFile(f), 'utf8')), { off: ['mini'] });
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('POST /api/workers/patch → 503 when the store is full', async () => {
+  const f = fake();
+  try {
+    const book = makeBook();
+    const { call, made } = withPatchWorker(f, book);
+    await call('POST', '/api/workers/offer', offer({ patch: true }));
+    book.patch = () => 'full';
+    assert.equal((await call('POST', '/api/workers/patch', upload())).code, 503);
     await made.close();
   } finally { f.done(); }
 });

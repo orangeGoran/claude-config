@@ -4,7 +4,8 @@ import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   BACKOFF_MS, checkedLookup, cleanHome, main, makeWorker, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
@@ -75,8 +76,8 @@ after(() => rmSync(tmp, { recursive: true, force: true }));
  * (0 drops the answer). `next(n)` gives the job of the n-th poll, null (204 after 30 ms), 'redirect' or 'hold' (no
  * answer). Gives `{ url, calls, close }`.
  */
-async function coordinator({ beat = () => 200, done = () => 200, next = () => null } = {}) {
-  const calls = { beat: [], done: [], next: [], other: [], auth: [] };
+async function coordinator({ beat = () => 200, done = () => 200, next = () => null, patch = () => ({ code: 404 }) } = {}) {
+  const calls = { beat: [], done: [], next: [], other: [], auth: [], patch: [] };
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
@@ -95,6 +96,13 @@ async function coordinator({ beat = () => 200, done = () => 200, next = () => nu
         // 'hold': the poll gets no answer (a poll that the coordinator does not end)
         if (job === 'hold') return undefined;
         return job ? answer(200, job) : setTimeout(() => answer(204), 30);
+      }
+      if (u.pathname === '/worker/patch') {
+        calls.patch.push(Object.fromEntries(u.searchParams));
+        const p = patch(calls.patch.length, Object.fromEntries(u.searchParams));
+        if (!p.bytes) return answer(p.code, {});
+        res.writeHead(p.code, { 'content-type': 'application/octet-stream', 'content-length': p.bytes.length });
+        return res.end(p.bytes);
       }
       calls.other.push(u.pathname);
       return answer(404, {});
@@ -222,6 +230,151 @@ test('install command, submodules and an old wrapper are refused', async () => {
     await w.runJob(job(shas.submodules));
     await w.runJob(job(shas.oldWrapper));
     assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.install, REFUSED.submodules, REFUSED.wrapper]);
+  } finally { await c.close(); }
+});
+
+// --- patch jobs (a run with uncommitted changes) ---
+
+/** Gives the patch (a Buffer) of the changes that `edit(dir)` makes on a fresh clone at `sha` (git diff-index, as the wrapper). */
+function makePatch(sha, edit) {
+  const dir = mkdtempSync(path.join(tmp, 'patch-'));
+  try {
+    git(tmp, 'clone', '-q', origin, dir);
+    git(dir, 'checkout', '-q', '--detach', sha);
+    edit(dir);
+    git(dir, 'add', '-A');
+    return execFileSync('git', ['diff-index', '--cached', '-p', '--binary', '--full-index', sha, '--'], { cwd: dir, env: { ...process.env, ...GIT_ENV } });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+const sha256 = (b) => createHash('sha256').update(b).digest('hex');
+/** A coordinator option that serves `bytes` (or `serve`, when given) for the patch download. */
+const serving = (bytes, serve = bytes) => ({ patch: () => ({ code: 200, bytes: serve }) });
+const patchJob = (bytes, over = {}) => job(shas.main, { patch: { sha256: sha256(bytes), bytes: bytes.length }, ...over });
+
+test('a patch job runs the suite on the patched tree (a changed tracked file and a new file) and posts done; the poll sends caps=patch', async () => {
+  const bytes = makePatch(shas.main, (d) => {
+    writeFileSync(path.join(d, 'fake-suite.mjs'), "console.log('patched-value');\n" + FAKE_SUITE);
+    writeFileSync(path.join(d, 'new.test.mjs'), 'export {};\n');
+  });
+  const c = await coordinator(serving(bytes));
+  try {
+    const { w, home } = worker(c);
+    const j = patchJob(bytes);
+    await w.runJob(j);
+    assert.equal(c.calls.done.length, 1);
+    assert.equal(c.calls.done[0].refused, undefined);
+    assert.equal(c.calls.done[0].code, 0);
+    assert.match(c.calls.done[0].output, /patched-value/);
+    assert.deepEqual(c.calls.patch, [{ id: j.id, name: 'mini' }]);
+    assert.equal(existsSync(path.join(home, 'jobs', `${j.id}.patch`)), false, 'the patch file is gone after done');
+    // the poll
+    const p = worker(c);
+    const loop = p.w.loop();
+    while (c.calls.next.length === 0) await new Promise((r) => setTimeout(r, 20));
+    p.w.stop();
+    await loop;
+    assert.equal(c.calls.next[0].caps, 'patch');
+  } finally { await c.close(); }
+});
+
+test('a patch whose bytes do not match the sha256, one that does not apply, and a longer answer → patch failed, no test starts', async () => {
+  const good = makePatch(shas.main, (d) => writeFileSync(path.join(d, 'README.md'), 'changed\n'));
+  // made on red (exit-code 1), so its old line is not in main (exit-code 0)
+  const noApply = makePatch(shas.red, (d) => writeFileSync(path.join(d, 'exit-code'), '7'));
+  // a valid patch of the same length that applies too: only the sha256 check can refuse it
+  const other = makePatch(shas.main, (d) => writeFileSync(path.join(d, 'README.md'), 'CHANGED\n'));
+  assert.equal(other.length, good.length);
+  assert.notDeepEqual(other, good);
+  const cases = [
+    { bytes: good, serve: Buffer.concat([good.subarray(0, -1), Buffer.from('x')]) },
+    { bytes: good, serve: other },
+    { bytes: noApply, serve: noApply },
+    { bytes: good, serve: Buffer.concat([good, Buffer.from('more')]) },
+  ];
+  for (const k of cases) {
+    const c = await coordinator(serving(k.bytes, k.serve));
+    try {
+      const log = path.join(tmp, `log-patch-${n}`);
+      const { w } = worker(c, { env: { FAKE_LOG: log } });
+      await w.runJob(patchJob(k.bytes));
+      assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.patch]);
+      assert.equal(REFUSED.patch, 'patch failed');
+      assert.equal(existsSync(log), false, 'the suite never started');
+    } finally { await c.close(); }
+  }
+});
+
+test('a patch file that cannot be written → patch failed (not a lost job), no test starts, the link is gone', async () => {
+  const bytes = makePatch(shas.main, (d) => writeFileSync(path.join(d, 'README.md'), 'changed\n'));
+  const c = await coordinator(serving(bytes));
+  try {
+    const log = path.join(tmp, 'log-patch-nowrite');
+    const { w, home } = worker(c, { env: { FAKE_LOG: log } });
+    const j = patchJob(bytes);
+    // the patch file path is a link into a folder that does not exist: the write fails with ENOENT
+    const file = path.join(home, 'jobs', `${j.id}.patch`);
+    mkdirSync(path.dirname(file), { recursive: true });
+    symlinkSync(path.join(tmp, 'no-such-folder', 'x.patch'), file);
+    await w.runJob(j);
+    assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.patch]);
+    assert.equal(existsSync(log), false, 'the suite never started');
+    assert.throws(() => lstatSync(file), /ENOENT/);
+  } finally { await c.close(); }
+});
+
+test('a 410 on the download → no test starts, no done, the job folder and the patch file are gone', async () => {
+  const bytes = makePatch(shas.main, (d) => writeFileSync(path.join(d, 'README.md'), 'changed\n'));
+  const c = await coordinator({ patch: () => ({ code: 410 }) });
+  try {
+    const log = path.join(tmp, 'log-patch-410');
+    const { w, home } = worker(c, { env: { FAKE_LOG: log } });
+    const j = patchJob(bytes);
+    await w.runJob(j);
+    assert.equal(c.calls.done.length, 0);
+    assert.equal(existsSync(log), false);
+    assert.equal(existsSync(path.join(home, 'jobs', j.id)), false);
+    assert.equal(existsSync(path.join(home, 'jobs', `${j.id}.patch`)), false);
+  } finally { await c.close(); }
+});
+
+test('a 410 with a JSON body on the download of a 0-byte patch → the job is gone (no patch failed done)', async () => {
+  const bytes = Buffer.alloc(0);
+  const c = await coordinator({ patch: () => ({ code: 410 }) });
+  try {
+    const log = path.join(tmp, 'log-patch-410-empty');
+    const { w } = worker(c, { env: { FAKE_LOG: log } });
+    await w.runJob(job(shas.main, { patch: { sha256: sha256(bytes), bytes: 0 } }));
+    assert.equal(c.calls.patch.length, 1);
+    assert.equal(c.calls.done.length, 0, 'the body of the 410 is more than 0 bytes, and the job still counts as gone');
+    assert.equal(existsSync(log), false);
+  } finally { await c.close(); }
+});
+
+test('the checks read the patched tree: a patch that adds .gitmodules → submodules; one that sets installCmd → install command', async () => {
+  const subs = makePatch(shas.main, (d) => writeFileSync(path.join(d, '.gitmodules'), '[submodule "x"]\n\tpath = x\n\turl = ../x\n'));
+  const install = makePatch(shas.main, (d) => writeFileSync(path.join(d, '.claude', 'bootstrap.json'),
+    JSON.stringify({ stack: { installCmd: 'npm ci', commands: { test: 'node fake-suite.mjs' } } })));
+  for (const [bytes, want] of [[subs, REFUSED.submodules], [install, REFUSED.install]]) {
+    const c = await coordinator(serving(bytes));
+    try {
+      const { w } = worker(c);
+      await w.runJob(patchJob(bytes));
+      assert.deepEqual(c.calls.done.map((d) => d.refused), [want]);
+    } finally { await c.close(); }
+  }
+});
+
+test('an empty patch (0 bytes) → no git apply, the suite runs at the base and done has its code', async () => {
+  const bytes = Buffer.alloc(0);
+  const c = await coordinator(serving(bytes));
+  try {
+    const { w, home } = worker(c);
+    const j = job(shas.red, { patch: { sha256: sha256(bytes), bytes: 0 } });
+    await w.runJob(j);
+    assert.equal(c.calls.patch.length, 1);
+    assert.equal(c.calls.done[0].refused, undefined);
+    assert.equal(c.calls.done[0].code, 1);
+    assert.equal(existsSync(path.join(home, 'jobs', `${j.id}.patch`)), false);
   } finally { await c.close(); }
 });
 

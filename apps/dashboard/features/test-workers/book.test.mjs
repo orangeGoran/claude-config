@@ -567,6 +567,201 @@ test('liveJobs(): pid from the id, the project and since of the offer; no done, 
   assert.deepEqual(book.liveJobs(), [], 'a lost job is not listed');
 });
 
+// --- patch offers (a run with uncommitted changes) ---
+
+const patchSpec = (id, need = 2) => ({ ...spec(id, need), patch: true });
+const SHA_A = 'a'.repeat(64);
+const SHA_B = 'b'.repeat(64);
+
+/** Makes a fake book with one polling worker `mini` that has the patch caps. */
+function patchBook(opts = {}) {
+  let t = 1_000_000;
+  const book = makeBook({ now: () => t, ...opts });
+  book.seen('mini', { budget: 6, os: 'darwin', caps: ['patch'] });
+  const poll = book.wait('mini');
+  return { book, poll, tick: (ms) => { t += ms; } };
+}
+
+test('a patch offer while only a worker without patch caps waits gives null; with caps it is reserved', () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  book.wait('mini');
+  assert.equal(book.offer(patchSpec('1-1-1')), null);
+  book.seen('mini', { budget: 6, os: 'darwin', caps: ['patch'] });
+  book.wait('mini');
+  assert.deepEqual(book.offer(patchSpec('1-1-2')), { state: 'reserved', worker: 'mini' });
+});
+
+test('a patch job: confirm before the upload is conflict; after patch() it is given with patch sha256 and bytes', async () => {
+  const { book, poll } = patchBook();
+  book.offer(patchSpec('1-1-1'));
+  assert.equal(book.confirm('1-1-1'), 'conflict');
+  const data = Buffer.from('diff --git a/x b/x\n');
+  assert.equal(book.patch('1-1-1', { sha256: SHA_A, data }), 'ok');
+  assert.equal(book.patch('1-1-1', { sha256: SHA_A, data }), 'ok', 'the same upload again');
+  assert.equal(book.patch('1-1-1', { sha256: SHA_B, data }), 'conflict', 'another sha256');
+  assert.equal(book.confirm('1-1-1'), 'given');
+  const got = await poll.promise;
+  assert.deepEqual(got.patch, { sha256: SHA_A, bytes: data.length });
+});
+
+test('a worker that polls again without patch caps after the reservation: the confirm gives null, the job is lost, no cores held', () => {
+  const { book } = patchBook();
+  book.offer(patchSpec('1-1-1'));
+  assert.equal(book.patch('1-1-1', { sha256: SHA_A, data: Buffer.from('diff --git a/x b/x\n') }), 'ok');
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  const again = book.wait('mini');
+  assert.equal(book.confirm('1-1-1'), null);
+  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'no patch caps' });
+  assert.equal(book.workers()[0].held, 0);
+  assert.equal(book.patchBytes('mini', '1-1-1'), 'gone');
+  again.drop();
+});
+
+test('patch() of a clean offer is bad, of an unknown id unknown, of a dropped reservation gone', () => {
+  const { book, tick } = patchBook();
+  book.offer(spec('1-1-1', 1));
+  assert.equal(book.patch('1-1-1', { sha256: SHA_A, data: Buffer.alloc(1) }), 'bad');
+  assert.equal(book.patch('9-9-9', { sha256: SHA_A, data: Buffer.alloc(1) }), 'unknown');
+  book.offer(patchSpec('1-2-1', 1));
+  tick(31_000);
+  assert.equal(book.patch('1-2-1', { sha256: SHA_A, data: Buffer.alloc(1) }), 'gone');
+});
+
+test('the queue and a patch offer: only a seen worker with patch caps queues it; patch() before the reservation is gone; the 30 s upload wait counts from the reservation', () => {
+  const { book, tick } = fake();
+  // a seen worker with no patch caps: no queue entry for a patch offer, but a clean offer is queued
+  book.seen('old', { budget: 6, os: 'darwin' });
+  assert.equal(book.offer(patchSpec('1-1-1', 6)), null);
+  assert.equal(book.job('1-1-1'), null, 'nothing stored');
+  assert.deepEqual(book.offer(spec('1-2-1', 6)), { state: 'queued' });
+  book.cancel('1-2-1');
+  // a seen worker with patch caps and no poll: the patch offer is queued
+  book.seen('mini', { budget: 6, os: 'darwin', caps: ['patch'] });
+  assert.deepEqual(book.offer(patchSpec('1-3-1', 6)), { state: 'queued' });
+  assert.equal(book.patch('1-3-1', { sha256: SHA_A, data: Buffer.alloc(1) }), 'gone', 'no upload while queued');
+  assert.equal(book.confirm('1-3-1'), null);
+  tick(40_000);
+  book.wait('old');
+  assert.equal(book.job('1-3-1').state, 'queued', 'a poll of the worker without caps does not reserve it');
+  book.wait('mini');
+  assert.deepEqual(book.job('1-3-1'), { state: 'reserved', worker: 'mini' }, 'reserved 40 s after the offer');
+  assert.equal(book.confirm('1-3-1'), 'conflict', 'no upload yet');
+  tick(25_000);
+  assert.equal(book.patch('1-3-1', { sha256: SHA_A, data: Buffer.from('diff --git a/x b/x\n') }), 'ok', 'kept 25 s after the reservation, 65 s after the offer');
+  assert.equal(book.confirm('1-3-1'), 'given');
+});
+
+test('a patch reservation with no upload is kept at 25 s and dropped at 31 s', () => {
+  const { book, tick } = patchBook();
+  book.offer(patchSpec('1-1-1'));
+  tick(25_000);
+  assert.equal(book.job('1-1-1').state, 'reserved');
+  tick(6_000);
+  assert.equal(book.job('1-1-1').state, 'lost', 'job() shows a dropped reservation as lost');
+  assert.equal(book.workers()[0].held, 0);
+});
+
+test('a patch uploaded at 28 s is kept at 45 s and dropped at 49 s with no confirm', () => {
+  const { book, tick } = patchBook();
+  book.offer(patchSpec('1-1-1'));
+  tick(28_000);
+  assert.equal(book.patch('1-1-1', { sha256: SHA_A, data: Buffer.alloc(3) }), 'ok');
+  tick(17_000);
+  assert.equal(book.job('1-1-1').state, 'reserved');
+  tick(4_000);
+  assert.equal(book.job('1-1-1').state, 'lost', 'job() shows a dropped reservation as lost');
+  assert.equal(book.workers()[0].held, 0);
+});
+
+test('a clean reservation is still dropped at 11 s', () => {
+  const { book, tick } = patchBook();
+  book.offer(spec('1-1-1'));
+  tick(11_000);
+  assert.equal(book.job('1-1-1').state, 'lost', 'job() shows a dropped reservation as lost');
+  assert.equal(book.workers()[0].held, 0);
+});
+
+test('with patchStoreMax 100, a second patch of 60 bytes with another sha256 gives full', () => {
+  const { book } = patchBook({ patchStoreMax: 100 });
+  book.offer(patchSpec('1-1-1', 1));
+  book.offer(patchSpec('1-2-1', 1));
+  assert.equal(book.patch('1-1-1', { sha256: SHA_A, data: Buffer.alloc(60) }), 'ok');
+  assert.equal(book.patch('1-2-1', { sha256: SHA_B, data: Buffer.alloc(60, 1) }), 'full');
+});
+
+test('with patchStoreMax 100, three parts of one run share one 60-byte patch: counted once, one Buffer; other data under the same sha256 is bad', async () => {
+  const { book, poll } = patchBook({ patchStoreMax: 100 });
+  for (const id of ['1-1-1', '1-2-1', '1-3-1', '1-4-1']) book.offer(patchSpec(id, 1));
+  const data = Buffer.alloc(60, 7);
+  assert.equal(book.patch('1-1-1', { sha256: SHA_A, data }), 'ok');
+  assert.equal(book.patch('1-2-1', { sha256: SHA_A, data: Buffer.from(data) }), 'ok', 'the same patch of part 2 is not full');
+  assert.equal(book.patch('1-3-1', { sha256: SHA_A, data: Buffer.from(data) }), 'ok', 'part 3 too');
+  assert.equal(book.patch('1-4-1', { sha256: SHA_A, data: Buffer.alloc(60, 8) }), 'bad', 'other bytes under a kept sha256');
+  assert.equal(book.confirm('1-1-1'), 'given');
+  await poll.promise;
+  assert.equal(book.confirm('1-2-1'), 'waiting');
+  const got = book.patchBytes('mini', '1-1-1');
+  assert.ok(got.equals(data));
+  // the three parts keep one Buffer
+  book.cancel('1-1-1');
+  const next = book.wait('mini');
+  assert.equal((await next.promise).id, '1-2-1');
+  assert.equal(book.patchBytes('mini', '1-2-1'), got, 'part 2 has the same Buffer object');
+});
+
+test('with patchStoreMax 100, a shared 40-byte patch of two parts counts once: a 30-byte patch with another sha256 fits', () => {
+  const { book } = patchBook({ patchStoreMax: 100 });
+  for (const id of ['1-1-1', '1-2-1', '2-1-1']) book.offer(patchSpec(id, 1));
+  const data = Buffer.alloc(40, 3);
+  assert.equal(book.patch('1-1-1', { sha256: SHA_A, data }), 'ok');
+  assert.equal(book.patch('1-2-1', { sha256: SHA_A, data: Buffer.from(data) }), 'ok');
+  // counted once: 40 + 30 = 70; counted per part it would be 110
+  assert.equal(book.patch('2-1-1', { sha256: SHA_B, data: Buffer.alloc(30, 4) }), 'ok');
+});
+
+test('patchBytes() gives the Buffer to the given worker, gone to another name, unknown for an unknown id', async () => {
+  const { book, poll } = patchBook();
+  book.offer(patchSpec('1-1-1'));
+  const data = Buffer.from('patch bytes');
+  book.patch('1-1-1', { sha256: SHA_A, data });
+  book.confirm('1-1-1');
+  await poll.promise;
+  assert.deepEqual(book.patchBytes('mini', '1-1-1'), data);
+  assert.equal(book.patchBytes('laptop', '1-1-1'), 'gone');
+  assert.equal(book.patchBytes('mini', '9-9-9'), 'unknown');
+});
+
+for (const how of ['done', 'lost', 'cancel']) {
+  test(`after ${how} the patch is dropped and the store has room again`, async () => {
+    const { book, poll, tick } = patchBook({ patchStoreMax: 100 });
+    book.offer(patchSpec('1-1-1', 1));
+    book.patch('1-1-1', { sha256: SHA_A, data: Buffer.alloc(60) });
+    book.confirm('1-1-1');
+    await poll.promise;
+    assert.equal(book.beat('mini', '1-1-1'), 'ok', 'the first beat is the receipt');
+    if (how === 'done') book.done('mini', '1-1-1', { code: 0, output: '' });
+    else if (how === 'lost') tick(30_000);
+    else book.cancel('1-1-1');
+    assert.equal(book.patchBytes('mini', '1-1-1'), 'gone');
+    book.wait('mini');
+    book.offer(patchSpec('1-2-1', 1));
+    assert.equal(book.patch('1-2-1', { sha256: SHA_A, data: Buffer.alloc(60) }), 'ok');
+  });
+}
+
+test('a patch download of a handed job is its receipt: the job runs and the bytes come back', async () => {
+  const { book, poll } = patchBook();
+  book.offer(patchSpec('1-1-1'));
+  const data = Buffer.from('patch bytes');
+  book.patch('1-1-1', { sha256: SHA_A, data });
+  book.confirm('1-1-1');
+  await poll.promise;
+  assert.equal(book.job('1-1-1').state, 'handed');
+  assert.deepEqual(book.patchBytes('mini', '1-1-1'), data);
+  assert.equal(book.job('1-1-1').state, 'run');
+});
+
 // --- the receipt (#316) ---
 
 test('a hand makes the job handed; the first beat makes it run', async () => {
