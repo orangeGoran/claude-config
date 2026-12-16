@@ -55,7 +55,6 @@ test('POST /api/workers/rank: mini first → the file, GET /api/workers and the 
     assert.deepEqual(await call('POST', '/api/workers/rank', { name: 'mini', rank: 1 }), { code: 200, obj: { ok: true, rank: { mini: 1 } } });
     assert.deepEqual(JSON.parse(readFileSync(f.file, 'utf8')), { rank: { mini: 1 } });
     const w = (await call('GET', '/api/workers')).obj;
-    assert.equal(w.rankTop, RANK_TOP);
     assert.deepEqual(w.workers.map((x) => [x.name, x.rank]), [['mini', 1], ['pc', null]]);
     assert.deepEqual(await call('POST', '/api/workers/offer', offer('100-2-1')), { code: 200, obj: { state: 'reserved', worker: 'mini' } }, 'mini is slower than this Mac, but first');
     await call('POST', '/api/workers/cancel', { id: '100-2-1' });

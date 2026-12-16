@@ -229,10 +229,9 @@ export function offerOf(b) {
  * - `GET /api/workers/job?id=` → the job answer of the book (`{ state: 'queued' }` for a queued id; the read
  *   keeps it alive), or 404.
  * - `POST /api/workers/cancel` with `{ id }` → 200 `{ ok }`.
- * - `GET /api/workers` → `{ port, workers, jobs, here, benchV, rankTop }` (`port` is null with no worker port; `workers`
+ * - `GET /api/workers` → `{ port, workers, jobs, here, benchV }` (`port` is null with no worker port; `workers`
  *   of `book.workers()`, `jobs` of `book.liveJobs()`; `here` the `{ speed, measuring }` of this computer, null until the
- *   worker port listens and when another live dashboard measures; `benchV` the workload version BENCH_V; `rankTop`
- *   the highest place of the owner's order, RANK_TOP).
+ *   worker port listens and when another live dashboard measures; `benchV` the workload version BENCH_V).
  * - `POST /api/workers/switch` with `{ name, on }` → 200 `{ ok: true, off }` (the new off list, saved in
  *   `<CENTRAL>/test-workers-off.json`), 400 `{ error: 'bad switch' }` (a bad body, or more than 64 off names) or
  *   500 `{ error: 'test workers error' }` (the file could not be written; the book and the file stay as they were).
@@ -415,7 +414,7 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
       return ctx.json(res, 200, { ok: book.cancel(id) });
     } },
     { method: 'GET', path: '/api/workers', handler: async ({ res }) => ctx.json(res, 200, {
-      port, workers: book.workers(), jobs: book.liveJobs(), here: live ? live.state() : null, benchV: BENCH_V, rankTop: RANK_TOP,
+      port, workers: book.workers(), jobs: book.liveJobs(), here: live ? live.state() : null, benchV: BENCH_V,
     }) },
     { method: 'POST', path: '/api/workers/switch', handler: async ({ res, b }) => {
       const sw = switchOf(b);
