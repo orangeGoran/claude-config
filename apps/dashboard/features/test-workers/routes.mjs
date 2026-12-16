@@ -2,7 +2,8 @@
 // the worker list) on the main port, and the start of the worker port from ~/.claude/pipeline-dashboard/workers.json.
 // Guide: docs/plans-dashboard.md, "Test workers"; the files: skills/bootstrap-project/references/contracts.md, "Test line".
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { Buffer } from 'node:buffer';
 import os from 'node:os';
 import path from 'node:path';
 import { poolDir } from '../../core/test-line.mjs';
@@ -77,18 +78,46 @@ const SHA_RE = /^[0-9a-f]{40}$/;
 const SUITES = new Set(['full', 'e2e', 'one']);
 const OSES = new Set(['darwin', 'any']);
 const whole = (n, lo, hi) => Number.isInteger(n) && n >= lo && n <= hi;
+const SHA256_RE = /^[0-9a-f]{64}$/;
+/** The most bytes of one patch after the base64 decode: 8 MB. */
+export const PATCH_BYTES_MAX = 8 * 1024 * 1024;
+/** The most characters of the base64 text of one patch (4 * ceil(PATCH_BYTES_MAX / 3)). */
+export const PATCH_TEXT_MAX = 4 * Math.ceil(PATCH_BYTES_MAX / 3);
+/** The HTTP code of each answer of book.patch(). */
+const PATCH_CODES = { ok: 200, unknown: 404, gone: 410, conflict: 409, bad: 400, full: 503 };
 
 /**
- * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need, os }` with the normalized origin, or null.
- * The args must pass argsAllowed() (only the known test-runner options and relative paths).
+ * Gives the checked patch upload `{ id, sha256, data }` (`data` a Buffer), or `{ code, error }` for a refusal:
+ * 400 (a bad id, sha256 or data, a base64 text that does not decode to itself, or bytes whose SHA-256 is not
+ * `sha256`) or 413 (more than PATCH_TEXT_MAX characters or PATCH_BYTES_MAX bytes). `data: ""` is an empty patch.
+ */
+export function patchOf(b) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return { code: 400, error: 'bad body' };
+  const { id, sha256, data } = b;
+  if (typeof id !== 'string' || !ID_RE.test(id)) return { code: 400, error: 'bad id' };
+  if (typeof sha256 !== 'string' || !SHA256_RE.test(sha256)) return { code: 400, error: 'bad sha256' };
+  if (typeof data !== 'string') return { code: 400, error: 'bad data' };
+  if (data.length > PATCH_TEXT_MAX) return { code: 413, error: 'too big' };
+  const bytes = Buffer.from(data, 'base64');
+  if (bytes.toString('base64') !== data) return { code: 400, error: 'bad data' };
+  if (bytes.length > PATCH_BYTES_MAX) return { code: 413, error: 'too big' };
+  if (createHash('sha256').update(bytes).digest('hex') !== sha256) return { code: 400, error: 'sha256 mismatch' };
+  return { id, sha256, data: bytes };
+}
+
+/**
+ * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need, os, patch? }` with the normalized origin,
+ * or null. The args must pass argsAllowed() (only the known test-runner options and relative paths).
  * `os` is 'darwin' (only a Mac worker can take the part) or 'any'; a missing `os` (a wrapper of plan 1, which
  * does not know the Mac-only mark) is 'darwin'; another value gives null.
+ * `patch` is missing (a clean tree) or `true` (the run sends its changes as a patch); another value gives null.
  */
 export function offerOf(b) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
   const { id, origin, sha, suite, part, parts, args, need } = b;
   const needOs = b.os === undefined ? 'darwin' : b.os;
   if (!OSES.has(needOs)) return null;
+  if (b.patch !== undefined && b.patch !== true) return null;
   if (typeof id !== 'string' || !ID_RE.test(id)) return null;
   if (typeof sha !== 'string' || !SHA_RE.test(sha)) return null;
   if (!SUITES.has(suite)) return null;
@@ -98,7 +127,7 @@ export function offerOf(b) {
   if (!argsAllowed(args)) return null;
   const o = typeof origin === 'string' ? normalizeOrigin(origin) : null;
   if (!o) return null;
-  return { id, origin: o, sha, suite, part, parts, args, need, os: needOs };
+  return { id, origin: o, sha, suite, part, parts, args, need, os: needOs, ...(b.patch === true ? { patch: true } : {}) };
 }
 
 /**
@@ -108,7 +137,10 @@ export function offerOf(b) {
  * Gives `{ routes, book, close, started }` (`started` resolves after the `remote.json` write or the listen error):
  * - `POST /api/workers/offer` → 200 `{ state: 'reserved', worker }`, 204 (no worker free, or no project with
  *   `testWorkers` has this origin), 400 (a bad body) or 410 (the id is known and its reservation ended).
- * - `POST /api/workers/confirm` with `{ id }` → 200 `{ state: 'given' | 'waiting' }` or 410.
+ * - `POST /api/workers/patch` with `{ id, sha256, data }` (data in base64) → 200 `{ ok: true }`, 400, 404, 409, 410,
+ *   413 or 503 (patchOf() and the answer of book.patch()).
+ * - `POST /api/workers/confirm` with `{ id }` → 200 `{ state: 'given' | 'waiting' }`, 409 (a patch offer with no
+ *   upload yet) or 410.
  * - `GET /api/workers/job?id=` → the job answer of the book, or 404.
  * - `POST /api/workers/cancel` with `{ id }` → 200 `{ ok }`.
  * - `GET /api/workers` → `{ port, workers }` (`port` is null with no worker port).
@@ -194,7 +226,15 @@ export function testWorkersRoutes(ctx, { book = makeBook(), start = startWorkerP
       const id = idOf(b);
       if (!id) return ctx.json(res, 400, { error: 'bad id' });
       const r = book.confirm(id);
+      if (r === 'conflict') return ctx.json(res, 409, { state: 'conflict' });
       return r ? ctx.json(res, 200, { state: r }) : ctx.json(res, 410, { state: 'dropped' });
+    } },
+    { method: 'POST', path: '/api/workers/patch', handler: async ({ res, b }) => {
+      const p = patchOf(b);
+      if (p.code) return ctx.json(res, p.code, { error: p.error });
+      const r = book.patch(p.id, { sha256: p.sha256, data: p.data });
+      const code = PATCH_CODES[r] ?? 400;
+      return code === 200 ? ctx.json(res, 200, { ok: true }) : ctx.json(res, code, { state: r });
     } },
     { method: 'GET', path: '/api/workers/job', handler: async ({ res, url }) => {
       const id = url?.searchParams?.get('id') || '';

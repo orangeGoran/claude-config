@@ -2,6 +2,7 @@
 // child in a temp repo whose origin is a temp bare repo, with a fake coordinator on a free port.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,7 +11,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, 
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
-  argsAllowed, confirmPart, jobState, MAC_ONLY_LINES, MAC_ONLY_RE, macOnlyOf, markedFiles, normalizeOrigin, OFFER_OPTIONS, remoteOutput,
+  argsAllowed, confirmPart, gitEnv, jobState, MAC_ONLY_LINES, MAC_ONLY_RE, macOnlyOf, markedFiles, normalizeOrigin, OFFER_OPTIONS, remoteOutput,
 } from '../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import {
   DONE_LINE_RE, startHead, startOf, tryLineLock, withLineLock,
@@ -30,6 +31,7 @@ const FAKE = `import { appendFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 const part = process.env.CHECK_SLOT_PART ? ' CHECK_SLOT_PART=' + process.env.CHECK_SLOT_PART : '';
 if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, 'start ' + args.join(' ') + part + '\\n');
+if (process.env.FAKE_SLEEP_MS) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SLEEP_MS)));
 console.log('local run: ' + args.join(' '));
 process.exitCode = Number(process.env.FAKE_EXIT || 0);
 `;
@@ -104,12 +106,13 @@ async function until(fn, ms = 20000, what = 'condition') {
 /**
  * Starts a fake coordinator. Each handler gets (body, n) (n: the count of calls of that kind, from 1) and gives a
  * status, [status, object], 'drop' (the socket is closed with no answer) or { delay, answer }. Defaults: offer →
- * reserved by mini, confirm → given, job → done with code 0, cancel → 200.
+ * reserved by mini, confirm → given, job → done with code 0, cancel → 200, patch (the upload) → 200 { ok: true }.
  */
 async function coordinator(h = {}) {
-  const calls = { offer: [], confirm: [], job: [], cancel: [] };
+  const calls = { offer: [], confirm: [], job: [], cancel: [], patch: [] };
   const handlers = {
     offer: () => [200, { state: 'reserved', worker: 'mini' }],
+    patch: () => [200, { ok: true }],
     confirm: () => [200, { state: 'given' }],
     job: () => [200, { state: 'done', worker: 'mini', code: 0, output: `${WROOT}/x1.test.mjs ok\n[check-slot] done: exit 0\n`, root: WROOT }],
     cancel: () => 200,
@@ -455,21 +458,10 @@ test('the ticket starts here between the offer and the withdraw → a cancel and
   } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
 });
 
-test('no offer: a dirty tree, a HEAD only on a second remote, an origin with a login, no remote.json, CHECK_SLOT_NO_REMOTE=1, another URL, a dead pid', async () => {
+test('no offer: an origin with a login, no remote.json, CHECK_SLOT_NO_REMOTE=1, another URL, a dead pid', async () => {
   const c = await coordinator();
   const dead = execFileSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).trim();
   const cases = {
-    dirty: (r) => { remoteFile(r, c); writeFileSync(path.join(r.root, 'x1.test.mjs'), 'changed\n'); },
-    secondRemote: (r) => {
-      remoteFile(r, c);
-      const other = path.join(r.dir, 'other.git');
-      git(r.dir, 'init', '-q', '--bare', other);
-      git(r.root, 'remote', 'add', 'other', other);
-      writeFileSync(path.join(r.root, 'new.txt'), 'new\n');
-      git(r.root, 'add', '-A');
-      git(r.root, 'commit', '-q', '-m', 'only on other');
-      git(r.root, 'push', '-q', 'other', 'main');
-    },
     login: (r) => { remoteFile(r, c); git(r.root, 'remote', 'set-url', 'origin', 'https://ana:sk-test-0000@example.test/acme-web.git'); },
     noFile: () => {},
     noRemote: (r) => { remoteFile(r, c); r.env.CHECK_SLOT_NO_REMOTE = '1'; },
@@ -496,6 +488,309 @@ test('no offer: a dirty tree, a HEAD only on a second remote, an origin with a l
     }
     assert.equal(c.calls.offer.length, 0);
   } finally { await c.close(); for (const r of repos) rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+/** Clones origin into a new folder, checks out `base` and applies the base64 patch `data` (none for ""). */
+function applyClone(r, base, data, name = 'clone') {
+  const dest = path.join(r.dir, name);
+  git(r.dir, 'clone', '-q', '--no-checkout', r.origin, dest);
+  git(dest, 'checkout', '-q', '--detach', base);
+  const file = path.join(r.dir, `${name}.patch`);
+  writeFileSync(file, Buffer.from(data, 'base64'));
+  if (data) git(dest, 'apply', '--binary', file);
+  return dest;
+}
+
+/**
+ * Runs the wrapper once in a new repo against its own fake coordinator: `setup(r)` changes the repo first,
+ * the held ticket ends after `freeAfter` ms. `h` is the handlers object, or a function that gets the `free` of the
+ * held ticket and gives the handlers (so a handler can end the ticket at its answer, not on a clock).
+ * Gives { r, c, w, code }; the caller removes r.dir.
+ */
+async function spillRun(setup, h = {}, { freeAfter = 2500, args = ['full'], env = {}, files } = {}) {
+  const r = repo(files ? { files } : {});
+  const free = hold(r);
+  const c = await coordinator(typeof h === 'function' ? h(free) : h);
+  const timer = setTimeout(free, freeAfter);
+  try {
+    remoteFile(r, c);
+    setup(r);
+    const w = launch(r, args, env);
+    const code = await w.exit;
+    return { r, c, w, code };
+  } finally { clearTimeout(timer); free(); await c.close(); }
+}
+
+/** A changed tracked file (x1.test.mjs) and a new untracked file (new.test.mjs). */
+const dirty = (r) => {
+  writeFileSync(path.join(r.root, 'x1.test.mjs'), 'patched x1\n');
+  writeFileSync(path.join(r.root, 'new.test.mjs'), 'new file\n');
+};
+
+test('a dirty tree: a patch offer at HEAD, the upload before the confirm, the patch applies in a clean clone, no ignored file, the real and the other index stay', async () => {
+  const run = await spillRun((r) => {
+    // a tracked file that matches an ignore rule, and an ignored untracked file with a fake key
+    writeFileSync(path.join(r.root, '.gitignore'), '.env.test\n*.local\n');
+    writeFileSync(path.join(r.root, 'cfg.local'), 'base\n');
+    git(r.root, 'add', '.gitignore');
+    git(r.root, 'add', '-f', 'cfg.local');
+    git(r.root, 'commit', '-q', '-m', 'ignore rules');
+    git(r.root, 'push', '-q', 'origin', 'main');
+    git(r.root, 'config', 'diff.noprefix', 'true');
+    git(r.root, 'config', 'color.diff', 'always');
+    dirty(r);
+    writeFileSync(path.join(r.root, 'cfg.local'), 'changed\n');
+    writeFileSync(path.join(r.root, '.env.test'), 'KEY=sk-test-0000\n');
+  }, {}, { freeAfter: 20000, env: { GIT_INDEX_FILE: 'other-index' } });
+  const { r, c, w } = run;
+  try {
+    assert.equal(run.code, 0);
+    assert.match(w.err, /\[check-slot\] part 1\/1 sent to worker mini \(with changes\)/);
+    const o = c.calls.offer[0];
+    assert.equal(o.patch, true);
+    assert.equal(o.sha, git(r.root, 'rev-parse', 'HEAD'));
+    assert.equal(c.calls.patch.length, 1);
+    const up = c.calls.patch[0];
+    assert.equal(up.id, o.id);
+    assert.ok(up.at <= c.calls.confirm[0].at, 'the upload comes before the confirm');
+    assert.equal(up.sha256, createHash('sha256').update(Buffer.from(up.data, 'base64')).digest('hex'));
+    const text = Buffer.from(up.data, 'base64').toString('utf8');
+    assert.doesNotMatch(text, /sk-test-0000|\.env\.test/, 'no ignored untracked file');
+    const clone = applyClone(r, o.sha, up.data);
+    assert.equal(readFileSync(path.join(clone, 'x1.test.mjs'), 'utf8'), 'patched x1\n');
+    assert.equal(readFileSync(path.join(clone, 'new.test.mjs'), 'utf8'), 'new file\n');
+    assert.equal(readFileSync(path.join(clone, 'cfg.local'), 'utf8'), 'changed\n', 'a changed tracked ignored file is in the patch');
+    assert.equal(existsSync(path.join(clone, '.env.test')), false);
+    assert.equal(git(r.root, 'diff', '--cached', '--name-only'), '', 'the real index did not change');
+    assert.equal(existsSync(path.join(r.root, 'other-index')), false, 'the caller index file is not written');
+    assert.deepEqual(r.starts(), []);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the base: a local commit (also on a second remote) → the origin commit; a commit and its revert → an empty patch; no origin ancestor or a .gitmodules → no offer', async () => {
+  const cases = {
+    localCommit: [(r) => {
+      const other = path.join(r.dir, 'other.git');
+      git(r.dir, 'init', '-q', '--bare', other);
+      git(r.root, 'remote', 'add', 'other', other);
+      writeFileSync(path.join(r.root, 'new.txt'), 'only here\n');
+      git(r.root, 'add', '-A');
+      git(r.root, 'commit', '-q', '-m', 'only on other');
+      git(r.root, 'push', '-q', 'other', 'main');
+    }, 20000],
+    revert: [(r) => {
+      writeFileSync(path.join(r.root, 'x1.test.mjs'), 'tmp\n');
+      git(r.root, 'commit', '-q', '-am', 'change');
+      git(r.root, 'revert', '--no-edit', 'HEAD');
+    }, 20000],
+    noAncestor: [(r) => {
+      git(r.root, 'checkout', '-q', '--orphan', 'alone');
+      git(r.root, 'commit', '-q', '-m', 'alone');
+    }, 2500],
+    submodules: [(r) => { writeFileSync(path.join(r.root, '.gitmodules'), ''); dirty(r); }, 2500],
+  };
+  const runs = {};
+  try {
+    await Promise.all(Object.entries(cases).map(async ([name, [setup, freeAfter]]) => {
+      runs[name] = await spillRun(setup, {}, { freeAfter });
+    }));
+    for (const [name, x] of Object.entries(runs)) assert.equal(x.code, 0, name);
+    const base = (x) => git(x.r.root, 'rev-parse', 'origin/main');
+    const lc = runs.localCommit;
+    assert.equal(lc.c.calls.offer[0].patch, true);
+    assert.equal(lc.c.calls.offer[0].sha, base(lc), 'the base is the origin commit');
+    const clone = applyClone(lc.r, base(lc), lc.c.calls.patch[0].data);
+    assert.equal(readFileSync(path.join(clone, 'new.txt'), 'utf8'), 'only here\n', 'the local commit is in the patch');
+    assert.deepEqual(lc.r.starts(), []);
+    const rv = runs.revert;
+    assert.equal(rv.c.calls.offer[0].sha, base(rv));
+    assert.equal(rv.c.calls.patch[0].data, '', 'an empty patch');
+    assert.equal(rv.c.calls.patch[0].sha256, createHash('sha256').digest('hex'));
+    assert.match(rv.w.err, /sent to worker mini \(with changes\)/);
+    for (const name of ['noAncestor', 'submodules']) {
+      assert.equal(runs[name].c.calls.offer.length, 0, name);
+      assert.deepEqual(runs[name].r.starts(), ['start full'], name);
+    }
+  } finally { for (const x of Object.values(runs)) rmSync(x.r.dir, { recursive: true, force: true }); }
+});
+
+test('the upload answers: 404, 400, 413 stop the offers; 503, 410 and a network error offer again after the gap; a confirm 409 and a patch failed refusal run here', async () => {
+  const once = (code) => (b, n) => (n === 1 ? code : [200, { ok: true }]);
+  // the cases that run here end the held ticket at the answer that sends the part back (a fixed timer lost the race
+  // under load: the ticket ended before the spill got that far, and the part ran here with no message)
+  const freeAt = (fn) => (free) => (b, n) => { setTimeout(free, 200); return fn(b, n); };
+  const cases = {
+    none: [(free) => ({ patch: freeAt(once(404))(free) }), 20000],
+    bad: [(free) => ({ patch: freeAt(once(400))(free) }), 20000],
+    big: [(free) => ({ patch: freeAt(once(413))(free) }), 20000],
+    full: [{ patch: once(503) }, 20000],
+    gone: [{ patch: once(410) }, 20000],
+    error: [{ patch: once('drop') }, 20000],
+    dropped: [(free) => ({ confirm: freeAt(() => 409)(free), offer: (b, n) => (n === 1 ? [200, { state: 'reserved', worker: 'mini' }] : 204) }), 20000],
+    refused: [(free) => ({ job: freeAt(() => [200, { state: 'refused', worker: 'mini', reason: 'patch failed' }])(free) }), 20000],
+  };
+  const runs = {};
+  try {
+    await Promise.all(Object.entries(cases).map(async ([name, [h, freeAfter]]) => {
+      runs[name] = await spillRun(dirty, h, { freeAfter });
+    }));
+    for (const [name, x] of Object.entries(runs)) {
+      assert.equal(x.code, 0, name);
+      assert.ok(x.c.calls.cancel.some((k) => k.id === x.c.calls.offer[0].id), `${name}: a cancel of the first try`);
+    }
+    const stops = { none: 'changes not sent \\(no coordinator support\\)', bad: 'changes not sent \\(upload refused\\)', big: 'changes too big for a worker' };
+    for (const [name, text] of Object.entries(stops)) {
+      const x = runs[name];
+      assert.match(x.w.err, new RegExp(`part 1/1: ${text}; runs here`), name);
+      assert.equal(x.c.calls.offer.length, 1, `${name}: no more offers`);
+      assert.equal(x.c.calls.confirm.length, 0, name);
+      assert.deepEqual(x.r.starts(), ['start full'], name);
+    }
+    for (const name of ['full', 'gone', 'error']) {
+      const x = runs[name];
+      const o = x.c.calls.offer;
+      assert.ok(o.length >= 2, `${name}: a second offer`);
+      assert.equal(o[1].id, o[0].id.replace(/-1$/, '-2'), `${name}: the next try`);
+      assert.ok(o[1].at - o[0].at >= 300, `${name}: after the offer gap`);
+      assert.doesNotMatch(x.w.err, /runs here/, `${name}: no message`);
+      assert.match(x.w.err, /sent to worker mini \(with changes\)/, name);
+      assert.deepEqual(x.r.starts(), [], name);
+    }
+    assert.deepEqual(runs.dropped.r.starts(), ['start full']);
+    assert.doesNotMatch(runs.dropped.w.err, /sent to worker/);
+    assert.match(runs.refused.w.err, /part 1\/1: worker mini refused \(patch failed\); in line again/);
+    assert.equal(runs.refused.c.calls.offer.length, 1);
+    assert.deepEqual(runs.refused.r.starts(), ['start full']);
+  } finally { for (const x of Object.values(runs)) rmSync(x.r.dir, { recursive: true, force: true }); }
+});
+
+test('a build failure: a folder with its own .git → patch build failed; CHECK_SLOT_PATCH_MAX=100 with a small or a 1.2 MB patch → too big; no upload, a cancel, a local run', async () => {
+  const cases = {
+    nested: [(r) => {
+      const inner = path.join(r.root, 'inner');
+      mkdirSync(inner);
+      git(inner, 'init', '-q');
+      writeFileSync(path.join(inner, 'a.txt'), 'a\n');
+      git(inner, 'add', '-A');
+      git(inner, 'commit', '-q', '-m', 'inner');
+    }, 'changes not sent \\(patch build failed\\)', {}],
+    small: [dirty, 'changes too big for a worker', { CHECK_SLOT_PATCH_MAX: '100' }],
+    huge: [(r) => {
+      const line = 'a line of a big test file\n';
+      writeFileSync(path.join(r.root, 'big.txt'), line.repeat(Math.ceil(1.2 * 1024 * 1024 / line.length)));
+    }, 'changes too big for a worker', { CHECK_SLOT_PATCH_MAX: '100' }],
+  };
+  const runs = {};
+  try {
+    // the held ticket ends at the cancel that follows the failed build, not on a clock (a slow build lost that race)
+    const freeAtCancel = (free) => ({ cancel: () => { setTimeout(free, 200); return 200; } });
+    await Promise.all(Object.entries(cases).map(async ([name, [setup, , env]]) => {
+      runs[name] = await spillRun(setup, freeAtCancel, { env, freeAfter: 20000 });
+    }));
+    for (const [name, [, text]] of Object.entries(cases)) {
+      const x = runs[name];
+      assert.equal(x.code, 0, name);
+      assert.match(x.w.err, new RegExp(`part 1/1: ${text}; runs here`), name);
+      assert.equal(x.c.calls.patch.length, 0, `${name}: no upload`);
+      assert.equal(x.c.calls.offer.length, 1, `${name}: no more offers`);
+      assert.equal(x.c.calls.cancel[0]?.id, x.c.calls.offer[0].id, name);
+      assert.deepEqual(x.r.starts(), ['start full'], name);
+    }
+  } finally { for (const x of Object.values(runs)) rmSync(x.r.dir, { recursive: true, force: true }); }
+});
+
+test('a clean start: the first offer has no patch key and no upload; a file that changes while the part waits → the next offer has patch: true', async () => {
+  let root = null;
+  const run = await spillRun((r) => { root = r.root; }, {
+    offer: (b, n) => {
+      if (n > 1) return [200, { state: 'reserved', worker: 'mini' }];
+      writeFileSync(path.join(root, 'x1.test.mjs'), 'patched x1\n');
+      return 204;
+    },
+  }, { freeAfter: 20000 });
+  const { r, c } = run;
+  try {
+    assert.equal(run.code, 0);
+    assert.equal('patch' in c.calls.offer[0], false, 'a clean offer has no patch key');
+    assert.equal(c.calls.offer[1].patch, true);
+    assert.equal(c.calls.patch.length, 1);
+    assert.equal(c.calls.patch[0].id, c.calls.offer[1].id);
+    assert.deepEqual(r.starts(), []);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('a tree with changes: a test file that gets the Mac-only mark while the part waits → the next patch offer has os darwin', async () => {
+  let root = null;
+  const run = await spillRun((r) => { root = r.root; dirty(r); }, {
+    offer: (b, n) => {
+      if (n > 1) return [200, { state: 'reserved', worker: 'mini' }];
+      writeFileSync(path.join(root, 'x1.test.mjs'), '// test-worker: macos-only\npatched x1\n');
+      return 204;
+    },
+  }, { freeAfter: 20000 });
+  const { r, c } = run;
+  try {
+    assert.equal(run.code, 0);
+    assert.deepEqual([c.calls.offer[0].patch, c.calls.offer[0].os], [true, 'any']);
+    assert.deepEqual([c.calls.offer[1].patch, c.calls.offer[1].os], [true, 'darwin']);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('one with 25 paths: part 1 starts here while part 2 is patching with a slow upload; no second offer meanwhile', async () => {
+  const files = Array.from({ length: 25 }, (_, i) => `x${i + 1}.test.mjs`);
+  let r0 = null;
+  let free0 = null;
+  let startsAtConfirm = null;
+  const run = await spillRun((r) => { r0 = r; free0 = () => rmSync(path.join(r.pool, 'ticket-000000000001.lock'), { force: true }); dirty(r); }, {
+    offer: (b, n) => { if (n === 1) { setTimeout(free0, 0); return [200, { state: 'reserved', worker: 'mini' }]; } return 204; },
+    patch: () => ({ delay: 2000, answer: [200, { ok: true }] }),
+    confirm: () => { startsAtConfirm = r0.starts(); return [200, { state: 'given' }]; },
+    job: (b) => [200, { state: 'done', worker: 'mini', code: 0, output: 'remote part 2 ok\n', root: WROOT, id: b.id }],
+  }, { freeAfter: 20000, args: ['one', ...files], env: { FAKE_SLEEP_MS: '4000' }, files: 25 });
+  const { r, c, w } = run;
+  try {
+    assert.equal(run.code, 0);
+    assert.deepEqual([c.calls.offer[0].part, c.calls.offer[0].parts, c.calls.offer[0].patch], [2, 2, true]);
+    assert.equal(c.calls.offer.length, 1, 'no second offer while part 2 is patching');
+    assert.equal(startsAtConfirm?.length, 1, 'part 1 started here before the upload ended');
+    assert.deepEqual(startsAtConfirm[0].split(' ').filter((a) => a.endsWith('.test.mjs')), files.slice(0, 20));
+    assert.match(w.err, /part 2\/2 sent to worker mini \(with changes\)/);
+    assert.equal(r.starts().length, 1);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('a ticket that starts while its part is patching: the cancel comes before the slow upload ends, no confirm, the part runs here', async () => {
+  const run = await spillRun(dirty, (free) => ({
+    offer: (b, n) => { if (n === 1) { setTimeout(free, 0); return [200, { state: 'reserved', worker: 'mini' }]; } return 204; },
+    patch: () => ({ delay: 6000, answer: [200, { ok: true }] }),
+  }), { freeAfter: 20000 });
+  const { r, c } = run;
+  try {
+    assert.equal(run.code, 0);
+    const id = c.calls.offer[0].id;
+    const cancel = c.calls.cancel.find((x) => x.id === id);
+    assert.ok(cancel, 'the job of the patching part is cancelled');
+    assert.ok(cancel.at - c.calls.patch[0].at < 5000, 'the cancel does not wait for the upload');
+    assert.equal(c.calls.confirm.length, 0);
+    assert.equal(r.starts().length, 1);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('SIGTERM while the part is patching → a cancel reaches the fake and the exit is 143', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ patch: () => ({ delay: 3000, answer: [200, { ok: true }] }) });
+  try {
+    remoteFile(r, c);
+    dirty(r);
+    const w = launch(r, ['full']);
+    await until(() => c.calls.patch.length >= 1, 20000, 'the upload');
+    w.child.kill('SIGTERM');
+    assert.equal(await w.exit, 143);
+    assert.ok(c.calls.cancel.some((x) => x.id === c.calls.offer[0].id));
+    assert.equal(c.calls.confirm.length, 0);
+    assert.deepEqual(r.starts(), []);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
 });
 
 test('3 shards that wait → the offer names the highest part', async () => {
@@ -604,6 +899,38 @@ console.log(j && j.state);`;
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('confirmPart: 409 and 410 → dropped; 200 given or waiting → that state; 500 → null', async () => {
+  const answers = { a409: [409, { error: 'no patch' }], a410: [410, { error: 'gone' }], given: [200, { state: 'given' }],
+    waiting: [200, { state: 'waiting' }], a500: [500, { error: 'x' }] };
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      const [status, out] = answers[JSON.parse(body).id];
+      res.writeHead(status, { 'content-type': 'application/json', connection: 'close' });
+      res.end(JSON.stringify(out));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const remote = { url: `http://127.0.0.1:${server.address().port}` };
+  try {
+    assert.equal(await confirmPart(remote, 'a409'), 'dropped');
+    assert.equal(await confirmPart(remote, 'a410'), 'dropped');
+    assert.equal(await confirmPart(remote, 'given'), 'given');
+    assert.equal(await confirmPart(remote, 'waiting'), 'waiting');
+    assert.equal(await confirmPart(remote, 'a500'), null);
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('gitEnv: no GIT_ key of the caller stays; GIT_TERMINAL_PROMPT=0 and the extra keys are added', () => {
+  const env = gitEnv({ GIT_DIR: '/tmp/other.git', GIT_INDEX_FILE: '/tmp/other-index', GIT_WORK_TREE: '/tmp/w', HOME: '/home/ana', PATH: '/bin' },
+    { GIT_INDEX_FILE: '/tmp/patch-index' });
+  assert.deepEqual(env, { HOME: '/home/ana', PATH: '/bin', GIT_TERMINAL_PROMPT: '0', GIT_INDEX_FILE: '/tmp/patch-index' });
 });
 
 test('argsAllowed: the listed options, built-in reporters and relative paths pass; code-loading options, other reporters and paths outside fail', () => {

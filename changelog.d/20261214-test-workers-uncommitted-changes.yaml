@@ -1,0 +1,20 @@
+kind: added
+audience: both
+scope: test-workers
+summary: |
+  A test run with uncommitted changes or local commits can now go to a test worker too.
+  The wrapper sends the newest commit that origin has plus a patch of the changes, and the
+  worker applies the patch before it runs the tests. Untracked ignored files such as `.env`
+  files are never sent; a changed tracked file is sent, also when an ignore rule matches it. A patch over 8 MB, or a repo with submodules, still runs locally.
+internal: |
+  `spillable()` gives `{ sha, origin, dirty }`; a dirty offer has `patch: true` and the base
+  commit. After `reserved` the wrapper builds the patch from a temp index (`git add -A`,
+  `git diff-index --binary`) and sends `POST /api/workers/patch` `{ id, sha256, data }`
+  (base64) before the confirm; new wrapper state `patching` and env `CHECK_SLOT_PATCH_MAX`.
+  The book keeps patches in memory (64 MB in total), waits 30 s for the upload and 20 s more
+  for the confirm, and a confirm before the upload gives 409. The worker polls with
+  `caps=patch`, downloads `GET /worker/patch`, checks the SHA-256 and runs `git apply`;
+  a failure is the refusal `patch failed`. After the merge: `npm run restart`, then update
+  and restart the workers.
+customer:
+  en: Test runs with changes that are not committed yet can now run on your other computers too, so a busy laptop waits less.
