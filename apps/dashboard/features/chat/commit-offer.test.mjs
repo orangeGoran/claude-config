@@ -16,7 +16,8 @@ test('an answer with a git add block and a commit message block gives the offer,
   const r = commitRequest(commitOffer(ANSWER));
   assert.match(r, /Run exactly `git add apps\/a\.js apps\/a\.test\.mjs`/);
   assert.match(r, /```\nfeat\(chat\): tick \[you\] steps in an answer\n\nBody line\.\n```/);
-  assert.match(r, /Do not push/);
+  assert.match(r, /Then run `git push origin HEAD` \(never force\)/);
+  assert.doesNotMatch(r, /Do not push/);
 });
 
 test('no offer without both blocks, for a broad git add, or for a block that is not a commit head', () => {

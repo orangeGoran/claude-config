@@ -1,5 +1,5 @@
 // The "Do it" button of an agent answer that ends with a `git add` block and a commit message block: one click asks
-// the agent to stage exactly those files and commit with that message, so the owner does not copy two blocks by hand.
+// the agent to stage exactly those files, commit with that message and push the branch, so the owner does not copy two blocks by hand.
 // stream.js draws the button, panel.js sends the request; a sent request is saved in localStorage, so the button stays done.
 
 /** The first line of a Conventional Commits message: `type(scope)!: text`. */
@@ -106,9 +106,12 @@ export function commitOffer(src) {
   return null;
 }
 
-/** Gives the message that asks the agent to run the offer: the add command and the commit message, word for word. */
+/**
+ * Gives the message that asks the agent to run the offer: the add command and the commit message, word for word, then
+ * a push of the current branch to origin (no force).
+ */
 export function commitRequest(offer) {
-  return 'Do it: stage and commit now. Run exactly `' + offer.add + '`, then commit with this message, unchanged:\n\n```\n' + offer.msg + '\n```\n\nDo not push. Tell me the commit hash.';
+  return 'Do it: stage, commit and push now. Run exactly `' + offer.add + '`, then commit with this message, unchanged:\n\n```\n' + offer.msg + '\n```\n\nThen run `git push origin HEAD` (never force). If the push fails, do not change anything; tell me the error. Tell me the commit hash and the push result.';
 }
 
 /** Gives the localStorage key of the "Do it" state of one agent answer: the chat, its session and the answer's place in the log. */
@@ -131,5 +134,5 @@ export function markCommitOfferSent(key) {
 export function commitOfferHtml(src, i, sent, off) {
   if (!commitOffer(src)) return '';
   return '<button type="button" class="cdoit" data-doit="' + i + '"' + (sent || off ? ' disabled' : '') +
-    ' title="Ask the agent to run the git add above and commit with the message above">' + (sent ? 'Commit asked' : 'Do it: commit') + '</button>';
+    ' title="Ask the agent to run the git add above, commit with the message above and push">' + (sent ? 'Commit asked' : 'Do it: commit') + '</button>';
 }
