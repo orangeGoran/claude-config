@@ -1,0 +1,21 @@
+kind: added
+audience: both
+scope: test-workers
+summary: |
+  A test worker now runs the tests of a project with an install command or with submodules.
+  The worker keeps a few warm folders per repo: it installs the packages once and installs
+  again only when the install command, a lock file or a submodule changes. With the new option
+  `--gh-login`, a worker also clones a private GitHub repo with the login of the gh tool.
+  The guide in docs/plans-dashboard.md has a new step "Add a private repo (optional)".
+internal: |
+  `apps/dashboard/core/install-step.mjs` has `installStep(answers)` and `installKey(list)`;
+  the branch suite and the worker use them. The worker replaces the job worktree with warm
+  folders `<home>/trees/<key>/<n>` (a `next` counter, `<n>.busy`, `<n>.install-key`), runs
+  `git submodule sync`, `update --init --recursive --force` and `foreach clean` in the git
+  chain, and runs the install step with `runStep` (own process group, SIGTERM then SIGKILL).
+  Each setup step writes `<home>/logs/<key>-<n>-setup.log`. New refusals: `install failed`
+  and `submodules failed`; the old install command and submodules refusals are gone.
+  `--gh-login` checks `gh auth status` at start and gives git a credential helper and
+  insteadOf rewrites through `GIT_CONFIG_COUNT` (git 2.31+).
+customer:
+  en: Test workers now run the tests of projects that install packages or use submodules, and they can use private GitHub repos with your gh login.

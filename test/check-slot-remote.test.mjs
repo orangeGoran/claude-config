@@ -223,12 +223,12 @@ test('a job answer 404 (the dashboard restarted) → the lost line, a cancel, an
 test('a refused job: the refused line, a local run, and no second offer', async () => {
   const r = repo();
   const free = hold(r);
-  const c = await coordinator({ job: () => { setTimeout(free, 1500); return [200, { state: 'refused', worker: 'mini', reason: 'install command' }]; } });
+  const c = await coordinator({ job: () => { setTimeout(free, 1500); return [200, { state: 'refused', worker: 'mini', reason: 'install failed' }]; } });
   try {
     remoteFile(r, c);
     const w = launch(r, ['full']);
     assert.equal(await w.exit, 0);
-    assert.match(w.err, /part 1\/1: worker mini refused \(install command\); in line again/);
+    assert.match(w.err, /part 1\/1: worker mini refused \(install failed\); in line again/);
     assert.deepEqual(r.starts(), ['start full']);
     assert.equal(c.calls.offer.length, 1);
   } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
