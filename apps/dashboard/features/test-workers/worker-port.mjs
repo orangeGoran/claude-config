@@ -19,6 +19,26 @@ export function capsOf(raw) {
   return words;
 }
 
+/** Reads one whole number of `params` in `min`–`max`; gives null when it is missing or bad. */
+const wholeIn = (params, key, min, max) => {
+  const raw = params.get(key);
+  if (raw === null || !/^\d{1,16}$/.test(raw)) return null;
+  const n = Number(raw);
+  return n >= min && n <= max ? n : null;
+};
+
+/**
+ * Reads the speed score of a poll query: `speed` (1–3600000 ms), `speedAt` (0 to `now` + 60000) and `speedV`
+ * (1–1000), all whole numbers. Gives `{ ms, at, v }`, or null when one is missing or bad (the rule of `readScore()`
+ * of apps/test-worker/bench.mjs).
+ */
+export function speedOf(params, now = Date.now()) {
+  const ms = wholeIn(params, 'speed', 1, 3600000);
+  const at = wholeIn(params, 'speedAt', 0, now + 60000);
+  const v = wholeIn(params, 'speedV', 1, 1000);
+  return ms === null || at === null || v === null ? null : { ms, at, v };
+}
+
 /** Gives true when the Authorization header is `Bearer <token>` (constant-time compare; another length is a refusal). */
 function tokenOk(req, token) {
   const h = String(req.headers.authorization || '');
@@ -61,7 +81,8 @@ const codeOf = (r) => (r === 'ok' ? 200 : r === 'gone' ? 410 : 404);
 /**
  * Starts the worker port on `bind`:`port`. Every request needs `Authorization: Bearer <token>`, else 401.
  * - `GET /worker/next?name=&budget=&os=&caps=` notes the worker (`book.seen()`), then waits on `book.wait()` for up to
- *   `pollMs`: 200 with the job, or 204. A closed request socket drops the poll. A bad query gives 400.
+ *   `pollMs`: 200 with the job, or 204. A closed request socket drops the poll. A bad query gives 400. The optional
+ *   `speed`, `speedAt` and `speedV` give the worker's speed score (`speedOf()`); a bad score is null, not a 400.
  * - `GET /worker/patch?id=&name=` gives the patch of a handed or running job of that worker (a download is a receipt): 200 with the bytes
  *   (`application/octet-stream`), 410 (gone), 404 (unknown) or 400 (a bad name or id).
  * - `POST /worker/beat` and `POST /worker/done` with `{ id, … }`: 200, 410 (gone) or 404 (unknown); a body over 12 MB
@@ -80,7 +101,7 @@ export function startWorkerPort({ bind, port, token, book, log = console.log, po
       const os = (url.searchParams.get('os') || '').slice(0, 40);
       const caps = capsOf(url.searchParams.get('caps'));
       if (!NAME_RE.test(name) || !Number.isInteger(budget) || budget < 1 || budget > 64 || !caps) return send(res, 400, { error: 'bad query' });
-      book.seen(name, { budget, os, caps });
+      book.seen(name, { budget, os, caps, speed: speedOf(url.searchParams) });
       const alive = () => !req.socket.destroyed && !res.destroyed && !res.writableEnded;
       const poll = book.wait(name, alive);
       const timer = setTimeout(() => poll.drop(), pollMs);

@@ -55,19 +55,53 @@ export function withRemote(runs, jobs) {
   return [...list, ...extra];
 }
 
+/** Gives true when `s` is a speed score object (`{ ms, at, v }`) with a number `ms` and a number `at`. */
+function hasSpeed(s) {
+  return !!s && typeof s === 'object' && Number.isFinite(s.ms) && Number.isFinite(s.at);
+}
+
+/**
+ * Gives the text and the title of a speed score `speed` (`{ ms, at, v }` or null) at the time `now`. `benchV` is the
+ * workload version of the dashboard: a score of another version gets `(old)`; no number `benchV` adds nothing.
+ * Example: `{ ms: 40000, at: now - 3 h, v: 1 }`, 1 → `{ text: '40 s', title: 'measured 3 h 0 min ago' }`; null → `–`.
+ */
+export function speedText(speed, benchV, now) {
+  if (!hasSpeed(speed)) return { text: '–', title: 'not measured yet' };
+  const old = typeof benchV === 'number' && speed.v !== benchV;
+  return { text: seenText(speed.ms) + (old ? ' (old)' : ''), title: 'measured ' + seenText(now - speed.at) + ' ago' };
+}
+
+/**
+ * Gives the "This Mac" line of the section head from `here` of GET /api/workers, or '' when `here` is not an object
+ * (no worker port, or an older dashboard). Example: a score of 35 s from 2 h ago → "This Mac: 35 s, measured 2 h 0 min ago".
+ */
+function hereLine(here, benchV, now) {
+  if (!here || typeof here !== 'object') return '';
+  if (here.measuring) return 'This Mac: measuring…';
+  if (!hasSpeed(here.speed)) return 'This Mac: not measured yet';
+  const s = speedText(here.speed, benchV, now);
+  return 'This Mac: ' + s.text + ', ' + s.title;
+}
+
 /**
  * Gives the "Test workers" section of the drawer from the GET /api/workers answer `w`. `esc` escapes text, `now` is the
- * time in ms, `shown(project)` tells if the project picker holds the project. No answer → one line; an empty list → ''.
- * Else one row per worker: Worker · OS · Cores (`held/budget`) · Parts (the jobs of shown projects, `+<n> hidden` for the
- * others) · Last seen · State (`on`, `off`, or `not seen` for an on worker with no poll for over 60 s).
+ * time in ms, `shown(project)` tells if the project picker holds the project. No answer → one line. The head has the
+ * This Mac line when `w.here` is an object. An empty list → the section with only that line while this Mac has a score
+ * or measures, else ''. Else one row per worker: Worker · OS · Cores (`held/budget`) · Speed (with the age as its title)
+ * · Parts (the jobs of shown projects, `+<n> hidden` for the others) · Last seen · State (`on`, `off`, or `not seen` for
+ * an on worker with no poll for over 60 s).
  */
 export function workersHtml(w, esc, now, shown) {
   if (!workersAnswer(w)) return '<div class="tl-workers dim">Test workers: the dashboard did not answer.</div>';
-  if (!w.workers.length) return '';
+  const here = hereLine(w.here, w.benchV, now);
+  // the box of the table scrolls sideways on a narrow screen, so it takes the focus (a keyboard can scroll it)
+  const headOf = (table) => '<div class="tl-workers"' + (table ? ' tabindex="0" aria-label="Test workers"' : '') +
+    '><div class="tl-suite-head"><b>Test workers</b>' + (here ? ' <span class="dim">' + esc(here) + '</span>' : '') + '</div>';
+  if (!w.workers.length) return here && (hasSpeed(w.here.speed) || w.here.measuring) ? headOf(false) + '</div>' : '';
   const jobs = new Map((Array.isArray(w.jobs) ? w.jobs : []).map((j) => [j.id, j]));
   const t = (x) => esc(String(x));
-  let h = '<div class="tl-workers"><div class="tl-suite-head"><b>Test workers</b></div>' +
-    '<table class="tl-table"><thead><tr><th>Worker</th><th>OS</th><th>Cores</th><th>Parts</th><th>Last seen</th><th>State</th></tr></thead><tbody>';
+  let h = headOf(true) +
+    '<table class="tl-table"><thead><tr><th>Worker</th><th>OS</th><th>Cores</th><th>Speed</th><th>Parts</th><th>Last seen</th><th>State</th></tr></thead><tbody>';
   for (const x of w.workers) {
     const own = (Array.isArray(x.jobs) ? x.jobs : []).map((id) => jobs.get(id)).filter(Boolean);
     const vis = own.filter((j) => j.project == null || shown(j.project));
@@ -76,9 +110,10 @@ export function workersHtml(w, esc, now, shown) {
     const cores = x.budget == null ? '–' : (x.held || 0) + '/' + x.budget;
     const seen = x.seenAt == null ? '–' : seenText(now - x.seenAt) + ' ago';
     const state = x.off ? 'off' : !x.polling && (x.seenAt == null || now - x.seenAt > 60000) ? 'not seen' : 'on';
+    const speed = speedText(x.speed, w.benchV, now);
     // short cells stay on one line (.tl-table td breaks anywhere); only the Parts cell wraps
     h += '<tr' + (x.off ? ' class="tl-off"' : '') + '><td>' + t(x.name) + '</td><td class="tl-nowrap">' + t(x.os || '–') + '</td><td class="tl-nowrap">' +
-      t(cores) + '</td><td>' + t(parts.join(', ')) + '</td><td class="tl-nowrap">' + t(seen) + '</td><td class="tl-nowrap">' + t(state) + '</td></tr>';
+      t(cores) + '</td><td class="tl-nowrap" title="' + t(speed.title) + '">' + t(speed.text) + '</td><td>' + t(parts.join(', ')) + '</td><td class="tl-nowrap">' + t(seen) + '</td><td class="tl-nowrap">' + t(state) + '</td></tr>';
   }
   return h + '</tbody></table></div>';
 }
@@ -87,7 +122,7 @@ export function workersHtml(w, esc, now, shown) {
  * Gives the worker part of the 🧪 pill from the GET /api/workers answer `w` at the time `now`, or null with no answer
  * or no live worker. A live worker is on and polled in the last 2 min, or holds a job. Gives `{ text, off, lines }`:
  * the text sums `held` and `budget` of the live workers, `off` counts the live workers that are off, and `lines` has one
- * title line per live worker. Example: `mini` holds 6 of 6 → `{ text: 'workers 6/6', off: 0, lines:
+ * title line per live worker (with `, speed <s>` for a worker with a speed score). Example: `mini` holds 6 of 6 → `{ text: 'workers 6/6', off: 0, lines:
  * ['mini (darwin): 6/6 cores, 1 part, seen 3 s ago'] }`.
  */
 export function workerPill(w, now) {
@@ -99,6 +134,6 @@ export function workerPill(w, now) {
   const budget = live.reduce((n, x) => n + (x.budget || 0), 0);
   const lines = live.map((x) => x.name + ' (' + (x.os || '–') + '): ' + (x.held || 0) + '/' + (x.budget ?? '–') + ' cores, ' +
     wvCount(x.jobs?.length || 0, 'part', 'parts') + ', ' + (x.seenAt == null ? 'not seen yet' : 'seen ' + seenText(now - x.seenAt) + ' ago') +
-    (x.off ? ', off' : ''));
+    (hasSpeed(x.speed) ? ', speed ' + speedText(x.speed, w.benchV, now).text : '') + (x.off ? ', off' : ''));
   return { text: 'workers ' + held + '/' + budget, off: live.filter((x) => x.off).length, lines };
 }

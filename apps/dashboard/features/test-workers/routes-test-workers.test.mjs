@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { contextProblems } from '../../core/router.mjs';
 import { featureRoutes } from '../index.mjs';
+import { BENCH_V } from '../../../test-worker/bench.mjs';
 import { makeBook } from './book.mjs';
 import { BAD_BIND, OFF_MAX, TEST_WORKERS_NEEDS, bindOk, jobLine, offerOf, readOff, testWorkersRoutes } from './routes.mjs';
 
@@ -61,10 +62,19 @@ const fakeStart = (seen, { fail = false } = {}) => (opts) => {
   return { ready, close: async () => {} };
 };
 
-/** Builds the routes; gives a caller `(method, path, b, query)` → the last `{ code, obj }`. */
+/**
+ * A fake speed check of this computer: `state()` gives `speed`; `starts` and `stops` count the calls. Every build of
+ * this file gets one, so no real workload starts inside npm test.
+ */
+const fakeHere = (speed = null) => {
+  const h = { starts: 0, stops: 0, state: () => ({ speed, measuring: false }), start() { h.starts++; }, stop() { h.stops++; } };
+  return h;
+};
+
+/** Builds the routes (with a fake `here` unless `opts` gives one); gives a caller `(method, path, b, query)` → the last `{ code, obj }`. */
 function build(f, opts = {}) {
   const lines = [];
-  const made = testWorkersRoutes(f.ctx, { log: (l) => lines.push(l), ...opts });
+  const made = testWorkersRoutes(f.ctx, { log: (l) => lines.push(l), here: fakeHere(), ...opts });
   const call = async (method, p, b, query = '') => {
     const r = made.routes.find((x) => x.method === method && x.path === p);
     await r.handler({ res: {}, b, url: new URL('http://127.0.0.1' + p + query) });
@@ -186,16 +196,19 @@ test('a rejected ready → no remote.json', async () => {
   } finally { f.done(); }
 });
 
-test('two live dashboards share a pool: the second one does not replace the remote.json of the first one', async () => {
+test('two live dashboards share a pool: the second one does not replace the remote.json of the first one, and does not measure', async () => {
   const f = fake({ workers: { bind: '127.0.0.1', port: 4999 } });
   try {
-    const { made, lines } = build(f, { start: fakeStart([]) });
+    const here = fakeHere();
+    const { made, lines, call } = build(f, { start: fakeStart([]), here });
     // the other dashboard (a live pid) writes its file before this worker port is ready
     const other = { url: 'http://127.0.0.1:4777', pid: process.ppid };
     writeFileSync(path.join(f.pool, 'remote.json'), JSON.stringify(other));
     await made.started;
     assert.deepEqual(JSON.parse(readFileSync(path.join(f.pool, 'remote.json'), 'utf8')), other);
     assert.ok(lines.includes('test workers: remote.json names another live dashboard; not replaced'));
+    assert.equal(here.starts, 0, 'the other dashboard measures this computer');
+    assert.equal((await call('GET', '/api/workers')).obj.here, null);
     await made.close();
     assert.deepEqual(JSON.parse(readFileSync(path.join(f.pool, 'remote.json'), 'utf8')), other, 'close keeps it too');
   } finally { f.done(); }
@@ -545,10 +558,58 @@ test('the switch file at build: a bad JSON file → no off worker; {"off":["mini
     writeFileSync(offFile(f), JSON.stringify({ off: ['mini'] }));
     const { call, made } = build(f, { book: makeBook() });
     const r = await call('GET', '/api/workers');
-    assert.deepEqual(r.obj.workers, [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [] }]);
+    assert.deepEqual(r.obj.workers, [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null }]);
     assert.deepEqual(r.obj.jobs, []);
+    assert.equal(r.obj.here, null, 'no worker port: no speed check of this computer');
+    assert.equal(r.obj.benchV, BENCH_V);
     await made.close();
   } finally { f.done(); }
+});
+
+test('GET /api/workers with no worker port → here null and benchV BENCH_V', async () => {
+  const f = fake();
+  try {
+    const here = fakeHere({ ms: 35000, at: 9, v: 1 });
+    const { call, made } = build(f, { book: makeBook(), here });
+    const r = await call('GET', '/api/workers');
+    assert.equal(r.obj.here, null);
+    assert.equal(r.obj.benchV, BENCH_V);
+    await made.close();
+    assert.equal(here.starts, 0);
+  } finally { f.done(); }
+});
+
+test('a real worker port with the here option: start() once after started, GET /api/workers gives its state, close() stops it', async () => {
+  const port = await freePort();
+  const f = fake({ workers: { bind: '127.0.0.1', port } });
+  try {
+    const here = fakeHere({ ms: 35000, at: 9, v: 1 });
+    const { call, made } = build(f, { book: makeBook(), here });
+    await made.started;
+    assert.equal(here.starts, 1);
+    assert.deepEqual((await call('GET', '/api/workers')).obj.here, { speed: { ms: 35000, at: 9, v: 1 }, measuring: false });
+    assert.equal(here.stops, 0);
+    await made.close();
+    assert.equal(here.stops, 1);
+  } finally { f.done(); }
+});
+
+test('a worker port whose listen fails (the port is taken) with the here option → start() is never called', async () => {
+  const blocker = net.createServer();
+  await new Promise((r) => blocker.listen(0, '127.0.0.1', r));
+  const f = fake({ workers: { bind: '127.0.0.1', port: blocker.address().port } });
+  try {
+    const here = fakeHere();
+    const { call, made, lines } = build(f, { book: makeBook(), here });
+    await made.started;
+    assert.ok(lines.some((l) => l.startsWith('test workers: no worker port')), lines.join('\n'));
+    assert.equal(here.starts, 0);
+    assert.equal((await call('GET', '/api/workers')).obj.here, null);
+    await made.close();
+  } finally {
+    f.done();
+    await new Promise((r) => blocker.close(r));
+  }
 });
 
 test('readOff: a missing file → none; bad names, non-strings and duplicates are dropped; at most OFF_MAX names', () => {

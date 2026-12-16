@@ -6,11 +6,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import os from 'node:os';
 import path from 'node:path';
-import { poolDir } from '../../core/test-line.mjs';
+import { lineNow, machineCores, poolDir } from '../../core/test-line.mjs';
 import { redact } from '../../core/watch.mjs';
 import { isAlive } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
 import { argsAllowed, normalizeOrigin } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
+import { BENCH_V, lineMark } from '../../../test-worker/bench.mjs';
 import { makeBook } from './book.mjs';
+import { makeHereSpeed } from './here-speed.mjs';
 import { NAME_RE, startWorkerPort } from './worker-port.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
@@ -195,23 +197,39 @@ export function offerOf(b) {
  * - `GET /api/workers/job?id=` → the job answer of the book (`{ state: 'queued' }` for a queued id; the read
  *   keeps it alive), or 404.
  * - `POST /api/workers/cancel` with `{ id }` → 200 `{ ok }`.
- * - `GET /api/workers` → `{ port, workers, jobs }` (`port` is null with no worker port; `workers` of `book.workers()`,
- *   `jobs` of `book.liveJobs()`).
+ * - `GET /api/workers` → `{ port, workers, jobs, here, benchV }` (`port` is null with no worker port; `workers` of
+ *   `book.workers()`, `jobs` of `book.liveJobs()`; `here` the `{ speed, measuring }` of this computer, null until the
+ *   worker port listens and when another live dashboard measures; `benchV` the workload version BENCH_V).
  * - `POST /api/workers/switch` with `{ name, on }` → 200 `{ ok: true, off }` (the new off list, saved in
  *   `<CENTRAL>/test-workers-off.json`), 400 `{ error: 'bad switch' }` (a bad body, or more than 64 off names) or
  *   500 `{ error: 'test workers error' }` (the file could not be written; the book and the file stay as they were).
  * At build it reads the off list of `test-workers-off.json` into the book (`book.setOff()`).
- * `close()` stops the worker port and the expire timer, and deletes `remote.json` (pid rule). Only tests call it.
+ * After `ready` it builds the speed check of this computer (`makeHereSpeed()` of here-speed.mjs, score file
+ * `<CENTRAL>/test-speed.json`, quiet while the test line has no ticket and no live old slot) and starts it; the `here`
+ * option replaces the built one (tests). A listen error, or a `remote.json` of another live dashboard (which measures
+ * this computer itself), builds and starts nothing.
+ * `close()` stops the worker port, the expire timer and the speed check, and deletes `remote.json` (pid rule). Only tests call it.
  * With no `book` option it makes the book with the stall rule (`stallMs` twice the 5 s expire timer) and writes one
  * `jobLine()` per job event to `log`.
  */
-export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = os.networkInterfaces, log = console.log } = {}) {
+export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = os.networkInterfaces, log = console.log, here } = {}) {
   book ??= makeBook({ stallMs: 2 * EXPIRE_MS, note: (e, f) => log(jobLine(e, f)) });
   const remoteFile = path.join(poolDir(ctx.ENV), 'remote.json');
   const workersFile = path.join(ctx.CENTRAL, 'workers.json');
   let port = null;
   let wp = null;
   let started = Promise.resolve();
+  // the speed check of this computer: built and started only after the worker port listens
+  let live = null;
+  const startHere = () => {
+    live = here ?? makeHereSpeed({
+      file: path.join(ctx.CENTRAL, 'test-speed.json'),
+      quiet: () => { const l = lineNow(ctx.ENV, machineCores()); return l.tickets.length === 0 && l.oldSlots === 0; },
+      mark: () => lineMark(poolDir(ctx.ENV)),
+      log,
+    });
+    live.start();
+  };
 
   try { dropRemote(remoteFile); } catch { /* a pool that cannot be read: nothing to delete */ }
   const conf = readJson(workersFile);
@@ -233,12 +251,14 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
         wp = start({ bind, port, token, book, log });
         started = wp.ready.then(() => {
           // two dashboards that share a pool: the live file of the other one stays
+          // and that one measures this computer: two measures at the same time would slow each other down
           if (otherLive(remoteFile)) { log('test workers: remote.json names another live dashboard; not replaced'); return; }
           try {
             writeAtomic(remoteFile, JSON.stringify({ url: `http://127.0.0.1:${ctx.PORT}`, pid: process.pid }) + '\n');
           } catch {
             log('test workers: remote.json could not be written');
           }
+          startHere();
         }, () => {
           log('test workers: no worker port; waiting test parts stay in the local line');
           port = null;
@@ -327,7 +347,9 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
       if (!id) return ctx.json(res, 400, { error: 'bad id' });
       return ctx.json(res, 200, { ok: book.cancel(id) });
     } },
-    { method: 'GET', path: '/api/workers', handler: async ({ res }) => ctx.json(res, 200, { port, workers: book.workers(), jobs: book.liveJobs() }) },
+    { method: 'GET', path: '/api/workers', handler: async ({ res }) => ctx.json(res, 200, {
+      port, workers: book.workers(), jobs: book.liveJobs(), here: live ? live.state() : null, benchV: BENCH_V,
+    }) },
     { method: 'POST', path: '/api/workers/switch', handler: async ({ res, b }) => {
       const sw = switchOf(b);
       if (!sw) return ctx.json(res, 400, { error: 'bad switch' });
@@ -346,6 +368,7 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
   const close = async () => {
     clearInterval(timer);
     await started;
+    live?.stop();
     if (wp) await wp.close();
     try { dropRemote(remoteFile); } catch { /* nothing to delete */ }
   };

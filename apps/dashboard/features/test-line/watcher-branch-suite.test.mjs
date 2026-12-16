@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { assert, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, path, git, tmp, until, tick, quiet, unregister,
   makeRepo, tickServer, envFor, freePort, BASE_SCRIPT } from '../watcher/watcher-helpers.mjs';
 import { suiteTreeName } from './branch-suite-core.mjs';
+import { BENCH_V } from '../../../test-worker/bench.mjs';
 
 const CHECK_SLOT = new URL('../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs', import.meta.url);
 const SUITE_ENV = { DASH_BRANCH_SUITE: '1', DASH_SUITE_MS: '0', DASH_SUITE_LOOK_MS: '0' };
@@ -102,6 +103,8 @@ test('branch suites: a busy test line starts no suite; a polling Mac worker star
   const wport = await freePort();
   const token = '0123456789abcdef'.repeat(4);
   writeFileSync(path.join(central, 'workers.json'), JSON.stringify({ bind: '127.0.0.1', port: wport, token }));
+  // A fresh speed score: the test dashboard never starts the real speed workload.
+  writeFileSync(path.join(central, 'test-speed.json'), JSON.stringify({ v: BENCH_V, ms: 35000, runs: [35000, 35000, 35000], at: Date.now() }));
   const pool = path.join(tmp, 'bs-spill-pool');
   mkdirSync(pool, { recursive: true });
   const ticket = path.join(pool, 'ticket-000000000001.lock');
