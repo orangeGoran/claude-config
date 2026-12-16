@@ -5,7 +5,7 @@ import os from 'node:os';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import {
-  argvOf, askConfig, checkConfig, commandOf, expandHome, INPUT_ENDED, lineAsker, loadConfig, parseStartOptions, saveConfig, urlError,
+  argvOf, askConfig, checkConfig, commandOf, expandHome, findDashboards, INPUT_ENDED, peersOf, tailscaleBin, lineAsker, loadConfig, parseStartOptions, saveConfig, urlError,
 } from '../start.mjs';
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'start-test-'));
@@ -73,7 +73,7 @@ test('askConfig asks only the bad question again, with the reason', async () => 
   const c = await askConfig(ask, {}, { ...quiet, log: (l) => logs.push(l) });
   assert.equal(asked.length, 9);
   assert.deepEqual([asked[0], asked[1], asked[2]].map((q) => q.split(' [')[0].split(':')[0]), ['Dashboard URL', 'Dashboard URL', 'Dashboard URL']);
-  assert.ok(logs.some((l) => /no default/.test(l)));
+  assert.ok(logs.some((l) => /Type it, for example/.test(l)));
   assert.deepEqual(c.repos, ['https://github.com/example/a.git']);
   assert.equal(c.name, 'mini');
   assert.equal(c.budget, 6);
@@ -144,4 +144,52 @@ test('lineAsker keeps lines that come before the question, and gives null after 
   assert.equal(await fourth, null);
   assert.equal(await ask('E? '), null);
   assert.equal(out.text, 'A? B? C? D? E? ');
+});
+
+test('askConfig takes the found dashboard as the URL default and explains the URL', async () => {
+  const logs = [];
+  const { ask, asked } = answers(['', '', '', '']);
+  const c = await askConfig(ask, {}, { ...quiet, log: (l) => logs.push(l), originRepo: 'https://github.com/example/a.git', dashboards: [{ name: 'laptop', url: 'http://100.64.0.10:4897' }] });
+  assert.equal(c.url, 'http://100.64.0.10:4897');
+  assert.ok(asked[0].includes('[http://100.64.0.10:4897]'));
+  assert.ok(logs.some((l) => /gives test runs to this worker/.test(l) && /Found: laptop \(http:\/\/100\.64\.0\.10:4897\)/.test(l)));
+});
+
+test('askConfig checks the URL: 401 passes; no answer asks "Use it anyway"', async () => {
+  const codes = { 'http://a:4897': null, 'http://b:4897': 401 };
+  const logs = [];
+  const { ask, asked } = answers(['http://a:4897', 'n', 'http://b:4897', 'https://github.com/example/a.git', '', '']);
+  const c = await askConfig(ask, {}, { ...quiet, log: (l) => logs.push(l), check: async (u) => codes[u] });
+  assert.equal(c.url, 'http://b:4897');
+  assert.ok(asked[1].startsWith('Use it anyway'));
+  assert.ok(logs.some((l) => /Nothing answers at http:\/\/a:4897/.test(l)));
+  assert.ok(logs.some((l) => /OK: the dashboard answers/.test(l)));
+  const two = answers(['http://a:4897', 'y', 'https://github.com/example/a.git', '', '']);
+  assert.equal((await askConfig(two.ask, {}, { ...quiet, check: async () => 404 })).url, 'http://a:4897');
+});
+
+test('peersOf keeps the online peers with an IPv4 address', () => {
+  const j = { Peer: {
+    a: { DNSName: 'laptop.tail0000.ts.net.', Online: true, TailscaleIPs: ['100.64.0.10', 'fd7a:115c:a1e0::1'] },
+    b: { HostName: 'pc', Online: false, TailscaleIPs: ['100.64.0.30'] },
+    c: { HostName: 'phone', Online: true, TailscaleIPs: ['fd7a:115c:a1e0::2'] },
+  } };
+  assert.deepEqual(peersOf(j), [{ name: 'laptop', ip: '100.64.0.10' }]);
+  assert.deepEqual(peersOf(null), []);
+});
+
+test('findDashboards keeps the peers whose worker port answers 401', async () => {
+  const bin = path.join(tmp, 'fake-tailscale');
+  writeFileSync(bin, `#!/bin/sh\necho '${JSON.stringify({ Peer: {
+    a: { DNSName: 'laptop.x.', Online: true, TailscaleIPs: ['100.64.0.10'] }, b: { DNSName: 'pc.x.', Online: true, TailscaleIPs: ['100.64.0.30'] },
+  } })}'\n`, { mode: 0o755 });
+  const found = await findDashboards({ bin, port: 4897, check: async (u) => (u === 'http://100.64.0.10:4897' ? 401 : null) });
+  assert.deepEqual(found, [{ name: 'laptop', url: 'http://100.64.0.10:4897' }]);
+  assert.deepEqual(await findDashboards({ bin: null }), []);
+});
+
+test('tailscaleBin: PATH first, then the Mac app, else null', () => {
+  assert.equal(tailscaleBin({ which: () => true, exists: () => false }), 'tailscale');
+  assert.match(tailscaleBin({ which: () => false, exists: () => true }), /Tailscale\.app/);
+  assert.equal(tailscaleBin({ which: () => false, exists: () => false }), null);
 });

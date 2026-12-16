@@ -2,11 +2,13 @@
 //
 // Usage: node apps/test-worker/start.mjs [--ask] [--yes] [--config <file>]
 //
-// The first start asks 4 short questions (dashboard URL, repos, name, cores; the token file only when the default file
+// The first start finds the dashboard on the Tailscale devices (the peer whose worker port answers 401) for the URL
+// default, and asks 4 short questions (dashboard URL, repos, name, cores; the token file only when the default file
 // is missing) and saves the answers to ~/.config/claude-test-worker/start.json. A later start shows the saved settings
 // and asks "Start? [Y/n/e]": Enter starts, e asks all settings again (also token file, gh login, speed measure) with
 // the saved values as defaults, n stops. --ask always asks all, --yes starts with the saved settings and asks nothing.
 // On macOS the worker runs under `caffeinate -i`, so the computer does not sleep.
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -14,6 +16,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseOptions } from './worker.mjs';
+import { WORKER_PORT } from '../dashboard/features/test-workers/routes.mjs';
 import { normalizeOrigin } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -93,6 +96,49 @@ export function originOf(dir = path.resolve(HERE, '../..')) {
   return (r.status === 0 && normalizeOrigin(r.stdout.trim())) || '';
 }
 
+/** The Tailscale command: `tailscale` on the PATH, else the one inside the Mac app, else null. */
+export function tailscaleBin({ which = (c) => spawnSync('which', [c]).status === 0, exists = existsSync } = {}) {
+  if (which('tailscale')) return 'tailscale';
+  const app = '/Applications/Tailscale.app/Contents/MacOS/Tailscale';
+  return exists(app) ? app : null;
+}
+
+/** Gives the online peers of `tailscale status --json` output `j` as `{ name, ip }` (the first IPv4 address). */
+export function peersOf(j) {
+  return Object.values(j?.Peer || {})
+    .filter((p) => p && p.Online)
+    .map((p) => ({ name: String(p.DNSName || p.HostName || '').split('.')[0], ip: (p.TailscaleIPs || []).find((a) => /^\d+\.\d+\.\d+\.\d+$/.test(a)) }))
+    .filter((p) => p.ip);
+}
+
+/** Asks `GET <url>/worker/next` with no token. Gives the HTTP status, or null when nothing answers in `ms`. */
+export function probe(url, ms = 2000) {
+  return new Promise((resolve) => {
+    let req;
+    try {
+      req = http.get(`${url.replace(/\/+$/, '')}/worker/next`, { timeout: ms }, (res) => { res.resume(); resolve(res.statusCode); });
+    } catch { resolve(null); return; }
+    req.on('timeout', () => { req.destroy(); });
+    req.on('error', () => resolve(null));
+  });
+}
+
+/**
+ * Finds the dashboards on the Tailscale network: each online peer whose worker port answers 401 (the port asks for
+ * the token). Gives `[{ name, url }]`, empty when Tailscale is missing or no peer answers.
+ */
+export async function findDashboards({ bin = tailscaleBin(), port = WORKER_PORT, check = probe } = {}) {
+  if (!bin) return [];
+  const r = spawnSync(bin, ['status', '--json'], { encoding: 'utf8', timeout: 5000 });
+  let peers = [];
+  try { peers = r.status === 0 ? peersOf(JSON.parse(r.stdout)) : []; } catch { peers = []; }
+  const found = await Promise.all(peers.map(async (p) => {
+    const url = `http://${p.ip}:${port}`;
+    return (await check(url)) === 401 ? { name: p.name, url } : null;
+  }));
+  return found.filter(Boolean);
+}
+
 /**
  * Asks the settings with `ask(question)` (it gives the typed line, or null at the end of the input: that throws INPUT_ENDED). An empty answer keeps the default in [brackets]:
  * the saved value, else a built-in default (the repo default is `originRepo`, the origin of this checkout). Each
@@ -101,11 +147,11 @@ export function originOf(dir = path.resolve(HERE, '../..')) {
  * false; `all` true also asks the token file, the gh login and the speed measure. Gives the settings.
  */
 export async function askConfig(ask, saved = {}, {
-  all = false, hostName = os.hostname().split('.')[0], originRepo = '', tokenExists = (f) => existsSync(expandHome(f)), log = console.log,
+  all = false, hostName = os.hostname().split('.')[0], originRepo = '', dashboards = [], check = null, tokenExists = (f) => existsSync(expandHome(f)), log = console.log,
 } = {}) {
   /** Asks one question until `check(answer)` gives null. */
   const q = async (help, label, def, check = () => null) => {
-    log(`\n${help}`);
+    if (help) log(`\n${help}`);
     for (;;) {
       const line = await ask(def ? `${label} [${def}]: ` : `${label}: `);
       if (line === null) throw new Error(INPUT_ENDED);
@@ -116,8 +162,23 @@ export async function askConfig(ask, saved = {}, {
     }
   };
   const c = { ...saved };
-  c.url = await q('Where is the dashboard? Its Tailscale name (or 100.x address) and port 4897.',
-    'Dashboard URL', saved.url, (v) => (v ? urlError(v) : 'This one has no default. Type it, for example http://laptop:4897.'));
+  const found = dashboards.length
+    ? `Found: ${dashboards.map((d) => `${d.name} (${d.url})`).join(', ')}.`
+    : `No dashboard found on your Tailscale devices. On the dashboard computer, check that the dashboard runs and that ~/.claude/pipeline-dashboard/workers.json has "bind" (see docs/plans-dashboard.md "Test workers").`;
+  const urlDef = saved.url || dashboards[0]?.url;
+  for (;;) {
+    c.url = await q([
+      'Where is the dashboard? The dashboard computer (your laptop) gives test runs to this worker. The worker asks it',
+      `for work at this URL over Tailscale and sends the results back to it. Port ${WORKER_PORT} is its worker port.`,
+      found,
+    ].join('\n'), 'Dashboard URL', urlDef, (v) => (v ? urlError(v) : `Type it, for example http://laptop:${WORKER_PORT}.`));
+    if (!check) break;
+    const code = await check(c.url);
+    if (code === 401) { log('  OK: the dashboard answers.'); break; }
+    log(code === null ? `  Nothing answers at ${c.url}.` : `  ${c.url} answers ${code}, not as a dashboard worker port (401).`);
+    const keep = await q('', 'Use it anyway (y/n)', 'n', (v) => (yes(v) || no(v) ? null : 'Type y or n.'));
+    if (yes(keep)) break;
+  }
   const repos = await q('Which repos may this worker test? The HTTPS URL; several with a space between them.',
     'Repos', (saved.repos || []).join(' ') || originRepo, (v) => {
       const list = v.split(/[\s,]+/).filter(Boolean);
@@ -211,7 +272,9 @@ export async function main(argv) {
       }
       if (again) {
         if (!saved) console.log('First start of this test worker: 4 short questions. Enter keeps the value in [brackets].');
-        c = await askConfig(ask, saved || {}, { all, originRepo: originOf() });
+        console.log('Looking for the dashboard on your Tailscale devices...');
+        const dashboards = await findDashboards();
+        c = await askConfig(ask, saved || {}, { all, originRepo: originOf(), dashboards, check: probe });
         const err = checkConfig(c);
         if (err) { console.error(`start: ${err}`); return 2; }
         saveConfig(o.config, c);
