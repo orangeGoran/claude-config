@@ -373,3 +373,44 @@ test('dash launch: go requests at the same time, also from a second dashboard, a
     assert.deepEqual(argsOf(r.root).sort(), ['--to-pr one.md', '--to-pr three.md', '--to-pr two.md']);
   } finally { await stop(second); unregister(['go5']); setLoad(CALM); }
 });
+
+// POST /api/conductor/launch with a parent plan (dash launch --after)
+const launchAfter = async (project, slug, after) => {
+  const r = await fetch(`http://127.0.0.1:${port}/api/conductor/launch`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project, slug, after }) });
+  return { status: r.status, body: await r.json() };
+};
+
+test('dash launch --after: the watcher starts the plan stacked on the open parent PR, once the plan is on the parent branch', async () => {
+  const r = goRepo('ga1', 'ga1g', { child: goPlan(['D1 one']), waits: planText(['ga1 PR #1 merged']) });
+  // a launcher with the --stack-on option (stacked plans, child 1)
+  writeFileSync(path.join(r.root, '.claude', 'scripts', 'auto-pipeline.sh'), PIPE_SCRIPT.replace('esac', '  --stack-on=*) ;;\nesac'));
+  try {
+    await seen('ga1');
+    // the parent branch starts before the child plan is on main
+    git(r.root, 'push', '-q', 'origin', 'HEAD:refs/heads/auto/parent');
+    r.push('child', 'waits'); r.validate('child', 'waits');
+    for (const [after, status, error] of [['child', 400, 'bad after'], ['../x', 400, 'bad after']])
+      assert.deepEqual(await launchAfter('ga1', 'child', after), { status, body: { error } }, after);
+    assert.deepEqual(await launchAfter('ga1', 'waits', 'parent'), { status: 409, body: { error: 'a plan with Waits for lines takes no --after: the watcher starts it by its lines' } });
+    assert.equal(dashRun('launch', 'ga1', 'child', '--after').code, 2, 'a missing parent slug is a usage error');
+    assert.equal(existsSync(goDir('ga1')), false, 'no go record after the refusals');
+    assert.deepEqual(await launchAfter('ga1', 'child', 'parent'), { status: 200, body: { ok: true, queued: true, slug: 'child', decisions: ['D1 one'], after: 'parent' } });
+    assert.equal(JSON.parse(readFileSync(path.join(goDir('ga1'), 'child.json'), 'utf8')).after, 'parent');
+    const heldIs = (want) => settle(async () => (await goList('ga1g')).find((g) => g.slug === 'child')?.held === want, want);
+    // 1. no PR of auto/parent yet
+    await heldIs('waits for the PR of auto/parent');
+    // 2. the parent PR is open, but the parent branch does not have the plan file
+    setPrs('ga1', [prRow(400, 'OPEN', { headRefName: 'auto/parent' })]);
+    writeFileSync(path.join(ghData('ga1'), 'pr-400.json'), JSON.stringify({ merged_at: null, state: 'open', base: 'main', head: 'auto/parent', headRepo: 'example/ga1', baseRepo: 'example/ga1' }));
+    await heldIs('the plan is not on auto/parent: run dash merge-parent ga1 parent');
+    assert.deepEqual(argsOf(r.root), [], 'no start while the plan is not on the parent branch');
+    // 3. main is merged into the parent branch: the plan starts stacked
+    git(r.root, 'push', '-q', 'origin', 'main:refs/heads/auto/parent');
+    assert.deepEqual(await settle(() => argsOf(r.root).length && argsOf(r.root), 'the stacked launch'), ['--to-pr --stack-on=auto/parent child.md']);
+    const ev = await settle(async () => { const e = ofType(await events('ga1'), 'auto-launch'); return e.length && e; }, 'the auto-launch event');
+    assert.deepEqual(ev.map((e) => [e.slug, e.by, e.stackedOn, e.branch]), [['child', 'conductor', 400, 'auto/parent']]);
+    await ticks(2);
+    await quiet();
+    assert.deepEqual(argsOf(r.root), ['--to-pr --stack-on=auto/parent child.md'], 'started once');
+  } finally { unregister(['ga1']); }
+});

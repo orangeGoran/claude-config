@@ -464,7 +464,7 @@ const conductorAsk = (b) => {
 
 /** Gives the folder of the go records of the project `proj` (D3). */
 const goDir = (proj) => path.join(proj.stateDir, 'conductor-go');
-/** Gives the go records of `proj`: slug → `{ at, blob, decisions }`. A bad file is skipped; no folder gives {}. */
+/** Gives the go records of `proj`: slug → `{ at, blob, decisions, push, after }`. A bad file is skipped; no folder gives {}. */
 const loadGo = (proj) => {
   const out = {};
   let names = [];
@@ -598,7 +598,7 @@ const sprintPaused = (group, text) => {
  * decisions, held }`. `held` is null when the plan starts at the next check, else why it does not.
  */
 const goList = async (proj) => {
-  const recs = loadGo(proj), launched = loadWatch(proj).launched || {}, meta = loadMeta(proj), out = [];
+  const w = loadWatch(proj), recs = loadGo(proj), launched = w.launched || {}, stackWaits = w.stackWaits || {}, meta = loadMeta(proj), out = [];
   for (const [slug, r] of Object.entries(recs)) {
     const file = path.join(proj.plansDir, slug + '.md');
     if (launched[slug] || !existsSync(file)) continue;
@@ -615,8 +615,11 @@ const goList = async (proj) => {
       : parseWaitsFor(text) ? 'has Waits for lines'
         : ownerQuestions(text).length ? 'has questions for the owner'
         : poQuestions(text).length ? 'waits for the PO'
-          : sprintHold(proj.group, text, proj.name) || sprints.mergeWait(proj.name, slug) || (await goContentHold(proj, file, r, { cached: true }));
-    out.push({ project: proj.name, slug, at: r.at || null, decisions: Array.isArray(r.decisions) ? r.decisions.map(String) : [], held });
+          : sprintHold(proj.group, text, proj.name) || sprints.mergeWait(proj.name, slug) || (await goContentHold(proj, file, r, { cached: true }))
+            // a plan of dash launch --after: why the watcher does not start it on its parent yet (watch.json stackWaits)
+            || (typeof stackWaits[slug] === 'string' ? stackWaits[slug] : null);
+    out.push({ project: proj.name, slug, at: r.at || null, decisions: Array.isArray(r.decisions) ? r.decisions.map(String) : [], held,
+      ...(typeof r.after === 'string' ? { after: r.after } : {}) });
   }
   return out;
 };
@@ -641,7 +644,8 @@ const pushPlan = async (proj, slug) => {
 
 /**
  * Writes a go record for the plan `b.slug` of the project `b.project` (POST /api/conductor/launch, D1–D5): the
- * watcher starts the plan at its next check, with all its guards. Refuses with the 400/404/409 answers of D2; a parent
+ * watcher starts the plan at its next check, with all its guards. With `b.after` (a parent plan slug), the record
+ * keeps it, and the watcher starts the plan on the parent's open PR branch or after the parent PR merges (goAfterCheck()). Refuses with the 400/404/409 answers of D2; a parent
  * plan (hasMasterMarker()) is always refused first with `409 a parent plan is never launched: launch its child plans` (#75).
  * A plan with `Waits for:` lines is accepted only when the watcher saw the same lines met (watch.json `met` and `waits`):
  * it gets the watcher's sprint rules (paused sprint, Sprint and Base lines), is pushed when origin does not have it, and
@@ -660,11 +664,15 @@ const conductorLaunch = async (b) => {
   let text;
   try { text = readFileSync(file, 'utf8'); } catch { return no(404, 'plan not found'); }
   if (hasMasterMarker(text)) return no(409, 'a parent plan is never launched: launch its child plans');
+  // --after <parent-slug>: the watcher starts the plan on the parent's open PR branch (auto/<parent-slug>), or after its merge
+  const after = b.after == null || b.after === '' ? null : String(b.after);
+  if (after != null && (!safeName(after) || after === slug || after.includes('..'))) return no(400, 'bad after');
   // a plan with Waits for lines is accepted only when the watcher saw the same lines met: the watcher then starts it
   // by those lines, with no go record (#313)
   const conds = parseWaitsFor(text), w = loadWatch(proj);
   const metNow = !!conds && !!w.met?.[slug] && Array.isArray(w.waits?.[slug]) && sameConditions(w.waits[slug], conds)
     && w.waits[slug].every((x) => x && x.met === true);
+  if (conds && after) return no(409, 'a plan with Waits for lines takes no --after: the watcher starts it by its lines');
   if (conds && !metNow) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
   if (ownerQuestions(text).length) return no(409, 'the plan has questions for the owner');
   // a plan with questions for the PO waits for their answers (plan 4c-2 D6)
@@ -712,8 +720,8 @@ const conductorLaunch = async (b) => {
   // the go files that the watcher will ignore: their plan started or is gone
   for (const s of Object.keys(loadGo(proj)))
     if (s !== slug && (launched[s] || !existsSync(path.join(proj.plansDir, s + '.md')))) dropGo(proj, s);
-  saveGo(proj, slug, { at: new Date().toISOString(), blob: local, decisions, ...(waitsPush ? { push: true } : {}) });
-  return { code: 200, body: { ok: true, queued: true, slug, decisions,
+  saveGo(proj, slug, { at: new Date().toISOString(), blob: local, decisions, ...(waitsPush ? { push: true } : {}), ...(after ? { after } : {}) });
+  return { code: 200, body: { ok: true, queued: true, slug, decisions, ...(after ? { after } : {}),
     ...(waitsPush ? { waitsForPush: true, why: pushWhy || 'origin/' + base + ' does not have the local plan' } : {}) } };
 };
 

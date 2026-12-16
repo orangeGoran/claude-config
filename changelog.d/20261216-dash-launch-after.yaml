@@ -1,0 +1,21 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  The conductor can launch a plan that must run after another plan at once:
+  `dash launch <project> <slug> --after <parent-slug>`. The watcher starts the
+  plan on the parent's open PR branch (`auto/<parent-slug>`) when the parent's
+  run ended, or as usual after the parent PR merged. Until then the go list
+  says why the plan waits. The conductor needs no hand launch and no extra
+  permission.
+internal: |
+  The go record keeps `after`. The new `features/watcher/go-after.mjs` reads
+  the parent PR again from GitHub, checks the run, the launcher's
+  `--stack-on` and the plan blob on `origin/auto/<parent-slug>`, and gives a
+  stacked start, a plain start or a wait reason (watch.json `stackWaits`,
+  shown in the go list). `launchPipeline()` takes `stackOn` and passes
+  `--stack-on=<branch>` in its own launcher call. The `auto-launch` event of
+  a stacked start has `stackedOn` and `branch`, and its conductor line says
+  which PR to merge first. The conductor intro names the option.
+customer:
+  en: A plan that must run after another plan now starts on that plan's open PR by itself.

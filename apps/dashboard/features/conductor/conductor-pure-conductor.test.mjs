@@ -71,6 +71,7 @@ test('eventLine: one line per event type', () => {
     [{ type: 'wait-error', slug: 'a-b', reason: 'unknown plan' }, '14:00 acme-api plan a-b: Waits for error: unknown plan'],
     [{ type: 'auto-launch', slug: 'a-b', mode: 'pr' }, '14:00 acme-api plan a-b started by itself (pr)'],
     [{ type: 'auto-launch', slug: 'a-b', mode: 'pr', by: 'conductor' }, '14:00 acme-api plan a-b started for the conductor (pr)'],
+    [{ type: 'auto-launch', slug: 'a-b', mode: 'pr', by: 'conductor', stackedOn: 400, branch: 'auto/a-a' }, '14:00 acme-api plan a-b started for the conductor (pr) stacked on PR #400 (auto/a-a): merge #400 first'],
     [{ type: 'lead-reply', ok: true, subtype: 'success', text: 'Plan saved\nREADY' }, '14:00 acme-api lead chat done: Plan saved READY'],
     [{ type: 'lead-reply', ok: false, subtype: 'error_max_turns', text: 'stopped' }, '14:00 acme-api lead chat failed (error_max_turns): stopped'],
     [{ type: 'lead-asks', tool: 'Write' }, '14:00 acme-api lead chat asks you: Write'],
@@ -192,8 +193,8 @@ test('introText: names the group, the projects and the commands', () => {
   // the follow-up rule and the in-between lead reply line add at most 550 (.plans/20261214-010017-conductor-quiet-events-and-follow-ups.md);
   // the merge-order command adds at most 300; the sprint after each named ticket adds at most 300;
   // the sprint suite rule adds at most 200 (.plans/20261213-224917-merge-back-suite-hold.md);
-  // the notify command and the Telegram rule add at most 400 (features/telegram/)
-  assert.ok(big.length < 17500, String(big.length));
+  // the notify command and the Telegram rule add at most 400 (features/telegram/); launch --after adds at most 350
+  assert.ok(big.length < 17850, String(big.length));
 });
 
 test('introText: the run question and resume rule (plan 4c-3 D10)', () => {

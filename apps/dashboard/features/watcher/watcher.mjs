@@ -1,7 +1,8 @@
 import { runningCount } from '../../core/watch.mjs';
 import { limitStopKey, limitResumeDue, LIMIT_RESUME_TRIES } from './limit-resume.mjs';
+import { goAfterCheck } from './go-after.mjs';
 
-export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow'];
+export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow', 'gh'];
 
 export function watcherRoutes(ctx) {
 const QUESTION_TTL = 5 * ctx.WATCH_MS;                     // a ticket's comments are read again after 5 watcher ticks
@@ -233,6 +234,9 @@ const watchProject = async (proj, projects, cache) => {
   // 5. waits; a plan of a dash launch (a go record, plan 3b D4) has the one met condition GO_CONDITION, in memory only
   const go = proj.group ? conductor.loadGo(proj) : {};
   const waitsOf = new Map(), errorsNow = new Set(), newErrors = [];
+  // a go plan with a parent (dash launch --after): the stacked base of its start, or why it waits (watch.json stackWaits)
+  const stackOf = new Map();
+  next.stackWaits = {};
   for (const p of plans) {
     const key = proj.name + '/' + p.slug;
     let text = '';
@@ -246,6 +250,13 @@ const watchProject = async (proj, projects, cache) => {
         const base = pipelineBase(proj);
         if (go[p.slug].push && (await conductor.goBlob(proj, path.relative(proj.root, path.join(proj.plansDir, p.file)))) !== go[p.slug].blob)
           await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]));
+        const after = go[p.slug].after;
+        if (typeof after === 'string' && after) {
+          const v = await goAfterCheck({ gh: ctx.gh, gitRaw, once, pipelineLive, rel: (f) => path.relative(proj.root, path.join(proj.plansDir, f)) },
+            proj, after, p.file, planBase(text) || pipelineBase(proj), ctx.prLists[proj.root], cache);
+          if (v.wait) { next.stackWaits[p.slug] = v.wait; continue; }
+          if (v.start === 'stack') stackOf.set(p.slug, { branch: v.branch, number: v.number });
+        }
         waitsOf.set(p.slug, [{ text: GO_CONDITION, met: true, error: null }]);
       }
       // a go plan that started (by the watcher or by hand) is done with its go: a later Discard must not start it again
@@ -496,9 +507,11 @@ const watchProject = async (proj, projects, cache) => {
         next.launched[p.slug] = { at: new Date().toISOString(), mode, state: 'pending' };
         saveWatch(proj, next);   // saved before the launch: a crash never starts a plan twice
         launch.noteStart();
-        launch.launchPipeline(proj, [{ slug: p.slug, mode }]);
+        const stack = stackOf.get(p.slug);
+        launch.launchPipeline(proj, [{ slug: p.slug, mode, ...(stack ? { stackOn: stack.branch } : {}) }]);
         ctx.startReady.delete(proj.name + '/' + p.slug);
-        events.push({ type: 'auto-launch', slug: p.slug, mode, ...(isGo(p.slug) ? { by: 'conductor' } : {}) });
+        events.push({ type: 'auto-launch', slug: p.slug, mode, ...(isGo(p.slug) ? { by: 'conductor' } : {}),
+          ...(stack ? { stackedOn: stack.number, branch: stack.branch } : {}) });
         startedNow.add(p.slug);
         return 'started';
       });

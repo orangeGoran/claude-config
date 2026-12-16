@@ -26,7 +26,7 @@ export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loa
  * Gives an object with these keys:
  * - `routes`: the twelve rows of the launch line, the run actions, the lanes, the run log and the run report for `ROUTES`.
  * - `launches`: the Map `<project>/<slug>` -> `{ state, at, output }` of the launches that start or failed.
- * - `launchPipeline(proj, items)`: starts the pipeline runs of `items` (`[{ slug, mode }]`).
+ * - `launchPipeline(proj, items)`: starts the pipeline runs of `items` (`[{ slug, mode, stackOn }]`).
  * - `noteStart()`: writes "now" as the last start; `loadLast()`: reads the time of the last start.
  * - `gateNow(projects)`: checks the gate now; `lastGate()`: the result of the last gate check, or null.
  * - `withStartLock(fn)`: runs `fn` after every earlier start check ended.
@@ -97,7 +97,8 @@ export function launchRoutes(ctx) {
     return (modes.find((m) => m.id === id) || modes.find((m) => m.default) || modes[0]).flag;
   };
   /**
-   * Starts the pipeline runs of `items` (`[{ slug, mode }]`). A fast plan (lane line `fast`, no `lane: "full"` pick in
+   * Starts the pipeline runs of `items` (`[{ slug, mode, stackOn }]`). An item with `stackOn` (`auto/<parent-slug>`, the
+   * watcher's stacked start of a go plan with a parent) gets `--stack-on=<stackOn>` and its own launcher call. A fast plan (lane line `fast`, no `lane: "full"` pick in
    * plan-meta.json, a launcher with `--fast`) gets `--fast` after the mode flag. Each plan gets the engine env of its
    * sprint (ctx.enginesEnv(proj, planText)); one launcher call per mode, lane and engine env, so plans of different
    * sprints never share an env. The pick and the sprint file are read now, so a plan in the launch line uses them as
@@ -107,7 +108,7 @@ export function launchRoutes(ctx) {
   const launchPipeline = (proj, items) => {
     const supports = fastLaunchOf(proj.launcherScript);
     const meta = supports ? ctx.loadMeta(proj) : {};
-    const groups = new Map(); // "<flag>|<fast or ''>|<env JSON>" -> { flag, fast, env, slugs }
+    const groups = new Map(); // "<flag>|<fast or ''>|<env JSON>|<stack>" -> { flag, fast, env, stack, slugs }
     for (const it of items) {
       const flag = modeFlag(proj, it.mode);
       let planText = '';
@@ -115,11 +116,13 @@ export function launchRoutes(ctx) {
       const fast = fastLaunchArg({ supports, planText, pick: meta[it.slug]?.lane });
       const env = ctx.enginesEnv(proj, planText);
       // engineEnv() writes its keys always in the same order, so the same env gives the same key
-      const k = flag + '|' + (fast || '') + '|' + JSON.stringify(env);
-      (groups.get(k) || groups.set(k, { flag, fast, env, slugs: [] }).get(k)).slugs.push(it.slug);
+      // the launcher takes one plan per --stack-on: a stacked item never shares its call
+      const stack = typeof it.stackOn === 'string' && it.stackOn ? '--stack-on=' + it.stackOn : '';
+      const k = flag + '|' + (fast || '') + '|' + JSON.stringify(env) + '|' + (stack ? stack + '|' + it.slug : '');
+      (groups.get(k) || groups.set(k, { flag, fast, env, stack, slugs: [] }).get(k)).slugs.push(it.slug);
     }
     for (const g of groups.values())
-      runLauncher(proj, [g.flag, ...(g.fast ? [g.fast] : []), ...g.slugs.map((s) => s + '.md')], g.slugs, g.env);
+      runLauncher(proj, [g.flag, ...(g.fast ? [g.fast] : []), ...(g.stack ? [g.stack] : []), ...g.slugs.map((s) => s + '.md')], g.slugs, g.env);
   };
   // The plan text of a resumed run: the worktree copy first (the resume continues that worktree, so its plan names the
   // run's sprint; the run moves its plan to done/ before the commit), then the main copy (a merged plan whose worktree

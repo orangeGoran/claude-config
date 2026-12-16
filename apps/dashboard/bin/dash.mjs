@@ -13,7 +13,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] note <group> <text…>
 //   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] [--lead <1-3>] <text…>
 //   node apps/dashboard/dash.mjs [--port <n>] lead <project> [1|2|3]
-//   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
+//   node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug> [--after <parent-slug>]
 //   node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>…
 //   node apps/dashboard/dash.mjs [--port <n>] upgrade <project>
 //   node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]… [--sprint <name>]
@@ -49,7 +49,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] note <group> <text…>
   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] [--lead <1-3>] <text…>
   node apps/dashboard/dash.mjs [--port <n>] lead <project> [1|2|3]
-  node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug>
+  node apps/dashboard/dash.mjs [--port <n>] launch <project> <slug> [--after <parent-slug>]
   node apps/dashboard/dash.mjs [--port <n>] push <project> <slug>…
   node apps/dashboard/dash.mjs [--port <n>] upgrade <project>
   node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]… [--sprint <name>]
@@ -226,12 +226,13 @@ const lead = async (rest) => {
 };
 
 const launch = async (rest) => {
-  const [project, slug] = rest;
-  if (!project || !slug || rest.length > 2) bad();
-  const d = await call('/api/conductor/launch', { method: 'POST', body: { project, slug } });
+  const [project, slug, flag, after] = rest;
+  if (!project || !slug || slug.startsWith('--') || !(rest.length === 2 || (rest.length === 4 && flag === '--after' && after && !after.startsWith('--')))) bad();
+  const d = await call('/api/conductor/launch', { method: 'POST', body: { project, slug, ...(after ? { after } : {}) } });
   const ds = d.decisions || [];
   console.log([d.waitsForPush
     ? 'queued: ' + d.slug + ' waits for the push (' + d.why + '): for a refusal that says try again, run push again; else ask the owner to push it. The watcher starts it at the next check after the push, and you get its auto-launch event; the owner does not need to reply'
+    : d.after ? 'queued: ' + d.slug + ' starts on the PR branch auto/' + d.after + ' when that PR is open and its run ended, or after that PR merges; you get its auto-launch event'
     : 'queued: ' + d.slug + ' starts at the next watcher check',
     ds.length ? 'Decisions taken for the owner:' : 'Decisions taken for the owner: none', ...ds.map((x) => '- ' + x)].join('\n'));
 };

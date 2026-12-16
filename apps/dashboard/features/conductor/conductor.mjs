@@ -162,7 +162,9 @@ export function eventLine(e) {
     case 'wait-error': t = p + ' plan ' + val(x.slug) + ': Waits for error: ' + val(x.reason); break;
     case 'wait-reset': t = p + ' plan ' + val(x.slug) + ': Waits for changed, checked again'; break;
     case 'auto-launch':
-      t = p + ' plan ' + val(x.slug) + (x.by === 'conductor' ? ' started for the conductor (' : ' started by itself (') + val(x.mode) + ')';
+      t = p + ' plan ' + val(x.slug) + (x.by === 'conductor' ? ' started for the conductor (' : ' started by itself (') + val(x.mode) + ')'
+        // a stacked start (dash launch --after): its PR goes to the parent's branch, so the owner merges the parent first
+        + (Number.isInteger(x.stackedOn) ? ' stacked on PR #' + x.stackedOn + ' (' + val(x.branch) + '): merge #' + x.stackedOn + ' first' : '');
       break;
     case 'lead-reply': {
       // the tickets that the lead created and the parent plans it changed come before the reply text,
@@ -444,6 +446,7 @@ export function introText({ group, projects, dashCmd }) {
     'A lead-reply event comes at the end of a lead\'s work. A reply that the lead writes while its background agents run stays in dash events and does not reach you; a late lead-reply is such a reply after the background work ended with no final reply.',
     '- push <project> <slug>… — commits the plan files and their validation logs in the main checkout, one commit with only files below .plans/, and pushes it to the base branch. Run it after each lead report of a READY plan with no questions, and after the lead changes a pushed plan; never ask the owner to push. A parent plan (header line > **Master plan.**) needs no validation log: push it when a lead report has the line ' + PARENT_LINE + ' .plans/<file>.md; never launch it.',
     '- launch <project> <slug> — the watcher starts a validated plan at its next check, pushed first. Put the decisions that it prints into your next owner message.',
+    '- launch <project> <slug> --after <parent-slug> — a plan that runs after another plan of its repo: launch it now; the watcher starts it on the open parent PR, or after its merge. Never run auto-pipeline.sh. Go list says not on auto/<parent-slug> → merge-parent <project> <parent-slug>. Owner message: parent PR first.',
     '- upgrade <project> — starts the bootstrap upgrade run of a project whose ledger line says upgrade outdated. The run opens a draft PR.',
     '- jump <project> <path> [--pr n]… [--sprint <name>] — writes the Contracts jump plan of a contracts line of the ledger, as Confirm in the checklist does; a line with (sprint <name>) needs --sprint <name>.',
     '- merge-parent <project> <slug> — sends /merge-parent <base> to the chat of a plan with an open PR.',
