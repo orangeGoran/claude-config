@@ -323,9 +323,14 @@ function chatState(c, st) {
   c.st = st;
   const short = (id) => String(id || '').slice(0, 8);
   // the first 8 characters of the session id tell the chats apart; the full id is in the tooltip
-  c.$('cwho').innerHTML = (st.live ? icon('dot') : '') + esc((st.session ? short(st.session) : '') +
-    (st.startedAt ? ' · started ' + chatTime(st.startedAt) : '') +
+  // a click on the short id copies the full id (copy.js, data-copy-tip). The row is painted only when it changes,
+  // so a state event does not drop the "Copied!" tooltip.
+  const whoHtml = (st.live ? icon('dot') : '') +
+    (st.session ? '<span class="copytip" role="button" tabindex="0" data-copy-tip="' + escA(st.session) + '" title="Click to copy the session id ' + escA(st.session) + '">' + esc(short(st.session)) + '</span>' : '') +
+    esc((st.startedAt ? ' · started ' + chatTime(st.startedAt) : '') +
     (st.fork ? ' · next message: a copy' : st.current && st.current.copy ? ' · copy of ' + short(st.current.base) : ''));
+  const W = c.$('cwho');
+  if (W.dataset.html !== whoHtml) { W.innerHTML = whoHtml; W.dataset.html = whoHtml; }
   c.$('cwho').title = 'Session ' + (st.session || 'not started yet') + '. ' +
     (st.startedAt ? 'Started ' + new Date(st.startedAt).toLocaleString() + '. ' : '') +
     (st.live ? 'The session is open. It closes after 15 minutes without a message.' : 'The next message opens the session.');

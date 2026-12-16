@@ -128,7 +128,9 @@
   .crumb .tkt[data-tkt] { cursor:pointer; }
   h2.fname { margin:0; font:600 calc(17px * var(--fs))/1.4 ui-monospace,monospace; word-break:break-all; }
   :is(#detail, .pdetail) h2.fname { cursor:pointer; position:relative; } :is(#detail, .pdetail) h2.fname:hover { text-decoration:underline dotted; }
-  :is(#detail, .pdetail) h2.fname[data-tip]::after { content:attr(data-tip); position:absolute; left:0; bottom:100%; margin-bottom:2px; padding:2px 7px; border-radius:5px; background:var(--fg, #222); color:var(--bg, #fff); font:500 11px/1.4 system-ui,sans-serif; white-space:nowrap; pointer-events:none; }
+  /* a click on a .copytip element (data-copy-tip) copies its text; copyTip() shows the tooltip above */
+  .copytip { cursor:copy; position:relative; border-radius:3px; } .copytip:hover { text-decoration:underline dotted; } .copytip:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  :is(#detail, .pdetail) h2.fname[data-tip]::after, .ck-sp-name[data-sprint-name][data-tip]::after, .copytip[data-tip]::after { content:attr(data-tip); position:absolute; left:0; bottom:100%; margin-bottom:2px; padding:2px 7px; border-radius:5px; background:var(--fg, #222); color:var(--bg, #fff); font:500 11px/1.4 system-ui,sans-serif; white-space:nowrap; pointer-events:none; }
   .srOnly { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
   .subtitle { color:var(--dim); margin:4px 0 0; }
   .badges { display:flex; gap:6px; margin:12px 0; flex-wrap:wrap; }

@@ -231,6 +231,18 @@ test('a mode that one chat reports does not change the mode that another chat se
   assert.equal(posts.find((x) => x.url === '/api/chat/send').b.mode, 'default');
 });
 
+test('the short session id copies the full id, and a state event with no change keeps the row', () => {
+  const { c1 } = bindTwo();
+  const sid = '9051be4c-0000-4000-8000-000000000001';
+  stream.chatState(c1, { session: sid, mode: 'default', model: 'default' });
+  const W = c1.$('cwho');
+  assert.ok(W.innerHTML.includes('<span class="copytip" role="button" tabindex="0" data-copy-tip="' + sid + '"'), W.innerHTML);
+  assert.ok(W.innerHTML.includes('>9051be4c</span>'), 'the row shows the first 8 characters');
+  W.innerHTML += '<i>tip</i>';
+  stream.chatState(c1, { session: sid, mode: 'default', model: 'default' });
+  assert.ok(W.innerHTML.endsWith('<i>tip</i>'), 'the same state does not paint the row again, so the Copied! tooltip stays');
+});
+
 test('Shift+Tab steps from the mode of its own chat', () => {
   const { c1, c2 } = bindTwo();
   ctx.chatMode = 'acceptEdits';
