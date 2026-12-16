@@ -18,7 +18,18 @@
   /* the tip and the time ago stay on one line; the table scrolls inside .tl-suite on a narrow pane */
   .tl-table td.tl-nowrap { white-space:nowrap; overflow-wrap:normal; }
   .tl-red { box-shadow:0 0 0 2px var(--bad); }
-  @media (pointer: coarse) { .tl-runnow { min-height:44px; } }
+  /* Test workers: one row per worker below the line, the same look as Branch suites; an off worker is dim */
+  .tl-workers { padding:10px 0 4px; border-top:1px solid var(--line); margin-top:8px; overflow-x:auto; }
+  .tl-workers > div { padding:0 12px 6px; overflow-wrap:anywhere; }
+  .tl-table tr.tl-off td { color:var(--dim); }
+  /* the Settings card "Test workers": the boxes wrap as a list in the second column, each worker stays on one line */
+  .pcard .tw-list { display:flex; flex-wrap:wrap; gap:4px 16px; min-width:0; }
+  .pcard .tw-list label { white-space:nowrap; }
+  @media (pointer: coarse) {
+    .tl-runnow { min-height:44px; }
+    /* a flex label drops the spaces between its parts: the gap puts them back */
+    .pcard label:has([data-worker]), .pcard label:has([data-tw]) { display:inline-flex; align-items:center; gap:0.3em; min-height:44px; }
+  }
   /* the settings card "Test cores": on a narrow screen the row wraps; the field and the default button keep their size */
   .pcard .plook:has(#testBudget) { flex-wrap:wrap; }
   .pcard #testBudget { flex-shrink:0; }

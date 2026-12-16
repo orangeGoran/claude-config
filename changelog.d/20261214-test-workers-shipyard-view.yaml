@@ -1,0 +1,18 @@
+kind: added
+audience: both
+scope: test-workers
+summary: |
+  The dashboard now shows the test workers. The Test line drawer has a "Test workers" section,
+  and its run rows show the parts that run on a worker. The header pill adds the worker cores,
+  for example "8/10 · workers 6/6". In Settings, the owner can turn each worker off and choose
+  per project if waiting test runs go to the workers. An off worker gets no new part, but its
+  running part ends normally.
+internal: |
+  `GET /api/workers` now gives `{ port, workers: [{ name, os, budget, held, polling, seenAt, off, jobs }], jobs: [{ id, pid, worker, project, suite, part, parts, state, since }] }`.
+  New `POST /api/workers/switch` `{ name, on }`: 200 `{ ok, off }`, 400 `bad switch` (bad body or over 64 off names),
+  500 `test workers error` on a write error. The off list is in `~/.claude/pipeline-dashboard/test-workers-off.json`.
+  The book gets `setOff()` and `liveJobs()`; a worker stays in the list 10 min after its last poll, or while it is off or holds a job.
+  New page modules `features/test-line/workers-view.js` and `page/js/workers-card.js`. The Settings project card sets the registry key `testWorkers`.
+  Run `npm run restart` after the merge.
+customer:
+  en: You can now see your test worker computers in the Test line drawer and in the header pill, turn a worker off in Settings, and choose for each project if its waiting test runs go to the workers.

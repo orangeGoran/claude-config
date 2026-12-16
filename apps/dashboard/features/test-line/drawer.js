@@ -1,5 +1,6 @@
 import { scopeMuted } from '../../page/js/shell/scope.js';
 import { icon, setIconText } from '../../page/js/icons.js';
+import { remoteText, withRemote, workerPill, workersHtml } from './workers-view.js';
 let ctx;
 let byId, closeLog, setBack, esc, scopeHas;
 /** Sets the page operations, binds the Test line drawer button and starts the read of the branch suites (the red mark). */
@@ -159,8 +160,18 @@ function whoText(r) {
   }
   return h;
 }
-/** Gives the state text of a run: the running parts and their cores, or what a waiting run needs. */
+/**
+ * Gives the state text of a run: the running parts and their cores, or what a waiting run needs, plus the parts on test
+ * workers (`r.remote`, withRemote()). A run with only remote parts shows only those. Example: "runs 1 of 2 parts (2 cores),
+ * 1 of 2 parts on mini".
+ */
 function stateText(r) {
+  if (r.remoteOnly) return remoteText(r.remote);
+  const remote = remoteText(r.remote);
+  return localState(r) + (remote ? ', ' + remote : '');
+}
+/** Gives the state text of the local parts of a run. */
+function localState(r) {
   if (r.running) return 'runs ' + r.running + ' of ' + plural(r.parts, 'part', 'parts') + ' (' + plural(r.cores, 'core', 'cores') + ')' +
     (r.waiting ? ', ' + r.waiting + ' wait' : '');
   return 'waits, needs ' + plural(r.need ?? 1, 'core', 'cores');
@@ -168,20 +179,22 @@ function stateText(r) {
 /**
  * Draws the Test line drawer from GET /api/test-line: the head line (cores in use, budget, old slot files), one row per
  * run of the projects that the picker holds (a run with no project always shows), and one line for the hidden runs.
- * Every answer ends with the Branch suites section of GET /api/suite (suiteHtml), which also paints the red mark.
+ * The parts that run on a test worker (GET /api/workers) join their run, and the Test workers section (workersHtml) comes
+ * after the line; a failed workers read stops neither part. Every answer ends with the Branch suites section of GET
+ * /api/suite (suiteHtml), which also paints the red mark.
  * While the drawer is open, it draws again every 5 s with one timer (lineTimer).
  */
 async function renderTestLine() {
   clearTimeout(lineTimer); lineTimer = null;
   if (!lineShowing()) return;
-  const [l, s] = await Promise.all([getJson('/api/test-line'), getJson('/api/suite')]);
+  const [l, s, w] = await Promise.all([getJson('/api/test-line'), getJson('/api/suite'), getJson('/api/workers')]);
   if (!lineShowing()) return;
   clearTimeout(lineTimer);
   lineTimer = setTimeout(renderTestLine, 5000);
   if (s && Array.isArray(s.branches)) paintSuiteMark(s.branches);
-  paintPill(l);
+  paintPill(l, w);
   const body = byId('logbody');
-  body.innerHTML = lineHtml(l) + suiteHtml(s);
+  body.innerHTML = lineHtml(l, w) + workersHtml(w, esc, Date.now(), (p) => scopeHas(ctx.projScope, p, ctx.state)) + suiteHtml(s);
   bindSuite(body);
   bindOpen(body);
 }
@@ -204,55 +217,69 @@ let pillTimer = null;   // the one timer of the header pill read
 /**
  * Paints the 🧪 pill of the header (#hdtestline) from the GET /api/test-line answer `l`: the cores in use and the
  * budget, for example "8/10", plus "· 2 wait" while runs wait (then the pill has the class `warn`). The title names
- * the budget and each run of the machine. An answer with no run list keeps the pill as it is.
+ * the budget and each run of the machine. An answer with no run list keeps the pill as it is. While a test worker of
+ * the GET /api/workers answer `w` is live (workerPill), the pill adds " · workers 6/6" (and " (1 off)") and the title
+ * one line per live worker; with no live worker or a failed read, the pill shows the line part only.
  */
-function paintPill(l) {
+function paintPill(l, w) {
   const el = byId('hdtestline');
   if (!el || !l || !Array.isArray(l.runs)) return;
   const wait = l.waitingRuns || 0;
-  el.innerHTML = icon('test') + esc(String(l.used)) + '/' + esc(String(l.budget)) + (wait ? ' · ' + esc(String(wait)) + ' wait' : '');
+  const wp = workerPill(w, Date.now());
+  el.innerHTML = icon('test') + esc(String(l.used)) + '/' + esc(String(l.budget)) + (wait ? ' · ' + esc(String(wait)) + ' wait' : '') +
+    (wp ? ' · ' + esc(wp.text) + (wp.off ? ' (' + wp.off + ' off)' : '') : '');
   el.classList.toggle('warn', wait > 0);
   const who = (r) => r.project ? r.project + (r.slug ? ' ' + r.slug : '') : r.folder || 'pid ' + r.pid;
+  // the parts on test workers join their run, as in the drawer: a part on a worker is no empty line
+  const runs = withRemote(l.runs, w && Array.isArray(w.workers) ? w.jobs : null);
   const tip = 'Test line: ' + l.used + '/' + l.budget + ' cores in use · budget ' + l.budget + ' of ' + l.cores + ' cores' +
-    (l.runs.length ? '\n' + l.runs.map((r) => r.place + '. ' + who(r) + (r.suite ? ' · ' + r.suite : '') + ' · ' + stateText(r)).join('\n')
-      : '\nThe line is empty.') + '\nClick: open the test line';
+    (runs.length ? '\n' + runs.map((r) => (r.remoteOnly ? 'remote' : r.place + '.') + ' ' + who(r) + (r.suite ? ' · ' + r.suite : '') + ' · ' + stateText(r)).join('\n')
+      : '\nThe line is empty.') + (wp ? '\nTest workers:\n' + wp.lines.join('\n') : '') + '\nClick: open the test line';
   el.title = tip;
   el.setAttribute('aria-label', tip);
   el.hidden = false;
 }
-/** Reads GET /api/test-line, paints the header pill, and reads again in 10 s with one timer (pillTimer). */
+/** Reads GET /api/test-line and GET /api/workers, paints the header pill, and reads again in 10 s with one timer (pillTimer). */
 async function pollPill() {
   clearTimeout(pillTimer); pillTimer = null;
-  paintPill(await getJson('/api/test-line'));
+  const [l, w] = await Promise.all([getJson('/api/test-line'), getJson('/api/workers')]);
+  paintPill(l, w);
   clearTimeout(pillTimer);
   pillTimer = setTimeout(pollPill, 10000);
 }
-/** Gives the HTML of the line part of the drawer from the GET /api/test-line answer `l`. */
-function lineHtml(l) {
+/**
+ * Gives the HTML of the line part of the drawer from the GET /api/test-line answer `l` and the GET /api/workers answer `w`:
+ * the parts on test workers join their run (withRemote), and a run whose parts all run on workers gets its own row.
+ */
+function lineHtml(l, w) {
   // an error answer (for example HTTP 500 with { error }) has no run list: the same message as no answer
   if (!l || !Array.isArray(l.runs)) return '<div class="setup">The dashboard did not answer. It tries again in 5 s.</div>';
   let h = '<div class="tl-head"><div><b>' + esc(String(l.used)) + '/' + esc(String(l.budget)) + '</b> cores in use · budget ' +
     esc(String(l.budget)) + ' of ' + esc(String(l.cores)) + ' cores' +
     (l.oldSlots ? ' · ' + plural(l.oldSlots, 'old slot file', 'old slot files') + ' (projects not upgraded)' : '') + '</div></div>';
-  if (!l.tickets?.length && !l.runs.length) {
+  // a GET /api/workers answer without a worker list counts as no answer: no remote part
+  const runs = withRemote(l.runs, w && Array.isArray(w.workers) ? w.jobs : null);
+  if (!l.tickets?.length && !runs.length) {
     // old slot files hold cores with no ticket: the head line counts them, so do not call the line empty
     return h + '<div class="setup">' + (l.oldSlots ? 'No ticket in the line: only old slot files hold cores.' : 'The line is empty.') + '</div>';
   }
-  const shown = l.runs.filter((r) => !r.project || scopeHas(ctx.projScope, r.project, ctx.state));
+  const shown = runs.filter((r) => !r.project || scopeHas(ctx.projScope, r.project, ctx.state));
   // all runs hidden: no empty table head, only the hidden runs line
   if (shown.length) h += '<table class="tl-table"><thead><tr><th>#</th><th>Who</th><th>Suite</th><th>State</th><th>In line</th></tr></thead><tbody>';
   for (const r of shown) {
-    h += '<tr' + (r.running ? ' class="tl-run"' : '') + '><td>' + esc(String(r.place)) + '</td><td>' + whoText(r) + '</td><td>' +
+    const on = r.running || r.remote?.some((x) => x.state === 'run');
+    h += '<tr' + (on ? ' class="tl-run"' : '') + '><td class="tl-nowrap">' + esc(r.remoteOnly ? 'remote' : String(r.place)) + '</td><td>' + whoText(r) + '</td><td>' +
       esc(r.suite || '') + '</td><td>' + esc(stateText(r)) + '</td><td>' +
       (r.inLineMs != null ? 'in line ' + esc(waitText(r.inLineMs)) : '') +
       '</td></tr>';
   }
   if (shown.length) h += '</tbody></table>';
-  const hidden = l.runs.filter((r) => !shown.includes(r));
+  const hidden = runs.filter((r) => !shown.includes(r));
   if (hidden.length) {
-    // name the hidden projects and the runs that only wait, so "12/12 in use" over an empty table is clear
+    // name the hidden projects and the runs that only wait, so "12/12 in use" over an empty table is clear;
+    // a remote-only run does not wait in this line
     const cores = hidden.reduce((n, r) => n + (r.cores || 0), 0);
-    const waits = hidden.filter((r) => !r.running).length;
+    const waits = hidden.filter((r) => !r.running && !r.remoteOnly).length;
     const projs = [...new Set(hidden.map((r) => r.project))].join(', ');
     h += '<div class="dim tl-hidden">' + plural(hidden.length, 'run', 'runs') + ' of projects the picker hides (' + esc(projs) + '): ' +
       plural(cores, 'core', 'cores') + (waits ? ', ' + waits + ' waiting' : '') + '</div>';
