@@ -189,6 +189,102 @@ appendFileSync(${JSON.stringify(rec)}, 'MARK ' + process.argv.slice(2).join(' ')
 // a test identity for the commits of the tests (made-up)
 export const GIT_ID = ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test'];
 
+/** Runs git with the given arguments in cwd (and env, when given), and returns its trimmed stdout. */
+export const runGit = (cwd, args, env) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...(env ? { env } : {}) }).trim();
+
+/**
+ * Writes one commit with the given files (path -> text) on top of `parent` (or none) and points `ref` at it.
+ * It uses a temp index, so the working tree and the real index stay as they are. Returns the commit hash.
+ */
+export function commitTo(repo, ref, files, parent = null) {
+  const idx = path.join(os.tmpdir(), `run-base-index-${process.pid}-${Math.random().toString(36).slice(2)}`);
+  const env = { ...process.env, GIT_INDEX_FILE: idx };
+  const g = (args, input) => execFileSync('git', args, { cwd: repo, env, input, encoding: 'utf8' }).trim();
+  try {
+    if (parent) g(['read-tree', parent]);
+    for (const [p, text] of Object.entries(files)) {
+      const h = g(['hash-object', '-w', '--stdin'], text);
+      g(['update-index', '--add', '--cacheinfo', `100644,${h},${p}`]);
+    }
+    const tree = g(['write-tree']);
+    const c = g([...GIT_ID, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', `files on ${ref}`]);
+    g(['update-ref', ref, c]);
+    return c;
+  } finally { rmSync(idx, { force: true }); }
+}
+
+/** Returns the text of a made-up plan with the given title and header lines, and one step. */
+export const testPlan = (title, header = []) => [`# Plan: ${title}`, '', ...header, '', '## Steps', '', '1. Write the notes.', ''].join('\n');
+
+/**
+ * Returns the text of a made-up run report of `slug`. `base` null writes no Base line. `extraLines` are written
+ * right after the Base line (for example the Final base and Stacked on lines of a stacked run).
+ */
+export const testReport = (slug, base, mode = 'pr (to PR)', extraLines = []) => [`# Auto-pipeline run: ${slug}`, '', `- **Plan**: .plans/${slug}.md`, `- **Branch**: \`auto/${slug}\``,
+  ...(base === null ? [] : [`- **Base**: \`${base}\``]), ...extraLines, `- **Mode**: ${mode}`, '- **Outcome**: running', '', '## Status: PR OPEN — https://github.com/acme/acme-api/pull/7', '', '## Timeline', '', '- 09:00:00 — worktree created', ''].join('\n');
+
+/**
+ * Makes a rendered repo committed on develop, a local bare origin with develop, and a fake claude on PATH that
+ * records its prompt (one line per session). With `gh` set, it also writes `bin/gh` with that script text.
+ * run() calls the launcher with HOME = the temp folder. Returns the repo, its helpers and the run folder.
+ */
+export function launchRepo(plans, { gh } = {}) {
+  const git = runGit;
+  const c = bootstrapRepo((p) => { p.stack.installCmd = ''; p.registry.browserTest = false; return p; });
+  const { dir, repo } = c;
+  git(repo, ['symbolic-ref', 'HEAD', 'refs/heads/develop']);
+  writePlans(repo, plans);
+  git(repo, ['add', '-A']);
+  git(repo, [...GIT_ID, 'commit', '-q', '-m', 'init']);
+  const origin = path.join(dir, 'origin.git');
+  git(dir, ['init', '-q', '--bare', origin]);
+  git(repo, ['remote', 'add', 'origin', origin]);
+  git(repo, ['push', '-q', 'origin', 'develop']);
+  const bin = path.join(dir, 'bin'), rec = path.join(dir, 'claude-rec');
+  mkdirSync(bin);
+  writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env bash\nprintf '%s\\n' "$2" >> "${rec}"\nexit 0\n`, { mode: 0o755 });
+  if (gh !== undefined) writeFileSync(path.join(bin, 'gh'), gh, { mode: 0o755 });
+  const runs = path.join(repo, '.plans/auto-runs');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('AUTO_PIPELINE_') && k !== 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'));
+  const run = (args, more = {}) => spawnSync('bash', ['.claude/scripts/auto-pipeline.sh', ...args], { cwd: repo, encoding: 'utf8',
+    env: { ...env, HOME: dir, PATH: `${bin}:${process.env.PATH}`, DASH_LOCAL_REPOS: '', AUTO_PIPELINE_FRESH_SESSIONS: '0', AUTO_PIPELINE_COMPACT_MIN_TOKENS: '0', ...more } });
+  const prompts = () => (existsSync(rec) ? readFileSync(rec, 'utf8').split('\n').filter(Boolean) : []);
+  // waits until the fake claude ran n times (max 20 s), then until no session chain is left (max 20 s)
+  const waitSessions = (n) => {
+    for (let i = 0; i < 200 && prompts().length < n; i++) sleepMs(100);
+    assert.equal(prompts().length, n, `sessions\n${prompts().join('\n')}`);
+    const live = () => (existsSync(runs) ? readdirSync(runs).filter((f) => f.endsWith('-chain.pid')) : []);
+    for (let i = 0; i < 200 && live().length; i++) sleepMs(100);
+    assert.deepEqual(live(), [], 'the session chains ended');
+  };
+  const wtOf = (slug) => path.join(dir, 'worktrees/acme-api', slug);
+  const settings = (slug) => JSON.parse(readFileSync(path.join(runs, `${slug}-settings.json`), 'utf8')).permissions.allow;
+  const noRun = (slug) => {
+    assert.ok(!existsSync(wtOf(slug)), `no worktree for ${slug}`);
+    assert.equal(git(repo, ['branch', '--list', `auto/${slug}`]), '', `no branch for ${slug}`);
+  };
+  // a commit on sprint/demo only (one file more than develop), pushed; no local sprint/demo is left
+  const pushSprint = (files = {}) => {
+    git(repo, ['checkout', '-q', '-b', 'sprint/demo']);
+    for (const [p, text] of Object.entries({ 'sprint.txt': 'sprint work of Ana Example\n', ...files })) {
+      mkdirSync(path.dirname(path.join(repo, p)), { recursive: true });
+      writeFileSync(path.join(repo, p), text);
+    }
+    git(repo, ['add', '-A']);
+    git(repo, [...GIT_ID, 'commit', '-q', '-m', 'sprint work']);
+    git(repo, ['push', '-q', 'origin', 'sprint/demo']);
+    git(repo, ['checkout', '-q', 'develop']);
+    git(repo, ['branch', '-q', '-D', 'sprint/demo']);
+  };
+  const commitPlans = (more) => {
+    writePlans(repo, more);
+    git(repo, ['add', '-A']);
+    git(repo, [...GIT_ID, 'commit', '-q', '-m', 'more plans']);
+    git(repo, ['push', '-q', 'origin', 'develop']);
+  };
+  return { ...c, run, prompts, waitSessions, wtOf, settings, noRun, pushSprint, commitPlans, runs };
+}
+
 // The main checkout and worktree of chainSetup({ git: true }): <dir>/main is a git repo with one commit
 // (a made-up file, the plan, and the two Codex pipeline skills), origin/develop points at it, and <dir>/wt is
 // its worktree on auto/<slug>. The run folder is <dir>/main/.plans/auto-runs: run-report.mjs accepts a
