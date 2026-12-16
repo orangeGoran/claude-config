@@ -831,7 +831,7 @@ Example: you add `quota 60 80 90`. At 10:00 the Claude weekly usage is 82%: one 
 
 When the watcher sees that a PR is merged, it reads the `## After merge` box of the PR body. When the box has steps and the PR author has write access, a card **PR #N merged: K steps left** comes at the bottom right, above the alert cards.
 Tick each step when you did it. The server keeps the ticks (`<stateDir>/after-merge.json`), so a reload, a restart or another browser shows the same card. The card goes away when every step is ticked.
-The copy button at the right of a step (it shows when you point at the step) copies that step, and **Copy steps** copies each open step; both add the PR name and link, so you can paste them to an agent. **Open PR** opens the PR on GitHub. **–** hides the card until the page loads again. **×** closes the card for good, also when steps are not ticked (it asks first). A muted project shows no card.
+The copy button at the right of a step (it shows when you point at the step) copies that step, and **Copy steps** copies each open step; both add the PR name and link, so you can paste them to an agent. **Open PR** opens the PR on GitHub. **–** folds the card to its title line (**PR #N merged: K steps left**), and **+** opens it again; the browser keeps the fold, and a folded card stays on screen until every step is ticked. The alert pill's **Hide all** and **Clear all** do not touch the after-merge cards. **×** closes the card for good, also when steps are not ticked (it asks first). A muted project shows no card.
 
 ## Sticky note
 
