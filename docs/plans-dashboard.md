@@ -90,7 +90,7 @@ Projects live in `~/.claude/pipeline-projects.json`. Copy [`scripts/pipeline-pro
 | `client` | no | grouping header in the sidebar (default `Default`) |
 | `group` | no | repos that share work: each group gets one ledger and one ☑ Checklist (see [Groups and the checklist](#groups-and-the-checklist)) |
 | `mute` | no | `true` stops the alerts of the project: no page alert and no macOS notification from the server (set by the 🔔 in the [project picker](#project-picker); ⚙ Settings keeps it) |
-| `testWorkers` | no | `true` lets a waiting test part of this project go to a test worker of this dashboard (see [Test workers](#test-workers)); any other value means no |
+| `testWorkers` | no | `true` lets a waiting test part of this project go to a test worker of this dashboard (see [Test workers](#test-workers)); any other value means no. The ⚙ Settings box "send waiting test runs to test workers" of a pipeline project card sets it |
 | `watchSubmodules` | no | submodule paths that the watcher checks once a minute (see [Contracts jump](#contracts-jump)) |
 | `autoUpdatePrs` | no | `false` turns off the PR update after a merge (default: on for pipeline projects); the ⚙ Settings checkbox "update open auto/ PRs after a merge" (see [Waits for and the event watcher](#waits-for-and-the-event-watcher)) |
 | `plansDir` | no | folder holding the `*.md` plans (default `<root>/.plans`) |
@@ -234,7 +234,13 @@ Example: the laptop has the address `100.64.0.10`, the Mac mini is `mini` with a
 - **A lost worker.** A worker with no beat for 30 s loses its job. The wrapper prints `part <i>/<n>: worker <name> lost; in line again` and runs the part locally. A dashboard restart also loses the jobs on workers.
 - **The output limit.** A worker sends the last 4 MB of the output. A cut output starts with `[check-slot] output cut: the first <n> bytes are not shown`.
 - **The limits.** Only clean runs on an origin branch spill. A suite (`full` or `e2e`) of a repo with a marked file runs only on Macs. The worker is a hand-run command on macOS, and a systemd unit on Linux (see [Add a test worker computer](#add-a-test-worker-computer)). A project with submodules or an install command always runs locally.
-- `GET /api/workers` gives the worker port and the workers that the dashboard knows.
+- **The drawer.** The 🧪 drawer has a "Test workers" section between the run table and "Branch suites": one row per worker with Worker, OS, Cores (`held/budget`), Parts (`<project> <suite> <part>/<parts>`), Last seen and State (`on`, `off`, or `not seen` for an on worker with no poll for over 60 s). The Parts cell names only the jobs of projects that the picker holds and adds `+<n> hidden` for the others; the worker row and its cores always show. With no worker the section does not show; with a failed read it is the line `Test workers: the dashboard did not answer.`
+- **The run rows.** A part on a worker joins the row of its run (the same wrapper pid and project): `runs 1 of 2 parts (2 cores), 1 of 2 parts on mini`. A run whose parts all run on workers has no ticket in the line: it gets its own row with `remote` in the # column, for example `claude-config · full · 1 of 1 part on mini`. Such a run counts in the hidden runs line, never as waiting.
+- **The pill.** While a worker is live (on and polled in the last 2 min, or holds a job), the 🧪 pill adds the worker cores, for example `8/10 · workers 6/6`, and ` (1 off)` while an off worker still holds a job. Its title adds one line per live worker, for example `mini (darwin): 6/6 cores, 1 part, seen 3 s ago`. With no live worker the pill shows the line part only.
+- **The two switches.** ⚙ Settings → "Test workers (all projects)" has one box per worker; a cleared box turns the worker off on Save changes (`POST /api/workers/switch` `{"name":"mini","on":false}`). An off worker gets no new part; its running part ends normally. The switch file is `~/.claude/pipeline-dashboard/test-workers-off.json` (`{"off": ["mini"]}`). Each pipeline project card has the box "send waiting test runs to test workers": it sets or removes `testWorkers: true` of the registry entry.
+- **Example.** The branch suite of `claude-config` waits with 8 of 10 cores in use, and its part 1/1 goes to `mini`. The pill shows `8/10 · workers 6/6`, and the drawer shows the row `claude-config · full · 1 of 1 part on mini` and the worker row `mini · darwin · 6/6 · claude-config full 1/1 · 3 s ago · on`. The owner clears the box of `mini` and saves: the worker row says `off`, and the pill shows `8/10 · workers 6/6 (1 off)` until the part ends, then `8/10`.
+- **The list.** A worker stays in the list while it polled in the last 10 min, holds a job, or is off.
+- `GET /api/workers` gives the worker port, the workers (`name`, `os`, `budget`, `held`, `polling`, `seenAt`, `off`, `jobs`) and the live jobs (`id`, `pid`, `worker`, `project`, `suite`, `part`, `parts`, `state`, `since`). `POST /api/workers/switch` with `{"name": "<worker>", "on": <true or false>}` turns a worker on or off.
 
 #### Add a test worker computer
 
@@ -276,7 +282,7 @@ These steps add a worker, for a Mac or for a Linux PC. The example values: the l
 
    A second worker computer needs no change of `workers.json`: skip this step. Never write the file again with `printf` when it has a `token`: that drops the token, the restart makes a new one, and every worker gets 401 until it has the new token. To change `bind` or `port`, edit only that key in an editor.
 
-4. **Check the worker port (laptop).** The answer is `{"port":4897,"workers":[]}`. `"port":null` means the server log has the reason (the bad bind line of **The setup**):
+4. **Check the worker port (laptop).** The answer is `{"port":4897,"workers":[],"jobs":[]}`. `"port":null` means the server log has the reason (the bad bind line of **The setup**):
 
    ```bash
    curl -s http://127.0.0.1:4899/api/workers
