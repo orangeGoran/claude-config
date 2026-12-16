@@ -10,7 +10,10 @@
 // exit code and the output back. The setup output goes to <home>/logs/<repo key>-<n>-setup.log.
 // --gh-login lets every git call of the worker use the gh login for https://github.com (private repos and
 // SSH submodule URLs of github.com). A job with os 'darwin' (a part that runs a test with the Mac-only mark)
-// is refused on another OS with "needs macos". Guide: docs/plans-dashboard.md, "Test workers".
+// is refused on another OS with "needs macos". The poll says `caps=patch`: a job of a run with uncommitted
+// changes has `patch: { sha256, bytes }`; the worker downloads the patch (`GET /worker/patch`), checks its
+// SHA-256 and applies it with `git apply` on the base commit before the checks read the tree (a failure is
+// refused with "patch failed"). Guide: docs/plans-dashboard.md, "Test workers".
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
@@ -36,7 +39,7 @@ export const OUTPUT_SMALL = 1024 * 1024;
 /** The refusal texts (fixed, no URL and no git output). */
 export const REFUSED = {
   origin: 'origin not allowed', commit: 'commit not on origin', install: 'install failed', submodules: 'submodules failed',
-  wrapper: 'old wrapper', setup: 'setup failed', args: 'options not allowed', os: 'needs macos',
+  wrapper: 'old wrapper', setup: 'setup failed', args: 'options not allowed', os: 'needs macos', patch: 'patch failed',
 };
 /** The request timeout (ms) of the worker's long poll: the worker port's 50 s poll plus 5 s, so a dead poll shows soon. */
 export const POLL_TIMEOUT_MS = 55000;
@@ -48,6 +51,9 @@ const GIT_TIMEOUT_MS = 10 * 60 * 1000;
 const SETUP_MS = 20 * 60 * 1000;
 /** The characters of a gh path that the git credential helper takes with no quoting. */
 const GH_PATH_RE = /^[A-Za-z0-9._/+_-]+$/;
+const PATCH_APPLY_MS = 60 * 1000;
+/** The most bytes of an answer that is not 200 to a request with a size limit (the JSON of a 410 or a 404). */
+const RAW_OTHER_MAX = 64 * 1024;
 const two = (n) => String(n).padStart(2, '0');
 
 /** Gives the local time `at` as `YYYY-MM-DD HH:MM:SS` (the stamp of the job lines). */
@@ -342,8 +348,12 @@ export function makeWorker({
   let stopping = false;
   let pollReq = null;
 
-  /** Sends one request. Gives `{ status, body }`; throws on a network error, a timeout or a redirect status. */
-  const request = (method, route, data, timeoutMs = 30000) => new Promise((resolveReq, reject) => {
+  /**
+   * Sends one request. Gives `{ status, body }`; throws on a network error, a timeout or a redirect status.
+   * With `rawMax` (a number) it gives `{ status, raw }` (the answer bytes) and throws when a 200 answer has more
+   * than `rawMax` bytes (another answer, such as the small JSON of a 410, may have up to RAW_OTHER_MAX bytes).
+   */
+  const request = (method, route, data, timeoutMs = 30000, { rawMax } = {}) => new Promise((resolveReq, reject) => {
     const payload = data === undefined ? null : Buffer.from(JSON.stringify(data));
     const headers = { authorization: 'Bearer ' + token };
     if (payload) { headers['content-type'] = 'application/json'; headers['content-length'] = payload.length; }
@@ -352,9 +362,17 @@ export function makeWorker({
       path: route, method, headers, lookup, agent: false, timeout: timeoutMs,
     }, (res) => {
       const chunks = [];
-      res.on('data', (c) => chunks.push(c));
+      let size = 0;
+      // the size limit is for the patch bytes; a 410 or 404 answer has a small JSON body, also for a 0-byte patch
+      const limit = rawMax === undefined ? undefined : res.statusCode === 200 ? rawMax : Math.max(rawMax, RAW_OTHER_MAX);
+      res.on('data', (c) => {
+        size += c.length;
+        if (limit !== undefined && size > limit) { req.destroy(new Error('too big')); return; }
+        chunks.push(c);
+      });
       res.on('end', () => {
         if (res.statusCode >= 300 && res.statusCode < 400) return reject(new Error('redirect'));
+        if (rawMax !== undefined) return resolveReq({ status: res.statusCode, raw: Buffer.concat(chunks) });
         const text = Buffer.concat(chunks).toString('utf8');
         let body = null;
         try { body = text ? JSON.parse(text) : null; } catch { body = null; }
@@ -575,6 +593,8 @@ export function makeWorker({
     /** How the job ended: 'done' or 'refused' (null: stopped or thrown); and whether a setup child step started. */
     let ended = null, stepStarted = false, threw = false;
     const onStep = () => { stepStarted = true; };
+    // the patch file is outside the warm folder, so the checks and the tests never see it
+    const patchFile = path.join(home, 'jobs', `${String(job.id).replace(/[^0-9-]/g, '')}.patch`);
     const finish = async (body) => {
       if (j.stopped) return;
       ended = typeof body.refused === 'string' ? 'refused' : 'done';
@@ -620,6 +640,16 @@ export function makeWorker({
       const logFile = setupLogOf(key, slot);
       mkdirSync(path.dirname(logFile), { recursive: true });
       closeSync(openSync(logFile, 'w'));
+      // a run with uncommitted changes: put its patch on the base commit before the checks read the tree;
+      // the next job's checkout --force and clean take the patch out of the warm folder again
+      if (job.patch) {
+        if (j.stopped) return;
+        mkdirSync(path.dirname(patchFile), { recursive: true });
+        const applied = await applyPatch(job, folder, patchFile);
+        if (applied === 'stop') { stopJob(j); return; }
+        if (applied !== 'ok') { await finish({ refused: REFUSED.patch }); return; }
+        if (j.stopped) return;
+      }
       let answers = {};
       try { answers = JSON.parse(readFileSync(path.join(folder, '.claude', 'bootstrap.json'), 'utf8')); } catch { answers = {}; }
       // the wrapper check reads only the checked-out folder and starts no child step: a refusal keeps the folder
@@ -675,6 +705,7 @@ export function makeWorker({
       clearInterval(timer);
       if (j.stopped && !j.lost) say('stopped');
       jobs.delete(job.id);
+      rmSync(patchFile, { force: true });
       if (slot !== null) {
         // a done or a refusal before any setup step keeps the folder; else children of the group can still write in it
         const keep = !bad && !threw && !j.stopped && (ended === 'done' || (ended === 'refused' && !stepStarted));
@@ -686,6 +717,34 @@ export function makeWorker({
         }
       }
     }
+  };
+
+  /**
+   * Downloads the patch of `job` (`GET /worker/patch`, at most `job.patch.bytes` bytes), checks its SHA-256 and, when it
+   * has bytes, writes it to `file` and runs `git apply --binary --whitespace=nowarn` in `folder` (60 s).
+   * Gives 'ok', 'stop' (the coordinator answered 410 or 404: the job is gone) or 'failed'.
+   */
+  const applyPatch = async (job, folder, file) => {
+    const want = job.patch;
+    if (!want || typeof want.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(want.sha256)) return 'failed';
+    if (!Number.isInteger(want.bytes) || want.bytes < 0) return 'failed';
+    let r;
+    try {
+      r = await request('GET', `/worker/patch?id=${encodeURIComponent(job.id)}&${q}`, undefined, 30000, { rawMax: want.bytes });
+    } catch {
+      return 'failed';
+    }
+    if (r.status === 410 || r.status === 404) return 'stop';
+    if (r.status !== 200 || r.raw.length !== want.bytes) return 'failed';
+    if (createHash('sha256').update(r.raw).digest('hex') !== want.sha256) return 'failed';
+    if (r.raw.length === 0) return 'ok';
+    // a write error (a full disk) is a failed patch: the job ends with the refusal, not as a lost job
+    try { writeFileSync(file, r.raw); } catch { return 'failed'; }
+    const ok = await new Promise((done) => {
+      execFile('git', ['apply', '--binary', '--whitespace=nowarn', file],
+        { cwd: folder, timeout: PATCH_APPLY_MS, env: { ...env, GIT_TERMINAL_PROMPT: '0' } }, (e) => done(!e));
+    });
+    return ok ? 'ok' : 'failed';
   };
 
   /** Asks for work until `stop()`, then waits until the running jobs cleaned up. A failed request waits 5 s, then up to 30 s. */
@@ -703,7 +762,7 @@ export function makeWorker({
       const budget = budgetOf({}, cores, pool);
       let r;
       try {
-        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}`, undefined, pollTimeoutMs);
+        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}&caps=patch`, undefined, pollTimeoutMs);
       } catch {
         r = null;
       }

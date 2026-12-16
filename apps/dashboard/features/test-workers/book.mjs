@@ -12,6 +12,12 @@ export const WAITING_MS = 60 * 1000;
 export const KEEP_MS = 10 * 60 * 1000;
 /** The most output bytes that the book keeps of one job: the last 4 MB. */
 export const OUTPUT_MAX = 4 * 1024 * 1024;
+/** The time (ms) that a reservation of a patch offer waits for its upload before it is dropped. */
+export const PATCH_RESERVE_MS = 30 * 1000;
+/** The time (ms) that a reservation of a patch offer waits for its confirm after the upload. */
+export const PATCH_CONFIRM_MS = 20 * 1000;
+/** The most bytes of all patches that the book keeps together: 64 MB. */
+export const PATCH_STORE_MAX = 64 * 1024 * 1024;
 /** The time (ms) that a queued offer lives after its last offer or read. */
 export const QUEUE_MS = 60 * 1000;
 /** The time (ms) after its last poll that a worker still counts as known: an offer that no worker can take now is queued. */
@@ -32,6 +38,9 @@ const ENDED = new Set(['done', 'lost', 'refused', 'dropped', 'cancelled']);
  */
 export const osFits = (w, spec) => spec.os === 'any' || w.os === 'darwin';
 
+/** Tells if the worker can take a patch job: only a worker whose last poll named `caps=patch`. A clean spec fits every worker. */
+export const capsFit = (w, spec) => spec.patch !== true || (Array.isArray(w.caps) && w.caps.includes('patch'));
+
 /**
  * Keeps the last `max` bytes of a UTF-8 text. The cut moves forward to the next character start.
  * Gives `{ text, cut }` with `cut` the count of bytes really dropped (0 when nothing was cut).
@@ -47,6 +56,7 @@ export function lastBytes(text, max = OUTPUT_MAX) {
 /**
  * Makes an empty job book. Options:
  * - `now` (default Date.now) gives the time in ms.
+ * - `patchStoreMax` (default PATCH_STORE_MAX) is the most bytes of all kept patches.
  * - `stallMs` (default 0 = off): when the time since the last `expire()` is more than `stallMs` (the dashboard
  *   stalled), the book adds that gap to the clocks of the jobs it holds before it judges them, so a stall is not
  *   a dead worker.
@@ -58,8 +68,9 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * `waiting` (and to a live poll of its worker at once), at most 2 hands; a late receipt of a `waiting` job that was
  * handed before counts.
  * Gives:
- * - `seen(name, { budget, os })`: notes a worker that asks for work. Its old poll ends with null (a new request of
- *   the worker means it does not read the old one).
+ * - `seen(name, { budget, os, caps })`: notes a worker that asks for work (`caps`: the words of its poll, for
+ *   example `['patch']`). Its old poll ends with null (a new request of the worker means it does not read the
+ *   old one).
  * - `wait(name, alive)` → `{ promise, drop() }`: the long poll of a worker. The promise gives a job
  *   (`{ id, origin, sha, suite, part, parts, args, os }`) or null. A second wait of the same name ends the
  *   first with null before any job is handed. `drop()` ends it with null; a job that is not handed stays for the
@@ -83,12 +94,23 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - `beat(name, id)` and `done(name, id, body)` → 'ok', 'gone' (lost, cancelled, dropped or another
  *   worker's job) or 'unknown'. A beat or done of a job that is already done gives 'ok' and changes
  *   nothing. A done body is `{ code, output, root, cut }` or `{ refused: '<reason>' }`.
+ * - A patch offer (`spec.patch === true`, a run with changes) goes only to a worker with `patch` caps (it is
+ *   queued only when such a worker is known, and the match reserves it only for such a worker). Its
+ *   reservation waits 30 s for the upload, then 20 s for the confirm; a queued patch job gets no upload
+ *   ('gone') before its reservation. `patch(id, { sha256, data })` (data a
+ *   Buffer) → 'ok' (kept; the same sha256 again is 'ok' too), 'unknown', 'gone' (the reservation ended),
+ *   'conflict' (another sha256), 'bad' (a job with no patch: true, or data that differs from the kept
+ *   data of the same sha256) or 'full' (all patches would pass patchStoreMax). Jobs with the same sha256 (the
+ *   parts of one run) share one kept Buffer, and the store counts it once. `confirm(id)` of a patch job with no upload gives 'conflict'. The job of the poll gets
+ *   `patch: { sha256, bytes }`. `patchBytes(name, id)` → the Buffer for the worker of a handed or running job (a download is a receipt), 'gone'
+ *   or 'unknown'. A job that ends drops its patch at once. A patch job whose worker polls again with no
+ *   `patch` caps ends as lost (`no patch caps`).
  * - `cancel(id)` → true when the id is known. A held job is gone for its worker (reason `cancelled`); a queued
  *   job leaves the queue (reason `cancelled`); an ended job keeps its state and reason.
  * - `job(id)` → the job answer `{ state, worker, code?, output?, root?, cut?, reason? }` (a dropped or
  *   cancelled job is 'lost'; a queued job is `{ state: 'queued' }`, and the read keeps it alive), or null for
  *   an unknown id. A lost answer has the reason: `no beat`, `not received`, `no poll`, `no reader`, `wrong os`,
- *   `cancelled` or `dropped`. A read of a held job marks it as read.
+ *   `no patch caps`, `cancelled` or `dropped`. A read of a held job marks it as read.
  * - `setOff(names)`: the off workers. `offer()` gives no new job to an off worker, and the match reserves no
  *   queued job for it. A job that was reserved or waiting for it before the switch still goes to it, and a
  *   running job keeps its beat and its done.
@@ -98,12 +120,13 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since }]` of the reserved, waiting,
  *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
  *   reservation time). With `workers()` it gives the answer of `GET /api/workers`.
- * - `expire()`: drops reservations with no confirm for 10 s and queued jobs with no offer or read for 60 s,
+ * - `expire()`: drops reservations with no confirm for 10 s (a patch offer: 30 s with no upload, 20 s after
+ *   the upload) and queued jobs with no offer or read for 60 s,
  *   sends a handed job with no receipt for 15 s back to the queue (lost after 2 hands), loses waiting jobs after
  *   60 s, running jobs with no beat for 30 s and held jobs with no read for 60 s, forgets ended jobs after
  *   10 min, then runs the match. An off worker is never forgotten. Every other call runs it first.
  */
-export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) {
+export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchStoreMax = PATCH_STORE_MAX } = {}) {
   const workers = new Map();
   const jobs = new Map();
   let off = new Set();
@@ -116,29 +139,53 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
 
   const workerOf = (name) => {
     let w = workers.get(name);
-    if (!w) { w = { name, budget: 1, os: '', seen: now(), poll: null }; workers.set(name, w); }
+    if (!w) { w = { name, budget: 1, os: '', caps: [], seen: now(), poll: null }; workers.set(name, w); }
     return w;
+  };
+  /** The kept patch data of the sha256, or null. Jobs with the same sha256 (the parts of one run) share one Buffer. */
+  const keptBy = (sha256) => {
+    for (const j of jobs.values()) if (j.patchData && j.patchSha === sha256) return j.patchData;
+    return null;
+  };
+  /** The bytes of all kept patches; a patch that several jobs share counts once. */
+  const stored = () => {
+    const seen = new Set();
+    let sum = 0;
+    for (const j of jobs.values()) {
+      if (!j.patchData || seen.has(j.patchSha)) continue;
+      seen.add(j.patchSha);
+      sum += j.patchData.length;
+    }
+    return sum;
+  };
+  /** The time (ms) that a reservation waits before it is dropped, and the time it counts from. */
+  const reserveLimit = (j) => {
+    if (j.spec.patch !== true) return [j.at, RESERVE_MS];
+    return j.patch === 'sent' ? [j.patchAt, PATCH_CONFIRM_MS] : [j.at, PATCH_RESERVE_MS];
   };
   const heldBy = (name) => {
     let held = 0;
     for (const j of jobs.values()) if (j.worker === name && HOLDS.has(j.state)) held += j.hold;
     return held;
   };
-  /** Ends the job in `state`; the caller sets `j.reason` first. */
+  /** Ends the job in `state`; the caller sets `j.reason` first. An ended job drops its patch at once (the job record stays KEEP_MS). */
   const end = (j, state) => {
     j.state = state;
     j.endedAt = now();
+    j.patchData = null;
     say(state, { id: j.id, worker: j.worker, reason: j.reason, code: j.code });
   };
-  /** Tells if the worker can take the spec: on, a live poll, min(need, budget) free cores, and an OS that fits. */
-  const fits = (w, spec) => !off.has(w.name) && !!w.poll && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec);
+  /** Tells if the worker can take the spec: on, a live poll, min(need, budget) free cores, an OS that fits, and the patch caps for a patch job. */
+  const fits = (w, spec) => !off.has(w.name) && !!w.poll && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec) && capsFit(w, spec);
   const payload = (j) => {
     const { id, origin, sha, suite, part, parts, args } = j.spec;
-    return { id, origin, sha, suite, part, parts, args, os: j.spec.os ?? 'darwin' };
+    const out = { id, origin, sha, suite, part, parts, args, os: j.spec.os ?? 'darwin' };
+    if (j.spec.patch === true) out.patch = { sha256: j.patchSha, bytes: j.patchBytes };
+    return out;
   };
   /**
-   * Hands the job to the worker's poll when it has a live one. Gives true when handed. When the OS of
-   * the worker's last poll does not fit the job (it polled again with another OS after the reservation),
+   * Hands the job to the worker's poll when it has a live one. Gives true when handed. When the OS or the
+   * caps of the worker's last poll do not fit the job (it polled again with another OS after the reservation),
    * the job ends as lost (its cores are free, the wrapper puts the part in its line again) and the poll
    * stays for the next job.
    */
@@ -147,6 +194,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
     const poll = w?.poll;
     if (!poll) return false;
     if (!osFits(w, j.spec)) { j.reason = 'wrong os'; end(j, 'lost'); return false; }
+    if (!capsFit(w, j.spec)) { j.reason = 'no patch caps'; end(j, 'lost'); return false; }
     w.poll = null;
     if (!poll.alive()) { poll.resolve(null); return false; }
     j.state = 'handed';
@@ -191,10 +239,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       j.since = j.at;
     }
   };
-  /** Tells if a worker that is not off and whose OS fits the spec has a poll now or was seen in the last SEEN_MS. */
+  /** Tells if a worker that is not off and whose OS and caps fit the spec has a poll now or was seen in the last SEEN_MS. */
   const known = (spec) => {
     const t = now();
-    for (const w of workers.values()) if (!off.has(w.name) && (w.poll || t - w.seen < SEEN_MS) && osFits(w, spec)) return true;
+    for (const w of workers.values()) if (!off.has(w.name) && (w.poll || t - w.seen < SEEN_MS) && osFits(w, spec) && capsFit(w, spec)) return true;
     return false;
   };
 
@@ -208,14 +256,17 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
         if (j.state === 'queued') { j.alive += gap; continue; }
         if (!HOLDS.has(j.state)) continue;
         if (j.state === 'reserved' || j.state === 'waiting') j.at += gap;
+        if (j.patchAt !== undefined) j.patchAt += gap;
         if (j.state === 'handed' || j.state === 'run') { j.handedAt += gap; j.beat += gap; }
         if (j.read !== undefined) j.read += gap;
       }
     }
     last = t;
     for (const [id, j] of jobs) {
-      if (j.state === 'reserved' && t - j.at >= RESERVE_MS) { j.reason = 'dropped'; end(j, 'dropped'); }
-      else if (j.state === 'queued' && t - j.alive >= QUEUE_MS) { j.reason = 'dropped'; end(j, 'dropped'); }
+      if (j.state === 'reserved') {
+        const [from, limit] = reserveLimit(j);
+        if (t - from >= limit) { j.reason = 'dropped'; end(j, 'dropped'); }
+      } else if (j.state === 'queued' && t - j.alive >= QUEUE_MS) { j.reason = 'dropped'; end(j, 'dropped'); }
       else if (j.state === 'handed' && t - j.handedAt >= RECEIPT_MS) {
         if (j.hands < MAX_HANDS) {
           j.state = 'waiting';
@@ -243,12 +294,13 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
   };
 
   return {
-    seen(name, { budget, os }) {
+    seen(name, { budget, os, caps }) {
       endPoll(name);
       expire();
       const w = workerOf(name);
       w.budget = budget;
       w.os = os;
+      w.caps = Array.isArray(caps) ? caps : [];
       w.seen = now();
     },
 
@@ -282,15 +334,52 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       if (!known(spec)) return null;
       // the end of the queue: an older queued job that fits takes the cores first
       const j = { id: spec.id, spec, state: 'queued', alive: now() };
+      // a patch job waits for its upload from the reservation on (reserveLimit() counts from j.at)
+      if (spec.patch === true) j.patch = 'wait';
       jobs.set(spec.id, j);
       match();
       return j.state === 'reserved' ? { state: 'reserved', worker: j.worker } : { state: 'queued' };
+    },
+
+    patch(id, { sha256, data }) {
+      expire();
+      const j = jobs.get(id);
+      if (!j) return 'unknown';
+      if (j.spec.patch !== true) return 'bad';
+      if (ENDED.has(j.state)) return 'gone';
+      if (j.patch === 'sent') return j.patchSha === sha256 ? 'ok' : 'conflict';
+      if (j.state !== 'reserved') return 'gone';
+      const kept = keptBy(sha256);
+      if (kept && !kept.equals(data)) return 'bad';
+      if (!kept && stored() + data.length > patchStoreMax) return 'full';
+      j.patch = 'sent';
+      j.patchSha = sha256;
+      j.patchBytes = data.length;
+      j.patchData = kept || data;
+      j.patchAt = now();
+      return 'ok';
+    },
+
+    patchBytes(name, id) {
+      expire();
+      const j = jobs.get(id);
+      if (!j) return 'unknown';
+      if (j.worker !== name || !j.patchData) return 'gone';
+      // a download is a receipt too, as a beat: the first beat of the worker can fail
+      if (receivable(j)) {
+        j.state = 'run';
+        j.beat = now();
+        say('received', { id: j.id, worker: j.worker });
+      }
+      if (j.state !== 'run') return 'gone';
+      return j.patchData;
     },
 
     confirm(id) {
       expire();
       const j = jobs.get(id);
       if (!j || j.state === 'dropped' || j.state === 'cancelled' || j.state === 'queued') return null;
+      if (j.state === 'reserved' && j.patch === 'wait') return 'conflict';
       if (j.state === 'reserved') {
         j.read = now();
         if (hand(j)) return 'given';

@@ -129,10 +129,11 @@ export function fixture(prefix = 'test-worker-') {
 /**
  * Starts a fake coordinator on 127.0.0.1 and a free port. `beat(n, body)` and `done(n, body)` give the status of the
  * n-th call (0 drops the answer). `next(n)` gives the job of the n-th poll, null (204 after 30 ms), 'redirect' or
- * 'hold' (no answer). Gives `{ url, calls, close }`.
+ * 'hold' (no answer). `patch(n, query)` gives the answer of the n-th patch download: `{ code, bytes }` (no bytes: a
+ * JSON body). Gives `{ url, calls, close }`.
  */
-export async function coordinator({ beat = () => 200, done = () => 200, next = () => null } = {}) {
-  const calls = { beat: [], done: [], next: [], other: [], auth: [] };
+export async function coordinator({ beat = () => 200, done = () => 200, next = () => null, patch = () => ({ code: 404 }) } = {}) {
+  const calls = { beat: [], done: [], next: [], other: [], auth: [], patch: [] };
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
@@ -151,6 +152,13 @@ export async function coordinator({ beat = () => 200, done = () => 200, next = (
         // 'hold': the poll gets no answer (a poll that the coordinator does not end)
         if (job === 'hold') return undefined;
         return job ? answer(200, job) : setTimeout(() => answer(204), 30);
+      }
+      if (u.pathname === '/worker/patch') {
+        calls.patch.push(Object.fromEntries(u.searchParams));
+        const p = patch(calls.patch.length, Object.fromEntries(u.searchParams));
+        if (!p.bytes) return answer(p.code, {});
+        res.writeHead(p.code, { 'content-type': 'application/octet-stream', 'content-length': p.bytes.length });
+        return res.end(p.bytes);
       }
       calls.other.push(u.pathname);
       return answer(404, {});
