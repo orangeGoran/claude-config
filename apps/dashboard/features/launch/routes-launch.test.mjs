@@ -134,9 +134,9 @@ test('POST and GET /api/launch-gate: the cap 1 to 50 is saved, and the GET answe
     assert.deepEqual(last(ctx), { code: 200, obj: { ok: true, maxRuns: 7, quotaPct: 90 } });
     assert.deepEqual(JSON.parse(readFileSync(path.join(ctx.dir, 'launch-gate.json'), 'utf8')), { maxRuns: 7, quotaPct: 90 });
     await rowOf(l, 'GET', '/api/launch-gate').handler({ res: {}, url: new URL('http://127.0.0.1/api/launch-gate') });
-    assert.deepEqual(last(ctx), { code: 200, obj: { on: false, maxRuns: 7, quotaPct: 90, minFreePct: 20, gapMs: 30000, items: [] } });
+    assert.deepEqual(last(ctx), { code: 200, obj: { on: false, maxRuns: 7, quotaPct: 90, gapMs: 30000, items: [] } });
     await rowOf(l, 'GET', '/api/launch-gate').handler({ res: {}, url: new URL('http://127.0.0.1/api/launch-gate?check=1') });
-    assert.deepEqual(last(ctx), { code: 200, obj: { on: false, maxRuns: 7, quotaPct: 90, minFreePct: 20, gapMs: 30000, gate: null, items: [] } });
+    assert.deepEqual(last(ctx), { code: 200, obj: { on: false, maxRuns: 7, quotaPct: 90, gapMs: 30000, gate: null, items: [] } });
   } finally { ctx.done(); }
 });
 
@@ -175,11 +175,7 @@ test('gateNow: a weekly reading at the limit closes the gate with the quota reas
       usageCodex: () => ({ windows: [] }),
     }),
   });
-  const before = process.env.DASH_LOAD_FILE;
   try {
-    const loadFile = path.join(ctx.dir, 'load.json');
-    writeFileSync(loadFile, JSON.stringify({ load: 0.1, cores: 8, memFree: 80 }));
-    process.env.DASH_LOAD_FILE = loadFile;
     const l = launchRoutes(ctx);
     const g = await l.gateNow([]);
     assert.equal(refreshed, 1, 'the gate reads the usage again first');
@@ -188,10 +184,7 @@ test('gateNow: a weekly reading at the limit closes the gate with the quota reas
     assert.equal(g.quota.window, 'seven_day');
     assert.equal(l.lastGate().quota.window, 'seven_day');
     assert.equal(l.quotaHoldNow().pct, 94);
-  } finally {
-    if (before === undefined) delete process.env.DASH_LOAD_FILE; else process.env.DASH_LOAD_FILE = before;
-    ctx.done();
-  }
+  } finally { ctx.done(); }
 });
 
 test('codexHoldNow(reading): a given Codex reading is used, with no second read of the session files', () => {
@@ -228,36 +221,35 @@ test('quotaWatch: one watcher step reads the Codex session files once, and saves
   } finally { ctx.done(); }
 });
 
-test('gateNow: the load check uses the test core budget of the pool (budget.json), else its default', async () => {
-  const pool = mkdtempSync(path.join(os.tmpdir(), 'routes-launch-pool-'));
-  const ctx = fakeCtx({ ENV: { CHECK_SLOT_DIR: pool }, GAP_MS: 0 });
-  const before = process.env.DASH_LOAD_FILE;
+test('gateNow: a high CPU load and low memory do not hold; the test hold file closes the gate', async () => {
+  const ctx = fakeCtx({ GAP_MS: 0 });
+  const before = process.env.DASH_GATE_HOLD_FILE;
   try {
-    const loadFile = path.join(ctx.dir, 'load.json');
-    writeFileSync(loadFile, JSON.stringify({ load: 3, cores: 8, memFree: 80 }));
-    process.env.DASH_LOAD_FILE = loadFile;
-    writeFileSync(path.join(pool, 'budget.json'), JSON.stringify({ cores: 2 }));
+    const holdFile = path.join(ctx.dir, 'gate-hold.json');
+    process.env.DASH_GATE_HOLD_FILE = holdFile;
     const l = launchRoutes(ctx);
-    const held = await l.gateNow([]);
-    assert.deepEqual({ open: held.open, reason: held.reason, budget: held.budget }, { open: false, reason: 'CPU load 3.0/2', budget: 2 });
-    assert.equal(l.lastGate().budget, 2);
-    rmSync(path.join(pool, 'budget.json'));
     const open = await l.gateNow([]);
-    assert.deepEqual({ open: open.open, reason: open.reason, budget: open.budget }, { open: true, reason: null, budget: 4 }, 'the default of 8 cores is 4');
+    assert.deepEqual({ open: open.open, reason: open.reason }, { open: true, reason: null }, 'no hold file: open');
+    for (const k of ['load', 'cores', 'budget', 'memFree']) assert.equal(k in open, false, k);
+    writeFileSync(holdFile, JSON.stringify({ hold: 'test hold' }));
+    const held = await l.gateNow([]);
+    assert.deepEqual({ open: held.open, reason: held.reason }, { open: false, reason: 'test hold' });
+    assert.equal(l.lastGate().reason, 'test hold');
+    writeFileSync(holdFile, JSON.stringify({}));
+    assert.equal((await l.gateNow([])).open, true, 'no hold text: open');
   } finally {
-    if (before === undefined) delete process.env.DASH_LOAD_FILE; else process.env.DASH_LOAD_FILE = before;
+    if (before === undefined) delete process.env.DASH_GATE_HOLD_FILE; else process.env.DASH_GATE_HOLD_FILE = before;
     ctx.done();
-    rmSync(pool, { recursive: true, force: true });
   }
 });
 
 // ---------- GET /api/launch-gate: no gate check by default, ?check=1, and the slow log ----------
 
-const GATE_ENV = ['DASH_LOAD_FILE', 'DASH_GATE_SLOW_MS'];
-const GATE_KEYS = ['budget', 'cores', 'load', 'memFree', 'open', 'quota', 'reason', 'running'];
+const GATE_ENV = ['DASH_GATE_HOLD_FILE', 'DASH_GATE_SLOW_MS'];
+const GATE_KEYS = ['open', 'quota', 'reason', 'running'];
 const tick = () => new Promise((r) => setImmediate(r));
 /**
- * Runs `fn({ ctx, l, get, held, logs })` with the queue on, one project `demo`, a calm load file and the env values of
+ * Runs `fn({ ctx, l, get, held, logs })` with the queue on, one project `demo`, no test hold and the env values of
  * `env` (each restored after). `listPlans` gives [] at once, unless `held.on` is true: then it waits until `held.release()`
  * (or `held.fail(err)`). `held.calls` counts the listPlans() calls. `logs` holds the console.log lines of the case.
  */
@@ -280,9 +272,7 @@ async function withGate(env, fn) {
   const log = console.log;
   console.log = (...a) => { logs.push(a.join(' ')); };
   try {
-    const load = path.join(ctx.dir, 'load.json');
-    writeFileSync(load, JSON.stringify({ load: 0.1, cores: 8, memFree: 80 }));
-    process.env.DASH_LOAD_FILE = load;
+    delete process.env.DASH_GATE_HOLD_FILE;
     for (const k of ['DASH_GATE_SLOW_MS']) {
       if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k];
     }
@@ -296,7 +286,7 @@ async function withGate(env, fn) {
     };
     return await fn({ ctx, l, get, held, logs });
   } finally {
-    // a held check ends here, with the calm load file and the log capture of this case still set
+    // a held check ends here, with no test hold and the log capture of this case still set
     held.release();
     await tick();
     console.log = log;
@@ -309,7 +299,7 @@ test('GET /api/launch-gate: with the queue on, the answer has no gate and starts
   await withGate({}, async ({ get, held }) => {
     const r = await get();
     assert.equal(r.code, 200);
-    assert.deepEqual(Object.keys(r.obj).sort(), ['gapMs', 'items', 'maxRuns', 'minFreePct', 'on', 'quotaPct']);
+    assert.deepEqual(Object.keys(r.obj).sort(), ['gapMs', 'items', 'maxRuns', 'on', 'quotaPct']);
     assert.equal(r.obj.on, true);
     assert.equal(held.calls, 0, 'no project listing');
   });
@@ -385,13 +375,13 @@ test('GET /api/launch-gate: a failure outside the check (a bad launch-queue fold
   });
 });
 
-test('gateNow: DASH_GATE_SLOW_MS=0 logs the slow-check line, machine time before the projects; the default logs none for a fast check', async () => {
+test('gateNow: DASH_GATE_SLOW_MS=0 logs the slow-check line, usage time before the projects; the default logs none for a fast check', async () => {
   await withGate({ DASH_GATE_SLOW_MS: '0' }, async ({ get, logs }) => {
     await get(true);
     const lines = logs.filter((x) => x.startsWith('launch gate: slow check'));
     assert.equal(lines.length, 1, logs.join('\n'));
-    assert.match(lines[0], /^launch gate: slow check \d+ ms \(machine \d+ ms; slowest: demo plans \d+ ms live \d+ ms\)$/);
-    assert.ok(lines[0].indexOf('machine') < lines[0].indexOf('demo'));
+    assert.match(lines[0], /^launch gate: slow check \d+ ms \(usage \d+ ms; slowest: demo plans \d+ ms live \d+ ms\)$/);
+    assert.ok(lines[0].indexOf('usage') < lines[0].indexOf('demo'));
   });
   await withGate({}, async ({ get, logs }) => {
     await get(true);

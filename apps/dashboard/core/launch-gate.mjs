@@ -4,15 +4,6 @@
 const NAME = /^[A-Za-z0-9._-]+$/;
 const ID = /^[0-9a-f]{16}$/;
 
-/**
- * Reads the free memory from the output of `memory_pressure -Q` (macOS).
- * Returns the number of the line "System-wide memory free percentage: <n>%", or null when the text has no such line.
- */
-export function parseMemoryFree(text) {
-  const m = /System-wide memory free percentage:\s*(\d+(?:\.\d+)?)\s*%/.exec(String(text ?? ''));
-  return m ? Number(m[1]) : null;
-}
-
 const pad2 = (n) => String(n).padStart(2, '0');
 
 /**
@@ -87,17 +78,15 @@ export function quotaNote(hold) {
  * Tells if the gate lets a plan start now. Returns `{ open, reason }`; `reason` is null when the gate is open.
  * The checks run in this order, and the first one that fails gives the reason:
  * the Claude quota (`quota`, a hold of `quotaHold()`; a null `quota` skips this check), the runs on the computer
- * (`running` < `maxRuns`), the 1-minute CPU load (`load` < `budget`, the test core
- * budget; with no `budget`, `load` < `cores`), the free memory (`memFree` > `minFreePct`; a null `memFree` skips
+ * (`running` < `maxRuns`), the test hold (`testHold`, a reason text of the DASH_GATE_HOLD_FILE test hook; empty skips
  * this check), and the gap since the last start (`now - lastStartAt` >= `gapMs`; a `lastStartAt` after `now` counts as 0).
- * Example: `{ running: 2, maxRuns: 6, load: 11, cores: 14, budget: 10, ... }` → `{ open: false, reason: 'CPU load 11.0/10' }`.
+ * The CPU load and the memory are not checked: the test runs wait in the test line and run on the test workers.
+ * Example: `{ running: 8, maxRuns: 8, ... }` → `{ open: false, reason: 'runs 8/8' }`.
  */
-export function gateCheck({ quota, running, maxRuns, load, cores, budget, memFree, minFreePct, lastStartAt, gapMs, now }) {
-  const limit = budget ?? cores;
+export function gateCheck({ quota, running, maxRuns, testHold, lastStartAt, gapMs, now }) {
   if (quota) return { open: false, reason: quota.reason };
   if (running >= maxRuns) return { open: false, reason: `runs ${running}/${maxRuns}` };
-  if (!(load < limit)) return { open: false, reason: `CPU load ${Number(load).toFixed(1)}/${limit}` };
-  if (memFree != null && memFree <= minFreePct) return { open: false, reason: `memory ${memFree}% free` };
+  if (testHold) return { open: false, reason: String(testHold) };
   const last = lastStartAt > now ? 0 : lastStartAt || 0;
   if (now - last < gapMs) return { open: false, reason: `next start in ${Math.ceil((gapMs - (now - last)) / 1000)} s` };
   return { open: true, reason: null };
@@ -107,15 +96,12 @@ export function gateCheck({ quota, running, maxRuns, load, cores, budget, memFre
  * Gives the full text of a closed gate, for the row of a plan that waits for a run slot.
  * Returns null when `g` is null or the gate is open. The lead is `g.quota.reason` when `g.quota` is set (the quota
  * check runs first), else "all run slots are in use" when `running >= maxRuns`, else `g.reason`.
- * The load shows against `g.budget` (else `g.cores`). The memory part shows only when `memFree` is a number.
- * Example: `{ open: false, reason: 'runs 3/3', running: 3, maxRuns: 3, load: 4.12, cores: 14, budget: 10, memFree: 42 }`
- * → `all run slots are in use (run slots 3/3, CPU load 4.1/10, memory 42% free)`.
+ * Example: `{ open: false, reason: 'runs 8/8', running: 8, maxRuns: 8 }` → `all run slots are in use (run slots 8/8)`.
  */
 export function gateText(g) {
   if (!g || g.open) return null;
   const lead = g.quota ? g.quota.reason : g.running >= g.maxRuns ? 'all run slots are in use' : g.reason;
-  const mem = typeof g.memFree === 'number' ? `, memory ${g.memFree}% free` : '';
-  return `${lead} (run slots ${g.running}/${g.maxRuns}, CPU load ${Number(g.load).toFixed(1)}/${g.budget ?? g.cores}${mem})`;
+  return `${lead} (run slots ${g.running}/${g.maxRuns})`;
 }
 
 /**

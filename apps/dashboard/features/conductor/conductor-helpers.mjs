@@ -205,12 +205,6 @@ const homes = [];     // every HOME this file used, for after(): the relays of i
 const testProjects = [];   // the projects the running test registered: { h, name, group }, for afterEach()
 const killedSocks = new Set();   // every relay socket that cleanupTest() saw, for the last test
 
-// the launch gate reads a made-up calm machine (budget 4 of 8 cores), so a busy test machine never holds a start
-const calmLoad = () => {
-  const f = path.join(tmp, 'load.json');
-  if (!existsSync(f)) writeFileSync(f, JSON.stringify({ load: 1, cores: 8, memFree: 80 }));
-  return f;
-};
 const envFor = (h, p, extra = {}) => ({
   ...process.env, HOME: h, DASH_PORT: String(p), QA_REPORTS_PORT: '0', QA_HOME: '',
   CLAUDE_TMP: path.join(tmp, 'claude-tmp'), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', SCOUT_NO_NOTIFY: '1',
@@ -219,7 +213,7 @@ const envFor = (h, p, extra = {}) => ({
   // no watcher timer: each test asks for its ticks (tick(), ticks(), settle())
   DASH_TEST_TICK: '1',
   // the test line budget of the gate: a throwaway pool, not the real one
-  DASH_LOAD_FILE: calmLoad(), CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), DASH_BRANCH_SUITE: '0',
+  CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), DASH_BRANCH_SUITE: '0',
   // a held in-between lead reply goes out late after 1.5 s of quiet, or after 4 s while a background task stays open
   DASH_LEAD_LATE_MS: '1500', DASH_LEAD_HOLD_MAX_MS: '4000', ...extra,
 });

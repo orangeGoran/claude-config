@@ -81,6 +81,16 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   assert.match(list, /setMood\(\{ live: plans\.filter\(\(p\) => p\.live\)\.length, inflight: plans\.filter\(isInflight\)\.length,\n\s*bad: plans\.filter\(isBad\)\.length, ready: plans\.filter\(isReady\)\.length \}\);/);
   assert.match(list, /const inPick = plans\.filter\(\(p\) => scopeHas\(projScope, p\.project, state\)\);\n\s*const live = inPick\.filter/);
   assert.match(list, /const ready = inPick\.filter\(isReady\);/);
+  // a plan with a merged PR is in no strip group, also when its old run report says BLOCKED
+  const cut = (n) => list.match(new RegExp('const ' + n + ' = (\\(p\\) => [^\\n]+);'))[1];
+  const prMerged = (p) => !!(p.pr && p.pr.state === 'MERGED');
+  const mk = (n) => new Function('outOf', 'prMerged', 'return ' + cut(n))((p) => p.out, prMerged);
+  const isBad = mk('isBad'), isReady = mk('isReady');
+  assert.equal(isBad({ out: 'failed', pr: { state: 'MERGED' } }), false, 'a merged PR is not in Stopped, blocked or failed');
+  assert.equal(isBad({ out: 'failed', pr: { state: 'OPEN' } }), true);
+  assert.equal(isBad({ out: 'failed' }), true);
+  assert.equal(isReady({ out: 'needs-you', pr: { state: 'MERGED' } }), false, 'a merged PR is not in Waiting on you');
+  assert.equal(isReady({ out: 'needs-you', pr: { state: 'OPEN' } }), true);
   assert.match(list, /const ckOn = ckPick\(ckGroups\(state\)\);/, 'the group bar of the dock\'s group is marked');
   // tabs: only the pick's tabs get a number; "+N other" shows also when every open tab is hidden
   // a checklist tab shows while the pick holds its group (shell/ck-tab.js ckTabInScope)

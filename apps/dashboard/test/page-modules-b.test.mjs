@@ -72,7 +72,7 @@ test('openSettings: reads GET /api/launch-gate once with no gate check, shows th
   const urls = [];
   globalThis.fetch = async (url) => {
     urls.push(url);
-    const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? { on: true, maxRuns: 4, quotaPct: 85, minFreePct: 20, gapMs: 30000, items: [] } : null;
+    const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? { on: true, maxRuns: 4, quotaPct: 85, gapMs: 30000, items: [] } : null;
     return { ok: body != null, json: async () => body };
   };
   panel.initSettings({ byId, view, esc, escA: esc, projPill: () => '', chatTime: (x) => x, setBack() {} });
@@ -96,7 +96,7 @@ test('openSettings: reads GET /api/launch-gate once with no gate check, shows th
 test('Settings Save: a changed quota field posts only { quotaPct: 80 } and keeps the saved value from the answer', async () => {
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (url) => {
-    const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? { on: true, maxRuns: 4, quotaPct: 85, minFreePct: 20, gapMs: 30000, items: [] } : null;
+    const body = url === '/api/registry' ? [] : url === '/api/launch-gate' ? { on: true, maxRuns: 4, quotaPct: 85, gapMs: 30000, items: [] } : null;
     return { ok: body != null, json: async () => body };
   };
   const posts = [];
