@@ -5,7 +5,7 @@ import os from 'node:os';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import {
-  argvOf, askConfig, checkConfig, commandOf, expandHome, lineAsker, loadConfig, parseStartOptions, saveConfig,
+  argvOf, askConfig, checkConfig, commandOf, expandHome, INPUT_ENDED, lineAsker, loadConfig, parseStartOptions, saveConfig, urlError,
 } from '../start.mjs';
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'start-test-'));
@@ -16,11 +16,12 @@ const GOOD = {
   repos: ['https://github.com/example/claude-config.git'], name: 'mini', budget: 6, ghLogin: false, bench: 'on',
 };
 
-/** Gives an ask function that answers the lines in order, and the questions it got. */
+/** Gives an ask function that answers the lines in order (null after the last), and the questions it got. */
 function answers(lines) {
   const asked = [];
-  return { asked, ask: async (q) => { asked.push(q); return lines[asked.length - 1] ?? ''; } };
+  return { asked, ask: async (q) => { asked.push(q); return asked.length <= lines.length ? lines[asked.length - 1] : null; } };
 }
+const quiet = { log: () => {}, hostName: 'host', tokenExists: () => true };
 
 test('expandHome changes a leading ~ only', () => {
   assert.equal(expandHome('~/a/b', '/home/ana'), '/home/ana/a/b');
@@ -55,32 +56,57 @@ test('saveConfig and loadConfig keep the settings; a broken file gives null', ()
   assert.equal(loadConfig(path.join(tmp, 'missing.json')), null);
 });
 
-test('askConfig takes the typed answers', async () => {
-  const { ask } = answers(['http://laptop:4897', '', 'https://github.com/example/a.git, https://github.com/example/b.git', 'pc', '6', 'y', 'n']);
-  const c = await askConfig(ask, {}, { hostName: 'host', log: () => {} });
+test('askConfig: the first start asks 4 questions; Enter takes the origin repo, the host name and "-"', async () => {
+  const { ask, asked } = answers(['http://laptop:4897', '', '', '']);
+  const c = await askConfig(ask, {}, { ...quiet, originRepo: 'https://github.com/example/claude-config.git' });
+  assert.equal(asked.length, 4);
   assert.deepEqual(c, {
-    url: 'http://laptop:4897', tokenFile: '~/.config/claude-test-worker/token',
-    repos: ['https://github.com/example/a.git', 'https://github.com/example/b.git'], name: 'pc', budget: 6, ghLogin: true, bench: 'off',
+    url: 'http://laptop:4897', repos: ['https://github.com/example/claude-config.git'], name: 'host', budget: null,
+    tokenFile: '~/.config/claude-test-worker/token', ghLogin: false, bench: 'on',
   });
+  assert.equal(checkConfig(c), null);
 });
 
-test('askConfig keeps the saved values on Enter and shows them as defaults', async () => {
-  const { ask, asked } = answers([]);
-  const c = await askConfig(ask, GOOD, { hostName: 'host', log: () => {} });
-  assert.deepEqual(c, GOOD);
-  assert.ok(asked[0].includes('[http://laptop:4897]'));
-  assert.ok(asked[3].includes('[mini]'));
-});
-
-test('askConfig asks again after a bad answer', async () => {
+test('askConfig asks only the bad question again, with the reason', async () => {
   const logs = [];
-  const { ask, asked } = answers(['http://laptop:4897', '', '', '', '-', '', '', /* again: */ '', '', 'https://github.com/example/a.git', '', '', '', '']);
-  const c = await askConfig(ask, {}, { hostName: 'host', log: (l) => logs.push(l) });
-  assert.equal(asked.length, 14);
-  assert.match(logs[0], /needed/);
+  const { ask, asked } = answers(['', 'laptop:4897', 'http://laptop:4897', '', 'git@github.com:example/a.git', 'my mini', 'mini', '99', '6']);
+  const c = await askConfig(ask, {}, { ...quiet, log: (l) => logs.push(l) });
+  assert.equal(asked.length, 9);
+  assert.deepEqual([asked[0], asked[1], asked[2]].map((q) => q.split(' [')[0].split(':')[0]), ['Dashboard URL', 'Dashboard URL', 'Dashboard URL']);
+  assert.ok(logs.some((l) => /no default/.test(l)));
   assert.deepEqual(c.repos, ['https://github.com/example/a.git']);
-  assert.equal(c.budget, null);
-  assert.equal(c.name, 'host');
+  assert.equal(c.name, 'mini');
+  assert.equal(c.budget, 6);
+});
+
+test('askConfig asks the token file only when it is missing, or with all', async () => {
+  const one = answers(['http://laptop:4897', 'https://github.com/example/a.git', '', '', '/tmp/tok']);
+  const c = await askConfig(one.ask, {}, { ...quiet, tokenExists: (f) => f === '/tmp/tok' });
+  assert.equal(one.asked.length, 5);
+  assert.equal(c.tokenFile, '/tmp/tok');
+  const two = answers(['', '', '', '', '', 'y', 'n']);
+  const d = await askConfig(two.ask, GOOD, { ...quiet, all: true });
+  assert.equal(two.asked.length, 7);
+  assert.ok(two.asked[0].includes('[http://laptop:4897]'));
+  assert.deepEqual(d, { ...GOOD, ghLogin: true, bench: 'off' });
+});
+
+test('askConfig keeps the saved gh login and speed measure when it does not ask them', async () => {
+  const { ask } = answers(['', '', '', '']);
+  const c = await askConfig(ask, { ...GOOD, ghLogin: true, bench: 'off' }, quiet);
+  assert.equal(c.ghLogin, true);
+  assert.equal(c.bench, 'off');
+});
+
+test('askConfig throws INPUT_ENDED at the end of the input, and does not loop', async () => {
+  const { ask } = answers([]);
+  await assert.rejects(askConfig(ask, {}, quiet), { message: INPUT_ENDED });
+});
+
+test('urlError', () => {
+  assert.equal(urlError('http://laptop:4897'), null);
+  assert.match(urlError('laptop:4897'), /http/);
+  assert.match(urlError('ftp://x'), /http/);
 });
 
 test('commandOf wraps the worker in caffeinate -i on macOS only', () => {
@@ -102,7 +128,7 @@ test('parseStartOptions', () => {
   assert.match(parseStartOptions(['--nope']).error, /unknown/);
 });
 
-test('lineAsker keeps lines that come before the question, and gives "" after the end', async () => {
+test('lineAsker keeps lines that come before the question, and gives null after the end', async () => {
   const rl = new EventEmitter();
   const out = { text: '', write(s) { this.text += s; } };
   const ask = lineAsker(rl, out);
@@ -115,7 +141,7 @@ test('lineAsker keeps lines that come before the question, and gives "" after th
   assert.equal(await third, 'three');
   const fourth = ask('D? ');
   rl.emit('close');
-  assert.equal(await fourth, '');
-  assert.equal(await ask('E? '), '');
+  assert.equal(await fourth, null);
+  assert.equal(await ask('E? '), null);
   assert.equal(out.text, 'A? B? C? D? E? ');
 });

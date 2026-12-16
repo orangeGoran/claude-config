@@ -2,18 +2,19 @@
 //
 // Usage: node apps/test-worker/start.mjs [--ask] [--yes] [--config <file>]
 //
-// The first start asks for the worker settings (dashboard URL, token file, repos, name, budget, gh login, speed
-// measure) and saves them to ~/.config/claude-test-worker/start.json. A later start shows the saved settings and
-// asks "Start? [Y/n/e]": Enter starts, e asks again with the saved values as defaults, n stops. --ask always asks
-// again, --yes starts with the saved settings and asks nothing. On macOS the worker runs under `caffeinate -i`, so the
-// computer does not sleep. Each answer is checked with the worker's own option check before the save.
+// The first start asks 4 short questions (dashboard URL, repos, name, cores; the token file only when the default file
+// is missing) and saves the answers to ~/.config/claude-test-worker/start.json. A later start shows the saved settings
+// and asks "Start? [Y/n/e]": Enter starts, e asks all settings again (also token file, gh login, speed measure) with
+// the saved values as defaults, n stops. --ask always asks all, --yes starts with the saved settings and asks nothing.
+// On macOS the worker runs under `caffeinate -i`, so the computer does not sleep.
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseOptions } from './worker.mjs';
+import { normalizeOrigin } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** The default file of the saved settings. */
@@ -73,34 +74,78 @@ export function describe(c) {
   ].join('\n');
 }
 
+/** The error message when the input ends during a question. */
+export const INPUT_ENDED = 'input ended';
 const yes = (s) => /^(y|yes)$/i.test(s);
+const no = (s) => /^(n|no)$/i.test(s);
+
+/** Gives the error text of the dashboard URL `v`, or null when it is an http or https URL with a host. */
+export function urlError(v) {
+  let u;
+  try { u = new URL(v); } catch { return 'Type the full URL with http://, for example http://laptop:4897.'; }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname) return 'The URL must start with http:// or https://.';
+  return null;
+}
+
+/** Gives the HTTPS origin of the git checkout `dir` (an SSH origin in the HTTPS form), or '' when it has none. */
+export function originOf(dir = path.resolve(HERE, '../..')) {
+  const r = spawnSync('git', ['-C', dir, 'remote', 'get-url', 'origin'], { encoding: 'utf8' });
+  return (r.status === 0 && normalizeOrigin(r.stdout.trim())) || '';
+}
 
 /**
- * Asks each setting with `ask(question)` (it gives the typed line). An empty answer keeps the default: the saved
- * value, else the built-in default. Asks again until the worker's option check passes. Gives the settings.
+ * Asks the settings with `ask(question)` (it gives the typed line, or null at the end of the input: that throws INPUT_ENDED). An empty answer keeps the default in [brackets]:
+ * the saved value, else a built-in default (the repo default is `originRepo`, the origin of this checkout). Each
+ * answer is checked at once; a bad or missing answer asks only that question again, with the reason. The first start
+ * (`all` false) asks the URL, the repos, the name and the budget, and the token file only when `tokenExists(file)` is
+ * false; `all` true also asks the token file, the gh login and the speed measure. Gives the settings.
  */
-export async function askConfig(ask, saved = {}, { hostName = os.hostname().split('.')[0], log = console.log } = {}) {
-  for (;;) {
-    const q = async (label, def) => {
-      const a = (await ask(def ? `${label} [${def}]: ` : `${label}: `)).trim();
-      return a || def || '';
-    };
-    const c = {};
-    c.url = await q('Dashboard URL (for example http://laptop:4897)', saved.url);
-    c.tokenFile = await q('Token file', saved.tokenFile || TOKEN_FILE);
-    c.repos = (await q('Repo HTTPS URLs (separate several with a space or a comma)', (saved.repos || []).join(' ')))
-      .split(/[\s,]+/).filter(Boolean);
-    c.name = await q('Worker name', saved.name || hostName);
-    const b = await q('Core budget (1-64, "-" for the worker default)', saved.budget ? String(saved.budget) : '-');
-    c.budget = /^\d+$/.test(b) ? Number(b) : null;
-    if (b !== '-' && c.budget === null) { log('  The budget must be a whole number or "-".'); continue; }
-    c.ghLogin = yes(await q('Log in through gh for private GitHub repos (y/n)', saved.ghLogin ? 'y' : 'n'));
-    c.bench = yes(await q('Measure the speed score (y/n)', saved.bench === 'off' ? 'n' : 'y')) ? 'on' : 'off';
-    const err = checkConfig(c);
-    if (!err) return c;
-    log(`  ${err}. Please answer again.`);
-    saved = c;
+export async function askConfig(ask, saved = {}, {
+  all = false, hostName = os.hostname().split('.')[0], originRepo = '', tokenExists = (f) => existsSync(expandHome(f)), log = console.log,
+} = {}) {
+  /** Asks one question until `check(answer)` gives null. */
+  const q = async (help, label, def, check = () => null) => {
+    log(`\n${help}`);
+    for (;;) {
+      const line = await ask(def ? `${label} [${def}]: ` : `${label}: `);
+      if (line === null) throw new Error(INPUT_ENDED);
+      const a = line.trim() || def || '';
+      const err = check(a);
+      if (!err) return a;
+      log(`  ${err}`);
+    }
+  };
+  const c = { ...saved };
+  c.url = await q('Where is the dashboard? Its Tailscale name (or 100.x address) and port 4897.',
+    'Dashboard URL', saved.url, (v) => (v ? urlError(v) : 'This one has no default. Type it, for example http://laptop:4897.'));
+  const repos = await q('Which repos may this worker test? The HTTPS URL; several with a space between them.',
+    'Repos', (saved.repos || []).join(' ') || originRepo, (v) => {
+      const list = v.split(/[\s,]+/).filter(Boolean);
+      if (!list.length) return 'Type at least one repo URL, for example https://github.com/example/claude-config.git.';
+      const bad = list.find((r) => !normalizeOrigin(r));
+      return bad ? `${bad} is not an https URL with no login.` : null;
+    });
+  c.repos = repos.split(/[\s,]+/).filter(Boolean).map(normalizeOrigin);
+  c.name = await q('The name of this worker in the dashboard.', 'Name', saved.name || hostName,
+    (v) => (/^[A-Za-z0-9._-]{1,40}$/.test(v) ? null : 'Use only letters, digits, ".", "_" and "-" (max 40).'));
+  const b = await q('How many CPU cores may the tests use? "-" lets the worker choose.', 'Cores',
+    saved.budget ? String(saved.budget) : '-', (v) => (v === '-' || (/^\d+$/.test(v) && +v >= 1 && +v <= 64) ? null : 'Type a number from 1 to 64, or "-".'));
+  c.budget = b === '-' ? null : Number(b);
+  const tokenDef = saved.tokenFile || TOKEN_FILE;
+  if (all || !tokenExists(tokenDef)) {
+    c.tokenFile = await q('The file with the worker token (copied from the dashboard computer, see docs/plans-dashboard.md "Copy the token").',
+      'Token file', tokenDef, (v) => (tokenExists(v) ? null : `${v} does not exist. Create it first, or type another path.`));
+  } else c.tokenFile = tokenDef;
+  const yn = (v) => (yes(v) || no(v) ? null : 'Type y or n.');
+  if (all) {
+    c.ghLogin = yes(await q('Are some repos private on GitHub? Then git logs in through gh.', 'Use gh login (y/n)', saved.ghLogin ? 'y' : 'n', yn));
+    c.bench = yes(await q('Measure the speed of this computer once a day (the dashboard gives work to the fastest worker)?',
+      'Measure speed (y/n)', saved.bench === 'off' ? 'n' : 'y', yn)) ? 'on' : 'off';
+  } else {
+    c.ghLogin = !!saved.ghLogin;
+    c.bench = saved.bench === 'off' ? 'off' : 'on';
   }
+  return c;
 }
 
 /** Gives the program and its arguments that start the worker with `argv` (under `caffeinate -i` on macOS). */
@@ -125,18 +170,18 @@ export function parseStartOptions(argv) {
 
 /**
  * Gives an ask function over the readline `rl`: it prints the question and gives the next line. Lines that come before
- * the question (piped input) wait in a queue; the end of the input gives an empty answer.
+ * the question (piped input) wait in a queue; the end of the input gives null.
  */
 export function lineAsker(rl, out = process.stdout) {
   const lines = [];
   const waiting = [];
   let closed = false;
   rl.on('line', (l) => (waiting.length ? waiting.shift()(l) : lines.push(l)));
-  rl.on('close', () => { closed = true; while (waiting.length) waiting.shift()(''); });
+  rl.on('close', () => { closed = true; while (waiting.length) waiting.shift()(null); });
   return (q) => {
     out.write(q);
     if (lines.length) return Promise.resolve(lines.shift());
-    if (closed) return Promise.resolve('');
+    if (closed) return Promise.resolve(null);
     return new Promise((r) => waiting.push(r));
   };
 }
@@ -155,19 +200,27 @@ export async function main(argv) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     const ask = lineAsker(rl);
     try {
-      let again = o.ask || !saved || !!checkConfig(saved);
+      let all = o.ask || (!!saved && !!checkConfig(saved));
+      let again = all || !saved;
       if (!again) {
         console.log(`Saved test worker settings (${o.config}):\n${describe(saved)}`);
-        const a = (await ask('Start? [Y/n/e = edit]: ')).trim().toLowerCase();
+        const a = ((await ask('Start? [Y/n/e = edit]: ')) ?? 'n').trim().toLowerCase();
         if (a === 'n' || a === 'no') return 0;
-        again = a === 'e' || a === 'edit';
+        if (a === null) return 0;
+        again = all = a === 'e' || a === 'edit';
       }
       if (again) {
-        if (!saved) console.log('No saved test worker settings yet. Press Enter to keep a value in [brackets].');
-        c = await askConfig(ask, saved || {});
+        if (!saved) console.log('First start of this test worker: 4 short questions. Enter keeps the value in [brackets].');
+        c = await askConfig(ask, saved || {}, { all, originRepo: originOf() });
+        const err = checkConfig(c);
+        if (err) { console.error(`start: ${err}`); return 2; }
         saveConfig(o.config, c);
         console.log(`Saved to ${o.config}`);
       }
+    } catch (e) {
+      if (e.message !== INPUT_ENDED) throw e;
+      console.error('\nstart: the input ended; nothing saved');
+      return 1;
     } finally { rl.close(); }
   }
   const hasCaffeinate = process.platform === 'darwin' && spawnSync('which', ['caffeinate']).status === 0;
