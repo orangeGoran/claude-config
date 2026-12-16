@@ -32,11 +32,15 @@ export function fleetRoutes(ctx) {
   const FLEET_PROJ = { name: '(fleet)' };
   const FLEET_BAD = 'bootstrap-fleet.json cannot be read: fix it or delete it';
   const FLEET_OTHER = 'The fleet runs in the dashboard that runs the watcher.';
-  const FLEET_ACTIONS = ['start', 'pause', 'resume', 'retry', 'next'];
+  const FLEET_ACTIONS = ['start', 'pause', 'resume', 'retry', 'next', 'exclude', 'include'];
+  // the wave stages in which an included member can still get its run
+  const OPEN_STAGES = ['canary', 'followers', 'blocked'];
   let lastTemplates = null;   // the templatesState() of the last tick, for GET /api/fleet
   let fleetBadLogged = false;
   const isoNow = (now) => new Date(now).toISOString();
-  const blankFleet = (hash) => ({ v: 1, baseline: hash, paused: false, seen: null, force: null, waves: [] });
+  const blankFleet = (hash) => ({ v: 1, baseline: hash, paused: false, excluded: [], seen: null, force: null, waves: [] });
+  /** Gives the names of the projects that the owner took out of the fleet (`excluded` of the fleet file). */
+  const excludedOf = (f) => (f && Array.isArray(f.excluded) ? f.excluded.filter((n) => typeof n === 'string') : []);
 
   /** Reads the fleet file: null when there is none, `{ bad: true }` when it cannot be read or is not a fleet object. */
   const loadFleet = () => {
@@ -120,7 +124,7 @@ export function fleetRoutes(ctx) {
       const members = checked.filter(([, s]) => s?.state === 'outdated')
         .map(([p, s]) => ({ name: p.name, root: p.root, differ: s.differ, renderHash: s.hash }));
       for (const w of f.waves) if (w.stage !== 'done' && w.stage !== 'superseded') { w.stage = 'superseded'; w.endedAt ||= isoNow(now); }
-      f.waves.push(newWave(t.hash, members, now));
+      f.waves.push(newWave(t.hash, members, now, excludedOf(f)));
       f.seen = null;
       f.force = null;
       saveFleet(f);
@@ -202,10 +206,11 @@ export function fleetRoutes(ctx) {
 
   /**
    * Runs one fleet action of the drawer: `pause`, `resume`, `start` (a wave for the current hash at the next tick),
-   * `retry` (the failed canary again) or `next` (the next canary). Gives `{ ok, output }`. Only the dashboard that owns
-   * the watcher acts. A missing fleet file gets its baseline first, in the same write.
+   * `retry` (the failed canary again), `next` (the next canary), `exclude` or `include` (take the registered project
+   * `project` out of the fleet, or put it back). Gives `{ ok, output }`. Only the dashboard that owns the watcher acts.
+   * A missing fleet file gets its baseline first, in the same write.
    */
-  const fleetAction = (action) => {
+  const fleetAction = (action, project) => {
     if (!ctx.ownsWatcher()) return { ok: false, output: FLEET_OTHER };
     let f = loadFleet();
     if (f && f.bad) return { ok: false, output: FLEET_BAD };
@@ -217,6 +222,20 @@ export function fleetRoutes(ctx) {
     const now = Date.now(), wave = f.waves.at(-1) || null;
     if (action === 'pause' || action === 'resume') {
       f.paused = action === 'pause';
+      write();
+      return { ok: true };
+    }
+    if (action === 'exclude' || action === 'include') {
+      if (typeof project !== 'string' || !ctx.allProjects().some((p) => p.name === project)) return refuse('unknown project');
+      const names = new Set(excludedOf(f));
+      if (action === 'exclude') names.add(project); else names.delete(project);
+      f.excluded = [...names].sort((a, b) => a.localeCompare(b));
+      // the newest wave: a member that waits leaves it now, and an excluded member waits again while the wave can start it;
+      // a live run, a PR or an ended run stays as it is
+      const m = wave?.members?.[project];
+      if (m && action === 'exclude' && m.state === 'waiting') Object.assign(m, { state: 'excluded', endedAt: isoNow(now) });
+      if (m && action === 'include' && m.state === 'excluded' && OPEN_STAGES.includes(wave.stage))
+        Object.assign(m, { state: 'waiting', tried: false, launchedAt: null, endedAt: null, error: null });
       write();
       return { ok: true };
     }
@@ -263,15 +282,16 @@ export function fleetRoutes(ctx) {
     };
     return { templatesHash: t.hash, ready: bad ? false : t.ready, why: bad ? FLEET_BAD : t.why,
       paused: !bad && !!f?.paused, baseline: bad ? null : f?.baseline ?? null, wave,
+      excluded: bad ? [] : excludedOf(f),
       quota: ctx.launchNow()?.quotaHoldNow?.()?.reason ?? null,
-      projects: fleetRows(projects, wave, statusOf) };
+      projects: fleetRows(projects, wave, statusOf, bad ? [] : excludedOf(f)) };
   };
 
   const routes = [
     { method: 'GET', path: '/api/fleet', handler: async ({ res }) => ctx.json(res, 200, fleetView()) },
     { method: 'POST', path: '/api/fleet', handler: async ({ res, b }) => {
       if (!FLEET_ACTIONS.includes(b.action)) return ctx.json(res, 400, { error: 'bad action' });
-      return ctx.json(res, 200, fleetAction(b.action));
+      return ctx.json(res, 200, fleetAction(b.action, b.project));
     } },
   ];
   return { routes, tick: fleetTick, action: fleetAction, view: fleetView, templatesState };

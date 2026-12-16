@@ -247,14 +247,16 @@ export async function confirmPart(remote, id) {
 
 /**
  * Reads a job (GET /api/workers/job?id=). Gives the job answer `{ state, worker, code?, output?,
- * root?, reason?, cut? }`, `{ state: 'lost' }` on 404 (the dashboard restarted), or null on a
- * network error, a timeout or another answer. The headers get 2 s; the body (up to 4 MB of output
- * in a done answer) gets 20 s after them.
+ * root?, reason?, cut? }`, `{ state: 'lost', reason: 'dashboard restarted' }` on 404 (the
+ * dashboard has no such job: it restarted), or null on a network error, a timeout or another
+ * answer. A lost answer of the dashboard has a reason (no beat, not received, no poll, no reader,
+ * cancelled) when the dashboard knows it. The headers get 2 s; the body (up to 4 MB of output in a
+ * done answer) gets 20 s after them.
  */
 export async function jobState(remote, id) {
   let r;
   try { r = await call(remote, 'GET', `/api/workers/job?id=${encodeURIComponent(id)}`, undefined, JOB_BODY_TIMEOUT_MS); } catch { return null; }
-  if (r.status === 404) return { state: 'lost' };
+  if (r.status === 404) return { state: 'lost', reason: 'dashboard restarted' };
   if (r.status === 200 && r.body && typeof r.body.state === 'string') return r.body;
   return null;
 }

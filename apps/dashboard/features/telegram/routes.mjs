@@ -13,7 +13,7 @@ const TEXT_MAX = 1000;
  * - GET /api/notify: `{ ready, chatId, short, rules: [{ …rule, line }] }`; `ready` is true when telegram.json has a token
  *   and a chat id. The token never leaves the server.
  * - POST /api/notify: `{ action: 'add', rule }` (an equal rule gives the one that exists, `existing: true`),
- *   `{ action: 'update', id, rule }`, `{ action: 'remove', id }`, `{ action: 'settings', short }` or
+ *   `{ action: 'update', id, rule }`, `{ action: 'pause', id, off }` (a paused rule sends nothing), `{ action: 'remove', id }`, `{ action: 'settings', short }` or
  *   `{ action: 'send', text }`. With `by` (a conductor's group), update and remove refuse a rule of another owner (409).
  * - `onEvents(proj, events)`: the watcher events of a project (plan-done, run-failed). addEvents() calls it.
  * - `onTick(projects)`: the quota thresholds and the idle rule, once per watcher tick.
@@ -54,17 +54,22 @@ export function telegramRoutes(ctx) {
     const c = config();
     if (!ready(c) || !events.length) return;
     const { rules, state } = load();
-    const r = eventTexts(rules, proj, events, { urgency: (slug) => urgencyOf(proj, slug) });
+    // a paused rule (off) sends nothing and keeps its place; the done marks of the active rules come back in place
+    const r = eventTexts(rules.filter((x) => !x.off), proj, events, { urgency: (slug) => urgencyOf(proj, slug) });
+    const after = new Map(r.rules.map((x) => [x.id, x]));
+    const merged = rules.filter((x) => x.off || after.has(x.id)).map((x) => (x.off ? x : after.get(x.id)));
     // a muted project sends no failure; its plan-done rules still count (the owner named those plans)
     const texts = ctx.mutedNow(proj.name) ? r.texts.filter((t) => !t.includes(' · run failed · ')) : r.texts;
-    if (r.changed) save(r.rules, state);
+    if (r.changed) save(merged, state);
     send(c, texts);
   };
 
   const onTick = async (projects) => {
     const c = config();
     if (!ready(c)) return;
-    const { rules, state } = load();
+    const all = load();
+    const { state } = all;
+    const rules = all.rules.filter((x) => !x.off);
     const texts = [];
     let next = { ...state };
     if (rules.some((r) => r.kind === 'quota')) {
@@ -85,13 +90,13 @@ export function telegramRoutes(ctx) {
       next.idle = i.state;
       if (i.text) texts.push(i.text);
     }
-    if (JSON.stringify(next) !== JSON.stringify(state)) save(rules, next);
+    if (JSON.stringify(next) !== JSON.stringify(state)) save(all.rules, next);
     send(c, texts);
   };
 
   const onConductorAsk = (group, text) => {
     const c = config();
-    if (!ready(c) || !load().rules.some((r) => r.kind === 'conductor-asks')) return;
+    if (!ready(c) || !load().rules.some((r) => r.kind === 'conductor-asks' && !r.off)) return;
     send(c, [group + ' · the conductor asks you\n' + redact(String(text)).slice(0, 600) + '\nAnswer in the conductor chat.']);
   };
 
@@ -119,7 +124,7 @@ export function telegramRoutes(ctx) {
         return ctx.json(res, 200, { ok: true, line: ruleLine(rule) });
       }
       const old = rules.find((r) => r.id === b.id);
-      if (b.action === 'update' || b.action === 'remove') {
+      if (b.action === 'update' || b.action === 'remove' || b.action === 'pause') {
         if (!old) return ctx.json(res, 404, { error: 'no rule ' + String(b.id).slice(0, 20) });
         if (notOwn(old, b)) return ctx.json(res, 409, ownerRefusal(old));
       }
@@ -127,7 +132,14 @@ export function telegramRoutes(ctx) {
         // the owner of a rule stays; a plan-done rule keeps the done marks of the plans that it still names
         const r = checkRule({ ...b.rule, by: old.by });
         if (r.error) return ctx.json(res, 400, { error: r.error });
-        const rule = { ...r.rule, id: old.id, ...(r.rule.kind === 'plan-done' ? { done: (old.done || []).filter((p) => r.rule.plans.includes(p)) } : {}) };
+        const rule = { ...r.rule, id: old.id, ...(old.off ? { off: true } : {}), ...(r.rule.kind === 'plan-done' ? { done: (old.done || []).filter((p) => r.rule.plans.includes(p)) } : {}) };
+        save(rules.map((x) => (x.id === old.id ? rule : x)), state);
+        return ctx.json(res, 200, { ok: true, line: ruleLine(rule) });
+      }
+      if (b.action === 'pause') {
+        if (typeof b.off !== 'boolean') return ctx.json(res, 400, { error: 'off must be true or false' });
+        const rule = { ...old };
+        if (b.off) rule.off = true; else delete rule.off;
         save(rules.map((x) => (x.id === old.id ? rule : x)), state);
         return ctx.json(res, 200, { ok: true, line: ruleLine(rule) });
       }

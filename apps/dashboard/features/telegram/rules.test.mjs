@@ -167,6 +167,14 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
     assert.equal((await post({ action: 'update', id: 'r5', rule: { kind: 'idle', minutes: 1 } })).code, 400);
     assert.equal((await post({ action: 'update', id: 'r99', rule: { kind: 'idle' } })).code, 404);
     assert.equal((await post({ action: 'remove', id: 'r5' })).body.ok, true);
+    // a paused rule stays in the list and sends nothing; its plan-done rule keeps its place and comes back on resume
+    assert.equal((await post({ action: 'pause', id: 'r1', off: 'yes' })).code, 400);
+    assert.equal((await post({ action: 'pause', id: 'r1', by: 'shop', off: true })).code, 409);
+    assert.equal((await post({ action: 'pause', id: 'r1', off: true })).body.line, 'r1 run-failed · by you · paused');
+    tg.onEvents(proj, [failed]);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(sent.length, 0, 'a paused run-failed rule sends nothing');
+    assert.equal((await post({ action: 'pause', id: 'r1', off: false })).body.line, 'r1 run-failed · by you');
     assert.equal((await post({ action: 'add', rule: { kind: 'quota', at: [] } })).code, 400);
     assert.equal((await post({ action: 'remove', id: 'r3' })).body.ok, true);
     assert.equal((await post({ action: 'remove', id: 'r3' })).code, 404);

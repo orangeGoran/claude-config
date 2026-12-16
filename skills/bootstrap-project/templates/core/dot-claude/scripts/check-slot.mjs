@@ -76,8 +76,9 @@
 //   (withdraw), then confirms (for up to CHECK_SLOT_CONFIRM_MS) and says "part <i>/<n> sent to
 //   worker <name>". It reads the job each poll and prints the worker's output as the output of the
 //   part (the worker's folder replaced by the root; "output cut: the first <n> bytes are not shown"
-//   first when the worker cut it). A lost job (or no answer for CHECK_SLOT_LOST_MS) says "part <i>/<n>:
-//   worker <name> lost; in line again", a refused job "part <i>/<n>: worker <name> refused (<reason>);
+//   first when the worker cut it). A lost job says "part <i>/<n>: worker <name> lost (<reason>); in
+//   line again" (the dashboard's reason, "dashboard restarted" on a 404, "no answer" after no answer
+//   for CHECK_SLOT_LOST_MS; "lost; in line again" when the answer has no valid reason), a refused job "part <i>/<n>: worker <name> refused (<reason>);
 //   in line again" (and no more offers in the run); both put the part in the line again. Each offer
 //   has os: 'darwin' when the part runs a file with the Mac-only mark (`// test-worker: macos-only`
 //   in its first 10 lines; a full or e2e part when the repo has such a file), else 'any'. A signal
@@ -1261,7 +1262,8 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
     const idOf = (p) => `${process.pid}-${p.ticket.number}-${p.try}`;
     // a part whose job ended without a result goes back to the line: the next line check enqueues it
     const toLine = (p) => { p.state = 'wait'; p.toLine = true; p.job = null; p.try++; };
-    const reasonText = (r) => (typeof r === 'string' && /^[a-z ]{1,40}$/.test(r) ? r : 'unknown');
+    const reasonOk = (r) => typeof r === 'string' && /^[a-z ]{1,40}$/.test(r);
+    const reasonText = (r) => (reasonOk(r) ? r : 'unknown');
     const endRemote = async (p, j) => {
       const code = Number.isInteger(j.code) && j.code >= 0 && j.code <= 255 ? j.code : 1;
       const text = client.remoteOutput(j.output, j.root, root, DONE_LINE_RE);
@@ -1355,7 +1357,11 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
           noSpill = true;
           say(`part ${p.i}/${n}: worker ${p.worker} refused (${reasonText(j.reason)}); in line again`);
         } else {
-          say(`part ${p.i}/${n}: worker ${p.worker} lost; in line again`);
+          // the reason of the dashboard (no beat, not received, …), or no answer for lostMs
+          const why = j === null ? 'no answer' : j.reason;
+          say(reasonOk(why)
+            ? `part ${p.i}/${n}: worker ${p.worker} lost (${why}); in line again`
+            : `part ${p.i}/${n}: worker ${p.worker} lost; in line again`);
         }
         toLine(p);
       }

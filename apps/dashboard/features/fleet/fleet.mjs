@@ -13,6 +13,8 @@ export const WAVES_KEPT = 20;
 const SLACK_MS = 5000;
 const iso = (now) => new Date(now).toISOString();
 const LIVE = new Set(['starting', 'running']);
+/** Member states that need no run: nothing to change, skipped by the server, or excluded by the owner. */
+const SETTLED = new Set(['same', 'skipped', 'excluded']);
 
 /**
  * Tells if the upgrade run status `run` counts for the member: it is a run of the wave's templates.
@@ -37,10 +39,12 @@ function runCounts(member, run, wave) {
  * A counted run sets the state: `running`, `pr`, `merged` (PR MERGED), `closed` (PR CLOSED), `same`, or `failed`
  * (also for `committed`). With no counted run, a `starting` member that is older than START_TIMEOUT_MS is `failed`
  * ("no run started"), and every other member stays as it is. A rejected canary (`tried`, not the wave's canary,
- * in `closed` or `failed`) never changes. `name` is the member's name in `wave.members`. `now` is ms since 1970.
+ * in `closed` or `failed`) never changes, and an `excluded` member never changes. `name` is the member's name in
+ * `wave.members`. `now` is ms since 1970.
  */
 export function memberState(member, run, wave, now, name) {
   const m = { ...member };
+  if (m.state === 'excluded') return m;
   if (m.tried && name !== wave.canary && (m.state === 'closed' || m.state === 'failed')) return m;
   if (!runCounts(m, run, wave)) {
     if (m.state === 'starting' && now - Date.parse(m.launchedAt) > START_TIMEOUT_MS)
@@ -70,13 +74,14 @@ export function pickCanary(members) {
 
 /**
  * Gives a new wave of the templates hash `hash`. `candidates` are `[{ name, root, differ, renderHash }]`, the outdated
- * projects; each one becomes a `waiting` member. With no candidate the wave is `done` at once.
+ * projects; each one becomes a `waiting` member, or an `excluded` member when its name is in `excluded` (the owner
+ * took it out of the fleet). With no candidate the wave is `done` at once.
  */
-export function newWave(hash, candidates, now) {
+export function newWave(hash, candidates, now, excluded = []) {
   const members = {};
   for (const c of candidates || []) {
-    members[c.name] = { root: c.root, differ: c.differ, renderHash: c.renderHash, tried: false, state: 'waiting',
-      launchedAt: null, endedAt: null, pr: null, error: null, skipRun: null };
+    members[c.name] = { root: c.root, differ: c.differ, renderHash: c.renderHash, tried: false,
+      state: excluded.includes(c.name) ? 'excluded' : 'waiting', launchedAt: null, endedAt: null, pr: null, error: null, skipRun: null };
   }
   const none = !Object.keys(members).length;
   return { hash, startedAt: iso(now), endedAt: none ? iso(now) : null, stage: none ? 'done' : 'canary', canary: null,
@@ -124,13 +129,13 @@ export function stepWave(input, { paused = false, live = 0, now }) {
   }
 
   if (wave.stage === 'canary') {
-    // the canary's state decides the stage; `same` or `skipped` frees the place for the next canary
+    // the canary's state decides the stage; `same`, `skipped` or `excluded` frees the place for the next canary
     const judge = () => {
       const c = wave.canary ? wave.members[wave.canary] : null;
       if (!c) { wave.canary = null; return; }
       const others = names.filter((n) => n !== wave.canary && wave.members[n].state === 'waiting').length;
       if (c.state === 'merged') wave.stage = 'followers';
-      else if (c.state === 'same' || c.state === 'skipped') wave.canary = null;
+      else if (SETTLED.has(c.state)) wave.canary = null;
       else if (c.state === 'failed') block(`canary ${wave.canary} failed: ${c.error || 'unknown error'}`);
       else if (c.state === 'closed') block(`canary PR #${c.pr?.number ?? '?'} was closed`);
       else if (c.state === 'pr') notice('canary-pr:' + wave.canary, wave.canary,
@@ -153,7 +158,7 @@ export function stepWave(input, { paused = false, live = 0, now }) {
         wave.canary = pick;
         Object.assign(wave.members[pick], { tried: true, state: 'starting', launchedAt: iso(now), endedAt: null, error: null });
         out.start.push({ name: pick, role: 'canary' });
-      } else if (names.every((n) => ['same', 'skipped'].includes(wave.members[n].state))) {
+      } else if (names.every((n) => SETTLED.has(wave.members[n].state))) {
         wave.stage = 'followers';
       } else block('no project left to try as canary');
     }
@@ -183,25 +188,29 @@ export function stepWave(input, { paused = false, live = 0, now }) {
 }
 
 /**
- * Gives the project rows of GET /api/fleet: `{ name, role, state, pr, differ, error }` per project. A member row has
+ * Gives the project rows of GET /api/fleet: `{ name, role, state, pr, differ, error, excluded }` per project. A member row has
  * its role (`canary` once it was tried, else `follower`) and member state. A project that is not a member has role
  * null and the state `no-github` (no `issuesUrl`), `no-bootstrap`, `status-error`, `up-to-date` or
  * `not-in-wave`, in this order. `statusOf(name)` gives `{ state, differ, error }` of the bootstrap status, or null.
+ * `excluded` is true when the project's name is in `excluded` (the owner took it out of the fleet).
  */
-export function fleetRows(projects, wave, statusOf) {
-  return (projects || []).map((p) => {
-    const m = wave && wave.members ? wave.members[p.name] : null;
-    if (m) {
-      return { name: p.name, role: m.tried || wave.canary === p.name ? 'canary' : 'follower', state: m.state,
-        pr: m.pr || null, differ: m.differ ?? null, error: m.error || null };
-    }
-    const row = (state, s = null) => ({ name: p.name, role: null, state, pr: null, differ: s?.differ ?? null,
-      error: state === 'status-error' ? s?.error || null : null });
-    if (!p.issuesUrl) return row('no-github');
-    const s = statusOf(p.name);
-    if (s?.state === 'missing') return row('no-bootstrap', s);
-    if (s?.state === 'error') return row('status-error', s);
-    if (s?.state === 'ok') return row('up-to-date', s);
-    return row('not-in-wave', s);
-  });
+export function fleetRows(projects, wave, statusOf, excluded = []) {
+  return (projects || []).map((p) => ({ ...fleetRow(p, wave, statusOf), excluded: excluded.includes(p.name) }));
+}
+
+/** Gives the row of one project for fleetRows(), with no `excluded` key. */
+function fleetRow(p, wave, statusOf) {
+  const m = wave && wave.members ? wave.members[p.name] : null;
+  if (m) {
+    return { name: p.name, role: m.tried || wave.canary === p.name ? 'canary' : 'follower', state: m.state,
+      pr: m.pr || null, differ: m.differ ?? null, error: m.error || null };
+  }
+  const row = (state, s = null) => ({ name: p.name, role: null, state, pr: null, differ: s?.differ ?? null,
+    error: state === 'status-error' ? s?.error || null : null });
+  if (!p.issuesUrl) return row('no-github');
+  const s = statusOf(p.name);
+  if (s?.state === 'missing') return row('no-bootstrap', s);
+  if (s?.state === 'error') return row('status-error', s);
+  if (s?.state === 'ok') return row('up-to-date', s);
+  return row('not-in-wave', s);
 }
