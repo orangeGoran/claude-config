@@ -202,7 +202,7 @@ function paintSheetImgs() {
   paintClear();
   const S = byId('newimgs');
   if (!S) return;
-  S.innerHTML = sheetDraft.imgs.map((x, n) => '<span class="cimg"><img src="' + escA(x.url) + '" alt="Pasted image ' + (n + 1) + '" title="Goes with the first message.">' +
+  S.innerHTML = sheetDraft.imgs.map((x, n) => '<span class="cimg"><img src="' + escA(x.url) + '" alt="Pasted image ' + (n + 1) + '" title="Goes with the first message. Click to see it full size.">' +
     '<button type="button" data-imgx="' + n + '" aria-label="Do not send image ' + (n + 1) + '" title="Do not send this image">' + icon('x', 'solo') + '</button></span>').join('');
   S.querySelectorAll('[data-imgx]').forEach((b) => b.addEventListener('click', () => {
     sheetDraft.imgs.splice(+b.dataset.imgx, 1);
