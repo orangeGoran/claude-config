@@ -89,6 +89,12 @@ test('the Fleet drawer: buttons by state, the picker filter, escaped text, one r
   assert.match(h, /<a href="https:\/\/example\.test\/pull\/12" target="_blank" rel="noopener">#12<\/a>/);
   assert.equal((h.match(/<tr><td>/g) || []).length, 1, 'the picker shows api only');
   assert.match(h, /1 project hidden by the picker/);
+  // each row has its Exclude button with the project name; an excluded row has Include and the excluded mark
+  assert.match(h, /data-fleet="exclude" data-project="api"/);
+  const ex = drawer({ ...blocked, projects: [{ ...blocked.projects[1], state: 'up-to-date', excluded: true }] }, '');
+  await ex.render();
+  assert.match(ex.body.innerHTML, /data-fleet="include" data-project="web"[^>]*>Include<\/button>/);
+  assert.match(ex.body.innerHTML, /up-to-date<\/span> <span class="dim">excluded<\/span>/);
   // a second draw leaves one reload timer
   await d.render();
   assert.equal(d.live.size, 1, 'one timer');

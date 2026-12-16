@@ -773,7 +773,7 @@ node apps/dashboard/features/telegram/setup.mjs
 
 The setup command finds your chat id, saves it in `telegram.json` (mode 600), and sends a test message. The token stays in your home folder, never in the repo. The server sends only to that chat id.
 
-**Telegram** in the header's **⋯** menu (View → Telegram in Shipyard, "Telegram" in the ⌘K palette) opens the Telegram drawer. It shows the status (ready and the chat id, or the set-up steps), **Send test**, the **short** switch (each message sends only its first line), and the rules: what each one sends, who added it (By), **Edit** and **Delete**, and a form to add a rule.
+**Telegram** in the header's **⋯** menu (View → Telegram in Shipyard, "Telegram" in the ⌘K palette) opens the Telegram drawer. It shows the status (Connected and the chat id, or the set-up steps), **Send test**, the **Short messages** switch (each message sends only its first line), and the rules as a list: each rule has an on/off switch (off pauses it and keeps it), a title and a line in plain words, a chip with who added it, and an edit button. **Add rule** and the edit button open the form under the list head or under the rule; **Delete** is in the edit form and asks first.
 
 Tell the conductor in its chat what you want, for example "notify me on Telegram when the PRs of 0412-login and 0413-export are open". The conductor saves a rule with `dash notify --group <group> add`, so By shows its group. You can also run the commands yourself:
 
@@ -784,7 +784,7 @@ Tell the conductor in its chat what you want, for example "notify me on Telegram
 | `dash notify add run-failed` | a failed run, with its reason and an urgency line: `URGENT` when another plan waits for it or its ticket is in an active sprint, else `Can wait` |
 | `dash notify add idle [minutes]` | one message when no plan has run in any project for that time (default 15 minutes) |
 | `dash notify add conductor-asks` | the conductor's question to you (`dash ask`) |
-| `dash notify list` / `update <id> <rule>` / `remove <id>` | shows the rules / changes one (the same words as add) / removes one |
+| `dash notify list` / `update <id> <rule>` / `pause <id>` / `resume <id>` / `remove <id>` | shows the rules / changes one (the same words as add) / stops one from sending and keeps it / starts it again / removes one |
 | `dash notify send "<text>"` | one free message |
 
 `dash` is `node apps/dashboard/dash.mjs`. A rule equal to one that exists (the same kind and values) is not added again: two conductors that ask for the same thing give one message. A conductor (`--group <group>`) changes and removes only its own rules; you change every rule. A conductor's `plan-done` rule counts only the PRs of its own group's projects. A new rules file starts with `run-failed`, `quota 80 90` and `conductor-asks`. The rules and their sent state are in `~/.claude/pipeline-dashboard/telegram-rules.json`. Only the server that runs the watcher sends rule messages. A muted project sends no `run-failed` message. A send that fails writes `telegram: send failed …` to the server log.
@@ -866,11 +866,13 @@ Example: the templates hash becomes `3f9c0a11d2e4b876`. Three projects are outda
 
 **Pause.** **Pause** stops new starts (canary, other projects, collector); live runs go on. The switch stays across restarts. **Resume** continues. While the templates are not ready, or are not the wave's templates (an edit in progress), the wave also starts nothing new: an upgrade run renders the live templates.
 
+**Exclude.** **Exclude** on a project row takes that project out of the fleet until you click **Include**. The choice stays across waves and restarts. An excluded project is never the canary and gets no upgrade run; its "bootstrap update" chip still works. When it waits in the current wave, it leaves the wave at once; a live run, an open PR or an ended run of it stays as it is. **Include** puts it back in the current wave while the wave can still start it (stage canary, followers or blocked); else the next wave takes it. Example: you exclude `docs-site` during a wave. The wave starts `api` and `web` only. The next template change leaves `docs-site` out again, and its row says `excluded`.
+
 **Quota.** While the Claude quota holds the launch gate (see [Launch queue](#launch-queue)), the wave starts no new upgrade run and no collector, because both are Claude runs. Live runs go on. The drawer shows `No new upgrade runs: <reason>`.
 
 **A newer hash.** A new hash supersedes every wave that is not done, also a blocked one. A superseded wave starts nothing more and does not start the collector; its live runs go on, and the next upgrade run of the project replaces their PRs ("Replaced by #<new>").
 
-**The drawer.** ⋯ → **Fleet** (View → Fleet in Shipyard, or "Fleet" in the ⌘K palette) opens it in the side pane. It shows the templates hash (and why the templates are not ready), the newest wave (hash, stage, canary, the block reason, the collector answer), the buttons, and one row per project: role, state, PR link and files count. It follows the project picker and says how many projects it hides. It reloads every 5 s while it is open. A project that is not a member shows `self`, `no-github`, `no-bootstrap`, `status-error`, `up-to-date` or `not-in-wave`.
+**The drawer.** ⋯ → **Fleet** (View → Fleet in Shipyard, or "Fleet" in the ⌘K palette) opens it in the side pane. It shows the templates hash (and why the templates are not ready), the newest wave (hash, stage, canary, the block reason, the collector answer), the buttons, and one row per project: role, state, PR link, files count and the Exclude or Include button. It follows the project picker and says how many projects it hides. It reloads every 5 s while it is open. A project that is not a member shows `self`, `no-github`, `no-bootstrap`, `status-error`, `up-to-date` or `not-in-wave`.
 
 **Notifications.** "Fleet · canary-pr", "Fleet · blocked", "Fleet · collect" and "Fleet · done", each once. A click opens the drawer. A notification about the canary is not sent when its project is muted; the collect and done notifications belong to the whole wave and are always sent. Each start writes a `wave-launch` event to the project's events, and a failed start a `wave-launch-failed` event.
 
@@ -878,11 +880,11 @@ Example: the templates hash becomes `3f9c0a11d2e4b876`. Three projects are outda
 
 **Shapes.** Every time is an ISO string.
 
-- The file: `{ v: 1, baseline, paused, seen: { hash, at } | null, force: <hash> | null, waves: [wave] }` (oldest first). `force` is the hash that Start wave asked for.
+- The file: `{ v: 1, baseline, paused, excluded: [<project name>], seen: { hash, at } | null, force: <hash> | null, waves: [wave] }` (oldest first). `force` is the hash that Start wave asked for.
 - A wave: `{ hash, startedAt, endedAt, stage, canary, retry, why, collect, notified, members }`. `stage` is `canary`, `followers`, `collect`, `done`, `blocked` or `superseded`. `retry` is the project that Retry canary starts next. `collect` is `null` or `{ at, ok, output }`. `notified` holds the keys of the notices that went out.
-- A member (by project name): `{ root, differ, renderHash, tried, state, launchedAt, endedAt, pr: { number, url } | null, error, skipRun }`. `state` is `waiting`, `starting`, `running`, `pr`, `merged`, `closed`, `same`, `failed` or `skipped`.
-- `GET /api/fleet` gives `{ templatesHash, ready, why, paused, quota, baseline, wave, projects: [{ name, role, state, pr, differ, error }] }`. `quota` is the reason of the Claude quota hold, or `null`.
-- `POST /api/fleet { action }` takes `start`, `pause`, `resume`, `retry` or `next`, and gives `{ ok: true }` or `{ ok: false, output }`. Another action gives 400.
+- A member (by project name): `{ root, differ, renderHash, tried, state, launchedAt, endedAt, pr: { number, url } | null, error, skipRun }`. `state` is `waiting`, `starting`, `running`, `pr`, `merged`, `closed`, `same`, `failed`, `skipped` or `excluded`.
+- `GET /api/fleet` gives `{ templatesHash, ready, why, paused, quota, baseline, wave, excluded, projects: [{ name, role, state, pr, differ, error, excluded }] }`. `quota` is the reason of the Claude quota hold, or `null`.
+- `POST /api/fleet { action, project }` takes `start`, `pause`, `resume`, `retry`, `next`, `exclude` or `include` (`project` is a registered project name, only for `exclude` and `include`; another name gives `unknown project`), and gives `{ ok: true }` or `{ ok: false, output }`. Another action gives 400.
 
 ## Chat with the agent
 
