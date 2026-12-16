@@ -41,6 +41,32 @@ export function bindOk(bind, nets = os.networkInterfaces) {
   return Object.values(nets() || {}).flat().some((n) => String(n?.address || '').toLowerCase() === want);
 }
 
+const REASON_RE = /^[a-z ]{1,40}$/;
+const two = (n) => String(n).padStart(2, '0');
+
+/**
+ * Gives the dashboard log line of one job event of the book (`note` of makeBook()), with the local time `at`:
+ * `test workers: <YYYY-MM-DD HH:MM:SS> job <id> <text>`. A reason that does not match `^[a-z ]{1,40}$` (the refusal
+ * text comes from the worker) prints as `unknown`.
+ * Example: `jobLine('lost', { id: '1-2-1', reason: 'no beat' })` → `test workers: 2026-12-15 14:18:02 job 1-2-1 lost (no beat)`.
+ */
+export function jobLine(event, fields = {}, at = new Date()) {
+  const stamp = `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`;
+  const reason = typeof fields.reason === 'string' && REASON_RE.test(fields.reason) ? fields.reason : 'unknown';
+  const texts = {
+    handed: () => `handed to ${fields.worker} (try ${fields.hands})`,
+    received: () => `received by ${fields.worker}`,
+    again: () => 'back in the queue (not received)',
+    lost: () => `lost (${reason})`,
+    done: () => `done exit ${fields.code}`,
+    refused: () => `refused (${reason})`,
+    cancelled: () => 'cancelled',
+    dropped: () => 'dropped',
+  };
+  const text = texts[event] ? texts[event]() : 'unknown event';
+  return `test workers: ${stamp} job ${fields.id} ${text}`;
+}
+
 /** Reads a JSON file; gives null for a missing or bad file. */
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 
@@ -113,8 +139,11 @@ export function offerOf(b) {
  * - `POST /api/workers/cancel` with `{ id }` → 200 `{ ok }`.
  * - `GET /api/workers` → `{ port, workers }` (`port` is null with no worker port).
  * `close()` stops the worker port and the expire timer, and deletes `remote.json` (pid rule). Only tests call it.
+ * With no `book` option it makes the book with the stall rule (`stallMs` twice the 5 s expire timer) and writes one
+ * `jobLine()` per job event to `log`.
  */
-export function testWorkersRoutes(ctx, { book = makeBook(), start = startWorkerPort, nets = os.networkInterfaces, log = console.log } = {}) {
+export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = os.networkInterfaces, log = console.log } = {}) {
+  book ??= makeBook({ stallMs: 2 * EXPIRE_MS, note: (e, f) => log(jobLine(e, f)) });
   const remoteFile = path.join(poolDir(ctx.ENV), 'remote.json');
   const workersFile = path.join(ctx.CENTRAL, 'workers.json');
   let port = null;
