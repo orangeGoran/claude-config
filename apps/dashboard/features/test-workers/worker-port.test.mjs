@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { makeBook } from './book.mjs';
-import { startWorkerPort } from './worker-port.mjs';
+import { speedOf, startWorkerPort } from './worker-port.mjs';
 
 const TOKEN = 'sk-test-' + '0'.repeat(56);
 
@@ -170,6 +170,32 @@ test('next with caps=patch reaches book.seen with [patch]; a bad caps value → 
     assert.equal((await s.call('GET', `${NEXT}&caps=Patch`)).code, 400);
     assert.equal((await s.call('GET', `${NEXT}&caps=patch,,x`)).code, 400);
     assert.equal((await s.call('GET', `${NEXT}&caps=a,b,c,d,e,f,g,h,i`)).code, 400);
+  } finally { await s.close(); }
+});
+
+test('speedOf(): three good values → the score; a missing or bad value, or a speedAt over 60 s ahead → null', () => {
+  const q = (s) => new URLSearchParams(s);
+  const now = 1000000;
+  assert.deepEqual(speedOf(q('speed=40000&speedAt=5&speedV=1'), now), { ms: 40000, at: 5, v: 1 });
+  assert.deepEqual(speedOf(q('speed=3600000&speedAt=1060000&speedV=1000'), now), { ms: 3600000, at: 1060000, v: 1000 });
+  for (const bad of ['speedAt=5&speedV=1', 'speed=40000&speedV=1', 'speed=40000&speedAt=5', 'speed=0&speedAt=5&speedV=1',
+    'speed=3600001&speedAt=5&speedV=1', 'speed=40000&speedAt=5&speedV=abc', 'speed=40000&speedAt=5&speedV=0',
+    'speed=4.5&speedAt=5&speedV=1', 'speed=40000&speedAt=-1&speedV=1', 'speed=40000&speedAt=1060001&speedV=1', '']) {
+    assert.equal(speedOf(q(bad), now), null, bad);
+  }
+});
+
+test('a poll with a speed score reaches book.seen with it; a bad score gets the normal 204 and speed null', async () => {
+  const s = await start(100);
+  const got = [];
+  const seen = s.book.seen;
+  s.book.seen = (name, w) => { got.push(w.speed); return seen(name, w); };
+  try {
+    assert.equal((await s.call('GET', `${NEXT_PATCH}&speed=40000&speedAt=1&speedV=1`)).code, 204);
+    assert.equal((await s.call('GET', `${NEXT_PATCH}&speed=bad&speedAt=1&speedV=1`)).code, 204);
+    assert.equal((await s.call('GET', NEXT_PATCH)).code, 204);
+    assert.deepEqual(got, [{ ms: 40000, at: 1, v: 1 }, null, null]);
+    assert.equal(s.book.workers()[0].speed, null, 'the last poll had no score');
   } finally { await s.close(); }
 });
 

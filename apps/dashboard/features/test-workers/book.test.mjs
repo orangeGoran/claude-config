@@ -538,7 +538,26 @@ test('the 10-min list rule: a worker with no poll and no job leaves, an off work
 test('an off name that never polled is listed with null os, budget and seenAt', () => {
   const { book } = fake();
   book.setOff(['mini']);
-  assert.deepEqual(book.workers(), [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [] }]);
+  assert.deepEqual(book.workers(), [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null }]);
+});
+
+test('workers() gives the speed of the last poll: a score, then null after a poll with no score', () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin', caps: [], speed: { ms: 40000, at: 5, v: 1 } });
+  assert.deepEqual(book.workers()[0].speed, { ms: 40000, at: 5, v: 1 });
+  book.workers()[0].speed.ms = 1;
+  assert.equal(book.workers()[0].speed.ms, 40000, 'the list gives a copy');
+  book.seen('mini', { budget: 6, os: 'darwin', caps: [] });
+  assert.equal(book.workers()[0].speed, null);
+});
+
+test('the speed does not change the match: the worker with 8 free cores gets the part, not the faster one with 4', () => {
+  const { book } = fake();
+  book.seen('fast', { budget: 4, os: 'darwin', caps: [], speed: { ms: 40000, at: 5, v: 1 } });
+  book.wait('fast');
+  book.seen('slow', { budget: 8, os: 'darwin', caps: [], speed: { ms: 70000, at: 5, v: 1 } });
+  book.wait('slow');
+  assert.deepEqual(book.offer(spec('1-1-1')), { state: 'reserved', worker: 'slow' });
 });
 
 test('liveJobs(): pid from the id, the project and since of the offer; no done, lost or dropped job', async () => {

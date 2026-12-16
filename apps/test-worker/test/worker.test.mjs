@@ -7,8 +7,9 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import {
-  BACKOFF_MS, checkedLookup, cleanHome, main, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
+  BACKOFF_MS, checkedLookup, cleanHome, main, parseOptions, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
 } from '../worker.mjs';
+import { writeScore } from '../bench.mjs';
 import { normalizeOrigin } from '../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import { coordinator, FAKE_INSTALL, FAKE_SUITE, fixture, TOKEN, WORKER } from './worker-helpers.mjs';
 
@@ -541,7 +542,7 @@ test('the command: --budget 6 writes {"cores": 6} into the pool budget.json; SIG
   writeFileSync(tokenFile, TOKEN + '\n');
   const env = { ...process.env, CHECK_SLOT_DIR: pool };
   delete env.CHECK_SLOT_HELD;
-  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--budget', '6', '--name', 'mini'],
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--budget', '6', '--name', 'mini', '--bench', 'off'],
     { env, stdio: 'ignore' });
   try {
     for (let i = 0; i < 100 && !c.calls.next.length; i++) await new Promise((r) => setTimeout(r, 100));
@@ -568,7 +569,7 @@ test('the command: a second SIGTERM during a git call that hangs exits at once w
   writeFileSync(tokenFile, TOKEN + '\n');
   const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   delete env.CHECK_SLOT_HELD;
-  const child = spawn(process.execPath, [WORKER, '--url', 'http://127.0.0.1:9', '--token-file', tokenFile, '--repo', origin, '--home', home],
+  const child = spawn(process.execPath, [WORKER, '--url', 'http://127.0.0.1:9', '--token-file', tokenFile, '--repo', origin, '--home', home, '--bench', 'off'],
     { env, stdio: 'ignore' });
   const ended = new Promise((r) => child.on('exit', (code) => r(code)));
   try {
@@ -598,7 +599,7 @@ test('the command: one SIGTERM during the start cleanup → exit 0, no poll, and
   writeFileSync(tokenFile, TOKEN + '\n');
   const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   delete env.CHECK_SLOT_HELD;
-  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home],
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--bench', 'off'],
     { env, stdio: 'ignore' });
   const ended = new Promise((r) => child.on('exit', (code) => r(code)));
   try {
@@ -740,6 +741,150 @@ test('a poll that the coordinator never answers ends after pollTimeoutMs, and th
     assert.ok(c.calls.next.length >= 2, 'the next poll arrived');
     assert.ok(Date.now() - t0 < 5000);
   } finally { await c.close(); }
+});
+
+const HOUR = 60 * 60 * 1000;
+/** A made-up good score measured at `at`. */
+const scoreAt = (at) => ({ v: 1, ms: 40000, runs: [40000, 40000, 40000], at });
+
+test('bench on, no speed.json: one measure before the first poll, speed.json holds the score, and the poll sends it', async () => {
+  let w;
+  const at = Date.now();
+  const seen = [];
+  const c = await coordinator({ next: () => { setTimeout(() => w.stop(), 0); return null; } });
+  try {
+    const home = mkdtempSync(path.join(tmp, 'home-bench-'));
+    const measure = async () => { seen.push(c.calls.next.length); return { ok: true, score: scoreAt(at) }; };
+    const lines = [];
+    w = worker(c, { home, bench: true, benchOpts: { measure }, log: (l) => lines.push(l) }).w;
+    await w.loop();
+    assert.deepEqual(seen, [0], 'one measure, before the first poll');
+    assert.deepEqual(JSON.parse(readFileSync(path.join(home, 'speed.json'), 'utf8')), scoreAt(at));
+    assert.equal(c.calls.next[0].speed, '40000');
+    assert.equal(c.calls.next[0].speedAt, String(at));
+    assert.equal(c.calls.next[0].speedV, '1');
+    assert.ok(lines.includes('test worker mini: measures its speed'), lines.join('\n'));
+    assert.ok(lines.includes('test worker mini: speed 40 s (3 runs)'), lines.join('\n'));
+  } finally { await c.close(); }
+});
+
+test('bench on and a fresh speed.json: no measure, the poll sends the score; bench off: no measure and no speed key', async () => {
+  let w;
+  const c = await coordinator({ next: () => { setTimeout(() => w.stop(), 0); return null; } });
+  try {
+    let calls = 0;
+    const measure = async () => { calls++; return { ok: true, score: scoreAt(Date.now()) }; };
+    const home = mkdtempSync(path.join(tmp, 'home-fresh-'));
+    const at = Date.now() - HOUR;
+    writeScore(path.join(home, 'speed.json'), scoreAt(at));
+    w = worker(c, { home, bench: true, benchOpts: { measure } }).w;
+    await w.loop();
+    assert.equal(calls, 0);
+    assert.equal(c.calls.next[0].speedAt, String(at));
+    w = worker(c, { bench: false, benchOpts: { measure } }).w;
+    await w.loop();
+    assert.equal(calls, 0, 'bench off never measures');
+    assert.equal(c.calls.next.length, 2);
+    assert.equal('speed' in c.calls.next[1], false);
+    assert.equal('speedAt' in c.calls.next[1], false);
+  } finally { await c.close(); }
+});
+
+test('a stale score while a job runs: no measure until the job is done, then one measure before the next poll', async () => {
+  let w;
+  let t = Date.now();
+  const seen = [];
+  let afterMeasure = -1;
+  const c = await coordinator({
+    next: (i) => {
+      // the first poll gets a job; then the score gets stale
+      if (i === 1) { t += 25 * HOUR; return job(shas.main, { part: 1, parts: 3 }); }
+      if (afterMeasure >= 0 && i > afterMeasure) setTimeout(() => w.stop(), 0);
+      return null;
+    },
+  });
+  try {
+    const home = mkdtempSync(path.join(tmp, 'home-stale-job-'));
+    writeScore(path.join(home, 'speed.json'), scoreAt(t));
+    const measure = async () => {
+      seen.push({ jobs: w.jobs.size, done: c.calls.done.length });
+      afterMeasure = c.calls.next.length;
+      return { ok: true, score: scoreAt(t) };
+    };
+    w = worker(c, { home, env: { FAKE_SLEEP: '500' }, bench: true, benchOpts: { measure, now: () => t } }).w;
+    await w.loop();
+    assert.equal(seen.length, 1, 'one measure');
+    assert.deepEqual(seen[0], { jobs: 0, done: 1 }, 'the measure came after the job was done');
+    assert.ok(afterMeasure > 1, 'polls came while the job ran');
+    assert.ok(c.calls.next.length > afterMeasure, 'a poll follows the measure');
+    assert.equal(c.calls.next.at(-1).speedAt, String(t));
+  } finally { await c.close(); }
+});
+
+test('busy, failed and a score that cannot be saved: the log line, no file, and no new measure for one hour', async () => {
+  const blocker = path.join(tmp, 'speed-blocker');
+  writeFileSync(blocker, 'a file, not a folder\n');
+  const cases = [
+    [{ ok: false, why: 'busy' }, 'test worker mini: speed not measured (busy)', undefined],
+    [{ ok: false, why: 'failed' }, 'test worker mini: speed not measured (failed)', undefined],
+    [{ ok: true, score: null }, 'test worker mini: speed not saved', path.join(blocker, 'speed.json')],
+  ];
+  for (const [result, line, speedFile] of cases) {
+    let w;
+    let t = Date.now();
+    let calls = 0;
+    const atPoll = [];
+    const c = await coordinator({
+      next: (i) => {
+        atPoll.push(calls);
+        if (i === 1) t += 30 * 60 * 1000;
+        if (i === 2) t += 31 * 60 * 1000;
+        if (i === 3) setTimeout(() => w.stop(), 0);
+        return null;
+      },
+    });
+    try {
+      const home = mkdtempSync(path.join(tmp, 'home-wait-'));
+      const measure = async () => { calls++; return result.ok ? { ok: true, score: scoreAt(t) } : result; };
+      const lines = [];
+      w = worker(c, { home, bench: true, benchOpts: { measure, now: () => t, ...(speedFile ? { speedFile } : {}) }, log: (l) => lines.push(l) }).w;
+      await w.loop();
+      assert.deepEqual(atPoll, [1, 1, 2], `${line}: 30 min later no measure, 61 min later one`);
+      assert.equal(lines.filter((l) => l === line).length, 2, lines.join('\n'));
+      assert.equal(existsSync(path.join(home, 'speed.json')), false);
+      assert.equal('speed' in c.calls.next[0], false);
+    } finally { await c.close(); }
+  }
+});
+
+test('stop() during a measure: loop() ends within 1 s, the measure saw the abort, and no poll follows', async () => {
+  const c = await coordinator();
+  try {
+    let sig = null;
+    const measure = ({ signal }) => new Promise((resolve) => {
+      sig = signal;
+      signal.addEventListener('abort', () => resolve({ ok: false, why: 'stopped' }));
+    });
+    const lines = [];
+    const { w } = worker(c, { bench: true, benchOpts: { measure }, log: (l) => lines.push(l) });
+    const loop = w.loop();
+    for (let i = 0; i < 100 && !sig; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(sig, 'the measure started');
+    const t0 = Date.now();
+    w.stop();
+    await loop;
+    assert.ok(Date.now() - t0 < 1000);
+    assert.equal(sig.aborted, true);
+    assert.equal(c.calls.next.length, 0);
+    assert.equal(lines.some((l) => /speed not/.test(l)), false, 'a stop logs no failure');
+  } finally { await c.close(); }
+});
+
+test('parseOptions: --bench maybe → an error; no --bench → on; --bench off → off', () => {
+  const base = ['--url', 'https://mini.example.test', '--token-file', '/tmp/token', '--repo', 'https://github.com/example/repo.git'];
+  assert.deepEqual(parseOptions([...base, '--bench', 'maybe']), { error: '--bench must be on or off' });
+  assert.equal(parseOptions(base).bench, 'on');
+  assert.equal(parseOptions([...base, '--bench', 'off']).bench, 'off');
 });
 
 test('normalizeOrigin(): SSH, trailing slash, a login → null', () => {
@@ -906,7 +1051,7 @@ test('the command: every line after the lock goes to the terminal and to <home>/
   writeFileSync(tokenFile, TOKEN + '\n');
   const env = { ...process.env, ...fx.gitEnv, CHECK_SLOT_DIR: pool };
   delete env.CHECK_SLOT_HELD;
-  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--budget', '4', '--name', 'mini'],
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--budget', '4', '--name', 'mini', '--bench', 'off'],
     { env, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (d) => { stderr += d; });
