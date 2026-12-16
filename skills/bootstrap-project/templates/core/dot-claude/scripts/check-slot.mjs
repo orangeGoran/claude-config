@@ -862,6 +862,20 @@ export async function withdraw(dir, ticket, { waitMs = WITHDRAW_LOCK_MS } = {}) 
 }
 
 /**
+ * Reads the ticket file with no lock: true when it still names this process and its state is
+ * "wait". After a withdraw() that gave false, true means the line lock was busy (or lost) and the
+ * ticket still waits; false means it runs, is gone, or the read failed.
+ */
+export function stillWaits(ticket) {
+  try {
+    const d = JSON.parse(readFileSync(ticket.file, 'utf8'));
+    return d?.pid === process.pid && d.state === 'wait';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Reads <dir>/remote.json, the file that the local dashboard writes while its test workers are on.
  * Returns { url } only when url is http://127.0.0.1:<port> or http://localhost:<port> and the
  * process of its pid is alive; else null (no file, a bad file, another URL, or a file left by a
@@ -1306,12 +1320,25 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       if (again) { p.try++; nextOffer = Date.now() + gapMs; }
     };
     /**
+     * Cancels the job of an offer whose answer did not arrive (`p.unsure`): the dashboard can have
+     * queued or reserved it. The next offer sends the same id and finds that entry; this cancel is for
+     * a part that leaves the wait state first (it runs here, its ticket is gone, or the run stops).
+     */
+    const dropUnsure = async (p) => {
+      if (!p.unsure || !client) return;
+      const id = p.unsure;
+      p.unsure = null;
+      await client.cancelJob(remote, id);
+    };
+    /**
      * Takes a reservation of the part (from the offer answer, or from the job read of a queued part):
      * checks the tree again, takes the ticket out of the line only while it still waits, and confirms
      * (with `confirmNow` false the part stays `confirming`, and the confirm loop of the same step sends
      * the one confirm). On each failure exit it cancels the job and sets the part back to wait: a changed
      * tree stops the offers of the run; a ticket that left the wait state (or a signal) gives the next
-     * offer the next try id.
+     * offer the next try id. A queued part (`confirmNow` false) whose ticket still waits after a busy
+     * line lock stays queued with its reservation: the next read gives `reserved` again and tries again
+     * (the dashboard drops the reservation after its confirm window, and the read then gives lost).
      */
     const takeReserved = async (p, id, worker, confirmNow = true) => {
       // the tree or HEAD can change while the part waits: the worker would test an old commit, so check again
@@ -1325,6 +1352,8 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       }
       // take the ticket out of the line only while it still waits; else the part runs here
       if (ctl.signal || !(await withdraw(dir, p.ticket))) {
+        // a busy line lock: a queued part keeps its place and its reservation for the next read
+        if (!confirmNow && !ctl.signal && p.state === 'queued' && stillWaits(p.ticket)) return;
         await client.cancelJob(remote, id);
         p.state = 'wait';
         p.job = null;
@@ -1408,6 +1437,8 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
         args: p.args, need: p.ticket.need, os: p.os ?? 'darwin',
       });
       p.state = 'wait';
+      // no answer: the dashboard can hold an entry of this id (the same id goes again after the gap)
+      p.unsure = r.kind === 'error' ? id : null;
       if (r.kind === 'bad') { noSpill = true; return; }
       if (r.kind === 'expired') { p.try++; return; }
       // one offer per part: the part waits in the dashboard's queue, and the next polls read its entry
@@ -1421,6 +1452,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
      */
     const cancelRemote = async () => {
       for (const p of parts) {
+        await dropUnsure(p);
         if (p.state === 'queued' && client) { await unqueue(p); continue; }
         if ((p.state === 'confirming' || p.state === 'remote') && client) {
           await client.cancelJob(remote, p.job);
@@ -1443,6 +1475,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
           try { l = readLock(p.ticket.file); } catch { continue; }
           if (!l) {
             if (p.state === 'queued') await unqueue(p);
+            await dropUnsure(p);
             gone.push(p);
             continue;
           }
@@ -1451,6 +1484,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
           if (ctl.signal) break;
           // the line started the ticket first: the part runs here, and its queue entry ends
           if (p.state === 'queued') await unqueue(p);
+          await dropUnsure(p);
           const w = Number.isInteger(l.data.cores) && l.data.cores > 0 ? l.data.cores : 1;
           if (!started) {
             started = true;
