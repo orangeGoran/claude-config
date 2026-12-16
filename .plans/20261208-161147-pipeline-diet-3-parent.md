@@ -126,7 +126,7 @@ History (average per run, by week): Oct 26 79M, Nov 2 54M, Nov 9 92M, Nov 16 100
 Sprint pipeline-diet-3b (from the token and ETA audit). Items 4–7 share no files and have no `Waits for` line, unless a lead chat finds a real shared file. Their plan files and tickets come from other lead chats.
 
 4. **Finish without a wake-up or a second full suite** — not written yet. The finish suite runs between sessions with a short result file, like plan 1 does for ship; a green full run is reused when the tested files did not change (`suite-mark.mjs check`).
-5. **A BLOCKED run state** — not written yet. A run that waits for a permission, a prompt or a lost session gets the status `BLOCKED` with its reason, and the owner gets a message at once.
+5. **A BLOCKED run state** — `.plans/20261209-030144-blocked-run-state.md`. A run that waits for a permission, a prompt or a lost session gets the status `BLOCKED` with its reason, and the owner gets a message at once.
 6. **A plan-size check in `/skill-1-plan`** — `.plans/20261209-030705-plan-size-check.md` (ticket orangeGoran/claude-config#105). Above about 40 KB or about 40 planned files, the skill proposes a split by size, not by ticket count.
 7. **Codex round 2 only after a behaviour change** — dropped by the owner 2026-12-09: Codex always runs; Codex tokens are no problem. (The audit line about Codex round 2 stays a finding only.)
 
