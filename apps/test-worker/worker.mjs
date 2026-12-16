@@ -13,7 +13,11 @@
 // is refused on another OS with "needs macos". The poll says `caps=patch`: a job of a run with uncommitted
 // changes has `patch: { sha256, bytes }`; the worker downloads the patch (`GET /worker/patch`), checks its
 // SHA-256 and applies it with `git apply` on the base commit before the checks read the tree (a failure is
-// refused with "patch failed"). Guide: docs/plans-dashboard.md, "Test workers".
+// refused with "patch failed").
+// While a job runs, the worker prints a status line every 30 s (phase, time, CPU, memory, processes, test counts, the
+// test files that run now, the time since the last output; a warning after 120 s with no output), a step line when a
+// setup step ends, and a summary line at the end of the job (job-status.mjs). Every line after the home lock also goes
+// to <home>/logs/worker.log (renamed to worker.log.1 at 5 MB). Guide: docs/plans-dashboard.md, "Test workers".
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
@@ -31,6 +35,10 @@ import {
   budgetOf, isAlive, poolDirOf, startOf, DONE_LINE_RE,
 } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
 import { argsAllowed, normalizeOrigin } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
+import {
+  countsOf, fileLog, newProgress, outputAt, readAll, readProgress, SILENT_WARN_MS, STATUS_MS, statusText, stepText, summaryText,
+  treeOf,
+} from './job-status.mjs';
 
 /** The most output bytes that one done sends: the last 4 MB. */
 export const OUTPUT_MAX = 4 * 1024 * 1024;
@@ -222,6 +230,16 @@ const git = (cwd, args, env) => new Promise((resolve) => {
     (e, out) => resolve({ ok: !e, out: String(out || '') }));
 });
 
+/**
+ * Lists all processes with `ps -A -ww -o pid=,ppid=,pcpu=,rss=,args=` (5 s, LC_ALL=C; `-ww`: the full command line).
+ * Gives the stdout, or '' on an error (no `ps`, a timeout); never throws.
+ */
+const psList = () => new Promise((resolve) => {
+  execFile('ps', ['-A', '-ww', '-o', 'pid=,ppid=,pcpu=,rss=,args='],
+    { timeout: 5000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: 'C' } },
+    (e, out) => resolve(e ? '' : String(out || '')));
+});
+
 const nap = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Gives the sha1 hex of a text or the bytes of a buffer. */
@@ -314,7 +332,13 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  * gitAuthEnv() of this gh path; the test run never gets it), `folders` (the warm folders of warmFolders(), default
  * `{ free: {}, next: {} }`), and the test hooks
  * `beatMs` (10000), `doneRetryMs` (5000), `doneMaxMs` (120000), `backoffMs` (BACKOFF_MS), `pollTimeoutMs`
- * (POLL_TIMEOUT_MS), `setupMs` (20 min: the time of one setup step) and `setupGraceMs` (30000: SIGTERM to SIGKILL).
+ * (POLL_TIMEOUT_MS), `setupMs` (20 min: the time of one setup step), `setupGraceMs` (30000: SIGTERM to SIGKILL),
+ * `statusMs` (STATUS_MS: the time between two status lines), `silentWarnMs` (SILENT_WARN_MS: the time with no output
+ * before the warning) and `ps` (psList(): gives the process list text of `ps`).
+ * `progress` (default: no lines) gets the status lines of a job, with the same prefix as the job lines: `step <name>
+ * <s.s> s` when a step ends (fetch, checkout, patch, submodules, install, test), `status <phase> …` every `statusMs`
+ * while the job runs (job-status.mjs statusText()), and one `summary <outcome> in <s> s …` line as the last line of
+ * the job. `log` keeps only the job lines.
  * A job takes a free warm folder of its repo (`<home>/trees/<repo key>/<n>`; checkout --force and `git clean -ffdq`,
  * which keeps ignored files such as node_modules) or makes a new one (a number that is never used twice), marks it
  * with `<n>.busy`, and gives it back after a done or a refusal before any setup step. A stopped job, a thrown error or a
@@ -331,6 +355,7 @@ export function makeWorker({
   ghPath = null, folders = { free: {}, next: {} },
   beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = BACKOFF_MS, pollTimeoutMs = POLL_TIMEOUT_MS,
   setupMs = SETUP_MS, setupGraceMs = 30000,
+  progress = () => {}, statusMs = STATUS_MS, silentWarnMs = SILENT_WARN_MS, ps = psList,
 }) {
   const stepTime = { graceMs: setupGraceMs };
   const gitEnv = gitAuthEnv(env, { ghPath });
@@ -498,11 +523,12 @@ export function makeWorker({
   /**
    * Updates the submodules of `folder` when it has a .gitmodules file: `git submodule sync`, `update --init --force`
    * and a clean of each submodule, in the git chain of the repo (they write the shared config of the warm clone),
-   * each through runStep() with the git environment and 20 min. `onStep()` is called before a step starts. Gives true
-   * when all passed (or there is nothing to do).
+   * each through runStep() with the git environment and 20 min. `onWait()` is called before the wait for the git chain,
+   * `onStep('submodules')` before a step starts. Gives true when all passed (or there is nothing to do).
    */
-  const submodulesIn = (j, key, folder, logFile, onStep) => {
+  const submodulesIn = (j, key, folder, logFile, onStep, onWait = () => {}) => {
     if (!existsSync(path.join(folder, '.gitmodules'))) return Promise.resolve(true);
+    onWait();
     return serial(key, async () => {
       for (const args of [
         ['submodule', 'sync', '-q', '--recursive'],
@@ -510,7 +536,7 @@ export function makeWorker({
         ['submodule', 'foreach', '-q', '--recursive', 'git', 'clean', '-ffdq'],
       ]) {
         if (j.stopped) return false;
-        onStep();
+        onStep('submodules');
         const r = await runStep(j, 'git', args, folder, gitEnv, logFile, setupMs, stepTime);
         if (r.code !== 0 || r.timedOut) return false;
       }
@@ -523,10 +549,11 @@ export function makeWorker({
    * manifest → deletes `<folder>.install-key` and gives true. The key is installKey() of the trimmed command line, the
    * sha1 of each key file's bytes (`none:<file>` when missing) and `git submodule status --recursive` with no describe
    * part. The same key as `<folder>.install-key` → true. Else the install runs one at a time per repo (a stopped job
-   * starts none), with HUSKY=0 and the job environment, 20 min; success writes the key file. `onStep()` is called
-   * before the install starts. Gives true on success.
+   * starts none), with HUSKY=0 and the job environment, 20 min; success writes the key file. `onWait()` is called before
+   * the wait for the install of another job of the repo, `onStep('install')` before the install starts. Gives true on
+   * success.
    */
-  const installIn = async (j, key, folder, answers, logFile, onStep) => {
+  const installIn = async (j, key, folder, answers, logFile, onStep, onWait = () => {}) => {
     const step = installStep(answers);
     const keyFile = `${folder}.install-key`;
     if (!step || !existsSync(path.join(folder, step.manifest))) { rmSync(keyFile, { force: true }); return true; }
@@ -552,9 +579,10 @@ export function makeWorker({
     const childEnv = { ...gitEnv, HUSKY: '0', CHECK_SLOT_NO_REMOTE: '1' };
     delete childEnv.CHECK_SLOT_HELD;
     delete childEnv.CI;
+    onWait();
     return serial('install:' + key, async () => {
       if (j.stopped) return false;
-      onStep();
+      onStep('install');
       const r = await runStep(j, step.cmd, step.args, folder, childEnv, logFile, setupMs, stepTime);
       if (r.code !== 0 || r.timedOut) return false;
       writeFileSync(keyFile, k + '\n');
@@ -572,12 +600,35 @@ export function makeWorker({
     const repo = origin ? path.posix.basename(origin).replace(/\.git$/, '') : 'unknown';
     const part = Number(job.parts) > 1 ? ` part ${job.part}/${job.parts}` : '';
     say(`got job ${repo} ${String(job.sha || '').slice(0, 7)} ${job.suite}${part}`);
+    /**
+     * The status of the job: the phase (`wait` for the git chain of the repo, then fetch, checkout, patch, submodules,
+     * install, test, and `done` for the done request) and its start, the ended steps, the peak CPU and memory, the test
+     * count parser, the file that gives the output of the phase (`src`) with the bytes read (`size`), the time of the
+     * last output, the outcome of the summary line, and whether the job ended (no status line after it).
+     */
+    const st = {
+      phase: 'wait', at: started, steps: [], peak: { cpu: 0, rssKb: 0 }, progress: newProgress(), counts: null,
+      src: null, size: 0, lastOut: started, outcome: null, ended: false, ticking: false,
+    };
+    const report = (text) => progress(jobText(job.id, text));
+    /** Ends the current step (a phase that is not wait or done gets a step line) and starts phase `name`. */
+    const mark = (name) => {
+      const now = Date.now();
+      if (st.phase !== 'wait' && st.phase !== 'done') {
+        st.steps.push({ name: st.phase, ms: now - st.at });
+        report(stepText(st.phase, now - st.at));
+      }
+      st.phase = name;
+      st.at = now;
+      st.lastOut = now;
+    };
     const beat = async () => {
       if (j.stopped) return;
       try {
         const r = await request('POST', `/worker/beat?${q}`, { id: job.id });
         if ((r.status === 410 || r.status === 404) && !j.stopped && !j.lost) {
           j.lost = true;
+          st.outcome = 'lost';
           say(`lost (the coordinator answered ${r.status})`);
           stopJob(j);
         }
@@ -590,23 +641,85 @@ export function makeWorker({
     /** The warm folder number of this job (null until taken), and whether it must be dropped (a failed add). */
     let slot = null, bad = false;
     let folder = null;
+    /**
+     * Reads the new output of the phase: in the test phase all new bytes of the output file go into the test count
+     * parser; in another phase only the growth of the setup log counts. New bytes set the time of the last output to
+     * the change time of the file (outputAt()), not to the time of the tick.
+     */
+    const drain = () => {
+      if (!st.src) return;
+      const seen = () => {
+        let mtime = null;
+        try { mtime = statSync(st.src).mtimeMs; } catch { /* no file */ }
+        st.lastOut = outputAt(st.lastOut, mtime, Date.now());
+      };
+      if (st.phase === 'test') {
+        const before = st.size;
+        st.size = readAll(st.src, st.size, (bytes) => { readProgress(st.progress, bytes); });
+        if (st.size > before) seen();
+        st.counts = countsOf(st.progress);
+        return;
+      }
+      try {
+        const size = statSync(st.src).size;
+        if (size > st.size) { st.size = size; seen(); }
+      } catch { /* no file */ }
+    };
+    /**
+     * Prints one status line: reads the new output, then the process tree of the job child. A tick never prints after
+     * the end of the job, after a phase change or for another child (the `ps` wait can take up to 5 s).
+     */
+    const tick = async () => {
+      if (st.ticking || j.stopped || st.ended) return;
+      st.ticking = true;
+      try {
+        drain();
+        const child = j.child;
+        const phase = st.phase;
+        // the test runner gives absolute test paths from its cwd, which is the real path (a symlink in the home resolved)
+        let base = folder;
+        try { if (folder) base = realpathSync(folder); } catch { /* the folder path as it is */ }
+        const tree = child?.pid ? treeOf(await ps(), child.pid, base) : null;
+        if (st.ended || st.phase !== phase || j.child !== child) return;
+        if (tree) {
+          st.peak.cpu = Math.max(st.peak.cpu, tree.cpu);
+          st.peak.rssKb = Math.max(st.peak.rssKb, tree.rssKb);
+        }
+        const now = Date.now();
+        report(statusText({
+          phase, elapsedMs: now - started, tree, counts: phase === 'test' ? st.counts : null, silentMs: now - st.lastOut, silentWarnMs,
+        }));
+      } catch { /* a failed tick: the next one tries again */ } finally {
+        st.ticking = false;
+      }
+    };
+    const ticker = setInterval(tick, statusMs);
     /** How the job ended: 'done' or 'refused' (null: stopped or thrown); and whether a setup child step started. */
     let ended = null, stepStarted = false, threw = false;
-    const onStep = () => { stepStarted = true; };
+    const onStep = (name) => {
+      stepStarted = true;
+      if (st.phase !== name) mark(name);
+    };
+    // the wait for the git chain (submodules) or for the install of another job of the repo is phase `wait`, not a step
+    const onWait = () => { if (st.phase !== 'wait') mark('wait'); };
     // the patch file is outside the warm folder, so the checks and the tests never see it
     const patchFile = path.join(home, 'jobs', `${String(job.id).replace(/[^0-9-]/g, '')}.patch`);
     const finish = async (body) => {
       if (j.stopped) return;
+      // the step lines come before the done or refused line
+      mark('done');
       ended = typeof body.refused === 'string' ? 'refused' : 'done';
       const status = await sendDone(j, { id: job.id, ...body });
       // a beat logged the lost line already, or stop() ended the job (the finally block logs `stopped`)
       if (j.lost || j.stopped) return;
       // the coordinator lost or cancelled the job: the done did not count
-      if (status === 404 || status === 410) { j.lost = true; say(`lost (the coordinator answered ${status})`); return; }
-      const text = typeof body.refused === 'string' ? `refused (${body.refused})`
-        : `done exit ${body.code} in ${Math.round((Date.now() - started) / 1000)} s`;
+      if (status === 404 || status === 410) { j.lost = true; st.outcome = 'lost'; say(`lost (the coordinator answered ${status})`); return; }
+      const what = typeof body.refused === 'string' ? `refused (${body.refused})` : `done exit ${body.code}`;
+      const time = typeof body.refused === 'string' ? '' : ` in ${Math.round((Date.now() - started) / 1000)} s`;
       // the done rule ended with no 200: the coordinator never got the result
-      say(status === 200 ? text : `${text}; not sent (${status || 'no answer'})`);
+      const notSent = status === 200 ? '' : `; not sent (${status || 'no answer'})`;
+      st.outcome = what + notSent;
+      say(what + time + notSent);
     };
     try {
       if (!origin || !repos.includes(origin)) { await finish({ refused: REFUSED.origin }); return; }
@@ -616,6 +729,7 @@ export function makeWorker({
       if (job.os !== 'any' && platform !== 'darwin') { await finish({ refused: REFUSED.os }); return; }
       const setup = await serial(key, async () => {
         if (j.stopped) return 'stopped';
+        mark('fetch');
         mkdirSync(path.join(home, 'repos'), { recursive: true });
         if (!existsSync(clone)) {
           const c = await git(home, ['clone', '-q', '--no-checkout', origin, clone], gitEnv);
@@ -629,6 +743,7 @@ export function makeWorker({
         if (!b.ok || !b.out.trim()) return 'commit';
         if (j.stopped) return 'stopped';
         // a free folder whose checkout or clean fails is dropped, and one new folder is made in its place
+        mark('checkout');
         const t = await takeFolder(key, clone, job.sha);
         slot = t.n;
         folder = folderOf(key, t.n);
@@ -640,11 +755,14 @@ export function makeWorker({
       const logFile = setupLogOf(key, slot);
       mkdirSync(path.dirname(logFile), { recursive: true });
       closeSync(openSync(logFile, 'w'));
+      st.src = logFile;
+      st.size = 0;
       // a run with uncommitted changes: put its patch on the base commit before the checks read the tree;
       // the next job's checkout --force and clean take the patch out of the warm folder again
       if (job.patch) {
         if (j.stopped) return;
         mkdirSync(path.dirname(patchFile), { recursive: true });
+        mark('patch');
         const applied = await applyPatch(job, folder, patchFile);
         if (applied === 'stop') { stopJob(j); return; }
         if (applied !== 'ok') { await finish({ refused: REFUSED.patch }); return; }
@@ -655,14 +773,14 @@ export function makeWorker({
       // the wrapper check reads only the checked-out folder and starts no child step: a refusal keeps the folder
       if (!existsSync(path.join(folder, '.claude', 'scripts', 'check-slot-remote.mjs'))) { await finish({ refused: REFUSED.wrapper }); return; }
       if (j.stopped) return;
-      if (!(await submodulesIn(j, key, folder, logFile, onStep))) {
+      if (!(await submodulesIn(j, key, folder, logFile, onStep, onWait))) {
         if (j.stopped) return;
         log(`test worker: submodules failed for a job of ${key}: see ${logFile}`);
         await finish({ refused: REFUSED.submodules });
         return;
       }
       if (j.stopped) return;
-      if (!(await installIn(j, key, folder, answers, logFile, onStep))) {
+      if (!(await installIn(j, key, folder, answers, logFile, onStep, onWait))) {
         if (j.stopped) return;
         log(`test worker: install failed for a job of ${key}: see ${logFile}`);
         await finish({ refused: REFUSED.install });
@@ -679,6 +797,10 @@ export function makeWorker({
       // the output file is named by the job id: the folders `1` of two repos never share it
       const outFile = path.join(home, 'jobs', `${String(job.id).replace(/[^0-9-]/g, '')}.out`);
       const fd = openSync(outFile, 'w');
+      mark('test');
+      st.src = outFile;
+      st.size = 0;
+      st.counts = { pass: 0, fail: 0, skip: 0 };
       let code;
       try {
         code = await new Promise((resolveRun) => {
@@ -692,6 +814,9 @@ export function makeWorker({
         closeSync(fd);
         j.child = null;
       }
+      // the last output bytes give the final counts, also of a stopped or lost job (its file is removed next)
+      drain();
+      mark('done');
       if (j.stopped) { rmSync(outFile, { force: true }); return; }
       const raw = tailOf(outFile, OUTPUT_MAX);
       rmSync(outFile, { force: true });
@@ -702,8 +827,15 @@ export function makeWorker({
       threw = true;
       await finish({ refused: REFUSED.setup });
     } finally {
+      st.ended = true;
       clearInterval(timer);
+      clearInterval(ticker);
       if (j.stopped && !j.lost) say('stopped');
+      mark('done');
+      report(summaryText({
+        outcome: st.outcome ?? (j.lost ? 'lost' : j.stopped ? 'stopped' : 'ended'), elapsedMs: Date.now() - started,
+        steps: st.steps, counts: st.counts, peak: st.peak,
+      }));
       jobs.delete(job.id);
       rmSync(patchFile, { force: true });
       if (slot !== null) {
@@ -913,6 +1045,8 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
     ghPath = g.ghPath;
   }
   if (!takeLock(o.home)) { log(`test worker: another worker uses ${o.home}`); return 2; }
+  // after the lock: every line of the worker also goes to its log file (the lines before stay on the terminal only)
+  const out = fileLog(path.join(o.home, 'logs', 'worker.log'), { write: log });
   let worker = null;
   // the first signal stops the jobs and lets a running git call end; a second signal exits now
   // (a clone or a fetch can take up to GIT_TIMEOUT_MS; cleanHome() removes what it leaves)
@@ -926,15 +1060,15 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
   process.on('SIGTERM', onSignal);
   try {
     let token;
-    try { token = readFileSync(o.tokenFile, 'utf8').trim(); } catch { log('test worker: cannot read the token file'); return 2; }
-    if (!token) { log('test worker: the token file is empty'); return 2; }
+    try { token = readFileSync(o.tokenFile, 'utf8').trim(); } catch { out('test worker: cannot read the token file'); return 2; }
+    if (!token) { out('test worker: the token file is empty'); return 2; }
     if (o.budget !== null) writeBudget(poolDirOf(env), o.budget);
     await cleanHome(o.home, env);
-    const folders = await warmFolders(o.home, env, log);
-    worker = makeWorker({ url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log, ghPath, folders });
+    const folders = await warmFolders(o.home, env, out);
+    worker = makeWorker({ url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log: out, progress: out, ghPath, folders });
     // a signal during the start (worker still null) is a stop request too: the loop then asks for no work
     if (signals > 0) { worker.stop(); return 0; }
-    log(`test worker ${o.name}: asks ${new URL(o.url).host} for work`);
+    out(`test worker ${o.name}: asks ${new URL(o.url).host} for work`);
     await worker.loop();
     return 0;
   } finally {
