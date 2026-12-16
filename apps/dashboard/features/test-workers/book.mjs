@@ -67,11 +67,12 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   jobs of the worker are tried oldest first; a job whose OS does not fit this poll ends as lost (`wrong os`).
  * - `offer(spec)` → `{ state: 'reserved', worker }`, `{ state: 'queued' }`, `{ state: 'expired' }` (the
  *   id is known and its reservation ended) or null (no known worker fits). A new id joins the end of the
- *   queue when a worker whose OS fits has a poll now or was seen in the last 60 s (SEEN_MS), and the
- *   match runs at once; with no such worker it gives null and stores nothing. The same id again gives
- *   'reserved' while it holds, 'queued' while it waits (and keeps its entry alive), else 'expired'.
+ *   queue when a worker that is not off and whose OS fits has a poll now or was seen in the last 60 s
+ *   (SEEN_MS), and the match runs at once; with no such worker it gives null and stores nothing. The same
+ *   id again gives 'reserved' while it holds, 'queued' while it waits (and keeps its entry alive), else
+ *   'expired'. `spec.project` (optional) is the registry name of the project; `liveJobs()` gives it.
  * - The match (on each call, and after each call that frees cores or adds a poll) walks the queued
- *   jobs oldest first and reserves each one that a worker can take now: a live poll, free cores
+ *   jobs oldest first and reserves each one that a worker can take now: not off, a live poll, free cores
  *   (budget − the cores of its reserved, waiting, handed and running jobs) of at least min(need, budget),
  *   and an OS that fits (`osFits()`: `spec.os` 'any', or a worker that polled with os=darwin; a spec with
  *   no os counts as 'darwin'); of those, the worker with the most free cores. A job that does not fit
@@ -88,15 +89,24 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   cancelled job is 'lost'; a queued job is `{ state: 'queued' }`, and the read keeps it alive), or null for
  *   an unknown id. A lost answer has the reason: `no beat`, `not received`, `no poll`, `no reader`, `wrong os`,
  *   `cancelled` or `dropped`. A read of a held job marks it as read.
- * - `workers()` → `[{ name, budget, os, polling, held, jobs, seen }]`.
+ * - `setOff(names)`: the off workers. `offer()` gives no new job to an off worker, and the match reserves no
+ *   queued job for it. A job that was reserved or waiting for it before the switch still goes to it, and a
+ *   running job keeps its beat and its done.
+ * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>] }]`, sorted by name. The list
+ *   holds a worker that polled in the last 10 min, holds a job, or is off (an off name that never polled has `os`,
+ *   `budget` and `seenAt` null). `jobs` are the ids of its reserved, waiting, handed and running jobs.
+ * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since }]` of the reserved, waiting,
+ *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
+ *   reservation time). With `workers()` it gives the answer of `GET /api/workers`.
  * - `expire()`: drops reservations with no confirm for 10 s and queued jobs with no offer or read for 60 s,
  *   sends a handed job with no receipt for 15 s back to the queue (lost after 2 hands), loses waiting jobs after
  *   60 s, running jobs with no beat for 30 s and held jobs with no read for 60 s, forgets ended jobs after
- *   10 min, then runs the match. Every other call runs it first.
+ *   10 min, then runs the match. An off worker is never forgotten. Every other call runs it first.
  */
 export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) {
   const workers = new Map();
   const jobs = new Map();
+  let off = new Set();
   let last = now();
 
   /** Calls `note`; its error never stops the book. */
@@ -120,8 +130,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
     j.endedAt = now();
     say(state, { id: j.id, worker: j.worker, reason: j.reason, code: j.code });
   };
-  /** Tells if the worker can take the spec: a live poll, min(need, budget) free cores, and an OS that fits. */
-  const fits = (w, spec) => !!w.poll && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec);
+  /** Tells if the worker can take the spec: on, a live poll, min(need, budget) free cores, and an OS that fits. */
+  const fits = (w, spec) => !off.has(w.name) && !!w.poll && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec);
   const payload = (j) => {
     const { id, origin, sha, suite, part, parts, args } = j.spec;
     return { id, origin, sha, suite, part, parts, args, os: j.spec.os ?? 'darwin' };
@@ -178,12 +188,13 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       j.worker = best.w.name;
       j.hold = best.hold;
       j.at = now();
+      j.since = j.at;
     }
   };
-  /** Tells if a worker whose OS fits the spec has a poll now or was seen in the last SEEN_MS. */
+  /** Tells if a worker that is not off and whose OS fits the spec has a poll now or was seen in the last SEEN_MS. */
   const known = (spec) => {
     const t = now();
-    for (const w of workers.values()) if ((w.poll || t - w.seen < SEEN_MS) && osFits(w, spec)) return true;
+    for (const w of workers.values()) if (!off.has(w.name) && (w.poll || t - w.seen < SEEN_MS) && osFits(w, spec)) return true;
     return false;
   };
 
@@ -225,7 +236,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       }
     }
     for (const [name, w] of workers) {
-      if (!w.poll && t - w.seen >= KEEP_MS && heldBy(name) === 0) workers.delete(name);
+      if (!w.poll && t - w.seen >= KEEP_MS && heldBy(name) === 0 && !off.has(name)) workers.delete(name);
     }
     // after the drops: an ended entry is never reserved
     match();
@@ -357,11 +368,28 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       return j.reason ? { state: 'lost', ...base, reason: j.reason } : { state: 'lost', ...base };
     },
 
+    setOff(names) {
+      off = new Set(Array.isArray(names) ? names : []);
+    },
+
     workers() {
       expire();
-      return [...workers.values()].map((w) => ({
-        name: w.name, budget: w.budget, os: w.os, polling: !!w.poll, held: heldBy(w.name),
-        jobs: [...jobs.values()].filter((j) => j.worker === w.name && HOLDS.has(j.state)).length, seen: w.seen,
+      const idsOf = (name) => [...jobs.values()].filter((j) => j.worker === name && HOLDS.has(j.state)).map((j) => j.id);
+      const list = [...workers.values()].map((w) => ({
+        name: w.name, os: w.os, budget: w.budget, held: heldBy(w.name), polling: !!w.poll,
+        seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name),
+      }));
+      for (const name of off) {
+        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [] });
+      }
+      return list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    },
+
+    liveJobs() {
+      expire();
+      return [...jobs.values()].filter((j) => HOLDS.has(j.state)).map((j) => ({
+        id: j.id, pid: Number(j.id.split('-')[0]), worker: j.worker, project: j.spec.project ?? null,
+        suite: j.spec.suite, part: j.spec.part, parts: j.spec.parts, state: j.state, since: j.since,
       }));
     },
 

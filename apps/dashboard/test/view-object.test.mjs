@@ -79,6 +79,40 @@ test('the PR tab: each view keeps its own last draw, so a draw of view B does no
   assert.match(b.root.innerHTML, /tabs 901 pr/);
 });
 
+test('a PR action whose answer comes after the owner opened another plan does not paint that plan', async () => {
+  const a = viewBind(fakeRoot('A'));
+  const p = { key: 'example-app/demo', project: 'example-app', slug: 'demo', pr: { number: 900, head: 'abc' } };
+  const drawn = [], noop = () => {};
+  let release;
+  const ops = new Proxy({
+    byId: () => ({ addEventListener() {}, style: {}, dataset: {} }),
+    view: a, esc, escA: esc, prTab: {}, prErr: {}, prNotes: {},
+    prData: { [p.key]: { from: JSON.stringify(p.pr), state: 'OPEN', number: 900, url: 'https://example.test/pr/900' } },
+    answer: async (x) => x,
+    drawPr: (plan, v) => drawn.push('drawPr ' + plan.pr.number + ' in ' + v.root.name),
+  }, { get: (t, k) => (k in t ? t[k] : noop), has: () => true });
+  const fetchBefore = globalThis.fetch;
+  // the merge answer waits until the test releases it; the PR read after it answers at once
+  globalThis.fetch = async (url) => (String(url).startsWith('/api/pr-action') ? new Promise((r) => { release = () => r({ ok: true }); }) : { ok: true, pr: { number: 900, state: 'MERGED' } });
+  try {
+    await withDocument(async () => {
+      selected.initSelectedLines(ops);
+      a.key = p.key;
+      a.root.innerHTML = '<div data-v="ract"></div><div data-v="prbody"></div>';
+      const run = selected.prAct(p, { action: 'merge' }, a);
+      await new Promise((r) => setImmediate(r));
+      // the owner opens another plan in the same view while GitHub merges
+      a.key = 'example-app/other';
+      a.$('ract').innerHTML = 'other plan bar';
+      release();
+      assert.equal(await run, true, 'the merge itself worked');
+    });
+  } finally { globalThis.fetch = fetchBefore; }
+  assert.deepEqual(drawn, [], 'the PR text of the old plan is not drawn into the view');
+  assert.equal(a.$('ract').innerHTML, 'other plan bar', 'the bar of the plan now on screen stays');
+  assert.equal(ops.prData[p.key].state, 'MERGED', 'the PR data of the old plan is still updated');
+});
+
 test('the Files button count goes on the button of the view it is given', () => {
   const a = viewBind(fakeRoot('A')), b = viewBind(fakeRoot('B'));
   const p = { key: 'acme/a', pr: { number: 42 } };

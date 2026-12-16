@@ -4,7 +4,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { tmp, port, server as sharedServer, get, pageText, post, setup, cleanup, pageBlock, TEXT_SRC, raw } from '../../test/dashboard-helpers.mjs';
+import { tmp, home, port, server as sharedServer, get, pageText, post, setup, cleanup, pageBlock, TEXT_SRC, raw } from '../../test/dashboard-helpers.mjs';
 
 let server;
 before(async () => { await setup(); server = sharedServer; });
@@ -49,6 +49,7 @@ test('GET /api/test-line and POST /api/test-budget through the server: save, def
 // the drawer code of the served page, run with a made-up page: the side pane shows the drawer; fetch answers by URL
 const DRAWER_CODE = TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' +
   readFileSync(new URL('../../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
+  readFileSync(new URL('./workers-view.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
   readFileSync(new URL('./drawer.js', import.meta.url), 'utf8').split("const LINE_TITLE = '")[1].replace(/^/, "const LINE_TITLE = '")
     .replace('export function openTestLine', 'function openTestLine') + 'return { renderTestLine, paintSuiteMark, pollSuite, pollPill };';
 const STATE = [{ name: 'acme-web' }, { name: 'demo-api' }];
@@ -59,7 +60,8 @@ const fakeBtn = (title, classes = []) => {
 };
 /**
  * Runs the drawer code: `answer` is the GET /api/test-line answer (an Error throws), `o.suite` the GET /api/suite answer
- * (default no branch; an Error throws), `o.run` the POST /api/suite/run answer. The body finds the ▶ Run now buttons
+ * (default no branch; an Error throws), `o.run` the POST /api/suite/run answer, `o.workers` the GET /api/workers answer
+ * (with no `o.workers` the read throws; an Error throws). The body finds the ▶ Run now buttons
  * in its HTML (`body.buttons`).
  */
 const drawer = (answer, projScope, o = {}) => {
@@ -84,6 +86,7 @@ const drawer = (answer, projScope, o = {}) => {
     if (url === '/api/test-line') return reply(answer);
     if (url === '/api/suite') return reply(o.suite ?? { branches: [] });
     if (url === '/api/suite/run') { posts.push(JSON.parse(init.body)); return reply(o.run ?? { ok: true, started: true }); }
+    if (url === '/api/workers' && 'workers' in o) return reply(o.workers);
     throw new Error('unknown url ' + url);
   };
   const ctx = { projScope, state, ...(o.ctx || {}) };
@@ -357,4 +360,88 @@ test('the Test line header pill: cores and waiting runs, the run list in the tit
   }
   // the page has the pill in the header, hidden until the first answer
   assert.match(await pageText(), /<span class="hdusage" id="hdusage"><\/span>\s*<button class="hdtl" id="hdtestline" hidden /);
+});
+
+/** A made-up worker of GET /api/workers: `mini` holds 6 of 6 cores for the job 4242-7-1, seen 3 s ago. */
+const wWorker = (o) => ({ name: 'mini', os: 'darwin', budget: 6, held: 6, polling: false, seenAt: Date.now() - 3000, off: false,
+  jobs: ['4242-7-1'], ...o });
+/** A made-up job of GET /api/workers. */
+const wJob = (o) => ({ id: '4242-7-1', pid: 4242, worker: 'mini', project: 'acme-web', suite: 'full', part: 2, parts: 2, state: 'run',
+  since: 1, ...o });
+const wLine = (runs) => ({ cores: 14, budget: 10, used: 8, oldSlots: 0, waitingRuns: 0, tickets: runs.length ? [{ number: 1 }] : [], runs });
+const wRun = (o) => ({ place: 1, project: 'acme-web', slug: null, folder: null, suite: 'full', pid: 4242, parts: 2, running: 1, waiting: 0,
+  cores: 2, need: null, inLineMs: null, ...o });
+
+test('the Test line drawer with test workers: the section, remote parts, remote-only rows, failed reads and one timer', async () => {
+  const workers = { port: null, workers: [wWorker({})], jobs: [wJob({})] };
+  const d = drawer(wLine([wRun({})]), 'acme-web', { workers, suite: { branches: [branchRow({})] } });
+  await d.render();
+  const h = d.body.innerHTML;
+  const at = (s) => h.indexOf(s);
+  assert.ok(at('</table>') < at('<b>Test workers</b>') && at('<b>Test workers</b>') < at('<b>Branch suites</b>'),
+    'the section is between the line table and Branch suites');
+  assert.match(h, /<td>runs 1 of 2 parts \(2 cores\), 1 of 2 parts on mini<\/td>/);
+  assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td>acme-web full 2\/2<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td>/);
+  await d.render();
+  assert.equal(d.live.size, 1, 'one timer');
+  // no local ticket: the remote-only row, no "The line is empty."
+  const only = drawer(wLine([]), 'acme-web', { workers: { ...workers, jobs: [wJob({ part: 1, parts: 1 })] } });
+  await only.render();
+  const oh = only.body.innerHTML;
+  assert.doesNotMatch(oh, /The line is empty\./);
+  assert.match(oh, /<tr class="tl-run"><td class="tl-nowrap">remote<\/td><td>acme-web<\/td><td>full<\/td><td>1 of 1 part on mini<\/td>/);
+  assert.doesNotMatch(oh, /waits, needs/);
+  // a remote-only run of a hidden project: counted in the hidden runs line, not as waiting, not drawn
+  const hid = drawer(wLine([]), 'demo-api', { workers: { ...workers, jobs: [wJob({ part: 1, parts: 1 })] } });
+  await hid.render();
+  assert.match(hid.body.innerHTML, /1 run of projects the picker hides \(acme-web\): 0 cores</);
+  assert.doesNotMatch(hid.body.innerHTML, />remote<\/td>/);
+  assert.match(hid.body.innerHTML, /<td>\+1 hidden<\/td>/);
+  // a failed read and a 404 answer: the line and the suites still draw, the section is one line
+  for (const answer of [new Error('down'), { error: 'not found' }]) {
+    const f = drawer(wLine([wRun({})]), '', { workers: answer, suite: { branches: [branchRow({})] } });
+    await f.render();
+    assert.match(f.body.innerHTML, /<td>runs 1 of 2 parts \(2 cores\)<\/td>/);
+    assert.match(f.body.innerHTML, /Test workers: the dashboard did not answer\./);
+    assert.match(f.body.innerHTML, /<b>Branch suites<\/b>/);
+  }
+  // an empty worker list: no section
+  const none = drawer(wLine([wRun({})]), '', { workers: { port: null, workers: [], jobs: [] } });
+  await none.render();
+  assert.doesNotMatch(none.body.innerHTML, /Test workers/);
+});
+
+test('the Test line header pill with test workers: the worker cores, the off count, the title line and one timer', async () => {
+  const line = wLine([wRun({ running: 1, cores: 8 })]);
+  const d = drawer(line, '', { pill: fakePill(), workers: { workers: [wWorker({})], jobs: [wJob({})] } });
+  await d.pollPill();
+  const pill = d.els.hdtestline;
+  assert.match(pill.innerHTML, /<\/svg>8\/10 · workers 6\/6$/);
+  assert.match(pill.title, /\nTest workers:\nmini \(darwin\): 6\/6 cores, 1 part, seen 3 s ago\nClick: open the test line$/);
+  await d.pollPill();
+  assert.equal(d.live.size, 1, 'one timer');
+  assert.deepEqual(d.delays, [10000, 10000]);
+  // an off worker that still holds a job
+  const off = drawer(line, '', { pill: fakePill(), workers: { workers: [wWorker({ off: true })], jobs: [wJob({})] } });
+  await off.pollPill();
+  assert.match(off.els.hdtestline.innerHTML, /<\/svg>8\/10 · workers 6\/6 \(1 off\)$/);
+  // an empty local line with a part on a worker: the title names the remote run, not "The line is empty."
+  const remote = drawer(wLine([]), '', { pill: fakePill(), workers: { workers: [wWorker({})], jobs: [wJob({ part: 1, parts: 1 })] } });
+  await remote.pollPill();
+  assert.doesNotMatch(remote.els.hdtestline.title, /The line is empty/);
+  assert.match(remote.els.hdtestline.title, /\nremote acme-web · full · 1 of 1 part on mini\nTest workers:\n/);
+  // no live worker, and a failed read: the line part only
+  for (const workers of [{ workers: [wWorker({ off: true, jobs: [], held: 0 })], jobs: [] }, new Error('down')]) {
+    const p = drawer(line, '', { pill: fakePill(), workers });
+    await p.pollPill();
+    assert.match(p.els.hdtestline.innerHTML, /<\/svg>8\/10$/);
+    assert.doesNotMatch(p.els.hdtestline.title, /Test workers/);
+  }
+});
+
+test('POST /api/workers/switch from another site is refused and writes no switch file', async () => {
+  const file = path.join(home, '.claude', 'pipeline-dashboard', 'test-workers-off.json');
+  assert.equal(await raw('POST', '/api/workers/switch', { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example',
+    'Content-Type': 'text/plain' }, JSON.stringify({ name: 'mini', on: false })), 403);
+  assert.equal(existsSync(file), false);
 });
