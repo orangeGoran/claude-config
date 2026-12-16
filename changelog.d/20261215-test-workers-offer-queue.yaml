@@ -1,0 +1,20 @@
+kind: changed
+audience: both
+scope: test-workers
+summary: |
+  A waiting test part that finds no free test worker now waits in a queue in the dashboard.
+  It goes to the first worker that frees enough cores, oldest part first, about 1 s later
+  instead of up to 5 s. A part is queued only when a worker that fits it is known; else the
+  wrapper tries again after 5 s as before. A large part can wait while smaller parts pass.
+internal: |
+  `POST /api/workers/offer` answers 202 `{ state: "queued" }` when no worker is free but a
+  worker that fits the `os` polls now or was seen in the last 60 s (else 204). The book has the
+  state `queued` (no cores held), `QUEUE_MS` and `SEEN_MS` (60 s), and `match()`, which runs
+  after `wait()`, `done()`, `cancel()` and `expire()` and reserves queued parts FIFO; the 10 s
+  confirm window starts at the match. `GET /api/workers/job` gives `queued` and keeps the
+  entry alive; a confirm of a queued id gives 410. `offerPart()` gives kind `queued`, and the
+  template `check-slot.mjs` reads the job each poll in the new part state `queued`, cancels the
+  entry when the local ticket starts, the ticket is gone, a worker refused, or on a signal.
+  An old wrapper sends the same id every 5 s and still works; it never cancels its entry.
+customer:
+  en: A test that waits for a test worker now starts on the next free worker at once, instead of asking again every few seconds.

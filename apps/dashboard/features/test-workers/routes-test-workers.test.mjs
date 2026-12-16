@@ -272,6 +272,49 @@ test('confirm gives the job to the poll; cancel of a running job → the job ans
   } finally { f.done(); }
 });
 
+test('the queue: a seen but full worker → 202 queued; the job read gives queued; a confirm of a queued id → 410; no worker seen → 204', async () => {
+  const f = fake();
+  try {
+    const { call, made } = withWorker(f);
+    assert.equal((await call('POST', '/api/workers/offer', offer({ need: 6 }))).code, 200);
+    const q = await call('POST', '/api/workers/offer', offer({ id: '100-2-1', need: 2 }));
+    assert.deepEqual(q, { code: 202, obj: { state: 'queued' } });
+    assert.deepEqual(await call('GET', '/api/workers/job', undefined, '?id=100-2-1'), { code: 200, obj: { state: 'queued' } });
+    assert.deepEqual(await call('POST', '/api/workers/confirm', { id: '100-2-1' }), { code: 410, obj: { state: 'dropped' } });
+    assert.equal((await call('GET', '/api/workers/job', undefined, '?id=100-2-1')).obj.state, 'queued', 'the confirm does not end it');
+    await made.close();
+  } finally { f.done(); }
+  const g = fake();
+  try {
+    const { call, made } = build(g, { book: makeBook() });
+    assert.equal((await call('POST', '/api/workers/offer', offer())).code, 204, 'no worker seen');
+    assert.equal((await call('GET', '/api/workers/job', undefined, '?id=100-1-1')).code, 404, 'nothing stored');
+    await made.close();
+  } finally { g.done(); }
+});
+
+test('the queue: the call sequence of an old wrapper (the same id every 5 s) ends with 200 reserved and a confirm given', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const f = fake();
+  try {
+    const { call, made, book } = withWorker(f);
+    assert.equal((await call('POST', '/api/workers/offer', offer({ need: 6 }))).code, 200);
+    assert.deepEqual((await call('POST', '/api/workers/confirm', { id: '100-1-1' })).obj, { state: 'given' });
+    const next = book.wait('mini');
+    const old = offer({ id: '200-1-1', need: 6 });
+    assert.equal((await call('POST', '/api/workers/offer', old)).code, 202);
+    t.mock.timers.tick(5_000);
+    assert.equal(book.beat('mini', '100-1-1'), 'ok');
+    assert.equal((await call('POST', '/api/workers/offer', old)).code, 202, 'the same id again: still queued');
+    t.mock.timers.tick(5_000);
+    assert.equal(book.done('mini', '100-1-1', { code: 0, output: '' }), 'ok');
+    assert.deepEqual(await call('POST', '/api/workers/offer', old), { code: 200, obj: { state: 'reserved', worker: 'mini' } });
+    assert.deepEqual((await call('POST', '/api/workers/confirm', { id: '200-1-1' })).obj, { state: 'given' });
+    assert.equal((await next.promise).id, '200-1-1');
+    await made.close();
+  } finally { f.done(); }
+});
+
 test('offerOf: os darwin and any are kept, no os gives darwin, another value gives null', () => {
   assert.equal(offerOf(offer({ os: 'any' })).os, 'any');
   assert.equal(offerOf(offer({ os: 'darwin' })).os, 'darwin');

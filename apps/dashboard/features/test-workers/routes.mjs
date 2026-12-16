@@ -106,10 +106,13 @@ export function offerOf(b) {
  * At build it deletes a left `<pool>/remote.json` (pid rule), reads `<CENTRAL>/workers.json`, and with a good `bind`
  * adds a missing token (mode 0600), starts the worker port (`start`) and writes `remote.json` after `ready`.
  * Gives `{ routes, book, close, started }` (`started` resolves after the `remote.json` write or the listen error):
- * - `POST /api/workers/offer` → 200 `{ state: 'reserved', worker }`, 204 (no worker free, or no project with
- *   `testWorkers` has this origin), 400 (a bad body) or 410 (the id is known and its reservation ended).
- * - `POST /api/workers/confirm` with `{ id }` → 200 `{ state: 'given' | 'waiting' }` or 410.
- * - `GET /api/workers/job?id=` → the job answer of the book, or 404.
+ * - `POST /api/workers/offer` → 200 `{ state: 'reserved', worker }` (a worker is free now, or the queued id was
+ *   reserved), 202 `{ state: 'queued' }` (no worker free now, but a worker whose OS fits has a poll now or was seen
+ *   in the last 60 s; the same id again gives 202 and keeps the entry alive), 204 (no such worker, or no project
+ *   with `testWorkers` has this origin), 400 (a bad body) or 410 (the id is known and its reservation ended).
+ * - `POST /api/workers/confirm` with `{ id }` → 200 `{ state: 'given' | 'waiting' }` or 410 (also for a queued id).
+ * - `GET /api/workers/job?id=` → the job answer of the book (`{ state: 'queued' }` for a queued id; the read
+ *   keeps it alive), or 404.
  * - `POST /api/workers/cancel` with `{ id }` → 200 `{ ok }`.
  * - `GET /api/workers` → `{ port, workers }` (`port` is null with no worker port).
  * `close()` stops the worker port and the expire timer, and deletes `remote.json` (pid rule). Only tests call it.
@@ -188,6 +191,7 @@ export function testWorkersRoutes(ctx, { book = makeBook(), start = startWorkerP
       const r = book.offer(spec);
       if (!r) return ctx.json(res, 204, {});
       if (r.state === 'expired') return ctx.json(res, 410, { state: 'expired' });
+      if (r.state === 'queued') return ctx.json(res, 202, { state: 'queued' });
       return ctx.json(res, 200, r);
     } },
     { method: 'POST', path: '/api/workers/confirm', handler: async ({ res, b }) => {

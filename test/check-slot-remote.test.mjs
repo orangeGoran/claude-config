@@ -546,6 +546,241 @@ test('SIGTERM while a part is with a worker → a cancel reaches the fake and th
   } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
 });
 
+test('the queue: the only part is queued (202), its reads give queued, then reserved; one offer, then reads, then the confirm; it ends on the worker', async () => {
+  const r = repo();
+  const free = hold(r);
+  let confirmed = false;
+  const c = await coordinator({
+    offer: () => 202,
+    job: (b, n) => {
+      if (!confirmed) return n <= 3 ? [200, { state: 'queued' }] : [200, { state: 'reserved', worker: 'mini' }];
+      return [200, { state: 'done', worker: 'mini', code: 0, output: `${WROOT}/x1.test.mjs ok\n`, root: WROOT }];
+    },
+    confirm: () => { confirmed = true; return [200, { state: 'given' }]; },
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.offer.length, 1, 'one offer for the part');
+    const id = c.calls.offer[0].id;
+    assert.ok(c.calls.job.length >= 5, 'the queued reads, then the reads of the remote job');
+    assert.ok(c.calls.job.every((x) => x.id === id));
+    assert.deepEqual(c.calls.confirm.map((x) => x.id), [id]);
+    assert.ok(c.calls.offer[0].at <= c.calls.job[0].at, 'the offer first');
+    assert.ok(c.calls.job[3].at <= c.calls.confirm[0].at, 'the confirm after the read that gave reserved');
+    assert.match(w.err, /part 1\/1 sent to worker mini/);
+    assert.deepEqual(c.calls.cancel, []);
+    assert.deepEqual(r.starts(), [], 'no local run');
+    assert.deepEqual(ownTickets(r), []);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the queue: a queued part whose local ticket starts first → a cancel and one local run', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ offer: () => { setTimeout(free, 0); return 202; }, job: () => [200, { state: 'queued' }] });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.offer.length, 1);
+    assert.deepEqual(c.calls.cancel.map((x) => x.id), [c.calls.offer[0].id]);
+    assert.equal(c.calls.confirm.length, 0);
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the queue: a queued part reads reserved, then its ticket starts here before the withdraw → a cancel, no confirm, one local run', async () => {
+  const r = repo();
+  const free = hold(r);
+  // the held ticket ends at the first read, and the line starts the waiting ticket before the answer reaches the wrapper
+  const c = await coordinator({
+    offer: (b, n) => (n === 1 ? 202 : 204),
+    job: (b, n) => {
+      if (n > 1) return [200, { state: 'queued' }];
+      free();
+      return { delay: 400, answer: [200, { state: 'reserved', worker: 'mini' }] };
+    },
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    await until(() => c.calls.job.length >= 1, 20000, 'the first read');
+    await withLineLock(r.pool, (holds) => startHead(r.pool, 10000, 2, { holds }));
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.cancel[0]?.id, c.calls.offer[0].id);
+    assert.equal(c.calls.confirm.length, 0);
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the queue: a queued part reads reserved, then the tree changes → a cancel, no confirm, no more offers, one local run', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({
+    offer: () => 202,
+    job: () => {
+      writeFileSync(path.join(r.root, 'x1.test.mjs'), '// changed\n');
+      setTimeout(free, 1500);
+      return [200, { state: 'reserved', worker: 'mini' }];
+    },
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.offer.length, 1);
+    assert.equal(c.calls.job.length, 1);
+    assert.equal(c.calls.cancel[0]?.id, c.calls.offer[0].id);
+    assert.equal(c.calls.confirm.length, 0);
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the queue: a lost entry and a 404 → a cancel, then the next offer after the gap with the next try id, with no second ticket', async () => {
+  for (const answer of [[200, { state: 'lost' }], 404]) {
+    const r = repo();
+    const free = hold(r);
+    let ticketsAtOffer2 = null;
+    const c = await coordinator({
+      offer: (b, n) => {
+        if (n === 1) return 202;
+        if (n === 2) ticketsAtOffer2 = ownTickets(r);
+        setTimeout(free, 0);
+        return 204;
+      },
+      job: () => answer,
+    });
+    const what = JSON.stringify(answer);
+    try {
+      remoteFile(r, c);
+      const w = launch(r, ['full']);
+      assert.equal(await w.exit, 0, what);
+      const [o1, o2] = c.calls.offer;
+      assert.ok(o2, `${what}: a second offer`);
+      assert.equal(o2.id, o1.id.replace(/-1$/, '-2'), what);
+      assert.deepEqual(c.calls.cancel.map((x) => x.id), [o1.id], what);
+      assert.ok(o2.at - c.calls.job[0].at >= 300, `${what}: the gap`);
+      assert.equal(ticketsAtOffer2?.length, 1, `${what}: the ticket stayed in the line, no second one`);
+      assert.equal(c.calls.confirm.length, 0, what);
+      assert.deepEqual(r.starts(), ['start full'], what);
+    } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+  }
+});
+
+test('an offer answer 503 (as an old wrapper sees 202) → the same id again after the gap', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ offer: (b, n) => { if (n === 1) return 503; setTimeout(free, 0); return 204; } });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    const [o1, o2] = c.calls.offer;
+    assert.ok(o2, 'a second offer');
+    assert.equal(o2.id, o1.id);
+    assert.ok(o2.at - o1.at >= 300, 'the gap');
+    assert.equal(c.calls.job.length, 0, 'no read: the part is not queued');
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the queue: SIGTERM while a part is queued → a cancel reaches the fake and the exit is 143', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({ offer: () => 202, job: () => [200, { state: 'queued' }] });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    await until(() => c.calls.job.length >= 1, 20000, 'a queued read');
+    w.child.kill('SIGTERM');
+    assert.equal(await w.exit, 143);
+    assert.deepEqual(c.calls.cancel.map((x) => x.id), [c.calls.offer[0].id]);
+    assert.deepEqual(r.starts(), []);
+    assert.deepEqual(ownTickets(r), [], 'the waiting ticket is given back');
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the queue: while one part of 3 shards is queued, the run sends no offer for its other waiting parts', async () => {
+  const r = repo({ shards: 3 });
+  const free = hold(r);
+  const c = await coordinator({ offer: (b, n) => (n === 1 ? 202 : 204), job: () => [200, { state: 'queued' }] });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    await until(() => c.calls.job.length >= 5, 20000, 'five queued reads');
+    assert.equal(c.calls.offer.length, 1, 'one offer while the part is queued');
+    assert.equal(c.calls.offer[0].part, 3);
+    free();
+    assert.equal(await w.exit, 0);
+    assert.ok(c.calls.cancel.some((x) => x.id === c.calls.offer[0].id), 'the local start ends the entry');
+    assert.deepEqual(r.starts().sort(), ['start --shard=1/3', 'start --shard=2/3', 'start --shard=3/3']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the queue: no answer to the reads of a queued part for CHECK_SLOT_LOST_MS → a cancel, then the next offer with the next try id', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({
+    offer: (b, n) => { if (n === 1) return 202; setTimeout(free, 0); return 204; },
+    job: () => 'drop',
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    const [o1, o2] = c.calls.offer;
+    assert.ok(o2, 'a second offer');
+    assert.equal(o2.id, o1.id.replace(/-1$/, '-2'));
+    assert.deepEqual(c.calls.cancel.map((x) => x.id), [o1.id]);
+    assert.ok(c.calls.job.length >= 2, 'the reads went on until CHECK_SLOT_LOST_MS');
+    assert.ok(o2.at - c.calls.job[0].at >= 800, 'not before CHECK_SLOT_LOST_MS');
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the queue: the ticket of a queued part is gone → a cancel, the ticket in the line again, one local run', async () => {
+  const r = repo();
+  const free = hold(r);
+  const c = await coordinator({
+    offer: (b, n) => { if (n === 1) return 202; setTimeout(free, 0); return 204; },
+    job: () => [200, { state: 'queued' }],
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    await until(() => c.calls.job.length >= 1, 20000, 'a queued read');
+    for (const f of ownTickets(r)) rmSync(path.join(r.pool, f), { force: true });
+    assert.equal(await w.exit, 0);
+    assert.ok(c.calls.cancel.some((x) => x.id === c.calls.offer[0].id), 'the entry is cancelled');
+    assert.match(w.err, /ticket \d+ was gone; in line again/);
+    assert.deepEqual(r.starts(), ['start full']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('the queue: a worker refuses a part of the run while another part is queued → the queued entry is cancelled, no more offers', async () => {
+  const r = repo({ shards: 3 });
+  const free = hold(r);
+  const c = await coordinator({
+    offer: (b, n) => (n === 1 ? [200, { state: 'reserved', worker: 'mini' }] : n === 2 ? 202 : 204),
+    job: (b) => {
+      if (b.id !== c.calls.offer[0].id) return [200, { state: 'queued' }];
+      return c.calls.offer.length >= 2 ? [200, { state: 'refused', worker: 'mini', reason: 'commit not on origin' }] : [200, { state: 'run', worker: 'mini' }];
+    },
+    cancel: () => { setTimeout(free, 0); return 200; },
+  });
+  try {
+    remoteFile(r, c);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 0);
+    assert.equal(c.calls.offer.length, 2, 'no offer after the refusal');
+    assert.ok(c.calls.cancel.some((x) => x.id === c.calls.offer[1].id), 'the queued entry is cancelled');
+    assert.match(w.err, /worker mini refused/);
+    assert.deepEqual(r.starts().sort(), ['start --shard=1/3', 'start --shard=2/3', 'start --shard=3/3']);
+  } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
 test('a copy of only check-slot.mjs with no remote.json runs as before', async () => {
   const r = repo();
   try {
