@@ -11,7 +11,7 @@ const { slotWaiting, slotReason, slotLabel } = slotM;
 const MOD_FILE = new URL('../../page/js/slot-wait.js', import.meta.url);
 const APP_FILE = new URL('../../page/js/main.js', import.meta.url);
 const HOLD = '2026-12-07T12:00:00Z';
-const GATE = 'all run slots are in use (run slots 3/3, CPU load 4.1/14, memory 42% free)';
+const GATE = 'all run slots are in use (run slots 3/3)';
 
 // a fresh plan row of a pipeline project: no run, no launch, no Waits for line
 const row = (o) => ({ key: 'hold-web/held-plan', project: 'hold-web', slug: 'held-plan', hasPipeline: true, archived: false, live: false,

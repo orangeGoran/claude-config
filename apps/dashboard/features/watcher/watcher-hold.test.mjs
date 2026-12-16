@@ -183,24 +183,24 @@ test('hold: a released go plan first in the start order still starts before a pl
 test('hold: slotWhy names a fresh closed gate and drops an old one', async () => {
   const h = path.join(tmp, 'home-slot');
   mkdirSync(path.join(h, '.claude'), { recursive: true });
-  const load = path.join(tmp, 'load-slot.json');
-  writeFileSync(load, JSON.stringify({ load: 20, cores: 8 }));
+  const hold = path.join(tmp, 'gate-hold-slot.json');
+  writeFileSync(hold, JSON.stringify({ hold: 'test hold' }));
   const api = makeRepo('api-slot', { pipeline: false });
   setPrs('api-slot', [prRow(1, 'MERGED')]);
   const web = makeRepo('hold-slot', { plans: { 'met-plan': planText(['api-slot PR #1 merged']) } });
   register([{ name: 'api-slot', root: api }, { name: 'hold-slot', root: web }], h);
   const [p, q] = [await freePort(), await freePort()];
-  const s = await startServer(envFor(h, p, q, { DASH_GATE_FRESH_MS: '1500', DASH_LOAD_FILE: load }));
+  const s = await startServer(envFor(h, p, q, { DASH_GATE_FRESH_MS: '1500', DASH_GATE_HOLD_FILE: hold }));
   extraServers.push(s);
   try {
     const row = await settle(async () => { const x = await plan('hold-slot', 'met-plan', p); return x.slotWhy && x; }, 'slotWhy', WAIT_MS, p);
-    // no memFree in the load file: no memory part
-    assert.match(row.slotWhy, /^CPU load 20\.0\/4 \(run slots \d+\/\d+, CPU load 20\.0\/4\)$/);
+    // the full gate text: the reason and the run slots, with no CPU load or memory part
+    assert.match(row.slotWhy, /^test hold \(run slots \d+\/\d+\)$/);
     // a held plan has no gate check: the last one gets old
     assert.equal((await holdAt(p, 'hold-slot', 'met-plan', true)).status, 200);
     await sleep(1600);
     assert.equal((await plan('hold-slot', 'met-plan', p)).slotWhy, null, 'an old gate check is no reason');
-    writeFileSync(load, JSON.stringify(CALM));
+    writeFileSync(hold, JSON.stringify(CALM));
     assert.equal((await holdAt(p, 'hold-slot', 'met-plan', false)).status, 200);
     await settle(() => argsOf(web).length === 1, 'the start after the gate opens', WAIT_MS, p);
     assert.deepEqual(argsOf(web), ['--to-pr met-plan.md']);

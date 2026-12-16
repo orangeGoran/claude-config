@@ -79,15 +79,13 @@ test('launch queue: an eligible item starts at once, and its item file is gone',
   } finally { unregister(['q-start']); await resetGate(); }
 });
 
-test('launch queue: a high CPU load and low memory hold the line; a calm machine starts it', async () => {
+test('launch queue: the test hold holds the line; with no hold the plan starts', async () => {
   const root = makeRepo('q-load', { plans: queuePlans('held') });
   try {
     register([{ name: 'q-load', root }]);
     setLoad(HIGH);
     await launchIn('q-load', ['held']);
-    await inLineWith('q-load', 'held', (l) => l.reason === 'CPU load 20.0/4');
-    setLoad({ load: 1, cores: 8, memFree: 10 });
-    await inLineWith('q-load', 'held', (l) => l.reason === 'memory 10% free');
+    await inLineWith('q-load', 'held', (l) => l.reason === 'test hold');
     assert.deepEqual(argsOf(root), []);
     setLoad(CALM);
     await settle(() => argsOf(root).length === 1, 'the start');
@@ -101,11 +99,11 @@ test('launch queue: a plan moved to done/ leaves the line while the gate is clos
     register([{ name: 'q-gone', root }]);
     setLoad(HIGH);
     await launchIn('q-gone', ['first', 'second']);
-    await inLineWith('q-gone', 'second', (l) => l.position === 2 && l.reason === 'CPU load 20.0/4');
+    await inLineWith('q-gone', 'second', (l) => l.position === 2 && l.reason === 'test hold');
     mkdirSync(path.join(root, '.plans', 'done'), { recursive: true });
     renameSync(path.join(root, '.plans', 'first.md'), path.join(root, '.plans', 'done', 'first.md'));
     await settle(() => !existsSync(itemPath('q-gone', 'first')), 'the moved plan to leave the line');
-    await inLineWith('q-gone', 'second', (l) => l.position === 1 && l.reason === 'CPU load 20.0/4');
+    await inLineWith('q-gone', 'second', (l) => l.position === 1 && l.reason === 'test hold');
     assert.deepEqual(argsOf(root), [], 'the closed gate still holds the line');
   } finally { unregister(['q-gone']); await resetGate(); }
 });
@@ -444,12 +442,12 @@ test('launch queue: Settings — the cap is checked, saved and read back; cross-
     const g = await gateInfo();
     assert.equal(g.maxRuns, 3);
     assert.equal(g.on, true);
-    assert.deepEqual(Object.keys(g.gate).sort(), ['budget', 'cores', 'load', 'memFree', 'open', 'quota', 'reason', 'running']);
-    assert.equal(g.minFreePct, 20);
+    assert.deepEqual(Object.keys(g.gate).sort(), ['open', 'quota', 'reason', 'running']);
+    assert.equal('minFreePct' in g, false);
     assert.equal(g.quotaPct, 90);
     // the answer that ⚙ Settings reads has no gate check
     const plain = await (await fetch(`http://127.0.0.1:${port}/api/launch-gate`)).json();
-    assert.deepEqual(Object.keys(plain).sort(), ['gapMs', 'items', 'maxRuns', 'minFreePct', 'on', 'quotaPct']);
+    assert.deepEqual(Object.keys(plain).sort(), ['gapMs', 'items', 'maxRuns', 'on', 'quotaPct']);
     assert.equal(plain.maxRuns, 3);
     assert.equal((await raw({ maxRuns: 4 }, { Origin: 'https://evil.example' })).status, 403);
     assert.equal((await gateInfo()).maxRuns, 3);

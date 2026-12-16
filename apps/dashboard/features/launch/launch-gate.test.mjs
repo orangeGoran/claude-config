@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseMemoryFree, gateCheck, queueOrder, itemAction, dropReason, gateText, quotaWhen, quotaHold, quotaNote, codexHold } from '../../core/launch-gate.mjs';
+import { gateCheck, queueOrder, itemAction, dropReason, gateText, quotaWhen, quotaHold, quotaNote, codexHold } from '../../core/launch-gate.mjs';
 
 test('launch-gate.mjs has no imports: pure helpers', () => {
   const src = readFileSync(new URL('../../core/launch-gate.mjs', import.meta.url), 'utf8');
@@ -12,16 +12,8 @@ test('launch-gate.mjs has no imports: pure helpers', () => {
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });
 
-test('parseMemoryFree: reads the free percentage line', () => {
-  const out = 'The system has 1000000000 (244140 pages with a page size of 4096).\n\nSystem-wide memory free percentage: 65%\n';
-  assert.equal(parseMemoryFree(out), 65);
-  assert.equal(parseMemoryFree('Pages free: 1234.\n'), null);
-  assert.equal(parseMemoryFree(''), null);
-  assert.equal(parseMemoryFree(undefined), null);
-});
-
 const NOW = Date.parse('2026-11-30T12:00:00Z');
-const calm = { running: 2, maxRuns: 6, load: 3, cores: 14, memFree: 70, minFreePct: 20, lastStartAt: NOW - 60000, gapMs: 30000, now: NOW };
+const calm = { running: 2, maxRuns: 6, lastStartAt: NOW - 60000, gapMs: 30000, now: NOW };
 
 test('gateCheck: open when every check passes', () => {
   assert.deepEqual(gateCheck(calm), { open: true, reason: null });
@@ -29,32 +21,24 @@ test('gateCheck: open when every check passes', () => {
 
 test('gateCheck: each hold alone gives its exact reason', () => {
   assert.deepEqual(gateCheck({ ...calm, running: 6 }), { open: false, reason: 'runs 6/6' });
-  assert.deepEqual(gateCheck({ ...calm, load: 15.2 }), { open: false, reason: 'CPU load 15.2/14' });
-  assert.deepEqual(gateCheck({ ...calm, load: 14 }), { open: false, reason: 'CPU load 14.0/14' });
-  assert.deepEqual(gateCheck({ ...calm, memFree: 18 }), { open: false, reason: 'memory 18% free' });
-  assert.deepEqual(gateCheck({ ...calm, memFree: 20 }), { open: false, reason: 'memory 20% free' });
+  assert.deepEqual(gateCheck({ ...calm, testHold: 'test hold' }), { open: false, reason: 'test hold' });
   assert.deepEqual(gateCheck({ ...calm, lastStartAt: NOW - 18000 }), { open: false, reason: 'next start in 12 s' });
 });
 
-test('gateCheck: the first failed check wins (runs before load)', () => {
-  assert.equal(gateCheck({ ...calm, running: 7, load: 30, memFree: 5, lastStartAt: NOW }).reason, 'runs 7/6');
-  assert.equal(gateCheck({ ...calm, load: 30, memFree: 5 }).reason, 'CPU load 30.0/14');
+test('gateCheck: the first failed check wins (runs before the test hold before the gap)', () => {
+  assert.equal(gateCheck({ ...calm, running: 7, testHold: 'test hold', lastStartAt: NOW }).reason, 'runs 7/6');
+  assert.equal(gateCheck({ ...calm, testHold: 'test hold', lastStartAt: NOW }).reason, 'test hold');
 });
 
-test('gateCheck: the load is compared with the test core budget; with no budget, with the cores', () => {
-  assert.deepEqual(gateCheck({ ...calm, load: 11, cores: 14, budget: 10 }), { open: false, reason: 'CPU load 11.0/10' });
-  assert.deepEqual(gateCheck({ ...calm, load: 10, cores: 14, budget: 10 }), { open: false, reason: 'CPU load 10.0/10' });
-  assert.deepEqual(gateCheck({ ...calm, load: 9.9, cores: 14, budget: 10 }), { open: true, reason: null });
-  assert.deepEqual(gateCheck({ ...calm, load: 15.2, budget: undefined }), { open: false, reason: 'CPU load 15.2/14' });
+test('gateCheck: the CPU load and the memory do not hold; only the run slots do', () => {
+  assert.deepEqual(gateCheck({ ...calm, running: 7, maxRuns: 8, load: 30, cores: 14, budget: 10, memFree: 5, minFreePct: 20 }), { open: true, reason: null });
+  assert.deepEqual(gateCheck({ ...calm, running: 8, maxRuns: 8, load: 0.1 }), { open: false, reason: 'runs 8/8' });
 });
 
-test('gateCheck: a null memFree skips the memory check; a lastStartAt in the future counts as 0', () => {
-  assert.equal(gateCheck({ ...calm, memFree: null }).open, true);
+test('gateCheck: an empty test hold skips the check; a lastStartAt in the future counts as 0', () => {
+  assert.equal(gateCheck({ ...calm, testHold: '' }).open, true);
+  assert.equal(gateCheck({ ...calm, testHold: null }).open, true);
   assert.equal(gateCheck({ ...calm, lastStartAt: NOW + 3600000 }).open, true);
-});
-
-test('gateCheck: an unknown load (Infinity) holds', () => {
-  assert.deepEqual(gateCheck({ ...calm, load: Infinity, cores: 1, memFree: null }), { open: false, reason: 'CPU load Infinity/1' });
 });
 
 const item = (o) => ({ id: '0123456789abcdef', project: 'demo', slug: 'one', mode: 'pr', at: '2026-11-30T12:00:00.000Z', ...o });
@@ -148,24 +132,17 @@ test('itemAction: a held unmarked item waits; a held marked item past pendingMs 
 test('gateText: null for no gate and an open gate', () => {
   assert.equal(gateText(null), null);
   assert.equal(gateText(undefined), null);
-  assert.equal(gateText({ open: true, reason: null, running: 1, maxRuns: 3, load: 1, cores: 8, memFree: 50 }), null);
+  assert.equal(gateText({ open: true, reason: null, running: 1, maxRuns: 3 }), null);
 });
 
-test('gateText: all slots in use gives the full text', () => {
-  assert.equal(gateText({ open: false, reason: 'runs 3/3', running: 3, maxRuns: 3, load: 4.12, cores: 14, memFree: 42 }),
-    'all run slots are in use (run slots 3/3, CPU load 4.1/14, memory 42% free)');
+test('gateText: all slots in use gives the full text, with no CPU load or memory part', () => {
+  assert.equal(gateText({ open: false, reason: 'runs 8/8', running: 8, maxRuns: 8, load: 21.7, cores: 12, memFree: 59 }),
+    'all run slots are in use (run slots 8/8)');
 });
 
-test('gateText: a null memFree leaves the memory part out; another reason is the lead', () => {
-  assert.equal(gateText({ open: false, reason: 'CPU load 20.0/8', running: 0, maxRuns: 3, load: 20, cores: 8, memFree: null }),
-    'CPU load 20.0/8 (run slots 0/3, CPU load 20.0/8)');
-  assert.equal(gateText({ open: false, reason: 'next start in 12 s', running: 1, maxRuns: 3, load: 2, cores: 8, memFree: 60 }),
-    'next start in 12 s (run slots 1/3, CPU load 2.0/8, memory 60% free)');
-});
-
-test('gateText: the load shows against the budget when the gate has one', () => {
-  assert.equal(gateText({ open: false, reason: 'CPU load 11.0/10', running: 1, maxRuns: 6, load: 11, cores: 14, budget: 10, memFree: 40 }),
-    'CPU load 11.0/10 (run slots 1/6, CPU load 11.0/10, memory 40% free)');
+test('gateText: another reason is the lead', () => {
+  assert.equal(gateText({ open: false, reason: 'next start in 12 s', running: 1, maxRuns: 3 }),
+    'next start in 12 s (run slots 1/3)');
 });
 
 // --- quota guard ---
@@ -243,10 +220,10 @@ test('gateCheck: a quota hold closes the gate first, also over a full run count;
 });
 
 test('gateText: the quota reason is the lead, also when every run slot is in use', () => {
-  assert.equal(gateText({ open: false, reason: WEEK_TEXT, quota: { reason: WEEK_TEXT }, running: 3, maxRuns: 3, load: 2, cores: 10, memFree: 40 }),
-    `${WEEK_TEXT} (run slots 3/3, CPU load 2.0/10, memory 40% free)`);
-  assert.equal(gateText({ open: false, reason: WEEK_TEXT, quota: { reason: WEEK_TEXT }, running: 1, maxRuns: 6, load: 2, cores: 10 }),
-    `${WEEK_TEXT} (run slots 1/6, CPU load 2.0/10)`);
-  assert.equal(gateText({ open: false, reason: 'runs 3/3', quota: null, running: 3, maxRuns: 3, load: 2, cores: 10 }),
-    'all run slots are in use (run slots 3/3, CPU load 2.0/10)');
+  assert.equal(gateText({ open: false, reason: WEEK_TEXT, quota: { reason: WEEK_TEXT }, running: 3, maxRuns: 3 }),
+    `${WEEK_TEXT} (run slots 3/3)`);
+  assert.equal(gateText({ open: false, reason: WEEK_TEXT, quota: { reason: WEEK_TEXT }, running: 1, maxRuns: 6 }),
+    `${WEEK_TEXT} (run slots 1/6)`);
+  assert.equal(gateText({ open: false, reason: 'runs 3/3', quota: null, running: 3, maxRuns: 3 }),
+    'all run slots are in use (run slots 3/3)');
 });
