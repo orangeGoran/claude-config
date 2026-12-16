@@ -17,7 +17,8 @@ export const TOKEN = 'sk-test-' + '0'.repeat(56);
 
 // The fake suite: prints its shard, CHECK_SLOT_PART, CHECK_SLOT_NO_REMOTE and its folder, then one line with the warm
 // folder facts (node_modules/marker, x/sub.txt, junk.txt, node_modules/keep.txt, GIT_CONFIG_COUNT); FAKE_WRITE writes
-// junk.txt and node_modules/keep.txt; FAKE_BIG prints 2 MB; FAKE_SLEEP waits; FAKE_LOG gets one line per start;
+// junk.txt and node_modules/keep.txt; FAKE_BIG prints 2 MB; FAKE_TESTS prints spec-reporter lines (3 passed, 1 failed,
+// the failing tests list and the totals) before FAKE_SLEEP waits; FAKE_LOG gets one line per start;
 // the exit code comes from the file exit-code of the commit.
 export const FAKE_SUITE = `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, 'start ' + process.argv[2] + '\\n');
@@ -27,6 +28,15 @@ console.log('marker=' + has('node_modules/marker') + ' sub=' + (existsSync('x/su
   + ' junk=' + has('junk.txt') + ' keep=' + has('node_modules/keep.txt') + ' gcc=' + (process.env.GIT_CONFIG_COUNT ?? '-'));
 if (process.env.FAKE_WRITE) { writeFileSync('junk.txt', 'junk\\n'); mkdirSync('node_modules', { recursive: true }); writeFileSync('node_modules/keep.txt', 'keep\\n'); }
 if (process.env.FAKE_BIG) process.stdout.write('y'.repeat(2 * 1024 * 1024) + '\\n');
+if (process.env.FAKE_TESTS) {
+  for (let i = 1; i <= 3; i++) console.log('✔ fake test ' + i + ' (1ms)');
+  console.log('✖ fake test 4 (1ms)');
+  console.log('✖ failing tests:');
+  console.log('✖ fake test 4');
+  console.log('ℹ pass 3');
+  console.log('ℹ fail 1');
+  console.log('ℹ skipped 0');
+}
 if (process.env.FAKE_SLEEP) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SLEEP)));
 process.exitCode = Number(readFileSync('exit-code', 'utf8'));
 `;

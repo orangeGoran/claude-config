@@ -641,3 +641,67 @@ test('--gh-login with a logged-in gh: the worker starts, its job clones with the
     await c.close();
   }
 });
+
+// --- the step lines of the setup (#344) ---
+
+const S = String.raw`\d+\.\d s`;
+
+test('a refusal after the install: the install step line comes before the refused line, and the summary says refused', async () => {
+  const c = await coordinator();
+  try {
+    const all = [];
+    const { w } = fx.worker(c, { repos: [r.norm], log: (l) => all.push(l), progress: (l) => all.push(l) });
+    const j = job(shas.failing);
+    await w.runJob(j);
+    const step = all.findIndex((l) => new RegExp(` job ${j.id} step install ${S}$`).test(l));
+    const refused = all.findIndex((l) => l.endsWith(` job ${j.id} refused (${REFUSED.install})`));
+    assert.ok(step >= 0 && step < refused, all.join('\n'));
+    assert.match(all.at(-1), new RegExp(` job ${j.id} summary refused \\(${REFUSED.install}\\) in \\d+ s · steps fetch ${S}, checkout ${S}, install ${S}$`));
+  } finally { await c.close(); }
+});
+
+test('the install step line: between checkout and test; none when the install stays warm; submodules before install', async () => {
+  const c = await coordinator();
+  try {
+    const all = [];
+    const { w } = fx.worker(c, { repos: [r.norm], progress: (l) => all.push(l) });
+    const a = job(shas.a);
+    await w.runJob(a);
+    const steps = (id) => all.filter((l) => l.includes(` job ${id} step `)).map((l) => l.split(' step ')[1].split(' ')[0]);
+    assert.deepEqual(steps(a.id), ['fetch', 'checkout', 'install', 'test'], all.join('\n'));
+    const same = job(shas.sameDeps);
+    await w.runJob(same);
+    assert.deepEqual(steps(same.id), ['fetch', 'checkout', 'test'], 'a warm install has no step line');
+
+    const sub = fx.worker(c, { repos: [r.norm], env: { ...FILE_ENV }, progress: (l) => all.push(l) });
+    const s = job(shas.subA);
+    await sub.w.runJob(s);
+    assert.deepEqual(steps(s.id), ['fetch', 'checkout', 'submodules', 'install', 'test'], all.join('\n'));
+  } finally { await c.close(); }
+});
+
+test('a job that waits for the install of another job of the repo: phase wait, and the wait is in no step time', async () => {
+  const c = await coordinator();
+  try {
+    const all = [];
+    const { w } = fx.worker(c, { repos: [r.norm], env: { FAKE_INSTALL_SLEEP: '800' }, statusMs: 50, silentWarnMs: 200, progress: (l) => all.push(l) });
+    const one = job(shas.a);
+    const two = job(shas.a);
+    await Promise.all([w.runJob(one), w.runJob(two)]);
+    const at = (id, re) => all.findIndex((l) => l.includes(` job ${id} `) && re.test(l));
+    // the job whose install waited: status wait lines between its checkout step and its install step
+    const waited = [one.id, two.id].find((id) => {
+      const checkout = at(id, / step checkout /);
+      const wait = all.findIndex((l, i) => i > checkout && l.includes(` job ${id} status wait `));
+      return checkout >= 0 && wait > checkout && at(id, / step install /) > wait;
+    });
+    assert.ok(waited, all.join('\n'));
+    const time = (id, name) => Number(all.find((l) => l.includes(` job ${id} step ${name} `)).split(` step ${name} `)[1].split(' ')[0]);
+    // the 800 ms install of the other job is not in the checkout time
+    assert.ok(time(waited, 'checkout') < 0.5, all.join('\n'));
+    // the 800 ms install writes nothing to the setup log: phase install warns after 200 ms; phase wait reads no output, so it never warns
+    assert.ok(all.some((l) => / status install \d+ s · .* · WARNING: no output for \d+ s$/.test(l)), all.join('\n'));
+    assert.ok(all.some((l) => l.includes(` job ${waited} status wait `) && / · last output \d+ s ago$/.test(l)), all.join('\n'));
+    assert.ok(!all.some((l) => / status wait .*WARNING/.test(l)), all.join('\n'));
+  } finally { await c.close(); }
+});

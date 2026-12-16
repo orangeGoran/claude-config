@@ -500,6 +500,8 @@ test('a second worker with the same --home → exit 2, and the first worker job 
     assert.equal(code, 2);
     assert.match(lines[0], /another worker uses/);
     assert.equal(existsSync(path.join(home, 'jobs', '1-1-1')), true);
+    // a line before the lock stays on the terminal only
+    assert.equal(existsSync(path.join(home, 'logs', 'worker.log')), false);
   } finally { rmSync(path.join(home, 'worker.lock'), { force: true }); }
 });
 
@@ -889,4 +891,191 @@ test('normalizeOrigin(): SSH, trailing slash, a login → null', () => {
   assert.equal(normalizeOrigin('git@github.com:example/claude-config.git'), 'https://github.com/example/claude-config.git');
   assert.equal(normalizeOrigin('https://GitHub.com/example/claude-config/'), 'https://github.com/example/claude-config');
   assert.equal(normalizeOrigin('https://ana:sk-test-0000@github.com/example/claude-config.git'), null);
+});
+
+// --- the status, step and summary lines (#344) ---
+
+const S = String.raw`\d+\.\d s`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+test('a running job: the job lines stay the same; step lines before the done line, status lines with counts and the warning, the summary last', async () => {
+  const c = await coordinator();
+  try {
+    const said = [];
+    const all = [];
+    const { w } = worker(c, {
+      env: { FAKE_TESTS: '1', FAKE_SLEEP: '1500' }, statusMs: 100, silentWarnMs: 300,
+      log: (l) => { said.push(l); all.push(l); }, progress: (l) => all.push(l),
+    });
+    const j = job(shas.red, { part: 1, parts: 3 });
+    await w.runJob(j);
+    assert.equal(said.length, 2, said.join('\n'));
+    assert.match(said[0], new RegExp(`job ${j.id} got job origin ${shas.red.slice(0, 7)} full part 1/3$`));
+    assert.match(said[1], new RegExp(`job ${j.id} done exit 1 in \\d+ s$`));
+    const at = (re) => all.findIndex((l) => re.test(l));
+    const fetch = at(new RegExp(` job ${j.id} step fetch ${S}$`));
+    const checkout = at(new RegExp(` job ${j.id} step checkout ${S}$`));
+    const run = at(new RegExp(` job ${j.id} step test ${S}$`));
+    const done = all.indexOf(said[1]);
+    assert.ok(fetch >= 0 && fetch < checkout && checkout < run && run < done, all.join('\n'));
+    assert.ok(all.some((l) => new RegExp(`^test worker mini: ${STAMP} job ${j.id} status test \\d+ s · .* · tests 3 passed, 1 failed( ·|$)`).test(l)), all.join('\n'));
+    // before silentWarnMs a test-phase status line names the time since the last output; after it, the warning
+    assert.ok(all.some((l) => new RegExp(` job ${j.id} status test \\d+ s · .* · last output \\d+ s ago$`).test(l)), all.join('\n'));
+    assert.ok(all.some((l) => new RegExp(` job ${j.id} status test \\d+ s · .* · WARNING: no output for \\d+ s$`).test(l)), all.join('\n'));
+    assert.match(all.at(-1), new RegExp(`^test worker mini: ${STAMP} job ${j.id} summary done exit 1 in \\d+ s · steps fetch ${S}, checkout ${S}, test ${S} · tests 3 passed, 1 failed, 0 skipped`));
+  } finally { await c.close(); }
+});
+
+test('a ps hook gives the CPU, the memory, the processes and the test file of the job child; the summary has the peak', async () => {
+  const c = await coordinator();
+  try {
+    const all = [];
+    const j = job(shas.main, { part: 1, parts: 3 });
+    let w;
+    const ps = async () => {
+      const pid = w.jobs.get(j.id)?.child?.pid;
+      return pid ? `${pid} 1 250.0 204800 node /x/apps/a/test/x.test.mjs\n` : '';
+    };
+    w = worker(c, { env: { FAKE_TESTS: '1', FAKE_SLEEP: '800' }, statusMs: 100, silentWarnMs: 60000, ps, progress: (l) => all.push(l) }).w;
+    await w.runJob(j);
+    assert.ok(all.some((l) => / status test \d+ s · cpu 250% · mem 200 MB · 1 procs · tests 3 passed, 1 failed · now \/x\/apps\/a\/test\/x\.test\.mjs · last output/.test(l)), all.join('\n'));
+    assert.match(all.at(-1), / summary done exit 0 in \d+ s · .* · peak cpu 250%, mem 200 MB$/);
+  } finally { await c.close(); }
+});
+
+test('a home behind a symlink: the test file under the real folder path shows relative to the folder', async () => {
+  const c = await coordinator();
+  try {
+    const all = [];
+    const real = mkdtempSync(path.join(tmp, 'home-real-'));
+    const link = path.join(tmp, `home-link-${path.basename(real)}`);
+    symlinkSync(real, link);
+    const j = job(shas.main, { part: 1, parts: 3 });
+    let w;
+    const ps = async () => {
+      const pid = w.jobs.get(j.id)?.child?.pid;
+      if (!pid) return '';
+      const trees = path.join(realpathSync(real), 'trees');
+      const key = readdirSync(trees)[0];
+      return `${pid} 1 1.0 1024 node ${path.join(trees, key, '1', 'apps', 'a', 'test', 'x.test.mjs')}\n`;
+    };
+    w = worker(c, { home: link, env: { FAKE_SLEEP: '800' }, statusMs: 100, silentWarnMs: 60000, ps, progress: (l) => all.push(l) }).w;
+    await w.runJob(j);
+    assert.ok(all.some((l) => / status test \d+ s · .* · now apps\/a\/test\/x\.test\.mjs · last output/.test(l)), all.join('\n'));
+  } finally { await c.close(); }
+});
+
+test('a tick that waits for ps when the job ends prints no status line after the summary', async () => {
+  const c = await coordinator();
+  try {
+    const all = [];
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    let asked = 0;
+    const ps = async () => { asked++; await gate; return ''; };
+    const { w } = worker(c, { env: { FAKE_SLEEP: '300' }, statusMs: 50, ps, progress: (l) => all.push(l) });
+    await w.runJob(job(shas.main, { part: 1, parts: 3 }));
+    release();
+    await sleep(200);
+    assert.ok(asked >= 1, 'a tick waited for ps');
+    assert.match(all.at(-1), / summary done exit 0 in \d+ s/, all.join('\n'));
+    assert.equal(all.filter((l) => / summary /.test(l)).length, 1);
+  } finally { await c.close(); }
+});
+
+test('a refused job: one summary line with the refusal and no step line', async () => {
+  const c = await coordinator();
+  try {
+    const all = [];
+    const { w } = worker(c, { repos: ['https://github.com/example/other.git'], progress: (l) => all.push(l) });
+    const j = job(shas.main);
+    await w.runJob(j);
+    assert.equal(all.length, 1, all.join('\n'));
+    assert.match(all[0], new RegExp(`^test worker mini: ${STAMP} job ${j.id} summary refused \\(origin not allowed\\) in \\d+ s$`));
+  } finally { await c.close(); }
+});
+
+test('a done answered 410 → the summary says lost; a done never accepted → the summary says not sent', async () => {
+  const c = await coordinator({ done: () => 410 });
+  try {
+    const all = [];
+    const { w } = worker(c, { progress: (l) => all.push(l) });
+    await w.runJob(job(shas.main));
+    assert.match(all.at(-1), / summary lost in \d+ s · steps /, all.join('\n'));
+  } finally { await c.close(); }
+  const c2 = await coordinator({ done: () => 500 });
+  try {
+    const all = [];
+    // the done is retried for 400 ms: status lines also show in phase done; phase done reads no output, so it never warns
+    const { w } = worker(c2, { doneMaxMs: 400, doneRetryMs: 100, statusMs: 50, silentWarnMs: 1, progress: (l) => all.push(l) });
+    await w.runJob(job(shas.main));
+    assert.ok(all.some((l) => / status done \d+ s · cpu - · mem - · last output \d+ s ago$/.test(l)), all.join('\n'));
+    assert.ok(!all.some((l) => / status (wait|fetch|checkout|patch|done) .*WARNING/.test(l)), all.join('\n'));
+    assert.match(all.at(-1), / summary done exit 0; not sent \(500\) in \d+ s · steps /, all.join('\n'));
+  } finally { await c2.close(); }
+});
+
+test('a stopped job: the summary says stopped and has the counts of its output', async () => {
+  const c = await coordinator();
+  try {
+    const all = [];
+    const { w, home } = worker(c, { env: { FAKE_TESTS: '1', FAKE_SLEEP: '20000' }, statusMs: 60000, progress: (l) => all.push(l) });
+    const j = job(shas.main, { part: 1, parts: 3 });
+    const run = w.runJob(j);
+    const out = path.join(home, 'jobs', `${j.id}.out`);
+    const printed = () => { try { return readFileSync(out, 'utf8').includes('ℹ skipped 0'); } catch { return false; } };
+    for (let i = 0; i < 400 && !printed(); i++) await sleep(25);
+    assert.ok(printed(), 'the fake suite printed its test lines');
+    w.stop();
+    await run;
+    assert.match(all.at(-1), / summary stopped in \d+ s · .*· tests 3 passed, 1 failed, 0 skipped/, all.join('\n'));
+  } finally { await c.close(); }
+});
+
+test('the real ps: a status line of the test phase has the CPU and the memory', async () => {
+  const c = await coordinator();
+  try {
+    const all = [];
+    const { w } = worker(c, { env: { FAKE_SLEEP: '600' }, statusMs: 100, progress: (l) => all.push(l) });
+    await w.runJob(job(shas.main, { part: 1, parts: 3 }));
+    assert.ok(all.some((l) => / status test \d+ s · cpu \d+% · mem \d+(\.\d)? [MG]B · \d+ procs/.test(l)), all.join('\n'));
+  } finally { await c.close(); }
+});
+
+test('the command: every line after the lock goes to the terminal and to <home>/logs/worker.log', async () => {
+  const j = job(shas.main, { os: 'any' });
+  const c = await coordinator({ next: (i) => (i === 1 ? j : null) });
+  const home = mkdtempSync(path.join(tmp, 'home-log-'));
+  const pool = mkdtempSync(path.join(tmp, 'pool-log-'));
+  const tokenFile = path.join(tmp, 'token-log');
+  writeFileSync(tokenFile, TOKEN + '\n');
+  const env = { ...process.env, ...fx.gitEnv, CHECK_SLOT_DIR: pool };
+  delete env.CHECK_SLOT_HELD;
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--budget', '4', '--name', 'mini', '--bench', 'off'],
+    { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  const file = path.join(home, 'logs', 'worker.log');
+  const text = () => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
+  try {
+    for (let i = 0; i < 200 && !/ summary /.test(text()); i++) await sleep(50);
+    const ended = new Promise((r) => child.on('exit', r));
+    process.kill(child.pid, 'SIGTERM');
+    await ended;
+    const logged = text();
+    for (const re of [
+      /^test worker mini: asks 127\.0\.0\.1:\d+ for work$/m,
+      new RegExp(`^test worker mini: ${STAMP} job ${j.id} got job origin ${shas.main.slice(0, 7)} full$`, 'm'),
+      new RegExp(`job ${j.id} step fetch ${S}$`, 'm'),
+      new RegExp(`job ${j.id} step test ${S}$`, 'm'),
+      new RegExp(`job ${j.id} done exit 0 in \\d+ s$`, 'm'),
+      new RegExp(`job ${j.id} summary done exit 0 in \\d+ s`, 'm'),
+    ]) {
+      assert.match(logged, re);
+      assert.match(stderr, re);
+    }
+  } finally {
+    if (child.exitCode === null) process.kill(child.pid, 'SIGKILL');
+    await c.close();
+  }
 });
