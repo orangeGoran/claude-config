@@ -81,7 +81,8 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   if (tab !== 'plan' && !p.pr && !(tab === 'files' && localOnly(p))) tab = 'plan';
   // the window title follows the focused pane only
   if (focused) { syncChat(p); drawHdTabs(p, v); } else ctx.panes?.syncChat(v, p);
-  if (p.kind === 'chat') { v.prDraw = null; return renderProjectChatDetail(p, v); }
+  // a project chat: its header, or Files (the files the chat changed in the repo root)
+  if (p.kind === 'chat') { if (tab === 'files') return renderLocalTab(p, v); v.prDraw = null; return renderProjectChatDetail(p, v); }
   if (tab !== 'plan') return p.pr ? renderPrTab(p, tab, loadPlan, v) : renderLocalTab(p, v);
   v.prDraw = null;
   if (p.kind === 'wt') return renderWtDetail(p, loadPlan, v);

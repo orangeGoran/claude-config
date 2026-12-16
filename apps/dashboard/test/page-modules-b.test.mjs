@@ -132,6 +132,7 @@ test('Settings Save: a changed quota field posts only { quotaPct: 80 } and keeps
 });
 
 test('project chat detail escapes names and distinguishes archived chats', () => {
+  panel.initSettings({ byId, view, esc, escA: esc, projPill: () => '', chatTime: (x) => x, filesBtn: () => '', bindPrTabs() {}, drawHdTabs() {}, loadLocal: async () => false, prLocal: {} });
   const oldDocument = globalThis.document;
   globalThis.document = { body: { classList: { remove() {} } } };
   try {
