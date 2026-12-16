@@ -68,9 +68,9 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * `waiting` (and to a live poll of its worker at once), at most 2 hands; a late receipt of a `waiting` job that was
  * handed before counts.
  * Gives:
- * - `seen(name, { budget, os, caps })`: notes a worker that asks for work (`caps`: the words of its poll, for
- *   example `['patch']`). Its old poll ends with null (a new request of the worker means it does not read the
- *   old one).
+ * - `seen(name, { budget, os, caps, speed })`: notes a worker that asks for work (`caps`: the words of its poll, for
+ *   example `['patch']`; `speed`: its speed score `{ ms, at, v }` of the poll, or null). Its old poll ends with null
+ *   (a new request of the worker means it does not read the old one). The speed does not change the match.
  * - `wait(name, alive)` → `{ promise, drop() }`: the long poll of a worker. The promise gives a job
  *   (`{ id, origin, sha, suite, part, parts, args, os }`) or null. A second wait of the same name ends the
  *   first with null before any job is handed. `drop()` ends it with null; a job that is not handed stays for the
@@ -114,9 +114,9 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - `setOff(names)`: the off workers. `offer()` gives no new job to an off worker, and the match reserves no
  *   queued job for it. A job that was reserved or waiting for it before the switch still goes to it, and a
  *   running job keeps its beat and its done.
- * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>] }]`, sorted by name. The list
+ * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>], speed }]`, sorted by name. The list
  *   holds a worker that polled in the last 10 min, holds a job, or is off (an off name that never polled has `os`,
- *   `budget` and `seenAt` null). `jobs` are the ids of its reserved, waiting, handed and running jobs.
+ *   `budget`, `seenAt` and `speed` null). `speed` is the score of its last poll (`{ ms, at, v }`), or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
  * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since }]` of the reserved, waiting,
  *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
  *   reservation time). With `workers()` it gives the answer of `GET /api/workers`.
@@ -139,7 +139,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
 
   const workerOf = (name) => {
     let w = workers.get(name);
-    if (!w) { w = { name, budget: 1, os: '', caps: [], seen: now(), poll: null }; workers.set(name, w); }
+    if (!w) { w = { name, budget: 1, os: '', caps: [], speed: null, seen: now(), poll: null }; workers.set(name, w); }
     return w;
   };
   /** The kept patch data of the sha256, or null. Jobs with the same sha256 (the parts of one run) share one Buffer. */
@@ -294,13 +294,14 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   };
 
   return {
-    seen(name, { budget, os, caps }) {
+    seen(name, { budget, os, caps, speed }) {
       endPoll(name);
       expire();
       const w = workerOf(name);
       w.budget = budget;
       w.os = os;
       w.caps = Array.isArray(caps) ? caps : [];
+      w.speed = speed && typeof speed === 'object' ? { ms: speed.ms, at: speed.at, v: speed.v } : null;
       w.seen = now();
     },
 
@@ -466,10 +467,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       const idsOf = (name) => [...jobs.values()].filter((j) => j.worker === name && HOLDS.has(j.state)).map((j) => j.id);
       const list = [...workers.values()].map((w) => ({
         name: w.name, os: w.os, budget: w.budget, held: heldBy(w.name), polling: !!w.poll,
-        seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name),
+        seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name), speed: w.speed ? { ...w.speed } : null,
       }));
       for (const name of off) {
-        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [] });
+        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null });
       }
       return list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     },

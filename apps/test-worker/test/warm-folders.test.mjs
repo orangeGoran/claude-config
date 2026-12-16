@@ -625,7 +625,7 @@ test('--gh-login with a logged-in gh: the worker starts, its job clones with the
   for (const k of Object.keys(env)) if (k.startsWith('GIT_CONFIG_') && k !== 'GIT_CONFIG_GLOBAL' && k !== 'GIT_CONFIG_NOSYSTEM') delete env[k];
   delete env.CHECK_SLOT_HELD;
   delete env.CI;
-  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', r.origin, '--home', home, '--gh-login'],
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', r.origin, '--home', home, '--gh-login', '--bench', 'off'],
     { env, stdio: 'ignore' });
   try {
     assert.ok(await until(() => c.calls.done.length >= 1, 30000), 'the job ended');

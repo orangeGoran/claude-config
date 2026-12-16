@@ -381,7 +381,7 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   assert.ok(at('</table>') < at('<b>Test workers</b>') && at('<b>Test workers</b>') < at('<b>Branch suites</b>'),
     'the section is between the line table and Branch suites');
   assert.match(h, /<td>runs 1 of 2 parts \(2 cores\), 1 of 2 parts on mini<\/td>/);
-  assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td>acme-web full 2\/2<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td>/);
+  assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td>acme-web full 2\/2<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td>/);
   await d.render();
   assert.equal(d.live.size, 1, 'one timer');
   // no local ticket: the remote-only row, no "The line is empty."

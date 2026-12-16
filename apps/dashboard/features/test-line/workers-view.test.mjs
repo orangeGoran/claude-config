@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { remoteText, withRemote, workerPill, workersHtml } from './workers-view.js';
+import { remoteText, speedText, withRemote, workerPill, workersHtml } from './workers-view.js';
 
 const esc = (x) => (x || '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-const NOW = 10_000_000;
+const NOW = 100_000_000;
+const HOUR = 60 * 60 * 1000;
 const run = (o) => ({ place: 1, project: 'claude-config', slug: null, folder: null, suite: 'full', pid: 4242, parts: 3, running: 2,
   waiting: 0, cores: 4, need: null, ...o });
 const job = (o) => ({ id: '4242-7-1', pid: 4242, worker: 'mini', project: 'claude-config', suite: 'full', part: 3, parts: 3,
@@ -56,20 +57,60 @@ test('workersHtml: an on worker with a job and an off worker that never polled',
     jobs: [job({ part: 1, parts: 1 })] };
   const h = workersHtml(w, esc, NOW, () => true);
   assert.match(h, /<b>Test workers<\/b>/);
-  assert.match(h, /<tr><td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td>claude-config full 1\/1<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td><\/tr>/);
-  assert.match(h, /<tr class="tl-off"><td>pc<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">–<\/td><td><\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">off<\/td><\/tr>/);
+  assert.match(h, /<tr><td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td>claude-config full 1\/1<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td><\/tr>/);
+  assert.match(h, /<tr class="tl-off"><td>pc<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td><\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">off<\/td><\/tr>/);
 });
 
-test('workersHtml: the short cells (OS, cores, last seen, state) never break inside a word; only Parts wraps', () => {
-  const w = { workers: [worker({ os: 'darwin' })], jobs: [job({ part: 1, parts: 1 })] };
-  const cells = [...workersHtml(w, esc, NOW, () => true).matchAll(/<td( class="tl-nowrap")?>([^<]*)<\/td>/g)].map((m) => [m[2], !!m[1]]);
-  assert.deepEqual(cells, [['mini', false], ['darwin', true], ['6/6', true], ['claude-config full 1/1', false], ['3 s ago', true], ['on', true]]);
+test('workersHtml: the short cells (OS, cores, speed, last seen, state) never break inside a word; only Parts wraps', () => {
+  const w = { workers: [worker({ os: 'darwin', speed: { ms: 40000, at: NOW - 3 * HOUR, v: 1 } })], jobs: [job({ part: 1, parts: 1 })], benchV: 1 };
+  const cells = [...workersHtml(w, esc, NOW, () => true).matchAll(/<td( class="tl-nowrap")?(?: title="[^"]*")?>([^<]*)<\/td>/g)].map((m) => [m[2], !!m[1]]);
+  assert.deepEqual(cells, [['mini', false], ['darwin', true], ['6/6', true], ['40 s', true], ['claude-config full 1/1', false], ['3 s ago', true], ['on', true]]);
+});
+
+test('workersHtml: the Speed column gives the score, its age as the title, (old) for another workload version, – with no score', () => {
+  const at = NOW - 3 * HOUR;
+  const h = workersHtml({ workers: [worker({ speed: { ms: 40000, at, v: 1 } })], jobs: [], benchV: 1 }, esc, NOW, () => true);
+  assert.match(h, /<th>Cores<\/th><th>Speed<\/th><th>Parts<\/th>/);
+  assert.match(h, /<td class="tl-nowrap" title="measured 3 h 0 min ago">40 s<\/td>/);
+  const old = workersHtml({ workers: [worker({ speed: { ms: 40000, at, v: 2 } })], jobs: [], benchV: 1 }, esc, NOW, () => true);
+  assert.match(old, /<td class="tl-nowrap" title="measured 3 h 0 min ago">40 s \(old\)<\/td>/);
+  const none = workersHtml({ workers: [worker({ speed: null })], jobs: [], benchV: 1 }, esc, NOW, () => true);
+  assert.match(none, /<td class="tl-nowrap" title="not measured yet">–<\/td>/);
+  const noV = workersHtml({ workers: [worker({ speed: { ms: 40000, at, v: 7 } })], jobs: [] }, esc, NOW, () => true);
+  assert.match(noV, />40 s<\/td>/, 'no benchV in the answer: no (old)');
+  assert.deepEqual(speedText({ ms: 40000, at, v: 1 }, 1, NOW), { text: '40 s', title: 'measured 3 h 0 min ago' });
+  assert.deepEqual(speedText(null, 1, NOW), { text: '–', title: 'not measured yet' });
+  assert.deepEqual(speedText({ ms: 40000, v: 1 }, 1, NOW), { text: '–', title: 'not measured yet' }, 'no number at: no NaN age');
+});
+
+test('workersHtml: the This Mac line in the head, and an empty worker list', () => {
+  const ws = { workers: [worker({})], jobs: [] };
+  const speed = { ms: 35000, at: NOW - 2 * HOUR, v: 1 };
+  assert.match(workersHtml({ ...ws, benchV: 1, here: { speed, measuring: false } }, esc, NOW, () => true), /This Mac: 35 s, measured 2 h 0 min ago/);
+  assert.match(workersHtml({ ...ws, benchV: 1, here: { speed, measuring: true } }, esc, NOW, () => true), /This Mac: measuring…/);
+  assert.match(workersHtml({ ...ws, benchV: 1, here: { speed: null, measuring: false } }, esc, NOW, () => true), /This Mac: not measured yet/);
+  assert.doesNotMatch(workersHtml(ws, esc, NOW, () => true), /This Mac/, 'an old dashboard with no here key');
+  assert.doesNotMatch(workersHtml({ ...ws, here: null }, esc, NOW, () => true), /This Mac/, 'no worker port');
+  const empty = workersHtml({ workers: [], jobs: [], benchV: 1, here: { speed, measuring: false } }, esc, NOW, () => true);
+  assert.match(empty, /<b>Test workers<\/b>/);
+  assert.match(empty, /This Mac: 35 s, measured 2 h 0 min ago/);
+  assert.doesNotMatch(empty, /<table/);
+  assert.match(workersHtml({ workers: [], jobs: [], here: { speed: null, measuring: true } }, esc, NOW, () => true), /This Mac: measuring…/);
+  assert.equal(workersHtml({ workers: [], jobs: [], benchV: 1, here: { speed: null, measuring: false } }, esc, NOW, () => true), '');
+});
+
+test('workersHtml: the box of the table takes the focus with a name (it scrolls sideways at 390 px); the box with no table does not', () => {
+  const speed = { ms: 35000, at: NOW - 2 * HOUR, v: 1 };
+  const h = workersHtml({ workers: [worker({})], jobs: [], benchV: 1, here: { speed, measuring: false } }, esc, NOW, () => true);
+  assert.match(h, /^<div class="tl-workers" tabindex="0" aria-label="Test workers"><div class="tl-suite-head">/);
+  const empty = workersHtml({ workers: [], jobs: [], benchV: 1, here: { speed, measuring: false } }, esc, NOW, () => true);
+  assert.match(empty, /^<div class="tl-workers"><div class="tl-suite-head">/);
 });
 
 test('workersHtml: a hidden project shows +1 hidden, the row and its cores stay; names are escaped; an old poll is not seen', () => {
   const w = { workers: [worker({})], jobs: [job({ part: 1, parts: 1 })] };
   const h = workersHtml(w, esc, NOW, (p) => p !== 'claude-config');
-  assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td>\+1 hidden<\/td>/);
+  assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td>\+1 hidden<\/td>/);
   assert.doesNotMatch(h, /claude-config/);
   const odd = workersHtml({ workers: [worker({ name: '<b>x', jobs: [] })], jobs: [] }, esc, NOW, () => true);
   assert.ok(!odd.includes('<b>x'));
@@ -97,4 +138,14 @@ test('workerPill: mini 6 of 6 held, and an off worker with a job adds its cores 
   assert.equal(two.lines[1], 'pc (linux): 2/4 cores, 1 part, seen 3 s ago, off');
   const idle = workerPill({ workers: [worker({ jobs: [], held: 0, seenAt: NOW - 30_000 })], jobs: [] }, NOW);
   assert.equal(idle.text, 'workers 0/6', 'an on worker that polled 30 s ago is live');
+});
+
+test('workerPill: a worker with a speed score ends its title line with the speed, before off', () => {
+  const speed = { ms: 40000, at: NOW - HOUR, v: 1 };
+  assert.deepEqual(workerPill({ workers: [worker({ speed })], jobs: [], benchV: 1 }, NOW).lines,
+    ['mini (darwin): 6/6 cores, 1 part, seen 3 s ago, speed 40 s']);
+  assert.deepEqual(workerPill({ workers: [worker({ speed, off: true })], jobs: [], benchV: 1 }, NOW).lines,
+    ['mini (darwin): 6/6 cores, 1 part, seen 3 s ago, speed 40 s, off']);
+  assert.deepEqual(workerPill({ workers: [worker({ speed: null })], jobs: [], benchV: 1 }, NOW).lines,
+    ['mini (darwin): 6/6 cores, 1 part, seen 3 s ago']);
 });

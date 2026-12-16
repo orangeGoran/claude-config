@@ -1,7 +1,7 @@
 // worker.mjs — a test worker: runs waiting test parts of another computer's test line.
 //
 // Usage: node apps/test-worker/worker.mjs --url <url> --token-file <file> --repo <origin> [--repo <origin> …]
-//          [--name <name>] [--home <folder>] [--budget <cores>] [--gh-login]
+//          [--name <name>] [--home <folder>] [--budget <cores>] [--gh-login] [--bench <on|off>]
 //
 // The worker asks the worker port of a dashboard for work (a long poll), fetches the commit of a job
 // from origin into a warm clone, checks it out in a warm job folder of the repo (<home>/trees/<repo key>/<n>,
@@ -13,7 +13,9 @@
 // is refused on another OS with "needs macos". The poll says `caps=patch`: a job of a run with uncommitted
 // changes has `patch: { sha256, bytes }`; the worker downloads the patch (`GET /worker/patch`), checks its
 // SHA-256 and applies it with `git apply` on the base commit before the checks read the tree (a failure is
-// refused with "patch failed"). Guide: docs/plans-dashboard.md, "Test workers".
+// refused with "patch failed"). With --bench on (the default) the worker measures its speed score (bench.mjs) before a
+// poll when it runs no job and its score in <home>/speed.json is missing or a day old, and sends the score with each
+// poll. Guide: docs/plans-dashboard.md, "Test workers".
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
@@ -31,6 +33,7 @@ import {
   budgetOf, isAlive, poolDirOf, startOf, DONE_LINE_RE,
 } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
 import { argsAllowed, normalizeOrigin } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
+import { makeWorkerBench } from './bench.mjs';
 
 /** The most output bytes that one done sends: the last 4 MB. */
 export const OUTPUT_MAX = 4 * 1024 * 1024;
@@ -111,13 +114,13 @@ export async function urlOk(raw, resolve = dns.lookup) {
 export function parseOptions(argv) {
   const o = {
     url: null, tokenFile: null, repos: [], name: os.hostname().split('.')[0], home: path.join(os.homedir(), '.cache', 'claude-test-worker'), budget: null,
-    ghLogin: false,
+    ghLogin: false, bench: 'on',
   };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const v = argv[i + 1];
     if (k === '--gh-login') { o.ghLogin = true; continue; }
-    if (!['--url', '--token-file', '--repo', '--name', '--home', '--budget'].includes(k)) return { error: `unknown option ${k}` };
+    if (!['--url', '--token-file', '--repo', '--name', '--home', '--budget', '--bench'].includes(k)) return { error: `unknown option ${k}` };
     if (v === undefined) return { error: `${k} needs a value` };
     i++;
     if (k === '--url') o.url = v;
@@ -131,6 +134,9 @@ export function parseOptions(argv) {
     else if (k === '--budget') {
       if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > 64) return { error: '--budget must be a whole number from 1 to 64' };
       o.budget = Number(v);
+    } else if (k === '--bench') {
+      if (v !== 'on' && v !== 'off') return { error: '--bench must be on or off' };
+      o.bench = v;
     }
   }
   o.name = String(o.name || 'worker').replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 40);
@@ -312,15 +318,17 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  * process.platform; only the `needs macos` check reads it: a job whose os is not 'any' needs 'darwin'; the poll always
  * sends process.platform as `os`), `ghPath` (default null: the git calls, the submodule update and the install get
  * gitAuthEnv() of this gh path; the test run never gets it), `folders` (the warm folders of warmFolders(), default
- * `{ free: {}, next: {} }`), and the test hooks
- * `beatMs` (10000), `doneRetryMs` (5000), `doneMaxMs` (120000), `backoffMs` (BACKOFF_MS), `pollTimeoutMs`
+ * `{ free: {}, next: {} }`), `bench` (default false; true: before a poll with no running job, makeWorkerBench() of
+ * bench.mjs measures the speed when `<home>/speed.json` is stale, and each poll sends the score), and the test hooks
+ * `benchOpts` (passed to makeWorkerBench(): `measure`, `speedFile`, `now`, `dayMs`), `beatMs` (10000), `doneRetryMs` (5000), `doneMaxMs` (120000), `backoffMs` (BACKOFF_MS), `pollTimeoutMs`
  * (POLL_TIMEOUT_MS), `setupMs` (20 min: the time of one setup step) and `setupGraceMs` (30000: SIGTERM to SIGKILL).
  * A job takes a free warm folder of its repo (`<home>/trees/<repo key>/<n>`; checkout --force and `git clean -ffdq`,
  * which keeps ignored files such as node_modules) or makes a new one (a number that is never used twice), marks it
  * with `<n>.busy`, and gives it back after a done or a refusal before any setup step. A stopped job, a thrown error or a
  * refusal after a setup step started removes the folder.
  * Gives `{ loop(), stop(), runJob(job), jobs }`: `loop()` asks for work until `stop()`, then waits until the running
- * jobs cleaned up (so the home lock stays until then); `stop()` stops the job groups by PID and sends no done.
+ * jobs cleaned up (so the home lock stays until then); `stop()` stops the job groups and a running measure by PID and
+ * sends no done.
  * `log` gets one line per job event: `test worker <name>: <stamp> job <id> got job <repo> <sha7> <suite>`,
  * `done exit <code> in <s> s`, `refused (<reason>)` (both with `; not sent (<status or no answer>)` when the done
  * rule ended with no 200), `lost (the coordinator answered <404|410>)` (once per job), `stopped`, and
@@ -330,7 +338,7 @@ export function makeWorker({
   url, token, repos, name, home, env = process.env, resolve = dns.lookup, log = (l) => console.error(l), platform = process.platform,
   ghPath = null, folders = { free: {}, next: {} },
   beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = BACKOFF_MS, pollTimeoutMs = POLL_TIMEOUT_MS,
-  setupMs = SETUP_MS, setupGraceMs = 30000,
+  setupMs = SETUP_MS, setupGraceMs = 30000, bench = false, benchOpts = {},
 }) {
   const stepTime = { graceMs: setupGraceMs };
   const gitEnv = gitAuthEnv(env, { ghPath });
@@ -347,6 +355,9 @@ export function makeWorker({
   const chains = new Map();
   let stopping = false;
   let pollReq = null;
+  // the speed score (bench.mjs): measured before a poll when no job runs; stop() aborts a running measure
+  const wb = bench ? makeWorkerBench({ name, speedFile: path.join(home, 'speed.json'), pool, log, ...benchOpts }) : null;
+  const benchStop = new AbortController();
 
   /**
    * Sends one request. Gives `{ status, body }`; throws on a network error, a timeout or a redirect status.
@@ -759,10 +770,15 @@ export function makeWorker({
   const ask = async (running) => {
     let wait = backoffMs[0];
     while (!stopping) {
+      if (wb && wb.due(jobs.size)) {
+        await wb.run(benchStop.signal);
+        if (stopping) break;
+      }
       const budget = budgetOf({}, cores, pool);
+      const speed = wb ? wb.query() : '';
       let r;
       try {
-        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}&caps=patch`, undefined, pollTimeoutMs);
+        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}&caps=patch${speed}`, undefined, pollTimeoutMs);
       } catch {
         r = null;
       }
@@ -788,6 +804,7 @@ export function makeWorker({
 
   const stop = () => {
     stopping = true;
+    benchStop.abort();
     for (const j of jobs.values()) stopJob(j);
     pollReq?.destroy();
   };
@@ -931,7 +948,7 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
     if (o.budget !== null) writeBudget(poolDirOf(env), o.budget);
     await cleanHome(o.home, env);
     const folders = await warmFolders(o.home, env, log);
-    worker = makeWorker({ url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log, ghPath, folders });
+    worker = makeWorker({ url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log, ghPath, folders, bench: o.bench === 'on' });
     // a signal during the start (worker still null) is a stop request too: the loop then asks for no work
     if (signals > 0) { worker.stop(); return 0; }
     log(`test worker ${o.name}: asks ${new URL(o.url).host} for work`);
