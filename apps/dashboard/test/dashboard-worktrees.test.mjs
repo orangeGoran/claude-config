@@ -197,8 +197,14 @@ test('Files of a run with no PR yet on a stacked base: an auto/ Base with a good
     assert.equal(r.base, 'auto/' + parent, 'the stacked base comes from the report');
     assert.match(r.vsBase, /\+\+\+ b\/run\.txt/, 'the run file is in the diff');
     assert.doesNotMatch(r.vsBase, /parent-only\.txt/, 'the commit of the parent branch is not in the diff');
-    // no Final base line, a Final base that is not a run base, a bad branch name, or the run's own branch: the launcher's base
+    // a report with CRLF line ends keeps the stacked base
+    writeFileSync(rp, readFileSync(rp, 'utf8').replace(/\n/g, '\r\n'));
+    const crlf = await (await get('/api/local?project=noprstack&slug=' + slug)).json();
+    assert.equal(crlf.base, 'auto/' + parent, 'a CRLF report keeps the stacked base');
+    // no Final base line, an empty Final base line (the value on the next line does not count), a Final base
+    // that is not a run base, a bad branch name, or the run's own branch: the launcher's base
     for (const lines of [['- **Base**: `auto/' + parent + '`'],
+      ['- **Base**: `auto/' + parent + '`', '- **Final base**:', 'develop'],
       ['- **Base**: `auto/' + parent + '`', '- **Final base**: `staging`'],
       ['- **Base**: `auto/' + parent + '.lock`', '- **Final base**: `develop`'],
       ['- **Base**: `auto/' + slug + '`', '- **Final base**: `develop`']]) {

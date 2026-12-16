@@ -414,7 +414,8 @@ export function githubRoutes(ctx) {
     if (isBase(b)) return b;
     const s = /^auto\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,199})$/.exec(b || '');
     if (!s || s[1].includes('..') || s[1].endsWith('.lock') || s[1] === slug) return fallback;
-    const fb = /^- \*\*Final base\*\*:\s*`?([^`\s]+)`?\s*$/m.exec(text);
+    // [ \t] and not \s: the value must stand on the Final base line itself, never on the next line
+    const fb = /^- \*\*Final base\*\*:[ \t]*`?([^`\s]+)`?[ \t]*\r?$/m.exec(text);
     return fb && isBase(fb[1]) ? b : fallback;
   };
   const localTarget = (proj, slug) => {

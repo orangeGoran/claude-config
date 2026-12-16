@@ -146,6 +146,11 @@ test('launch --stack-on: the worktree starts from origin/auto/<parent>, the repo
   assert.equal(r.status, 0, r.stdout + r.stderr);
   L.waitSessions(2);
   assert.ok(L.prompts()[1].includes(` --base=auto/${PARENT} `), L.prompts()[1]);
+  // the parent branch is gone from origin (its PR merged): resume stops before any session
+  git(L.repo, ['push', '-q', 'origin', '--delete', `auto/${PARENT}`]);
+  r = L.run(['--resume', B, '--to-pr']);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.ok(r.stdout.includes(`git fetch origin auto/${PARENT} failed: the branch is not on origin, or no connection`), r.stdout + r.stderr);
   // with no Final base line, the pair is not good: resume and --chat-rules stop
   writeFileSync(rp, readFileSync(rp, 'utf8').replace('- **Final base**: `sprint/demo`\n', ''));
   r = L.run(['--resume', B, '--to-pr']);

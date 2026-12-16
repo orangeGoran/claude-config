@@ -1545,6 +1545,12 @@ if [ "${1:-}" = "--resume" ]; then
   # a run base, or a stacked base auto/<slug> with a good Final base line
   problem="$(report_base_problem "$report")"
   [ -z "$problem" ] || { echo "$problem"; exit 1; }
+  # a stacked run: the parent branch must still be on origin (a merged or deleted parent would
+  # stop the run late, at the ship merge), as the launch checks it
+  if [ -z "$(stack_problem "$run_base" "$slug")" ] && \
+     ! git -C "$REPO" fetch --quiet origin "+refs/heads/$run_base:refs/remotes/origin/$run_base" >/dev/null 2>&1; then
+    echo "git fetch origin $run_base failed: the branch is not on origin, or no connection (a merged parent PR can delete it)"; exit 1
+  fi
   need_tools
   # an untrusted main checkout: a warning, never a stop
   warn_if_untrusted
