@@ -10,7 +10,7 @@
 
 The coordinator knows how fast each test worker and this Mac are, and it sends a waiting test part to the machine that ends it first. Today `bestFor()` in `apps/dashboard/features/test-workers/book.mjs` takes the worker with the most free cores, and the queue (#311) and the branch suite spill (#319) do not know the speed of a worker.
 
-Example: worker `mini` (8 cores) runs the fixed workload in 40 s, worker `pc` (16 cores) in 70 s, this Mac in 35 s. Plan 1 shows `mini 40 s`, `pc 70 s` and `this Mac 35 s` in the 🧪 Test line drawer. Plan 2 sends a waiting part to `mini` first, also when `pc` has more free cores, and keeps the part in the local line when this Mac frees its cores sooner than `pc` would end the part.
+Example: worker `mini` (8 cores) runs the fixed workload in 40 s, worker `pc` (16 cores) in 70 s, this Mac in 45 s. Plan 1 shows `mini 40 s`, `pc 70 s` and `this Mac 45 s` in the 🧪 Test line drawer. Plan 2 sends a waiting part to `mini` first, also when `pc` has more free cores, and keeps the part in the local line when this Mac frees its cores sooner than `pc` would end the part.
 
 ## Decisions taken for the owner
 
@@ -22,10 +22,8 @@ Example: worker `mini` (8 cores) runs the fixed workload in 40 s, worker `pc` (1
 ## Plans
 
 1. **The speed score: benchmark, scores and the drawer column** — `.plans/20261216-100659-worker-speed-score.md`. The benchmark script and its workload, the score file of each worker and of this Mac, the score in the worker's poll, the score in `GET /api/workers`, and a Speed column plus a "This Mac" line in the 🧪 Test line drawer (the Shipyard workers view of #298). The placement does not change. The owner can try it first: the drawer shows the three numbers.
-2. **Placement by speed** — not written yet. The match of `book.mjs` uses the placement rule above (fastest worker first, the slow-worker wait rule); the offer carries what the rule needs (the part's wait time and its expected local time); the branch suite spill of `branch-suite.mjs` (#319) picks a free worker by the same order. Depends on plan 1 (the scores).
+2. **Placement by speed** — `.plans/20261216-103818-worker-speed-placement.md`. Waits for plan 1 merged. The match of `book.mjs` uses the placement rule above (fastest worker first, the slow-worker wait rule). Decisions of the plan: the rule lives only in the book (the offer of `check-slot.mjs` does not change; the wait counts from the time the book queued the entry); the expected local time is the last run time of the same part on a worker, scaled by the two scores, else 60 s (in memory, at most 200 parts); real run times do not correct the score; the branch suite spill (#319) keeps its count of free workers (the book places the spilled part), and `freeWorkers()` gets two fixes (it reads `seenAt` and skips an off worker).
 
 ## Open decisions
 
-- Plan 2: the source of a part's expected local time (the last local run time of the same suite and part in the test line, `scripts/test-cost.mjs`, or the default 60 s only).
-- Plan 2: whether real run times of the workers correct the score (for example, a worker whose parts end 2× slower than its score says).
 - A score per project (a project whose tests need a lot of memory can be slow on a machine that the workload calls fast) is not part of this parent.
