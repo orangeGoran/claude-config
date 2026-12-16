@@ -231,6 +231,36 @@ it('a waiting request stays at a job end with no watcher lock, or with a live le
   }
 });
 
+it('F5: one tick reads each suite state file a few times, not once per project (no projects² reads)', async () => {
+  const names = Array.from({ length: 8 }, (_, i) => 'acme-p' + i);
+  const t = setup({ projects: names, testWorkers: new Set(names.slice(4)), workers: [MAC] });
+  const suiteDir = path.dirname(t.stateFile(names[0]));
+  let reads = 0;
+  const load = t.ctx.loadJson;
+  t.ctx.loadJson = (f, fb) => { if (path.dirname(f) === suiteDir) reads++; return load(f, fb); };
+  await tickOnce(t);
+  t.ctx.loadJson = load;
+  await t.s.idle();
+  assert.deepEqual(t.fulls().map((c) => c.cwd), [t.wtOf('main', 'acme-p0'), t.wtOf('main', 'acme-p4')],
+    'the same starts: the first project local, the first test-workers project spill');
+  // recover() 8, the filter 8, the claim 8 + 8 loadState(): 32, plus the first reads of the 2 started jobs (36 now);
+  // one leftoverLive() per project would be 64 in the filter alone
+  assert.ok(reads <= 5 * names.length, 'state reads in one tick: ' + reads);
+});
+
+it('F5: a leftover that comes while the tick reads the tips blocks the claim (leftoverLive() is read again after the await)', async () => {
+  const g = gate();
+  const t = setup({ projects: ['acme-web', 'acme-other'], git: (kind, args) => (args[0] === 'ls-remote' ? g.p.then(() => null) : null) });
+  const p = tickOnce(t);
+  await until(() => t.calls.git.some((c) => c.args[0] === 'ls-remote'));
+  t.writeState({ v: 1, running: { branch: 'main', sha: A, phase: 'full', pid: 4242, startedAt: T0 - 6 * MIN }, branches: {} }, 'acme-other');
+  t.alive.add(4242);
+  g.open();
+  await p;
+  await t.s.idle();
+  assert.equal(t.fulls().length, 0, 'no start beside a suite of an earlier dashboard');
+});
+
 it('a waiting request starts on the next tick with DASH_BRANCH_SUITE=0, and no due branch starts', async () => {
   const web = gate();
   const t = setup({ projects: ['acme-web', 'acme-api'], testWorkers: API, env: { DASH_BRANCH_SUITE: '0' }, answer: holdFull({ 'acme-web': web }) });

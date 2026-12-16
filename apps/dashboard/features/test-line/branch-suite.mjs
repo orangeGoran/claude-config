@@ -501,10 +501,12 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   });
   /**
    * The one start guard of every start path (synchronous, no await): null with no watcher lock, while a leftover lives
-   * or while `proj` has a job; else the kind of kindFor(proj, tick) (`local`, `spill` or null).
+   * or while `proj` has a job; else the kind of kindFor(proj, tick) (`local`, `spill` or null). `left` is the
+   * leftoverLive() answer: a caller that checks several projects in one synchronous block reads it once and passes it
+   * (a start in that block makes no leftover), so a tick reads each state file once, not once per project.
    */
-  const canStart = (proj, tick) => {
-    if (!ctx.holdsLock() || leftoverLive() || jobs.has(proj.name)) return null;
+  const canStart = (proj, tick, left = leftoverLive()) => {
+    if (!ctx.holdsLock() || left || jobs.has(proj.name)) return null;
     return kindFor(proj, tick);
   };
 
@@ -527,10 +529,11 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     try {
       const order = ctx.allProjects().map((p) => p.name);
       const names = [...waiting.keys()].sort((a, b) => (order.indexOf(a) + 1 || Infinity) - (order.indexOf(b) + 1 || Infinity));
+      const left = names.length ? leftoverLive() : false;
       for (const name of names) {
         const q = waiting.get(name), proj = projOf(name);
         if (!proj) { waiting.delete(name); log('the waiting run of ' + name + ' ' + q.branch + ' is dropped: no project'); continue; }
-        const kind = canStart(proj, false);
+        const kind = canStart(proj, false, left);
         if (!kind) continue;
         waiting.delete(name);
         startQueued(q, kind);
@@ -599,9 +602,12 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       startWaiting();
       if (off()) return;
       // a project that cannot start now costs no tip read
-      const open = pipes.filter((p) => { const proj = projOf(p.name); return !!proj && !waiting.has(p.name) && !!canStart(proj, true); });
+      const leftNow = leftoverLive();
+      const open = pipes.filter((p) => { const proj = projOf(p.name); return !!proj && !waiting.has(p.name) && !!canStart(proj, true, leftNow); });
       // all tip reads at once: a hanging origin costs the watcher tick one TIP_READ_MS, not one per project
       const reads = await Promise.all(open.map((p) => tipsOf(p, false, cache)));
+      // read again after the await; the claim loop below has no await
+      const left = open.length ? leftoverLive() : false;
       for (const [i, p] of open.entries()) {
         const t = reads[i];
         if (!t.ok) continue;
@@ -610,7 +616,7 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
           if (dueBranch(s.branches[b], t.tips[b], now(), waitMs()) !== 'due') continue;
           // the claim: checked and set with no await between
           const proj = projOf(p.name);
-          const kind = proj && !waiting.has(p.name) ? canStart(proj, true) : null;
+          const kind = proj && !waiting.has(p.name) ? canStart(proj, true, left) : null;
           if (kind) start({ project: p.name, branch: b, sha: t.tips[b], why: 'due', kind });
           break;
         }
@@ -641,8 +647,9 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     if (j && j.branch === branch) return { code: 200, body: { ok: true, running: true } };
     if (q && q.branch === branch) return { code: 200, body: { ok: true, queued: true } };
     if (q) return no(409, 'another run waits: try again when it starts');
-    if (!j && leftoverLive()) return no(409, 'a suite of an earlier dashboard still runs');
-    const kind = canStart(proj, false);
+    const left = !j && leftoverLive();
+    if (left) return no(409, 'a suite of an earlier dashboard still runs');
+    const kind = canStart(proj, false, left);
     if (kind) {
       start({ project, branch, sha: t.tips[branch], why: 'owner', kind });
       return { code: 202, body: { ok: true, started: true } };
@@ -675,8 +682,9 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     if (q && q.branch === branch) { q.sha = tip; q.mergeBack = mark; return { wait: 'queued' }; }
     if (!ctx.holdsLock()) return { wait: 'lock' };
     if (q) return { wait: 'busy' };
-    if (!j && leftoverLive()) return { wait: 'leftover' };
-    const kind = canStart(proj, false);
+    const left = !j && leftoverLive();
+    if (left) return { wait: 'leftover' };
+    const kind = canStart(proj, false, left);
     if (kind) {
       start({ project, branch, sha: tip, why: 'merge-back', kind, mergeBack: mark });
       return { wait: 'runs' };
