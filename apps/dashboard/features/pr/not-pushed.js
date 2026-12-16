@@ -125,7 +125,8 @@ async function localAct(p, what, btn, label, vw) {
     if (vw.prDraw === before) { vw.prDraw = null; await ctx.renderDetail(true, vw); }
   } else {
     await loadLocal(p);
-    ctx.drawFilesView(p, vw);
+    // another plan or tab opened while the server answered: do not paint this plan's files into it
+    if (vw.key === p.key && ctx.prTab[p.key] === 'files') ctx.drawFilesView(p, vw);
   }
   ctx.busy(false);
 }
@@ -137,7 +138,7 @@ async function localTick() {
   localTicking = true;
   try {
     const df = ctx.prDiff[p.key];
-    if (await loadLocal(p) && ctx.selected === p.key && ctx.prTab[p.key] === 'files' && df && !df.error) ctx.drawFilesView(p, vw);
+    if (await loadLocal(p) && vw.key === p.key && ctx.prTab[p.key] === 'files' && df && !df.error) ctx.drawFilesView(p, vw);
   } finally { localTicking = false; }
 }
 const localSoon = () => { clearTimeout(localTimer); localTimer = setTimeout(localTick, 400); };
