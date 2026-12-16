@@ -9,28 +9,36 @@ const W = { port: null, jobs: [], workers: [
   { name: 'pc', os: null, budget: null, held: 0, off: true },
 ] };
 
-// a fake page (as test/page-modules-b.test.mjs): each id is a node that records its listeners,
-// and #logbody gives one fake box for each data-worker or data-tw box of its HTML
+// a fake page (as test/page-modules-b.test.mjs): each id is a node that records its listeners; a node gives one
+// fake box for each data-worker or data-tw box of its HTML, and one fake button for each move button
 function settingsPage() {
   const nodes = new Map();
+  const boxes = {}, moves = {};
   const node = () => ({
     innerHTML: '', on: {}, style: { removeProperty() {}, setProperty() {} },
     classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
-    addEventListener(type, fn) { this.on[type] = fn; }, setAttribute() {}, querySelectorAll: () => [],
+    addEventListener(type, fn) { this.on[type] = fn; }, setAttribute() {}, focus() { focused = this; },
+    querySelectorAll(sel) {
+      if (sel === 'button[data-wmove]') {
+        return [...this.innerHTML.matchAll(/data-wmove="(up|down)" data-wname="([^"]*)"[^>]*?( disabled)?>/g)].map(([, wmove, wname, dis]) => {
+          const el = { ...node(), disabled: !!dis, dataset: { wmove, wname } };
+          moves[wmove + ':' + wname] = el;
+          return el;
+        });
+      }
+      const m = /^input\[data-(worker|tw)\]$/.exec(sel);
+      if (!m) return [];
+      const re = new RegExp('data-' + m[1] + '="([^"]*)"( checked)?', 'g');
+      return [...this.innerHTML.matchAll(re)].map(([, v, on]) => {
+        const el = { ...node(), checked: !!on, dataset: m[1] === 'worker' ? { worker: v } : { tw: v } };
+        boxes[m[1] + ':' + v] = el;
+        return el;
+      });
+    },
   });
+  let focused = null;
   const byId = (id) => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); };
-  const boxes = {};
-  byId('logbody').querySelectorAll = (sel) => {
-    const m = /^input\[data-(worker|tw)\]$/.exec(sel);
-    if (!m) return [];
-    const re = new RegExp('data-' + m[1] + '="([^"]*)"( checked)?', 'g');
-    return [...byId('logbody').innerHTML.matchAll(re)].map(([, v, on]) => {
-      const el = { ...node(), checked: !!on, dataset: m[1] === 'worker' ? { worker: v } : { tw: v } };
-      boxes[m[1] + ':' + v] = el;
-      return el;
-    });
-  };
-  return { byId, boxes };
+  return { byId, boxes, moves, focused: () => focused };
 }
 
 const esc = (v) => String(v ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
@@ -99,5 +107,35 @@ test('openSettings: a refused switch stops Save before the registry, and the box
   } finally {
     globalThis.fetch = realFetch;
     if (realAlert === undefined) delete globalThis.alert; else globalThis.alert = realAlert;
+  }
+});
+
+test('openSettings: My order and a move redraw the card, keep the focus on the moved worker, read out the place, and Save posts the places', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = fakeFetch([]);
+  const { byId, moves, focused } = settingsPage();
+  const posts = [];
+  const post = async (url, body) => { posts.push([url, body]); return url === '/api/workers/rank' ? { ok: true } : { ok: false, output: 'not in this test' }; };
+  panel.initSettings({ byId, esc, escA: esc, post, setBack() {}, projAutoHex: () => '#888888', projLook: () => ({ short: 'x' }) });
+  try {
+    await panel.openSettings();
+    assert.match(byId('logbody').innerHTML, /<option value="speed" selected>/);
+    byId('twMode').on.change({ target: { value: 'mine' } });
+    assert.match(byId('twInner').innerHTML, /<option value="mine" selected>/);
+    assert.equal(panel.settingsDirty(), true, 'My order is an edit: it gives each worker a place');
+    // no scores: the start order is by name (mini, pc); the owner moves pc up
+    moves['up:pc'].on.click();
+    assert.match(byId('twInner').innerHTML, /data-wname="pc" aria-label="Move pc up \(place 1 of 2\)"[^>]* disabled>/);
+    assert.equal(focused(), moves['down:pc'], 'pc is first now: the focus goes to its down button');
+    assert.equal(byId('twLive').textContent, 'pc moved to place 1 of 2.');
+    await byId('saveReg').on.click();
+    assert.deepEqual(posts.filter(([u]) => u === '/api/workers/rank').map(([, b]) => b), [{ name: 'mini', rank: 2 }, { name: 'pc', rank: 1 }]);
+    // back to Fastest first: Save clears both places
+    posts.length = 0;
+    byId('twMode').on.change({ target: { value: 'speed' } });
+    await byId('saveReg').on.click();
+    assert.deepEqual(posts.filter(([u]) => u === '/api/workers/rank').map(([, b]) => b), [{ name: 'mini', rank: null }, { name: 'pc', rank: null }]);
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });
