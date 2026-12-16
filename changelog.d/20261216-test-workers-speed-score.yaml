@@ -1,0 +1,20 @@
+kind: added
+audience: both
+scope: test-workers
+summary: |
+  Each test worker and this Mac now measure their speed with the same fixed test
+  workload, once a day, only while the test line is empty. The 🧪 drawer shows the
+  score in a new Speed column and a "This Mac" line. The coordinator does not use
+  the score yet: a later plan places test parts by speed (#342).
+internal: |
+  New `apps/test-worker/bench.mjs` (4 node:test files in `apps/test-worker/bench/`,
+  3 clean runs, score `{v, ms, runs, at}`, `BENCH_V = 1`). A run is dropped when the
+  test line gets a ticket or `line.seq` changes; a stopped run kills its process group.
+  The worker measures before a poll when its score is older than 24 h (`--bench on|off`,
+  default on) and sends `speed`, `speedAt`, `speedV` in the poll query; the book keeps
+  `speed` per worker. The dashboard measures this Mac (`here-speed.mjs`, file
+  `~/.claude/pipeline-dashboard/test-speed.json`) after the worker port starts.
+  `GET /api/workers` adds `speed` per worker, `here` and `benchV`. A failed or busy
+  measure waits one hour. Hand-run command: `node apps/test-worker/bench.mjs --runs N --json`.
+customer:
+  en: The Test line drawer now shows how fast each test worker and this Mac run tests, measured once a day when the machine is idle.
