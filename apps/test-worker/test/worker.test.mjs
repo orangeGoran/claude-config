@@ -861,10 +861,11 @@ test('a done answered 410 → the summary says lost; a done never accepted → t
   const c2 = await coordinator({ done: () => 500 });
   try {
     const all = [];
-    // the done is retried for 400 ms: status lines also show in phase done
-    const { w } = worker(c2, { doneMaxMs: 400, doneRetryMs: 100, statusMs: 50, progress: (l) => all.push(l) });
+    // the done is retried for 400 ms: status lines also show in phase done; phase done reads no output, so it never warns
+    const { w } = worker(c2, { doneMaxMs: 400, doneRetryMs: 100, statusMs: 50, silentWarnMs: 1, progress: (l) => all.push(l) });
     await w.runJob(job(shas.main));
     assert.ok(all.some((l) => / status done \d+ s · cpu - · mem - · last output \d+ s ago$/.test(l)), all.join('\n'));
+    assert.ok(!all.some((l) => / status (wait|fetch|checkout|patch|done) .*WARNING/.test(l)), all.join('\n'));
     assert.match(all.at(-1), / summary done exit 0; not sent \(500\) in \d+ s · steps /, all.join('\n'));
   } finally { await c2.close(); }
 });

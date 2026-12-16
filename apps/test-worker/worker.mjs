@@ -60,6 +60,8 @@ const SETUP_MS = 20 * 60 * 1000;
 /** The characters of a gh path that the git credential helper takes with no quoting. */
 const GH_PATH_RE = /^[A-Za-z0-9._/+_-]+$/;
 const PATCH_APPLY_MS = 60 * 1000;
+/** The phases whose output the status tick reads (the setup log or the job output): only they get the no-output warning. */
+const OUTPUT_PHASES = new Set(['submodules', 'install', 'test']);
 /** The most bytes of an answer that is not 200 to a request with a size limit (the JSON of a 410 or a 404). */
 const RAW_OTHER_MAX = 64 * 1024;
 const two = (n) => String(n).padStart(2, '0');
@@ -686,8 +688,10 @@ export function makeWorker({
           st.peak.rssKb = Math.max(st.peak.rssKb, tree.rssKb);
         }
         const now = Date.now();
+        // only a phase whose output the worker reads can be silent: wait, fetch, checkout, patch and done never warn
+        const warnMs = OUTPUT_PHASES.has(phase) ? silentWarnMs : Infinity;
         report(statusText({
-          phase, elapsedMs: now - started, tree, counts: phase === 'test' ? st.counts : null, silentMs: now - st.lastOut, silentWarnMs,
+          phase, elapsedMs: now - started, tree, counts: phase === 'test' ? st.counts : null, silentMs: now - st.lastOut, silentWarnMs: warnMs,
         }));
       } catch { /* a failed tick: the next one tries again */ } finally {
         st.ticking = false;

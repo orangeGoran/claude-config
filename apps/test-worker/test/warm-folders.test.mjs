@@ -684,7 +684,7 @@ test('a job that waits for the install of another job of the repo: phase wait, a
   const c = await coordinator();
   try {
     const all = [];
-    const { w } = fx.worker(c, { repos: [r.norm], env: { FAKE_INSTALL_SLEEP: '800' }, statusMs: 50, progress: (l) => all.push(l) });
+    const { w } = fx.worker(c, { repos: [r.norm], env: { FAKE_INSTALL_SLEEP: '800' }, statusMs: 50, silentWarnMs: 200, progress: (l) => all.push(l) });
     const one = job(shas.a);
     const two = job(shas.a);
     await Promise.all([w.runJob(one), w.runJob(two)]);
@@ -699,5 +699,9 @@ test('a job that waits for the install of another job of the repo: phase wait, a
     const time = (id, name) => Number(all.find((l) => l.includes(` job ${id} step ${name} `)).split(` step ${name} `)[1].split(' ')[0]);
     // the 800 ms install of the other job is not in the checkout time
     assert.ok(time(waited, 'checkout') < 0.5, all.join('\n'));
+    // the 800 ms install writes nothing to the setup log: phase install warns after 200 ms; phase wait reads no output, so it never warns
+    assert.ok(all.some((l) => / status install \d+ s · .* · WARNING: no output for \d+ s$/.test(l)), all.join('\n'));
+    assert.ok(all.some((l) => l.includes(` job ${waited} status wait `) && / · last output \d+ s ago$/.test(l)), all.join('\n'));
+    assert.ok(!all.some((l) => / status wait .*WARNING/.test(l)), all.join('\n'));
   } finally { await c.close(); }
 });
