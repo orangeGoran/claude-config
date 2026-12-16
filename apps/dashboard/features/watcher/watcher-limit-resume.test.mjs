@@ -145,6 +145,25 @@ test('limit resume: after a restart, a pending record with no run counts as one 
   } finally { unregister(['lr-restart']); await cleanQuota(); }
 });
 
+test('limit resume: after a restart, a pending record of an older stop counts no try for a new stop', async () => {
+  const root = makeRepo('lr-newkey', { plans: plans('a') });
+  try {
+    running(root);
+    register([{ name: 'lr-newkey', root }]);
+    await settle(() => watchJson('lr-newkey')?.outcomes, 'the first tick');
+    const w = watchJson('lr-newkey');
+    // the resume of the stop in session s0 started a run, and that run stopped in session s1: a new stop
+    w.limitResumes = { a: { key: 'session:s0', tries: 1, state: 'pending', at: Date.now() - 11 * 60 * 1000 } };
+    writeFileSync(path.join(stateDir('lr-newkey'), 'watch.json'), JSON.stringify(w));
+    failed(root);
+    writeLog(root, 'a');
+    await tick();
+    await until(() => resumes(root).length === 1, 'the resume at the next tick');
+    const rec = recOf('lr-newkey');
+    assert.deepEqual([rec.key, rec.tries, rec.state], ['session:s1', 0, 'pending']);
+  } finally { unregister(['lr-newkey']); await cleanQuota(); }
+});
+
 test('limit resume: a refused resume waits while another run of the project runs', async () => {
   const root = makeRepo('lr-other', { plans: plans('a', 'b'), script: REFUSE_SCRIPT });
   try {
@@ -249,6 +268,25 @@ test('limit resume: a paused sprint of the plan holds the resume; the active spr
     writeSprint('lrg', 'lrsp', { status: 'active' });
     await settle(() => resumes(root).length === 1, 'the resume after the sprint is active again');
   } finally { unregister(['lr-sprint']); rmSync(sprintDir, { recursive: true, force: true }); await cleanQuota(); }
+});
+
+test('limit resume: a plan of a long sprint with Base main holds the resume (sprint base hold)', async () => {
+  const sprintDir = path.join(central(), 'groups', 'lrlg');
+  const root = makeRepo('lr-long', { plans: { a: '# Plan: a\n\n- **Sprint**: lrls\n- **Base**: main\n\n## Goal\n\nDo it.\n' } });
+  try {
+    writeSprint('lrlg', 'lrls', { kind: 'long', tickets: ['#77 Other'] });
+    failed(root);
+    writeLog(root, 'a');
+    register([{ name: 'lr-long', root, group: 'lrlg' }]);
+    await settle(() => watchJson('lr-long')?.outcomes, 'the first tick');
+    await ticks(2);
+    await quiet();
+    assert.deepEqual(resumes(root), [], 'the plan whose Base line is not the sprint branch does not resume');
+    assert.equal(recOf('lr-long'), undefined, 'no key saved');
+    // the plan leaves the long sprint: the hold goes
+    writeFileSync(path.join(root, '.plans', 'a.md'), plans('a').a);
+    await settle(() => resumes(root).length === 1, 'the resume after the plan left the long sprint');
+  } finally { unregister(['lr-long']); rmSync(sprintDir, { recursive: true, force: true }); await cleanQuota(); }
 });
 
 test('limit resume: a watch.json that cannot be written starts nothing; the resume comes after the write works again', async () => {
@@ -360,6 +398,31 @@ test('limit resume: a launcher that refuses gets 3 tries, then one failed event 
     rmSync(path.join(root, '.plans', 'auto-runs', 'a.md'), { force: true });
     await settle(() => recOf('lr-fail') === undefined, 'the record goes with the run report');
   } finally { unregister(['lr-fail']); await cleanQuota(); }
+});
+
+test('limit resume: a refused try counts also when the stop key changed (the log written again, an at: key)', async () => {
+  const root = makeRepo('lr-atkey', { plans: plans('a'), script: REFUSE_SCRIPT });
+  const log = path.join(root, '.plans', 'auto-runs', 'a.log');
+  // a stop with no init line and no limit event: its key is at:<log modify time>
+  const age = (ms) => utimesSync(log, new Date(Date.now() - ms), new Date(Date.now() - ms));
+  try {
+    failed(root);
+    writeFileSync(log, JSON.stringify({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'Claude AI usage limit reached' }) + '\n');
+    age(4 * 60 * 1000);
+    writeUsage({ five_hour: win(10), seven_day: win(10) });
+    register([{ name: 'lr-atkey', root }]);
+    await settle(() => resumes(root).length === 1, 'the first resume');
+    const first = recOf('lr-atkey').key;
+    assert.match(first, /^at:/);
+    // the log is written again before the next tick: the stop key changes, the launcher refused
+    age(3 * 60 * 1000);
+    const ev = await settle(async () => ofType(await events('lr-atkey'), 'run-auto-resume-failed')[0], 'the failed event');
+    assert.equal(ev.slug, 'a');
+    assert.equal(resumes(root).length, 3, '3 tries in total');
+    const rec = recOf('lr-atkey');
+    assert.equal(rec.state, 'failed');
+    assert.notEqual(rec.key, first, 'the record has the new key');
+  } finally { unregister(['lr-atkey']); await cleanQuota(); }
 });
 
 test('limit resume: a start in another server between the gate check and the resume holds it for that tick', async () => {

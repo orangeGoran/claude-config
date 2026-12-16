@@ -184,17 +184,21 @@ const watchProject = async (proj, projects, cache) => {
       const lk = proj.name + '/' + slug;
       if (p.live || p.run.outcome !== 'failed') { next.limitResumes[slug] = { ...rec, state: 'started' }; continue; }
       next.limitResumes[slug] = rec;
-      if (rec.state !== 'pending' || limitStopKey(p.run.limitStop) !== rec.key) continue;
+      if (rec.state !== 'pending') continue;
       // a launcher that refused the resume (no worktree, one run at a time), or a resume that shows no run
       const lr = launch.launches.get(lk);
+      // a refused launcher started no Claude session, so a changed key (an `at:` key after the log was written again)
+      // is still this stop: the try counts under the new key. Else the failed launch record holds the plan for good
+      const key = limitStopKey(p.run.limitStop);
+      if (key !== rec.key && !(key && lr?.state === 'failed')) continue;
       if (!(lr?.state === 'failed' || (!lr && Date.now() - rec.at > PENDING_MS))) continue;
       const tries = (rec.tries || 0) + 1;
       if (tries >= LIMIT_RESUME_TRIES) {
         // the failed launch record stays: startBusy() holds the plan until the owner acts
-        next.limitResumes[slug] = { ...rec, tries, state: 'failed' };
+        next.limitResumes[slug] = { ...rec, key, tries, state: 'failed' };
         events.push({ type: 'run-auto-resume-failed', slug, output: lr?.output ? redact(lr.output) : 'no run started' });
       } else {
-        next.limitResumes[slug] = { ...rec, tries, state: 'retry' };
+        next.limitResumes[slug] = { ...rec, key, tries, state: 'retry' };
         launch.launches.delete(lk);
       }
     }
@@ -454,7 +458,9 @@ const watchProject = async (proj, projects, cache) => {
         break;
       }
       const why = r.busy === 'resume' || r.busy === 'live' ? launch.RESUME_BUSY[r.busy]
-        : r.busy === 'pr-update' ? 'a PR update holds the plan' : r.output;
+        : r.busy === 'pr-update' ? 'a PR update holds the plan'
+        // resumeRun() gives a throw of before() a worktree text; here it is a hold check that threw
+        : r.busy === 'write' ? 'a hold check of the auto-resume failed' : r.output;
       console.log('watcher: ' + proj.name + ' ' + p.slug + ': auto-resume held: ' + why);
     }
     // one start per tick: an auto-resume ends the auto-starts of the project too (D5)
