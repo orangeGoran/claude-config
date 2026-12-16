@@ -65,6 +65,32 @@ it('mergeBackRun: a job of the same branch of another project is not this branch
   assert.deepEqual(suiteEvents(t).map((e) => e.proj), ['acme-web']);
 });
 
+it('mergeBackRun: a project with test workers runs beside a live local job of another project when a Mac worker is free', async () => {
+  const g = gate();
+  const mac = { name: 'mini-test', budget: 6, os: 'darwin', polling: true, held: 0, jobs: 0, seen: T0 };
+  const t = setup({ projects: ['acme-web', 'acme-api'], testWorkers: new Set(['acme-api']), workers: [mac],
+    answer: async (c) => { if (c.kind === 'full' && c.cwd.includes('acme-web')) await g.p; return null; } });
+  assert.equal((await t.s.runNow('acme-web', 'main')).code, 202);
+  await until(() => Number.isInteger(t.state('acme-web')?.running?.pid));
+  t.alive.add(t.state('acme-web').running.pid);
+  assert.deepEqual(t.s.mergeBackRun('acme-api', OLD, C, mb), { wait: 'runs' }, 'the own job of acme-web is no leftover');
+  await until(() => t.fulls().length === 2);
+  assert.equal(t.fulls()[1].cwd, t.wtOf(OLD, 'acme-api'));
+  g.open();
+  await t.s.idle();
+});
+
+it('mergeBackRun: a waiting request of another branch of the same project is busy', async () => {
+  const g = gate();
+  const t = setup({ projects: ['acme-web', 'acme-api'], answer: async (c) => { if (c.kind === 'full' && c.cwd.includes('acme-web')) await g.p; return null; } });
+  assert.equal((await t.s.runNow('acme-web', 'main')).code, 202);
+  assert.deepEqual(await t.s.runNow('acme-api', 'main'), { code: 202, body: { ok: true, queued: true } });
+  assert.deepEqual(t.s.mergeBackRun('acme-api', OLD, C, mb), { wait: 'busy' });
+  g.open();
+  await t.s.idle();
+  assert.equal(t.fulls().length, 2, 'only acme-web main and acme-api main');
+});
+
 it('mergeBackRun: a waiting owner request whose tip startQueued() reads gets the mark; its end sends one event', async () => {
   const g1 = gate(), g2 = gate();
   let hold = false, reading = false;

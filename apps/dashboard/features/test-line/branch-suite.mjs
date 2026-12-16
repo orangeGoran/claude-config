@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import path from 'node:path';
-import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText } from './branch-suite-core.mjs';
+import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText, freeWorkers, startKind } from './branch-suite-core.mjs';
 import { TEST_FILE_RE } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/suite-mark.mjs';
 import { lineNow, machineCores } from '../../core/test-line.mjs';
 import { envMs } from '../../core/env.mjs';
@@ -81,28 +81,36 @@ export function suiteRunner(env, { graceMs = 30000 } = {}) {
 /**
  * Makes the branch suites of one server from the server context `ctx` (the keys of TEST_LINE_NEEDS). `run` is the
  * child runner (suiteRunner() by default; the tests pass a fake), `now` the clock.
+ * Job model: each project has at most one job and one waiting request (▶ Run now or a merge-back). A job is of kind
+ * `local` (at most one at a time: this Mac runs one full suite at a time) or `spill` (at most one at a time: a
+ * project with test workers, started while a Mac test worker is free, so its check-slot.mjs part can go to the
+ * worker); startKind() of branch-suite-core.mjs picks the kind.
  * Gives `{ suiteTick, runNow, view, idle, mergeBackRun, holdText }`:
- * - `suiteTick(projects, cache)`: the watcher step; starts one due branch when no suite is in the test line.
+ * - `suiteTick(projects, cache)`: the watcher step; starts the waiting requests that may start, then the due branches
+ *   (a local start only when no suite is in the test line; a spill start also when one is).
  * - `runNow(project, branch)`: ▶ Run now; gives `{ code, body }` (the codes of POST /api/suite/run).
  * - `view(projects)`: the `branches` list of GET /api/suite.
- * - `idle()`: a promise that resolves when no job runs and none waits.
+ * - `idle()`: a promise that resolves when no job runs (a waiting request that cannot start yet does not hold it).
  * - `mergeBackRun(project, branch, tip, { sprint, peek })`: the suite check of a merge-back (dash merge-back); it
  *   gives the verdict of the saved result of the tip, or starts or queues the run of the tip (synchronous).
  * - `holdText(branch, verdict)`: the hold text of a verdict of mergeBackRun() (suiteHoldText()).
  * Example: base `main` of acme-web moved to e4f5a6b 61 minutes after its last run: the tick runs
  * `node .claude/scripts/check-slot.mjs full` in <worktrees>/suite-main-<hash>, and `suite/acme-web.json` gets
- * `{ branches: { main: { tip: 'e4f5a6b…', result: 'green', … } } }`.
+ * `{ branches: { main: { tip: 'e4f5a6b…', result: 'green', … } } }`. A spill start: the local suite of acme-web
+ * `develop` waits in the test line for cores, acme-api has `testWorkers: true` and the Mac worker mini-test has no job
+ * → the tick starts acme-api `main` as `spill`; its check-slot.mjs part offers itself and runs on mini-test.
  */
 export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = Date.now } = {}) {
   /**
-   * The running job `{ project, branch, sha, why, mergeBack? }`, or null (checked and set with no await between).
-   * `mergeBack: { sprint }` marks a job that a merge-back waits for: its end sends one `sprint-suite` event.
+   * The running job per project: `{ project, branch, sha, why, kind, mergeBack? }` (checked and set with no await
+   * between). `kind` is `local` or `spill`. `mergeBack: { sprint }` marks a job that a merge-back waits for: its end
+   * sends one `sprint-suite` event.
    */
-  let job = null;
-  /** The one waiting request `{ project, branch, sha?, mergeBack? }` (▶ Run now, or a merge-back with its tip), or null. */
-  let queued = null;
-  /** The promise of the running job and of what it starts after it. */
-  let current = null;
+  const jobs = new Map();
+  /** The waiting request per project `{ project, branch, sha?, mergeBack? }` (▶ Run now, or a merge-back with its tip). */
+  const waiting = new Map();
+  /** The promises of the running jobs. */
+  const currents = new Set();
   /** The last tip read per project: `{ at, ok, tips, branches }`. */
   const tipCache = new Map();
   /** The write chain of the state file per project. */
@@ -398,7 +406,7 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   };
 
   /**
-   * Runs one job `{ project, branch, sha, why, mergeBack? }`: the claim (`running` with phase `setup`), the worktree,
+   * Runs one job `{ project, branch, sha, why, kind, mergeBack? }`: the claim (`running` with phase `setup`), the worktree,
    * the install, the suite and the flaky check, then one write of the branch entry and `running: null`, then the
    * notification. It never rejects: an error saves `stopped`. A busy root lock ends it with no result (the old entry
    * stays). A job that a merge-back waits for sends one `sprint-suite` event at each end (tellMergeBack()); the mark is
@@ -471,26 +479,74 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     return { result: entry.result, failed: entry.failed.length, reason: entry.reason };
   };
 
-  /** Starts `j` (already set as `job`) and, when it ends, the waiting request. */
+  /** Tells if a full or end-to-end suite holds a ticket in the test line. */
+  const lineBusy = () => lineNow(ctx.ENV, machineCores()).tickets.some((t) => t.suite === 'full' || t.suite === 'e2e');
+  /** Gives the count of free Mac test workers now (freeWorkers() of the worker book); no book or an error gives 0. */
+  const freeNow = () => {
+    try { return freeWorkers(ctx.workersNow()?.workers?.() ?? [], now()).length; } catch { return 0; }
+  };
+  /** Tells if a job of kind `kind` runs. */
+  const kindBusy = (kind) => [...jobs.values()].some((j) => j.kind === kind);
+  /** Gives the start kind of `proj` now (startKind()); `tick` is true for a start of the watcher step. */
+  const kindFor = (proj, tick) => startKind({ testWorkers: proj.testWorkers, free: freeNow(), localBusy: kindBusy('local'),
+    lineBusy: tick ? lineBusy() : false, spillBusy: kindBusy('spill'), tick });
+  /**
+   * Tells if a suite of an earlier dashboard still runs: a pipeline project with no job of this dashboard has a saved
+   * `running` with a live child, or in phase `setup` for less than SETUP_GRACE_MS. The own job of a project is never a leftover.
+   */
+  const leftoverLive = () => ctx.allProjects().some((p) => {
+    if (!p.hasPipeline || jobs.has(p.name)) return false;
+    const r = loadState(p.name).running;
+    return !!r && (leftoverAlive(p, r) || setupFresh(r));
+  });
+  /**
+   * The one start guard of every start path (synchronous, no await): null with no watcher lock, while a leftover lives
+   * or while `proj` has a job; else the kind of kindFor(proj, tick) (`local`, `spill` or null). `left` is the
+   * leftoverLive() answer: a caller that checks several projects in one synchronous block reads it once and passes it
+   * (a start in that block makes no leftover), so a tick reads each state file once, not once per project.
+   */
+  const canStart = (proj, tick, left = leftoverLive()) => {
+    if (!ctx.holdsLock() || left || jobs.has(proj.name)) return null;
+    return kindFor(proj, tick);
+  };
+
+  /** Starts `j` (it gets its project's job slot) and, when it ends, each waiting request that may start then. */
   const startJob = (j, body) => {
-    job = j;
+    jobs.set(j.project, j);
     const p = (async () => { try { await body(); } catch (e) { log(j.project + ' ' + j.branch + ': ' + errText(e)); } })()
       .finally(() => {
-        if (job === j) job = null;
-        if (current === p) current = null;
-        const q = queued;
-        queued = null;
-        if (q && !job) startQueued(q);
+        if (jobs.get(j.project) === j) jobs.delete(j.project);
+        currents.delete(p);
+        startWaiting();
       });
-    current = p;
+    currents.add(p);
   };
   /**
-   * Starts the waiting request `q`. A request with a `sha` (a merge-back) runs that sha with no tip read; else a fresh
-   * tip read gives the sha, and a failed read or a branch that left origin drops it (a dropped job that a merge-back
-   * marked meanwhile sends its `stopped` event).
+   * Starts each waiting request that may start now (canStart() with no tick rule), in the order of ctx.allProjects();
+   * a request that may not start stays. A request of a project that left the registry is dropped.
    */
-  const startQueued = (q) => {
-    const j = { project: q.project, branch: q.branch, sha: q.sha ?? null, why: q.mergeBack ? 'merge-back' : 'owner',
+  const startWaiting = () => {
+    try {
+      const order = ctx.allProjects().map((p) => p.name);
+      const names = [...waiting.keys()].sort((a, b) => (order.indexOf(a) + 1 || Infinity) - (order.indexOf(b) + 1 || Infinity));
+      const left = names.length ? leftoverLive() : false;
+      for (const name of names) {
+        const q = waiting.get(name), proj = projOf(name);
+        if (!proj) { waiting.delete(name); log('the waiting run of ' + name + ' ' + q.branch + ' is dropped: no project'); continue; }
+        const kind = canStart(proj, false, left);
+        if (!kind) continue;
+        waiting.delete(name);
+        startQueued(q, kind);
+      }
+    } catch (e) { log('waiting runs: ' + errText(e)); }
+  };
+  /**
+   * Starts the waiting request `q` as a job of kind `kind`. A request with a `sha` (a merge-back) runs that sha with no
+   * tip read; else a fresh tip read gives the sha, and a failed read or a branch that left origin drops it (a dropped
+   * job that a merge-back marked meanwhile sends its `stopped` event).
+   */
+  const startQueued = (q, kind) => {
+    const j = { project: q.project, branch: q.branch, sha: q.sha ?? null, why: q.mergeBack ? 'merge-back' : 'owner', kind,
       ...(q.mergeBack ? { mergeBack: q.mergeBack } : {}) };
     startJob(j, async () => {
       if (!j.sha) {
@@ -509,18 +565,19 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   const start = (j) => startJob(j, () => runJob(j));
 
   /**
-   * Restart recovery over `projects`: a saved `running` with no job in memory and a live child, or in phase `setup` for
-   * less than 5 minutes, blocks new jobs (gives true); else the branch is saved as `stopped` and `running` is cleared.
+   * Restart recovery over `projects`: a project with a job of this dashboard is skipped (its saved `running` is the
+   * job's own). A saved `running` with a live child, or in phase `setup` for less than 5 minutes, blocks new jobs
+   * (gives true); else the branch is saved as `stopped` and `running` is cleared.
    */
   const recover = async (projects) => {
     let block = false;
     for (const p of projects) {
-      if (job) return true;
+      if (jobs.has(p.name)) continue;
       const r = loadState(p.name).running;
       if (!r) continue;
       if (leftoverAlive(p, r) || setupFresh(r)) { block = true; continue; }
       await updateState(p.name, (s) => {
-        if (!s.running || s.running.branch !== r.branch || s.running.startedAt !== r.startedAt) return;
+        if (jobs.has(p.name) || !s.running || s.running.branch !== r.branch || s.running.startedAt !== r.startedAt) return;
         const old = s.branches[r.branch] || {};
         s.branches[r.branch] = { ...old, startedAt: r.startedAt, endedAt: now(), result: 'stopped',
           reason: 'the run ended without a result (dashboard restart)' };
@@ -530,32 +587,38 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     return block;
   };
 
-  /** Tells if a full or end-to-end suite holds a ticket in the test line. */
-  const lineBusy = () => lineNow(ctx.ENV, machineCores()).tickets.some((t) => t.suite === 'full' || t.suite === 'e2e');
-
   /**
-   * The watcher step: with the watcher lock and no job, it runs the restart recovery (also when the automatic runs are
-   * off: ▶ Run now still starts suites), then, when they are on and no full or end-to-end suite is in the test line, it
-   * starts the first due branch of the pipeline projects (the job is not awaited). It never rejects.
+   * The watcher step: with the watcher lock, it runs the restart recovery (also when the automatic runs are off), then
+   * starts the waiting requests that may start (also when the automatic runs are off: ▶ Run now still starts suites),
+   * then, when they are on, the first due branch of each pipeline project with no job and no waiting request, when
+   * canStart() with the tick rule gives a kind (the job is not awaited). One tick can start one local and one spill
+   * job. It never rejects.
    */
   const suiteTick = async (projects, cache) => {
     try {
-      if (!ctx.holdsLock() || job) return;
+      if (!ctx.holdsLock()) return;
       const pipes = (projects || []).filter((p) => p.hasPipeline);
-      if (await recover(pipes) || off() || lineBusy()) return;
+      if (await recover(pipes)) return;
+      startWaiting();
+      if (off()) return;
+      // a project that cannot start now costs no tip read
+      const leftNow = leftoverLive();
+      const open = pipes.filter((p) => { const proj = projOf(p.name); return !!proj && !waiting.has(p.name) && !!canStart(proj, true, leftNow); });
       // all tip reads at once: a hanging origin costs the watcher tick one TIP_READ_MS, not one per project
-      const reads = await Promise.all(pipes.map((p) => tipsOf(p, false, cache)));
-      for (const [i, p] of pipes.entries()) {
-        if (job) return;
+      const reads = await Promise.all(open.map((p) => tipsOf(p, false, cache)));
+      // read again after the await; the claim loop below has no await
+      const left = open.length ? leftoverLive() : false;
+      for (const [i, p] of open.entries()) {
         const t = reads[i];
         if (!t.ok) continue;
         const s = loadState(p.name);
         for (const b of t.branches) {
           if (dueBranch(s.branches[b], t.tips[b], now(), waitMs()) !== 'due') continue;
           // the claim: checked and set with no await between
-          if (job || !ctx.holdsLock()) return;
-          start({ project: p.name, branch: b, sha: t.tips[b], why: 'due' });
-          return;
+          const proj = projOf(p.name);
+          const kind = proj && !waiting.has(p.name) ? canStart(proj, true, left) : null;
+          if (kind) start({ project: p.name, branch: b, sha: t.tips[b], why: 'due', kind });
+          break;
         }
       }
     } catch (e) { log('tick: ' + errText(e)); }
@@ -565,9 +628,11 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   const no = (code, error) => ({ code, body: { ok: false, error } });
 
   /**
-   * ▶ Run now of `branch` of `project`: checks the branch, reads its tip at once, then decides in one synchronous block:
-   * no job → start (202 started); this branch runs → 200 running; this branch waits → 200 queued; no waiting request →
-   * wait (202 queued); else 409. Gives `{ code, body }` with the codes of POST /api/suite/run.
+   * ▶ Run now of `branch` of `project`: checks the branch, reads its tip at once, then decides in one synchronous block,
+   * with the job and the waiting request of this project: this branch runs → 200 running; this branch waits → 200
+   * queued; another branch of the project waits → 409 (the older request keeps its place); a suite of an earlier
+   * dashboard runs → 409; canStart() gives a kind → start (202 started); else wait (202 queued).
+   * Gives `{ code, body }` with the codes of POST /api/suite/run.
    */
   const runNow = async (project, branch) => {
     const proj = projOf(project);
@@ -578,18 +643,19 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     if (!t.tips[branch]) return no(404, 'not a suite branch of ' + project);
     // from here on no await: two requests get consistent answers
     if (!ctx.holdsLock()) return no(409, 'another dashboard runs the watcher');
-    if (!job) {
-      for (const p of ctx.allProjects().filter((x) => x.hasPipeline)) {
-        const r = loadState(p.name).running;
-        if (r && (leftoverAlive(p, r) || setupFresh(r))) return no(409, 'a suite of an earlier dashboard still runs');
-      }
-      start({ project, branch, sha: t.tips[branch], why: 'owner' });
+    const j = jobs.get(project), q = waiting.get(project);
+    if (j && j.branch === branch) return { code: 200, body: { ok: true, running: true } };
+    if (q && q.branch === branch) return { code: 200, body: { ok: true, queued: true } };
+    if (q) return no(409, 'another run waits: try again when it starts');
+    const left = !j && leftoverLive();
+    if (left) return no(409, 'a suite of an earlier dashboard still runs');
+    const kind = canStart(proj, false, left);
+    if (kind) {
+      start({ project, branch, sha: t.tips[branch], why: 'owner', kind });
       return { code: 202, body: { ok: true, started: true } };
     }
-    if (job.project === project && job.branch === branch) return { code: 200, body: { ok: true, running: true } };
-    if (queued && queued.project === project && queued.branch === branch) return { code: 200, body: { ok: true, queued: true } };
-    if (!queued) { queued = { project, branch }; return { code: 202, body: { ok: true, queued: true } }; }
-    return no(409, 'another run waits: try again when it starts');
+    waiting.set(project, { project, branch });
+    return { code: 202, body: { ok: true, queued: true } };
   };
 
   /**
@@ -600,29 +666,31 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
    * `{ wait: 'runs' }` (this branch runs this tip, or a job of no sha yet: it gets the mark; or a new start),
    * `{ wait: 'queued' }` (the waiting request of this branch gets the tip and the mark, or a new waiting request),
    * `{ wait: 'lock' }` (no watcher lock), `{ wait: 'leftover' }` (a suite of an earlier dashboard runs) or
-   * `{ wait: 'busy' }` (another request waits). "This branch" means the project and the branch both match.
+   * `{ wait: 'busy' }` (a request of another branch of this project waits: it keeps its place). It reads the job and
+   * the waiting request of this project only, and starts only when canStart() gives a kind; else it queues.
    * Example: no result of the tip `c…` of sprint/old-demo of acme-web, no job → the run starts, `{ wait: 'runs' }`.
    */
   const mergeBackRun = (project, branch, tip, { sprint, peek = false } = {}) => {
-    if (ctx.ENV.DASH_BRANCH_SUITE === '0' || !projOf(project)) return { off: true };
+    const proj = projOf(project);
+    if (ctx.ENV.DASH_BRANCH_SUITE === '0' || !proj) return { off: true };
     const v = mergeBackVerdict(loadState(project).branches[branch], tip);
     if (!v.run) return v;
     if (peek) return { wait: 'none' };
     const mark = { sprint };
-    const same = (x) => !!x && x.project === project && x.branch === branch;
-    if (same(job) && (job.sha === tip || job.sha == null)) { job.mergeBack = mark; return { wait: 'runs' }; }
-    if (same(queued)) { queued.sha = tip; queued.mergeBack = mark; return { wait: 'queued' }; }
+    const j = jobs.get(project), q = waiting.get(project);
+    if (j && j.branch === branch && (j.sha === tip || j.sha == null)) { j.mergeBack = mark; return { wait: 'runs' }; }
+    if (q && q.branch === branch) { q.sha = tip; q.mergeBack = mark; return { wait: 'queued' }; }
     if (!ctx.holdsLock()) return { wait: 'lock' };
-    if (!job) {
-      for (const p of ctx.allProjects().filter((x) => x.hasPipeline)) {
-        const r = loadState(p.name).running;
-        if (r && (leftoverAlive(p, r) || setupFresh(r))) return { wait: 'leftover' };
-      }
-      start({ project, branch, sha: tip, why: 'merge-back', mergeBack: mark });
+    if (q) return { wait: 'busy' };
+    const left = !j && leftoverLive();
+    if (left) return { wait: 'leftover' };
+    const kind = canStart(proj, false, left);
+    if (kind) {
+      start({ project, branch, sha: tip, why: 'merge-back', kind, mergeBack: mark });
       return { wait: 'runs' };
     }
-    if (!queued) { queued = { project, branch, sha: tip, mergeBack: mark }; return { wait: 'queued' }; }
-    return { wait: 'busy' };
+    waiting.set(project, { project, branch, sha: tip, mergeBack: mark });
+    return { wait: 'queued' };
   };
 
   /**
@@ -639,8 +707,9 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       // a failed read with no good read before it has no tips: show the saved run branches (a red one keeps its mark)
       const c = c0 && (c0.ok || Object.keys(c0.tips).length) ? c0 : null;
       const names = c ? c.branches.filter((b) => c.tips[b]) : (() => { const runs = c0 ? c0.branches : branchesOf(p); return Object.keys(s.branches).filter((b) => runs.includes(b)); })();
-      const mine = (x, b) => !!x && x.project === p.name && x.branch === b;
-      for (const x of [job, queued]) if (x && x.project === p.name && !names.includes(x.branch)) names.push(x.branch);
+      const job = jobs.get(p.name), queued = waiting.get(p.name);
+      const mine = (x, b) => !!x && x.branch === b;
+      for (const x of [job, queued]) if (x && !names.includes(x.branch)) names.push(x.branch);
       for (const b of names) {
         const e = s.branches[b] || {};
         rows.push({
@@ -656,8 +725,8 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     return rows;
   };
 
-  /** Gives a promise that resolves when no job runs and none waits. */
-  const idle = async () => { while (current) await current; };
+  /** Gives a promise that resolves when no job runs (also none that a job end started). */
+  const idle = async () => { while (currents.size) await Promise.all([...currents]); };
 
   return { suiteTick, runNow, view, idle, mergeBackRun, holdText: suiteHoldText };
 }
