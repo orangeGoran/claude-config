@@ -239,5 +239,6 @@ node .claude/scripts/check-slot.mjs one apps/dashboard/features/test-workers/wor
 node .claude/scripts/check-slot.mjs one apps/dashboard/features/test-workers/here-speed.test.mjs
 node .claude/scripts/check-slot.mjs one apps/dashboard/features/test-workers/routes-test-workers.test.mjs
 node .claude/scripts/check-slot.mjs one apps/dashboard/features/test-line/workers-view.test.mjs
+node .claude/scripts/changelog-validate.mjs --base origin/main
 node .claude/scripts/check-slot.mjs full
 ```
