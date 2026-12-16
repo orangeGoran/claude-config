@@ -473,7 +473,7 @@ function askReady(card) {
  * Sends the box text of the chat `c` (or `command`, as a button sends it) with its pictures and selected lines.
  * `commitAdd`: the `git add` line of a "Do it: commit" click; the server then writes the owner grant of that commit.
  */
-async function chatSendMsg(c, command, commitAdd) {
+async function chatSendMsg(c, command, commitAdd, commitMsg) {
   if (!c || !c.live) return;
   const inp = c.$('cin'), text = command || inp.value.trim();
   const imgs = command ? [] : chatImgs[c.key] || [];
@@ -491,9 +491,9 @@ async function chatSendMsg(c, command, commitAdd) {
   toEnd(c, c.$('clog'));
   const r = await post('/api/chat/send', { ...chatWho(c.p), text, mode: c.$('cmode').value || ctx.chatMode, model: c.$('cmodel').value || 'default',
     selection: s ? { file: s.file, side: s.side, start: s.start, end: s.end, text: s.text } : null,
-    images: imgs.map((x) => ({ media_type: x.media_type, data: x.data })), ...(commitAdd ? { commitAdd } : {}) });
+    images: imgs.map((x) => ({ media_type: x.media_type, data: x.data })), ...(commitAdd ? { commitAdd, commitMsg } : {}) });
   if (!r.ok) c.sent = c.sent.filter((x) => x !== mine);
-  else { mine.ok = true; keepTab(c.key); }   // a message in a preview tab keeps it
+  else { mine.ok = true; if (typeof r.text === 'string') mine.text = r.text; keepTab(c.key); }   // a preview tab keeps it; the server may send another text (Do it: commit)
   if (c.live) paintLive(c);
   if (!r.ok || !c.live) return;
   if (!command) {

@@ -6,7 +6,7 @@ import os from 'node:os';
 import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { ownerCommitPaths, grantOwnerCommit, dropOwnerCommit, OWNER_COMMIT_FILE } from './owner-commit.mjs';
+import { ownerCommitPaths, grantOwnerCommit, dropOwnerCommit, readOwnerCommit, OWNER_COMMIT_FILE } from './owner-commit.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const GUARD = path.join(ROOT, '.claude/scripts/workflow-guard.sh');
@@ -63,6 +63,30 @@ test('the step gate lets an owner-granted commit pass, and only that one', () =>
     assert.equal(grantOwnerCommit(dir, 'git add -A').ok, false);
     assert.equal(grantOwnerCommit(os.tmpdir(), 'git add src/a.js').ok, false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a grant with a message: readOwnerCommit gives the paths and the message, only while fresh', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'owner-commit-msg-'));
+  try {
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir });
+    const g = grantOwnerCommit(dir, 'git add ./src/ b.js', 1000, '  fix(chat): x\n\nBody.  ');
+    assert.equal(g.ok, true);
+    assert.deepEqual(readOwnerCommit(dir, 2000), { ok: true, file: g.file, paths: ['src', 'b.js'], msg: 'fix(chat): x\n\nBody.' });
+    assert.match(readOwnerCommit(dir, 1000 + 10 * 60 * 1000).error, /older than 10 minutes/);
+    assert.match(readOwnerCommit(dir, 999).error, /older than 10 minutes/, 'a grant from the future is no grant');
+    grantOwnerCommit(dir, 'git add b.js', 1000);
+    assert.match(readOwnerCommit(dir, 2000).error, /no commit message/);
+    dropOwnerCommit(g.file);
+    assert.match(readOwnerCommit(dir, 2000).error, /No owner grant/);
+    assert.match(readOwnerCommit(os.tmpdir()).error, /not a git repo/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the send route puts the message in the grant and sends the request to run commit-push.mjs', () => {
+  const src = readFileSync(path.join(ROOT, 'apps/dashboard/features/chat/chat-actions.mjs'), 'utf8');
+  assert.match(src, /grantOwnerCommit\(ctx\.chatNow\(\)\.planSessions\(proj, slug\)\.wtPath, b\.commitAdd, Date\.now\(\), b\.commitMsg\)/);
+  assert.match(src, /new URL\('\.\/commit-push\.mjs', import\.meta\.url\)/);
+  assert.match(src, /text = commitRequest\(COMMIT_PUSH\); b = \{ \.\.\.b, text \}/);
 });
 
 test('the step-gate template has the same grant check as this repo', () => {

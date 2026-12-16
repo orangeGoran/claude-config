@@ -1,7 +1,12 @@
 import path from 'node:path';
 import { mkdirSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs';
 import { leadPlanRequest } from '../../core/groups.mjs';
+import { fileURLToPath } from 'node:url';
 import { grantOwnerCommit, dropOwnerCommit } from './owner-commit.mjs';
+import { commitRequest } from './commit-offer.js';
+
+/** The absolute path of the script that runs a granted commit and its push in one call. */
+const COMMIT_PUSH = fileURLToPath(new URL('./commit-push.mjs', import.meta.url));
 
 /** The server context keys used by chat actions. */
 export const CHAT_ACTIONS_NEEDS = ['chatNow', 'chatSessionNow', 'historyNow', 'conductorNow', 'ledgerNow', 'localLocks', 'prUpdateHeld', 'tilde', 'pipelineLive', 'genericRunInfo', 'redact', 'json', 'safeName'];
@@ -455,19 +460,22 @@ export function chatActionsRoutes(ctx) {
   };
 
   /**
-   * Sends the message `b` as chatMessage() does. With `b.commitAdd` (the git add line of a "Do it: commit" click), it
-   * first writes the owner grant of that commit in the chat's folder (owner-commit.mjs), and takes it back when the
-   * send fails. Only this owner route reads `commitAdd`: a conductor message to a lead never carries a grant.
+   * Sends the message `b` as chatMessage() does. With `b.commitAdd` and `b.commitMsg` (the git add line and the commit
+   * message of a "Do it: commit" click), it first writes the owner grant of that commit in the chat's folder
+   * (owner-commit.mjs), sends the request to run commit-push.mjs instead of the page's text, gives that text back as
+   * `text`, and takes the grant back when the send fails. Only this owner route reads `commitAdd`: a conductor message
+   * to a lead never carries a grant.
    */
   const chatSendOwner = async (proj, slug, b) => {
-    let grant = null;
+    let grant = null, text = null;
     if (typeof b.commitAdd === 'string') {
-      grant = grantOwnerCommit(ctx.chatNow().planSessions(proj, slug).wtPath, b.commitAdd);
+      grant = grantOwnerCommit(ctx.chatNow().planSessions(proj, slug).wtPath, b.commitAdd, Date.now(), b.commitMsg);
       if (!grant.ok) return { ok: false, output: grant.error };
+      if (typeof b.commitMsg === 'string' && b.commitMsg.trim()) { text = commitRequest(COMMIT_PUSH); b = { ...b, text }; }
     }
     const r = await chatMessage(proj, slug, b);
     if (grant && !(r && r.ok)) dropOwnerCommit(grant.file);
-    return r;
+    return text && r && r.ok ? { ...r, text } : r;
   };
 
   const chatPost = (fn) => async (c) => {

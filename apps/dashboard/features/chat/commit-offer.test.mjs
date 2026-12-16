@@ -13,11 +13,14 @@ test('codeBlocks gives the fenced blocks without their fences', () => {
 
 test('an answer with a git add block and a commit message block gives the offer, word for word', () => {
   assert.deepEqual(commitOffer(ANSWER), { add: 'git add apps/a.js apps/a.test.mjs', msg: 'feat(chat): tick [you] steps in an answer\n\nBody line.' });
-  const r = commitRequest(commitOffer(ANSWER));
-  assert.match(r, /Run exactly `git add apps\/a\.js apps\/a\.test\.mjs`/);
-  assert.match(r, /```\nfeat\(chat\): tick \[you\] steps in an answer\n\nBody line\.\n```/);
-  assert.match(r, /Then run `git push origin HEAD` \(never force\)/);
-  assert.doesNotMatch(r, /Do not push/);
+});
+
+test('the request asks the agent to run the commit script once, with no paths and no message in it', () => {
+  const r = commitRequest('/x/commit-push.mjs');
+  assert.match(r, /Run this one command, unchanged, in this folder: `node \/x\/commit-push\.mjs`/);
+  assert.match(r, /never force-pushes/);
+  assert.match(r, /Run no other git command/);
+  assert.doesNotMatch(r, /git add|git push/);
 });
 
 test('no offer without both blocks, for a broad git add, or for a block that is not a commit head', () => {
@@ -51,7 +54,7 @@ test('the chat draws the button and sends the request on a click', () => {
   const panel = readFileSync(new URL('./panel.js', import.meta.url), 'utf8');
   const index = readFileSync(new URL('../index.mjs', import.meta.url), 'utf8');
   assert.match(stream, /commitOfferHtml\(it\.text, it\.i, commitOfferSent\(commitOfferKey\(c\.key, c\.view \|\| c\.session, it\.i\)\), !!c\.view\)/);
-  assert.match(panel, /closest\('button\.cdoit'\)[\s\S]{0,500}chatSendMsg\(c, commitRequest\(offer\), offer\.add\)/, 'the click sends the add line for the owner grant');
+  assert.match(panel, /closest\('button\.cdoit'\)[\s\S]{0,500}chatSendMsg\(c, commitRequest\('commit-push\.mjs'\), offer\.add, offer\.msg\)/, 'the click sends the add line and the message for the owner grant');
   assert.match(index, /'commit-offer\.js'/);
 });
 

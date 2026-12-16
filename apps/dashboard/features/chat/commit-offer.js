@@ -1,5 +1,6 @@
 // The "Do it" button of an agent answer that ends with a `git add` block and a commit message block: one click asks
-// the agent to stage exactly those files, commit with that message and push the branch, so the owner does not copy two blocks by hand.
+// the server to save those files and that message in the owner grant, and the agent to run commit-push.mjs once (stage,
+// commit, push), so the owner does not copy two blocks by hand.
 // stream.js draws the button, panel.js sends the request; a sent request is saved in localStorage, so the button stays done.
 
 /** The first line of a Conventional Commits message: `type(scope)!: text`. */
@@ -107,11 +108,13 @@ export function commitOffer(src) {
 }
 
 /**
- * Gives the message that asks the agent to run the offer: the add command and the commit message, word for word, then
- * a push of the current branch to origin (no force).
+ * Gives the message that asks the agent to run the commit script `script` (commit-push.mjs) once. The server wrote the
+ * paths and the message into the owner grant, so the request holds no paths and no message; the script stages, commits,
+ * catches up with origin when it must (rebase, no force) and pushes.
+ * Example: commitRequest('/x/commit-push.mjs') asks to run `node /x/commit-push.mjs`.
  */
-export function commitRequest(offer) {
-  return 'Do it: stage, commit and push now. Run exactly `' + offer.add + '`, then commit with this message, unchanged:\n\n```\n' + offer.msg + '\n```\n\nThen run `git push origin HEAD` (never force). If the push fails, do not change anything; tell me the error. Tell me the commit hash and the push result.';
+export function commitRequest(script) {
+  return 'Do it: commit and push now. Run this one command, unchanged, in this folder: `node ' + script + '`. It stages the files and the commit message that I picked, commits, and pushes (it never force-pushes). Run no other git command. Then tell me its output: the commit hash and the push result. If it stops, change nothing and tell me why it stopped.';
 }
 
 /** Gives the localStorage key of the "Do it" state of one agent answer: the chat, its session and the answer's place in the log. */
