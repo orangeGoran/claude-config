@@ -351,6 +351,8 @@ These steps add a worker, for a Mac or for a Linux PC. The example values: the l
 
    The worker prints `test worker pc: asks laptop:4897 for work`.
 
+   A shorter start: `npm run worker` (`dev worker` with a `dev` shell function that runs `npm run <name>`). The first start asks for the same values (URL, token file, repos, name, budget, gh login, speed measure) and saves them to `~/.config/claude-test-worker/start.json`. A later start shows the saved values and asks `Start? [Y/n/e = edit]`: Enter starts, `e` asks again with the saved values as defaults. `npm run worker -- --ask` always asks, `npm run worker -- --yes` starts with no question. On macOS it starts the worker under `caffeinate -i` (step 9).
+
 8. **Let only the workers reach the port (Tailscale admin console).** Open the Access controls (the Policies screen). Add one rule per worker before you delete anything: the source is the worker's Tailscale address typed as an IP (`100.64.0.30`), the destination is the laptop's address (`100.64.0.10`), the port and protocol are `tcp:4897`. Add the rules for every other access you use (for example your own devices to each other) too. Only then delete the default allow-all rule: deleting it first cuts every connection that no rule allows, also the worker's. The same rule in the policy file, in `grants` (change the two addresses):
 
    ```json
