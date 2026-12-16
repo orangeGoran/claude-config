@@ -208,8 +208,8 @@ function chatBind(p, root = byId('chat')) {
     const b = e.target.closest('.ctab');
     if (b && !b.disabled) post('/api/chat/switch', { ...chatWho(c.p), id: b.dataset.id });
   });
-  c.$('cmode').addEventListener('change', (e) => chatSetMode(c, e.target.value, ctx.chatModel));
-  c.$('cmodel').addEventListener('change', (e) => chatSetMode(c, ctx.chatMode, e.target.value));
+  c.$('cmode').addEventListener('change', (e) => chatSetMode(c, e.target.value, c.$('cmodel').value));
+  c.$('cmodel').addEventListener('change', (e) => chatSetMode(c, c.$('cmode').value, e.target.value));
   const L = c.$('clog');
   L.addEventListener('click', async (e) => {
     const j = e.target.closest && e.target.closest('.cjump');
@@ -321,8 +321,9 @@ async function chatMetaLoad(c) {
   if (!m || !S || !c.live) return;
   S.innerHTML = (m.models.length ? m.models : [{ value: '', name: 'Model: default' }]).map((x) =>
     '<option value="' + escA(x.value === 'default' ? '' : x.value) + '" title="' + escA(x.description || '') + '">' + esc(x.name) + '</option>').join('');
-  S.value = ctx.chatModel;
-  if (S.value !== ctx.chatModel) S.value = '';
+  const want = c.st && c.st.model ? (c.st.model === 'default' ? '' : c.st.model) : ctx.chatModel;
+  S.value = want;
+  if (S.value !== want) S.value = '';
   paintContext(c);
 }
 // the context meter beside the pickers. The window size comes from the session, or before its

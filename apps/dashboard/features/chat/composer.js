@@ -76,8 +76,8 @@ function chatKey(c, e) {
   }
   if (e.key === 'Tab' && e.shiftKey) {
     e.preventDefault();
-    const i = CHAT_MODES.findIndex(([v]) => v === ctx.chatMode);
-    return chatSetMode(c, CHAT_MODES[(i + 1) % CHAT_MODES.length][0], ctx.chatModel);
+    const i = CHAT_MODES.findIndex(([v]) => v === c.$('cmode').value);
+    return chatSetMode(c, CHAT_MODES[(i + 1) % CHAT_MODES.length][0], c.$('cmodel').value);
   }
   if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
     const inp = e.target, v = inp.value, a = inp.selectionStart, b = inp.selectionEnd, nl = String.fromCharCode(10);
