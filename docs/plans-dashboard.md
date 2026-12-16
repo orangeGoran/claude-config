@@ -106,6 +106,8 @@ Two modes, picked automatically per project:
 
 A plan's `- **Base**:` line is the base of its run: the worktree starts from `origin/<base>`, the review compares with it and the PR goes to it. Only the repo's base branch or `sprint/<name>` is accepted; no line means the repo's base branch. A plan with a sprint base must be on `origin/<base>` too, the same file.
 
+`--stack-on=auto/<slug>` starts one plan from the branch of an open PR on the same base; the run report has `- **Base**: auto/<slug>`, `- **Final base**: <plan base>` and `- **Stacked on**: #<n>`, and the draft PR goes to `auto/<slug>`. Merge the parent PR first, then move the stacked PR to its final base by hand: the Merge button of a PR on an `auto/` base merges into the parent branch.
+
 > [!WARNING]
 > A launcher that calls `claude -p` needs its tool permissions **on the command line**. Rules in `.claude/settings.json` are not honoured in a headless session, and a denied call is not a pause — it fails, and the run reports problems that never happened (`git status` "failed", a test suite "missing").
 

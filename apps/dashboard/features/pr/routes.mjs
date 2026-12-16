@@ -397,16 +397,26 @@ export function githubRoutes(ctx) {
   /**
    * Gives the base of a pipeline run: the Base line of its report `<autoRunsDir>/<slug>.md` when the
    * value is the launcher's base or sprint/<name> (SPRINT_NAME_RE), else the launcher's base.
-   * A missing report or a report with no Base line (an old run) gives the launcher's base.
+   * A stacked run (--stack-on) gives its Base auto/<parent slug> when that name is a good branch
+   * name (not the run's own branch) and its `- **Final base**:` line is the launcher's base or
+   * sprint/<name>. A missing report or a report with no Base line (an old run) gives the launcher's base.
    */
   const runBase = (proj, slug) => {
     const fallback = ctx.pipelineBase(proj);
     let text = '';
     try { text = readFileSync(path.join(proj.autoRunsDir, slug + '.md'), 'utf8'); } catch { return fallback; }
+    const isBase = (b) => {
+      if (b === fallback) return true;
+      const m = /^sprint\/(.+)$/.exec(b || '');
+      return !!(m && SPRINT_NAME_RE.test(m[1]));
+    };
     const b = ctx.planBase(text);
-    if (b === fallback) return b;
-    const m = /^sprint\/(.+)$/.exec(b || '');
-    return m && SPRINT_NAME_RE.test(m[1]) ? b : fallback;
+    if (isBase(b)) return b;
+    const s = /^auto\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,199})$/.exec(b || '');
+    if (!s || s[1].includes('..') || s[1].endsWith('.lock') || s[1] === slug) return fallback;
+    // [ \t] and not \s: the value must stand on the Final base line itself, never on the next line
+    const fb = /^- \*\*Final base\*\*:[ \t]*`?([^`\s]+)`?[ \t]*\r?$/m.exec(text);
+    return fb && isBase(fb[1]) ? b : fallback;
   };
   const localTarget = (proj, slug) => {
     const ext = ctx.extWorktree(proj, slug);

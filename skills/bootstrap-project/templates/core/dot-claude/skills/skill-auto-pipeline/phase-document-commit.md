@@ -57,6 +57,7 @@ After the commit in `--stop-after=pr`: read `phase-ship-finish.md` and continue 
 **commit mode:**
 
 1. **PR body** — write `<report dir>/<slug>-pr-body.md` with the Write tool, in the order of `skill-5-ship` Step 5. No AI attribution.
+   - Stacked on: only when the report has a `- **Stacked on**:` line (a stacked run), the first paragraph of `## Summary` (after the changelog-entry marker line when there is one) is `Stacked on \`<base>\` (#<n>): merge #<n> first. After that merge, this PR moves to \`<final base>\`.` `<base>`, `<n>` and `<final base>` come from the report lines (`- **Base**:`, `- **Stacked on**:`, `- **Final base**:`), with no GitHub call.
 @@IF MOD_CHANGELOG@@
 @@IFNOT CHANGELOG_NO_ENTRY_BODY@@
    - `## Summary`: the changelog entry of the Document phase, copied as Step 5 says. When the Document phase decided that no entry is necessary: `No changelog entry: <the reason the Document phase wrote in the Timeline>`, then at most 2 sentences in plain words.

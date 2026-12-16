@@ -3,38 +3,15 @@
 // Made-up data only (acme-api, Ana Example, sprint/demo).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, renameSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { readF, skillOf, bootstrapRepo, pipelineBash, NO_JQ, chainSetup, runLanes, writePlans, sleepMs, GIT_ID, CHAIN_SLUG } from './bootstrap-project-helpers.mjs';
+import { readF, skillOf, bootstrapRepo, pipelineBash, NO_JQ, chainSetup, runLanes, writePlans, sleepMs, GIT_ID, CHAIN_SLUG,
+  runGit, commitTo, launchRepo, testPlan, testReport } from './bootstrap-project-helpers.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 const cleanup = (t, dir) => t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
-const git = (cwd, args, env) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], ...(env ? { env } : {}) }).trim();
-
-// Writes one commit with the given files (path -> text) on top of `parent` (or none) and points `ref` at it.
-// It uses a temp index, so the working tree and the real index stay as they are. Returns the commit hash.
-function commitTo(repo, ref, files, parent = null) {
-  const idx = path.join(os.tmpdir(), `run-base-index-${process.pid}-${Math.random().toString(36).slice(2)}`);
-  const env = { ...process.env, GIT_INDEX_FILE: idx };
-  const g = (args, input) => execFileSync('git', args, { cwd: repo, env, input, encoding: 'utf8' }).trim();
-  try {
-    if (parent) g(['read-tree', parent]);
-    for (const [p, text] of Object.entries(files)) {
-      const h = g(['hash-object', '-w', '--stdin'], text);
-      g(['update-index', '--add', '--cacheinfo', `100644,${h},${p}`]);
-    }
-    const tree = g(['write-tree']);
-    const c = g([...GIT_ID, 'commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', `files on ${ref}`]);
-    g(['update-ref', ref, c]);
-    return c;
-  } finally { rmSync(idx, { force: true }); }
-}
-
-const plan = (title, header = []) => [`# Plan: ${title}`, '', ...header, '', '## Steps', '', '1. Write the notes.', ''].join('\n');
-const report = (slug, base, mode = 'pr (to PR)') => [`# Auto-pipeline run: ${slug}`, '', `- **Plan**: .plans/${slug}.md`, `- **Branch**: \`auto/${slug}\``,
-  ...(base === null ? [] : [`- **Base**: \`${base}\``]), `- **Mode**: ${mode}`, '- **Outcome**: running', '', '## Status: PR OPEN — https://github.com/acme/acme-api/pull/7', '', '## Timeline', '', '- 09:00:00 — worktree created', ''].join('\n');
+const git = runGit, plan = testPlan, report = testReport;
 const writeReport = (repo, slug, base) => {
   mkdirSync(path.join(repo, '.plans/auto-runs'), { recursive: true });
   writeFileSync(path.join(repo, '.plans/auto-runs', `${slug}.md`), report(slug, base));
@@ -402,63 +379,6 @@ test('plan-lanes: a sprint run with no local sprint branch compares its branch w
 
 // ---- end to end: full launches of the rendered auto-pipeline.sh ----
 
-// A rendered repo committed on develop, a local bare origin with develop, and a fake claude on PATH that
-// records its prompt (one line per session). run() calls the launcher with HOME = the temp folder.
-function launchRepo(plans) {
-  const c = bootstrapRepo((p) => { p.stack.installCmd = ''; p.registry.browserTest = false; return p; });
-  const { dir, repo } = c;
-  git(repo, ['symbolic-ref', 'HEAD', 'refs/heads/develop']);
-  writePlans(repo, plans);
-  git(repo, ['add', '-A']);
-  git(repo, [...GIT_ID, 'commit', '-q', '-m', 'init']);
-  const origin = path.join(dir, 'origin.git');
-  git(dir, ['init', '-q', '--bare', origin]);
-  git(repo, ['remote', 'add', 'origin', origin]);
-  git(repo, ['push', '-q', 'origin', 'develop']);
-  const bin = path.join(dir, 'bin'), rec = path.join(dir, 'claude-rec');
-  mkdirSync(bin);
-  writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env bash\nprintf '%s\\n' "$2" >> "${rec}"\nexit 0\n`, { mode: 0o755 });
-  const runs = path.join(repo, '.plans/auto-runs');
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('AUTO_PIPELINE_') && k !== 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'));
-  const run = (args) => spawnSync('bash', ['.claude/scripts/auto-pipeline.sh', ...args], { cwd: repo, encoding: 'utf8',
-    env: { ...env, HOME: dir, PATH: `${bin}:${process.env.PATH}`, DASH_LOCAL_REPOS: '', AUTO_PIPELINE_FRESH_SESSIONS: '0', AUTO_PIPELINE_COMPACT_MIN_TOKENS: '0' } });
-  const prompts = () => (existsSync(rec) ? readFileSync(rec, 'utf8').split('\n').filter(Boolean) : []);
-  // waits until the fake claude ran n times (max 20 s), then until no session chain is left (max 20 s)
-  const waitSessions = (n) => {
-    for (let i = 0; i < 200 && prompts().length < n; i++) sleepMs(100);
-    assert.equal(prompts().length, n, `sessions\n${prompts().join('\n')}`);
-    const live = () => (existsSync(runs) ? readdirSync(runs).filter((f) => f.endsWith('-chain.pid')) : []);
-    for (let i = 0; i < 200 && live().length; i++) sleepMs(100);
-    assert.deepEqual(live(), [], 'the session chains ended');
-  };
-  const wtOf = (slug) => path.join(dir, 'worktrees/acme-api', slug);
-  const settings = (slug) => JSON.parse(readFileSync(path.join(runs, `${slug}-settings.json`), 'utf8')).permissions.allow;
-  const noRun = (slug) => {
-    assert.ok(!existsSync(wtOf(slug)), `no worktree for ${slug}`);
-    assert.equal(git(repo, ['branch', '--list', `auto/${slug}`]), '', `no branch for ${slug}`);
-  };
-  // a commit on sprint/demo only (one file more than develop), pushed; no local sprint/demo is left
-  const pushSprint = (files = {}) => {
-    git(repo, ['checkout', '-q', '-b', 'sprint/demo']);
-    for (const [p, text] of Object.entries({ 'sprint.txt': 'sprint work of Ana Example\n', ...files })) {
-      mkdirSync(path.dirname(path.join(repo, p)), { recursive: true });
-      writeFileSync(path.join(repo, p), text);
-    }
-    git(repo, ['add', '-A']);
-    git(repo, [...GIT_ID, 'commit', '-q', '-m', 'sprint work']);
-    git(repo, ['push', '-q', 'origin', 'sprint/demo']);
-    git(repo, ['checkout', '-q', 'develop']);
-    git(repo, ['branch', '-q', '-D', 'sprint/demo']);
-  };
-  const commitPlans = (more) => {
-    writePlans(repo, more);
-    git(repo, ['add', '-A']);
-    git(repo, [...GIT_ID, 'commit', '-q', '-m', 'more plans']);
-    git(repo, ['push', '-q', 'origin', 'develop']);
-  };
-  return { ...c, run, prompts, waitSessions, wtOf, settings, noRun, pushSprint, commitPlans, runs };
-}
-
 const SPRINT = '20261201-090000-sprint-notes', PLAIN = '20261201-090100-plain-notes';
 
 test('launch: a sprint plan runs from origin/sprint/demo, the next plan of the call from origin/develop; resume keeps the report base', { skip: NO_JQ }, (t) => {
@@ -472,6 +392,8 @@ test('launch: a sprint plan runs from origin/sprint/demo, the next plan of the c
   assert.equal(git(L.wtOf(SPRINT), ['rev-parse', 'HEAD']), git(L.repo, ['rev-parse', 'origin/sprint/demo']));
   assert.ok(existsSync(path.join(L.wtOf(SPRINT), 'sprint.txt')));
   assert.match(readFileSync(path.join(L.runs, `${SPRINT}.md`), 'utf8'), /^- \*\*Base\*\*: `sprint\/demo`$/m);
+  // a launch without --stack-on writes no stacked lines (else the PR body names a parent PR that does not exist)
+  assert.doesNotMatch(readFileSync(path.join(L.runs, `${SPRINT}.md`), 'utf8'), /^- \*\*(Final base|Stacked on)\*\*:/m);
   // the two session chains run at the same time, so their record lines can come in either order
   const byPlan = (slug) => L.prompts().find((p) => p.startsWith(`/skill-auto-pipeline ${slug}.md `)) || '';
   const p1 = byPlan(SPRINT), p2 = byPlan(PLAIN);
@@ -480,6 +402,7 @@ test('launch: a sprint plan runs from origin/sprint/demo, the next plan of the c
   // the plain run: RUN_BASE is set again on its pass
   assert.equal(git(L.wtOf(PLAIN), ['rev-parse', 'HEAD']), git(L.repo, ['rev-parse', 'origin/develop']));
   assert.match(readFileSync(path.join(L.runs, `${PLAIN}.md`), 'utf8'), /^- \*\*Base\*\*: `develop`$/m);
+  assert.doesNotMatch(readFileSync(path.join(L.runs, `${PLAIN}.md`), 'utf8'), /^- \*\*(Final base|Stacked on)\*\*:/m);
   assert.ok(p2.startsWith(`/skill-auto-pipeline ${PLAIN}.md `) && p2.includes(' --base=develop'), p2);
   assert.ok(L.settings(PLAIN).includes('Bash(git merge --no-edit origin/develop)'));
   assert.ok(!L.settings(PLAIN).some((x) => x.includes('sprint/demo')), L.settings(PLAIN).join('\n'));
