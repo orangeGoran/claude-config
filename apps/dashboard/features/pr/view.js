@@ -101,7 +101,7 @@ export function drawPr(p, vw = ctx.view) {
       A.appendChild(b);
     };
     if (!d.isDraft) btn('Back to draft', () => prAct(p, { action: 'draft' }, vw));
-    btn('Close PR', () => closePr(p, vw).then(() => drawPr(p, vw)), 'danger');
+    btn('Close PR', () => closePr(p, vw).then(() => { if (vw.key === p.key) drawPr(p, vw); }), 'danger');
   }
   // GitHub blocks a normal merge: the button waits for the admin box, and a click on it points at the box
   const go = vw.$('mgo'), adm = vw.$('madmin'), mwhy = vw.$('mwhy');

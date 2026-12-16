@@ -76,7 +76,8 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   reservation ended) or null (no worker free). A worker takes a spec when it has a live poll, its
  *   free cores (budget − the cores of its reserved, waiting, handed and running jobs) are at least
  *   min(need, budget), and its OS fits (`osFits()`: `spec.os` 'any', or a worker that polled with
- *   os=darwin; a spec with no os counts as 'darwin'). The same id again gives the same answer.
+ *   os=darwin; a spec with no os counts as 'darwin'), and it is not off. The same id again gives the same
+ *   answer. `spec.project` (optional) is the registry name of the project; `liveJobs()` gives it.
  * - `confirm(id)` → 'given' (handed to the waiting poll), 'waiting' (kept for the next poll, at most
  *   60 s) or null (the reservation is gone or unknown, or the job ended as lost because the worker
  *   polled again with an OS that does not fit).
@@ -97,15 +98,24 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - `job(id)` → the job answer `{ state, worker, code?, output?, root?, cut?, reason? }` (a dropped or
  *   cancelled job is 'lost'), or null for an unknown id. A lost answer has the reason: `no beat`, `not received`,
  *   `no poll`, `no reader`, `wrong os`, `no patch caps`, `cancelled` or `dropped`. A read of a held job marks it as read.
- * - `workers()` → `[{ name, budget, os, polling, held, jobs, seen }]`.
+ * - `setOff(names)`: the off workers. `offer()` gives no new job to an off worker. A job that was reserved or
+ *   waiting for it before the switch still goes to it, and a running job keeps its beat and its done.
+ * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>] }]`, sorted by name. The list
+ *   holds a worker that polled in the last 10 min, holds a job, or is off (an off name that never polled has `os`,
+ *   `budget` and `seenAt` null). `jobs` are the ids of its reserved, waiting, handed and running jobs.
+ * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since }]` of the reserved, waiting,
+ *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
+ *   reservation time). With `workers()` it gives the answer of `GET /api/workers`.
  * - `expire()`: drops reservations with no confirm for 10 s (a patch offer: 30 s with no upload, 20 s after
  *   the upload), sends a handed job with no receipt for 15 s back to
  *   the queue (lost after 2 hands), loses waiting jobs after 60 s, running jobs with no beat for 30 s and held jobs
- *   with no read for 60 s, and forgets ended jobs after 10 min. Every other call runs it first.
+ *   with no read for 60 s, and forgets ended jobs after 10 min. An off worker is never forgotten. Every other call
+ *   runs it first.
  */
 export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchStoreMax = PATCH_STORE_MAX } = {}) {
   const workers = new Map();
   const jobs = new Map();
+  let off = new Set();
   let last = now();
 
   /** Calls `note`; its error never stops the book. */
@@ -151,8 +161,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     j.patchData = null;
     say(state, { id: j.id, worker: j.worker, reason: j.reason, code: j.code });
   };
-  /** Tells if the worker can take the spec: a live poll, min(need, budget) free cores, an OS that fits, and the patch caps for a patch job. */
-  const fits = (w, spec) => !!w.poll && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec) && capsFit(w, spec);
+  /** Tells if the worker can take the spec: on, a live poll, min(need, budget) free cores, an OS that fits, and the patch caps for a patch job. */
+  const fits = (w, spec) => !off.has(w.name) && !!w.poll && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec) && capsFit(w, spec);
   const payload = (j) => {
     const { id, origin, sha, suite, part, parts, args } = j.spec;
     const out = { id, origin, sha, suite, part, parts, args, os: j.spec.os ?? 'darwin' };
@@ -227,7 +237,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       }
     }
     for (const [name, w] of workers) {
-      if (!w.poll && t - w.seen >= KEEP_MS && heldBy(name) === 0) workers.delete(name);
+      if (!w.poll && t - w.seen >= KEEP_MS && heldBy(name) === 0 && !off.has(name)) workers.delete(name);
     }
   };
 
@@ -271,7 +281,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         if (!best || free > best.free) best = { w, free, hold: Math.min(spec.need, w.budget) };
       }
       if (!best) return null;
-      const j = { id: spec.id, spec, worker: best.w.name, hold: best.hold, state: 'reserved', at: now() };
+      const j = { id: spec.id, spec, worker: best.w.name, hold: best.hold, state: 'reserved', at: now(), since: now() };
       if (spec.patch === true) j.patch = 'wait';
       jobs.set(spec.id, j);
       return { state: 'reserved', worker: best.w.name };
@@ -389,11 +399,28 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       return j.reason ? { state: 'lost', ...base, reason: j.reason } : { state: 'lost', ...base };
     },
 
+    setOff(names) {
+      off = new Set(Array.isArray(names) ? names : []);
+    },
+
     workers() {
       expire();
-      return [...workers.values()].map((w) => ({
-        name: w.name, budget: w.budget, os: w.os, polling: !!w.poll, held: heldBy(w.name),
-        jobs: [...jobs.values()].filter((j) => j.worker === w.name && HOLDS.has(j.state)).length, seen: w.seen,
+      const idsOf = (name) => [...jobs.values()].filter((j) => j.worker === name && HOLDS.has(j.state)).map((j) => j.id);
+      const list = [...workers.values()].map((w) => ({
+        name: w.name, os: w.os, budget: w.budget, held: heldBy(w.name), polling: !!w.poll,
+        seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name),
+      }));
+      for (const name of off) {
+        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [] });
+      }
+      return list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    },
+
+    liveJobs() {
+      expire();
+      return [...jobs.values()].filter((j) => HOLDS.has(j.state)).map((j) => ({
+        id: j.id, pid: Number(j.id.split('-')[0]), worker: j.worker, project: j.spec.project ?? null,
+        suite: j.spec.suite, part: j.spec.part, parts: j.spec.parts, state: j.state, since: j.since,
       }));
     },
 

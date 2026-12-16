@@ -6,7 +6,8 @@ import { timingSafeEqual } from 'node:crypto';
 
 /** The largest body of POST /worker/beat and /worker/done: 12 MB (4 MB of output after JSON escaping). */
 export const BODY_MAX = 12 * 1024 * 1024;
-const NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
+/** The worker name rule (the `name` of `GET /worker/next`). The worker switch of routes.mjs uses the same rule. */
+export const NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
 const ID_RE = /^[0-9]+-[0-9]+-[0-9]+$/;
 const CAP_RE = /^[a-z]{1,20}$/;
 

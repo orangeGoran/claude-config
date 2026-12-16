@@ -3,6 +3,7 @@ import { setReview } from '../../page/js/shell/view.js';
 import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
 import { budgetCardHtml, saveBudget } from '../../page/js/budget-card.js';
+import { workersCardHtml, switchChanges, saveSwitches } from '../../page/js/workers-card.js';
 import { icon, setIconText } from '../../page/js/icons.js';
 let ctx;
 let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, filesBtn, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome;
@@ -194,7 +195,7 @@ export async function openSettings() {
   setIconText(byId('logtitle'), 'settings', 'settings — projects');
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
-  const [reg, gi, ei, line] = await Promise.all([
+  const [reg, gi, ei, line, wk] = await Promise.all([
     fetch('/api/registry').then((r) => r.json()),
     // the launch queue's cap (docs/plans-dashboard.md, "Launch queue"), with no gate check; null when it cannot be read
     fetch('/api/launch-gate').then((r) => (r.ok ? r.json() : null)).catch(() => null),
@@ -202,6 +203,8 @@ export async function openSettings() {
     fetch('/api/engines').then((r) => (r.ok ? r.json() : null)).catch(() => null),
     // the test core budget and the test line now (docs/plans-dashboard.md, "Test line"); null when it cannot be read
     fetch('/api/test-line').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    // the test workers and their on/off switch (docs/plans-dashboard.md, "Test workers"); null when it cannot be read
+    fetch('/api/workers').then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
   // _orig remembers the saved name so "Edit launchers" works even mid-rename
   const rows = reg.map((e) => ({ ...e, _orig: e.name }));
@@ -214,9 +217,14 @@ export async function openSettings() {
   let budgetVal = line ? line.saved : null, budgetSaved = budgetVal;
   // text that is not a number reads as an empty value (null), so it can equal the saved default: still an edit
   const budgetBadInput = () => { const tb = line && byId('testBudget'); return !!(tb && tb.validity.badInput); };
+  // the test worker switches (name → true when off): the saved map follows each saved post, the form map the boxes
+  // no prototype: a worker named __proto__ or constructor is a plain key
+  const offSaved = Object.create(null), offNow = Object.create(null);
+  for (const x of wk && Array.isArray(wk.workers) ? wk.workers : []) offSaved[x.name] = offNow[x.name] = !!x.off;
+  const workersDirty = () => switchChanges(offSaved, offNow).length > 0;
   settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved ||
     gateQuota !== gateQuotaSaved || JSON.stringify(engines) !== enginesSaved ||
-    (!!line && budgetVal !== budgetSaved) || budgetBadInput();
+    workersDirty() || (!!line && budgetVal !== budgetSaved) || budgetBadInput();
   const render = () => {
     let h = '<div class="setup">';
     h += '<p class="hint">Stored in <code>~/.claude/pipeline-projects.json</code> · paths may start with ~ · ' +
@@ -230,6 +238,7 @@ export async function openSettings() {
       '</div><div class="pcard-foot">New runs wait while the Claude 5-hour or weekly usage is at or above this value. ' +
       'Codex steps run on Claude while the Codex usage is at or above it.</div></div>';
     if (line) h += budgetCardHtml(line, budgetVal);
+    h += workersCardHtml(wk, offNow);
     if (ei) h += engineCardHtml({ ...ei, engines });
     h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
       '<code>.claude/scripts/auto-pipeline.sh</code>, the dashboard detects it automatically and launches ' +
@@ -272,7 +281,10 @@ export async function openSettings() {
             // on by default: only false is stored (registry autoUpdatePrs)
             ' · <label title="After a PR merges, the dashboard merges the base into the other open auto/ PRs, sets the next version and pushes">' +
             '<input type="checkbox" data-upd="' + i + '"' + (e.autoUpdatePrs === false ? '' : ' checked') +
-            '> update open auto/ PRs after a merge</label>'
+            '> update open auto/ PRs after a merge</label>' +
+            // off by default: only true is stored (registry testWorkers)
+            ' · <label><input type="checkbox" data-tw="' + i + '"' + (e.testWorkers === true ? ' checked' : '') +
+            '> send waiting test runs to test workers</label>'
           : ln + ' launcher' + (ln === 1 ? '' : 's') +
             (e._orig ? ' · <button class="pbtn" data-lset="' + escA(e._orig) + '">' + icon('settings') + 'Edit launchers</button>'
                      : ' · save the project first, then configure launchers')) + '</div>';
@@ -295,6 +307,13 @@ export async function openSettings() {
         if (el.checked) delete rows[+el.dataset.upd].autoUpdatePrs;
         else rows[+el.dataset.upd].autoUpdatePrs = false;
       }));
+    byId('logbody').querySelectorAll('input[data-tw]').forEach((el) =>
+      el.addEventListener('change', () => {
+        if (el.checked) rows[+el.dataset.tw].testWorkers = true;
+        else delete rows[+el.dataset.tw].testWorkers;
+      }));
+    byId('logbody').querySelectorAll('input[data-worker]').forEach((el) =>
+      el.addEventListener('change', () => { offNow[el.dataset.worker] = !el.checked; }));
     byId('logbody').querySelectorAll('[data-colauto]').forEach((el) =>
       el.addEventListener('click', () => { delete rows[+el.dataset.colauto].color; render(); }));
     byId('logbody').querySelectorAll('[data-rm]').forEach((el) =>
@@ -337,6 +356,9 @@ export async function openSettings() {
         if (!ok) return;
         budgetSaved = budgetVal;
       }
+      // each switch the server saved updates the saved map at once, so a retry posts only the names still different
+      if (!await saveSwitches({ changes: switchChanges(offSaved, offNow), post, alert: (m) => alert(m),
+        saved: (name, on) => { offSaved[name] = !on; } })) return;
       if (gi && (gateMax !== gateSaved || gateQuota !== gateQuotaSaved)) {
         // only the keys changed on this form: the server keeps the other key, so a value saved in another window stays
         const gateBody = {};
