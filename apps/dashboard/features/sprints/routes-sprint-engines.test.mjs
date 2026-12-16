@@ -44,6 +44,8 @@ const fakeCtx = (over = {}) => {
     holdsLock: () => false,
     eventsFile: () => path.join(dir, 'none.jsonl'),
     json: () => {},
+    // the saved ⚙ engines (routes/engines.mjs load()): test on Codex, the rest on Claude
+    enginesNow: () => ({ load: () => ({ implement: 'claude', test: 'codex', 'code-review': 'claude', 'test-review': 'claude' }) }),
     ...over,
   };
   for (const k of SPRINTS_NEEDS) if (ctx[k] === undefined) ctx[k] = never(k);
@@ -218,5 +220,7 @@ test('state: each sprint item carries its engines and four engineChoices', () =>
   for (const x of [act, pro]) {
     assert.deepEqual(x.engineChoices.map((c) => c.step), ENGINE_STEPS);
     assert.deepEqual(x.engineChoices[0].options.map((o) => o.value), ['global', 'claude', 'codex']);
+    // the global option names the saved ⚙ engine of its step
+    assert.deepEqual(x.engineChoices.map((c) => c.options[0].label), ['Settings: Claude (today)', 'Settings: Codex', 'Settings: Both (today)', 'Settings: Claude (today)']);
   }
 });

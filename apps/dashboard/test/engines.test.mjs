@@ -149,12 +149,22 @@ test('engineChoices: four items in ENGINE_STEPS order with global, claude and co
   for (const item of c) {
     assert.equal(item.label, ENGINE_LABELS[item.step]);
     assert.deepEqual(item.options, [
-      { value: 'global', label: 'global' },
+      { value: 'global', label: 'Settings: ' + ENGINE_VALUE_LABELS[item.step].claude },
       { value: 'claude', label: ENGINE_VALUE_LABELS[item.step].claude },
       { value: 'codex', label: ENGINE_VALUE_LABELS[item.step].codex },
     ]);
   }
   assert.equal(c[2].options[2].label, 'Codex only');
+});
+
+test('engineChoices: the global option names the saved ⚙ engine of each step; a bad value names Claude', () => {
+  const c = engineChoices({ test: 'codex', 'code-review': 'codex', implement: 'gpt' });
+  assert.deepEqual(c.map((i) => i.options[0]), [
+    { value: 'global', label: 'Settings: Claude (today)' },
+    { value: 'global', label: 'Settings: Codex' },
+    { value: 'global', label: 'Settings: Codex only' },
+    { value: 'global', label: 'Settings: Claude (today)' },
+  ]);
 });
 
 // --- quota guard: one Codex selection rule ---

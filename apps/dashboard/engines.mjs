@@ -118,13 +118,17 @@ export function engineEnv(engines, usage, now = Date.now(), sprint = null) {
 
 /**
  * Gives the dropdown data of the sprint engine row: one item per step of ENGINE_STEPS, in that order, each
- * `{ step, label, options: [{ value: 'global', label: 'global' }, { value: 'claude', label }, { value: 'codex', label }] }`.
- * Example: the first item is `{ step: 'implement', label: 'implement', options: [global, 'Claude (today)', 'Codex'] }`.
+ * `{ step, label, options: [{ value: 'global', label: 'Settings: <engine>' }, { value: 'claude', label }, { value: 'codex', label }] }`.
+ * The `global` option names the engine that the step gets from ⚙ Settings: `saved` is the saved engines (engines.json),
+ * cleaned with cleanEngines(), so a missing or bad value names Claude.
+ * Example: `engineChoices({ test: 'codex' })` → the test item's first option is `{ value: 'global', label: 'Settings: Codex' }`.
  */
-export function engineChoices() {
+export function engineChoices(saved = null) {
+  const g = cleanEngines(saved);
   return ENGINE_STEPS.map((step) => ({
     step,
     label: ENGINE_LABELS[step],
-    options: [{ value: ENGINE_GLOBAL, label: ENGINE_GLOBAL }, ...ENGINE_VALUES.map((value) => ({ value, label: ENGINE_VALUE_LABELS[step][value] }))],
+    options: [{ value: ENGINE_GLOBAL, label: 'Settings: ' + ENGINE_VALUE_LABELS[step][g[step]] },
+      ...ENGINE_VALUES.map((value) => ({ value, label: ENGINE_VALUE_LABELS[step][value] }))],
   }));
 }

@@ -77,6 +77,8 @@ const fakeCtx = (over = {}) => {
     QUESTION_KEEP_MS: 0, QUESTION_TICKETS_MAX: 20,
     // the event log of a project in the temporary folder (sprintTimes() and the follow-up reader read it; missing by default)
     eventsFile: (proj) => path.join(dir, proj.name.replace(':', '-') + '-events.jsonl'),
+    // the saved ⚙ engines (routes/engines.mjs load()): test on Codex, the rest on Claude
+    enginesNow: () => ({ load: () => ({ implement: 'claude', test: 'codex', 'code-review': 'claude', 'test-review': 'claude' }) }),
     ...over,
   };
   for (const k of SPRINTS_NEEDS) if (ctx[k] === undefined) ctx[k] = never(k);

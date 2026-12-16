@@ -535,7 +535,7 @@ function reviewLinesHtml(reviews) {
 /**
  * Gives the HTML of the engine row of the live sprint `s` (an item of GET /api/ledger `sprints`): one select per item of
  * `s.engineChoices` (data-sprint-engine = the step, data-sprint = the name), with the option of `s.engines[step]`
- * selected, else `global` (the ⚙ setting). bindSprintBox() saves a pick at once (POST /api/sprint/engines).
+ * selected, else `global` (the ⚙ setting; its option text names that engine, `Settings: Codex`). bindSprintBox() saves a pick at once (POST /api/sprint/engines).
  * Gives '' when the item has no `engineChoices`. All text is escaped. It has no side effects.
  * Example: `engines: { test: 'codex' }` → four selects, test on `codex`, the others on `global`.
  */
@@ -543,7 +543,7 @@ function sprintEnginesHtml(s) {
   const choices = Array.isArray(s && s.engineChoices) ? s.engineChoices : [];
   if (!choices.length) return '';
   const name = String(s.name || ''), engines = s.engines || {};
-  return '<div class="ck-sp-eng"><div class="ck-sp-eng-h"><b>Engines</b> <span class="dim">· global = ⚙ Settings</span></div>' +
+  return '<div class="ck-sp-eng"><div class="ck-sp-eng-h"><b>Engines</b> <span class="dim">· “Settings: …” = the engine of ⚙ Settings; a pick here is for this sprint only</span></div>' +
     '<div class="ck-sp-eng-g">' + choices.map((c) => {
     // no pick of the sprint: the first option, the `global` value of engineChoices() (the server's ENGINE_GLOBAL)
     const opts = c.options || [];

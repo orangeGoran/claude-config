@@ -32,7 +32,7 @@ import { redact } from '../../core/watch.mjs';
 export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow',
   'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive',
   'gh', 'ghProblem', 'questionsState', 'LOST_LOCK', 'prLists', 'questionLists', 'ticketsToRead', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX',
-  'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT', 'suiteNow'];
+  'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT', 'suiteNow', 'enginesNow'];
 
 /**
  * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).
@@ -292,6 +292,8 @@ export function sprintsRoutes(ctx) {
     const times = files.some((s) => s.sprint.status === 'ended') ? sprintTimes(group) : new Map();
     const recs = issues.loadIssues(group);
     const rv = reviews.load(group);
+    // the ⚙ engines, so the `global` option of each engine select names the engine it stands for
+    const choices = engineChoices(ctx.enginesNow().load());
     const fu = liveOnly ? null : followUps.items(ctx.allProjects().filter((p) => p.group === group).map((p) => ctx.eventsFile(p)));
     const list = files.map((s) => {
       const v = sprintView(s.name, s.sprint, rows, saved[s.name], now, marks[s.name]);
@@ -299,7 +301,7 @@ export function sprintsRoutes(ctx) {
       const overlaps = new Map(sprintOverlaps(s.name, s.sprint.tickets, live).map((o) => [o.ref, o.sprints]));
       return {
         ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
-        engines: s.sprint.engines || {}, engineChoices: engineChoices(),
+        engines: s.sprint.engines || {}, engineChoices: choices,
         tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [], note: (notes[s.name] || {})[sprintRefKey(t.ref)] || null })),
         others: s.sprint.status === 'active' || s.sprint.status === 'paused' ? [] : othersOf(s.name),
         // End changes only the Status line, so the file time of an ended sprint is the time it ended (or was last edited)
