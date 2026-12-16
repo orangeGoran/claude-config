@@ -162,8 +162,20 @@ test('POST /api/after-merge close: removes the entry with open steps, 404 for an
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('card: the × button closes for good, the – button hides', () => {
+test('card: the × button closes for good, the – button folds', () => {
   const e = { number: 7, title: '', url: '', steps: [{ text: 'A', done: false }] };
   const html = afterMergeCardHtml({ key: 'acme-api#7', project: 'acme-api', entry: e }, String, String, () => 'api');
   assert.ok(html.includes('data-amclose') && html.includes('data-amhide'));
+  assert.ok(html.includes('aria-expanded="true"') && html.includes('data-amstep="0"'), 'an open card shows its steps');
+});
+
+test('card: a folded card stays on screen as its title line, with + to open it and × to close it', () => {
+  const projects = [{ name: 'acme-api', afterMerge: [{ number: 7, title: 'Fix it', url: '', steps: [{ text: 'Restart.', done: false }, { text: 'B', done: false }] }] }];
+  const cards = afterMergeCards(projects, () => false, new Set(), new Set(['acme-api#7']));
+  assert.deepEqual(cards.map((c) => [c.key, c.folded]), [['acme-api#7', true]], 'a folded card is not dropped');
+  const html = afterMergeCardHtml(cards[0], String, String, () => 'api');
+  assert.ok(html.includes('amcard folded') && html.includes('PR #7 merged: 2 steps left') && html.includes('Fix it'), html);
+  assert.ok(!html.includes('data-amstep') && !html.includes('Restart.'), 'no steps while folded');
+  assert.ok(html.includes('aria-expanded="false"') && html.includes('>+</button>') && html.includes('data-amclose'));
+  assert.equal(afterMergeCards(projects, () => false, new Set())[0].folded, false, 'without a fold the card is open');
 });

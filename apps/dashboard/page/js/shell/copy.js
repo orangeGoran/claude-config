@@ -25,23 +25,26 @@ document.addEventListener('click', (e) => {
   D.showModal();
 });
 // A click on the file name in the detail head copies it. The name stays; a small
-// tooltip above it says the result for 2 s, and a live region tells screen readers.
-// A drag-select keeps the normal browser selection and copies nothing.
-let fnameTipT = 0;
+// tooltip above it says the result for 2 s (copyTip). A drag-select keeps the
+// normal browser selection and copies nothing.
 document.addEventListener('click', async (e) => {
   const h = e.target.closest && e.target.closest('#detail h2.fname');
   if (!h || selectionIn(h)) return;
-  const ok = await copyText(h.textContent);
-  h.dataset.tip = ok ? 'Copied!' : 'Copy failed';
-  let live = byId('copylive');
-  if (!live) {
-    live = document.createElement('span');
-    live.id = 'copylive'; live.className = 'srOnly'; live.setAttribute('aria-live', 'polite');
-    document.body.appendChild(live);
-  }
-  live.textContent = h.dataset.tip;
-  clearTimeout(fnameTipT);
-  fnameTipT = setTimeout(() => { delete h.dataset.tip; live.textContent = ''; }, 2000);
+  copyTip(h, await copyText(h.textContent));
+});
+// Any element with data-copy-tip (the chat session id) copies that text on a click,
+// or on Enter or Space when it has the focus, and says the result the same way.
+const copyTipEl = (e) => e.target.closest && e.target.closest('[data-copy-tip]');
+document.addEventListener('click', async (e) => {
+  const el = copyTipEl(e);
+  if (!el || selectionIn(el)) return;
+  copyTip(el, await copyText(el.dataset.copyTip));
+});
+document.addEventListener('keydown', async (e) => {
+  const el = (e.key === 'Enter' || e.key === ' ') && copyTipEl(e);
+  if (!el) return;
+  e.preventDefault();
+  copyTip(el, await copyText(el.dataset.copyTip));
 });
 byId('seldlgx').addEventListener('click', () => byId('seldlg').close());
 byId('seldlg').addEventListener('click', (e) => { if (e.target.id === 'seldlg') e.currentTarget.close(); });
@@ -72,4 +75,25 @@ async function copyText(text) {
   } catch { return false; }
 }
 
-export { initCopy, selectionIn, selectionLive, copyText };
+const tipTimers = new WeakMap();
+/**
+ * Shows the copy result `ok` on the element `el`: a small tooltip above it ("Copied!" or "Copy failed",
+ * from its data-tip and the CSS of .copytip) for 2 s, and the same words in a live region for screen readers.
+ * The text of `el` does not change, so the row does not move.
+ */
+function copyTip(el, ok) {
+  const words = ok ? 'Copied!' : 'Copy failed';
+  el.dataset.tip = words;
+  const doc = globalThis.document;
+  let live = doc && doc.getElementById('copylive');
+  if (doc && !live) {
+    live = doc.createElement('span');
+    live.id = 'copylive'; live.className = 'srOnly'; live.setAttribute('aria-live', 'polite');
+    doc.body.appendChild(live);
+  }
+  if (live) live.textContent = words;
+  clearTimeout(tipTimers.get(el));
+  tipTimers.set(el, setTimeout(() => { delete el.dataset.tip; if (live) live.textContent = ''; }, 2000));
+}
+
+export { initCopy, selectionIn, selectionLive, copyText, copyTip };

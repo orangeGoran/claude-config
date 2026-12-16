@@ -1,4 +1,5 @@
 import { icon } from '../../page/js/icons.js';
+import { copyTip } from '../../page/js/shell/copy.js';
 let ctx;
 export function initSprintShare(operations) { ctx = operations; }
 
@@ -136,16 +137,12 @@ const forceBusy = new Set();
  * the sprint actions, Force merge-back… of an ended long sprint, Mark done, the engine selects, the filter pills and the conductor buttons of the Next card.
  */
 function bindSprintBox(body, group) {
-  // a click (or Enter or Space) on a sprint name copies the name; the name says the result for 1.2 s
+  // a click (or Enter or Space) on a sprint name copies the name; a tooltip above the name says the result for 2 s
   body.querySelectorAll('[data-sprint-name]').forEach((el) => {
     const copy = async () => {
-      const nm = el.querySelector('.ck-sp-nm');
-      if (!nm || el.dataset.busy) return;
-      el.dataset.busy = '1';
       let ok = false;
       try { ok = await ctx.copyText(el.dataset.sprintName); } catch {}
-      nm.innerHTML = ok ? 'Copied' + icon('check', 'after') : 'Copy failed';
-      setTimeout(() => { nm.textContent = el.dataset.sprintName; delete el.dataset.busy; }, 1200);
+      copyTip(el, ok);
     };
     el.addEventListener('click', copy);
     el.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); copy(); } });

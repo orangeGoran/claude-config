@@ -29,7 +29,7 @@ function drawChecklistTab(p, v, focused, byUser) {
 }
 
 export async function renderDetail(loadPlan, v = ctx.view) {
-  const { applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText } = ctx;
+  const { applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText, ticketUrl } = ctx;
   // the focused view draws the open item (ctx.selected) and does the page-wide work; a pane without the focus
   // (shell/panes.js) draws the key of its own view and leaves the URL, the tabs, the pick and the chat of the page alone
   const focused = v === ctx.view, key = focused ? ctx.selected : v.key;
@@ -107,11 +107,15 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   const lastStep = p.run && p.run.lastEvent ? '<div class="laststep">last: ' + esc(p.run.lastEvent.slice(0, 200)) + '</div>' : '';
   // the usage limit that stopped or changed the run (runLimit() of core/watch.mjs)
   const limitLine = p.run && p.run.limit ? '<div class="laststep">' + icon('warn') + esc(p.run.limit) + '</div>' : '';
+  // the tickets of the plan (its Tickets line) at the top: a click opens the ticket on GitHub (the run strip chips are plain)
+  const tickets = (p.tickets || []).map((t) => ({ t, url: ticketUrl(t, p.issuesUrl) }));
+  const ticketChips = tickets.map(({ t, url }) => '<span class="chip tkt"' + (url ? ' data-tkt="' + escA(url) + '"' : '') +
+    ' title="' + escA('Open ticket ' + (t.repo || '') + '#' + t.number + ' on GitHub') + '">' + esc((t.repo ? t.repo.split('/')[1] : '') + '#' + t.number) + '</span>').join('');
   const planFold = '<details class="planfold" data-v="planfold" ' + (planOpen.has(p.key) ? 'open' : '') + '><summary>Show the full plan</summary>' +
     '<div class="planview"><div class="mdc" data-v="planmd">loading plan…</div></div></details>';
   v.root.innerHTML = `
     <div class="dhead"><div class="dtitle">
-      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)}</div>
+      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)}${ticketChips}</div>
       <h2 class="fname">${p.file}</h2>
       <div class="subtitle">${inline(p.title)}</div></div>
       <div class="btns" data-v="actions"></div></div>
@@ -141,6 +145,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     ${withPr ? '<div data-v="prview" class="pvpr"></div>' : planFold}`;
   setReview(v, false);
   bindPrTabs(p, v);
+  v.root.querySelectorAll('.crumb [data-tkt]').forEach((el) => el.addEventListener('click', () => openRunLink(p, el.dataset.tkt)));
   v.$('planfold').addEventListener('toggle', () =>
     v.$('planfold').open ? planOpen.add(p.key) : planOpen.delete(p.key));
   v.$('stSel').addEventListener('change', () => saveMetaFor(p, v.$('stSel').value || null, p.tags));
@@ -185,6 +190,8 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   for (const l of (p.run && p.run.links) || []) {
     // the run's link to its own PR would open this tab: the GitHub button in the bar is the PR on the web
     if (p.pr && l.url.replace(/[/]+$/, '') === p.pr.url.replace(/[/]+$/, '')) continue;
+    // a ticket link is a chip at the top already
+    if (tickets.some(({ url }) => url && url.replace(/[/]+$/, '') === l.url.replace(/[/]+$/, ''))) continue;
     btn(l.label.replace(/^Ticket\s+(?=#)/i, ''), () => openRunLink(p, l.url), 'primary');
   }
   if (p.status === 'proposed' && !p.archived && stt === 'fresh') {

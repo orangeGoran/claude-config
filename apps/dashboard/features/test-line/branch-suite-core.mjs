@@ -53,14 +53,16 @@ const SEEN_MS = 60000;
 
 /**
  * Gives the names of the free test workers of the worker book list `list` (`book.workers()`: `[{ name, budget, os,
- * polling, held, seen }]`) at the time `now`: a worker that polls now or was seen less than 60 s ago, holds no job
- * (`held === 0`) and runs macOS (`os` `darwin` or empty). A list that is not an array gives `[]`.
- * Example: `[{ name: 'mini-test', budget: 6, os: 'darwin', polling: true, held: 0 }]` → `['mini-test']`.
+ * polling, held, seenAt, off }]`) at the time `now`: a worker that is not off, polls now or was seen less than 60 s
+ * ago (`seenAt`), holds no job (`held === 0`) and runs macOS (`os` `darwin` or empty). A list that is not an array gives `[]`.
+ * Example: `[{ name: 'mini-test', budget: 6, os: 'darwin', polling: false, seenAt: now - 30000, held: 0, off: false }]`
+ * → `['mini-test']`; with `off: true` → `[]`.
  */
 export function freeWorkers(list, now) {
   if (!Array.isArray(list)) return [];
   return list.filter((w) => w && typeof w === 'object'
-    && (w.polling === true || (Number.isFinite(w.seen) && now - w.seen < SEEN_MS))
+    && w.off !== true
+    && (w.polling === true || (Number.isFinite(w.seenAt) && now - w.seenAt < SEEN_MS))
     && w.held === 0
     && (w.os === 'darwin' || !w.os))
     .map((w) => w.name);

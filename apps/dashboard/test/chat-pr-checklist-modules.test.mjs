@@ -699,7 +699,7 @@ test('sprint copy action formats the visible table as text', async () => {
   assert.equal(button.innerHTML, icon('check') + 'Copied');
 });
 
-test('a click on a sprint name copies the name and says so', async () => {
+test('a click on a sprint name copies the name and says so in a tooltip, the name stays', async () => {
   const on = {}, copied = [];
   const nm = { textContent: 'lang-demo' };
   const name = { dataset: { sprintName: 'lang-demo' }, querySelector: (sel) => sel === '.ck-sp-nm' ? nm : null, addEventListener: (ev, fn) => { on[ev] = fn; } };
@@ -707,13 +707,14 @@ test('a click on a sprint name copies the name and says so', async () => {
   share.bindSprintBox({ querySelectorAll: (sel) => sel === '[data-sprint-name]' ? [name] : [] }, 'example-team');
   await on.click();
   assert.deepEqual(copied, ['lang-demo']);
-  assert.equal(nm.innerHTML, 'Copied' + icon('check', 'after'));
-  await on.click();
-  assert.equal(copied.length, 1, 'a second click while it says Copied does nothing');
-  delete name.dataset.busy;
+  assert.equal(name.dataset.tip, 'Copied!', 'the tooltip (data-tip) says the result');
+  assert.equal(nm.textContent, 'lang-demo', 'the name text does not change');
   let prevented = false;
   await on.keydown({ key: 'Enter', preventDefault: () => { prevented = true; } });
   assert.ok(prevented && copied.length === 2, 'Enter copies too');
+  share.initSprintShare({ copyText: async () => false });
+  await on.click();
+  assert.equal(name.dataset.tip, 'Copy failed');
 });
 
 test('jump card renders selected recommendations and escapes titles', () => {

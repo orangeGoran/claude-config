@@ -538,7 +538,7 @@ test('the 10-min list rule: a worker with no poll and no job leaves, an off work
 test('an off name that never polled is listed with null os, budget and seenAt', () => {
   const { book } = fake();
   book.setOff(['mini']);
-  assert.deepEqual(book.workers(), [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null }]);
+  assert.deepEqual(book.workers(), [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: null }]);
 });
 
 test('workers() gives the speed of the last poll: a score, then null after a poll with no score', () => {

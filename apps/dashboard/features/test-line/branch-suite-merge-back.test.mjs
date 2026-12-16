@@ -67,7 +67,7 @@ it('mergeBackRun: a job of the same branch of another project is not this branch
 
 it('mergeBackRun: a project with test workers runs beside a live local job of another project when a Mac worker is free', async () => {
   const g = gate();
-  const mac = { name: 'mini-test', budget: 6, os: 'darwin', polling: true, held: 0, jobs: 0, seen: T0 };
+  const mac = { name: 'mini-test', budget: 6, os: 'darwin', polling: true, held: 0, jobs: 0, seenAt: T0 };
   const t = setup({ projects: ['acme-web', 'acme-api'], testWorkers: new Set(['acme-api']), workers: [mac],
     answer: async (c) => { if (c.kind === 'full' && c.cwd.includes('acme-web')) await g.p; return null; } });
   assert.equal((await t.s.runNow('acme-web', 'main')).code, 202);
