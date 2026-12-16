@@ -239,7 +239,22 @@
       "^AGENTS\\.md$",
       "^CLAUDE\\.md$",
       "^docs/plans-dashboard\\.md$"
-    ]
+    ],
+    "fastLane": {
+      "riskyPaths": [
+        "^CLAUDE\\.md$",
+        "^AGENTS\\.md$",
+        "^skills/",
+        "^\\.claude/(scripts|skills|agents|hooks)/",
+        "^\\.claude/settings\\.json$",
+        "^\\.codex/",
+        "^\\.github/",
+        "^scripts/(setup[^/]*\\.sh|launchd/|launcher-template\\.sh|worktree-run\\.sh)",
+        "^apps/dashboard/(chat-relay|lead-guard|restart)\\.mjs$",
+        "^apps/dashboard/core/(launch-gate|run-rules|launchd|env)\\.mjs$",
+        "(^|/)\\.env"
+      ]
+    }
   },
   "registry": {
     "dashboard": true,

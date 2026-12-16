@@ -627,6 +627,18 @@ test('unusedParts offers codexInVerify only while the codex module is on and the
   assert.ok(!keys(off).includes('setting:codexInVerify'));
 });
 
+test('unusedParts offers the fast lane only while pipeline.fastLane is missing', async () => {
+  const { unusedParts } = await import('../skills/bootstrap-project/scripts/render.mjs');
+  const base = () => JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+  const keys = (p) => unusedParts(p).map((i) => `${i.group}:${i.key}`);
+  assert.ok(base().pipeline.fastLane);
+  assert.ok(!keys(base()).includes('setting:fastLane'));
+  const off = base();
+  delete off.pipeline.fastLane;
+  assert.ok(keys(off).includes('setting:fastLane'));
+  assert.match(unusedParts(off).find((i) => i.key === 'fastLane').turnOn, /^pipeline\.fastLane = /);
+});
+
 test('a repo with submodules gets git -C <submodule> rules, and the checkout rule takes a plain sha and --detach', () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'bootstrap-sub-'));
   try {

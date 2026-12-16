@@ -507,6 +507,9 @@ export function unusedParts(p, repo = null) {
   if (!arr(p.pipeline?.services).length) out.push({ group: 'setting', key: 'services', what: 'check that the services a run needs (API, database container) are up before it starts', turnOn: 'pipeline.services = [{name, url | container}]' });
   if (!arr(p.pipeline?.preflight).length) out.push({ group: 'setting', key: 'preflight', what: 'commands every run needs first (for example a generator whose output is gitignored)', turnOn: 'pipeline.preflight = ["<command>"]' });
   if (!str(p.git?.staging)) out.push({ group: 'setting', key: 'staging', what: 'a staging branch between the base branch and production', turnOn: 'git.staging = "<branch>"' });
+  if (!p.pipeline?.fastLane) {
+    out.push({ group: 'setting', key: 'fastLane', what: 'the fast lane: a small plan that touches no risky path runs a shorter pipeline (without it, every plan is full)', turnOn: 'pipeline.fastLane = {riskyPaths: [...]} (propose FAST_LANE_DEFAULTS of the role, plus the risky folders of the repo)' });
+  }
   // never made by the skill: the owner adds them in a plan. Left out when the repo has them.
   const has = (rel) => Boolean(repo) && existsSync(path.join(repo, rel));
   const ours = new Set(['changelog-gate.yml', 'decision-sheet.yml']);
