@@ -8,7 +8,7 @@ export function initFleet(operations) {
   byId('fleetBtn').addEventListener('click', () => (fleetShowing() ? closeLog() : openFleet()));
 }
 // --- 🚢 Fleet drawer: the bootstrap upgrade wave of the current templates — the canary, each project's run and PR,
-// and Start wave, Pause/Resume, Retry canary, Next canary. Data: GET /api/fleet. Guide: docs/plans-dashboard.md, "Fleet waves".
+// and Start wave, Pause/Resume, Retry canary, Next canary, and Exclude/Include per project. Data: GET /api/fleet. Guide: docs/plans-dashboard.md, "Fleet waves".
 const FLEET_TITLE = 'fleet';
 let fleetTimer = null;   // the one reload timer of the drawer
 const fleetShowing = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === FLEET_TITLE;
@@ -55,14 +55,18 @@ async function renderFleet() {
   if (w && w.stage === 'blocked') h += btn('next', 'Next canary');
   h += '</div></div>';
   const rows = f.projects.filter((r) => scopeHas(ctx.projScope, r.name, ctx.state));
-  h += '<table class="fl-table"><thead><tr><th>Project</th><th>Role</th><th>State</th><th>PR</th><th>Files</th></tr></thead><tbody>';
+  h += '<table class="fl-table"><thead><tr><th>Project</th><th>Role</th><th>State</th><th>PR</th><th>Files</th><th>Fleet</th></tr></thead><tbody>';
   for (const r of rows) {
     const pr = r.pr && r.pr.url ? '<a href="' + escA(r.pr.url) + '" target="_blank" rel="noopener">#' + esc(String(r.pr.number)) + '</a>'
       : r.pr ? '#' + esc(String(r.pr.number)) : '';
     h += '<tr><td>' + esc(r.name) + '</td><td>' + esc(r.role || '') + '</td><td><span class="fl-state ' + (FLEET_TONE[r.state] || '') + '"' +
       (r.error ? ' title="' + escA(r.error) + '"' : '') + '>' + esc(r.state) + '</span>' +
+      (r.excluded && r.state !== 'excluded' ? ' <span class="dim">excluded</span>' : '') +
       (r.error ? '<div class="dim fl-err">' + esc(r.error) + '</div>' : '') + '</td><td>' + pr + '</td><td>' +
-      (r.differ != null ? esc(String(r.differ)) : '') + '</td></tr>';
+      (r.differ != null ? esc(String(r.differ)) : '') + '</td><td>' +
+      '<button class="hdbtn" data-fleet="' + (r.excluded ? 'include' : 'exclude') + '" data-project="' + escA(r.name) + '"' +
+      ' title="' + (r.excluded ? 'Put this project back in the fleet waves' : 'No fleet upgrade runs for this project until you include it again') + '">' +
+      (r.excluded ? 'Include' : 'Exclude') + '</button></td></tr>';
   }
   h += '</tbody></table>';
   const hidden = f.projects.length - rows.length;
@@ -71,7 +75,7 @@ async function renderFleet() {
   body.querySelectorAll('[data-fleet]').forEach((el) => el.addEventListener('click', async () => {
     el.disabled = true;
     // a request that fails (the server restarts) still reloads the drawer, so the button does not stay off
-    try { await post('/api/fleet', { action: el.dataset.fleet }); }
+    try { await post('/api/fleet', el.dataset.project ? { action: el.dataset.fleet, project: el.dataset.project } : { action: el.dataset.fleet }); }
     catch { alert('⚠️ The dashboard did not answer. Try again in a few seconds.'); }
     renderFleet();
   }));

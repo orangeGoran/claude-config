@@ -76,7 +76,7 @@ export const sameRule = (a, b) => {
 export const nextId = (rules) => 'r' + (Math.max(0, ...rules.map((r) => Number(String(r.id).slice(1)) || 0)) + 1);
 
 /** Gives one line per rule for `dash notify list`. Example: `r4 plan-done 0412-login 0413-export (1 of 2 done) · by shop`. */
-export const ruleLine = (r) => ruleText(r) + ' · by ' + (r.by || BY_OWNER);
+export const ruleLine = (r) => ruleText(r) + ' · by ' + (r.by || BY_OWNER) + (r.off ? ' · paused' : '');
 const ruleText = (r) => {
   if (r.kind === 'plan-done') return r.id + ' plan-done ' + r.plans.join(' ') + (r.merged ? ' --merged' : '') + ' (' + (r.done || []).length + ' of ' + r.plans.length + ' done)';
   if (r.kind === 'quota') return r.id + ' quota ' + r.at.join(' ') + (r.engine ? ' --engine ' + r.engine : '');

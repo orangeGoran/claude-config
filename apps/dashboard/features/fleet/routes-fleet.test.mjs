@@ -195,3 +195,54 @@ test('POST /api/fleet row: an unknown action answers 400 bad action', async () =
   assert.deepEqual(ctx.calls[0].obj, { error: 'bad action' });
   rmSync(ctx.dir, { recursive: true, force: true });
 });
+
+test('action: exclude and include keep the list, change a waiting member, and leave a live member alone', () => {
+  const projects = [{ name: 'acme-api', root: '/r/acme-api' }, { name: 'acme-web', root: '/r/acme-web' }];
+  const ctx = fakeCtx({ allProjects: () => projects });
+  try {
+    const wave = newWave('3f9c0a11d2e4b876', [
+      { name: 'acme-api', root: '/r/acme-api', differ: 2, renderHash: 'r1' },
+      { name: 'acme-web', root: '/r/acme-web', differ: 5, renderHash: 'r2' }], new Date());
+    wave.canary = 'acme-api';
+    Object.assign(wave.members['acme-api'], { tried: true, state: 'running' });
+    mkdirSync(ctx.CENTRAL, { recursive: true });
+    writeFileSync(fleetFile(ctx), JSON.stringify({ v: 1, baseline: 'b', paused: false, seen: null, force: null, waves: [wave] }));
+    const fleet = fleetRoutes(ctx);
+    const read = () => JSON.parse(readFileSync(fleetFile(ctx), 'utf8'));
+    assert.deepEqual(fleet.action('exclude', 'acme-web'), { ok: true });
+    assert.deepEqual(fleet.action('exclude', 'acme-api'), { ok: true });
+    let f = read();
+    assert.deepEqual(f.excluded, ['acme-api', 'acme-web']);
+    assert.equal(f.waves[0].members['acme-web'].state, 'excluded');
+    assert.equal(f.waves[0].members['acme-api'].state, 'running', 'a live run goes on');
+    assert.deepEqual(fleet.action('include', 'acme-web'), { ok: true });
+    f = read();
+    assert.deepEqual(f.excluded, ['acme-api']);
+    assert.equal(f.waves[0].members['acme-web'].state, 'waiting');
+    // an unknown project or no project is refused, and the list stays
+    assert.deepEqual(fleet.action('exclude', 'nope'), { ok: false, output: 'unknown project' });
+    assert.deepEqual(fleet.action('exclude'), { ok: false, output: 'unknown project' });
+    assert.deepEqual(read().excluded, ['acme-api']);
+    // a member excluded in a wave that is past its runs stays excluded on include: the next wave takes it
+    f = read();
+    f.waves[0].stage = 'collect';
+    f.waves[0].members['acme-web'].state = 'excluded';
+    writeFileSync(fleetFile(ctx), JSON.stringify(f));
+    fleet.action('include', 'acme-web');
+    assert.equal(read().waves[0].members['acme-web'].state, 'excluded');
+    // the view gives the list and the row flag
+    const v = noGitEnv(() => fleetRoutes({ ...ctx, bootstrapStatus: () => null }).view());
+    assert.deepEqual(v.excluded, ['acme-api']);
+    assert.deepEqual(v.projects.map((r) => [r.name, r.excluded]), [['acme-api', true], ['acme-web', false]]);
+  } finally { rmSync(ctx.dir, { recursive: true, force: true }); }
+});
+
+test('POST /api/fleet row: exclude passes the project to the action', async () => {
+  const ctx = fakeCtx({ allProjects: () => [{ name: 'acme-api', root: '/r/acme-api' }] });
+  try {
+    const row = noGitEnv(() => fleetRoutes(ctx)).routes.find((r) => r.method === 'POST');
+    await noGitEnv(() => row.handler({ res: {}, b: { action: 'exclude', project: 'acme-api' } }));
+    assert.deepEqual(ctx.calls[0].obj, { ok: true });
+    assert.deepEqual(JSON.parse(readFileSync(fleetFile(ctx), 'utf8')).excluded, ['acme-api']);
+  } finally { rmSync(ctx.dir, { recursive: true, force: true }); }
+});

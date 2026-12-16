@@ -70,7 +70,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] sprint-merge <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] merge-back [--force] <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
-  node apps/dashboard/dash.mjs [--port <n>] notify [--group <group>] list | remove <id> | send <text…>
+  node apps/dashboard/dash.mjs [--port <n>] notify [--group <group>] list | pause <id> | resume <id> | remove <id> | send <text…>
   node apps/dashboard/dash.mjs [--port <n>] notify [--group <group>] add <rule> | update <id> <rule>
     <rule>: plan-done <slug…> [--merged] | quota <pct…> [--engine claude|codex] | run-failed | idle [minutes] | conductor-asks`;
 
@@ -326,7 +326,7 @@ const ask = async (rest) => {
 
 /**
  * The owner's Telegram rules (GET and POST /api/notify): list prints `telegram: ready|not set up` and one line per
- * rule, add and update print the rule line, remove prints `removed`, send sends one text and prints `sent`.
+ * rule, add, update, pause and resume print the rule line, remove prints `removed`, send sends one text and prints `sent`.
  * `--group <group>` (a conductor) marks a new rule as the group's, and refuses to change a rule of another owner.
  */
 const notify = async (rest) => {
@@ -342,6 +342,11 @@ const notify = async (rest) => {
     return;
   }
   if (action === 'remove' && more.length === 1) { refused(await post({ action: 'remove', id: more[0] })); console.log('removed'); return; }
+  if ((action === 'pause' || action === 'resume') && more.length === 1) {
+    const d = refused(await post({ action: 'pause', id: more[0], off: action === 'pause' }));
+    console.log(d.line);
+    return;
+  }
   if (action === 'send' && more.length) {
     refused(await post({ action: 'send', text: more.join(' ').replace(/\\n/g, '\n') }));
     console.log('sent');

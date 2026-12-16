@@ -1,0 +1,21 @@
+kind: fixed
+audience: both
+scope: test-workers
+summary: |
+  A test worker no longer loses its first job when the job went into a poll that the worker
+  did not read any more. The dashboard now waits for the worker's first beat and gives the job
+  again when no beat comes in 15 s. A lost part now says why it was lost, and the worker and the
+  dashboard write one timestamped line per job event.
+internal: |
+  Book (`features/test-workers/book.mjs`): new state `handed`; the first beat or a done is the
+  receipt (`RECEIPT_MS` 15 s, `MAX_HANDS` 2, then lost `not received`). Lost reasons on the job
+  answer: `no beat`, `not received`, `no poll`, `no reader` (`READ_MS` 60 s with no job read),
+  `cancelled`. `stallMs` (2 x the expire tick) does not count a blocked dashboard. `wait()` and
+  `seen()` end the old poll of the worker first. `jobLine()` in `routes.mjs` writes
+  `test workers: <time> job <id> <event>` to server.log. Worker: `POLL_TIMEOUT_MS` 55000 (was
+  70000), `BACKOFF_MS` exported, job lines on stderr, a job id that already runs is not started
+  again. Templates: `jobState()` gives reason `dashboard restarted` on 404, and the wrapper prints
+  `lost (<reason>); in line again` (`no answer` after `CHECK_SLOT_LOST_MS`). After merge:
+  `npm run restart`, pull and restart the worker, and `/bootstrap-project --upgrade`.
+customer:
+  en: A test part that a worker loses now runs there again when the first try did not arrive, and the lost message says why the part was lost. The worker and the dashboard log show one dated line for each job event.
