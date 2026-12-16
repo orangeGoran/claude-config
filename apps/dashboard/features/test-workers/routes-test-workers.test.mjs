@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
@@ -9,7 +9,7 @@ import path from 'node:path';
 import { contextProblems } from '../../core/router.mjs';
 import { featureRoutes } from '../index.mjs';
 import { makeBook } from './book.mjs';
-import { BAD_BIND, TEST_WORKERS_NEEDS, bindOk, jobLine, offerOf, testWorkersRoutes } from './routes.mjs';
+import { BAD_BIND, OFF_MAX, TEST_WORKERS_NEEDS, bindOk, jobLine, offerOf, readOff, testWorkersRoutes } from './routes.mjs';
 
 const ORIGIN = 'https://github.com/example/claude-config.git';
 const SHA = 'c'.repeat(40);
@@ -272,6 +272,49 @@ test('confirm gives the job to the poll; cancel of a running job → the job ans
   } finally { f.done(); }
 });
 
+test('the queue: a seen but full worker → 202 queued; the job read gives queued; a confirm of a queued id → 410; no worker seen → 204', async () => {
+  const f = fake();
+  try {
+    const { call, made } = withWorker(f);
+    assert.equal((await call('POST', '/api/workers/offer', offer({ need: 6 }))).code, 200);
+    const q = await call('POST', '/api/workers/offer', offer({ id: '100-2-1', need: 2 }));
+    assert.deepEqual(q, { code: 202, obj: { state: 'queued' } });
+    assert.deepEqual(await call('GET', '/api/workers/job', undefined, '?id=100-2-1'), { code: 200, obj: { state: 'queued' } });
+    assert.deepEqual(await call('POST', '/api/workers/confirm', { id: '100-2-1' }), { code: 410, obj: { state: 'dropped' } });
+    assert.equal((await call('GET', '/api/workers/job', undefined, '?id=100-2-1')).obj.state, 'queued', 'the confirm does not end it');
+    await made.close();
+  } finally { f.done(); }
+  const g = fake();
+  try {
+    const { call, made } = build(g, { book: makeBook() });
+    assert.equal((await call('POST', '/api/workers/offer', offer())).code, 204, 'no worker seen');
+    assert.equal((await call('GET', '/api/workers/job', undefined, '?id=100-1-1')).code, 404, 'nothing stored');
+    await made.close();
+  } finally { g.done(); }
+});
+
+test('the queue: the call sequence of an old wrapper (the same id every 5 s) ends with 200 reserved and a confirm given', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const f = fake();
+  try {
+    const { call, made, book } = withWorker(f);
+    assert.equal((await call('POST', '/api/workers/offer', offer({ need: 6 }))).code, 200);
+    assert.deepEqual((await call('POST', '/api/workers/confirm', { id: '100-1-1' })).obj, { state: 'given' });
+    const next = book.wait('mini');
+    const old = offer({ id: '200-1-1', need: 6 });
+    assert.equal((await call('POST', '/api/workers/offer', old)).code, 202);
+    t.mock.timers.tick(5_000);
+    assert.equal(book.beat('mini', '100-1-1'), 'ok');
+    assert.equal((await call('POST', '/api/workers/offer', old)).code, 202, 'the same id again: still queued');
+    t.mock.timers.tick(5_000);
+    assert.equal(book.done('mini', '100-1-1', { code: 0, output: '' }), 'ok');
+    assert.deepEqual(await call('POST', '/api/workers/offer', old), { code: 200, obj: { state: 'reserved', worker: 'mini' } });
+    assert.deepEqual((await call('POST', '/api/workers/confirm', { id: '200-1-1' })).obj, { state: 'given' });
+    assert.equal((await next.promise).id, '200-1-1');
+    await made.close();
+  } finally { f.done(); }
+});
+
 test('offerOf: os darwin and any are kept, no os gives darwin, another value gives null', () => {
   assert.equal(offerOf(offer({ os: 'any' })).os, 'any');
   assert.equal(offerOf(offer({ os: 'darwin' })).os, 'darwin');
@@ -348,6 +391,125 @@ test('GET /api/workers lists a polling worker with its budget, OS and the cores 
     assert.equal(w.os, 'darwin');
     assert.equal(w.polling, true);
     assert.equal(w.held, 4);
+    await made.close();
+  } finally { f.done(); }
+});
+
+const offFile = (f) => path.join(f.central, 'test-workers-off.json');
+const readFile = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : null);
+
+test('POST /api/workers/switch off: 200, the file holds mini, an offer only mini could take → 204; on again → 200', async () => {
+  const f = fake();
+  try {
+    const { call, made } = withWorker(f);
+    assert.deepEqual(await call('POST', '/api/workers/switch', { name: 'mini', on: false }), { code: 200, obj: { ok: true, off: ['mini'] } });
+    assert.deepEqual(JSON.parse(readFileSync(offFile(f), 'utf8')), { off: ['mini'] });
+    assert.equal((await call('POST', '/api/workers/offer', offer())).code, 204);
+    assert.deepEqual(await call('POST', '/api/workers/switch', { name: 'mini', on: true }), { code: 200, obj: { ok: true, off: [] } });
+    assert.deepEqual(JSON.parse(readFileSync(offFile(f), 'utf8')), { off: [] });
+    assert.equal((await call('POST', '/api/workers/offer', offer({ id: '100-2-1' }))).code, 200);
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('POST /api/workers/switch: a bad body → 400 and no file change; the same off twice → one entry', async () => {
+  const f = fake();
+  try {
+    const { call, made } = withWorker(f);
+    for (const b of [{ name: '../x', on: false }, { name: 'x'.repeat(41), on: false }, { name: 'mini' }, { name: 'mini', on: 'no' }, [{ name: 'mini', on: false }], null]) {
+      assert.deepEqual(await call('POST', '/api/workers/switch', b), { code: 400, obj: { error: 'bad switch' } }, JSON.stringify(b));
+      assert.equal(readFile(offFile(f)), null, JSON.stringify(b));
+    }
+    assert.equal((await call('POST', '/api/workers/switch', { name: 'mini', on: false })).code, 200);
+    assert.equal((await call('POST', '/api/workers/switch', { name: 'mini', on: false })).code, 200);
+    assert.deepEqual(JSON.parse(readFileSync(offFile(f), 'utf8')), { off: ['mini'] });
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('POST /api/workers/switch: a 65th off name → 400 and the file stays', async () => {
+  const f = fake();
+  try {
+    const names = Array.from({ length: 64 }, (_, i) => `w${i}`);
+    writeFileSync(offFile(f), JSON.stringify({ off: names }));
+    const { call, made } = withWorker(f);
+    const before = readFile(offFile(f));
+    assert.deepEqual(await call('POST', '/api/workers/switch', { name: 'w64', on: false }), { code: 400, obj: { error: 'bad switch' } });
+    assert.equal(readFile(offFile(f)), before);
+    assert.equal((await call('POST', '/api/workers/switch', { name: 'w3', on: false })).code, 200, 'a name already off is fine');
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('POST /api/workers/switch: a write error → 500 with the fixed text, no file change, the book unchanged', { skip: process.getuid?.() === 0 ? 'root can write a read-only folder' : false }, async () => {
+  const f = fake();
+  try {
+    const { call, made, lines } = withWorker(f);
+    chmodSync(f.central, 0o500);
+    let r;
+    try {
+      r = await call('POST', '/api/workers/switch', { name: 'mini', on: false });
+    } finally { chmodSync(f.central, 0o700); }
+    assert.deepEqual(r, { code: 500, obj: { error: 'test workers error' } });
+    assert.equal(JSON.stringify(r.obj).includes(f.tmp), false);
+    assert.equal(lines.some((l) => l.includes(f.tmp)), false, 'the log has no path');
+    assert.equal(readFile(offFile(f)), null);
+    assert.equal((await call('POST', '/api/workers/offer', offer())).code, 200, 'mini is still on');
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('the switch file at build: a bad JSON file → no off worker; {"off":["mini"]} → mini off with seenAt null', async () => {
+  const f = fake();
+  try {
+    writeFileSync(offFile(f), '{not json');
+    const bad = withWorker(f);
+    assert.equal((await bad.call('POST', '/api/workers/offer', offer())).code, 200);
+    await bad.made.close();
+    writeFileSync(offFile(f), JSON.stringify({ off: ['mini'] }));
+    const { call, made } = build(f, { book: makeBook() });
+    const r = await call('GET', '/api/workers');
+    assert.deepEqual(r.obj.workers, [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [] }]);
+    assert.deepEqual(r.obj.jobs, []);
+    await made.close();
+  } finally { f.done(); }
+});
+
+test('readOff: a missing file → none; bad names, non-strings and duplicates are dropped; at most OFF_MAX names', () => {
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'test-workers-off-')));
+  try {
+    const file = path.join(dir, 'off.json');
+    assert.deepEqual(readOff(file), []);
+    writeFileSync(file, JSON.stringify({ off: ['mini', '../x', 7, null, 'pc', 'mini', 'a'.repeat(41)] }));
+    assert.deepEqual(readOff(file), ['mini', 'pc']);
+    writeFileSync(file, JSON.stringify({ off: 'mini' }));
+    assert.deepEqual(readOff(file), []);
+    const many = Array.from({ length: OFF_MAX + 6 }, (_, i) => 'w' + i);
+    writeFileSync(file, JSON.stringify({ off: many }));
+    assert.deepEqual(readOff(file), many.slice(0, OFF_MAX));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('GET /api/workers with a running job gives the full shape and no token', async () => {
+  const f = fake();
+  try {
+    const { call, made, book, poll: p } = withWorker(f);
+    await call('POST', '/api/workers/offer', offer({ id: '4242-7-1', need: 4, part: 2, parts: 3 }));
+    await call('POST', '/api/workers/confirm', { id: '4242-7-1' });
+    await p.promise;
+    assert.equal(book.beat('mini', '4242-7-1'), 'ok', 'the first beat is the receipt: the job runs');
+    const r = await call('GET', '/api/workers');
+    const [w] = r.obj.workers;
+    assert.equal(w.name, 'mini');
+    assert.equal(w.held, 4);
+    assert.deepEqual(w.jobs, ['4242-7-1']);
+    assert.equal(typeof w.seenAt, 'number');
+    assert.equal(w.off, false);
+    const [j] = r.obj.jobs;
+    assert.deepEqual({ ...j, since: 0 }, { id: '4242-7-1', pid: 4242, worker: 'mini', project: 'acme-web', suite: 'full', part: 2, parts: 3, state: 'run', since: 0 });
+    assert.equal(typeof j.since, 'number');
+    assert.equal(JSON.stringify(r.obj).includes('token'), false);
+    assert.equal(book.workers().length, 1);
     await made.close();
   } finally { f.done(); }
 });

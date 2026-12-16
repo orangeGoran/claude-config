@@ -3,10 +3,37 @@
 //   node --test apps/dashboard/features/test-line/branch-suite-core.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText } from './branch-suite-core.mjs';
+import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText, freeWorkers, startKind } from './branch-suite-core.mjs';
 import { installKey as coreInstallKey } from '../../core/install-step.mjs';
 
 const MIN = 60000;
+
+test('freeWorkers: polling or seen < 60 s, held 0, a Mac (darwin or empty os); a non-array gives []', () => {
+  const now = 10 * 3600000;
+  const w = (o) => ({ name: 'mini-test', budget: 6, os: 'darwin', polling: true, held: 0, seen: now, ...o });
+  assert.deepEqual(freeWorkers([w()], now), ['mini-test'], 'polling, held 0, darwin');
+  assert.deepEqual(freeWorkers([w({ held: 6 })], now), [], 'held 6');
+  assert.deepEqual(freeWorkers([w({ held: 1 })], now), [], 'held 1');
+  assert.deepEqual(freeWorkers([w({ polling: false, seen: now - 30000 })], now), ['mini-test'], 'seen 30 s ago');
+  assert.deepEqual(freeWorkers([w({ polling: false, seen: now - 61000 })], now), [], 'seen 61 s ago');
+  assert.deepEqual(freeWorkers([w({ os: 'linux' })], now), [], 'linux');
+  assert.deepEqual(freeWorkers([w({ os: '' })], now), ['mini-test'], 'empty os');
+  assert.deepEqual(freeWorkers([w(), w({ name: 'pc-test', os: 'linux' })], now), ['mini-test'], 'only the Mac of two');
+  for (const x of [null, undefined, {}, 'mini-test']) assert.deepEqual(freeWorkers(x, now), [], String(x));
+});
+
+test('startKind: local first, spill only with test workers, a free worker and no spill job, else null', () => {
+  const k = (o) => startKind({ testWorkers: false, free: 0, localBusy: false, lineBusy: false, spillBusy: false, tick: true, ...o });
+  assert.equal(k({}), 'local', 'no local job, an empty line');
+  const spill = { tick: true, lineBusy: true, testWorkers: true, free: 1, spillBusy: false };
+  assert.equal(k(spill), 'spill', 'a busy line, test workers, a free worker');
+  assert.equal(k({ ...spill, testWorkers: false }), null, 'no test workers');
+  assert.equal(k({ ...spill, free: 0 }), null, 'no free worker');
+  assert.equal(k({ ...spill, spillBusy: true }), null, 'a spill job runs');
+  assert.equal(k({ tick: false, lineBusy: true }), 'local', 'Run now with a busy line and no local job');
+  assert.equal(k({ ...spill, lineBusy: false, localBusy: true }), 'spill', 'a local job runs');
+  assert.equal(k({ tick: false, localBusy: true }), null, 'Run now while a local job runs, no test workers');
+});
 
 test('mergeBackVerdict: green, flaky and skipped of the tip pass; red of the tip is red; all else runs', () => {
   const C = 'c'.repeat(40), A = 'a'.repeat(40);
@@ -34,7 +61,7 @@ test('suiteHoldText: the seven hold texts; 5 files named, then and <k> more; the
     'the full suite is red on sprint/lang-demo (no failed test file found in the output)');
   assert.equal(suiteHoldText(b, { wait: 'runs' }), not + ': it runs now');
   assert.equal(suiteHoldText(b, { wait: 'queued' }), not + ': it starts after the running suite');
-  assert.equal(suiteHoldText(b, { wait: 'busy' }), not + ': the test line is busy, try again');
+  assert.equal(suiteHoldText(b, { wait: 'busy' }), not + ': another suite run of this repo waits, try again');
   assert.equal(suiteHoldText(b, { wait: 'lock' }), not + ': another dashboard runs the branch suites, try again');
   assert.equal(suiteHoldText(b, { wait: 'leftover' }), not + ': a suite of an earlier dashboard still runs, try again');
   assert.equal(suiteHoldText(b, { wait: 'none' }), not);

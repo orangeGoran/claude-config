@@ -6,10 +6,11 @@ import { randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { poolDir } from '../../core/test-line.mjs';
+import { redact } from '../../core/watch.mjs';
 import { isAlive } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
 import { argsAllowed, normalizeOrigin } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import { makeBook } from './book.mjs';
-import { startWorkerPort } from './worker-port.mjs';
+import { NAME_RE, startWorkerPort } from './worker-port.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const TEST_WORKERS_NEEDS = ['json', 'ENV', 'allProjects', 'gitRaw', 'CENTRAL', 'PORT'];
@@ -20,6 +21,27 @@ export const WORKER_PORT = 4897;
 export const BAD_BIND = 'test workers: bind must be a Tailscale or loopback address of this computer';
 const ORIGIN_KEEP_MS = 5 * 60 * 1000;
 const EXPIRE_MS = 5000;
+/** The most names that the off list of the worker switch can hold. */
+export const OFF_MAX = 64;
+/** The file name of the worker switch in `ctx.CENTRAL`: `{"off": ["<name>", …]}`. */
+export const OFF_FILE = 'test-workers-off.json';
+
+/** Reads the off names of the switch file; a missing or bad file gives no off name. */
+export function readOff(file) {
+  const j = readJson(file);
+  const list = j && typeof j === 'object' && Array.isArray(j.off) ? j.off : [];
+  return [...new Set(list.filter((n) => typeof n === 'string' && NAME_RE.test(n)))].slice(0, OFF_MAX);
+}
+
+/**
+ * Gives the checked switch `{ name, on }` of a `POST /api/workers/switch` body, or null.
+ * `name` must match the worker name rule and `on` must be a boolean.
+ */
+export function switchOf(b) {
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
+  if (typeof b.name !== 'string' || !NAME_RE.test(b.name) || typeof b.on !== 'boolean') return null;
+  return { name: b.name, on: b.on };
+}
 
 /** Gives true for an address in the Tailscale ranges 100.64.0.0/10 or fd7a:115c:a1e0::/48. */
 export function tailscaleAddress(a) {
@@ -132,12 +154,20 @@ export function offerOf(b) {
  * At build it deletes a left `<pool>/remote.json` (pid rule), reads `<CENTRAL>/workers.json`, and with a good `bind`
  * adds a missing token (mode 0600), starts the worker port (`start`) and writes `remote.json` after `ready`.
  * Gives `{ routes, book, close, started }` (`started` resolves after the `remote.json` write or the listen error):
- * - `POST /api/workers/offer` → 200 `{ state: 'reserved', worker }`, 204 (no worker free, or no project with
- *   `testWorkers` has this origin), 400 (a bad body) or 410 (the id is known and its reservation ended).
- * - `POST /api/workers/confirm` with `{ id }` → 200 `{ state: 'given' | 'waiting' }` or 410.
- * - `GET /api/workers/job?id=` → the job answer of the book, or 404.
+ * - `POST /api/workers/offer` → 200 `{ state: 'reserved', worker }` (a worker is free now, or the queued id was
+ *   reserved), 202 `{ state: 'queued' }` (no worker free now, but a worker whose OS fits has a poll now or was seen
+ *   in the last 60 s; the same id again gives 202 and keeps the entry alive), 204 (no such worker, or no project
+ *   with `testWorkers` has this origin), 400 (a bad body) or 410 (the id is known and its reservation ended).
+ * - `POST /api/workers/confirm` with `{ id }` → 200 `{ state: 'given' | 'waiting' }` or 410 (also for a queued id).
+ * - `GET /api/workers/job?id=` → the job answer of the book (`{ state: 'queued' }` for a queued id; the read
+ *   keeps it alive), or 404.
  * - `POST /api/workers/cancel` with `{ id }` → 200 `{ ok }`.
- * - `GET /api/workers` → `{ port, workers }` (`port` is null with no worker port).
+ * - `GET /api/workers` → `{ port, workers, jobs }` (`port` is null with no worker port; `workers` of `book.workers()`,
+ *   `jobs` of `book.liveJobs()`).
+ * - `POST /api/workers/switch` with `{ name, on }` → 200 `{ ok: true, off }` (the new off list, saved in
+ *   `<CENTRAL>/test-workers-off.json`), 400 `{ error: 'bad switch' }` (a bad body, or more than 64 off names) or
+ *   500 `{ error: 'test workers error' }` (the file could not be written; the book and the file stay as they were).
+ * At build it reads the off list of `test-workers-off.json` into the book (`book.setOff()`).
  * `close()` stops the worker port and the expire timer, and deletes `remote.json` (pid rule). Only tests call it.
  * With no `book` option it makes the book with the stall rule (`stallMs` twice the 5 s expire timer) and writes one
  * `jobLine()` per job event to `log`.
@@ -187,6 +217,11 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
     }
   }
 
+  // the worker switch: the off names of <CENTRAL>/test-workers-off.json (a bad file gives none)
+  const offFile = path.join(ctx.CENTRAL, OFF_FILE);
+  let offNames = readOff(offFile);
+  book.setOff(offNames);
+
   const timer = setInterval(() => book.expire(), EXPIRE_MS);
   timer.unref?.();
 
@@ -200,12 +235,25 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
     origins.set(root, { origin, at: Date.now() });
     return origin;
   };
-  const projectHas = async (origin) => {
+  /** Gives the registry name of the first project with `testWorkers` whose origin is `origin`, or null. */
+  const projectOf = async (origin) => {
     for (const p of ctx.allProjects()) {
       if (p?.testWorkers !== true || !p.root) continue;
-      if (await originOf(p.root) === origin) return true;
+      if (await originOf(p.root) === origin) return typeof p.name === 'string' ? p.name : '';
     }
-    return false;
+    return null;
+  };
+  /**
+   * Saves the switch with no await from the read of the off list to the end: the file first (temp file and
+   * rename), then the book. Gives the new off list, or throws with the book and the file unchanged.
+   */
+  const saveSwitch = ({ name, on }) => {
+    const next = on ? offNames.filter((n) => n !== name) : (offNames.includes(name) ? offNames : [...offNames, name]);
+    if (next.length > OFF_MAX) return null;
+    writeAtomic(offFile, JSON.stringify({ off: next }) + '\n');
+    offNames = next;
+    book.setOff(next);
+    return next;
   };
   const idOf = (b) => (b && typeof b === 'object' && typeof b.id === 'string' && ID_RE.test(b.id) ? b.id : null);
 
@@ -213,10 +261,12 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
     { method: 'POST', path: '/api/workers/offer', handler: async ({ res, b }) => {
       const spec = offerOf(b);
       if (!spec) return ctx.json(res, 400, { error: 'bad offer' });
-      if (!(await projectHas(spec.origin))) return ctx.json(res, 204, {});
-      const r = book.offer(spec);
+      const project = await projectOf(spec.origin);
+      if (project === null) return ctx.json(res, 204, {});
+      const r = book.offer({ ...spec, project: project || null });
       if (!r) return ctx.json(res, 204, {});
       if (r.state === 'expired') return ctx.json(res, 410, { state: 'expired' });
+      if (r.state === 'queued') return ctx.json(res, 202, { state: 'queued' });
       return ctx.json(res, 200, r);
     } },
     { method: 'POST', path: '/api/workers/confirm', handler: async ({ res, b }) => {
@@ -236,7 +286,20 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
       if (!id) return ctx.json(res, 400, { error: 'bad id' });
       return ctx.json(res, 200, { ok: book.cancel(id) });
     } },
-    { method: 'GET', path: '/api/workers', handler: async ({ res }) => ctx.json(res, 200, { port, workers: book.workers() }) },
+    { method: 'GET', path: '/api/workers', handler: async ({ res }) => ctx.json(res, 200, { port, workers: book.workers(), jobs: book.liveJobs() }) },
+    { method: 'POST', path: '/api/workers/switch', handler: async ({ res, b }) => {
+      const sw = switchOf(b);
+      if (!sw) return ctx.json(res, 400, { error: 'bad switch' });
+      let off;
+      try {
+        off = saveSwitch(sw);
+      } catch (e) {
+        log('test workers: the switch could not be saved: ' + redact(e?.code || 'error'));
+        return ctx.json(res, 500, { error: 'test workers error' });
+      }
+      if (!off) return ctx.json(res, 400, { error: 'bad switch' });
+      return ctx.json(res, 200, { ok: true, off });
+    } },
   ];
 
   const close = async () => {

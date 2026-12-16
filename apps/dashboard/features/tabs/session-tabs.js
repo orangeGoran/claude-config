@@ -140,9 +140,9 @@ export function tabStatus(p) {
   if (p.kind === 'chat') return p.chatting ? ['live', 'working'] : ctx.chatAnswered.has(p.key) ? ['ok', 'answered'] : ['', 'idle'];
   if (p.chatting || p.live || ctx.starting(p) || ctx.inLine(p) || ctx.outOf(p) === 'running') return ['live', 'working'];
   if (ctx.notStarted(p) || ctx.outOf(p) === 'failed') return ['bad', 'failed'];
+  if (p.pr && p.pr.state === 'MERGED') return ctx.chatAnswered.has(p.key) ? ['ok', 'answered'] : ['', 'merged'];
   if (ctx.outOf(p) === 'needs-you') return ['ok', 'your turn'];
   if (ctx.chatAnswered.has(p.key)) return ['ok', 'answered'];
-  if (p.pr && p.pr.state === 'MERGED') return ['', 'merged'];
   return ['', 'idle'];
 }
 // the readable name of a tab: the plan or PR title without the date the file name starts with

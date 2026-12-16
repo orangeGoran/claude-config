@@ -12,6 +12,10 @@ export const WAITING_MS = 60 * 1000;
 export const KEEP_MS = 10 * 60 * 1000;
 /** The most output bytes that the book keeps of one job: the last 4 MB. */
 export const OUTPUT_MAX = 4 * 1024 * 1024;
+/** The time (ms) that a queued offer lives after its last offer or read. */
+export const QUEUE_MS = 60 * 1000;
+/** The time (ms) after its last poll that a worker still counts as known: an offer that no worker can take now is queued. */
+export const SEEN_MS = 60 * 1000;
 /** The time (ms) that a handed job waits for its receipt (the first beat or a done) before it goes back to the queue. */
 export const RECEIPT_MS = 15 * 1000;
 /** The most hands of one job with no receipt; after the last one the job is lost with the reason `not received`. */
@@ -61,30 +65,48 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   first with null before any job is handed. `drop()` ends it with null; a job that is not handed stays for the
  *   next poll. `alive()` (default always true) is asked before a job is handed; false drops the poll. The waiting
  *   jobs of the worker are tried oldest first; a job whose OS does not fit this poll ends as lost (`wrong os`).
- * - `offer(spec)` → `{ state: 'reserved', worker }`, `{ state: 'expired' }` (the id is known and its
- *   reservation ended) or null (no worker free). A worker takes a spec when it has a live poll, its
- *   free cores (budget − the cores of its reserved, waiting, handed and running jobs) are at least
- *   min(need, budget), and its OS fits (`osFits()`: `spec.os` 'any', or a worker that polled with
- *   os=darwin; a spec with no os counts as 'darwin'). The same id again gives the same answer.
+ * - `offer(spec)` → `{ state: 'reserved', worker }`, `{ state: 'queued' }`, `{ state: 'expired' }` (the
+ *   id is known and its reservation ended) or null (no known worker fits). A new id joins the end of the
+ *   queue when a worker that is not off and whose OS fits has a poll now or was seen in the last 60 s
+ *   (SEEN_MS), and the match runs at once; with no such worker it gives null and stores nothing. The same
+ *   id again gives 'reserved' while it holds, 'queued' while it waits (and keeps its entry alive), else
+ *   'expired'. `spec.project` (optional) is the registry name of the project; `liveJobs()` gives it.
+ * - The match (on each call, and after each call that frees cores or adds a poll) walks the queued
+ *   jobs oldest first and reserves each one that a worker can take now: not off, a live poll, free cores
+ *   (budget − the cores of its reserved, waiting, handed and running jobs) of at least min(need, budget),
+ *   and an OS that fits (`osFits()`: `spec.os` 'any', or a worker that polled with os=darwin; a spec with
+ *   no os counts as 'darwin'); of those, the worker with the most free cores. A job that does not fit
+ *   stays queued and does not block a later, smaller one. The 10 s confirm window starts at the reservation.
  * - `confirm(id)` → 'given' (handed to the waiting poll), 'waiting' (kept for the next poll, at most
- *   60 s) or null (the reservation is gone or unknown, or the job ended as lost because the worker
- *   polled again with an OS that does not fit).
+ *   60 s) or null (the reservation is gone or unknown, the id is still queued, or the job ended as lost
+ *   because the worker polled again with an OS that does not fit).
  * - `beat(name, id)` and `done(name, id, body)` → 'ok', 'gone' (lost, cancelled, dropped or another
  *   worker's job) or 'unknown'. A beat or done of a job that is already done gives 'ok' and changes
  *   nothing. A done body is `{ code, output, root, cut }` or `{ refused: '<reason>' }`.
- * - `cancel(id)` → true when the id is known. A held job is gone for its worker (reason `cancelled`); an ended job
- *   keeps its state and reason.
+ * - `cancel(id)` → true when the id is known. A held job is gone for its worker (reason `cancelled`); a queued
+ *   job leaves the queue (reason `cancelled`); an ended job keeps its state and reason.
  * - `job(id)` → the job answer `{ state, worker, code?, output?, root?, cut?, reason? }` (a dropped or
- *   cancelled job is 'lost'), or null for an unknown id. A lost answer has the reason: `no beat`, `not received`,
- *   `no poll`, `no reader`, `wrong os`, `cancelled` or `dropped`. A read of a held job marks it as read.
- * - `workers()` → `[{ name, budget, os, polling, held, jobs, seen }]`.
- * - `expire()`: drops reservations with no confirm for 10 s, sends a handed job with no receipt for 15 s back to
- *   the queue (lost after 2 hands), loses waiting jobs after 60 s, running jobs with no beat for 30 s and held jobs
- *   with no read for 60 s, and forgets ended jobs after 10 min. Every other call runs it first.
+ *   cancelled job is 'lost'; a queued job is `{ state: 'queued' }`, and the read keeps it alive), or null for
+ *   an unknown id. A lost answer has the reason: `no beat`, `not received`, `no poll`, `no reader`, `wrong os`,
+ *   `cancelled` or `dropped`. A read of a held job marks it as read.
+ * - `setOff(names)`: the off workers. `offer()` gives no new job to an off worker, and the match reserves no
+ *   queued job for it. A job that was reserved or waiting for it before the switch still goes to it, and a
+ *   running job keeps its beat and its done.
+ * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>] }]`, sorted by name. The list
+ *   holds a worker that polled in the last 10 min, holds a job, or is off (an off name that never polled has `os`,
+ *   `budget` and `seenAt` null). `jobs` are the ids of its reserved, waiting, handed and running jobs.
+ * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since }]` of the reserved, waiting,
+ *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
+ *   reservation time). With `workers()` it gives the answer of `GET /api/workers`.
+ * - `expire()`: drops reservations with no confirm for 10 s and queued jobs with no offer or read for 60 s,
+ *   sends a handed job with no receipt for 15 s back to the queue (lost after 2 hands), loses waiting jobs after
+ *   60 s, running jobs with no beat for 30 s and held jobs with no read for 60 s, forgets ended jobs after
+ *   10 min, then runs the match. An off worker is never forgotten. Every other call runs it first.
  */
 export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) {
   const workers = new Map();
   const jobs = new Map();
+  let off = new Set();
   let last = now();
 
   /** Calls `note`; its error never stops the book. */
@@ -108,8 +130,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
     j.endedAt = now();
     say(state, { id: j.id, worker: j.worker, reason: j.reason, code: j.code });
   };
-  /** Tells if the worker can take the spec: a live poll, min(need, budget) free cores, and an OS that fits. */
-  const fits = (w, spec) => !!w.poll && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec);
+  /** Tells if the worker can take the spec: on, a live poll, min(need, budget) free cores, and an OS that fits. */
+  const fits = (w, spec) => !off.has(w.name) && !!w.poll && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec);
   const payload = (j) => {
     const { id, origin, sha, suite, part, parts, args } = j.spec;
     return { id, origin, sha, suite, part, parts, args, os: j.spec.os ?? 'darwin' };
@@ -143,12 +165,47 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
   /** Tells if a beat or done of the job's worker is its receipt: a handed job, or a waiting job that was handed before. */
   const receivable = (j) => j.state === 'handed' || (j.state === 'waiting' && (j.hands || 0) >= 1);
 
+  /** The free worker for the spec now: the one with the most free cores that fits(), or null. */
+  const bestFor = (spec) => {
+    let best = null;
+    for (const w of workers.values()) {
+      if (!fits(w, spec)) continue;
+      const free = w.budget - heldBy(w.name);
+      if (!best || free > best.free) best = { w, free, hold: Math.min(spec.need, w.budget) };
+    }
+    return best;
+  };
+  /**
+   * Reserves the queued jobs that a worker can take now, oldest first (the insertion order of the job
+   * map). A job that does not fit stays queued, and the walk goes on. The confirm window starts here.
+   */
+  const match = () => {
+    for (const j of jobs.values()) {
+      if (j.state !== 'queued') continue;
+      const best = bestFor(j.spec);
+      if (!best) continue;
+      j.state = 'reserved';
+      j.worker = best.w.name;
+      j.hold = best.hold;
+      j.at = now();
+      j.since = j.at;
+    }
+  };
+  /** Tells if a worker that is not off and whose OS fits the spec has a poll now or was seen in the last SEEN_MS. */
+  const known = (spec) => {
+    const t = now();
+    for (const w of workers.values()) if (!off.has(w.name) && (w.poll || t - w.seen < SEEN_MS) && osFits(w, spec)) return true;
+    return false;
+  };
+
   const expire = () => {
     const t = now();
     if (stallMs > 0 && t - last > stallMs) {
       // the dashboard stalled: the gap is no time of the jobs
       const gap = t - last;
       for (const j of jobs.values()) {
+        // a queued entry keeps its place: the stall is no time without a read
+        if (j.state === 'queued') { j.alive += gap; continue; }
         if (!HOLDS.has(j.state)) continue;
         if (j.state === 'reserved' || j.state === 'waiting') j.at += gap;
         if (j.state === 'handed' || j.state === 'run') { j.handedAt += gap; j.beat += gap; }
@@ -158,6 +215,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
     last = t;
     for (const [id, j] of jobs) {
       if (j.state === 'reserved' && t - j.at >= RESERVE_MS) { j.reason = 'dropped'; end(j, 'dropped'); }
+      else if (j.state === 'queued' && t - j.alive >= QUEUE_MS) { j.reason = 'dropped'; end(j, 'dropped'); }
       else if (j.state === 'handed' && t - j.handedAt >= RECEIPT_MS) {
         if (j.hands < MAX_HANDS) {
           j.state = 'waiting';
@@ -178,8 +236,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       }
     }
     for (const [name, w] of workers) {
-      if (!w.poll && t - w.seen >= KEEP_MS && heldBy(name) === 0) workers.delete(name);
+      if (!w.poll && t - w.seen >= KEEP_MS && heldBy(name) === 0 && !off.has(name)) workers.delete(name);
     }
+    // after the drops: an ended entry is never reserved
+    match();
   };
 
   return {
@@ -206,29 +266,31 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       // fit the OS of this poll ends as lost, and the next one is tried
       const waiting = [...jobs.values()].filter((j) => j.worker === name && j.state === 'waiting').sort((x, y) => x.at - y.at);
       for (const j of waiting) if (w.poll !== poll || hand(j)) break;
+      match();
       const drop = () => { if (w.poll === poll) { w.poll = null; resolve(null); } };
       return { promise, drop };
     },
 
     offer(spec) {
       expire();
-      const known = jobs.get(spec.id);
-      if (known) return HOLDS.has(known.state) ? { state: 'reserved', worker: known.worker } : { state: 'expired' };
-      let best = null;
-      for (const w of workers.values()) {
-        if (!fits(w, spec)) continue;
-        const free = w.budget - heldBy(w.name);
-        if (!best || free > best.free) best = { w, free, hold: Math.min(spec.need, w.budget) };
+      const had = jobs.get(spec.id);
+      if (had) {
+        if (HOLDS.has(had.state)) return { state: 'reserved', worker: had.worker };
+        if (had.state === 'queued') { had.alive = now(); return { state: 'queued' }; }
+        return { state: 'expired' };
       }
-      if (!best) return null;
-      jobs.set(spec.id, { id: spec.id, spec, worker: best.w.name, hold: best.hold, state: 'reserved', at: now() });
-      return { state: 'reserved', worker: best.w.name };
+      if (!known(spec)) return null;
+      // the end of the queue: an older queued job that fits takes the cores first
+      const j = { id: spec.id, spec, state: 'queued', alive: now() };
+      jobs.set(spec.id, j);
+      match();
+      return j.state === 'reserved' ? { state: 'reserved', worker: j.worker } : { state: 'queued' };
     },
 
     confirm(id) {
       expire();
       const j = jobs.get(id);
-      if (!j || j.state === 'dropped' || j.state === 'cancelled') return null;
+      if (!j || j.state === 'dropped' || j.state === 'cancelled' || j.state === 'queued') return null;
       if (j.state === 'reserved') {
         j.read = now();
         if (hand(j)) return 'given';
@@ -272,6 +334,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       if (typeof body?.refused === 'string') {
         j.reason = body.refused;
         end(j, 'refused');
+        match();
         return 'ok';
       }
       const { text, cut } = lastBytes(body?.output);
@@ -280,6 +343,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       j.root = typeof body?.root === 'string' ? body.root : '';
       j.cut = (Number.isInteger(body?.cut) && body.cut > 0 ? body.cut : 0) + cut;
       end(j, 'done');
+      match();
       return 'ok';
     },
 
@@ -287,7 +351,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       expire();
       const j = jobs.get(id);
       if (!j) return false;
-      if (HOLDS.has(j.state)) { j.reason = 'cancelled'; end(j, 'cancelled'); }
+      if (j.state === 'queued') { j.reason = 'cancelled'; end(j, 'cancelled'); }
+      else if (HOLDS.has(j.state)) { j.reason = 'cancelled'; end(j, 'cancelled'); match(); }
       return true;
     },
 
@@ -295,6 +360,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       expire();
       const j = jobs.get(id);
       if (!j) return null;
+      if (j.state === 'queued') { j.alive = now(); return { state: 'queued' }; }
       const base = { worker: j.worker };
       if (HOLDS.has(j.state)) { j.read = now(); return { state: j.state, ...base }; }
       if (j.state === 'done') return { state: 'done', ...base, code: j.code, output: j.output, root: j.root, cut: j.cut };
@@ -302,11 +368,28 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {} } = {}) 
       return j.reason ? { state: 'lost', ...base, reason: j.reason } : { state: 'lost', ...base };
     },
 
+    setOff(names) {
+      off = new Set(Array.isArray(names) ? names : []);
+    },
+
     workers() {
       expire();
-      return [...workers.values()].map((w) => ({
-        name: w.name, budget: w.budget, os: w.os, polling: !!w.poll, held: heldBy(w.name),
-        jobs: [...jobs.values()].filter((j) => j.worker === w.name && HOLDS.has(j.state)).length, seen: w.seen,
+      const idsOf = (name) => [...jobs.values()].filter((j) => j.worker === name && HOLDS.has(j.state)).map((j) => j.id);
+      const list = [...workers.values()].map((w) => ({
+        name: w.name, os: w.os, budget: w.budget, held: heldBy(w.name), polling: !!w.poll,
+        seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name),
+      }));
+      for (const name of off) {
+        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [] });
+      }
+      return list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    },
+
+    liveJobs() {
+      expire();
+      return [...jobs.values()].filter((j) => HOLDS.has(j.state)).map((j) => ({
+        id: j.id, pid: Number(j.id.split('-')[0]), worker: j.worker, project: j.spec.project ?? null,
+        suite: j.spec.suite, part: j.spec.part, parts: j.spec.parts, state: j.state, since: j.since,
       }));
     },
 

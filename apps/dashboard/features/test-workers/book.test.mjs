@@ -17,11 +17,12 @@ const spec = (id, need = 2) => ({ id, origin: 'https://github.com/example/claude
 /** Gives a settled marker when the promise does not settle at once. */
 const settled = async (p) => Promise.race([p.then((v) => ({ v })), new Promise((r) => setImmediate(() => r('pending')))]);
 
-test('an offer with no waiting worker gives null', () => {
+test('an offer with no known worker gives null; a seen worker that does not poll queues it', () => {
   const { book } = fake();
   assert.equal(book.offer(spec('1-1-1')), null);
+  assert.equal(book.job('1-1-1'), null, 'nothing stored');
   book.seen('mini', { budget: 6, os: 'darwin' });
-  assert.equal(book.offer(spec('1-1-1')), null, 'seen but not polling');
+  assert.deepEqual(book.offer(spec('1-1-1')), { state: 'queued' }, 'seen but not polling');
 });
 
 test('a worker with budget 6 takes need 10 (min rule); its poll gets the job only after confirm', async () => {
@@ -39,14 +40,15 @@ test('a worker with budget 6 takes need 10 (min rule); its poll gets the job onl
   assert.equal(book.confirm('1-1-1'), 'given', 'confirm is idempotent');
 });
 
-test('the same offer id twice gives one reservation; a second spec while the cores are reserved gives null', () => {
+test('the same offer id twice gives one reservation; a second spec while the cores are reserved is queued', () => {
   const { book } = fake();
   book.seen('mini', { budget: 6, os: 'darwin' });
   book.wait('mini');
   assert.deepEqual(book.offer(spec('1-1-1', 6)), { state: 'reserved', worker: 'mini' });
   assert.deepEqual(book.offer(spec('1-1-1', 6)), { state: 'reserved', worker: 'mini' });
   assert.equal(book.workers()[0].held, 6);
-  assert.equal(book.offer(spec('1-2-1', 1)), null);
+  assert.deepEqual(book.offer(spec('1-2-1', 1)), { state: 'queued' });
+  assert.equal(book.workers()[0].held, 6, 'a queued job holds no cores');
 });
 
 test('no confirm for 10 s drops the reservation and frees the cores; the old id gives expired, the next try is reserved', () => {
@@ -274,6 +276,171 @@ test('two waiting jobs (the older darwin, the newer any) and a linux poll: the o
   assert.equal(book.job('1-2-1').state, 'handed', 'handed until the worker sends its first beat');
 });
 
+/**
+ * Gives a book where `mini` (budget 8) runs job `1-1-1` (need 6), so it has 2 free cores. With `open`
+ * (default true) mini has an open poll again.
+ */
+async function busy({ open = true } = {}) {
+  const f = fake();
+  f.book.seen('mini', { budget: 8, os: 'darwin' });
+  const poll = f.book.wait('mini');
+  assert.equal(f.book.offer(spec('1-1-1', 6)).state, 'reserved');
+  assert.equal(f.book.confirm('1-1-1'), 'given');
+  await poll.promise;
+  // the receipt: the job runs (a handed job with no beat would go back to the queue after RECEIPT_MS)
+  assert.equal(f.book.beat('mini', '1-1-1'), 'ok');
+  if (open) f.book.wait('mini');
+  return f;
+}
+
+test('the queue: a full worker queues the part; done, refused, cancel and a later poll reserve the oldest queued part', async () => {
+  for (const free of ['done', 'refused', 'cancel']) {
+    const { book } = await busy();
+    assert.deepEqual(book.offer(spec('2-1-1', 6)), { state: 'queued' }, free);
+    assert.deepEqual(book.job('2-1-1'), { state: 'queued' }, `${free}: no other key`);
+    if (free === 'done') assert.equal(book.done('mini', '1-1-1', { code: 0, output: '' }), 'ok');
+    if (free === 'refused') assert.equal(book.done('mini', '1-1-1', { refused: 'commit not on origin' }), 'ok');
+    if (free === 'cancel') assert.equal(book.cancel('1-1-1'), true);
+    assert.deepEqual(book.job('2-1-1'), { state: 'reserved', worker: 'mini' }, free);
+    assert.equal(book.workers()[0].held, 6, `${free}: the reservation holds the cores`);
+  }
+  // no open poll at the done: the part stays queued until the freed worker polls again
+  const { book } = await busy({ open: false });
+  assert.deepEqual(book.offer(spec('2-1-1', 6)), { state: 'queued' });
+  book.done('mini', '1-1-1', { code: 0, output: '' });
+  assert.equal(book.job('2-1-1').state, 'queued', 'no poll: no reservation');
+  book.wait('mini');
+  assert.deepEqual(book.job('2-1-1'), { state: 'reserved', worker: 'mini' });
+});
+
+test('the queue: two queued parts with the same clock time are reserved in offer order', async () => {
+  const { book } = await busy();
+  assert.equal(book.offer(spec('2-2-1', 6)).state, 'queued');
+  assert.equal(book.offer(spec('2-1-1', 6)).state, 'queued');
+  book.done('mini', '1-1-1', { code: 0, output: '' });
+  assert.equal(book.job('2-2-1').state, 'reserved', 'the first offer first');
+  assert.equal(book.job('2-1-1').state, 'queued');
+  book.cancel('2-2-1');
+  assert.equal(book.job('2-1-1').state, 'reserved', 'then the second');
+});
+
+test('the queue: a new offer that fits does not take the cores of an older queued part that fits', async () => {
+  const { book, tick } = await busy();
+  assert.equal(book.offer(spec('2-1-1', 6)).state, 'queued');
+  // no beat for 30 s: the expire run of the next offer loses 1-1-1 and frees its 6 cores
+  tick(30_000);
+  assert.deepEqual(book.offer(spec('3-1-1', 6)), { state: 'queued' }, 'the new part waits');
+  assert.deepEqual(book.job('2-1-1'), { state: 'reserved', worker: 'mini' }, 'the older part took the cores');
+});
+
+test('the queue: a part that does not fit does not block a later smaller part', async () => {
+  const { book } = await busy();
+  assert.equal(book.offer(spec('2-1-1', 6)).state, 'queued');
+  assert.deepEqual(book.offer(spec('3-1-1', 2)), { state: 'reserved', worker: 'mini' });
+  assert.equal(book.job('2-1-1').state, 'queued');
+});
+
+test('the queue: an entry with no offer or read for 60 s is dropped; a read at 59 s keeps it', async () => {
+  const { book, tick } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  assert.equal(book.offer(spec('2-1-1')).state, 'queued');
+  tick(59_000);
+  assert.equal(book.job('2-1-1').state, 'queued', 'the read at 59 s keeps it');
+  tick(59_000);
+  assert.deepEqual(book.offer(spec('2-1-1')), { state: 'queued' }, 'an offer of the same id keeps it too');
+  tick(60_000);
+  book.expire();
+  assert.deepEqual(book.job('2-1-1'), { state: 'lost', worker: undefined, reason: 'dropped' });
+  book.wait('mini');
+  assert.equal(book.job('2-1-1').state, 'lost', 'a later poll does not reserve it');
+  assert.equal(book.workers()[0].held, 0);
+  assert.deepEqual(book.offer(spec('2-1-1')), { state: 'expired' });
+});
+
+test('the queue: an offer of the same id with no read keeps the entry alive for 60 s more', () => {
+  const { book, tick } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  assert.equal(book.offer(spec('2-1-1')).state, 'queued');
+  tick(59_000);
+  assert.deepEqual(book.offer(spec('2-1-1')), { state: 'queued' }, 'the offer at 59 s keeps it');
+  tick(59_000);
+  assert.deepEqual(book.offer(spec('2-1-1')), { state: 'queued' }, '118 s after the first offer, 59 s after the last one');
+});
+
+test('the queue: the expire run reserves a queued part when a dropped reservation frees the cores', () => {
+  const { book, tick } = fake();
+  book.seen('mini', { budget: 8, os: 'darwin' });
+  book.wait('mini');
+  assert.deepEqual(book.offer(spec('1-1-1', 6)), { state: 'reserved', worker: 'mini' });
+  assert.deepEqual(book.offer(spec('2-1-1', 6)), { state: 'queued' }, 'only 2 cores are free');
+  // no confirm of 1-1-1 for 10 s: the expire run drops it, then its match reserves the queued part
+  tick(10_000);
+  book.expire();
+  assert.equal(book.job('1-1-1').state, 'lost');
+  assert.deepEqual(book.job('2-1-1'), { state: 'reserved', worker: 'mini' });
+});
+
+test('the queue: cancel of a queued id gives true and the poll after it does not reserve it; confirm gives null', () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  assert.equal(book.offer(spec('2-1-1')).state, 'queued');
+  assert.equal(book.offer(spec('2-2-1')).state, 'queued');
+  assert.equal(book.confirm('2-2-1'), null, 'a queued id is not confirmed');
+  assert.equal(book.job('2-2-1').state, 'queued', 'and stays queued');
+  assert.equal(book.cancel('2-1-1'), true);
+  assert.equal(book.job('2-1-1').state, 'lost');
+  book.wait('mini');
+  assert.equal(book.job('2-1-1').state, 'lost', 'a later poll does not reserve it');
+  assert.equal(book.job('2-2-1').state, 'reserved');
+});
+
+test('the queue: the same id again gives queued, then reserved after the match', () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  assert.deepEqual(book.offer(spec('2-1-1')), { state: 'queued' });
+  assert.deepEqual(book.offer(spec('2-1-1')), { state: 'queued' });
+  book.wait('mini');
+  assert.deepEqual(book.offer(spec('2-1-1')), { state: 'reserved', worker: 'mini' });
+});
+
+test('the queue: no worker with a poll and none seen for 60 s gives null; an open poll seen 61 s ago queues', async () => {
+  const idle = fake();
+  idle.book.seen('mini', { budget: 6, os: 'darwin' });
+  idle.tick(60_000);
+  assert.equal(idle.book.offer(spec('2-1-1')), null);
+  assert.equal(idle.book.job('2-1-1'), null);
+
+  const { book, tick } = await busy();
+  // the beats keep 1-1-1 running and the wrapper reads keep its reader; mini's poll stays open
+  for (const ms of [25_000, 25_000]) { tick(ms); assert.equal(book.beat('mini', '1-1-1'), 'ok'); book.job('1-1-1'); }
+  tick(11_000);
+  assert.equal(book.workers()[0].polling, true);
+  assert.deepEqual(book.offer(spec('2-1-1', 6)), { state: 'queued' });
+});
+
+test('the queue: a darwin part with only a linux worker known gives null', () => {
+  const { book } = fake();
+  book.seen('pc', { budget: 6, os: 'linux' });
+  assert.equal(book.offer(spec('2-1-1')), null, 'a spec with no os counts as darwin');
+  assert.deepEqual(book.offer({ ...spec('2-2-1'), os: 'any' }), { state: 'queued' });
+});
+
+test('the queue: the 10 s confirm window counts from the reservation, not from the offer', () => {
+  const { book, tick } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  assert.equal(book.offer(spec('2-1-1')).state, 'queued');
+  assert.equal(book.offer(spec('2-2-1')).state, 'queued');
+  tick(30_000);
+  book.wait('mini');
+  assert.equal(book.job('2-1-1').state, 'reserved');
+  assert.equal(book.job('2-2-1').state, 'reserved');
+  tick(9_000);
+  assert.equal(book.confirm('2-1-1'), 'given', '39 s after the offer, 9 s after the reservation');
+  tick(1_000);
+  book.expire();
+  assert.equal(book.job('2-2-1').state, 'lost', 'no confirm 10 s after the reservation: dropped');
+});
+
 test('workers() lists a polling worker with its budget, OS and held cores', () => {
   const { book } = fake();
   book.seen('mini', { budget: 6, os: 'darwin' });
@@ -285,7 +452,119 @@ test('workers() lists a polling worker with its budget, OS and held cores', () =
   assert.equal(w.os, 'darwin');
   assert.equal(w.polling, true);
   assert.equal(w.held, 4);
-  assert.equal(w.jobs, 1);
+  assert.deepEqual(w.jobs, ['1-1-1']);
+});
+
+test('setOff: an off worker gets no new offer, a second worker takes it, setOff([]) turns it on again', () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  book.wait('mini');
+  book.setOff(['mini']);
+  assert.equal(book.offer(spec('1-1-1')), null, 'mini alone is off');
+  book.seen('pc', { budget: 2, os: 'darwin' });
+  book.wait('pc');
+  assert.deepEqual(book.offer(spec('1-2-1')), { state: 'reserved', worker: 'pc' }, 'pc has fewer free cores but is on');
+  book.setOff([]);
+  assert.deepEqual(book.offer(spec('1-3-1')), { state: 'reserved', worker: 'mini' });
+});
+
+test('a waiting job of a worker that turns off still reaches its next poll', async () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  const first = book.wait('mini');
+  book.offer(spec('1-1-1'));
+  first.drop();
+  assert.equal(book.confirm('1-1-1'), 'waiting');
+  book.setOff(['mini']);
+  assert.equal((await book.wait('mini').promise).id, '1-1-1');
+});
+
+test('a reserved job of a worker that turns off still reaches it after confirm', async () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  const poll = book.wait('mini');
+  book.offer(spec('1-1-1'));
+  book.setOff(['mini']);
+  assert.equal(book.confirm('1-1-1'), 'given');
+  assert.equal((await poll.promise).id, '1-1-1');
+});
+
+test('a running job of an off worker keeps its beat and its done', async () => {
+  const { book, tick } = await running();
+  book.setOff(['mini']);
+  tick(20_000);
+  assert.equal(book.beat('mini', '1-1-1'), 'ok');
+  tick(20_000);
+  assert.equal(book.job('1-1-1').state, 'run');
+  assert.equal(book.done('mini', '1-1-1', { code: 0, output: 'ok' }), 'ok');
+  assert.equal(book.job('1-1-1').state, 'done');
+});
+
+test('workers(): seenAt, polling, held of a reserved and a running job, off; sorted by name', async () => {
+  const { book } = await running(); // mini runs 1-1-1 (need 2), seen at 1_000_000
+  book.seen('pc', { budget: 6, os: 'darwin' });
+  book.wait('pc');
+  book.offer({ ...spec('1-2-1', 3), os: 'any' }); // the most free cores: pc (6) over mini (4)
+  book.setOff(['mini']);
+  const list = book.workers();
+  assert.deepEqual(list.map((w) => w.name), ['mini', 'pc']);
+  const [mini, pc] = list;
+  assert.equal(mini.seenAt, 1_000_000);
+  assert.equal(mini.polling, false, 'its poll got the job');
+  assert.equal(mini.held, 2);
+  assert.equal(mini.off, true);
+  assert.deepEqual(mini.jobs, ['1-1-1']);
+  assert.equal(pc.polling, true);
+  assert.equal(pc.held, 3);
+  assert.equal(pc.off, false);
+  assert.deepEqual(pc.jobs, ['1-2-1']);
+});
+
+test('the 10-min list rule: a worker with no poll and no job leaves, an off worker and a worker with a job stay', async () => {
+  const { book, tick } = fake();
+  for (const name of ['zed', 'gone', 'busy']) book.seen(name, { budget: 6, os: 'darwin' });
+  book.wait('busy');
+  book.offer(spec('1-1-1'));
+  book.confirm('1-1-1');
+  book.setOff(['zed']);
+  // 9 min and 50 s, with a beat and a read of the wrapper each 10 s so the job stays running
+  for (let i = 0; i < 59; i++) { tick(10_000); assert.equal(book.beat('busy', '1-1-1'), 'ok'); book.job('1-1-1'); }
+  assert.deepEqual(book.workers().map((w) => w.name), ['busy', 'gone', 'zed']);
+  tick(10_000);
+  assert.equal(book.beat('busy', '1-1-1'), 'ok');
+  assert.deepEqual(book.workers().map((w) => w.name), ['busy', 'zed']);
+});
+
+test('an off name that never polled is listed with null os, budget and seenAt', () => {
+  const { book } = fake();
+  book.setOff(['mini']);
+  assert.deepEqual(book.workers(), [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [] }]);
+});
+
+test('liveJobs(): pid from the id, the project and since of the offer; no done, lost or dropped job', async () => {
+  const { book, tick } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  const poll = book.wait('mini');
+  book.offer({ ...spec('4242-7-1'), project: 'acme-web', suite: 'full', part: 1, parts: 3 });
+  tick(500);
+  book.confirm('4242-7-1');
+  await poll.promise;
+  assert.equal(book.liveJobs()[0].state, 'handed', 'handed until the first beat');
+  assert.equal(book.beat('mini', '4242-7-1'), 'ok');
+  assert.deepEqual(book.liveJobs(), [{ id: '4242-7-1', pid: 4242, worker: 'mini', project: 'acme-web', suite: 'full', part: 1, parts: 3, state: 'run', since: 1_000_000 }]);
+  book.wait('mini');
+  book.offer(spec('5-1-1'));
+  assert.equal(book.liveJobs().find((j) => j.id === '5-1-1').project, null, 'no project in the spec');
+  tick(10_000); // 5-1-1 is dropped (no confirm for 10 s); 4242-7-1 still runs (its beat is 9.5 s old)
+  assert.deepEqual(book.liveJobs().map((j) => j.id), ['4242-7-1']);
+  book.done('mini', '4242-7-1', { code: 0, output: '' });
+  assert.deepEqual(book.liveJobs(), []);
+  book.wait('mini');
+  book.offer(spec('6-1-1'));
+  book.confirm('6-1-1');
+  assert.equal(book.beat('mini', '6-1-1'), 'ok', 'the receipt: the job runs');
+  tick(30_000);
+  assert.deepEqual(book.liveJobs(), [], 'a lost job is not listed');
 });
 
 // --- the receipt (#316) ---
@@ -443,6 +722,22 @@ test('stallMs 10000: a 70 s gap does not end a waiting job (no poll); with stall
   const off = waiting();
   off.tick(70_000);
   assert.deepEqual(off.book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'no poll' });
+});
+
+test('stallMs 10000: a 70 s gap does not drop a queued entry; with stallMs 0 it is dropped', () => {
+  const queued = (opts) => {
+    const f = fake(opts);
+    f.book.seen('mini', { budget: 6, os: 'darwin' });
+    assert.deepEqual(f.book.offer(spec('2-1-1')), { state: 'queued' });
+    return f;
+  };
+  const on = queued({ stallMs: 10_000 });
+  on.tick(70_000);
+  assert.deepEqual(on.book.job('2-1-1'), { state: 'queued' });
+
+  const off = queued();
+  off.tick(70_000);
+  assert.deepEqual(off.book.job('2-1-1'), { state: 'lost', worker: undefined, reason: 'dropped' });
 });
 
 test('stallMs 10000: calls every 5 s and no beat for 30 s still lose the job (no beat)', async () => {
