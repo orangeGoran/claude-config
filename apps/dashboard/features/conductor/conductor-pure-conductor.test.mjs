@@ -76,6 +76,10 @@ test('eventLine: one line per event type', () => {
     [{ type: 'lead-asks', tool: 'Write' }, '14:00 acme-api lead chat asks you: Write'],
     [{ type: 'lead-asks', tool: 'Bash', what: 'gh issue view 373' }, '14:00 acme-api lead chat asks you: Bash gh issue view 373'],
     [{ type: 'auto-launch-failed', slug: 'a-b', output: 'SKIP: busy' }, '14:00 acme-api plan a-b did not start: SKIP: busy'],
+    [{ type: 'run-auto-resume', slug: 'a-b', limit: 'stopped by the Claude 5-hour limit', resetsAt: 1797392400000 },
+      '14:00 acme-api plan a-b resumed by itself after the usage limit (stopped by the Claude 5-hour limit)'],
+    [{ type: 'run-auto-resume', slug: 'a-b', limit: null }, '14:00 acme-api plan a-b resumed by itself after the usage limit'],
+    [{ type: 'run-auto-resume-failed', slug: 'a-b', output: 'no run started' }, '14:00 acme-api plan a-b did not resume after the usage limit: no run started'],
     [{ type: 'submodule-behind', path: 'contracts', pin: 'aaa1111', tip: 'bbb2222' }, '14:00 acme-api submodule contracts is behind: pin aaa1111, upstream tip bbb2222'],
     [{ type: 'submodule-error', path: 'contracts', reason: 'not initialized' }, '14:00 acme-api submodule contracts: not initialized'],
     // a sprint record names its sprint after the path; sprint: null gives the base line

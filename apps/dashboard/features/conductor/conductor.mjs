@@ -176,6 +176,8 @@ export function eventLine(e) {
     }
     case 'lead-asks': t = p + ' ' + leadName(x) + ' chat asks you: ' + val(x.tool) + (x.what ? ' ' + val(x.what) : ''); break;
     case 'auto-launch-failed': t = p + ' plan ' + val(x.slug) + ' did not start: ' + val(x.output); break;
+    case 'run-auto-resume': t = p + ' plan ' + val(x.slug) + ' resumed by itself after the usage limit' + (x.limit ? ' (' + val(x.limit) + ')' : ''); break;
+    case 'run-auto-resume-failed': t = p + ' plan ' + val(x.slug) + ' did not resume after the usage limit: ' + val(x.output); break;
     case 'submodule-behind': t = p + ' submodule ' + val(x.path) + sprintPart(x) + ' is behind: pin ' + val(x.pin) + ', upstream tip ' + val(x.tip); break;
     case 'submodule-error': t = p + ' submodule ' + val(x.path) + sprintPart(x) + ': ' + val(x.reason); break;
     case 'po-answer': {
