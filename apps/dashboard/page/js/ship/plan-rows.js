@@ -11,7 +11,9 @@ export function initPlanRows(operations) { ctx = operations; }
 export const starting = (p) => !p.live && p.launch && p.launch.state === 'starting';
 export const notStarted = (p) => !p.live && p.launch && p.launch.state === 'failed';
 // in the launch line: it starts when the launch gate is open (docs/plans-dashboard.md, "Launch queue")
-export const inLine = (p) => !p.live && p.launch && p.launch.state === 'queued';
+/** Gives true when the PR of the plan is merged: the plan is done and waits on nobody, whatever its old run report says. */
+export const prMerged = (p) => !!(p.pr && p.pr.state === 'MERGED');
+export const inLine = (p) =>!p.live && p.launch && p.launch.state === 'queued';
 // the reason a plan in line waits: held, start order, its chat, the last gate check (page/js/slot-wait.js)
 export const lineWhy = (p) => slotReason(p);
 // a dash launch of the conductor (a go record) that the watcher has not started yet

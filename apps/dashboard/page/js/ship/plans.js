@@ -1,6 +1,6 @@
 import { ARCHIVE_ICON } from '../chat-archive.js';
 import { icon } from '../icons.js';
-import { markHits } from './plan-rows.js';
+import { markHits, prMerged } from './plan-rows.js';
 let ctx;
 export function initPlans(operations) { ctx = operations; }
 
@@ -66,7 +66,8 @@ export function renderList() {
   // pinned "running now" strip + header counters — running must be unmissable
   // launched but between sessions: report/run exists, neither done nor failed, no live process
   const isInflight = (p) => !p.live && !p.launch && ctx.outOf(p) === 'running';
-  const isReady = (p) => !p.live && !p.launch && ctx.outOf(p) === 'needs-you';
+  // a merged PR waits on nobody, even when its old run report says "PR OPEN" (as boardCol in board.js)
+  const isReady = (p) => !p.live && !p.launch && ctx.outOf(p) === 'needs-you' && !prMerged(p);
   const isBad = (p) => !p.live && !p.launch && ctx.outOf(p) === 'failed';
   // the tab icon counts every project, so nothing is missed; the strip and the header counters count the pick
   ctx.setMood({ live: ctx.plans.filter((p) => p.live).length, inflight: ctx.plans.filter(isInflight).length,
