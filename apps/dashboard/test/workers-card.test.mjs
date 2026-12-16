@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { workersCardHtml, switchChanges, saveSwitches } from '../page/js/workers-card.js';
+import { workersCardHtml, switchChanges, saveSwitches, rankValue, rankChanges, saveRanks } from '../page/js/workers-card.js';
 
 const PANEL = readFileSync(fileURLToPath(new URL('../features/settings/panel.js', import.meta.url)), 'utf8');
 const W = { port: null, jobs: [], workers: [
@@ -85,10 +85,10 @@ test('saveSwitches: stops at the first refused post with its error, a fixed text
 });
 
 test('panel.js: reads /api/workers, draws the card after the budget card, counts it as dirty, saves before the gate, the project switch', () => {
-  assert.match(PANEL, /import \{ workersCardHtml, switchChanges, saveSwitches \} from '\.\.\/\.\.\/page\/js\/workers-card\.js';/);
+  assert.match(PANEL, /import \{ workersCardHtml, switchChanges, saveSwitches, rankValue, rankChanges, saveRanks \} from '\.\.\/\.\.\/page\/js\/workers-card\.js';/);
   assert.match(PANEL, /fetch\('\/api\/workers'\)\.then\(\(r\) => \(r\.ok \? r\.json\(\) : null\)\)\.catch\(\(\) => null\)/);
   const budgetAt = PANEL.indexOf('h += budgetCardHtml(');
-  assert.ok(budgetAt > 0 && PANEL.indexOf('h += workersCardHtml(wk, offNow);') > budgetAt, 'the card comes after the budget card');
+  assert.ok(budgetAt > 0 && PANEL.indexOf('h += workersCardHtml(wk, offNow, rankNow);') > budgetAt, 'the card comes after the budget card');
   assert.match(PANEL, /workersDirty\(\) \|\| \(!!line && budgetVal !== budgetSaved\) \|\| budgetBadInput\(\);/);
   // the off maps live outside render(), so a redraw keeps the unsaved boxes
   const renderAt = PANEL.indexOf('const render = () => {');
@@ -103,4 +103,52 @@ test('panel.js: reads /api/workers, draws the card after the budget card, counts
   assert.match(PANEL, /data-tw="' \+ i \+ '"' \+ \(e\.testWorkers === true \? ' checked' : ''\) \+\s*'> send waiting test runs to test workers<\/label>'/);
   assert.match(PANEL, /if \(el\.checked\) rows\[\+el\.dataset\.tw\]\.testWorkers = true;\s*else delete rows\[\+el\.dataset\.tw\]\.testWorkers;/);
   assert.match(PANEL, /querySelectorAll\('input\[data-worker\]'\)\.forEach\(\(el\) =>\s*el\.addEventListener\('change', \(\) => \{ offNow\[el\.dataset\.worker\] = !el\.checked; \}\)\);/);
+});
+
+test('workersCardHtml: one order field per worker; the form map wins; rankTop gives the max; the foot names the order', () => {
+  const w = { rankTop: 99, workers: [{ name: 'mini', os: 'darwin', budget: 6, held: 0, off: false, rank: 1 }, { name: 'pc', os: 'linux', budget: 8, held: 0, off: false, rank: null }] };
+  const h = workersCardHtml(w, {}, {});
+  assert.match(h, /data-worker="mini" checked> mini <span class="dim">· darwin · 0\/6<\/span> <input type="number" data-wrank="mini" min="1" max="99" step="1" placeholder="auto" value="1" aria-label="order of mini"[^>]*><\/label>/);
+  assert.match(h, /data-wrank="pc"[^>]* value=""/);
+  assert.match(h, /A number sets your order: 1 gets test parts first, before the speed order and with no slow-worker wait; empty: by speed\./);
+  const edited = workersCardHtml(w, {}, { mini: null, pc: 2 });
+  assert.match(edited, /data-wrank="mini"[^>]* value=""/);
+  assert.match(edited, /data-wrank="pc"[^>]* value="2"/);
+  assert.doesNotMatch(workersCardHtml({ workers: w.workers }, {}, {}), / max=/, 'no rankTop: no max');
+});
+
+test('rankValue and rankChanges: a place 1 to top, null for empty, undefined for other text; only the changed names', () => {
+  assert.equal(rankValue('2', 99), 2);
+  assert.equal(rankValue(' 99 ', 99), 99);
+  assert.equal(rankValue('', 99), null);
+  for (const bad of ['0', '100', '1.5', 'x', '-1']) assert.equal(rankValue(bad, 99), undefined, bad);
+  assert.deepEqual(rankChanges({ mini: null, pc: 2 }, { mini: 1, pc: 2 }), [{ name: 'mini', rank: 1 }]);
+  assert.deepEqual(rankChanges({ mini: 1 }, { mini: null }), [{ name: 'mini', rank: null }]);
+  assert.deepEqual(rankChanges(null, null), []);
+});
+
+test('saveRanks: posts each change to /api/workers/rank, reports each saved one, stops at the first refusal', async () => {
+  const saved = [], alerts = [];
+  const f = fakePost({ ok: true }, { ok: false, error: 'bad rank' }, { ok: true });
+  assert.equal(await saveRanks({ changes: [{ name: 'mini', rank: 1 }, { name: 'pc', rank: null }, { name: 'box', rank: 2 }], post: f.post,
+    alert: (m) => alerts.push(m), saved: (n, r) => saved.push([n, r]) }), false);
+  assert.deepEqual(f.calls, [['/api/workers/rank', { name: 'mini', rank: 1 }], ['/api/workers/rank', { name: 'pc', rank: null }]]);
+  assert.deepEqual(saved, [['mini', 1]]);
+  assert.deepEqual(alerts, ['⚠️ bad rank']);
+  const g = fakePost({ ok: false });
+  await saveRanks({ changes: [{ name: 'pc', rank: 3 }], post: g.post, alert: (m) => alerts.push(m), saved: () => {} });
+  assert.equal(alerts.at(-1), '⚠️ The order of the test worker pc was not saved.');
+});
+
+test('panel.js: the order maps live outside render(), count as dirty, a bad field stops the save, the order saves after the switches', () => {
+  assert.ok(PANEL.indexOf('const rankSaved = Object.create(null), rankNow = Object.create(null);') < PANEL.indexOf('const render = () => {'));
+  assert.match(PANEL, /rankChanges\(rankSaved, rankNow\)\.length > 0 \|\|\s*Object\.values\(rankNow\)\.includes\(undefined\);/);
+  assert.match(PANEL, /rankNow\[el\.dataset\.wrank\] = el\.validity\.badInput \? undefined : rankValue\(el\.value, wk\.rankTop\);/);
+  const saveAt = PANEL.indexOf("byId('saveReg').addEventListener('click'");
+  const switchAt = PANEL.indexOf('await saveSwitches(', saveAt);
+  const badAt = PANEL.indexOf('const badRank = ', saveAt);
+  const rankAt = PANEL.indexOf('await saveRanks(', saveAt);
+  const gateAt = PANEL.indexOf("post('/api/launch-gate'", saveAt);
+  assert.ok(switchAt > saveAt && badAt > switchAt && rankAt > badAt && gateAt > rankAt, 'switches, the bad-field check, the order, then the gate');
+  assert.match(PANEL, /saved: \(name, rank\) => \{ rankSaved\[name\] = rank; \} \}\)\) return;/);
 });

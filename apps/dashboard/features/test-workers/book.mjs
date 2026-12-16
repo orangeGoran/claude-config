@@ -120,10 +120,11 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   jobs oldest first and reserves each one that a worker can take now: not off, a live poll, free cores
  *   (budget − the cores of its reserved, waiting, handed and running jobs) of at least min(need, budget),
  *   and an OS that fits (`osFits()`: `spec.os` 'any', or a worker that polled with os=darwin; a spec with
- *   no os counts as 'darwin'). Of those, a worker with a valid score (`speedOf()`) comes first, the lowest ms
- *   first, then the most free cores; a worker with no valid score comes after, the most free cores first; a full
- *   tie keeps the book order. The slow-worker wait: when this computer has a valid score, a scored worker that is
- *   slower takes a queued job only when the job was queued `slowWait(workerMs, hereMs, expected)` ms or more
+ *   no os counts as 'darwin'). Of those, a worker in the owner's order (`setRank()`) comes first, the lowest place
+ *   first, then the most free cores; then a worker with a valid score (`speedOf()`), the lowest ms first, then the
+ *   most free cores; then a worker with no valid score, the most free cores first; a full tie keeps the book order.
+ *   The slow-worker wait: when this computer has a valid score, a scored worker that is not in the owner's order and
+ *   is slower takes a queued job only when the job was queued `slowWait(workerMs, hereMs, expected)` ms or more
  *   (`expected`: the kept run time of the same part, else DEFAULT_LOCAL_MS). A job that does not fit (or waits)
  *   stays queued and does not block a later, smaller one. The 10 s confirm window starts at the reservation.
  * - The run-time history: a done job (not a refusal) of a worker with a valid score, while this computer has a
@@ -156,9 +157,11 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - `setOff(names)`: the off workers. `offer()` gives no new job to an off worker, and the match reserves no
  *   queued job for it. A job that was reserved or waiting for it before the switch still goes to it, and a
  *   running job keeps its beat and its done.
- * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>], speed }]`, sorted by name. The list
+ * - `setRank(places)`: the owner's order, a Map of worker name → place (a whole number, 1 first). The match reads it
+ *   on its next run. Example: `new Map([['mini', 1]])` puts `mini` before every other worker that can take the job.
+ * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>], speed, rank }]`, sorted by name. The list
  *   holds a worker that polled in the last 10 min, holds a job, or is off (an off name that never polled has `os`,
- *   `budget`, `seenAt` and `speed` null). `speed` is the score of its last poll (`{ ms, at, v }`), or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
+ *   `budget`, `seenAt` and `speed` null). `speed` is the score of its last poll (`{ ms, at, v }`), or null. `rank` is its place in the owner's order, or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
  * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since }]` of the reserved, waiting,
  *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
  *   reservation time). With `workers()` it gives the answer of `GET /api/workers`.
@@ -174,6 +177,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   // the scaled run time (ms) of the last done job of each part, oldest key first
   const runs = new Map();
   let off = new Set();
+  // the owner's order: worker name → place (1 first)
+  let rank = new Map();
   let last = now();
 
   /** The valid speed score (ms) of this computer, or null; an error of `hereSpeed()` gives null. */
@@ -267,18 +272,22 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   const receivable = (j) => j.state === 'handed' || (j.state === 'waiting' && (j.hands || 0) >= 1);
 
   /**
-   * The worker for the queued job `j` now, or null: of the workers that fit(), the scored ones first (the lowest
-   * ms, then the most free cores), then the unscored ones (the most free cores); a stable sort keeps the book order
-   * on a full tie. A scored worker slower than this computer (`here` ms) is skipped while the job waited less
-   * than slowWait().
+   * The worker for the queued job `j` now, or null: of the workers that fit(), the ones in the owner's order first
+   * (the lowest place, then the most free cores), then the scored ones (the lowest ms, then the most free cores),
+   * then the unscored ones (the most free cores); a stable sort keeps the book order on a full tie. A scored worker
+   * that is not in the owner's order and is slower than this computer (`here` ms) is skipped while the job waited
+   * less than slowWait().
    */
   const bestFor = (spec, j, here) => {
     const list = [];
     for (const w of workers.values()) {
       if (!fits(w, spec)) continue;
-      list.push({ w, free: w.budget - heldBy(w.name), ms: speedOf(w, benchV), hold: Math.min(spec.need, w.budget) });
+      list.push({ w, free: w.budget - heldBy(w.name), ms: speedOf(w, benchV), hold: Math.min(spec.need, w.budget), rank: rank.get(w.name) ?? null });
     }
     list.sort((a, b) => {
+      // the owner's order first: the lowest place first, then the most free cores
+      if ((a.rank === null) !== (b.rank === null)) return a.rank === null ? 1 : -1;
+      if (a.rank !== null) return a.rank !== b.rank ? a.rank - b.rank : b.free - a.free;
       if ((a.ms === null) !== (b.ms === null)) return a.ms === null ? 1 : -1;
       if (a.ms !== null && a.ms !== b.ms) return a.ms - b.ms;
       return b.free - a.free;
@@ -287,7 +296,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     const expected = runs.has(key) ? runs.get(key) : DEFAULT_LOCAL_MS;
     const waited = now() - j.queuedAt;
     for (const c of list) {
-      if (c.ms !== null && waited < slowWait(c.ms, here, expected)) continue;
+      // a worker in the owner's order has no slow-worker wait
+      if (c.rank === null && c.ms !== null && waited < slowWait(c.ms, here, expected)) continue;
       return c;
     }
     return null;
@@ -547,15 +557,20 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       off = new Set(Array.isArray(names) ? names : []);
     },
 
+    setRank(places) {
+      rank = new Map(places instanceof Map ? places : []);
+    },
+
     workers() {
       expire();
       const idsOf = (name) => [...jobs.values()].filter((j) => j.worker === name && HOLDS.has(j.state)).map((j) => j.id);
       const list = [...workers.values()].map((w) => ({
         name: w.name, os: w.os, budget: w.budget, held: heldBy(w.name), polling: !!w.poll,
         seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name), speed: w.speed ? { ...w.speed } : null,
+        rank: rank.get(w.name) ?? null,
       }));
       for (const name of off) {
-        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null });
+        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: rank.get(name) ?? null });
       }
       return list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     },

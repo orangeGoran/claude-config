@@ -3,7 +3,7 @@ import { setReview } from '../../page/js/shell/view.js';
 import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
 import { budgetCardHtml, saveBudget } from '../../page/js/budget-card.js';
-import { workersCardHtml, switchChanges, saveSwitches } from '../../page/js/workers-card.js';
+import { workersCardHtml, switchChanges, saveSwitches, rankValue, rankChanges, saveRanks } from '../../page/js/workers-card.js';
 import { icon, setIconText } from '../../page/js/icons.js';
 let ctx;
 let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, filesBtn, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome;
@@ -220,8 +220,14 @@ export async function openSettings() {
   // the test worker switches (name → true when off): the saved map follows each saved post, the form map the boxes
   // no prototype: a worker named __proto__ or constructor is a plain key
   const offSaved = Object.create(null), offNow = Object.create(null);
-  for (const x of wk && Array.isArray(wk.workers) ? wk.workers : []) offSaved[x.name] = offNow[x.name] = !!x.off;
-  const workersDirty = () => switchChanges(offSaved, offNow).length > 0;
+  // the owner's worker order (name → place or null; undefined while the field holds a bad value)
+  const rankSaved = Object.create(null), rankNow = Object.create(null);
+  for (const x of wk && Array.isArray(wk.workers) ? wk.workers : []) {
+    offSaved[x.name] = offNow[x.name] = !!x.off;
+    rankSaved[x.name] = rankNow[x.name] = x.rank ?? null;
+  }
+  const workersDirty = () => switchChanges(offSaved, offNow).length > 0 || rankChanges(rankSaved, rankNow).length > 0 ||
+    Object.values(rankNow).includes(undefined);
   settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved ||
     gateQuota !== gateQuotaSaved || JSON.stringify(engines) !== enginesSaved ||
     workersDirty() || (!!line && budgetVal !== budgetSaved) || budgetBadInput();
@@ -238,7 +244,7 @@ export async function openSettings() {
       '</div><div class="pcard-foot">New runs wait while the Claude 5-hour or weekly usage is at or above this value. ' +
       'Codex steps run on Claude while the Codex usage is at or above it.</div></div>';
     if (line) h += budgetCardHtml(line, budgetVal);
-    h += workersCardHtml(wk, offNow);
+    h += workersCardHtml(wk, offNow, rankNow);
     if (ei) h += engineCardHtml({ ...ei, engines });
     h += '<p class="hint"><b>How launching works:</b> if a repo contains ' +
       '<code>.claude/scripts/auto-pipeline.sh</code>, the dashboard detects it automatically and launches ' +
@@ -314,6 +320,10 @@ export async function openSettings() {
       }));
     byId('logbody').querySelectorAll('input[data-worker]').forEach((el) =>
       el.addEventListener('change', () => { offNow[el.dataset.worker] = !el.checked; }));
+    byId('logbody').querySelectorAll('input[data-wrank]').forEach((el) =>
+      el.addEventListener('input', () => {
+        rankNow[el.dataset.wrank] = el.validity.badInput ? undefined : rankValue(el.value, wk.rankTop);
+      }));
     byId('logbody').querySelectorAll('[data-colauto]').forEach((el) =>
       el.addEventListener('click', () => { delete rows[+el.dataset.colauto].color; render(); }));
     byId('logbody').querySelectorAll('[data-rm]').forEach((el) =>
@@ -359,6 +369,11 @@ export async function openSettings() {
       // each switch the server saved updates the saved map at once, so a retry posts only the names still different
       if (!await saveSwitches({ changes: switchChanges(offSaved, offNow), post, alert: (m) => alert(m),
         saved: (name, on) => { offSaved[name] = !on; } })) return;
+      // a bad order field stops the save before any order is posted
+      const badRank = Object.keys(rankNow).find((n) => rankNow[n] === undefined);
+      if (badRank !== undefined) { alert('⚠️ The order of ' + badRank + ' must be a whole number from 1 to ' + wk.rankTop + ', or empty.'); return; }
+      if (!await saveRanks({ changes: rankChanges(rankSaved, rankNow), post, alert: (m) => alert(m),
+        saved: (name, rank) => { rankSaved[name] = rank; } })) return;
       if (gi && (gateMax !== gateSaved || gateQuota !== gateQuotaSaved)) {
         // only the keys changed on this form: the server keeps the other key, so a value saved in another window stays
         const gateBody = {};

@@ -6,6 +6,8 @@ summary: |
   the most free cores. A worker that is slower than this Mac gets a part only after
   the part waited long enough that the worker still ends it sooner; until then the
   part can still start on this Mac (#342). With no speed scores the old rule holds.
+  In Settings the owner can also set an order per worker (1 first): a worker with a
+  number comes before the speed order and gets no slow-worker wait.
 internal: |
   `makeBook()` gets `benchV` and `hereSpeed`; `routes.mjs` passes `BENCH_V` and the
   live score of `makeHereSpeed()`. `bestFor()` sorts the fitting workers by the valid
@@ -14,6 +16,10 @@ internal: |
   kept run time of the same part (first hand to done, scaled to this Mac; at most
   `RUN_KEYS` = 200 parts, in memory), else `DEFAULT_LOCAL_MS` = 60 s. The stall rule
   also shifts `queuedAt` and `firstAt`. `freeWorkers()` of the branch suite now reads
-  `seenAt` and skips an off worker.
+  `seenAt` and skips an off worker. The owner's order: `POST /api/workers/rank`
+  `{ name, rank }` (1 to `RANK_TOP` = 99, or null) saves
+  `<CENTRAL>/test-workers-rank.json`; `book.setRank()` puts ranked workers first in
+  `bestFor()` with no slow-worker wait; `GET /api/workers` adds `rank` per worker and
+  `rankTop`.
 customer:
-  en: Waiting test runs now go to the fastest available test computer, and a slower computer takes a run only when it still finishes sooner than this Mac.
+  en: Waiting test runs now go to the fastest available test computer, and a slower computer takes a run only when it still finishes sooner than this Mac. You can also set your own order of the test computers in Settings.

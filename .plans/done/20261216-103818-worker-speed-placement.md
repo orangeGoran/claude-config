@@ -35,6 +35,8 @@ Example: `mini` (8 cores, score 40 s) and `pc` (16 cores, score 70 s) both poll 
 - **The branch suite spill keeps its count.** `freeWorkers()` still counts the free Mac workers (the start rule of #319 needs only "one is free"); the book places the part by the rule above. Two defects of `freeWorkers()` are fixed (it reads `seenAt`, and it skips an off worker). Reason: the branch suite never picks a worker by name, so an order there would change nothing; the parent wording "picks a free worker by the same order" is met by the book, which places the spilled part.
 - **The match runs at least each 5 s.** A queued part that waits for the slow-worker time is reserved at the first `expire()` after the time is reached (the 5 s timer of `routes.mjs`, or any call). Reason: the existing timer; no new timer.
 - **The drawer is unchanged.** The scores show from plan 1; a part that waits for a faster machine shows as a waiting run row as today. Reason: no new screen state; the docs explain the rule.
+- Your order vs. the slow-worker wait: option B (a worker in the owner's order gets parts in that order, with no slow-worker wait), from the owner's answer in the plan chat. Decided by the owner.
+- Which PR for the owner's order: option B (add it to PR #351), from the owner's answer in the plan chat. Decided by the owner.
 
 ## Hard rules
 

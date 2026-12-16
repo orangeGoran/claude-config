@@ -329,3 +329,40 @@ test('with no benchV no score is valid: the most free cores, and no wait', () =>
   poll(book, 'pc', 8, sc(70000));
   assert.deepEqual(book.offer(spec('1-1-1')), { state: 'reserved', worker: 'pc' });
 });
+
+test('the order of the owner:the first place gets the part before a faster worker, with no slow-worker wait', () => {
+  // this Mac 35 s, mini 40 s (slower), pc 30 s (faster): the owner puts mini first
+  const { book } = fake({ benchV: 1, hereSpeed: () => sc(35000) });
+  poll(book, 'mini', 4, sc(40000));
+  poll(book, 'pc', 8, sc(30000));
+  book.setRank(new Map([['mini', 1]]));
+  assert.deepEqual(book.offer(spec('1-1-1')), { state: 'reserved', worker: 'mini' }, 'no wait: mini at once');
+  // mini is full now: the next part goes to pc, the fastest worker outside the order
+  assert.deepEqual(book.offer(spec('1-2-1', { need: 4 })), { state: 'reserved', worker: 'pc' });
+  assert.equal(book.workers().find((w) => w.name === 'mini').rank, 1);
+  assert.equal(book.workers().find((w) => w.name === 'pc').rank, null);
+});
+
+test('the order of the owner:the lower place first, a tie goes to more free cores; setRank(new Map()) gives the speed order back', () => {
+  const { book } = fake({ benchV: 1, hereSpeed: () => sc(35000) });
+  poll(book, 'mini', 4, sc(40000));
+  poll(book, 'pc', 8, sc(30000));
+  poll(book, 'box', 6, null);
+  book.setRank(new Map([['box', 2], ['mini', 3]]));
+  assert.deepEqual(book.offer(spec('1-1-1')), { state: 'reserved', worker: 'box' }, 'place 2 before place 3, unscored too');
+  book.cancel('1-1-1');
+  book.setRank(new Map([['box', 1], ['mini', 1]]));
+  assert.deepEqual(book.offer(spec('2-1-1')), { state: 'reserved', worker: 'box' }, 'a tie: 6 free cores before 4');
+  book.cancel('2-1-1');
+  book.setRank(new Map());
+  assert.deepEqual(book.offer(spec('3-1-1')), { state: 'reserved', worker: 'pc' }, 'no order: the fastest');
+});
+
+test('the order of the owner:a worker outside the order keeps the slow-worker wait', () => {
+  const { book } = fake({ benchV: 1, hereSpeed: () => sc(35000) });
+  poll(book, 'mini', 4, sc(40000));
+  poll(book, 'pc', 8, sc(70000));
+  book.setRank(new Map([['mini', 1]]));
+  assert.deepEqual(book.offer(spec('1-1-1', { need: 4 })), { state: 'reserved', worker: 'mini' });
+  assert.deepEqual(book.offer(spec('1-2-1')), { state: 'queued' }, 'only pc is free, slower than this Mac, not in the order');
+});
