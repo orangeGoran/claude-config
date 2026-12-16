@@ -114,6 +114,9 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
 
   const p = t.renderChecklist(true);
+  // the conductor chat shows before GET /api/ledger answers: it loads its messages while the checklist loads
+  assert.equal(t.calls.length, 1, 'the ledger request is on its way');
+  assert.deepEqual(t.synced, [{ key: 'group:acme/conductor', group: 'acme', slug: 'conductor' }], 'the chat is bound before the answer');
   await answerLast(); await p;
   assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' });
   assert.deepEqual(t.dockLeads.at(-1), ['T:2:', false, 'acme'], 'the lead tabs go to the dock row, after the group tab, with the group tab open');
@@ -123,6 +126,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
   assert.equal(t.part(), 'now', 'the dock paints only the now part of the checklist');
   // the acme-api lead tab: the lead chat shows beside the checklist, its tab is the current one, and the paint knows it
   t.pickLead({ project: 'acme-api', slug: 'lead' });
+  assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead', lead: 'acme-api', slug: 'lead' }, 'a lead tab shows its chat before the answer too');
   await answerLast();
   assert.deepEqual(t.synced.at(-1), { key: 'lead:acme-api/lead', lead: 'acme-api', slug: 'lead' });
   assert.equal(t.els.detail.innerHTML, '<div class="ckmain">Gacme-api/lead</div>');

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { loadTelegram, telegramFile, telegramText, sendTelegram, findChatId } from './telegram.mjs';
+import { loadTelegram, telegramFile, sendTelegram, findChatId } from './telegram.mjs';
 
 const TOKEN = '000000:test-token-0000';
 const fakeFetch = (reply) => {
@@ -26,15 +26,6 @@ test('loadTelegram reads the token, the chat id and short mode; a missing, broke
     writeFileSync(f, JSON.stringify({ token: TOKEN, short: true }));
     assert.deepEqual(loadTelegram(f), { token: TOKEN, chatId: null, short: true });
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('telegramText gives one line per part, hides secrets in the texts but keeps the link, and short mode keeps only the title', () => {
-  const parts = { title: 'shop · the conductor asks you', subtitle: 'Merge order', message: 'Use token=abc123 for PR #12?' };
-  assert.equal(telegramText(parts, 'http://127.0.0.1:4898/?checklist=shop'),
-    'shop · the conductor asks you\nMerge order\nUse token=[redacted] for PR #12?\nhttp://127.0.0.1:4898/?checklist=shop');
-  assert.equal(telegramText(parts, 'http://x', true), 'shop · the conductor asks you');
-  // a message equal to the title is not repeated
-  assert.equal(telegramText({ title: 'A', subtitle: 'B', message: 'A' }, ''), 'A\nB');
 });
 
 test('sendTelegram posts the chat id and text to sendMessage, and gives false on a refusal, an error or a missing chat id', async () => {

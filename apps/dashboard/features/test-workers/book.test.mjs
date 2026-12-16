@@ -1,12 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeBook, lastBytes, OUTPUT_MAX } from './book.mjs';
+import { makeBook, lastBytes, OUTPUT_MAX, RECEIPT_MS, WAITING_MS } from './book.mjs';
+import { POLL_TIMEOUT_MS, BACKOFF_MS } from '../../../test-worker/worker.mjs';
 
-/** Makes a book with a fake clock; `tick(ms)` moves the clock. */
-function fake() {
+/** Makes a book with a fake clock; `tick(ms)` moves the clock. `opts` go to makeBook(); `notes` gets each note. */
+function fake(opts = {}) {
   let t = 1_000_000;
-  const book = makeBook({ now: () => t });
-  return { book, tick: (ms) => { t += ms; } };
+  const notes = [];
+  const book = makeBook({ now: () => t, note: (e, f) => notes.push([e, f]), ...opts });
+  return { book, notes, tick: (ms) => { t += ms; } };
 }
 
 const spec = (id, need = 2) => ({ id, origin: 'https://github.com/example/claude-config.git', sha: 'a'.repeat(40),
@@ -33,7 +35,7 @@ test('a worker with budget 6 takes need 10 (min rule); its poll gets the job onl
   const got = await poll.promise;
   assert.equal(got.id, '1-1-1');
   assert.equal(got.need, undefined, 'the worker gets no need field');
-  assert.equal(book.job('1-1-1').state, 'run');
+  assert.equal(book.job('1-1-1').state, 'handed');
   assert.equal(book.confirm('1-1-1'), 'given', 'confirm is idempotent');
 });
 
@@ -55,6 +57,7 @@ test('no confirm for 10 s drops the reservation and frees the cores; the old id 
   tick(10_000);
   book.expire();
   assert.equal(book.workers()[0].held, 0);
+  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'dropped' });
   assert.equal(book.confirm('1-1-1'), null);
   assert.deepEqual(book.offer(spec('1-1-1', 6)), { state: 'expired' });
   assert.deepEqual(book.offer(spec('1-1-2', 6)), { state: 'reserved', worker: 'mini' });
@@ -97,14 +100,26 @@ test('a second wait of the same name ends the first with null', async () => {
   assert.equal(book.workers()[0].polling, true);
 });
 
-/** Gives a book with one running job `1-1-1` on `mini`. */
-async function running() {
-  const f = fake();
+/** Gives a book with one running job `1-1-1` on `mini` (handed, then its first beat). `opts` go to makeBook(). */
+async function running(opts) {
+  const f = fake(opts);
   f.book.seen('mini', { budget: 6, os: 'linux' });
   const poll = f.book.wait('mini');
   f.book.offer({ ...spec('1-1-1'), os: 'any' });
   f.book.confirm('1-1-1');
   await poll.promise;
+  f.book.beat('mini', '1-1-1');
+  return f;
+}
+
+/** Gives a book with one handed job `1-1-1` on `mini` (no beat yet), and the payload that its poll got. */
+async function handed(opts) {
+  const f = fake(opts);
+  f.book.seen('mini', { budget: 6, os: 'darwin' });
+  const poll = f.book.wait('mini');
+  f.book.offer(spec('1-1-1'));
+  assert.equal(f.book.confirm('1-1-1'), 'given');
+  f.got = await poll.promise;
   return f;
 }
 
@@ -115,7 +130,7 @@ test('no beat for 30 s makes the job lost and frees the cores; beat and done of 
   tick(20_000);
   assert.equal(book.job('1-1-1').state, 'run', 'the beat moved the limit');
   tick(10_000);
-  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini' });
+  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'no beat' });
   assert.equal(book.workers()[0].held, 0);
   assert.equal(book.beat('mini', '1-1-1'), 'gone');
   assert.equal(book.done('mini', '1-1-1', { code: 0, output: '' }), 'gone');
@@ -220,7 +235,7 @@ test('a waiting darwin job whose worker polls again as linux ends lost; the poll
   book.seen('mini', { budget: 6, os: 'linux' });
   const poll = book.wait('mini');
   assert.equal(await settled(poll.promise), 'pending', 'the poll gets no job');
-  assert.equal(book.job('1-1-1').state, 'lost');
+  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'wrong os' });
   assert.equal(book.workers()[0].held, 0);
   assert.equal(book.workers()[0].polling, true);
   assert.deepEqual(book.offer(osSpec('1-2-1', 'any')), { state: 'reserved', worker: 'mini' });
@@ -255,8 +270,8 @@ test('two waiting jobs (the older darwin, the newer any) and a linux poll: the o
   book.seen('mini', { budget: 6, os: 'linux' });
   const poll = book.wait('mini');
   assert.equal((await poll.promise).id, '1-2-1');
-  assert.equal(book.job('1-1-1').state, 'lost');
-  assert.equal(book.job('1-2-1').state, 'run');
+  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'wrong os' });
+  assert.equal(book.job('1-2-1').state, 'handed', 'handed until the worker sends its first beat');
 });
 
 test('workers() lists a polling worker with its budget, OS and held cores', () => {
@@ -318,7 +333,7 @@ test('a worker that polls again without patch caps after the reservation: the co
   book.seen('mini', { budget: 6, os: 'darwin' });
   const again = book.wait('mini');
   assert.equal(book.confirm('1-1-1'), null);
-  assert.equal(book.job('1-1-1').state, 'lost');
+  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'no patch caps' });
   assert.equal(book.workers()[0].held, 0);
   assert.equal(book.patchBytes('mini', '1-1-1'), 'gone');
   again.drop();
@@ -391,6 +406,7 @@ for (const how of ['done', 'lost', 'cancel']) {
     book.patch('1-1-1', { sha256: SHA_A, data: Buffer.alloc(60) });
     book.confirm('1-1-1');
     await poll.promise;
+    assert.equal(book.beat('mini', '1-1-1'), 'ok', 'the first beat is the receipt');
     if (how === 'done') book.done('mini', '1-1-1', { code: 0, output: '' });
     else if (how === 'lost') tick(30_000);
     else book.cancel('1-1-1');
@@ -400,3 +416,260 @@ for (const how of ['done', 'lost', 'cancel']) {
     assert.equal(book.patch('1-2-1', { sha256: SHA_A, data: Buffer.alloc(60) }), 'ok');
   });
 }
+
+test('a patch download of a handed job is its receipt: the job runs and the bytes come back', async () => {
+  const { book, poll } = patchBook();
+  book.offer(patchSpec('1-1-1'));
+  const data = Buffer.from('patch bytes');
+  book.patch('1-1-1', { sha256: SHA_A, data });
+  book.confirm('1-1-1');
+  await poll.promise;
+  assert.equal(book.job('1-1-1').state, 'handed');
+  assert.deepEqual(book.patchBytes('mini', '1-1-1'), data);
+  assert.equal(book.job('1-1-1').state, 'run');
+});
+
+// --- the receipt (#316) ---
+
+test('a hand makes the job handed; the first beat makes it run', async () => {
+  const { book } = await handed();
+  assert.equal(book.job('1-1-1').state, 'handed');
+  assert.equal(book.workers()[0].held, 2, 'a handed job holds its cores');
+  assert.equal(book.beat('mini', '1-1-1'), 'ok');
+  assert.equal(book.job('1-1-1').state, 'run');
+});
+
+test('a handed job with no beat for 15 s goes back to waiting; the next poll gets the same payload', async () => {
+  const { book, tick, got } = await handed();
+  tick(RECEIPT_MS);
+  book.expire();
+  assert.equal(book.job('1-1-1').state, 'waiting');
+  const again = await book.wait('mini').promise;
+  assert.deepEqual(again, got);
+  assert.equal(book.job('1-1-1').state, 'handed');
+  assert.equal(book.beat('mini', '1-1-1'), 'ok');
+  assert.equal(book.job('1-1-1').state, 'run');
+});
+
+test('a handed job at its receipt timeout goes at once to a newer live poll of its worker (hand 2)', async () => {
+  const { book, tick, notes } = await handed();
+  const newer = book.wait('mini');
+  assert.equal(await settled(newer.promise), 'pending', 'a handed job is not handed again before 15 s');
+  tick(RECEIPT_MS);
+  book.expire();
+  assert.equal((await newer.promise).id, '1-1-1');
+  assert.deepEqual(notes.filter(([e]) => e === 'handed').map(([, f]) => f.hands), [1, 2]);
+});
+
+test('a late receipt counts: a beat or a refused done of a waiting job that was handed before', async () => {
+  const a = await handed();
+  a.tick(RECEIPT_MS);
+  a.book.expire();
+  assert.equal(a.book.job('1-1-1').state, 'waiting');
+  assert.equal(a.book.beat('laptop', '1-1-1'), 'gone', 'another worker name is no receipt');
+  assert.equal(a.book.beat('mini', '1-1-1'), 'ok');
+  assert.equal(a.book.job('1-1-1').state, 'run');
+
+  const b = await handed();
+  b.tick(RECEIPT_MS);
+  b.book.expire();
+  assert.equal(b.book.done('mini', '1-1-1', { refused: 'commit not on origin' }), 'ok');
+  assert.deepEqual(b.book.job('1-1-1'), { state: 'refused', worker: 'mini', reason: 'commit not on origin' });
+});
+
+test('a waiting job that was never handed takes no beat', () => {
+  const { book } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  const poll = book.wait('mini');
+  book.offer(spec('1-1-1'));
+  poll.drop();
+  assert.equal(book.confirm('1-1-1'), 'waiting');
+  assert.equal(book.beat('mini', '1-1-1'), 'gone');
+});
+
+test('a job handed twice with no receipt is lost (not received) and frees its cores', async () => {
+  const { book, tick } = await handed();
+  tick(RECEIPT_MS);
+  book.expire();
+  await book.wait('mini').promise;
+  tick(RECEIPT_MS);
+  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'not received' });
+  assert.equal(book.workers()[0].held, 0);
+  assert.equal(book.beat('mini', '1-1-1'), 'gone');
+});
+
+test('a beat exactly at the second receipt timeout gives gone', async () => {
+  const { book, tick } = await handed();
+  tick(RECEIPT_MS);
+  book.expire();
+  await book.wait('mini').promise;
+  tick(RECEIPT_MS);
+  assert.equal(book.beat('mini', '1-1-1'), 'gone');
+});
+
+test('a done with refused of a handed job (no beat before it) gives ok and refused', async () => {
+  const { book } = await handed();
+  assert.equal(book.done('mini', '1-1-1', { refused: 'origin not allowed' }), 'ok');
+  assert.equal(book.job('1-1-1').state, 'refused');
+});
+
+test('the timing rule: the worker poll timeout is over the 50 s port poll, and a job back in the queue meets the next poll inside WAITING_MS', () => {
+  assert.ok(POLL_TIMEOUT_MS > 50000);
+  assert.ok(POLL_TIMEOUT_MS + BACKOFF_MS[0] - RECEIPT_MS < WAITING_MS);
+});
+
+test('the lost reasons: no poll after 60 s waiting, cancelled after a cancel', async () => {
+  const { book, tick } = fake();
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  const poll = book.wait('mini');
+  book.offer(spec('1-1-1'));
+  poll.drop();
+  book.confirm('1-1-1');
+  tick(WAITING_MS);
+  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'no poll' });
+
+  const r = await running();
+  r.book.cancel('1-1-1');
+  assert.deepEqual(r.book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'cancelled' });
+});
+
+test('a cancel after the job ended lost keeps its reason; the lost note has the reason', async () => {
+  const { book, tick, notes } = await running();
+  tick(30_000);
+  assert.equal(book.job('1-1-1').reason, 'no beat');
+  assert.equal(book.cancel('1-1-1'), true);
+  assert.equal(book.job('1-1-1').reason, 'no beat');
+  assert.deepEqual(notes.filter(([e]) => e === 'lost' || e === 'cancelled').map(([e, f]) => [e, f.reason]), [['lost', 'no beat']]);
+});
+
+// --- the stall (stallMs) ---
+
+test('stallMs 10000: a 40 s gap with no call does not lose a running job; with stallMs 0 the same steps give gone', async () => {
+  const on = await running({ stallMs: 10_000 });
+  on.tick(40_000);
+  assert.equal(on.book.beat('mini', '1-1-1'), 'ok');
+  assert.equal(on.book.job('1-1-1').state, 'run');
+
+  const off = await running();
+  off.tick(40_000);
+  assert.equal(off.book.beat('mini', '1-1-1'), 'gone');
+});
+
+test('stallMs 10000: a 40 s gap does not send a handed job back to the queue; with stallMs 0 it goes back', async () => {
+  const on = await handed({ stallMs: 10_000 });
+  on.tick(40_000);
+  assert.equal(on.book.job('1-1-1').state, 'handed');
+  assert.equal(on.book.beat('mini', '1-1-1'), 'ok');
+  assert.equal(on.book.job('1-1-1').state, 'run');
+
+  const off = await handed();
+  off.tick(40_000);
+  assert.equal(off.book.job('1-1-1').state, 'waiting');
+});
+
+test('stallMs 10000: a 70 s gap does not end a waiting job (no poll); with stallMs 0 it is lost', () => {
+  const waiting = (opts) => {
+    const f = fake(opts);
+    f.book.seen('mini', { budget: 6, os: 'darwin' });
+    const poll = f.book.wait('mini');
+    f.book.offer(spec('1-1-1'));
+    poll.drop();
+    assert.equal(f.book.confirm('1-1-1'), 'waiting');
+    return f;
+  };
+  const on = waiting({ stallMs: 10_000 });
+  on.tick(70_000);
+  assert.equal(on.book.job('1-1-1').state, 'waiting');
+
+  const off = waiting();
+  off.tick(70_000);
+  assert.deepEqual(off.book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'no poll' });
+});
+
+test('stallMs 10000: calls every 5 s and no beat for 30 s still lose the job (no beat)', async () => {
+  const { book, tick } = await running({ stallMs: 10_000 });
+  for (let i = 0; i < 6; i++) { tick(5_000); book.job('1-1-1'); }
+  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'no beat' });
+});
+
+// --- the notes ---
+
+test('the notes of a job received on its second hand, then done', async () => {
+  const { book, tick, notes } = await handed();
+  tick(RECEIPT_MS);
+  book.expire();
+  await book.wait('mini').promise;
+  book.beat('mini', '1-1-1');
+  book.done('mini', '1-1-1', { code: 3, output: '' });
+  assert.deepEqual(notes.map(([e]) => e), ['handed', 'again', 'handed', 'received', 'done']);
+  assert.equal(notes.at(-1)[1].code, 3);
+  assert.deepEqual(notes[0][1], { id: '1-1-1', worker: 'mini', hands: 1 });
+});
+
+test('the notes of a job that is never received', async () => {
+  const { book, tick, notes } = await handed();
+  tick(RECEIPT_MS);
+  book.expire();
+  await book.wait('mini').promise;
+  tick(RECEIPT_MS);
+  book.expire();
+  assert.deepEqual(notes.map(([e]) => e), ['handed', 'again', 'handed', 'lost']);
+  assert.equal(notes.at(-1)[1].reason, 'not received');
+});
+
+test('a note that throws does not change the job state', async () => {
+  const { book } = await handed({ note: () => { throw new Error('log full'); } });
+  assert.equal(book.job('1-1-1').state, 'handed');
+  assert.equal(book.beat('mini', '1-1-1'), 'ok');
+  assert.equal(book.job('1-1-1').state, 'run');
+});
+
+// --- the reader rule ---
+
+test('the reader rule: a running job with beats but no read for 60 s is lost (no reader); a read job stays', async () => {
+  const lone = await running();
+  for (let i = 0; i < 5; i++) { lone.tick(10_000); assert.equal(lone.book.beat('mini', '1-1-1'), 'ok'); }
+  lone.tick(10_000);
+  assert.equal(lone.book.beat('mini', '1-1-1'), 'gone');
+  assert.deepEqual(lone.book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'no reader' });
+
+  const read = await running();
+  for (let i = 0; i < 16; i++) {
+    read.tick(5_000);
+    if (i % 2) read.book.beat('mini', '1-1-1');
+    read.book.job('1-1-1');
+  }
+  assert.equal(read.book.job('1-1-1').state, 'run');
+});
+
+test('the reader rule with stallMs 10000: a 40 s gap with no calls does not count', async () => {
+  const { book, tick } = await running({ stallMs: 10_000 });
+  tick(40_000);
+  assert.equal(book.beat('mini', '1-1-1'), 'ok');
+  tick(10_000);
+  book.beat('mini', '1-1-1');
+  tick(10_000);
+  assert.equal(book.beat('mini', '1-1-1'), 'ok', 'real time since the last read is 60 s, the stall is not counted');
+  assert.equal(book.job('1-1-1').state, 'run');
+});
+
+// --- a new poll ends the old one first ---
+
+test('wait() ends the old poll before a job at its receipt timeout is handed again: the new poll gets it', async () => {
+  const { book, tick } = await handed();
+  const old = book.wait('mini');
+  tick(RECEIPT_MS);
+  const fresh = book.wait('mini');
+  assert.equal(await old.promise, null);
+  assert.equal((await fresh.promise).id, '1-1-1');
+});
+
+test('seen() ends the old poll before a job at its receipt timeout is handed again', async () => {
+  const { book, tick } = await handed();
+  const old = book.wait('mini');
+  tick(RECEIPT_MS);
+  book.seen('mini', { budget: 6, os: 'darwin' });
+  assert.equal(await old.promise, null);
+  assert.equal(book.job('1-1-1').state, 'waiting');
+  assert.equal((await book.wait('mini').promise).id, '1-1-1');
+});

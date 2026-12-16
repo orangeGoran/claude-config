@@ -334,3 +334,43 @@ test('fleetRows: member rows and the non-member states in order', () => {
   assert.equal(by.late.state, 'not-in-wave');
   assert.equal(fleetRows(projects, null, () => null)[0].state, 'not-in-wave');
 });
+
+test('newWave: a candidate in the excluded list is an excluded member', () => {
+  const w = newWave(HASH, cands(), T0, ['web']);
+  assert.equal(w.members.web.state, 'excluded');
+  assert.equal(w.members.api.state, 'waiting');
+  assert.equal(w.stage, 'canary');
+});
+
+test('memberState: an excluded member never changes, also with a run of the wave templates', () => {
+  const m = member({ state: 'excluded' });
+  assert.deepEqual(memberState(m, run({ state: 'running' }), wave0(), T0 + 120000, 'api'), m);
+});
+
+test('stepWave: an excluded member is never the canary and never starts as a follower', () => {
+  const w = newWave(HASH, cands(), T0, ['api']);
+  const r = stepWave(w, { live: 0, now: T0 });
+  assert.deepEqual(r.start, [{ name: 'web', role: 'canary' }], 'api has fewer files, but it is excluded');
+  const f = r.wave;
+  f.members.web.state = 'merged';
+  const g = stepWave(f, { live: 0, now: T0 + 1000 });
+  assert.equal(g.wave.stage, 'followers');
+  assert.deepEqual(g.start, [{ name: 'docs-site', role: 'follower' }]);
+  assert.equal(g.wave.members.api.state, 'excluded');
+});
+
+test('stepWave: every member excluded or same goes to followers, then collect, with no start', () => {
+  const w = newWave(HASH, cands(), T0, ['api', 'web']);
+  w.members['docs-site'].state = 'same';
+  const r = stepWave(w, { live: 0, now: T0 });
+  assert.deepEqual(r.start, []);
+  assert.equal(r.wave.stage, 'collect');
+});
+
+test('fleetRows: excluded is true only for the names in the excluded list', () => {
+  const w = newWave(HASH, cands(), T0, ['web']);
+  const projects = [{ name: 'api', issuesUrl: 'x' }, { name: 'web', issuesUrl: 'x' }, { name: 'fresh', issuesUrl: 'x' }];
+  const rows = fleetRows(projects, w, () => ({ state: 'ok' }), ['web', 'fresh']);
+  assert.deepEqual(rows.map((r) => [r.name, r.state, r.excluded]), [['api', 'waiting', false], ['web', 'excluded', true], ['fresh', 'up-to-date', true]]);
+  assert.equal(fleetRows(projects, w, () => null)[0].excluded, false, 'no list: nothing excluded');
+});

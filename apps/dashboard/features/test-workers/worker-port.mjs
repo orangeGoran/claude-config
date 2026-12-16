@@ -61,7 +61,7 @@ const codeOf = (r) => (r === 'ok' ? 200 : r === 'gone' ? 410 : 404);
  * Starts the worker port on `bind`:`port`. Every request needs `Authorization: Bearer <token>`, else 401.
  * - `GET /worker/next?name=&budget=&os=&caps=` notes the worker (`book.seen()`), then waits on `book.wait()` for up to
  *   `pollMs`: 200 with the job, or 204. A closed request socket drops the poll. A bad query gives 400.
- * - `GET /worker/patch?id=&name=` gives the patch of a running job of that worker: 200 with the bytes
+ * - `GET /worker/patch?id=&name=` gives the patch of a handed or running job of that worker (a download is a receipt): 200 with the bytes
  *   (`application/octet-stream`), 410 (gone), 404 (unknown) or 400 (a bad name or id).
  * - `POST /worker/beat` and `POST /worker/done` with `{ id, … }`: 200, 410 (gone) or 404 (unknown); a body over 12 MB
  *   gives 413, a bad body 400.
