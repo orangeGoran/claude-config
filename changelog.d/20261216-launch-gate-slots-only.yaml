@@ -1,0 +1,17 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The launch line no longer waits for a low CPU load or for free memory. A plan in line starts as soon as a
+  run slot is free (⚙ Settings → "Runs at the same time"), the Claude quota is below its limit and the last
+  start was 30 s ago. The test runs already wait in the test line and run on the test workers, so the
+  machine load no longer holds pipeline starts. The row of a waiting plan now reads, for example,
+  "last check: all run slots are in use (run slots 8/8)".
+internal: |
+  `gateCheck()` of `core/launch-gate.mjs` drops the load, cores, budget, memFree and minFreePct inputs, and
+  `parseMemoryFree()` is gone. `gateNow()` no longer reads `os.loadavg()`, `memory_pressure -Q` or the test
+  core budget; `GET /api/launch-gate` drops `minFreePct`, and its `gate` drops `load`, `cores`, `budget` and
+  `memFree`. The slow-check log line names `usage <ms>` (the Claude usage read) in place of `machine <ms>`.
+  The test hook `DASH_LOAD_FILE` is replaced by `DASH_GATE_HOLD_FILE` (`{ "hold": "<reason>" }` closes the
+  gate with that reason); the watcher test helpers keep `setLoad(HIGH)` and `setLoad(CALM)` as the close and
+  open of that hold.

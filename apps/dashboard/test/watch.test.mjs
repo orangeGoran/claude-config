@@ -458,8 +458,8 @@ test('the page: a plan in the launch line shows the queue icon and in line #n wi
 });
 
 test('the page: a plan in line uses the fresh gate text, else the fallback', () => {
-  assert.match(autoChips(chipPlan({ waits: null, slotWhy: 'all run slots are in use (run slots 3/3, CPU load 4.1/14)', launch: { state: 'queued', position: 1, reason: 'runs 3/3' } })),
-    /title="last check: all run slots are in use \(run slots 3\/3, CPU load 4\.1\/14\)"><i queue>in line #1</);
+  assert.match(autoChips(chipPlan({ waits: null, slotWhy: 'all run slots are in use (run slots 3/3)', launch: { state: 'queued', position: 1, reason: 'runs 3/3' } })),
+    /title="last check: all run slots are in use \(run slots 3\/3\)"><i queue>in line #1</);
   assert.match(autoChips(chipPlan({ waits: null, go: { at: null, held: null } })), /title="Launched by the conductor: starts at the next watcher check"><i queue>queued</);
 });
 
