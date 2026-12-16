@@ -11,7 +11,7 @@ import { contextProblems } from '../../core/router.mjs';
 import { featureRoutes } from '../index.mjs';
 import { BENCH_V } from '../../../test-worker/bench.mjs';
 import { makeBook } from './book.mjs';
-import { BAD_BIND, OFF_MAX, TEST_WORKERS_NEEDS, bindOk, jobLine, offerOf, readOff, testWorkersRoutes } from './routes.mjs';
+import { BAD_BIND, HERE_KEEP_MS, OFF_MAX, TEST_WORKERS_NEEDS, bindOk, jobLine, offerOf, readOff, testWorkersRoutes } from './routes.mjs';
 
 const ORIGIN = 'https://github.com/example/claude-config.git';
 const SHA = 'c'.repeat(40);
@@ -602,6 +602,10 @@ test('the default book gets the score of this computer: a slower worker gets a n
   const f = fake({ workers: { bind: '127.0.0.1', port } });
   const now = Date.now();
   const here = fakeHere({ ms: 35000, at: now, v: 1 });
+  // count the reads of the score: the default book keeps a read score HERE_KEEP_MS
+  let reads = 0;
+  const state = here.state;
+  here.state = () => { reads++; return state(); };
   // no book option: the default book of testWorkersRoutes()
   const { call, made } = build(f, { here });
   let pc = null;
@@ -614,6 +618,15 @@ test('the default book gets the score of this computer: a slower worker gets a n
     assert.deepEqual(made.book.workers().find((w) => w.name === 'pc').speed, { ms: 70000, at: now, v: 1 });
     const r = await call('POST', '/api/workers/offer', offer());
     assert.deepEqual(r, { code: 202, obj: { state: 'queued' } }, 'the slow-worker wait, not a reservation for pc');
+    assert.equal(reads, 1, 'the first match reads the score');
+    // the same id again, twice, inside HERE_KEEP_MS: the kept score, no new read
+    assert.equal((await call('POST', '/api/workers/offer', offer())).code, 202);
+    assert.equal((await call('POST', '/api/workers/offer', offer())).code, 202);
+    assert.equal(reads, 1, 'no new read inside HERE_KEEP_MS');
+    // after HERE_KEEP_MS: one new read
+    await new Promise((res) => setTimeout(res, HERE_KEEP_MS + 50));
+    assert.equal((await call('POST', '/api/workers/offer', offer())).code, 202);
+    assert.equal(reads >= 2, true, 'a new read after HERE_KEEP_MS');
   } finally {
     pc?.req.destroy();
     await made.close();

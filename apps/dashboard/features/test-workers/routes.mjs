@@ -24,6 +24,8 @@ export const WORKER_PORT = 4897;
 export const BAD_BIND = 'test workers: bind must be a Tailscale or loopback address of this computer';
 const ORIGIN_KEEP_MS = 5 * 60 * 1000;
 const EXPIRE_MS = 5000;
+/** How long the default book keeps the read score of this computer (ms): at most one read of the score file per second. */
+export const HERE_KEEP_MS = 1000;
 /** The most names that the off list of the worker switch can hold. */
 export const OFF_MAX = 64;
 /** The file name of the worker switch in `ctx.CENTRAL`: `{"off": ["<name>", …]}`. */
@@ -211,15 +213,23 @@ export function offerOf(b) {
  * this computer itself), builds and starts nothing.
  * `close()` stops the worker port, the expire timer and the speed check, and deletes `remote.json` (pid rule). Only tests call it.
  * With no `book` option it makes the book with the stall rule (`stallMs` twice the 5 s expire timer), the placement by
- * speed (`benchV` BENCH_V, `hereSpeed` the score of the speed check, null before it starts) and writes one
+ * speed (`benchV` BENCH_V, `hereSpeed` the score of the speed check, null before it starts, kept HERE_KEEP_MS) and writes one
  * `jobLine()` per job event to `log`.
  */
 export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = os.networkInterfaces, log = console.log, here } = {}) {
   // the speed check of this computer: built and started only after the worker port listens
   let live = null;
+  // the score of the speed check, kept HERE_KEEP_MS: a queued part reads test-speed.json at most once a second
+  let hereKept = null;
+  const hereSpeed = () => {
+    if (!live) return null;
+    const t = Date.now();
+    if (!hereKept || t - hereKept.at >= HERE_KEEP_MS) hereKept = { speed: live.state()?.speed ?? null, at: t };
+    return hereKept.speed;
+  };
   book ??= makeBook({
     stallMs: 2 * EXPIRE_MS, note: (e, f) => log(jobLine(e, f)),
-    benchV: BENCH_V, hereSpeed: () => live?.state()?.speed ?? null,
+    benchV: BENCH_V, hereSpeed,
   });
   const remoteFile = path.join(poolDir(ctx.ENV), 'remote.json');
   const workersFile = path.join(ctx.CENTRAL, 'workers.json');
