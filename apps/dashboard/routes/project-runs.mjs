@@ -138,22 +138,75 @@ const sessionIdsInLog = (proj, slug) => {
     return ids;
   } catch { return new Set(); }
 };
+// A file system can keep the same mtime for two changes in a short time, so a cache keeps a result only when the
+// mtime is RACY_MS or more in the past (the rule of hasText() in features/plans/project-plans.mjs).
+const RACY_MS = 2000;
+const settled = (mtimeMs) => Date.now() - mtimeMs >= RACY_MS;
+// transcript folder -> { mtime, ids }: the session ids of the folder, read again only when the folder mtime changes
+const sessionDirs = new Map();
+/**
+ * Gives the session ids (the `.jsonl` file names without the extension) in the transcript folder `dir`, or [] when
+ * the folder is missing. It reads the folder again only when its mtime changes: an add, a remove or a rename of a
+ * file changes it. A state build calls it for each plan, also for each archived plan whose folder is gone.
+ */
+const sessionIds = (dir) => {
+  const st = statSync(dir, { throwIfNoEntry: false });
+  if (!st || !st.isDirectory()) { sessionDirs.delete(dir); return []; }
+  const hit = sessionDirs.get(dir);
+  if (hit && hit.mtime === st.mtimeMs) return hit.ids;
+  const ids = readdirSync(dir).filter((f) => f.endsWith('.jsonl')).map((f) => f.replace(/\.jsonl$/, ''));
+  if (settled(st.mtimeMs)) sessionDirs.set(dir, { mtime: st.mtimeMs, ids });
+  else sessionDirs.delete(dir);
+  return ids;
+};
 // `only` limits the listing to those ids. Omitted for the auto-pipeline flavor,
 // whose transcript dir is the plan's own worktree and so is already per-plan.
+// The mtime and size of each session come from a new stat on each call: a live session grows.
 const sessionsIn = (dir, only) => {
   try {
-    return readdirSync(dir).filter((f) => f.endsWith('.jsonl'))
-      .map((f) => f.replace(/\.jsonl$/, ''))
+    return sessionIds(dir)
       .filter((id) => !only || only.has(id))
-      .map((id) => {
-        const st = statSync(path.join(dir, id + '.jsonl'));
-        return { id, mtime: st.mtimeMs, size: st.size };
+      .flatMap((id) => {
+        // a session removed after the folder read is skipped
+        const st = statSync(path.join(dir, id + '.jsonl'), { throwIfNoEntry: false });
+        return st ? [{ id, mtime: st.mtimeMs, size: st.size }] : [];
       }).sort((a, b) => a.mtime - b.mtime);
   } catch { return []; }
 };
 
+// plan file path -> { key, text, facts }: the parsed header lines of a plan file
+const planCache = new Map();
+/**
+ * Gives the parsed lines of the plan file `file` as `{ text, facts }`, or null when the file is missing. `facts` holds
+ * `title, branch, tickets, parent, todo, sprint, lane, master`. `text` is the file text when `keepText` is true, else null.
+ * It reads and parses the file again only when its mtime, size or inode changes (and only after the mtime is RACY_MS
+ * old), so a state build does not parse every archived plan again. The caller must not change `facts`.
+ * Example: planFacts('/repo/.plans/done/a.md', false) gives { text: null, facts: { title: 'A', tickets: [], ... } }.
+ */
+const planFacts = (file, keepText) => {
+  const { planTitle, planBranch } = ctx;
+  const st = statSync(file, { throwIfNoEntry: false });
+  if (!st) { planCache.delete(file); return null; }
+  const key = st.mtimeMs + ':' + st.size + ':' + st.ino;
+  const hit = planCache.get(file);
+  if (hit && hit.key === key && (!keepText || hit.text != null)) return hit;
+  const text = readFileSync(file, 'utf8');
+  const facts = { title: planTitle(text), branch: planBranch(text), tickets: parseTickets(text), parent: planParent(text),
+    todo: planTodo(text), sprint: parseSprintLine(text), lane: planLane(text), master: hasMasterMarker(text) };
+  const entry = { key, text: keepText ? text : null, facts };
+  if (settled(st.mtimeMs)) planCache.set(file, entry);
+  else planCache.delete(file);
+  return entry;
+};
+/** Removes the planCache entries of the folders `dirs` whose file is not in `seen` (a removed or moved plan). */
+const prunePlanCache = (dirs, seen) => {
+  for (const f of planCache.keys()) if (dirs.has(path.dirname(f)) && !seen.has(f)) planCache.delete(f);
+};
+/** Gives a copy of the tickets of `facts`, so a row never shares its ticket objects with planCache. */
+const ticketsOf = (facts) => facts.tickets.map((t) => ({ ...t }));
+
 const listPlans = async (proj) => {
-  const { loadSummaries, loadMeta, prsFor, prLists, ownBranch, loadJson, watchFile, queueOn, loadWatch, prUpdateHeld, loadOrder, planFiles, planBranch, pipelineRunInfo, planWaits, planTitle, validationRounds, doneFiles, GATE_FRESH_MS } = ctx;
+  const { loadSummaries, loadMeta, prsFor, prLists, ownBranch, loadJson, watchFile, queueOn, loadWatch, prUpdateHeld, loadOrder, planFiles, pipelineRunInfo, planWaits, validationRounds, doneFiles, GATE_FRESH_MS } = ctx;
   const projectPlans = ctx.projectPlansNow(), launch = ctx.launchNow(), conductor = ctx.conductorNow(), sprints = ctx.sprintsNow(), chat = ctx.chatNow();
   projectPlans.indexPass++;
   const summaries = loadSummaries(proj);
@@ -188,12 +241,18 @@ const listPlans = async (proj) => {
   } catch {}
   // the owner's start order: the place of a waiting plan, and the plan above it that it waits for
   const order = loadOrder();
+  // the plan files read in this pass: planCache drops the entries of the other files of these folders
+  const seenFiles = new Set();
   const active = await Promise.all(
     planFiles(proj).map(async (f) => {
       const slug = f.replace(/\.md$/, '');
       const key = proj.name + '/' + slug;
-      const content = readFileSync(path.join(proj.plansDir, f), 'utf8');
-      branches[slug] = planBranch(content);
+      const file = path.join(proj.plansDir, f);
+      seenFiles.add(file);
+      const pf = planFacts(file, true);
+      if (!pf) throw Object.assign(new Error('ENOENT: no such file, open ' + file), { code: 'ENOENT' });
+      const content = pf.text, facts = pf.facts;
+      branches[slug] = facts.branch;
       let run, live;
       if (proj.hasPipeline) {
         run = pipelineRunInfo(proj, slug);
@@ -205,12 +264,12 @@ const listPlans = async (proj) => {
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
-        tickets: parseTickets(content), parent: planParent(content), todo: planTodo(content), sprint: parseSprintLine(content),
+        tickets: ticketsOf(facts), parent: facts.parent, todo: facts.todo, sprint: facts.sprint,
         // the plan's lane line and the owner's "full" pick of the fast-lane switch (features/fast-lane/fast-lane.mjs)
-        planLane: planLane(content), fastLanePick: meta[slug]?.lane === 'full' ? 'full' : null,
-        master: hasMasterMarker(content),
+        planLane: facts.lane, fastLanePick: meta[slug]?.lane === 'full' ? 'full' : null,
+        master: facts.master,
         slug, file: f, key,
-        title: planTitle(content) || slug,
+        title: facts.title || slug,
         summary: summaries[slug] || null,
         summarizing: ctx.summarizingNow() === key || ctx.summaryQueue.some((q) => q.key === key),
         // a launch starting now wins; a plan in line wins over an old "didn't start" of this server,
@@ -224,7 +283,7 @@ const listPlans = async (proj) => {
         // the owner holds the plan (⏸ Hold): nothing starts it until ▶ Release
         hold: meta[slug]?.hold || null,
         // the plan's Sprint line names a paused sprint: the watcher does not start it by its Waits for lines
-        sprintPaused: pausedSprints.has(parseSprintLine(content)),
+        sprintPaused: pausedSprints.has(facts.sprint),
         // the plan's Sprint and Base lines do not agree with a long sprint: dash push, dash launch and the watcher hold it
         sprintBaseHold: proj.group && sprintList ? conductor.sprintBaseHold(proj.group, content, sprintList) : null,
         // the plan file is not on origin/sprint/<x> yet: the watcher waits for the merge of the base branch (sprint-merge.mjs, D9)
@@ -260,15 +319,15 @@ const listPlans = async (proj) => {
       let master = false;
       let lane = null;
       try {
-        const content = readFileSync(path.join(proj.doneDir, slug + '.md'), 'utf8');
-        master = hasMasterMarker(content);
-        lane = planLane(content);
-        title = planTitle(content) || slug;
-        tickets = parseTickets(content);
-        parent = planParent(content);
-        todo = planTodo(content);
-        sprint = parseSprintLine(content);
-        branches[slug] = planBranch(content);
+        const file = path.join(proj.doneDir, slug + '.md');
+        seenFiles.add(file);
+        const facts = planFacts(file, false)?.facts;
+        if (facts) {
+          ({ master, lane, parent, todo, sprint } = facts);
+          title = facts.title || slug;
+          tickets = ticketsOf(facts);
+          branches[slug] = facts.branch;
+        }
       } catch {}
       const key = proj.name + '/' + slug;
       return {
@@ -284,10 +343,11 @@ const listPlans = async (proj) => {
         pr: prOf(slug),
       };
     });
+  prunePlanCache(new Set([proj.plansDir, proj.doneDir]), seenFiles);
   projectPlans.planBranches[proj.root] = branches;
   return kidCounts([...active, ...archived]);
 };
 
 
-  return { routes: [], CHAT_ACTIVE_MS, sessionIdCache, claudeProcessCwds, chatActiveIn, worktreeOf, processLines, pipelineLive, loadRuns, saveRuns, pidAlive, runExitFile, runReportFile, readExit, genericRunInfo, transcriptDirFor, sessionIdsInLog, sessionsIn, listPlans, get claudeCwds() { return claudeCwds; }, set claudeCwds(value) { claudeCwds = value; }, get psRead() { return psRead; }, set psRead(value) { psRead = value; } };
+  return { routes: [], CHAT_ACTIVE_MS, sessionIdCache, claudeProcessCwds, chatActiveIn, worktreeOf, processLines, pipelineLive, loadRuns, saveRuns, pidAlive, runExitFile, runReportFile, readExit, genericRunInfo, transcriptDirFor, sessionIdsInLog, sessionsIn, listPlans, planFacts, planCache, sessionDirs, get claudeCwds() { return claudeCwds; }, set claudeCwds(value) { claudeCwds = value; }, get psRead() { return psRead; }, set psRead(value) { psRead = value; } };
 }

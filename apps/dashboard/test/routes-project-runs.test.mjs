@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { projectRunsRoutes } from '../routes/project-runs.mjs';
@@ -96,4 +96,79 @@ test('listPlans: the push wait of watch.json pushWaits is the row field pushWait
     rmSync(wfile);
     assert.deepEqual(await pushOf(), { a: null, b: null });
   } finally { rmSync(pdir, { recursive: true, force: true }); }
+});
+test('listPlans: a settled plan file is parsed once until its mtime, size or inode changes; a moved plan drops its entry', async () => {
+  const cdir = mkdtempSync(path.join(os.tmpdir(), 'runs-cache-'));
+  try {
+    const cproj = { ...proj, root: cdir, plansDir: path.join(cdir, 'plans'), doneDir: path.join(cdir, 'done'),
+      validDir: path.join(cdir, 'valid'), stateDir: path.join(cdir, 'state'), runsFile: path.join(cdir, 'state/runs.json') };
+    mkdirSync(cproj.plansDir, { recursive: true });
+    mkdirSync(cproj.doneDir, { recursive: true });
+    const capi = projectRunsRoutes(ctx);
+    const old = new Date(Date.now() - 60000);
+    const file = path.join(cproj.plansDir, 'a.md');
+    writeFileSync(file, '# Plan: Aaaa\n\n- **Tickets**: #41\n');
+    utimesSync(file, old, old);
+    const rowA = async () => (await capi.listPlans(cproj)).find((r) => r.slug === 'a');
+    const first = await rowA();
+    assert.equal(first.title, 'Aaaa');
+    assert.deepEqual(first.tickets, [{ repo: null, number: 41 }]);
+    // a row gets its own ticket objects: a change to a row does not reach the next build
+    first.tickets[0].number = 99;
+    first.tickets.push({ repo: null, number: 7 });
+    assert.deepEqual((await rowA()).tickets, [{ repo: null, number: 41 }]);
+    // the same size, mtime and inode: the cached parse holds (the proof that the file is not read again)
+    writeFileSync(file, '# Plan: Bbbb\n\n- **Tickets**: #41\n');
+    utimesSync(file, old, old);
+    assert.equal((await rowA()).title, 'Aaaa');
+    // another mtime: the file is read again
+    const older = new Date(Date.now() - 120000);
+    utimesSync(file, older, older);
+    assert.equal((await rowA()).title, 'Bbbb');
+    // a file changed in the last 2 s is not kept: the next build reads it again
+    writeFileSync(file, '# Plan: Cccc\n');
+    assert.equal((await rowA()).title, 'Cccc');
+    assert.equal(capi.planCache.has(file), false);
+    // a plan moved to done/ shows as an archived row with its parsed lines, and the entry of its old path goes
+    utimesSync(file, old, old);
+    await rowA();
+    assert.equal(capi.planCache.has(file), true);
+    const moved = path.join(cproj.doneDir, 'a.md');
+    renameSync(file, moved);
+    const row = await rowA();
+    assert.equal(row.archived, true);
+    assert.equal(row.title, 'Cccc');
+    assert.equal(capi.planCache.has(file), false);
+    assert.equal(capi.planCache.has(moved), true);
+    // an archived plan keeps no text in the cache
+    assert.equal(capi.planCache.get(moved).text, null);
+  } finally { rmSync(cdir, { recursive: true, force: true }); }
+});
+test('sessionsIn: a missing folder gives []; the folder is read again only when its mtime changes; sizes are new on each call', () => {
+  const sdir = mkdtempSync(path.join(os.tmpdir(), 'runs-sessions-'));
+  try {
+    const sapi = projectRunsRoutes(ctx);
+    assert.deepEqual(sapi.sessionsIn(path.join(sdir, 'absent'), null), []);
+    const old = new Date(Date.now() - 60000);
+    writeFileSync(path.join(sdir, 's1.jsonl'), 'a');
+    writeFileSync(path.join(sdir, 'notes.txt'), 'x');
+    utimesSync(sdir, old, old);
+    assert.deepEqual(sapi.sessionsIn(sdir, null).map((s) => [s.id, s.size]), [['s1', 1]]);
+    // a session that grows shows its new size, also while the folder list is cached
+    writeFileSync(path.join(sdir, 's1.jsonl'), 'abc');
+    assert.deepEqual(sapi.sessionsIn(sdir, null).map((s) => [s.id, s.size]), [['s1', 3]]);
+    // a file added with the folder mtime put back: the cached list holds (the proof that the folder is not read again)
+    writeFileSync(path.join(sdir, 's2.jsonl'), 'b');
+    utimesSync(sdir, old, old);
+    assert.deepEqual(sapi.sessionsIn(sdir, null).map((s) => s.id), ['s1']);
+    // a new folder mtime reads the folder again; `only` limits the list
+    const older = new Date(Date.now() - 120000);
+    utimesSync(sdir, older, older);
+    assert.deepEqual(sapi.sessionsIn(sdir, null).map((s) => s.id).sort(), ['s1', 's2']);
+    assert.deepEqual(sapi.sessionsIn(sdir, new Set(['s2'])).map((s) => s.id), ['s2']);
+    // a session removed after the folder read is skipped, not an empty list
+    rmSync(path.join(sdir, 's2.jsonl'));
+    utimesSync(sdir, older, older);
+    assert.deepEqual(sapi.sessionsIn(sdir, null).map((s) => s.id), ['s1']);
+  } finally { rmSync(sdir, { recursive: true, force: true }); }
 });
