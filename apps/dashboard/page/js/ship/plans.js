@@ -105,10 +105,10 @@ export function renderList() {
   rs.className = 'runstrip' + (planning.length || sLive.length || sInflight.length || sReady.length || sBad.length || sLaunching.length || sWaiting.length || sFailed.length ||
     ups.length ? ' on' : '');
   let sh = '';
-  // the tickets of the plan (its Tickets line) after the name: a click opens the ticket on GitHub
+  // the tickets of the plan (its Tickets line) after the name: plain chips, a click opens the plan (its preview links them)
   const ticketChips = (p) => (p.tickets || []).map((t) => {
-    const label = (t.repo ? t.repo.split('/')[1] : '') + '#' + t.number, url = ctx.ticketUrl(t, p.issuesUrl);
-    return '<span class="chip tkt"' + (url ? ' data-url="' + ctx.escA(url) + '"' : '') + ' title="' + ctx.escA('Ticket ' + (t.repo || '') + '#' + t.number) +
+    const label = (t.repo ? t.repo.split('/')[1] : '') + '#' + t.number;
+    return '<span class="chip tkt" title="' + ctx.escA('Ticket ' + (t.repo || '') + '#' + t.number) +
       '">' + ctx.esc(label) + '</span>';
   }).join('');
   // the sprint of the plan (its `- **Sprint**:` line, p.sprint) after the tickets

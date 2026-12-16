@@ -81,7 +81,8 @@
   .runstrip .rp.dropt { box-shadow:inset 0 2px 0 var(--accent); }
   .runstrip .rp.dropb { box-shadow:inset 0 -2px 0 var(--accent); }
   .runstrip .rp .acts .rtime { align-self:center; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim); }
-  .runstrip .rp .n .tkt { margin-left:6px; cursor:pointer; }
+  .runstrip .rp .n .tkt { margin-left:6px; }
+  .runstrip .rp .n .tkt[data-url] { cursor:pointer; }
   .runstrip .rp .n .spr { margin-left:6px; }
   /* a live row's second line: phase steps, phase name, running time (right), log */
   .runstrip .rp .rline { display:flex; align-items:center; gap:8px; margin-top:5px; font:400 calc(11px * var(--fs))/1.4 system-ui,sans-serif; color:var(--dim); }
@@ -123,6 +124,8 @@
   .dot.ok { background:var(--ok); } .dot.bad { background:var(--bad); } .dot.warn { background:var(--warn); }
   section { flex:1; overflow-y:auto; padding:22px 30px 60px; }
   .crumb { font-size:calc(12px * var(--fs)); color:var(--dim); margin-bottom:4px; }
+  .crumb .tkt { margin-left:6px; }
+  .crumb .tkt[data-tkt] { cursor:pointer; }
   h2.fname { margin:0; font:600 calc(17px * var(--fs))/1.4 ui-monospace,monospace; word-break:break-all; }
   :is(#detail, .pdetail) h2.fname { cursor:pointer; position:relative; } :is(#detail, .pdetail) h2.fname:hover { text-decoration:underline dotted; }
   :is(#detail, .pdetail) h2.fname[data-tip]::after { content:attr(data-tip); position:absolute; left:0; bottom:100%; margin-bottom:2px; padding:2px 7px; border-radius:5px; background:var(--fg, #222); color:var(--bg, #fff); font:500 11px/1.4 system-ui,sans-serif; white-space:nowrap; pointer-events:none; }
