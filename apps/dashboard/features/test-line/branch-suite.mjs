@@ -11,6 +11,7 @@ import path from 'node:path';
 import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText } from './branch-suite-core.mjs';
 import { TEST_FILE_RE } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/suite-mark.mjs';
 import { lineNow, machineCores } from '../../core/test-line.mjs';
+import { installStep } from '../../core/install-step.mjs';
 import { envMs } from '../../core/env.mjs';
 import { redact } from '../../core/watch.mjs';
 
@@ -322,10 +323,9 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
    * lock files changed. Gives `{ key }` (the install key, or null with no install step) or `{ key: null, stopped }`.
    */
   const installIn = async (wt, made, last, out, child) => {
-    const st = bootOf(wt).stack || {};
-    const cmd = String(st.installCmd || '').trim(), manifest = String(st.manifest || '').trim() || 'package.json';
-    if (!cmd || !existsSync(path.join(wt, manifest))) return { key: null };
-    const files = [manifest, ...(Array.isArray(st.lockfiles) ? st.lockfiles.map(String) : [])];
+    const step = installStep(bootOf(wt));
+    if (!step || !existsSync(path.join(wt, step.manifest))) return { key: null };
+    const { cmd: c, args, files } = step;
     const blobs = [];
     for (const f of files) {
       const r = await ctx.gitRaw(wt, ['rev-parse', 'HEAD:' + f]);
@@ -333,7 +333,6 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     }
     const key = installKey(blobs);
     if (!made && last && key === last.installKey) return { key };
-    const [c, ...args] = cmd.split(/\s+/);
     const r = await child('install', c, args, wt, out, SETUP_MS);
     if (r.timedOut || r.code !== 0) return { key: null, stopped: stopped('install failed: see ' + out) };
     return { key };

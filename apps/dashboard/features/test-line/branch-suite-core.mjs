@@ -129,10 +129,8 @@ export function suiteCounts(text) {
   return found ? c : null;
 }
 
-/** Gives the install key of the blob ids `blobs` (the manifest and the lock files): the sha1 of the joined ids. */
-export function installKey(blobs) {
-  return sha1(blobs.join('\n'));
-}
+/** The install key of the blob ids of the manifest and the lock files: installKey() of core/install-step.mjs. */
+export { installKey } from '../../core/install-step.mjs';
 
 /**
  * Gives the notification change of a result: `red` when `result` is `red` and `noted` is not `red`; `green` when
