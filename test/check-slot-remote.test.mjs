@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   argsAllowed, confirmPart, gitEnv, jobState, MAC_ONLY_LINES, MAC_ONLY_RE, macOnlyOf, markedFiles, normalizeOrigin, OFFER_OPTIONS, remoteOutput,
+  buildPatch, spillable,
 } from '../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import {
   DONE_LINE_RE, startHead, startOf, tryLineLock, withLineLock,
@@ -711,6 +712,43 @@ test('a build failure: a folder with its own .git → patch build failed; CHECK_
   } finally { for (const x of Object.values(runs)) rmSync(x.r.dir, { recursive: true, force: true }); }
 });
 
+test('the patch window: a build or an upload that passes CHECK_SLOT_PATCH_WINDOW_MS → too slow, a cancel, no confirm, no more offers, a local run', async () => {
+  const freeAtCancel = (h) => (free) => ({ ...h, cancel: () => { setTimeout(free, 200); return 200; } });
+  // a git on PATH whose `git add -A` (only the patch build runs it) takes 8 s
+  const fakeBin = mkdtempSync(path.join(os.tmpdir(), 'slow-git-'));
+  const realGit = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  writeFileSync(path.join(fakeBin, 'git'), `#!/bin/sh\ncase " $* " in *" add -A "*) sleep 8 </dev/null >/dev/null 2>&1;; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+  const slowGit = { PATH: `${fakeBin}${path.delimiter}${process.env.PATH}` };
+  const cases = {
+    // a window of 1 ms: the build has no time left
+    build: [freeAtCancel({}), '1', 0],
+    // git add takes 8 s; the window ends at 1.5 s, so the build stops inside the window
+    slowBuild: [freeAtCancel({}), '1500', 0, slowGit],
+    // the upload answers after 6 s; the window ends at 1.5 s
+    upload: [freeAtCancel({ patch: () => ({ delay: 6000, answer: [200, { ok: true }] }) }), '1500', 1],
+  };
+  const runs = {};
+  try {
+    await Promise.all(Object.entries(cases).map(async ([name, [h, windowMs, , env = {}]]) => {
+      runs[name] = await spillRun(dirty, h, { freeAfter: 20000, env: { ...env, CHECK_SLOT_PATCH_WINDOW_MS: windowMs } });
+    }));
+    for (const [name, [, , uploads]] of Object.entries(cases)) {
+      const x = runs[name];
+      assert.equal(x.code, 0, name);
+      assert.match(x.w.err, /part 1\/1: changes not sent \(too slow\); runs here/, name);
+      assert.equal(x.c.calls.patch.length, uploads, `${name}: uploads`);
+      assert.equal(x.c.calls.offer.length, 1, `${name}: no more offers`);
+      assert.equal(x.c.calls.confirm.length, 0, name);
+      assert.equal(x.c.calls.cancel[0]?.id, x.c.calls.offer[0].id, name);
+      assert.ok(x.c.calls.cancel[0].at - x.c.calls.offer[0].at < 5000, `${name}: the cancel comes inside the window, not after the slow answer`);
+      assert.deepEqual(x.r.starts(), ['start full'], name);
+    }
+  } finally {
+    for (const x of Object.values(runs)) rmSync(x.r.dir, { recursive: true, force: true });
+    rmSync(fakeBin, { recursive: true, force: true });
+  }
+});
+
 test('a clean start: the first offer has no patch key and no upload; a file that changes while the part waits → the next offer has patch: true', async () => {
   let root = null;
   const run = await spillRun((r) => { root = r.root; }, {
@@ -937,6 +975,50 @@ test('confirmPart: 409 and 410 → dropped; 200 given or waiting → that state;
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test('spillable: a dirty tree gives a base only with patch: true (an old check-slot.mjs gets null); a clean tree gives HEAD either way', async () => {
+  const r = repo();
+  try {
+    const head = git(r.root, 'rev-parse', 'HEAD');
+    const clean = { sha: head, dirty: false };
+    for (const opts of [undefined, { patch: true }]) {
+      const s = await spillable(r.root, 'full', [], opts);
+      assert.deepEqual({ sha: s?.sha, dirty: s?.dirty }, clean, JSON.stringify(opts));
+    }
+    dirty(r);
+    assert.equal(await spillable(r.root, 'full', []), null, 'no patch option: a dirty run does not spill');
+    assert.equal(await spillable(r.root, 'full', [], { patch: 'yes' }), null, 'only patch: true counts');
+    const s = await spillable(r.root, 'full', [], { patch: true });
+    assert.deepEqual({ sha: s?.sha, dirty: s?.dirty }, { sha: head, dirty: true });
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('buildPatch: new files over max bytes together → too big before git add stores them; a small new file builds', async () => {
+  const r = repo();
+  try {
+    writeFileSync(path.join(r.root, 'a.bin'), 'a'.repeat(60));
+    writeFileSync(path.join(r.root, 'b.bin'), 'b'.repeat(60));
+    const blob = git(r.root, 'hash-object', 'b.bin');
+    assert.deepEqual(await buildPatch(r.root, 'HEAD', { max: 100, tmp: path.join(r.dir, 'tmp') }), { error: 'too big' });
+    const stored = spawnSync('git', ['cat-file', '-e', blob], { cwd: r.root });
+    assert.notEqual(stored.status, 0, 'the new file is not in the object store');
+    rmSync(path.join(r.root, 'b.bin'));
+    // an ignored new file of 5000 bytes does not count
+    writeFileSync(path.join(r.root, '.gitignore'), '*.big\n');
+    writeFileSync(path.join(r.root, 'x.big'), 'x'.repeat(5000));
+    const ok = await buildPatch(r.root, 'HEAD', { max: 1000, tmp: path.join(r.dir, 'tmp') });
+    assert.match(ok.bytes?.toString('utf8') ?? '', /a\.bin/);
+    assert.doesNotMatch(ok.bytes.toString('utf8'), /x\.big/);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('buildPatch: no time left (ms 0) → slow, not failed', async () => {
+  const r = repo();
+  try {
+    writeFileSync(path.join(r.root, 'a.bin'), 'a\n');
+    assert.deepEqual(await buildPatch(r.root, 'HEAD', { ms: 0, tmp: path.join(r.dir, 'tmp') }), { error: 'slow' });
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
 });
 
 test('gitEnv: no GIT_ key of the caller stays; GIT_TERMINAL_PROMPT=0 and the extra keys are added', () => {

@@ -86,8 +86,9 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - A patch offer (`spec.patch === true`, a run with changes) goes only to a worker with `patch` caps. Its
  *   reservation waits 30 s for the upload, then 20 s for the confirm. `patch(id, { sha256, data })` (data a
  *   Buffer) → 'ok' (kept; the same sha256 again is 'ok' too), 'unknown', 'gone' (the reservation ended),
- *   'conflict' (another sha256), 'bad' (a job with no patch: true) or 'full' (all patches would pass
- *   patchStoreMax). `confirm(id)` of a patch job with no upload gives 'conflict'. The job of the poll gets
+ *   'conflict' (another sha256), 'bad' (a job with no patch: true, or data that differs from the kept
+ *   data of the same sha256) or 'full' (all patches would pass patchStoreMax). Jobs with the same sha256 (the
+ *   parts of one run) share one kept Buffer, and the store counts it once. `confirm(id)` of a patch job with no upload gives 'conflict'. The job of the poll gets
  *   `patch: { sha256, bytes }`. `patchBytes(name, id)` → the Buffer for the worker of a handed or running job (a download is a receipt), 'gone'
  *   or 'unknown'. A job that ends drops its patch at once. A patch job whose worker polls again with no
  *   `patch` caps ends as lost (`no patch caps`).
@@ -117,10 +118,20 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     if (!w) { w = { name, budget: 1, os: '', caps: [], seen: now(), poll: null }; workers.set(name, w); }
     return w;
   };
-  /** The bytes of all kept patches. */
+  /** The kept patch data of the sha256, or null. Jobs with the same sha256 (the parts of one run) share one Buffer. */
+  const keptBy = (sha256) => {
+    for (const j of jobs.values()) if (j.patchData && j.patchSha === sha256) return j.patchData;
+    return null;
+  };
+  /** The bytes of all kept patches; a patch that several jobs share counts once. */
   const stored = () => {
+    const seen = new Set();
     let sum = 0;
-    for (const j of jobs.values()) if (j.patchData) sum += j.patchData.length;
+    for (const j of jobs.values()) {
+      if (!j.patchData || seen.has(j.patchSha)) continue;
+      seen.add(j.patchSha);
+      sum += j.patchData.length;
+    }
     return sum;
   };
   /** The time (ms) that a reservation waits before it is dropped, and the time it counts from. */
@@ -274,11 +285,13 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       if (ENDED.has(j.state)) return 'gone';
       if (j.patch === 'sent') return j.patchSha === sha256 ? 'ok' : 'conflict';
       if (j.state !== 'reserved') return 'gone';
-      if (stored() + data.length > patchStoreMax) return 'full';
+      const kept = keptBy(sha256);
+      if (kept && !kept.equals(data)) return 'bad';
+      if (!kept && stored() + data.length > patchStoreMax) return 'full';
       j.patch = 'sent';
       j.patchSha = sha256;
       j.patchBytes = data.length;
-      j.patchData = data;
+      j.patchData = kept || data;
       j.patchAt = now();
       return 'ok';
     },

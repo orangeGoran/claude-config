@@ -379,12 +379,42 @@ test('a clean reservation is still dropped at 11 s', () => {
   assert.equal(book.workers()[0].held, 0);
 });
 
-test('with patchStoreMax 100, a second patch of 60 bytes gives full', () => {
+test('with patchStoreMax 100, a second patch of 60 bytes with another sha256 gives full', () => {
   const { book } = patchBook({ patchStoreMax: 100 });
   book.offer(patchSpec('1-1-1', 1));
   book.offer(patchSpec('1-2-1', 1));
   assert.equal(book.patch('1-1-1', { sha256: SHA_A, data: Buffer.alloc(60) }), 'ok');
-  assert.equal(book.patch('1-2-1', { sha256: SHA_A, data: Buffer.alloc(60) }), 'full');
+  assert.equal(book.patch('1-2-1', { sha256: SHA_B, data: Buffer.alloc(60, 1) }), 'full');
+});
+
+test('with patchStoreMax 100, three parts of one run share one 60-byte patch: counted once, one Buffer; other data under the same sha256 is bad', async () => {
+  const { book, poll } = patchBook({ patchStoreMax: 100 });
+  for (const id of ['1-1-1', '1-2-1', '1-3-1', '1-4-1']) book.offer(patchSpec(id, 1));
+  const data = Buffer.alloc(60, 7);
+  assert.equal(book.patch('1-1-1', { sha256: SHA_A, data }), 'ok');
+  assert.equal(book.patch('1-2-1', { sha256: SHA_A, data: Buffer.from(data) }), 'ok', 'the same patch of part 2 is not full');
+  assert.equal(book.patch('1-3-1', { sha256: SHA_A, data: Buffer.from(data) }), 'ok', 'part 3 too');
+  assert.equal(book.patch('1-4-1', { sha256: SHA_A, data: Buffer.alloc(60, 8) }), 'bad', 'other bytes under a kept sha256');
+  assert.equal(book.confirm('1-1-1'), 'given');
+  await poll.promise;
+  assert.equal(book.confirm('1-2-1'), 'waiting');
+  const got = book.patchBytes('mini', '1-1-1');
+  assert.ok(got.equals(data));
+  // the three parts keep one Buffer
+  book.cancel('1-1-1');
+  const next = book.wait('mini');
+  assert.equal((await next.promise).id, '1-2-1');
+  assert.equal(book.patchBytes('mini', '1-2-1'), got, 'part 2 has the same Buffer object');
+});
+
+test('with patchStoreMax 100, a shared 40-byte patch of two parts counts once: a 30-byte patch with another sha256 fits', () => {
+  const { book } = patchBook({ patchStoreMax: 100 });
+  for (const id of ['1-1-1', '1-2-1', '2-1-1']) book.offer(patchSpec(id, 1));
+  const data = Buffer.alloc(40, 3);
+  assert.equal(book.patch('1-1-1', { sha256: SHA_A, data }), 'ok');
+  assert.equal(book.patch('1-2-1', { sha256: SHA_A, data: Buffer.from(data) }), 'ok');
+  // counted once: 40 + 30 = 70; counted per part it would be 110
+  assert.equal(book.patch('2-1-1', { sha256: SHA_B, data: Buffer.alloc(30, 4) }), 'ok');
 });
 
 test('patchBytes() gives the Buffer to the given worker, gone to another name, unknown for an unknown id', async () => {

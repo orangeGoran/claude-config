@@ -85,8 +85,9 @@
 //   ignore; at most CHECK_SLOT_PATCH_MAX bytes) is built and sent in the background, then the run
 //   withdraws and confirms as above and says "part <i>/<n> sent to worker <name> (with changes)".
 //   A patch that cannot go says "part <i>/<n>: changes too big for a worker; runs here" or "part
-//   <i>/<n>: changes not sent (<no coordinator support | patch build failed | upload refused>); runs
-//   here" and makes no more offers; a full store, a dropped reservation or a network error offers
+//   <i>/<n>: changes not sent (<no coordinator support | patch build failed | upload refused | too
+//   slow>); runs here" and makes no more offers ("too slow": the build and the upload passed
+//   CHECK_SLOT_PATCH_WINDOW_MS from the offer, so the reservation would end first); a full store, a dropped reservation or a network error offers
 //   again after the gap. When the line starts the ticket of a patching part, the run cancels its job
 //   and runs the part here at once.
 // - CHECK_SLOT_PART=<i>/<n> (a full or e2e suite with no arguments): run only shard i of the n
@@ -105,7 +106,8 @@
 // (default 5000), CHECK_SLOT_STALE_MS (default 30000), CHECK_SLOT_POOL_ERROR_MS (default 60000),
 // CHECK_SLOT_BACKFILL_MS (default 120000; 0 = a strict line), CHECK_SLOT_OFFER_GAP_MS (default
 // 5000), CHECK_SLOT_CONFIRM_MS (default 10000), CHECK_SLOT_LOST_MS (default 30000),
-// CHECK_SLOT_PATCH_MAX (bytes of one patch, default 8388608);
+// CHECK_SLOT_PATCH_MAX (bytes of one patch, default 8388608), CHECK_SLOT_PATCH_WINDOW_MS (the time
+// from the offer for the patch build and upload together, default 25000);
 // CHECK_SLOT_PART (one shard) and CHECK_SLOT_NO_REMOTE=1 (no test workers).
 // The child gets CHECK_SLOT_HELD=1 and CHECK_SLOT_WORKERS=<workers>.
 //
@@ -1249,6 +1251,8 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
     const lostMs = envWhole(env.CHECK_SLOT_LOST_MS, 1) ?? 30000;
     // null: the PATCH_MAX of check-slot-remote.mjs (8388608)
     const patchMax = envWhole(env.CHECK_SLOT_PATCH_MAX, 1);
+    // null: the PATCH_WINDOW_MS of check-slot-remote.mjs (25000)
+    const patchWindowMs = envWhole(env.CHECK_SLOT_PATCH_WINDOW_MS, 1);
     let client = null;
     let remote = null;
     // the spill rule of the last offer: { sha, origin, dirty } (the git checks run again before each offer)
@@ -1264,7 +1268,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       }
     }
     /** The spill rule now: { sha, origin, dirty } or null (a git error is null). */
-    const spillNow = async () => { try { return await client.spillable(root, a.suite, a.extra); } catch { return null; } };
+    const spillNow = async () => { try { return await client.spillable(root, a.suite, a.extra, { patch: true }); } catch { return null; } };
     /** The OS that a part with these arguments needs ('darwin' or 'any'; an error is 'darwin'). */
     const osNow = async (args, marks) => { try { return await client.macOnlyOf(root, a.suite, args, marks); } catch { return 'darwin'; } };
     for (const p of parts) p.try = 1;
@@ -1294,6 +1298,8 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
     const patchStep = async (p) => {
       const r = p.patchResult;
       if (r.build === 'too big' || r.upload === 'big') return patchBack(p, { text: 'changes too big for a worker', stop: true });
+      // a build or upload that passes the patch window would come after the reservation ended: the same tree would only repeat it
+      if (r.build === 'slow' || r.upload === 'slow') return patchBack(p, { text: 'changes not sent (too slow)', stop: true });
       if (r.build) return patchBack(p, { text: 'changes not sent (patch build failed)', stop: true });
       if (r.upload === 'none') return patchBack(p, { text: 'changes not sent (no coordinator support)', stop: true });
       if (r.upload === 'bad') return patchBack(p, { text: 'changes not sent (upload refused)', stop: true });
@@ -1399,6 +1405,8 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       const one = a.suite === 'one';
       const withPatch = spill.dirty === true;
       p.state = 'offering';
+      // the patch window counts from the offer, as the dashboard's patch reservation does
+      const offeredAt = Date.now();
       const r = await client.offerPart(remote, {
         id, origin: spill.origin, sha: spill.sha, suite: a.suite, part: one ? p.i : p.shard, parts: one ? n : p.shards,
         args: p.args, need: p.ticket.need, os: p.os ?? 'darwin', ...(withPatch ? { patch: true } : {}),
@@ -1422,11 +1430,12 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
         p.worker = r.worker;
         p.withPatch = true;
         p.patchResult = null;
+        const left = () => offeredAt + (patchWindowMs ?? client.PATCH_WINDOW_MS) - Date.now();
         const job = (async () => {
-          const b = await client.buildPatch(root, spill.sha, { max: patchMax ?? client.PATCH_MAX });
+          const b = await client.buildPatch(root, spill.sha, { max: patchMax ?? client.PATCH_MAX, ms: Math.min(client.PATCH_BUILD_MS, left()) });
           if (b.error) return { build: b.error };
           if (ctl.signal) return { upload: 'error' };
-          return { upload: await client.uploadPatch(remote, id, b) };
+          return { upload: await client.uploadPatch(remote, id, b, Math.min(client.PATCH_UPLOAD_MS, left())) };
         })().catch(() => ({ build: 'failed' }));
         p.patchJob = job;
         job.then((res) => { if (p.patchJob === job) p.patchResult = res; ctl.wake?.(); });

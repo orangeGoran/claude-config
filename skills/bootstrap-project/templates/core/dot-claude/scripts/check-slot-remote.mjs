@@ -12,7 +12,7 @@
 //
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { execFile } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdtempSync, rmSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
@@ -180,8 +180,10 @@ export function normalizeOrigin(url) {
  * the arguments, an argument that does not start with - is an absolute path or a path outside the root,
  * also with a test selector (`<path>::<name>`, `<path>:<line>`) (the worker does not have that file),
  * or, for a dirty run, the root has a `.gitmodules` file or HEAD has no ancestor on origin.
+ * A dirty run gives null also when `opts.patch` is not true: a caller that cannot send a patch (a
+ * check-slot.mjs older than the patch rule) would offer the base alone, and the worker would test old code.
  */
-export async function spillable(root, suite, args = []) {
+export async function spillable(root, suite, args = [], { patch = false } = {}) {
   const outside = (a) => {
     const p = a.replace(/::.*$/, '').replace(/:\d+(?::\d+)?$/, '');
     if (path.isAbsolute(p)) return true;
@@ -200,6 +202,7 @@ export async function spillable(root, suite, args = []) {
   if (branches === null) return null;
   const onOrigin = !!branches.trim();
   if (onOrigin && !status.trim()) return { sha: head, origin, dirty: false };
+  if (patch !== true) return null;
   if (existsSync(path.join(root, '.gitmodules'))) return null;
   if (onOrigin) return { sha: head, origin, dirty: true };
   const bound = await git(root, ['rev-list', '--boundary', 'HEAD', '--not', '--remotes=origin']);
@@ -213,6 +216,11 @@ export async function spillable(root, suite, args = []) {
 export const PATCH_BUILD_MS = 20000;
 /** The time (ms) that one uploadPatch() may take. */
 export const PATCH_UPLOAD_MS = 10000;
+/**
+ * The time (ms) from the offer that the build and the upload of a patch may take together: the dashboard keeps a
+ * patch reservation 30 s with no upload, and 5 s stay for the offer answer and the clocks of the two computers.
+ */
+export const PATCH_WINDOW_MS = 25000;
 /** The default size limit of one patch: 8 MB. */
 export const PATCH_MAX = 8 * 1024 * 1024;
 
@@ -227,15 +235,23 @@ const gitBuf = (root, args, env, timeout, maxBuffer) => new Promise((resolve) =>
  * Builds the patch of root against the commit `base`: every local commit after base, each changed tracked
  * file and each new file that git does not ignore. It works on a copy of the real index in a temp folder
  * (`GIT_INDEX_FILE`), runs `git add -A` and `git diff-index --cached -p --binary --full-index
- * --no-textconv --no-ext-diff <base>`; the real index does not change. The whole build has PATCH_BUILD_MS.
+ * --no-textconv --no-ext-diff <base>`; the real index does not change. The whole build has `ms`.
  * Options: `tmp` (the parent of the temp folder, default os.tmpdir()), `max` (bytes, default PATCH_MAX),
+ * `ms` (the time limit, default PATCH_BUILD_MS; a build that fails after its time ran out gives 'slow'),
  * `env` (the caller environment, default process.env; its GIT_* keys are dropped).
- * Gives `{ bytes, sha256 }` (an empty Buffer for no change), `{ error: 'too big' }` (more than max bytes),
- * or `{ error: 'failed' }` (a git error, the time limit, or a patch with a gitlink: mode 160000).
+ * Gives `{ bytes, sha256 }` (an empty Buffer for no change), `{ error: 'too big' }` (more than max bytes, or
+ * new files that git does not ignore of more than max bytes together: checked before `git add` reads them),
+ * `{ error: 'slow' }` (the time limit), or `{ error: 'failed' }` (a git error, or a patch with a gitlink: mode 160000).
  */
-export async function buildPatch(root, base, { tmp = os.tmpdir(), max = PATCH_MAX, env = process.env } = {}) {
-  const until = Date.now() + PATCH_BUILD_MS;
+export async function buildPatch(root, base, { tmp = os.tmpdir(), max = PATCH_MAX, env = process.env, ms = PATCH_BUILD_MS } = {}) {
+  const until = Date.now() + ms;
   const left = () => until - Date.now();
+  const r = await buildIn(root, base, { tmp, max, env, left });
+  return r.error === 'failed' && left() <= 0 ? { error: 'slow' } : r;
+}
+
+/** The work of buildPatch(); `left()` gives the ms that are left. */
+async function buildIn(root, base, { tmp, max, env, left }) {
   let dir = null;
   try {
     dir = mkdtempSync(path.join(tmp, 'check-slot-patch-'));
@@ -247,6 +263,15 @@ export async function buildPatch(root, base, { tmp = os.tmpdir(), max = PATCH_MA
     const real = path.resolve(root, where.out.toString('utf8').trim());
     if (existsSync(real)) copyFileSync(real, index);
     else if ((await gitBuf(root, ['read-tree', 'HEAD'], withIndex, left(), 1024 * 1024)).error) return { error: 'failed' };
+    // new files go into the patch whole: when they are more than max bytes together, stop before git add hashes them
+    const news = await gitBuf(root, ['ls-files', '-z', '--others', '--exclude-standard'], plain, left(), 16 * 1024 * 1024);
+    if (news.error) return { error: 'failed' };
+    let newBytes = 0;
+    for (const f of news.out.toString('utf8').split('\0')) {
+      if (!f) continue;
+      try { newBytes += lstatSync(path.join(root, f)).size; } catch { /* gone since the list: git add skips it too */ }
+      if (newBytes > max) return { error: 'too big' };
+    }
     if ((await gitBuf(root, ['add', '-A'], withIndex, left(), 4 * 1024 * 1024)).error) return { error: 'failed' };
     const d = await gitBuf(root, ['diff-index', '--cached', '-p', '--binary', '--full-index', '--no-textconv', '--no-ext-diff', base, '--'],
       withIndex, left(), max + 1024 * 1024);
@@ -264,11 +289,13 @@ export async function buildPatch(root, base, { tmp = os.tmpdir(), max = PATCH_MA
 
 /**
  * Sends a patch of a reserved patch offer (POST /api/workers/patch `{ id, sha256, data }`, data in base64)
- * with a PATCH_UPLOAD_MS limit. Gives 'ok' (200), 'none' (404: no such route, or the id is unknown),
- * 'full' (503), 'gone' (410 or 409), 'big' (413), 'bad' (400), or 'error' (a network error, a timeout or
- * another status).
+ * with a limit of `ms` (default PATCH_UPLOAD_MS). Gives 'ok' (200), 'none' (404: no such route, or the id is
+ * unknown), 'full' (503), 'gone' (410 or 409), 'big' (413), 'bad' (400), 'slow' (the time limit, also an `ms`
+ * of 0 or less: no request), or 'error' (a network error or another status).
  */
-export async function uploadPatch(remote, id, patch) {
+export async function uploadPatch(remote, id, patch, ms = PATCH_UPLOAD_MS) {
+  if (!(ms > 0)) return 'slow';
+  const signal = AbortSignal.timeout(ms);
   let res;
   try {
     res = await fetch(`${remote.url}/api/workers/patch`, {
@@ -276,11 +303,11 @@ export async function uploadPatch(remote, id, patch) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ id, sha256: patch.sha256, data: Buffer.from(patch.bytes).toString('base64') }),
       redirect: 'error',
-      signal: AbortSignal.timeout(PATCH_UPLOAD_MS),
+      signal,
     });
     try { await res.arrayBuffer(); } catch { /* the body is not needed */ }
   } catch {
-    return 'error';
+    return signal.aborted ? 'slow' : 'error';
   }
   const kinds = { 200: 'ok', 404: 'none', 503: 'full', 410: 'gone', 409: 'gone', 413: 'big', 400: 'bad' };
   return kinds[res.status] ?? 'error';
