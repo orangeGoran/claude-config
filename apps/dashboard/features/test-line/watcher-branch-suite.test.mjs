@@ -2,8 +2,8 @@
 // full suite of a made-up pipeline project whose origin is a local bare repo, on an asked watcher tick and on POST
 // /api/suite/run. The suite is a made-up runner (test/run.mjs) that the flag file test/mode.txt makes pass or fail.
 import { test } from 'node:test';
-import { assert, mkdirSync, writeFileSync, readFileSync, existsSync, path, git, tmp, until, tick, quiet, unregister,
-  makeRepo, tickServer, envFor, BASE_SCRIPT } from '../watcher/watcher-helpers.mjs';
+import { assert, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, path, git, tmp, until, tick, quiet, unregister,
+  makeRepo, tickServer, envFor, freePort, BASE_SCRIPT } from '../watcher/watcher-helpers.mjs';
 import { suiteTreeName } from './branch-suite-core.mjs';
 
 const CHECK_SLOT = new URL('../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs', import.meta.url);
@@ -17,16 +17,17 @@ process.exit(1);
 
 /**
  * Makes the pipeline project `name` with a bare origin: the check-slot copy, the bootstrap answers, the test runner and
- * the flag file `mode` are committed and pushed to origin main. Gives { root, bare, entry }.
+ * the flag file `mode` are committed and pushed to origin main. With `noTest`, the bootstrap answers have no test
+ * command (a started run ends `skipped` at once). Gives { root, bare, entry }.
  */
-const suiteWorld = (name, mode = 'pass') => {
+const suiteWorld = (name, mode = 'pass', { noTest = false } = {}) => {
   const root = makeRepo(name, { script: BASE_SCRIPT });
   const bare = path.join(tmp, name + '-origin.git');
   git(tmp, 'init', '-q', '--bare', '-b', 'main', bare);
   git(root, 'init', '-q', '-b', 'main');
   git(root, 'remote', 'add', 'origin', bare);
   writeFileSync(path.join(root, '.claude', 'scripts', 'check-slot.mjs'), readFileSync(CHECK_SLOT, 'utf8'));
-  writeFileSync(path.join(root, '.claude', 'bootstrap.json'), JSON.stringify({ stack: { commands: {
+  writeFileSync(path.join(root, '.claude', 'bootstrap.json'), JSON.stringify({ stack: { commands: noTest ? {} : {
     test: 'node test/run.mjs', testScoped: 'node test/run.mjs <file>' } } }));
   mkdirSync(path.join(root, 'test'), { recursive: true });
   writeFileSync(path.join(root, 'test', 'run.mjs'), RUN);
@@ -89,6 +90,49 @@ test('branch suites: a tick runs the due base branch green, a red push runs red,
   } finally {
     await until(async () => !(await branchOf(p, name))?.running, 'no job runs');
     unregister([name], h);
+  }
+});
+
+test('branch suites: a busy test line starts no suite; a polling Mac worker starts the suite of the test-workers project only', async () => {
+  const web = 'bs-acme-web2', api = 'bs-acme-api';
+  const wWeb = suiteWorld(web, 'pass', { noTest: true }), wApi = suiteWorld(api, 'pass', { noTest: true });
+  const h = path.join(tmp, 'bs-spill-home');
+  const central = path.join(h, '.claude', 'pipeline-dashboard');
+  mkdirSync(central, { recursive: true });
+  const wport = await freePort();
+  const token = '0123456789abcdef'.repeat(4);
+  writeFileSync(path.join(central, 'workers.json'), JSON.stringify({ bind: '127.0.0.1', port: wport, token }));
+  const pool = path.join(tmp, 'bs-spill-pool');
+  mkdirSync(pool, { recursive: true });
+  const ticket = path.join(pool, 'ticket-000000000001.lock');
+  const { p } = await tickServer('bs-spill', [wWeb.entry, { ...wApi.entry, testWorkers: true }], { ...SUITE_ENV, CHECK_SLOT_DIR: pool });
+  const poll = new AbortController();
+  try {
+    // a waiting full suite of this test process makes the line busy (written inside the try: the finally removes it)
+    writeFileSync(ticket, JSON.stringify({ pid: process.pid, need: 1, part: 1, parts: 1, state: 'wait', cores: 1, suite: 'full',
+      root: '/x', at: Date.now() }));
+    // no worker: the busy line starts nothing
+    await tick(p);
+    await quiet();
+    for (const name of [web, api]) {
+      const b = await branchOf(p, name);
+      assert.ok(!b?.running && b?.result == null, name + ': ' + JSON.stringify(b));
+    }
+    // a fake Mac worker polls (held open): it is free
+    const workers = async () => (await (await fetch(`http://127.0.0.1:${p}/api/workers`)).json());
+    await until(async () => (await workers()).port != null, 'the worker port');
+    fetch(`http://127.0.0.1:${wport}/worker/next?name=mini-test&budget=6&os=darwin`,
+      { headers: { Authorization: 'Bearer ' + token }, signal: poll.signal }).catch(() => {});
+    await until(async () => (await workers()).workers.some((w) => w.name === 'mini-test' && w.polling), 'the polling worker');
+    await tick(p);
+    await until(async () => (await branchOf(p, api))?.result === 'skipped', 'the skipped result of the test-workers project');
+    const other = await branchOf(p, web);
+    assert.ok(!other?.running && other?.result == null, 'the other project waits for the line: ' + JSON.stringify(other));
+  } finally {
+    poll.abort();
+    rmSync(ticket, { force: true });
+    await until(async () => !(await branchOf(p, api))?.running, 'no job runs');
+    unregister([web, api], h);
   }
 });
 

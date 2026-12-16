@@ -10,7 +10,7 @@ import { branchSuite } from './branch-suite.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const TEST_LINE_NEEDS = ['json', 'ENV', 'allProjects', 'tilde', 'holdsLock', 'fence', 'pipelineBase', 'worktreeOf', 'gitIn',
-  'gitRaw', 'dashPushNow', 'longSprints', 'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive', 'chatNow', 'addEvents'];
+  'gitRaw', 'dashPushNow', 'longSprints', 'sprintsLoad', 'loadJson', 'notifyMac', 'CENTRAL', 'pidAlive', 'chatNow', 'addEvents', 'workersNow'];
 
 /** Gives a Map pid → parent pid of all processes (`ps -A -o pid=,ppid=`), or an empty Map when ps fails or takes over 2 s. */
 const psParents = () => new Promise((resolve) => {
@@ -34,7 +34,8 @@ const realOf = (p) => { try { return realpathSync(p); } catch { return p; } };
  * - `POST /api/suite/run` with `{"project": "<name>", "branch": "<branch>"}` → the code and body of `suite.runNow()`;
  *   a bad body gives 400.
  * `suite` is the branch suites of the server (branchSuite(ctx) by default; a test passes a fake). It is also given back,
- * so the watcher reaches it through `ctx.suiteNow()`.
+ * so the watcher reaches it through `ctx.suiteNow()`. The branch suites read the test workers through `ctx.workersNow()`
+ * (the worker book of the test-workers feature, or null), for the spill start of a project with test workers.
  */
 export function testLineRoutes(ctx, { suite = branchSuite(ctx, {}), parents = psParents } = {}) {
   const fail = (res, e) => {

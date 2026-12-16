@@ -1,4 +1,5 @@
-// The shared fake context of the branch suite tests (branch-suite.test.mjs, branch-suite-merge-back.test.mjs): a fake
+// The shared fake context of the branch suite tests (branch-suite.test.mjs, branch-suite-merge-back.test.mjs,
+// branch-suite-spill.test.mjs): a fake
 // server context over a temporary folder, fake git answers and a fake child runner. Not a test file: npm test does not
 // run it alone.
 import { test, after } from 'node:test';
@@ -34,18 +35,20 @@ export const readOrEmpty = (f) => { try { return readFileSync(f, 'utf8'); } catc
  * `tips` is the branch map of origin (ls-remote); `git(kind, args, at)` overrides a git answer; `answer(call)` is the
  * fake runner's answer `{ code, timedOut, text }` (a promise is awaited). A made worktree gets `boot` as its
  * .claude/bootstrap.json and a check-slot.mjs unless `slot` is false. `addEvents(proj, list)` replaces the fake that
- * records each event list in `calls.events` as `{ proj: <name>, list }`.
+ * records each event list in `calls.events` as `{ proj: <name>, list }`. `workers` is the list of the fake worker book
+ * of `workersNow()` (`book.workers()`), or a function that gives it (it can throw); a test changes it with `t.o.workers`.
+ * `testWorkers` names the projects that get `testWorkers: true`.
  */
 export const setup = ({ tips = { main: A, 'sprint/lang-demo': B }, git = () => null, answer = null, env = {}, lock = true,
   longs = [{ name: 'lang-demo', branch: 'sprint/lang-demo', active: true }], sprints = [], boot = BOOT, slot = true,
-  projects = ['acme-web'], addEvents = null } = {}) => {
+  projects = ['acme-web'], addEvents = null, workers = [], testWorkers = new Set() } = {}) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'branch-suite-'));
   DIRS.push(dir);
   const calls = { git: [], run: [], notes: [], loads: 0, busy: [], lockSeen: [], firstGit: undefined, events: [] };
   const busy = new Map();
   const alive = new Set();
   let clock = T0, lockNow = lock;
-  const o = { tips: { ...tips }, boot, slot, answer, failRead: false, blobs: { 'package.json': 'p1', 'pnpm-lock.yaml': 'l1' } };
+  const o = { tips: { ...tips }, boot, slot, answer, failRead: false, blobs: { 'package.json': 'p1', 'pnpm-lock.yaml': 'l1' }, workers };
   const fill = (wt) => {
     mkdirSync(path.join(wt, '.git'), { recursive: true });
     mkdirSync(path.join(wt, '.claude', 'scripts'), { recursive: true });
@@ -82,7 +85,9 @@ export const setup = ({ tips = { main: A, 'sprint/lang-demo': B }, git = () => n
     worktreeOf: (p, slug) => path.join(dir, 'wt', p.name, slug),
     pidAlive: (pid) => alive.has(pid),
     pipelineBase: () => 'main',
-    allProjects: () => projects.map((name) => ({ name, group: 'acme', hasPipeline: true, root: path.join(dir, 'repos', name) })),
+    allProjects: () => projects.map((name) => ({ name, group: 'acme', hasPipeline: true, root: path.join(dir, 'repos', name),
+      ...(testWorkers.has(name) ? { testWorkers: true } : {}) })),
+    workersNow: () => ({ workers: () => (typeof o.workers === 'function' ? o.workers() : o.workers) }),
     longSprints: () => longs,
     sprintsLoad: () => { calls.loads++; return sprints; },
     notifyMac: (proj, parts) => calls.notes.push({ proj: proj.name, ...parts }),

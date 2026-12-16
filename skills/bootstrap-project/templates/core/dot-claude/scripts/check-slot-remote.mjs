@@ -12,10 +12,14 @@
 //
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { execFile } from 'node:child_process';
+import { copyFileSync, existsSync, lstatSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import os from 'node:os';
 import path from 'node:path';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
 import console from 'node:console';
+import { Buffer } from 'node:buffer';
 
 const GIT_TIMEOUT_MS = 5000;
 const HTTP_TIMEOUT_MS = 2000;
@@ -55,9 +59,19 @@ export function argsAllowed(args) {
   });
 }
 
+/**
+ * Gives the environment of a git call of this file: `env` with no `GIT_*` variable (a git hook that starts
+ * the tests can set GIT_DIR or GIT_INDEX_FILE), with GIT_TERMINAL_PROMPT=0 and the keys of `extra`.
+ */
+export function gitEnv(env = process.env, extra = {}) {
+  const out = {};
+  for (const [k, v] of Object.entries(env)) if (!k.startsWith('GIT_')) out[k] = v;
+  return { ...out, GIT_TERMINAL_PROMPT: '0', ...extra };
+}
+
 /** Runs git in root with a 5 s timeout. Gives its stdout, or null on any error. */
 const git = (root, args) => new Promise((resolve) => {
-  execFile('git', args, { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+  execFile('git', args, { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: gitEnv() },
     (e, out) => resolve(e ? null : String(out)));
 });
 
@@ -80,7 +94,7 @@ export function markedFiles(root) {
   return new Promise((resolve) => {
     // grep.column=false: a user setting grep.column=true adds a column field, and the parse below then misses files
     execFile('git', ['-c', 'grep.column=false', 'grep', '-z', '-n', '-I', '--no-color', '--untracked', '-E', MAC_ONLY_GREP],
-      { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+      { cwd: root, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, env: gitEnv() },
       (e, out) => {
         // exit 1 is "no match", not an error
         if (e) { resolve(e.code === 1 && !e.killed && !String(out ?? '') ? new Set() : null); return; }
@@ -157,13 +171,19 @@ export function normalizeOrigin(url) {
 }
 
 /**
- * Tells if a run can go to a test worker. Gives `{ sha, origin }`, or null when the git root has
- * changes (`git status --porcelain`), no `origin/*` branch has HEAD, the origin is null after
- * normalizeOrigin(), a git call fails, argsAllowed() refuses the arguments, or an argument that does not start with - is an absolute
- * path or a path outside the root, also with a test selector (`<path>::<name>`, `<path>:<line>`):
- * the worker does not have that file.
+ * Tells if a run can go to a test worker. Gives `{ sha, origin, dirty }`:
+ * - a clean tree (`git status --porcelain`) whose HEAD an `origin/*` branch has → `{ sha: HEAD, dirty: false }`;
+ * - else (changes, or HEAD not on origin) → `{ sha: <base>, dirty: true }`: the base is HEAD when an
+ *   origin branch has it, else the first boundary commit (a `-` line) of
+ *   `git rev-list --boundary HEAD --not --remotes=origin`. The worker gets the base and a patch (buildPatch()).
+ * Gives null when the origin is null after normalizeOrigin(), a git call fails, argsAllowed() refuses
+ * the arguments, an argument that does not start with - is an absolute path or a path outside the root,
+ * also with a test selector (`<path>::<name>`, `<path>:<line>`) (the worker does not have that file),
+ * or, for a dirty run, the root has a `.gitmodules` file or HEAD has no ancestor on origin.
+ * A dirty run gives null also when `opts.patch` is not true: a caller that cannot send a patch (a
+ * check-slot.mjs older than the patch rule) would offer the base alone, and the worker would test old code.
  */
-export async function spillable(root, suite, args = []) {
+export async function spillable(root, suite, args = [], { patch = false } = {}) {
   const outside = (a) => {
     const p = a.replace(/::.*$/, '').replace(/:\d+(?::\d+)?$/, '');
     if (path.isAbsolute(p)) return true;
@@ -172,15 +192,125 @@ export async function spillable(root, suite, args = []) {
   };
   if (!argsAllowed(args)) return null;
   if (args.some((a) => typeof a === 'string' && !a.startsWith('-') && outside(a))) return null;
-  const status = await git(root, ['--no-optional-locks', 'status', '--porcelain']);
-  if (status === null || status.trim()) return null;
-  const sha = (await git(root, ['rev-parse', 'HEAD']))?.trim();
-  if (!sha || !/^[0-9a-f]{40}$/.test(sha)) return null;
-  const branches = await git(root, ['branch', '-r', '--contains', sha, '--list', 'origin/*']);
-  if (!branches || !branches.trim()) return null;
   const origin = normalizeOrigin((await git(root, ['remote', 'get-url', 'origin']))?.trim());
   if (!origin) return null;
-  return { sha, origin };
+  const status = await git(root, ['--no-optional-locks', 'status', '--porcelain']);
+  if (status === null) return null;
+  const head = (await git(root, ['rev-parse', 'HEAD']))?.trim();
+  if (!head || !/^[0-9a-f]{40}$/.test(head)) return null;
+  const branches = await git(root, ['branch', '-r', '--contains', head, '--list', 'origin/*']);
+  if (branches === null) return null;
+  const onOrigin = !!branches.trim();
+  if (onOrigin && !status.trim()) return { sha: head, origin, dirty: false };
+  if (patch !== true) return null;
+  if (existsSync(path.join(root, '.gitmodules'))) return null;
+  if (onOrigin) return { sha: head, origin, dirty: true };
+  const bound = await git(root, ['rev-list', '--boundary', 'HEAD', '--not', '--remotes=origin']);
+  if (bound === null) return null;
+  const base = bound.split('\n').find((l) => l.startsWith('-'))?.slice(1).trim();
+  if (!base || !/^[0-9a-f]{40}$/.test(base)) return null;
+  return { sha: base, origin, dirty: true };
+}
+
+/** The time (ms) that one buildPatch() may take in total. */
+export const PATCH_BUILD_MS = 20000;
+/** The time (ms) that one uploadPatch() may take. */
+export const PATCH_UPLOAD_MS = 10000;
+/**
+ * The time (ms) from the offer that the build and the upload of a patch may take together: the dashboard keeps a
+ * patch reservation 30 s with no upload, and 5 s stay for the offer answer and the clocks of the two computers.
+ */
+export const PATCH_WINDOW_MS = 25000;
+/** The default size limit of one patch: 8 MB. */
+export const PATCH_MAX = 8 * 1024 * 1024;
+
+/** Runs git with async execFile and a buffer result. Gives `{ out }` or `{ error }` (the error of execFile). */
+const gitBuf = (root, args, env, timeout, maxBuffer) => new Promise((resolve) => {
+  if (timeout <= 0) { resolve({ error: { code: 'ETIMEDOUT' } }); return; }
+  execFile('git', args, { cwd: root, timeout, encoding: 'buffer', maxBuffer, env },
+    (e, out) => resolve(e ? { error: e } : { out: Buffer.isBuffer(out) ? out : Buffer.from(out ?? '') }));
+});
+
+/**
+ * Builds the patch of root against the commit `base`: every local commit after base, each changed tracked
+ * file and each new file that git does not ignore. It works on a copy of the real index in a temp folder
+ * (`GIT_INDEX_FILE`), runs `git add -A` and `git diff-index --cached -p --binary --full-index
+ * --no-textconv --no-ext-diff <base>`; the real index does not change. The whole build has `ms`.
+ * Options: `tmp` (the parent of the temp folder, default os.tmpdir()), `max` (bytes, default PATCH_MAX),
+ * `ms` (the time limit, default PATCH_BUILD_MS; a build that fails after its time ran out gives 'slow'),
+ * `env` (the caller environment, default process.env; its GIT_* keys are dropped).
+ * Gives `{ bytes, sha256 }` (an empty Buffer for no change), `{ error: 'too big' }` (more than max bytes, or
+ * new files that git does not ignore of more than max bytes together: checked before `git add` reads them),
+ * `{ error: 'slow' }` (the time limit), or `{ error: 'failed' }` (a git error, or a patch with a gitlink: mode 160000).
+ */
+export async function buildPatch(root, base, { tmp = os.tmpdir(), max = PATCH_MAX, env = process.env, ms = PATCH_BUILD_MS } = {}) {
+  const until = Date.now() + ms;
+  const left = () => until - Date.now();
+  const r = await buildIn(root, base, { tmp, max, env, left });
+  return r.error === 'failed' && left() <= 0 ? { error: 'slow' } : r;
+}
+
+/** The work of buildPatch(); `left()` gives the ms that are left. */
+async function buildIn(root, base, { tmp, max, env, left }) {
+  let dir = null;
+  try {
+    dir = mkdtempSync(path.join(tmp, 'check-slot-patch-'));
+    const index = path.join(dir, 'index');
+    const plain = gitEnv(env);
+    const withIndex = gitEnv(env, { GIT_INDEX_FILE: index });
+    const where = await gitBuf(root, ['rev-parse', '--git-path', 'index'], plain, left(), 1024 * 1024);
+    if (where.error) return { error: 'failed' };
+    const real = path.resolve(root, where.out.toString('utf8').trim());
+    if (existsSync(real)) copyFileSync(real, index);
+    else if ((await gitBuf(root, ['read-tree', 'HEAD'], withIndex, left(), 1024 * 1024)).error) return { error: 'failed' };
+    // new files go into the patch whole: when they are more than max bytes together, stop before git add hashes them
+    const news = await gitBuf(root, ['ls-files', '-z', '--others', '--exclude-standard'], plain, left(), 16 * 1024 * 1024);
+    if (news.error) return { error: 'failed' };
+    let newBytes = 0;
+    for (const f of news.out.toString('utf8').split('\0')) {
+      if (!f) continue;
+      try { newBytes += lstatSync(path.join(root, f)).size; } catch { /* gone since the list: git add skips it too */ }
+      if (newBytes > max) return { error: 'too big' };
+    }
+    if ((await gitBuf(root, ['add', '-A'], withIndex, left(), 4 * 1024 * 1024)).error) return { error: 'failed' };
+    const d = await gitBuf(root, ['diff-index', '--cached', '-p', '--binary', '--full-index', '--no-textconv', '--no-ext-diff', base, '--'],
+      withIndex, left(), max + 1024 * 1024);
+    if (d.error) return { error: d.error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'too big' : 'failed' };
+    if (d.out.length > max) return { error: 'too big' };
+    // a folder with its own .git becomes a gitlink, which a worker cannot apply
+    if (/^(new file mode 160000|index [0-9a-f]+\.\.[0-9a-f]+ 160000)$/m.test(d.out.toString('latin1'))) return { error: 'failed' };
+    return { bytes: d.out, sha256: createHash('sha256').update(d.out).digest('hex') };
+  } catch {
+    return { error: 'failed' };
+  } finally {
+    if (dir) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* a temp folder */ } }
+  }
+}
+
+/**
+ * Sends a patch of a reserved patch offer (POST /api/workers/patch `{ id, sha256, data }`, data in base64)
+ * with a limit of `ms` (default PATCH_UPLOAD_MS). Gives 'ok' (200), 'none' (404: no such route, or the id is
+ * unknown), 'full' (503), 'gone' (410 or 409), 'big' (413), 'bad' (400), 'slow' (the time limit, also an `ms`
+ * of 0 or less: no request), or 'error' (a network error or another status).
+ */
+export async function uploadPatch(remote, id, patch, ms = PATCH_UPLOAD_MS) {
+  if (!(ms > 0)) return 'slow';
+  const signal = AbortSignal.timeout(ms);
+  let res;
+  try {
+    res = await fetch(`${remote.url}/api/workers/patch`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id, sha256: patch.sha256, data: Buffer.from(patch.bytes).toString('base64') }),
+      redirect: 'error',
+      signal,
+    });
+    try { await res.arrayBuffer(); } catch { /* the body is not needed */ }
+  } catch {
+    return signal.aborted ? 'slow' : 'error';
+  }
+  const kinds = { 200: 'ok', 404: 'none', 503: 'full', 410: 'gone', 409: 'gone', 413: 'big', 400: 'bad' };
+  return kinds[res.status] ?? 'error';
 }
 
 /**
@@ -215,13 +345,20 @@ async function call(remote, method, route, data, bodyMs = HTTP_TIMEOUT_MS) {
 
 /**
  * Offers a waiting part to the coordinator (POST /api/workers/offer). Gives `{ kind: 'reserved',
- * worker }` on 200, `{ kind: 'none' }` on 204, `{ kind: 'expired' }` on 410, `{ kind: 'bad' }` on
- * 400, `{ kind: 'error' }` on a network error or a timeout (2 s), else `{ kind: 'other' }`.
+ * worker }` on 200, `{ kind: 'queued' }` on 202 (no worker free now: the part waits in the
+ * coordinator's queue; read it with jobState()), `{ kind: 'none' }` on 204, `{ kind: 'expired' }` on
+ * 410, `{ kind: 'bad' }` on 400, `{ kind: 'error' }` on a network error or a timeout (2 s), else
+ * `{ kind: 'other' }`.
+ * The body has `patch: true` only when `body.patch` is true (a run with changes); else it has no patch key.
  */
 export async function offerPart(remote, body) {
+  const { patch, ...rest } = body;
+  const sent = patch === true ? { ...rest, patch: true } : rest;
   let r;
-  try { r = await call(remote, 'POST', '/api/workers/offer', body); } catch { return { kind: 'error' }; }
+  try { r = await call(remote, 'POST', '/api/workers/offer', sent); } catch { return { kind: 'error' }; }
   if (r.status === 200 && r.body?.state === 'reserved' && typeof r.body.worker === 'string') return { kind: 'reserved', worker: r.body.worker };
+  // call() reads a body only on 200: the status alone says queued
+  if (r.status === 202) return { kind: 'queued' };
   if (r.status === 204) return { kind: 'none' };
   if (r.status === 410) return { kind: 'expired' };
   if (r.status === 400) return { kind: 'bad' };
@@ -230,13 +367,13 @@ export async function offerPart(remote, body) {
 
 /**
  * Confirms a reservation (POST /api/workers/confirm). Gives 'given' or 'waiting' (the job is with
- * the worker or waits for its next poll), 'dropped' (410: the reservation is gone), or null (a
- * network error, a timeout or another answer: try again with the same id).
+ * the worker or waits for its next poll), 'dropped' (410: the reservation is gone; 409: a patch job
+ * with no patch), or null (a network error, a timeout or another answer: try again with the same id).
  */
 export async function confirmPart(remote, id) {
   let r;
   try { r = await call(remote, 'POST', '/api/workers/confirm', { id }); } catch { return null; }
-  if (r.status === 410) return 'dropped';
+  if (r.status === 410 || r.status === 409) return 'dropped';
   if (r.status === 200 && (r.body?.state === 'given' || r.body?.state === 'waiting')) return r.body.state;
   return null;
 }

@@ -14,7 +14,7 @@ function el() {
   const e = {
     value: '', innerHTML: '', textContent: '', hidden: true, disabled: false, title: '', className: '', placeholder: '',
     dataset: {}, style: { setProperty() {}, removeProperty() {} }, scrollTop: 0, scrollHeight: 0, clientHeight: 0, offsetWidth: 0,
-    children: [], selectionStart: 0, on: {},
+    children: [], selectionStart: 0, on: {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
     addEventListener(t, f) { (e.on[t] ||= []).push(f); },
     querySelector: () => null, querySelectorAll: () => [], insertAdjacentHTML(_, h) { e.innerHTML += h; },
     setSelectionRange() {}, focus() { e.focused = true; }, setAttribute() {}, closest: () => e, remove() {},
@@ -209,4 +209,35 @@ test('the selection chip of one chat clears only that chat, and a selection made
   // no chat on screen: a Monaco selection does nothing and does not throw
   ctx.ch = null;
   selected.chatPickFromEditor(null, 'new', 'a.ts', { isEmpty: () => true });
+});
+
+test('a mode that one chat reports does not change the mode that another chat sends', async () => {
+  const { c1, c2 } = bindTwo();
+  ctx.chatMode = 'acceptEdits';
+  c1.$('cmode').value = 'acceptEdits';
+  c2.$('cmode').value = 'acceptEdits';
+  // chat 2 reports "Ask before edits" (for example, its Plan mode ended)
+  stream.chatState(c2, { mode: 'default', model: 'default' });
+  assert.equal(c2.$('cmode').value, 'default');
+  assert.equal(c1.$('cmode').value, 'acceptEdits');
+  assert.equal(ctx.chatMode, 'acceptEdits', 'the page-wide start value of a new chat stays');
+  c1.$('cin').value = 'Ana Example checks the refund';
+  posts.length = 0;
+  await stream.chatSendMsg(c1);
+  assert.equal(posts.find((x) => x.url === '/api/chat/send').b.mode, 'acceptEdits');
+  c2.$('cin').value = 'second chat';
+  posts.length = 0;
+  await stream.chatSendMsg(c2);
+  assert.equal(posts.find((x) => x.url === '/api/chat/send').b.mode, 'default');
+});
+
+test('Shift+Tab steps from the mode of its own chat', () => {
+  const { c1, c2 } = bindTwo();
+  ctx.chatMode = 'acceptEdits';
+  c1.$('cmode').value = 'default';
+  c2.$('cmode').value = 'acceptEdits';
+  posts.length = 0;
+  composer.chatKey(c1, { key: 'Tab', shiftKey: true, preventDefault() {} });
+  assert.equal(posts.find((x) => x.url === '/api/chat/mode').b.mode, 'acceptEdits');
+  assert.equal(c2.$('cmode').value, 'acceptEdits');
 });

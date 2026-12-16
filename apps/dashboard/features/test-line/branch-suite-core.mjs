@@ -48,13 +48,43 @@ export function mergeBackVerdict(entry, tip) {
   return { run: true };
 }
 
+/** The time (ms) after its last poll that a worker with no open poll still counts as free (the "seen" rule of #311). */
+const SEEN_MS = 60000;
+
+/**
+ * Gives the names of the free test workers of the worker book list `list` (`book.workers()`: `[{ name, budget, os,
+ * polling, held, seen }]`) at the time `now`: a worker that polls now or was seen less than 60 s ago, holds no job
+ * (`held === 0`) and runs macOS (`os` `darwin` or empty). A list that is not an array gives `[]`.
+ * Example: `[{ name: 'mini-test', budget: 6, os: 'darwin', polling: true, held: 0 }]` → `['mini-test']`.
+ */
+export function freeWorkers(list, now) {
+  if (!Array.isArray(list)) return [];
+  return list.filter((w) => w && typeof w === 'object'
+    && (w.polling === true || (Number.isFinite(w.seen) && now - w.seen < SEEN_MS))
+    && w.held === 0
+    && (w.os === 'darwin' || !w.os))
+    .map((w) => w.name);
+}
+
+/**
+ * Gives the kind of a branch suite start: `'local'` when no local job runs and (it is ▶ Run now or a merge-back, not a
+ * `tick`, or no full or end-to-end suite is in the test line); else `'spill'` when the project has test workers
+ * (`testWorkers === true`), a worker is free (`free > 0`) and no spill job runs; else null (no start now).
+ * Example: a tick, the line busy, `testWorkers: true`, `free: 1`, no spill job → `'spill'`.
+ */
+export function startKind({ testWorkers, free, localBusy, lineBusy, spillBusy, tick }) {
+  if (!localBusy && (!tick || !lineBusy)) return 'local';
+  if (testWorkers === true && free > 0 && !spillBusy) return 'spill';
+  return null;
+}
+
 /** The most failed files that a suite hold text names. */
 const HOLD_FILES = 5;
 /** The end of the hold text per `wait` value of mergeBackRun(). */
 const WAIT_TEXT = {
   runs: ': it runs now',
   queued: ': it starts after the running suite',
-  busy: ': the test line is busy, try again',
+  busy: ': another suite run of this repo waits, try again',
   lock: ': another dashboard runs the branch suites, try again',
   leftover: ': a suite of an earlier dashboard still runs, try again',
   none: '',
@@ -129,10 +159,8 @@ export function suiteCounts(text) {
   return found ? c : null;
 }
 
-/** Gives the install key of the blob ids `blobs` (the manifest and the lock files): the sha1 of the joined ids. */
-export function installKey(blobs) {
-  return sha1(blobs.join('\n'));
-}
+/** The install key of the blob ids of the manifest and the lock files: installKey() of core/install-step.mjs. */
+export { installKey } from '../../core/install-step.mjs';
 
 /**
  * Gives the notification change of a result: `red` when `result` is `red` and `noted` is not `red`; `green` when

@@ -348,7 +348,11 @@ function chatState(c, st) {
   T.hidden = !tabsHtml;
   c.$('cfork').disabled = !!st.fork;
   paintSend(c);
-  if (st.mode && st.mode !== ctx.chatMode) { ctx.chatMode = st.mode; c.$('cmode').value = st.mode; }
+  // each chat shows its own mode and model: the page-wide pick is only the start value of a new chat,
+  // so a mode that another chat reports (Plan mode ends, a resume) never changes this chat
+  if (st.mode && c.$('cmode').value !== st.mode) c.$('cmode').value = st.mode;
+  const stModel = st.model === 'default' ? '' : st.model, MS = c.$('cmodel');
+  if (st.model && MS.value !== stModel && [...(MS.options || [])].some((o) => o.value === stModel)) MS.value = stModel;
   paintEarlier(c, chatTime, esc);
   if (st.session !== c.session && c.session != null && !c.view) chatLoad(c, 'init');
   else if (was.busy && !st.busy) chatLoad(c, 'new');
@@ -485,7 +489,7 @@ async function chatSendMsg(c, command, commitAdd) {
   c.sent.push(mine);
   paintLive(c);
   toEnd(c, c.$('clog'));
-  const r = await post('/api/chat/send', { ...chatWho(c.p), text, mode: ctx.chatMode, model: ctx.chatModel || 'default',
+  const r = await post('/api/chat/send', { ...chatWho(c.p), text, mode: c.$('cmode').value || ctx.chatMode, model: c.$('cmodel').value || 'default',
     selection: s ? { file: s.file, side: s.side, start: s.start, end: s.end, text: s.text } : null,
     images: imgs.map((x) => ({ media_type: x.media_type, data: x.data })), ...(commitAdd ? { commitAdd } : {}) });
   if (!r.ok) c.sent = c.sent.filter((x) => x !== mine);

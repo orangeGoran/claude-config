@@ -2,6 +2,7 @@ import { routerState } from './router.js';
 import { esc } from '../text.js';
 import { scopeHas, scopeRecentAdd, scopeRecentShown, scopeToUrl, scopeMenu, scopeMuted, muteNames } from './scope.js';
 import { icon, setIconText } from '../icons.js';
+import { prMerged } from '../ship/plan-rows.js';
 
 let ctx, answer, selectionLive, renderList, byId, refresh;
 // the recent picks of the owner, newest first: the header shows them as one-click chips, Ctrl+` goes to the first one
@@ -127,7 +128,7 @@ export function drawScopeMenu() {
     .filter((r, i, a) => r.kind !== 'client' || (a[i + 1] && a[i + 1].kind !== 'client'));
   const counts = (v) => {
     const ps = ctx.plans.filter((p) => scopeHas(v, p.project, ctx.state));
-    const wait = ps.filter((p) => !p.live && !p.launch && ctx.outOf(p) === 'needs-you').length, run = ps.filter((p) => p.live).length;
+    const wait = ps.filter((p) => !p.live && !p.launch && ctx.outOf(p) === 'needs-you' && !prMerged(p)).length, run = ps.filter((p) => p.live).length;
     return (wait ? '<span class="chip ok" title="waiting on you">' + icon('check') + wait + '</span>' : '') +
       (run ? '<span class="chip live" title="running">' + icon('dot') + run + '</span>' : '');
   };

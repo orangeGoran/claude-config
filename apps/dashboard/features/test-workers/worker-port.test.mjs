@@ -13,7 +13,7 @@ async function start(pollMs = 300) {
   const wp = startWorkerPort({ bind: '127.0.0.1', port: 0, token: TOKEN, book, log: (l) => lines.push(l), pollMs });
   await wp.ready;
   const port = wp.server.address().port;
-  /** Sends one request; gives `{ code, body }`. `abortAfter` (ms) closes the request early. */
+  /** Sends one request; gives `{ code, body, raw, headers }` (`body` parsed only for a JSON answer). `abortAfter` (ms) closes the request early. */
   const call = (method, p, { token = TOKEN, body, abortAfter } = {}) => new Promise((resolve, reject) => {
     const headers = token === null ? {} : { authorization: 'Bearer ' + token };
     const data = body === undefined ? null : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
@@ -22,8 +22,9 @@ async function start(pollMs = 300) {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        resolve({ code: res.statusCode, body: text ? JSON.parse(text) : null });
+        const raw = Buffer.concat(chunks);
+        const json = String(res.headers['content-type'] || '').startsWith('application/json');
+        resolve({ code: res.statusCode, body: json && raw.length ? JSON.parse(raw.toString('utf8')) : null, raw, headers: res.headers });
       });
     });
     req.on('error', (e) => (abortAfter ? resolve({ code: 'aborted' }) : reject(e)));
@@ -139,6 +140,65 @@ test('done of a running job → 200, and the job answer is done', async () => {
     const r = await s.call('POST', '/worker/done?name=mini', { body: { id: '1-1-1', code: 0, output: 'ok\n', root: '/tmp/job', cut: 0 } });
     assert.equal(r.code, 200);
     assert.equal(s.book.job('1-1-1').state, 'done');
+  } finally { await s.close(); }
+});
+
+// --- caps and the patch route (a run with uncommitted changes) ---
+
+const NEXT_PATCH = `${NEXT}&caps=patch`;
+const SHA = 'c'.repeat(64);
+
+/** Gives a running patch job `1-1-1` of `mini` with the patch bytes `data`. */
+async function patchJob(s, data) {
+  const poll = s.call('GET', NEXT_PATCH);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(s.book.offer({ ...spec('1-1-1'), patch: true }).state, 'reserved');
+  assert.equal(s.book.patch('1-1-1', { sha256: SHA, data }), 'ok');
+  assert.equal(s.book.confirm('1-1-1'), 'given');
+  const r = await poll;
+  assert.deepEqual(r.body.patch, { sha256: SHA, bytes: data.length });
+}
+
+test('next with caps=patch reaches book.seen with [patch]; a bad caps value → 400', async () => {
+  const s = await start(100);
+  const got = [];
+  const seen = s.book.seen;
+  s.book.seen = (name, w) => { got.push(w.caps); return seen(name, w); };
+  try {
+    assert.equal((await s.call('GET', NEXT_PATCH)).code, 204);
+    assert.deepEqual(got, [['patch']]);
+    assert.equal((await s.call('GET', `${NEXT}&caps=Patch`)).code, 400);
+    assert.equal((await s.call('GET', `${NEXT}&caps=patch,,x`)).code, 400);
+    assert.equal((await s.call('GET', `${NEXT}&caps=a,b,c,d,e,f,g,h,i`)).code, 400);
+  } finally { await s.close(); }
+});
+
+test('GET /worker/patch: no token 401; the given worker 200 with the exact bytes; another name 410; unknown id 404; bad query 400', async () => {
+  const s = await start(2000);
+  try {
+    const data = Buffer.from([0, 1, 2, 250, 255, 10]);
+    await patchJob(s, data);
+    assert.equal((await s.call('GET', '/worker/patch?id=1-1-1&name=mini', { token: null })).code, 401);
+    const r = await s.call('GET', '/worker/patch?id=1-1-1&name=mini');
+    assert.equal(r.code, 200);
+    assert.equal(r.headers['content-type'], 'application/octet-stream');
+    assert.equal(r.headers['content-length'], String(data.length));
+    assert.deepEqual(r.raw, data);
+    assert.equal((await s.call('GET', '/worker/patch?id=1-1-1&name=laptop')).code, 410);
+    assert.equal((await s.call('GET', '/worker/patch?id=9-9-9&name=mini')).code, 404);
+    assert.equal((await s.call('GET', '/worker/patch?id=1-1-1&name=bad%20name')).code, 400);
+    assert.equal((await s.call('GET', '/worker/patch?id=abc&name=mini')).code, 400);
+  } finally { await s.close(); }
+});
+
+test('GET /worker/patch of an empty patch → 200 with Content-Length 0', async () => {
+  const s = await start(2000);
+  try {
+    await patchJob(s, Buffer.alloc(0));
+    const r = await s.call('GET', '/worker/patch?id=1-1-1&name=mini');
+    assert.equal(r.code, 200);
+    assert.equal(r.headers['content-length'], '0');
+    assert.equal(r.raw.length, 0);
   } finally { await s.close(); }
 });
 

@@ -266,11 +266,14 @@ async function prAct(p, data, v = ctx.view) {
       body: JSON.stringify({ project: p.project, slug: p.slug, number: p.pr.number, ...data }) }));
   } catch (e) { r = { output: String((e && e.message) || e) }; }
   prErr[p.key] = r.ok ? null : { action: data.action, text: r.output || r.error || 'no message from gh' };
-  if (!r.ok && !v.$('prbody')) alert('⚠️ GitHub refused: ' + prErr[p.key].text);
+  // the owner can open another plan while GitHub answers: the view then shows that plan, and this answer must not paint it
+  if (!r.ok && !(v.key === p.key && v.$('prbody'))) alert('⚠️ GitHub refused (PR #' + p.pr.number + '): ' + prErr[p.key].text);
   if (r.notes) prNotes[p.key] = r.notes;
   await loadPr(p);
-  drawBarAction(p, prTab[p.key] || 'plan', v);
-  if (v.$('prbody')) drawPr(p, v);
+  if (v.key === p.key) {
+    drawBarAction(p, prTab[p.key] || 'plan', v);
+    if (v.$('prbody')) drawPr(p, v);
+  }
   busy(false);
   refresh();
   // the merge worked but the main checkout did not move: say so wherever you are now

@@ -6,7 +6,18 @@ import { timingSafeEqual } from 'node:crypto';
 
 /** The largest body of POST /worker/beat and /worker/done: 12 MB (4 MB of output after JSON escaping). */
 export const BODY_MAX = 12 * 1024 * 1024;
-const NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
+/** The worker name rule (the `name` of `GET /worker/next`). The worker switch of routes.mjs uses the same rule. */
+export const NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
+const ID_RE = /^[0-9]+-[0-9]+-[0-9]+$/;
+const CAP_RE = /^[a-z]{1,20}$/;
+
+/** Reads the `caps` query: a comma list of at most 8 words of `^[a-z]{1,20}$`. Gives the list ([] when missing), or null when bad. */
+export function capsOf(raw) {
+  if (raw === null || raw === '') return [];
+  const words = raw.split(',');
+  if (words.length > 8 || !words.every((w) => CAP_RE.test(w))) return null;
+  return words;
+}
 
 /** Gives true when the Authorization header is `Bearer <token>` (constant-time compare; another length is a refusal). */
 function tokenOk(req, token) {
@@ -49,8 +60,10 @@ const codeOf = (r) => (r === 'ok' ? 200 : r === 'gone' ? 410 : 404);
 
 /**
  * Starts the worker port on `bind`:`port`. Every request needs `Authorization: Bearer <token>`, else 401.
- * - `GET /worker/next?name=&budget=&os=` notes the worker (`book.seen()`), then waits on `book.wait()` for up to
+ * - `GET /worker/next?name=&budget=&os=&caps=` notes the worker (`book.seen()`), then waits on `book.wait()` for up to
  *   `pollMs`: 200 with the job, or 204. A closed request socket drops the poll. A bad query gives 400.
+ * - `GET /worker/patch?id=&name=` gives the patch of a handed or running job of that worker (a download is a receipt): 200 with the bytes
+ *   (`application/octet-stream`), 410 (gone), 404 (unknown) or 400 (a bad name or id).
  * - `POST /worker/beat` and `POST /worker/done` with `{ id, … }`: 200, 410 (gone) or 404 (unknown); a body over 12 MB
  *   gives 413, a bad body 400.
  * - Any other path gives 404.
@@ -65,8 +78,9 @@ export function startWorkerPort({ bind, port, token, book, log = console.log, po
       const name = url.searchParams.get('name') || '';
       const budget = Number(url.searchParams.get('budget'));
       const os = (url.searchParams.get('os') || '').slice(0, 40);
-      if (!NAME_RE.test(name) || !Number.isInteger(budget) || budget < 1 || budget > 64) return send(res, 400, { error: 'bad query' });
-      book.seen(name, { budget, os });
+      const caps = capsOf(url.searchParams.get('caps'));
+      if (!NAME_RE.test(name) || !Number.isInteger(budget) || budget < 1 || budget > 64 || !caps) return send(res, 400, { error: 'bad query' });
+      book.seen(name, { budget, os, caps });
       const alive = () => !req.socket.destroyed && !res.destroyed && !res.writableEnded;
       const poll = book.wait(name, alive);
       const timer = setTimeout(() => poll.drop(), pollMs);
@@ -76,6 +90,16 @@ export function startWorkerPort({ bind, port, token, book, log = console.log, po
       clearTimeout(timer);
       res.off('close', onClose);
       return job ? send(res, 200, job) : send(res, 204);
+    }
+    if (req.method === 'GET' && url.pathname === '/worker/patch') {
+      const name = url.searchParams.get('name') || '';
+      const id = url.searchParams.get('id') || '';
+      if (!NAME_RE.test(name) || !ID_RE.test(id)) return send(res, 400, { error: 'bad query' });
+      const bytes = book.patchBytes(name, id);
+      if (!Buffer.isBuffer(bytes)) return send(res, bytes === 'gone' ? 410 : 404, { state: bytes });
+      if (res.headersSent || res.destroyed) return;
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length });
+      return res.end(bytes);
     }
     if (req.method === 'POST' && (url.pathname === '/worker/beat' || url.pathname === '/worker/done')) {
       const name = url.searchParams.get('name') || '';

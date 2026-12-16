@@ -1,13 +1,19 @@
 // worker.mjs — a test worker: runs waiting test parts of another computer's test line.
 //
 // Usage: node apps/test-worker/worker.mjs --url <url> --token-file <file> --repo <origin> [--repo <origin> …]
-//          [--name <name>] [--home <folder>] [--budget <cores>]
+//          [--name <name>] [--home <folder>] [--budget <cores>] [--gh-login]
 //
 // The worker asks the worker port of a dashboard for work (a long poll), fetches the commit of a job
-// from origin into a warm clone, runs the part through the check-slot.mjs of that commit (so its own
-// core budget holds), and sends the exit code and the output back. A job with os 'darwin' (a part that
-// runs a test with the Mac-only mark) is refused on another OS with "needs macos". Guide:
-// docs/plans-dashboard.md, "Test workers".
+// from origin into a warm clone, checks it out in a warm job folder of the repo (<home>/trees/<repo key>/<n>,
+// used again so an install stays), updates the submodules, runs the install step when its key changed,
+// runs the part through the check-slot.mjs of that commit (so its own core budget holds), and sends the
+// exit code and the output back. The setup output goes to <home>/logs/<repo key>-<n>-setup.log.
+// --gh-login lets every git call of the worker use the gh login for https://github.com (private repos and
+// SSH submodule URLs of github.com). A job with os 'darwin' (a part that runs a test with the Mac-only mark)
+// is refused on another OS with "needs macos". The poll says `caps=patch`: a job of a run with uncommitted
+// changes has `patch: { sha256, bytes }`; the worker downloads the patch (`GET /worker/patch`), checks its
+// SHA-256 and applies it with `git apply` on the base commit before the checks read the tree (a failure is
+// refused with "patch failed"). Guide: docs/plans-dashboard.md, "Test workers".
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
@@ -16,9 +22,11 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import {
-  existsSync, fstatSync, linkSync, mkdirSync, openSync, closeSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
+  accessSync, appendFileSync, constants as fsConstants, existsSync, fstatSync, linkSync, mkdirSync, openSync, closeSync, readFileSync, readSync,
+  readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { installKey, installStep } from '../dashboard/core/install-step.mjs';
 import {
   budgetOf, isAlive, poolDirOf, startOf, DONE_LINE_RE,
 } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
@@ -30,8 +38,8 @@ export const OUTPUT_MAX = 4 * 1024 * 1024;
 export const OUTPUT_SMALL = 1024 * 1024;
 /** The refusal texts (fixed, no URL and no git output). */
 export const REFUSED = {
-  origin: 'origin not allowed', commit: 'commit not on origin', install: 'install command', submodules: 'submodules',
-  wrapper: 'old wrapper', setup: 'setup failed', args: 'options not allowed', os: 'needs macos',
+  origin: 'origin not allowed', commit: 'commit not on origin', install: 'install failed', submodules: 'submodules failed',
+  wrapper: 'old wrapper', setup: 'setup failed', args: 'options not allowed', os: 'needs macos', patch: 'patch failed',
 };
 /** The request timeout (ms) of the worker's long poll: the worker port's 50 s poll plus 5 s, so a dead poll shows soon. */
 export const POLL_TIMEOUT_MS = 55000;
@@ -39,6 +47,13 @@ export const POLL_TIMEOUT_MS = 55000;
 export const BACKOFF_MS = [5000, 30000];
 const NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
 const GIT_TIMEOUT_MS = 10 * 60 * 1000;
+/** The time (ms) of one setup step: a submodule command or the install (as SETUP_MS of the branch suite). */
+const SETUP_MS = 20 * 60 * 1000;
+/** The characters of a gh path that the git credential helper takes with no quoting. */
+const GH_PATH_RE = /^[A-Za-z0-9._/+_-]+$/;
+const PATCH_APPLY_MS = 60 * 1000;
+/** The most bytes of an answer that is not 200 to a request with a size limit (the JSON of a 410 or a 404). */
+const RAW_OTHER_MAX = 64 * 1024;
 const two = (n) => String(n).padStart(2, '0');
 
 /** Gives the local time `at` as `YYYY-MM-DD HH:MM:SS` (the stamp of the job lines). */
@@ -94,10 +109,14 @@ export async function urlOk(raw, resolve = dns.lookup) {
 
 /** Parses the command line. Gives the options, or `{ error }`. */
 export function parseOptions(argv) {
-  const o = { url: null, tokenFile: null, repos: [], name: os.hostname().split('.')[0], home: path.join(os.homedir(), '.cache', 'claude-test-worker'), budget: null };
+  const o = {
+    url: null, tokenFile: null, repos: [], name: os.hostname().split('.')[0], home: path.join(os.homedir(), '.cache', 'claude-test-worker'), budget: null,
+    ghLogin: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const v = argv[i + 1];
+    if (k === '--gh-login') { o.ghLogin = true; continue; }
     if (!['--url', '--token-file', '--repo', '--name', '--home', '--budget'].includes(k)) return { error: `unknown option ${k}` };
     if (v === undefined) return { error: `${k} needs a value` };
     i++;
@@ -205,13 +224,101 @@ const git = (cwd, args, env) => new Promise((resolve) => {
 
 const nap = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Gives the sha1 hex of a text or the bytes of a buffer. */
+const sha1 = (data) => createHash('sha1').update(data).digest('hex');
+
+/**
+ * Gives the environment of the worker's git calls. With no `ghPath`, gives `env` itself. Else a copy whose
+ * `GIT_CONFIG_COUNT` is the old count (0 when missing or not a whole number) + 4, with 4 more keys after the old
+ * ones: `credential.https://github.com.helper` = '' (clears the helpers of the other config files for that URL),
+ * `credential.https://github.com.helper` = `!<ghPath> auth git-credential` (`ghPath` in single quotes when it has a
+ * character outside [A-Za-z0-9._/+_-]), and `url.https://github.com/.insteadOf`
+ * = `git@github.com:` and = `ssh://git@github.com/` (an SSH URL of github.com goes through HTTPS). The owner's git
+ * config does not change (git 2.31 or newer reads these keys).
+ * Example: `gitAuthEnv({ GIT_CONFIG_COUNT: '1', … }, { ghPath: '/opt/homebrew/bin/gh' })` → count '5', keys 1–4 added.
+ */
+export function gitAuthEnv(env, { ghPath = null } = {}) {
+  if (!ghPath) return env;
+  const raw = String(env?.GIT_CONFIG_COUNT ?? '');
+  const n = /^\d+$/.test(raw) ? Number(raw) : 0;
+  // a path with any character outside GH_PATH_RE (a space, $, ;, a quote) goes in single quotes for the helper shell
+  const gh = GH_PATH_RE.test(ghPath) ? ghPath : `'${ghPath.replaceAll("'", "'\\''")}'`;
+  const pairs = [
+    ['credential.https://github.com.helper', ''],
+    ['credential.https://github.com.helper', `!${gh} auth git-credential`],
+    ['url.https://github.com/.insteadOf', 'git@github.com:'],
+    ['url.https://github.com/.insteadOf', 'ssh://git@github.com/'],
+  ];
+  const out = { ...env, GIT_CONFIG_COUNT: String(n + pairs.length) };
+  pairs.forEach(([k, v], i) => { out[`GIT_CONFIG_KEY_${n + i}`] = k; out[`GIT_CONFIG_VALUE_${n + i}`] = v; });
+  return out;
+}
+
+/**
+ * Runs one setup step of the job `j` (a submodule command or the install), as suiteRunner() of the branch suite
+ * (features/test-line/branch-suite.mjs) does: `cmd args` in `cwd`, detached in its own process group, with the
+ * environment `env` plus GIT_TERMINAL_PROMPT=0, and stdout and stderr appended to `logFile`. It sets `j.child`, so
+ * stopJob() stops the group, and sets it back to null when the child ends. On the timeout it sends SIGTERM to the group,
+ * after `graceMs` (30 s) SIGKILL to the group (by PID), and SIGKILL to the group at once when a leader ends that timed
+ * out, failed (a code that is not 0) or belongs to a stopped job.
+ * A job with `j.stopped` starts nothing and gives `{ code: 143, timedOut: false }`. Gives `{ code, timedOut }` (127 when
+ * the child cannot start, with one `cannot start <cmd>: <code>` line in `logFile`; 128 + the signal number for a signal); the step passed only with code 0 and no timeout.
+ */
+export function runStep(j, cmd, args, cwd, env, logFile, timeoutMs, { graceMs = 30000 } = {}) {
+  if (j.stopped) return Promise.resolve({ code: 143, timedOut: false });
+  return new Promise((resolve) => {
+    let done = false, timedOut = false, timer = null, killer = null, child = null;
+    const end = (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer); clearTimeout(killer);
+      if (child && j.child === child) j.child = null;
+      resolve({ code, timedOut });
+    };
+    let fd;
+    try { mkdirSync(path.dirname(logFile), { recursive: true }); fd = openSync(logFile, 'a'); } catch { end(127); return; }
+    try {
+      child = spawn(cmd, args, { cwd, env: { ...env, GIT_TERMINAL_PROMPT: '0' }, detached: true, stdio: ['ignore', fd, fd] });
+    } catch { try { closeSync(fd); } catch { /* closed */ } end(127); return; }
+    try { closeSync(fd); } catch { /* closed */ }
+    child.on('error', (e) => {
+      // a missing tool (ENOENT) writes nothing itself: the setup log that the install failed line names says why
+      try { appendFileSync(logFile, `test worker: cannot start ${cmd}: ${e?.code || 'error'}\n`); } catch { /* no log */ }
+      end(127);
+    });
+    if (!Number.isInteger(child.pid)) return;
+    j.child = child;
+    timer = setTimeout(() => {
+      timedOut = true;
+      try { process.kill(-child.pid, 'SIGTERM'); } catch { /* gone */ }
+      killer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }, graceMs);
+    }, timeoutMs);
+    child.on('close', (code, signal) => {
+      const result = Number.isInteger(code) ? code : 128 + (os.constants.signals[signal] || 0);
+      // a timed-out, stopped or failed leader that ended can leave children in its group (a package manager, a git
+      // clone) that trap SIGTERM: the caller then removes the folder, so they must not write in it any more
+      if (timedOut || j.stopped || result !== 0) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
+      end(result);
+    });
+  });
+}
+
+/** The folder number names of a warm folder list: `<n>`, `<n>.busy`, `<n>.install-key`. */
+const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
+
 /**
  * Makes a worker. Options: `url`, `token`, `repos` (normalized origins), `name`, `home`, `env` (the environment of
  * the jobs; also gives the pool folder), `resolve` (the DNS lookup of `checkedLookup`), `log`, `platform` (default
  * process.platform; only the `needs macos` check reads it: a job whose os is not 'any' needs 'darwin'; the poll always
- * sends process.platform as `os`), and the test hooks
+ * sends process.platform as `os`), `ghPath` (default null: the git calls, the submodule update and the install get
+ * gitAuthEnv() of this gh path; the test run never gets it), `folders` (the warm folders of warmFolders(), default
+ * `{ free: {}, next: {} }`), and the test hooks
  * `beatMs` (10000), `doneRetryMs` (5000), `doneMaxMs` (120000), `backoffMs` (BACKOFF_MS), `pollTimeoutMs`
- * (POLL_TIMEOUT_MS).
+ * (POLL_TIMEOUT_MS), `setupMs` (20 min: the time of one setup step) and `setupGraceMs` (30000: SIGTERM to SIGKILL).
+ * A job takes a free warm folder of its repo (`<home>/trees/<repo key>/<n>`; checkout --force and `git clean -ffdq`,
+ * which keeps ignored files such as node_modules) or makes a new one (a number that is never used twice), marks it
+ * with `<n>.busy`, and gives it back after a done or a refusal before any setup step. A stopped job, a thrown error or a
+ * refusal after a setup step started removes the folder.
  * Gives `{ loop(), stop(), runJob(job), jobs }`: `loop()` asks for work until `stop()`, then waits until the running
  * jobs cleaned up (so the home lock stays until then); `stop()` stops the job groups by PID and sends no done.
  * `log` gets one line per job event: `test worker <name>: <stamp> job <id> got job <repo> <sha7> <suite>`,
@@ -221,8 +328,16 @@ const nap = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 export function makeWorker({
   url, token, repos, name, home, env = process.env, resolve = dns.lookup, log = (l) => console.error(l), platform = process.platform,
+  ghPath = null, folders = { free: {}, next: {} },
   beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = BACKOFF_MS, pollTimeoutMs = POLL_TIMEOUT_MS,
+  setupMs = SETUP_MS, setupGraceMs = 30000,
 }) {
+  const stepTime = { graceMs: setupGraceMs };
+  const gitEnv = gitAuthEnv(env, { ghPath });
+  /** The idle warm folder numbers per repo key, lowest first. */
+  const free = Object.fromEntries(Object.entries(folders?.free || {}).map(([k, v]) => [k, [...v].sort((a, b) => a - b)]));
+  /** The next folder number per repo key (the `next` file can hold a larger one). */
+  const nextNo = { ...(folders?.next || {}) };
   const base = new URL(url);
   const mod = base.protocol === 'https:' ? https : http;
   const lookup = base.protocol === 'http:' ? checkedLookup(resolve) : undefined;
@@ -233,8 +348,12 @@ export function makeWorker({
   let stopping = false;
   let pollReq = null;
 
-  /** Sends one request. Gives `{ status, body }`; throws on a network error, a timeout or a redirect status. */
-  const request = (method, route, data, timeoutMs = 30000) => new Promise((resolveReq, reject) => {
+  /**
+   * Sends one request. Gives `{ status, body }`; throws on a network error, a timeout or a redirect status.
+   * With `rawMax` (a number) it gives `{ status, raw }` (the answer bytes) and throws when a 200 answer has more
+   * than `rawMax` bytes (another answer, such as the small JSON of a 410, may have up to RAW_OTHER_MAX bytes).
+   */
+  const request = (method, route, data, timeoutMs = 30000, { rawMax } = {}) => new Promise((resolveReq, reject) => {
     const payload = data === undefined ? null : Buffer.from(JSON.stringify(data));
     const headers = { authorization: 'Bearer ' + token };
     if (payload) { headers['content-type'] = 'application/json'; headers['content-length'] = payload.length; }
@@ -243,9 +362,17 @@ export function makeWorker({
       path: route, method, headers, lookup, agent: false, timeout: timeoutMs,
     }, (res) => {
       const chunks = [];
-      res.on('data', (c) => chunks.push(c));
+      let size = 0;
+      // the size limit is for the patch bytes; a 410 or 404 answer has a small JSON body, also for a 0-byte patch
+      const limit = rawMax === undefined ? undefined : res.statusCode === 200 ? rawMax : Math.max(rawMax, RAW_OTHER_MAX);
+      res.on('data', (c) => {
+        size += c.length;
+        if (limit !== undefined && size > limit) { req.destroy(new Error('too big')); return; }
+        chunks.push(c);
+      });
       res.on('end', () => {
         if (res.statusCode >= 300 && res.statusCode < 400) return reject(new Error('redirect'));
+        if (rawMax !== undefined) return resolveReq({ status: res.statusCode, raw: Buffer.concat(chunks) });
         const text = Buffer.concat(chunks).toString('utf8');
         let body = null;
         try { body = text ? JSON.parse(text) : null; } catch { body = null; }
@@ -270,10 +397,20 @@ export function makeWorker({
   /** The text of one job line: `test worker <name>: <stamp> job <id> <text>`. */
   const jobText = (id, text) => `test worker ${name}: ${stamp()} job ${id} ${text}`;
 
-  /** Stops the job: sets `stopped` and stops its process group by its PID. */
+  /**
+   * Stops the job: sets `stopped` and sends SIGTERM to its process group by its PID. When the group leader still runs
+   * after `setupGraceMs`, it sends SIGKILL to the group (a step that traps SIGTERM must not hold the job and the home lock).
+   */
   const stopJob = (j) => {
     j.stopped = true;
-    if (j.child?.pid) { try { process.kill(-j.child.pid, 'SIGTERM'); } catch { /* gone */ } }
+    const child = j.child;
+    if (!child?.pid) return;
+    try { process.kill(-child.pid, 'SIGTERM'); } catch { return; /* gone */ }
+    const killer = setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
+    }, setupGraceMs);
+    killer.unref?.();
+    child.once?.('exit', () => clearTimeout(killer));
   };
 
   /** Sends done by the done rule: again every `doneRetryMs` until 200, 404 or 410, at most `doneMaxMs`; 413 → once more with 1 MB. */
@@ -296,7 +433,136 @@ export function makeWorker({
     return 0;
   };
 
-  /** Runs one job: beat, clone or fetch, checks, the run, done, cleanup. */
+  /** Gives the path of warm folder `n` of the repo `key`, and of its setup log. */
+  const folderOf = (key, n) => path.join(home, 'trees', key, String(n));
+  const setupLogOf = (key, n) => path.join(home, 'logs', `${key}-${n}-setup.log`);
+
+  /**
+   * Makes a new warm folder of `key` at `sha` (call inside serial(key)): takes the counter (the larger of the kept
+   * number and the `next` file), writes `next` + 1 and `<n>.busy`, deletes a left `<n>.install-key`, then runs
+   * `git worktree add`. Gives `{ n, ok }`; with ok false the busy folder must be dropped.
+   */
+  const newFolder = async (key, clone, sha) => {
+    const dir = path.join(home, 'trees', key);
+    mkdirSync(dir, { recursive: true });
+    let onDisk = 1;
+    try { onDisk = Number(readFileSync(path.join(dir, 'next'), 'utf8').trim()) || 1; } catch { /* no file yet */ }
+    const n = Math.max(nextNo[key] || 1, onDisk);
+    nextNo[key] = n + 1;
+    writeFileSync(path.join(dir, 'next'), `${n + 1}\n`);
+    const f = folderOf(key, n);
+    writeFileSync(`${f}.busy`, '');
+    rmSync(`${f}.install-key`, { force: true });
+    const w = await git(clone, ['worktree', 'add', '-q', '--detach', f, sha], gitEnv);
+    return { n, ok: w.ok };
+  };
+
+  /**
+   * Removes warm folder `n` of `key` (call inside serial(key)): `git worktree remove --force`, the folder, then its
+   * `.busy` and `.install-key` files; with `keepLog` false also its setup log. A failed folder delete throws, so the busy
+   * mark stays and warmFolders() drops the folder at the next start.
+   */
+  const dropFolder = async (key, clone, n, { keepLog = false } = {}) => {
+    const f = folderOf(key, n);
+    await git(clone, ['worktree', 'remove', '--force', f], gitEnv);
+    rmSync(f, { recursive: true, force: true });
+    rmSync(`${f}.busy`, { force: true });
+    rmSync(`${f}.install-key`, { force: true });
+    if (!keepLog) rmSync(setupLogOf(key, n), { force: true });
+  };
+
+  /**
+   * Takes a warm folder of `key` at `sha` (call inside serial(key)): the lowest free one (`<n>.busy`, then checkout
+   * --force and `git clean -ffdq`; a failed step drops it), else a new one. Gives `{ n, ok }`.
+   */
+  const takeFolder = async (key, clone, sha) => {
+    const list = free[key] || [];
+    if (list.length) {
+      const n = list.shift();
+      const f = folderOf(key, n);
+      writeFileSync(`${f}.busy`, '');
+      const c = await git(f, ['checkout', '-q', '--detach', '--force', sha], gitEnv);
+      const k = c.ok ? await git(f, ['clean', '-ffdq'], gitEnv) : c;
+      if (k.ok) return { n, ok: true };
+      await dropFolder(key, clone, n);
+    }
+    return newFolder(key, clone, sha);
+  };
+
+  /** Gives warm folder `n` of `key` back to the free list and deletes its busy mark. */
+  const giveBack = (key, n) => {
+    rmSync(`${folderOf(key, n)}.busy`, { force: true });
+    free[key] = [...(free[key] || []), n].sort((a, b) => a - b);
+  };
+
+  /**
+   * Updates the submodules of `folder` when it has a .gitmodules file: `git submodule sync`, `update --init --force`
+   * and a clean of each submodule, in the git chain of the repo (they write the shared config of the warm clone),
+   * each through runStep() with the git environment and 20 min. `onStep()` is called before a step starts. Gives true
+   * when all passed (or there is nothing to do).
+   */
+  const submodulesIn = (j, key, folder, logFile, onStep) => {
+    if (!existsSync(path.join(folder, '.gitmodules'))) return Promise.resolve(true);
+    return serial(key, async () => {
+      for (const args of [
+        ['submodule', 'sync', '-q', '--recursive'],
+        ['submodule', 'update', '-q', '--init', '--recursive', '--force'],
+        ['submodule', 'foreach', '-q', '--recursive', 'git', 'clean', '-ffdq'],
+      ]) {
+        if (j.stopped) return false;
+        onStep();
+        const r = await runStep(j, 'git', args, folder, gitEnv, logFile, setupMs, stepTime);
+        if (r.code !== 0 || r.timedOut) return false;
+      }
+      return true;
+    });
+  };
+
+  /**
+   * Runs the install step of `answers` in `folder` when its key changed. No install step (installStep() null) or no
+   * manifest → deletes `<folder>.install-key` and gives true. The key is installKey() of the trimmed command line, the
+   * sha1 of each key file's bytes (`none:<file>` when missing) and `git submodule status --recursive` with no describe
+   * part. The same key as `<folder>.install-key` → true. Else the install runs one at a time per repo (a stopped job
+   * starts none), with HUSKY=0 and the job environment, 20 min; success writes the key file. `onStep()` is called
+   * before the install starts. Gives true on success.
+   */
+  const installIn = async (j, key, folder, answers, logFile, onStep) => {
+    const step = installStep(answers);
+    const keyFile = `${folder}.install-key`;
+    if (!step || !existsSync(path.join(folder, step.manifest))) { rmSync(keyFile, { force: true }); return true; }
+    const list = [String(answers.stack.installCmd).trim()];
+    for (const f of step.files) {
+      const p = path.join(folder, f);
+      let entry = 'none:' + f;
+      try { if (statSync(p).isFile()) entry = sha1(readFileSync(p)); } catch { /* missing */ }
+      list.push(entry);
+    }
+    let subs = '';
+    if (existsSync(path.join(folder, '.gitmodules'))) {
+      const s = await git(folder, ['submodule', 'status', '--recursive'], gitEnv);
+      // a moved tag changes only the (describe) part: it does not change the key
+      subs = s.out.split('\n').map((l) => l.replace(/ \([^()]*\)\s*$/, '').trimEnd()).filter(Boolean).join('\n');
+    }
+    list.push(subs);
+    const k = installKey(list);
+    let old = null;
+    try { old = readFileSync(keyFile, 'utf8').trim(); } catch { /* no install yet */ }
+    if (old === k) return true;
+    rmSync(keyFile, { force: true });
+    const childEnv = { ...gitEnv, HUSKY: '0', CHECK_SLOT_NO_REMOTE: '1' };
+    delete childEnv.CHECK_SLOT_HELD;
+    delete childEnv.CI;
+    return serial('install:' + key, async () => {
+      if (j.stopped) return false;
+      onStep();
+      const r = await runStep(j, step.cmd, step.args, folder, childEnv, logFile, setupMs, stepTime);
+      if (r.code !== 0 || r.timedOut) return false;
+      writeFileSync(keyFile, k + '\n');
+      return true;
+    });
+  };
+
+  /** Runs one job: beat, clone or fetch, checks, the warm folder, submodules, install, the run, done, cleanup. */
   const runJob = async (job) => {
     const j = { id: job.id, stopped: false, lost: false, child: null };
     jobs.set(job.id, j);
@@ -321,10 +587,17 @@ export function makeWorker({
     const timer = setInterval(beat, beatMs);
     const key = origin ? createHash('sha256').update(origin).digest('hex').slice(0, 12) : null;
     const clone = key ? path.join(home, 'repos', key) : null;
-    const folder = path.join(home, 'jobs', String(job.id).replace(/[^0-9-]/g, ''));
-    let added = false;
+    /** The warm folder number of this job (null until taken), and whether it must be dropped (a failed add). */
+    let slot = null, bad = false;
+    let folder = null;
+    /** How the job ended: 'done' or 'refused' (null: stopped or thrown); and whether a setup child step started. */
+    let ended = null, stepStarted = false, threw = false;
+    const onStep = () => { stepStarted = true; };
+    // the patch file is outside the warm folder, so the checks and the tests never see it
+    const patchFile = path.join(home, 'jobs', `${String(job.id).replace(/[^0-9-]/g, '')}.patch`);
     const finish = async (body) => {
       if (j.stopped) return;
+      ended = typeof body.refused === 'string' ? 'refused' : 'done';
       const status = await sendDone(j, { id: job.id, ...body });
       // a beat logged the lost line already, or stop() ended the job (the finally block logs `stopped`)
       if (j.lost || j.stopped) return;
@@ -345,30 +618,56 @@ export function makeWorker({
         if (j.stopped) return 'stopped';
         mkdirSync(path.join(home, 'repos'), { recursive: true });
         if (!existsSync(clone)) {
-          const c = await git(home, ['clone', '-q', '--no-checkout', origin, clone], env);
+          const c = await git(home, ['clone', '-q', '--no-checkout', origin, clone], gitEnv);
           if (!c.ok) { rmSync(clone, { recursive: true, force: true }); return 'setup'; }
         } else {
-          const f = await git(clone, ['fetch', '-q', '--prune', 'origin'], env);
+          const f = await git(clone, ['fetch', '-q', '--prune', 'origin'], gitEnv);
           if (!f.ok) return 'setup';
         }
         if (j.stopped) return 'stopped';
-        const b = await git(clone, ['branch', '-r', '--contains', job.sha, '--list', 'origin/*'], env);
+        const b = await git(clone, ['branch', '-r', '--contains', job.sha, '--list', 'origin/*'], gitEnv);
         if (!b.ok || !b.out.trim()) return 'commit';
         if (j.stopped) return 'stopped';
-        mkdirSync(path.join(home, 'jobs'), { recursive: true });
-        const w = await git(clone, ['worktree', 'add', '-q', '--detach', folder, job.sha], env);
-        if (!w.ok) return 'setup';
-        added = true;
+        // a free folder whose checkout or clean fails is dropped, and one new folder is made in its place
+        const t = await takeFolder(key, clone, job.sha);
+        slot = t.n;
+        folder = folderOf(key, t.n);
+        if (!t.ok) { bad = true; return 'setup'; }
         return 'ok';
       });
       if (setup === 'stopped' || j.stopped) return;
       if (setup !== 'ok') { await finish({ refused: REFUSED[setup] }); return; }
+      const logFile = setupLogOf(key, slot);
+      mkdirSync(path.dirname(logFile), { recursive: true });
+      closeSync(openSync(logFile, 'w'));
+      // a run with uncommitted changes: put its patch on the base commit before the checks read the tree;
+      // the next job's checkout --force and clean take the patch out of the warm folder again
+      if (job.patch) {
+        if (j.stopped) return;
+        mkdirSync(path.dirname(patchFile), { recursive: true });
+        const applied = await applyPatch(job, folder, patchFile);
+        if (applied === 'stop') { stopJob(j); return; }
+        if (applied !== 'ok') { await finish({ refused: REFUSED.patch }); return; }
+        if (j.stopped) return;
+      }
       let answers = {};
       try { answers = JSON.parse(readFileSync(path.join(folder, '.claude', 'bootstrap.json'), 'utf8')); } catch { answers = {}; }
-      const install = answers?.stack?.installCmd;
-      if (typeof install === 'string' && install.trim()) { await finish({ refused: REFUSED.install }); return; }
-      if (existsSync(path.join(folder, '.gitmodules'))) { await finish({ refused: REFUSED.submodules }); return; }
+      // the wrapper check reads only the checked-out folder and starts no child step: a refusal keeps the folder
       if (!existsSync(path.join(folder, '.claude', 'scripts', 'check-slot-remote.mjs'))) { await finish({ refused: REFUSED.wrapper }); return; }
+      if (j.stopped) return;
+      if (!(await submodulesIn(j, key, folder, logFile, onStep))) {
+        if (j.stopped) return;
+        log(`test worker: submodules failed for a job of ${key}: see ${logFile}`);
+        await finish({ refused: REFUSED.submodules });
+        return;
+      }
+      if (j.stopped) return;
+      if (!(await installIn(j, key, folder, answers, logFile, onStep))) {
+        if (j.stopped) return;
+        log(`test worker: install failed for a job of ${key}: see ${logFile}`);
+        await finish({ refused: REFUSED.install });
+        return;
+      }
       if (j.stopped) return;
 
       const childEnv = { ...env, CHECK_SLOT_NO_REMOTE: '1' };
@@ -376,7 +675,9 @@ export function makeWorker({
       delete childEnv.CI;
       delete childEnv.CHECK_SLOT_PART;
       if (job.suite !== 'one' && job.parts > 1) childEnv.CHECK_SLOT_PART = `${job.part}/${job.parts}`;
-      const outFile = path.join(home, 'jobs', `${path.basename(folder)}.out`);
+      mkdirSync(path.join(home, 'jobs'), { recursive: true });
+      // the output file is named by the job id: the folders `1` of two repos never share it
+      const outFile = path.join(home, 'jobs', `${String(job.id).replace(/[^0-9-]/g, '')}.out`);
       const fd = openSync(outFile, 'w');
       let code;
       try {
@@ -389,6 +690,7 @@ export function makeWorker({
         });
       } finally {
         closeSync(fd);
+        j.child = null;
       }
       if (j.stopped) { rmSync(outFile, { force: true }); return; }
       const raw = tailOf(outFile, OUTPUT_MAX);
@@ -397,14 +699,52 @@ export function makeWorker({
       const { text, cut } = lastBytes(clean, OUTPUT_MAX);
       await finish({ code, output: text, root: realpathSync(folder), cut: raw.cut + cut });
     } catch {
+      threw = true;
       await finish({ refused: REFUSED.setup });
     } finally {
       clearInterval(timer);
       if (j.stopped && !j.lost) say('stopped');
       jobs.delete(job.id);
-      if (added) await serial(key, () => git(clone, ['worktree', 'remove', '--force', folder], env));
-      rmSync(folder, { recursive: true, force: true });
+      rmSync(patchFile, { force: true });
+      if (slot !== null) {
+        // a done or a refusal before any setup step keeps the folder; else children of the group can still write in it
+        const keep = !bad && !threw && !j.stopped && (ended === 'done' || (ended === 'refused' && !stepStarted));
+        if (keep) giveBack(key, slot);
+        else {
+          // a refused setup keeps its log: the install failed line names it
+          const keepLog = ended === 'refused' && stepStarted && !j.stopped;
+          await serial(key, () => dropFolder(key, clone, slot, { keepLog }));
+        }
+      }
     }
+  };
+
+  /**
+   * Downloads the patch of `job` (`GET /worker/patch`, at most `job.patch.bytes` bytes), checks its SHA-256 and, when it
+   * has bytes, writes it to `file` and runs `git apply --binary --whitespace=nowarn` in `folder` (60 s).
+   * Gives 'ok', 'stop' (the coordinator answered 410 or 404: the job is gone) or 'failed'.
+   */
+  const applyPatch = async (job, folder, file) => {
+    const want = job.patch;
+    if (!want || typeof want.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(want.sha256)) return 'failed';
+    if (!Number.isInteger(want.bytes) || want.bytes < 0) return 'failed';
+    let r;
+    try {
+      r = await request('GET', `/worker/patch?id=${encodeURIComponent(job.id)}&${q}`, undefined, 30000, { rawMax: want.bytes });
+    } catch {
+      return 'failed';
+    }
+    if (r.status === 410 || r.status === 404) return 'stop';
+    if (r.status !== 200 || r.raw.length !== want.bytes) return 'failed';
+    if (createHash('sha256').update(r.raw).digest('hex') !== want.sha256) return 'failed';
+    if (r.raw.length === 0) return 'ok';
+    // a write error (a full disk) is a failed patch: the job ends with the refusal, not as a lost job
+    try { writeFileSync(file, r.raw); } catch { return 'failed'; }
+    const ok = await new Promise((done) => {
+      execFile('git', ['apply', '--binary', '--whitespace=nowarn', file],
+        { cwd: folder, timeout: PATCH_APPLY_MS, env: { ...env, GIT_TERMINAL_PROMPT: '0' } }, (e) => done(!e));
+    });
+    return ok ? 'ok' : 'failed';
   };
 
   /** Asks for work until `stop()`, then waits until the running jobs cleaned up. A failed request waits 5 s, then up to 30 s. */
@@ -422,7 +762,7 @@ export function makeWorker({
       const budget = budgetOf({}, cores, pool);
       let r;
       try {
-        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}`, undefined, pollTimeoutMs);
+        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}&caps=patch`, undefined, pollTimeoutMs);
       } catch {
         r = null;
       }
@@ -455,20 +795,122 @@ export function makeWorker({
   return { loop, stop, runJob, jobs, request };
 }
 
-/** Removes the work left by a crash: `git worktree prune` in each warm clone, then every folder of `<home>/jobs`. */
+/**
+ * Removes the work left by a crash: `git worktree prune` in each warm clone, then `<home>/jobs` (the output files).
+ * The warm folders (`<home>/trees`) and the setup logs (`<home>/logs`) stay; warmFolders() checks them.
+ */
 export async function cleanHome(home, env = process.env) {
   const repos = path.join(home, 'repos');
   for (const d of existsSync(repos) ? readdirSync(repos) : []) await git(path.join(repos, d), ['worktree', 'prune'], env);
   rmSync(path.join(home, 'jobs'), { recursive: true, force: true });
 }
 
-/** Runs the worker command. Gives the exit code (2 on a bad option, a bad URL or a busy home). */
+/**
+ * Reads the warm folders of `<home>/trees/<repo key>/<n>` at the start (one worker per home lock). Only folders with a
+ * number name count. A folder with a `<n>.busy` mark (a job of a killed worker, or a crash inside `git worktree add`)
+ * and a folder that is not a working worktree (`git rev-parse --show-toplevel` fails or names another path) are
+ * removed: first the folder, then its `.busy`, `.install-key` and setup log files, then `git worktree prune` in the
+ * clone. A `.busy` or `.install-key` file with no folder is deleted. A `<key>-<n>-setup.log` of `<home>/logs` with no
+ * good warm folder (the log of a refused job) is deleted. An error with one folder logs one line and skips it. Gives `{ free, next }` for makeWorker(): `free[key]` the good folder numbers, lowest first; `next[key]` the larger
+ * of the `next` file and the highest number on disk + 1, so a dropped number is never used again.
+ * Example: `trees/3f2a1b9c0d4e/` with `1`, `2`, `2.busy` → `{ free: { '3f2a1b9c0d4e': [1] }, next: { '3f2a1b9c0d4e': 3 } }`.
+ */
+export async function warmFolders(home, env = process.env, log = (l) => console.error(l)) {
+  const free = {}, next = {};
+  const trees = path.join(home, 'trees');
+  let keys = [];
+  try { keys = readdirSync(trees); } catch { /* no warm folders yet */ }
+  for (const key of keys) {
+    const dir = path.join(trees, key);
+    let names;
+    try { if (!statSync(dir).isDirectory()) continue; names = readdirSync(dir); } catch { continue; }
+    let high = 0;
+    for (const nm of names) { const m = FOLDER_RE.exec(nm); if (m) high = Math.max(high, Number(m[1])); }
+    let onDisk = 1;
+    try { onDisk = Number(readFileSync(path.join(dir, 'next'), 'utf8').trim()) || 1; } catch { /* no file */ }
+    next[key] = Math.max(onDisk, high + 1);
+    const nums = names.filter((nm) => /^\d+$/.test(nm)).map(Number).sort((a, b) => a - b);
+    let dropped = false;
+    for (const n of nums) {
+      const f = path.join(dir, String(n));
+      try {
+        if (!statSync(f).isDirectory()) continue;
+        let good = !existsSync(`${f}.busy`);
+        if (good) {
+          const top = await git(f, ['rev-parse', '--show-toplevel'], env);
+          good = top.ok && top.out.trim() === realpathSync(f);
+        }
+        if (good) { (free[key] ||= []).push(n); continue; }
+        rmSync(f, { recursive: true, force: true });
+        rmSync(`${f}.busy`, { force: true });
+        rmSync(`${f}.install-key`, { force: true });
+        rmSync(path.join(home, 'logs', `${key}-${n}-setup.log`), { force: true });
+        dropped = true;
+      } catch {
+        log(`test worker: cannot check the warm folder ${key}/${n}; skipped`);
+      }
+    }
+    // a mark with no folder: a crash before `git worktree add`, or a folder that is gone
+    for (const nm of names) {
+      const m = FOLDER_RE.exec(nm);
+      if (!m || !m[2] || existsSync(path.join(dir, m[1]))) continue;
+      try { rmSync(path.join(dir, nm), { force: true }); } catch { log(`test worker: cannot delete ${key}/${nm}; skipped`); }
+    }
+    const clone = path.join(home, 'repos', key);
+    if (dropped && existsSync(clone)) await git(clone, ['worktree', 'prune'], env);
+  }
+  // the setup log of a refused job outlives its folder until this start (the install failed line names it)
+  const logs = path.join(home, 'logs');
+  let logNames = [];
+  try { logNames = readdirSync(logs); } catch { /* no logs yet */ }
+  for (const nm of logNames) {
+    const m = /^([0-9a-f]+)-(\d+)-setup\.log$/.exec(nm);
+    if (!m || free[m[1]]?.includes(Number(m[2]))) continue;
+    try { rmSync(path.join(logs, nm), { force: true }); } catch { log(`test worker: cannot delete the setup log ${nm}; skipped`); }
+  }
+  return { free, next };
+}
+
+/** Runs `cmd args` with async execFile, the environment `env` and a 20 s timeout. Gives `{ ok, out }`; never throws. */
+const quick = (cmd, args, env) => new Promise((resolve) => {
+  execFile(cmd, args, { env, timeout: 20000, encoding: 'utf8' }, (e, out) => resolve({ ok: !e, out: String(out || '') }));
+});
+
+/**
+ * Checks the start rules of --gh-login: git 2.31 or newer (GIT_CONFIG_COUNT), the first executable `gh` file in the folders of `env.PATH`
+ * whose absolute path has only the characters [A-Za-z0-9._/+_-] (the git helper takes it with no quoting), and
+ * `gh auth status --hostname github.com` with exit 0. Gives `{ ghPath }` or `{ error }` (the log line).
+ */
+export async function ghLogin(env) {
+  const v = /git version (\d+)\.(\d+)/.exec((await quick('git', ['--version'], env)).out);
+  if (!v || Number(v[1]) < 2 || (Number(v[1]) === 2 && Number(v[2]) < 31)) return { error: 'test worker: --gh-login needs git 2.31 or newer' };
+  const dirs = String(env.PATH || '').split(path.delimiter).filter(Boolean);
+  // the first executable file `gh`, as the shell finds it (a folder or a file with no x bit is skipped)
+  const dir = dirs.find((d) => {
+    const p = path.join(d, 'gh');
+    try { accessSync(p, fsConstants.X_OK); return statSync(p).isFile(); } catch { return false; }
+  });
+  const noLogin = { error: 'test worker: --gh-login needs gh logged in to github.com' };
+  if (!dir) return noLogin;
+  const ghPath = path.resolve(dir, 'gh');
+  if (!GH_PATH_RE.test(ghPath)) return { error: 'test worker: the gh path has characters that the git helper cannot take' };
+  if (!(await quick(ghPath, ['auth', 'status', '--hostname', 'github.com'], env)).ok) return noLogin;
+  return { ghPath };
+}
+
+/** Runs the worker command. Gives the exit code (2 on a bad option, a bad URL, a failed --gh-login check or a busy home). */
 export async function main(argv, env = process.env, { resolve = dns.lookup, log = (l) => console.error(l) } = {}) {
   const o = parseOptions(argv);
   if (o.error) { log(`test worker: ${o.error}`); return 2; }
   if (!(await urlOk(o.url, resolve))) {
     log('test worker: --url must be https, or http with a Tailscale or loopback address');
     return 2;
+  }
+  let ghPath = null;
+  if (o.ghLogin) {
+    const g = await ghLogin(env);
+    if (g.error) { log(g.error); return 2; }
+    ghPath = g.ghPath;
   }
   if (!takeLock(o.home)) { log(`test worker: another worker uses ${o.home}`); return 2; }
   let worker = null;
@@ -488,7 +930,8 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
     if (!token) { log('test worker: the token file is empty'); return 2; }
     if (o.budget !== null) writeBudget(poolDirOf(env), o.budget);
     await cleanHome(o.home, env);
-    worker = makeWorker({ url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log });
+    const folders = await warmFolders(o.home, env, log);
+    worker = makeWorker({ url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log, ghPath, folders });
     // a signal during the start (worker still null) is a stop request too: the loop then asks for no work
     if (signals > 0) { worker.stop(); return 0; }
     log(`test worker ${o.name}: asks ${new URL(o.url).host} for work`);
