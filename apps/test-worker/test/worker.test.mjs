@@ -5,130 +5,32 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import {
-  BACKOFF_MS, checkedLookup, cleanHome, main, makeWorker, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
+  BACKOFF_MS, checkedLookup, cleanHome, main, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
 } from '../worker.mjs';
 import { normalizeOrigin } from '../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
+import { coordinator, FAKE_INSTALL, FAKE_SUITE, fixture, TOKEN, WORKER } from './worker-helpers.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const WORKER = path.join(HERE, '..', 'worker.mjs');
-const TEMPLATE = path.join(HERE, '..', '..', '..', 'skills', 'bootstrap-project', 'templates', 'core', 'dot-claude', 'scripts');
-const TOKEN = 'sk-test-' + '0'.repeat(56);
-const GIT_ENV = { GIT_AUTHOR_NAME: 'Ana Example', GIT_AUTHOR_EMAIL: 'ana@example.test', GIT_COMMITTER_NAME: 'Ana Example',
-  GIT_COMMITTER_EMAIL: 'ana@example.test', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
-
-// The fake suite: prints its shard, CHECK_SLOT_PART, CHECK_SLOT_NO_REMOTE and its folder; FAKE_BIG prints 2 MB; FAKE_SLEEP waits;
-// FAKE_LOG gets one line per start; the exit code comes from the file exit-code of the commit.
-const FAKE_SUITE = `import { appendFileSync, readFileSync } from 'node:fs';
-if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, 'start ' + process.argv[2] + '\\n');
-console.log('shard ' + process.argv[2] + '/' + process.argv[3] + ' part=' + (process.env.CHECK_SLOT_PART || '-') + ' noremote=' + (process.env.CHECK_SLOT_NO_REMOTE || '-') + ' cwd=' + process.cwd());
-if (process.env.FAKE_BIG) process.stdout.write('y'.repeat(2 * 1024 * 1024) + '\\n');
-if (process.env.FAKE_SLEEP) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SLEEP)));
-process.exitCode = Number(readFileSync('exit-code', 'utf8'));
-`;
-
-let tmp; let origin; let seed; const shas = {};
-const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } }).trim();
-
-/** Writes the files of a commit and commits them on `branch`; gives the sha. */
-function commit(branch, { answers, files = {}, wrapper = true, exitCode = '0' } = {}) {
-  git(seed, 'checkout', '-q', '-B', branch, 'base');
-  mkdirSync(path.join(seed, '.claude', 'scripts'), { recursive: true });
-  copyFileSync(path.join(TEMPLATE, 'check-slot.mjs'), path.join(seed, '.claude', 'scripts', 'check-slot.mjs'));
-  if (wrapper) copyFileSync(path.join(TEMPLATE, 'check-slot-remote.mjs'), path.join(seed, '.claude', 'scripts', 'check-slot-remote.mjs'));
-  writeFileSync(path.join(seed, '.claude', 'bootstrap.json'), JSON.stringify(answers ?? {
-    stack: { commands: { test: 'node fake-suite.mjs <shard> <shards>' } }, pipeline: { shards: { full: 3 } },
-  }));
-  writeFileSync(path.join(seed, 'fake-suite.mjs'), FAKE_SUITE);
-  writeFileSync(path.join(seed, 'exit-code'), exitCode);
-  for (const [f, t] of Object.entries(files)) writeFileSync(path.join(seed, f), t);
-  git(seed, 'add', '-A');
-  git(seed, 'commit', '-q', '-m', branch);
-  git(seed, 'push', '-q', '-f', 'origin', branch);
-  return git(seed, 'rev-parse', 'HEAD');
-}
+const fx = fixture();
+const { tmp, git } = fx;
+let origin; let seed; let commit; let key; const shas = {};
 
 before(() => {
-  tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'test-worker-')));
-  origin = path.join(tmp, 'origin.git');
-  seed = path.join(tmp, 'seed');
-  git(tmp, 'init', '-q', '--bare', origin);
-  git(tmp, 'init', '-q', seed);
-  git(seed, 'remote', 'add', 'origin', origin);
-  writeFileSync(path.join(seed, 'README.md'), 'made-up repo\n');
-  git(seed, 'add', '-A');
-  git(seed, 'commit', '-q', '-m', 'base');
-  git(seed, 'branch', 'base');
+  ({ origin, seed, commit, key } = fx.repo('origin'));
   shas.main = commit('main');
   shas.red = commit('red', { exitCode: '1' });
-  shas.install = commit('install', { answers: { stack: { installCmd: 'npm ci', commands: { test: 'node fake-suite.mjs' } } } });
-  shas.submodules = commit('submods', { files: { '.gitmodules': '[submodule "x"]\n\tpath = x\n\turl = ../x\n' } });
   shas.oldWrapper = commit('old-wrapper', { wrapper: false });
   shas.gone = commit('gone', { files: { 'gone.txt': 'gone\n' } });
 });
 
-after(() => rmSync(tmp, { recursive: true, force: true }));
+after(() => fx.cleanup());
 
-/**
- * Starts a fake coordinator on 127.0.0.1 and a free port. `beat(n)` and `done(n, body)` give the status of the n-th call
- * (0 drops the answer). `next(n)` gives the job of the n-th poll, null (204 after 30 ms), 'redirect' or 'hold' (no
- * answer). Gives `{ url, calls, close }`.
- */
-async function coordinator({ beat = () => 200, done = () => 200, next = () => null, patch = () => ({ code: 404 }) } = {}) {
-  const calls = { beat: [], done: [], next: [], other: [], auth: [], patch: [] };
-  const server = http.createServer((req, res) => {
-    const chunks = [];
-    req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
-      calls.auth.push(req.headers.authorization);
-      const u = new URL(req.url, 'http://x');
-      let body = null;
-      try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null; } catch { body = null; }
-      const answer = (code, obj) => { res.writeHead(code, obj ? { 'content-type': 'application/json' } : {}); res.end(obj ? JSON.stringify(obj) : ''); };
-      if (u.pathname === '/worker/beat') { calls.beat.push(body); const c = beat(calls.beat.length, body); return c ? answer(c, {}) : req.socket.destroy(); }
-      if (u.pathname === '/worker/done') { calls.done.push(body); const c = done(calls.done.length, body); return c ? answer(c, {}) : req.socket.destroy(); }
-      if (u.pathname === '/worker/next') {
-        calls.next.push(Object.fromEntries(u.searchParams));
-        const job = next(calls.next.length);
-        if (job === 'redirect') { res.writeHead(302, { location: 'http://127.0.0.1:9/x' }); return res.end(); }
-        // 'hold': the poll gets no answer (a poll that the coordinator does not end)
-        if (job === 'hold') return undefined;
-        return job ? answer(200, job) : setTimeout(() => answer(204), 30);
-      }
-      if (u.pathname === '/worker/patch') {
-        calls.patch.push(Object.fromEntries(u.searchParams));
-        const p = patch(calls.patch.length, Object.fromEntries(u.searchParams));
-        if (!p.bytes) return answer(p.code, {});
-        res.writeHead(p.code, { 'content-type': 'application/octet-stream', 'content-length': p.bytes.length });
-        return res.end(p.bytes);
-      }
-      calls.other.push(u.pathname);
-      return answer(404, {});
-    });
-  });
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  return { url: `http://127.0.0.1:${server.address().port}`, calls, close: () => new Promise((r) => { server.close(r); server.closeAllConnections(); }) };
-}
-
-/**
- * Makes a worker with a temp home and pool and short test hooks. `platform` is 'darwin' unless a test sets it, so
- * the job tests (jobs with no os) also run on a Linux computer.
- */
-function worker(c, { env = {}, repos = [normalizeOrigin(origin)], platform = 'darwin', ...over } = {}) {
-  const home = mkdtempSync(path.join(tmp, 'home-'));
-  const pool = mkdtempSync(path.join(tmp, 'pool-'));
-  const jobEnv = { ...process.env, ...GIT_ENV, CHECK_SLOT_DIR: pool, CHECK_SLOT_BUDGET: '4', ...env };
-  delete jobEnv.CHECK_SLOT_HELD;
-  delete jobEnv.CI;
-  const w = makeWorker({ url: c.url, token: TOKEN, repos, name: 'mini', home, env: jobEnv, log: () => {}, platform,
-    beatMs: 100, doneRetryMs: 100, doneMaxMs: 3000, backoffMs: [50, 100], pollTimeoutMs: 5000, ...over });
-  return { w, home, pool };
-}
-
-let n = 0;
-const job = (sha, over = {}) => ({ id: `100-${++n}-1`, origin: normalizeOrigin(origin), sha, suite: 'full', part: 1, parts: 1, args: [], ...over });
+/** Makes a worker of the fixture for the origin of this file (see worker() of worker-helpers.mjs). */
+const worker = (c, { repos = [normalizeOrigin(origin)], ...over } = {}) => fx.worker(c, { repos, ...over });
+const job = (sha, over = {}) => fx.job(origin, sha, over);
+/** The numbered warm folders of the origin in `home`. */
+const warm = (home) => (existsSync(path.join(home, 'trees', key)) ? readdirSync(path.join(home, 'trees', key)).filter((x) => /^\d+$/.test(x)) : []);
 
 test('a job of an allowed origin runs at its sha and posts done with the code, the real job folder and no done line', async () => {
   const c = await coordinator();
@@ -140,12 +42,13 @@ test('a job of an allowed origin runs at its sha and posts done with the code, t
     const d = c.calls.done[0];
     assert.equal(d.id, j.id);
     assert.equal(d.code, 0);
-    assert.equal(d.root, realpathSync(path.join(home, 'jobs')) + '/' + j.id);
+    assert.equal(d.root, realpathSync(path.join(home, 'trees', key, '1')));
     assert.match(d.output, /shard 1\/3 part=- noremote=1 cwd=/, 'a worker job never spills again');
     assert.match(d.output, /shard 3\/3/);
     assert.doesNotMatch(d.output, /\[check-slot\] done: exit/);
     assert.ok(c.calls.beat.length >= 1, 'a beat at once');
-    assert.equal(existsSync(path.join(home, 'jobs', j.id)), false, 'the job worktree is gone');
+    assert.equal(existsSync(path.join(home, 'trees', key, '1.busy')), false, 'the warm folder is free again');
+    assert.deepEqual(readdirSync(path.join(home, 'jobs')), [], 'no output file stays');
     const red = job(shas.red);
     await w.runJob(red);
     assert.equal(c.calls.done[1].code, 1);
@@ -222,14 +125,12 @@ test('a sha that origin lacks, and a sha of a deleted branch that the warm clone
   }
 });
 
-test('install command, submodules and an old wrapper are refused', async () => {
+test('an old wrapper is refused', async () => {
   const c = await coordinator();
   try {
     const { w } = worker(c);
-    await w.runJob(job(shas.install));
-    await w.runJob(job(shas.submodules));
     await w.runJob(job(shas.oldWrapper));
-    assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.install, REFUSED.submodules, REFUSED.wrapper]);
+    assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.wrapper]);
   } finally { await c.close(); }
 });
 
@@ -243,7 +144,7 @@ function makePatch(sha, edit) {
     git(dir, 'checkout', '-q', '--detach', sha);
     edit(dir);
     git(dir, 'add', '-A');
-    return execFileSync('git', ['diff-index', '--cached', '-p', '--binary', '--full-index', sha, '--'], { cwd: dir, env: { ...process.env, ...GIT_ENV } });
+    return execFileSync('git', ['diff-index', '--cached', '-p', '--binary', '--full-index', sha, '--'], { cwd: dir, env: { ...process.env, ...fx.gitEnv } });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
@@ -291,10 +192,10 @@ test('a patch whose bytes do not match the sha256, one that does not apply, and 
     { bytes: noApply, serve: noApply },
     { bytes: good, serve: Buffer.concat([good, Buffer.from('more')]) },
   ];
-  for (const k of cases) {
+  for (const [i, k] of cases.entries()) {
     const c = await coordinator(serving(k.bytes, k.serve));
     try {
-      const log = path.join(tmp, `log-patch-${n}`);
+      const log = path.join(tmp, `log-patch-${i}`);
       const { w } = worker(c, { env: { FAKE_LOG: log } });
       await w.runJob(patchJob(k.bytes));
       assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.patch]);
@@ -322,7 +223,7 @@ test('a patch file that cannot be written → patch failed (not a lost job), no 
   } finally { await c.close(); }
 });
 
-test('a 410 on the download → no test starts, no done, the job folder and the patch file are gone', async () => {
+test('a 410 on the download → no test starts, no done, the warm folder and the patch file are gone', async () => {
   const bytes = makePatch(shas.main, (d) => writeFileSync(path.join(d, 'README.md'), 'changed\n'));
   const c = await coordinator({ patch: () => ({ code: 410 }) });
   try {
@@ -332,7 +233,7 @@ test('a 410 on the download → no test starts, no done, the job folder and the 
     await w.runJob(j);
     assert.equal(c.calls.done.length, 0);
     assert.equal(existsSync(log), false);
-    assert.equal(existsSync(path.join(home, 'jobs', j.id)), false);
+    assert.deepEqual(warm(home), [], 'a stopped job drops its warm folder');
     assert.equal(existsSync(path.join(home, 'jobs', `${j.id}.patch`)), false);
   } finally { await c.close(); }
 });
@@ -350,18 +251,42 @@ test('a 410 with a JSON body on the download of a 0-byte patch → the job is go
   } finally { await c.close(); }
 });
 
-test('the checks read the patched tree: a patch that adds .gitmodules → submodules; one that sets installCmd → install command', async () => {
-  const subs = makePatch(shas.main, (d) => writeFileSync(path.join(d, '.gitmodules'), '[submodule "x"]\n\tpath = x\n\turl = ../x\n'));
-  const install = makePatch(shas.main, (d) => writeFileSync(path.join(d, '.claude', 'bootstrap.json'),
-    JSON.stringify({ stack: { installCmd: 'npm ci', commands: { test: 'node fake-suite.mjs' } } })));
-  for (const [bytes, want] of [[subs, REFUSED.submodules], [install, REFUSED.install]]) {
-    const c = await coordinator(serving(bytes));
-    try {
-      const { w } = worker(c);
-      await w.runJob(patchJob(bytes));
-      assert.deepEqual(c.calls.done.map((d) => d.refused), [want]);
-    } finally { await c.close(); }
-  }
+test('the setup reads the patched tree: a patch that adds an install step → it installs before the suite runs', async () => {
+  const install = makePatch(shas.main, (d) => {
+    writeFileSync(path.join(d, '.claude', 'bootstrap.json'),
+      JSON.stringify({ stack: { installCmd: 'node install.mjs', commands: { test: 'node fake-suite.mjs <shard> <shards>' } } }));
+    writeFileSync(path.join(d, 'install.mjs'), FAKE_INSTALL);
+    writeFileSync(path.join(d, 'package.json'), '{"name":"acme-web"}\n');
+    writeFileSync(path.join(d, '.gitignore'), 'node_modules/\n');
+  });
+  const c2 = await coordinator(serving(install));
+  try {
+    const { w } = worker(c2);
+    await w.runJob(patchJob(install));
+    assert.equal(c2.calls.done[0].refused, undefined);
+    assert.equal(c2.calls.done[0].code, 0);
+    assert.match(c2.calls.done[0].output, /marker=yes/, 'the install of the patched tree ran before the suite');
+  } finally { await c2.close(); }
+});
+
+test('a warm folder used by a patch job is back at the commit for the next job: the changed file is restored, the new file is gone', async () => {
+  const bytes = makePatch(shas.main, (d) => {
+    writeFileSync(path.join(d, 'README.md'), 'patched\n');
+    writeFileSync(path.join(d, 'new.txt'), 'new\n');
+  });
+  const c = await coordinator(serving(bytes));
+  try {
+    const { w, home } = worker(c);
+    await w.runJob(patchJob(bytes));
+    assert.equal(c.calls.done[0].code, 0);
+    const f = path.join(home, 'trees', key, '1');
+    assert.equal(readFileSync(path.join(f, 'README.md'), 'utf8'), 'patched\n');
+    await w.runJob(job(shas.main));
+    assert.equal(c.calls.done[1].code, 0);
+    assert.deepEqual(warm(home), ['1'], 'the second job used the same warm folder');
+    assert.equal(readFileSync(path.join(f, 'README.md'), 'utf8'), 'made-up repo\n');
+    assert.equal(existsSync(path.join(f, 'new.txt')), false);
+  } finally { await c.close(); }
 });
 
 test('an empty patch (0 bytes) → no git apply, the suite runs at the base and done has its code', async () => {
@@ -378,7 +303,7 @@ test('an empty patch (0 bytes) → no git apply, the suite runs at the base and 
   } finally { await c.close(); }
 });
 
-test('a beat 404 or 410 at the start → no test starts, no done, the job folder is gone', async () => {
+test('a beat 404 or 410 at the start → no test starts, no done, no warm folder stays', async () => {
   for (const code of [404, 410]) {
     const c = await coordinator({ beat: () => code });
     try {
@@ -388,7 +313,7 @@ test('a beat 404 or 410 at the start → no test starts, no done, the job folder
       await w.runJob(j);
       assert.equal(c.calls.done.length, 0);
       assert.equal(existsSync(log), false, 'the suite never started');
-      assert.equal(existsSync(path.join(home, 'jobs', j.id)), false);
+      assert.deepEqual(warm(home), [], 'the stopped job dropped its folder');
     } finally { await c.close(); }
   }
 });
@@ -407,7 +332,7 @@ test('a 410 beat while the job runs stops the child group and sends no done', as
   } finally { await c.close(); }
 });
 
-test('a lost answer to the first done → done again, then the job folder is removed', async () => {
+test('a lost answer to the first done → done again, then the warm folder is kept', async () => {
   const c = await coordinator({ done: (i) => (i === 1 ? 0 : 200) });
   try {
     const { w, home } = worker(c);
@@ -415,11 +340,12 @@ test('a lost answer to the first done → done again, then the job folder is rem
     await w.runJob(j);
     assert.equal(c.calls.done.length, 2);
     assert.deepEqual(c.calls.done[0], c.calls.done[1]);
-    assert.equal(existsSync(path.join(home, 'jobs', j.id)), false);
+    assert.deepEqual(warm(home), ['1']);
+    assert.equal(existsSync(path.join(home, 'trees', key, '1.busy')), false);
   } finally { await c.close(); }
 });
 
-test('a 410 or a 404 on done ends the done rule at once: one done, and the job folder is removed', async () => {
+test('a 410 or a 404 on done ends the done rule at once: one done, and the warm folder is kept', async () => {
   for (const status of [410, 404]) {
     const c = await coordinator({ done: () => status });
     try {
@@ -430,7 +356,7 @@ test('a 410 or a 404 on done ends the done rule at once: one done, and the job f
       assert.equal(c.calls.done.length, 1, String(status));
       assert.match(lines.at(-1), new RegExp(` job ${j.id} lost \\(the coordinator answered ${status}\\)$`), lines.join('\n'));
       assert.equal(lines.some((l) => / done exit /.test(l)), false, 'a done that did not count logs no done line');
-      assert.equal(existsSync(path.join(home, 'jobs', j.id)), false, String(status));
+      assert.deepEqual(warm(home), ['1'], String(status));
     } finally { await c.close(); }
   }
 });
