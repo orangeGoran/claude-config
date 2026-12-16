@@ -132,37 +132,75 @@ export function runLimit({ report, logTail, outcome } = {}) {
     if (note && !notes.includes(note)) notes.push(note);
   }
   if (outcome === 'failed') {
-    let lines = String(logTail || '').split('\n');
-    const isInit = (l) => l.includes('{"type":"system","subtype":"init"');
-    // the /compact session that the launcher runs after the last session (compact_session of auto-pipeline.sh) is not a
-    // session of the run: it resumes the session that `-> compacting session <id>` names, so its init lines carry that id.
-    // The lines from the marker up to the first init line of another session id (a later launch) do not count.
-    const mark = lines.findLastIndex((l) => l.startsWith('-> compacting session'));
-    if (mark >= 0) {
-      const id = lines[mark].split(' ')[3];
-      const next = lines.findIndex((l, i) => i > mark && isInit(l) && jsonOf(l)?.session_id !== id);
-      lines = [...lines.slice(0, mark), ...(next < 0 ? [] : lines.slice(next))];
-    }
-    // one session writes an init line per turn, all with its session id: the last session starts at its first init line
-    const last = lines.findLast(isInit);
-    if (last) {
-      const sid = jsonOf(last)?.session_id;
-      lines = lines.slice(lines.findIndex((l) => isInit(l) && jsonOf(l)?.session_id === sid) + 1);
-    }
-    const objs = lines.map(jsonOf).filter(Boolean);
-    const result = objs.findLast((o) => o.type === 'result');
-    if (!result || result.is_error === true) {
-      const rl = objs.findLast((o) => o.type === 'rate_limit_event');
-      const info = rl && rl.rate_limit_info;
-      if (info && info.status === 'rejected') {
-        const w = LIMIT_WORDS[info.rateLimitType];
-        notes.push(w ? 'stopped by the Claude ' + w + ' limit' : 'stopped by a Claude limit');
-      } else if (result && /usage limit|rate limit|limit reached/i.test(String(result.result ?? ''))) {
-        notes.push('stopped by a Claude limit');
-      }
-    }
+    const stop = claudeStop(lastSession(logTail).objs);
+    if (stop && stop.info) {
+      const w = LIMIT_WORDS[stop.info.rateLimitType];
+      notes.push(w ? 'stopped by the Claude ' + w + ' limit' : 'stopped by a Claude limit');
+    } else if (stop) notes.push('stopped by a Claude limit');
   }
   return notes.length ? notes.join('; ') : null;
+}
+
+const LIMIT_TEXT = /usage limit|rate limit|limit reached/i;
+
+// The parsed JSON objects of the last Claude session of a run log tail, and that session's id (null with no init line).
+function lastSession(logTail) {
+  let lines = String(logTail || '').split('\n');
+  const isInit = (l) => l.includes('{"type":"system","subtype":"init"');
+  // the /compact session that the launcher runs after the last session (compact_session of auto-pipeline.sh) is not a
+  // session of the run: it resumes the session that `-> compacting session <id>` names, so its init lines carry that id.
+  // The lines from the marker up to the first init line of another session id (a later launch) do not count.
+  const mark = lines.findLastIndex((l) => l.startsWith('-> compacting session'));
+  if (mark >= 0) {
+    const id = lines[mark].split(' ')[3];
+    const next = lines.findIndex((l, i) => i > mark && isInit(l) && jsonOf(l)?.session_id !== id);
+    lines = [...lines.slice(0, mark), ...(next < 0 ? [] : lines.slice(next))];
+  }
+  // one session writes an init line per turn, all with its session id: the last session starts at its first init line
+  const last = lines.findLast(isInit);
+  let sessionId = null;
+  if (last) {
+    const sid = jsonOf(last)?.session_id;
+    sessionId = typeof sid === 'string' && sid ? sid : null;
+    lines = lines.slice(lines.findIndex((l) => isInit(l) && jsonOf(l)?.session_id === sid) + 1);
+  }
+  return { objs: lines.map(jsonOf).filter(Boolean), sessionId };
+}
+
+// The Claude limit stop of a session's objects: `{ info }` (the last rate_limit_event, rejected) or `{ info: null }`
+// (an error result text that names a limit), or null when the session did not end in an error or names no limit.
+function claudeStop(objs) {
+  const result = objs.findLast((o) => o.type === 'result');
+  if (result && result.is_error !== true) return null;
+  const rl = objs.findLast((o) => o.type === 'rate_limit_event');
+  const info = rl && rl.rate_limit_info;
+  if (info && info.status === 'rejected') return { info };
+  if (result && LIMIT_TEXT.test(String(result.result ?? ''))) return { info: null };
+  return null;
+}
+
+/**
+ * Gives the Claude usage limit stop of a failed run, read from the last Claude session of `logTail`, or null.
+ * It makes the same decision as runLimit(): only for `outcome === 'failed'` and a last session that ended in an error.
+ * The last `rate_limit_event` of the session with the status `rejected` gives `{ window: <rateLimitType or null>,
+ * resetsAt: <resetsAt in ms or null>, sessionId }`; with no such event, an error result text that names a usage or rate
+ * limit gives `{ window: null, resetsAt: null, sessionId }`. A `resetsAt` that is not a positive finite number gives null.
+ * Example: a rejected event `{ resetsAt: 1797392400, rateLimitType: 'five_hour' }` in session `s1` →
+ * `{ window: 'five_hour', resetsAt: 1797392400000, sessionId: 's1' }`.
+ */
+export function runLimitStop({ logTail, outcome } = {}) {
+  if (outcome !== 'failed') return null;
+  const { objs, sessionId } = lastSession(logTail);
+  const stop = claudeStop(objs);
+  if (!stop) return null;
+  if (!stop.info) return { window: null, resetsAt: null, sessionId };
+  const w = stop.info.rateLimitType;
+  const r = stop.info.resetsAt;
+  return {
+    window: typeof w === 'string' && w ? w : null,
+    resetsAt: typeof r === 'number' && Number.isFinite(r) && r > 0 ? r * 1000 : null,
+    sessionId,
+  };
 }
 
 /**
