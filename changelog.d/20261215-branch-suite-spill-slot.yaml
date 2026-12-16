@@ -1,0 +1,18 @@
+kind: changed
+audience: both
+scope: dashboard
+summary: |
+  While a Mac test worker is free, a project with test workers no longer waits for the branch suite of another
+  project. Each project runs one branch at a time, and the computer still starts one local suite at a time. A project
+  with test workers also starts its suite when a Mac test worker is free, while a local suite runs or waits in the
+  test line (#319).
+internal: |
+  `branchSuite()` keeps one job and one waiting request per project (`jobs`, `waiting`) in place of one global job.
+  `startKind()` and `freeWorkers()` (branch-suite-core.mjs) pick `local` or `spill`; a spill job needs
+  `testWorkers: true`, a free worker (polling or seen < 60 s, no held cores, darwin) and no other spill job.
+  The CTX has a new key `workersNow` (the test-workers book), in `TEST_LINE_NEEDS`. The own job of a project is no
+  leftover for `recover()`. ▶ Run now of a second branch of a project with a waiting request gives 409
+  `another run waits: try again when it starts`; `mergeBackRun()` gives `{ wait: 'busy' }` in that case.
+  Restart the dashboard after the merge.
+customer:
+  en: A project with a Mac test worker starts its branch suite when the worker is free, also while the suite of another project runs or waits for cores.
