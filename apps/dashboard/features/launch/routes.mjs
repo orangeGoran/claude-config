@@ -17,7 +17,7 @@ import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '
 import { byOrder, firstBlocker } from '../../core/start-order.mjs';
 import { budgetNow, machineCores } from '../../core/test-line.mjs';
 import { fastLaunchArg, fastLaunchOf } from '../fast-lane/fast-lane.mjs';
-import { quotaGuard } from './quota-guard.mjs';
+import { quotaGuard, QUOTA_EVENT_AGE_MS } from './quota-guard.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv', 'usageNow', 'enginesNow', 'addEvents', 'notifyMac'];
@@ -731,5 +731,6 @@ export function launchRoutes(ctx) {
     routes, launches, launchPipeline, resumeRun, RESUME_BUSY, noteStart, loadLast, gateNow, lastGate: () => lastGate, testGateDelay, withStartLock,
     itemFile, readQueue, queuedLaunch, queueTick, busy,
     quotaHoldNow: quota.quotaHoldNow, codexHoldNow: quota.codexHoldNow, quotaWatch: quota.quotaWatch, loadQuotaPct: quota.loadQuotaPct,
+    QUOTA_EVENT_AGE_MS,
   };
 }

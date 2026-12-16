@@ -1,4 +1,7 @@
-export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow'];
+import { runningCount } from '../../core/watch.mjs';
+import { limitStopKey, limitResumeDue, LIMIT_RESUME_TRIES } from './limit-resume.mjs';
+
+export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow'];
 
 export function watcherRoutes(ctx) {
 const QUESTION_TTL = 5 * ctx.WATCH_MS;                     // a ticket's comments are read again after 5 watcher ticks
@@ -24,7 +27,7 @@ const PUSH_RETRY_MAX = 3;
 
 /** One watcher tick for one project: PR events, run outcomes, waits and auto-starts. */
 const watchProject = async (proj, projects, cache) => {
-  const { QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, PENDING_MS, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, poQuestions, gitRaw, planBase, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow } = ctx;
+  const { QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, PENDING_MS, STALE_RUN_MS, LOST_LOCK, usageNow, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, poQuestions, gitRaw, planBase, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow } = ctx;
   const [chat, conductor, launch, ledger, sprints] = [chatNow(), conductorNow(), launchNow(), ledgerNow(), sprintsNow()];
   const tickAt = new Date().toISOString();
   const saved = loadWatch(proj);
@@ -173,6 +176,28 @@ const watchProject = async (proj, projects, cache) => {
       const plan = bySlug.get(e.slug);
       return { ...e, ...conductor.groupTickets(proj.group, e.tickets, plan && plan.tickets, plan && plan.sprint, proj.name) };
     }));
+    // 3b. what became of the auto-resumes after a usage limit (step 6a): a record stays while the plan has a run report
+    next.limitResumes = {};
+    for (const [slug, rec] of Object.entries(saved.limitResumes ?? {})) {
+      const p = bySlug.get(slug);
+      if (!p || !p.run || !rec || typeof rec !== 'object') continue;
+      const lk = proj.name + '/' + slug;
+      if (p.live || p.run.outcome !== 'failed') { next.limitResumes[slug] = { ...rec, state: 'started' }; continue; }
+      next.limitResumes[slug] = rec;
+      if (rec.state !== 'pending' || limitStopKey(p.run.limitStop) !== rec.key) continue;
+      // a launcher that refused the resume (no worktree, one run at a time), or a resume that shows no run
+      const lr = launch.launches.get(lk);
+      if (!(lr?.state === 'failed' || (!lr && Date.now() - rec.at > PENDING_MS))) continue;
+      const tries = (rec.tries || 0) + 1;
+      if (tries >= LIMIT_RESUME_TRIES) {
+        // the failed launch record stays: startBusy() holds the plan until the owner acts
+        next.limitResumes[slug] = { ...rec, tries, state: 'failed' };
+        events.push({ type: 'run-auto-resume-failed', slug, output: lr?.output ? redact(lr.output) : 'no run started' });
+      } else {
+        next.limitResumes[slug] = { ...rec, tries, state: 'retry' };
+        launch.launches.delete(lk);
+      }
+    }
   }
   // 4. what became of the plans the watcher started. A failed start stays failed (the watcher starts a plan only
   // once), except a launcher skip because the plan is not on origin/<base>: the record goes, so the next tick checks
@@ -315,10 +340,14 @@ const watchProject = async (proj, projects, cache) => {
       if (reason) next.pushWaits[p.slug] = reason;
       else delete next.pushWaits[p.slug];
     };
+    // a launch record of this server, a chat that works or waits, a parked chat that works, or a PR update holds the plan
+    const startBusy = (p) => {
+      const key = proj.name + '/' + p.slug, ch = chat.chats.get(key);
+      return !!(launch.launches.get(key) || (ch && (ch.busy || ch.waits.size)) || chat.parkedWorking(key) || prUpdateHeld(proj, p.slug));
+    };
     // the synchronous checks of a start: true when the plan must not start now
     const notNow = (p) => {
-      const key = proj.name + '/' + p.slug, ch = chat.chats.get(key);
-      if (launch.launches.get(key) || (ch && (ch.busy || ch.waits.size)) || chat.parkedWorking(key) || prUpdateHeld(proj, p.slug)) return true;
+      if (startBusy(p)) return true;
       // the owner may have parked the plan or changed its Waits for lines during the awaits
       let nowText;
       try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return true; }
@@ -365,7 +394,71 @@ const watchProject = async (proj, projects, cache) => {
       if (!p || next.launched[slug] || !pushable(p)) delete next.pushWaits[slug];
     }
     for (const p of plans) if (pushable(p)) await pushCheck(p);
-    for (const p of byOrder(slotOrder(plans, sprintsNow, keysOf), (x) => proj.name + '/' + x.slug, order)) {
+    // 6a. a run that a Claude usage limit stopped resumes by itself when the limit opens (docs/plans-dashboard.md,
+    // "Launch queue"): through the gate and the start lock, once per stop, before a new auto-start of the project
+    let resumed = false;
+    // the holds of an auto-resume: the reason, or null. Checked before the gate (the gate reads every project, so a
+    // held plan must not cost a gate check each tick) and again inside resumeRun()
+    const resumeHold = (p) => {
+      const pk = proj.name + '/' + p.slug, m = loadMeta(proj)[p.slug];
+      if (m?.hold) return 'held by you';
+      // the owner parked the plan (or set it back to proposed): no automatic start, as notNow() of the auto-start
+      if (['parked', 'proposed'].includes(m?.status)) return 'the plan is ' + m.status;
+      const ch = chat.chats.get(pk);
+      if ((ch && (ch.busy || ch.waits.size || ch.bg.size)) || chat.parkedWorking(pk)) return 'the plan\'s chat is working';
+      let text;
+      try { text = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return 'the plan file is gone'; }
+      if (poQuestions(text).length) return 'the plan waits for the PO';
+      if (proj.group && (conductor.sprintPaused(proj.group, text) || conductor.sprintBaseHold(proj.group, text)
+        || sprints.mergeWait(proj.name, p.slug))) return 'a sprint hold holds the plan';
+      return null;
+    };
+    // the owner's start order first (docs/plans-dashboard.md, "Start order"), then the rest in today's order
+    for (const p of byOrder(plans, (x) => proj.name + '/' + x.slug, order)) {
+      const stop = p.run?.outcome === 'failed' ? p.run.limitStop : null;
+      if (!stop || p.live) continue;
+      const others = runningCount(plans.filter((x) => x.slug !== p.slug), Date.now(), STALE_RUN_MS);
+      if (!limitResumeDue({ stop, saved: next.limitResumes[p.slug], now: Date.now(), windows: usageNow().usageClaude().windows,
+        limitPct: launch.loadQuotaPct(), hold: launch.quotaHoldNow(), maxAgeMs: launch.QUOTA_EVENT_AGE_MS, othersRunning: others })) continue;
+      if (cache.get('launch-gate-closed')) break;
+      if (startBusy(p) || resumeHold(p) || await pipelineLive(proj, p.slug)) continue;
+      const key = limitStopKey(stop);
+      let lost = null;
+      const r = await launch.withStartLock(async () => {
+        const gate = await launch.gateNow(projects);
+        if (!gate.open) { cache.set('launch-gate-closed', true); return { closed: true }; }
+        await launch.testGateDelay();
+        // runs inside resumeRun() after its live check, with no await until the launcher starts
+        const before = () => {
+          if (launch.loadLast() !== gate.lastStartAt) return 'a start in another server came first';
+          const why = resumeHold(p);
+          if (why) return why;
+          try { fence(); } catch (e) { if (e === LOST_LOCK) { lost = e; return 'the watcher lock is lost'; } throw e; }
+          const old = next.limitResumes[p.slug];
+          next.limitResumes[p.slug] = { key, tries: old && old.key === key ? old.tries || 0 : 0, state: 'pending', at: Date.now() };
+          // saved before the launcher starts: a crash never resumes one stop twice. A failed save starts nothing, so the
+          // pending record goes again: the save of step 7 must not count a try for a launcher that never started
+          try { saveWatch(proj, next); } catch {
+            if (old) next.limitResumes[p.slug] = old; else delete next.limitResumes[p.slug];
+            return 'watch.json could not be written';
+          }
+          return null;
+        };
+        return launch.resumeRun(proj, p.slug, undefined, before);
+      });
+      if (lost) throw lost;
+      if (r.closed) break;
+      if (r.ok) {
+        events.push({ type: 'run-auto-resume', slug: p.slug, limit: p.run.limit || null, ...(stop.resetsAt ? { resetsAt: stop.resetsAt } : {}) });
+        resumed = true;
+        break;
+      }
+      const why = r.busy === 'resume' || r.busy === 'live' ? launch.RESUME_BUSY[r.busy]
+        : r.busy === 'pr-update' ? 'a PR update holds the plan' : r.output;
+      console.log('watcher: ' + proj.name + ' ' + p.slug + ': auto-resume held: ' + why);
+    }
+    // one start per tick: an auto-resume ends the auto-starts of the project too (D5)
+    if (!resumed) for (const p of byOrder(slotOrder(plans, sprintsNow, keysOf), (x) => proj.name + '/' + x.slug, order)) {
       // the cap of runs is in the gate now (gateNow), so canAutoLaunch gets no count of its own
       if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
       // a plan before it in the start order can start: that plan goes first
@@ -418,6 +511,8 @@ const watchProject = async (proj, projects, cache) => {
   for (const e of events) {
     if (e.type === 'auto-launch') note(e.slug, 'started', e.by === 'conductor' ? 'Started for the conductor' : 'Started by the plans watcher');
     else if (e.type === 'auto-launch-failed') note(e.slug, 'did not start', e.retry ? e.output + ' — starts again after the push' : e.output);
+    else if (e.type === 'run-auto-resume') note(e.slug, 'resumed', 'Resumed after the usage limit' + (e.limit ? ': ' + e.limit : ''));
+    else if (e.type === 'run-auto-resume-failed') note(e.slug, 'did not resume', e.output);
     else if (e.type === 'run-outcome' && (e.outcome === 'needs-you' || e.outcome === 'failed')) {
       const was = (saved.outcomes || {})[e.slug];
       const prOpen = (s) => /^PR OPEN/i.test(String(s || ''));

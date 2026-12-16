@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { readdirSync, mkdirSync, writeFileSync, statSync, readFileSync, existsSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
-import { runLimit } from '../../core/watch.mjs';
+import { runLimit, runLimitStop } from '../../core/watch.mjs';
 import { reportLane } from '../fast-lane/fast-lane.mjs';
 import { openedTickets } from '../conductor/conductor.mjs';
 import { runMinutes, planUsage } from '../../insights.mjs';
@@ -196,22 +196,28 @@ const logTail = (f) => {
     return buf.toString('utf8');
   } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }
 };
-// log path -> { sig, report, value }: a failed run's log is read again only when its size or time or the report changed
+// log path -> { sig, report, value, stop }: a failed run's log is read again only when its size or time or the report changed
 const limitMemo = new Map();
 /**
- * Gives the usage limit note of a run (runLimit() of core/watch.mjs), or null. The log tail is read only for a failed run,
- * and the result is kept while the log (path, size, modify time) and the report text stay the same.
+ * Gives `{ value, stop }` of a run: `value` is the usage limit note (runLimit() of core/watch.mjs) or null, `stop` is
+ * the Claude limit stop (runLimitStop() of core/watch.mjs, plus `stoppedAt`: the log's modify time in ms, null with no
+ * log) or null. The log tail is read only for a failed run, and the result is kept while the log (path, size, modify
+ * time) and the report text stay the same. A run that is not failed gives `stop: null`.
  */
 const runLimitOf = (logFile, content, outcome) => {
-  if (outcome !== 'failed') return runLimit({ report: content, logTail: '', outcome });
+  if (outcome !== 'failed') return { value: runLimit({ report: content, logTail: '', outcome }), stop: null };
   let sig = '-';
-  try { const s = statSync(logFile); sig = s.size + ':' + s.mtimeMs; } catch {}
+  let stoppedAt = null;
+  try { const s = statSync(logFile); sig = s.size + ':' + s.mtimeMs; stoppedAt = s.mtimeMs; } catch {}
   const hit = limitMemo.get(logFile);
-  if (hit && hit.sig === sig && hit.report === content) return hit.value;
-  const value = runLimit({ report: content, logTail: sig === '-' ? '' : logTail(logFile), outcome });
+  if (hit && hit.sig === sig && hit.report === content) return { value: hit.value, stop: hit.stop };
+  const tail = sig === '-' ? '' : logTail(logFile);
+  const value = runLimit({ report: content, logTail: tail, outcome });
+  const s = runLimitStop({ logTail: tail, outcome });
+  const stop = s ? { ...s, stoppedAt } : null;
   if (limitMemo.size >= 500) limitMemo.clear();
-  limitMemo.set(logFile, { sig, report: content, value });
-  return value;
+  limitMemo.set(logFile, { sig, report: content, value, stop });
+  return { value, stop };
 };
 // pipeline flavor: report lives in <plansDir>/auto-runs/<slug>.md
 /**
@@ -229,9 +235,10 @@ const pipelineRunInfo = (proj, slug) => {
   // the run moves the status on (e.g. to "PR OPEN") and leaves a stale "failed" behind
   const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
   const outcome = !stale && r.outcome || outcomeOf(status);
+  const lim = runLimitOf(path.join(proj.autoRunsDir, slug + '.log'), content, outcome);
   return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
     phase: reportPhase(content, status, r.mode), outcome, finishDone: timeline.some((l) => /\bfinish part 4: done\b/.test(l)),
-    limit: runLimitOf(path.join(proj.autoRunsDir, slug + '.log'), content, outcome),
+    limit: lim.value, limitStop: lim.stop,
     opened: openedTickets(content), minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
 };
   return { routes: [], planFiles, doneFiles, loadMeta, saveMeta, loadSummaries, loadSummaryStyles, saveSummaries, planTitle, planBranch, planBase, ownBranch, validationRounds, outcomeOf, parseReport, pipelineRunInfo, planBranches, textCache, validIndexes, get indexPass() { return indexPass; }, set indexPass(value) { indexPass = value; } };
