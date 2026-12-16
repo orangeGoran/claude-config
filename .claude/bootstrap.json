@@ -150,6 +150,12 @@
         "cmd": "node scripts/test-cost.mjs",
         "note": "(options: --json, --busy N, --fail-log FILE, test files; default: the npm test files)",
         "run": true
+      },
+      {
+        "label": "Speed benchmark (this computer)",
+        "cmd": "node apps/test-worker/bench.mjs",
+        "note": "(options: --runs N, --json)",
+        "run": false
       }
     ],
     "nodeVersionFile": ""

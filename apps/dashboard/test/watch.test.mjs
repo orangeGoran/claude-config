@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runLimit, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
+import { parseWaitsFor, prMap, prEvents, outcomeEvents, runLimit, runLimitStop, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
 import * as textM from '../page/js/text.js';
 import { slotReason } from '../page/js/slot-wait.js';
 import { fastLaneChip } from '../features/fast-lane/page.js';
@@ -246,6 +246,55 @@ test('runLimit: the /compact session of the launcher after the last session does
     'stopped by the Claude weekly limit', 'a session of a later launch after an old compact counts');
 });
 
+// ---------- runLimitStop: the window, reset time and session of a Claude limit stop ----------
+const rlAt = (status, rateLimitType, resetsAt) => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status, rateLimitType, resetsAt } });
+
+test('runLimitStop: a rejected event of the last session gives the window, the reset time in ms and the session id', () => {
+  assert.deepEqual(runLimitStop({ logTail: logOf(INIT, rlAt('rejected', 'five_hour', 1797392400), res(true, 'x')), outcome: 'failed' }),
+    { window: 'five_hour', resetsAt: 1797392400000, sessionId: 's-1' });
+  assert.deepEqual(runLimitStop({ logTail: logOf(INIT2, rlAt('rejected', 'seven_day', 1797392400), res(true, 'x')), outcome: 'failed' }),
+    { window: 'seven_day', resetsAt: 1797392400000, sessionId: 's-2' });
+  assert.deepEqual(runLimitStop({ logTail: logOf(INIT, rlAt('rejected', 'seven_day_opus', 1797392400)), outcome: 'failed' }),
+    { window: 'seven_day_opus', resetsAt: 1797392400000, sessionId: 's-1' }, 'another limit type keeps its name; a dead session counts');
+});
+
+test('runLimitStop: an error text that names a limit gives no window and no reset time', () => {
+  assert.deepEqual(runLimitStop({ logTail: logOf(INIT, res(true, 'Claude AI usage limit reached|1765000000')), outcome: 'failed' }),
+    { window: null, resetsAt: null, sessionId: 's-1' });
+  assert.deepEqual(runLimitStop({ logTail: logOf(res(true, 'usage limit reached')), outcome: 'failed' }),
+    { window: null, resetsAt: null, sessionId: null }, 'no init line: no session id');
+});
+
+test('runLimitStop: no stop for another outcome, a good end, an earlier session or a later allowed event', () => {
+  const stop = logOf(INIT, rlAt('rejected', 'five_hour', 1797392400), res(true, 'x'));
+  assert.equal(runLimitStop({ logTail: stop, outcome: 'needs-you' }), null);
+  assert.equal(runLimitStop({ logTail: logOf(INIT, rlAt('rejected', 'five_hour', 1797392400), res(false, 'ok')), outcome: 'failed' }), null);
+  assert.equal(runLimitStop({ logTail: logOf(INIT, rlAt('rejected', 'five_hour', 1797392400), res(true, 'x'), INIT2, res(true, 'tests failed')), outcome: 'failed' }), null,
+    'a rejected event of an earlier session');
+  assert.equal(runLimitStop({ logTail: logOf(INIT, rl('rejected'), rl('allowed'), res(true, 'tests failed')), outcome: 'failed' }), null,
+    'a later allowed event and an error that names no limit');
+  assert.deepEqual(runLimitStop({ logTail: logOf(INIT, rl('rejected'), rl('allowed'), res(true, 'rate limit reached')), outcome: 'failed' }),
+    { window: null, resetsAt: null, sessionId: 's-1' }, 'a later allowed event and an error that names a limit');
+  assert.equal(runLimitStop({}), null);
+});
+
+test('runLimitStop: a reset time that is not a positive number gives null', () => {
+  assert.equal(runLimitStop({ logTail: logOf(INIT, rlAt('rejected', 'five_hour', 'x'), res(true, 'x')), outcome: 'failed' }).resetsAt, null);
+  assert.equal(runLimitStop({ logTail: logOf(INIT, rlAt('rejected', 'five_hour', 0), res(true, 'x')), outcome: 'failed' }).resetsAt, null);
+  assert.equal(runLimitStop({ logTail: logOf(INIT, rl('rejected'), res(true, 'x')), outcome: 'failed' }).resetsAt, null, 'no reset time');
+});
+
+test('runLimitStop: the /compact session of the launcher gives the same answer as runLimit()', () => {
+  const report = reportOf('- 21:00 — Implement starts');
+  const MARK = '-> compacting session s-1 (210000 tokens)';
+  const kept = logOf(INIT, rlAt('rejected', 'five_hour', 1797392400), res(true, 'x'), MARK, INIT, res(false, 'compacted'));
+  assert.equal(runLimit({ report, logTail: kept, outcome: 'failed' }), 'stopped by the Claude 5-hour limit');
+  assert.deepEqual(runLimitStop({ logTail: kept, outcome: 'failed' }), { window: 'five_hour', resetsAt: 1797392400000, sessionId: 's-1' });
+  const hidden = logOf(INIT, res(true, 'tests failed'), MARK, INIT, rlAt('rejected', 'five_hour', 1797392400), res(true, 'x'));
+  assert.equal(runLimit({ report, logTail: hidden, outcome: 'failed' }), null);
+  assert.equal(runLimitStop({ logTail: hidden, outcome: 'failed' }), null);
+});
+
 test('runningCount: counts live, starting and fresh running reports only', () => {
   const now = 1_000_000_000, stale = 30 * 60 * 1000;
   const run = (outcome, status) => ({ outcome, status });
@@ -458,8 +507,8 @@ test('the page: a plan in the launch line shows the queue icon and in line #n wi
 });
 
 test('the page: a plan in line uses the fresh gate text, else the fallback', () => {
-  assert.match(autoChips(chipPlan({ waits: null, slotWhy: 'all run slots are in use (run slots 3/3, CPU load 4.1/14)', launch: { state: 'queued', position: 1, reason: 'runs 3/3' } })),
-    /title="last check: all run slots are in use \(run slots 3\/3, CPU load 4\.1\/14\)"><i queue>in line #1</);
+  assert.match(autoChips(chipPlan({ waits: null, slotWhy: 'all run slots are in use (run slots 3/3)', launch: { state: 'queued', position: 1, reason: 'runs 3/3' } })),
+    /title="last check: all run slots are in use \(run slots 3\/3\)"><i queue>in line #1</);
   assert.match(autoChips(chipPlan({ waits: null, go: { at: null, held: null } })), /title="Launched by the conductor: starts at the next watcher check"><i queue>queued</);
 });
 

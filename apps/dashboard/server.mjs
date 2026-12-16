@@ -123,8 +123,9 @@ Environment
                       a gate check that takes this long or more, in ms, writes a
                       launch gate: slow check line in the log (default 5000, at
                       most 600000; 0: every check)
-  DASH_LOAD_FILE=<f>  test hook: a JSON file { load, cores, memFree } that the
-                      launch gate reads instead of the real CPU load and memory
+  DASH_GATE_HOLD_FILE=<f>
+                      test hook: a JSON file { hold: "<reason>" }; a hold text
+                      closes the launch gate with that reason
   DASH_TEST_TICK=1    test hook: the watcher tick and the queue check run no timer
                       (▶ Launch, ▶ Release, a check during a check and the gap retry
                       still check the line); POST /api/test/tick runs one watcher tick and one

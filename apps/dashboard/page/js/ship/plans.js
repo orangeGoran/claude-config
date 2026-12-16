@@ -66,9 +66,9 @@ export function renderList() {
   // pinned "running now" strip + header counters — running must be unmissable
   // launched but between sessions: report/run exists, neither done nor failed, no live process
   const isInflight = (p) => !p.live && !p.launch && ctx.outOf(p) === 'running';
-  // a merged PR waits on nobody, even when its old run report says "PR OPEN" (as boardCol in board.js)
+  // a merged PR waits on nobody, even when its old run report says "PR OPEN" or "BLOCKED" (as boardCol in board.js)
   const isReady = (p) => !p.live && !p.launch && ctx.outOf(p) === 'needs-you' && !prMerged(p);
-  const isBad = (p) => !p.live && !p.launch && ctx.outOf(p) === 'failed';
+  const isBad = (p) => !p.live && !p.launch && ctx.outOf(p) === 'failed' && !prMerged(p);
   // the tab icon counts every project, so nothing is missed; the strip and the header counters count the pick
   ctx.setMood({ live: ctx.plans.filter((p) => p.live).length, inflight: ctx.plans.filter(isInflight).length,
     bad: ctx.plans.filter(isBad).length, ready: ctx.plans.filter(isReady).length });

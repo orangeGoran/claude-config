@@ -81,8 +81,8 @@ const envFor = (h, p, q, extra = {}) => ({
   DASH_NO_NOTIFY: '1', DASH_NOTIFIER: '', CODE_LOG: path.join(tmp, 'code.log'),
   // each test reads the files it just wrote; the result cache has its own test
   DASH_STATE_CACHE_MS: '0',
-  // the launch gate reads a made-up machine (calm unless a test changes it), with no gap and a check per tick
-  DASH_LOAD_FILE: path.join(tmp, 'load.json'), DASH_LAUNCH_GAP_MS: '0', DASH_QUEUE_MS: String(TICK),
+  // the launch gate reads a test hold file (open unless a test closes it), with no gap and a check per tick
+  DASH_GATE_HOLD_FILE: path.join(tmp, 'gate-hold.json'), DASH_LAUNCH_GAP_MS: '0', DASH_QUEUE_MS: String(TICK),
   // the test line budget of the gate: a throwaway pool, not a CHECK_SLOT_DIR of the parent shell
   CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), DASH_BRANCH_SUITE: '0', ...extra,
 });
@@ -195,9 +195,10 @@ const postTo = (srv, p, data) => fetch(`http://127.0.0.1:${srv}${p}`, {
   method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
 }).then((r) => r.json());
 const post = (p, data) => postTo(port, p, data);
-// the launch gate: a made-up machine load and the cap of runs (each test that changes them puts them back)
-const CALM = { load: 1, cores: 8, memFree: 80 };
-const setLoad = (o) => writeFileSync(path.join(tmp, 'load.json'), JSON.stringify(o));
+// the launch gate: the test hold (DASH_GATE_HOLD_FILE) and the cap of runs (each test that changes them puts them back).
+// setLoad(HIGH) closes the gate with the reason `test hold`; setLoad(CALM) opens it.
+const CALM = {};
+const setLoad = (o) => writeFileSync(path.join(tmp, 'gate-hold.json'), JSON.stringify(o));
 const setCap = async (n, p = port) => assert.deepEqual(await postTo(p, '/api/launch-gate', { maxRuns: n }), { ok: true, maxRuns: n, quotaPct: 90 });
 // with ?check=1 the answer has `gate`, a gate check now (gate.running, gate.open)
 const gateInfo = async (p = port) => (await fetch(`http://127.0.0.1:${p}/api/launch-gate?check=1`)).json();
@@ -206,7 +207,7 @@ const runningNow = async (p = port) => (await gateInfo(p)).gate.running;
 const queueDir = (h = home) => path.join(h, '.claude', 'pipeline-dashboard', 'launch-queue');
 const itemPath = (name, slug, h = home) => path.join(queueDir(h), name, slug + '.json');
 const readItemFile = (name, slug, h = home) => JSON.parse(readFileSync(itemPath(name, slug, h), 'utf8'));
-// every queue test ends with an empty line, the calm load and the default cap
+// every queue test ends with an empty line, no test hold and the default cap
 const resetGate = async () => { rmSync(queueDir(), { recursive: true, force: true }); setLoad(CALM); await setCap(6); };
 // a PO question's comments are read again after QUESTION_TTL = 5 watcher ticks (server.mjs): a second read waits this long
 const QUESTION_MS = 5 * TICK + 200;
@@ -489,7 +490,7 @@ const updateDir = (name) => path.join(stateDir(name), 'pr-update');
 // like PIPE_SCRIPT, and each started plan gets a RUNNING report at once, so it counts toward the cap
 const RUNNING_SCRIPT = PIPE_SCRIPT +
   `for a in "$@"; do case "$a" in *.md) printf '# Auto-run: x\\n\\n## Status: RUNNING\\n' > ".plans/auto-runs/$a" ;; esac; done\n`;
-const HIGH = { load: 20, cores: 8, memFree: 80 };
+const HIGH = { hold: 'test hold' };
 const launchOf = async (name, slug, p = port) => (await plan(name, slug, p)).launch;
 const inLineWith = (name, slug, test, p = port) => settle(async () => {
   const l = await launchOf(name, slug, p);

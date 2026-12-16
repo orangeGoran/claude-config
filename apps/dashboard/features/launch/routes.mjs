@@ -4,20 +4,18 @@
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`); the watcher and `/api/state`
 // call the module object `launch`.
 // Pure helpers: ../../core/launch-gate.mjs, ../../core/watch.mjs, ../../core/start-order.mjs, ../../core/env.mjs, ../fast-lane/fast-lane.mjs;
-// the test core budget of the load check: ../../core/test-line.mjs. Guide: docs/plans-dashboard.md, "Launch queue".
+// Guide: docs/plans-dashboard.md, "Launch queue".
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { runningCount, redact } from '../../core/watch.mjs';
 import { envMs } from '../../core/env.mjs';
 import { localRepos } from '../../core/run-rules.mjs';
-import { gateCheck, parseMemoryFree, queueOrder, itemAction, dropReason } from '../../core/launch-gate.mjs';
+import { gateCheck, queueOrder, itemAction, dropReason } from '../../core/launch-gate.mjs';
 import { byOrder, firstBlocker } from '../../core/start-order.mjs';
-import { budgetNow, machineCores } from '../../core/test-line.mjs';
 import { fastLaunchArg, fastLaunchOf } from '../fast-lane/fast-lane.mjs';
-import { quotaGuard } from './quota-guard.mjs';
+import { quotaGuard, QUOTA_EVENT_AGE_MS } from './quota-guard.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv', 'usageNow', 'enginesNow', 'addEvents', 'notifyMac'];
@@ -45,7 +43,6 @@ export function launchRoutes(ctx) {
   const GATE_FILE = path.join(ctx.CENTRAL, 'launch-gate.json');
   const LAST_FILE = path.join(ctx.CENTRAL, 'launch-last.json');
   const quota = quotaGuard(ctx, GATE_FILE);  // the usage hold of the gate and the quota events (quota-guard.mjs)
-  const MIN_FREE_PCT = 20;                   // the gate holds at this free memory (%) or less
   const DEFAULT_MAX_RUNS = 6;                // runs at the same time on the computer, all projects (⚙ Settings)
   const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
 
@@ -358,22 +355,14 @@ export function launchRoutes(ctx) {
   };
 
   /**
-   * Reads the machine: `{ load, cores, memFree }`. With DASH_LOAD_FILE (a test hook) the JSON of that file,
-   * read on each call; a file that cannot be read gives an unknown load, so the gate holds.
-   * Else the 1-minute load average, the core count (`machineCores()`, as the test line) and the free memory of
-   * `memory_pressure -Q` (macOS only, else null).
+   * Reads the test hold of the DASH_GATE_HOLD_FILE test hook: the `hold` text of that JSON file, or null.
+   * With no hook, no file or no `hold` text, the result is null and the hook does not close the gate.
    */
-  const machineNow = async () => {
-    const f = process.env.DASH_LOAD_FILE;
-    if (f) {
-      try {
-        const o = JSON.parse(readFileSync(f, 'utf8'));
-        return { load: Number(o.load), cores: Math.max(1, Number(o.cores) || 1), memFree: typeof o.memFree === 'number' ? o.memFree : null };
-      } catch { return { load: Infinity, cores: 1, memFree: null }; }
-    }
-    const memFree = process.platform !== 'darwin' ? null : await new Promise((resolve) =>
-      execFile('memory_pressure', ['-Q'], { timeout: 5000 }, (err, stdout) => resolve(err ? null : parseMemoryFree(stdout))));
-    return { load: os.loadavg()[0], cores: machineCores(), memFree };
+  const testHoldNow = () => {
+    const f = process.env.DASH_GATE_HOLD_FILE;
+    if (!f) return null;
+    try { const h = JSON.parse(readFileSync(f, 'utf8')).hold; return typeof h === 'string' && h ? h : null; }
+    catch { return null; }
   };
   /**
    * Counts the runs of all `projects`: the running plans, the live runs of plans already moved to done/,
@@ -415,11 +404,10 @@ export function launchRoutes(ctx) {
   // the number of the newest gate check that started, and of the check that wrote lastGate
   let gateSeq = 0, lastGateSeq = 0;
   /**
-   * Checks the gate now: `{ open, reason, running, maxRuns, load, cores, budget, memFree, lastStartAt, quota, rowsBy }`.
+   * Checks the gate now: `{ open, reason, running, maxRuns, lastStartAt, quota, rowsBy }`.
    * It reads the Claude usage again first (the usage API at most once a minute), so `quota` is the Claude usage hold
-   * (`quotaHold()`) or null; a hold closes the gate before every other check. The machine time (`machineMs`) includes the usage read.
-   * `budget` is the test core budget of the machine (budget.json of the test line pool, else its default); the load
-   * check compares the load with it. `lastStartAt` is read first, so a start in any server during the awaits shows
+   * (`quotaHold()`) or null; a hold closes the gate before every other check. `usageMs` is the time of the usage read.
+   * `lastStartAt` is read first, so a start in any server during the awaits shows
    * as a changed value later.
    * The result goes into lastGate only when no check that started later wrote lastGate first,
    * so a slow old check never replaces a newer result.
@@ -433,26 +421,24 @@ export function launchRoutes(ctx) {
     const running = await globalRunning(projects, rowsBy, times);
     const tm = performance.now();
     await ctx.usageNow().usageClaudeRefresh();
-    const m = await machineNow();
-    const machineMs = Math.round(performance.now() - tm);
-    const budget = budgetNow(ctx.ENV, m.cores).budget;
+    const usageMs = Math.round(performance.now() - tm);
     const maxRuns = loadGate();
     const q = quota.quotaHoldNow();
-    const g = gateCheck({ running, maxRuns, ...m, budget, minFreePct: MIN_FREE_PCT, lastStartAt, gapMs: ctx.GAP_MS, now: Date.now(), quota: q });
-    const result = { ...g, running, maxRuns, ...m, budget, lastStartAt, quota: q, at: Date.now() };
+    const g = gateCheck({ running, maxRuns, testHold: testHoldNow(), lastStartAt, gapMs: ctx.GAP_MS, now: Date.now(), quota: q });
+    const result = { ...g, running, maxRuns, lastStartAt, quota: q, at: Date.now() };
     if (seq > lastGateSeq) { lastGate = result; lastGateSeq = seq; }
     const total = Math.round(performance.now() - start);
-    if (total >= envMs('DASH_GATE_SLOW_MS', 5000, 600000)) console.log(slowGateLine(total, machineMs, times));
+    if (total >= envMs('DASH_GATE_SLOW_MS', 5000, 600000)) console.log(slowGateLine(total, usageMs, times));
     return { ...result, rowsBy };
   };
   /**
-   * Gives the log line of a slow gate check: the total time, the time of the machine read, and the 3 slowest projects
+   * Gives the log line of a slow gate check: the total time, the time of the usage read, and the 3 slowest projects
    * (by plansMs + liveMs). The short parts come first, so the 500-character cut of redact() never removes them.
    */
-  const slowGateLine = (total, machineMs, times) => {
+  const slowGateLine = (total, usageMs, times) => {
     const slowest = [...times].sort((a, b) => (b.plansMs + b.liveMs) - (a.plansMs + a.liveMs)).slice(0, 3)
       .map((t) => `${t.name} plans ${t.plansMs} ms live ${t.liveMs} ms`);
-    return redact(`launch gate: slow check ${total} ms (machine ${machineMs} ms; slowest: ${slowest.join(', ') || 'none'})`);
+    return redact(`launch gate: slow check ${total} ms (usage ${usageMs} ms; slowest: ${slowest.join(', ') || 'none'})`);
   };
   /**
    * Test hook (only with DASH_TEST_TICK=1): waits DASH_TEST_GATE_DELAY_MS after a gate check that found the gate open,
@@ -518,7 +504,7 @@ export function launchRoutes(ctx) {
       // only the gap holds the gate: check again when the gap ends. The gap and the queue timer are both 30 s,
       // so without this a check that comes some ms early would let the next start wait a second interval.
       const now = Date.now(), rest = ctx.GAP_MS - (now - gate.lastStartAt);
-      if (rest > 0 && rest <= ctx.GAP_MS && gateCheck({ ...gate, maxRuns: loadGate(), minFreePct: MIN_FREE_PCT, gapMs: 0, now }).open)
+      if (rest > 0 && rest <= ctx.GAP_MS && gateCheck({ ...gate, maxRuns: loadGate(), testHold: testHoldNow(), gapMs: 0, now }).open)
         setTimeout(queueTick, rest + 100).unref();
       return null;
     }
@@ -639,10 +625,10 @@ export function launchRoutes(ctx) {
         let gate = null;
         if (check && on) {
           const g = await gateNow(ctx.allProjects());
-          gate = { open: g.open, reason: g.reason, running: g.running, load: g.load, cores: g.cores, budget: g.budget, memFree: g.memFree, quota: g.quota || null };
+          gate = { open: g.open, reason: g.reason, running: g.running, quota: g.quota || null };
         }
         const items = readQueue().map(({ project, slug, mode, at }) => ({ project, slug, mode, at }));
-        return ctx.json(res, 200, { on, maxRuns: loadGate(), quotaPct: quota.loadQuotaPct(), minFreePct: MIN_FREE_PCT, gapMs: ctx.GAP_MS, ...(check ? { gate } : {}), items });
+        return ctx.json(res, 200, { on, maxRuns: loadGate(), quotaPct: quota.loadQuotaPct(), gapMs: ctx.GAP_MS, ...(check ? { gate } : {}), items });
       } catch (e) {
         console.log('launch queue: ' + redact(e.message || e));
         return ctx.json(res, 500, { error: 'launch queue error' });
@@ -731,5 +717,6 @@ export function launchRoutes(ctx) {
     routes, launches, launchPipeline, resumeRun, RESUME_BUSY, noteStart, loadLast, gateNow, lastGate: () => lastGate, testGateDelay, withStartLock,
     itemFile, readQueue, queuedLaunch, queueTick, busy,
     quotaHoldNow: quota.quotaHoldNow, codexHoldNow: quota.codexHoldNow, quotaWatch: quota.quotaWatch, loadQuotaPct: quota.loadQuotaPct,
+    QUOTA_EVENT_AGE_MS,
   };
 }
