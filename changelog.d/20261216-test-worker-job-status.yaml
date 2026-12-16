@@ -1,0 +1,19 @@
+kind: added
+audience: both
+scope: test-workers
+summary: |
+  A test worker now shows what a running job does. It writes a line when a step ends
+  (fetch, checkout, submodules, install, patch, test) with its time, a status line every 30 s
+  with the CPU, the memory, the test files that run now and the pass and fail counts, a warning
+  when the job writes no output for 2 min, and one summary line when the job ends. The worker
+  also writes all its lines to the log file logs/worker.log in its home folder.
+internal: |
+  `apps/test-worker/job-status.mjs` holds the helpers: the progress parse of the test output,
+  the process tree from `ps`, the step, status and summary texts and `fileLog()`. `makeWorker()`
+  has a new `progress` sink for the step, status and summary lines; `log` keeps only the job
+  lines, with the same text. The status tick runs every `STATUS_MS` (30 s) and warns after
+  `SILENT_WARN_MS` (120 s) with no output. `main()` writes every line after the lock to the
+  terminal and to `<home>/logs/worker.log`, renamed to `worker.log.1` at 5 MB.
+  After merge: pull and restart the worker on each worker computer.
+customer:
+  en: Test workers now show the progress of a running job, a warning when a job goes silent, and a summary when it ends.
