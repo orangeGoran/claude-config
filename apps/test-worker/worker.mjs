@@ -33,8 +33,18 @@ export const REFUSED = {
   origin: 'origin not allowed', commit: 'commit not on origin', install: 'install command', submodules: 'submodules',
   wrapper: 'old wrapper', setup: 'setup failed', args: 'options not allowed', os: 'needs macos',
 };
+/** The request timeout (ms) of the worker's long poll: the worker port's 50 s poll plus 5 s, so a dead poll shows soon. */
+export const POLL_TIMEOUT_MS = 55000;
+/** The wait (ms) after a failed poll: first 5 s, doubled up to 30 s. */
+export const BACKOFF_MS = [5000, 30000];
 const NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
 const GIT_TIMEOUT_MS = 10 * 60 * 1000;
+const two = (n) => String(n).padStart(2, '0');
+
+/** Gives the local time `at` as `YYYY-MM-DD HH:MM:SS` (the stamp of the job lines). */
+export function stamp(at = new Date()) {
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}:${two(at.getSeconds())}`;
+}
 
 /** Gives true for a loopback address or an address of the Tailscale ranges 100.64.0.0/10 and fd7a:115c:a1e0::/48. */
 export function allowedAddress(a) {
@@ -200,13 +210,18 @@ const nap = (ms) => new Promise((r) => setTimeout(r, ms));
  * the jobs; also gives the pool folder), `resolve` (the DNS lookup of `checkedLookup`), `log`, `platform` (default
  * process.platform; only the `needs macos` check reads it: a job whose os is not 'any' needs 'darwin'; the poll always
  * sends process.platform as `os`), and the test hooks
- * `beatMs` (10000), `doneRetryMs` (5000), `doneMaxMs` (120000), `backoffMs` ([5000, 30000]), `pollTimeoutMs` (70000).
+ * `beatMs` (10000), `doneRetryMs` (5000), `doneMaxMs` (120000), `backoffMs` (BACKOFF_MS), `pollTimeoutMs`
+ * (POLL_TIMEOUT_MS).
  * Gives `{ loop(), stop(), runJob(job), jobs }`: `loop()` asks for work until `stop()`, then waits until the running
  * jobs cleaned up (so the home lock stays until then); `stop()` stops the job groups by PID and sends no done.
+ * `log` gets one line per job event: `test worker <name>: <stamp> job <id> got job <repo> <sha7> <suite>`,
+ * `done exit <code> in <s> s`, `refused (<reason>)` (both with `; not sent (<status or no answer>)` when the done
+ * rule ended with no 200), `lost (the coordinator answered <404|410>)` (once per job), `stopped`, and
+ * `again; already running` for a job id that runs already (the worker starts no second run).
  */
 export function makeWorker({
   url, token, repos, name, home, env = process.env, resolve = dns.lookup, log = (l) => console.error(l), platform = process.platform,
-  beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = [5000, 30000], pollTimeoutMs = 70000,
+  beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = BACKOFF_MS, pollTimeoutMs = POLL_TIMEOUT_MS,
 }) {
   const base = new URL(url);
   const mod = base.protocol === 'https:' ? https : http;
@@ -252,6 +267,8 @@ export function makeWorker({
   };
 
   const q = `name=${encodeURIComponent(name)}`;
+  /** The text of one job line: `test worker <name>: <stamp> job <id> <text>`. */
+  const jobText = (id, text) => `test worker ${name}: ${stamp()} job ${id} ${text}`;
 
   /** Stops the job: sets `stopped` and stops its process group by its PID. */
   const stopJob = (j) => {
@@ -281,24 +298,42 @@ export function makeWorker({
 
   /** Runs one job: beat, clone or fetch, checks, the run, done, cleanup. */
   const runJob = async (job) => {
-    const j = { id: job.id, stopped: false, child: null };
+    const j = { id: job.id, stopped: false, lost: false, child: null };
     jobs.set(job.id, j);
+    const started = Date.now();
+    const say = (text) => log(jobText(job.id, text));
+    const origin = normalizeOrigin(job.origin);
+    const repo = origin ? path.posix.basename(origin).replace(/\.git$/, '') : 'unknown';
+    const part = Number(job.parts) > 1 ? ` part ${job.part}/${job.parts}` : '';
+    say(`got job ${repo} ${String(job.sha || '').slice(0, 7)} ${job.suite}${part}`);
     const beat = async () => {
       if (j.stopped) return;
       try {
         const r = await request('POST', `/worker/beat?${q}`, { id: job.id });
-        if (r.status === 410 || r.status === 404) stopJob(j);
+        if ((r.status === 410 || r.status === 404) && !j.stopped && !j.lost) {
+          j.lost = true;
+          say(`lost (the coordinator answered ${r.status})`);
+          stopJob(j);
+        }
       } catch { /* a missed beat: the next one tries again */ }
     };
     beat();
     const timer = setInterval(beat, beatMs);
-    const origin = normalizeOrigin(job.origin);
     const key = origin ? createHash('sha256').update(origin).digest('hex').slice(0, 12) : null;
     const clone = key ? path.join(home, 'repos', key) : null;
     const folder = path.join(home, 'jobs', String(job.id).replace(/[^0-9-]/g, ''));
     let added = false;
     const finish = async (body) => {
-      if (!j.stopped) await sendDone(j, { id: job.id, ...body });
+      if (j.stopped) return;
+      const status = await sendDone(j, { id: job.id, ...body });
+      // a beat logged the lost line already, or stop() ended the job (the finally block logs `stopped`)
+      if (j.lost || j.stopped) return;
+      // the coordinator lost or cancelled the job: the done did not count
+      if (status === 404 || status === 410) { j.lost = true; say(`lost (the coordinator answered ${status})`); return; }
+      const text = typeof body.refused === 'string' ? `refused (${body.refused})`
+        : `done exit ${body.code} in ${Math.round((Date.now() - started) / 1000)} s`;
+      // the done rule ended with no 200: the coordinator never got the result
+      say(status === 200 ? text : `${text}; not sent (${status || 'no answer'})`);
     };
     try {
       if (!origin || !repos.includes(origin)) { await finish({ refused: REFUSED.origin }); return; }
@@ -365,6 +400,7 @@ export function makeWorker({
       await finish({ refused: REFUSED.setup });
     } finally {
       clearInterval(timer);
+      if (j.stopped && !j.lost) say('stopped');
       jobs.delete(job.id);
       if (added) await serial(key, () => git(clone, ['worktree', 'remove', '--force', folder], env));
       rmSync(folder, { recursive: true, force: true });
@@ -393,7 +429,10 @@ export function makeWorker({
       if (stopping) break;
       if (r && (r.status === 200 || r.status === 204)) {
         wait = backoffMs[0];
-        if (r.status === 200 && r.body && typeof r.body.id === 'string') {
+        if (r.status === 200 && r.body && typeof r.body.id === 'string' && jobs.has(r.body.id)) {
+          // the coordinator handed the job again (it saw no receipt): the first copy runs already
+          log(jobText(r.body.id, 'again; already running'));
+        } else if (r.status === 200 && r.body && typeof r.body.id === 'string') {
           // an error of the cleanup must not stop the worker process (an unhandled rejection)
           const p = runJob(r.body).catch(() => log('test worker: a job cleanup failed'));
           running.add(p);

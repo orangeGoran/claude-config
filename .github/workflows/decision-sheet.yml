@@ -14,6 +14,8 @@
 #
 # It blocks a merge only through branch protection: "Decision Sheet" must be a
 # required status check on main. Otherwise a red result only reports.
+# It also runs for a PR into a sprint branch (sprint/<name>). There, a required
+# check needs a ruleset on that branch.
 
 name: Decision Sheet
 
@@ -22,7 +24,7 @@ on:
     # `edited` is not in the default set. Without it, a ticked box in the PR
     # body does not run the check again.
     types: [opened, edited, synchronize, reopened, ready_for_review]
-    branches: [main]
+    branches: [main, 'sprint/**']
 
 permissions: {}
 

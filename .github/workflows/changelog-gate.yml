@@ -21,7 +21,11 @@ on:
   pull_request:
     # `labeled` and `unlabeled` are not in the default set. Without them, the
     # `no-changelog` label does not run the check again.
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # `edited` covers a change of the PR base (for example sprint/<name> ->
+    # main): the result depends on the base, and without a new run the
+    # old result of the other base stays on the head commit. No job-level `if` on
+    # it: a skipped run counts as a pass for a required check.
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
     branches: [main]
 
 permissions:
