@@ -136,7 +136,7 @@ The decision sheet was built before the merge. When this step resolved conflicts
 
 Run the repo's real checks on the merged tree (AGENTS.md, **Commands**: lint, type check, tests), each as a bare command. If a check is "not available yet", say so. A failing check → stop. Unattended with `--report`, "Test (full)" does not run: apply the **Batched suite** of `.claude/skills/skill-auto-pipeline/unit-suite.md` (`<gate>` = `final unit-suite run`). For "Test (full)", "Test (one file)" and "Test (end to end)": start it in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: the row can wait in the test line first.
 
-**Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. One exception: unattended with `--report`, "Test (full)" runs as a batch on the tip of `<base>` after the merge (the **Batched suite**), so it is not run here. A second: an end-to-end suite that `suite-mark.mjs check e2e` reports unchanged or `suite-mark.mjs covers e2e` reports not covered, after either merge outcome (below). Read the whole output of each check, not only the last line (a saved output file over 800 lines: search it with the Grep tool for the failure markers, then read the ranges around them):
+**Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. One exception: unattended with `--report`, "Test (full)" runs as a batch on the tip of `<base>` after the merge (the **Batched suite**), so it is not run here. A second: an end-to-end suite that `suite-mark.mjs check e2e` reports unchanged or `suite-mark.mjs covers e2e` reports not covered, after either merge outcome (below). In a stacked run (the report has a `- **Final base**:` line), the batch of the first exception runs on the tip of the final base, after this PR moves there and merges. Read the whole output of each check, not only the last line (a saved output file over 800 lines: search it with the Grep tool for the failure markers, then read the ranges around them):
 
 - Tests pass when the summary shows 0 failed and 0 errors. A "flaky" test is a failure that you report, not a pass.
 - Lint passes only on exit code 0 and no `: error ` line in the output. Some linters print no summary line, so a missing summary is not a pass. Warnings do not fail the check.
@@ -236,6 +236,10 @@ Sections:
 ## Summary
 @@IF MOD_CHANGELOG@@
 <!-- changelog-entry: changelog.d/<file> -->
+@@END@@
+<Stacked on: only when the report has a `- **Stacked on**:` line (a stacked run), this is the first paragraph of the Summary (after the changelog-entry marker line when there is one): `Stacked on \`<base>\` (#<n>): merge #<n> first. After that merge, this PR moves to \`<final base>\`.` `<base>`, `<n>` and `<final base>` come from the report lines (`- **Base**:`, `- **Stacked on**:`, `- **Final base**:`), with no GitHub call. Else leave this paragraph out.>
+
+@@IF MOD_CHANGELOG@@
 @@IF CHANGELOG_SUMMARY@@
 <the `summary` text of the entry that the branch adds (`git diff --name-only --diff-filter=A origin/<base>...HEAD -- changelog.d/`), copied as it is>
 

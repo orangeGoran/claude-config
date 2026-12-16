@@ -1,0 +1,24 @@
+kind: added
+audience: both
+scope: pipeline
+summary: |
+  A plan can now start from the branch of an open PR. Run
+  `auto-pipeline.sh --to-pr --stack-on=auto/<slug> <plan>.md`: the run starts
+  from `origin/auto/<slug>`, and its draft PR goes to that branch. The PR
+  body says which PR to merge first and where this PR moves after that merge.
+  The launch skips the plan with a reason when the branch has no single open
+  PR on the plan base, comes from a fork, or lacks the plan.
+internal: |
+  `auto-pipeline.sh` has the `--stack-on=auto/<slug>` option (one plan;
+  `stack_problem`, `stack_pr_of` with `gh pr list`) and writes
+  `- **Final base**:` and `- **Stacked on**: #<n>` after the report Base line.
+  The resume and `--chat-rules` accept an `auto/` Base only with a good Final
+  base (`report_base_problem`); `--status`, `--cleanup` and `plan-lanes.mjs`
+  read the landed base from the Final base (`report_landed_base`). The
+  dashboard `runBase()` gives the stacked base for the no-PR diff. The
+  `skill-5-ship` and `phase-document-commit.md` PR body gets the Stacked on
+  paragraph, `unit-suite.md` names the final base for the batched suite, and
+  `/decision-sheet` turns a bare `auto/<x>` into `origin/auto/<x>`. Projects
+  get the new templates with `/bootstrap-project --upgrade`.
+customer:
+  en: A plan can now start from the branch of an open PR, and its PR says which PR to merge first.

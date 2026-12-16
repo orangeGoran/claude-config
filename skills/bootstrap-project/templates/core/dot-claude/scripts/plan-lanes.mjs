@@ -319,6 +319,15 @@ const planBranch = {}, planBase = {}, planPr = {};
  * auto-pipeline.sh base_problem() uses the same rule.
  */
 const isRunBase = (b) => b === BASE || /^sprint\/[a-z0-9][a-z0-9-]{0,39}$/.test(b ?? '');
+/**
+ * Returns true when a value can be the stacked base of the run `slug`: auto/<name>, where <name> matches
+ * ^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$, has no "..", does not end in ".lock", and is not `slug`.
+ * auto-pipeline.sh stack_problem() uses the same rule.
+ */
+const isStackBase = (b, slug) => {
+  const m = /^auto\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,199})$/.exec(b ?? '');
+  return !!m && !m[1].includes('..') && !m[1].endsWith('.lock') && m[1] !== slug;
+};
 const noteHeader = (slug, text) => {
   planBranch[slug] = field(text, 'Branch') || `auto/${slug}`;
   const base = field(text, 'Base');
@@ -353,7 +362,11 @@ if (existsSync(RUNS_DIR)) {
     // the report keeps the base that the run's worktree really has (auto-pipeline.sh writes it):
     // it wins over the plan header; an old report with no Base line, or a bad value, means BASE
     const b = (text.match(/^- \*\*Base\*\*:[ \t]*`?([^`\r\n]*?)`?[ \t]*\r?$/m) || [])[1];
-    planBase[f.slice(0, -3)] = isRunBase(b) ? b : BASE;
+    // a stacked run (Base auto/<parent>) lands on its Final base: that is the plan base here. The branch
+    // is then compared with the final base, so its file list holds the parent's files too: a wider lane is safe
+    const fb = (text.match(/^- \*\*Final base\*\*:[ \t]*`?([^`\r\n]*?)`?[ \t]*\r?$/m) || [])[1];
+    const slug = f.slice(0, -3);
+    planBase[slug] = isStackBase(b, slug) && isRunBase(fb) ? fb : isRunBase(b) ? b : BASE;
   }
 }
 
