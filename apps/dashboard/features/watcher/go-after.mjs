@@ -46,7 +46,7 @@ export function afterVerdict({ after, pr, base, parentLive, stacks, planOnParent
       : { wait: 'the parent PR ' + n + ' merged into ' + pr.base + ', not into ' + base + ': launch the plan again with no --after' };
   }
   if (pr.state !== 'open') return { wait: 'the parent PR ' + n + ' was closed with no merge: launch the plan again with no --after' };
-  // a parent that is stacked itself (its PR goes to auto/<x>): the watcher's stack step moves it to the base after that merge
+  // an old stacked parent whose PR goes to auto/<x> (opened before D15): the watcher's stack step moves it to the base after that merge
   if (pr.base !== base) return { wait: 'the parent PR ' + n + ' goes to ' + pr.base + ', not to ' + base + ': starts after that changes' };
   if (parentLive) return { wait: 'the run of ' + after + ' still works: starts on ' + n + ' when it ends' };
   if (!stacks) return { wait: 'the launcher has no --stack-on (run /bootstrap-project --upgrade): starts after ' + n + ' merges' };

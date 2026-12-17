@@ -24,7 +24,7 @@
 #   --fast            run the fast lane (one session, short chain) when the plan's lane line is "fast"; else a full run
 #   (no mode flag)    asks in a terminal [default: stop at verify]
 #   --trust-worktree  mark each new worktree trusted in ~/.claude.json, without the terminal question
-#   --stack-on=auto/<slug>  start the one plan from origin/auto/<slug> (an open PR on the plan base); its PR goes to that branch
+#   --stack-on=auto/<slug>  start the one plan from origin/auto/<slug> (an open PR on the plan base); its PR goes to the plan base
 #   --status          list all runs and their status
 #   --cleanup <slug>  remove a run's worktree and auto/<slug> branch (after merge)
 #   --describe        print the modes as JSON (read by the plans dashboard)
@@ -1645,7 +1645,7 @@ if [ "$ONE_RUN_AT_A_TIME" = 1 ] && [ "${#PLANS[@]}" -gt 1 ]; then
   echo "REFUSED: one run at a time (ONE_RUN_AT_A_TIME=1 in the CONFIG block): launch one plan, not ${#PLANS[@]}."
   exit 1
 fi
-# a stacked launch: a value, and one plan (its PR goes to the stacked branch)
+# a stacked launch: a value, and one plan (its PR goes to the plan base)
 if [ "$STACK_SET" = yes ]; then
   [ -n "$STACK_ON" ] || { echo "$STACK_NEEDS"; exit 1; }
   if [ "${#PLANS[@]}" -gt 1 ]; then echo "REFUSED: --stack-on takes one plan, not ${#PLANS[@]}."; exit 1; fi
@@ -1745,8 +1745,8 @@ for plan in "${PLANS[@]}"; do
       echo "SKIP: $slug — the plan is done on $run_ref already"; continue
     fi
   fi
-  # a stacked run (--stack-on): the worktree and the PR use the branch of an open PR on the plan
-  # base; the plan base stays the final base, where the work lands after that PR merges
+  # a stacked run (--stack-on): the worktree starts from the branch of an open PR on the plan
+  # base; the PR goes to the plan base (the final base)
   final_base="$run_base"
   stacked_pr=""
   if [ "$STACK_SET" = yes ]; then

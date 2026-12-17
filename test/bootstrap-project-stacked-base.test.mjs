@@ -289,21 +289,30 @@ test('plan-lanes: a stacked run ships by its done file on the Final base; an aut
 test('rendered skills: the Stacked on paragraph after the changelog marker, the final base of the batched suite, and auto/ in the decision sheet', () => {
   const { dir, repo } = bootstrapRepo();
   try {
-    const para = '(#<n>): merge #<n> first. After that merge, this PR moves to';
-    const cond = 'only when the report has a `- **Stacked on**:` line (a stacked run)';
+    const para = '(#<n>): merge #<n> first. Until then, this diff also shows the change of #<n>.';
+    const cond = 'only when the report has a `- **Stacked on**:` line and its `- **Base**:` value starts with `auto/`';
     const ship = skillOf(repo, 'skill-5-ship');
     const line = ship.split('\n').find((l) => l.includes(para));
     assert.ok(line && line.includes(cond), 'skill-5-ship Step 5 paragraph');
-    assert.ok(line.includes('with no GitHub call') && !line.includes('gh '), line);
+    // a run reads the report lines; only the interactive case asks GitHub for the parent PR number
+    assert.ok(line.includes('In a run, `<base>` and `<n>` come from the report lines (`- **Base**:`, `- **Stacked on**:`), with no GitHub call'), line);
+    assert.ok(line.includes('interactive, `<base>` is the `auto/` branch and `<n>` its open PR (`gh pr view <base> --json number`)'), line);
     const marker = ship.indexOf('<!-- changelog-entry: changelog.d/<file> -->');
     if (marker >= 0) assert.ok(ship.indexOf(line) > marker, 'the paragraph comes after the changelog-entry marker');
-    assert.ok(ship.includes('In a stacked run (the report has a `- **Final base**:` line), the batch of the first exception runs on the tip of the final base'));
+    assert.ok(ship.includes('In a stacked run (the report has a `- **Final base**:` line), the batch of the first exception runs on the tip of the final base, after this PR merges there.'));
+    assert.ok(ship.includes('In a stacked run (the report has a `- **Final base**:` line), `--base` here is that final base, not `<base>`: the PR of a stacked run always goes to the final base.'),
+      'skill-5-ship Step 6: the PR base of a stacked run');
     const pdc = readF(repo, '.claude/skills/skill-auto-pipeline/phase-document-commit.md');
     const pline = pdc.split('\n').find((l) => l.includes(para));
     assert.ok(pline && pline.includes(cond) && pline.includes('after the changelog-entry marker line'), 'phase-document-commit paragraph');
     assert.ok(!pline.includes('gh '), pline);
+    assert.ok(pdc.includes('In a stacked run (the report has a `- **Final base**:` line), the base of the gh pr create line is that final base.'),
+      'phase-document-commit hand-off: the PR base of a stacked run');
     const us = readF(repo, '.claude/skills/skill-auto-pipeline/unit-suite.md');
-    assert.ok(us.includes('In a stacked run (the report has a `- **Final base**:` line), `<base>` in this item is that final base, and the Verification row ends with `after this PR moves there and merges`.'));
+    assert.ok(us.includes('In a stacked run (the report has a `- **Final base**:` line), `<base>` in this item is that final base, and the Verification row ends with `after this PR merges there`.'));
+    for (const [name, text] of [['skill-5-ship', ship], ['phase-document-commit.md', pdc], ['unit-suite.md', us]]) {
+      assert.ok(!text.includes('this PR moves to') && !text.includes('PR moves there'), name + ' has no old "moves" text');
+    }
     const sheet = skillOf(repo, 'decision-sheet');
     assert.ok(sheet.includes('A bare `<base>` that starts with `sprint/` becomes `origin/<base>`'));
     assert.ok(sheet.includes('A bare `<base>` that starts with `auto/` becomes `origin/<base>` too'));

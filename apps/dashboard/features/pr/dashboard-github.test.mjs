@@ -302,8 +302,15 @@ test('close and merge keep the branch on GitHub while an open PR uses it as its 
     assert.equal(m2.notes[0], UNREAD);
     assert.doesNotMatch(c(), /^api -X DELETE/m);
     rmSync(path.join(ghDir, 'fail-open-list'), { force: true });
-    // the merge with a failed read of the merged PR says why the branch stays
+    // a failed read of the PR before the merge (the stacked-PR guard) refuses the merge, with no merge call
     writeFileSync(path.join(ghDir, 'fail-pr'), '');
+    c = since();
+    assert.deepEqual(await act({ action: 'merge', method: 'squash', deleteBranch: true, head }),
+      { ok: false, output: 'Cannot read PR #7: try the merge again.' });
+    assert.doesNotMatch(c(), /^pr merge/m);
+    rmSync(path.join(ghDir, 'fail-pr'), { force: true });
+    // the merge with a failed read of the merged PR says why the branch stays
+    writeFileSync(path.join(ghDir, 'fail-pr-after-merge'), '');
     c = since();
     const m3 = await act({ action: 'merge', method: 'squash', deleteBranch: true, head });
     assert.equal(m3.ok, true, JSON.stringify(m3));
@@ -312,6 +319,7 @@ test('close and merge keep the branch on GitHub while an open PR uses it as its 
   } finally {
     rmSync(path.join(ghDir, 'fail-open-list'), { force: true });
     rmSync(path.join(ghDir, 'fail-pr'), { force: true });
+    rmSync(path.join(ghDir, 'fail-pr-after-merge'), { force: true });
     rmSync(path.join(plansDir, 'auto-runs', 'demo-next.md'), { force: true });
     writeFileSync(listFile, list);
     await act({ action: 'ready' });
