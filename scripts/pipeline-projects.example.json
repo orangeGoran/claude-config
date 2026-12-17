@@ -1,10 +1,10 @@
 {
   "projects": [
     {
-      "name": "solver-api",
-      "client": "Galileon",
-      "root": "~/Workspace/galileon/v1/galileon-solver-api",
-      "plansDir": "~/Workspace/galileon/v1/galileon-solver-api/.plans",
+      "name": "acme-api",
+      "client": "Acme",
+      "root": "~/Workspace/acme/acme-api",
+      "plansDir": "~/Workspace/acme/acme-api/.plans",
       "launchers": []
     },
     {

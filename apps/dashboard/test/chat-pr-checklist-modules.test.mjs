@@ -761,9 +761,11 @@ test('checklist chat tabs read the current fallback slot getter', () => {
   view.initChecklistView({ esc, escA, projPill: esc, get LEAD_SLUG() { return slot; } });
   const data = { live: true, leads: [{ project: 'example-app', live: true, busy: true }] };
   assert.match(view.ckChatTabsHtml(data, null), /data-slot="lead-one"/);
+  assert.doesNotMatch(view.ckChatTabsHtml(data, null), /aria-current/);
   slot = 'lead-two';
   const html = view.ckChatTabsHtml(data, { project: 'example-app', slug: 'lead-two' });
-  assert.match(html, /data-slot="lead-two" aria-pressed="true"/);
+  assert.match(html, /data-slot="lead-two" aria-current="true"/);
+  assert.doesNotMatch(view.ckChatTabsHtml(data, { project: 'other-app', slug: 'lead-two' }), /aria-current/);
   assert.match(html, /working/);
   assert.deepEqual(view.ckAskLines(' First \n\n Second '), ['First', 'Second']);
   assert.deepEqual(view.ckAskLines('x'.repeat(281) + ' (A) One (B) Two').slice(1), ['(A) One', '(B) Two']);
