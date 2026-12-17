@@ -2,10 +2,15 @@ import { test } from 'node:test';
 import { originRefs, leadBetween, heldDue } from './conductor.mjs';
 import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
 
-test('conductor.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
+test('conductor.mjs imports only ./event-pr.mjs, which has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('./conductor.mjs', import.meta.url), 'utf8');
-  assert.doesNotMatch(src, /^\s*import\s/m);
+  const imports = src.match(/^\s*import\s.*$/gm) || [];
+  assert.equal(imports.length, 1, 'exactly one import line');
+  assert.match(imports[0], /from '\.\/event-pr\.mjs';$/);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
+  const pr = readFileSync(new URL('./event-pr.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(pr, /^\s*import\s/m);
+  assert.doesNotMatch(pr, /\brequire\(|\bimport\(/);
   assert.equal(CONDUCTOR_SLUG, 'conductor');
   assert.match(SAVE_NOTES_TEXT, /dash note/);
 });
@@ -193,7 +198,8 @@ test('introText: names the group, the projects and the commands', () => {
   // the follow-up rule and the in-between lead reply line add at most 550 (.plans/20261214-010017-conductor-quiet-events-and-follow-ups.md);
   // the merge-order command adds at most 300; the sprint after each named ticket adds at most 300;
   // the sprint suite rule adds at most 200 (.plans/20261213-224917-merge-back-suite-hold.md);
-  // the notify command and the Telegram rule add at most 400 (features/telegram/); launch --after adds at most 350
+  // the notify command and the Telegram rule add at most 400 (features/telegram/); launch --after adds at most 350;
+  // the blocked run rule adds at most 60 (.plans/20261209-030144-blocked-run-state.md)
   assert.ok(big.length < 17850, String(big.length));
 });
 
@@ -456,6 +462,25 @@ test('eventLine: pr-update names the PR, its plan and the next step (plan 3e D20
   for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, JSON.stringify(e));
 });
 
+test('eventLine: stack-moved and stack-parent-closed name the stacked PR, its plan and the next step', () => {
+  const base = { at: at(16, 0), project: 'acme-web', number: 41, branch: 'auto/st-b', from: 'auto/st-a', to: 'main', parent: 40 };
+  const cases = [
+    [{ type: 'stack-moved', result: 'moved', report: 'rewritten', update: 'queued' },
+      '16:00 acme-web PR #41 (plan st-b) moved from auto/st-a to main after #40 merged; PR update queued'],
+    [{ type: 'stack-moved', result: 'moved', report: 'none', update: 'off' },
+      '16:00 acme-web PR #41 (plan st-b) moved from auto/st-a to main after #40 merged; click /merge-parent'],
+    [{ type: 'stack-moved', result: 'already-moved', report: 'rewritten', update: 'queued' },
+      '16:00 acme-web PR #41 (plan st-b) was on main already; run report base set to main'],
+    [{ type: 'stack-moved', result: 'failed', reason: 'final base sprint/demo is not main' },
+      '16:00 acme-web PR #41 (plan st-b) not moved to main: final base sprint/demo is not main; move it by hand'],
+    [{ type: 'stack-parent-closed', comment: 'posted' },
+      '16:00 acme-web PR #41 (plan st-b) is stacked on #40, which was closed without a merge: run the plan again from main or move the PR by hand'],
+    [{ type: 'stack-parent-closed', comment: 'failed: not posted for 24 hours' },
+      '16:00 acme-web PR #41 (plan st-b) is stacked on #40, which was closed without a merge: run the plan again from main or move the PR by hand (comment failed: not posted for 24 hours)'],
+  ];
+  for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, JSON.stringify(e));
+});
+
 test('conductorSkips: a run-outcome that only says running, and an in-between lead reply (plan 3e D19, #241)', () => {
   assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'running', previous: 'running' }), true);
   assert.equal(conductorSkips({ type: 'run-outcome', slug: 'a', outcome: 'needs-you', previous: 'running' }), false);
@@ -468,6 +493,25 @@ test('conductorSkips: a run-outcome that only says running, and an in-between le
   assert.equal(conductorSkips({ type: 'lead-reply', ok: true, text: 'READY', between: false }), false);
   assert.equal(conductorSkips({ type: 'lead-reply', ok: true, text: 'late', late: true }), false, 'a late reply');
   assert.equal(conductorSkips(null), false);
+});
+
+test('a blocked run: eventLine names the kind, the reason and the next step; conductorSkips skips an old or repeat lost run', () => {
+  const blocked = { kind: 'lost', pid: 22, reason: 'the run process (pid 22) is gone; the report said RUNNING', next: 'Resume the run.' };
+  const e = { at: at(13, 24), project: 'acme-web', type: 'run-outcome', slug: 'a-b', outcome: 'failed', previous: 'running',
+    status: 'BLOCKED: lost session — the run process (pid 22) is gone; Resume', blocked };
+  assert.ok(eventLine(e).endsWith('[BLOCKED: lost session — the run process (pid 22) is gone; Resume]: blocked (lost): '
+    + 'the run process (pid 22) is gone; the report said RUNNING. Next: Resume the run.'), eventLine(e));
+  const long = eventLine({ ...e, blocked: { ...blocked, reason: 'x'.repeat(400) } });
+  assert.ok(long.includes(': ' + 'x'.repeat(200) + '. Next: '), 'the reason is cut as val() cuts it');
+  assert.equal(conductorSkips({ ...e, blocked: { ...blocked, old: true } }), true, 'an old lost run');
+  assert.equal(conductorSkips({ ...e, blocked: { ...blocked, repeat: true } }), true, 'a repeat of the same lost session');
+  assert.equal(conductorSkips(e), false, 'a new blocked run reaches the conductor');
+  // a busy chat made the lost run running again: no resume, so no event for the conductor
+  const back = { at: at(13, 25), project: 'acme-web', type: 'run-outcome', slug: 'a-b', outcome: 'running', previous: 'failed', status: 'RUNNING' };
+  assert.equal(conductorSkips({ ...back, lostChat: true }), true, 'a chat on a lost run');
+  assert.equal(conductorSkips(back), false, 'a resume reaches the conductor');
+  const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
+  assert.ok(t.includes('a failure, a blocked run (at once, with its reason and next step), a version stop'));
 });
 
 test('originRefs: the origin tickets with the repo of the origin project, lower case, once, at most 10 (#242)', () => {

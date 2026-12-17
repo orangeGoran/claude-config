@@ -8,10 +8,10 @@ import { spawn } from 'node:child_process';
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants } from 'node:os';
 import path from 'node:path';
-import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText, freeWorkers, startKind } from './branch-suite-core.mjs';
+import { suiteTreeName, dueBranch, failedFiles, suiteCounts, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText, freeWorkers, startKind } from './branch-suite-core.mjs';
 import { TEST_FILE_RE } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/suite-mark.mjs';
 import { lineNow, machineCores } from '../../core/test-line.mjs';
-import { installStep } from '../../core/install-step.mjs';
+import { installKeyOf, installStep } from '../../core/install-step.mjs';
 import { envMs } from '../../core/env.mjs';
 import { redact } from '../../core/watch.mjs';
 
@@ -327,8 +327,11 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
 
   /**
    * Runs the install step in `wt` when `stack.installCmd` is set and the manifest (`stack.manifest`, default
-   * `package.json`, as auto-pipeline.sh) exists, and the worktree is new (`made`) or the blob ids of the manifest and the
-   * lock files changed. Gives `{ key }` (the install key, or null with no install step) or `{ key: null, stopped }`.
+   * `package.json`, as auto-pipeline.sh) exists, and the worktree is new (`made`) or the install key changed. The key
+   * is installKeyOf() of core/install-step.mjs (the same rule as the test worker): the command line, the blob ids of the
+   * manifest and the lock files, and `git submodule status --recursive` when `wt` has a .gitmodules file (so a moved
+   * submodule commit installs again). Gives `{ key }` (the install key, or null with no install step) or
+   * `{ key: null, stopped }` (a failed install, or a failed read of the submodule status).
    */
   const installIn = async (wt, made, last, out, child) => {
     const step = installStep(bootOf(wt));
@@ -339,7 +342,14 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       const r = await ctx.gitRaw(wt, ['rev-parse', 'HEAD:' + f]);
       blobs.push(r.ok ? r.out.trim() : 'none:' + f);
     }
-    const key = installKey(blobs);
+    let subs = '';
+    if (existsSync(path.join(wt, '.gitmodules'))) {
+      const s = await ctx.gitRaw(wt, ['submodule', 'status', '--recursive']);
+      // a fixed failure text as a key part could match the next failed read and skip an install: stop instead
+      if (!s.ok) return { key: null, stopped: stopped('cannot read the submodule status') };
+      subs = s.out;
+    }
+    const key = installKeyOf(step.line, blobs, subs);
     if (!made && last && key === last.installKey) return { key };
     const r = await child('install', c, args, wt, out, SETUP_MS);
     if (r.timedOut || r.code !== 0) return { key: null, stopped: stopped('install failed: see ' + out) };
@@ -430,7 +440,8 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
     const wt = wtOf(proj, branch);
     const prev = loadState(project).branches[branch] || {};
     if (!(await updateState(project, (s) => { s.running = { branch, sha, phase: 'setup', pid: null, startedAt }; }))) return stopped('cannot save the suite state');
-    let out = outOf(project, branch), treeOk = false, key = prev.installKey ?? null, r, fresh = false;
+    // a run that stops before installIn() gives a key saves null: a worktree made again keeps no old key, so it installs
+    let out = outOf(project, branch), treeOk = false, key = null, r, fresh = false;
     /** Empties the output of the branch once, before the first child or the result (a busy root lock keeps the old output). */
     const freshOnce = () => { if (!fresh) { freshOutput(project, branch); fresh = true; } };
     /** Runs one child of the job: sets the phase and its PID (lock file first, synchronously), then clears the PID. */
@@ -566,7 +577,8 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
   /**
    * Restart recovery over `projects`: a project with a job of this dashboard is skipped (its saved `running` is the
    * job's own). A saved `running` with a live child, or in phase `setup` for less than 5 minutes, blocks new jobs
-   * (gives true); else the branch is saved as `stopped` and `running` is cleared.
+   * (gives true); else the branch is saved as `stopped` with no install key (the next run installs) and `running` is
+   * cleared.
    */
   const recover = async (projects) => {
     let block = false;
@@ -578,8 +590,9 @@ export function branchSuite(ctx, { run = suiteRunner(suiteEnv(ctx.ENV)), now = D
       await updateState(p.name, (s) => {
         if (jobs.has(p.name) || !s.running || s.running.branch !== r.branch || s.running.startedAt !== r.startedAt) return;
         const old = s.branches[r.branch] || {};
+        // the run can have stopped in a made-again worktree before its install: no old key, so the next run installs
         s.branches[r.branch] = { ...old, startedAt: r.startedAt, endedAt: now(), result: 'stopped',
-          reason: 'the run ended without a result (dashboard restart)' };
+          reason: 'the run ended without a result (dashboard restart)', installKey: null };
         s.running = null;
       });
     }

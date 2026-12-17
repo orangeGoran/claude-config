@@ -456,6 +456,24 @@ const prBranch = (w, branch, { version, lockVersion, deps, file, text } = {}) =>
   git(w.scratch, 'push', '-q', 'origin', branch);
   return git(w.scratch, 'rev-parse', 'HEAD');
 };
+// a stacked PR branch from origin/<from> (as prBranch); with from === branch it is a new head of that branch
+let stackSeq = 0;
+const stackedBranch = (w, branch, from, { version, lockVersion, deps, file, text } = {}) => {
+  git(w.scratch, 'fetch', '-q', 'origin');
+  git(w.scratch, 'checkout', '-q', '-B', branch, 'origin/' + from);
+  if (version) writePkg(w.scratch, version, { lockVersion, deps });
+  writeFileSync(path.join(w.scratch, file || branch.replace(/\//g, '-') + '.txt'), text ?? branch + ' ' + (++stackSeq) + '\n');
+  git(w.scratch, 'add', '-A');
+  git(w.scratch, 'commit', '-qm', 'work on ' + branch);
+  git(w.scratch, 'push', '-q', 'origin', branch);
+  return git(w.scratch, 'rev-parse', 'HEAD');
+};
+// pr-<n>.json in the jq shape of the stack step's single-PR reads (the fake runs no jq); call it after each setPrs()
+const parentPr = (w, n, branch, { merged = false, base = 'main', state, headRepo } = {}) =>
+  writeFileSync(path.join(ghData(w.name), 'pr-' + n + '.json'), JSON.stringify({
+    merged_at: merged ? new Date().toISOString() : null, state: state || (merged ? 'closed' : 'open'), baseRefName: base,
+    headRefName: branch, headRepo: headRepo || 'example/' + w.name, baseRepo: 'example/' + w.name,
+  }));
 // GitHub's merge button: a --no-ff merge (or a squash) of the branch into main, pushed; returns the new main SHA
 const mergeOnOrigin = (w, branch, { squash = false } = {}) => {
   git(w.scratch, 'fetch', '-q', 'origin');
@@ -751,4 +769,4 @@ const metWorld = (prefix) => {
 // node:test runs the top-level tests of a file in file order, so this test runs last.
 // It reads the file with no fallback: registry() gives [] for a missing or broken file.
 
-export { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, issueData, issueCalls, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog };
+export { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, stackedBranch, parentPr, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, issueData, issueCalls, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog };

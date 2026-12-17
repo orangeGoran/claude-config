@@ -1,0 +1,18 @@
+kind: added
+audience: internal
+scope: ab-test
+summary: |
+  A new hand-run harness compares our pipeline with a plain Claude session on
+  tickets that are already merged (#345). This first part prepares a sandbox of a
+  ticket, runs the plain session (side B) in it and writes its metrics. Side A,
+  the judge and the report come in later plans.
+internal: |
+  New app `apps/ab-test/` (`ab.mjs` with `prepare`, `run-b`, `status`, `cleanup`;
+  `sandbox.mjs`, `side-b.mjs`, `metrics.mjs`, `sampler.mjs`, `quota.mjs`). The
+  sandbox is `~/.cache/claude-ab-test/<ticket>/` (or `AB_TEST_DIR`): a one-commit
+  base repo without the plans the PR touched, a bare `origin.git` and `ticket.json`
+  with the hidden test paths. Each run gets its own clone with the agent config
+  stripped, a fresh `HOME`, an env allowlist and a deny list; it stops on a quota
+  hold (dashboard `/api/usage`, limit quota percent minus 10), the time cap or a
+  signal, always by process group. `runs/b-<n>/metrics.json` has shape `v: 1`.
+  Guide: docs/ab-test.md.

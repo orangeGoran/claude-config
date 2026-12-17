@@ -7,7 +7,23 @@ import { readFileSync } from 'node:fs';
 import {
   parseVersion, stepKind, bumpVersion, targetVersion, versionFileOf, versionFields, conflictSides,
   classifyConflicts, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView,
+  movedReport, STACK_CLOSED_TEXT,
 } from '../core/pr-update.mjs';
+
+test('movedReport: the Base line gets the new base, the Stacked on line goes, every other line stays', () => {
+  const text = '# Auto-pipeline run: st-b\n\n- **Plan**: .plans/st-b.md\n- **Base**: `auto/st-a`\n- **Final base**: `main`\n'
+    + '- **Stacked on**: #40\n- **Mode**: pr\n\n## Status: PR OPEN — https://example.test/pr/41\n\n- **Base**: `auto/st-a` later\n';
+  assert.equal(movedReport(text, 'auto/st-a', 'main'),
+    '# Auto-pipeline run: st-b\n\n- **Plan**: .plans/st-b.md\n- **Base**: `main`\n- **Final base**: `main`\n'
+    + '- **Mode**: pr\n\n## Status: PR OPEN — https://example.test/pr/41\n\n- **Base**: `auto/st-a` later\n');
+  assert.equal(movedReport('- **Base**: auto/st-a\n- **Stacked on**: #40', 'auto/st-a', 'main'), '- **Base**: `main`', 'a bare value');
+  assert.equal(movedReport('- **Base**: `auto/st-c`\n', 'auto/st-a', 'main'), null, 'another auto/ branch');
+  assert.equal(movedReport('- **Base**: `main`\n', 'auto/st-a', 'main'), null, 'Base main');
+  assert.equal(movedReport('- **Final base**: `main`\n- **Plan**: x\n', 'auto/st-a', 'main'), null, 'no Base line');
+  assert.equal(movedReport('- **Plan**: x\r\n- **Base**: `auto/st-a`\r\n- **Stacked on**: #40\r\n- **Mode**: pr\r\n', 'auto/st-a', 'main'),
+    '- **Plan**: x\r\n- **Base**: `main`\r\n- **Mode**: pr\r\n', 'a CRLF report keeps its line ends');
+  assert.equal(STACK_CLOSED_TEXT, 'The PR this one is stacked on was closed without a merge. Run the plan again from main, or move the PR by hand.');
+});
 
 test('pr-update.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('../core/pr-update.mjs', import.meta.url), 'utf8');

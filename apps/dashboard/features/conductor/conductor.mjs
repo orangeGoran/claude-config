@@ -1,6 +1,8 @@
 // Pure helpers of the conductor: the group chat that gets the watcher events of its group (server.mjs, section "conductor").
-// No imports and no side effects: the server gives the data and the file API in, the tests check the result.
+// No side effects, and only one import: ./event-pr.mjs (the PR event texts), which has no imports.
+// The server gives the data and the file API in, the tests check the result.
 // Guide: docs/plans-dashboard.md, "The conductor".
+import { val, prUpdateText, stackText } from './event-pr.mjs';
 
 /** The slug of the group chat. The chat routes take `group` and this slug. */
 export const CONDUCTOR_SLUG = 'conductor';
@@ -39,7 +41,6 @@ export const ROUNDS_MIN = 1;
 /** The highest number of validation rounds that a group can set. */
 export const ROUNDS_MAX = 4;
 
-const VALUE_MAX = 200;
 const PROJECTS_SHOWN = 20;
 const BULLET_MAX = 300;
 /** The most bullets that sectionBullets() (so poQuestions()) gives of one section; later bullets are not read. */
@@ -91,8 +92,6 @@ export function needsFresh(used, limit, base) {
   return Number.isFinite(used) && used >= limit && used - (Number.isFinite(base) ? base : 0) >= FRESH_GROWTH;
 }
 
-// one value of an event line: at most VALUE_MAX characters, with no line ends
-const val = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, VALUE_MAX);
 // ` (sprint <name>)` for a submodule event or a contracts card of a sprint record, else ''
 const sprintPart = (x) => (x.sprint ? ' (sprint ' + val(x.sprint) + ')' : '');
 // a GitHub text that the conductor and a lead copy into a shell argument: no single quote, double quote, backtick,
@@ -108,7 +107,7 @@ export const hhmm = (at) => {
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 };
 // the local time `YYYY-MM-DD HH:MM` of the reset time `ms` of a quota event, or 'the reset' when it is not a positive number
-// (the same text as quotaWhen() of core/launch-gate.mjs; this file has no imports)
+// (the same text as quotaWhen() of core/launch-gate.mjs; this file imports only ./event-pr.mjs, which has no imports)
 const resetWhen = (ms) => {
   if (!(typeof ms === 'number' && ms > 0)) return 'the reset';
   const d = new Date(ms), two = (n) => String(n).padStart(2, '0');
@@ -147,7 +146,8 @@ export function eventLine(e) {
     // the report status tells a NEEDS DECISION stop from the other needs-you outcomes (plan 4c-3 D10)
     case 'run-outcome': t = p + ' plan ' + val(x.slug) + ': ' + val(x.outcome) + ' (was ' + val(x.previous) + ')'
       + (x.status ? ' [' + val(x.status) + ']' : '') + madeText(x.tickets, x.origin, x.sprint)
-      + (x.limit ? ' — ' + val(x.limit) : ''); break;
+      + (x.limit ? ' — ' + val(x.limit) : '')
+      + (x.blocked ? ': blocked (' + val(x.blocked.kind) + '): ' + val(x.blocked.reason) + '. Next: ' + val(x.blocked.next) : ''); break;
     case 'quota-hold':
       t = x.engine === 'codex'
         ? p + ' Codex ' + windowWords(x.window) + ' quota ' + val(x.pct) + '%: Codex steps run on Claude until ' + resetWhen(x.resetsAt)
@@ -215,25 +215,11 @@ export function eventLine(e) {
         + (x.result === 'red' && x.failed ? ' (' + val(x.failed) + ' failed files)' : '') + ' (run merge-back)'; break;
     case 'merge-back-forced': t = p + ' sprint ' + val(x.sprint) + ': merge-back PR #' + val(x.number) + ' forced by the owner past: ' + val(x.cause); break;
     case 'pr-update': t = prUpdateText(p, x); break;
+    case 'stack-moved': case 'stack-parent-closed': t = stackText(p, x); break;
     default: t = p + ' ' + val(x.type);
   }
   return hhmm(x.at) + ' ' + t;
 }
-
-// the text of a pr-update event (plan 3e D20): the PR, its plan, and what the conductor does next
-const prUpdateText = (p, x) => {
-  const why = x.reason ? ': ' + val(x.reason) : '';
-  if (x.number == null) return p + ' PR updates from ' + val(x.base) + ' stopped' + why;
-  const br = String(x.branch ?? '');
-  const plan = br.startsWith('auto/') ? ' (plan ' + val(br.slice(5)) + ')' : '';
-  const what = x.result === 'updated' ? 'updated from ' + val(x.base)
-    : x.result === 'up-to-date' ? 'already up to date with ' + val(x.base)
-      : x.result === 'skipped' ? 'skipped' + why
-        : x.result === 'stopped' ? (x.kind === 'version' ? 'stopped, the version needs a hand fix' + why
-          : 'stopped, needs /merge-parent with ' + val(x.base) + why)
-          : val(x.result);
-  return p + ' PR #' + val(x.number) + plan + ' ' + what;
-};
 
 /**
  * Gives the meaning of the `po-answer` event `x` for the conductor, or '' (plan 4c-1 D3). Each form names the
@@ -243,7 +229,7 @@ const prUpdateText = (p, x) => {
  * `blocking <id>: answer for plan <slug>; send it to a lead chat` (plan 4c-2 D8; `slug` is the event's plan); an
  * id that ends with `-run-q<n>` (a question of a stopped run) → `blocking <id>: answer for the stopped run of <slug>;
  * run dash resume when all its PO questions have answers` (plan 4c-3 D5). Another kind, or no kind, gives ''. Each value is cut to 200 characters and has no line ends.
- * The kind names are the values of QUESTION_KINDS of features/checklist/questions.mjs (this file has no imports).
+ * The kind names are the values of QUESTION_KINDS of features/checklist/questions.mjs (this file imports only ./event-pr.mjs, which has no imports).
  */
 export function poAnswerNote(x) {
   const e = x && typeof x === 'object' ? x : {};
@@ -263,11 +249,15 @@ export function poAnswerNote(x) {
  * (`running (was running)`: only the run's status text moved, plan 3e D19; `running (was )`: a new run, which has its
  * own `auto-launch` event, #241), and a `lead-reply` with `between: true` (written while the lead's background tasks
  * still ran; the final reply comes later, #241). A run that goes back to `running` after another outcome (a resume)
- * is not skipped. events.jsonl keeps every event.
+ * is not skipped. A blocked `run-outcome` with `blocked.old` (a lost run older than 24 h) or `blocked.repeat` (the same
+ * lost session again) is skipped too, and a `running` one with `lostChat` (a busy chat made a lost run running again,
+ * no resume). events.jsonl keeps every event.
  */
 export function conductorSkips(e) {
   if (!e) return false;
   if (e.type === 'lead-reply') return e.between === true;
+  if (e.type === 'run-outcome' && e.blocked && (e.blocked.old || e.blocked.repeat)) return true;
+  if (e.type === 'run-outcome' && e.lostChat === true) return true;
   return e.type === 'run-outcome' && e.outcome === 'running' && (e.previous === 'running' || e.previous == null);
 }
 
@@ -470,7 +460,7 @@ export function introText({ group, projects, dashCmd }) {
     'Plan groups: put the sprint tickets that change the same screen, step or feature of the same repos into one group (max 4), so the sprint needs few plans. A group never spans two checkpoints or cut levels. List the groups in your confirm ask, one line each (1. #41, #42: language picker); an owner change wins.',
     'Sprints: work the active sprints in priority order and their tickets in order. Send one /skill-1-plan request per plan group and repo. In each, ask for the header lines - **Tickets**: (all tickets of the group) and - **Sprint**: <name>; a ticket of another repo takes the form owner/repo#n. When a sprint says everything else waits, start no other plan. Keep the holds. When propose-sprint prints a note line, put it into your owner message and recommend which sprint keeps the ticket. At a checkpoint missed event, apply the cut rule: give no new work to the cut tickets, and put the cut into your owner message. A paused sprint gets no new work: send no plan request for its tickets, and do not push or launch its plans, until a sprint resumed event; runs that are already going finish. At a sprint confirmed event of a long sprint, run sprint-branch first; send no plan request for it before every repo says made or exists, and put a failed repo into your owner message. In each plan request of a long sprint, also ask for the header line - **Base**: sprint/<name>. dash push puts the plan on the base branch; it runs only after the base branch is merged into sprint/<name>: when dash launch or the run says the plan is missing on origin/sprint/<name>, put that into your owner message. At a sprint merge conflict event, tell the owner the files and the worktree, and that a Claude session there runs /merge-parent <base>. After the owner says it is done, run sprint-merge again. A plan that waits for the merge needs nothing from you. When a sprint ended event says long sprint, run merge-back; run it again at each PR merged event from sprint/<name>. Put each opened or open PR into your owner message (the owner merges it), with the held, closed and failed lines and the plans that are not done. After a try again line, run merge-back once more; if it still says so, run it at the next event. At a sprint suite event that says run merge-back, run it again; at one that says tell the owner, tell the owner. Never pass --force: only the owner forces a merge-back. After a held line, run it again when the owner says the cause is fixed. When it says done, tell the owner that the sprint is back on the base branch. At a sprint PO review event, put the PR and the reason into your owner message.',
     'Act on your own: push and launch each plan whose lead report says READY with no questions, and run upgrade, jump and merge-parent when the ledger or an event line calls for them. A jump plan has no validation: push it as the server wrote it. A jump plan with Waits for lines: push it, never launch it; the watcher starts it when its PRs are merged. Never start an upgrade again for an upgrade-stale line, or for an outdated ledger line that names an open upgrade PR: the owner starts it with Start upgrade in the dashboard alert when the templates are done; list it under Next for you. An event line with needs /merge-parent: merge-parent <project> <slug>, with the slug of the line (never guessed from the PR number). To validate a plan again, send its lead: Run /skill-auto-validate-plan .plans/<file>.md --max-rounds <n>. Note each step: note ' + group + ' "<step> (HH:MM): …".',
-    'Write to the owner only for a merge, a failure, a version stop, or a decision with big consequences that the ticket and the plan do not answer (data loss, security or access, a breaking contract, production impact). Decide a simple question with low consequences yourself, or let the lead decide it. A plan with questions for the owner goes into your owner message and is not pushed.',
+    'Write to the owner only for a merge, a failure, a blocked run (at once, with its reason and next step), a version stop, or a decision with big consequences that the ticket and the plan do not answer (data loss, security or access, a breaking contract, production impact). Decide a simple question with low consequences yourself, or let the lead decide it. A plan with questions for the owner goes into your owner message and is not pushed.',
     'Never end a reply with only "nothing to do": end it with a Next for you: line: the next step of the owner (for example: review and merge the PR of the #515 run), the event before it, and when: copy the PR expected time and range of its run line in dash ledger (late: say so; PR time unknown: say that). Never write soon.',
     'When your owner message holds such a decision, end it with numbered steps, each marked [conductor] (you do it with a dash command) or [you] (the owner does it, for example a merge). When a step needs an earlier step, end it with (after n). Then: Reply go all, go 1,3 or go 1-3, skip 4. At the go, run only the approved [conductor] steps, each after the steps it needs, and note the go: note ' + group + ' "go 1-3 (HH:MM): …". A step that waits for a merge goes on by itself at its pr-merged event.',
     'You act only with these dash commands. You never merge, and never change a repo yourself. The only push is dash push of plan files, plus dash sprint-branch and dash sprint-merge for the branches of a long sprint. Before you send planning work, read the validation rounds in dash ledger: with a number n, add --max-rounds n to each /skill-1-plan request; with ask, ask the owner first (recommend 2 to save tokens, else 4).',

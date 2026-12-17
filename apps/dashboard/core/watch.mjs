@@ -39,12 +39,13 @@ export function parseWaitsFor(content) {
 
 /**
  * Writes the PR rows of one watcher tick over the saved PR map.
- * Returns a copy of `prev` (or `{}`) where each row's number holds `{ state }`.
+ * Returns a copy of `prev` (or `{}`) where each row's number holds `{ state, head }` (head = the row's
+ * `headRefOid`, or null).
  * Numbers that are not in `rows` stay, so a PR that merges much later still makes one event only.
  */
 export function prMap(rows, prev) {
   const out = { ...(prev || {}) };
-  for (const r of rows || []) out[r.number] = { state: r.state };
+  for (const r of rows || []) out[r.number] = { state: r.state, head: r.headRefOid || null };
   return out;
 }
 
@@ -78,9 +79,33 @@ export function prEvents(prev, rows, since) {
 }
 
 /**
+ * Finds the open PRs of a plan branch whose head moved since the last tick.
+ * A row counts only when it is `OPEN`, its head branch starts with `auto/`, its `headRepo` is its `baseRepo`
+ * (case-insensitive; a missing value counts as a fork), and its saved entry has a head that is not the row's
+ * `headRefOid`. A saved entry with no head (old data) gives nothing; the next tick saves the head.
+ * `prev == null` (the first tick) gives `[]`. Returns `{ number, branch, base, head }` per move.
+ * Example: saved `{ 40: { state: 'OPEN', head: 'a1' } }` and a row #40 `auto/st-a` with `headRefOid` `b2` →
+ * `[{ number: 40, branch: 'auto/st-a', base: 'main', head: 'b2' }]`.
+ */
+export function headMoves(prev, rows) {
+  if (prev == null) return [];
+  const out = [];
+  for (const r of rows || []) {
+    if (r.state !== 'OPEN' || !String(r.headRefName || '').startsWith('auto/')) continue;
+    if (!r.headRepo || !r.baseRepo || String(r.headRepo).toLowerCase() !== String(r.baseRepo).toLowerCase()) continue;
+    const old = prev[r.number];
+    if (!old || !old.head || !r.headRefOid || old.head === r.headRefOid) continue;
+    out.push({ number: r.number, branch: r.headRefName, base: r.baseRefName, head: r.headRefOid });
+  }
+  return out;
+}
+
+/**
  * Compares the saved run outcomes with the new ones and returns a `run-outcome` event
  * for each slug whose `outcome` or `status` changed. `prev === null` gives no events.
  * A slug that is new in `next` counts as changed from null.
+ * The event gets the `limit` note and the `blocked` object (core/blocked.mjs) of its `next` entry when they are set,
+ * and `previousBlocked` (the `kind` of the saved entry's `blocked`) when the saved entry was blocked.
  */
 export function outcomeEvents(prev, next) {
   if (prev == null) return [];
@@ -90,6 +115,8 @@ export function outcomeEvents(prev, next) {
     if (p && p.outcome === n.outcome && p.status === n.status) continue;
     const e = { type: 'run-outcome', slug, outcome: n.outcome, status: n.status, previous: p ? p.outcome : null };
     if (n.limit) e.limit = n.limit;
+    if (n.blocked) e.blocked = n.blocked;
+    if (p && p.blocked) e.previousBlocked = p.blocked.kind;
     out.push(e);
   }
   return out;
@@ -143,8 +170,12 @@ export function runLimit({ report, logTail, outcome } = {}) {
 
 const LIMIT_TEXT = /usage limit|rate limit|limit reached/i;
 
-// The parsed JSON objects of the last Claude session of a run log tail, and that session's id (null with no init line).
-function lastSession(logTail) {
+/**
+ * Gives `{ objs, sessionId }` of a run log tail: the parsed JSON objects of the last Claude session, and that session's
+ * id (null with no init line). The launcher's `/compact` session after the last session does not count.
+ * Example: a tail with the init lines of sessions `s1` and then `s2` → the objects after the first `s2` init line, `'s2'`.
+ */
+export function lastSession(logTail) {
   let lines = String(logTail || '').split('\n');
   const isInit = (l) => l.includes('{"type":"system","subtype":"init"');
   // the /compact session that the launcher runs after the last session (compact_session of auto-pipeline.sh) is not a

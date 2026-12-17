@@ -16,6 +16,7 @@ import * as share from '../features/sprints/sprint-share.js';
 import * as jump from '../features/contracts-jump/jump-card.js';
 import * as view from '../features/checklist/view.js';
 import * as panel from '../features/checklist/panel.js';
+import { dock } from '../features/checklist/dock.js';
 import { icon } from '../page/js/icons.js';
 // a plan view (page/js/shell/view.js) whose parts come from the fake byId of a test
 const fakeView = (byId, files = {}) => ({ root: byId('detail'), $: byId, id: (n) => n + '-v1', prDraw: null, sig: '', mono: {}, files });
@@ -761,9 +762,11 @@ test('checklist chat tabs read the current fallback slot getter', () => {
   view.initChecklistView({ esc, escA, projPill: esc, get LEAD_SLUG() { return slot; } });
   const data = { live: true, leads: [{ project: 'example-app', live: true, busy: true }] };
   assert.match(view.ckChatTabsHtml(data, null), /data-slot="lead-one"/);
+  assert.doesNotMatch(view.ckChatTabsHtml(data, null), /aria-current/);
   slot = 'lead-two';
   const html = view.ckChatTabsHtml(data, { project: 'example-app', slug: 'lead-two' });
-  assert.match(html, /data-slot="lead-two" aria-pressed="true"/);
+  assert.match(html, /data-slot="lead-two" aria-current="true"/);
+  assert.doesNotMatch(view.ckChatTabsHtml(data, { project: 'other-app', slug: 'lead-two' }), /aria-current/);
   assert.match(html, /working/);
   assert.deepEqual(view.ckAskLines(' First \n\n Second '), ['First', 'Second']);
   assert.deepEqual(view.ckAskLines('x'.repeat(281) + ' (A) One (B) Two').slice(1), ['(A) One', '(B) Two']);
@@ -772,6 +775,23 @@ test('checklist chat tabs read the current fallback slot getter', () => {
 test('checklist panel detects the open checklist drawer', () => {
   panel.initChecklistPanel({ byId: (id) => id === 'grpdlg' ? { addEventListener() {} } : id === 'logpane' ? { classList: { contains: (name) => name === 'open' } } : { textContent: panel.CK_DRAWER } });
   assert.equal(panel.ckDrawer(), true);
+});
+
+test('opening a conductor view puts the cursor in the chat box of the dock, but not in the phone drawer', async () => {
+  let drawerOpen = false, focused = 0, how = null;
+  const input = { focus(o) { focused++; how = o; } };
+  panel.initChecklistPanel({ byId: (id) => id === 'grpdlg' ? { addEventListener() {} } : id === 'logpane' ? { classList: { contains: () => drawerOpen } } : { textContent: panel.CK_DRAWER },
+    state: [], ckGroups: () => [], ckPick: () => null, syncChat() {} });
+  const before = dock.pn;
+  dock.pn = { ch: { $: (name) => (name === 'cin' ? input : null) } };
+  try {
+    await panel.showDockChat();
+    assert.equal(focused, 1, 'the chat box of the dock gets the cursor');
+    assert.deepEqual(how, { preventScroll: true });
+    drawerOpen = true;
+    await panel.showDockChat();
+    assert.equal(focused, 1, 'the phone drawer has no dock chat: no focus');
+  } finally { dock.pn = before; }
 });
 
 // Each module reads page values through the operations object that main.js passes to its init function. A name

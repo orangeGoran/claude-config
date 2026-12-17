@@ -64,10 +64,12 @@ test('the divider hides and --chatw is 0px', () => {
   assert.ok(text.includes('body:not(.boardview) { --chatw:0px !important; }'));
 });
 
-test('the toasts go up over the plan, never over the chat box', () => {
+test('the toasts go up over the plan only while a chat is open, never over the chat box', () => {
   const { text } = phoneBlock();
-  assert.ok(text.includes('body:not(.boardview) #toasts { bottom:55vh; }'));
-  assert.ok(text.includes('body:not(.boardview) #toastList { max-height:calc(45vh - 72px); }'));
+  assert.ok(text.includes('body:not(.boardview):has(:is(#chat, .pchat):not([hidden])) #toasts { bottom:55vh; }'));
+  assert.ok(text.includes('body:not(.boardview):has(:is(#chat, .pchat):not([hidden])) #toastList { max-height:calc(45vh - 72px); }'));
+  // with the chat hidden the toasts keep their bottom place, so they do not cover the plan
+  assert.ok(!/body:not\(\.boardview\) #toasts\b/.test(text), 'no toast lift without an open chat');
 });
 
 test('every rule of the block leaves the Board alone', () => {

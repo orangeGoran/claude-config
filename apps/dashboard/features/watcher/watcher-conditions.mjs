@@ -10,8 +10,8 @@ export const WATCHER_CONDITIONS_NEEDS = ['DASH_REPO', 'PR_JQ', 'STALE_RUN_MS', '
 /** Gives the watcher condition and submodule checks. */
 export function watcherConditionsRoutes(ctx) {
 const { DASH_REPO, PR_JQ, STALE_RUN_MS, LOST_LOCK, gh, ghProblem, gitIn, gitRaw, planBase, planBranch, pipelineModes, prLists, longSprints, sprintGone } = ctx;
-// PR_JQ plus the change time the watcher compares
-const WATCH_PR_JQ = PR_JQ.replace(/\}\]$/, ', updatedAt: .updated_at}]');
+// PR_JQ plus the change time the watcher compares, and the head and base repos that headMoves() compares (as OPEN_PR_JQ)
+const WATCH_PR_JQ = PR_JQ.replace(/\}\]$/, ', updatedAt: .updated_at, headRepo: .head.repo.full_name, baseRepo: .base.repo.full_name}]');
 
 // a condition names its project by `name`, else by a `short` that only one project has
 const findProject = (ref, projects) => {

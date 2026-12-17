@@ -20,7 +20,7 @@ const fakeCtx = () => {
   const CENTRAL = path.join(HOME, '.claude', 'pipeline-dashboard');
   const never = (name) => () => { throw new Error('the test must not call ' + name); };
   const ctx = {
-    HOME, CENTRAL, DASH_REPO, ENV: process.env,
+    HOME, CLAUDE_DIR: path.join(HOME, '.claude'), CENTRAL, DASH_REPO, ENV: process.env,
     safeName: (s) => /^[A-Za-z0-9._-]+$/.test(s || ''),
     loadJson: (f, fallback = {}) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return fallback; } },
     tilde: (p) => (p && p.startsWith(HOME + '/') ? '~' + p.slice(HOME.length) : p),

@@ -82,7 +82,7 @@ export async function refreshOnce() {
       project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError }))(proj.upgradeChat, proj.name + '/' + proj.upgradeChat.slug)] : []);
     // the project chats of the ⌘N sheet: a chat in the repo root with no plan file and no PR
     ctx.pcs = ctx.state.flatMap((proj) => (proj.chats || []).map((c) => ({ ...c, kind: 'chat', key: proj.name + '/' + c.slug, file: c.slug,
-      worktree: false, sessions: [], tags: [], status: null, pr: null, asked: true,
+      worktree: false, sessions: [], tags: [], status: null, pr: null,
       project: proj.name, client: proj.client, issuesUrl: proj.issuesUrl, prError: proj.prError }))).sort(byLastActive);
     for (const p of [...ctx.plans, ...ctx.wts, ...ctx.ups, ...ctx.pcs]) if (p.pr) knownPr[p.key] = p.pr;
     // don't clobber the pane (and steal focus) while the user is typing or ticking in it; a clicked radio (the Lane switch) is no typing
