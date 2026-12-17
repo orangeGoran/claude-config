@@ -1,0 +1,13 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The test review no longer runs the whole test suite for each revert check. In a project with no
+  one-file test command, each check shows "NOT RUN" and goes to "Open for a human", so a person can
+  run it by hand. Projects get this change with a bootstrap upgrade.
+internal: |
+  The test-reviewer agent writes the command "not run: no Test (one file) row" instead of the
+  "Test (full)" row. The Claude and Codex test-review skills mark such a check, and a check with the
+  "Test (full)" row, as NOT RUN before the other Step 2 checks. The Codex label
+  "INVALID (sandbox: check slot)" is now "NOT RUN (full suite)". With --fix, a new test that has no
+  one-file row is not run and is listed for a person. The "Revert checks:" summary line keeps its format.
