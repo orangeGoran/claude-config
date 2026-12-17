@@ -58,6 +58,7 @@ const fakeCtx = (over = {}) => {
     chats: new Map(),
     parkedWorking: () => false,
     prUpdateHeld: () => false,
+    listOpenPrs: async () => ({ ok: true, prs: [] }),
     pullRoot: never('pullRoot'),
     sprintsLoad: never('sprintsLoad'),
     gitRaw: never('gitRaw'),

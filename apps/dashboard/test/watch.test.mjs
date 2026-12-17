@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseWaitsFor, prMap, prEvents, outcomeEvents, runLimit, runLimitStop, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
+import { parseWaitsFor, prMap, prEvents, headMoves, outcomeEvents, runLimit, runLimitStop, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
 import * as textM from '../page/js/text.js';
 import { slotReason } from '../page/js/slot-wait.js';
 import { fastLaneChip } from '../features/fast-lane/page.js';
@@ -125,11 +125,26 @@ test('prEvents: GitHub and toISOString times compare by value', () => {
   assert.equal(prEvents({}, [row(7, 'MERGED', { mergedAt: '2026-11-23T10:00:01Z' })], '2026-11-23T10:00:00.000Z').length, 1);
 });
 
-test('prMap: writes the rows as { state } over prev and keeps the other numbers', () => {
+test('prMap: writes the rows as { state, head } over prev and keeps the other numbers', () => {
   const prev = { 1: { state: 'MERGED' }, 7: { state: 'OPEN' } };
-  assert.deepEqual(prMap([row(7, 'MERGED'), row(8, 'OPEN')], prev), { 1: { state: 'MERGED' }, 7: { state: 'MERGED' }, 8: { state: 'OPEN' } });
+  assert.deepEqual(prMap([row(7, 'MERGED', { headRefOid: 'a1' }), row(8, 'OPEN', { headRefOid: 'b2' })], prev),
+    { 1: { state: 'MERGED' }, 7: { state: 'MERGED', head: 'a1' }, 8: { state: 'OPEN', head: 'b2' } });
   assert.deepEqual(prev, { 1: { state: 'MERGED' }, 7: { state: 'OPEN' } }, 'prev is not changed');
-  assert.deepEqual(prMap([row(2, 'OPEN')], null), { 2: { state: 'OPEN' } });
+  assert.deepEqual(prMap([row(2, 'OPEN')], null), { 2: { state: 'OPEN', head: null } }, 'a row with no headRefOid saves head null');
+});
+
+test('headMoves: only an open same-repo auto/ PR whose saved head differs moves', () => {
+  const r = (n, extra = {}) => row(n, 'OPEN', { headRefName: 'auto/st-a', headRefOid: 'new', headRepo: 'example/demo', baseRepo: 'Example/Demo', ...extra });
+  assert.deepEqual(headMoves({ 40: { state: 'OPEN', head: 'old' } }, [r(40)]),
+    [{ number: 40, branch: 'auto/st-a', base: 'main', head: 'new' }]);
+  assert.deepEqual(headMoves({ 40: { state: 'OPEN', head: 'new' } }, [r(40)]), [], 'the same head');
+  assert.deepEqual(headMoves({ 40: { state: 'OPEN' } }, [r(40)]), [], 'old data with no saved head');
+  assert.deepEqual(headMoves({ 40: { state: 'OPEN', head: 'old' } }, [r(40, { state: 'MERGED' })]), [], 'a merged row');
+  assert.deepEqual(headMoves({ 40: { state: 'OPEN', head: 'old' } }, [r(40, { headRefName: 'feature/x' })]), [], 'not a plan branch');
+  assert.deepEqual(headMoves({ 40: { state: 'OPEN', head: 'old' } }, [r(40, { headRepo: 'other/fork' })]), [], 'a fork');
+  assert.deepEqual(headMoves({ 40: { state: 'OPEN', head: 'old' } }, [r(40, { headRepo: undefined })]), [], 'no head repo counts as a fork');
+  assert.deepEqual(headMoves({}, [r(40)]), [], 'a new number');
+  assert.deepEqual(headMoves(null, [r(40)]), [], 'the first tick');
 });
 
 test('prMap and prEvents: a later tick sees an old number merged after since once', () => {

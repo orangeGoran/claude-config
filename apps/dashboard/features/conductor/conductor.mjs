@@ -1,6 +1,8 @@
 // Pure helpers of the conductor: the group chat that gets the watcher events of its group (server.mjs, section "conductor").
-// No imports and no side effects: the server gives the data and the file API in, the tests check the result.
+// No side effects, and only one import: ./event-pr.mjs (the PR event texts), which has no imports.
+// The server gives the data and the file API in, the tests check the result.
 // Guide: docs/plans-dashboard.md, "The conductor".
+import { val, prUpdateText, stackText } from './event-pr.mjs';
 
 /** The slug of the group chat. The chat routes take `group` and this slug. */
 export const CONDUCTOR_SLUG = 'conductor';
@@ -39,7 +41,6 @@ export const ROUNDS_MIN = 1;
 /** The highest number of validation rounds that a group can set. */
 export const ROUNDS_MAX = 4;
 
-const VALUE_MAX = 200;
 const PROJECTS_SHOWN = 20;
 const BULLET_MAX = 300;
 /** The most bullets that sectionBullets() (so poQuestions()) gives of one section; later bullets are not read. */
@@ -91,8 +92,6 @@ export function needsFresh(used, limit, base) {
   return Number.isFinite(used) && used >= limit && used - (Number.isFinite(base) ? base : 0) >= FRESH_GROWTH;
 }
 
-// one value of an event line: at most VALUE_MAX characters, with no line ends
-const val = (v) => String(v ?? '').replace(/[\r\n]+/g, ' ').slice(0, VALUE_MAX);
 // ` (sprint <name>)` for a submodule event or a contracts card of a sprint record, else ''
 const sprintPart = (x) => (x.sprint ? ' (sprint ' + val(x.sprint) + ')' : '');
 // a GitHub text that the conductor and a lead copy into a shell argument: no single quote, double quote, backtick,
@@ -108,7 +107,7 @@ export const hhmm = (at) => {
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 };
 // the local time `YYYY-MM-DD HH:MM` of the reset time `ms` of a quota event, or 'the reset' when it is not a positive number
-// (the same text as quotaWhen() of core/launch-gate.mjs; this file has no imports)
+// (the same text as quotaWhen() of core/launch-gate.mjs; this file imports only ./event-pr.mjs, which has no imports)
 const resetWhen = (ms) => {
   if (!(typeof ms === 'number' && ms > 0)) return 'the reset';
   const d = new Date(ms), two = (n) => String(n).padStart(2, '0');
@@ -215,25 +214,11 @@ export function eventLine(e) {
         + (x.result === 'red' && x.failed ? ' (' + val(x.failed) + ' failed files)' : '') + ' (run merge-back)'; break;
     case 'merge-back-forced': t = p + ' sprint ' + val(x.sprint) + ': merge-back PR #' + val(x.number) + ' forced by the owner past: ' + val(x.cause); break;
     case 'pr-update': t = prUpdateText(p, x); break;
+    case 'stack-moved': case 'stack-parent-closed': t = stackText(p, x); break;
     default: t = p + ' ' + val(x.type);
   }
   return hhmm(x.at) + ' ' + t;
 }
-
-// the text of a pr-update event (plan 3e D20): the PR, its plan, and what the conductor does next
-const prUpdateText = (p, x) => {
-  const why = x.reason ? ': ' + val(x.reason) : '';
-  if (x.number == null) return p + ' PR updates from ' + val(x.base) + ' stopped' + why;
-  const br = String(x.branch ?? '');
-  const plan = br.startsWith('auto/') ? ' (plan ' + val(br.slice(5)) + ')' : '';
-  const what = x.result === 'updated' ? 'updated from ' + val(x.base)
-    : x.result === 'up-to-date' ? 'already up to date with ' + val(x.base)
-      : x.result === 'skipped' ? 'skipped' + why
-        : x.result === 'stopped' ? (x.kind === 'version' ? 'stopped, the version needs a hand fix' + why
-          : 'stopped, needs /merge-parent with ' + val(x.base) + why)
-          : val(x.result);
-  return p + ' PR #' + val(x.number) + plan + ' ' + what;
-};
 
 /**
  * Gives the meaning of the `po-answer` event `x` for the conductor, or '' (plan 4c-1 D3). Each form names the
@@ -243,7 +228,7 @@ const prUpdateText = (p, x) => {
  * `blocking <id>: answer for plan <slug>; send it to a lead chat` (plan 4c-2 D8; `slug` is the event's plan); an
  * id that ends with `-run-q<n>` (a question of a stopped run) → `blocking <id>: answer for the stopped run of <slug>;
  * run dash resume when all its PO questions have answers` (plan 4c-3 D5). Another kind, or no kind, gives ''. Each value is cut to 200 characters and has no line ends.
- * The kind names are the values of QUESTION_KINDS of features/checklist/questions.mjs (this file has no imports).
+ * The kind names are the values of QUESTION_KINDS of features/checklist/questions.mjs (this file imports only ./event-pr.mjs, which has no imports).
  */
 export function poAnswerNote(x) {
   const e = x && typeof x === 'object' ? x : {};

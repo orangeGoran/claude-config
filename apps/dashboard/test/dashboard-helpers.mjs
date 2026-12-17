@@ -52,12 +52,16 @@ const freePort = () => new Promise((resolve, reject) => {
 let tmp, home, repo, plansDir, port, qaPort, server, ghDir, usageApi;
 
 // a stand-in for the gh CLI: answers from files in ghDir and logs every call, so no
-// test ever talks to GitHub
+// test ever talks to GitHub. Switch files in ghDir: fail-open-list fails the open-PR list (`pulls?state=open`),
+// fail-pr fails the single-PR read (`pulls/<n>`)
 const FAKE_GH = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const dir = process.env.FAKE_GH_DIR, a = process.argv.slice(2);
 fs.appendFileSync(path.join(dir, 'calls.log'), a.join(' ') + '\\n');
 const body = path.join(dir, 'body.md');
+const failIf = (n) => { if (fs.existsSync(path.join(dir, n))) { process.stderr.write('HTTP 502: ' + n); process.exit(1); } };
+if (a[0] === 'api' && /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\?state=open/.test(a[1])) failIf('fail-open-list');
+if (a[0] === 'api' && /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\/\\d+$/.test(a[1])) failIf('fail-pr');
 if (a[0] === 'api' && /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\?/.test(a[1])) process.stdout.write(fs.existsSync(path.join(dir, 'list.json')) ? fs.readFileSync(path.join(dir, 'list.json')) : '[]');
 else if (a[1] === 'view' || (a[0] === 'api' && /^repos\\/\\{owner\\}\\/\\{repo\\}\\/pulls\\/\\d+$/.test(a[1]))) process.stdout.write(JSON.stringify({ body: fs.existsSync(body) ? fs.readFileSync(body, 'utf8') : '',
   baseRefName: 'main', headRefName: 'auto/demo-plan' }));

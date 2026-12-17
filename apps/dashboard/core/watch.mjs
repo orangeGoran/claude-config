@@ -39,12 +39,13 @@ export function parseWaitsFor(content) {
 
 /**
  * Writes the PR rows of one watcher tick over the saved PR map.
- * Returns a copy of `prev` (or `{}`) where each row's number holds `{ state }`.
+ * Returns a copy of `prev` (or `{}`) where each row's number holds `{ state, head }` (head = the row's
+ * `headRefOid`, or null).
  * Numbers that are not in `rows` stay, so a PR that merges much later still makes one event only.
  */
 export function prMap(rows, prev) {
   const out = { ...(prev || {}) };
-  for (const r of rows || []) out[r.number] = { state: r.state };
+  for (const r of rows || []) out[r.number] = { state: r.state, head: r.headRefOid || null };
   return out;
 }
 
@@ -73,6 +74,28 @@ export function prEvents(prev, rows, since) {
       else if (r.state === 'CLOSED') type = 'pr-closed';
     }
     if (type) out.push({ type, number: r.number, title: r.title, url: r.url, branch: r.headRefName, base: r.baseRefName });
+  }
+  return out;
+}
+
+/**
+ * Finds the open PRs of a plan branch whose head moved since the last tick.
+ * A row counts only when it is `OPEN`, its head branch starts with `auto/`, its `headRepo` is its `baseRepo`
+ * (case-insensitive; a missing value counts as a fork), and its saved entry has a head that is not the row's
+ * `headRefOid`. A saved entry with no head (old data) gives nothing; the next tick saves the head.
+ * `prev == null` (the first tick) gives `[]`. Returns `{ number, branch, base, head }` per move.
+ * Example: saved `{ 40: { state: 'OPEN', head: 'a1' } }` and a row #40 `auto/st-a` with `headRefOid` `b2` →
+ * `[{ number: 40, branch: 'auto/st-a', base: 'main', head: 'b2' }]`.
+ */
+export function headMoves(prev, rows) {
+  if (prev == null) return [];
+  const out = [];
+  for (const r of rows || []) {
+    if (r.state !== 'OPEN' || !String(r.headRefName || '').startsWith('auto/')) continue;
+    if (!r.headRepo || !r.baseRepo || String(r.headRepo).toLowerCase() !== String(r.baseRepo).toLowerCase()) continue;
+    const old = prev[r.number];
+    if (!old || !old.head || !r.headRefOid || old.head === r.headRefOid) continue;
+    out.push({ number: r.number, branch: r.headRefName, base: r.baseRefName, head: r.headRefOid });
   }
   return out;
 }
