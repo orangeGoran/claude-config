@@ -37,7 +37,8 @@ export const readOrEmpty = (f) => { try { return readFileSync(f, 'utf8'); } catc
  * .claude/bootstrap.json and a check-slot.mjs unless `slot` is false. `addEvents(proj, list)` replaces the fake that
  * records each event list in `calls.events` as `{ proj: <name>, list }`. `workers` is the list of the fake worker book
  * of `workersNow()` (`book.workers()`), or a function that gives it (it can throw); a test changes it with `t.o.workers`.
- * `testWorkers` names the projects that get `testWorkers: true`.
+ * `testWorkers` names the projects that get `testWorkers: true`. The fake git answers `submodule status` with
+ * `t.o.subs` (default `''`), for example `' 3f2a… libs/ui (v1)\n'`.
  */
 export const setup = ({ tips = { main: A, 'sprint/lang-demo': B }, git = () => null, answer = null, env = {}, lock = true,
   longs = [{ name: 'lang-demo', branch: 'sprint/lang-demo', active: true }], sprints = [], boot = BOOT, slot = true,
@@ -48,7 +49,7 @@ export const setup = ({ tips = { main: A, 'sprint/lang-demo': B }, git = () => n
   const busy = new Map();
   const alive = new Set();
   let clock = T0, lockNow = lock;
-  const o = { tips: { ...tips }, boot, slot, answer, failRead: false, blobs: { 'package.json': 'p1', 'pnpm-lock.yaml': 'l1' }, workers };
+  const o = { tips: { ...tips }, boot, slot, answer, failRead: false, blobs: { 'package.json': 'p1', 'pnpm-lock.yaml': 'l1' }, subs: '', workers };
   const fill = (wt) => {
     mkdirSync(path.join(wt, '.git'), { recursive: true });
     mkdirSync(path.join(wt, '.claude', 'scripts'), { recursive: true });
@@ -74,6 +75,7 @@ export const setup = ({ tips = { main: A, 'sprint/lang-demo': B }, git = () => n
     if (args[0] === 'rev-parse' && args[1] === '--git-path') return ok('idx.lock\n');
     if (args[0] === 'rev-parse' && String(args[1]).startsWith('HEAD:')) return ok((o.blobs[args[1].slice(5)] || 'x') + '\n');
     if (args[0] === 'ls-files') return ok(FILES.join('\n') + '\n');
+    if (args[0] === 'submodule' && args[1] === 'status') return ok(o.subs);
     return ok();
   };
   const ctx = {

@@ -1,0 +1,19 @@
+kind: fixed
+audience: internal
+scope: test-line
+summary: |
+  The branch suite now installs the packages again when the install command changes or a
+  submodule moves to another commit, as the test workers already do. Before, it checked only
+  the manifest and the lock files, so a moved submodule could be tested against old packages.
+  After the update, each suite worktree installs once more on its next run.
+internal: |
+  `apps/dashboard/core/install-step.mjs` has the new `installKeyOf(line, entries, subStatus)`
+  and `subLines(text)`; `installStep()` also gives `line` (the trimmed command). The branch
+  suite (`installIn()` of `features/test-line/branch-suite.mjs`) and the test worker both build
+  their key with `installKeyOf()`. The worker key value does not change. The branch suite reads
+  `git submodule status --recursive` when the worktree has a `.gitmodules` file; a failed read
+  stops the run with `cannot read the submodule status` (no install, no suite, the tip is due
+  again). The `installKey` re-export of `branch-suite-core.mjs` is gone. Saved suite keys of the
+  old form do not match, so each suite worktree installs once (issue #340). A run that stops
+  before its install, or ends in a dashboard restart, saves no install key, so a worktree made
+  again always installs.
