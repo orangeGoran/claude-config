@@ -237,3 +237,84 @@ test('merge runs gh pr merge on the reviewed commit, deletes the remote branch, 
   git(repo, 'fetch', '-q'); git(repo, 'reset', '-q', '--hard', 'origin/main');
 });
 
+test('close and merge keep the branch on GitHub while an open PR uses it as its base, or when a read fails', async () => {
+  const act = (b) => post('/api/pr-action', { project: 'demo', slug: 'demo-plan', number: 7, ...b });
+  const log = path.join(ghDir, 'calls.log');
+  const listFile = path.join(ghDir, 'list.json'), list = readFileSync(listFile, 'utf8');
+  const since = () => { const n = readFileSync(log, 'utf8').length; return () => readFileSync(log, 'utf8').slice(n); };
+  const STACKED = 'Kept the branch on GitHub: PR #8 uses it as its base.';
+  const UNREAD = 'Kept the branch on GitHub: cannot read the PRs that use it as their base.';
+  const stacked = { number: 8, headRefName: 'auto/demo-next', headRefOid: 'def', baseRefName: 'auto/demo-plan', isDraft: true,
+    state: 'OPEN', title: 'Stacked', url: 'https://github.com/o/r/pull/8' };
+  try {
+    writeFileSync(listFile, JSON.stringify([...JSON.parse(list), stacked]));
+    let c = since();
+    assert.deepEqual(await act({ action: 'close', deleteBranch: true }), { ok: true, notes: [STACKED] });
+    assert.match(c(), /^pr close 7$/m);
+    assert.doesNotMatch(c(), /--delete-branch/);
+    c = since();
+    const head = 'c'.repeat(40);
+    const m = await act({ action: 'merge', method: 'squash', deleteBranch: true, head });
+    assert.equal(m.ok, true, JSON.stringify(m));
+    assert.equal(m.notes[0], STACKED);
+    assert.doesNotMatch(c(), /^api -X DELETE/m, 'no branch delete while PR #8 uses the branch as its base');
+    // a closed PR on the branch does not keep it
+    writeFileSync(listFile, JSON.stringify([...JSON.parse(list), { ...stacked, state: 'CLOSED' }]));
+    c = since();
+    assert.deepEqual(await act({ action: 'close', deleteBranch: true }), { ok: true });
+    assert.match(c(), /^pr close 7 --delete-branch$/m);
+    writeFileSync(listFile, list);
+    // a live stacked run with no PR yet (its report Base is the branch) keeps it; after the run ends it can go
+    const runs = path.join(plansDir, 'auto-runs'), report = path.join(runs, 'demo-next.md');
+    mkdirSync(runs, { recursive: true });
+    writeFileSync(report, '# Auto-pipeline run: demo-next\n\n- **Base**: `auto/demo-plan`\n- **Final base**: `main`\n');
+    const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline demo-next.md'], { stdio: 'ignore' });
+    try {
+      c = since();
+      assert.deepEqual(await act({ action: 'close', deleteBranch: true }),
+        { ok: true, notes: ['Kept the branch on GitHub: the live run of plan demo-next uses it as its base.'] });
+      assert.match(c(), /^pr close 7$/m);
+      assert.doesNotMatch(c(), /--delete-branch/);
+      c = since();
+      const ml = await act({ action: 'merge', method: 'squash', deleteBranch: true, head });
+      assert.equal(ml.ok, true, JSON.stringify(ml));
+      assert.equal(ml.notes[0], 'Kept the branch on GitHub: the live run of plan demo-next uses it as its base.');
+      assert.doesNotMatch(c(), /^api -X DELETE/m, 'no branch delete while a live run uses the branch as its base');
+    } finally { helper.kill(); }
+    await new Promise((r) => helper.once('exit', r));
+    c = since();
+    assert.deepEqual(await act({ action: 'close', deleteBranch: true }), { ok: true });
+    assert.match(c(), /^pr close 7 --delete-branch$/m, 'a report of a run that is not live does not keep the branch');
+    rmSync(report, { force: true });
+    for (const sw of ['fail-open-list', 'fail-pr']) {
+      writeFileSync(path.join(ghDir, sw), '');
+      try {
+        c = since();
+        assert.deepEqual(await act({ action: 'close', deleteBranch: true }), { ok: true, notes: [UNREAD] }, sw);
+        assert.match(c(), /^pr close 7$/m, sw);
+        assert.doesNotMatch(c(), /--delete-branch/, sw);
+      } finally { rmSync(path.join(ghDir, sw), { force: true }); }
+    }
+    // the merge with a failed list read keeps the branch too
+    writeFileSync(path.join(ghDir, 'fail-open-list'), '');
+    c = since();
+    const m2 = await act({ action: 'merge', method: 'squash', deleteBranch: true, head });
+    assert.equal(m2.notes[0], UNREAD);
+    assert.doesNotMatch(c(), /^api -X DELETE/m);
+    rmSync(path.join(ghDir, 'fail-open-list'), { force: true });
+    // the merge with a failed read of the merged PR says why the branch stays
+    writeFileSync(path.join(ghDir, 'fail-pr'), '');
+    c = since();
+    const m3 = await act({ action: 'merge', method: 'squash', deleteBranch: true, head });
+    assert.equal(m3.ok, true, JSON.stringify(m3));
+    assert.equal(m3.notes[0], UNREAD);
+    assert.doesNotMatch(c(), /^api -X DELETE/m);
+  } finally {
+    rmSync(path.join(ghDir, 'fail-open-list'), { force: true });
+    rmSync(path.join(ghDir, 'fail-pr'), { force: true });
+    rmSync(path.join(plansDir, 'auto-runs', 'demo-next.md'), { force: true });
+    writeFileSync(listFile, list);
+    await act({ action: 'ready' });
+  }
+});
+

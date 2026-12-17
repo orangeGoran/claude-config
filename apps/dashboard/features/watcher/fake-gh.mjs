@@ -30,6 +30,11 @@
 //   pr-<n>.json    also { author, state, head, requested }, the exact PR_READ_JQ output (the fake runs no jq)
 //   fail-review-<n>  the review request (`-X POST repos/<o>/<r>/pulls/<n>/requested_reviewers`) fails with the file's text;
 //                  else the fake adds the `reviewers` of the input to `requested` in pr-<n>.json and prints {}
+// the stack step (features/watcher/watcher-stack.mjs):
+//   fail-patch-pr-<n>  the base move (`-X PATCH repos/<o>/<r>/pulls/<n> -f base=<x>`) fails with the file's text;
+//                  else the fake sets baseRefName of row n in list.json and in pr-<n>.json (when it exists) and prints {}
+//   fail-comment-<n>   the comment POST (`-X POST repos/<o>/<r>/issues/<n>/comments`) fails with the file's text;
+//                  else it prints {} (calls.log keeps the call)
 export const FAKE_GH = `#!/usr/bin/env node
 const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2);
@@ -59,6 +64,26 @@ if (a[0] === 'api' && a[1] === '-X' && a[2] === 'POST' && /^repos\\/[^/]+\\/[^/]
   const rows = JSON.parse(read(upd ? 'updated.json' : 'list.json', '[]'));
   const page = +((a[1].match(/[?&]page=(\\d+)/) || [])[1] || 1);
   process.stdout.write(JSON.stringify(rows.slice((page - 1) * 100, page * 100)));
+} else if (a[0] === 'api' && a[1] === '-X' && a[2] === 'PATCH' && /^repos\\/[^/]+\\/[^/]+\\/pulls\\/\\d+$/.test(a[3])) {
+  const n = a[3].match(/(\\d+)$/)[1];
+  if (fs.existsSync(f('fail-patch-pr-' + n))) fail('fail-patch-pr-' + n);
+  const arg = a.find((x) => x.startsWith('base='));
+  if (arg) {
+    const base = arg.slice(5);
+    const rows = JSON.parse(read('list.json', '[]'));
+    for (const r of rows) if (String(r.number) === n) r.baseRefName = base;
+    fs.writeFileSync(f('list.json'), JSON.stringify(rows));
+    if (fs.existsSync(f('pr-' + n + '.json'))) {
+      const pr = JSON.parse(read('pr-' + n + '.json', '{}'));
+      pr.baseRefName = base;
+      fs.writeFileSync(f('pr-' + n + '.json'), JSON.stringify(pr));
+    }
+  }
+  process.stdout.write('{}');
+} else if (a[0] === 'api' && a[1] === '-X' && a[2] === 'POST' && /^repos\\/[^/]+\\/[^/]+\\/issues\\/\\d+\\/comments$/.test(a[3])) {
+  const n = a[3].match(/issues\\/(\\d+)\\//)[1];
+  if (fs.existsSync(f('fail-comment-' + n))) fail('fail-comment-' + n);
+  process.stdout.write('{}');
 } else if (a[0] === 'api' && /\\/pulls\\/\\d+$/.test(a[1])) {
   const n = a[1].match(/(\\d+)$/)[1];
   if (fs.existsSync(f('fail-pr-' + n))) fail('fail-pr-' + n);

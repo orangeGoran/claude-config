@@ -215,6 +215,33 @@ export function prsToUpdate(open, merged) {
     .sort((a, b) => a.number - b.number);
 }
 
+/** The comment that the watcher posts on a stacked PR when its parent PR was closed without a merge. */
+export const STACK_CLOSED_TEXT = 'The PR this one is stacked on was closed without a merge. Run the plan again from main, or move the PR by hand.';
+
+const BASE_LINE = /^(\s*[-*]\s*\*\*Base\*\*:\s*)(.*?)\s*$/;
+const STACKED_LINE = /^\s*[-*]\s*\*\*Stacked on\*\*:/;
+/**
+ * Gives the run report text after the watcher moved the stacked PR of the report to `base`.
+ * The value of the first `- **Base**:` line becomes `` `<base>` ``, the `- **Stacked on**:` line goes, and every
+ * other line (also `- **Final base**:`) stays byte for byte. Returns null when the text has no `- **Base**:` line or
+ * its value (in backticks or bare) is not `parentBranch`.
+ * Example: `- **Base**: \`auto/st-a\`` with parentBranch `auto/st-a` and base `main` → `- **Base**: \`main\``.
+ */
+export function movedReport(text, parentBranch, base) {
+  const lines = String(text ?? '').split('\n');
+  const i = lines.findIndex((l) => BASE_LINE.test(l));
+  if (i < 0) return null;
+  const m = lines[i].match(BASE_LINE);
+  if (m[2].replace(/^`(.*)`$/, '$1').trim() !== parentBranch) return null;
+  const out = [];
+  lines.forEach((l, j) => {
+    // the line end stays: a CRLF report keeps its `\r` on the new Base line
+    if (j === i) out.push(m[1] + '`' + base + '`' + (l.endsWith('\r') ? '\r' : ''));
+    else if (!STACKED_LINE.test(l)) out.push(l);
+  });
+  return out.join('\n');
+}
+
 const HINTS = {
   conflict: 'Click /merge-parent in the chat',
   version: 'Set the version by hand, then push',
