@@ -185,6 +185,9 @@ test('outcomeEvents: the blocked object of the run goes into the event; none giv
   assert.deepEqual(outcomeEvents(prev, { a: { outcome: 'failed', status, blocked } }),
     [{ type: 'run-outcome', slug: 'a', outcome: 'failed', status, previous: 'running', blocked }]);
   assert.equal('blocked' in outcomeEvents(prev, { a: { outcome: 'failed', status: 'FAILED: test' } })[0], false);
+  // previousBlocked names the kind of the saved block; a saved entry with no block gives no previousBlocked key
+  assert.equal(outcomeEvents({ a: { outcome: 'failed', status, blocked } }, { a: { outcome: 'failed', status: 'FAILED: test' } })[0].previousBlocked, 'lost');
+  assert.equal('previousBlocked' in outcomeEvents({ a: { outcome: 'failed', status: 'FAILED: test' } }, { a: { outcome: 'failed', status, blocked } })[0], false);
 });
 
 // ---------- runLimit: the usage limit notes of a run ----------

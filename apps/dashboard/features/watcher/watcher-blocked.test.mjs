@@ -1,13 +1,14 @@
 // Server tests of a blocked pipeline run (docs/plans-dashboard.md, "Pipeline modes and run reports" and "Alerts"):
 // a permission block and a lost session ring "run blocked" with the reason and the next step, a lost session rings once
-// per PID (also after a restart), an old lost session rings nothing, and a run that a usage limit stopped is not blocked.
+// per PID (also after a restart), an old lost session rings nothing, a busy chat on a lost run gives a running event with
+// lostChat, and a run that a usage limit stopped is not blocked.
 // The run logs and the run reports are files that the test writes; the lost sessions are child PIDs that the test stops.
 //
 //   node .claude/scripts/check-slot.mjs one apps/dashboard/features/watcher/watcher-blocked.test.mjs
 import { test } from 'node:test';
 import { assert, writeFileSync, existsSync, readFileSync, utimesSync, path, makeRepo, register, unregister, report, settle,
   tick, quiet, events, ofType, watchJson, notes, plan, liveHelper, startServer, envFor, freePort, stop, extraServers,
-  mkdirSync, tmp, bin, port } from './watcher-helpers.mjs';
+  mkdirSync, tmp, bin, port, post, stateDir } from './watcher-helpers.mjs';
 
 const MIN = 60 * 1000;
 const two = (n) => String(n).padStart(2, '0');
@@ -52,6 +53,56 @@ test('blocked run: a permission block rings run blocked with the reason and the 
     assert.equal(lines.length, 1);
     assert.match(lines[0], /-title blk-perm · run blocked -subtitle a -message permission denied for git submodule update; last denied: Bash: git\. Next: Add an allow rule/);
   } finally { unregister(['blk-perm']); }
+});
+
+test('blocked run: FAILED to BLOCKED rings run blocked once; a blocked run that stays blocked rings nothing', async () => {
+  const root = makeRepo('blk-f2b', { plans: plans('a') });
+  try {
+    report(root, 'a', 'FAILED: test');
+    register([{ name: 'blk-f2b', root }]);
+    await settle(() => watchJson('blk-f2b')?.outcomes?.a, 'the first tick');
+    writeLog(root, 'a', [{ type: 'result', subtype: 'success', is_error: false, permission_denials: [
+      { tool_name: 'Bash', tool_input: { command: 'git submodule update --init' } }] }]);
+    report(root, 'a', 'BLOCKED: permission denied for git submodule update');
+    const ev = await settle(async () => (await outcomeEvents('blk-f2b', 'a')).find((e) => e.blocked), 'the blocked event');
+    assert.equal(ev.previous, 'failed');
+    assert.equal(ev.blocked.kind, 'permission');
+    const lines = await settle(() => { const l = linesOf(notes(), 'blk-f2b', 'a'); return l.length && l; }, 'the notification');
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /-title blk-f2b · run blocked -subtitle a -message permission denied for git submodule update/);
+    // another BLOCKED text: the saved entry was blocked, so no second notification
+    report(root, 'a', 'BLOCKED: permission denied for git submodule update --init');
+    const ev2 = await settle(async () => (await outcomeEvents('blk-f2b', 'a')).find((e) => e.previousBlocked), 'the second blocked event');
+    assert.equal(ev2.previousBlocked, 'permission');
+    await quiet();
+    assert.equal(linesOf(notes(), 'blk-f2b', 'a').length, 1);
+  } finally { unregister(['blk-f2b']); }
+});
+
+test('blocked run: a busy chat on a lost run makes it running again; the event carries lostChat and rings nothing', async () => {
+  const root = makeRepo('blk-chat', { plans: plans('a') });
+  mkdirSync(path.join(stateDir('blk-chat'), 'ask'), { recursive: true });
+  writeFileSync(path.join(stateDir('blk-chat'), 'ask', 'a.json'), JSON.stringify({ root: true }));
+  try {
+    pidReport(root, 'a', 'RUNNING', NEVER);
+    age(root, 'a', 2 * MIN);
+    register([{ name: 'blk-chat', root }]);
+    await settle(async () => (await plan('blk-chat', 'a')).run?.blocked, 'the lost run');
+    await settle(() => watchJson('blk-chat')?.outcomes?.a?.outcome === 'failed', 'the saved failed outcome');
+    const before = linesOf(notes(), 'blk-chat', 'a').length;
+    assert.deepEqual(await post('/api/chat/send', { project: 'blk-chat', slug: 'a', text: 'look at it' }), { ok: true });
+    const ev = await settle(async () => (await outcomeEvents('blk-chat', 'a')).find((e) => e.outcome === 'running'), 'the running event');
+    assert.equal(ev.previous, 'failed');
+    assert.equal(ev.lostChat, true, 'the conductor skips it (conductorSkips)');
+    const row = (await plan('blk-chat', 'a')).run;
+    assert.equal(row.outcome, 'running');
+    assert.equal('lostChat' in row, false, '/api/state does not send it');
+    await quiet();
+    assert.equal(linesOf(notes(), 'blk-chat', 'a').length, before, 'a running event rings nothing');
+  } finally {
+    await post('/api/chat/stop', { project: 'blk-chat', slug: 'a' });
+    unregister(['blk-chat']);
+  }
 });
 
 test('blocked run: a lost session turns blocked and rings once; a live launcher and a report Outcome that is not running stay', async () => {

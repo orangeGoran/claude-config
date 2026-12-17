@@ -482,6 +482,10 @@ test('a blocked run: eventLine names the kind, the reason and the next step; con
   assert.equal(conductorSkips({ ...e, blocked: { ...blocked, old: true } }), true, 'an old lost run');
   assert.equal(conductorSkips({ ...e, blocked: { ...blocked, repeat: true } }), true, 'a repeat of the same lost session');
   assert.equal(conductorSkips(e), false, 'a new blocked run reaches the conductor');
+  // a busy chat made the lost run running again: no resume, so no event for the conductor
+  const back = { at: at(13, 25), project: 'acme-web', type: 'run-outcome', slug: 'a-b', outcome: 'running', previous: 'failed', status: 'RUNNING' };
+  assert.equal(conductorSkips({ ...back, lostChat: true }), true, 'a chat on a lost run');
+  assert.equal(conductorSkips(back), false, 'a resume reaches the conductor');
   const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
   assert.ok(t.includes('a failure, a blocked run (at once, with its reason and next step), a version stop'));
 });

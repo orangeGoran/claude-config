@@ -85,12 +85,20 @@ test('a run-failed rule sends "run blocked" with the reason and the next step, a
   assert.doesNotMatch(text, /run failed/);
   assert.deepEqual(eventTexts(rules, PROJ, [{ ...ev, blocked: { ...blocked, old: true } }]).texts, [], 'an old lost run');
   assert.deepEqual(eventTexts(rules, PROJ, [{ ...ev, blocked: { ...blocked, repeat: true } }]).texts, [], 'a repeat of the same lost session');
-  // a lost run of a new session PID after a failed outcome gives a text; a permission block after failed does not
-  const lostEv = { ...ev, previous: 'failed', status: 'BLOCKED: lost session — the run process (pid 33) is gone; Resume',
+  // a lost run of a new session PID after a failed outcome gives a text, also after a block
+  const lostEv = { ...ev, previous: 'failed', previousBlocked: 'lost', status: 'BLOCKED: lost session — the run process (pid 33) is gone; Resume',
     blocked: { kind: 'lost', pid: 33, reason: 'the run process (pid 33) is gone; the report said RUNNING', next: 'Resume the run.' } };
   const [lostText] = eventTexts(rules, PROJ, [lostEv]).texts;
   assert.ok(lostText.startsWith('shop · run blocked · 0413-export\n'), lostText);
-  assert.deepEqual(eventTexts(rules, PROJ, [{ ...ev, previous: 'failed' }]).texts, [], 'a failed run that stays failed');
+  // FAILED to BLOCKED (the saved entry was not blocked) gives a text; a blocked run that stays blocked does not
+  const nowTexts = eventTexts(rules, PROJ, [{ ...ev, previous: 'failed' }]).texts;
+  assert.equal(nowTexts.length, 1, 'FAILED to BLOCKED gives one text');
+  const [nowBlocked] = nowTexts;
+  assert.ok(nowBlocked.startsWith('shop · run blocked · 0413-export\n'), nowBlocked);
+  assert.deepEqual(eventTexts(rules, PROJ, [{ ...ev, previous: 'failed', previousBlocked: 'permission' }]).texts, [], 'a blocked run that stays blocked');
+  const stays = { ...ev, previous: 'failed', status: 'FAILED: lint' };
+  delete stays.blocked;
+  assert.deepEqual(eventTexts(rules, PROJ, [stays]).texts, [], 'a failed run that stays failed');
   const plain = { ...ev, status: 'FAILED: test' };
   delete plain.blocked;
   assert.deepEqual(eventTexts(rules, PROJ, [plain]).texts, ['shop · run failed · 0413-export\nReason: FAILED: test']);

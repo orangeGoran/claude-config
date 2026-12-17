@@ -183,6 +183,9 @@ const watchProject = async (proj, projects, cache) => {
     // a lost session rings once per session PID, also after a flip back to running and after a restart: the mark goes
     // into watch.json with the next state save, before the events and the notifications of step 7
     for (const e of events) {
+      // a busy chat in the worktree of a lost run makes it `running` again (markBlocked() of routes/project-runs.mjs):
+      // no resume, so the event gets `lostChat` and the conductor skips it
+      if (e.type === 'run-outcome' && e.outcome === 'running' && bySlug.get(e.slug)?.run?.lostChat) e.lostChat = true;
       if (e.type !== 'run-outcome' || e.blocked?.kind !== 'lost') continue;
       if ((saved.lostRung || {})[e.slug] === e.blocked.pid) e.blocked = { ...e.blocked, repeat: true };
       next.lostRung[e.slug] = e.blocked.pid;
@@ -551,10 +554,11 @@ const watchProject = async (proj, projects, cache) => {
     else if (e.type === 'run-outcome' && (e.outcome === 'needs-you' || e.outcome === 'failed')) {
       const was = (saved.outcomes || {})[e.slug];
       const prOpen = (s) => /^PR OPEN/i.test(String(s || ''));
-      // a lost event that is not a repeat names a new session PID: it rings also when the outcome was failed already
-      // (a resumed launcher died before the watcher saw it running)
-      const newLost = e.blocked?.kind === 'lost' && !e.blocked.repeat;
-      if (!(e.previous !== e.outcome || newLost || (prOpen(e.status) && !prOpen(was && was.status)))) continue;
+      // a new block rings also when the outcome was failed already: a lost event that is not a repeat names a new session
+      // PID (a resumed launcher died before the watcher saw it running), and another block rings when the saved entry
+      // was not blocked (FAILED to BLOCKED keeps the outcome failed)
+      const newBlock = !!e.blocked && (e.blocked.kind === 'lost' ? !e.blocked.repeat : !e.previousBlocked);
+      if (!(e.previous !== e.outcome || newBlock || (prOpen(e.status) && !prOpen(was && was.status)))) continue;
       // a blocked run names its reason and next step; an old lost run and a repeat of the same lost session ring nothing
       if (e.outcome === 'failed' && e.blocked) {
         if (!e.blocked.old && !e.blocked.repeat) note(e.slug, 'run blocked', e.blocked.reason + '. Next: ' + e.blocked.next);

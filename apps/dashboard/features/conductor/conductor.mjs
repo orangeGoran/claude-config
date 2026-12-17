@@ -265,12 +265,14 @@ export function poAnswerNote(x) {
  * own `auto-launch` event, #241), and a `lead-reply` with `between: true` (written while the lead's background tasks
  * still ran; the final reply comes later, #241). A run that goes back to `running` after another outcome (a resume)
  * is not skipped. A blocked `run-outcome` with `blocked.old` (a lost run older than 24 h) or `blocked.repeat` (the same
- * lost session again) is skipped too. events.jsonl keeps every event.
+ * lost session again) is skipped too, and a `running` one with `lostChat` (a busy chat made a lost run running again,
+ * no resume). events.jsonl keeps every event.
  */
 export function conductorSkips(e) {
   if (!e) return false;
   if (e.type === 'lead-reply') return e.between === true;
   if (e.type === 'run-outcome' && e.blocked && (e.blocked.old || e.blocked.repeat)) return true;
+  if (e.type === 'run-outcome' && e.lostChat === true) return true;
   return e.type === 'run-outcome' && e.outcome === 'running' && (e.previous === 'running' || e.previous == null);
 }
 

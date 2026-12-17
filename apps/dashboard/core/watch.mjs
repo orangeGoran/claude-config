@@ -81,7 +81,8 @@ export function prEvents(prev, rows, since) {
  * Compares the saved run outcomes with the new ones and returns a `run-outcome` event
  * for each slug whose `outcome` or `status` changed. `prev === null` gives no events.
  * A slug that is new in `next` counts as changed from null.
- * The event gets the `limit` note and the `blocked` object (core/blocked.mjs) of its `next` entry when they are set.
+ * The event gets the `limit` note and the `blocked` object (core/blocked.mjs) of its `next` entry when they are set,
+ * and `previousBlocked` (the `kind` of the saved entry's `blocked`) when the saved entry was blocked.
  */
 export function outcomeEvents(prev, next) {
   if (prev == null) return [];
@@ -92,6 +93,7 @@ export function outcomeEvents(prev, next) {
     const e = { type: 'run-outcome', slug, outcome: n.outcome, status: n.status, previous: p ? p.outcome : null };
     if (n.limit) e.limit = n.limit;
     if (n.blocked) e.blocked = n.blocked;
+    if (p && p.blocked) e.previousBlocked = p.blocked.kind;
     out.push(e);
   }
   return out;

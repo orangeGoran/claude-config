@@ -95,7 +95,8 @@ const branchSlug = (branch) => (/^auto\/(.+)$/.exec(String(branch || '')) || [])
  * With a `run-failed` rule, a failed `run-outcome` gives `<label> · run failed · <slug>` with its status, or, when the event
  * has `blocked` (core/blocked.mjs), `<label> · run blocked · <slug>` with the reason and the next step. An event whose
  * `blocked` is `old` or `repeat` (an old lost run, a second event of the same lost session) gives no text. A lost event of
- * a new session PID gives its text also when the previous outcome was failed.
+ * a new session PID, and another block whose event has no `previousBlocked`, give their text also when the previous
+ * outcome was failed.
  */
 export const eventTexts = (rules, proj, events, { urgency = () => '' } = {}) => {
   const texts = [];
@@ -121,8 +122,10 @@ export const eventTexts = (rules, proj, events, { urgency = () => '' } = {}) => 
       out = out.filter((r) => r.kind !== 'plan-done' || (r.done || []).length < r.plans.length);
     }
     if (e.type === 'run-outcome' && (e.blocked?.old || e.blocked?.repeat)) continue;
-    // a lost event that is not a repeat names a new session PID, so it gives a text also when the run was failed already
-    if (e.type === 'run-outcome' && e.outcome === 'failed' && (e.previous !== 'failed' || e.blocked?.kind === 'lost') && out.some((r) => r.kind === 'run-failed')) {
+    // a new block gives a text also when the run was failed already: a lost event that is not a repeat (a new session
+    // PID), or another block when the saved entry was not blocked (FAILED to BLOCKED)
+    const newBlock = !!e.blocked && (e.blocked.kind === 'lost' || !e.previousBlocked);
+    if (e.type === 'run-outcome' && e.outcome === 'failed' && (e.previous !== 'failed' || newBlock) && out.some((r) => r.kind === 'run-failed')) {
       texts.push((e.blocked
         ? [label + ' · run blocked · ' + e.slug, 'Reason: ' + e.blocked.reason, 'Next: ' + e.blocked.next, urgency(e.slug)]
         : [label + ' · run failed · ' + e.slug, 'Reason: ' + (e.status || 'unknown'), urgency(e.slug)]).filter(Boolean).join('\n'));

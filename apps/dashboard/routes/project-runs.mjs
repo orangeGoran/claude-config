@@ -214,17 +214,21 @@ const ticketsOf = (facts) => facts.tickets.map((t) => ({ ...t }));
  * last `pipeline session started` line is dead. A lost run gets the status `BLOCKED: lost session — …` and the outcome
  * `failed` (the report file does not change), and `blocked.old` when its report is older than LOST_OLD_MS. Each reason
  * goes through redact().
+ * A run that would be lost but a chat works on it keeps `running` and gets the hidden field `lostChat` (not enumerable,
+ * so `/api/state` does not send it): the watcher marks its `running` event, and the conductor skips that event.
  * Example: a `RUNNING` report of 2 minutes ago whose session PID 22 is dead → status `BLOCKED: lost session — the run
  * process (pid 22) is gone; Resume`, outcome `failed`, blocked `{ kind: 'lost', pid: 22, … }`.
  */
 const markBlocked = (run, key, reportAt, launch, chat) => {
   const ch = chat.chats.get(key);
   const pid = sessionPid(run.content);
-  const gone = run.outcome === 'running' && run.reportOutcome === 'running'
+  const dead = run.outcome === 'running' && run.reportOutcome === 'running'
     && launch.launches.get(key)?.state !== 'starting'
-    && !(ch?.busy || ch?.bg.size || chat.parkedWorking(key))
     && reportAt != null && Date.now() - reportAt >= LOST_GRACE_MS
     && pid != null && !pidAlive(pid);
+  const chatting = !!(ch?.busy || ch?.bg.size || chat.parkedWorking(key));
+  if (dead && chatting) Object.defineProperty(run, 'lostChat', { value: true, enumerable: false, writable: true, configurable: true });
+  const gone = dead && !chatting;
   const denial = run.denial && /^BLOCKED/.test(String(run.status || '')) ? redact(run.denial) : null;
   const blocked = blockedOf({ status: run.status, outcome: run.outcome, content: run.content, gone, pid, denial, limitStop: run.limitStop });
   if (!blocked) return;
