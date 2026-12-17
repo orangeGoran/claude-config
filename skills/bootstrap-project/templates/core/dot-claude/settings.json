@@ -5,6 +5,9 @@
     "deny": @@SETTINGS_DENY@@
   },
   "hooks": @@SETTINGS_HOOKS@@,
+@@IF HAS_ENABLED_MCP_SERVERS@@
+  "enabledMcpjsonServers": @@ENABLED_MCP_SERVERS@@,
+@@END@@
   "attribution": {
     "commit": "",
     "pr": ""

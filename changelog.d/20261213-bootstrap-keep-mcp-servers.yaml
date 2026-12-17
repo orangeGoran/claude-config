@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: bootstrap-project
+summary: |
+  A scaffolding upgrade no longer drops the MCP servers that a project turns on in its Claude settings. When the setup answers do not name the servers yet, the render copies the list from the project's current settings file, and the next save of the answers keeps it. A settings file that is broken now stops the render with a clear message, instead of a silent loss of the list.
+internal: |
+  New optional answers field `rules.enabledMcpServers[]` (names match `/^[\w.-]{1,64}$/`, checked by `checkParams()`). The template `templates/core/dot-claude/settings.json` renders it as `enabledMcpjsonServers` inside `@@IF HAS_ENABLED_MCP_SERVERS@@` (only for a list that is not empty, so other projects get the same file). New export `mcpServersFromRepo(repo)` in `render.mjs`: `main()` calls it right after the answers parse when the field is missing, in every repo mode; a missing file or key gives no list, an unreadable, non-JSON or non-object file or a key that is not a list exits 1 with a fixed text that never quotes the file. `--apply`, `--rehash`, `--set`, `--take` and `--decline` then save the field. `upgrade-run.mjs` counts that save as a write of `bootstrap.json`, so the checks run before the apply also when the saved hash matches. `contracts.md` and `checklist.md` have one row each. Tests: `test/bootstrap-project-mcp-servers.test.mjs`.
