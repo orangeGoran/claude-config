@@ -32,7 +32,7 @@ import {
   readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { installKey, installStep } from '../dashboard/core/install-step.mjs';
+import { installKeyOf, installStep } from '../dashboard/core/install-step.mjs';
 import {
   budgetOf, isAlive, poolDirOf, startOf, DONE_LINE_RE,
 } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
@@ -559,9 +559,9 @@ export function makeWorker({
 
   /**
    * Runs the install step of `answers` in `folder` when its key changed. No install step (installStep() null) or no
-   * manifest → deletes `<folder>.install-key` and gives true. The key is installKey() of the trimmed command line, the
-   * sha1 of each key file's bytes (`none:<file>` when missing) and `git submodule status --recursive` with no describe
-   * part. The same key as `<folder>.install-key` → true. Else the install runs one at a time per repo (a stopped job
+   * manifest → deletes `<folder>.install-key` and gives true. The key is installKeyOf() of the trimmed command line, the
+   * sha1 of each key file's bytes (`none:<file>` when missing) and `git submodule status --recursive` (subLines() drops
+   * the describe part). The same key as `<folder>.install-key` → true. Else the install runs one at a time per repo (a stopped job
    * starts none), with HUSKY=0 and the job environment, 20 min; success writes the key file. `onWait()` is called before
    * the wait for the install of another job of the repo, `onStep('install')` before the install starts. Gives true on
    * success.
@@ -570,21 +570,19 @@ export function makeWorker({
     const step = installStep(answers);
     const keyFile = `${folder}.install-key`;
     if (!step || !existsSync(path.join(folder, step.manifest))) { rmSync(keyFile, { force: true }); return true; }
-    const list = [String(answers.stack.installCmd).trim()];
+    const entries = [];
     for (const f of step.files) {
       const p = path.join(folder, f);
       let entry = 'none:' + f;
       try { if (statSync(p).isFile()) entry = sha1(readFileSync(p)); } catch { /* missing */ }
-      list.push(entry);
+      entries.push(entry);
     }
     let subs = '';
     if (existsSync(path.join(folder, '.gitmodules'))) {
-      const s = await git(folder, ['submodule', 'status', '--recursive'], gitEnv);
-      // a moved tag changes only the (describe) part: it does not change the key
-      subs = s.out.split('\n').map((l) => l.replace(/ \([^()]*\)\s*$/, '').trimEnd()).filter(Boolean).join('\n');
+      // subLines() in installKeyOf() drops the (describe) part: a moved tag does not change the key
+      subs = (await git(folder, ['submodule', 'status', '--recursive'], gitEnv)).out;
     }
-    list.push(subs);
-    const k = installKey(list);
+    const k = installKeyOf(step.line, entries, subs);
     let old = null;
     try { old = readFileSync(keyFile, 'utf8').trim(); } catch { /* no install yet */ }
     if (old === k) return true;
