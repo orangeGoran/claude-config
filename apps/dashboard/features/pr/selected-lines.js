@@ -124,16 +124,18 @@ async function renderLocalTab(p, v = ctx.view) {
   if (v.prDraw === sig && v.$('prview')) return;   // a state refresh: the 3-second tick redraws the files
   v.prDraw = sig;
   prDiff[p.key] = { files: [], from: 'local' };
+  const chat = p.kind === 'chat';   // a project chat: the files it changed in the repo root
   v.root.innerHTML = `
     <div class="rbar">
-      <div class="rleft"><button data-v="rback" title="Back to the plan (Esc)">‹ Plan</button>${projPill(p.project)}</div>
+      <div class="rleft"><button data-v="rback" title="Back to the ${chat ? 'chat' : 'plan'} (Esc)">‹ ${chat ? 'Chat' : 'Plan'}</button>${projPill(p.project)}</div>
       <span class="rname" title="${escA((p.title || p.slug) + '\n' + p.client + ' / ' + p.project + ' / ' + p.file)}">${inline(p.title || p.slug)}</span>
       <div class="rright"><span class="seen" data-v="rseen"></span><span class="btns" data-v="ract"></span></div></div>
-    <div data-v="prview" class="dim" style="padding:16px 24px" data-of="${escA(sig)}">reading the worktree…</div>`;
+    <div data-v="prview" class="dim" style="padding:16px 24px" data-of="${escA(sig)}">reading the ${chat ? 'repo root' : 'worktree'}…</div>`;
   v.$('rback').addEventListener('click', () => { prTab[p.key] = 'plan'; renderDetail(false, v); });
   const vs = document.createElement('button');
-  vs.innerHTML = VSCODE_SVG; vs.className = 'rfbtn vsbtn'; vs.title = 'Open the plan’s worktree in VS Code';
-  vs.setAttribute('aria-label', 'Open the plan’s worktree in VS Code');
+  const vsTitle = chat ? 'Open the repo root in VS Code' : 'Open the plan’s worktree in VS Code';
+  vs.innerHTML = VSCODE_SVG; vs.className = 'rfbtn vsbtn'; vs.title = vsTitle;
+  vs.setAttribute('aria-label', vsTitle);
   vs.addEventListener('click', () => post('/api/vscode', { project: p.project, slug: p.slug }));
   v.$('ract').appendChild(vs);
   delete prLocal[p.key];   // read it again: the run changes it all the time

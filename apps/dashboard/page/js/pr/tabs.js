@@ -29,8 +29,12 @@ export const prChip = (pr) => {
 
 export const saveViewed = () => { try { localStorage.setItem('dash-pr-viewed', JSON.stringify(ctx.prViewed)); } catch {} };
 
-// a run with a worktree and no PR yet: Files shows the worktree's changes against the base, read only
-export const localOnly = (p) => !!(p && !p.pr && p.worktree && p.kind !== 'wt');
+// a run with a worktree and no PR yet: Files shows the worktree's changes against the base, read only.
+// A project chat (kind 'chat') works in the repo root: Files shows the files that the chat changed, read only
+export const localOnly = (p) => !!(p && !p.pr && (p.worktree || p.kind === 'chat') && p.kind !== 'wt');
+/** Gives true when the project chat p fills the middle of its pane (the chat under its title strip). Its Files view keeps
+ *  the chat at the right, with the divider, as the plan view does. */
+export const chatMid = (p) => !!p && p.kind === 'chat' && ctx?.prTab?.[p.key] !== 'files';
 // the key of a plan's viewed and recheck marks: its PR, or its worktree before the PR exists
 export const marksKey = (p) => p.pr ? p.pr.url : 'local:' + p.key;
 export const isViewed = (p, f) => (ctx.prViewed[marksKey(p)] || {})[f.path] === f.hash;
@@ -54,11 +58,13 @@ export const prTabs = (p, tab) => !p.pr && !ctx.hasChat(p) && !localOnly(p) ? ''
 const filesCount = (p) => p.pr
   ? (ctx.prData[p.key] && ctx.prData[p.key].changedFiles != null ? ctx.prData[p.key].changedFiles
     : ctx.prDiff[p.key] && ctx.prDiff[p.key].files ? ctx.prDiff[p.key].files.length : null)
+  : p.kind === 'chat' ? ((L) => L && L.d.ok && !L.d.none ? L.base.length : null)(ctx.prLocal[p.key])
   : ctx.localOn(ctx.prLocal[p.key]) ? ctx.prLocal[p.key].base.length : null;
 /** Gives the label of the Files button of plan p: "Files" and the count when it is known. */
 const filesLabel = (p) => 'Files' + ((n) => n != null ? ' <span class="n">' + n + '</span>' : '')(filesCount(p));
 /** Gives the hover title of the Files button of plan p. */
-const filesTitle = (p) => p.pr ? 'Files changed in PR #' + p.pr.number : 'Files the run changed in its worktree (no PR yet)';
+const filesTitle = (p) => p.pr ? 'Files changed in PR #' + p.pr.number : p.kind === 'chat'
+  ? 'Files this chat changed in the repo root, compared with the last commit before the chat started' : 'Files the run changed in its worktree (no PR yet)';
 /**
  * Gives the HTML of the Files button of the plan view: it opens Files changed of plan p (its PR, or its worktree before
  * the PR exists). Gives '' when plan p has no files to show. bindPrTabs() binds its click (data-tab="files").

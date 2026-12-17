@@ -1,6 +1,7 @@
 import { readFileSync, statSync, openSync, readSync, closeSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { WRITE_TOOLS } from '../lead-guard.mjs';
 
 /** The server context keys used by the history module. */
 export const HISTORY_NEEDS = ['planSessions', 'followVscodeCopy', 'loadChat', 'chats', 'defaultSession', 'chatLandSeq', 'chatLanded', 'CHAT_IMG_TYPES', 'sessionsIn'];
@@ -133,6 +134,9 @@ export function historyRoutes(ctx) {
         const nl = (t) => (typeof t === 'string' && t ? t.split('\n').length : 0);
         if (b.name === 'Write') it.add = nl(i.content);
         if (b.name === 'Edit') { it.add = nl(i.new_string); it.del = nl(i.old_string); }
+        // the full path of a file change: the Files view of a project chat lists these files (features/pr/routes.mjs)
+        const fp = WRITE_TOOLS[b.name] && i[WRITE_TOOLS[b.name]];
+        if (typeof fp === 'string' && fp) it.file = fp;
         t.tools.set(b.id, it);
         t.items.push(it);
       }
