@@ -6,6 +6,10 @@
 //   node render.mjs <repo> --status   print {hash, saved, counts, pending} as JSON; writes nothing
 //   node render.mjs <repo> --rehash   store the hash of the answers now in bootstrap.json; writes no other file
 //   node render.mjs <repo> --set <key>=<value> [--set …]   write an owner value and the files it changes
+//   node render.mjs <repo> --gaps            print the empty "find yourself" values with a suggestion (JSON); writes nothing
+//   node render.mjs <repo> --take <keys>     write the suggested values of these keys into bootstrap.json only
+//   node render.mjs <repo> --decline <keys>  add these keys to pipeline.suggestDeclined in bootstrap.json only
+//   node render.mjs <repo> --line-free [--tickets-only] [--wait <s>]   is the machine free for a timed test run (JSON)
 //   node render.mjs --vars            list every placeholder name and exit
 //
 // <repo>        the target repo. The answers are in <repo>/.claude/bootstrap.json
@@ -35,7 +39,8 @@
 //               new hash as "saved", so the dashboard stops showing "bootstrap update".
 // owner values  a part the answers ask for can need a second value that the file lacks (OWNER_VALUES,
 //               for example changelog.noEntry "body" needs changelog.validateCmd). --upgrade,
-//               --status, --rehash and --set render with that part off (partsOff()) and go on;
+//               --status, --rehash, --set, --gaps, --take, --decline and --line-free go on with
+//               that part off (partsOff());
 //               the answers file keeps the part asked for. --json and --status give "pending",
 //               and the text output prints one "owner value missing" line per value. Every other
 //               mode stops on the missing value.
@@ -68,6 +73,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findGaps, SUGGEST_FIELDS, waitFree } from './suggest.mjs';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEMPLATES = path.join(SKILL_DIR, 'templates');
@@ -274,6 +280,8 @@ export function checkParams(p) {
       try { new RegExp(x); } catch { errs.push(`pipeline.${key}: "${x}" is not a valid regular expression`); }
     }
   }
+  // the "find yourself" values the owner declined (suggest.mjs): a text that is not a key is ignored there
+  if (!strList(p.pipeline?.suggestDeclined)) errs.push('pipeline.suggestDeclined must be a list of texts');
   // suite-mark.mjs counts a submodule of this list by its commit only (the repo writes its files)
   const generated = p.pipeline?.generatedSubmodules;
   if (generated !== undefined) {
@@ -1593,6 +1601,57 @@ function setValues(repo, paramsFile, answers, args) {
     rehash, outdated: !current, ...stages }, null, 2));
 }
 
+/**
+ * The --take and --decline modes: write the suggested values (findGaps() of suggest.mjs) of the given keys, or add
+ * the keys to `pipeline.suggestDeclined`, into the answers file only; no rendered file changes and `renderHash`
+ * stays, so the normal diff step shows their effect. --take refuses a key that is not a gap now, a gap with no
+ * suggestion and a gap whose `needs` keys are not in the same call; --decline refuses a key outside SUGGEST_FIELDS
+ * and leaves a key that is already declined as it is. It stops (exit 1) with no write on a refusal, a result that
+ * checkParams() refuses or a symlinked answers file. Prints `{ take, before }` or `{ decline }` as JSON.
+ */
+function takeValues(repo, paramsFile, answers, keys, { decline = false } = {}) {
+  const mode = decline ? '--decline' : '--take';
+  if (!keys.length) die(`${mode} needs one or more keys, comma separated`);
+  if (new Set(keys).size !== keys.length) die(`${mode} names a key twice`);
+  const next = structuredClone(answers);
+  const out = {};
+  if (decline) {
+    const known = SUGGEST_FIELDS.map((f) => f.key);
+    for (const k of keys) if (!known.includes(k)) die(`not a value the upgrade suggests: ${k} (suggested: ${known.join(', ')})`);
+    const list = Array.isArray(next.pipeline?.suggestDeclined) ? [...next.pipeline.suggestDeclined] : [];
+    for (const k of keys) if (!list.includes(k)) list.push(k);
+    setPath(next, 'pipeline.suggestDeclined', list);
+    out.decline = keys;
+  } else {
+    const gaps = findGaps(answers, repo);
+    out.take = {};
+    out.before = {};
+    for (const k of keys) {
+      const g = gaps.find((x) => x.key === k);
+      if (!g) die(`not a gap: ${k} (already set or declined)`);
+      if (g.suggested === null) die(`no suggestion for ${k}: ${g.reason}`);
+      const missing = g.needs.filter((n) => !keys.includes(n));
+      if (missing.length) die(`${k} needs ${missing.join(', ')} in the same --take`);
+    }
+    for (const k of keys) {
+      const g = gaps.find((x) => x.key === k);
+      const old = getPath(answers, k);
+      out.before[k] = old === undefined ? null : old;
+      out.take[k] = g.suggested;
+      setPath(next, k, g.suggested);
+    }
+  }
+  const errs = checkParams(partsOff(next));
+  if (errs.length) die('the values have problems:\n  - ' + errs.join('\n  - '));
+  const relParams = path.relative(repo, paramsFile);
+  const inside = relParams && relParams !== '..' && !relParams.startsWith('..' + path.sep) && !path.isAbsolute(relParams);
+  const linked = inside ? symlinkedPath(repo, [relParams.split(path.sep).join('/')]) : (lstatSync(paramsFile).isSymbolicLink() ? paramsFile : null);
+  if (linked) die(`${linked} is a symlink or lies under one: ${mode} does not write through a symlink`);
+  // a decline of keys that are all declined already: nothing to write
+  if (JSON.stringify(next) !== JSON.stringify(answers)) writeFileSync(paramsFile, JSON.stringify(next, null, 2) + '\n');
+  console.log(JSON.stringify(out, null, 2));
+}
+
 // ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
@@ -1613,9 +1672,24 @@ function main(argv) {
     else if (a === '--status') opt.status = true;
     else if (a === '--rehash') opt.rehash = true;
     else if (a === '--unused') opt.unused = true;
+    else if (a === '--gaps') opt.gaps = true;
+    else if (a === '--take') opt.take = argv[++i] ?? '';
+    else if (a === '--decline') opt.decline = argv[++i] ?? '';
+    else if (a === '--line-free') opt.lineFree = true;
+    else if (a === '--tickets-only') opt.ticketsOnly = true;
+    else if (a === '--wait') opt.wait = argv[++i] ?? '';
     else if (a.startsWith('--')) die('unknown option ' + a);
     else pos.push(a);
   }
+  // the suggest modes write only bootstrap.json or nothing: one mode per call
+  const suggestModes = [opt.take !== undefined, opt.decline !== undefined, Boolean(opt.gaps), Boolean(opt.lineFree)].filter(Boolean).length;
+  if (suggestModes + (opt.set.length ? 1 : 0) > 1
+    || (suggestModes && (opt.apply || opt.upgrade || opt.json || opt.status || opt.rehash || opt.unused || opt.resetConfig))) {
+    die('one mode per call: --take, --decline, --set, --gaps and --line-free go alone (not with --apply, --upgrade, --json, --status, --rehash, --unused or --reset-config)');
+  }
+  if ((opt.wait !== undefined || opt.ticketsOnly) && !opt.lineFree) die('--wait and --tickets-only need --line-free');
+  if (opt.wait !== undefined && !(/^\d+$/.test(opt.wait) && Number(opt.wait) <= 900)) die('--wait needs whole seconds from 0 to 900');
+  const keyList = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
   if (opt.vars) {
     const sample = JSON.parse(readFileSync(path.join(SKILL_DIR, 'references', 'bootstrap.example.json'), 'utf8'));
     for (const [k, v] of Object.entries(buildVars(sample))) console.log(`${k}\t${typeof v === 'boolean' ? 'switch' : 'value'}`);
@@ -1629,7 +1703,7 @@ function main(argv) {
   // setup render with a part off when its owner value is missing (partsOff()); the file never changes for it
   let answers;
   try { answers = JSON.parse(readFileSync(paramsFile, 'utf8')); } catch (e) { die(`${paramsFile}: ${e.message}`); }
-  const lenient = opt.upgrade || opt.status || opt.rehash || opt.set.length > 0;
+  const lenient = opt.upgrade || opt.status || opt.rehash || opt.set.length > 0 || suggestModes > 0;
   const params = lenient ? partsOff(answers) : answers;
   const errs = checkParams(params);
   if (errs.length) die('the answers file has problems:\n  - ' + errs.join('\n  - '));
@@ -1638,6 +1712,16 @@ function main(argv) {
   // an unquoted value with a space splits into a second argument: the value would be cut at the space
   if (opt.set.length && pos.length > 1) die(`--set: unexpected argument "${pos[1]}"; quote each pair: --set '<key>=<value>'`);
   if (opt.set.length) return setValues(repo, paramsFile, answers, opt.set);
+  // the same for a key list: "a, b" splits at the space, and the second key would be left out with no word
+  if (suggestModes && pos.length > 1) die(`unexpected argument "${pos[1]}"; give the keys as one comma list with no space: --take <key>,<key>`);
+  if (opt.gaps) { console.log(JSON.stringify(findGaps(params, repo), null, 2)); return; }
+  if (opt.take !== undefined) return takeValues(repo, paramsFile, answers, keyList(opt.take));
+  if (opt.decline !== undefined) return takeValues(repo, paramsFile, answers, keyList(opt.decline), { decline: true });
+  if (opt.lineFree) {
+    // exit 0 also when the machine is not free: the JSON says it
+    return waitFree(process.env, { waitS: Number(opt.wait ?? 0), ticketsOnly: Boolean(opt.ticketsOnly) })
+      .then((s) => console.log(JSON.stringify(s, null, 2)));
+  }
 
   if (opt.unused) {
     const items = unusedParts(params, repo);
@@ -1710,7 +1794,10 @@ function main(argv) {
 
   const pending = ownerValues(answers);
   if (opt.json) {
-    console.log(JSON.stringify({ repo, stage, files: rows.map(({ path: p, status, kind, note, diff, retired }) => ({ path: p, status, kind, note, diff, retired })), applied, pending }, null, 2));
+    // a gap error must not break the readers of --json (upgrade-run.mjs)
+    let gaps = [];
+    try { gaps = findGaps(params, repo); } catch { gaps = []; }
+    console.log(JSON.stringify({ repo, stage, files: rows.map(({ path: p, status, kind, note, diff, retired }) => ({ path: p, status, kind, note, diff, retired })), applied, pending, gaps }, null, 2));
     return;
   }
   // quoted: a value with a space (a command) must stay one --set argument
