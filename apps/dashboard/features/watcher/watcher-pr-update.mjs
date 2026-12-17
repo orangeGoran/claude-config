@@ -5,6 +5,10 @@ import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflic
 
 export const WATCHER_PR_UPDATE_NEEDS = ['PR_UPDATE_DIR', 'SHA', 'DASH_REPO', 'gitRaw', 'safeName', 'pidAlive', 'psCommand', 'fence', 'ensureOwnCommand', 'chatNow', 'launchNow', 'pipelineLive', 'isRunning', 'localLocks', 'worktreeOf', 'gh', 'ghProblem', 'listOpenPrs', 'saveWatch', 'addEvents', 'notifyMac', 'notifyParts', 'selQuery', 'prLists', 'refreshPrList'];
 
+/**
+ * Builds the PR update step of the watcher. Returns `{ routes, prUpdateHeld, prUpdateBusy, holdPrLock, updateQueuedPrs }`;
+ * the stack step uses the busy rule and the lock too.
+ */
 export function watcherPrUpdateRoutes(ctx) {
 const { PR_UPDATE_DIR, SHA, DASH_REPO, gitRaw, safeName, pidAlive, psCommand, fence, pipelineLive, isRunning, localLocks, worktreeOf, gh, ghProblem, listOpenPrs, saveWatch, addEvents, notifyMac, notifyParts, selQuery, prLists, refreshPrList } = ctx;
 const PR_UPDATES_PER_TICK = 3;                   // PR updates per project per tick; the rest wait for the next tick
@@ -47,6 +51,20 @@ const takePrLock = (proj, slug) => {
 const dropPrLock = (proj, slug) => {
   const lock = prLockFile(proj, slug);
   try { if (JSON.parse(readFileSync(lock, 'utf8')).pid === process.pid) unlinkSync(lock); } catch {}
+};
+/**
+ * Takes the PR update lock of a plan (in this server and the lock file) for another watcher step, so Launch, Resume,
+ * Push, Discard and the chat refuse while that step works on the plan. Returns the release function, or null when
+ * the lock is taken already.
+ */
+const holdPrLock = (proj, slug) => {
+  const key = proj.name + '/' + slug;
+  if (prUpdateLocks.has(key)) return null;
+  prUpdateLocks.add(key);
+  let took = false;
+  try { took = takePrLock(proj, slug); } catch (err) { prUpdateLocks.delete(key); throw err; }
+  if (!took) { prUpdateLocks.delete(key); return null; }
+  return () => { prUpdateLocks.delete(key); dropPrLock(proj, slug); };
 };
 /** Tells if a plan is busy: a live run, a running report, a launch that starts, a busy chat, or a Push or Discard. */
 const prUpdateBusy = async (proj, slug, plan, now) => {
@@ -349,11 +367,8 @@ const updateQueuedPrs = async (proj, next, bySlug) => {
     }
     if (ran >= PR_UPDATES_PER_TICK || Date.now() - start >= PR_UPDATE_BUDGET_MS) continue;
     if (prUpdateHeld(proj, slug)) { e.lastReason = 'held'; continue; }
-    const key = proj.name + '/' + slug;
-    prUpdateLocks.add(key);
-    let took = false;
-    try { took = takePrLock(proj, slug); } catch (err) { prUpdateLocks.delete(key); throw err; }
-    if (!took) { prUpdateLocks.delete(key); e.lastReason = 'held'; continue; }
+    const release = holdPrLock(proj, slug);
+    if (!release) { e.lastReason = 'held'; continue; }
     try {
       const plan = bySlug.get(slug);
       if (await prUpdateBusy(proj, slug, plan, Date.now())) { e.lastReason = 'busy'; continue; }
@@ -362,7 +377,7 @@ const updateQueuedPrs = async (proj, next, bySlug) => {
       if (r.result === 'retry') { e.lastReason = r.reason; continue; }
       if (r.result === 'updated') updated = true;
       finish(branch, e, r);
-    } finally { prUpdateLocks.delete(key); dropPrLock(proj, slug); }
+    } finally { release(); }
   }
   saveWatch(proj, next);
   // 4. the PR tabs show the new heads
@@ -373,5 +388,5 @@ const updateQueuedPrs = async (proj, next, bySlug) => {
   }
 };
 
-  return { routes: [], prUpdateHeld, updateQueuedPrs };
+  return { routes: [], prUpdateHeld, prUpdateBusy, holdPrLock, updateQueuedPrs };
 }

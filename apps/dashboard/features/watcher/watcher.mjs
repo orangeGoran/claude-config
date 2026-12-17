@@ -1,8 +1,9 @@
 import { runningCount } from '../../core/watch.mjs';
+import { sessionPid } from '../../core/blocked.mjs';
 import { limitStopKey, limitResumeDue, LIMIT_RESUME_TRIES } from './limit-resume.mjs';
 import { goAfterCheck } from './go-after.mjs';
 
-export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow', 'gh'];
+export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'headMoves', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'followStacks', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow', 'gh'];
 
 export function watcherRoutes(ctx) {
 const QUESTION_TTL = 5 * ctx.WATCH_MS;                     // a ticket's comments are read again after 5 watcher ticks
@@ -28,23 +29,34 @@ const PUSH_RETRY_MAX = 3;
 
 /** One watcher tick for one project: PR events, run outcomes, waits and auto-starts. */
 const watchProject = async (proj, projects, cache) => {
-  const { QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, PENDING_MS, STALE_RUN_MS, LOST_LOCK, usageNow, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, poQuestions, gitRaw, planBase, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow } = ctx;
+  const { QUESTION_KEEP_MS, QUESTION_TICKETS_MAX, PENDING_MS, STALE_RUN_MS, LOST_LOCK, usageNow, waitStatus, launchedNow, buttonMerged, loadWatch, readUpdatedPrs, prEvents, headMoves, prMap, saveWatch, ownRepo, fence, redact, pullRoot, addEvents, repoOf, triageReader, triageLists, triageEvents, canNotify, mutedNow, notifyMac, listPlans, ticketsToRead, questionLists, pickStale, refreshQuestions, planQuestions, questionsFor, answerEvents, runTicketEvents, outcomeEvents, existsSync, path, readFileSync, parseWaitsFor, pipelineBase, once, gitIn, GO_CONDITION, sameConditions, checkCondition, checkWatchedSubs, checkUpgradeStale, prUpdateHeld, hasMasterMarker, ownerQuestions, poQuestions, gitRaw, planBase, loadMeta, worktreeOf, ticketKey, byOrder, slotOrder, loadOrder, canAutoLaunch, firstBlocker, pipelineLive, autoMode, notifyParts, selQuery, updateQueuedPrs, followStacks, chatNow, conductorNow, launchNow, ledgerNow, sprintsNow } = ctx;
   const [chat, conductor, launch, ledger, sprints] = [chatNow(), conductorNow(), launchNow(), ledgerNow(), sprintsNow()];
   const tickAt = new Date().toISOString();
   const saved = loadWatch(proj);
   const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, waits: { ...saved.waits }, errors: { ...saved.errors },
-    prBases: { ...saved.prBases }, prUpdates: { ...saved.prUpdates }, prStops: { ...saved.prStops }, pushWaits: { ...saved.pushWaits } };
+    prBases: { ...saved.prBases }, prUpdates: { ...saved.prUpdates }, prStops: { ...saved.prStops }, pushWaits: { ...saved.pushWaits }, stacks: { ...saved.stacks },
+    lostRung: { ...(saved.lostRung || {}) } };
   const events = [];
   // 1. PRs: saved before any pull, so a crash never pulls twice
   const rows = await readUpdatedPrs(proj, saved);
   if (rows) {
     const prEv = prEvents(saved.prs, rows, saved.since);
+    const moves = headMoves(saved.prs, rows);
     next.prs = prMap(rows, saved.prs);
     next.checkedAt = tickAt;
     // a merge queues its base for the PR update (step 8) in the same save as the PR state: a merge that is saved
-    // as seen never loses its queue; a later merge to the same base replaces the record, so `at` is the newest merge
-    if (proj.hasPipeline && proj.autoUpdatePrs)
+    // as seen never loses its queue; a later merge to the same base replaces the record, so `at` is the newest merge.
+    // A new head of an open auto/ PR queues its branch as one more base: the PRs stacked on it get the new head.
+    if (proj.hasPipeline && proj.autoUpdatePrs) {
       for (const e of prEv) if (e.type === 'pr-merged' && e.base) next.prBases[e.base] = { after: e.number, branch: e.branch, at: tickAt };
+      for (const m of moves) next.prBases[m.branch] = { after: m.number, branch: m.branch, at: tickAt };
+    }
+    // a merged or closed auto/ parent queues the stack step (8a): its stacked PRs move or get a comment. Only a PR of
+    // the project repo queues: a fork PR with the same branch name must not replace a pending entry
+    const ownRow = (n) => rows.some((r) => r.number === n && r.headRepo && r.baseRepo && String(r.headRepo).toLowerCase() === String(r.baseRepo).toLowerCase());
+    if (proj.hasPipeline)
+      for (const e of prEv) if ((e.type === 'pr-merged' || e.type === 'pr-closed') && typeof e.branch === 'string' && e.branch.startsWith('auto/') && ownRow(e.number))
+        next.stacks[e.branch] = { kind: e.type === 'pr-merged' ? 'merged' : 'closed', number: e.number, base: e.base || null, at: tickAt, done: {} };
     saveWatch(proj, next);
     for (const e of prEv) {
       if (e.type === 'pr-merged') {
@@ -166,7 +178,8 @@ const watchProject = async (proj, projects, cache) => {
       (items.find((q) => q.id === e.id) || {}).answer?.url || '?checklist=' + encodeURIComponent(proj.group));
   }
   if (proj.hasPipeline) {
-    next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status, limit: p.run.limit || null }]));
+    next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status, limit: p.run.limit || null,
+      ...(p.run.blocked ? { blocked: p.run.blocked } : {}) }]));
     // a run that opened issues names them in its next event that leaves running, once each
     const opened = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, p.run.opened || []]));
     const ot = runTicketEvents(outcomeEvents(saved.outcomes ?? null, next.outcomes), opened, saved.runTickets ?? null);
@@ -177,6 +190,22 @@ const watchProject = async (proj, projects, cache) => {
       const plan = bySlug.get(e.slug);
       return { ...e, ...conductor.groupTickets(proj.group, e.tickets, plan && plan.tickets, plan && plan.sprint, proj.name) };
     }));
+    // a lost session rings once per session PID, also after a flip back to running and after a restart: the mark goes
+    // into watch.json with the next state save, before the events and the notifications of step 7
+    for (const e of events) {
+      // a busy chat in the worktree of a lost run makes it `running` again (markBlocked() of routes/project-runs.mjs):
+      // no resume, so the event gets `lostChat` and the conductor skips it
+      if (e.type === 'run-outcome' && e.outcome === 'running' && bySlug.get(e.slug)?.run?.lostChat) e.lostChat = true;
+      if (e.type !== 'run-outcome' || e.blocked?.kind !== 'lost') continue;
+      if ((saved.lostRung || {})[e.slug] === e.blocked.pid) e.blocked = { ...e.blocked, repeat: true };
+      next.lostRung[e.slug] = e.blocked.pid;
+    }
+    // a mark goes when the plan has no run, or when a new session (another PID) started: a later lost session that
+    // gets the old PID again (PID reuse) is then a new one
+    for (const slug of Object.keys(next.lostRung)) {
+      const r = bySlug.get(slug)?.run;
+      if (!r || sessionPid(r.content) !== next.lostRung[slug]) delete next.lostRung[slug];
+    }
     // 3b. what became of the auto-resumes after a usage limit (step 6a): a record stays while the plan has a run report
     next.limitResumes = {};
     for (const [slug, rec] of Object.entries(saved.limitResumes ?? {})) {
@@ -535,8 +564,15 @@ const watchProject = async (proj, projects, cache) => {
     else if (e.type === 'run-outcome' && (e.outcome === 'needs-you' || e.outcome === 'failed')) {
       const was = (saved.outcomes || {})[e.slug];
       const prOpen = (s) => /^PR OPEN/i.test(String(s || ''));
-      if (e.previous !== e.outcome || (prOpen(e.status) && !prOpen(was && was.status)))
-        note(e.slug, e.outcome === 'failed' ? 'run failed' : 'your turn', e.status);
+      // a new block rings also when the outcome was failed already: a lost event that is not a repeat names a new session
+      // PID (a resumed launcher died before the watcher saw it running), and another block rings when the saved entry
+      // was not blocked (FAILED to BLOCKED keeps the outcome failed)
+      const newBlock = !!e.blocked && (e.blocked.kind === 'lost' ? !e.blocked.repeat : !e.previousBlocked);
+      if (!(e.previous !== e.outcome || newBlock || (prOpen(e.status) && !prOpen(was && was.status)))) continue;
+      // a blocked run names its reason and next step; an old lost run and a repeat of the same lost session ring nothing
+      if (e.outcome === 'failed' && e.blocked) {
+        if (!e.blocked.old && !e.blocked.repeat) note(e.slug, 'run blocked', e.blocked.reason + '. Next: ' + e.blocked.next);
+      } else note(e.slug, e.outcome === 'failed' ? 'run failed' : 'your turn', e.status);
     }
   }
   for (const n of newErrors) note(n.slug, 'cannot start by itself', n.reason);
@@ -554,6 +590,12 @@ const watchProject = async (proj, projects, cache) => {
       message: 'The templates or the answers changed since PR #' + e.number + '. Click Start upgrade in the dashboard alert when the templates are done.' },
     '?proj=' + encodeURIComponent(proj.name));
   // 8. the PR update after a merge, last: the state, events and notifications of steps 1 to 7 are out already
+  // 8a. first the stacked PRs of a merged or closed parent: a move queues the PR update of this same tick
+  // an error of the stack step never stops the PR update of this tick
+  if (proj.hasPipeline && Object.keys(next.stacks).length) {
+    try { await followStacks(proj, next, bySlug); }
+    catch (err) { if (err === LOST_LOCK) throw err; console.log('watcher: ' + proj.name + ': stack step: ' + redact(String(err.message || err))); }
+  } else if (!proj.hasPipeline && Object.keys(next.stacks).length) { next.stacks = {}; saveWatch(proj, next); }
   const queued = Object.keys(next.prBases).length || Object.keys(next.prUpdates).length;
   // off, or no auto-pipeline.sh any more: the queue is cleared, so it does not stay in watch.json for ever
   if (!proj.autoUpdatePrs || !proj.hasPipeline) {

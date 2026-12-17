@@ -63,6 +63,15 @@ export const chatChip = (p) => p.chatWaits ? '<span class="chip bad" title="The 
   : p.chatting ? '<span class="chip live cwk" title="The agent is working on your message">' + icon('chat') + 'working…</span>'
   : chatAnswered.has(p.key) ? '<span class="chip ok" title="The agent answered. Open the chat to read it.">' + icon('chat') + 'answered</span>' : '';
 
+/** Gives the run status chip of plan p: the first part of the status, at most 42 characters with an ellipsis when cut, and the full status as its tooltip. */
+export const runChip = (p) => {
+  const full = String(p.run.status || ctx.outOf(p) || 'run');
+  const head = full.split(/[.—]/)[0].trim();
+  const text = head.length > 42 ? head.slice(0, 41).trimEnd() + '…' : head;
+  return '<span class="chip rst ' + ctx.OUT_CLASS[ctx.outOf(p)] + '" title="' + ctx.escA(full) + '">' + esc(text) + '</span>';
+};
+
+/** Gives the chips of a plan row of a pipeline project: chat state, run state (live, starting, in line, run status), hold, waits, validations, worktree, archive and PR. */
 export const autoChips = (p) => {
   let c = chatChip(p);
   if (p.live) c += '<span class="chip live">' + icon('dot') + 'running</span>';
@@ -70,8 +79,7 @@ export const autoChips = (p) => {
   else if (inLine(p)) c += '<span class="chip warn" title="' + ctx.escA(lineWhy(p)) + '">' + icon('queue') + 'in line #' + esc(String(p.launch.position || '?')) + '</span>';
   else if (goWaits(p)) c += '<span class="chip warn" title="' + ctx.escA('Launched by the conductor: ' + goWhy(p)) + '">' + icon('queue') + 'queued</span>';
   else if (notStarted(p)) c += '<span class="chip bad">' + icon('warn') + 'didn’t start</span>';
-  else if (p.run) c += '<span class="chip ' + ctx.OUT_CLASS[ctx.outOf(p)] +
-    '">' + esc(String(p.run.status || ctx.outOf(p) || 'run').split(/[.—]/)[0].slice(0, 42)) + '</span>';
+  else if (p.run) c += runChip(p);
   if (p.hold) c += '<span class="chip warn" title="Held: nothing starts it until you click ▶ Release">' + icon('pause') + 'held</span>';
   c += (ctx.fastLaneChip || (() => ''))(p);
   // a `Waits for:` plan the watcher has not started yet; a started plan never waits again

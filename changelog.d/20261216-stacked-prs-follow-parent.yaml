@@ -1,0 +1,26 @@
+kind: added
+audience: both
+scope: dashboard-watcher
+summary: |
+  A stacked PR now follows its parent PR without manual work. When the parent
+  gets a new commit, the dashboard merges it into the stacked PR. When the
+  parent merges, the dashboard moves the stacked PR to the parent's base and
+  updates its run report. When the parent closes with no merge, the stacked PR
+  gets one comment and one notification. Close and Merge keep a branch on
+  GitHub while an open PR uses it as its base.
+internal: |
+  New watcher step 8a (`features/watcher/watcher-stack.mjs`, `followStacks()`)
+  works the new `watch.json` key `stacks` (one entry per merged or closed
+  `auto/` parent, 24 h limit). A merge: a fresh read of the parent and of each
+  stacked PR, then `PATCH pulls/<n>` with `base=<parent base>` only when the
+  run report's Final base is that base; the report's Base line changes and the
+  Stacked on line goes (`movedReport()` of `core/pr-update.mjs`); the PR is
+  queued for the PR update. A close: one comment per stacked PR. New events
+  `stack-moved` and `stack-parent-closed` (lines in
+  `features/conductor/event-pr.mjs`). `watch.json` `prs` now saves the head
+  SHA, and `headMoves()` queues a new head of an open `auto/` PR as a PR-update
+  base. `runPrAction()` close and merge with deleteBranch keep the branch
+  when an open PR uses it as its base or the list read fails, and answer with
+  `notes`. Fork heads and fork parents are skipped.
+customer:
+  en: A PR that is stacked on another PR now follows it. A new commit on the first PR goes into the stacked PR. When you merge the first PR, the stacked PR moves to the main branch by itself. When you close the first PR, the stacked PR gets a comment and you get a notification. Close and Merge no longer delete a branch that another open PR still uses.

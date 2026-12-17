@@ -144,6 +144,32 @@ test('listPlans: a settled plan file is parsed once until its mtime, size or ino
     assert.equal(capi.planCache.get(moved).text, null);
   } finally { rmSync(cdir, { recursive: true, force: true }); }
 });
+test('listPlans: a lost run that a busy chat works on stays running with the hidden lostChat; with no chat it is lost', async () => {
+  const ldir = mkdtempSync(path.join(os.tmpdir(), 'runs-lost-'));
+  try {
+    const lproj = { ...proj, hasPipeline: true, root: ldir, plansDir: path.join(ldir, 'plans'), doneDir: path.join(ldir, 'done'),
+      autoRunsDir: path.join(ldir, 'plans', 'auto-runs'), validDir: path.join(ldir, 'valid'), stateDir: path.join(ldir, 'state'),
+      runsFile: path.join(ldir, 'state/runs.json'), worktrees: path.join(ldir, 'trees') };
+    mkdirSync(lproj.autoRunsDir, { recursive: true });
+    writeFileSync(path.join(lproj.plansDir, 'a.md'), '# Plan: a\n');
+    const rep = path.join(lproj.autoRunsDir, 'a.md');
+    // the launcher's session line of a PID that is never alive, and a report 2 minutes old
+    writeFileSync(rep, '# Auto-pipeline run: a\n\n- **Outcome**: running\n\n## Status: RUNNING\n\n## Timeline\n\n'
+      + '- 2026-12-16 10:00:00 — pipeline session started (pid 2147483646)\n');
+    const old = new Date(Date.now() - 2 * 60000);
+    utimesSync(rep, old, old);
+    const lchat = { ...chat, chats: new Map([['example/a', { busy: true, bg: new Set(), waits: new Set() }]]) };
+    const busy = (await projectRunsRoutes({ ...ctx, chatNow: () => lchat }).listPlans(lproj)).find((r) => r.slug === 'a').run;
+    assert.equal(busy.outcome, 'running');
+    assert.equal(busy.blocked, undefined);
+    assert.equal(busy.lostChat, true);
+    assert.equal(JSON.stringify(busy).includes('lostChat'), false, '/api/state does not send it');
+    const lost = (await projectRunsRoutes(ctx).listPlans(lproj)).find((r) => r.slug === 'a').run;
+    assert.equal(lost.outcome, 'failed');
+    assert.equal(lost.blocked?.kind, 'lost');
+    assert.equal(lost.lostChat, undefined);
+  } finally { rmSync(ldir, { recursive: true, force: true }); }
+});
 test('sessionsIn: a missing folder gives []; the folder is read again only when its mtime changes; sizes are new on each call', () => {
   const sdir = mkdtempSync(path.join(os.tmpdir(), 'runs-sessions-'));
   try {

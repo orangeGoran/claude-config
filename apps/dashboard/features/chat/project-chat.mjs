@@ -2,13 +2,16 @@ import { existsSync, readdirSync, statSync, mkdirSync, writeFileSync, rmSync } f
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { planStamp } from '../contracts-jump/contracts-jump.mjs';
+import { makeTitleQueue } from './chat-titles.mjs';
 
 /** The server context keys used by project chats. */
-export const PROJECT_CHAT_NEEDS = ['chatNow', 'chatMessage', 'transcriptDirFor', 'tilde', 'redact', 'json', 'pngBytes', 'copyDir', 'clipboardImageJxa'];
+export const PROJECT_CHAT_NEEDS = ['chatNow', 'chatMessage', 'transcriptDirFor', 'tilde', 'redact', 'json', 'pngBytes', 'copyDir', 'clipboardImageJxa', 'SUMMARY_MODEL', 'ENV', 'NO_SUMMARY'];
 
 /** Makes the project chat functions and routes from the server context. */
 export function projectChatRoutes(ctx) {
   const { transcriptDirFor, tilde, redact, json } = ctx;
+  // the short titles of the summary model (DASH_NO_SUMMARY turns them off, as the plan summaries)
+  const titles = makeTitleQueue({ chatNow: ctx.chatNow, transcriptDirFor, SUMMARY_MODEL: ctx.SUMMARY_MODEL, ENV: ctx.ENV });
   // --- project chats (the ⌘N sheet): a root chat with no plan file, docs/plans-dashboard.md "New session" ---
   /** The slug of a project chat: `chat-` and the stamp of its start. A plan slug starts with a digit, so they never meet. */
   const PROJECT_CHAT = /^chat-\d{8}-\d{6}$/;
@@ -17,8 +20,10 @@ export function projectChatRoutes(ctx) {
   const hasPlanSkill = (proj) => existsSync(path.join(proj.root, '.claude', 'skills', 'skill-1-plan', 'SKILL.md'));
   /**
    * Gives every project chat of `proj`, archived ones too, newest first, with only the small fields
-   * that the page needs: `{ slug, type, title, createdAt, lastActive, archived, chatting, chatWaits }`.
+   * that the page needs: `{ slug, type, title, asked, createdAt, lastActive, archived, chatting, chatWaits }`.
+   * `title` is the title of the summary model (`aiTitle`), else the first line of the first message; `asked` is that first line.
    * `lastActive` is the time of the last write to the chat's transcript (one stat per chat), else `createdAt`.
+   * A chat with no `aiTitle` that does not work goes into the title queue.
    */
   const projectChatsOf = (proj) => {
     let names = [];
@@ -33,9 +38,14 @@ export function projectChatRoutes(ctx) {
       const ch = ctx.chatNow().chats.get(proj.name + '/' + slug);
       let lastActive = a.createdAt || null;
       const id = ch?.session || a.current?.id;
-      if (id) try { lastActive = statSync(path.join(dir, id + '.jsonl')).mtime.toISOString(); } catch {}
-      out.push({ slug, type: a.chat, title: a.title || slug, createdAt: a.createdAt || null, lastActive, archived: !!a.archived,
-        chatting: !!(ch?.busy || ch?.bg.size || ctx.chatNow().parkedWorking(proj.name + '/' + slug)), chatWaits: ch?.waits.size || 0 });
+      let seen = false;
+      if (id) try { lastActive = statSync(path.join(dir, id + '.jsonl')).mtime.toISOString(); seen = true; } catch {}
+      const chatting = !!(ch?.busy || ch?.bg.size || ctx.chatNow().parkedWorking(proj.name + '/' + slug));
+      // the title is made from the first question and its answer: the transcript of the first session of the chat
+      const first = (Array.isArray(a.own) && a.own[0]) || a.current?.base || id;
+      if (!a.aiTitle && !chatting && seen && !ctx.NO_SUMMARY) titles.want(proj, slug, first, lastActive);
+      out.push({ slug, type: a.chat, title: a.aiTitle || a.title || slug, asked: a.title || '', createdAt: a.createdAt || null, lastActive, archived: !!a.archived,
+        chatting, chatWaits: ch?.waits.size || 0 });
     }
     return out.sort((x, y) => (x.slug < y.slug ? 1 : x.slug > y.slug ? -1 : 0));
   };

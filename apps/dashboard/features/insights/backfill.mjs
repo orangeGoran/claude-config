@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, mkdirSync, appendFileSync } from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { CHAT_LEDGER, defaultProjectsDir, expandHome, localDay } from './ledger.mjs';
+import { claudeDir } from '../../core/env.mjs';
 
 // ---------- the chat backfill: the chat turns before the chat usage log, from the session transcripts ----------
 
@@ -57,7 +57,7 @@ export function sessionMessages(dir, session, seen = new Set()) {
  * shares the sessions of its pipeline run, and a lead chat's record does not keep its older sessions.
  * A missing registry gives []; a registry that is not JSON throws.
  */
-export function backfillSources({ regFile = path.join(os.homedir(), '.claude', 'pipeline-projects.json'),
+export function backfillSources({ regFile = path.join(claudeDir(), 'pipeline-projects.json'),
   central = path.dirname(CHAT_LEDGER), projectsDir = defaultProjectsDir() } = {}) {
   let text;
   try { text = readFileSync(regFile, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }

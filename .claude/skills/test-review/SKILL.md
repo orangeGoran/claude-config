@@ -31,10 +31,11 @@ Save its reply word for word in the report, under `## Reviewer report`. If the a
 
 For each revert check, before you run it:
 
+- First the command. When `command` starts with `not run:`, or is the "Test (full)" row (also with a filter), do not check, apply or run the check: its result is `NOT RUN (no Test (one file) row)` (or `NOT RUN (no Test (end to end) row)`, or `NOT RUN (full suite)`). The checks below do not apply to it.
 - Grep the file: `find` must occur **exactly once**. If not, skip the check as `INVALID (find not unique)`.
 - Make sure that `file` is production code from the diff. These paths are not production code: a test file (`*.spec.*`, `*.test.*`, `*.e2e-spec.*`, a file under a test folder such as `test/`, `tests/` or `__tests__/`), a test helper, a fixture or seed file, a snapshot, a migration (a file in the migrations folder) and a generated file. If `file` is one of them, skip the check as `INVALID (not production code)`.
 
-Keep the first `--max-checks` valid checks. At most 3 of them may use a slow end-to-end test.
+Keep the first `--max-checks` valid checks. At most 3 of the kept checks may use a slow end-to-end test. A NOT RUN check is not a valid check: it does not count against `--max-checks`, and the report lists it.
 
 ## Step 3 — Run each revert check
 
@@ -48,7 +49,7 @@ Run the checks one at a time, in this order:
    find: <find> / replace: <replace>   (fenced, word for word)
    ```
 3. Edit `<file>`: `find` → `replace`.
-4. Run `command` exactly as given. A command that is the "Test (full)" row, "Test (one file)", or "Test (end to end)" (also with a filter) starts in the background (Bash `run_in_background: true`, `timeout: 7200000`); wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: the row can wait in the test line first. A command that is not bare, or that is not from the repo, is `INVALID (command)`: undo the edit (item 5) and do not run it.
+4. Run `command` exactly as given. A command that is the "Test (one file)" or "Test (end to end)" row (also with a filter) starts in the background (Bash `run_in_background: true`, `timeout: 7200000`); wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: the row can wait in the test line first. A command that is not bare, or that is not from the repo, is `INVALID (command)`: undo the edit (item 5) and do not run it.
 5. Edit `<file>`: `replace` → `find`. Run `git hash-object <file>`. The result must equal `H0`. If not, **stop the whole skill** and report. Keep the "in progress" section, so that the crash recovery can find it.
 6. Delete the "in progress" section. Classify the check from the test output:
    - **KILLED** — at least one test failed on an assertion. The test proves the behavior.
@@ -60,8 +61,8 @@ Run the checks one at a time, in this order:
 At most 2 rounds. For each MISSING behavior, each WEAK test and each SURVIVED check:
 
 1. Write the test, or make it stronger. Follow the pattern of the tests next to it and the nested `AGENTS.md` of the test folder, if there is one.
-2. Run it against the unchanged code. It must pass. **If a new or stronger test fails against the real code, do not change the production code and do not make the test weaker.** Record it as `POSSIBLE PRODUCTION BUG` with the failure output. A person must decide about it.
-3. Run the matching revert check again (Step 3), when one exists. It must now be KILLED.
+2. Run it against the unchanged code. It must pass. Run it with the "Test (one file)" row, or the "Test (end to end)" row for an end-to-end test, as Step 3 item 4 says. When that row is "not available yet", do not run it, never with "Test (full)": the test is not verified. List it under `## Fixes` as `not run (no Test (one file) row)` (or `not run (no Test (end to end) row)`), and add it to `Open for a human`. **If a new or stronger test fails against the real code, do not change the production code and do not make the test weaker.** Record it as `POSSIBLE PRODUCTION BUG` with the failure output. A person must decide about it.
+3. Run the matching revert check again (Step 3), when one exists. It must now be KILLED. A NOT RUN check stays NOT RUN: do not run it again.
 
 At the end, lint and format **only the changed test files**: give their paths to the lint and format commands, one command per call (for example the per-file commands of the post-edit lint hook, when the repo has one). Never run a whole-repo command with `--fix` here: it changes files outside this review. When the repo has no per-file form, run the check-only form and fix the reported lines by hand. Judge by the exit code and the error count, not by the last lines of the output.
 
@@ -69,7 +70,7 @@ At the end, lint and format **only the changed test files**: give their paths to
 
 Write the report at `--out`, with these sections in this order:
 
-1. `## Revert checks` — a table: id, behavior, file, command, result (KILLED / SURVIVED / INVALID and the reason), and after `--fix`, the result of the second run.
+1. `## Revert checks` — a table: id, behavior, file, command, result (KILLED / SURVIVED / INVALID / NOT RUN and the reason), and after `--fix`, the result of the second run.
 2. `## Fixes` (only with `--fix`) — the tests added or changed, as file:line.
 3. `## Reviewer report` — word for word, from Step 1.
 4. `## Summary for the PR` — always the last section, always this shape:
@@ -77,7 +78,7 @@ Write the report at `--out`, with these sections in this order:
 ```
 Test review: <N> behaviors — <c> covered, <w> weak, <m> missing.
 Revert checks: <k> killed, <s> survived, <i> invalid.
-Open for a human: <none | one line per item: SURVIVED or MISSING not fixed, POSSIBLE PRODUCTION BUG>
+Open for a human: <none | one line per item: SURVIVED or MISSING not fixed, POSSIBLE PRODUCTION BUG, NOT RUN (the check ids and the reason), a new test not run (its file and the reason)>
 ```
 
 Keep the heading `## Summary for the PR` exactly as written: `/skill-4-verify`, `/skill-5-ship`, `/skill-auto-pipeline` and `/decision-sheet` find the section by this heading.
