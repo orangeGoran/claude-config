@@ -3,7 +3,7 @@
 // logins. The server gives its functions and paths in through the context (`server.mjs`, `CTX`); the PR list cache, `gh`
 // and `gitRaw` stay in the server.
 // Pure helpers: ../../core/board.mjs, ./pr-images.mjs, ../checklist/questions.mjs. Guide: docs/plans-dashboard.md
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -14,7 +14,7 @@ import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from '../../core
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const GITHUB_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'tilde', 'ENV', 'prLists', 'groupChatProj', 'gh', 'ghProblem', 'PR_TTL', 'refreshPrList', 'prsFor', 'issuesUrlFor', 'buttonMerged', 'pullRoot', 'loadConductor', 'sprintsLoad', 'saveQuestionSettings', 'gitRaw', 'localLocks', 'extWorktree', 'worktreeOf', 'pipelineBase', 'planBase', 'chats', 'parkedWorking', 'pipelineLive', 'prUpdateHeld', 'historyNow', 'chatNow', 'PROJECT_CHAT', 'chatCommitOffer'];
+export const GITHUB_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'tilde', 'ENV', 'prLists', 'groupChatProj', 'gh', 'ghProblem', 'PR_TTL', 'refreshPrList', 'prsFor', 'issuesUrlFor', 'buttonMerged', 'pullRoot', 'loadConductor', 'sprintsLoad', 'saveQuestionSettings', 'gitRaw', 'localLocks', 'extWorktree', 'worktreeOf', 'pipelineBase', 'planBase', 'chats', 'parkedWorking', 'pipelineLive', 'prUpdateHeld', 'listOpenPrs', 'historyNow', 'chatNow', 'PROJECT_CHAT', 'chatCommitOffer'];
 
 // task-list boxes ("- [ ] …") in order, skipping fenced code and HTML comments — the same ones the page draws
 // The page drops each comment (`<!--` … `-->`, also over several lines) before it draws, so the text before an
@@ -312,13 +312,53 @@ export function githubRoutes(ctx) {
     await ctx.refreshPrList(proj);
     return r;
   };
+  /**
+   * Gives the slug of a live run whose run report names `head` as its Base (a stacked run that has no PR yet), or null.
+   * Such a run opens its PR on `head` later, so the branch must stay.
+   */
+  const liveStackedRun = async (proj, head) => {
+    let names = [];
+    try { names = readdirSync(proj.autoRunsDir); } catch { return null; }
+    for (const n of names) {
+      if (!n.endsWith('.md')) continue;
+      const slug = n.slice(0, -3);
+      if (!ctx.safeName(slug) || 'auto/' + slug === head) continue;
+      let text = '';
+      try { text = readFileSync(path.join(proj.autoRunsDir, n), 'utf8'); } catch { continue; }
+      if (ctx.planBase(text) === head && await ctx.pipelineLive(proj, slug)) return slug;
+    }
+    return null;
+  };
+  /**
+   * Tells if a branch must stay on GitHub because an open PR uses it as its base (GitHub closes such a PR when the
+   * branch goes), or a live stacked run with no PR yet names it as its Base. Returns the note to show when the branch
+   * stays, or null when it can go. A failed read keeps it.
+   */
+  const keepNote = async (proj, head) => {
+    if (!head) return 'Kept the branch on GitHub: cannot read the PRs that use it as their base.';
+    const r = await ctx.listOpenPrs(proj, head);
+    if (!r.ok) return 'Kept the branch on GitHub: cannot read the PRs that use it as their base.';
+    const on = r.prs.find((x) => x && x.state === 'OPEN' && x.baseRefName === head);
+    if (on) return 'Kept the branch on GitHub: PR #' + on.number + ' uses it as its base.';
+    const live = await liveStackedRun(proj, head);
+    return live ? 'Kept the branch on GitHub: the live run of plan ' + live + ' uses it as its base.' : null;
+  };
   const runPrAction = async (proj, b) => {
     const n = String(b.number);
     if (!/^\d{1,7}$/.test(n)) return { ok: false, output: 'Bad PR number.' };
     if (b.action === 'ready') return ctx.gh(proj, ['pr', 'ready', n]);
     if (b.action === 'draft') return ctx.gh(proj, ['pr', 'ready', n, '--undo']);
-    if (b.action === 'close')
-      return ctx.gh(proj, ['pr', 'close', n, ...(b.deleteBranch ? ['--delete-branch'] : [])]);
+    if (b.action === 'close') {
+      let note = null;
+      if (b.deleteBranch) {
+        const v = await ctx.gh(proj, ['api', 'repos/{owner}/{repo}/pulls/' + n, '--jq', '{headRefName: .head.ref}']);
+        let head = null;
+        try { head = v.ok ? JSON.parse(v.out).headRefName : null; } catch {}
+        note = await keepNote(proj, typeof head === 'string' ? head : null);
+      }
+      const c = await ctx.gh(proj, ['pr', 'close', n, ...(b.deleteBranch && !note ? ['--delete-branch'] : [])]);
+      return c.ok && note ? { ...c, notes: [note] } : c;
+    }
     if (b.action === 'merge') {
       if (!['merge', 'squash', 'rebase'].includes(b.method)) return { ok: false, output: 'Unknown merge method.' };
       if (!/^[0-9a-f]{40}$/.test(String(b.head))) return { ok: false, output: 'Bad head commit.' };
@@ -329,10 +369,16 @@ export function githubRoutes(ctx) {
       const m = await ctx.gh(proj, ['pr', 'merge', n, '--' + b.method, '--match-head-commit', b.head, ...(b.admin ? ['--admin'] : [])]);
       if (!m.ok) { ctx.buttonMerged.delete(mark); return m; }
       const v = await ctx.gh(proj, ['api', 'repos/{owner}/{repo}/pulls/' + n, '--jq', '{baseRefName: .base.ref, headRefName: .head.ref}']);
-      const { baseRefName: base, headRefName: head } = v.ok ? JSON.parse(v.out) : {};
+      // the merge is done: a bad answer here gives notes, never an error
+      let read = {};
+      try { read = v.ok ? JSON.parse(v.out) || {} : {}; } catch {}
+      const base = read.baseRefName;
+      const head = typeof read.headRefName === 'string' ? read.headRefName : null;
       const notes = [];
       // not `gh pr merge --delete-branch`: it also deletes the local branch, which the run's worktree has checked out
-      if (b.deleteBranch && head) {
+      const keep = b.deleteBranch ? await keepNote(proj, head) : null;
+      if (keep) notes.push(keep);
+      else if (b.deleteBranch && head) {
         const d = await ctx.gh(proj, ['api', '-X', 'DELETE',
           'repos/{owner}/{repo}/git/refs/heads/' + head.split('/').map(encodeURIComponent).join('/')]);
         notes.push(d.ok ? 'Deleted the branch on GitHub.' : 'Could not delete the branch on GitHub: ' + d.output);

@@ -17,7 +17,7 @@ const eventsFile = (proj) => path.join(proj.stateDir, 'events.jsonl');
 const loadWatch = (proj) => {
   const w = loadJson(watchFile(proj), null);
   const blank = { prs: null, outcomes: null, runTickets: null, launched: {}, met: {}, waits: {}, errors: {}, subs: {}, triage: null, upgradeStale: null, questions: null,
-    prBases: {}, prUpdates: {}, prStops: {}, pushWaits: {}, lostRung: {}, since: new Date().toISOString(), checkedAt: null };
+    prBases: {}, prUpdates: {}, prStops: {}, pushWaits: {}, stacks: {}, lostRung: {}, since: new Date().toISOString(), checkedAt: null };
   return w && typeof w === 'object' ? { ...blank, ...w, since: w.since || blank.since } : blank;
 };
 
