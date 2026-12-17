@@ -163,7 +163,7 @@ export function eventLine(e) {
     case 'wait-reset': t = p + ' plan ' + val(x.slug) + ': Waits for changed, checked again'; break;
     case 'auto-launch':
       t = p + ' plan ' + val(x.slug) + (x.by === 'conductor' ? ' started for the conductor (' : ' started by itself (') + val(x.mode) + ')'
-        // a stacked start (dash launch --after): its PR goes to the parent's branch, so the owner merges the parent first
+        // a stacked start (dash launch --after): its PR holds the parent's change until the parent merges, so the owner merges the parent first
         + (Number.isInteger(x.stackedOn) ? ' stacked on PR #' + x.stackedOn + ' (' + val(x.branch) + '): merge #' + x.stackedOn + ' first' : '');
       break;
     case 'lead-reply': {
