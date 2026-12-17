@@ -33,7 +33,7 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   const set = fn('scopeSet');
   assert.match(set, /if \(routerState\.pageNow === 'insights'\) \{[\s\S]*q\.set\('proj', scopeToUrl\(v\)\);[\s\S]*q\.delete\(k\);[\s\S]*routerState\.dashSearch = '\?' \+ q;/);
   assert.match(fn('setProjScope'), /if \(v\.startsWith\('group:'\)\) showChecklist\(v\.slice\(6\), false\);\n\s*if \(selected\) renderDetail/, 'a group pick picks the dock group and keeps the page');
-  assert.match(fn('renderDetail'), /if \(look && pv && !scopeHas\(projScope, pv\.project, state\)\) previewTab = null;\n\s*if \(look\) \(\{ tabs: sessionTabs, preview: previewTab \} = tabsPreview/, 'a hidden preview tab is kept, not replaced');
+  assert.match(fn('renderDetail'), /if \(look && pv && !scopeHas\(projScope, pv\.project, state\)\) previewTab = null;\n\s*\/\/ a checklist tab is pinned[^\n]*\n\s*if \(look && p\.kind !== 'ck'\) \(\{ tabs: sessionTabs, preview: previewTab \} = tabsPreview/, 'a hidden preview tab is kept, not replaced, and a checklist tab is never a preview tab');
   // a state load that leaves the open plan outside the pick (its project left the group) switches the pick to the plan
   assert.match(pageBlock(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function refreshOnce(', '\n}\n'), /if \(sp && !scopeHas\(projScope, sp\.name, state\)\) \{ projScope = scopeFor\(projScope, sp\.name, state\); saveScope\(\); \}/);
   // the narrow checklist (the drawer) also clears the closed plan's view, chat and header switch
@@ -94,7 +94,7 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   assert.match(list, /const ckOn = ckPick\(ckGroups\(state\)\);/, 'the group bar of the dock\'s group is marked');
   // tabs: only the pick's tabs get a number; "+N other" shows also when every open tab is hidden
   // a checklist tab shows while the pick holds its group (shell/ck-tab.js ckTabInScope)
-  assert.match(page, /const shownTabs = \(tabs = sessionTabs\) => tabsShown\(tabs, \(k\) => \{ const p = find\(k\);\n\s*return !!p && \(p\.kind === 'ck' \? ckTabInScope\(projScope, p\.ckGroup, state\) : scopeHas\(projScope, p\.project, state\)\); \}\);/);
+  assert.match(page, /const shownTabs = \(tabs = sessionTabs\) => tabsShown\(tabsPinFirst\(tabs, isCkKey\), \(k\) => \{ const p = find\(k\);\n\s*return !!p && \(p\.kind === 'ck' \? ckTabInScope\(projScope, p\.ckGroup, state\) : scopeHas\(projScope, p\.project, state\)\); \}\);/);
   const tabs = fn('drawStrip');
   assert.match(tabs, /S\.hidden = !list\.length && !hidden\.length;/);
   assert.match(tabs, /addEventListener\('click', \(\) => setProjScope\(''\)\)/);

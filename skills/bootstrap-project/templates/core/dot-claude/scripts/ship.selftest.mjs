@@ -7,6 +7,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import process from 'node:process';
 import { statusEntries, gitIn, leftOut, treeLines, whichCase } from './ship.mjs';
 
+// The tests read git status: no global or system git config (a global ignore file hides .env files) may change them.
+for (const k of Object.keys(process.env)) if (k.startsWith('GIT_CONFIG_')) delete process.env[k];
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.excludesFile', GIT_CONFIG_VALUE_0: '/dev/null' });
+
 test('status keeps unusual paths as separate entries', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'ship-test-'));
   try {
