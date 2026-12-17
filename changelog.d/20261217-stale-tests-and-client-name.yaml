@@ -1,0 +1,20 @@
+kind: fixed
+audience: internal
+scope: tests
+summary: |
+  The old test failures that every pipeline run reported as "older defects"
+  are fixed, so a red test now means a new defect. The ship self-test no longer
+  depends on the machine's global git ignore file. The example project registry
+  and one page comment now use made-up acme values only.
+internal: |
+  Three stale source and markup asserts now match the current code: the open
+  checklist lead tab has `aria-current="true"`, a checklist tab is never a
+  preview tab, and `shownTabs` calls `tabsPinFirst()`. The ship self-test
+  template clears the inherited `GIT_CONFIG_` keys and sets
+  `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and
+  `core.excludesFile=/dev/null`; a new test in `test/ship-script.test.mjs`
+  runs it with a global and a default ignore file that hide `.env*`. The new
+  `test/pipeline-projects-example.test.mjs` fails when
+  `scripts/pipeline-projects.example.json` holds a non-acme client or path.
+  The repo copy `.claude/scripts/ship.selftest.mjs` must be copied from the
+  template by hand.

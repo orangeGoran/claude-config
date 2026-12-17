@@ -111,7 +111,7 @@ export const keyOfPrLink = (href) => {
   const hit = (p) => !!p.pr && +p.pr.number === n && String(p.pr.url || '').toLowerCase().includes('/' + repo + '/pull/');
   return (ctx.plans.find(hit) || ctx.wts.find(hit) || {}).key || null;
 };
-// the short project tag ("gal-api"), the PR ("#213", its title), the tickets ("claude-config#273") and the sprint
+// the short project tag ("acme-api"), the PR ("#213", its title), the tickets ("claude-config#273") and the sprint
 // count too: they are what the row shows. A pasted PR link finds the plan or worktree of exactly that PR.
 export const matchesQ = (p, q) => {
   const link = prLinkOf(q);
