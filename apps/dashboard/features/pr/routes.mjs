@@ -14,7 +14,7 @@ import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from '../../core
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const GITHUB_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'tilde', 'ENV', 'prLists', 'groupChatProj', 'gh', 'ghProblem', 'PR_TTL', 'refreshPrList', 'prsFor', 'issuesUrlFor', 'buttonMerged', 'pullRoot', 'loadConductor', 'sprintsLoad', 'saveQuestionSettings', 'gitRaw', 'localLocks', 'extWorktree', 'worktreeOf', 'pipelineBase', 'planBase', 'chats', 'parkedWorking', 'pipelineLive', 'prUpdateHeld'];
+export const GITHUB_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'tilde', 'ENV', 'prLists', 'groupChatProj', 'gh', 'ghProblem', 'PR_TTL', 'refreshPrList', 'prsFor', 'issuesUrlFor', 'buttonMerged', 'pullRoot', 'loadConductor', 'sprintsLoad', 'saveQuestionSettings', 'gitRaw', 'localLocks', 'extWorktree', 'worktreeOf', 'pipelineBase', 'planBase', 'chats', 'parkedWorking', 'pipelineLive', 'prUpdateHeld', 'historyNow', 'chatNow', 'PROJECT_CHAT', 'chatCommitOffer'];
 
 // task-list boxes ("- [ ] …") in order, skipping fenced code and HTML comments — the same ones the page draws
 // The page drops each comment (`<!--` … `-->`, also over several lines) before it draws, so the text before an
@@ -61,7 +61,7 @@ export const taskLines = (body) => {
  * - `prAction(proj, b)`: one PR action, then a fresh read of the PR list.
  * - `runPrAction(proj, b)`: one PR action, with no read of the PR list.
  * - `readBoard(group, column)`: the columns of the group's board, or the items of one column, as `{ code, body }`.
- * - `localFor(proj, slug, since)`: the local changes of a plan's worktree.
+ * - `localFor(proj, slug, since)`: the local changes of a plan's worktree, or the files that a project chat changed.
  * - `localFile(proj, slug, file)`: one worktree file as it is on disk.
  * - `localPush(proj, slug, b)`, `localDiscard(proj, slug, b)`: Push and Discard of the local changes.
  */
@@ -419,6 +419,8 @@ export function githubRoutes(ctx) {
     return fb && isBase(fb[1]) ? b : fallback;
   };
   const localTarget = (proj, slug) => {
+    // a project chat of the ⌘N sheet works in the repo root: Files shows the files it changed there
+    if (ctx.PROJECT_CHAT.test(slug)) return { chat: true, wt: proj.root, slug };
     const ext = ctx.extWorktree(proj, slug);
     if (ext) {   // a worktree from the worktrees section: its own branch and its PR
       if (!ext.pr || ext.pr.state !== 'OPEN' || !/^[0-9a-f]{40}$/.test(ext.pr.head || '')) return null;
@@ -433,6 +435,51 @@ export function githubRoutes(ctx) {
     if (!pr) return { pr: null, wt, branch, base: runBase(proj, slug) };
     if (pr.state !== 'OPEN' || !/^[0-9a-f]{40}$/.test(pr.head || '')) return null;
     return { pr, wt, branch };
+  };
+  /**
+   * Gives the files of the project chat `slug` of `proj`, as paths relative to the repo root, in the order the chat named
+   * them: each file it changed with Edit, Write, MultiEdit or NotebookEdit, and each path of the `git add` line of a
+   * commit offer in its answers (the "Do it" button), which also names the files it changed with a shell command.
+   * A file outside the repo root is left out.
+   */
+  const chatFiles = (proj, slug) => {
+    const h = ctx.historyNow(), tr = h.chatTranscript(proj, slug);
+    if (!tr) return [];
+    const root = proj.root.replace(/\/+$/, '') + '/', out = new Set();
+    const add = (f) => {
+      const rel = f.startsWith(root) ? f.slice(root.length) : f.startsWith('/') ? '' : f.replace(/^\.\//, '');
+      if (rel && !rel.split('/').some((s) => !s || s === '..' || s === '.')) out.add(rel);
+    };
+    for (const it of h.readTranscript(tr.file, tr.wtPath).items) {
+      if (it.k === 'tool' && typeof it.file === 'string') add(it.file);
+      else if (it.k === 'agent' && it.text.includes('git add')) {
+        const offer = ctx.chatCommitOffer(it.text);
+        if (offer) for (const w of offer.add.split(/\s+/).slice(2)) if (w !== '--') add(w);
+      }
+    }
+    return [...out].slice(0, UNTRACKED_MAX);
+  };
+  /**
+   * The Files view of a project chat (read only): the files that the chat changed, compared with the last commit of the
+   * repo root from before the chat started. So a change stays in the view after the chat commits it.
+   */
+  const localChat = async (proj, t) => {
+    const { wt } = t;
+    const files = chatFiles(proj, t.slug);
+    const created = ctx.chatNow().loadChat(proj, t.slug).createdAt;
+    const [br, head, at] = await Promise.all([ctx.gitRaw(wt, ['rev-parse', '--abbrev-ref', 'HEAD']), ctx.gitRaw(wt, ['rev-parse', 'HEAD']),
+      created ? ctx.gitRaw(wt, ['rev-list', '-1', '--before=' + created, 'HEAD']) : { ok: false, out: '' }]);
+    if (!head.ok) return { ok: false, output: 'The repo root has no commit to compare with.' };
+    const from = (at.ok && at.out.trim()) || head.out.trim();
+    const branch = br.out.trim(), ch = ctx.chats.get(proj.name + '/' + t.slug);
+    const base = { ok: true, noPr: true, chat: true, agentBusy: !!(ch && ch.busy), branch, wanted: branch, base: from.slice(0, 7), head: head.out.trim(), ahead: 0, dirty: 0, vsPr: '', vsBase: '' };
+    if (!files.length) return base;
+    // :(literal) — a file name is never a pattern
+    const spec = ['--', ...files.map((f) => ':(literal)' + f)];
+    const [d, st, un] = await Promise.all([ctx.gitRaw(wt, ['diff', '--no-color', '--no-ext-diff', '-M', from, ...spec]),
+      ctx.gitRaw(wt, ['status', '--porcelain', ...spec]), ctx.gitRaw(wt, ['ls-files', '--others', '--exclude-standard', '-z', ...spec])]);
+    if (!d.ok) return { ok: false, output: 'git diff against ' + from.slice(0, 7) + ' failed.' };
+    return { ...base, dirty: st.out.split('\n').filter(Boolean).length, vsBase: d.out + await untrackedDiff(wt, un) };
   };
   // the worktree of a run with no PR: its commits and edits against the base, read only
   const localNoPr = async (t) => {
@@ -460,6 +507,7 @@ export function githubRoutes(ctx) {
   const localState = async (proj, slug) => {
     const t = localTarget(proj, slug);
     if (!t) return { ok: true, none: true };
+    if (t.chat) return localChat(proj, t);
     if (!t.pr) return localNoPr(t);
     const { pr, wt } = t;
     // pushed from elsewhere (GitHub, another Mac): the PR's head is not here yet. At most one

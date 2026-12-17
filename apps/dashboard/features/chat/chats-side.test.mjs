@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { chatGroups, chatsModel, chatsCount, initChatsSide, renderChatSide, drawChatsBtn, openChatRow, revealChatRow, shortAge } from './chats-side.js';
 import { sideState, viewKey, revealKey } from '../../page/js/shell/activity-bar.js';
 import { pageCss } from '../../page/styles.mjs';
+import { initPrTabs, chatMid } from '../../page/js/pr/tabs.js';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
@@ -295,7 +296,8 @@ test('the page: the side view markup, the wiring and the CSS', () => {
   assert.match(read('../../page/js/shell/scope-menu.js'), /ctx\.renderBar\(\); ctx\.renderChatSide\(\);/);
   const board = read('../../page/js/ship/board.js');
   const apply = board.slice(board.indexOf('export function applyView('), board.indexOf('export function showBoard('));
-  assert.match(apply, /document\.body\.classList\.toggle\('chatmid', !boardOn && find\(selected\)\?\.kind === 'chat'\);/);
+  assert.match(apply, /document\.body\.classList\.toggle\('chatmid', !boardOn && chatMid\(find\(selected\)\)\);/);
+  assert.match(read('../../page/js/shell/panes.js'), /v\.pane\?\.el\.classList\.toggle\('chatmid', chatMid\(p\)\);/);
   assert.match(apply, /ctx\.renderChatSide\?\.\(\);/);
   // opening an answered chat marks it read and paints the Chats rows at once, not at the next state tick (F9);
   // a text check: chatBind() needs the whole chat DOM, and the run-time paint is proved by the answered-Set test above
@@ -461,4 +463,17 @@ test('the row hover buttons and Jump to bottom are centred without a transform (
     assert.ok(r, sel + ' rule found');
     assert.doesNotMatch(r, /transform/, sel + ' must not centre itself with a transform');
   }
+});
+
+test('chatMid: a project chat fills the middle, except in its Files view, where the chat stays at the right with its divider', () => {
+  const prTab = {};
+  initPrTabs({ prTab });
+  const chat = { kind: 'chat', key: 'example-app/chat-20261216-230900' };
+  assert.equal(chatMid(chat), true, 'the chat under its title strip');
+  prTab[chat.key] = 'files';
+  assert.equal(chatMid(chat), false, 'Files: the diff in the middle, the chat at the right');
+  prTab[chat.key] = 'plan';
+  assert.equal(chatMid(chat), true, '‹ Chat: back in the middle');
+  assert.equal(chatMid({ kind: 'plan', key: 'example-app/demo' }), false);
+  assert.equal(chatMid(null), false);
 });

@@ -5,6 +5,7 @@ import { starting, inLine, notStarted, dotClass, autoChips, matchesQ, markHits }
 import { planIssues } from '../../../features/chat/stream.js';
 import { setPage } from '../shell/router.js';
 import { icon } from '../icons.js';
+import { chatMid } from '../pr/tabs.js';
 
 let ctx, byId, closeLog, renderList, renderEmptyDetail, renderDetail, outOf, STATUSES, escA, projPill, picked, queuedLabel, find, scoutAct, renderBar;
 export function initBoard(value) {
@@ -85,8 +86,8 @@ export function applyView() {
   b.classList.toggle('on', boardOn); b.setAttribute('aria-pressed', String(boardOn));
   byId('bpClose').hidden = !(boardOn && selected);
   byId('boardExit').hidden = !boardOn;   // the Board button is in the ⋯ menu: the way out stays in the header row
-  // an open project chat takes the middle: its transcript fills the main area, under its title strip
-  document.body.classList.toggle('chatmid', !boardOn && find(selected)?.kind === 'chat');
+  // an open project chat takes the middle: its transcript fills the main area, under its title strip (not in its Files view)
+  document.body.classList.toggle('chatmid', !boardOn && chatMid(find(selected)));
   ctx.renderChatSide?.();   // the Chats side view marks the open row
 }
 export function showBoard(on) { ctx.boardOn = on; applyView(); renderBoard(); }

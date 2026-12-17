@@ -3,7 +3,7 @@ import { mkdirSync, existsSync, openSync, readSync, closeSync, statSync } from '
 import { leadPlanRequest } from '../../core/groups.mjs';
 import { fileURLToPath } from 'node:url';
 import { grantOwnerCommit, dropOwnerCommit } from './owner-commit.mjs';
-import { commitRequest } from './commit-offer.js';
+import { commitRequest, commitOffer } from './commit-offer.js';
 
 /** The absolute path of the script that runs a granted commit and its push in one call. */
 const COMMIT_PUSH = fileURLToPath(new URL('./commit-push.mjs', import.meta.url));
@@ -527,5 +527,5 @@ export function chatActionsRoutes(ctx) {
   { method: 'POST', path: '/api/chat/switch', handler: chatPost((p, s, b) => chatSwitch(p, s, String(b.id || ''))) },
   { method: 'POST', path: '/api/chat/close-tab', handler: chatPost((p, s, b) => chatCloseTab(p, s, String(b.id || ''))) },
   ];
-  return { routes, chatMessage, chatImages, selectionTag, chatAnswer, chatStop, chatBackground, chatEnd, chatLeaveBlock, chatLeave, chatTakeParked, chatRestart, lastYouText, chatTabs, chatSwitch, chatCloseTab, chatSetMode, waitWhat, waitView, chatState, chatStartedAt, chatIdleFrom, chatEvents, CHAT_IMG_TYPES };
+  return { routes, chatMessage, chatImages, selectionTag, chatAnswer, chatStop, chatBackground, chatEnd, chatLeaveBlock, chatLeave, chatTakeParked, chatRestart, lastYouText, chatTabs, chatSwitch, chatCloseTab, chatSetMode, waitWhat, waitView, chatState, chatStartedAt, chatIdleFrom, chatEvents, CHAT_IMG_TYPES, commitOffer };
 }
