@@ -687,7 +687,7 @@ test('the Codex test-review skill renders with the test-review module and names 
   try {
     const s = readF(repo, '.codex/skills/test-review/SKILL.md');
     for (const x of ['.claude/skills/test-review/SKILL.md', '.claude/agents/test-reviewer.md', 'Baseline first', 'INVALID (sandbox: network)',
-      'INVALID (sandbox: baseline failed)', 'INVALID (sandbox: check slot)', 'waits in the test line first', '`no line (pool: …)`', 'Test review: OFF', 'git commit', 'bare']) {
+      'INVALID (sandbox: baseline failed)', 'NOT RUN (full suite)', 'waits in the test line first', '`no line (pool: …)`', 'Test review: OFF', 'git commit', 'bare']) {
       assert.ok(s.includes(x), x);
     }
     assert.match(s, /^name: test-review$/m);
@@ -695,6 +695,18 @@ test('the Codex test-review skill renders with the test-review module and names 
     assert.ok(s.indexOf('`INVALID (command)`, and you do not run it', base) > base &&
       s.indexOf('`INVALID (command)`, and you do not run it', base) < s.indexOf('Else run the check', base),
       'the command check comes before the baseline run');
+    // the old Codex label is gone (built from two parts, so a grep for it does not find this test)
+    assert.ok(!s.includes('sandbox: ' + 'check slot'));
+    // NOT RUN is decided first: before Step 2's other checks, the --max-checks choice and the baseline
+    const notRun = s.indexOf('**NOT RUN first**');
+    assert.ok(notRun >= 0 && notRun < base, 'NOT RUN first comes before Baseline first');
+    const notRunText = s.slice(notRun, base);
+    assert.ok(notRunText.includes('before the `--max-checks` choice'), 'NOT RUN before --max-checks');
+    assert.ok(notRunText.includes('This holds also when the Claude files are older'), 'NOT RUN holds with old Claude files');
+    for (const x of ['starts with `not run:`', 'no baseline, no revert edit', 'under `Open for a human`']) assert.ok(notRunText.includes(x), x);
+    // --fix runs no full suite for a new test
+    const fix = s.slice(s.indexOf('**Step 4 (`--fix`).**'), s.indexOf('**"Run Bash in this session'));
+    assert.ok(fix.includes('never with "Test (full)"') && fix.includes('not run (no Test (end to end) row)'), fix);
     assert.doesNotMatch(s, /@@/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

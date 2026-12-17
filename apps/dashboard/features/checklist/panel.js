@@ -9,11 +9,20 @@ export function initChecklistPanel(operations) { ctx = operations;
   // the conductor dock at the right edge (dock.js): a group tab picks its group and shows its conductor, a lead tab
   // (`{ project, slug }`, null: the conductor) shows that lead chat of the picked group
   initDock({ get state() { return ctx.state; }, ckGroups: ctx.ckGroups, ckPick: ctx.ckPick, esc: ctx.esc, escA: ctx.escA, watchChat: ctx.watchChat,
-    pickGroup: (g) => { ctx.ckChat = null; pickGroup(g); dock.body._ck = null; renderChecklist(true); },
-    pickLead: (lead) => { ctx.ckChat = lead; ctx.ckChatGroup = ctx.ckPick(ctx.ckGroups(ctx.state)); dock.body._ck = null; renderChecklist(true); } });
+    pickGroup: (g) => { ctx.ckChat = null; pickGroup(g); dock.body._ck = null; showDockChat(); },
+    pickLead: (lead) => { ctx.ckChat = lead; ctx.ckChatGroup = ctx.ckPick(ctx.ckGroups(ctx.state)); dock.body._ck = null; showDockChat(); } });
  }
 /** Makes `g` the group of the checklist and saves it in this browser. */
 function pickGroup(g) { ctx.checkGroup = g; try { localStorage.setItem('dash-check-group', g); } catch {} }
+/**
+ * Paints the checklist for the owner and puts the cursor in the box of the chat that the conductor dock shows (the
+ * conductor or a lead chat). A tab of the dock, a conductor or lead row of the Chats view and "Reply in chat" call it.
+ * The drawer of a phone has no dock chat: there it only paints.
+ */
+async function showDockChat() {
+  await renderChecklist(true);
+  if (!ckDrawer()) dock.pn?.ch?.$('cin')?.focus({ preventScroll: true });
+}
 
 // a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
 const CK_DRAWER = 'checklist';
@@ -50,7 +59,7 @@ function showChecklist(group, tab = true) {
     return;
   }
   if (dock.body) dock.body._ck = null;
-  if (!tab) { ctx.renderList(); renderChecklist(true); return; }   // the group bar of the dock's group is marked
+  if (!tab) { ctx.renderList(); showDockChat(); return; }   // the group bar of the dock's group is marked
   ctx.closeLog(); ctx.boardOn = false;
   ctx.setPage('dashboard');   // the tab is a part of Ship: from Stats it switches back
   // a pick that does not hold the group becomes the group, so the tab and the sidebar show it (renderDetail draws it)
@@ -202,11 +211,10 @@ async function renderChecklist(byUser) {
     renderChecklist(true);
   }));
   // "Reply in chat" of the conductor's message: the conductor chat shows in the dock, with the cursor in its box
-  body.querySelectorAll('[data-ck-reply]').forEach((btn) => btn.addEventListener('click', async () => {
+  body.querySelectorAll('[data-ck-reply]').forEach((btn) => btn.addEventListener('click', () => {
     ctx.ckChat = null;
     body._ck = null;
-    await renderChecklist(true);
-    dock.pn?.ch?.$('cin')?.focus();
+    showDockChat();
   }));
   // a fold keeps its state over the refresh; a view tab (or "Open sprint") shows its view of the checklist
   body.querySelectorAll('details[data-ckfold]').forEach((el) => el.addEventListener('toggle', () => ctx.ckFolds.set(el.dataset.ckfold, el.open)));
@@ -418,4 +426,4 @@ function openGroupForm(client) {
 }
 
 
-export { CK_DRAWER, ckDrawer, showChecklist, showSprint, renderChecklist, paintCkChats, bindCkCond, openBoardForm, openTrustedForm, openGroupForm };
+export { CK_DRAWER, ckDrawer, showDockChat, showChecklist, showSprint, renderChecklist, paintCkChats, bindCkCond, openBoardForm, openTrustedForm, openGroupForm };
