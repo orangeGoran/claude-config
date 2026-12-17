@@ -178,6 +178,18 @@ test('outcomeEvents: a limit note of the run goes into the event; no note gives 
   assert.equal('limit' in outcomeEvents(prev, { a: { outcome: 'failed', status: 'FAILED: implement', limit: null } })[0], false);
 });
 
+test('outcomeEvents: the blocked object of the run goes into the event; none gives no blocked key', () => {
+  const prev = { a: { outcome: 'running', status: 'RUNNING' } };
+  const blocked = { kind: 'lost', pid: 22, reason: 'the run process (pid 22) is gone; the report said RUNNING', next: 'Resume the run.' };
+  const status = 'BLOCKED: lost session — the run process (pid 22) is gone; Resume';
+  assert.deepEqual(outcomeEvents(prev, { a: { outcome: 'failed', status, blocked } }),
+    [{ type: 'run-outcome', slug: 'a', outcome: 'failed', status, previous: 'running', blocked }]);
+  assert.equal('blocked' in outcomeEvents(prev, { a: { outcome: 'failed', status: 'FAILED: test' } })[0], false);
+  // previousBlocked names the kind of the saved block; a saved entry with no block gives no previousBlocked key
+  assert.equal(outcomeEvents({ a: { outcome: 'failed', status, blocked } }, { a: { outcome: 'failed', status: 'FAILED: test' } })[0].previousBlocked, 'lost');
+  assert.equal('previousBlocked' in outcomeEvents({ a: { outcome: 'failed', status: 'FAILED: test' } }, { a: { outcome: 'failed', status, blocked } })[0], false);
+});
+
 // ---------- runLimit: the usage limit notes of a run ----------
 const CODEX_LINE = (phase) => `- 2026-12-12 21:40 — ${phase} engine: codex → claude (quota or rate limit)`;
 const reportOf = (...lines) => ['# Run', '', '## Status: RUNNING', '', '## Timeline', '', ...lines, '', '## Implementation', '- x'].join('\n');
@@ -414,6 +426,7 @@ const autoChips = (() => {
     pick(/^const starting = .*$/m), pick(/^const notStarted = .*$/m), pick(/^const escA = .*$/m),
     pick(/^const inLine = .*$/m), pick(/^const lineWhy = .*$/m),
     pick(/^const goWaits = .*$/m), pick(/^const goWhy = .*$/m),
+    pick(/^const runChip = \(p\) => \{[\s\S]*?\n\};$/m),
     pick(/^const autoChips = \(p\) => \{[\s\S]*?\n\};$/m),
   ].join('\n');
   // icon(): a stub that shows the icon name, so a check reads the chip as <i wait>waits

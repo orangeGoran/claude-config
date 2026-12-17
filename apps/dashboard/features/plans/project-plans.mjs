@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { readdirSync, mkdirSync, writeFileSync, statSync, readFileSync, existsSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { runLimit, runLimitStop } from '../../core/watch.mjs';
+import { lastDenial } from '../../core/blocked.mjs';
 import { reportLane } from '../fast-lane/fast-lane.mjs';
 import { openedTickets } from '../conductor/conductor.mjs';
 import { runMinutes, planUsage } from '../../insights.mjs';
@@ -196,33 +197,38 @@ const logTail = (f) => {
     return buf.toString('utf8');
   } catch { return ''; } finally { if (fd !== undefined) closeSync(fd); }
 };
-// log path -> { sig, report, value, stop }: a failed run's log is read again only when its size or time or the report changed
+// log path -> { sig, report, value, stop, denial }: a failed run's log is read again only when its size or time or the report changed
 const limitMemo = new Map();
 /**
- * Gives `{ value, stop }` of a run: `value` is the usage limit note (runLimit() of core/watch.mjs) or null, `stop` is
- * the Claude limit stop (runLimitStop() of core/watch.mjs, plus `stoppedAt`: the log's modify time in ms, null with no
- * log) or null. The log tail is read only for a failed run, and the result is kept while the log (path, size, modify
- * time) and the report text stay the same. A run that is not failed gives `stop: null`.
+ * Gives `{ value, stop, denial }` of a run: `value` is the usage limit note (runLimit() of core/watch.mjs) or null, `stop`
+ * is the Claude limit stop (runLimitStop() of core/watch.mjs, plus `stoppedAt`: the log's modify time in ms, null with no
+ * log) or null, and `denial` is the last permission denial of the last Claude session (lastDenial() of core/blocked.mjs,
+ * for example `Bash: git`) or null. The log tail is read only for a failed run, and the result is kept while the log
+ * (path, size, modify time) and the report text stay the same. A run that is not failed gives `stop: null, denial: null`.
  */
 const runLimitOf = (logFile, content, outcome) => {
-  if (outcome !== 'failed') return { value: runLimit({ report: content, logTail: '', outcome }), stop: null };
+  if (outcome !== 'failed') return { value: runLimit({ report: content, logTail: '', outcome }), stop: null, denial: null };
   let sig = '-';
   let stoppedAt = null;
   try { const s = statSync(logFile); sig = s.size + ':' + s.mtimeMs; stoppedAt = s.mtimeMs; } catch {}
   const hit = limitMemo.get(logFile);
-  if (hit && hit.sig === sig && hit.report === content) return { value: hit.value, stop: hit.stop };
+  if (hit && hit.sig === sig && hit.report === content) return { value: hit.value, stop: hit.stop, denial: hit.denial };
   const tail = sig === '-' ? '' : logTail(logFile);
   const value = runLimit({ report: content, logTail: tail, outcome });
   const s = runLimitStop({ logTail: tail, outcome });
   const stop = s ? { ...s, stoppedAt } : null;
+  const denial = lastDenial(tail);
   if (limitMemo.size >= 500) limitMemo.clear();
-  limitMemo.set(logFile, { sig, report: content, value, stop });
-  return { value, stop };
+  limitMemo.set(logFile, { sig, report: content, value, stop, denial });
+  return { value, stop, denial };
 };
 // pipeline flavor: report lives in <plansDir>/auto-runs/<slug>.md
 /**
  * Gives the run of plan `slug` of `proj` from its run report, or null when the plan has no report. `finishDone` is true
  * when the Timeline has the line `finish part 4: done` (the finish step of a "to PR" run ended: the PR body is final).
+ * The run also has three fields that are not enumerable, so `/api/state` does not send them: `content` (the report
+ * text), `denial` (the last permission denial of a failed run, see runLimitOf()) and `reportOutcome` (the report's own
+ * Outcome line, or null). The plan row reads them to find a blocked run (core/blocked.mjs).
  */
 const pipelineRunInfo = (proj, slug) => {
   const report = path.join(proj.autoRunsDir, slug + '.md');
@@ -236,10 +242,13 @@ const pipelineRunInfo = (proj, slug) => {
   const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
   const outcome = !stale && r.outcome || outcomeOf(status);
   const lim = runLimitOf(path.join(proj.autoRunsDir, slug + '.log'), content, outcome);
-  return { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
+  const run = { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
     phase: reportPhase(content, status, r.mode), outcome, finishDone: timeline.some((l) => /\bfinish part 4: done\b/.test(l)),
     limit: lim.value, limitStop: lim.stop,
     opened: openedTickets(content), minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
+  for (const [k, value] of [['content', content], ['denial', lim.denial], ['reportOutcome', r.outcome]])
+    Object.defineProperty(run, k, { value, enumerable: false, writable: true, configurable: true });
+  return run;
 };
   return { routes: [], planFiles, doneFiles, loadMeta, saveMeta, loadSummaries, loadSummaryStyles, saveSummaries, planTitle, planBranch, planBase, ownBranch, validationRounds, outcomeOf, parseReport, pipelineRunInfo, planBranches, textCache, validIndexes, get indexPass() { return indexPass; }, set indexPass(value) { indexPass = value; } };
 }
