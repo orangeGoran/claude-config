@@ -1,5 +1,5 @@
-// side-b.mjs — side B of the A/B test: a plain `claude -p` with only the ticket text, in its own clone with the agent
-// config stripped, a fresh home and a short env allowlist. Guide: docs/ab-test.md, "Side B".
+// side-b.mjs — side B of the A/B test: a plain `claude -p` with only the ticket text or only the plan text, in its own
+// clone with the agent config stripped, a fresh home and a short env allowlist. Guide: docs/ab-test.md, "Side B".
 
 import { spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -30,13 +30,19 @@ export function promptOf(ticket) {
   return `Implement this ticket in the repository in the current folder. Do not commit.\n\nTicket #${ticket.number}: ${ticket.title}\n\n${ticket.body ?? ''}\n`;
 }
 
+/** Gives the fixed prompt of side B with a plan: the instruction, then the plan text (readPlan()). No ticket text. */
+export function planPromptOf(plan) {
+  return `Implement this plan in the repository in the current folder. Do not commit.\n\n${plan.text}\n`;
+}
+
 /**
  * Gives the deny rules of side B: network and stop-by-name commands, and reads of the main checkout, of its other
- * worktrees (`others`, see otherWorktrees()), of side A's runs and of the sandbox's ticket.json (it names the hidden test files).
+ * worktrees (`others`, see otherWorktrees()), of side A's runs, of the judge folder (it holds the hidden test files and the
+ * review of an earlier judge) and of the sandbox's ticket.json (it names the hidden test files).
  */
 export function DENY(repo, sandbox, others = []) {
   const abs = (p) => `/${p}/**`;
-  const paths = [abs(repo), ...others.map(abs), abs(path.join(sandbox, 'runs', 'a-*'))];
+  const paths = [abs(repo), ...others.map(abs), abs(path.join(sandbox, 'runs', 'a-*')), abs(path.join(sandbox, 'judge'))];
   return [
     'Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', 'Bash(wget *)', 'Bash(ssh *)', 'Bash(scp *)', 'Bash(sudo *)',
     'Bash(pkill*)', 'Bash(killall*)', 'Bash(rm -rf /*)', 'Bash(rm -rf ~*)', 'WebFetch', 'WebSearch',
@@ -90,9 +96,10 @@ export function exitCodeOf(status, signal = null) {
  * at `maxMinutes` (`stopped: time`) or on SIGINT, SIGTERM or SIGHUP of the harness (`stopped: signal`). After the session it commits
  * the result and writes `metrics.json` (or `metrics-error.txt`), each part on its own, and frees the lock.
  * Gives `{ status, exitCode, n, runDir, reason? }`. `deps` can replace commitResult, writeMetrics and otherWorktrees (tests).
+ * `plan` (readPlan(), or null): the prompt is the plan text in place of the ticket text, and `<runDir>/plan.md` keeps it.
  */
 export async function runB({ dir, n = null, model = null, env = process.env, repo, maxMinutes = 180, claude = 'claude',
-  quota = quotaCheck, sampler = startSampler, quotaEveryMs = 300000, deps = {} }) {
+  quota = quotaCheck, sampler = startSampler, quotaEveryMs = 300000, plan = null, deps = {} }) {
   const commit = deps.commitResult ?? commitResult;
   const write = deps.writeMetrics ?? writeMetrics;
   const first = await quota({ port: env.DASH_PORT });
@@ -111,6 +118,7 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
       if (!n) { n = nextRun(dir, 'b'); relabelLock(dir, `b-${n}`); }
       const made = addRun({ dir, ticket: ticket.number, side: 'b', n });
       runDir = made.runDir; tree = made.tree;
+      if (plan) writeFileSync(path.join(runDir, 'plan.md'), plan.text);
       stripId = stripAgentConfig(tree);
       const home = makeHome(runDir);
       // the pool folder of the session's env (CHECK_SLOT_DIR below), so the sampler sees the tickets of the session
@@ -153,7 +161,7 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
         } catch (e) { notes.push(`quota: ${e.message}`); } finally { checking = false; }
       }, quotaEveryMs);
       child.stdin.on('error', () => { /* the session did not read its prompt: its log tells */ });
-      child.stdin.end(promptOf(ticket));
+      child.stdin.end(plan ? planPromptOf(plan) : promptOf(ticket));
       exit = await new Promise((resolve) => {
         child.once('error', (e) => resolve({ error: e.code || e.message }));
         child.once('exit', (code, sig) => resolve({ code, sig }));
@@ -194,7 +202,7 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
       const m = buildMetrics({
         ticket: ticket.number, pr: ticket.pr, side: 'b', n, base: ticket.base, startedAt, endedAt, status, logText,
         projectsDir: path.join(runDir, 'home', '.claude', 'projects'),
-        needles: leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: `b-${n}`, others }), load, diff, resultCommit, notes,
+        needles: leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: `b-${n}`, others }), load, diff, resultCommit, notes, plan,
       });
       write(path.join(runDir, 'metrics.json'), m);
     } catch (e) {
