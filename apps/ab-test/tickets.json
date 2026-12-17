@@ -1,0 +1,20 @@
+{
+  "rounds": {
+    "1": [
+      { "ticket": 290, "pr": 357, "slug": "20261216-230014-revert-checks-no-full-suite" },
+      { "ticket": 344, "pr": 347, "slug": "20261216-102609-worker-job-status-terminal" },
+      { "ticket": 340, "pr": 359, "slug": "20261216-233010-branch-suite-install-key" },
+      { "ticket": 343, "pr": 349, "slug": "20261216-101616-stacked-base-launcher" },
+      { "ticket": 316, "pr": 332, "slug": "20261215-143707-test-workers-lost-first-job" },
+      { "ticket": 311, "pr": 335, "slug": "20261215-124858-test-workers-offer-queue" }
+    ],
+    "2": [
+      { "ticket": 319, "pr": 334, "slug": "20261215-161225-branch-suite-spill-slot" },
+      { "ticket": 310, "pr": 317, "slug": "20261215-120100-unit-test-discovery" },
+      { "ticket": 338, "pr": 346, "slug": "20261216-085616-limit-stop-auto-resume" },
+      { "ticket": 104, "pr": 362, "slug": "20261209-030144-blocked-run-state" },
+      { "ticket": 297, "pr": 327, "slug": "20261215-132248-test-workers-linux-pc" },
+      { "ticket": 313, "pr": 324, "slug": "20261215-132221-watcher-start-after-push" }
+    ]
+  }
+}

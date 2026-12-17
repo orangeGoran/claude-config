@@ -1,0 +1,26 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["diff1", "diff2", "better", "why"],
+  "properties": {
+    "diff1": { "$ref": "#/$defs/findings" },
+    "diff2": { "$ref": "#/$defs/findings" },
+    "better": { "type": "string", "enum": ["diff1", "diff2", "same"] },
+    "why": { "type": "string" }
+  },
+  "$defs": {
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["severity", "title", "file"],
+        "properties": {
+          "severity": { "type": "string", "enum": ["high", "medium", "low"] },
+          "title": { "type": "string" },
+          "file": { "type": "string" }
+        }
+      }
+    }
+  }
+}
