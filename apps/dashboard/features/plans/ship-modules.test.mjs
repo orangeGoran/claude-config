@@ -85,6 +85,18 @@ test('row status helpers distinguish live, starting, queued, conductor and faile
   assert.equal(rows.waitsStart({ live: true, go: true }), false);
 });
 
+test('a long run status chip ends with an ellipsis and keeps the full status in its title', () => {
+  rows.initPlanRows({ OUT_CLASS: { failed: 'bad' }, outOf: () => 'failed', escA: esc });
+  const status = 'BLOCKED: permission denied for git submodule update';
+  const html = rows.autoChips({ run: { status } });
+  assert.match(html, /class="chip rst bad"/);
+  assert.match(html, new RegExp('title="' + status + '"'));
+  assert.match(html, />BLOCKED: permission denied for git submod…</);
+  const short = rows.autoChips({ run: { status: 'BLOCKED: lost session — the run process (pid 22) is gone; Resume' } });
+  assert.match(short, />BLOCKED: lost session</, 'the part before the dash, no ellipsis');
+  assert.doesNotMatch(short, /…</);
+});
+
 test('row helpers read current context values through getters', () => {
   let current = [{ key: 'first', go: true }];
   rows.initPlanRows({ get plans() { return current; } });

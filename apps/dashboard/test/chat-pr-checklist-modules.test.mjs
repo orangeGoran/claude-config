@@ -763,7 +763,7 @@ test('checklist chat tabs read the current fallback slot getter', () => {
   assert.match(view.ckChatTabsHtml(data, null), /data-slot="lead-one"/);
   slot = 'lead-two';
   const html = view.ckChatTabsHtml(data, { project: 'example-app', slug: 'lead-two' });
-  assert.match(html, /data-slot="lead-two" aria-pressed="true"/);
+  assert.match(html, /data-slot="lead-two" aria-current="true"/);
   assert.match(html, /working/);
   assert.deepEqual(view.ckAskLines(' First \n\n Second '), ['First', 'Second']);
   assert.deepEqual(view.ckAskLines('x'.repeat(281) + ' (A) One (B) Two').slice(1), ['(A) One', '(B) Two']);

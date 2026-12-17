@@ -72,6 +72,30 @@ test('a run-failed rule sends the reason and the urgency once per failure', () =
   assert.deepEqual(eventTexts([], PROJ, [ev]).texts, []);
 });
 
+test('a run-failed rule sends "run blocked" with the reason and the next step, and nothing for an old or repeat lost run', () => {
+  const rules = [{ id: 'r1', kind: 'run-failed' }];
+  const blocked = { kind: 'permission', reason: 'permission denied for x; last denied: Bash: git',
+    next: 'Add an allow rule for the command or fix its cause, then Resume.' };
+  const ev = { type: 'run-outcome', slug: '0413-export', outcome: 'failed', previous: 'running', status: 'BLOCKED: permission denied for x', blocked };
+  const [text, ...rest] = eventTexts(rules, PROJ, [ev], { urgency: () => 'Can wait.' }).texts;
+  assert.equal(rest.length, 0);
+  assert.ok(text.startsWith('shop · run blocked · 0413-export\n'), text);
+  assert.match(text, /\nReason: permission denied for x; last denied: Bash: git\n/);
+  assert.match(text, /\nNext: Add an allow rule/);
+  assert.doesNotMatch(text, /run failed/);
+  assert.deepEqual(eventTexts(rules, PROJ, [{ ...ev, blocked: { ...blocked, old: true } }]).texts, [], 'an old lost run');
+  assert.deepEqual(eventTexts(rules, PROJ, [{ ...ev, blocked: { ...blocked, repeat: true } }]).texts, [], 'a repeat of the same lost session');
+  // a lost run of a new session PID after a failed outcome gives a text; a permission block after failed does not
+  const lostEv = { ...ev, previous: 'failed', status: 'BLOCKED: lost session — the run process (pid 33) is gone; Resume',
+    blocked: { kind: 'lost', pid: 33, reason: 'the run process (pid 33) is gone; the report said RUNNING', next: 'Resume the run.' } };
+  const [lostText] = eventTexts(rules, PROJ, [lostEv]).texts;
+  assert.ok(lostText.startsWith('shop · run blocked · 0413-export\n'), lostText);
+  assert.deepEqual(eventTexts(rules, PROJ, [{ ...ev, previous: 'failed' }]).texts, [], 'a failed run that stays failed');
+  const plain = { ...ev, status: 'FAILED: test' };
+  delete plain.blocked;
+  assert.deepEqual(eventTexts(rules, PROJ, [plain]).texts, ['shop · run failed · 0413-export\nReason: FAILED: test']);
+});
+
 test('urgencyLine names the waiting plans and the active sprint, or says it can wait', () => {
   assert.equal(urgencyLine({ waiting: ['0415-audit'], sprint: 'dec-w3' }), 'URGENT: 0415-audit waits for it; its ticket is in the active sprint dec-w3.');
   assert.equal(urgencyLine({ waiting: ['a', 'b', 'c', 'd'] }), 'URGENT: a, b, c and 1 more wait for it.');

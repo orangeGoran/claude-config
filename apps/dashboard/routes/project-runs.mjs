@@ -9,6 +9,8 @@ import { planLane } from '../features/fast-lane/fast-lane.mjs';
 import { gateText } from '../core/launch-gate.mjs';
 import { rankOf, firstBlocker } from '../core/start-order.mjs';
 import { planUsage, liveRunUsage } from '../insights.mjs';
+import { sessionPid, blockedOf, LOST_GRACE_MS, LOST_OLD_MS } from '../core/blocked.mjs';
+import { redact } from '../core/watch.mjs';
 
 export const PROJECT_RUNS_NEEDS = ['chatNow', 'loadJson', 'parseReport', 'outcomeOf', 'HOME', 'loadSummaries', 'loadMeta', 'prsFor', 'prLists', 'ownBranch', 'watchFile', 'queueOn', 'loadWatch', 'prUpdateHeld', 'loadOrder', 'planFiles', 'planBranch', 'pipelineRunInfo', 'planWaits', 'planTitle', 'validationRounds', 'doneFiles', 'GATE_FRESH_MS', 'projectPlansNow', 'launchNow', 'conductorNow', 'sprintsNow', 'summarizingNow', 'summaryQueue', 'startReadyNow'];
 
@@ -205,6 +207,35 @@ const prunePlanCache = (dirs, seen) => {
 /** Gives a copy of the tickets of `facts`, so a row never shares its ticket objects with planCache. */
 const ticketsOf = (facts) => facts.tickets.map((t) => ({ ...t }));
 
+/**
+ * Sets `run.blocked` of a pipeline run that does not run now (blockedOf() of core/blocked.mjs), or leaves it out when
+ * the run is not blocked. The run is lost only when its report's own Outcome line and its outcome say `running`, no
+ * launch of this server starts it, no chat works on it, its report did not change for LOST_GRACE_MS, and the PID of the
+ * last `pipeline session started` line is dead. A lost run gets the status `BLOCKED: lost session — …` and the outcome
+ * `failed` (the report file does not change), and `blocked.old` when its report is older than LOST_OLD_MS. Each reason
+ * goes through redact().
+ * Example: a `RUNNING` report of 2 minutes ago whose session PID 22 is dead → status `BLOCKED: lost session — the run
+ * process (pid 22) is gone; Resume`, outcome `failed`, blocked `{ kind: 'lost', pid: 22, … }`.
+ */
+const markBlocked = (run, key, reportAt, launch, chat) => {
+  const ch = chat.chats.get(key);
+  const pid = sessionPid(run.content);
+  const gone = run.outcome === 'running' && run.reportOutcome === 'running'
+    && launch.launches.get(key)?.state !== 'starting'
+    && !(ch?.busy || ch?.bg.size || chat.parkedWorking(key))
+    && reportAt != null && Date.now() - reportAt >= LOST_GRACE_MS
+    && pid != null && !pidAlive(pid);
+  const denial = run.denial && /^BLOCKED/.test(String(run.status || '')) ? redact(run.denial) : null;
+  const blocked = blockedOf({ status: run.status, outcome: run.outcome, content: run.content, gone, pid, denial, limitStop: run.limitStop });
+  if (!blocked) return;
+  blocked.reason = redact(blocked.reason);
+  run.blocked = blocked;
+  if (blocked.kind !== 'lost') return;
+  run.status = 'BLOCKED: lost session — the run process (pid ' + pid + ') is gone; Resume';
+  run.outcome = 'failed';
+  if (Date.now() - reportAt > LOST_OLD_MS) blocked.old = true;
+};
+
 const listPlans = async (proj) => {
   const { loadSummaries, loadMeta, prsFor, prLists, ownBranch, loadJson, watchFile, queueOn, loadWatch, prUpdateHeld, loadOrder, planFiles, pipelineRunInfo, planWaits, validationRounds, doneFiles, GATE_FRESH_MS } = ctx;
   const projectPlans = ctx.projectPlansNow(), launch = ctx.launchNow(), conductor = ctx.conductorNow(), sprints = ctx.sprintsNow(), chat = ctx.chatNow();
@@ -262,6 +293,7 @@ const listPlans = async (proj) => {
       } else ({ run, live } = genericRunInfo(proj, slug));
       let reportAt = null;
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
+      if (proj.hasPipeline && run && !live) markBlocked(run, key, reportAt, launch, chat);
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
         tickets: ticketsOf(facts), parent: facts.parent, todo: facts.todo, sprint: facts.sprint,

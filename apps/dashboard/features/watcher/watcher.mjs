@@ -1,4 +1,5 @@
 import { runningCount } from '../../core/watch.mjs';
+import { sessionPid } from '../../core/blocked.mjs';
 import { limitStopKey, limitResumeDue, LIMIT_RESUME_TRIES } from './limit-resume.mjs';
 import { goAfterCheck } from './go-after.mjs';
 
@@ -33,7 +34,8 @@ const watchProject = async (proj, projects, cache) => {
   const tickAt = new Date().toISOString();
   const saved = loadWatch(proj);
   const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, waits: { ...saved.waits }, errors: { ...saved.errors },
-    prBases: { ...saved.prBases }, prUpdates: { ...saved.prUpdates }, prStops: { ...saved.prStops }, pushWaits: { ...saved.pushWaits } };
+    prBases: { ...saved.prBases }, prUpdates: { ...saved.prUpdates }, prStops: { ...saved.prStops }, pushWaits: { ...saved.pushWaits },
+    lostRung: { ...(saved.lostRung || {}) } };
   const events = [];
   // 1. PRs: saved before any pull, so a crash never pulls twice
   const rows = await readUpdatedPrs(proj, saved);
@@ -166,7 +168,8 @@ const watchProject = async (proj, projects, cache) => {
       (items.find((q) => q.id === e.id) || {}).answer?.url || '?checklist=' + encodeURIComponent(proj.group));
   }
   if (proj.hasPipeline) {
-    next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status, limit: p.run.limit || null }]));
+    next.outcomes = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, { outcome: p.run.outcome, status: p.run.status, limit: p.run.limit || null,
+      ...(p.run.blocked ? { blocked: p.run.blocked } : {}) }]));
     // a run that opened issues names them in its next event that leaves running, once each
     const opened = Object.fromEntries(plans.filter((p) => p.run).map((p) => [p.slug, p.run.opened || []]));
     const ot = runTicketEvents(outcomeEvents(saved.outcomes ?? null, next.outcomes), opened, saved.runTickets ?? null);
@@ -177,6 +180,19 @@ const watchProject = async (proj, projects, cache) => {
       const plan = bySlug.get(e.slug);
       return { ...e, ...conductor.groupTickets(proj.group, e.tickets, plan && plan.tickets, plan && plan.sprint, proj.name) };
     }));
+    // a lost session rings once per session PID, also after a flip back to running and after a restart: the mark goes
+    // into watch.json with the next state save, before the events and the notifications of step 7
+    for (const e of events) {
+      if (e.type !== 'run-outcome' || e.blocked?.kind !== 'lost') continue;
+      if ((saved.lostRung || {})[e.slug] === e.blocked.pid) e.blocked = { ...e.blocked, repeat: true };
+      next.lostRung[e.slug] = e.blocked.pid;
+    }
+    // a mark goes when the plan has no run, or when a new session (another PID) started: a later lost session that
+    // gets the old PID again (PID reuse) is then a new one
+    for (const slug of Object.keys(next.lostRung)) {
+      const r = bySlug.get(slug)?.run;
+      if (!r || sessionPid(r.content) !== next.lostRung[slug]) delete next.lostRung[slug];
+    }
     // 3b. what became of the auto-resumes after a usage limit (step 6a): a record stays while the plan has a run report
     next.limitResumes = {};
     for (const [slug, rec] of Object.entries(saved.limitResumes ?? {})) {
@@ -535,8 +551,14 @@ const watchProject = async (proj, projects, cache) => {
     else if (e.type === 'run-outcome' && (e.outcome === 'needs-you' || e.outcome === 'failed')) {
       const was = (saved.outcomes || {})[e.slug];
       const prOpen = (s) => /^PR OPEN/i.test(String(s || ''));
-      if (e.previous !== e.outcome || (prOpen(e.status) && !prOpen(was && was.status)))
-        note(e.slug, e.outcome === 'failed' ? 'run failed' : 'your turn', e.status);
+      // a lost event that is not a repeat names a new session PID: it rings also when the outcome was failed already
+      // (a resumed launcher died before the watcher saw it running)
+      const newLost = e.blocked?.kind === 'lost' && !e.blocked.repeat;
+      if (!(e.previous !== e.outcome || newLost || (prOpen(e.status) && !prOpen(was && was.status)))) continue;
+      // a blocked run names its reason and next step; an old lost run and a repeat of the same lost session ring nothing
+      if (e.outcome === 'failed' && e.blocked) {
+        if (!e.blocked.old && !e.blocked.repeat) note(e.slug, 'run blocked', e.blocked.reason + '. Next: ' + e.blocked.next);
+      } else note(e.slug, e.outcome === 'failed' ? 'run failed' : 'your turn', e.status);
     }
   }
   for (const n of newErrors) note(n.slug, 'cannot start by itself', n.reason);
