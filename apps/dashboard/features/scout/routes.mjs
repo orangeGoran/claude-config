@@ -9,7 +9,7 @@ import { plistScript } from '../../core/launchd.mjs';
 import { NOTIFIERS } from '../../../scout/scout.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const SCOUT_NEEDS = ['json', 'planPost', 'safeName', 'projByName', 'loadJson', 'tilde', 'HOME', 'CENTRAL', 'DASH_REPO', 'ENV', 'loadMeta', 'saveMeta', 'loadChat', 'saveChat', 'chatMessage', 'archivePlan'];
+export const SCOUT_NEEDS = ['json', 'planPost', 'safeName', 'projByName', 'loadJson', 'tilde', 'HOME', 'CLAUDE_DIR', 'CENTRAL', 'DASH_REPO', 'ENV', 'loadMeta', 'saveMeta', 'loadChat', 'saveChat', 'chatMessage', 'archivePlan'];
 
 /**
  * Makes the Scout area of one server from the server context `ctx` (the keys of SCOUT_NEEDS).
@@ -18,7 +18,7 @@ export const SCOUT_NEEDS = ['json', 'planPost', 'safeName', 'projByName', 'loadJ
  */
 export function scoutRoutes(ctx) {
   // --- the 🔭 Scout drawer: what is set up on this Mac, each project's last run, the log, Run now ---
-  const SCOUT_CFG = path.join(ctx.HOME, '.claude', 'scout.json');
+  const SCOUT_CFG = path.join(ctx.CLAUDE_DIR, 'scout.json');
   const SCOUT_LOG = path.join(ctx.CENTRAL, 'logs', 'scout.log');
   const SCOUT_SCRIPT = path.join(ctx.DASH_REPO, 'apps', 'scout', 'scout.mjs');
   const SCOUT_PLIST = path.join(ctx.HOME, 'Library', 'LaunchAgents', 'com.plans-dashboard.scout.plist');

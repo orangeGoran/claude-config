@@ -1,9 +1,11 @@
-// Unit tests of apps/dashboard/core/env.mjs (envMs: an env value as a number of ms, with a default).
+// Unit tests of apps/dashboard/core/env.mjs (envMs: an env value as a number of ms, with a default; claudeDir: the dashboard's own folder).
 //
 //   node --test apps/dashboard/test/env.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { envMs } from '../core/env.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import { envMs, claudeDir } from '../core/env.mjs';
 
 const NAME = 'DASH_TEST_ENV_MS';
 
@@ -35,4 +37,20 @@ test('envMs: a value over the limit gives the default; with no limit a big value
   assert.equal(withEnv('600001', () => envMs(NAME, 3000, 600000)), 3000);
   assert.equal(withEnv('9999999999', () => envMs(NAME, 3000, 600000)), 3000);
   assert.equal(withEnv('9999999999', () => envMs(NAME, 3000)), 9999999999);
+});
+
+test('claudeDir: DASH_CLAUDE_DIR sets the folder; unset or empty gives ~/.claude', () => {
+  const old = process.env.DASH_CLAUDE_DIR;
+  try {
+    process.env.DASH_CLAUDE_DIR = ' /tmp/run/browser-home/claude ';
+    assert.equal(claudeDir(), '/tmp/run/browser-home/claude');
+    process.env.DASH_CLAUDE_DIR = 'rel/claude';
+    assert.equal(claudeDir(), path.resolve('rel/claude'));
+    process.env.DASH_CLAUDE_DIR = '  ';
+    assert.equal(claudeDir(), path.join(os.homedir(), '.claude'));
+    delete process.env.DASH_CLAUDE_DIR;
+    assert.equal(claudeDir(), path.join(os.homedir(), '.claude'));
+  } finally {
+    if (old === undefined) delete process.env.DASH_CLAUDE_DIR; else process.env.DASH_CLAUDE_DIR = old;
+  }
 });

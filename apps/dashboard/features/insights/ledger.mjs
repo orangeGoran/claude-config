@@ -19,11 +19,12 @@ import {
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { claudeDir } from '../../core/env.mjs';
 import { execFileSync } from 'node:child_process';
 import { parseLog, loadSubagents, phaseRows, applyCosts, sumModelUsage } from '../../../../.claude/scripts/run-usage.mjs';
 
 /** The path of the ledger file. */
-export const LEDGER = path.join(os.homedir(), '.claude', 'pipeline-dashboard', 'insights.jsonl');
+export const LEDGER = path.join(claudeDir(), 'pipeline-dashboard', 'insights.jsonl');
 /** A "running" report older than this, with no live process, is a finished (dead) run. The value of STALE_RUN_MS in server.mjs. */
 export const DEFAULT_STALE_MS = 30 * 60 * 1000;
 
@@ -638,7 +639,7 @@ export const expandHome = (p) => (p && p.startsWith('~') ? path.join(os.homedir(
  * A registry that cannot be read or is not JSON throws, so the command does not report a
  * migration of no projects as a success.
  */
-export function registryProjects(regFile = path.join(os.homedir(), '.claude', 'pipeline-projects.json')) {
+export function registryProjects(regFile = path.join(claudeDir(), 'pipeline-projects.json')) {
   let text;
   try { text = readFileSync(regFile, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
   const reg = JSON.parse(text);
@@ -656,7 +657,7 @@ export function registryProjects(regFile = path.join(os.homedir(), '.claude', 'p
 // the result line of each turn that the server reads from the chat stream (chatOnLine() in server.mjs).
 
 /** The path of the chat usage log. */
-export const CHAT_LEDGER = path.join(os.homedir(), '.claude', 'pipeline-dashboard', 'insights-chats.jsonl');
+export const CHAT_LEDGER = path.join(claudeDir(), 'pipeline-dashboard', 'insights-chats.jsonl');
 /** The chat kinds of the chat usage log: a chat on a plan, a "New plan" chat, an "Ask" project chat, a conductor, a lead. */
 export const CHAT_KINDS = ['plan', 'planning', 'project', 'conductor', 'lead'];
 const CHAT_TAIL_BYTES = 256 * 1024;
