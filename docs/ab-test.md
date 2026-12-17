@@ -47,13 +47,13 @@ Each run gets its own clone, so a run never sees the result of another run.
 
 A strip commit removes the agent config from the clone: `.claude/settings.json`, `.claude/settings.local.json`, `.claude/skills/`, `.claude/agents/`, `.claude/commands/`, `.codex/` and every `CLAUDE.md`. `.claude/scripts/` stays, because the app code imports it.
 
-Side B starts as `claude -p` with `--permission-mode acceptEdits`, `--strict-mcp-config` and a deny list (git push, gh, curl, wget, ssh, scp, sudo, pkill, killall, web tools, and reads of the main checkout, of side A runs and of the sandbox's `ticket.json`).
+Side B starts as `claude -p` with `--permission-mode acceptEdits`, `--strict-mcp-config` and a deny list (git push, gh, curl, wget, ssh, scp, sudo, pkill, killall, web tools, and reads of the main checkout, of its other worktrees (`git worktree list`), of side A runs and of the sandbox's `ticket.json`).
 
 Side B gets only an env allowlist: `HOME` (the fresh home, with only a symlink to the keychains), `PATH`, the locale and shell values, `AB_RUN`, `CHECK_SLOT_NO_REMOTE=1` and `CHECK_SLOT_DIR`. Tokens and dashboard values never reach it.
 
 The prompt is the issue title and body only, read at `prepare` time.
 
-Side B can still read files outside its clone with Bash. The leak scan flags a tool call that names the main checkout, a sandbox path outside the run's own folder (for example `ticket.json`), the folder of another run, `../..` or the PR number, and `status` shows the run as `leak suspected`.
+Side B can still read files outside its clone with Bash. The leak scan flags a tool call that names the main checkout or one of its other worktrees, a sandbox path outside the run's own folder (for example `ticket.json`), the folder of another run, `../..` or the PR number, and `status` shows the run as `leak suspected`.
 
 ## The quota stop
 

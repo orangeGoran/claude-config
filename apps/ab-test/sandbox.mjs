@@ -83,6 +83,23 @@ const must = (run, cmd, args, opts) => {
 };
 const git = (run, args, opts) => must(run, 'git', [...GIT_OPTS, ...args], opts);
 
+/**
+ * Gives the other worktrees of the checkout `repo`: the `worktree <path>` lines of `git worktree list --porcelain`,
+ * without `repo` itself (compared by real path). They can hold the merged code of a ticket, so side B must not read them.
+ * Gives [] when `repo` is not set or git fails.
+ */
+export function otherWorktrees(repo, run = defaultRun) {
+  if (!repo) return [];
+  const real = (p) => { try { return realpathSync(p); } catch { return p; } };
+  let r;
+  try { r = run('git', [...GIT_OPTS, '-C', repo, 'worktree', 'list', '--porcelain']); } catch { return []; }
+  if (!r || r.error || r.status !== 0) return [];
+  const self = real(repo).replace(/\/+$/, '');
+  return String(r.stdout ?? '').split('\n').filter((l) => l.startsWith('worktree '))
+    .map((l) => l.slice('worktree '.length).replace(/\/+$/, ''))
+    .filter((p) => p && real(p).replace(/\/+$/, '') !== self);
+}
+
 /** Tells if a process with `pid` lives (EPERM counts as alive). */
 export const alive = (pid) => {
   if (!Number.isInteger(pid) || pid <= 0) return false;

@@ -6,7 +6,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync,
 import os from 'node:os';
 import path from 'node:path';
 import { poolDirOf } from '../../.claude/scripts/check-slot.mjs';
-import { takeLock, freeLock, relabelLock, nextRun, addRun, stripAgentConfig, commitResult } from './sandbox.mjs';
+import { takeLock, freeLock, relabelLock, nextRun, addRun, stripAgentConfig, commitResult, otherWorktrees } from './sandbox.mjs';
 import { buildMetrics, diffStat, leakNeedles, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
 import { startSampler } from './sampler.mjs';
@@ -31,12 +31,12 @@ export function promptOf(ticket) {
 }
 
 /**
- * Gives the deny rules of side B: network and stop-by-name commands, and reads of the main checkout, of side A's runs
- * and of the sandbox's ticket.json (it names the hidden test files).
+ * Gives the deny rules of side B: network and stop-by-name commands, and reads of the main checkout, of its other
+ * worktrees (`others`, see otherWorktrees()), of side A's runs and of the sandbox's ticket.json (it names the hidden test files).
  */
-export function DENY(repo, sandbox) {
+export function DENY(repo, sandbox, others = []) {
   const abs = (p) => `/${p}/**`;
-  const paths = [abs(repo), abs(path.join(sandbox, 'runs', 'a-*'))];
+  const paths = [abs(repo), ...others.map(abs), abs(path.join(sandbox, 'runs', 'a-*'))];
   return [
     'Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', 'Bash(wget *)', 'Bash(ssh *)', 'Bash(scp *)', 'Bash(sudo *)',
     'Bash(pkill*)', 'Bash(killall*)', 'Bash(rm -rf /*)', 'Bash(rm -rf ~*)', 'WebFetch', 'WebSearch',
@@ -53,11 +53,11 @@ export function envOf({ env, home, mark }) {
 }
 
 /** Gives the claude arguments of side B. The prompt goes on stdin. `model` null gives no --model flag (the CLI default). */
-export function claudeArgs({ model, repo, sandbox }) {
+export function claudeArgs({ model, repo, sandbox, others = [] }) {
   return ['-p', '--output-format', 'stream-json', '--verbose', ...(model ? ['--model', model] : []),
     '--permission-mode', 'acceptEdits', '--strict-mcp-config',
     '--allowedTools', 'Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep',
-    '--disallowedTools', ...DENY(repo, sandbox)];
+    '--disallowedTools', ...DENY(repo, sandbox, others)];
 }
 
 /** Gives the `model` key of `<home>/.claude/settings.json`, or null when the file or the key is missing. */
@@ -89,7 +89,7 @@ export function exitCodeOf(status, signal = null) {
  * then spawns `claude` in its own process group with the env allowlist. It stops the group on a quota hold (`stopped: quota`),
  * at `maxMinutes` (`stopped: time`) or on SIGINT, SIGTERM or SIGHUP of the harness (`stopped: signal`). After the session it commits
  * the result and writes `metrics.json` (or `metrics-error.txt`), each part on its own, and frees the lock.
- * Gives `{ status, exitCode, n, runDir, reason? }`. `deps` can replace commitResult and writeMetrics (tests).
+ * Gives `{ status, exitCode, n, runDir, reason? }`. `deps` can replace commitResult, writeMetrics and otherWorktrees (tests).
  */
 export async function runB({ dir, n = null, model = null, env = process.env, repo, maxMinutes = 180, claude = 'claude',
   quota = quotaCheck, sampler = startSampler, quotaEveryMs = 300000, deps = {} }) {
@@ -98,6 +98,8 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
   const first = await quota({ port: env.DASH_PORT });
   if (!first.go) return { status: 'stopped: quota', exitCode: 3, n, runDir: null, reason: first.reason };
   const ticket = JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8'));
+  // the other worktrees of the main checkout can hold the merged code: denied to the session and flagged by the leak scan
+  const others = (deps.otherWorktrees ?? otherWorktrees)(repo);
   takeLock(dir, n ? `b-${n}` : 'b-?');
   let runDir = null;
   try {
@@ -127,7 +129,7 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
       let stopReason = null, killTimer = null, ended = false;
       // Real paths: a path rule must match the path that the session sees (for example /tmp is /private/tmp on macOS).
       const real = (p) => { try { return realpathSync(p); } catch { return p; } };
-      const child = spawn(claude, claudeArgs({ model, repo: real(repo), sandbox: real(dir) }),{ cwd: tree, env: childEnv, detached: true, stdio: ['pipe', out, err] });
+      const child = spawn(claude, claudeArgs({ model, repo: real(repo), sandbox: real(dir), others: others.map(real) }),{ cwd: tree, env: childEnv, detached: true, stdio: ['pipe', out, err] });
       closeSync(out); closeSync(err);
       const stop = (why) => {
         if (ended || stopReason || !child.pid) return;
@@ -192,7 +194,7 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
       const m = buildMetrics({
         ticket: ticket.number, pr: ticket.pr, side: 'b', n, base: ticket.base, startedAt, endedAt, status, logText,
         projectsDir: path.join(runDir, 'home', '.claude', 'projects'),
-        needles: leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: `b-${n}` }), load, diff, resultCommit, notes,
+        needles: leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: `b-${n}`, others }), load, diff, resultCommit, notes,
       });
       write(path.join(runDir, 'metrics.json'), m);
     } catch (e) {

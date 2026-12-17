@@ -29,6 +29,14 @@ test('claudeArgs holds the permission mode, no MCP, the deny list and no model b
   assert.deepEqual(claudeArgs({ model: 'claude-test-1', repo, sandbox }).slice(4, 6), ['--model', 'claude-test-1']);
 });
 
+test('DENY and claudeArgs also deny the other worktrees of the main checkout', () => {
+  const others = ['/tmp/made-up/worktrees/claude-config/x-slug'];
+  const rules = ['Read(//tmp/made-up/worktrees/claude-config/x-slug/**)', 'Glob(//tmp/made-up/worktrees/claude-config/x-slug/**)', 'Grep(//tmp/made-up/worktrees/claude-config/x-slug/**)'];
+  for (const r of rules) assert.ok(DENY(repo, sandbox, others).includes(r), r);
+  const a = claudeArgs({ model: null, repo, sandbox, others });
+  for (const r of rules) assert.ok(a.slice(a.indexOf('--disallowedTools') + 1).includes(r), r);
+});
+
 test('envOf keeps only the allowlist and sets the run values', () => {
   const env = { PATH: '/usr/bin', GH_TOKEN: 'gh-test-0000', CLAUDE_CONFIG_DIR: '/tmp/cfg', ANTHROPIC_API_KEY: 'sk-test-0000', CHECK_SLOT_DIR: '/tmp/x-pool', DASH_PORT: '4911' };
   const out = envOf({ env, home: '/tmp/h', mark: '9001-b-1' });

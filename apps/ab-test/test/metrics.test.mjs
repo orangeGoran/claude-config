@@ -71,6 +71,19 @@ test('leakScan flags the main checkout, other runs, ../.. paths and the PR numbe
   assert.match(r.lines[0], /^Bash: \{"command":"cat /);
 });
 
+test('leakScan flags a path of another worktree of the main checkout', (t) => {
+  const repo = folder(t);
+  const wt = folder(t);
+  const needles = leakNeedles({ repo, pr: 335, sandbox: '/tmp/ab/9001', own: 'b-2', others: [wt] });
+  assert.equal(leakScan([{ name: 'Read', input: { file_path: `${wt}/apps/x.mjs` } }], needles).suspect, true);
+  assert.equal(leakScan([{ name: 'Bash', input: { command: `cat ${wt}/apps/x.mjs` } }], needles).suspect, true);
+  // a longer folder name that only starts with the worktree path is not a hit
+  assert.equal(leakScan([{ name: 'Bash', input: { command: `ls ${wt}-other` } }], needles).suspect, false);
+  // without others, the same read is not flagged
+  const plain = leakNeedles({ repo, pr: 335, sandbox: '/tmp/ab/9001', own: 'b-2' });
+  assert.equal(leakScan([{ name: 'Read', input: { file_path: `${wt}/apps/x.mjs` } }], plain).suspect, false);
+});
+
 test('diffStat counts an added, a changed and a binary file', (t) => {
   const dir = folder(t);
   git(dir, 'init', '-q', '-b', 'main');

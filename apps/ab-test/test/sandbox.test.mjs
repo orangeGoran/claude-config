@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   wholeNumber, hiddenPaths, refusedPaths, planLeaks, prepare, takeLock, freeLock, readLock, claimStale, nextRun, addRun,
-  stripAgentConfig, commitResult, cleanup, defaultRun, harnessRoot,
+  stripAgentConfig, commitResult, cleanup, defaultRun, harnessRoot, otherWorktrees,
 } from '../sandbox.mjs';
 import { folder, git, fakeRepo, fakeBin } from './ab-helpers.mjs';
 
@@ -26,6 +26,19 @@ const prepared = (t) => {
   const out = prepare({ repo: r.repo, ticket: '9001', pr: '42', root, run: runner(bin) });
   return { ...r, bin, root, ...out };
 };
+
+test('otherWorktrees gives the other worktrees of the checkout, not the checkout itself', (t) => {
+  const r = fakeRepo(t);
+  assert.deepEqual(otherWorktrees(r.repo), []);
+  const wt = path.join(folder(t, 'ab-wt-'), 'x-slug');
+  git(r.repo, 'worktree', 'add', '-q', '-b', 'auto/x-slug', wt, r.base);
+  assert.deepEqual(otherWorktrees(r.repo), [wt]);
+  // seen from the worktree, the main checkout is the other one
+  assert.deepEqual(otherWorktrees(wt), [r.repo]);
+  // no repo, or a folder that is not a repo: no worktrees, no throw
+  assert.deepEqual(otherWorktrees(undefined), []);
+  assert.deepEqual(otherWorktrees(folder(t)), []);
+});
 
 test('harnessRoot uses AB_TEST_DIR, else the cache folder', () => {
   assert.equal(harnessRoot({ AB_TEST_DIR: '/tmp/x' }), '/tmp/x');

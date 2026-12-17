@@ -36,6 +36,22 @@ const metricsOf = (dir, run = 'b-1') => JSON.parse(readFileSync(path.join(dir, '
 const seenOf = (dir, run = 'b-1') => readFileSync(path.join(dir, 'runs', run, 'home', 'seen.txt'), 'utf8');
 const groupGone = (pid) => { try { process.kill(-pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; } };
 
+test('run-b denies the reads of the other worktrees of the main checkout and flags them as a leak', async (t) => {
+  const wt = path.join(folder(t, 'ab-wt-'), 'x-slug');
+  // the fake session reads a file of the other worktree with Bash (the deny rules do not stop Bash)
+  const log = FAKE_LOG.split('\n');
+  log.splice(1, 0, JSON.stringify({ type: 'assistant', session_id: 's-1', parent_tool_use_id: null,
+    message: { id: 'm0', content: [{ type: 'tool_use', id: 't0', name: 'Bash', input: { command: `cat ${wt}/src/a.mjs` } }] } }));
+  const s = await setup(t, { claude: `cat <<'EOF'\n${log.join('\n')}\nEOF\nexit 0` });
+  git(s.r.repo, 'worktree', 'add', '-q', '-b', 'auto/x-slug', wt, s.r.base);
+  assert.equal(await s.runB(), 0, s.out.errors.join('\n'));
+  const args = readFileSync(path.join(s.dir, 'runs', 'b-1', 'home', 'args.txt'), 'utf8').split('\n');
+  for (const tool of ['Read', 'Glob', 'Grep']) assert.ok(args.includes(`${tool}(/${wt}/**)`), `${tool} rule of ${wt}`);
+  const m = metricsOf(s.dir);
+  assert.equal(m.leak.suspect, true);
+  assert.ok(m.leak.lines.some((l) => l.startsWith('Bash: ') && l.includes(`${wt}/src/a.mjs`)), m.leak.lines.join('\n'));
+});
+
 test('prepare then run-b runs the fake claude isolated and writes the metrics', async (t) => {
   const s = await setup(t);
   assert.equal(await s.runB(), 0, s.out.errors.join('\n'));

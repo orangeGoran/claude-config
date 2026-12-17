@@ -88,11 +88,12 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
  * Gives the needles of the leak scan. `anywhere`: tests on the whole tool input — the main checkout's path (and its real path),
- * `#<pr>`, `pull/<pr>`, `pr view <pr>`, the sandbox's absolute path (and its real path) when it does not go on to
- * `/runs/<own>` (for example `<sandbox>/ticket.json`), and the folder of another run of the sandbox (`runs/<side>-<k>/`
- * that is not `own`). `paths`: `../..`, tested only on a Bash command and on the path fields of Read, Glob and Grep.
+ * the path of each other worktree of it in `others` (and its real path), `#<pr>`, `pull/<pr>`, `pr view <pr>`, the sandbox's
+ * absolute path (and its real path) when it does not go on to `/runs/<own>` (for example `<sandbox>/ticket.json`), and the
+ * folder of another run of the sandbox (`runs/<side>-<k>/` that is not `own`). `paths`: `../..`, tested only on a Bash
+ * command and on the path fields of Read, Glob and Grep.
  */
-export function leakNeedles({ repo, pr, sandbox, own }) {
+export function leakNeedles({ repo, pr, sandbox, own, others = [] }) {
   const realSet = (p) => {
     const s = new Set([p]);
     try { s.add(realpathSync(p)); } catch { /* a missing folder: its given path only */ }
@@ -102,6 +103,12 @@ export function leakNeedles({ repo, pr, sandbox, own }) {
     const re = new RegExp(r + '(?![\\w.-])');
     return { name: 'main checkout', hit: (s) => re.test(s) };
   });
+  for (const w of others) {
+    for (const r of realSet(w)) {
+      const re = new RegExp(r + '(?![\\w.-])');
+      anywhere.push({ name: 'other worktree', hit: (s) => re.test(s) });
+    }
+  }
   if (sandbox) {
     const ownPart = own ? `(?!/runs/${escapeRe(own)}(?![\\w.-]))` : '';
     for (const s of realSet(sandbox)) {
