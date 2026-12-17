@@ -683,7 +683,7 @@ test('GET /api/workers with a running job gives the full shape and no token', as
     assert.equal(typeof w.seenAt, 'number');
     assert.equal(w.off, false);
     const [j] = r.obj.jobs;
-    assert.deepEqual({ ...j, since: 0 }, { id: '4242-7-1', pid: 4242, worker: 'mini', project: 'acme-web', suite: 'full', part: 2, parts: 3, state: 'run', since: 0 });
+    assert.deepEqual({ ...j, since: 0 }, { id: '4242-7-1', pid: 4242, worker: 'mini', project: 'acme-web', suite: 'full', part: 2, parts: 3, state: 'run', since: 0, status: null });
     assert.equal(typeof j.since, 'number');
     assert.equal(JSON.stringify(r.obj).includes('token'), false);
     assert.equal(book.workers().length, 1);

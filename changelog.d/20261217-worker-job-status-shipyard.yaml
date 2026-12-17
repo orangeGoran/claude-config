@@ -1,0 +1,14 @@
+kind: added
+audience: internal
+scope: test-workers
+summary: |
+  Shipyard now shows what each running test job does. In the "Test workers" section of the
+  test drawer, each running job gets one line under its worker row: the phase and its time,
+  the CPU, the memory, the test counts, the test files that run now and the time since the
+  last output. A job with no output for 2 min shows a warning in the warn colour.
+internal: |
+  Each worker beat (`POST /worker/beat`) now carries `status` from `statusOf()` of
+  `apps/test-worker/job-status.mjs`. The book checks it with `checkStatus()`, keeps the newest
+  `seq`, and `liveJobs()` (so `GET /api/workers`) gives it with `ageMs`, or null when it is
+  older than `STATUS_MAX_MS` (30 s). `workersHtml()` draws a `tr.tl-wstatus` row per visible job.
+  After merge: run `npm run restart`, then pull and restart the worker on each worker computer.

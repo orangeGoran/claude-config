@@ -121,6 +121,64 @@ test('workersHtml: a hidden project shows +1 hidden, the row and its cores stay;
   assert.match(polling, /<td class="tl-nowrap">on<\/td>/, 'a live long poll is on');
 });
 
+// --- the status line of a running job (#344) ---
+
+const status = (o) => ({ seq: 13, phase: 'test', elapsedMs: 125000, cpu: 412, rssKb: 1887436, procs: 14, pass: 233, fail: 1, skip: 0,
+  files: ['apps/dashboard/test/x.test.mjs'], fileCount: 1, silentMs: 4000, warn: false, ageMs: 0, ...o });
+const GOAL = 'claude-config full 1/3 · test 125 s · cpu 412% · mem 1.8 GB · 14 procs · tests 233 passed, 1 failed · now apps/dashboard/test/x.test.mjs · last output 4 s ago';
+/** Gives the status line texts of workersHtml() for one job, with their row class. */
+const lines = (st, over = {}, shown = () => true) => [...workersHtml({ workers: [worker({})], jobs: [job({ part: 1, parts: 3, status: st, ...over })] }, esc, NOW, shown)
+  .matchAll(/<tr class="(tl-wstatus[^"]*)"><td colspan="7">([^<]*)<\/td><\/tr>/g)].map((m) => ({ cls: m[1], text: m[2] }));
+
+test('workersHtml: a job with a status gets one line after its worker row with the text of the Goal example', () => {
+  const h = workersHtml({ workers: [worker({})], jobs: [job({ part: 1, parts: 3, status: status({}) })] }, esc, NOW, () => true);
+  assert.match(h, /<td class="tl-nowrap">on<\/td><\/tr><tr class="tl-wstatus"><td colspan="7">/, 'the line comes right after the worker row');
+  assert.deepEqual(lines(status({})), [{ cls: 'tl-wstatus', text: GOAL }]);
+});
+
+test('workersHtml: the age of the status adds to both times; the warning has the class tl-warn', () => {
+  assert.match(lines(status({ ageMs: 5000 }))[0].text, /· test 130 s · .* · last output 9 s ago$/);
+  const warn = lines(status({ silentMs: 135000, warn: true }));
+  assert.equal(warn[0].cls, 'tl-wstatus tl-warn');
+  assert.match(warn[0].text, /· WARNING: no output for 135 s$/);
+  assert.doesNotMatch(warn[0].text, /last output/);
+});
+
+test('workersHtml: 7 files with 5 names give two names and (+5); skipped shows when more than 0', () => {
+  const files = ['a/1.test.mjs', 'a/2.test.mjs', 'a/3.test.mjs', 'a/4.test.mjs', 'a/5.test.mjs'];
+  assert.match(lines(status({ files, fileCount: 7 }))[0].text, /· now a\/1\.test\.mjs, a\/2\.test\.mjs \(\+5\) ·/);
+  assert.match(lines(status({ files, fileCount: null }))[0].text, /\(\+3\)/, 'no fileCount: the count of the names');
+  assert.match(lines(status({ skip: 2 }))[0].text, /tests 233 passed, 1 failed, 2 skipped ·/);
+  assert.doesNotMatch(lines(status({ files: [], fileCount: 0 }))[0].text, /now/);
+});
+
+test('workersHtml: each null field draws as -, or leaves its part out; never null or NaN', () => {
+  const t = lines(status({ elapsedMs: null, cpu: null, rssKb: null, procs: null, silentMs: null }))[0].text;
+  assert.equal(t, 'claude-config full 1/3 · test - s · cpu - · mem - · tests 233 passed, 1 failed · now apps/dashboard/test/x.test.mjs · last output -');
+  const noTests = lines(status({ pass: null, fail: null, skip: null }))[0].text;
+  assert.doesNotMatch(noTests, /tests/);
+  assert.match(lines(status({ fail: null, skip: null }))[0].text, /tests 233 passed, - failed, - skipped/);
+  assert.match(lines(status({ silentMs: null, warn: true }))[0].text, /WARNING: no output for - s$/);
+  assert.match(lines(status({}), { project: null })[0].text, /^full 1\/3 · test/);
+  for (const x of [t, noTests]) assert.doesNotMatch(x, /null|NaN|undefined/);
+});
+
+test('workersHtml: a hidden project and a job with no status get no line; text with < is escaped', () => {
+  assert.deepEqual(lines(status({}), {}, (p) => p !== 'claude-config'), []);
+  assert.deepEqual(lines(null), []);
+  assert.deepEqual(lines(undefined), []);
+  const h = workersHtml({ workers: [worker({})], jobs: [job({ status: status({ files: ['<b>.test.mjs'] }) })] }, esc, NOW, () => true);
+  assert.ok(!h.includes('<b>.test'));
+  assert.match(h, /now &lt;b&gt;\.test\.mjs/);
+});
+
+test('workersHtml: the mem text equals bytesText() of the worker for 204800, 1048575 and 1887436 KB', async () => {
+  const { bytesText } = await import('../../../test-worker/job-status.mjs');
+  for (const kb of [204800, 1048575, 1887436]) {
+    assert.ok(lines(status({ rssKb: kb }))[0].text.includes(`· mem ${bytesText(kb)} ·`), String(kb));
+  }
+});
+
 test('workerPill: no answer, no worker, only an old worker, only an off worker with no job → null', () => {
   assert.equal(workerPill(null, NOW), null);
   assert.equal(workerPill({ error: 'not found' }, NOW), null);
