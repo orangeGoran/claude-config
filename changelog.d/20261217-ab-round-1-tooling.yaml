@@ -1,0 +1,19 @@
+kind: added
+audience: internal
+scope: ab-test
+summary: |
+  The hand-run A/B test harness can now run round 1 (#367): side B gets the same
+  validated plan as the real pipeline run, side A is measured from the records of
+  that run, a judge runs the merged PR's hidden tests and a blind Codex review,
+  and one HTML page per round shows the cost, the time, the quality and the stop
+  rule for round 2.
+internal: |
+  `apps/ab-test/ab.mjs` gets `run-b --plan <repo path>` (plan text from the base
+  commit), `side-a --ticket --slug` (`side-a.mjs`, `test-time.mjs`: run cost plus
+  an estimated plan session cost, Codex tokens, and the test time split into queue
+  wait, run time and unsplit calls), `judge --ticket [--n]` (`judge.mjs`: judge
+  copy, hidden tests through check-slot with TAP, shape and behaviour failures,
+  blind `codex exec` review with `review-schema.json` and the quota guard) and
+  `report --round <1 or 2> [--notes]` (`report.mjs`, `tickets.json`). metrics.json
+  `v: 1` gets the keys `plan`, `tests`, `split` and `quality`.
+  Guide: docs/ab-test.md.

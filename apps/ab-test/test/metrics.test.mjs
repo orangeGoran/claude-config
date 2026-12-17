@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { scanLog, claudeUsage, promptCount, agentsReads, leakNeedles, leakScan, diffStat, buildMetrics, writeMetrics, PROMPT_RULE } from '../metrics.mjs';
-import { folder, git } from './ab-helpers.mjs';
+import { scanLog, claudeUsage, promptCount, agentsReads, leakNeedles, leakScan, diffStat, buildMetrics, writeMetrics, readPlan, BLIND_EXCLUDES, PROMPT_RULE } from '../metrics.mjs';
+import { folder, git, fakeRepo } from './ab-helpers.mjs';
 
 const mu = (input, output, cost) => ({ 'claude-test-1': { inputTokens: input, outputTokens: output, cacheReadInputTokens: 10, cacheCreationInputTokens: 5, costUSD: cost } });
 const LOG = [
@@ -107,7 +108,8 @@ test('writeMetrics writes v 1 with every field of the shape', (t) => {
   writeMetrics(file, m);
   const back = JSON.parse(readFileSync(file, 'utf8'));
   assert.deepEqual(Object.keys(back), ['v', 'ticket', 'pr', 'side', 'n', 'base', 'models', 'startedAt', 'endedAt', 'wallMin', 'status', 'claude', 'codex',
-    'errors', 'interactions', 'load', 'diff', 'reads', 'leak', 'resultCommit', 'notes', 'quality']);
+    'errors', 'interactions', 'load', 'diff', 'reads', 'leak', 'resultCommit', 'notes', 'plan', 'tests', 'split', 'quality']);
+  for (const k of ['plan', 'tests', 'split', 'quality']) assert.equal(back[k], null, k);
   assert.equal(back.v, 1);
   assert.equal(back.wallMin, 1.5);
   assert.deepEqual(back.errors, { toolErrors: 2, resultErrors: 1, retries: 1 });
@@ -116,4 +118,31 @@ test('writeMetrics writes v 1 with every field of the shape', (t) => {
   assert.deepEqual(Object.keys(back.load), ['cpuSec', 'samples', 'missed', 'tickets', 'ticketCoreSec', 'workerJobs']);
   assert.equal(back.codex, null);
   assert.equal(back.quality, null);
+});
+
+test('buildMetrics keeps only the path and the sha of a plan', (t) => {
+  const dir = folder(t);
+  const m = buildMetrics({ ticket: 9001, pr: 42, side: 'b', n: 1, base: 'abc', startedAt: 0, endedAt: 1, status: 'done', logText: LOG,
+    projectsDir: dir, needles: null, plan: { path: '.plans/x.md', text: '# Plan x\n', sha: 'f00' } });
+  assert.deepEqual(m.plan, { path: '.plans/x.md', sha: 'f00' });
+});
+
+test('diffStat with BLIND_EXCLUDES leaves out the .plans files', (t) => {
+  const r = fakeRepo(t);
+  assert.deepEqual(BLIND_EXCLUDES, ['.plans', 'changelog.d']);
+  const blind = diffStat(r.repo, r.base, r.merge, undefined, BLIND_EXCLUDES);
+  assert.equal(blind.files, 2);
+  assert.deepEqual(git(r.repo, 'diff', '--name-only', r.base, r.merge, '--', '.', ':!.plans', ':!changelog.d').split('\n').sort(), ['src/a.mjs', 'src/a.test.mjs']);
+  // no excludes: the move of .plans/x.md (2 files: delete and add) and .plans/x-parent.md count too
+  assert.equal(diffStat(r.repo, r.base, r.merge).files, 5);
+});
+
+test('readPlan gives the base text and its sha256, and throws for a path that is not in the base', (t) => {
+  const r = fakeRepo(t);
+  const p = readPlan({ repo: r.repo, base: r.base, file: '.plans/x.md' });
+  assert.equal(p.path, '.plans/x.md');
+  assert.equal(p.text, '# Plan x\n');
+  assert.equal(p.sha, createHash('sha256').update('# Plan x\n').digest('hex'));
+  assert.throws(() => readPlan({ repo: r.repo, base: r.base, file: '.plans/none.md' }),
+    new RegExp(`^Error: plan \\.plans/none\\.md is not in the base commit ${r.base.slice(0, 8)}$`));
 });

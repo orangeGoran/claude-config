@@ -2,7 +2,9 @@
 
 The A/B test harness compares our pipeline (side A) with a plain Claude session (side B) on tickets that are already merged.
 
-This version prepares the sandbox of a ticket, runs side B and writes the metrics of each run. Plans 2 to 4 of the parent plan (.plans/20261216-113912-pipeline-ab-test-parent.md) add side A, the judge and the report.
+Side A is the pipeline run that already happened for the ticket; the harness reads its records and does not run it again. Side B is a plain `claude -p` that gets the same validated plan text (or only the ticket text).
+
+The harness prepares the sandbox of a ticket, runs side B, measures side A, judges both outputs and writes one HTML report per round. The parent plan is `.plans/20261216-113912-pipeline-ab-test-parent.md`.
 
 The harness is hand-run only. A pipeline run never starts it.
 
@@ -12,7 +14,15 @@ All commands are in `apps/ab-test/ab.mjs`. `--dir <path>` sets the harness root 
 
 `prepare --ticket <n> --pr <n> [--repo <path>]` builds the sandbox of a ticket from the merge commit of its PR. Example: `node apps/ab-test/ab.mjs prepare --ticket 311 --pr 335`.
 
-`run-b --ticket <n> [--n <k>] [--model <id>] [--max-minutes <m>]` runs side B once in a new clone (default: the next free run number, the `model` key of `~/.claude/settings.json` or the CLI default, 180 minutes). Example: `node apps/ab-test/ab.mjs run-b --ticket 311`.
+`run-b --ticket <n> [--plan <repo path>] [--n <k>] [--model <id>] [--max-minutes <m>] [--repo <path>]` runs side B once in a new clone (default: the next free run number, the `model` key of `~/.claude/settings.json` or the CLI default, 180 minutes). Example: `node apps/ab-test/ab.mjs run-b --ticket 311`.
+
+With `--plan`, side B gets the plan text in place of the ticket text. The harness reads it with `git show <base>:<path>` from the checkout that `prepare` read, so B gets the plan as it was launched, not the `.plans/done/` copy. A path that is not in the base commit exits 2. Example: `node apps/ab-test/ab.mjs run-b --ticket 290 --plan .plans/20261216-230014-revert-checks-no-full-suite.md`.
+
+`side-a --ticket <n> --slug <slug> [--repo <path>]` measures side A: the real pipeline run with that slug. It writes `runs/a-1/metrics.json` with the status `merged`. Example: `node apps/ab-test/ab.mjs side-a --ticket 290 --slug 20261216-230014-revert-checks-no-full-suite`.
+
+`judge --ticket <n> [--n <k>] [--repo <path>]` runs the hidden tests on B run `b-<k>` and the blind review of A and B (default: the highest B run with the status `done` and a plan). Example: `node apps/ab-test/ab.mjs judge --ticket 290`.
+
+`report --round <1|2> [--notes <file>]` writes the HTML page of a round to `<root>/report/round-<n>.html` and prints the command that saves it. Example: `node apps/ab-test/ab.mjs report --round 1 --notes ~/.cache/claude-ab-test/report/round-1-notes.md`.
 
 `status [--ticket <n>]` prints one line per run: side, number, status, wall minutes, tokens, cost, prompts, CPU seconds, changed files and the leak result. Example: `node apps/ab-test/ab.mjs status --ticket 311`.
 
@@ -37,7 +47,7 @@ It builds the sandbox in a temp folder and renames it to `<root>/<ticket>/` only
 | `runs/<side>-<n>/metrics.json` | The metrics of the run (`metrics-error.txt` when the write failed) |
 | `.lock` | The lock of the sandbox: `{ pid, start, run, own }`; `own` names the owner file `.lock.own-<pid>-<random>`, which stays while the lock is held, so only one caller can remove a stale lock |
 
-The hidden test files are not on disk. Plan 3 reads them from the merge commit at judge time.
+The hidden test files are not on disk. `judge` reads them from the merge commit.
 
 `prepare` refuses a ticket that has a sandbox, a PR that is not merged, a merge commit that the checkout does not have (run `git fetch origin`), and a PR that changes the agent config.
 
@@ -47,11 +57,11 @@ Each run gets its own clone, so a run never sees the result of another run.
 
 A strip commit removes the agent config from the clone: `.claude/settings.json`, `.claude/settings.local.json`, `.claude/skills/`, `.claude/agents/`, `.claude/commands/`, `.codex/` and every `CLAUDE.md`. `.claude/scripts/` stays, because the app code imports it.
 
-Side B starts as `claude -p` with `--permission-mode acceptEdits`, `--strict-mcp-config` and a deny list (git push, gh, curl, wget, ssh, scp, sudo, pkill, killall, web tools, and reads of the main checkout, of its other worktrees (`git worktree list`), of side A runs and of the sandbox's `ticket.json`).
+Side B starts as `claude -p` with `--permission-mode acceptEdits`, `--strict-mcp-config` and a deny list (git push, gh, curl, wget, ssh, scp, sudo, pkill, killall, web tools, and reads of the main checkout, of its other worktrees (`git worktree list`), of side A runs, of the sandbox's `judge/` folder (the hidden test files) and of the sandbox's `ticket.json`).
 
 Side B gets only an env allowlist: `HOME` (the fresh home, with only a symlink to the keychains), `PATH`, the locale and shell values, `AB_RUN`, `CHECK_SLOT_NO_REMOTE=1` and `CHECK_SLOT_DIR`. Tokens and dashboard values never reach it.
 
-The prompt is the issue title and body only, read at `prepare` time.
+The prompt is the issue title and body only, read at `prepare` time. With `--plan`, the prompt is the line `Implement this plan in the repository in the current folder. Do not commit.` and then the plan text, with no ticket text.
 
 Side B can still read files outside its clone with Bash. The leak scan flags a tool call that names the main checkout or one of its other worktrees, a sandbox path outside the run's own folder (for example `ticket.json`), the folder of another run, `../..` or the PR number, and `status` shows the run as `leak suspected`.
 
@@ -64,6 +74,66 @@ The limit is the dashboard quota percent (or 90) minus 10. A Claude or Codex win
 During the run the harness reads the usage again every 5 minutes. A window at or over the limit stops the run (`stopped: quota`). A missing reading adds a note, and the run continues.
 
 A stop sends SIGTERM to the process group of the session, then SIGKILL after 10 seconds. The harness never stops a process by name.
+
+## Side A
+
+`side-a` reads the records of the real run: the run log `.plans/auto-runs/<slug>.log` and the report of the main checkout, the Claude transcripts in `~/.claude/projects/`, the Codex rollouts in `~/.codex/sessions/` and the background output files in the temp folder.
+
+The output of side A is the merged PR. Side A gets no hidden test run: the merged PR passed its own tests, so the report counts it as all hidden tests passed.
+
+The cost rule: `claude.cost` is the exact cost of the run (its result lines) plus an estimate for the plan session. The estimate is the run's own price per weighted token times the weighted tokens of the plan session. The report marks the plan cost with `≈`.
+
+The plan session window starts at the last user line that names `skill-1-plan` before the first Write of `.plans/<slug>.md`. It ends at the last Write of a validation round file of the slug before the run start. Only the lines in that window count, plus the subagent lines and the Codex rollouts in the window. When a mark is missing, the harness uses the slug time or the last Write of the plan file, and adds a note.
+
+`wallMin` of side A is the run minutes plus the plan session minutes. The plan session minutes hold the think time of the owner in the planning chat.
+
+The test time split reads each `check-slot.mjs full|one|e2e` call of the run. The queue wait is the `started after <s>s` number. The run time is the end time minus the start time minus the queue wait.
+
+A call whose queue wait is not known is `unsplit`: its whole time counts as unsplit, never as run time. A call that went to a test worker counts as `remote`, and a call with more than one part counts in `multiPart`.
+
+The background output files are in `/tmp`, and a restart of the Mac removes them. Then more calls are unsplit, and the report shows the unsplit share and the count of calls of unknown time.
+
+## The judge
+
+`judge` copies the result commit of B into `judge/b-<k>`, puts back the agent config that the strip commit removed, and writes the hidden test files of the merge commit into the copy.
+
+Each hidden test file runs in the test line: `node <repo>/.claude/scripts/check-slot.mjs one --test-reporter=tap <file>`, with `CHECK_SLOT_NO_REMOTE=1`. The TAP output goes to `judge/b-<k>-tap/`.
+
+The hidden tests run the code of B, so they get the env allowlist of side B, with the fresh home `judge/b-<k>-tap-home`. Tokens and dashboard values never reach them.
+
+Only the `.test.mjs` and `.selftest.mjs` files run. The other hidden files (helpers and fixtures of a test folder) go into the copy, but do not run.
+
+A failed test is a shape failure when the file fails before its first test, or when its error holds a load or name error (`does not provide an export named`, `Cannot find module`, `ERR_MODULE_NOT_FOUND`, `is not a function`, `is not a constructor`, `Cannot read properties of undefined`). All other failures are behaviour failures.
+
+A file with no TAP plan line, a check-slot error or a run longer than 30 minutes (the harness stops it with SIGTERM; the wait in the test line counts in the 30 minutes) is `unjudged`, not a failure. The result is kept in `judge/b-<k>-hidden.json`, and a later `judge` of the same result commit uses it again.
+
+The blind review is one `codex exec -s read-only` in a new temp folder outside the sandbox. It gets the ticket text and the two diffs as `diff 1` and `diff 2`, in a random order. The diffs leave out `.plans/` and `changelog.d/`, because these files name the pipeline.
+
+The review answer is in `judge/review-b-<k>.json`, with the order of the two diffs. Side A keeps one review per B run, so a second `judge` does not remove the first.
+
+The review has the same quota guard as side B: a check before the start and every 5 minutes, and a stop at 30 minutes. A stopped review writes no metrics; the next `judge` starts it again.
+
+`judge` refuses a sandbox with no side A metrics and a B run that is not `done` (exit 2).
+
+## The report
+
+`report` reads the tickets of the round from `apps/ab-test/tickets.json` and the metrics of each sandbox. The page has the stop rule result, one table per ticket, the time table, the list of the failed hidden tests with their first error line, and the notes.
+
+The stop rule: a ticket counts only when both sides have complete data (side A metrics, a done B run with a plan, the review, the token totals, and judged hidden tests). Round 2 runs only when 5 or more tickets count, the median of A tokens ÷ B tokens is 10 or more, the median behaviour pass rate of B is 90 % or more, and B has no more `high` findings than A on 4 or more tickets.
+
+The behaviour pass rate is passed ÷ (passed + behaviour failures). Shape failures do not count in it.
+
+With fewer than 5 counted tickets, the result is `not decided`, with the missing parts. Else the result is `stop` or `go`.
+
+`--notes <file>` is a Markdown file with the analysis (what works, what does not, the bottlenecks). The page shows it below the tables.
+
+Save the page with `node scripts/artifact-copies.mjs --save <page.html>`. The command prints the `http://localhost:4898/...` link.
+
+## Round 1
+
+`apps/ab-test/tickets.json` lists the tickets of round 1 and round 2, shortest run first.
+
+Run `prepare` and then `side-a` for all tickets of the round first, while `/tmp` still holds the background output files (`side-a` needs the sandbox of `prepare`). Then run `run-b --plan` and `judge` for each ticket, and `report` at the end.
 
 ## metrics.json
 
@@ -95,4 +165,12 @@ A stop sends SIGTERM to the process group of the session, then SIGKILL after 10 
 
 `notes`: the notes of the run (quota readings, a failed commit).
 
-`quality`: null until plan 3 fills it.
+`plan`: `{ path, sha }` of the plan text; side B with `--plan` only, else null.
+
+`tests`: side A only: `{ calls, queueSec, runSec, unsplitSec, unsplit, noEnd, remote, multiPart, fullRuns, scope: [{ k, n }], unitFiles }`. `noEnd` counts the unsplit calls with no known end time; their time is not in `unsplitSec`.
+
+`split`: side A only: `{ plan: { claude: { tokens, total, cost, costSource }, codex, min, notes }, run: { claude, codex, min } }`. `costSource` is `estimate`.
+
+`quality`: written by `judge`. For side B: `{ hidden: { files, pass, fail, shape, behaviour, unjudged, failures: [{ file, name, cls, line }] }, review: { findings, better }, diff }`. For side A: `{ hidden: null, review: { "b-<k>": { findings, better } }, diff }`. `diff` leaves out `.plans/` and `changelog.d/`.
+
+A reader treats a missing key as null.

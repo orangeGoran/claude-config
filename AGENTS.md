@@ -134,6 +134,10 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Speed benchmark (this computer) | `node apps/test-worker/bench.mjs` (options: --runs N, --json) |
 | A/B test: prepare a ticket | `node apps/ab-test/ab.mjs prepare --ticket <n> --pr <n>` (hand-run only) |
 | A/B test: run side B | `node apps/ab-test/ab.mjs run-b --ticket <n>` (hand-run only) |
+| A/B test: run side B with a plan | `node apps/ab-test/ab.mjs run-b --ticket <n> --plan <repo path>` (hand-run only) |
+| A/B test: side A of a merged run | `node apps/ab-test/ab.mjs side-a --ticket <n> --slug <slug>` (hand-run only) |
+| A/B test: judge a ticket | `node apps/ab-test/ab.mjs judge --ticket <n>` (hand-run only) |
+| A/B test: the round report | `node apps/ab-test/ab.mjs report --round <1 or 2> --notes <file>` (hand-run only) |
 | A/B test: status | `node apps/ab-test/ab.mjs status` (hand-run only) |
 | A/B test: remove a sandbox | `node apps/ab-test/ab.mjs cleanup --ticket <n>` (hand-run only) |
 

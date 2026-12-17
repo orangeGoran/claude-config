@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { lstatSync, mkdirSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claudeArgs, DENY, envOf, makeHome, defaultModel, promptOf, exitCodeOf } from '../side-b.mjs';
+import { claudeArgs, DENY, envOf, makeHome, defaultModel, promptOf, planPromptOf, exitCodeOf } from '../side-b.mjs';
 import { folder } from './ab-helpers.mjs';
 
 const repo = '/tmp/made-up/claude-config';
@@ -20,6 +20,7 @@ test('claudeArgs holds the permission mode, no MCP, the deny list and no model b
     'Bash(pkill*)', 'Bash(killall*)', 'Bash(rm -rf /*)', 'Bash(rm -rf ~*)', 'WebFetch', 'WebSearch',
     'Read(//tmp/made-up/claude-config/**)', 'Glob(//tmp/made-up/claude-config/**)', 'Grep(//tmp/made-up/claude-config/**)',
     'Read(//tmp/made-up/ab/9001/runs/a-*/**)', 'Glob(//tmp/made-up/ab/9001/runs/a-*/**)', 'Grep(//tmp/made-up/ab/9001/runs/a-*/**)',
+    'Read(//tmp/made-up/ab/9001/judge/**)', 'Glob(//tmp/made-up/ab/9001/judge/**)', 'Grep(//tmp/made-up/ab/9001/judge/**)',
     'Read(//tmp/made-up/ab/9001/ticket.json)',
   ];
   assert.deepEqual(DENY(repo, sandbox), expected);
@@ -73,6 +74,14 @@ test('promptOf starts with the fixed sentence and holds the ticket', () => {
   assert.ok(p.startsWith('Implement this ticket in the repository in the current folder. Do not commit.'));
   assert.ok(p.includes('Ticket #9001: Ana Example adds a button'));
   assert.ok(p.includes('Add a button that says hello.'));
+});
+
+test('planPromptOf starts with the fixed plan line, holds the plan text and no ticket title', () => {
+  const p = planPromptOf({ path: '.plans/x.md', text: '# Plan x\n\n1. Add the button.\n', sha: 'f00' });
+  assert.ok(p.startsWith('Implement this plan in the repository in the current folder. Do not commit.\n\n'));
+  assert.ok(p.includes('# Plan x\n\n1. Add the button.\n'));
+  assert.ok(!p.includes('Ticket #'));
+  assert.ok(!p.includes('Ana Example adds a button'));
 });
 
 test('exitCodeOf maps the statuses', () => {

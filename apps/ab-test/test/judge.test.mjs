@@ -1,0 +1,445 @@
+// Tests of judge.mjs: the TAP parser on real node --test output (made-up paths), the shape and behaviour classes, the
+// hidden test run, the judge copy, the blind diffs, the Codex review with a fake codex and the quota and time stops.
+// Made-up data only (ticket 9001, "Ana Example"); they never start the real codex.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { defaultRun, takeLock, freeLock } from '../sandbox.mjs';
+import { main } from '../ab.mjs';
+import { BLIND_EXCLUDES, diffStat } from '../metrics.mjs';
+import { SHAPE_PATTERNS, REVIEW_SCHEMA, parseTap, classify, hiddenResult, runHidden, makeJudgeCopy, blindDiffs, runCodex, judge, tapName, defaultJudgeRun } from '../judge.mjs';
+import { folder, fakeRepo, fakeBin, usageServer, usageAt, fakeSampler, CODEX_ANSWER } from './ab-helpers.mjs';
+
+// The real output of `check-slot.mjs one --test-reporter=tap` (Node 24) on a test file that imports a missing export.
+const SHAPE_TAP = `[check-slot] one: 1 ticket, 1 workers, budget 10: node --test --test-reporter=tap test/ab-tap-shape.test.mjs (no <workers> mark: the runner picks its workers)
+TAP version 13
+# file:///work/ana-example/repo/test/ab-tap-shape.test.mjs:3
+# import { greetAna } from './ab-tap-module.mjs';
+#          ^^^^^^^^
+# SyntaxError: The requested module './ab-tap-module.mjs' does not provide an export named 'greetAna'
+#     at \\#asyncInstantiate (node:internal/modules/esm/module_job:455:21)
+#     at async ModuleJob.run (node:internal/modules/esm/module_job:553:5)
+#     at async node:internal/modules/esm/loader:647:26
+#     at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+# Node.js v24.21.0
+# Subtest: test/ab-tap-shape.test.mjs
+not ok 1 - test/ab-tap-shape.test.mjs
+  ---
+  duration_ms: 419.946292
+  type: 'test'
+  location: '/work/ana-example/repo/test/ab-tap-shape.test.mjs:1:1'
+  failureType: 'testCodeFailure'
+  exitCode: 1
+  signal: ~
+  error: 'test failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 452.614709
+[check-slot] done: exit 1
+`;
+
+// The real output on a test file with one passing test, one strictEqual failure and one failure inside a describe.
+const BEHAVIOUR_TAP = `[check-slot] one: 1 ticket, 1 workers, budget 10: node --test --test-reporter=tap test/ab-tap-behaviour.test.mjs (no <workers> mark: the runner picks its workers)
+TAP version 13
+# Subtest: adds one and one
+ok 1 - adds one and one
+  ---
+  duration_ms: 0.37875
+  type: 'test'
+  ...
+# Subtest: the count is right
+not ok 2 - the count is right
+  ---
+  duration_ms: 0.68025
+  type: 'test'
+  location: '/work/ana-example/repo/test/ab-tap-behaviour.test.mjs:8:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    Expected values to be strictly equal:
+
+    1 !== 2
+
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: 2
+  actual: 1
+  operator: 'strictEqual'
+  stack: |-
+    TestContext.<anonymous> (file:///work/ana-example/repo/test/ab-tap-behaviour.test.mjs:9:10)
+    Test.runInAsyncScope (node:async_hooks:227:14)
+    async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3)
+  ...
+# Subtest: the button
+    # Subtest: says hello
+    not ok 1 - says hello
+      ---
+      duration_ms: 0.208125
+      type: 'test'
+      location: '/work/ana-example/repo/test/ab-tap-behaviour.test.mjs:13:3'
+      failureType: 'testCodeFailure'
+      error: |-
+        the button text
+
+        'hi' !== 'hello'
+
+      code: 'ERR_ASSERTION'
+      name: 'AssertionError'
+      expected: 'hello'
+      actual: 'hi'
+      operator: 'strictEqual'
+      stack: |-
+        TestContext.<anonymous> (file:///work/ana-example/repo/test/ab-tap-behaviour.test.mjs:14:12)
+        Array.map (<anonymous>)
+      ...
+    1..1
+not ok 3 - the button
+  ---
+  duration_ms: 0.318625
+  type: 'suite'
+  location: '/work/ana-example/repo/test/ab-tap-behaviour.test.mjs:12:1'
+  failureType: 'subtestsFailed'
+  error: '1 subtest failed'
+  code: 'ERR_TEST_FAILURE'
+  ...
+1..3
+# tests 3
+# suites 1
+# pass 1
+# fail 2
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 385.113458
+[check-slot] done: exit 1
+`;
+
+test('parseTap reads the real behaviour output: counts, one failure per failed test, the first error line', () => {
+  const r = parseTap(BEHAVIOUR_TAP, 1);
+  assert.equal(r.judged, true);
+  assert.equal(r.pass, 1);
+  assert.equal(r.fail, 2);
+  assert.deepEqual(r.failures.map((f) => f.name), ['the count is right', 'says hello']);
+  assert.equal(r.failures[0].line, 'Expected values to be strictly equal:');
+  assert.equal(r.failures[1].line, 'the button text');
+  assert.deepEqual(r.failures.map(classify), ['behaviour', 'behaviour']);
+});
+
+test('parseTap and classify give shape for the real missing-export output, from its comment lines', () => {
+  const r = parseTap(SHAPE_TAP, 1);
+  assert.equal(r.judged, true);
+  assert.equal(r.fail, 1);
+  assert.equal(r.failures.length, 1);
+  assert.equal(r.failures[0].line, 'test failed');
+  assert.ok(r.failures[0].comments.some((c) => c.includes('does not provide an export named')));
+  assert.equal(classify(r.failures[0]), 'shape');
+  // a file-level failure before the first test is shape also with no pattern in its comments
+  assert.equal(classify({ ...r.failures[0], comments: ['Error: Ana stops the file'] }), 'shape');
+});
+
+test('a text with no TAP plan line or exit code 2 is unjudged, not a failure', () => {
+  assert.equal(parseTap('[check-slot] cannot run: no test line\n', 2).judged, false);
+  assert.equal(parseTap(BEHAVIOUR_TAP, 2).judged, false);
+  assert.equal(parseTap('TAP version 13\n# Subtest: x\n', 1).judged, false);
+  const h = hiddenResult([{ file: 'test/a.test.mjs', code: 2, text: 'cannot run' }, { file: 'test/b.test.mjs', code: 1, text: BEHAVIOUR_TAP }]);
+  assert.deepEqual({ files: h.files, unjudged: h.unjudged, pass: h.pass, fail: h.fail, behaviour: h.behaviour, shape: h.shape }, { files: 2, unjudged: 1, pass: 1, fail: 2, behaviour: 2, shape: 0 });
+  assert.deepEqual(h.failures[0], { file: 'test/b.test.mjs', name: 'the count is right', cls: 'behaviour', line: 'Expected values to be strictly equal:' });
+});
+
+test('classify gives shape for each load or name error pattern', () => {
+  for (const p of SHAPE_PATTERNS) assert.equal(classify({ name: 'x', line: `TypeError: Ana ${p} here`, comments: [] }), 'shape', p);
+  assert.equal(classify({ name: 'x', line: 'Expected values to be strictly equal:', comments: [] }), 'behaviour');
+});
+
+test('runHidden runs the test line of the main checkout in the copy and keeps one TAP file per path', (t) => {
+  const outDir = path.join(folder(t), 'tap');
+  const calls = [];
+  const run = (cmd, args, opts) => { calls.push({ cmd, args, opts }); return { status: 1, stdout: BEHAVIOUR_TAP, stderr: '' }; };
+  const items = runHidden({ repo: '/work/ana-example/repo', copy: '/work/ana-example/copy', files: ['a/x.test.mjs', 'b/x.test.mjs'], outDir, env: { PATH: '/bin', GH_TOKEN: 'sk-test-0000', DASH_PORT: '4899' }, run });
+  assert.deepEqual(calls[0].args, ['/work/ana-example/repo/.claude/scripts/check-slot.mjs', 'one', '--test-reporter=tap', 'a/x.test.mjs']);
+  assert.equal(calls[0].cmd, 'node');
+  assert.equal(calls[0].opts.cwd, '/work/ana-example/copy');
+  assert.equal(calls[0].opts.env.CHECK_SLOT_NO_REMOTE, '1');
+  // B's code runs in the hidden tests: the env of side B, no token of the harness, a fresh home
+  assert.equal(calls[0].opts.env.GH_TOKEN, undefined);
+  assert.equal(calls[0].opts.env.DASH_PORT, undefined);
+  assert.equal(calls[0].opts.env.PATH, '/bin');
+  assert.equal(calls[0].opts.env.HOME, `${outDir}-home`);
+  assert.deepEqual(readdirSync(outDir).sort(), ['a__x.test.mjs.tap', 'b__x.test.mjs.tap']);
+  assert.equal(tapName('a/b/c.test.mjs'), 'a__b__c.test.mjs.tap');
+  assert.deepEqual(items.map((i) => [i.file, i.code]), [['a/x.test.mjs', 1], ['b/x.test.mjs', 1]]);
+});
+
+test('runHidden caps each file with a SIGTERM timeout and makes a timed-out file unjudged', (t) => {
+  const outDir = path.join(folder(t), 'tap');
+  const calls = [];
+  const run = (cmd, args, opts) => { calls.push(opts); return { status: null, error: Object.assign(new Error('spawnSync node ETIMEDOUT'), { code: 'ETIMEDOUT' }), stdout: 'TAP version 13\n', stderr: '' }; };
+  const items = runHidden({ repo: '/work/ana-example/repo', copy: '/work/ana-example/copy', files: ['a/x.test.mjs'], outDir, env: { PATH: '/bin' }, run, fileMinutes: 2 });
+  assert.equal(calls[0].timeout, 120000);
+  assert.equal(calls[0].killSignal, 'SIGTERM');
+  assert.equal(items[0].code, 2);
+  assert.match(items[0].text, /\[ab\] stopped after 2 min/);
+  assert.equal(hiddenResult(items).unjudged, 1);
+});
+
+// Hidden tests of the fake merge: one passes on B's result, one fails (B keeps `a = 1`, the merge has `a = 2`).
+const HIDDEN = {
+  'test/ok.test.mjs': "import { test } from 'node:test';\ntest('Ana says hello', () => {});\n",
+  'src/a.test.mjs': "import { test } from 'node:test';\nimport assert from 'node:assert/strict';\nimport { a } from './a.mjs';\ntest('a is 2', () => assert.equal(a, 2));\n",
+  'changelog.d/x.yaml': 'summary: Ana adds a button\n',
+};
+
+/** A prepared sandbox of ticket 9001 with a B run with a plan, A metrics, a fake codex and a test runner without the test line. */
+async function setup(t, { codex = 'ok', usage = usageAt(50) } = {}) {
+  const r = fakeRepo(t, HIDDEN);
+  const bin = fakeBin(t, { merge: r.merge, codex });
+  const root = folder(t, 'ab-root-');
+  const home = folder(t, 'ab-home-');
+  const server = await usageServer(t, usage);
+  const run = (cmd, args, opts = {}) => defaultRun(cmd, args, { ...opts, env: { ...process.env, PATH: bin.PATH } });
+  const env = { PATH: bin.PATH, DASH_PORT: String(server.port), GH_TOKEN: 'gh-test-0000', HOME: home };
+  const out = { logs: [], errors: [] };
+  const io = { log: (s) => out.logs.push(s), error: (s) => out.errors.push(s) };
+  assert.equal(await main(['prepare', '--ticket', '9001', '--pr', '42', '--repo', r.repo, '--dir', root], { ...io, env, deps: { run } }), 0, out.errors.join('\n'));
+  const dir = path.join(root, '9001');
+  const runB = () => main(['run-b', '--ticket', '9001', '--repo', r.repo, '--dir', root, '--model', 'claude-test-1', '--plan', '.plans/x.md'],
+    { ...io, env: { ...env, HOME: process.env.HOME }, deps: { claude: bin.claude, sampler: fakeSampler() } });
+  assert.equal(await runB(), 0, out.errors.join('\n'));
+  mkdirSync(path.join(dir, 'runs', 'a-1'), { recursive: true });
+  writeFileSync(path.join(dir, 'runs', 'a-1', 'metrics.json'), JSON.stringify({ v: 1, ticket: 9001, side: 'a', n: 1, status: 'merged', quality: null }));
+  // the test line of the main checkout is not in the fake repo: run node --test with the TAP reporter
+  const hiddenCalls = [];
+  const tapRun = (cmd, args, opts = {}) => {
+    if (cmd === 'node' && String(args[0]).endsWith('check-slot.mjs')) {
+      hiddenCalls.push(args[3]);
+      return defaultRun('node', ['--test', args[2], args[3]], opts);
+    }
+    return defaultRun(cmd, args, opts);
+  };
+  const judgeIt = ({ deps = {}, ...rest } = {}) => judge({ dir, repo: r.repo, env, codex: bin.codex, ...rest, deps: { run: tapRun, ...deps } });
+  return { r, bin, root, dir, home, server, env, out, io, runB, judgeIt, hiddenCalls };
+}
+
+const metricsOf = (dir, run) => JSON.parse(readFileSync(path.join(dir, 'runs', run, 'metrics.json'), 'utf8'));
+
+test('judge runs the hidden tests, the blind review in a neutral folder, and writes the quality of both sides', async (t) => {
+  const s = await setup(t);
+  const res = await s.judgeIt({ random: () => 0.1 });
+  assert.equal(res.status, 'done', res.reason);
+  assert.equal(res.exitCode, 0);
+  // hidden tests: one pass, one behaviour failure
+  const b = metricsOf(s.dir, 'b-1');
+  assert.deepEqual({ files: b.quality.hidden.files, pass: b.quality.hidden.pass, fail: b.quality.hidden.fail, behaviour: b.quality.hidden.behaviour, shape: b.quality.hidden.shape, unjudged: b.quality.hidden.unjudged },
+    { files: 2, pass: 1, fail: 1, behaviour: 1, shape: 0, unjudged: 0 });
+  assert.equal(b.quality.hidden.failures[0].file, 'src/a.test.mjs');
+  assert.equal(b.quality.hidden.failures[0].cls, 'behaviour');
+  // the review folder: only the two patches and the ticket, outside the sandbox, removed after the call
+  const seen = readFileSync(path.join(s.home, 'codex-seen.txt'), 'utf8').split('\n').filter((l) => l && l !== '.' && l !== '..');
+  assert.deepEqual(seen.sort(), ['diff-1.patch', 'diff-2.patch', 'ticket.md']);
+  const reviewDir = readFileSync(path.join(s.home, 'codex-dir.txt'), 'utf8').trim();
+  assert.ok(!reviewDir.startsWith(s.root) && !reviewDir.startsWith(s.r.repo), reviewDir);
+  assert.equal(existsSync(reviewDir), false);
+  assert.match(readFileSync(path.join(s.home, 'codex-prompt.txt'), 'utf8'), /two answers to the ticket/);
+  // the review runs read-only and answers in the review schema
+  const args = readFileSync(path.join(s.home, 'codex-args.txt'), 'utf8').split('\n');
+  assert.equal(args[args.indexOf('-s') + 1], 'read-only');
+  assert.equal(args[args.indexOf('--output-schema') + 1], REVIEW_SCHEMA);
+  // random 0.1: diff 1 is A (the merge sets a = 2), so the high finding is A's and B is better
+  assert.match(readFileSync(path.join(s.home, 'codex-diff-1.txt'), 'utf8'), /export const a = 2/);
+  const review = JSON.parse(readFileSync(path.join(s.dir, 'judge', 'review-b-1.json'), 'utf8'));
+  assert.deepEqual(review.order, ['a', 'b']);
+  assert.deepEqual(review.findings.a, CODEX_ANSWER.diff1);
+  assert.equal(review.better, 'b');
+  assert.deepEqual(b.quality.review, { findings: [], better: 'b' });
+  // B's diff size counts only b.txt (the fake claude writes it)
+  assert.equal(b.quality.diff.files, 1);
+  const a = metricsOf(s.dir, 'a-1');
+  assert.equal(a.quality.hidden, null);
+  assert.deepEqual(a.quality.review['b-1'], { findings: CODEX_ANSWER.diff1, better: 'b' });
+  // the blind diff of A leaves out .plans and changelog.d: src/a.mjs, src/a.test.mjs, test/ok.test.mjs
+  assert.equal(a.quality.diff.files, 3);
+  // .claude/settings.json is back in the judge copy
+  assert.ok(existsSync(path.join(s.dir, 'judge', 'b-1', '.claude', 'settings.json')));
+
+  // random 0.9: diff 1 is B; the same answer goes to the opposite sides; the hidden result is reused
+  s.hiddenCalls.length = 0;
+  const res2 = await s.judgeIt({ random: () => 0.9 });
+  assert.equal(res2.status, 'done', res2.reason);
+  assert.deepEqual(s.hiddenCalls, []);
+  assert.doesNotMatch(readFileSync(path.join(s.home, 'codex-diff-1.txt'), 'utf8'), /export const a = 2/);
+  const review2 = JSON.parse(readFileSync(path.join(s.dir, 'judge', 'review-b-1.json'), 'utf8'));
+  assert.deepEqual(review2.order, ['b', 'a']);
+  assert.deepEqual(review2.findings.b, CODEX_ANSWER.diff1);
+  assert.equal(review2.better, 'a');
+  assert.deepEqual(metricsOf(s.dir, 'b-1').quality.review, { findings: CODEX_ANSWER.diff1, better: 'a' });
+
+  // a judge of b-2 keeps the review of b-1 in A's metrics
+  assert.equal(await s.runB(), 0, s.out.errors.join('\n'));
+  const res3 = await s.judgeIt({ random: () => 0.1 });
+  assert.equal(res3.n, 2);
+  assert.equal(res3.status, 'done', res3.reason);
+  assert.deepEqual(Object.keys(metricsOf(s.dir, 'a-1').quality.review).sort(), ['b-1', 'b-2']);
+});
+
+test('judge with no hidden test file gives files 0 and no NaN', async (t) => {
+  const s = await setup(t);
+  const tf = path.join(s.dir, 'ticket.json');
+  writeFileSync(tf, JSON.stringify({ ...JSON.parse(readFileSync(tf, 'utf8')), hidden: [] }));
+  const res = await s.judgeIt({ random: () => 0.1 });
+  assert.equal(res.status, 'done', res.reason);
+  const h = metricsOf(s.dir, 'b-1').quality.hidden;
+  assert.deepEqual({ files: h.files, pass: h.pass, fail: h.fail, unjudged: h.unjudged, shape: h.shape, behaviour: h.behaviour }, { files: 0, pass: 0, fail: 0, unjudged: 0, shape: 0, behaviour: 0 });
+  assert.ok(!JSON.stringify(h).includes('null'));
+});
+
+test('judge writes a hidden helper file but runs only the test files', async (t) => {
+  const s = await setup(t);
+  const tf = path.join(s.dir, 'ticket.json');
+  const ticket = JSON.parse(readFileSync(tf, 'utf8'));
+  // src/a.mjs stands in for a helper of a test folder: it is in the merge commit but is no test file
+  writeFileSync(tf, JSON.stringify({ ...ticket, hidden: [...ticket.hidden, 'src/a.mjs'] }));
+  const res = await s.judgeIt({ random: () => 0.1 });
+  assert.equal(res.status, 'done', res.reason);
+  assert.deepEqual(s.hiddenCalls.sort(), ['src/a.test.mjs', 'test/ok.test.mjs']);
+  const h = metricsOf(s.dir, 'b-1').quality.hidden;
+  assert.deepEqual({ files: h.files, shape: h.shape }, { files: 2, shape: 0 });
+  assert.match(readFileSync(path.join(s.dir, 'judge', 'b-1', 'src', 'a.mjs'), 'utf8'), /export const a = 2/);
+});
+
+test('judge runs the hidden tests again when the kept hidden result is of another result commit', async (t) => {
+  const s = await setup(t);
+  mkdirSync(path.join(s.dir, 'judge'), { recursive: true });
+  const stale = { files: 9, pass: 9, fail: 0, shape: 0, behaviour: 0, unjudged: 0, failures: [] };
+  writeFileSync(path.join(s.dir, 'judge', 'b-1-hidden.json'), JSON.stringify({ resultCommit: 'f'.repeat(40), hidden: stale }));
+  const res = await s.judgeIt({ random: () => 0.1 });
+  assert.equal(res.status, 'done', res.reason);
+  assert.deepEqual(s.hiddenCalls.sort(), ['src/a.test.mjs', 'test/ok.test.mjs']);
+  assert.equal(metricsOf(s.dir, 'b-1').quality.hidden.files, 2);
+});
+
+test('the default judge run is the newest done B run with a plan: a newer done run with no plan is skipped', async (t) => {
+  const s = await setup(t);
+  const b1 = metricsOf(s.dir, 'b-1');
+  mkdirSync(path.join(s.dir, 'runs', 'b-2'));
+  writeFileSync(path.join(s.dir, 'runs', 'b-2', 'metrics.json'), JSON.stringify({ ...b1, n: 2, plan: null }));
+  assert.equal(defaultJudgeRun(s.dir), 1);
+  const res = await s.judgeIt({ random: () => 0.1 });
+  assert.equal(res.n, 1);
+  assert.equal(res.status, 'done', res.reason);
+});
+
+test('the judge command with no --repo uses the repo of ticket.json, and an error that is not a refusal exits 1', async (t) => {
+  const s = await setup(t);
+  const seen = [];
+  const runHiddenFails = ({ repo }) => { seen.push(repo); throw new Error('disk full for Ana'); };
+  const code = await main(['judge', '--ticket', '9001', '--dir', s.root], { ...s.io, env: s.env, deps: { codex: s.bin.codex, run: (cmd, args, opts) => defaultRun(cmd, args, opts), runHidden: runHiddenFails } });
+  assert.equal(code, 1);
+  assert.deepEqual(seen, [s.r.repo]);
+  assert.match(s.out.errors.join('\n'), /disk full for Ana/);
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+});
+
+test('judge refuses a sandbox that another run holds: sandbox busy, and the lock stays with its holder', async (t) => {
+  const s = await setup(t);
+  takeLock(s.dir, 'b-9');
+  t.after(() => freeLock(s.dir));
+  await assert.rejects(s.judgeIt({ random: () => 0.1 }), (e) => e.refused === true && /sandbox busy: b-9/.test(e.message));
+  assert.equal(existsSync(path.join(s.dir, 'judge', 'review-b-1.json')), false);
+  assert.equal(JSON.parse(readFileSync(path.join(s.dir, '.lock'), 'utf8')).run, 'b-9');
+});
+
+test('makeJudgeCopy refuses an old judge/b-<n> that points outside the judge folder and keeps its target', async (t) => {
+  const s = await setup(t);
+  const outside = folder(t, 'ab-outside-');
+  writeFileSync(path.join(outside, 'keep.txt'), 'Ana keeps this\n');
+  mkdirSync(path.join(s.dir, 'judge'), { recursive: true });
+  symlinkSync(outside, path.join(s.dir, 'judge', 'b-1'));
+  assert.throws(() => makeJudgeCopy({ dir: s.dir, n: 1 }), (e) => e.refused === true && /not below the judge folder/.test(e.message));
+  assert.equal(readFileSync(path.join(outside, 'keep.txt'), 'utf8'), 'Ana keeps this\n');
+});
+
+test('makeJudgeCopy removes an old copy, takes back the stripped config and refuses a B run that is not done', async (t) => {
+  const s = await setup(t);
+  const old = path.join(s.dir, 'judge', 'b-1');
+  mkdirSync(old, { recursive: true });
+  writeFileSync(path.join(old, 'old.txt'), 'left from Ana\n');
+  const { copy, resultCommit } = makeJudgeCopy({ dir: s.dir, n: 1 });
+  assert.equal(copy, old);
+  assert.equal(existsSync(path.join(old, 'old.txt')), false);
+  assert.equal(readFileSync(path.join(copy, '.claude', 'settings.json'), 'utf8'), '{}\n');
+  assert.ok(existsSync(path.join(copy, '.claude', 'skills', 's', 'SKILL.md')));
+  assert.ok(existsSync(path.join(copy, 'b.txt')));
+  assert.equal(resultCommit, metricsOf(s.dir, 'b-1').resultCommit);
+  mkdirSync(path.join(s.dir, 'runs', 'b-9'));
+  writeFileSync(path.join(s.dir, 'runs', 'b-9', 'metrics.json'), JSON.stringify({ status: 'failed: result error', resultCommit: null }));
+  assert.throws(() => makeJudgeCopy({ dir: s.dir, n: 9 }), (e) => e.refused === true && /not done/.test(e.message));
+});
+
+test('blindDiffs leaves out .plans and changelog.d, and B starts after the strip commit', async (t) => {
+  const s = await setup(t);
+  const m = metricsOf(s.dir, 'b-1');
+  const tk = JSON.parse(readFileSync(path.join(s.dir, 'ticket.json'), 'utf8'));
+  const d = blindDiffs({ repo: s.r.repo, base: tk.base, merge: tk.merge, tree: path.join(s.dir, 'runs', 'b-1', 'tree'), result: m.resultCommit });
+  assert.match(d.a, /src\/a\.mjs/);
+  assert.doesNotMatch(d.a, /\.plans\//);
+  assert.doesNotMatch(d.a, /changelog\.d/);
+  assert.match(d.b, /b\.txt/);
+  assert.doesNotMatch(d.b, /\.claude\/settings\.json/);
+  // a B result that also writes a plan and a changelog file: both are left out of B's diff and diff size
+  const tree = path.join(s.dir, 'runs', 'b-1', 'tree');
+  mkdirSync(path.join(tree, '.plans'), { recursive: true });
+  mkdirSync(path.join(tree, 'changelog.d'), { recursive: true });
+  writeFileSync(path.join(tree, '.plans', 'y.md'), '# Ana plan\n');
+  writeFileSync(path.join(tree, 'changelog.d', 'y.yaml'), 'summary: Ana adds a note\n');
+  const id = ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test'];
+  assert.equal(defaultRun('git', [...id, '-C', tree, 'add', '-A']).status, 0);
+  assert.equal(defaultRun('git', [...id, '-C', tree, 'commit', '-q', '-m', 'Ana adds a plan']).status, 0);
+  const result = defaultRun('git', ['-C', tree, 'rev-parse', 'HEAD']).stdout.trim();
+  const d2 = blindDiffs({ repo: s.r.repo, base: tk.base, merge: tk.merge, tree, result });
+  assert.match(d2.b, /b\.txt/);
+  assert.doesNotMatch(d2.b, /\.plans\//);
+  assert.doesNotMatch(d2.b, /changelog\.d/);
+  assert.equal(diffStat(tree, d2.strip, result, defaultRun, BLIND_EXCLUDES).files, 1);
+});
+
+test('runCodex stops the group at a quota hold, and judge then writes no review', async (t) => {
+  const s = await setup(t, { codex: 'sleep', usage: (count) => (count <= 2 ? usageAt(50) : usageAt(85)) });
+  const out = path.join(s.home, 'answer.json');
+  const r = await runCodex({ cwd: s.home, prompt: 'review', out, env: s.env, codex: s.bin.codex, quotaEveryMs: 50 });
+  assert.equal(r.status, 'stopped: quota');
+  // the judge check and the start check read 50 %, the next check 85 %
+  let calls = 0;
+  s.server.set(() => (++calls <= 2 ? usageAt(50) : usageAt(85)));
+  const res = await s.judgeIt({ random: () => 0.1, deps: { quotaEveryMs: 50 } });
+  assert.equal(res.status, 'stopped: quota');
+  assert.equal(res.exitCode, 3);
+  assert.equal(existsSync(path.join(s.dir, 'judge', 'review-b-1.json')), false);
+  assert.equal(metricsOf(s.dir, 'b-1').quality, null);
+  assert.equal(metricsOf(s.dir, 'a-1').quality, null);
+});
+
+test('runCodex stops the group at maxMinutes, and a quota hold before the start writes nothing', async (t) => {
+  const s = await setup(t, { codex: 'sleep' });
+  const r = await runCodex({ cwd: s.home, prompt: 'review', out: path.join(s.home, 'answer.json'), env: s.env, codex: s.bin.codex, maxMinutes: 0.01 });
+  assert.equal(r.status, 'stopped: time');
+  s.server.set(usageAt(85));
+  const res = await s.judgeIt({ random: () => 0.1 });
+  assert.equal(res.status, 'stopped: quota');
+  assert.equal(res.exitCode, 3);
+  assert.equal(existsSync(path.join(s.dir, 'judge')), false);
+});
+
+test('runCodex gives failed when codex writes no answer', async (t) => {
+  const s = await setup(t, { codex: 'noanswer' });
+  const r = await runCodex({ cwd: s.home, prompt: 'review', out: path.join(s.home, 'answer.json'), env: s.env, codex: s.bin.codex });
+  assert.equal(r.status, 'failed: no JSON answer');
+});
