@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: bootstrap-project
+summary: |
+  The scaffolding setup and upgrade now fill in the empty test values that the repo itself can answer: the worker mark in the test commands (Jest, Vitest, node --test, Playwright) and the number of test parts. The upgrade report shows them in a new table "💡 Values saved from the repo", proves them with a test run when the machine is quiet, and the owner replies only to undo one ("5 undo") or to undo it and never be asked again ("5 undo and decline").
+internal: |
+  New module `skills/bootstrap-project/scripts/suggest.mjs`: a runner table (`RUNNERS`), `repoFacts()`, `runnerCall()`, `withFlags()`, `SUGGEST_FIELDS`, `findGaps()`, and the test-line checks `lineFree()`, `lineState()` and `waitFree()` (they read the `check-slot.mjs` template exports). `render.mjs` gets four lenient modes: `--gaps` (prints `[{ key, now, effect, suggested, reason, needs }]`, no write), `--take <keys>` and `--decline <keys>` (write only `bootstrap.json`, `renderHash` stays) and `--line-free [--tickets-only] [--wait <s>]` (prints `{ free, tickets, load1, cores, remote, why, waitedS, at }`); one mode per call. `--json` adds `gaps`. New answers field `pipeline.suggestDeclined[]` (checked by `checkParams()`). `SKILL.md` Steps 1 and 2 save the values and run "The proof"; `checklist.md` adds the 💡 table and the new reply line; `contracts.md` documents the field and the modes. Tests: `test/bootstrap-project-suggest.test.mjs`.

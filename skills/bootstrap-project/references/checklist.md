@@ -78,7 +78,7 @@ The owner is not a template expert. Ask only what the owner alone can decide. Fi
 | What | Fields | Where to find it |
 | --- | --- | --- |
 | Name, title, one-sentence summary, dashboard group, short label, GitHub remote | `project.*` | folder name, `origin`, README first line, the dashboard registry (same root) |
-| Stack and the real commands (install, test, test one file, lint, lint check only, format, type check, build, refresh) | `stack.*` | the scripts in `package.json` / `Package.swift` / `pyproject.toml`. A command that does not exist is empty ("not available yet"). `lintCheck` only when a check-only script exists (for example `lint:check`). `refresh`: a command that rebuilds what a merge can make stale: a shared package build, `git submodule update --init --recursive`; empty when there is none. `nodeVersionFile`: `.nvmrc` or `.node-version` when it exists. Put `<workers>` into `test`, `testScoped` and `testE2e` where the runner takes a worker count (`jest --maxWorkers=<workers>`, `vitest run --maxWorkers=<workers>`, `node --test --test-concurrency=<workers>`, `pytest -n <workers>`); leave it out when the project limits its workers itself. `pipeline.shards`: only when the runner has a shard flag (`<shard>/<shards>`) |
+| Stack and the real commands (install, test, test one file, lint, lint check only, format, type check, build, refresh) | `stack.*` | the scripts in `package.json` / `Package.swift` / `pyproject.toml`. A command that does not exist is empty ("not available yet"). `lintCheck` only when a check-only script exists (for example `lint:check`). `refresh`: a command that rebuilds what a merge can make stale: a shared package build, `git submodule update --init --recursive`; empty when there is none. `nodeVersionFile`: `.nvmrc` or `.node-version` when it exists. Put `<workers>` into `test`, `testScoped` and `testE2e` where the runner takes a worker count (`jest --maxWorkers=<workers>`, `vitest run --maxWorkers=<workers>`, `node --test --test-concurrency=<workers>`, `playwright test --workers=<workers>`, `pytest -n <workers>`); leave it out when the project limits its workers itself. `pipeline.shards`: only when the runner has a shard flag (`<shard>/<shards>`). `render.mjs <repo> --gaps` lists the empty values with a suggestion; the upgrade saves and proves them (`SKILL.md` Step 2). |
 | The paths the end-to-end suite covers | `pipeline.e2ePaths` | only when "Test (end to end)" is set: the files that the end-to-end tests reach (for an API: controller, DTO, guard, repository, entity, migration) and the suite's own files (the end-to-end test folder, its config and fixtures, the manifest and the lockfiles, the submodules the suite uses), as regular expressions; never an empty pattern (it matches every path); empty keeps the full end-to-end run after every change |
 | The fast lane: risky paths and size limits | `pipeline.fastLane` | read `FAST_LANE_DEFAULTS` in `skills/bootstrap-project/scripts/render.mjs` and propose the list of the role (`registry.role`; an end-to-end test repo: `e2e`; a monorepo: `backend` plus `frontend`), add the project's own risky folders (payments, tenancy, crypto), and show the list in the summary for the owner's OK; `maxFiles` and `maxLines` only when the owner names other limits (defaults 4 and 150); leave it out when the owner does not want the fast lane (every plan is then full) |
 | The paths the unit suite covers | `pipeline.unitPaths` | only when "Test (full)" is set: the folders the unit test runner reads (its `rootDir`, `roots`, `include` or `testMatch`), its config file, the manifest and the lockfiles, the build config it uses (for example `tsconfig.json`), as regular expressions; never an empty pattern (it matches every path); when in doubt, list the path (a missing path skips a needed run); a lockfile that the version bump changes (for example `package-lock.json`) makes every run covered, which is safe but never skips; a pattern that names `.plans/` or `changelog.d/` counts there too (one that names `changelog.d/` makes every run covered, because each run adds a release note); start each pattern with `^` (an unanchored one, for example `\.ya?ml$`, also matches the release notes in `changelog.d/` and makes every run covered); a pipeline run does not use it now (the full suite runs as a batch) |
@@ -107,7 +107,7 @@ The owner is not a template expert. Ask only what the owner alone can decide. Fi
 
 ### The summary (one message, after the questions)
 
-Before the render, show what you found as a short list in plain words, for example:
+Before the render, after the answers are saved and the `render.mjs <repo>` check passed, show what you found as a short list in plain words. It lists the values saved from the repo (`--take`, `SKILL.md` Step 1), and the shard value as "after the proof". For example:
 
 ```
 What I found (reply OK, or name what is wrong):
@@ -152,11 +152,12 @@ Step 2 shows the result of an upgrade or adopt render in the chat as rendered Ma
 4. **✨ What changes for you**: max 5 bullets about new behavior (what a run, a review or a ship now does), not files. One short line each. Add "(before: …)" only when a step changes.
 5. **✋ Left out on purpose** and **🛠️ Fixed without asking** (leave out when empty): one bullet each, with the reason or the cause.
 6. **🧭 Your decision**: one table with only the files where the recommendation is not "take the template": merge, keep and remove. Columns: `#`, `File`, `I recommend`, `Why` (max 12 words). Number the rows, so the owner can reply with numbers. The recommendation follows the template unless the template breaks a project fact. CONFIG values are never a row; only a changed base branch is: `base branch: yours main, answers develop`. Join related questions into one, max 6.
-7. **✅ Safe to take**: one line each, short names separated by `·`:
+7. **💡 Values saved from the repo** (leave out when no value was saved or suggested): one table. Columns: `#` (the numbers go on after the decision rows), `Value`, `Before`, `Saved` (or "put back: <reason>", or "no suggestion: <reason>"), `Proof` ("after the apply" in the report). The final message of the upgrade repeats the table with the result in `Proof`: the test count and the times, "speed not judged: <why>", or "put back: <reason>".
+8. **✅ Safe to take**: one line each, short names separated by `·`:
    - `🔄 Replace (no project text lost): verify · ship · decision-sheet · …`
    - `➕ New: security-checklist.md · .gitignore (3 lines)`
-8. **📋 Per-file details**: see below.
-9. **Reply line** (the last line of the message, after the details): `Reply **all** to accept the recommendations, or numbers to change, for example "2 replace, 3 skip".`
+9. **📋 Per-file details**: see below.
+10. **Reply line** (the last line of the message, after the details): `Reply **all** to accept the recommendations and the saved values, or numbers to change, for example "2 replace, 5 undo, 6 undo and decline".`
 
 Example:
 
@@ -182,6 +183,11 @@ Example:
 | 2 | ✋ ship | Keep yours | template drops your release-notes step |
 | 3 | ✋ auto-pipeline.sh | Keep yours | template drops your run lock |
 
+### 💡 Values saved from the repo
+| # | Value | Before | Saved | Proof |
+|---|---|---|---|---|
+| 4 | `stack.commands.test` | `pnpm test` | `pnpm exec jest --maxWorkers=<workers> --shard=<shard>/<shards>` | after the apply |
+
 ### ✅ Safe to take
 - 🔄 Replace (no project text lost): decision-sheet · skill-1-plan · skill-2-implement · plan-lanes.mjs · …
 - ➕ New: security-checklist.md
@@ -197,7 +203,7 @@ Example:
 - ➕ commits the work before the merge
 - ➖ your release-notes step (template has none)
 
-Reply **all** to accept the recommendations, or numbers to change, for example "2 replace, 3 skip".
+Reply **all** to accept the recommendations and the saved values, or numbers to change, for example "2 replace, 5 undo, 6 undo and decline".
 ```
 
 ### Per-file details
