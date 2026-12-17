@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { bootstrapRepo, pipelineBash, pipelineOf, readF, renderedFiles, skillOf, SKILL, NO_JQ } from './bootstrap-project-helpers.mjs';
@@ -31,6 +31,28 @@ test('ship script renders with its self-test, rows and read permissions', () => 
     const line = readF(repo, '.claude/scripts/auto-pipeline.sh').split('\n').find((l) => l.startsWith('RUN_EXTRA_ALLOW=('));
     for (const rule of rules) assert.ok(line.includes(rule), rule);
     assert.doesNotMatch(line, /ship\.mjs (commit|merge)/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("ship self-test ignores the machine's global git ignore file", () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const ignore = '.env*\n.claude/settings.local.json\n';
+    writeFileSync(path.join(dir, 'excludes'), ignore);
+    mkdirSync(path.join(dir, 'xdg/git'), { recursive: true });
+    writeFileSync(path.join(dir, 'xdg/git/ignore'), ignore);
+    const base = { ...process.env }; delete base.NODE_TEST_CONTEXT;
+    for (const k of Object.keys(base)) if (k.startsWith('GIT_CONFIG_')) delete base[k];
+    const cases = {
+      'a config names an ignore file': { ...base, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.excludesFile', GIT_CONFIG_VALUE_0: path.join(dir, 'excludes') },
+      'the default ignore file': { ...base, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', XDG_CONFIG_HOME: path.join(dir, 'xdg') },
+    };
+    for (const [name, env] of Object.entries(cases)) {
+      const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', '--test-name-pattern', 'left out|staged env', '.claude/scripts/ship.selftest.mjs'], { cwd: repo, env, encoding: 'utf8' });
+      assert.equal(result.status, 0, name + ': ' + result.stdout + result.stderr);
+      assert.match(result.stdout, /^# fail 0$/m, name);
+      assert.ok(Number(result.stdout.match(/^# pass (\d+)$/m)?.[1]) >= 3, name);
+    }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
