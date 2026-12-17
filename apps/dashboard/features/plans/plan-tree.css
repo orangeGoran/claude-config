@@ -8,6 +8,8 @@
   .kbar i { display:block; height:100%; background:var(--ok); }
   .chip { font-size:calc(10px * var(--fs)); padding:1px 7px; border-radius:99px; border:1px solid var(--line);
           color:var(--dim); white-space:nowrap; }
+  /* a long run status: never wider than its row (a board card at 390 px), the rest after an ellipsis */
+  .chip.rst { display:inline-block; vertical-align:middle; max-width:100%; min-width:0; overflow:hidden; text-overflow:ellipsis; }
   .chip.st { border-color:var(--accent); color:var(--stfg); }
   .chip.live { color:var(--run); border-color:var(--run); }
   .chip.ok { color:var(--ok); border-color:var(--ok); }

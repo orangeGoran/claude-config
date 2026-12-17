@@ -81,6 +81,8 @@ export function prEvents(prev, rows, since) {
  * Compares the saved run outcomes with the new ones and returns a `run-outcome` event
  * for each slug whose `outcome` or `status` changed. `prev === null` gives no events.
  * A slug that is new in `next` counts as changed from null.
+ * The event gets the `limit` note and the `blocked` object (core/blocked.mjs) of its `next` entry when they are set,
+ * and `previousBlocked` (the `kind` of the saved entry's `blocked`) when the saved entry was blocked.
  */
 export function outcomeEvents(prev, next) {
   if (prev == null) return [];
@@ -90,6 +92,8 @@ export function outcomeEvents(prev, next) {
     if (p && p.outcome === n.outcome && p.status === n.status) continue;
     const e = { type: 'run-outcome', slug, outcome: n.outcome, status: n.status, previous: p ? p.outcome : null };
     if (n.limit) e.limit = n.limit;
+    if (n.blocked) e.blocked = n.blocked;
+    if (p && p.blocked) e.previousBlocked = p.blocked.kind;
     out.push(e);
   }
   return out;
@@ -143,8 +147,12 @@ export function runLimit({ report, logTail, outcome } = {}) {
 
 const LIMIT_TEXT = /usage limit|rate limit|limit reached/i;
 
-// The parsed JSON objects of the last Claude session of a run log tail, and that session's id (null with no init line).
-function lastSession(logTail) {
+/**
+ * Gives `{ objs, sessionId }` of a run log tail: the parsed JSON objects of the last Claude session, and that session's
+ * id (null with no init line). The launcher's `/compact` session after the last session does not count.
+ * Example: a tail with the init lines of sessions `s1` and then `s2` → the objects after the first `s2` init line, `'s2'`.
+ */
+export function lastSession(logTail) {
   let lines = String(logTail || '').split('\n');
   const isInit = (l) => l.includes('{"type":"system","subtype":"init"');
   // the /compact session that the launcher runs after the last session (compact_session of auto-pipeline.sh) is not a
