@@ -570,7 +570,7 @@ test('liveJobs(): pid from the id, the project and since of the offer; no done, 
   await poll.promise;
   assert.equal(book.liveJobs()[0].state, 'handed', 'handed until the first beat');
   assert.equal(book.beat('mini', '4242-7-1'), 'ok');
-  assert.deepEqual(book.liveJobs(), [{ id: '4242-7-1', pid: 4242, worker: 'mini', project: 'acme-web', suite: 'full', part: 1, parts: 3, state: 'run', since: 1_000_000 }]);
+  assert.deepEqual(book.liveJobs(), [{ id: '4242-7-1', pid: 4242, worker: 'mini', project: 'acme-web', suite: 'full', part: 1, parts: 3, state: 'run', since: 1_000_000, status: null }]);
   book.wait('mini');
   book.offer(spec('5-1-1'));
   assert.equal(book.liveJobs().find((j) => j.id === '5-1-1').project, null, 'no project in the spec');

@@ -230,7 +230,8 @@ export function offerOf(b) {
  *   keeps it alive), or 404.
  * - `POST /api/workers/cancel` with `{ id }` → 200 `{ ok }`.
  * - `GET /api/workers` → `{ port, workers, jobs, here, benchV }` (`port` is null with no worker port; `workers`
- *   of `book.workers()`, `jobs` of `book.liveJobs()`; `here` the `{ speed, measuring }` of this computer, null until the
+ *   of `book.workers()`, `jobs` of `book.liveJobs()`, each job with the `status` of its last beat and its age `ageMs`,
+ *   or null; `here` the `{ speed, measuring }` of this computer, null until the
  *   worker port listens and when another live dashboard measures; `benchV` the workload version BENCH_V).
  * - `POST /api/workers/switch` with `{ name, on }` → 200 `{ ok: true, off }` (the new off list, saved in
  *   `<CENTRAL>/test-workers-off.json`), 400 `{ error: 'bad switch' }` (a bad body, or more than 64 off names) or

@@ -33,7 +33,49 @@ export const DEFAULT_LOCAL_MS = 60 * 1000;
 /** The most parts whose last run time the book keeps; the oldest key goes first. */
 export const RUN_KEYS = 200;
 
+/** The age (ms) after which a kept job status is old and `liveJobs()` gives no status: the same as the beat limit. */
+export const STATUS_MAX_MS = 30 * 1000;
+
 const HOLDS = new Set(['reserved', 'waiting', 'handed', 'run']);
+
+/**
+ * The 8 phases of a job status, as PHASES of apps/test-worker/job-status.mjs (dashboard code imports nothing from
+ * apps/test-worker/; book-status.test.mjs checks that the two lists are equal).
+ */
+export const STATUS_PHASES = Object.freeze(['wait', 'fetch', 'checkout', 'patch', 'submodules', 'install', 'test', 'done']);
+const DAY_MS = 24 * 60 * 60 * 1000;
+// the number fields of a job status with their highest value; a value that is not a whole number from 0 to it is null
+const STATUS_NUMS = {
+  elapsedMs: 7 * DAY_MS, silentMs: 7 * DAY_MS, cpu: 100000, rssKb: 1e10, procs: 100000, pass: 1e7, fail: 1e7, skip: 1e7,
+  fileCount: 100000,
+};
+const STATUS_FILES_MAX = 5;
+// control characters, and the text-direction marks that can make a shown name read as another text
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
+const wholeIn = (v, max) => (Number.isInteger(v) && v >= 0 && v <= max ? v : null);
+
+/**
+ * Gives the checked job status of a beat body with the time `at`, or null. A status that is not a plain object, has a
+ * phase that is not one of the 8 phases, or a `seq` that is not a whole number from 0 to 1e9 gives null. A number
+ * field that is missing, not whole or out of range becomes null; `warn` that is not a boolean becomes false; `files`
+ * keeps at most 5 strings of 1 to 200 characters with no control characters and no text-direction marks.
+ * Example: `{ seq: 1, phase: 'test', cpu: 1.5, warn: 'yes', files: ['a\nb', 'x.test.mjs'] }` → `cpu: null`,
+ * `warn: false`, `files: ['x.test.mjs']`.
+ */
+export function checkStatus(s, at) {
+  if (!s || typeof s !== 'object' || Array.isArray(s) || Object.getPrototypeOf(s) !== Object.prototype) return null;
+  if (typeof s.phase !== 'string' || !STATUS_PHASES.includes(s.phase)) return null;
+  const seq = wholeIn(s.seq, 1e9);
+  if (seq === null) return null;
+  const out = { seq, phase: s.phase };
+  for (const [k, max] of Object.entries(STATUS_NUMS)) out[k] = wholeIn(s[k], max);
+  out.files = (Array.isArray(s.files) ? s.files : [])
+    .filter((f) => typeof f === 'string' && f.length >= 1 && f.length <= 200 && !CONTROL_RE.test(f))
+    .slice(0, STATUS_FILES_MAX);
+  out.warn = typeof s.warn === 'boolean' ? s.warn : false;
+  out.at = at;
+  return out;
+}
 const ENDED = new Set(['done', 'lost', 'refused', 'dropped', 'cancelled']);
 
 /**
@@ -134,9 +176,12 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - `confirm(id)` → 'given' (handed to the waiting poll), 'waiting' (kept for the next poll, at most
  *   60 s) or null (the reservation is gone or unknown, the id is still queued, or the job ended as lost
  *   because the worker polled again with an OS that does not fit).
- * - `beat(name, id)` and `done(name, id, body)` → 'ok', 'gone' (lost, cancelled, dropped or another
+ * - `beat(name, id, status)` and `done(name, id, body)` → 'ok', 'gone' (lost, cancelled, dropped or another
  *   worker's job) or 'unknown'. A beat or done of a job that is already done gives 'ok' and changes
- *   nothing. A done body is `{ code, output, root, cut }` or `{ refused: '<reason>' }`.
+ *   nothing. A done body is `{ code, output, root, cut }` or `{ refused: '<reason>' }`. A beat that gives 'ok' for a
+ *   running job (also the receipt) keeps its `status` (checkStatus(), with the time of the beat): no status
+ *   (undefined) keeps the old one; null or a bad status clears it; a status with a `seq` that is not higher than
+ *   every `seq` seen before for the job is not kept (a late beat).
  * - A patch offer (`spec.patch === true`, a run with changes) goes only to a worker with `patch` caps (it is
  *   queued only when such a worker is known, and the match reserves it only for such a worker). Its
  *   reservation waits 30 s for the upload, then 20 s for the confirm; a queued patch job gets no upload
@@ -162,9 +207,10 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>], speed, rank }]`, sorted by name. The list
  *   holds a worker that polled in the last 10 min, holds a job, or is off (an off name that never polled has `os`,
  *   `budget`, `seenAt` and `speed` null). `speed` is the score of its last poll (`{ ms, at, v }`), or null. `rank` is its place in the owner's order, or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
- * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since }]` of the reserved, waiting,
+ * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since, status }]` of the reserved, waiting,
  *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
- *   reservation time). With `workers()` it gives the answer of `GET /api/workers`.
+ *   reservation time, `status` the kept status of the last beat with its age `ageMs` and no `at`, or null when none
+ *   is kept or it is older than STATUS_MAX_MS). With `workers()` it gives the answer of `GET /api/workers`.
  * - `expire()`: drops reservations with no confirm for 10 s (a patch offer: 30 s with no upload, 20 s after
  *   the upload) and queued jobs with no offer or read for 60 s,
  *   sends a handed job with no receipt for 15 s back to the queue (lost after 2 hands), loses waiting jobs after
@@ -270,6 +316,25 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   };
   /** Tells if a beat or done of the job's worker is its receipt: a handed job, or a waiting job that was handed before. */
   const receivable = (j) => j.state === 'handed' || (j.state === 'waiting' && (j.hands || 0) >= 1);
+  /**
+   * Keeps the status of a beat on the running job `j`: no status key (undefined) keeps the old one; a bad status or
+   * null clears the shown status; a good one replaces it only when its `seq` is higher than every `seq` seen before
+   * (`j.statusSeq`, which a clear does not lower), so a late beat never brings old values back.
+   */
+  const keepStatus = (j, status) => {
+    if (status === undefined) return;
+    const c = checkStatus(status, now());
+    if (c === null) { j.status = null; return; }
+    if (c.seq > (j.statusSeq ?? -1)) { j.status = c; j.statusSeq = c.seq; }
+  };
+  /** Gives the kept status of `j` with its age `ageMs` and no `at`, or null (no status, or older than STATUS_MAX_MS). */
+  const statusOut = (j) => {
+    if (!j.status) return null;
+    const age = now() - j.status.at;
+    if (age > STATUS_MAX_MS) return null;
+    const { at, ...rest } = j.status;
+    return { ...rest, ageMs: age };
+  };
 
   /**
    * The worker for the queued job `j` now, or null: of the workers that fit(), the ones in the owner's order first
@@ -482,7 +547,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       return 'given';
     },
 
-    beat(name, id) {
+    beat(name, id, status) {
       expire();
       const j = jobs.get(id);
       if (!j) return 'unknown';
@@ -491,11 +556,13 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       if (receivable(j)) {
         j.state = 'run';
         j.beat = now();
+        keepStatus(j, status);
         say('received', { id: j.id, worker: j.worker });
         return 'ok';
       }
       if (j.state !== 'run') return 'gone';
       j.beat = now();
+      keepStatus(j, status);
       return 'ok';
     },
 
@@ -580,6 +647,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       return [...jobs.values()].filter((j) => HOLDS.has(j.state)).map((j) => ({
         id: j.id, pid: Number(j.id.split('-')[0]), worker: j.worker, project: j.spec.project ?? null,
         suite: j.spec.suite, part: j.spec.part, parts: j.spec.parts, state: j.state, since: j.since,
+        status: statusOut(j),
       }));
     },
 

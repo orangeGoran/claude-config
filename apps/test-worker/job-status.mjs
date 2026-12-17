@@ -213,6 +213,44 @@ export function statusText({ phase, elapsedMs, tree, counts, silentMs, silentWar
   return parts.join(' · ');
 }
 
+/**
+ * The 8 phases of a job, in order: `wait` (the git chain or the install of another job of the repo), fetch, checkout,
+ * patch, submodules, install, test, and `done` (the done request). The status of a beat has one of them.
+ */
+export const PHASES = Object.freeze(['wait', 'fetch', 'checkout', 'patch', 'submodules', 'install', 'test', 'done']);
+
+/** The most test file names that one status holds. */
+const STATUS_FILES_MAX = 5;
+
+/**
+ * Gives the status object of one job for the beat: `{ seq, phase, elapsedMs, cpu, rssKb, procs, pass, fail, skip,
+ * files, fileCount, silentMs, warn }`. `cpu`, `rssKb` and `procs` come from `tree` (null with no tree); `pass`, `fail`
+ * and `skip` come from `counts` (null with no counts). `files` holds the first 5 files of `tree.files`; a file outside
+ * the job folder (absolute, or starting with `..`) shows by its file name only. `fileCount` is the count of all files
+ * (0 with no tree). `elapsedMs` and `silentMs` are whole ms. `warn` is true when `silentMs` is `silentWarnMs` or more.
+ * Example: tree `{ cpu: 250, rssKb: 204800, procs: 3, files: ['/x/a/x.test.mjs'] }` → `files: ['x.test.mjs']`,
+ * `fileCount: 1`.
+ */
+export function statusOf({ seq, phase, elapsedMs, tree, counts, silentMs, silentWarnMs }) {
+  const all = tree?.files || [];
+  const files = all.slice(0, STATUS_FILES_MAX).map((f) => (path.isAbsolute(f) || f.startsWith('..') ? path.basename(f) : f));
+  return {
+    seq,
+    phase,
+    elapsedMs: Math.round(elapsedMs),
+    cpu: tree ? tree.cpu : null,
+    rssKb: tree ? tree.rssKb : null,
+    procs: tree ? tree.procs : null,
+    pass: counts ? counts.pass : null,
+    fail: counts ? counts.fail : null,
+    skip: counts ? counts.skip : null,
+    files,
+    fileCount: all.length,
+    silentMs: Math.round(silentMs),
+    warn: silentMs >= silentWarnMs,
+  };
+}
+
 /** Gives the text of one step line: `step <name> <s.s> s`. Example: `stepText('fetch', 2100)` → `step fetch 2.1 s`. */
 export function stepText(name, ms) {
   return `step ${name} ${(ms / 1000).toFixed(1)} s`;
