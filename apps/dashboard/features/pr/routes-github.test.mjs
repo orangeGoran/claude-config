@@ -62,6 +62,10 @@ const fakeCtx = (over = {}) => {
     sprintsLoad: never('sprintsLoad'),
     gitRaw: never('gitRaw'),
     pipelineLive: never('pipelineLive'),
+    historyNow: never('historyNow'),
+    chatNow: never('chatNow'),
+    PROJECT_CHAT: /^chat-\d{8}-\d{6}$/,
+    chatCommitOffer: never('chatCommitOffer'),
     ...over,
   };
   return ctx;

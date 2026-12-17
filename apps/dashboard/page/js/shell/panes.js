@@ -12,6 +12,7 @@
 // The layout is saved in the browser as `dash-panes` (see panesLoad).
 import { viewBind } from './view.js';
 import { isCkKey } from './ck-tab.js';
+import { chatMid } from '../pr/tabs.js';
 
 let ctx = null;
 const panes = [];   // { el, strip, detail, csplit, chat, view, tabs, sel, preview, ch }; the focused pane's last four are in ctx
@@ -301,9 +302,9 @@ function syncChat(v, p) {
   if (pn) ctx.syncChat(p, pn);
 }
 
-/** Marks the pane of the view `v` for the item `p`: a project chat fills the middle of its pane. */
+/** Marks the pane of the view `v` for the item `p`: a project chat fills the middle of its pane, except in its Files view. */
 function mark(v, p) {
-  v.pane?.el.classList.toggle('chatmid', !!p && p.kind === 'chat');
+  v.pane?.el.classList.toggle('chatmid', chatMid(p));
 }
 
 /** Draws the empty view into the view `v` of a pane that has no focus. */
