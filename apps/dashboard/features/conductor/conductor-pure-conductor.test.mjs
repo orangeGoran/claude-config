@@ -2,10 +2,15 @@ import { test } from 'node:test';
 import { originRefs, leadBetween, heldDue } from './conductor.mjs';
 import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
 
-test('conductor.mjs has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
+test('conductor.mjs imports only ./event-pr.mjs, which has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('./conductor.mjs', import.meta.url), 'utf8');
-  assert.doesNotMatch(src, /^\s*import\s/m);
+  const imports = src.match(/^\s*import\s.*$/gm) || [];
+  assert.equal(imports.length, 1, 'exactly one import line');
+  assert.match(imports[0], /from '\.\/event-pr\.mjs';$/);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
+  const pr = readFileSync(new URL('./event-pr.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(pr, /^\s*import\s/m);
+  assert.doesNotMatch(pr, /\brequire\(|\bimport\(/);
   assert.equal(CONDUCTOR_SLUG, 'conductor');
   assert.match(SAVE_NOTES_TEXT, /dash note/);
 });
@@ -453,6 +458,25 @@ test('eventLine: pr-update names the PR, its plan and the next step (plan 3e D20
     [{ result: 'stopped', kind: 'version', reason: 'no version field' }, '14:00 acme-web PR #12 (plan lang) stopped, the version needs a hand fix: no version field'],
     [{ branch: 'feature/x', result: 'updated' }, '14:00 acme-web PR #12 updated from main'],
     [{ number: null, branch: null, result: 'stopped', kind: 'version', reason: 'no version field' }, '14:00 acme-web PR updates from main stopped: no version field'],
+  ];
+  for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, JSON.stringify(e));
+});
+
+test('eventLine: stack-moved and stack-parent-closed name the stacked PR, its plan and the next step', () => {
+  const base = { at: at(16, 0), project: 'acme-web', number: 41, branch: 'auto/st-b', from: 'auto/st-a', to: 'main', parent: 40 };
+  const cases = [
+    [{ type: 'stack-moved', result: 'moved', report: 'rewritten', update: 'queued' },
+      '16:00 acme-web PR #41 (plan st-b) moved from auto/st-a to main after #40 merged; PR update queued'],
+    [{ type: 'stack-moved', result: 'moved', report: 'none', update: 'off' },
+      '16:00 acme-web PR #41 (plan st-b) moved from auto/st-a to main after #40 merged; click /merge-parent'],
+    [{ type: 'stack-moved', result: 'already-moved', report: 'rewritten', update: 'queued' },
+      '16:00 acme-web PR #41 (plan st-b) was on main already; run report base set to main'],
+    [{ type: 'stack-moved', result: 'failed', reason: 'final base sprint/demo is not main' },
+      '16:00 acme-web PR #41 (plan st-b) not moved to main: final base sprint/demo is not main; move it by hand'],
+    [{ type: 'stack-parent-closed', comment: 'posted' },
+      '16:00 acme-web PR #41 (plan st-b) is stacked on #40, which was closed without a merge: run the plan again from main or move the PR by hand'],
+    [{ type: 'stack-parent-closed', comment: 'failed: not posted for 24 hours' },
+      '16:00 acme-web PR #41 (plan st-b) is stacked on #40, which was closed without a merge: run the plan again from main or move the PR by hand (comment failed: not posted for 24 hours)'],
   ];
   for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, JSON.stringify(e));
 });
