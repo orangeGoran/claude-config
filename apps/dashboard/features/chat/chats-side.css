@@ -87,6 +87,13 @@
   .pchead .pctitle { flex:1 1 auto; min-width:0; margin:0; font-size:calc(15px * var(--fs)); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .pchead .subtitle { flex-shrink:0; white-space:nowrap; margin:0; }
   .pchead .btns { margin:0 0 0 auto; flex-shrink:0; }
+  .pchead .prtabs { margin:0; border:0; flex-shrink:0; }
+  .pchead .prtabs[hidden] { display:none; }
+  /* the Files button of a chat head is a real button, in the accent colour, with the count as a filled badge */
+  .pchead .prtabs .filesbtn { border:1px solid var(--accent); border-radius:6px; padding:3px 10px; color:var(--accent); font-weight:600; }
+  .pchead .prtabs .filesbtn:hover { background:var(--accent); color:var(--accentfg); }
+  .pchead .prtabs .filesbtn .n { background:var(--accent); color:var(--accentfg); }
+  .pchead .prtabs .filesbtn:hover .n { background:var(--accentfg); color:var(--accent); }
   body.chatmid:not(.boardview) .pane.focus .mainrow > section:is(#detail, .pdetail), body:not(.boardview) .pane.chatmid:not(.focus) .mainrow > section:is(#detail, .pdetail) {
     padding:8px 14px; border-bottom:0; border-bottom-left-radius:0; border-bottom-right-radius:0; }
   body.chatmid:not(.boardview) .pane.focus .mainrow > :is(#chat, .pchat), body:not(.boardview) .pane.chatmid:not(.focus) .mainrow > :is(#chat, .pchat) {

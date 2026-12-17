@@ -44,10 +44,21 @@ test('viewBind: each view finds its parts in its own root, with its own ids and 
 test('a project chat head draws into the view it is given and binds its own buttons', async () => {
   const a = viewBind(fakeRoot('A')), b = viewBind(fakeRoot('B'));
   b.root.innerHTML = 'B keeps this';
-  settings.initSettings({ byId: () => ({ addEventListener() {} }), view: a, esc, escA: esc, projPill: () => '', chatTime: (x) => x });
+  // the Files button: hidden until the repo root answers with a file that the chat changed
+  const prLocal = {}, bound = [];
+  let loaded;
+  settings.initSettings({ byId: () => ({ addEventListener() {} }), view: a, esc, escA: esc, projPill: () => '', chatTime: (x) => x,
+    filesBtn: () => '<button data-tab="files">Files</button>', bindPrTabs: (p, v) => bound.push(v.root.name), drawHdTabs() {}, prLocal,
+    loadLocal: (p) => new Promise((r) => { loaded = () => { prLocal[p.key] = { d: { ok: true }, base: [{ path: 'a.txt' }] }; r(true); }; }) });
   await withDocument(() => {
-    settings.renderProjectChatDetail({ client: 'Ana Example', project: 'example-app', title: 'Hello', createdAt: 'today', type: 'plan' }, b);
+    b.key = 'example-app/chat-20261216-230900';
+    settings.renderProjectChatDetail({ key: b.key, client: 'Ana Example', project: 'example-app', title: 'Hello', createdAt: 'today', type: 'plan' }, b);
   });
+  assert.deepEqual(bound, ['B'], 'the Files button of view B is bound');
+  assert.equal(b.$('pcFiles').hidden, true, 'no Files button before the repo root answers');
+  loaded();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(b.$('pcFiles').hidden, false, 'the chat changed a file: the Files button shows');
   assert.match(b.root.innerHTML, /data-v="pcBack"/);
   assert.equal(a.root.innerHTML, '', 'the focused view (ctx.view) is not touched');
   assert.equal(typeof b.$('pcBack').listeners.click, 'function', 'the ‹ Back of view B is bound');

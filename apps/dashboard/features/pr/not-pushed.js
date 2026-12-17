@@ -7,7 +7,7 @@ export function initNotPushed(operations) {
 }
 
 async function loadLocal(p) {
-  if (!p.worktree || !(p.pr || ctx.localOnly(p))) return false;
+  if (!(p.pr ? p.worktree : ctx.localOnly(p))) return false;
   const L = ctx.prLocal[p.key];
   let r;
   try {
@@ -48,6 +48,12 @@ function localStrip(p) {
   if (!L || L.d.none) return '';
   const d = L.d;
   if (!d.ok) return '<div class="lstrip"><span class="lwarn">' + icon('warn') + 'Could not read the worktree: ' + ctx.esc(d.output || d.error || '') + '</span></div>';
+  if (d.chat) {
+    const n = L.base.length;
+    return '<div class="lstrip"><span class="ldot' + (d.agentBusy ? ' live' : '') + '"></span><span><b>This chat changed ' + plural(n, 'file', 'files') +
+      '</b> in the repo root' + (d.dirty ? ' (' + d.dirty + ' not committed)' : '') + ', compared with ' + ctx.esc(d.base) + ', the last commit on ' +
+      ctx.esc(d.branch) + ' before the chat started. A change made only with a shell command is not in the list.</span></div>';
+  }
   if (d.noPr) {
     const parts = [d.ahead && plural(d.ahead, 'commit', 'commits'), d.dirty && plural(d.dirty, 'file', 'files') + ' not committed'].filter(Boolean);
     return '<div class="lstrip"><span class="ldot' + (p.live ? ' live' : '') + '"></span><span><b>No PR yet:</b> ' +
@@ -133,7 +139,7 @@ async function localAct(p, what, btn, label, vw) {
 let localTicking = false, localTimer = null;
 async function localTick() {
   const vw = ctx.view, p = ctx.selected && ctx.find(ctx.selected), v = vw.$('prview');
-  if (localTicking || ctx.monoDragging || document.hidden || !p || !p.worktree || !(p.pr || ctx.localOnly(p)) || ctx.prTab[p.key] !== 'files'
+  if (localTicking || ctx.monoDragging || document.hidden || !p || !(p.pr ? p.worktree : ctx.localOnly(p)) || ctx.prTab[p.key] !== 'files'
     || !v || !v.classList.contains('pvfiles') || ctx.selectionLive()) return;
   localTicking = true;
   try {

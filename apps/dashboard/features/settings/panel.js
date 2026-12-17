@@ -79,10 +79,21 @@ export function renderProjectChatDetail(p, v = ctx.view) {
       <button type="button" data-v="pcBack" class="pcback" title="Close the chat. Its tab stays in the top bar.">‹ Back</button>
       <h2 class="fname pctitle" title="${escA((p.client ? p.client + ' / ' : '') + (p.project || '') + ' / chat: ' + (p.title || ''))}">${esc(p.title)}</h2>
       <span class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · in the repo root</span>
+      <div class="prtabs" data-v="pcFiles" hidden>${filesBtn(p)}</div>
       <div class="btns" data-v="actions">${p.archived
         ? '<button data-v="pcArch" data-arch="0" title="Show this chat in 💬 Chats again">' + icon('unarchive') + 'Unarchive</button>'
         : '<button data-v="pcArch" data-arch="1" title="Move this chat to Archived in 💬 Chats. The transcript stays.">' + ARCHIVE_ICON + 'Archive chat</button>'}</div></div>`;
   setReview(v, false);
+  bindPrTabs(p, v);
+  // the Files button shows once the chat has changed a file: the count comes from the repo root
+  const showFiles = () => {
+    const L = ctx.prLocal[p.key], box = v.$('pcFiles');
+    if (v.key !== p.key || !box) return;
+    box.hidden = !(L && L.d.ok && !L.d.none && L.base.length);
+    ctx.drawHdTabs(p, v);
+  };
+  showFiles();
+  ctx.loadLocal(p).then(showFiles);
   v.$('pcBack').addEventListener('click', () => goHome());
   v.$('pcArch').addEventListener('click', () => setChatArchived(p, v.$('pcArch').dataset.arch === '1', { post, closeSession, refresh }));
 }
