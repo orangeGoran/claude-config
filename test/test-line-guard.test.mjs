@@ -135,7 +135,7 @@ test('Codex line texts: pipeline-implement and pipeline-test run the one row and
     assert.ok(vi.includes('run no test and name that in the report'), 'validate-implementation');
     assert.ok(!vi.includes('the "Test (full)" row'), 'validate-implementation: no Test (full) row');
     const tr = readF(repo, '.codex/skills/test-review/SKILL.md');
-    assert.ok(tr.includes('waits in the test line first') && tr.includes('INVALID (sandbox: check slot)'), 'test-review');
+    assert.ok(tr.includes('waits in the test line first') && tr.includes('NOT RUN (full suite)'), 'test-review');
     for (const f of ['.claude/skills/skill-4-verify/SKILL.md', '.claude/skills/decision-sheet/SKILL.md']) {
       const calls = linesWith(readF(repo, f), 'validate-implementation').filter((l) => l.includes(' exec '));
       assert.ok(calls.length > 0, f);

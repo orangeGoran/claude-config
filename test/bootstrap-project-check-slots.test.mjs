@@ -108,6 +108,39 @@ test('the skill texts start every test row in the background, because it can wai
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('test-review: with no Test (one file) row, revert checks are NOT RUN, never Test (full)', () => {
+  const { dir, repo } = bootstrapRepo((p) => { p.stack.commands.testScoped = ''; return p; });
+  try {
+    assert.ok(readF(repo, 'AGENTS.md').includes('| Test (one file) | not available yet |'));
+    // the reviewer writes a fixed "not run" command, never the full suite
+    const agent = readF(repo, '.claude/agents/test-reviewer.md');
+    const rule = between(agent, '`command` is one bare test command', 'The caller runs every test row command');
+    for (const x of ['not run: no Test (one file) row', 'not run: no Test (end to end) row', 'still give find and replace', 'Never use "Test (full)"']) {
+      assert.ok(rule.includes(x), x);
+    }
+    assert.ok(!agent.includes('use "Test (full)" and say so in Notes'));
+    const tr = skillOf(repo, 'test-review');
+    // Step 2: NOT RUN is decided first, before the find check, and does not count against --max-checks
+    const s2 = between(tr, '## Step 2', '## Step 3');
+    for (const x of ['starts with `not run:`', 'the "Test (full)" row', 'NOT RUN (full suite)', 'it does not count against `--max-checks`']) assert.ok(s2.includes(x), x);
+    assert.ok(s2.indexOf('starts with `not run:`') < s2.indexOf('must occur **exactly once**'), 'NOT RUN before the find check');
+    // Step 3 item 4: no full suite, the other rows still in the background
+    const run = between(tr, 'Run `command` exactly as given.', 'A command that is not bare');
+    assert.ok(!run.includes('"Test (full)"'), run);
+    assert.match(run, /run_in_background: true/);
+    // Step 4 (--fix): a new test with no one-file row is not run and reaches a person
+    const s4 = between(tr, '## Step 4', '## Step 5');
+    for (const x of ['never with "Test (full)"', 'not run (no Test (one file) row)', 'not run (no Test (end to end) row)', 'as Step 3 item 4 says',
+      'add it to `Open for a human`', 'A NOT RUN check stays NOT RUN']) assert.ok(s4.includes(x), x);
+    // Step 5: the table names NOT RUN; the Insights line keeps its format; NOT RUN checks and unrun tests go to a person
+    assert.ok(between(tr, '## Step 5', '## Summary for the PR').includes('KILLED / SURVIVED / INVALID / NOT RUN and the reason'), 'Step 5 table lists NOT RUN');
+    const line = tr.split('\n').find((l) => l.startsWith('Revert checks: '));
+    assert.equal(line, 'Revert checks: <k> killed, <s> survived, <i> invalid.');
+    const open = tr.split('\n').find((l) => l.startsWith('Open for a human: '));
+    assert.ok(open.includes('NOT RUN (the check ids and the reason)') && open.includes('a new test not run (its file and the reason)'), open);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('without a lint check, skill-4-verify also starts the after-the-loop "Test (one file)" run in the background', () => {
   const { dir, repo } = bootstrapRepo((p) => { p.stack.commands.lintCheck = ''; return p; });
   try {
