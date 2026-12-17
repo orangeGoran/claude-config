@@ -67,6 +67,8 @@ This is the roadmap: the goals and the architecture of the repo, and the list of
 
 - **Codex test fallbacks** — [.plans/20261215-120000-codex-test-fallbacks-parent.md](../.plans/20261215-120000-codex-test-fallbacks-parent.md): the Codex Test and Test review steps finish on Codex in most runs, in place of a fallback that lets a Claude session do the whole step again. Six child plans; child 1 (`.plans/20261215-120100-unit-test-discovery.md`) counts as unit tests only the test files that the runner finds.
 
+- **Pipeline A/B test** — [.plans/20261216-113912-pipeline-ab-test-parent.md](../.plans/20261216-113912-pipeline-ab-test-parent.md): our pipeline against a plain Claude session on 3–5 merged tickets, judged by the merged PR's tests and a blind Codex review (owner request #345, 2026-12-16). Four plans; plan 1 (the harness core and side B, .plans/20261216-113913-ab-harness-core-and-side-b.md) is written; plans 2 to 4 are not written yet.
+
 ## Open decisions
 
 - None at the repo level. Each parent plan lists its own open decisions.

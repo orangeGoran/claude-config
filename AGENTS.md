@@ -26,6 +26,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 | `apps/dashboard/features/` | Feature modules and assets; listed page files use `/features/<name>/<file>`. |
 | `apps/dashboard/page/` | The dashboard page (page.html, js/main.js, styles.mjs) and its section modules and CSS files (`page/js/`) |
 | `apps/scout/` | The scout: finds problems in the projects and writes plan proposals |
+| `apps/ab-test/` | The A/B test harness: the pipeline against a plain Claude session on merged tickets; guide docs/ab-test.md |
 | `apps/plans-mac/` | Shipyard, the Mac app of the dashboard (Swift shell around the page); rules in `apps/plans-mac/AGENTS.md` |
 | `test/` | node --test tests of the skills (each app has its own test/ folder) |
 | `scripts/` | Setup, service templates and helper scripts |
@@ -131,6 +132,10 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Test cost per file (one at a time) | `node scripts/test-cost.mjs` (options: --json, --busy N, --fail-log FILE, test files; default: the npm test files) |
 | Start a test worker (asks for the settings, saves them, a later start uses them) | `npm run worker` (options after `--`: `--ask`, `--yes`, `--config <file>`) |
 | Speed benchmark (this computer) | `node apps/test-worker/bench.mjs` (options: --runs N, --json) |
+| A/B test: prepare a ticket | `node apps/ab-test/ab.mjs prepare --ticket <n> --pr <n>` (hand-run only) |
+| A/B test: run side B | `node apps/ab-test/ab.mjs run-b --ticket <n>` (hand-run only) |
+| A/B test: status | `node apps/ab-test/ab.mjs status` (hand-run only) |
+| A/B test: remove a sandbox | `node apps/ab-test/ab.mjs cleanup --ticket <n>` (hand-run only) |
 
 Skills take commands from this table and from `package.json`. A command that is "not available yet" does not exist: never invent one. Add it here (and to `.claude/settings.json` `permissions.allow`) in the same change that adds it. A pipeline run may use a project row of this table (a row after the standard rows Install to Build, the run-usage rows, the suite-mark rows, the check-slot row, the run-report rows, the ship rows, the lane-check rows and the codex-step rows, plus the big-file-guard row, the test-line-guard row and the compact-hooks row) only when an allow rule matches it. A row whose entry in `.claude/bootstrap.json` `stack.extraCommands` has `"run": true` gets that rule, and the launch checks it. The standard rows keep their rules.
 
