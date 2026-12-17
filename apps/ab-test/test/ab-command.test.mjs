@@ -4,12 +4,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultRun } from '../sandbox.mjs';
 import { main, USAGE } from '../ab.mjs';
-import { folder, git, fakeRepo, fakeBin, usageServer, usageAt, fakeSampler, failingSampler, FAKE_LOG } from './ab-helpers.mjs';
+import { folder, git, fakeRepo, fakeBin, usageServer, usageAt, fakeSampler, failingSampler, FAKE_LOG, fakeRun } from './ab-helpers.mjs';
 
 const AB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ab.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -248,6 +249,103 @@ test('run-b with no --repo scans the checkout that prepare read', async (t) => {
   assert.match(m.leak.lines[0], /^Bash: /);
 });
 
+test('run-b --plan gives the base text of the plan to claude and keeps its path and sha', async (t) => {
+  const s = await setup(t);
+  assert.equal(await s.runB(['--plan', '.plans/x.md']), 0, s.out.errors.join('\n'));
+  const runDir = path.join(s.dir, 'runs', 'b-1');
+  assert.equal(readFileSync(path.join(runDir, 'home', 'prompt.txt'), 'utf8'),
+    'Implement this plan in the repository in the current folder. Do not commit.\n\n# Plan x\n\n');
+  assert.equal(readFileSync(path.join(runDir, 'plan.md'), 'utf8'), '# Plan x\n');
+  const m = metricsOf(s.dir);
+  assert.deepEqual(m.plan, { path: '.plans/x.md', sha: createHash('sha256').update('# Plan x\n').digest('hex') });
+});
+
+test('run-b --plan with a path that is not in the base exits 2, names the base and makes no run folder', async (t) => {
+  const s = await setup(t);
+  assert.equal(await s.runB(['--plan', '.plans/none.md']), 2);
+  assert.match(s.out.errors.join('\n'), new RegExp(`not in the base commit ${s.r.base.slice(0, 8)}`));
+  assert.equal(existsSync(path.join(s.dir, 'runs', 'b-1')), false);
+});
+
+const SLUG = '20260105-100000-ana-button';
+
+test('side-a with no --slug, a bad slug or a slug with no run log exits 2 and writes no metrics', async (t) => {
+  const s = await setup(t);
+  const sideA = (args) => main(['side-a', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root, ...args], s.io);
+  assert.equal(await sideA([]), 2);
+  assert.match(s.out.errors.join('\n'), /--slug is required/);
+  assert.equal(await sideA(['--slug', '../x']), 2);
+  assert.match(s.out.errors.join('\n'), /--slug must look like/);
+  assert.equal(await sideA(['--slug', SLUG]), 2);
+  assert.ok(s.out.errors.join('\n').includes(path.join(s.r.repo, '.plans', 'auto-runs', `${SLUG}.log`)));
+  assert.equal(existsSync(path.join(s.dir, 'runs', 'a-1')), false);
+});
+
+test('side-a on a fake run writes the A metrics, status shows n/a for the leak, and a second side-a keeps quality', async (t) => {
+  const s = await setup(t);
+  const root = folder(t, 'ab-records-');
+  const start = new Date(2026, 0, 5, 10, 5, 0).getTime();
+  fakeRun(t, { repo: s.r.repo, slug: SLUG, launchedMs: start, firstMs: start + 10000, endMs: start + 600000 });
+  const deps = { projectsDir: path.join(root, 'projects'), codexDir: path.join(root, 'codex'), tasksText: () => null };
+  const sideA = () => main(['side-a', '--ticket', '9001', '--slug', SLUG, '--repo', s.r.repo, '--dir', s.root], { ...s.io, deps });
+  assert.equal(await sideA(), 0, s.out.errors.join('\n'));
+  const m = metricsOf(s.dir, 'a-1');
+  assert.equal(m.side, 'a');
+  assert.equal(m.status, 'merged');
+  // no plan session in the fake projects folder: the run part is measured, the sums stay unknown
+  assert.ok(m.notes.includes('plan session not found'));
+  assert.equal(m.split.run.claude.total, 460);
+  assert.equal(m.split.run.min, 10);
+  assert.equal(m.wallMin, null);
+  assert.equal(m.claude.total, null);
+  assert.match(s.out.logs.join('\n'), /^a-1: n\/a min, n\/a tokens, cost n\/a$/m);
+  assert.equal(await main(['status', '--ticket', '9001', '--dir', s.root], s.io), 0);
+  assert.match(s.out.logs.join('\n'), /^9001 {2}a 1 {2}merged .* n\/a$/m);
+  const file = path.join(s.dir, 'runs', 'a-1', 'metrics.json');
+  writeFileSync(file, JSON.stringify({ ...m, quality: { review: { 'b-1': { better: 'a' } } } }));
+  assert.equal(await sideA(), 0, s.out.errors.join('\n'));
+  assert.deepEqual(metricsOf(s.dir, 'a-1').quality, { review: { 'b-1': { better: 'a' } } });
+});
+
+test('judge refuses a sandbox with no A metrics and a B run that is not done, and stops at a quota hold', async (t) => {
+  const s = await setup(t, { claude: 'error' });
+  const judgeCmd = (args = []) => main(['judge', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root, ...args], { ...s.io, env: s.env, deps: { codex: s.bin.codex } });
+  assert.equal(await s.runB(), 1);
+  assert.equal(metricsOf(s.dir).status, 'failed: result error');
+  assert.equal(await judgeCmd(['--n', '1']), 2);
+  assert.match(s.out.errors.join('\n'), /run side-a first/);
+  mkdirSync(path.join(s.dir, 'runs', 'a-1'));
+  writeFileSync(path.join(s.dir, 'runs', 'a-1', 'metrics.json'), JSON.stringify({ v: 1, side: 'a', status: 'merged', quality: null }));
+  s.out.errors.length = 0;
+  assert.equal(await judgeCmd(['--n', '1']), 2);
+  assert.match(s.out.errors.join('\n'), /b-1 is not done \(status failed: result error\)/);
+  assert.equal(await judgeCmd(), 2);
+  assert.match(s.out.errors.join('\n'), /no B run with the status done and a plan/);
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+  s.server.set(usageAt(85));
+  assert.equal(await judgeCmd(['--n', '1']), 3);
+  assert.equal(existsSync(path.join(s.dir, 'judge')), false);
+});
+
+test('report writes the round page from the metrics and names the save command; a bad round or notes file exits 2', async (t) => {
+  const s = await setup(t);
+  assert.equal(await s.runB(['--plan', '.plans/x.md']), 0, s.out.errors.join('\n'));
+  const notes = path.join(folder(t), 'round-1-notes.md');
+  writeFileSync(notes, '# What works\n\n- Ana Example reads the plan\n');
+  const report = (args) => main(['report', '--dir', s.root, ...args], { ...s.io, deps: { tickets: [{ ticket: 9001, pr: 42, slug: SLUG }] } });
+  assert.equal(await report(['--round', '1', '--notes', notes]), 0, s.out.errors.join('\n'));
+  const file = path.join(s.root, 'report', 'round-1.html');
+  assert.ok(existsSync(file));
+  assert.match(readFileSync(file, 'utf8'), /Ana Example reads the plan/);
+  assert.ok(s.out.logs.includes(`next: node scripts/artifact-copies.mjs --save ${file}`));
+  s.out.errors.length = 0;
+  assert.equal(await report([]), 2);
+  assert.equal(await report(['--round', '3']), 2);
+  assert.match(s.out.errors.join('\n'), /--round must be 1 or 2/);
+  assert.equal(await report(['--round', '1', '--notes', path.join(s.root, 'none.md')]), 2);
+  assert.match(s.out.errors.join('\n'), /no notes file/);
+});
+
 test('status names a run with no metrics as lost when no live process holds the lock', async (t) => {
   const s = await setup(t);
   mkdirSync(path.join(s.dir, 'runs', 'b-3'), { recursive: true });
@@ -272,7 +370,8 @@ test('cleanup removes the sandbox', async (t) => {
 
 test('bad arguments exit 2 with the usage text', async () => {
   for (const argv of [['run-b'], ['run-b', '--ticket', '../x'], ['nothing'], [], ['status', '--what', '1'], ['run-b', '--ticket', '9001', '--n', '0'],
-    ['run-b', '--ticket', '9001', '--max-minutes', 'Infinity'], ['run-b', '--ticket', '9001', '--max-minutes', '50000']]) {
+    ['run-b', '--ticket', '9001', '--max-minutes', 'Infinity'], ['run-b', '--ticket', '9001', '--max-minutes', '50000'],
+    ['judge'], ['judge', '--ticket', '9001', '--n', 'x'], ['judge', '--ticket', '9001', '--plan', 'x']]) {
     const errors = [];
     assert.equal(await main(argv, { log: () => {}, error: (s) => errors.push(s), env: { AB_TEST_DIR: '/nonexistent-ab' } }), 2, argv.join(' '));
     assert.ok(errors.join('\n').includes(USAGE), argv.join(' '));

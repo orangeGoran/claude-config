@@ -2,7 +2,7 @@
 // Made-up data only (ticket 9001, "Ana Example").
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, realpathSync, utimesSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -101,11 +101,44 @@ export const CLAUDE_BODIES = {
   sleep: `echo '{"type":"system","subtype":"init","session_id":"s-1","model":"claude-test-1"}'\nsleep 60\nexit 0`,
 };
 
+/** The fixed answer of the fake codex: one high finding in diff 1, none in diff 2, diff 2 is better. */
+export const CODEX_ANSWER = { diff1: [{ severity: 'high', title: 'Ana breaks the button', file: 'src/a.mjs' }], diff2: [], better: 'diff2', why: 'diff 2 has no defect' };
+
 /**
- * A temp bin folder with a fake gh and a fake claude. The fake gh prints a PR in the state `state` (default MERGED)
- * with the merge id `merge` for `pr view`, and the ticket 9001 for `issue view`. Gives { bin, claude, PATH }.
+ * The shell text of a fake codex: writes its arguments (one per line) to $HOME/codex-args.txt, reads `-C <dir>` and
+ * `-o <file>`, writes stdin to $HOME/codex-prompt.txt, the `-C` path to $HOME/codex-dir.txt, the file names of that folder
+ * to $HOME/codex-seen.txt and its diff-1.patch to $HOME/codex-diff-1.txt, then `body` (the kind ok writes CODEX_ANSWER to
+ * the `-o` file; the kind sleep sleeps 60 s).
  */
-export const fakeBin = (t, { merge, claude = 'ok', state = 'MERGED' } = {}) => {
+const codexScript = (body) => `#!/bin/sh
+printf '%s\\n' "$@" > "$HOME/codex-args.txt"
+C=""; O=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -C) C="$2"; shift ;;
+    -o) O="$2"; shift ;;
+  esac
+  shift
+done
+cat > "$HOME/codex-prompt.txt"
+echo "$C" > "$HOME/codex-dir.txt"
+ls -a "$C" > "$HOME/codex-seen.txt"
+cp "$C/diff-1.patch" "$HOME/codex-diff-1.txt" 2>/dev/null
+${body}
+`;
+
+/** The fake codex kinds: ok (writes CODEX_ANSWER), sleep (sleeps 60 s), noanswer (exit 0, no answer file). */
+export const CODEX_BODIES = {
+  ok: `cat > "$O" <<'EOF'\n${JSON.stringify(CODEX_ANSWER)}\nEOF\nexit 0`,
+  sleep: 'sleep 60\nexit 0',
+  noanswer: 'exit 0',
+};
+
+/**
+ * A temp bin folder with a fake gh, a fake claude and a fake codex. The fake gh prints a PR in the state `state` (default
+ * MERGED) with the merge id `merge` for `pr view`, and the ticket 9001 for `issue view`. Gives { bin, claude, codex, PATH }.
+ */
+export const fakeBin = (t, { merge, claude = 'ok', state = 'MERGED', codex = 'ok' } = {}) => {
   const bin = folder(t, 'ab-bin-');
   const gh = `#!/bin/sh
 case "$1 $2" in
@@ -117,8 +150,10 @@ esac
   writeFileSync(path.join(bin, 'gh'), gh);
   writeFileSync(path.join(bin, 'claude'), claudeScript(CLAUDE_BODIES[claude] ?? claude));
   chmodSync(path.join(bin, 'gh'), 0o755);
+  writeFileSync(path.join(bin, 'codex'), codexScript(CODEX_BODIES[codex] ?? codex));
   chmodSync(path.join(bin, 'claude'), 0o755);
-  return { bin, claude: path.join(bin, 'claude'), PATH: `${bin}:${process.env.PATH}` };
+  chmodSync(path.join(bin, 'codex'), 0o755);
+  return { bin, claude: path.join(bin, 'claude'), codex: path.join(bin, 'codex'), PATH: `${bin}:${process.env.PATH}` };
 };
 
 /**
@@ -146,6 +181,81 @@ export const usageAt = (pct, now = Date.now()) => ({
   claude: { windows: [{ name: 'seven_day', pct, resetsAt: now + 86400000, at: now }] },
   codex: { windows: [] }, quotaPct: 90,
 });
+
+/** Transcript line builders with made-up values: a typed user line, an assistant line (one tool_use or text, with usage), a tool result. */
+export const tl = {
+  user: (ms, text) => ({ type: 'user', timestamp: new Date(ms).toISOString(), message: { role: 'user', content: text } }),
+  assistant: (ms, id, { use = null, usage = { input_tokens: 1, output_tokens: 1 } } = {}) => ({
+    type: 'assistant', timestamp: new Date(ms).toISOString(), requestId: `req-${id}`,
+    message: { id, role: 'assistant', usage, content: use ? [{ type: 'tool_use', ...use }] : [{ type: 'text', text: 'ok' }] },
+  }),
+  result: (ms, id, text) => ({ type: 'user', timestamp: new Date(ms).toISOString(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } }),
+};
+
+/**
+ * Writes a fake Claude transcript `<projectsDir>/<project>/<sessionId>.jsonl` with `lines`, and each of `subagents`
+ * (a list of line lists) as `<sessionId>/subagents/agent-<i>.jsonl`. Gives the transcript path.
+ */
+export const fakeTranscript = (t, { projectsDir, project = '-work-repo', sessionId, lines, subagents = [] }) => {
+  const dir = path.join(projectsDir, project);
+  mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${sessionId}.jsonl`);
+  writeFileSync(file, lines.map((o) => JSON.stringify(o)).join('\n') + '\n');
+  subagents.forEach((sub, i) => {
+    const sd = path.join(dir, sessionId, 'subagents');
+    mkdirSync(sd, { recursive: true });
+    writeFileSync(path.join(sd, `agent-a${i}.jsonl`), sub.map((o) => JSON.stringify(o)).join('\n') + '\n');
+  });
+  return file;
+};
+
+/**
+ * Writes a fake Codex rollout below `codexDir` (`YYYY/MM/DD/rollout-*.jsonl` of the local day of `startMs`): a
+ * `session_meta` line (`cwd`, originator codex_exec), an AGENTS.md user message, the `prompt` user message, each of
+ * `commands` (`{ command, output, duration, endMs }`) as a `CommandExecution` item (the real shape), and a `token_count`
+ * event with `tokens` (none when null). Gives the file path.
+ */
+export const fakeRollout = (t, { codexDir, startMs, cwd, prompt, commands = [], tokens = null }) => {
+  const d = new Date(startMs), pad = (n) => String(n).padStart(2, '0');
+  const dir = path.join(codexDir, String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate()));
+  mkdirSync(dir, { recursive: true });
+  const iso = (ms) => new Date(ms).toISOString();
+  const lines = [
+    { timestamp: iso(startMs), type: 'session_meta', payload: { id: `r-${startMs}`, timestamp: iso(startMs), cwd, originator: 'codex_exec' } },
+    { timestamp: iso(startMs), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: `# AGENTS.md instructions for ${cwd}\n\nrules` }] } },
+    { timestamp: iso(startMs), type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: prompt }] } },
+    ...commands.map((c) => ({ timestamp: iso(c.endMs), type: 'event_msg', payload: { type: 'item_completed',
+      item: { type: 'CommandExecution', command: c.command, cwd, aggregated_output: c.output, exit_code: 0, duration: c.duration } } })),
+    ...(tokens === null ? [] : [{ timestamp: iso(startMs + 1000), type: 'event_msg', payload: { type: 'token_count',
+      info: { total_token_usage: { input_tokens: tokens - 10, cached_input_tokens: 0, output_tokens: 10, total_tokens: tokens } } } }]),
+  ];
+  const file = path.join(dir, `rollout-${startMs}-${Math.random().toString(16).slice(2, 8)}.jsonl`);
+  writeFileSync(file, lines.map((o) => JSON.stringify(o)).join('\n') + '\n');
+  return file;
+};
+
+/** Gives `YYYY-MM-DD HH:MM:SS` (local time) of `ms`: the form of the `- **Launched**:` line. */
+export const localStamp = (ms) => {
+  const d = new Date(ms), pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+};
+
+/**
+ * Writes a fake pipeline run of `slug` into `<repo>/.plans/auto-runs/`: a log with the `FAKE_LOG` lines of session
+ * `sessionId` and timestamps from `firstMs` on (change time `endMs`), and a report with `- **Launched**:` (`launchedMs`)
+ * and `- **Worktree**:` lines. Gives `{ runsDir, log, report }`.
+ */
+export const fakeRun = (t, { repo, slug, sessionId = 's-run', launchedMs, firstMs, endMs, worktree = '/work/wt-ana' }) => {
+  const runsDir = path.join(repo, '.plans', 'auto-runs');
+  mkdirSync(runsDir, { recursive: true });
+  const log = path.join(runsDir, `${slug}.log`);
+  const lines = FAKE_LOG.split('\n').map((l, i) => ({ ...JSON.parse(l), session_id: sessionId, timestamp: new Date(firstMs + i * 1000).toISOString() }));
+  writeFileSync(log, lines.map((o) => JSON.stringify(o)).join('\n') + '\n');
+  utimesSync(log, new Date(endMs), new Date(endMs));
+  const report = path.join(runsDir, `${slug}.md`);
+  writeFileSync(report, `# Run ${slug}\n\n- **Launched**: ${localStamp(launchedMs)}\n- **Worktree**: \`${worktree}\`\n\n## Status: PR OPEN\n`);
+  return { runsDir, log, report };
+};
 
 /** A fake sampler: no ps; stop() gives fixed load numbers. */
 export const fakeSampler = () => () => ({ stop: () => ({ cpuSec: 12.5, samples: 3, missed: 0, tickets: [], ticketCoreSec: 0, workerJobs: 0 }) });

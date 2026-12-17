@@ -2,6 +2,7 @@
 // retries, the prompt count rule, AGENTS.md reads, the leak scan, the diff counts and the metrics.json writer.
 // Guide: docs/ab-test.md, "metrics.json".
 
+import { createHash } from 'node:crypto';
 import { realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseLog, loadSubagents, phaseRows, applyCosts } from '../../.claude/scripts/run-usage.mjs';
@@ -144,9 +145,16 @@ export function leakScan(toolUses, needles) {
   return { suspect: lines.length > 0, lines: lines.slice(0, LEAK_LINES) };
 }
 
-/** Gives `{ files, added, deleted }` of `git diff --numstat <from> <to>` in `tree`; a binary file counts with 0 lines. */
-export function diffStat(tree, from, to, run = defaultRun) {
-  const r = run('git', [...GIT_OPTS, '-C', tree, 'diff', '--numstat', from, to]);
+/** The paths that the blind review and its diff size leave out: a plan move or a changelog file names the pipeline. */
+export const BLIND_EXCLUDES = ['.plans', 'changelog.d'];
+
+/**
+ * Gives `{ files, added, deleted }` of `git diff --numstat <from> <to>` in `tree`; a binary file counts with 0 lines.
+ * `excludes` (repo paths) are left out with `:!<path>` pathspecs. Example: `BLIND_EXCLUDES` leaves out `.plans/x.md`.
+ */
+export function diffStat(tree, from, to, run = defaultRun, excludes = []) {
+  const spec = excludes.length ? ['--', '.', ...excludes.map((p) => `:!${p}`)] : [];
+  const r = run('git', [...GIT_OPTS, '-C', tree, 'diff', '--numstat', from, to, ...spec]);
   if (!r || r.status !== 0) throw new Error(`git diff --numstat failed: ${String(r?.stderr ?? '').trim()}`);
   const out = { files: 0, added: 0, deleted: 0 };
   for (const l of String(r.stdout).split('\n')) {
@@ -160,10 +168,23 @@ export function diffStat(tree, from, to, run = defaultRun) {
 }
 
 /**
- * Builds the metrics of one run (shape `v: 1`, docs/ab-test.md). `logText` is the run's stream-json log, `projectsDir` the
- * projects folder of its home, `needles` the leakNeedles() of the run, `load` the sampler numbers, `diff` the diffStat().
+ * Reads the plan text `file` (a repo path) of the base commit: `git show <base>:<file>` in `repo`. Gives
+ * `{ path, text, sha }` (`sha`: sha256 hex of the text). Throws `plan <file> is not in the base commit <base 8>` on a failure.
  */
-export function buildMetrics({ ticket, pr, side, n, base, startedAt, endedAt, status, logText, projectsDir, needles, load = null, diff = null, resultCommit = null, notes = [] }) {
+export function readPlan({ repo, base, file, run = defaultRun }) {
+  // an empty base would read the index (`git show :<file>`), not a commit
+  const r = base ? run('git', [...GIT_OPTS, '-C', repo, 'show', `${base}:${file}`]) : null;
+  if (!r || r.error || r.status !== 0) throw new Error(`plan ${file} is not in the base commit ${String(base).slice(0, 8)}`);
+  const text = String(r.stdout ?? '');
+  return { path: file, text, sha: createHash('sha256').update(text).digest('hex') };
+}
+
+/**
+ * Builds the metrics of one run (shape `v: 1`, docs/ab-test.md). `logText` is the run's stream-json log, `projectsDir` the
+ * projects folder of its home, `needles` the leakNeedles() of the run, `load` the sampler numbers, `diff` the diffStat(),
+ * `plan` the readPlan() of a run with a plan (only its path and sha go into the metrics).
+ */
+export function buildMetrics({ ticket, pr, side, n, base, startedAt, endedAt, status, logText, projectsDir, needles, load = null, diff = null, resultCommit = null, notes = [], plan = null }) {
   const scan = scanLog(logText);
   const usage = claudeUsage(logText, projectsDir);
   const wall = Number.isFinite(endedAt - startedAt) ? Math.round(((endedAt - startedAt) / 60000) * 10) / 10 : null;
@@ -177,7 +198,8 @@ export function buildMetrics({ ticket, pr, side, n, base, startedAt, endedAt, st
     diff: diff ?? { files: 0, added: 0, deleted: 0 },
     reads: { agentsMd: agentsReads(scan.toolUses) },
     leak: needles ? leakScan(scan.toolUses, needles) : { suspect: false, lines: [] },
-    resultCommit, notes, quality: null,
+    resultCommit, notes,
+    plan: plan ? { path: plan.path, sha: plan.sha } : null, tests: null, split: null, quality: null,
   };
 }
 
