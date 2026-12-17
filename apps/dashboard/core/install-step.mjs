@@ -35,11 +35,15 @@ export function installKey(list) {
  * Gives the submodule part of an install key from the output `text` of `git submodule status --recursive`: each line
  * without its ` (describe)` part and without white space at its end, empty lines removed, joined with new lines. The
  * status character at the start of a line (space, `+`, `-`, `U`) stays. A moved tag changes only the describe part, so
- * it does not change the result.
- * Example: `' 3f2a… libs/ui (v1.2)\n+9c1d… libs/x\n\n'` → `' 3f2a… libs/ui\n+9c1d… libs/x'`; `''` → `''`.
+ * it does not change the result. A line of an uninitialised submodule (`-` at the start) has no describe part, so a
+ * ` (...)` at its end is part of the path and stays.
+ * Example: `' 3f2a… libs/ui (v1.2)\n+9c1d… libs/x\n\n'` → `' 3f2a… libs/ui\n+9c1d… libs/x'`;
+ * `'-0000… libs/kit (old)'` → `'-0000… libs/kit (old)'`; `''` → `''`.
  */
 export function subLines(text) {
-  return String(text || '').split('\n').map((l) => l.replace(/ \([^()]*\)\s*$/, '').trimEnd()).filter(Boolean).join('\n');
+  return String(text || '').split('\n')
+    .map((l) => (l.startsWith('-') ? l : l.replace(/ \([^()]*\)\s*$/, '')).trimEnd())
+    .filter(Boolean).join('\n');
 }
 
 /**

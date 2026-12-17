@@ -47,6 +47,12 @@ test('subLines(): the describe part and empty lines go; the leading space and + 
   assert.equal(subLines(undefined), '');
 });
 
+test('subLines(): on an uninitialised line a ( ) at the end is part of the path and stays', () => {
+  assert.equal(subLines('-0000 libs/kit (old)\n'), '-0000 libs/kit (old)');
+  assert.equal(subLines('+9c1d libs/x (v2)'), '+9c1d libs/x', 'a + line still loses its describe part');
+  assert.notEqual(installKeyOf('pnpm install', [], '-0000 libs/kit (old)\n'), installKeyOf('pnpm install', [], '-0000 libs/kit\n'));
+});
+
 test('installKeyOf(): the key of the worker rule stays the same (warm worker folders keep their key)', () => {
   // the sha1 that the origin/main worker rule gave for
   // ['pnpm install  --frozen-lockfile', 'none:pnpm-lock.yaml', ' 1111111111111111111111111111111111111111 libs/ui']
