@@ -3,7 +3,7 @@
 // logins. The server gives its functions and paths in through the context (`server.mjs`, `CTX`); the PR list cache, `gh`
 // and `gitRaw` stay in the server.
 // Pure helpers: ../../core/board.mjs, ./pr-images.mjs, ../checklist/questions.mjs. Guide: docs/plans-dashboard.md
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -313,15 +313,35 @@ export function githubRoutes(ctx) {
     return r;
   };
   /**
+   * Gives the slug of a live run whose run report names `head` as its Base (a stacked run that has no PR yet), or null.
+   * Such a run opens its PR on `head` later, so the branch must stay.
+   */
+  const liveStackedRun = async (proj, head) => {
+    let names = [];
+    try { names = readdirSync(proj.autoRunsDir); } catch { return null; }
+    for (const n of names) {
+      if (!n.endsWith('.md')) continue;
+      const slug = n.slice(0, -3);
+      if (!ctx.safeName(slug) || 'auto/' + slug === head) continue;
+      let text = '';
+      try { text = readFileSync(path.join(proj.autoRunsDir, n), 'utf8'); } catch { continue; }
+      if (ctx.planBase(text) === head && await ctx.pipelineLive(proj, slug)) return slug;
+    }
+    return null;
+  };
+  /**
    * Tells if a branch must stay on GitHub because an open PR uses it as its base (GitHub closes such a PR when the
-   * branch goes). Returns the note to show when the branch stays, or null when it can go. A failed read keeps it.
+   * branch goes), or a live stacked run with no PR yet names it as its Base. Returns the note to show when the branch
+   * stays, or null when it can go. A failed read keeps it.
    */
   const keepNote = async (proj, head) => {
     if (!head) return 'Kept the branch on GitHub: cannot read the PRs that use it as their base.';
     const r = await ctx.listOpenPrs(proj, head);
     if (!r.ok) return 'Kept the branch on GitHub: cannot read the PRs that use it as their base.';
     const on = r.prs.find((x) => x && x.state === 'OPEN' && x.baseRefName === head);
-    return on ? 'Kept the branch on GitHub: PR #' + on.number + ' uses it as its base.' : null;
+    if (on) return 'Kept the branch on GitHub: PR #' + on.number + ' uses it as its base.';
+    const live = await liveStackedRun(proj, head);
+    return live ? 'Kept the branch on GitHub: the live run of plan ' + live + ' uses it as its base.' : null;
   };
   const runPrAction = async (proj, b) => {
     const n = String(b.number);

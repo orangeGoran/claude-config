@@ -12,6 +12,7 @@ export const WATCHER_STACK_NEEDS = ['gh', 'ghProblem', 'listOpenPrs', 'saveWatch
 export function watcherStackRoutes(ctx, { prUpdateBusy, prUpdateHeld, holdPrLock }) {
 const { gh, ghProblem, listOpenPrs, saveWatch, addEvents, notifyMac, notifyParts, selQuery, fence, safeName, LOST_LOCK } = ctx;
 const STACK_MAX_MS = 24 * 60 * 60 * 1000;   // a stack entry that is not done in this time goes (as PR_UPDATE_MAX_MS)
+const STACK_LAG_MS = 2 * 60 * 1000;          // GitHub's open-PR list can lag behind its own move for this time
 const PARENT_JQ = '{merged_at, state, baseRefName: .base.ref, headRefName: .head.ref, headRepo: .head.repo.full_name, baseRepo: .base.repo.full_name}';
 const STACKED_JQ = '{state, baseRefName: .base.ref, headRefName: .head.ref, headRepo: .head.repo.full_name, baseRepo: .base.repo.full_name}';
 const FINAL_BASE_LINE = /^\s*[-*]\s*\*\*Final base\*\*:\s*(.*?)\s*$/m;
@@ -193,7 +194,12 @@ const followStacks = async (proj, next, bySlug) => {
       // busy first: a live run with no PR yet opens its PR later, so its report key must stay open
       if (await busy(proj, slug, bySlug)) { wait(slug, 'busy'); continue; }
       const row = prsToUpdate(open.prs, { number: e.number, branch, base: parentBase }).find((x) => x.branch === 'auto/' + slug);
-      if (!row) { mark('report:' + slug, 'none'); continue; }
+      if (!row) {
+        // the list can lag behind GitHub's own move: the key stays open for STACK_LAG_MS after the parent's merge
+        if (Date.now() - Date.parse(e.at) < STACK_LAG_MS) { wait(slug, 'no open PR of auto/' + slug + ' on ' + parentBase + ' yet'); continue; }
+        mark('report:' + slug, 'none');
+        continue;
+      }
       // no await from the busy check to the write below, so no start can come in between
       const now = readText(file), moved = now === null ? null : movedReport(now, branch, parentBase);
       if (moved === null) { mark('report:' + slug, 'none'); continue; }

@@ -214,7 +214,8 @@ test('followStacks: a fork parent, a reopened parent and an owner change act on 
     [fresh(41, 'auto/st-b', 'auto/st-a', { state: 'closed' }), parent()]]) {
     const w = setup({ open: { a: [row(41, 'auto/st-b', 'auto/st-a')] }, prs: { 40: p40, 41: p41 } });
     writeFileSync(path.join(w.dir, 'st-b.md'), REPORT('auto/st-a'));
-    const next = { stacks: { 'auto/st-a': entry('merged') }, prUpdates: {} };
+    // the parent merged 3 minutes ago: past the lag wait of the open-PR list, so the entry ends
+    const next = { stacks: { 'auto/st-a': entry('merged', { at: new Date(Date.now() - 3 * 60 * 1000).toISOString() }) }, prUpdates: {} };
     await w.api.followStacks(w.proj, next, new Map());
     assert.equal(w.calls.filter((c) => c.includes('-X')).length, 0);
     assert.deepEqual(w.events, []);

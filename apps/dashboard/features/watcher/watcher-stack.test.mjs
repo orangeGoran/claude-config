@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import { chmodSync } from 'node:fs';
-import { assert, spawn, writeFileSync, readFileSync, unlinkSync, path, git, ticks, settle, quiet, register, unregister, ghData, ago, setPrs, stateDir, watchJson, seen, events, ofType, prWorld, prBranch, stackedBranch, parentPr, mergeOnOrigin, pkgAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, ghCalls } from './watcher-helpers.mjs';
+import { assert, spawn, writeFileSync, readFileSync, unlinkSync, rmSync, server, path, git, ticks, settle, quiet, register, unregister, ghData, ago, setPrs, stateDir, watchJson, seen, events, ofType, prWorld, prBranch, stackedBranch, parentPr, mergeOnOrigin, pkgAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, ghCalls } from './watcher-helpers.mjs';
 
 // The stack step (docs/plans-dashboard.md, "Waits for and the event watcher"): a stacked PR follows its parent PR.
 // A is #40 on auto/st-a (base main), B is #41 on auto/st-b (base auto/st-a). The fake gh runs no jq, so parentPr()
@@ -45,6 +45,15 @@ const mergeA = (w, a, b, { bRow = {}, more = [], parent = {}, stackedPr = {} } =
   parentPr(w, 41, 'auto/st-b', { base: bRow.baseRefName || 'auto/st-a', state: 'open', ...stackedPr });
 };
 const stacksOf = (name) => watchJson(name).stacks;
+/** Waits for the open-PR list lag wait of B's report, then dates the entry 3 minutes back (again after a tick that saved over it) until it goes. */
+const lagThenGone = async (name) => {
+  await settle(() => /^no open PR of auto\/st-b on main yet$/.test(stacksOf(name)?.['auto/st-a']?.lastReason || ''), 'the lag wait');
+  await settle(() => {
+    if (!stacksOf(name)?.['auto/st-a']) return true;
+    editWatch(name, (j) => { if (j.stacks?.['auto/st-a']) j.stacks['auto/st-a'].at = new Date(Date.now() - 3 * 60 * 1000).toISOString(); });
+    return false;
+  }, 'the stacks entry goes');
+};
 
 test('stack: a new head of the parent PR is merged into the stacked PR, once', async () => {
   const { w, b } = await stackWorld('st-head');
@@ -154,6 +163,63 @@ test('stack: a PR that GitHub moved already gets its report rewritten with no PA
   } finally { unregister([w.name]); }
 });
 
+test('stack: a PR that GitHub moved but its open-PR list does not show yet gets its report rewritten once the list shows it', async () => {
+  const { w, a, b } = await stackWorld('st-lag');
+  try {
+    const before = reportOf(w, 'st-b');
+    // B is on neither list: not on auto/st-a any more, and the list on main lags behind GitHub's move
+    mergeA(w, a, b, { bRow: { baseRefName: 'auto/st-lag' } });
+    await settle(() => /^no open PR of auto\/st-b on main yet$/.test(stacksOf(w.name)?.['auto/st-a']?.lastReason || ''), 'the lag wait');
+    assert.equal(stacksOf(w.name)['auto/st-a'].done['report:st-b'], undefined, 'the report key stays open');
+    assert.equal(reportOf(w, 'st-b'), before);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'main' })]);
+    parentPr(w, 40, 'auto/st-a', { merged: true, base: 'main' });
+    parentPr(w, 41, 'auto/st-b', { base: 'main', state: 'open' });
+    const [ev] = await waitMoved(w.name, 1);
+    assert.deepEqual(fields(ev, MOVE_KEYS), { number: 41, from: 'auto/st-a', to: 'main', result: 'already-moved', report: 'rewritten', update: 'queued' });
+    assert.equal(patches(w.name).length, 0);
+    assert.match(reportOf(w, 'st-b'), /^- \*\*Base\*\*: `main`$/m);
+    await settle(() => !Object.keys(stacksOf(w.name)).length, 'the stacks entry goes');
+  } finally { unregister([w.name]); }
+});
+
+test('stack: an error of the stack step is caught and logged, the entry stays, and a later tick moves the PR', async () => {
+  const { w, a, b } = await stackWorld('st-throw');
+  // a file where the PR update lock folder must go: holdPrLock() throws inside the stack step
+  const lockDir = path.join(stateDir(w.name), 'pr-update');
+  try {
+    rmSync(lockDir, { recursive: true, force: true });
+    writeFileSync(lockDir, 'not a folder');
+    mergeA(w, a, b);
+    await settle(() => server.out().includes('watcher: ' + w.name + ': stack step: '), 'the logged stack step error');
+    await ticks(1);
+    assert.deepEqual(await moved(w.name), []);
+    assert.ok(stacksOf(w.name)['auto/st-a'], 'the entry stays');
+    unlinkSync(lockDir);
+    const [ev] = await waitMoved(w.name, 1);
+    assert.deepEqual(fields(ev, MOVE_KEYS), { number: 41, from: 'auto/st-a', to: 'main', result: 'moved', report: 'rewritten', update: 'queued' });
+  } finally {
+    // only the blocking file: after the move, the folder is the server's own lock
+    try { unlinkSync(lockDir); } catch {}
+    unregister([w.name]);
+  }
+});
+
+test('stack: a project with no auto-pipeline.sh clears its stacks and reads no list for them', async () => {
+  const { w } = await stackWorld('st-nopipe');
+  const script = path.join(w.root, '.claude', 'scripts', 'auto-pipeline.sh'), text = readFileSync(script, 'utf8');
+  try {
+    unlinkSync(script);
+    const entry = { kind: 'merged', number: 40, base: 'main', at: new Date().toISOString(), done: {} };
+    await ticks(1);
+    editWatch(w.name, (j) => { j.stacks = { 'auto/st-a': entry }; });
+    await settle(() => stacksOf(w.name) && Object.keys(stacksOf(w.name)).length === 0, 'the stacks are cleared');
+    assert.deepEqual(stacksOf(w.name), {});
+    assert.equal(openOn(w.name, 'auto/st-a'), 0, 'no open-PR list read for the entry');
+    assert.deepEqual(await moved(w.name), []);
+  } finally { writeFileSync(script, text); unregister([w.name]); }
+});
+
 test('stack: a report that cannot be written keeps the entry, and a later tick writes it once', async () => {
   const { w, a, b } = await stackWorld('st-nowrite');
   const dir = path.join(w.root, '.plans', 'auto-runs');
@@ -225,7 +291,8 @@ test('stack: a stacked PR merged into its parent first is not moved when the par
     setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, 'auto/st-b', b, 'MERGED', { baseRefName: 'auto/st-a' })]);
     parentPr(w, 40, 'auto/st-a', { merged: true, base: 'main' });
     await settle(() => calls(w.name).some((l) => l.includes('pulls?state=open&base=' + encodeURIComponent('auto/st-a') + '&')), 'the open-PR list on auto/st-a');
-    await settle(() => !Object.keys(stacksOf(w.name) || {}).length, 'the stacks entry goes');
+    // the report key stays open while the open-PR list can still lag; after that time the entry goes
+    await lagThenGone(w.name);
     await ticks(1);
     assert.equal(patches(w.name).length, 0);
     assert.deepEqual(await moved(w.name), []);
@@ -257,7 +324,8 @@ test('stack: a stacked PR that the owner closed before the move gets no PATCH an
   try {
     mergeA(w, a, b, { stackedPr: { state: 'closed' } });
     await settle(() => calls(w.name).some((l) => l.startsWith('api repos/{owner}/{repo}/pulls/41 ')), 'the fresh read of #41');
-    await settle(() => !Object.keys(stacksOf(w.name)).length, 'the stacks entry goes');
+    // the report key waits out the open-PR list lag first
+    await lagThenGone(w.name);
     assert.equal(patches(w.name).length, 0);
     assert.deepEqual(await moved(w.name), []);
   } finally { unregister([w.name]); }
