@@ -146,17 +146,33 @@ test('--status gives the same hash for the repo list as for the same list in the
   assert.notEqual(status(), withField);
 });
 
-test('a bad server name in the repo list stops the render and names the field', () => {
+test('a bad server name in the repo list stops the render and names settings.json and the field', () => {
   const c = repoOf();
-  setRepoList(c.repo, ['bad name']);
+  for (const value of [['bad name'], ['playwright', 1]]) {
+    setRepoList(c.repo, value);
+    const r = node('render.mjs', ['.', '--upgrade'], c.repo);
+    assert.equal(r.status, 1, JSON.stringify(value));
+    assert.match(r.stderr, /^render: \.claude\/settings\.json: enabledMcpjsonServers has a name that is not an MCP server name/m);
+    assert.match(r.stderr, /rules\.enabledMcpServers/);
+    // the name came from settings.json, not from the answers file
+    assert.ok(!r.stderr.includes('the answers file has problems'), r.stderr);
+  }
+});
+
+test('a bad server name in the answers field names the answers file', () => {
+  const c = repoOf();
+  const a = readJson(c.repo, ANSWERS);
+  a.rules.enabledMcpServers = ['bad name'];
+  writeJson(c.repo, ANSWERS, a);
   const r = node('render.mjs', ['.', '--upgrade'], c.repo);
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /rules\.enabledMcpServers/);
+  assert.match(r.stderr, /the answers file has problems/);
+  assert.match(r.stderr, /rules\.enabledMcpServers must be a list/);
 });
 
 test('checkParams: the field must be a list of server names', () => {
   const p = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
-  for (const ok of [undefined, [], ['playwright', 'acme-docs', 'a.b_c-1']]) {
+  for (const ok of [undefined, [], ['playwright', 'acme-docs', 'a.b_c-1'], ['x'.repeat(64)]]) {
     p.rules.enabledMcpServers = ok;
     assert.deepEqual(render.checkParams(p).filter((e) => e.includes('enabledMcpServers')), [], JSON.stringify(ok));
   }

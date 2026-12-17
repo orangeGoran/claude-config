@@ -136,6 +136,9 @@ const stamp = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDat
 // params -> variables
 // ---------------------------------------------------------------------------
 
+/** Returns true when the value is an MCP server name: 1 to 64 letters, digits, ".", "_" or "-". */
+const isMcpName = (x) => typeof x === 'string' && /^[\w.-]{1,64}$/.test(x);
+
 /** Checks the answers and returns a list of problems (empty when valid). */
 export function checkParams(p) {
   const errs = [];
@@ -164,8 +167,8 @@ export function checkParams(p) {
   });
   if (!strList(r.validatorLimits)) errs.push('rules.validatorLimits must be a list of texts');
   const mcp = r.enabledMcpServers;
-  if (mcp !== undefined && !(Array.isArray(mcp) && mcp.every((x) => typeof x === 'string' && /^[\w.-]{1,64}$/.test(x)))) {
-    errs.push('rules.enabledMcpServers must be a list of MCP server names (letters, digits, ".", "_", "-"); when bootstrap.json has no such field, the list comes from enabledMcpjsonServers in .claude/settings.json');
+  if (mcp !== undefined && !(Array.isArray(mcp) && mcp.every(isMcpName))) {
+    errs.push('rules.enabledMcpServers must be a list of MCP server names (letters, digits, ".", "_", "-")');
   }
   if (r.planSections !== undefined) {
     const ps = r.planSections;
@@ -1744,6 +1747,10 @@ function main(argv) {
   if (isAnswers(answers) && isAnswers(answers.rules) && answers.rules.enabledMcpServers === undefined) {
     let list;
     try { list = mcpServersFromRepo(repo); } catch (e) { die(e.message); }
+    // a bad name came from settings.json, not from the answers file: name that file
+    if (list && !list.every(isMcpName)) {
+      die('.claude/settings.json: enabledMcpjsonServers has a name that is not an MCP server name (letters, digits, ".", "_", "-"); rules.enabledMcpServers takes the list from there while bootstrap.json has no such field');
+    }
     if (list) { answers.rules.enabledMcpServers = list; mcpTaken = true; }
   }
   const lenient = opt.upgrade || opt.status || opt.rehash || opt.set.length > 0 || suggestModes > 0;
