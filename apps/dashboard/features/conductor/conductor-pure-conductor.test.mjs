@@ -198,7 +198,8 @@ test('introText: names the group, the projects and the commands', () => {
   // the follow-up rule and the in-between lead reply line add at most 550 (.plans/20261214-010017-conductor-quiet-events-and-follow-ups.md);
   // the merge-order command adds at most 300; the sprint after each named ticket adds at most 300;
   // the sprint suite rule adds at most 200 (.plans/20261213-224917-merge-back-suite-hold.md);
-  // the notify command and the Telegram rule add at most 400 (features/telegram/); launch --after adds at most 350
+  // the notify command and the Telegram rule add at most 400 (features/telegram/); launch --after adds at most 350;
+  // the blocked run rule adds at most 60 (.plans/20261209-030144-blocked-run-state.md)
   assert.ok(big.length < 17850, String(big.length));
 });
 
@@ -492,6 +493,25 @@ test('conductorSkips: a run-outcome that only says running, and an in-between le
   assert.equal(conductorSkips({ type: 'lead-reply', ok: true, text: 'READY', between: false }), false);
   assert.equal(conductorSkips({ type: 'lead-reply', ok: true, text: 'late', late: true }), false, 'a late reply');
   assert.equal(conductorSkips(null), false);
+});
+
+test('a blocked run: eventLine names the kind, the reason and the next step; conductorSkips skips an old or repeat lost run', () => {
+  const blocked = { kind: 'lost', pid: 22, reason: 'the run process (pid 22) is gone; the report said RUNNING', next: 'Resume the run.' };
+  const e = { at: at(13, 24), project: 'acme-web', type: 'run-outcome', slug: 'a-b', outcome: 'failed', previous: 'running',
+    status: 'BLOCKED: lost session — the run process (pid 22) is gone; Resume', blocked };
+  assert.ok(eventLine(e).endsWith('[BLOCKED: lost session — the run process (pid 22) is gone; Resume]: blocked (lost): '
+    + 'the run process (pid 22) is gone; the report said RUNNING. Next: Resume the run.'), eventLine(e));
+  const long = eventLine({ ...e, blocked: { ...blocked, reason: 'x'.repeat(400) } });
+  assert.ok(long.includes(': ' + 'x'.repeat(200) + '. Next: '), 'the reason is cut as val() cuts it');
+  assert.equal(conductorSkips({ ...e, blocked: { ...blocked, old: true } }), true, 'an old lost run');
+  assert.equal(conductorSkips({ ...e, blocked: { ...blocked, repeat: true } }), true, 'a repeat of the same lost session');
+  assert.equal(conductorSkips(e), false, 'a new blocked run reaches the conductor');
+  // a busy chat made the lost run running again: no resume, so no event for the conductor
+  const back = { at: at(13, 25), project: 'acme-web', type: 'run-outcome', slug: 'a-b', outcome: 'running', previous: 'failed', status: 'RUNNING' };
+  assert.equal(conductorSkips({ ...back, lostChat: true }), true, 'a chat on a lost run');
+  assert.equal(conductorSkips(back), false, 'a resume reaches the conductor');
+  const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
+  assert.ok(t.includes('a failure, a blocked run (at once, with its reason and next step), a version stop'));
 });
 
 test('originRefs: the origin tickets with the repo of the origin project, lower case, once, at most 10 (#242)', () => {

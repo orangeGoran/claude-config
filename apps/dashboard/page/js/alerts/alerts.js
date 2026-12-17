@@ -6,6 +6,8 @@ let ctx;
 let alertsOn = false, audio = null;
 try { alertsOn = localStorage.getItem('dash-alerts') === '1'; } catch {}
 const wasBusy = {};   // plan key -> run / chat / waiting flags at the last state
+const wasBlocked = {};   // plan key -> the block of the plan's run at the last state: false, true, or 'lost:<pid>' for a lost run
+const stopWait = new Set();   // plan keys of pipeline runs that stopped while their report still said running
 function paintAlertBtn() {
   const b = ctx.byId('alertBtn');
   setIconText(b, alertsOn ? 'bell' : 'bellOff', alertsOn ? 'Alerts on' : 'Alerts off');
@@ -127,12 +129,12 @@ function toast(title, body, key, tab, kind, act) {
 export function alertBody(p) { return ctx.projLook(p.project).short + (p.pr ? ' · PR #' + p.pr.number : '') + ' / ' + ctx.tabTitle(p); }
 /**
  * True when the server rings this alert on the Mac itself, so the page shows no system notification of it (the card
- * and the chime stay): a permission ask when the server rings asks, and a failed run or a run that needs you of a
- * pipeline project when the server's watcher rings run outcomes (it rings them only for pipeline projects), and a stale
+ * and the chime stay): a permission ask when the server rings asks, and a failed run, a blocked run or a run that needs
+ * you of a pipeline project when the server's watcher rings run outcomes (it rings them only for pipeline projects), and a stale
  * upgrade PR when the watcher rings (it rings them for every project).
  */
 const serverRings = (title, p) => (title === 'The agent asks for permission' && !!ctx.SERVER_RINGS.asks)
-  || ((title === 'Run failed' || title === 'Run needs you') && !!ctx.SERVER_RINGS.runs && !!(p && p.hasPipeline))
+  || ((title === 'Run failed' || title === 'Run blocked' || title === 'Run needs you') && !!ctx.SERVER_RINGS.runs && !!(p && p.hasPipeline))
   || (title === 'Upgrade PR stale' && !!ctx.SERVER_RINGS.runs);
 /** Rings one alert in this tab when this tab is the one that rings it. Returns false when another tab rings it. */
 export async function alertUser(title, body, key, tab, kind = 'ok', p = null, act = null) {
@@ -173,6 +175,26 @@ export function newStaleUpgrades(projects, seen, stripOf) {
 // the stale upgrade keys that rang already, kept in the browser so a reload does not ring them again
 const STALE_SEEN = 'dash-upgrade-stale-seen';
 function staleSeen() { try { return JSON.parse(localStorage.getItem(STALE_SEEN) || '[]'); } catch { return []; } }
+// the lost runs that rang already (plan key -> PID of the lost session), kept in the browser so a reload does not ring
+// the same lost session again; the last 50 keys
+const LOST_SEEN = 'dash-lost-alerted';
+function lostSeen() {
+  try { const o = JSON.parse(localStorage.getItem(LOST_SEEN) || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch { return {}; }
+}
+function markLost(key, pid) {
+  const o = lostSeen();
+  delete o[key]; o[key] = pid;
+  const keys = Object.keys(o).slice(-50);
+  try { localStorage.setItem(LOST_SEEN, JSON.stringify(Object.fromEntries(keys.map((k) => [k, o[k]])))); } catch {}
+}
+/** Gives the mark of a run's block for wasBlocked: false (not blocked), 'lost:<pid>' (a lost session) or true. */
+function blockMark(b) { return !b ? false : b.kind === 'lost' ? 'lost:' + b.pid : true; }
+/** True when the blocked run of plan p gets a page alert: it is blocked, not old, and not a lost session that rang already. */
+function blockedAlert(p) {
+  const b = p.run && p.run.blocked;
+  if (!b || b.old) return false;
+  return !(b.kind === 'lost' && lostSeen()[p.key] === b.pid);
+}
 // an upgrade PR is stale when the templates or the answers changed after it opened. The server does not start the
 // upgrade again: the card's Start upgrade button does, when the owner says the templates are done.
 async function checkStaleUpgrades() {
@@ -186,15 +208,37 @@ async function checkStaleUpgrades() {
     if (rang) { try { localStorage.setItem(STALE_SEEN, JSON.stringify([...staleSeen(), s.seen].slice(-50))); } catch {} }
   }
 }
+// rings "Run blocked" for plan p; the tab that rings a lost run keeps its PID, so a reload does not ring it again
+function alertBlocked(p) {
+  const b = p.run.blocked;
+  Promise.resolve(alertUser('Run blocked', alertBody(p), p.key, null, 'bad', p))
+    .then((rang) => { if (rang && b.kind === 'lost') markLost(p.key, b.pid); });
+}
+// rings the outcome of the stopped run of plan p: Run failed, Run needs you or Run finished
+function alertOutcome(p) {
+  const o = ctx.outOf(p);
+  alertUser(o === 'failed' ? 'Run failed' : o === 'needs-you' ? 'Run needs you' : 'Run finished',
+    alertBody(p), p.key, null, o === 'failed' ? 'bad' : o === 'needs-you' ? 'warn' : 'ok', p);
+}
 export function checkAlerts() {
   // a project chat rings "answered" and "asks for permission" as a plan chat; it has no run, so the run alert never fires
   for (const p of [...ctx.plans, ...ctx.pcs]) {
     const run = !!(p.live || ctx.starting(p)), ask = !!p.chatting, waits = p.chatWaits || 0, was = wasBusy[p.key];
+    const blocked = p.run && p.run.blocked;
     if (was && was.run && !run) {
       const o = ctx.outOf(p);
-      alertUser(o === 'failed' ? 'Run failed' : o === 'needs-you' ? 'Run needs you' : 'Run finished',
-        alertBody(p), p.key, null, o === 'failed' ? 'bad' : o === 'needs-you' ? 'warn' : 'ok', p);
-    }
+      // a pipeline run that stopped while its report still says running: its outcome rings when the report gives one,
+      // or the lost rule of the server decides 60 s later
+      if (p.hasPipeline && o === 'running') stopWait.add(p.key);
+      else if (blocked) { if (blockedAlert(p)) alertBlocked(p); }
+      else alertOutcome(p);
+    } else if (!run && blocked && p.key in wasBlocked && wasBlocked[p.key] !== blockMark(blocked)
+      && (!wasBlocked[p.key] || blocked.kind === 'lost') && blockedAlert(p)) alertBlocked(p);
+    else if (!run && stopWait.has(p.key) && !blocked && p.run && ctx.outOf(p) !== 'running') alertOutcome(p);
+    // a plan that is already lost at the first pass (a page load) rang before, or rang in the server: no alert later
+    else if (!(p.key in wasBlocked) && blocked && blocked.kind === 'lost') markLost(p.key, blocked.pid);
+    if (run || blocked || !p.run || ctx.outOf(p) !== 'running') stopWait.delete(p.key);
+    wasBlocked[p.key] = blockMark(blocked);
     if (was && was.ask && !ask) {
       alertUser('The agent answered', alertBody(p), p.key, 'chat');
       if (!onScreen(p.key)) ctx.markAnswered(p.key, true);   // not marked when its chat is on screen
