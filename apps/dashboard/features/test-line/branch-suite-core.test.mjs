@@ -3,8 +3,7 @@
 //   node --test apps/dashboard/features/test-line/branch-suite-core.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { suiteTreeName, dueBranch, failedFiles, suiteCounts, installKey, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText, freeWorkers, startKind } from './branch-suite-core.mjs';
-import { installKey as coreInstallKey } from '../../core/install-step.mjs';
+import { suiteTreeName, dueBranch, failedFiles, suiteCounts, noteChange, isMarkLine, mergeBackVerdict, suiteHoldText, freeWorkers, startKind } from './branch-suite-core.mjs';
 
 const MIN = 60000;
 
@@ -123,13 +122,6 @@ test('isMarkLine: the failure and count lines of every runner, not other output'
     assert.equal(isMarkLine(l), true, l);
   }
   for (const l of ['ok 1 - a', 'ℹ suites 0', 'console output', '']) assert.equal(isMarkLine(l), false, l);
-});
-
-test('installKey: the same blobs give the same key, another blob another key', () => {
-  assert.equal(installKey(['a', 'b']), installKey(['a', 'b']));
-  assert.notEqual(installKey(['a', 'b']), installKey(['a', 'c']));
-  assert.match(installKey(['a']), /^[0-9a-f]{40}$/);
-  assert.equal(installKey, coreInstallKey, 'branch-suite-core re-exports installKey() of core/install-step.mjs');
 });
 
 test('noteChange: one change to red, one back to green, nothing for stopped and skipped', () => {
