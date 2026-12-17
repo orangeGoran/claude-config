@@ -57,7 +57,7 @@ export function shortAge(at, now = Date.now()) {
  * shows when one project of its group is in the pick. 💬 Chats lists the project chats newest created first, then the
  * asking lead chats by project and slot; a state change never moves a row (an idle
  * project chat shows only its project on the small line). Archived is newest created first too. A search matches the title, the
- * project and the group.
+ * first line of the first message (asked), the project and the group.
  */
 export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', answered = new Set(), unread = new Map() } = {}) {
   const needle = String(q || '').trim().toLowerCase();
@@ -90,9 +90,11 @@ export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', ans
   for (const c of pcs || []) {
     if (!inPick(c.project)) continue;
     const state = c.chatWaits > 0 ? 'asks' : c.chatting ? 'working' : answered.has(c.key) ? 'answered' : 'idle';
-    const row = { key: c.key, kind: 'chat', archived: !!c.archived, name: c.title || c.slug || c.key, project: c.project, group: groupOf(c.project), state, sub: c.project + (state === 'idle' || state === 'answered' ? '' : ' · ' + STATE_WORD[state]), at: lastMs(c), created: createdMs(c),
+    // the name is the short title of the summary model when the chat has one; asked is the first line of the first message
+    const asked = c.asked && c.asked !== c.title ? c.asked : '';
+    const row = { key: c.key, kind: 'chat', archived: !!c.archived, name: c.title || c.slug || c.key, asked, project: c.project, group: groupOf(c.project), state, sub: c.project + (state === 'idle' || state === 'answered' ? '' : ' · ' + STATE_WORD[state]), at: lastMs(c), created: createdMs(c),
       unread: answered.has(c.key) ? Math.max(1, unread.get(c.key) || 1) : 0 };
-    if (!hit(needle, row.name, row.project, row.group)) continue;
+    if (!hit(needle, row.name, row.asked, row.project, row.group)) continue;
     (c.archived ? archived : chats).push(row);
   }
   // a fixed order: a chat keeps its place when it works, answers or asks (the tint, the dot and the 💬 count show the state)
@@ -205,7 +207,7 @@ function rowHtml(r) {
   return '<div role="listitem" class="csli"><button type="button" class="csrow' + (un ? ' isunread' : '') + '" data-chat-row data-kind="' + r.kind + '" data-key="' + escA(r.key) +
     '" data-group="' + escA(r.group || '') + '" data-project="' + escA(r.project || '') + '" data-lead="' + escA(r.lead || '') + '"' + cur +
     ' data-state="' + r.state + '"><span class="csic" aria-hidden="true">' + ICON[r.kind] +
-    '</span><span class="csmain"><span class="csname">' + esc(r.name) + '</span><span class="sub">' + esc(r.sub) + '</span>' +
+    '</span><span class="csmain"><span class="csname"' + (r.asked ? ' title="' + escA(r.asked) + '"' : '') + '>' + esc(r.name) + '</span><span class="sub">' + esc(r.sub) + '</span>' +
     '</span><span class="csmeta">' + (age ? '<span class="csage">' + age + '</span>' : '') + mark + '</span></button>' + toggle + arch + '</div>';
 }
 /** Gives the HTML of a section head with its row count. */

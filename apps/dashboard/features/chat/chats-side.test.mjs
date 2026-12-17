@@ -96,6 +96,25 @@ test('chatsModel: the project pick; a conductor shows when one project of its gr
   assert.deepEqual(grp.chats.map((r) => r.key), ['acme/a', 'lead:northwind/lead-1']);
 });
 
+test('chatsModel: a chat with a model title shows it and a search finds the first message line too', () => {
+  const st = projects();
+  const pcs = [pc('q1', 'solo', { title: 'Stacked plans do not start', asked: 'it seems like stacking/chain is still not working' }),
+    pc('q2', 'solo', { title: 'Same text', asked: 'Same text' })];
+  const by = (q) => chatsModel(chatGroups(st), pcs, { projects: st, q });
+  const r = by('').chats.find((x) => x.key === 'solo/q1');
+  assert.deepEqual([r.name, r.asked], ['Stacked plans do not start', 'it seems like stacking/chain is still not working']);
+  assert.deepEqual(by('chain').chats.map((x) => x.key), ['solo/q1'], 'the first message line matches');
+  assert.deepEqual(by('do not start').chats.map((x) => x.key), ['solo/q1'], 'the model title matches');
+  assert.equal(by('').chats.find((x) => x.key === 'solo/q2').asked, '', 'a first line equal to the title gives no asked text');
+});
+
+test('the state poll keeps the server text of asked on a project chat (a true there broke escA in the row)', () => {
+  const src = read('../../page/js/shell/state-poll.js');
+  const pcsMap = src.slice(src.indexOf('ctx.pcs = '), src.indexOf('.sort(byLastActive)'));
+  assert.ok(pcsMap.includes('...c,'), 'the mapping spreads the server chat');
+  assert.doesNotMatch(pcsMap, /\basked:/, 'no field after the spread overwrites asked');
+});
+
 test('chatsModel: the search matches the title, the project, the group and the ask text', () => {
   const st = projects(info({ conductor: { asks: true, ask: { at: '', text: 'Deploy the invoice fix?' } } }));
   const pcs = [pc('q1', 'solo', { title: 'Invoice export' }), pc('q2', 'solo', { title: 'Login bug', archived: true })];
