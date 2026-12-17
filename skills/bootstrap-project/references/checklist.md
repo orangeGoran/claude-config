@@ -103,6 +103,7 @@ The owner is not a template expert. Ask only what the owner alone can decide. Fi
 | The PO and where backend gaps go | `policy.po.assignee`, `policy.backend.*` | the person who answers product questions on the open issues (`gh issue list`, their comments) or in the old skills; a backend label from `gh label list` (for example `backend`); `repo` is `self` when backend issues stay in this repo; else leave it out. Show it in the summary for the owner's OK |
 | Services a run needs | `pipeline.services[]` | the old skills' preflight checks, docker compose, the ports in `.env.example`; else leave it out |
 | Protected files, extra allow rules | `rules.protectedPaths`, `rules.extraAllow` | generated files; the old `settings.json` allow rules that are still useful |
+| Enabled MCP servers | `rules.enabledMcpServers` | adopt and upgrade: the `enabledMcpjsonServers` list of the current `.claude/settings.json` (render.mjs copies it by itself when the field is missing); else leave the field out (never write an empty list for a repo that has a list) |
 | Run-state folders the project commits | `git.keepTracked` | the old skills stage them (for example `skill-5-ship` stages `.plans/.code-reviews/`), or the owner says so. Allowed: `.plans/.workflow-state/`, `.plans/.test-review/`, `.plans/.decision-sheets/`, `.plans/.code-reviews/`. The `.gitignore` merge leaves out their lines, and verify does not ask for them |
 
 ### The summary (one message, after the questions)

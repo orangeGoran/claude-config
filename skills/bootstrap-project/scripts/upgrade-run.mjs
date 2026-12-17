@@ -47,7 +47,7 @@ import os from 'node:os';
 import { randomUUID, createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isExecutable, moduleOn, baseBranch, templatesHash, symlinkedPath, RETIRED_MODULES } from './render.mjs';
+import { isExecutable, moduleOn, baseBranch, templatesHash, symlinkedPath, mcpServersFromRepo, RETIRED_MODULES } from './render.mjs';
 import { appendUpdates, waveIds } from './waves.mjs';
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -903,6 +903,10 @@ async function upgradeInWorktree(ctx, opt) {
     } catch { paramsWrites = true; }
     // the apply removes a retired module key from bootstrap.json
     paramsWrites ||= retiredKey;
+    // the apply saves a missing rules.enabledMcpServers from the list of .claude/settings.json
+    if (!paramsWrites && ctx.params.rules && ctx.params.rules.enabledMcpServers === undefined) {
+      try { paramsWrites = mcpServersFromRepo(wt) !== null; } catch { paramsWrites = true; }
+    }
     if (list.length || mergeWrites || paramsWrites || retired.length) checksBefore = await runChecks();
 
     // verify.mjs before the apply runs after the install, as the run after the apply does:

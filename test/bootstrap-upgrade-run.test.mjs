@@ -766,6 +766,29 @@ test('a keep of every file with bootstrap.json in another layout runs the checks
   } finally { done(t); }
 });
 
+test('a keep of every file with no rules.enabledMcpServers but a list in settings.json runs the checks before the apply that saves the field', () => {
+  const t = setup({ change: false, edit: (p) => { p.git.base = 'main'; p.rules.enabledMcpServers = ['playwright']; return p; } });
+  try {
+    appendFileSync(path.join(t.repo, SKILL_FILE), '\n' + PROJECT_LINE + '\n');
+    // the field is gone, the saved hash stays: the render takes the list from settings.json, so the hash still matches
+    const pf = path.join(t.repo, '.claude', 'bootstrap.json');
+    const p = JSON.parse(read(pf));
+    delete p.rules.enabledMcpServers;
+    writeFileSync(pf, JSON.stringify(p, null, 2) + '\n');
+    commitPush(t, 'acme: a project line, no MCP field');
+    touch(t, 'lint-mode', 'always');
+    const n = names(t);
+    assert.equal(n.hash, p.renderHash, 'the hash matches the saved one: only the field save makes the apply write');
+    const r = up(t, ['--no-push'], { FAKE_MODE: 'keep-all' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'committed');
+    assert.deepEqual(checkCalls(t), ['lint:check', 'typecheck', 'lint:check', 'typecheck'], 'the checks run before and after the apply');
+    assert.ok(!read(n.body).includes('## ❌'), 'a check that failed before is not new');
+    const saved = JSON.parse(t.g(t.repo, 'show', `${n.branch}:.claude/bootstrap.json`));
+    assert.deepEqual(saved.rules.enabledMcpServers, ['playwright']);
+  } finally { done(t); }
+});
+
 test('nothing staged: a merge whose text equals the repo file runs no install and no check', () => {
   const t = setup({ change: false });
   try {
