@@ -18,7 +18,8 @@
 //               new | same | changed | config | merge (.gitignore) | orphan.
 //               Writes nothing in <repo>, except that the first render records
 //               "firstPlanTs" in bootstrap.json, so the preview and --apply give the
-//               same first-plan file name.
+//               same first-plan file name (that write also saves rules.enabledMcpServers
+//               when main() took it from .claude/settings.json).
 //   config      only the CONFIG block differs: the repo keeps its block, and the
 //               differing lines are printed. --reset-config --apply <path> takes the new block.
 //   orphan      a file of a module that is now off. Shown only; never deleted. Or a file
@@ -135,6 +136,9 @@ const stamp = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDat
 // params -> variables
 // ---------------------------------------------------------------------------
 
+/** Returns true when the value is an MCP server name: 1 to 64 letters, digits, ".", "_" or "-". */
+const isMcpName = (x) => typeof x === 'string' && /^[\w.-]{1,64}$/.test(x);
+
 /** Checks the answers and returns a list of problems (empty when valid). */
 export function checkParams(p) {
   const errs = [];
@@ -162,6 +166,10 @@ export function checkParams(p) {
     if (!strList(h.tests)) errs.push(`rules.hard[${i}].tests must be a list of texts`);
   });
   if (!strList(r.validatorLimits)) errs.push('rules.validatorLimits must be a list of texts');
+  const mcp = r.enabledMcpServers;
+  if (mcp !== undefined && !(Array.isArray(mcp) && mcp.every(isMcpName))) {
+    errs.push('rules.enabledMcpServers must be a list of MCP server names (letters, digits, ".", "_", "-")');
+  }
   if (r.planSections !== undefined) {
     const ps = r.planSections;
     if (!ps || typeof ps !== 'object' || Array.isArray(ps)) errs.push('rules.planSections must be an object');
@@ -943,6 +951,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     const ciInstall = { pnpm: 'pnpm install --frozen-lockfile', npm: 'npm ci', yarn: 'yarn install --frozen-lockfile' }[pm];
     if (ciInstall) clCiSetup.push(`      - run: ${ciInstall}`);
   }
+  // the MCP servers of .mcp.json that the project enables: the key renders only for a list that is not empty
+  const mcp = arr(r.enabledMcpServers).map((x) => str(x)).filter(Boolean);
 
   const vars = {
     PROJECT_NAME: pr.name,
@@ -1013,6 +1023,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     SETTINGS_ALLOW: JSON.stringify(dedupeRules(allow), null, 2).replace(/\n/g, '\n    '),
     SETTINGS_DENY: JSON.stringify(deny, null, 2).replace(/\n/g, '\n    '),
     SETTINGS_HOOKS: JSON.stringify(hooks, null, 2).replace(/\n/g, '\n  '),
+    HAS_ENABLED_MCP_SERVERS: mcp.length > 0,
+    ENABLED_MCP_SERVERS: JSON.stringify(mcp, null, 2).replace(/\n/g, '\n  '),
     LINT_FIX_FILE_CMD: str(pel.fix),
     SECRETS_IN_RULES: secretsInRules,
     FORMAT_FILE_CMD: formatFileCmd,
@@ -1287,6 +1299,29 @@ export function submodulePaths(repo) {
   } catch { return []; }
 }
 
+/**
+ * Reads the enabledMcpjsonServers list of the repo's .claude/settings.json, so a render keeps the MCP servers
+ * when the answers have no rules.enabledMcpServers field. Returns null when the file is missing or has no such key,
+ * and the list as it is otherwise. Throws a fixed text that never quotes the file when the file cannot be read,
+ * is not JSON, is not a JSON object, or has a key that is not a list.
+ */
+export function mcpServersFromRepo(repo) {
+  const prefix = 'cannot read .claude/settings.json';
+  let text;
+  try { text = readFileSync(path.join(repo, '.claude', 'settings.json'), 'utf8'); } catch (e) {
+    if (e?.code === 'ENOENT') return null;
+    throw new Error(`${prefix}: ${e?.code || 'read error'}`);
+  }
+  let data;
+  // the parser message can quote file text: give a fixed text only
+  try { data = JSON.parse(text); } catch { throw new Error(`${prefix}: it is not valid JSON`); }
+  if (!isAnswers(data)) throw new Error(`${prefix}: it is not a JSON object`);
+  if (!Object.hasOwn(data, 'enabledMcpjsonServers')) return null;
+  const list = data.enabledMcpjsonServers;
+  if (!Array.isArray(list)) throw new Error('.claude/settings.json: enabledMcpjsonServers must be a list of server names');
+  return list;
+}
+
 /** Returns true when the repo has a Makefile (any folder), so .editorconfig gets its tab block. */
 function hasMakefile(repo) {
   if (['Makefile', 'makefile', 'GNUmakefile'].some((f) => existsSync(path.join(repo, f)))) return true;
@@ -1448,7 +1483,9 @@ export function plan(repo, files, { resetConfig = false } = {}) {
 /**
  * A fingerprint of what the templates make from these answers, before the repo's own files
  * are mixed in (no kept CONFIG blocks, no .gitignore merge), so a file the owner edited on
- * purpose does not change it. A fixed date keeps it the same from day to day.
+ * purpose does not change it. A fixed date keeps it the same from day to day. One exception: while the
+ * answers have no rules.enabledMcpServers field, main() takes the list from the repo's settings.json, so
+ * a change of that list changes the hash until an answers write saves the field.
  */
 export function renderHash(params, repo) {
   const h = createHash('sha256');
@@ -1609,7 +1646,7 @@ function setValues(repo, paramsFile, answers, args) {
  * and leaves a key that is already declined as it is. It stops (exit 1) with no write on a refusal, a result that
  * checkParams() refuses or a symlinked answers file. Prints `{ take, before }` or `{ decline }` as JSON.
  */
-function takeValues(repo, paramsFile, answers, keys, { decline = false } = {}) {
+function takeValues(repo, paramsFile, answers, keys, { decline = false, mustWrite = false } = {}) {
   const mode = decline ? '--decline' : '--take';
   if (!keys.length) die(`${mode} needs one or more keys, comma separated`);
   if (new Set(keys).size !== keys.length) die(`${mode} names a key twice`);
@@ -1647,8 +1684,9 @@ function takeValues(repo, paramsFile, answers, keys, { decline = false } = {}) {
   const inside = relParams && relParams !== '..' && !relParams.startsWith('..' + path.sep) && !path.isAbsolute(relParams);
   const linked = inside ? symlinkedPath(repo, [relParams.split(path.sep).join('/')]) : (lstatSync(paramsFile).isSymbolicLink() ? paramsFile : null);
   if (linked) die(`${linked} is a symlink or lies under one: ${mode} does not write through a symlink`);
-  // a decline of keys that are all declined already: nothing to write
-  if (JSON.stringify(next) !== JSON.stringify(answers)) writeFileSync(paramsFile, JSON.stringify(next, null, 2) + '\n');
+  // a decline of keys that are all declined already: nothing to write, unless main() took
+  // rules.enabledMcpServers from .claude/settings.json (mustWrite): the write saves that field
+  if (mustWrite || JSON.stringify(next) !== JSON.stringify(answers)) writeFileSync(paramsFile, JSON.stringify(next, null, 2) + '\n');
   console.log(JSON.stringify(out, null, 2));
 }
 
@@ -1703,6 +1741,18 @@ function main(argv) {
   // setup render with a part off when its owner value is missing (partsOff()); the file never changes for it
   let answers;
   try { answers = JSON.parse(readFileSync(paramsFile, 'utf8')); } catch (e) { die(`${paramsFile}: ${e.message}`); }
+  // a missing rules.enabledMcpServers is "not answered": take the repo's current list, so no render drops it;
+  // the next write of the answers saves it
+  let mcpTaken = false;
+  if (isAnswers(answers) && isAnswers(answers.rules) && answers.rules.enabledMcpServers === undefined) {
+    let list;
+    try { list = mcpServersFromRepo(repo); } catch (e) { die(e.message); }
+    // a bad name came from settings.json, not from the answers file: name that file
+    if (list && !list.every(isMcpName)) {
+      die('.claude/settings.json: enabledMcpjsonServers has a name that is not an MCP server name (letters, digits, ".", "_", "-"); rules.enabledMcpServers takes the list from there while bootstrap.json has no such field');
+    }
+    if (list) { answers.rules.enabledMcpServers = list; mcpTaken = true; }
+  }
   const lenient = opt.upgrade || opt.status || opt.rehash || opt.set.length > 0 || suggestModes > 0;
   const params = lenient ? partsOff(answers) : answers;
   const errs = checkParams(params);
@@ -1715,8 +1765,8 @@ function main(argv) {
   // the same for a key list: "a, b" splits at the space, and the second key would be left out with no word
   if (suggestModes && pos.length > 1) die(`unexpected argument "${pos[1]}"; give the keys as one comma list with no space: --take <key>,<key>`);
   if (opt.gaps) { console.log(JSON.stringify(findGaps(params, repo), null, 2)); return; }
-  if (opt.take !== undefined) return takeValues(repo, paramsFile, answers, keyList(opt.take));
-  if (opt.decline !== undefined) return takeValues(repo, paramsFile, answers, keyList(opt.decline), { decline: true });
+  if (opt.take !== undefined) return takeValues(repo, paramsFile, answers, keyList(opt.take), { mustWrite: mcpTaken });
+  if (opt.decline !== undefined) return takeValues(repo, paramsFile, answers, keyList(opt.decline), { decline: true, mustWrite: mcpTaken });
   if (opt.lineFree) {
     // exit 0 also when the machine is not free: the JSON says it
     return waitFree(process.env, { waitS: Number(opt.wait ?? 0), ticketsOnly: Boolean(opt.ticketsOnly) })

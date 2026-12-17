@@ -123,7 +123,7 @@ test('stack: a merged parent moves the stacked PR, rewrites its report and queue
     const text = reportOf(w, 'st-b');
     assert.match(text, /^- \*\*Base\*\*: `main`$/m);
     assert.match(text, /^- \*\*Final base\*\*: `main`$/m);
-    assert.doesNotMatch(text, /Stacked on/);
+    assert.match(text, /^- \*\*Stacked on\*\*: #40$/m, 'the Stacked on line stays for the Merge guard');
     const [up] = await waitPrUpdates(w.name, 1);
     assert.deepEqual(fields(up, ['number', 'base', 'result', 'version']), { number: 41, base: 'main', result: 'updated', version: '1.6.0' }, JSON.stringify(up));
     assert.equal(git(w.origin, 'rev-parse', 'auto/st-b^2'), headOf(w, 'main'));

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { githubRoutes, GITHUB_NEEDS, taskLines } from './routes.mjs';
 import { contextProblems, routeProblems } from '../../core/router.mjs';
 import { parseRef } from '../sprints/sprints.mjs';
+import { STACK_HEAD_JQ, STACK_PR_JQ, STACK_COMPARE_JQ } from './stack-hold.mjs';
 
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 /**
@@ -153,6 +154,129 @@ test('prAction: a bad number runs no gh and reads the PR list after; a bad merge
   assert.deepEqual(ctx.calls.refresh, [PROJ]);
   assert.deepEqual(await g.runPrAction(PROJ, { number: 7, action: 'merge', method: 'force' }), { ok: false, output: 'Unknown merge method.' });
   assert.equal(ctx.buttonMerged.size, 0);
+});
+
+// ---------- the Merge guard of a stacked PR (stack-hold.mjs) ----------
+// PR #401 of auto/20261217-b goes to sprint/demo and is stacked on #400 of auto/20261217-a. The fake gh tells the
+// reads apart by their path and --jq: the head read (STACK_HEAD_JQ), a parent read (STACK_PR_JQ), the compare read
+// (STACK_COMPARE_JQ), the merge itself and the read after the merge. No case sends deleteBranch.
+const REVIEWED = 'b'.repeat(40);
+const MERGE_SHA = 'c'.repeat(40);
+const OLD_SHA = 'd'.repeat(40);
+const ok = (obj) => ({ ok: true, out: JSON.stringify(obj) });
+const PARA = 'Stacked on `auto/20261217-a` (#400): merge #400 first. Until then, this diff also shows the change of #400.';
+const REPORT = '# Auto-pipeline run: 20261217-b\n\n- **Base**: auto/20261217-a\n- **Final base**: sprint/demo\n- **Stacked on**: #400\n';
+const OPEN_400 = 'Merge PR #400 first: this PR is stacked on it, and its diff holds the change of #400.';
+const NOT_YET_400 = 'PR #400 merged, but this PR does not have that merge yet: wait for the PR update, or click /merge-parent.';
+const MERGED = (sha = MERGE_SHA) => ok({ merged_at: '2026-12-17T10:00:00Z', state: 'closed', merge_commit_sha: sha });
+const compareOf = (sha) => 'repos/{owner}/{repo}/compare/' + sha + '...' + REVIEWED;
+
+/**
+ * A fake context for one merge of PR #401. `pr` replaces fields of the head read, `headRead` replaces the whole answer;
+ * `parents` maps a parent number to its answer; `compares` maps a compare path to its answer. `report` (text or null)
+ * is the run report of the slug in a temp autoRunsDir. Gives `{ ctx, proj, merges, paths }`.
+ */
+const stackCase = ({ pr = {}, headRead, parents = {}, compares = {}, report = REPORT } = {}) => {
+  const merges = [];
+  const ctx = fakeCtx({
+    gh: async (proj, args) => {
+      ctx.calls.gh.push(args);
+      if (args[0] === 'pr' && args[1] === 'merge') { merges.push(args); return { ok: true, out: '' }; }
+      const [, p, , jq] = args;
+      if (p === 'repos/{owner}/{repo}/pulls/401' && jq === STACK_HEAD_JQ)
+        return headRead ?? ok({ headRefName: 'auto/20261217-b', baseRefName: 'sprint/demo', headRepo: 'acme/acme-api',
+          baseRepo: 'Acme/Acme-API', body: '## Summary\n\n' + PARA + '\n', ...pr });
+      if (p === 'repos/{owner}/{repo}/pulls/401') return ok({ baseRefName: 'sprint/demo', headRefName: 'auto/20261217-b' });
+      const m = /^repos\/\{owner\}\/\{repo\}\/pulls\/(\d+)$/.exec(p || '');
+      if (m && jq === STACK_PR_JQ && parents[m[1]]) return parents[m[1]];
+      if (jq === STACK_COMPARE_JQ && compares[p]) return compares[p];
+      return { ok: false, output: 'not in this test' };
+    },
+    pullRoot: async () => 'Pulled sprint/demo.',
+  });
+  const runs = path.join(ctx.dir, 'auto-runs');
+  mkdirSync(runs);
+  if (report !== null) writeFileSync(path.join(runs, '20261217-b.md'), report);
+  const proj = { ...PROJ, autoRunsDir: runs };
+  const paths = () => ctx.calls.gh.map((a) => a[1]);
+  return { ctx, proj, merges, paths };
+};
+const MERGE_401 = { number: 401, action: 'merge', method: 'squash', head: REVIEWED };
+const refused = async (c, output) => {
+  assert.deepEqual(await githubRoutes(c.ctx).runPrAction(c.proj, MERGE_401), { ok: false, output });
+  assert.deepEqual(c.merges, [], 'no pr merge call');
+  assert.equal(c.ctx.buttonMerged.size, 0);
+};
+const merged = async (c, proj = c.proj) => {
+  assert.deepEqual(await githubRoutes(c.ctx).runPrAction(proj, MERGE_401), { ok: true, notes: ['Pulled sprint/demo.'] });
+  assert.equal(c.merges.length, 1);
+};
+
+test('merge guard: a stacked PR whose parent is open is refused, with no merge call', async () => {
+  const c = stackCase({ pr: { body: '' }, parents: { 400: ok({ merged_at: null, state: 'open', merge_commit_sha: null }) } });
+  await refused(c, OPEN_400);
+});
+
+test('merge guard: the parent merged and the head has its merge commit → the merge runs; the compare is merge commit...head', async () => {
+  const c = stackCase({ parents: { 400: MERGED() }, compares: { [compareOf(MERGE_SHA)]: ok({ status: 'ahead' }) } });
+  await merged(c);
+  assert.ok(c.paths().includes('repos/{owner}/{repo}/compare/' + MERGE_SHA + '...' + REVIEWED), c.paths().join('\n'));
+});
+
+test('merge guard: the parent merged, but the head has not its merge commit, or the merge commit is bad → refused', async () => {
+  await refused(stackCase({ parents: { 400: MERGED() }, compares: { [compareOf(MERGE_SHA)]: ok({ status: 'behind' }) } }), NOT_YET_400);
+  for (const sha of [null, 'xyz']) {
+    const c = stackCase({ parents: { 400: MERGED(sha) } });
+    await refused(c, NOT_YET_400);
+    assert.ok(!c.paths().some((p) => /compare/.test(p)), 'no compare read for a bad sha');
+  }
+  await refused(stackCase({ parents: { 400: MERGED() } }),
+    'Cannot check that this PR has the merge of PR #400: try the merge again.');
+  await refused(stackCase({ parents: { 400: MERGED() }, compares: { [compareOf(MERGE_SHA)]: { ok: true, out: 'not json' } } }),
+    'Cannot check that this PR has the merge of PR #400: try the merge again.');
+});
+
+test('merge guard: the PR body is the source when the report has no Stacked on line; each number only adds a hold', async () => {
+  const open400 = ok({ merged_at: null, state: 'open', merge_commit_sha: null });
+  await refused(stackCase({ report: null, parents: { 400: open400 } }), OPEN_400);
+  await refused(stackCase({ report: '- **Base**: sprint/demo\n', parents: { 400: open400 } }), OPEN_400);
+  const c = stackCase({ report: REPORT.replace('#400', '#399'),
+    parents: { 399: MERGED(OLD_SHA), 400: open400 }, compares: { [compareOf(OLD_SHA)]: ok({ status: 'ahead' }) } });
+  await refused(c, OPEN_400);
+  assert.ok(c.paths().includes('repos/{owner}/{repo}/pulls/399') && c.paths().includes('repos/{owner}/{repo}/pulls/400'));
+});
+
+test('merge guard: no hold and no parent read for an unstacked, a non-auto, a fork or an old stacked PR', async () => {
+  const noParent = (c) => assert.ok(!c.paths().some((p) => /pulls\/(399|400)$/.test(p)), c.paths().join('\n'));
+  let c = stackCase({ report: null, pr: { body: '## Summary\n\nAdds the export.\n' } });
+  await merged(c); noParent(c);
+  c = stackCase({ pr: { body: '' } });
+  await merged(c, PROJ); noParent(c);   // a project with no autoRunsDir
+  c = stackCase({ pr: { headRefName: 'feature/export' } });
+  await merged(c); noParent(c);
+  c = stackCase({ pr: { headRepo: 'mallory/acme-api' } });
+  await merged(c); noParent(c);
+  c = stackCase({ pr: { headRepo: undefined } });
+  await merged(c); noParent(c);
+  c = stackCase({ pr: { baseRefName: 'auto/20261217-a' } });
+  await merged(c); noParent(c);
+});
+
+test('merge guard: a failed or bad head read, and a failed or empty parent read, refuse the merge', async () => {
+  await refused(stackCase({ headRead: { ok: false, output: 'HTTP 502' } }), 'Cannot read PR #401: try the merge again.');
+  await refused(stackCase({ headRead: { ok: true, out: '<html>' } }), 'Cannot read PR #401: try the merge again.');
+  await refused(stackCase({ headRead: ok({ headRefName: 7 }) }), 'Cannot read PR #401: try the merge again.');
+  await refused(stackCase(), 'Cannot read the parent PR #400: try the merge again.');
+  await refused(stackCase({ parents: { 400: ok({}) } }), 'Cannot read the parent PR #400: try the merge again.');
+});
+
+test('merge guard: a report as the watcher scan leaves it still holds until the head has the merge commit', async () => {
+  const report = '- **Base**: sprint/demo\n- **Final base**: sprint/demo\n- **Stacked on**: #400\n';
+  const body = '## Summary\n\nAdds the export.\n';
+  await refused(stackCase({ report, pr: { body }, parents: { 400: MERGED() },
+    compares: { [compareOf(MERGE_SHA)]: ok({ status: 'behind' }) } }), NOT_YET_400);
+  await merged(stackCase({ report, pr: { body }, parents: { 400: MERGED() },
+    compares: { [compareOf(MERGE_SHA)]: ok({ status: 'ahead' }) } }));
 });
 
 test('prAction: a PR list read that started before the action ends first, then the list is read again', async () => {
