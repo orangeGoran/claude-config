@@ -1,0 +1,264 @@
+// End-to-end tests of ab.mjs: prepare, run-b, status and cleanup with a fake repo, fake gh and claude, a fake usage
+// server and a fake sampler. They never start the real claude or the real dashboard. Made-up data only (ticket 9001).
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { defaultRun } from '../sandbox.mjs';
+import { main, USAGE } from '../ab.mjs';
+import { folder, git, fakeRepo, fakeBin, usageServer, usageAt, fakeSampler, failingSampler, FAKE_LOG } from './ab-helpers.mjs';
+
+const AB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ab.mjs');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** A prepared sandbox of ticket 9001 and the parts to run side B on it. */
+async function setup(t, { claude = 'ok', usage = usageAt(50) } = {}) {
+  const r = fakeRepo(t);
+  const bin = fakeBin(t, { merge: r.merge, claude });
+  const root = folder(t, 'ab-root-');
+  const server = await usageServer(t, usage);
+  const run = (cmd, args, opts = {}) => defaultRun(cmd, args, { ...opts, env: { ...process.env, PATH: bin.PATH } });
+  const env = { PATH: bin.PATH, DASH_PORT: String(server.port), GH_TOKEN: 'gh-test-0000', HOME: process.env.HOME };
+  const out = { logs: [], errors: [] };
+  const io = { log: (s) => out.logs.push(s), error: (s) => out.errors.push(s) };
+  const code = await main(['prepare', '--ticket', '9001', '--pr', '42', '--repo', r.repo, '--dir', root], { ...io, env, deps: { run } });
+  assert.equal(code, 0, out.errors.join('\n'));
+  const dir = path.join(root, '9001');
+  const runB = (args = [], deps = {}) => main(['run-b', '--ticket', '9001', '--repo', r.repo, '--dir', root, '--model', 'claude-test-1', ...args],
+    { ...io, env, deps: { claude: bin.claude, sampler: fakeSampler(), ...deps } });
+  return { r, bin, root, dir, server, env, out, io, runB };
+}
+
+const metricsOf = (dir, run = 'b-1') => JSON.parse(readFileSync(path.join(dir, 'runs', run, 'metrics.json'), 'utf8'));
+const seenOf = (dir, run = 'b-1') => readFileSync(path.join(dir, 'runs', run, 'home', 'seen.txt'), 'utf8');
+const groupGone = (pid) => { try { process.kill(-pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; } };
+
+test('prepare then run-b runs the fake claude isolated and writes the metrics', async (t) => {
+  const s = await setup(t);
+  assert.equal(await s.runB(), 0, s.out.errors.join('\n'));
+  const seen = seenOf(s.dir);
+  const runDir = path.join(s.dir, 'runs', 'b-1');
+  assert.match(seen, new RegExp(`^HOME=${runDir}/home$`, 'm'));
+  assert.match(seen, /^AB_RUN=9001-b-1$/m);
+  assert.match(seen, /^CHECK_SLOT_DIR=/m);
+  assert.doesNotMatch(seen, /GH_TOKEN/);
+  const [, ls, dotClaude] = seen.split(/^--- (?:ls|claude)$/m);
+  assert.doesNotMatch(ls, /^CLAUDE\.md$/m);
+  assert.match(dotClaude, /^scripts$/m);
+  assert.doesNotMatch(dotClaude, /^(settings\.json|skills)$/m);
+  const home = path.join(runDir, 'home');
+  assert.equal(readFileSync(path.join(home, 'prompt.txt'), 'utf8'),
+    'Implement this ticket in the repository in the current folder. Do not commit.\n\nTicket #9001: Ana Example adds a button\n\nAdd a button that says hello.\n');
+  assert.match(readFileSync(path.join(home, 'args.txt'), 'utf8'), /^--model\nclaude-test-1$/m);
+
+  const m = metricsOf(s.dir);
+  assert.equal(m.status, 'done');
+  assert.equal(m.diff.files, 1);
+  assert.equal(m.claude.total, 460);
+  assert.equal(m.interactions.count, 2);
+  const tree = path.join(runDir, 'tree');
+  assert.equal(git(tree, 'rev-parse', 'ab/9001/b-1'), m.resultCommit);
+  assert.equal(git(tree, 'show', '--format=%s', '-s', m.resultCommit), 'ab: side result');
+  assert.equal(git(path.join(s.dir, 'origin.git'), 'for-each-ref', '--format=%(refname)'), 'refs/heads/main');
+  assert.doesNotMatch(git(s.r.repo, 'for-each-ref', '--format=%(refname)'), /ab\//);
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+
+  s.out.logs.length = 0;
+  assert.equal(await main(['status', '--dir', s.root], s.io), 0);
+  assert.match(s.out.logs.join('\n'), /^9001 {2}b 1 {2}done {2}wall .* tokens 460 .* prompts 2 .* files 1 {2}no leak$/m);
+});
+
+test('a sampler whose ps fails still ends done', async (t) => {
+  const s = await setup(t, { claude: `sleep 0.2\ncat <<'EOF'\n${FAKE_LOG}\nEOF\nexit 0` });
+  assert.equal(await s.runB([], { sampler: failingSampler() }), 0);
+  const m = metricsOf(s.dir);
+  assert.equal(m.status, 'done');
+  assert.ok(m.load.missed > 0);
+});
+
+test('a background process that the session left is stopped after a normal end', async (t) => {
+  const s = await setup(t, { claude: `sleep 30 &\ncat <<'EOF'\n${FAKE_LOG}\nEOF\nexit 0` });
+  assert.equal(await s.runB(), 0);
+  const m = metricsOf(s.dir);
+  assert.equal(m.status, 'done');
+  assert.ok(m.notes.includes('stopped the processes left in the run group'));
+  const pid = Number(seenOf(s.dir).match(/^PID=(\d+)$/m)[1]);
+  assert.ok(groupGone(pid));
+});
+
+test('a quota at 85 % stops before the run: exit 3, no run folder', async (t) => {
+  const s = await setup(t, { usage: usageAt(85) });
+  assert.equal(await s.runB(), 3);
+  assert.equal(existsSync(path.join(s.dir, 'runs', 'b-1')), false);
+  assert.match(s.out.errors.join('\n'), /quota: weekly quota 85%/);
+});
+
+test('a fake claude with no result line fails with its exit code and writes metrics', async (t) => {
+  const s = await setup(t, { claude: 'noresult' });
+  assert.equal(await s.runB(), 1);
+  assert.equal(metricsOf(s.dir).status, 'failed: no result (exit 1)');
+});
+
+test('a result line with is_error fails the run with result error', async (t) => {
+  const s = await setup(t, { claude: 'error' });
+  assert.equal(await s.runB(), 1);
+  assert.equal(metricsOf(s.dir).status, 'failed: result error');
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+});
+
+test('a claude path that does not exist fails with spawn ENOENT', async (t) => {
+  const s = await setup(t);
+  const missing = path.join(folder(t), 'no-claude');
+  assert.equal(await s.runB([], { claude: missing }), 1);
+  assert.equal(metricsOf(s.dir).status, 'failed: spawn ENOENT');
+});
+
+test('a sampler whose start throws fails the setup, spawns nothing and frees the lock', async (t) => {
+  const s = await setup(t);
+  assert.equal(await s.runB([], { sampler: () => { throw new Error('no sampler'); } }), 1);
+  const m = metricsOf(s.dir);
+  assert.equal(m.status, 'failed: setup no sampler');
+  assert.equal(existsSync(path.join(s.dir, 'runs', 'b-1', 'home', 'seen.txt')), false);
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+});
+
+test('a session log that cannot be opened fails the setup, stops the sampler and writes metrics', async (t) => {
+  const s = await setup(t);
+  let stopped = false;
+  // the sampler starts right before the logs are opened: it puts a folder where stderr.txt goes, so the open fails
+  const sampler = (o) => {
+    mkdirSync(path.join(o.sandbox, 'runs', 'b-1', 'stderr.txt'));
+    return { stop: () => { stopped = true; return { cpuSec: 0, samples: 0, missed: 0, tickets: [], ticketCoreSec: 0, workerJobs: 0 }; } };
+  };
+  assert.equal(await s.runB([], { sampler }), 1);
+  assert.match(metricsOf(s.dir).status, /^failed: setup EISDIR/);
+  assert.ok(stopped);
+  assert.equal(existsSync(path.join(s.dir, 'runs', 'b-1', 'home', 'seen.txt')), false);
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+});
+
+test('a session log that cannot be read after the run still writes metrics with a note', async (t) => {
+  // the fake makes its own log unreadable (its stdout stays open), then ends with a result line
+  const s = await setup(t, { claude: `chmod 000 ../log.jsonl\ncat <<'EOF'\n${FAKE_LOG}\nEOF\nexit 0` });
+  assert.equal(await s.runB(), 1);
+  const m = metricsOf(s.dir);
+  assert.equal(m.status, 'failed: no result (exit 0)');
+  assert.ok(m.notes.some((n) => /^log: EACCES/.test(n)), m.notes.join('\n'));
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+});
+
+test('a result commit that throws gives resultCommit null and a note', async (t) => {
+  const s = await setup(t);
+  assert.equal(await s.runB([], { commitResult: () => { throw new Error('disk full'); } }), 0);
+  const m = metricsOf(s.dir);
+  assert.equal(m.resultCommit, null);
+  assert.ok(m.notes.some((n) => /result commit: disk full/.test(n)));
+});
+
+test('a metrics write that fails gives metrics-error.txt, exit 1 and a free lock', async (t) => {
+  const s = await setup(t);
+  assert.equal(await s.runB([], { writeMetrics: () => { throw new Error('read-only folder'); } }), 1);
+  const runDir = path.join(s.dir, 'runs', 'b-1');
+  assert.match(readFileSync(path.join(runDir, 'metrics-error.txt'), 'utf8'), /read-only folder/);
+  assert.equal(existsSync(path.join(runDir, 'metrics.json')), false);
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+  s.out.logs.length = 0;
+  assert.equal(await main(['status', '--ticket', '9001', '--dir', s.root], s.io), 0);
+  assert.match(s.out.logs.join('\n'), /^9001 {2}b 1 {2}metrics failed \(see metrics-error\.txt\)$/m);
+});
+
+test('a usage server that stops answering during the run does not stop it', async (t) => {
+  const now = Date.now();
+  const s = await setup(t, { claude: `sleep 1\ncat <<'EOF'\n${FAKE_LOG}\nEOF\nexit 0`, usage: (count) => (count === 1 ? usageAt(50, now) : null) });
+  assert.equal(await s.runB([], { quotaEveryMs: 50 }), 0);
+  const m = metricsOf(s.dir);
+  assert.equal(m.status, 'done');
+  assert.ok(m.notes.some((n) => /^quota: no quota reading/.test(n)));
+});
+
+test('a usage server at 85 % during the run stops it: exit 3', async (t) => {
+  const s = await setup(t, { claude: 'sleep' });
+  // 85 % only after the fake wrote its PID, so the test can check that its group is gone.
+  s.server.set(() => usageAt(existsSync(path.join(s.dir, 'runs', 'b-1', 'home', 'seen.txt')) ? 85 : 50));
+  assert.equal(await s.runB([], { quotaEveryMs: 50 }), 3);
+  assert.equal(metricsOf(s.dir).status, 'stopped: quota');
+  const pid = Number(seenOf(s.dir).match(/^PID=(\d+)$/m)[1]);
+  assert.ok(groupGone(pid));
+});
+
+test('the time cap stops the group and frees the lock', async (t) => {
+  const s = await setup(t, { claude: 'sleep' });
+  assert.equal(await s.runB(['--max-minutes', '0.02']), 1);
+  assert.equal(metricsOf(s.dir).status, 'stopped: time');
+  const pid = Number(seenOf(s.dir).match(/^PID=(\d+)$/m)[1]);
+  assert.ok(groupGone(pid));
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+});
+
+for (const [sig, exitCode] of [['SIGTERM', 143], ['SIGHUP', 129]]) {
+  test(`${sig} of the harness stops the group and writes stopped: signal`, async (t) => {
+    const s = await setup(t, { claude: 'sleep' });
+    const child = spawn(process.execPath, [AB, 'run-b', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root, '--model', 'claude-test-1'],
+      { env: { ...process.env, ...s.env, AB_TEST_DIR: s.root }, stdio: 'ignore' });
+    const exited = new Promise((r) => child.once('exit', (code, signal) => r({ code, signal })));
+    const seenFile = path.join(s.dir, 'runs', 'b-1', 'home', 'seen.txt');
+    for (let i = 0; i < 200 && !(existsSync(seenFile) && /^PID=\d+$/m.test(readFileSync(seenFile, 'utf8'))); i++) await sleep(50);
+    const pid = Number(readFileSync(seenFile, 'utf8').match(/^PID=(\d+)$/m)[1]);
+    child.kill(sig);
+    const { code } = await exited;
+    assert.equal(code, exitCode);
+    assert.ok(groupGone(pid));
+    assert.equal(metricsOf(s.dir).status, 'stopped: signal');
+    assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+  });
+}
+
+test('run-b with no --repo scans the checkout that prepare read', async (t) => {
+  const s = await setup(t);
+  const log = [
+    { type: 'system', subtype: 'init', session_id: 's-1', model: 'claude-test-1' },
+    { type: 'assistant', session_id: 's-1', parent_tool_use_id: null, message: { id: 'm1', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: `cat ${s.r.repo}/src/a.mjs` } }] } },
+    { type: 'result', subtype: 'success', is_error: false, session_id: 's-1', total_cost_usd: 0.1 },
+  ].map((o) => JSON.stringify(o)).join('\n');
+  writeFileSync(s.bin.claude, `#!/bin/sh\ncat > /dev/null\ncat <<'EOF'\n${log}\nEOF\nexit 0\n`);
+  const code = await main(['run-b', '--ticket', '9001', '--dir', s.root, '--model', 'claude-test-1'],
+    { ...s.io, env: s.env, deps: { claude: s.bin.claude, sampler: fakeSampler() } });
+  assert.equal(code, 0, s.out.errors.join('\n'));
+  const m = metricsOf(s.dir);
+  assert.equal(m.leak.suspect, true);
+  assert.match(m.leak.lines[0], /^Bash: /);
+});
+
+test('status names a run with no metrics as lost when no live process holds the lock', async (t) => {
+  const s = await setup(t);
+  mkdirSync(path.join(s.dir, 'runs', 'b-3'), { recursive: true });
+  writeFileSync(path.join(s.dir, '.lock'), JSON.stringify({ pid: 999999, start: 1, run: 'b-3' }));
+  assert.equal(await main(['status', '--ticket', '9001', '--dir', s.root], s.io), 0);
+  assert.match(s.out.logs.join('\n'), /^9001 {2}b 3 {2}lost$/m);
+});
+
+test('status names a run with no metrics as running while a live process holds its lock', async (t) => {
+  const s = await setup(t);
+  mkdirSync(path.join(s.dir, 'runs', 'b-3'), { recursive: true });
+  writeFileSync(path.join(s.dir, '.lock'), JSON.stringify({ pid: process.pid, start: 1, run: 'b-3' }));
+  assert.equal(await main(['status', '--ticket', '9001', '--dir', s.root], s.io), 0);
+  assert.match(s.out.logs.join('\n'), /^9001 {2}b 3 {2}running$/m);
+});
+
+test('cleanup removes the sandbox', async (t) => {
+  const s = await setup(t);
+  assert.equal(await main(['cleanup', '--ticket', '9001', '--dir', s.root], s.io), 0);
+  assert.deepEqual(readdirSync(s.root), []);
+});
+
+test('bad arguments exit 2 with the usage text', async () => {
+  for (const argv of [['run-b'], ['run-b', '--ticket', '../x'], ['nothing'], [], ['status', '--what', '1'], ['run-b', '--ticket', '9001', '--n', '0'],
+    ['run-b', '--ticket', '9001', '--max-minutes', 'Infinity'], ['run-b', '--ticket', '9001', '--max-minutes', '50000']]) {
+    const errors = [];
+    assert.equal(await main(argv, { log: () => {}, error: (s) => errors.push(s), env: { AB_TEST_DIR: '/nonexistent-ab' } }), 2, argv.join(' '));
+    assert.ok(errors.join('\n').includes(USAGE), argv.join(' '));
+  }
+});

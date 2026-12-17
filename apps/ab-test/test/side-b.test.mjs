@@ -1,0 +1,78 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { lstatSync, mkdirSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { claudeArgs, DENY, envOf, makeHome, defaultModel, promptOf, exitCodeOf } from '../side-b.mjs';
+import { folder } from './ab-helpers.mjs';
+
+const repo = '/tmp/made-up/claude-config';
+const sandbox = '/tmp/made-up/ab/9001';
+
+test('claudeArgs holds the permission mode, no MCP, the deny list and no model by default', () => {
+  const a = claudeArgs({ model: null, repo, sandbox });
+  const text = a.join(' ');
+  assert.ok(text.includes('--permission-mode acceptEdits'));
+  assert.ok(a.includes('--strict-mcp-config'));
+  // the expected rules are literals, so a rule removed from DENY() fails here
+  const expected = [
+    'Bash(git push*)', 'Bash(gh *)', 'Bash(curl *)', 'Bash(wget *)', 'Bash(ssh *)', 'Bash(scp *)', 'Bash(sudo *)',
+    'Bash(pkill*)', 'Bash(killall*)', 'Bash(rm -rf /*)', 'Bash(rm -rf ~*)', 'WebFetch', 'WebSearch',
+    'Read(//tmp/made-up/claude-config/**)', 'Glob(//tmp/made-up/claude-config/**)', 'Grep(//tmp/made-up/claude-config/**)',
+    'Read(//tmp/made-up/ab/9001/runs/a-*/**)', 'Glob(//tmp/made-up/ab/9001/runs/a-*/**)', 'Grep(//tmp/made-up/ab/9001/runs/a-*/**)',
+    'Read(//tmp/made-up/ab/9001/ticket.json)',
+  ];
+  assert.deepEqual(DENY(repo, sandbox), expected);
+  assert.deepEqual(a.slice(a.indexOf('--disallowedTools') + 1), expected);
+  assert.ok(!a.includes('--model'));
+  assert.ok(!text.includes('bypassPermissions'));
+  assert.deepEqual(claudeArgs({ model: 'claude-test-1', repo, sandbox }).slice(4, 6), ['--model', 'claude-test-1']);
+});
+
+test('envOf keeps only the allowlist and sets the run values', () => {
+  const env = { PATH: '/usr/bin', GH_TOKEN: 'gh-test-0000', CLAUDE_CONFIG_DIR: '/tmp/cfg', ANTHROPIC_API_KEY: 'sk-test-0000', CHECK_SLOT_DIR: '/tmp/x-pool', DASH_PORT: '4911' };
+  const out = envOf({ env, home: '/tmp/h', mark: '9001-b-1' });
+  assert.deepEqual(out, { PATH: '/usr/bin', HOME: '/tmp/h', AB_RUN: '9001-b-1', CHECK_SLOT_NO_REMOTE: '1', CHECK_SLOT_DIR: '/tmp/x-pool' });
+});
+
+test('envOf with no CHECK_SLOT_DIR gives the pool of the real home', () => {
+  const out = envOf({ env: { PATH: '/usr/bin' }, home: '/tmp/h', mark: 'm' });
+  assert.equal(out.CHECK_SLOT_DIR, path.join(os.homedir(), '.cache', 'claude-check-slots'));
+});
+
+test('makeHome makes only the keychain symlink', (t) => {
+  const dir = folder(t);
+  const realHome = folder(t);
+  const home = makeHome(dir, realHome);
+  assert.deepEqual(readdirSync(home), ['Library']);
+  assert.deepEqual(readdirSync(path.join(home, 'Library')), ['Keychains']);
+  assert.ok(lstatSync(path.join(home, 'Library', 'Keychains')).isSymbolicLink());
+  assert.equal(readlinkSync(path.join(home, 'Library', 'Keychains')), path.join(realHome, 'Library', 'Keychains'));
+});
+
+test('defaultModel reads the model key and gives null without one', (t) => {
+  const home = folder(t);
+  assert.equal(defaultModel(home), null);
+  mkdirSync(path.join(home, '.claude'));
+  writeFileSync(path.join(home, '.claude', 'settings.json'), '{"theme":"dark"}');
+  assert.equal(defaultModel(home), null);
+  writeFileSync(path.join(home, '.claude', 'settings.json'), '{"model":"claude-test-1"}');
+  assert.equal(defaultModel(home), 'claude-test-1');
+});
+
+test('promptOf starts with the fixed sentence and holds the ticket', () => {
+  const p = promptOf({ number: 9001, title: 'Ana Example adds a button', body: 'Add a button that says hello.' });
+  assert.ok(p.startsWith('Implement this ticket in the repository in the current folder. Do not commit.'));
+  assert.ok(p.includes('Ticket #9001: Ana Example adds a button'));
+  assert.ok(p.includes('Add a button that says hello.'));
+});
+
+test('exitCodeOf maps the statuses', () => {
+  assert.equal(exitCodeOf('done'), 0);
+  assert.equal(exitCodeOf('failed: result error'), 1);
+  assert.equal(exitCodeOf('stopped: time'), 1);
+  assert.equal(exitCodeOf('stopped: quota'), 3);
+  assert.equal(exitCodeOf('stopped: signal', 'SIGINT'), 130);
+  assert.equal(exitCodeOf('stopped: signal', 'SIGTERM'), 143);
+  assert.equal(exitCodeOf('stopped: signal', 'SIGHUP'), 129);
+});
