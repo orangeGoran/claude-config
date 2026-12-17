@@ -1,5 +1,5 @@
 // The pure helpers of the branch suites (features/test-line/branch-suite.mjs): the suite worktree name, the due rule,
-// the failed test files and the counts of a suite output, the install key and the notification change.
+// the failed test files and the counts of a suite output, and the notification change.
 // Guide: docs/plans-dashboard.md, "Test line" → "Branch suites".
 import { createHash } from 'node:crypto';
 import { normalizeFailed } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/suite-mark.mjs';
@@ -160,9 +160,6 @@ export function suiteCounts(text) {
   }
   return found ? c : null;
 }
-
-/** The install key of the blob ids of the manifest and the lock files: installKey() of core/install-step.mjs. */
-export { installKey } from '../../core/install-step.mjs';
 
 /**
  * Gives the notification change of a result: `red` when `result` is `red` and `noted` is not `red`; `green` when

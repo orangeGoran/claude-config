@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { suiteRunner, suiteEnv } from './branch-suite.mjs';
 import { suiteTreeName } from './branch-suite-core.mjs';
-import { it, DIRS, T0, MIN, A, B, C, GREEN_OUT, FILES, BOOT, ok, until, gate, setup, red, by, main } from './branch-suite-helpers.mjs';
+import { it, DIRS, T0, MIN, A, B, C, GREEN_OUT, FILES, BOOT, ok, bad, until, gate, setup, red, by, main } from './branch-suite-helpers.mjs';
 
 // ---- tick ----
 
@@ -254,7 +254,7 @@ it('spawn window: a live PID in the lock file holds new jobs; the lock file is w
 it('restart recovery: each phase with a live PID holds jobs and runNow; a gone PID saves stopped and runs again after 1 hour', async () => {
   for (const phase of ['setup', 'install', 'full', 'flaky']) {
     const t = setup();
-    const old = { tip: 'f'.repeat(40), startedAt: T0 - 120 * MIN, result: 'red', noted: 'red' };
+    const old = { tip: 'f'.repeat(40), startedAt: T0 - 120 * MIN, result: 'red', noted: 'red', installKey: 'k-old' };
     const running = { branch: 'main', sha: A, phase, pid: 4242, startedAt: T0 - 6 * MIN };
     t.writeState({ v: 1, running, branches: { main: old, 'sprint/lang-demo': { tip: B, startedAt: T0, result: 'green' } } });
     t.alive.add(4242);
@@ -269,6 +269,7 @@ it('restart recovery: each phase with a live PID holds jobs and runNow; a gone P
     assert.equal(s.branches.main.reason, 'the run ended without a result (dashboard restart)');
     assert.equal(s.branches.main.tip, old.tip);
     assert.equal(s.branches.main.noted, 'red');
+    assert.equal(s.branches.main.installKey, null, phase + ': no old install key (the next run installs)');
     assert.equal(t.fulls().length, 0);
     t.setNow(T0 + 60 * MIN);
     t.o.tips.main = old.tip;
@@ -484,6 +485,106 @@ it('install: runs on a new worktree and on a changed blob, not on the same key; 
   assert.match(main(t).reason, /^install failed: see /);
   assert.equal(main(t).installKey, null);
   assert.equal(t.fulls().length, before);
+  assert.equal(t.calls.git.filter((c) => c.args[0] === 'submodule').length, 0, 'no .gitmodules: no submodule status read');
+});
+
+it('install: another install command installs again with the new args', async () => {
+  const boot = { stack: { installCmd: 'pnpm install', manifest: 'package.json', lockfiles: ['pnpm-lock.yaml'], commands: BOOT.stack.commands } };
+  const t = setup({ boot });
+  const go = async () => { await t.s.runNow('acme-web', 'main'); await t.s.idle(); };
+  const installs = () => t.calls.run.filter((c) => c.cmd === 'pnpm').map((c) => c.args);
+  await go();
+  await go();
+  assert.deepEqual(installs(), [['install']], 'the same command and files: one install');
+  t.o.boot = { stack: { ...boot.stack, installCmd: 'pnpm install --frozen-lockfile' } };
+  t.fill(t.wtOf('main'));
+  await go();
+  assert.deepEqual(installs(), [['install'], ['install', '--frozen-lockfile']]);
+  await go();
+  assert.equal(installs().length, 2, 'the new key is saved');
+});
+
+/** A setup whose made worktree has a .gitmodules file, with an install step; `git` overrides other git answers. */
+const subSetup = (git = () => null) => {
+  const boot = { stack: { installCmd: 'pnpm install', manifest: 'package.json', lockfiles: ['pnpm-lock.yaml'], commands: BOOT.stack.commands } };
+  let t = null;
+  t = setup({ boot, git: (kind, args) => {
+    if (args[0] === 'worktree' && args[1] === 'add') { t.fill(args[3]); writeFileSync(path.join(args[3], '.gitmodules'), ''); return ok(); }
+    return git(kind, args);
+  } });
+  return t;
+};
+
+it('install: a moved submodule commit installs again; another describe part does not', async () => {
+  const t = subSetup();
+  const go = async () => { await t.s.runNow('acme-web', 'main'); await t.s.idle(); };
+  const installs = () => t.calls.run.filter((c) => c.cmd === 'pnpm').length;
+  t.o.subs = ' 3f2a000000000000000000000000000000000000 libs/ui (v1)\n';
+  await go();
+  assert.equal(installs(), 1);
+  const st = t.calls.git.filter((c) => c.args[0] === 'submodule' && c.args[1] === 'status');
+  assert.deepEqual(st.map((c) => [c.kind, c.at, c.args]), [['gitRaw', t.wtOf('main'), ['submodule', 'status', '--recursive']]]);
+  await go();
+  assert.equal(installs(), 1, 'the same submodule commit');
+  t.o.subs = ' 9c1d000000000000000000000000000000000000 libs/ui (v1)\n';
+  await go();
+  assert.equal(installs(), 2, 'a moved submodule commit');
+  t.o.subs = ' 9c1d000000000000000000000000000000000000 libs/ui (v2)\n';
+  await go();
+  assert.equal(installs(), 2, 'only the describe part changed');
+  assert.equal(main(t).result, 'green');
+});
+
+it('install: a failed submodule status read is stopped with no install and no suite; the next good read installs', async () => {
+  let fail = false;
+  const t = subSetup((kind, args) => (fail && args[0] === 'submodule' && args[1] === 'status' ? bad() : null));
+  const go = async () => { await t.s.runNow('acme-web', 'main'); await t.s.idle(); };
+  const installs = () => t.calls.run.filter((c) => c.cmd === 'pnpm').length;
+  t.o.subs = ' 3f2a000000000000000000000000000000000000 libs/ui (v1)\n';
+  await go();
+  assert.equal(installs(), 1);
+  assert.equal(main(t).tip, A);
+  t.o.tips.main = B;
+  fail = true;
+  const fulls = t.fulls().length;
+  await go();
+  assert.equal(main(t).result, 'stopped');
+  assert.equal(main(t).reason, 'cannot read the submodule status');
+  assert.equal(main(t).installKey, null);
+  assert.equal(main(t).tip, A, 'the tip keeps its old value: the new tip is due again');
+  assert.equal(installs(), 1, 'no install');
+  assert.equal(t.fulls().length, fulls, 'no suite run');
+  t.o.subs = ' 9c1d000000000000000000000000000000000000 libs/ui (v1)\n';
+  await go();
+  assert.equal(main(t).reason, 'cannot read the submodule status', 'a second failed read stops again');
+  assert.equal(installs(), 1);
+  fail = false;
+  t.o.subs = ' 3f2a000000000000000000000000000000000000 libs/ui (v1)\n';
+  await go();
+  assert.equal(installs(), 2, 'after failed reads the next good read installs, also with the first submodule commit');
+  assert.equal(main(t).result, 'green');
+  assert.equal(main(t).tip, B);
+});
+
+it('install: a made-again worktree whose submodule update failed installs on the next run, also with the old key', async () => {
+  let failUpdate = false;
+  const t = subSetup();
+  t.o.answer = (c) => (failUpdate && c.args[0] === 'submodule' ? { code: 1 } : null);
+  const go = async () => { await t.s.runNow('acme-web', 'main'); await t.s.idle(); };
+  const installs = () => t.calls.run.filter((c) => c.cmd === 'pnpm').length;
+  t.o.subs = ' 3f2a000000000000000000000000000000000000 libs/ui (v1)\n';
+  await go();
+  assert.equal(installs(), 1);
+  assert.ok(main(t).installKey, 'a good run saves its key');
+  rmSync(t.wtOf('main'), { recursive: true, force: true });
+  failUpdate = true;
+  await go();
+  assert.match(main(t).reason, /the submodule update failed/);
+  assert.equal(main(t).installKey, null, 'a stopped run saves no old key');
+  failUpdate = false;
+  await go();
+  assert.equal(installs(), 2, 'the worktree got no install yet: the same key installs');
+  assert.equal(main(t).result, 'green');
 });
 
 it('install: with no stack.manifest the manifest is package.json (the default of auto-pipeline.sh)', async () => {
