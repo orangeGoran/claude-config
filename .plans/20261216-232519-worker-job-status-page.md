@@ -4,7 +4,7 @@
 - **Parent**: `.plans/20261216-102608-worker-job-status-parent.md`
 - **Tickets**: #344
 - **Sprint**: night-1217
-- **Waits for**: claude-config plan 20261216-232518-worker-job-status-shipyard merged
+- **Waits for**: claude-config plan 20261217-234828-plan-lanes-app-roots merged
 - **Lane**: full (R1 size: 9 files, limit 4)
 
 ## Goal
@@ -35,6 +35,7 @@ Example: `npm run worker` starts the worker on `mini`; the terminal prints `test
 - **`npm run worker` (start.mjs) does not ask for and does not pass the page options.** Reason: the default (on, loopback) is what the owner needs on the worker computer. A Tailscale bind is a direct worker start for now: `node apps/test-worker/worker.mjs <the options of the saved settings> --page-bind <Tailscale address>`, and `docs/plans-dashboard.md` says so. A start.mjs question can come with plan 4.
 - **The page code goes into a new module `apps/test-worker/page.mjs`, not into `worker.mjs`.** Reason: `worker.mjs` is 1106 lines (`wc -l`), and the dashboard rule "a file stays under about 800 lines" is the repo's habit; the new HTTP server is a part of its own with its own tests.
 - **The Browser test is a step for the owner (by hand), after the merge.** Reason: a pipeline run has no allow rule for `node apps/test-worker/worker.mjs` (not in `.claude/settings.json`, not in RUN_EXTRA_ALLOW of `.claude/scripts/auto-pipeline.sh`), and a new allow rule that starts a worker is a permission change for the owner. The HTTP behaviour is covered by real requests in the tests; the run report lists the Browser test under Open items.
+- **Conductor (sprint night-1217):** A — fix the plan-lanes roots first (#376, plan `.plans/20261217-234828-plan-lanes-app-roots.md`), then launch this plan unchanged — the worker page is a sprint ticket and the conductor never launches by hand; the Waits for line now names that plan.
 
 ## Hard rules
 
