@@ -37,6 +37,8 @@
       "Bash(node .claude/scripts/ship.mjs case *)",
       "Bash(node .claude/scripts/check-slot.mjs *)",
       "Bash(node .claude/scripts/lane-check.mjs *)",
+      "Bash(node .claude/scripts/codex-step.mjs sort *)",
+      "Bash(node .claude/scripts/codex-step.mjs open *)",
       "Bash(npm test*)",
       "Bash(node --test*)",
       "Bash(command -v codex)",
