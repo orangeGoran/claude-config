@@ -349,6 +349,9 @@ test('rendering: the codex module adds the two pipeline skills; without it neith
       ? 'The one exception: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`; never write there yourself.'
       : 'The two exceptions: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`, and `codex-step.mjs sort` makes a temporary worktree of the base in the temp folder and removes it; never write there, or make a worktree, yourself.';
     assert.ok(text.includes(exception), `${p}: the Limits exception`);
+    // issue #322: the test rows use the system temp folder, and the agent never moves TMPDIR into the worktree
+    assert.ok(text.includes('The test rows make and remove their throwaway test folders in the system temp folder: these writes of the test processes are allowed.'), p + ': the test process temp folder allowance');
+    assert.ok(text.includes('never set `TMPDIR` to a folder in the worktree.'), p + ': the temp folder rule');
     if (p === 'test') {
       // failures after the fix loop: read from the end of the output, sorted by codex-step.mjs sort; base failures and flaky files are no failure
       for (const s of ['[check-slot] failing in part <i>/<n> (exit <code>):', 'node .claude/scripts/codex-step.mjs sort --worktree . --base origin/<base> --file <file>',

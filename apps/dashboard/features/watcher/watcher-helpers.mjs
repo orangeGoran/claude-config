@@ -19,6 +19,7 @@ import { jumpSlug, planStamp } from '../contracts-jump/contracts-jump.mjs';
 import { templatesHash } from '../../../../skills/bootstrap-project/scripts/render.mjs';
 import { stopServer, endRelays, chatSocks, RM_RETRY } from '../../test/teardown.mjs';
 import { FAKE_GH } from './fake-gh.mjs';
+import { testTmpDir } from '../../../../test/test-tmp.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'server.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -128,14 +129,23 @@ const ticks = async (n, p = port) => { for (let i = 0; i < n; i++) await tick(p)
 const settle = async (fn, what, ms = WAIT_MS, p = port) => {
   const deadline = Date.now() + ms;
   let last, asked = 0;
+  let ran = null;
   while (Date.now() < deadline) {
-    await tick(p);
+    const t = await tick(p);
+    ran = t.ran;
     asked += 1;
     try { last = await fn(); if (last) return last; } catch (e) { last = e; }
     await sleep(100);
   }
-  throw new Error('timed out waiting for ' + what + ' (ticks asked: ' + asked + ')' + (last instanceof Error ? ': ' + last.message : ''));
+  throw new Error('timed out waiting for ' + what + ' (ticks asked: ' + asked + ', last tick ran: ' + ran + ')' + (last instanceof Error ? ': ' + last.message : ''));
 };
+/**
+ * Asks ticks on port p until one answers ran: true (the server holds the watcher lock), for at most ms.
+ * A server that never gets the lock fails with a clear reason, not with a 60 s wait in each later settle().
+ * Example: await holdLock() in before(); holdLock(p2, 1000) on a second server in the same HOME times out.
+ */
+const holdLock = (p = port, ms = WAIT_MS) =>
+  until(async () => (await tick(p)).ran, 'the test server on port ' + p + ' holds the watcher lock (POST /api/test/tick answers ran: true)', ms);
 // a launch (caffeinate bash) and a notification run in child processes: their log lines come after the tick answers
 const CHILD_MS = 1500;
 /** Waits for the child processes of the last tick, before a check that something did not happen in their logs. */
@@ -213,16 +223,16 @@ const resetGate = async () => { rmSync(queueDir(), { recursive: true, force: tru
 const QUESTION_MS = 5 * TICK + 200;
 /**
  * Stops the main server, starts it again on the same port with the env of mainEnv() and the values of `extra` (they win),
- * and asks one tick, so it holds the watcher lock again.
+ * and asks ticks with holdLock() until it holds the watcher lock again.
  */
 const restartMain = async (extra = {}) => {
   await stop(server);
   server = await startServer({ ...mainEnv(), ...extra });
-  await tick();
+  await holdLock();
 };
 
 before(async () => {
-  tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'plans-watch-test-')));
+  tmp = testTmpDir('plans-watch-test-');
   bin = path.join(tmp, 'bin');
   ghDir = path.join(tmp, 'gh');
   home = path.join(tmp, 'home');
@@ -239,16 +249,19 @@ before(async () => {
   port = await freePort();
   qaPort = await freePort();
   server = await startServer(mainEnv());
-  await tick();   // the main server holds the watcher lock from the start
+  await holdLock();   // the main server holds the watcher lock from the start
 });
 
 after(async () => {
   await stop(server);
   for (const c of extraServers) await stop(c);
   // chats outlive the server on purpose (chat-relay.mjs): end the ones this run left, by their socket path, and wait
-  // for their end (all ports: the ask tests also chat on a second and a third server)
-  const chatsRoot = path.join(home, '.claude', 'pipeline-dashboard', 'chats');
-  await endRelays(chatSocks((existsSync(chatsRoot) ? readdirSync(chatsRoot) : []).map((d) => path.join(chatsRoot, d))));
+  // for their end (all ports: the ask tests also chat on a second and a third server).
+  // A before() that testTmpDir() refused set no home: then there is no chat to end.
+  if (home) {
+    const chatsRoot = path.join(home, '.claude', 'pipeline-dashboard', 'chats');
+    await endRelays(chatSocks((existsSync(chatsRoot) ? readdirSync(chatsRoot) : []).map((d) => path.join(chatsRoot, d))));
+  }
   if (tmp) rmSync(tmp, RM_RETRY);
 });
 // a project of plans whose chats are root chats (the chat file says root), for the permission ask tests
@@ -769,4 +782,4 @@ const metWorld = (prefix) => {
 // node:test runs the top-level tests of a file in file order, so this test runs last.
 // It reads the file with no fallback: registry() gives [] for a missing or broken file.
 
-export { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, stackedBranch, parentPr, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, issueData, issueCalls, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog };
+export { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, holdLock, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, stackedBranch, parentPr, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, issueData, issueCalls, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog };

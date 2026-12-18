@@ -13,6 +13,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { testTmpDir } from './test-tmp.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKILL = path.join(ROOT, 'skills/bootstrap-project');
@@ -111,7 +112,7 @@ test('stub: no template has the break placeholder', () => {
 
 /** Makes a throwaway claude-config clone with a bare origin, a temp HOME with a wave of two projects, and the fakes. */
 function setup({ wave = true, extra = {} } = {}) {
-  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-collect-test-')));
+  const dir = testTmpDir('bootstrap-collect-test-');
   const home = path.join(dir, 'home'), bin = path.join(dir, 'bin');
   mkdirSync(home); mkdirSync(bin);
   writeFileSync(path.join(bin, 'claude'), FAKE_CLAUDE, { mode: 0o755 });
