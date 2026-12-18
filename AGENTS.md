@@ -109,7 +109,7 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Test suite-mark.mjs | `node --test .claude/scripts/suite-mark.selftest.mjs` |
 | Run report: lines and finish PR body (pipeline runs) | `node .claude/scripts/run-report.mjs <timeline or edit or finish or map or pr-body or sheet> --report <report .md>` |
 | Test run-report.mjs | `node --test .claude/scripts/run-report.selftest.mjs` |
-| Ship: git facts, tree mark, commit and merge (pipeline runs) | `node .claude/scripts/ship.mjs <preflight or case or commit or merge> --report <report .md>` |
+| Ship: git facts, tree mark, commit, merge and stacked base (pipeline runs) | `node .claude/scripts/ship.mjs <preflight or case or commit or merge or base> --report <report .md>` |
 | Test ship.mjs | `node --test .claude/scripts/ship.selftest.mjs` |
 | Test compact-hooks.mjs | `node --test .claude/scripts/compact-hooks.selftest.mjs` |
 | Test big-file-guard.mjs | `node --test .claude/scripts/big-file-guard.selftest.mjs` |

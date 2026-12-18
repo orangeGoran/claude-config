@@ -13,7 +13,7 @@ test('ship commands render with the run permissions and deny checks', { skip: NO
     for (const rule of [...rules, 'Bash(node --test .claude/scripts/ship.selftest.mjs)']) assert.ok(settings.permissions.allow.includes(rule), rule);
     assert.ok(!settings.permissions.allow.some((r) => /ship\.mjs (commit|merge)/.test(r)));
     for (const file of ['AGENTS.md', 'README.md']) {
-      assert.match(read(file), /\| Ship: git facts, tree mark, commit and merge \(pipeline runs\) \| `node .claude\/scripts\/ship\.mjs <preflight or case or commit or merge> --report <report .md>` \|/);
+      assert.match(read(file), /\| Ship: git facts, tree mark, commit, merge and stacked base \(pipeline runs\) \| `node .claude\/scripts\/ship\.mjs <preflight or case or commit or merge or base> --report <report .md>` \|/);
       assert.ok(read(file).includes('| Test ship.mjs | `node --test .claude/scripts/ship.selftest.mjs` |'));
     }
     const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'compact_window', 'lean_start', 'write_run_settings', 'run_commands'];
@@ -28,9 +28,10 @@ test('ship commands render with the run permissions and deny checks', { skip: NO
       assert.ok(allow.includes('Bash(node .claude/scripts/ship.mjs commit --report *)'));
       assert.equal(allow.includes('Bash(node .claude/scripts/ship.mjs merge --report * --base develop)'), mode === 'pr');
       assert.equal(allow.some((r) => r.includes('ship.mjs merge') && !r.endsWith('--base develop)')), false);
+      assert.equal(allow.includes('Bash(node .claude/scripts/ship.mjs base --report *)'), mode === 'pr');
     }
     const file = path.join(repo, '.claude/settings.json');
-    for (const command of ['commit', 'merge']) {
+    for (const command of ['commit', 'merge', 'base']) {
       const changed = structuredClone(settings);
       changed.permissions.deny.push(`Bash(node .claude/scripts/ship.mjs ${command} *)`);
       writeFileSync(file, JSON.stringify(changed));
