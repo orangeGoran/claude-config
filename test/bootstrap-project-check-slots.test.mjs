@@ -378,7 +378,7 @@ test('skill-3-test wraps each full command in start and record, and records noth
   const { dir, repo } = bootstrapRepo();
   try {
     const t = skillOf(repo, 'skill-3-test');
-    assert.match(t, /argument-hint: "\[plan file \| pattern \| all\] \[--unattended\] \[--report <report \.md> --base <base>\]"/);
+    assert.match(t, /argument-hint: "\[plan file \| pattern \| all\] \[--unattended\] \[--report <report \.md> --base <base>\] \[--after-codex\]"/);
     const step3 = between(t, '## Step 3', '## Step 4');
     for (const want of ['Right before the full command, run `node .claude/scripts/suite-mark.mjs start <suite>', 'Do not edit a file while a full command runs.',
       'run `node .claude/scripts/suite-mark.mjs record <suite> --report <report>`', 'suite mark: <suite> recorded (<n> files)',

@@ -353,7 +353,13 @@ test('rendering: the codex module adds the two pipeline skills; without it neith
       // failures after the fix loop: read from the end of the output, sorted by codex-step.mjs sort; base failures and flaky files are no failure
       for (const s of ['[check-slot] failing in part <i>/<n> (exit <code>):', 'node .claude/scripts/codex-step.mjs sort --worktree . --base origin/<base> --file <file>',
         '`- base failure: <file>:<line> — <test name>`', '`- flaky: <file> — passed alone`', 'Only `- base failure:` and `- flaky:` lines → `## Result: done`',
-        'A `- base failure:` or `- flaky:` line of `codex-step.mjs sort` does not']) assert.ok(text.includes(s), `test: ${s}`);
+        'A `- base failure:` or `- flaky:` line of `codex-step.mjs sort` does not',
+        // only a file of the diff is "in the change" without a run; the Claude sort rules wait until after the fix loop
+        'It runs each file that is not in the diff alone on the branch', 'one whose test names cannot be compared',
+        'the Claude test session runs only its open files', '**The sort rules of the test skill**']) assert.ok(text.includes(s), `test: ${s}`);
+      assert.ok(!text.includes('a file of the change or a scoped test of it'), 'test: no scoped test is in the change');
+      assert.ok(text.includes('do not sort inside the fix loop; sort once, after it'), 'test: sort only after the fix loop');
+      assert.ok(text.includes('That block keeps `## Summary`, `## Test runs` (with the `- scoped:` line of the gate) and `## Lint`'), 'test: partial fallback has the required evidence');
     }
     assert.doesNotMatch(text, /@@/);
   }
@@ -423,8 +429,12 @@ test('the phase files hold the Codex rules; the core does not', (t) => {
   assert.ok(impl.includes('**After a Codex step.**'));
   assert.ok(impl.includes('codex lint fixed'));
   assert.ok(impl.includes('Apply `needs-decision.md` item 1 (the policy) before the Test phase'));
+  // after a test fallback, the Claude test session runs only the open files of the Codex result
+  assert.ok(impl.includes('Invoke `/skill-3-test` with `--after-codex` added'));
   const verify = readF(c.repo, '.claude/skills/skill-auto-pipeline/phase-verify.md');
   assert.ok(verify.includes('**After a Codex test step**'));
+  // a fallback line is no Codex test step: the re-run is for the success path only
+  assert.ok(verify.includes('the Timeline line that ends in `test engine: codex`, not `test engine: codex → claude (…)`'));
   assert.ok(verify.includes('with the gate `codex test re-run`'));
   const core = readF(c.repo, '.claude/skills/skill-auto-pipeline/SKILL.md');
   assert.ok(!core.includes('codex test re-run'));

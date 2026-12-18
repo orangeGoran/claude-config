@@ -48,6 +48,7 @@
 //          (not in the change and not a scoped test of it): "rerun alone: <k> test files", then each
 //          file; exit 1: "not a test file: …", "unknown submodule: …" or "touched by the change: …";
 //          exit 2: usage, a bad answers file or pattern, a bad base or an error.
+//          codex-step.mjs sort calls it with only the change as touched.
 //          flaky takes no --report; scope and flaky only read: they never write or delete a mark.
 //          For scope and flaky, a unit test file is a test file by its name that is not end to end
 //          and, when pipeline.unitTestFiles of <repo root>/.claude/bootstrap.json is set, matches
@@ -844,8 +845,11 @@ export function normalizeFailed(root, name, testFiles, files = testFiles) {
  * Decides which failed test files may run again alone. Returns {rerun} (repo-relative, in the
  * given order, no duplicates) or {reason}: "not a test file: …", "unknown submodule: …" or
  * "touched by the change: …" (a file in the change or a scoped test of it), in that order.
+ * opts.scoped (default true): with false, only the files of the change count as touched, and
+ * the scoped tests of the change are not looked up.
  */
-export function flakyFiles(root, base, versionFile, names) {
+export function flakyFiles(root, base, versionFile, names, opts = {}) {
+  const scoped = opts.scoped !== false;
   const e2ePatterns = e2ePathsOf(root);
   const unitTestPatterns = unitTestFilesOf(root);
   const files = repoFiles(root);
@@ -855,9 +859,11 @@ export function flakyFiles(root, base, versionFile, names) {
   if (bad.length) return { reason: `not a test file: ${listPaths(bad)}` };
   const { change, unknown } = changeOf(root, base, versionFile);
   if (unknown.length) return { reason: `unknown submodule: ${listPaths(unknown)}` };
-  const { byPath } = testsOf(root, change, e2ePatterns, unitTestPatterns);
   const touched = new Set(change);
-  for (const list of byPath.values()) for (const t of list) touched.add(t);
+  if (scoped) {
+    const { byPath } = testsOf(root, change, e2ePatterns, unitTestPatterns);
+    for (const list of byPath.values()) for (const t of list) touched.add(t);
+  }
   const rerun = [...new Set(norm.map((x) => x.f))];
   const hit = rerun.filter((f) => touched.has(f));
   if (hit.length) return { reason: `touched by the change: ${listPaths(hit)}` };

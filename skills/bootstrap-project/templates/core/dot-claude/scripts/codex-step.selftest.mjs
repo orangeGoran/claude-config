@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import process from 'node:process';
-import { parseResult, staysReason, changedPaths, isProtected, setSection, takeMark, failingTests, openItems, sortFailures } from './codex-step.mjs';
+import { parseResult, staysReason, changedPaths, isProtected, setSection, takeMark, failingTests, openItems, sortFailures, openWork } from './codex-step.mjs';
 import { globToRegExp } from './lane-check.mjs';
 
 const SCRIPT = path.join(path.dirname(new URL(import.meta.url).pathname), 'codex-step.mjs');
@@ -353,10 +353,14 @@ test('failingTests: the pairs of the node:test summary with their place, else th
   assert.deepEqual(failingTests('✔ fine\n'), []);
 });
 
-/** Puts the test files on main (so they are no part of the change), then takes the branch to it and changes notes.test.mjs on the branch. */
+/**
+ * Puts the test files on main (so they are no part of the change), then takes the branch to it and changes
+ * notes.test.mjs and src/notes.js on the branch. test/importer.test.mjs imports src/notes.js (a scoped test of the change).
+ */
 function sortRepo({ git, file }, extra = {}) {
   git('checkout', '-q', 'main');
   for (const f of ['alpha', 'beta', 'gamma', 'delta', 'notes']) file(`test/${f}.test.mjs`, `// ${f}\n`);
+  file('test/importer.test.mjs', "import '../src/notes.js';\n");
   for (const [p, text] of Object.entries(extra)) file(p, text);
   git('add', '.'); git('commit', '-qm', 'tests');
   git('checkout', '-q', `auto/${SLUG}`);
@@ -406,10 +410,105 @@ repoTest('sortFailures: in the change, flaky, base failure, branch-only failure,
   assert.equal(t.read('src/notes.js'), 'export const note = 2;\n');
 });
 
-repoTest('sortFailures: no failing test names on either side → a base failure with the file and the last line of the base run', (t) => {
+repoTest('sortFailures: no failing test names on either side → failed, with no names to compare and the last line of the branch run', (t) => {
   sortRepo(t);
   const lines = sortFailures({ root: t.root, base: 'main', files: ['test/beta.test.mjs'], runOne: () => ({ code: 1, out: 'SyntaxError: bad\n[check-slot] done: exit 1\n' }) });
-  assert.deepEqual(lines, ['- base failure: test/beta.test.mjs — SyntaxError: bad']);
+  assert.deepEqual(lines, ['- failed: test/beta.test.mjs — fails on the branch with no test names to compare: SyntaxError: bad']);
+});
+
+repoTest('sortFailures: a scoped test that is not in the diff runs alone: flaky, base failure or branch-only failure', (t) => {
+  sortRepo(t);
+  const calls = [];
+  const sort = (runOne) => sortFailures({ root: t.root, base: 'main', files: ['test/notes.test.mjs', 'test/importer.test.mjs'], runOne: (cwd, f) => { calls.push(`${cwd === t.root ? 'branch' : 'base'} ${f}`); return runOne(cwd, f); } });
+  assert.deepEqual(sort(() => ({ code: 0, out: '✔ fine' })), ['- failed: test/notes.test.mjs — in the change', '- flaky: test/importer.test.mjs — passed alone']);
+  const same = FAIL([['test/importer.test.mjs:4', 'notes load']]);
+  assert.deepEqual(sort(() => ({ code: 1, out: same })), ['- failed: test/notes.test.mjs — in the change', '- base failure: test/importer.test.mjs:4 — notes load']);
+  assert.deepEqual(sort((cwd) => (cwd === t.root ? { code: 1, out: same } : { code: 0, out: '✔ fine' })),
+    ['- failed: test/notes.test.mjs — in the change', '- failed: test/importer.test.mjs — fails on the branch, not on main: notes load']);
+  // the file of the change (an uncommitted edit of a tracked test file) never runs
+  assert.ok(calls.length && calls.every((c) => c.endsWith('test/importer.test.mjs')), calls.join(', '));
+});
+
+repoTest('sortFailures: a base failure needs test names on both sides', (t) => {
+  sortRepo(t);
+  const named = FAIL([['test/beta.test.mjs:2', 'beta breaks']]);
+  const run = (branch, onBase) => sortFailures({ root: t.root, base: 'main', files: ['test/beta.test.mjs'], runOne: (cwd) => (cwd === t.root ? branch : onBase) });
+  assert.deepEqual(run({ code: 1, out: named }, { code: 1, out: 'Error: cannot start\n[check-slot] done: exit 1\n' }),
+    ['- failed: test/beta.test.mjs — fails on the branch; the base run gives no test names: Error: cannot start']);
+  assert.deepEqual(run({ code: 1, out: 'TypeError: x is undefined\n' }, { code: 1, out: named }),
+    ['- failed: test/beta.test.mjs — fails on the branch with no test names to compare: TypeError: x is undefined']);
+  assert.deepEqual(run({ code: 1, out: named }, { code: 1, out: FAIL([['test/beta.test.mjs:9', 'other test']]) }),
+    ['- failed: test/beta.test.mjs — fails on the branch, not on main: beta breaks']);
+});
+
+/** The run report after a Codex test step that fell back to Claude (one Codex test step). */
+const fellBack = (reason, extra = []) => [REPORT_TEXT.trimEnd(), '- 09:10:00 — codex test: started', ...extra, `- 09:40:00 — test engine: codex → claude (${reason})`, ''].join('\n');
+
+/** A Codex test result block of the live-run shape: failed, sandbox, base failure and flaky lines. */
+const LIVE_BLOCK = ['```', '## Result: failed — tests failing', '', '## Summary', '', '- the tests of the change', '',
+  '## Test runs', '', '- scoped: 223 test files, 900 pass, 3 fail', '- sandbox: test/api.test.mjs — EPERM listen', '- sandbox: test/ws.test.mjs — EPERM listen',
+  '- failed: test/b.test.mjs — fails on the branch, not on main: y', '- base failure: test/a.test.mjs:3 — x', '- flaky: test/c.test.mjs — passed alone', '',
+  '## Lint', '', 'none', '```', ''].join('\n');
+
+test('openWork: the open files of a fallback with test work, else the reason of the full step', () => {
+  assert.deepEqual(openWork(LIVE_BLOCK, fellBack('tests failing')), {
+    scoped: 'scoped: 223 test files, 900 pass, 3 fail', attempt: 1, failed: ['test/b.test.mjs'], sandbox: ['test/api.test.mjs', 'test/ws.test.mjs'],
+    notChange: ['- base failure: test/a.test.mjs:3 — x', '- flaky: test/c.test.mjs — passed alone'],
+  });
+  const doneSandbox = '## Result: done\n\n## Summary\n\n- x\n\n## Test runs\n\n- scoped: 4 test files, 9 pass\n- sandbox: test/api.test.mjs — EPERM\n\n## Lint\n\nnone\n';
+  assert.deepEqual(openWork(doneSandbox, fellBack('sandbox: test/api.test.mjs')).sandbox, ['test/api.test.mjs']);
+  assert.deepEqual(openWork(LIVE_BLOCK, fellBack('tests failed: test/b.test.mjs')).failed, ['test/b.test.mjs']);
+  const full = (text, report) => openWork(text, report).full;
+  for (const reason of ['timeout', 'codex exit 1', 'finish exit 2', 'tests incomplete']) assert.equal(full(LIVE_BLOCK, fellBack(reason)), `fallback: ${reason}`);
+  assert.equal(full(LIVE_BLOCK, REPORT_TEXT), 'no fallback line');
+  assert.equal(full(LIVE_BLOCK, `${fellBack('tests failing')}- 10:00:00 — codex test: started\n`), 'stale fallback line');
+  assert.equal(full(LIVE_BLOCK, fellBack('tests failing', ['- 09:39:00 — codex hook checks: lint errors in 1 files (/tmp/x/r-codex-test-lint.txt)'])), 'lint errors after codex');
+  // the lint errors of the implement step are no reason: the session fixes them as its own change
+  assert.equal(openWork(LIVE_BLOCK, fellBack('tests failing', ['- 09:05:00 — codex hook checks: lint errors in 1 files (/tmp/x/r-codex-implement-lint.txt)'])).full, undefined);
+  // the lint errors of an earlier Codex test step do not refuse a later clean step
+  const lintBefore = [REPORT_TEXT.trimEnd(), '- 08:10:00 — codex test: started', '- 08:39:00 — codex hook checks: lint errors in 1 files (/tmp/x/r-codex-test-lint.txt)',
+    '- 09:10:00 — codex test: started', '- 09:40:00 — test engine: codex → claude (tests failing)', ''].join('\n');
+  assert.equal(openWork(LIVE_BLOCK, lintBefore).full, undefined);
+  assert.equal(openWork(LIVE_BLOCK, lintBefore).attempt, 2);
+  assert.equal(full(LIVE_BLOCK, `${fellBack('tests failing')}- 09:50:00 — after codex: partial 1\n`), 'partial step ran before');
+  // a newer Codex test step (two started lines) is a new result: the old partial line does not refuse it
+  const second = [REPORT_TEXT.trimEnd(), '- 09:10:00 — codex test: started', '- 09:50:00 — after codex: partial 1', '- 10:00:00 — codex test: started', '- 10:30:00 — test engine: codex → claude (tests failing)', ''].join('\n');
+  assert.equal(openWork(LIVE_BLOCK, second).attempt, 2);
+  const both = LIVE_BLOCK.replace('- flaky:', '- sandbox: test/b.test.mjs — EPERM\n- flaky:');
+  assert.deepEqual(openWork(both, fellBack('tests failing')).failed, ['test/b.test.mjs']);
+  assert.deepEqual(openWork(both, fellBack('tests failing')).sandbox, ['test/api.test.mjs', 'test/ws.test.mjs']);
+  assert.equal(full(LIVE_BLOCK.replace('tests failing', 'tests incomplete'), fellBack('tests failing')), 'result: failed — tests incomplete');
+  assert.equal(full(doneSandbox.replace(/## Lint[\s\S]*/, ''), fellBack('tests failing')), 'incomplete result: ## Lint');
+  assert.equal(full(LIVE_BLOCK.replace(/## Summary\n\n- the tests of the change\n/, '## Summary\n\n'), fellBack('tests failing')), 'incomplete result: ## Summary');
+  assert.equal(full(LIVE_BLOCK.replace(/- scoped: .*\n/, ''), fellBack('tests failing')), 'no - scoped: line');
+  assert.equal(full('', fellBack('tests failing')), 'no result block');
+  assert.equal(full(LIVE_BLOCK.replace(/- (sandbox|failed): .*\n/g, ''), fellBack('tests failing')), 'nothing open');
+});
+
+test('open command: prints the open files (exit 0), the full-step reason (exit 1) or a usage error (exit 2)', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'codex-step-open-'));
+  try {
+    const report = path.join(dir, 'r.md');
+    const open = (r = report) => spawnSync(process.execPath, [SCRIPT, 'open', '--report', r], { encoding: 'utf8' });
+    writeFileSync(report, fellBack('tests failing'));
+    let r = open();
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.stdout, 'full: no result block\n');
+    writeFileSync(path.join(dir, 'r-codex-test.txt'), LIVE_BLOCK);
+    r = open();
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(r.stdout.trimEnd().split('\n'), [
+      'open: 3 files (1 failed, 2 sandbox)', 'codex scoped: 223 test files, 900 pass, 3 fail', 'attempt: 1',
+      'failed test/b.test.mjs', 'sandbox test/api.test.mjs', 'sandbox test/ws.test.mjs',
+      '- base failure: test/a.test.mjs:3 — x', '- flaky: test/c.test.mjs — passed alone',
+    ]);
+    writeFileSync(report, fellBack('timeout'));
+    r = open();
+    assert.equal(r.status, 1, r.stderr);
+    assert.equal(r.stdout, 'full: fallback: timeout\n');
+    assert.equal(open(path.join(dir, 'r.txt')).status, 2);
+    assert.equal(open(path.join(dir, 'missing.md')).status, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 repoTest('sort command: the real test line and a real base worktree; a base failure and a flaky file exit 0, a failed line exits 1', (t) => {

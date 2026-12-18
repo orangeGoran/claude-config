@@ -561,6 +561,8 @@ const SHIP_READ_RULES = ['Bash(node .claude/scripts/ship.mjs preflight *)', 'Bas
 const CHECK_SLOT_RULE = 'Bash(node .claude/scripts/check-slot.mjs *)';
 // the fast-lane check of /skill-1-plan and /skill-auto-validate-plan (chats): in the shared allow list only
 const LANE_CHECK_RULE = 'Bash(node .claude/scripts/lane-check.mjs *)';
+// the sort and open calls of the Claude test sessions: in the shared allow list, because the upgrade keeps the CONFIG block of auto-pipeline.sh
+const CODEX_STEP_RULES = ['Bash(node .claude/scripts/codex-step.mjs sort *)', 'Bash(node .claude/scripts/codex-step.mjs open *)'];
 
 // Bash rule `inner` is covered by prefix rule `pat` ("x*"): the same match as Claude Code.
 const ruleCovers = (pat, inner) => pat.endsWith('*') && inner !== pat && inner.startsWith(pat.slice(0, -1));
@@ -705,7 +707,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Lane check: plan | `node .claude/scripts/lane-check.mjs plan <plan .md>` |',
     '| Lane check: diff (pipeline runs) | `node .claude/scripts/lane-check.mjs diff --base <ref>` |',
     '| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |',
-    '| Codex step: mark, check, stays, finish and sort (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish or sort>` |',
+    '| Codex step: mark, check, stays, finish, sort and open (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish or sort or open>` |',
     '| Test codex-step.mjs | `node --test .claude/scripts/codex-step.selftest.mjs` |'];
   // the three test rows run their command in the machine-wide test line; the note shows the real command
   const slotSuite = { 'Test (full)': 'full', 'Test (one file)': 'one <file>', 'Test (end to end)': 'e2e' };
@@ -746,6 +748,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     CHECK_SLOT_RULE, 'Bash(node --test .claude/scripts/check-slot.selftest.mjs)',
     LANE_CHECK_RULE, 'Bash(node --test .claude/scripts/lane-check.selftest.mjs)',
     'Bash(node --test .claude/scripts/codex-step.selftest.mjs)',
+    ...CODEX_STEP_RULES,
     ...allowCmds.map((c) => `Bash(${c}*)`),
     ...(moduleOn(p, 'codex') ? CODEX_ALLOW : []),
     ...(moduleOn(p, 'step-gate') ? ['Bash(bash .claude/scripts/workflow-complete-step.sh*)'] : []),

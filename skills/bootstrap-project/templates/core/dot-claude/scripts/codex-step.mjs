@@ -8,6 +8,7 @@
 //   node .claude/scripts/codex-step.mjs finish --phase implement|test --report <r> --out <codex last message>
 //       --handoff <file> --plan <plan file> --base <ref> --worktree <dir> [--lint <file>]
 //   node .claude/scripts/codex-step.mjs sort --worktree <dir> --base <ref> --file <test file> [--file <test file> …]
+//   node .claude/scripts/codex-step.mjs open --report <r>
 //
 // mark   — writes JSON to --out: HEAD, and each changed path of git status (also the ignored files under
 //          .claude/, .vscode/ and .codex/) with its status code and the hash of its content. A
@@ -25,14 +26,24 @@
 //          `- flaky:` lines of ## Test runs are no fallback: they go to ## Tests (also under Open items)
 //          and to the handoff file.
 // sort   — sorts the test files that still fail after the fix loop of the Codex test step. Prints one
-//          result line per file (the form of ## Test runs): a file of the change, or a scoped test of
-//          it (suite-mark.mjs flaky rule) → `- failed: <file> — in the change`; else the file runs
-//          alone with "Test (one file)" (check-slot.mjs one): it passes → `- flaky: <file> — passed
-//          alone`; it fails → it runs alone in a temporary worktree of --base (a new folder in the
-//          temp folder, removed at the end; never the main checkout; a node_modules folder of the
-//          worktree root is linked into it): it fails there with the same failing tests →
-//          `- base failure: <file>:<line> — <test name>`; else `- failed: <file> — fails on the
-//          branch, not on <base>: <test name>`. Exit 0 when no line says `- failed:`, else 1.
+//          result line per file (the form of ## Test runs): a file of the change (committed, uncommitted
+//          or untracked) → `- failed: <file> — in the change`; else the file runs alone with
+//          "Test (one file)" (check-slot.mjs one): it passes → `- flaky: <file> — passed alone`; it
+//          fails → it runs alone in a temporary worktree of --base (a new folder in the temp folder,
+//          removed at the end; never the main checkout; a node_modules folder of the worktree root is
+//          linked into it): it fails there with the same failing test names (names on both sides,
+//          each branch name also on the base) → `- base failure: <file>:<line> — <test name>`; the
+//          branch run gives no test names → `- failed: <file> — fails on the branch with no test
+//          names to compare: <last line>`; the base run gives none → `- failed: <file> — fails on
+//          the branch; the base run gives no test names: <last line>`; else `- failed: <file> —
+//          fails on the branch, not on <base>: <test name>`. Exit 0 when no line says `- failed:`,
+//          else 1.
+// open   — reads the fallback line of the report and the Codex test result block after a fallback
+//          (<report without .md>-codex-test.txt), and prints the open files for the Claude test
+//          session. Exit 0: `open: <k> files (<f> failed, <s> sandbox)`, `codex scoped: <text>`,
+//          `attempt: <n>`, one `failed <file>` or `sandbox <file>` line per open file, then the
+//          `- base failure:` and `- flaky:` lines of the block. Exit 1: one line `full: <reason>`
+//          (the Claude test session runs the full step).
 //
 // Exit 0 = done, 1 = refused, fallback or a failed file (sort), 2 = a bad call or an error.
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
@@ -55,8 +66,9 @@ const OPTIONS = {
   stays: { need: ['plan'], may: ['handoff'] },
   finish: { need: ['phase', 'report', 'out', 'handoff', 'plan', 'base', 'worktree'], may: ['lint'] },
   sort: { need: ['worktree', 'base', 'file'], may: [], many: ['file'] },
+  open: { need: ['report'], may: [] },
 };
-const USAGE = 'usage: codex-step.mjs <mark|check|stays|finish|sort> [options] (see the head of the file)';
+const USAGE = 'usage: codex-step.mjs <mark|check|stays|finish|sort|open> [options] (see the head of the file)';
 
 /**
  * The folders that Codex must never change: Claude Code protects them, and Codex runs no Claude hooks.
@@ -491,7 +503,8 @@ export function sortFailures({ root, base, files, runOne = runAlone }) {
   };
   try {
     for (const name of [...new Set(files)]) {
-      const fl = flakyFiles(root, base, null, [name]);
+      // only a file of the change is "in the change" without a run: a scoped test of it runs alone first
+      const fl = flakyFiles(root, base, null, [name], { scoped: false });
       if (fl.reason) { lines.push(`- failed: ${name} — ${/^touched/.test(fl.reason) ? 'in the change' : fl.reason}`); continue; }
       const file = fl.rerun[0];
       const branch = runOne(root, file);
@@ -501,11 +514,13 @@ export function sortFailures({ root, base, files, runOne = runAlone }) {
       const onBase = runOne(tree, file);
       const first = branchTests[0];
       if (onBase.code === 0) { lines.push(`- failed: ${file} — fails on the branch, not on ${base}${first ? `: ${first.name}` : ''}`); continue; }
+      // a base failure needs the same failing tests on both sides: a missing name is no evidence
+      if (!first) { lines.push(`- failed: ${file} — fails on the branch with no test names to compare: ${lastLine(branch.out)}`); continue; }
       const baseNames = new Set(failingTests(onBase.out).map((t) => t.name));
-      const extra = branchTests.find((t) => baseNames.size && !baseNames.has(t.name));
+      if (!baseNames.size) { lines.push(`- failed: ${file} — fails on the branch; the base run gives no test names: ${lastLine(onBase.out)}`); continue; }
+      const extra = branchTests.find((t) => !baseNames.has(t.name));
       if (extra) { lines.push(`- failed: ${file} — fails on the branch, not on ${base}: ${extra.name}`); continue; }
-      const what = first ? first.name : lastLine(onBase.out);
-      lines.push(`- base failure: ${first?.at || file} — ${what}`);
+      lines.push(`- base failure: ${first.at || file} — ${first.name}`);
     }
   } finally {
     if (tree) { try { git(['worktree', 'remove', '--force', tree], root); } catch { /* the folder goes below */ } }
@@ -513,6 +528,74 @@ export function sortFailures({ root, base, files, runOne = runAlone }) {
     if (tmp) { try { git(['worktree', 'prune'], root); } catch { /* git prunes it later */ } }
   }
   return lines;
+}
+
+/** The fallback reasons of finish for open test work: only then did a Codex scoped run finish. */
+const OPEN_REASON = /^(tests failing$|tests failed: |sandbox: )/;
+
+/**
+ * Reads the open test work after a Codex test step fell back to Claude.
+ * text is the Codex test result block, reportText the run report.
+ * Returns `{ scoped, attempt, failed, sandbox, notChange }` when the Claude test session may run only
+ * the open files, else `{ full: <reason> }` (the session runs the full test step). The checks, in order:
+ * the last `test engine: codex → claude (<reason>)` line (a reason of open test work, after the last
+ * `codex test: started` line), no lint errors of the Codex test step, no `after codex: partial <n>`
+ * line for the current count of Codex test steps, a `## Result: done` or `## Result: failed — tests
+ * failing` block with ## Summary and ## Lint filled, a `- scoped:` line, and at least one `- failed:`
+ * or `- sandbox:` line.
+ */
+export function openWork(text, reportText) {
+  const report = String(reportText ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const startedAt = report.map((l, i) => (/— codex test: started\s*$/.test(l) ? i : -1)).filter((i) => i >= 0);
+  const attempt = startedAt.length;
+  let fallbackAt = -1, reason = null;
+  report.forEach((l, i) => {
+    const m = /(?:^|\s)test engine: codex → claude \((.+)\)\s*$/.exec(l);
+    if (m) { fallbackAt = i; reason = m[1]; }
+  });
+  if (fallbackAt < 0) return { full: 'no fallback line' };
+  if (attempt && fallbackAt < startedAt.at(-1)) return { full: 'stale fallback line' };
+  if (!OPEN_REASON.test(reason)) return { full: `fallback: ${reason}` };
+  // only the lint errors of the last Codex test step count: an earlier step's errors were fixed before it
+  const lastStart = attempt ? startedAt.at(-1) : -1;
+  if (report.some((l, i) => i > lastStart && /codex hook checks: lint errors\b.*-codex-test-lint\.txt/.test(l))) return { full: 'lint errors after codex' };
+  if (report.some((l) => { const m = /after codex: partial (\d+)\s*$/.exec(l); return m && Number(m[1]) === attempt; })) return { full: 'partial step ran before' };
+  // the code fences go, as in parseResult
+  const body = String(text ?? '').replace(/\r\n?/g, '\n').split('\n').filter((l) => !/^```/.test(l.trim())).join('\n');
+  if (!body.trim()) return { full: 'no result block' };
+  const result = (body.split('\n').find((l) => /^## Result\b/.test(l)) || '').replace(/\s+$/, '');
+  if (result !== '## Result: done' && result !== '## Result: failed — tests failing') {
+    return { full: `result: ${result.replace(/^## Result\b:?\s*/, '') || 'none'}` };
+  }
+  const s = sections(body);
+  const filled = (name) => (s.get(name) || []).map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim());
+  for (const name of ['Summary', 'Lint']) if (!filled(name).length) return { full: `incomplete result: ## ${name}` };
+  const runs = filled('Test runs');
+  const scopedLine = runs.find((l) => /^- scoped: \S/.test(l));
+  if (!scopedLine) return { full: 'no - scoped: line' };
+  const fileOf = (l) => l.replace(/^- (sandbox|failed): /, '').split(' — ')[0].trim();
+  const failed = [...new Set(runs.filter((l) => /^- failed: /.test(l)).map(fileOf))];
+  // a file with both lines is listed once, as failed
+  const sandbox = [...new Set(runs.filter((l) => /^- sandbox: /.test(l)).map(fileOf))].filter((f) => !failed.includes(f));
+  if (!failed.length && !sandbox.length) return { full: 'nothing open' };
+  return { scoped: scopedLine.replace(/^- /, ''), attempt, failed, sandbox, notChange: runs.filter((l) => NOT_THE_CHANGE.test(l)) };
+}
+
+/** Runs the open command. Returns its exit code. */
+function openCommand(opts) {
+  if (!/\.md$/.test(opts.report)) { console.error(`codex-step open: --report must end in .md\n${USAGE}`); return 2; }
+  let reportText;
+  try { reportText = readFileSync(opts.report, 'utf8'); } catch { console.error(`codex-step open: the report cannot be read: ${opts.report}`); return 2; }
+  const w = openWork(readOr(opts.report.replace(/\.md$/, '-codex-test.txt')), reportText);
+  if (w.full) { console.log(`full: ${w.full}`); return 1; }
+  console.log(`open: ${w.failed.length + w.sandbox.length} files (${w.failed.length} failed, ${w.sandbox.length} sandbox)`);
+  // the same text as the `codex scoped:` Timeline line of finish
+  console.log(`codex ${w.scoped}`);
+  console.log(`attempt: ${w.attempt}`);
+  w.failed.forEach((f) => console.log(`failed ${f}`));
+  w.sandbox.forEach((f) => console.log(`sandbox ${f}`));
+  w.notChange.forEach((l) => console.log(l));
+  return 0;
 }
 
 /** Runs one command and returns its exit code. */
@@ -544,6 +627,7 @@ export function main(argv, now = new Date()) {
       lines.forEach((l) => console.log(l));
       return lines.some((l) => /^- failed: /.test(l)) ? 1 : 0;
     }
+    if (cmd === 'open') return openCommand(opts);
     return finishCommand(opts, now);
   } catch (e) {
     console.error(`codex-step ${cmd}: ${String(e.stderr || e.message || e).trim().split('\n')[0]}`);
