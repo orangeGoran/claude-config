@@ -353,6 +353,31 @@ test('failingTests: the pairs of the node:test summary with their place, else th
   assert.deepEqual(failingTests('✔ fine\n'), []);
 });
 
+test('failingTests: the failure summary lines of Vitest, Jest and pytest, else their ✕ and × lines', () => {
+  const vitest = [' ❯ src/sum.test.ts (2 tests | 1 failed) 5ms', '   × adds 1 + 2 3ms', '     → expected 3 to be 4',
+    '⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯', '', ' FAIL  src/sum.test.ts > math > adds 1 + 2', 'AssertionError: expected 3 to be 4', ' FAIL  src/broken.test.ts [ src/broken.test.ts ]'].join('\n');
+  assert.deepEqual(failingTests(vitest), [{ name: 'math > adds 1 + 2', at: '' }]);
+  const jest = ['FAIL src/sum.test.js', '  math', '    ✕ adds (5 ms)', '    ✓ subtracts (1 ms)', '', '  ● math › adds', '', '    expect(received).toBe(expected)',
+    '  ● Console', '  ● Test suite failed to run', '● Validation Warning:'].join('\n');
+  assert.deepEqual(failingTests(jest), [{ name: 'math › adds', at: '' }]);
+  const pytest = ['=== short test summary info ===', 'FAILED tests/test_sum.py::test_add - assert 3 == 4', 'FAILED tests/test_sum.py::TestMath::test_sub', '=== 2 failed, 1 passed in 0.12s ==='].join('\n');
+  assert.deepEqual(failingTests(pytest), [{ name: 'test_add', at: '' }, { name: 'TestMath::test_sub', at: '' }]);
+  // no summary lines: the ✕ (Jest) and × (Vitest) lines, with no run time
+  assert.deepEqual(failingTests('  ✕ adds (5 ms)\n   × waits 12ms\n   ✓ fine 1ms\n'), [{ name: 'adds', at: '' }, { name: 'waits', at: '' }]);
+  // only a × line loses a bare run time: a ✖ or ✕ name that ends in a time-like word keeps it
+  assert.deepEqual(failingTests('✖ waits 12ms\n✕ sleeps 5s\n'), [{ name: 'waits 12ms', at: '' }, { name: 'sleeps 5s', at: '' }]);
+  // a file that cannot start gives no name
+  assert.deepEqual(failingTests('FAIL src/x.test.js\n  ● Test suite failed to run\n\n    SyntaxError: bad\n'), []);
+});
+
+repoTest('sortFailures: a base failure of a Jest file (the names of its ● lines on both sides)', (t) => {
+  sortRepo(t);
+  const jest = (names) => ['FAIL test/beta.test.mjs', ...names.map((n) => `  ● beta › ${n}`)].join('\n');
+  const run = (branch, onBase) => sortFailures({ root: t.root, base: 'main', files: ['test/beta.test.mjs'], runOne: (cwd) => ({ code: 1, out: cwd === t.root ? branch : onBase }) });
+  assert.deepEqual(run(jest(['old bug']), jest(['old bug'])), ['- base failure: test/beta.test.mjs — beta › old bug']);
+  assert.deepEqual(run(jest(['old bug', 'new bug']), jest(['old bug'])), ['- failed: test/beta.test.mjs — fails on the branch, not on main: beta › new bug']);
+});
+
 /**
  * Puts the test files on main (so they are no part of the change), then takes the branch to it and changes
  * notes.test.mjs and src/notes.js on the branch. test/importer.test.mjs imports src/notes.js (a scoped test of the change).

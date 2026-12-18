@@ -442,27 +442,47 @@ function finishCommand(opts, now) {
   return 0;
 }
 
-/** Removes the run time at the end of a test name line: `✖ name (2.5ms)` → `name`. */
-const testName = (l) => l.replace(/^✖ /, '').replace(/^not ok \d+ - /, '').replace(/ \(\d+(\.\d+)?m?s\)$/, '').trim();
+/**
+ * Removes the marker and the run time of a test name line: `✖ name (2.5ms)`, `✕ name (5 ms)` (Jest)
+ * and `× name 3ms` (Vitest) → `name`.
+ */
+const testName = (l) => l.replace(/^(✖|✕|×) /, '').replace(/^not ok \d+ - /, '').replace(/ \(\d+(\.\d+)? ?m?s\)$/, '')
+  .replace(/^(.*\S) \d+(\.\d+)?m?s$/, (all, name) => (/^× /.test(l) ? name : all)).trim();
+
+/**
+ * The failure summary lines of other test runners, each with the name of the failing test:
+ * Vitest `FAIL <file> > <suite> > <name>`, Jest `● <suite> › <name>` (not `● Console`, not
+ * `● Test suite failed to run` and not a warning header that ends in `:`, such as `● Validation Warning:`:
+ * these are no test), pytest `FAILED <file>::<name> - <message>`.
+ */
+const SUMMARY_LINES = [
+  /^FAIL\s+\S+\s+>\s+(.+)$/,
+  /^● (?!Console$|Test suite failed to run$)(.*[^:])$/,
+  /^FAILED \S+?::(.+?)(?: - .*)?$/,
+];
 
 /**
  * Returns the failing tests of a test output: `[{ name, at }]`, where at is `<file>:<line>` or ''.
  * With a node:test summary ("✖ failing tests:"), its `test at <file>:<line>:<col>` + `✖ <name>` pairs;
- * else each `✖ <name>` or `not ok <n> - <name>` line, with no place. No duplicates, in their order.
+ * else the summary lines of Vitest, Jest and pytest (SUMMARY_LINES), with no place; else each `✖ <name>`,
+ * `not ok <n> - <name>`, `✕ <name>` (Jest) or `× <name>` (Vitest) line, with no place.
+ * No duplicates, in their order.
  */
 export function failingTests(text) {
   const lines = String(text).replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim());
   const found = new Map();
+  const add = (name, place = '') => { if (name && !found.has(name)) found.set(name, place); };
   const at = lines.lastIndexOf('✖ failing tests:');
   if (at >= 0) {
     let place = '';
     for (const l of lines.slice(at + 1)) {
       const m = /^test at (\S+):(\d+):\d+$/.exec(l);
       if (m) { place = `${m[1].replace(/^file:\/\//, '')}:${m[2]}`; continue; }
-      if (/^✖ \S/.test(l)) { const name = testName(l); if (!found.has(name)) found.set(name, place); place = ''; }
+      if (/^✖ \S/.test(l)) { add(testName(l), place); place = ''; }
     }
   } else {
-    for (const l of lines) if (/^(✖ \S|not ok \d+ - \S)/.test(l)) { const name = testName(l); if (!found.has(name)) found.set(name, ''); }
+    for (const l of lines) for (const re of SUMMARY_LINES) { const m = re.exec(l); if (m) { add(m[1].trim()); break; } }
+    if (!found.size) for (const l of lines) if (/^(✖ \S|not ok \d+ - \S|✕ \S|× \S)/.test(l)) add(testName(l));
   }
   return [...found].map(([name, place]) => ({ name, at: place }));
 }
