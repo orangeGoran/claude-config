@@ -1,0 +1,18 @@
+kind: added
+audience: internal
+scope: scripts
+summary: |
+  A new hand-run script measures what the Test stage of finished pipeline runs costs:
+  the Claude and Codex tokens of the Test step, the tokens spent after a wait call, the
+  Codex fallbacks, how many unit test files the scope picks with each graph variant,
+  and the sort lines of the Codex test result. It reads only files and git, and runs no
+  model and no test. Run it in the main checkout after the runs merged.
+internal: |
+  `node scripts/test-stage-cost.mjs --run <slug>:<pr> [--run …] [--cut <path>] [--json]`
+  (also `--repo`, `--runs-dir`, `--projects-dir`, `--codex-dir`, `--ref`, default
+  `origin/main`). It imports the template `suite-mark.mjs` and `run-usage.mjs`. The PR
+  commits come from the merge commit `Merge pull request #<pr> `; the scope variants run in a
+  throwaway `git clone --shared` in a temp folder. Exit 0 every run printed, 1 a run had no
+  report, 2 a bad argument. The template `importGraph()` and `testsOf()` get an optional last
+  argument (`folders`, `nameKey`, `testWalk`, `cut`); with no argument the output is the same
+  as before. Ticket #383.
