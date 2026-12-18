@@ -49,7 +49,7 @@ These limits add to the limits of the skill.
 - Never edit the plan file.
 - Change production code only in the fix loop, as `skill-3-test` allows.
 - Never read or print secrets: no password, token, key or other secret from `.env` files, the shell environment or a database.
-- You run with full access, not in a sandbox. Work only inside the worktree (the current folder): never write, move or delete a file outside it. The two exceptions: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`, and `codex-step.mjs sort` makes a temporary worktree of the base in the temp folder and removes it; never write there, or make a worktree, yourself.
+- You run with full access, not in a sandbox. Work only inside the worktree (the current folder): never write, move or delete a file outside it. The two exceptions: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`, and `codex-step.mjs sort` makes a temporary worktree of the base in the temp folder and removes it; never write there, or make a worktree, yourself. The test rows make and remove their throwaway test folders in the system temp folder: these writes of the test processes are allowed. Keep the temp folder of your shell as it is: never set `TMPDIR` to a folder in the worktree.
 - Stop a process only by its PID, and only a process that you started. Never use `pkill` or `killall`.
 - Never write to the network: no `git push`, no `gh` command that writes, no upload. Read-only calls (a package registry, the AI call of the plan's AI output check) are allowed.
 - Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs.
