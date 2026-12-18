@@ -29,6 +29,10 @@ if [ -n "\${FAKE_GH_FAIL:-}" ]; then printf '%s\\n' "$FAKE_GH_FAIL" 'second line
 cat "$FAKE_GH_JSON"
 `;
 const GOOD_PR = [{ number: 400, baseRefName: 'sprint/demo', isCrossRepository: false }];
+// the gh pr view answer of ship.mjs base for the parent PR #400
+const PARENT_PR = (state) => ({ state, mergedAt: state === 'MERGED' ? '2026-12-17T10:05:00Z' : null, headRefName: `auto/${PARENT}`, baseRefName: 'sprint/demo' });
+const SHIP_BASE = 'Bash(node .claude/scripts/ship.mjs base --report *)';
+const SWITCH_LINE = `ship: base auto/${PARENT} is gone, PR #400 merged: base is now sprint/demo`;
 
 /**
  * Makes a launch repo with the sprint plan B (on develop and on sprint/demo) and the fake gh. gh(v) sets the gh
@@ -136,21 +140,19 @@ test('launch --stack-on: the worktree starts from origin/auto/<parent>, the repo
   const allow = L.settings(B);
   assert.ok(allow.includes(`Bash(git merge --no-edit origin/auto/${PARENT})`), allow.join('\n'));
   assert.ok(!allow.includes('Bash(git merge --no-edit origin/develop)'));
-  assert.ok(!allow.includes('Bash(git merge --no-edit origin/sprint/demo)'));
+  // the final base rules: Ship can switch to sprint/demo when the parent PR merged first
+  for (const rule of [...prRules('sprint/demo'), SHIP_BASE]) assert.ok(allow.includes(rule), rule);
   // --chat-rules reads the stacked pair
   r = L.run(['--chat-rules', B]);
   assert.equal(r.status, 0, r.stderr);
-  for (const rule of prRules(`auto/${PARENT}`)) assert.ok(r.stdout.split('\n').includes(rule), rule);
+  const chat = r.stdout.split('\n');
+  for (const rule of [...prRules(`auto/${PARENT}`), ...prRules('sprint/demo'), SHIP_BASE]) assert.ok(chat.includes(rule), rule);
+  assert.ok(!chat.includes('Bash(git merge --no-edit origin/develop)'));
   // resume keeps the stacked base
   r = L.run(['--resume', B, '--to-pr']);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   L.waitSessions(2);
   assert.ok(L.prompts()[1].includes(` --base=auto/${PARENT} `), L.prompts()[1]);
-  // the parent branch is gone from origin (its PR merged): resume stops before any session
-  git(L.repo, ['push', '-q', 'origin', '--delete', `auto/${PARENT}`]);
-  r = L.run(['--resume', B, '--to-pr']);
-  assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.ok(r.stdout.includes(`git fetch origin auto/${PARENT} failed: the branch is not on origin, or no connection`), r.stdout + r.stderr);
   // with no Final base line, the pair is not good: resume and --chat-rules stop
   writeFileSync(rp, readFileSync(rp, 'utf8').replace('- **Final base**: `sprint/demo`\n', ''));
   r = L.run(['--resume', B, '--to-pr']);
@@ -161,6 +163,110 @@ test('launch --stack-on: the worktree starts from origin/auto/<parent>, the repo
   assert.equal(r.stdout, '');
   sleepMs(300);
   assert.equal(L.prompts().length, 2, 'no new session');
+});
+
+// ---- resume after the parent PR merged and GitHub deleted its branch ----
+
+/**
+ * Launches the stacked run B (one session), then deletes auto/<PARENT> on origin. keepRef keeps the local ref
+ * origin/auto/<PARENT>; else it is gone too (as after a fetch --prune). Returns the repo helpers, the report path
+ * and planCommit(), which commits the plan move to .plans/done/ in the worktree (the plan commit).
+ */
+function goneParentRun(t, { keepRef }) {
+  const L = stackRepo(t);
+  L.pushParent();
+  const r = L.run(['--to-pr', '--trust-worktree', `--stack-on=auto/${PARENT}`, `${B}.md`]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  L.waitSessions(1);
+  const ref = `refs/remotes/origin/auto/${PARENT}`;
+  const sha = git(L.repo, ['rev-parse', ref]);
+  git(L.repo, ['push', '-q', 'origin', '--delete', `auto/${PARENT}`]);
+  spawnSync('git', ['update-ref', '-d', ref], { cwd: L.repo });
+  if (keepRef) git(L.repo, ['update-ref', ref, sha]);
+  const wt = L.wtOf(B);
+  const planCommit = () => {
+    mkdirSync(path.join(wt, '.plans/done'), { recursive: true });
+    git(wt, ['mv', `.plans/${B}.md`, `.plans/done/${B}.md`]);
+    git(wt, [...GIT_ID, 'commit', '-q', '-m', 'feat: stacked notes']);
+  };
+  return { L, rp: path.join(L.runs, `${B}.md`), planCommit };
+}
+
+test('resume: the parent PR merged and its branch and local ref are gone, so the run base becomes the Final base', { skip: NO_JQ }, (t) => {
+  const { L, rp, planCommit } = goneParentRun(t, { keepRef: false });
+  planCommit();
+  L.gh(PARENT_PR('MERGED'));
+  let r = L.run(['--resume', B, '--to-pr']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(r.stdout.includes(`NOTE: ${B}: the parent PR merged; the run base is now sprint/demo`), r.stdout);
+  L.waitSessions(2);
+  assert.ok(L.prompts()[1].includes(' --base=sprint/demo '), L.prompts()[1]);
+  let rep = readFileSync(rp, 'utf8');
+  assert.match(rep, /^- \*\*Base\*\*: `sprint\/demo`\n- \*\*Final base\*\*: `sprint\/demo`\n- \*\*Stacked on\*\*: #400$/m, rep);
+  assert.equal(rep.split(SWITCH_LINE).length, 2, 'one switch line');
+  const allow = L.settings(B);
+  assert.ok(allow.includes('Bash(node .claude/scripts/ship.mjs merge --report * --base sprint/demo)'));
+  // the switched run has the rules of sprint/demo once, and no rule of the gone parent branch
+  for (const rule of prRules('sprint/demo')) assert.equal(allow.filter((a) => a === rule).length, 1, rule);
+  assert.ok(!allow.includes(`Bash(git merge --no-edit origin/auto/${PARENT})`), allow.join('\n'));
+  assert.ok(L.ghCalls().at(-1).endsWith('pr view 400 --json state,mergedAt,headRefName,baseRefName'), L.ghCalls().join('\n'));
+  // a second resume keeps the switched base, with no new switch line and no gh call
+  const calls = L.ghCalls().length;
+  r = L.run(['--resume', B, '--to-pr']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  L.waitSessions(3);
+  assert.ok(L.prompts()[2].includes(' --base=sprint/demo '), L.prompts()[2]);
+  rep = readFileSync(rp, 'utf8');
+  assert.equal(rep.split(SWITCH_LINE).length, 2, 'still one switch line');
+  assert.equal(L.ghCalls().length, calls);
+});
+
+test('resume: the parent branch is gone but its local ref is there, so the run keeps the stacked base and asks no gh', { skip: NO_JQ }, (t) => {
+  const { L, rp, planCommit } = goneParentRun(t, { keepRef: true });
+  L.gh(PARENT_PR('MERGED'));
+  // the launcher adds its own Timeline lines at each resume: the base lines must stay, with no switch line
+  const baseLines = (text) => text.split('\n').filter((l) => /^- \*\*(Base|Final base|Stacked on)\*\*:/.test(l) || l.includes(SWITCH_LINE));
+  const before = baseLines(readFileSync(rp, 'utf8'));
+  const calls = L.ghCalls().length;
+  for (const [n, commit] of [[2, false], [3, true]]) {
+    if (commit) planCommit();
+    const r = L.run(['--resume', B, '--to-pr']);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(r.stdout.includes(`NOTE: ${B}: auto/${PARENT} is gone on origin; the run keeps the local ref`), r.stdout);
+    L.waitSessions(n);
+    assert.ok(L.prompts()[n - 1].includes(` --base=auto/${PARENT} `), L.prompts()[n - 1]);
+    assert.deepEqual(baseLines(readFileSync(rp, 'utf8')), before, 'the base lines stay');
+    assert.equal(L.ghCalls().length, calls, 'no gh call');
+  }
+});
+
+test('resume: with no local ref, a merge before the plan commit, a closed or open parent PR, a gh failure or a live chain stops the resume', { skip: NO_JQ }, (t) => {
+  const { L, rp, planCommit } = goneParentRun(t, { keepRef: false });
+  const before = readFileSync(rp, 'utf8');
+  const stops = (state, want, env = {}) => {
+    L.gh(PARENT_PR(state));
+    const r = L.run(['--resume', B, '--to-pr'], env);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.ok(r.stdout.includes(want), r.stdout + r.stderr);
+    assert.equal(readFileSync(rp, 'utf8'), before, 'the report bytes stay');
+    return r;
+  };
+  stops('MERGED', 'PR #400 merged before the plan commit: run the plan again from sprint/demo.');
+  stops('CLOSED', 'PR #400 was closed with no merge, and this run holds its code: run the plan again from sprint/demo.');
+  stops('OPEN', `auto/${PARENT} is gone, but PR #400 is still open`);
+  const r = stops('MERGED', `git fetch origin auto/${PARENT} failed: the branch is not on origin, or no connection`, { FAKE_GH_FAIL: 'HTTP 401: Bad credentials' });
+  assert.doesNotMatch(r.stdout + r.stderr, /HTTP 401|second line/, r.stdout + r.stderr);
+  // a live session chain of B: the resume stops before ship.mjs base, with no gh call
+  planCommit();
+  const pid = path.join(L.runs, `${B}-chain.pid`);
+  writeFileSync(pid, `${process.pid}\n`);
+  try {
+    const calls = L.ghCalls().length;
+    stops('MERGED', `The session chain of ${B} is still running`);
+    assert.equal(L.ghCalls().length, calls, 'no gh call');
+  } finally { rmSync(pid, { force: true }); }
+  sleepMs(300);
+  assert.equal(L.prompts().length, 1, 'no new session');
 });
 
 test('launch --stack-on: a bad value or a bad gh answer skips the plan with no worktree, no branch and no session', { skip: NO_JQ }, (t) => {
@@ -302,6 +408,14 @@ test('rendered skills: the Stacked on paragraph after the changelog marker, the 
     assert.ok(ship.includes('In a stacked run (the report has a `- **Final base**:` line), the batch of the first exception runs on the tip of the final base, after this PR merges there.'));
     assert.ok(ship.includes('In a stacked run (the report has a `- **Final base**:` line), `--base` here is that final base, not `<base>`: the PR of a stacked run always goes to the final base.'),
       'skill-5-ship Step 6: the PR base of a stacked run');
+    // Step 1 checks the stacked base before the preflight; Step 2 checks again after a failed fetch
+    const stacked = ship.indexOf('**Stacked base.** Unattended, when the report has a `- **Final base**:` line, first run `node .claude/scripts/ship.mjs base --report <report>`');
+    assert.ok(stacked >= 0 && stacked < ship.indexOf('Unattended: one call `node .claude/scripts/ship.mjs preflight'), 'skill-5-ship Step 1 Stacked base');
+    assert.ok(ship.includes('when `ship.mjs merge` fails with `fetch failed` and `<base>` starts with `auto/`, run `ship.mjs base` once more first'), 'skill-5-ship Step 2 retry');
+    const psf = readF(repo, '.claude/skills/skill-auto-pipeline/phase-ship-finish.md');
+    assert.ok(psf.includes('Ship can change `<base>` (its Stacked base check, Step 1)'), 'phase-ship-finish item 7');
+    const finish = psf.split('\n').find((l) => l.startsWith('7.6.'));
+    assert.ok(finish && finish.indexOf('ship.mjs base --report <report>') < finish.indexOf('skill-6-finish/SKILL.md'), 'phase-ship-finish item 7.6');
     const pdc = readF(repo, '.claude/skills/skill-auto-pipeline/phase-document-commit.md');
     const pline = pdc.split('\n').find((l) => l.includes(para));
     assert.ok(pline && pline.includes(cond) && pline.includes('after the changelog-entry marker line'), 'phase-document-commit paragraph');
