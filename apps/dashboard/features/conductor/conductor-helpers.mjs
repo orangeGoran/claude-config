@@ -16,6 +16,7 @@ import {
   conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX,
 } from './conductor.mjs';
 import { stopServer, endRelay, endRelays, chatSocks, RM_RETRY } from '../../test/teardown.mjs';
+import { testTmpDir } from '../../../../test/test-tmp.mjs';
 
 const at = (h, m) => new Date(2026, 10, 29, h, m).toISOString();
 const merged = (n, title = 'Title ' + n) => ({ at: at(14, 0), project: 'acme-api', type: 'pr-merged', number: n, title });
@@ -258,27 +259,36 @@ const ticks = async (n, p = port) => { for (let i = 0; i < n; i++) await tick(p)
 const settle = async (fn, what, ms = WAIT_MS, p = port) => {
   const deadline = Date.now() + ms;
   let last, asked = 0;
+  let ran = null;
   while (Date.now() < deadline) {
-    await tick(p);
+    const t = await tick(p);
+    ran = t.ran;
     asked += 1;
     try { last = await fn(); if (last) return last; } catch (e) { last = e; }
     await sleep(150);
   }
-  throw new Error('timed out waiting for ' + what + ' (ticks asked: ' + asked + ')' + (last instanceof Error ? ': ' + last.message : ''));
+  throw new Error('timed out waiting for ' + what + ' (ticks asked: ' + asked + ', last tick ran: ' + ran + ')' + (last instanceof Error ? ': ' + last.message : ''));
 };
+/**
+ * Asks ticks on port p until one answers ran: true (the server holds the watcher lock), for at most ms.
+ * A server that never gets the lock fails with a clear reason, not with a 60 s wait in each later settle().
+ * Example: await holdLock() in before(); holdLock(p2, 1000) on a second server in the same HOME times out.
+ */
+const holdLock = (p = port, ms = WAIT_MS) =>
+  until(async () => (await tick(p)).ran, 'the test server on port ' + p + ' holds the watcher lock (POST /api/test/tick answers ran: true)', ms);
 // the fake claude, the fake gh and the notifier write their logs in child processes: their lines come after the tick answers
 const CHILD_MS = 1500;
 /** Waits for the child processes of the last tick, before a check that something did not happen in their logs. */
 const quiet = () => sleep(CHILD_MS);
 /**
- * Stops the main server, starts it again on the same port, runs `ready` (a wait for a reattached chat), and asks one
- * tick, so it holds the watcher lock again. A chat that lives across the restart is seen before the first tick.
+ * Stops the main server, starts it again on the same port, runs `ready` (a wait for a reattached chat), and asks
+ * ticks with holdLock() until it holds the watcher lock again. A chat that lives across the restart is seen before the first tick.
  */
 const restartMain = async (ready = null) => {
   await stop(server);
   server = await startServer(envFor(home, port));
   if (ready) await ready();
-  await tick();
+  await holdLock();
 };
 const newHome = (name) => {
   const h = path.join(tmp, name);
@@ -490,7 +500,7 @@ const leadOf = (w, { h = home, p = port, slug = 'lead' } = {}) => {
   return l;
 };
 before(async () => {
-  tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'conductor-test-')));
+  tmp = testTmpDir('conductor-test-');
   bin = path.join(tmp, 'bin');
   ghDir = path.join(tmp, 'gh');
   claudeDir = path.join(tmp, 'claude');
@@ -502,7 +512,7 @@ before(async () => {
   port = await freePort();
   server = await startServer(envFor(home, port));
   // the first tick takes the watcher lock: the main server owns the conductors from the start
-  await tick();
+  await holdLock();
 });
 
 after(async () => {
@@ -604,4 +614,4 @@ const boardLines = (w, alsoIn41 = '') => [
   '  example/other-lib#7 Parser fix — not a repo of this group',
 ];
 
-export { assert, spawn, execFile, execFileSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, realpathSync, readdirSync, unlinkSync, watch, renameSync, utimesSync, statSync, chmodSync, net, http, os, path, fileURLToPath, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, memIo, jl, APP, SCRIPT, DASH, DASH_REPO, DASH_RULE, sleep, WAIT_MS, TICK, freePort, tmp, bin, ghDir, claudeDir, home, port, server, servers, homes, testProjects, killedSocks, envFor, startServer, stop, until, tick, ticks, settle, CHILD_MS, quiet, restartMain, newHome, register, prRow, setPrs, call, groupDir, readJson, lineCount, relaySocks, killRelay, ownerMetas, cleanupTest, world, leadOf, dashAt, dash, slotsOf, endSlots, REFRESH, dropHash, GIT_ENV, mpRepo, two, fmt, tomorrow, ago, sprintPlan, sprintFileText, sprintsOf, writeSprint, groupEvents, countId, ledgerSprint, setStatus, BOARD_FIELDS, boardIssue, boardFixtures, boardLog, itemCalls, boardLines };
+export { assert, spawn, execFile, execFileSync, readFileSync, mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, realpathSync, readdirSync, unlinkSync, watch, renameSync, utimesSync, statSync, chmodSync, net, http, os, path, fileURLToPath, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, ownerDecisions, ownerQuestions, readLines, moveLines, noteEdit, writeIfUnchanged, addNote, noteRecover, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, memIo, jl, APP, SCRIPT, DASH, DASH_REPO, DASH_RULE, sleep, WAIT_MS, TICK, freePort, tmp, bin, ghDir, claudeDir, home, port, server, servers, homes, testProjects, killedSocks, envFor, startServer, stop, until, tick, ticks, settle, holdLock, CHILD_MS, quiet, restartMain, newHome, register, prRow, setPrs, call, groupDir, readJson, lineCount, relaySocks, killRelay, ownerMetas, cleanupTest, world, leadOf, dashAt, dash, slotsOf, endSlots, REFRESH, dropHash, GIT_ENV, mpRepo, two, fmt, tomorrow, ago, sprintPlan, sprintFileText, sprintsOf, writeSprint, groupEvents, countId, ledgerSprint, setStatus, BOARD_FIELDS, boardIssue, boardFixtures, boardLog, itemCalls, boardLines };

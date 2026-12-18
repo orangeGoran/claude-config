@@ -1,5 +1,5 @@
 import { test, beforeEach } from 'node:test';
-import { assert, spawn, readFileSync, mkdirSync, writeFileSync, existsSync, os, path, at, merged, APP, sleep, freePort, tmp, claudeDir, home, port, envFor, startServer, stop, until, tick, ticks, settle, quiet, restartMain, newHome, register, call, groupDir, lineCount, relaySocks, killRelay, world, two, server as sharedServer } from './conductor-helpers.mjs';
+import { assert, spawn, readFileSync, mkdirSync, writeFileSync, existsSync, os, path, at, merged, APP, sleep, freePort, tmp, claudeDir, home, port, envFor, startServer, stop, until, tick, ticks, settle, holdLock, quiet, restartMain, newHome, register, call, groupDir, lineCount, relaySocks, killRelay, world, two, server as sharedServer } from './conductor-helpers.mjs';
 
 let server;
 beforeEach(() => { server = sharedServer; });
@@ -33,6 +33,16 @@ test('e2e: the routes: bad groups and slugs, cross-site requests, and a plan cha
   assert.equal((await call(port, '/api/chat?project=' + w.api + '&slug=no-such-plan')).status, 200);
 });
 
+test('holdLock retries until a tick acquires the lock', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => new Response(JSON.stringify({ ran: ++calls >= 3 }), { status: 200 });
+  try {
+    await holdLock(12345, 5000);
+    assert.equal(calls, 3);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test('e2e: a second dashboard with the same HOME refuses the conductor chat routes, and its switch reaches the owner', async () => {
   const w = await world('cd-two');
   await w.on(true);
@@ -47,6 +57,9 @@ test('e2e: a second dashboard with the same HOME refuses the conductor chat rout
   try {
   // the main server holds the watcher lock (the lock check reads the PID, not the time): the second one runs no tick
   assert.equal((await tick(p2)).ran, false);
+  // holdLock() fails with the lock reason, and a settle() names the last ran value in its timeout text
+  await assert.rejects(holdLock(p2, 1000), /holds the watcher lock/);
+  await assert.rejects(settle(() => false, 'never', 1000, p2), /last tick ran: false\)/);
   for (const r of ['send', 'answer', 'stop', 'mode', 'fork', 'new', 'switch']) {
     const x = await call(p2, '/api/chat/' + r, { method: 'POST', body: { group: w.g, slug: 'conductor', text: 'x', id: 'y' } });
     assert.deepEqual(x.body, { ok: false, output: 'The conductor runs in the dashboard that runs the watcher.' }, r);

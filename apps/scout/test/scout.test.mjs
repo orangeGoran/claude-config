@@ -6,7 +6,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, existsSync, renameSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +15,7 @@ import {
   ciRedFindings, flakyFindings, stuckPrFindings, securityFindings, decide, proposalText, learn, outcomeOf,
   plistTemplate, renderPlist, NOTIFIERS, SHIPYARD_NOTIFIER, notifyFirst,
 } from '../scout.mjs';
+import { testTmpDir } from '../../../test/test-tmp.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'scout.mjs');
 const DAY = 864e5;
@@ -206,7 +207,7 @@ const meta = () => JSON.parse(readFileSync(path.join(home, '.claude', 'pipeline-
 const proposals = () => readdirSync(plansDir).filter((f) => f.includes('-scout-'));
 
 before(() => {
-  tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'scout-test-')));
+  tmp = testTmpDir('scout-test-');
   home = path.join(tmp, 'home');
   repo = path.join(tmp, 'repo');
   plansDir = path.join(repo, '.plans');
