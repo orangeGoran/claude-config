@@ -1,0 +1,24 @@
+kind: added
+audience: internal
+scope: ab-test
+summary: |
+  The hand-run A/B test harness can now run experiment 2 (#382). Next to the
+  real pipeline run (A) and the plain Claude run (B), it runs four light
+  variants: Claude or Codex implements, one or two independent reviewers check
+  the change, and the implementer fixes the findings in one pass. A new judge
+  checks every result against the same requirement list, and a new report says
+  which variant wins and whether a second reviewer is needed.
+internal: |
+  New modules in `apps/ab-test/`: `session.mjs` (`runSession`, the shared
+  group-stop loop; `runCodex` of `judge.mjs` wraps it), `engines.mjs` (fresh
+  `CODEX_HOME` with an `auth.json` link and `authLinkOk`, `codexArgs`,
+  `codexDefaults`, answer shape and id coverage checks), `variants.mjs` (Codex
+  snapshot `x-<n>`, reviews `reviews/<snap>-<engine>/`, script merge of findings,
+  forked fix runs `c1-<n>` to `c4-<n>`, retests, rechecks, `.try-<k>` folders),
+  `judge2.mjs` (requirements once per ticket, blind Codex judge per diff, Claude
+  confirm step with quote check, hidden new and existing tests with the merge
+  control), `report2.mjs` (per-ticket columns, success rule, dual-review answer,
+  `report/exp-2.html`) and five answer schemas in `schemas/`. `ab.mjs` adds
+  `variants`, `judge2` and `report --exp 2`, and `status` lists the new runs and
+  stage folders. `metrics.json` gets `stage`, `engine`, `snapshot`, `merged`,
+  `recheck`, `retest` and `quality2`. Guide: docs/ab-test.md.

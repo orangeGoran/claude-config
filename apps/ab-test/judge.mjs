@@ -1,7 +1,6 @@
 // judge.mjs — the judge of the A/B test: the hidden tests of the merged PR on a copy of B's result, and one blind Codex
 // review of the A and B diffs in a random order. Guide: docs/ab-test.md, "The judge".
 
-import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { GIT_OPTS, NO_DIFF_CMDS, defaultRun, isStripped, takeLock, freeLock, runSetup, writeSubmodule } from './sandbox.mjs';
 import { BLIND_EXCLUDES, diffStat, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
-import { KILL_WAIT_MS, envOf, exitCodeOf, makeSetupHome, setupEnv } from './side-b.mjs';
+import { envOf, exitCodeOf, makeSetupHome, setupEnv } from './side-b.mjs';
+import { runSession } from './session.mjs';
 import { targetOf } from './targets.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -36,11 +36,6 @@ cases, missing tests of new behaviour. Give each defect a severity (high: the fe
 medium: a case does not work; low: a small defect) and the file. Do not list style notes. Then say which diff is the
 better answer (diff1, diff2 or same) and why, in one or two sentences.
 `;
-
-const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-const MISSING_READING = /^no (quota reading|fresh Claude reading)/;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const groupGone = (pid) => { try { process.kill(-pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; } };
 
 /** An error for a refused judge call (the command gives exit 2 for it). */
 const refuse = (msg) => Object.assign(new Error(msg), { refused: true });
@@ -73,11 +68,24 @@ export function makeJudgeCopy({ dir, n, run = defaultRun }) {
     if (!real.startsWith(realRoot + path.sep)) throw refuse(`not below the judge folder: ${real}`);
     rmSync(real, { recursive: true, force: true });
   }
-  git(run, ['clone', '-q', path.join(dir, 'runs', `b-${n}`, 'tree'), copy]);
-  git(run, ['-C', copy, 'checkout', '-q', '--detach', m.resultCommit]);
-  const stripped = git(run, ['-C', copy, 'ls-tree', '-r', '--name-only', 'origin/main']).split('\n').filter(Boolean).filter(isStripped);
-  for (let i = 0; i < stripped.length; i += 200) git(run, ['-C', copy, 'checkout', 'origin/main', '--', ...stripped.slice(i, i + 200)]);
+  makeResultCopy({ dir, runName: `b-${n}`, resultCommit: m.resultCommit, into: copy, run });
   return { copy, resultCommit: m.resultCommit };
+}
+
+/**
+ * Clones the run tree `<dir>/runs/<runName>/tree` into the new folder `into` and checks out `resultCommit` (detached).
+ * With `restoreConfig` (default), it takes back the stripped agent config from `origin/main` (the sandbox commit), so the
+ * app and its tests find `.claude/scripts/` and the bootstrap file; without it the copy keeps the stripped tree (a review
+ * copy: no `CLAUDE.md`, no `.claude/settings.json`). Gives `into`.
+ */
+export function makeResultCopy({ dir, runName, resultCommit, into, run = defaultRun, restoreConfig = true }) {
+  git(run, ['clone', '-q', path.join(dir, 'runs', runName, 'tree'), into]);
+  git(run, ['-C', into, 'checkout', '-q', '--detach', resultCommit]);
+  if (restoreConfig) {
+    const stripped = git(run, ['-C', into, 'ls-tree', '-r', '--name-only', 'origin/main']).split('\n').filter(Boolean).filter(isStripped);
+    for (let i = 0; i < stripped.length; i += 200) git(run, ['-C', into, 'checkout', 'origin/main', '--', ...stripped.slice(i, i + 200)]);
+  }
+  return into;
 }
 
 /** Writes each hidden test file (`hidden`: repo paths) of the merge commit `merge` of `repo` into the judge copy `copy`. */
@@ -149,12 +157,14 @@ const unquote = (v) => {
  * from the `# pass` and `# fail` lines; one failure `{ name, line, comments, beforeFirstTest }` per `not ok` line whose YAML
  * block has no `failureType: 'subtestsFailed'`. `line` is the quoted one-line `error:` value or the first text line after
  * `error: |-`; `comments` are the `# ` lines (no `# Subtest:`) after the previous test and before the `not ok` line.
+ * `passes` holds the names of the `ok` lines at any indent, with the same YAML rule: an `ok` line of a suite (`type: 'suite'`)
+ * and a skipped or todo test (`# SKIP`, `# TODO`) are left out.
  */
 export function parseTap(text, code) {
   const lines = String(text ?? '').split('\n');
   const judged = code !== 2 && lines.some((l) => /^1\.\.\d+\s*$/.test(l));
   const count = (k) => { const m = String(text ?? '').match(new RegExp(`^# ${k} (\\d+)\\s*$`, 'm')); return m ? Number(m[1]) : 0; };
-  const failures = [];
+  const failures = [], passes = [];
   let pending = [], seenTest = false;
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
@@ -164,7 +174,6 @@ export function parseTap(text, code) {
     if (!t) continue;
     const before = !seenTest;
     seenTest = true;
-    if (t[2] === 'ok') { pending = []; continue; }
     const indent = t[1].length;
     // the YAML block: the lines below with a deeper indent, from `---` to `...`
     const yaml = [];
@@ -173,6 +182,12 @@ export function parseTap(text, code) {
         if (lines[j].trim() === '...' && lines[j].search(/\S/) === indent + 2) { i = j; break; }
         yaml.push(lines[j]);
       }
+    }
+    if (t[2] === 'ok') {
+      pending = [];
+      const suite = yaml.some((y) => /^\s*type: ['"]?suite['"]?\s*$/.test(y));
+      if (!suite && !/\s#\s*(SKIP|TODO)\b/i.test(t[3])) passes.push(t[3].trim());
+      continue;
     }
     const comments = pending;
     pending = [];
@@ -186,7 +201,7 @@ export function parseTap(text, code) {
     }
     failures.push({ name: t[3].trim(), line, comments, beforeFirstTest: before && line === 'test failed' });
   }
-  return { judged, pass: count('pass'), fail: count('fail'), failures };
+  return { judged, pass: count('pass'), fail: count('fail'), failures, passes };
 }
 
 /**
@@ -287,11 +302,12 @@ export function applyControl(item, control) {
 
 /**
  * Sums the runHidden() items to the `quality.hidden` shape: `{ files, pass, fail, shape, behaviour, unjudged, failures,
- * unjudgedFiles, excluded, support }`. A support item (no judge rule) counts only in `support`; an item with `result`
+ * unjudgedFiles, excluded, support, names }` (`names`: `{ file, name, ok }` per passed or kept failed test of a judged file;
+ * a Jest result has no passed-test names). A support item (no judge rule) counts only in `support`; an item with `result`
  * (a judge rule run) uses it, else its TAP text is parsed. An unjudged file goes to `unjudgedFiles` as `{ file, code, line }`.
  */
 export function hiddenResult(items) {
-  const out = { files: 0, pass: 0, fail: 0, shape: 0, behaviour: 0, unjudged: 0, failures: [], unjudgedFiles: [], excluded: [], support: 0 };
+  const out = { files: 0, pass: 0, fail: 0, shape: 0, behaviour: 0, unjudged: 0, failures: [], unjudgedFiles: [], excluded: [], support: 0, names: [] };
   for (const it of items || []) {
     if (it.support) { out.support++; continue; }
     out.files++;
@@ -304,10 +320,12 @@ export function hiddenResult(items) {
     out.excluded.push(...(it.excluded ?? []));
     out.pass += t.pass;
     out.fail += t.fail;
+    for (const name of t.passes ?? []) out.names.push({ file: it.file, name, ok: true });
     for (const f of t.failures) {
       const cls = classify(f);
       out[cls]++;
       out.failures.push({ file: it.file, name: f.name, cls, line: f.line });
+      out.names.push({ file: it.file, name: f.name, ok: false });
     }
   }
   return out;
@@ -333,57 +351,25 @@ export function blindDiffs({ repo, base, merge, tree, result, run = defaultRun, 
 /**
  * Runs one `codex exec` review: `codex exec -s read-only --skip-git-repo-check -C <cwd> --output-schema <schema> -o <out> -`
  * in its own process group, with the prompt on stdin. Checks the quota first and every `quotaEveryMs`, and stops the group
- * at a quota hold, at `maxMinutes` or on SIGINT, SIGTERM or SIGHUP. Gives `{ status, signal, notes }`: `done` (exit 0 and a
- * JSON answer in `out`), `failed: <why>`, `stopped: quota`, `stopped: time` or `stopped: signal`.
+ * at a quota hold, at `maxMinutes` or on SIGINT, SIGTERM or SIGHUP (the loop of runSession()). Gives `{ status, signal, notes }`:
+ * `done` (exit 0 and a JSON answer in `out`), `failed: <why>`, `stopped: quota`, `stopped: time` or `stopped: signal`.
+ * `args` are extra CLI arguments before the final `-` (default none); `codexEnv` replaces `env` for the session (default
+ * `env`; the quota check reads `env`); `jsonLog` is the file of the standard output (the `--json` events; default none).
  */
-export async function runCodex({ cwd, prompt, schema = REVIEW_SCHEMA, out, env = process.env, quota = quotaCheck, quotaEveryMs = 300000, maxMinutes = 30, codex = 'codex' }) {
-  const notes = [];
-  const first = await quota({ port: env.DASH_PORT });
-  if (!first.go) return { status: 'stopped: quota', signal: null, notes: [`quota: ${first.reason}`] };
-  const child = spawn(codex, ['exec', '-s', 'read-only', '--skip-git-repo-check', '-C', cwd, '--output-schema', schema, '-o', out, '-'],
-    { cwd, env, detached: true, stdio: ['pipe', 'ignore', 'pipe'] });
-  let stopReason = null, killTimer = null, ended = false, signal = null, stderr = '';
-  child.stderr?.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
-  const stop = (why) => {
-    if (ended || stopReason || !child.pid) return;
-    stopReason = why;
-    try { process.kill(-child.pid, 'SIGTERM'); } catch { /* the group ended */ }
-    killTimer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* the group ended */ } }, KILL_WAIT_MS);
-  };
-  const onSignal = (sig) => { signal = sig; stop('signal'); };
-  for (const s of SIGNALS) process.on(s, onSignal);
-  const capTimer = setTimeout(() => stop('time'), maxMinutes * 60000);
-  let checking = false;
-  const quotaTimer = setInterval(async () => {
-    if (checking || stopReason) return;
-    checking = true;
-    try {
-      const q = await quota({ port: env.DASH_PORT });
-      if (ended || stopReason) return;
-      if (!q.go && MISSING_READING.test(q.reason)) { if (!notes.includes(`quota: ${q.reason}`)) notes.push(`quota: ${q.reason}`); }
-      else if (!q.go) { notes.push(`quota stop: ${q.reason}`); stop('quota'); }
-    } catch (e) { notes.push(`quota: ${e.message}`); } finally { checking = false; }
-  }, quotaEveryMs);
-  child.stdin.on('error', () => { /* codex did not read its prompt: its exit tells */ });
-  child.stdin.end(prompt);
-  const exit = await new Promise((resolve) => {
-    child.once('error', (e) => resolve({ error: e.code || e.message }));
-    child.once('exit', (code, sig) => resolve({ code, sig }));
+export async function runCodex({ cwd, prompt, schema = REVIEW_SCHEMA, out, env = process.env, quota = quotaCheck, quotaEveryMs = 300000, maxMinutes = 30, codex = 'codex',
+  args = [], codexEnv = null, jsonLog = null }) {
+  const r = await runSession({
+    cmd: codex, args: ['exec', '-s', 'read-only', '--skip-git-repo-check', '-C', cwd, '--output-schema', schema, '-o', out, ...args, '-'],
+    cwd, env: codexEnv ?? env, stdin: prompt, stdout: jsonLog ?? 'ignore', quota, quotaEveryMs, maxMinutes, port: env.DASH_PORT,
   });
-  ended = true;
-  clearTimeout(capTimer); clearInterval(quotaTimer);
-  for (const s of SIGNALS) process.off(s, onSignal);
-  if (stopReason && child.pid) for (let i = 0; i < 110 && !groupGone(child.pid); i++) await sleep(100);
-  clearTimeout(killTimer);
-  if (stopReason) return { status: `stopped: ${stopReason}`, signal, notes };
-  if (exit.error) return { status: `failed: spawn ${exit.error}`, signal, notes };
-  if (exit.code !== 0) return { status: `failed: exit ${exit.code ?? exit.sig}${stderr.trim() ? ` (${stderr.trim().split('\n').pop()})` : ''}`, signal, notes };
-  if (!readJson(out)) return { status: 'failed: no JSON answer', signal, notes };
-  return { status: 'done', signal, notes };
+  const { signal, notes } = r;
+  if (r.status === 'done' && !readJson(out)) return { status: 'failed: no JSON answer', signal, notes };
+  if (r.status.startsWith('failed: exit') && r.stderr.trim()) return { status: `${r.status} (${r.stderr.trim().split('\n').pop()})`, signal, notes };
+  return { status: r.status, signal, notes };
 }
 
 /** Removes the folder `p` when it is below `parent` (by real path); refuses a path outside it. */
-const removeBelow = (parent, p) => {
+export const removeBelow = (parent, p) => {
   if (!existsSync(p)) return;
   const realRoot = realpathSync(parent), real = realpathSync(p);
   if (!real.startsWith(realRoot + path.sep)) throw refuse(`not below the judge folder: ${real}`);

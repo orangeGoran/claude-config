@@ -1,0 +1,428 @@
+// report2.mjs — the HTML page of A/B experiment 2: per ticket side A against the variants B and C1 to C4 (tokens per stage
+// and provider, the judge v2 scores, the findings and the fixes), the success rule, the winner and the dual-review answer.
+// Guide: docs/ab-test.md, "The report v2".
+
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { defaultJudgeRun } from './judge.mjs';
+import { RULE, esc, median, notesHtml, page, planningOf, roundTickets } from './report.mjs';
+import { FIX_VARIANTS, VARIANTS } from './variants.mjs';
+
+/** The columns of the experiment 2 tables: side A and the 5 variants. */
+export const EXP2_COLUMNS = Object.freeze(['A', 'B', ...FIX_VARIANTS]);
+
+/** The numbers of the success rule (docs/ab-test.md, "The report v2"). The ticket minimum is RULE.minTickets of report.mjs. */
+export const RULE2 = Object.freeze({ minRatio: 3, newTolerance: 0.05, minNewRate: 0.9, minDualTickets: 3 });
+
+/** The variant pairs of the dual-review answer: one reviewer, then two reviewers on the same snapshot. */
+const PAIRS = Object.freeze([['C1', 'C3'], ['C2', 'C4']]);
+
+const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
+const finite = (v) => typeof v === 'number' && Number.isFinite(v);
+const list = (dir) => { try { return readdirSync(dir); } catch { return []; } };
+const add = (x, y) => (finite(x) && finite(y) ? x + y : null);
+const sumAll = (vals) => vals.reduce((s, v) => add(s, v), 0);
+
+/** The run numbers of `side` below `<dir>/runs`, newest first. */
+const runNumbers = (dir, side) => list(path.join(dir, 'runs')).map((n) => n.match(new RegExp(`^${side}-(\\d+)$`))).filter(Boolean)
+  .map((m) => Number(m[1])).sort((a, b) => b - a);
+
+/** The newest run of `side` with the status `done` and a result commit: `{ name, m }`, or null. */
+function newestDone(dir, side) {
+  for (const n of runNumbers(dir, side)) {
+    const m = readJson(path.join(dir, 'runs', `${side}-${n}`, 'metrics.json'));
+    if (m?.status === 'done' && m.resultCommit) return { name: `${side}-${n}`, m };
+  }
+  return null;
+}
+
+/**
+ * The stage folders of `<dir>/<sub>` with a `metrics.json`: `{ done: { <folder>: m }, tries: [{ name, m }] }`. A `.try-<k>`
+ * folder and a folder that did not end `done` (not renamed yet) are tries.
+ */
+function stageFolders(dir, sub) {
+  const done = {}, tries = [];
+  for (const f of list(path.join(dir, sub))) {
+    const m = readJson(path.join(dir, sub, f, 'metrics.json'));
+    if (!m) continue;
+    if (/\.try-\d+$/.test(f) || m.status !== 'done') tries.push({ name: `${sub}/${f}`, m });
+    else done[`${sub}/${f}`] = m;
+  }
+  return { done, tries };
+}
+
+/** The variants that a lost try belongs to: a fix run or a recheck to its variant, a Codex run to C2 and C4, a review to the variants of its snapshot and reviewer. */
+function triesOwners(name) {
+  const fix = name.match(/^(?:rechecks\/)?(c[1-4])-\d+/);
+  if (fix) return [fix[1].toUpperCase()];
+  if (/^x-\d+$/.test(name)) return FIX_VARIANTS.filter((v) => VARIANTS[v].impl === 'codex');
+  const rev = name.match(/^reviews\/([bx])-\d+-(claude|codex)(?:\.try-\d+)?$/);
+  if (rev) return FIX_VARIANTS.filter((v) => VARIANTS[v].impl === (rev[1] === 'b' ? 'claude' : 'codex') && VARIANTS[v].reviewers.includes(rev[2]));
+  return [];
+}
+
+/**
+ * Reads one ticket sandbox `dir` into the experiment 2 row: `a` (runs/a-1), `snaps` (`claude`: the B run of
+ * defaultJudgeRun(), `codex`: the newest done `x-<n>`; each `{ name, m }` or null), `reviews` (`{ <folder>: m }` of the done
+ * review folders), per fix variant `fixes[V]` (the newest done fix run `{ name, m }` or null), `fixSnaps[V]` (the run that
+ * the fix names in `snapshot`, `{ name, m }` or null; snapOf() checks its commit) and `rechecks[V]` (the
+ * rechecks of that fix run, `[{ name, m }]`), and `lost` (the tries that did not end `done`: `[{ name, m, owners }]`).
+ */
+export function exp2Row({ dir, ticket, pr, slug }) {
+  const a = readJson(path.join(dir, 'runs', 'a-1', 'metrics.json'));
+  const bk = defaultJudgeRun(dir);
+  const bm = bk ? readJson(path.join(dir, 'runs', `b-${bk}`, 'metrics.json')) : null;
+  const snaps = { claude: bm ? { name: `b-${bk}`, m: bm } : null, codex: newestDone(dir, 'x') };
+  const rv = stageFolders(dir, 'reviews'), rc = stageFolders(dir, 'rechecks');
+  const fixes = {}, rechecks = {}, fixSnaps = {};
+  const lost = [...rv.tries, ...rc.tries];
+  for (const v of FIX_VARIANTS) {
+    const side = v.toLowerCase();
+    fixes[v] = newestDone(dir, side);
+    const sn = fixes[v]?.m?.snapshot;
+    const sm = typeof sn === 'string' && /^[bx]-\d+$/.test(sn) ? readJson(path.join(dir, 'runs', sn, 'metrics.json')) : null;
+    fixSnaps[v] = sm ? { name: sn, m: sm } : null;
+    rechecks[v] = fixes[v] ? Object.entries(rc.done).filter(([name]) => name.startsWith(`rechecks/${fixes[v].name}-`)).map(([name, m]) => ({ name, m })) : [];
+    for (const n of runNumbers(dir, side)) {
+      const m = readJson(path.join(dir, 'runs', `${side}-${n}`, 'metrics.json'));
+      if (m && m.status !== 'done') lost.push({ name: `${side}-${n}`, m });
+    }
+  }
+  for (const n of runNumbers(dir, 'x')) {
+    const m = readJson(path.join(dir, 'runs', `x-${n}`, 'metrics.json'));
+    if (m && m.status !== 'done') lost.push({ name: `x-${n}`, m });
+  }
+  for (const l of lost) l.owners = triesOwners(l.name);
+  return { ticket, pr, slug, a, snaps, fixSnaps, reviews: rv.done, fixes, rechecks, lost, notRun: !a && !bm };
+}
+
+/** Gives the experiment 2 rows of the tickets `tickets` (default: round 1 of `tickets.json`) below the harness root `root`. */
+export function exp2Rows({ root, tickets = roundTickets(1) }) {
+  return tickets.map(({ ticket, pr, slug }) => exp2Row({ dir: path.join(root, String(ticket)), ticket, pr, slug }));
+}
+
+/**
+ * The usage of one stage `metrics.json`: `{ claude, codex, cost, min }`. A Codex stage has 0 Claude tokens and cost; a Claude
+ * stage has 0 Codex tokens unless it measured some. A field that the stage did not measure is null.
+ */
+function stageUsage(m) {
+  if (!m) return { claude: null, codex: null, cost: null, min: null };
+  const codexStage = m.engine === 'codex';
+  return {
+    claude: codexStage ? 0 : finite(m.claude?.total) ? m.claude.total : null,
+    codex: finite(m.codex?.total) ? m.codex.total : codexStage ? null : 0,
+    cost: codexStage ? 0 : finite(m.claude?.cost) ? m.claude.cost : null,
+    min: finite(m.activeMin) ? m.activeMin : null,
+  };
+}
+
+const ZERO = Object.freeze({ claude: 0, codex: 0, cost: 0, min: 0 });
+const addUsage = (x, y) => ({ claude: add(x.claude, y.claude), codex: add(x.codex, y.codex), cost: add(x.cost, y.cost), min: add(x.min, y.min) });
+
+/**
+ * The snapshot `{ name, m }` of fix variant `v` of `row`: the run that its fix run names in `snapshot`, only when its
+ * `resultCommit` is the fix's `snapshotCommit`; with no fix run, the newest snapshot of its engine. A fix made from another
+ * snapshot or commit gives null (its tokens are then not measured and the ticket does not count).
+ */
+export function snapOf(row, v) {
+  const fix = row.fixes?.[v]?.m;
+  const newest = row.snaps?.[VARIANTS[v].impl] ?? null;
+  if (!fix?.snapshot) return newest;
+  const own = fix.snapshot === newest?.name ? newest : row.fixSnaps?.[v] ?? null;
+  return own && own.name === fix.snapshot && (!fix.snapshotCommit || own.m?.resultCommit === fix.snapshotCommit) ? own : null;
+}
+
+/** The review folders of variant `v` of `row`: the `reviews` of its fix run, else the folders of its snapshot and reviewers. */
+function reviewNamesOf(row, v) {
+  const fix = row.fixes?.[v]?.m;
+  if (Array.isArray(fix?.reviews)) return fix.reviews;
+  const snap = row.snaps?.[VARIANTS[v].impl];
+  return snap ? VARIANTS[v].reviewers.map((eng) => `reviews/${snap.name}-${eng}`) : [];
+}
+
+/** Gives the result metrics of `variant` of `row`: A `a-1`, B the Claude snapshot, C1 to C4 the newest done fix run; or null. */
+export function resultOf(row, variant) {
+  if (variant === 'A') return row.a ?? null;
+  if (variant === 'B') return row.snaps?.claude?.m ?? null;
+  return row.fixes?.[variant]?.m ?? null;
+}
+
+/** Gives every stage `metrics.json` of `variant` of `row` (snapshot, reviews, fix, rechecks; missing ones left out). */
+function stageMetricsOf(row, variant) {
+  if (variant === 'A') return row.a ? [row.a] : [];
+  if (variant === 'B') return row.snaps?.claude ? [row.snaps.claude.m] : [];
+  return [snapOf(row, variant)?.m, ...reviewNamesOf(row, variant).map((n) => row.reviews?.[n]), row.fixes?.[variant]?.m,
+    ...(row.rechecks?.[variant] ?? []).map((r) => r.m)].filter(Boolean);
+}
+
+/**
+ * Gives the tokens of `variant` of `row`: `{ claude, codex, tokens, cost, min, stages, shared, lost }`. A: its own totals
+ * (they hold its planning, as plan 1's report reads them), `stages` null. B to C4: the sum of the stages `planning`
+ * (planningOf(row), added once), `impl` (the snapshot), `review`, `fix` and `recheck`, each `{ claude, codex, cost, min }`; a
+ * missing stage or a null field makes that total null (the recheck stage needs one done recheck per reviewer of the variant;
+ * A needs a measured Codex total with no unmeasured session). `shared` names the review folders that another variant also uses
+ * (counted in full for each). `lost` is the usage sum of the tries of the variant that did not end `done` (not in the total).
+ */
+export function variantTokens(row, variant) {
+  const lostOf = (row.lost ?? []).filter((l) => l.owners?.includes(variant)).map((l) => stageUsage(l.m)).reduce(addUsage, ZERO);
+  if (variant === 'A') {
+    const a = row.a;
+    const claude = finite(a?.claude?.total) ? a.claude.total : null;
+    // an unmeasured Codex session of A leaves its total unknown (plan 1's rule: the ticket does not count)
+    const codex = finite(a?.codex?.total) && !(a.codex.unmeasured > 0) ? a.codex.total : null;
+    return { claude, codex, tokens: add(claude, codex), cost: finite(a?.claude?.cost) ? a.claude.cost : null,
+      min: finite(a?.activeMin) ? a.activeMin : null, stages: null, shared: [], lost: lostOf };
+  }
+  const p = planningOf(row);
+  const planning = { claude: p.claude, codex: p.codex, cost: p.cost, min: p.activeMin };
+  const impl = stageUsage(variant === 'B' ? row.snaps?.claude?.m : snapOf(row, variant)?.m);
+  const stages = { planning, impl, review: ZERO, fix: ZERO, recheck: ZERO };
+  const shared = [];
+  if (variant !== 'B') {
+    const names = reviewNamesOf(row, variant);
+    stages.review = names.length ? names.map((n) => stageUsage(row.reviews?.[n])).reduce(addUsage, ZERO) : stageUsage(null);
+    stages.fix = stageUsage(row.fixes?.[variant]?.m);
+    // one done recheck per reviewer of the variant; a missing one makes the recheck stage unknown
+    const fixName = row.fixes?.[variant]?.name;
+    const rc = row.rechecks?.[variant] ?? [];
+    stages.recheck = fixName
+      ? VARIANTS[variant].reviewers.map((eng) => stageUsage(rc.find((r) => r.name === `rechecks/${fixName}-${eng}`)?.m)).reduce(addUsage, ZERO)
+      : stageUsage(null);
+    for (const n of names) if (FIX_VARIANTS.some((o) => o !== variant && reviewNamesOf(row, o).includes(n))) shared.push(n);
+  }
+  const t = Object.values(stages).reduce(addUsage, ZERO);
+  return { ...t, tokens: add(t.claude, t.codex), stages, shared, lost: lostOf };
+}
+
+const rate = (h) => (h && finite(h.pass) && finite(h.fail) && h.pass + h.fail > 0 ? h.pass / (h.pass + h.fail) : null);
+const confirmedSum = (q) => ['high', 'medium', 'low', 'test'].reduce((s, k) => s + (finite(q?.confirmed?.[k]) ? q.confirmed[k] : 0), 0);
+
+/** Gives the reasons why the ticket of `row` does not count for `variant`; an empty list means it counts. */
+export function notCounted(row, variant) {
+  const out = [];
+  const a = row.a?.quality2, q = resultOf(row, variant)?.quality2;
+  if (!a) out.push('no judge v2 result of A');
+  if (!q) out.push(`no judge v2 result of ${variant}`);
+  if (!finite(variantTokens(row, 'A').tokens)) out.push('A tokens not measured');
+  if (!finite(variantTokens(row, variant).tokens)) out.push(`${variant} tokens not measured`);
+  if ((a && !(a.requirements?.total > 0)) || (q && !(q.requirements?.total > 0))) out.push('empty requirement list');
+  // a score made against another requirement list (the list was made again) is not comparable
+  else if (a && q && a.requirements.listId !== q.requirements.listId) out.push('different requirement lists');
+  if ((a && a.hidden?.unjudged !== 0) || (q && q.hidden?.unjudged !== 0)) out.push('unjudged hidden test file');
+  if (stageMetricsOf(row, variant).some((m) => m.leak?.suspect)) out.push('suspected leak');
+  return out;
+}
+
+/** The numbers of one counted ticket of `variant`. */
+function scoresOf(row, variant) {
+  const a = row.a.quality2, q = resultOf(row, variant).quality2;
+  const at = variantTokens(row, 'A').tokens, vt = variantTokens(row, variant).tokens;
+  return {
+    ticket: row.ticket, ratio: vt > 0 ? at / vt : null, tokens: vt,
+    coverage: q.requirements.coverage, coverageA: a.requirements.coverage,
+    high: q.confirmed?.high ?? 0, highA: a.confirmed?.high ?? 0,
+    newRate: rate(q.hidden?.new), newRateA: rate(a.hidden?.new),
+    existingRate: rate(q.hidden?.existing), existingRateA: rate(a.hidden?.existing),
+  };
+}
+
+const med = (scores, key) => median(scores.map((s) => s[key]).filter(finite));
+const pct = (v) => (v === null ? 'n/a' : `${Math.round(v * 1000) / 10} %`);
+
+/**
+ * Applies the success rule to the rows of exp2Rows(). Per variant (B, C1 to C4) over its counted tickets (notCounted()):
+ * pass when the median A ÷ variant tokens is RULE2.minRatio or more, the median coverage is at least A's, the sum of
+ * confirmed high defects is not above A's, the median hidden new rate is at least A's minus RULE2.newTolerance and at least
+ * RULE2.minNewRate, and the median hidden existing rate is at least A's (a median over no ticket is n/a and does not fail);
+ * fewer than RULE.minTickets counted tickets → `not decided`. The winner is the passing variant with the lowest median
+ * tokens. Gives `{ result, winner, perVariant, why }`: `result` the winner, `no winner`, or `not decided` when no variant
+ * has a result.
+ */
+export function successRule(rows) {
+  const perVariant = {};
+  for (const v of EXP2_COLUMNS.slice(1)) {
+    const skipped = [], notes = [];
+    const counted = [];
+    for (const r of rows) {
+      const why = notCounted(r, v);
+      if (why.length) skipped.push(`#${r.ticket}: ${why.join(', ')}`);
+      else counted.push(r);
+    }
+    const scores = counted.map((r) => scoresOf(r, v));
+    for (const s of scores) {
+      if (s.newRate === null || s.newRateA === null) notes.push(`#${s.ticket}: no hidden new test, left out of that median`);
+      if (s.existingRate === null || s.existingRateA === null) notes.push(`#${s.ticket}: no hidden existing test, left out of that median`);
+    }
+    const out = {
+      counted: counted.length, ratio: med(scores, 'ratio'), medianTokens: med(scores, 'tokens'),
+      coverage: med(scores, 'coverage'), coverageA: med(scores, 'coverageA'),
+      high: scores.reduce((n, s) => n + s.high, 0), highA: scores.reduce((n, s) => n + s.highA, 0),
+      newRate: med(scores, 'newRate'), newRateA: med(scores, 'newRateA'),
+      existingRate: med(scores, 'existingRate'), existingRateA: med(scores, 'existingRateA'),
+      skipped, notes, why: [],
+    };
+    if (counted.length < RULE.minTickets) {
+      out.result = 'not decided';
+      out.why.push(`${counted.length} of ${RULE.minTickets} tickets count`);
+    } else {
+      const why = out.why;
+      if (!(out.ratio >= RULE2.minRatio)) why.push(`token ratio ${out.ratio === null ? 'n/a' : out.ratio.toFixed(1)} is below ${RULE2.minRatio}`);
+      if (out.coverage !== null && out.coverageA !== null && out.coverage < out.coverageA) why.push(`coverage ${pct(out.coverage)} is below A's ${pct(out.coverageA)}`);
+      if (out.high > out.highA) why.push(`${out.high} confirmed high defects, A has ${out.highA}`);
+      if (out.newRate !== null) {
+        if (out.newRateA !== null && out.newRate < out.newRateA - RULE2.newTolerance - 1e-9) why.push(`hidden new rate ${pct(out.newRate)} is more than ${RULE2.newTolerance * 100} points below A's ${pct(out.newRateA)}`);
+        if (out.newRate < RULE2.minNewRate) why.push(`hidden new rate ${pct(out.newRate)} is below ${RULE2.minNewRate * 100} %`);
+      }
+      if (out.existingRate !== null && out.existingRateA !== null && out.existingRate < out.existingRateA) why.push(`hidden existing rate ${pct(out.existingRate)} is below A's ${pct(out.existingRateA)}`);
+      out.result = why.length ? 'fail' : 'pass';
+    }
+    perVariant[v] = out;
+  }
+  const passing = Object.entries(perVariant).filter(([, p]) => p.result === 'pass').sort(([, x], [, y]) => x.medianTokens - y.medianTokens);
+  if (passing.length) return { result: passing[0][0], winner: passing[0][0], perVariant, why: [] };
+  const all = Object.values(perVariant);
+  const why = Object.entries(perVariant).flatMap(([v, p]) => p.why.map((w) => `${v}: ${w}`));
+  return { result: all.every((p) => p.result === 'not decided') ? 'not decided' : 'no winner', winner: null, perVariant, why };
+}
+
+/**
+ * Gives the dual-review answer of the rows of exp2Rows(): the second reviewer adds value on a ticket when C3 has fewer
+ * confirmed defects or a higher coverage than C1, or C4 than C2 (only pairs where both variants count). Order: `not
+ * decided` with fewer than RULE2.minDualTickets comparable tickets; `not needed` with value on none; `always` with value on
+ * half of them or more; `only for complex changes` when every value ticket has an A diff (added plus deleted lines) above
+ * the median of the comparable tickets; else `not needed`. Gives `{ answer, perTicket, extraTokens, extraCost }`
+ * (`extraTokens` and `extraCost`: per pair `C3 − C1` and `C4 − C2` the sum over its comparable tickets; null with none, or when one ticket has a value that is not measured).
+ */
+export function dualAnswer(rows) {
+  const perTicket = [];
+  const extraTokens = {}, extraCost = {}, counted = {};
+  // the sums start at 0; a null (not measured) stays null for the next tickets
+  for (const [one, two] of PAIRS) { extraTokens[`${two} − ${one}`] = 0; extraCost[`${two} − ${one}`] = 0; counted[`${two} − ${one}`] = 0; }
+  for (const r of rows) {
+    const pairs = [];
+    for (const [one, two] of PAIRS) {
+      if (notCounted(r, one).length || notCounted(r, two).length) continue;
+      const q1 = resultOf(r, one).quality2, q2 = resultOf(r, two).quality2;
+      const value = confirmedSum(q2) < confirmedSum(q1) || q2.requirements.coverage > q1.requirements.coverage;
+      pairs.push({ pair: `${two} − ${one}`, value });
+      const t1 = variantTokens(r, one), t2 = variantTokens(r, two), key = `${two} − ${one}`;
+      counted[key] += 1;
+      extraTokens[key] = add(extraTokens[key], t2.tokens - t1.tokens);
+      extraCost[key] = add(extraCost[key], add(t2.cost, t1.cost === null ? null : -t1.cost));
+    }
+    if (!pairs.length) continue;
+    const d = r.a?.diff;
+    perTicket.push({ ticket: r.ticket, pairs, value: pairs.some((p) => p.value), size: finite(d?.added) && finite(d?.deleted) ? d.added + d.deleted : null });
+  }
+  const valueTickets = perTicket.filter((t) => t.value);
+  let answer;
+  if (perTicket.length < RULE2.minDualTickets) answer = 'not decided';
+  else if (!valueTickets.length) answer = 'not needed';
+  else if (valueTickets.length * 2 >= perTicket.length) answer = 'always';
+  else {
+    const mid = median(perTicket.map((t) => t.size).filter(finite));
+    answer = mid !== null && valueTickets.every((t) => finite(t.size) && t.size > mid) ? 'only for complex changes' : 'not needed';
+  }
+  for (const key of Object.keys(counted)) if (!counted[key]) { extraTokens[key] = null; extraCost[key] = null; }
+  return { answer, perTicket, extraTokens, extraCost };
+}
+
+const num = (v, d = 1) => (finite(v) ? String(Math.round(v * 10 ** d) / 10 ** d) : 'n/a');
+const tok = (n) => (finite(n) ? (Math.abs(n) >= 1e6 ? `${num(n / 1e6)}M` : Math.abs(n) >= 1e3 ? `${num(n / 1e3)}k` : String(n)) : 'n/a');
+const usd = (v) => (finite(v) ? `$${num(v, 2)}` : 'n/a');
+const usageText = (u) => `claude ${tok(u.claude)}, codex ${tok(u.codex)}`;
+
+function successBox(rule, dual) {
+  const items = Object.entries(rule.perVariant).map(([v, p]) => `<li><strong>${esc(v)}: ${esc(p.result)}</strong> — ${p.counted} counted; `
+    + `median A ÷ ${esc(v)} ${p.ratio === null ? 'n/a' : `${num(p.ratio)}x`}; coverage ${pct(p.coverage)} (A ${pct(p.coverageA)}); `
+    + `confirmed high ${p.high} (A ${p.highA}); hidden new ${pct(p.newRate)} (A ${pct(p.newRateA)}); hidden existing ${pct(p.existingRate)} (A ${pct(p.existingRateA)})`
+    + `${p.why.length ? `<ul>${p.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`
+    + `${p.skipped.length ? `<ul class="miss">${p.skipped.map((w) => `<li>not counted: ${esc(w)}</li>`).join('')}</ul>` : ''}`
+    + `${p.notes.length ? `<ul class="miss">${p.notes.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</li>`).join('');
+  const cls = rule.winner ? 'go' : rule.result === 'not decided' ? 'not-decided' : 'stop';
+  const extra = Object.keys(dual.extraTokens).map((k) => `${esc(k)}: ${tok(dual.extraTokens[k])} tokens, ${usd(dual.extraCost[k])}`).join('; ');
+  return `<div class="rule ${cls}"><strong>Winner: ${esc(rule.result)}</strong>`
+    + `${rule.why.length && !rule.winner ? `<ul>${rule.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}<ul>${items}</ul></div>`
+    + `<div class="rule"><strong>Second reviewer: ${esc(dual.answer)}</strong><p>${dual.perTicket.length} comparable tickets, `
+    + `value on ${dual.perTicket.filter((t) => t.value).length}; extra of the second reviewer: ${extra}</p></div>`;
+}
+
+function stagesCell(t) {
+  if (!t.stages) return `own totals (planning included): ${usageText(t)}`;
+  const parts = Object.entries(t.stages).map(([k, u]) => `${k}: ${usageText(u)}`);
+  if (t.shared.length) parts.push(`shared reviews (counted in full): ${t.shared.map(esc).join(', ')}`);
+  return parts.join('<br>');
+}
+
+function findingsCell(row, v) {
+  const merged = row.fixes?.[v]?.m?.merged;
+  if (v === 'A' || v === 'B') return '—';
+  if (!Array.isArray(merged)) return 'n/a';
+  const parts = VARIANTS[v].reviewers.map((eng) => `${eng} ${merged.filter((f) => f.by?.length === 1 && f.by[0] === eng).length} unique`);
+  if (VARIANTS[v].reviewers.length > 1) parts.push(`both ${merged.filter((f) => f.by?.length > 1).length}`);
+  return parts.join(', ');
+}
+
+const fixedCount = (m) => Object.values(m?.recheck ?? {}).filter((x) => x?.fixed).length;
+
+function perFixedCell(row, v) {
+  if (v === 'A' || v === 'B') return '—';
+  const t = variantTokens(row, v);
+  const n = fixedCount(row.fixes?.[v]?.m);
+  const sum = sumAll([t.stages.review, t.stages.fix, t.stages.recheck].map((u) => add(u.claude, u.codex)));
+  return n > 0 && finite(sum) ? tok(sum / n) : 'n/a';
+}
+
+function exp2Table(row) {
+  const head = `<h3>#${esc(row.ticket)} (PR #${esc(row.pr)}) <small>${esc(row.slug)}</small></h3>`;
+  if (row.notRun) return `${head}<p class="miss">not run</p>`;
+  const tokens = Object.fromEntries(EXP2_COLUMNS.map((v) => [v, variantTokens(row, v)]));
+  const q = (v) => resultOf(row, v)?.quality2;
+  const cell = (fn) => EXP2_COLUMNS.map((v) => `<td>${fn(v)}</td>`).join('');
+  const h = (x) => (x ? `${x.pass} of ${x.pass + x.fail}` : 'n/a');
+  const rows = [
+    ['Total tokens', cell((v) => `${tok(tokens[v].tokens)} (${usageText(tokens[v])})`)],
+    ['A ÷ variant', cell((v) => (v === 'A' ? '—' : finite(tokens.A.tokens) && tokens[v].tokens > 0 ? `${num(tokens.A.tokens / tokens[v].tokens)}x` : 'n/a'))],
+    ['Claude cost', cell((v) => usd(tokens[v].cost))],
+    ['Active minutes', cell((v) => num(tokens[v].min))],
+    ['Stage tokens', cell((v) => stagesCell(tokens[v]))],
+    ['Requirements met', cell((v) => { const r = q(v)?.requirements; return r ? `${r.met} met, ${r.partial} partial, ${r.missing} missing of ${r.total} (${pct(r.coverage)})` : 'not judged'; })],
+    ['Confirmed defects', cell((v) => { const c = q(v)?.confirmed; return c ? `high ${c.high}, medium ${c.medium}, low ${c.low}, test ${c.test}` : 'not judged'; })],
+    ['Hidden new', cell((v) => h(q(v)?.hidden?.new))],
+    ['Hidden existing', cell((v) => h(q(v)?.hidden?.existing))],
+    ['Findings', cell((v) => findingsCell(row, v))],
+    ['Fixed findings', cell((v) => (v === 'A' || v === 'B' ? '—' : row.fixes?.[v] ? `${fixedCount(row.fixes[v].m)} of ${row.fixes[v].m.merged?.length ?? 0}` : 'n/a'))],
+    ['Tokens per fixed finding', cell((v) => perFixedCell(row, v))],
+    ['Leak', cell((v) => (v === 'A' ? 'n/a' : stageMetricsOf(row, v).some((m) => m.leak?.suspect) ? 'leak suspected' : 'no leak'))],
+    ['Lost tries', cell((v) => {
+      const mine = (row.lost ?? []).filter((l) => l.owners?.includes(v));
+      return mine.length ? `${mine.map((l) => esc(l.name)).join(', ')}: ${usageText(tokens[v].lost)} (not in the total)` : 'none';
+    })],
+  ];
+  return `${head}<table><tr><th></th>${EXP2_COLUMNS.map((v) => `<th>${esc(v)}</th>`).join('')}</tr>`
+    + `${rows.map(([k, v]) => `<tr><th>${k}</th>${v}</tr>`).join('')}</table>`;
+}
+
+/**
+ * Gives the HTML page of experiment 2: the title `A/B experiment 2: <tickets> (#382)`, the success box per variant with the
+ * winner (`rule`, successRule()) and the dual-review answer (`dual`, dualAnswer()), one table per row of `rows`
+ * (exp2Rows()) and the notes Markdown `notes`. It shows ticket numbers, variant and folder names, never a home path.
+ */
+export function exp2Html({ rows, rule, dual, notes = '' }) {
+  const title = `A/B experiment 2: ${rows.map((r) => `#${esc(r.ticket)}`).join(', ')} (#382)`;
+  return page(title, `${successBox(rule, dual)}
+<p>The total tokens are Claude plus Codex. Each variant gets the planning of side A added once; side A keeps its own totals. A review that two variants use counts in full for each. Lost tries are listed but not added to the total.</p>
+<h2>A against the variants per ticket</h2>
+${rows.map(exp2Table).join('\n')}
+<h2>Notes</h2>
+${notesHtml(notes)}`);
+}
+
+/** Writes `<root>/report/exp-2.html` for the tickets `tickets` (default: round 1) and the notes text `notes`; gives its path. */
+export function writeExp2Report({ root, notes = '', tickets = roundTickets(1) }) {
+  const rows = exp2Rows({ root, tickets });
+  const file = path.join(root, 'report', 'exp-2.html');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, exp2Html({ rows, rule: successRule(rows), dual: dualAnswer(rows), notes }));
+  return file;
+}

@@ -144,6 +144,9 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | A/B test: re-measure the B runs | `node apps/ab-test/ab.mjs rescan --ticket <n>` (hand-run only) |
 | A/B test: remove a sandbox | `node apps/ab-test/ab.mjs cleanup --ticket <n>` (hand-run only) |
 | A/B test: check the targets | `node apps/ab-test/ab.mjs targets --check 1` (hand-run only) |
+| A/B test: experiment 2 variants of a ticket | `node apps/ab-test/ab.mjs variants --ticket <n>` (hand-run only) |
+| A/B test: judge v2 of a ticket | `node apps/ab-test/ab.mjs judge2 --ticket <n>` (hand-run only) |
+| A/B test: the experiment 2 report | `node apps/ab-test/ab.mjs report --exp 2 --notes <file>` (hand-run only) |
 
 Skills take commands from this table and from `package.json`. A command that is "not available yet" does not exist: never invent one. Add it here (and to `.claude/settings.json` `permissions.allow`) in the same change that adds it. A pipeline run may use a project row of this table (a row after the standard rows Install to Build, the run-usage rows, the suite-mark rows, the check-slot row, the run-report rows, the ship rows, the lane-check rows and the codex-step rows, plus the big-file-guard row, the test-line-guard row and the compact-hooks row) only when an allow rule matches it. A row whose entry in `.claude/bootstrap.json` `stack.extraCommands` has `"run": true` gets that rule, and the launch checks it. The standard rows keep their rules.
 

@@ -36,6 +36,14 @@ With `--plan`, side B gets the plan text in place of the ticket text. The harnes
 
 `targets --check 1` checks the targets file before a run. Example: `node apps/ab-test/ab.mjs targets --check 1`.
 
+`variants --ticket <n> [--only <C1,C2>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>]` runs experiment 2 on a ticket: the Codex implementation, the reviews, the fixes and the rechecks (see Experiment 2). The model and the effort come from `~/.codex/config.toml`; with no model there, the command exits 2 and asks for `--codex-model`. `--only` runs only the stages of the named variants. It prints one line per stage. Example: `node apps/ab-test/ab.mjs variants --ticket 290`.
+
+`judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>]` runs the judge v2 on the results of A, B and C1 to C4 (default: all six). It prints one line per variant. Example: `node apps/ab-test/ab.mjs judge2 --ticket 290`.
+
+`report --exp 2 [--notes <file>]` writes the page of experiment 2 to `<root>/report/exp-2.html` and prints the command that saves it. `report` takes exactly one of `--round`, `--targets` and `--exp`. Example: `node apps/ab-test/ab.mjs report --exp 2 --notes ~/.cache/claude-ab-test/report/exp-2-notes.md`.
+
+`status` also lists the runs `x-<n>` and `c1-<n>` to `c4-<n>` and the folders below `reviews/` and `rechecks/`, each with its status, its minutes, and its Claude and Codex tokens.
+
 Exit codes: 0 done, 1 the run failed or hit the time cap, 2 bad arguments or a refused command (also "sandbox busy"), 3 a quota stop, 130, 143 or 129 a stop by SIGINT, SIGTERM or SIGHUP.
 
 ## The sandbox
@@ -211,6 +219,98 @@ A failing hidden file runs once more on a control copy of the merge commit (`jud
 
 `targets --check 1` prints per target: the root, `origin/HEAD`, the output of each `probe` command (run in the root with the env of B and a new temp home), the judge rules and the ticket count. A missing file, a bad file, a file with no targets or a failed item exits 2.
 
+## Experiment 2
+
+Experiment 2 compares side A with B and four light variants on the same tickets. Every variant gets the same validated plan, the same base commit and the same judge.
+
+| Variant | Implementer | Reviewers |
+| --- | --- | --- |
+| B | Claude | none |
+| C1 | Claude | Codex |
+| C2 | Codex | Claude |
+| C3 | Claude | Claude and Codex |
+| C4 | Codex | Claude and Codex |
+
+The Claude snapshot is the B run with the plan of round 1 (`runs/b-<k>`, the run that `judge` picks). No new Claude implementation runs.
+
+The Codex snapshot is `runs/x-<n>`: one `codex exec` with the same plan prompt as B. The newest done `x-<n>` is the snapshot. A Codex run that ends with an empty diff stays `done` with the note `empty diff`.
+
+After each snapshot, a script runs the changed test files of the snapshot through the test line (the retest), on a copy, never in the snapshot tree. The result is kept in `runs/<snapshot>/retest.json`, but not a result with an unjudged file: the next `variants` call runs it again. When the retest cannot run, the variants of that snapshot stop with `<snapshot> retest failed`, and the next `variants` call runs the retest again. There is no test loop inside the implementation.
+
+A review is keyed by snapshot and reviewer engine: `reviews/<snapshot>-<engine>/`. It runs once, and each variant that needs it uses it. Example: C1 and C3 both use `reviews/b-1-codex/`.
+
+A review is a fresh read-only session. Its folder holds `plan.md`, `change.patch` (strip commit to the snapshot result) and `code/` (a copy of the result with the agent config stripped and no `.git`). Claude runs with only `Read`, `Glob` and `Grep`; Codex runs with `-s read-only`. The answer has the shape of `apps/ab-test/schemas/findings.json`.
+
+The script merges the findings of the reviewers of a variant into one list. Two findings of different reviewers are the same when they name the same file and their lines are at most 5 apart, or when half of the long words of the shorter title are in the other title. A merged item keeps the higher severity, both texts and `by: ['claude', 'codex']`. Each item gets an id `F<n>`.
+
+The fix pass resumes a fork of the implementer's session: Claude with `--resume <session> --fork-session`, Codex with `codex exec resume <thread>`. The harness copies the snapshot transcript (or the Codex home) into the run folder of the variant and replaces the snapshot tree path with the variant tree path. The source transcript does not change.
+
+The fix tree `runs/c<N>-<n>/tree` is a clone at the snapshot result commit. The fix prompt holds the merged findings and the failed tests of the retest. It holds no hidden test, no judge output and no data of another variant. The fixer fixes each valid finding in one pass and says in one line why it rejects a finding.
+
+A resume that fails makes the variant `failed: resume`. The harness never starts a fresh session in its place.
+
+After each fix, the harness checks that the snapshot tree did not change (no change in `git status`, the same `HEAD`). A change makes every fix of that snapshot `failed: changed the snapshot tree`.
+
+After the fix commit, the harness runs the changed test files of the fix (the retest of the fix). A fix with no result commit is `failed: result commit`. When the retest of the fix cannot run, the variant stops with `<fix> retest failed`, and the next call runs the retest again on the same fix. Then each reviewer of the variant checks the fix diff once more (the recheck, `rechecks/<cN>-<n>-<engine>/`): per finding `fixed`, `not-fixed` or `rejected-ok`, plus new defects. A finding is valid when a recheck says `fixed` or `not-fixed`, and fixed only when every recheck says `fixed`. There is no second fix pass.
+
+Each answer must list each id once: a recheck lists every merged finding id. A missing, repeated or unknown id fails the stage with `failed: bad answer (<ids>)`.
+
+A done stage is used again only when its `snapshot` and `snapshotCommit` are the current ones. A stage folder that is not done is renamed to `<folder>.try-<k>` before the stage runs again. The report shows such a folder as a lost try.
+
+Each Codex session gets a fresh `CODEX_HOME` in its run folder. It holds only a link `auth.json` to the real `~/.codex/auth.json`. Codex gets `-c project_doc_max_bytes=0`, so it does not load `AGENTS.md`. The implementation and the fix use `workspace-write` (no network); the reviews and the rechecks use `read-only`.
+
+After every Codex session, the harness checks that the `auth.json` link still points at the real file. When it does not, the chain stops with `failed: codex login changed in <run>`: run `codex login status`. The harness never writes the real file.
+
+Every stage gets the leak scan of side B on its tool calls, with its own folder as the tree. A suspected leak marks the variant `leak suspected`, and the report does not count that ticket for the variant.
+
+Time caps per stage: Codex implementation 180 minutes, review 30, fix 60, recheck 20. Each stage checks the quota first and every 5 minutes. A quota stop gives `stopped: quota` and exit 3; the next `variants` call continues from the first stage that is not done.
+
+`variants` holds the sandbox lock for the whole chain. It runs the 4 reviews, then the 4 fixes, then the rechecks in parallel. Different tickets can run at the same time from different terminals.
+
+Codex tokens come from the rollouts of the session's own Codex home: the last `total_token_usage.total_tokens` after the session start, minus the last total before it. With no rollout total, the harness uses the last `turn.completed` usage of `codex.jsonl`, with a note. With no total at all, `codex.total` is null with the note `codex tokens not measured`.
+
+## The judge v2
+
+`judge2` judges the results of A, B and C1 to C4 against the same requirements. It holds the sandbox lock.
+
+The requirement list is made once per ticket from the plan text only, by Codex in a folder that holds only `plan.md`. It is kept in `judge/v2/requirements.json` and never made again; delete the file to make it again.
+
+Each result goes to a blind Codex judge in a new temp folder outside the sandbox: `plan.md`, `requirements.json`, `change.patch` and `code/` (the files of the result commit, with no `.git`). The folder leaves out `.plans/`, `changelog.d/`, the stripped agent config and every `CLAUDE.md`. A variant folder holds no hidden test file of the merge. The prompt names no variant.
+
+The judge gives each requirement `met`, `partial` or `missing`, and lists its findings as `defect` or `difference`. A `difference` never counts as a defect.
+
+Each defect goes to an independent Claude confirm step (read-only). A defect counts only when the confirm step says `confirmed` with a file and a quote, and the quote is in that file of the result commit.
+
+The hidden tests run on the merge commit (the control, `judge/merge`) and on the result of each variant. A hidden test is `new` when its name is not in the base version of its file, else `existing`. A name that the base holds only in another form, for example a template string, counts as `new`.
+
+A variant failure that also fails on the merge commit moves to `excluded`. A file with no result, a file that fails before its first test, and a file whose control run has no result count as `unjudged`, never as passed.
+
+Side A has no run tree: its hidden result is the control run, and its blind diff is the base to the merge commit. A failed hidden test counts as a confirmed defect of the `test` kind.
+
+Time caps: requirements 30 minutes, judge 30, confirm 20. A quota stop ends `judge2` with exit 3; the other failures are listed and the command exits 1.
+
+## The report v2
+
+`report --exp 2` reads the tickets of round 1 and the metrics of each sandbox. It reads files only.
+
+Per ticket, the page has one column for A, B and C1 to C4. The rows: total tokens, A ÷ variant, Claude cost, active minutes, the tokens per stage, requirements met, confirmed defects by severity, hidden new and existing results, findings, fixed findings, tokens per fixed finding, the leak result and the lost tries.
+
+The total of a variant is its planning (the rule of The report) plus the implementation, the reviews, the fix and the rechecks, Claude plus Codex. A review that two variants share counts in full in each, and is named as shared. A stage with no measured tokens makes the total `n/a`: also a missing recheck of one reviewer, and an A run with a Codex session that was not measured. The tokens of lost tries are listed, not added. A fix variant takes the implementation and the leak result of the snapshot that its fix run names; when that snapshot has another result commit now, the variant total is `n/a`.
+
+The success rule. A ticket counts for a variant only when A and the variant have a judge v2 result, measured tokens, the same requirement list (a score made before the list was made again does not count), no unjudged hidden file and no suspected leak. A variant with fewer than 5 counted tickets is `not decided`.
+
+A variant passes when, over its counted tickets: the median of A tokens ÷ variant tokens is 3 or more; the median requirement coverage is at least A's; the sum of confirmed high defects is not above A's; the median hidden new pass rate is at least A's minus 0.05 and at least 90 %; the median hidden existing pass rate is at least A's.
+
+A ticket with no hidden new (or existing) test still counts; only that rate is left out, with a note. A median over no ticket is `n/a` and does not fail the rule.
+
+The hidden tests are A's own tests, so a test that checks A's exact names can fail on a correct variant. This is why the new pass rate has the tolerance of 0.05.
+
+The winner is the passing variant with the lowest median total tokens. With no passing variant, the page says `no winner` and lists the reasons.
+
+The second reviewer adds value on a ticket when C3 has fewer confirmed defects or a higher coverage than C1, or C4 than C2 (only tickets where both variants of the pair count). The answer: `not decided` with fewer than 3 such tickets; `not needed` when it adds value on none; `always` when it adds value on half of them or more; `only for complex changes` when every ticket where it adds value has an A diff above the median; else `not needed`.
+
+The page also shows the extra tokens and cost of the second reviewer (C3 − C1, C4 − C2).
+
 ## metrics.json
 
 `v`: the shape version (1).
@@ -257,4 +357,29 @@ A failing hidden file runs once more on a control copy of the merge commit (`jud
 
 `quality`: written by `judge`. For side B: `{ hidden: { files, pass, fail, shape, behaviour, unjudged, failures: [{ file, name, cls, line }], unjudgedFiles: [{ file, code, line }], excluded, support }, review: { findings, better }, diff }`. `excluded` lists the failures that also fail on the merge commit; `support` counts the support files. For side A: `{ hidden: null, review: { "b-<k>": { findings, better } }, diff }`. `diff` leaves out `.plans/` and `changelog.d/`.
 
+Experiment 2 adds these keys:
+
+`stage`: `impl`, `review`, `fix` or `recheck` (missing on `a-1` and `b-<k>`). `engine`: `claude` or `codex`. A Codex stage has `codex: { total, unmeasured, threadId }`; `claude` or `codex` holds the usage of that session only.
+
+`snapshot` and `snapshotCommit`: the run that a review, a fix or a recheck started from, and its `resultCommit`.
+
+`variant`: `C1` to `C4` on a fix run. `reviews`: the review folders that the fix used.
+
+`findings`: the checked answer of a review or a recheck. `merged`: the merged findings of a fix run, with their ids. `recheck`: per finding id of a fix run, `{ statuses, valid, fixed }`.
+
+`retest`: the result of the changed test files of a snapshot or a fix (the shape of the hidden result of `judge`).
+
+`quality2`: written by `judge2`: `{ requirements: { met, partial, missing, total, coverage, listId }, findings, confirmed: { high, medium, low, test }, hidden: { new: { pass, fail }, existing: { pass, fail }, excluded, unjudged } }`. `listId` is the id of the requirement list of the score (the start of the SHA-256 of `judge/v2/requirements.json` items). `side-a` keeps it. A new `judge2` of the result removes it first, so a judgment that fails leaves no old score.
+
 A reader treats a missing key as null.
+
+## Runbook of experiment 2
+
+1. The owner sees the cost estimate of the plan and says go. No run starts before that.
+2. Run `git pull` in the main checkout. Check that `codex login status` and `claude --version` work, and that the dashboard answers `GET /api/usage` (the quota guard needs it).
+3. For each round 1 ticket, run `node apps/ab-test/ab.mjs side-a --ticket <n> --slug <slug>` and `node apps/ab-test/ab.mjs rescan --ticket <n>`, so A has the active minutes and the full planning.
+4. Smoke ticket: run `node apps/ab-test/ab.mjs variants --ticket 290`, then `node apps/ab-test/ab.mjs status --ticket 290`. Check: every stage is `done`, no `leak suspected`, `codex login status` still works, `~/.codex/auth.json` is still a file, the `c2-1` fix tokens are below the `x-1` tokens, and the `x-1` retest result is near B's (the `variants` output prints a `<snapshot>: retest …` line for each; the full result is in `runs/<snapshot>/retest.json`; a test that fails only under Codex points at the sandbox network rule). Then run `node apps/ab-test/ab.mjs judge2 --ticket 290`. On `failed: resume` or `failed: codex login changed`, stop and tell the owner.
+5. The other 5 tickets, at most 3 at the same time (one terminal per ticket): `variants --ticket <n>`, then `judge2 --ticket <n>`, in the order of `tickets.json` (#344, #340, #343, #316, #311). A quota stop (exit 3) ends the chain: run the same command again after the window resets; done stages are skipped.
+6. Run `node apps/ab-test/ab.mjs report --exp 2 --notes <notes .md>`, then `node scripts/artifact-copies.mjs --save <page>`, and give the owner the link.
+7. Later, only after the owner's go: run the winner on the 6 round 2 tickets of `tickets.json`: `prepare`, `side-a`, `run-b --plan` (the Claude snapshot, also for a Codex winner, because B is the baseline), `variants --ticket <n> --only <winner>` (nothing for B), `judge2 --ticket <n> --variants A,B,<winner>`. `report --exp 2` has no round 2 page yet: until then, read the `judge2` lines and `status`.
+8. Later, with its own plan: one full unit suite run per result, when the test line has the hours for it.

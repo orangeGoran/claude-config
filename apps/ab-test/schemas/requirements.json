@@ -1,0 +1,20 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["items"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "text", "kind"],
+        "properties": {
+          "id": { "type": "string" },
+          "text": { "type": "string" },
+          "kind": { "type": "string", "enum": ["behaviour", "test", "doc"] }
+        }
+      }
+    }
+  }
+}

@@ -335,7 +335,8 @@ const ruleBox = (rule, label = 'Stop rule') => `<div class="rule ${rule.result.r
   + `median B behaviour pass rate ${rule.passRate === null ? 'n/a' : `${num(rule.passRate * 100, 0)} %`}; review wins ${rule.reviewWins}</p>`
   + `${rule.why.length ? `<ul>${rule.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</div>`;
 
-const page = (title, body) => `<!doctype html>
+/** Gives the HTML page with the title `title` (already escaped) and the body HTML `body`, with the report styles. */
+export const page = (title, body) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>${title}</title>
 <style>
 body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 70rem; padding: 0 1rem; color: #1d1d1f; }
