@@ -1,0 +1,18 @@
+kind: fixed
+audience: internal
+scope: tests
+summary: |
+  The server tests no longer wait 60 seconds per check when the temp folder
+  is inside the project. A test with fake tools now refuses such a temp folder
+  with a clear message, and the Codex test steps keep the temp folder of the
+  shell as it is.
+internal: |
+  New `testTmpDir(prefix, root)` in `test/test-tmp.mjs` refuses a temp folder
+  at or below a folder with `package.json` or `.git`: there Node runs the
+  extensionless CommonJS fakes (gh, claude) as ES modules and each call fails.
+  The watcher, conductor, dashboard, scout and bootstrap test harnesses use it.
+  `holdLock()` in the watcher and conductor helpers waits for a tick that
+  answers `ran: true`, and the `settle()` timeout text now names the last
+  `ran` value. The Codex `pipeline-test` and `pipeline-implement` templates
+  say never to set `TMPDIR` to a folder in the worktree; projects get the
+  rule with `/bootstrap-project --upgrade`.

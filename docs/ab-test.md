@@ -24,11 +24,13 @@ With `--plan`, side B gets the plan text in place of the ticket text. The harnes
 
 `report --round <1|2> [--notes <file>]` writes the HTML page of a round to `<root>/report/round-<n>.html` and prints the command that saves it. Example: `node apps/ab-test/ab.mjs report --round 1 --notes ~/.cache/claude-ab-test/report/round-1-notes.md`.
 
-`status [--ticket <n>]` prints one line per run: side, number, status, wall minutes, tokens, cost, prompts, CPU seconds, changed files and the leak result. Example: `node apps/ab-test/ab.mjs status --ticket 311`.
+`status [--ticket <n>]` prints one line per run: side, number, status, minutes (`active <m> min (wall <w>)`, or the wall minutes of an old metrics file), tokens, cost, prompts, CPU seconds, changed files and the leak result. After a `rescan` that changed the leak result, the line also shows the old result, for example `no leak (before: leak suspected)`. Example: `node apps/ab-test/ab.mjs status --ticket 311`.
+
+`rescan --ticket <n> [--n <k>] [--repo <path>]` measures the B runs again from their logs, with the current rules: it rewrites `activeMin`, `leak` and `leakBefore` in each `metrics.json` and keeps the other keys. It holds the sandbox lock. Without `--n` it rescans each `runs/b-<k>` folder and skips a run with no `log.jsonl` or no `metrics.json`; with `--n`, such a run exits 2. It prints one line per run, for example `b-1: active 42.5 min, no leak`. Example: `node apps/ab-test/ab.mjs rescan --ticket 344`.
 
 `cleanup --ticket <n>` removes the sandbox of a ticket. Example: `node apps/ab-test/ab.mjs cleanup --ticket 311`.
 
-`--target <key>` on `prepare`, `run-b`, `side-a`, `judge`, `status` and `cleanup` uses a target of the targets file (see Targets). Example: `node apps/ab-test/ab.mjs prepare --target web --pr 1220`.
+`--target <key>` on `prepare`, `run-b`, `side-a`, `judge`, `status`, `rescan` and `cleanup` uses a target of the targets file (see Targets). Example: `node apps/ab-test/ab.mjs prepare --target web --pr 1220`.
 
 `report --targets <k1,k2> [--notes <file>]` writes the page of the targets to `<root>/report/phase-2.html`. Example: `node apps/ab-test/ab.mjs report --targets web,api`.
 
@@ -71,7 +73,11 @@ The prompt is the issue title and body only, read at `prepare` time. With `--pla
 
 Before the result commit, the harness puts back the clone's `.git/config` and `.git/info/attributes` as they were before the session. So a git setting of side B (a clean filter, a diff driver, an fsmonitor command) never runs in a harness git call. Each harness git call also sets `core.fsmonitor=false`, and each harness diff uses `--no-ext-diff --no-textconv`.
 
-Side B can still read files outside its clone with Bash. The leak scan flags a tool call that names the main checkout or one of its other worktrees, a sandbox path outside the run's own folder (for example `ticket.json`), the folder of another run, `../..` or the PR number, and `status` shows the run as `leak suspected`.
+Side B can still read files outside its clone with Bash. The leak scan flags a tool call that names the main checkout or one of its other worktrees, a sandbox path outside the run's own folder (for example `ticket.json`), the folder of another run or the PR number, and `status` shows the run as `leak suspected`.
+
+The leak scan resolves each path with a `..` segment against the run's clone. Each call starts in the clone root; a `cd` inside the clone stays for the next calls (a `cd` in a subshell, `( … )` or `$( … )`, stays only in that subshell), and after a `cd` that the scan cannot resolve (for example `cd $X`) the folder is unknown until the next absolute `cd`. A path that resolves outside the clone, or a `..` path while the folder is unknown, is a hit with the line `<tool> (path outside the tree): <command>`. The scan follows symlinks, and also checks `ln -s` targets, the Read, Glob and Grep paths and the Glob pattern.
+
+The scan skips text that is no path: the search text of `grep`, `egrep`, `rg` and `git grep` (also after `-e`, `--regexp`, `-f` and `--file`, and after an option with a value such as `-A 3`), the program text of `python -c` and `node -e`, a heredoc body that is not fed to `bash`, `sh` or `zsh`, the Grep pattern, and absolute paths outside the sandbox. Example: `cd apps/test-worker && ls ../../changelog.d` stays in the clone, so it is no hit; `cat ../../../ticket.json` from the clone root reads the sandbox, so it is a hit.
 
 ## The quota stop
 
@@ -91,9 +97,20 @@ The output of side A is the merged PR. Side A gets no hidden test run: the merge
 
 The cost rule: `claude.cost` is the exact cost of the run (its result lines) plus an estimate for the plan session. The estimate is the run's own price per weighted token times the weighted tokens of the plan session. The report marks the plan cost with `≈`.
 
-The plan session window starts at the last user line that names `skill-1-plan` before the first Write of `.plans/<slug>.md`. It ends at the last Write of a validation round file of the slug before the run start. Only the lines in that window count, plus the subagent lines and the Codex rollouts in the window. When a mark is missing, the harness uses the slug time or the last Write of the plan file, and adds a note.
+The planning cost is the sum of every session that wrote or edited `.plans/<slug>.md` or one of its validation round files before the run start. Each such session gets one window:
 
-`wallMin` of side A is the run minutes plus the plan session minutes. The plan session minutes hold the think time of the owner in the planning chat.
+- The session with the first plan Write: from the last user line that names `skill-1-plan` before that Write to its last Write or Edit of the plan or a round file before the run start.
+- Each other session: from its last Skill call or user line that names `skill-auto-validate-plan` or `skill-1-plan` before its first such Write or Edit, to its last such Write or Edit before the run start. A line before the slug time is not a mark for it (it belongs to another plan).
+
+When a mark is missing, the window starts at the last typed user line (not a `<task-notification>`, `<system-reminder>` or session message line), else at the slug time (the first session) or the first timestamp of the transcript but not before the slug time (each other session), and the harness adds a note. Only the lines in a window count, plus the subagent lines of that session and the Codex rollouts that start in the window and name `<slug>.md`. A message id counts once over all windows, and a rollout counts once. `split.plan.sessions` lists each window, and the report shows them under the ticket table.
+
+The minutes come from the log events, not from the file change time. The active minutes sum the gaps between the timestamps; a gap counts in full when an open tool call (from its `tool_use` line to its `tool_result` line, cut at the next `init` line) or a Codex rollout of the run covers it, else it counts at most 10 minutes. So a pause (a quota hold, a night) does not count, but a long test run or Codex step does.
+
+Example: a run log with events at 10:00 and 14:00 and no open call between them has 240 wall minutes and 10 active minutes, so `split.run.pausedMin` is 230.
+
+`split.run` holds `wallMin` (first to last event), `activeMin` and `pausedMin` (wall minus active). The planning windows that overlap are merged; the plan minutes are the active minutes of the merged windows, and a gap between 2 windows counts nothing. `wallMin` of side A is the run wall minutes plus the length of the planning windows, and `activeMin` is the run active minutes plus the plan active minutes.
+
+A second `side-a` keeps the `quality` and the `tests` (when not null) of the earlier A metrics file, because the background output files of the test time split can be gone.
 
 The test time split reads each `check-slot.mjs full|one|e2e` call of the run. The queue wait is the `started after <s>s` number. The run time is the end time minus the start time minus the queue wait.
 
@@ -130,6 +147,12 @@ The review has the same quota guard as side B: a check before the start and ever
 The stop rule: a ticket counts only when both sides have complete data (side A metrics, a done B run with a plan, the review, the token totals, and judged hidden tests). Round 2 runs only when 5 or more tickets count, the median of A tokens ÷ B tokens is 10 or more, the median behaviour pass rate of B is 90 % or more, and B has no more `high` findings than A on 4 or more tickets.
 
 The behaviour pass rate is passed ÷ (passed + behaviour failures). Shape failures do not count in it.
+
+Every run that started from the plan has the same planning cost as side A. So the report adds the planning of the ticket (`split.plan` of side A: the Claude tokens, the Codex tokens, the estimated cost and the active minutes) to each variant column of a run with a plan, shown as `flow + planning`. A run with no plan (the ticket text) gets no planning. The A column shows its own totals, which already hold its planning. A missing planning field makes that total `n/a`, never the flow number alone.
+
+Example: side A of #290 has 31.7M tokens, B has 0.9M flow tokens and the planning has 7.5M tokens, so the ratio is 31.7M ÷ 8.4M = 3.8x. The ratio row, the stop rule and the targets summary use these totals.
+
+The Minutes row shows the active minutes with the wall minutes in brackets; an old metrics file with no `activeMin` shows its wall minutes, marked `(wall)` in a column with planning. The time table shows the active run minutes, the paused minutes and the plan minutes. The Leak row shows the leak result of each B run, and the old result when a `rescan` changed it. A cost sum of the targets summary with one missing value shows `n/a (<k> of <n> measured)`.
 
 With fewer than 5 counted tickets, the result is `not decided`, with the missing parts. Else the result is `stop` or `go`.
 
@@ -198,6 +221,8 @@ A failing hidden file runs once more on a control copy of the merge commit (`jud
 
 `startedAt`, `endedAt`, `wallMin`: the time of the run.
 
+`activeMin`: the active minutes of the run (see Side A), or null with fewer than 2 timestamps.
+
 `status`: `done`, `failed: <reason>`, `stopped: quota`, `stopped: time` or `stopped: signal`.
 
 `claude`: `{ tokens: { input, cacheWrite, cacheRead, output }, total, cost }`, or null with no result line. `codex` is null for side B.
@@ -214,6 +239,8 @@ A failing hidden file runs once more on a control copy of the merge commit (`jud
 
 `leak`: `{ suspect, lines }`.
 
+`leakBefore`: the `leak` before the first `rescan` (only after a rescan).
+
 `resultCommit`: the commit `ab: side result` in the run's clone, or null when the commit failed.
 
 `notes`: the notes of the run (quota readings, a failed commit).
@@ -222,7 +249,7 @@ A failing hidden file runs once more on a control copy of the merge commit (`jud
 
 `tests`: side A only: `{ calls, queueSec, runSec, unsplitSec, unsplit, noEnd, remote, multiPart, fullRuns, scope: [{ k, n }], unitFiles }`. `noEnd` counts the unsplit calls with no known end time; their time is not in `unsplitSec`.
 
-`split`: side A only: `{ plan: { claude: { tokens, total, cost, costSource }, codex, min, notes }, run: { claude, codex, min } }`. `costSource` is `estimate`.
+`split`: side A only: `{ plan: { claude: { tokens, total, cost, costSource }, codex, min, activeMin, sessions: [{ sessionId, from, to, notes }], notes }, run: { claude, codex, wallMin, activeMin, pausedMin, min } }`. `costSource` is `estimate`; `min` is the active minutes.
 
 `target`: the target key, or null for claude-config.
 

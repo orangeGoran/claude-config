@@ -27,6 +27,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 | `apps/dashboard/page/` | The dashboard page (page.html, js/main.js, styles.mjs) and its section modules and CSS files (`page/js/`) |
 | `apps/scout/` | The scout: finds problems in the projects and writes plan proposals |
 | `apps/ab-test/` | The A/B test harness: the pipeline against a plain Claude session on merged tickets; guide docs/ab-test.md |
+| `apps/test-worker/` | The test worker: takes test jobs from the dashboard's test line and runs them on another computer (worker.mjs, start.mjs, bench.mjs) |
 | `apps/plans-mac/` | Shipyard, the Mac app of the dashboard (Swift shell around the page); rules in `apps/plans-mac/AGENTS.md` |
 | `test/` | node --test tests of the skills (each app has its own test/ folder) |
 | `scripts/` | Setup, service templates and helper scripts |
@@ -130,6 +131,7 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Build and install the Mac app (Shipyard) | `npm run build-app` |
 | Run a test dashboard by hand | `DASH_PORT=4911 DASH_NO_OPEN=1 DASH_WATCH_MS=0 node apps/dashboard/server.mjs` (stop it by its PID) |
 | Test cost per file (one at a time) | `node scripts/test-cost.mjs` (options: --json, --busy N, --fail-log FILE, test files; default: the npm test files) |
+| Test stage cost of finished runs (main checkout) | `node scripts/test-stage-cost.mjs --run <slug>:<pr> [--run …] [--cut <path>] [--json]` (hand-run only) |
 | Start a test worker (asks for the settings, saves them, a later start uses them) | `npm run worker` (options after `--`: `--ask`, `--yes`, `--config <file>`) |
 | Speed benchmark (this computer) | `node apps/test-worker/bench.mjs` (options: --runs N, --json) |
 | A/B test: prepare a ticket | `node apps/ab-test/ab.mjs prepare --ticket <n> --pr <n>` (hand-run only) |
@@ -139,6 +141,7 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | A/B test: judge a ticket | `node apps/ab-test/ab.mjs judge --ticket <n>` (hand-run only) |
 | A/B test: the round report | `node apps/ab-test/ab.mjs report --round <1 or 2> --notes <file>` (hand-run only) |
 | A/B test: status | `node apps/ab-test/ab.mjs status` (hand-run only) |
+| A/B test: re-measure the B runs | `node apps/ab-test/ab.mjs rescan --ticket <n>` (hand-run only) |
 | A/B test: remove a sandbox | `node apps/ab-test/ab.mjs cleanup --ticket <n>` (hand-run only) |
 | A/B test: check the targets | `node apps/ab-test/ab.mjs targets --check 1` (hand-run only) |
 

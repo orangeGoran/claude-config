@@ -1,0 +1,22 @@
+kind: fixed
+audience: internal
+scope: ab-test
+summary: |
+  The hand-run A/B test harness now measures the round 1 runs fairly (#382).
+  Each run shows its active minutes next to its wall minutes, so a long pause
+  does not count as work. A B run that got the plan now also carries the cost of
+  the planning sessions, and the leak scan no longer flags a path that stays
+  inside the run tree. A new rescan command measures the old B runs again.
+internal: |
+  `metrics.mjs`: `activeMinutes` and `logActivity` (log points plus open tool
+  calls; a gap with no open call counts at most `ACTIVE_GAP_MS`, 10 min);
+  `buildMetrics` writes `activeMin` after `wallMin`; the leak scan resolves `..`
+  paths against the run tree (`realpathSync.native`). `side-b.mjs`: `rescanRun`
+  (sandbox lock, keeps the first `leakBefore`, writes `activeMin` and a new
+  `leak`). `ab.mjs rescan --ticket <n> [--n <k>]` skips a run with no log or no
+  metrics, exits 2 on a refused run. `side-a.mjs`: `planSessions` and
+  `mergeWindows` give `split.plan.sessions` (each message id counted once), run
+  minutes come from log events and rollout spans, and a non-null `tests` is kept
+  on a new side-a. `report.mjs`: `variantTotal` adds A's planning to each B run
+  with a plan (the ratio and the stop rule use it), a Leak row, a Paused min
+  column, and `n/a (k of n measured)` sums. Guide: docs/ab-test.md.
