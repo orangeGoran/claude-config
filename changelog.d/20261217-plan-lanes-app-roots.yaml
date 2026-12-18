@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: tooling
+summary: |
+  plan-lanes now places a plan that changes only files under apps/test-worker/ or apps/ab-test/. Before, it excluded such a plan as "names no code files", so the dashboard did not start it (#376). A new test fails when a tracked app folder has no plan-lanes root.
+internal: |
+  The owner commit aac7ba81 added apps/ab-test/ and apps/test-worker/ to layout.folders in .claude/bootstrap.json and to FOOTPRINT_ROOTS in .claude/scripts/plan-lanes.mjs (renderHash updated, the template is unchanged). This change adds the apps/test-worker/ row to the AGENTS.md Layout table and two tests in test/bootstrap-project-plan-lanes.test.mjs: one reads this repo's FOOTPRINT_ROOTS, layout.folders and git ls-files apps and checks that each app folder has a root and that FOOTPRINT_ROOTS equals the render of layout.folders; one checks in a rendered sample repo that a new and a tracked file under a layout folder are hard, and that without the folder entry the plan is excluded with the name unresolved.
