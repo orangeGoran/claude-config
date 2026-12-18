@@ -4,7 +4,6 @@
 - **Parent**: `.plans/20261216-102608-worker-job-status-parent.md`
 - **Tickets**: #344
 - **Sprint**: night-1217
-- **Waits for**: claude-config plan 20261217-234828-plan-lanes-app-roots merged
 - **Lane**: full (R1 size: 9 files, limit 4)
 
 ## Goal

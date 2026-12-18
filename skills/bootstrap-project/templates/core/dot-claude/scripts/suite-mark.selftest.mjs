@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, unitTestFilesOf, generatedSubmodulesOf, nameKey, isUnitTestPath, normalizeFailed, importGraph } from './suite-mark.mjs';
+import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, unitTestFilesOf, generatedSubmodulesOf, nameKey, isUnitTestPath, normalizeFailed, importGraph, testsOf, flakyFiles } from './suite-mark.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'suite-mark.mjs');
 const REPORT = '.plans/auto-runs/20261201-090000-demo.md';
@@ -1695,6 +1695,20 @@ test('flaky full: a test that imports the changed file is touched; one that does
   } finally { cleanup(r); }
 });
 
+test('flakyFiles: scoped false counts only the change as touched; the default also counts its scoped tests', () => {
+  const r = scopeRepo({ ...ORDERS, [filler(1)]: "import './h.js';\n", 'test/h.js': "import '../src/feature/orders.js';\n" });
+  try {
+    editOrders(r);
+    r.put('test/orders.test.js', "import '../src/feature/orders';\n// edited\n");
+    const root = realpathSync(r.dir);
+    assert.deepEqual(flakyFiles(root, 'main', null, [filler(1)]), { reason: 'touched by the change: test/filler1.test.js' });
+    assert.deepEqual(flakyFiles(root, 'main', null, [filler(1)], { scoped: false }), { rerun: ['test/filler1.test.js'] });
+    // a test file of the change is touched in both
+    assert.deepEqual(flakyFiles(root, 'main', null, ['test/orders.test.js']), { reason: 'touched by the change: test/orders.test.js' });
+    assert.deepEqual(flakyFiles(root, 'main', null, ['test/orders.test.js'], { scoped: false }), { reason: 'touched by the change: test/orders.test.js' });
+  } finally { cleanup(r); }
+});
+
 test('flaky full: a test that imports a deleted test helper is touched; another test may run alone', () => {
   const r = scopeRepo({ 'src/__tests__/setup.js': 'export const user = "Ana Example";\n', 'src/__tests__/app.test.js': "import './setup.js';\n" });
   try {
@@ -1884,6 +1898,78 @@ test('unitTestFilesOf: [] for a missing file or field; throws on a list that is 
     writeFileSync(path.join(dir, ANSWERS), unitFilesAnswers(['^src/.*\\.spec\\.ts$']));
     assert.deepEqual(unitTestFilesOf(dir).map(String), ['/^src\\/.*\\.spec\\.ts$/']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// the graph options of importGraph() and testsOf(): a repo where each option changes one list
+const OPTS_FILES = {
+  'src/a.mjs': 'export const a = 1;\n',
+  'src/b.mjs': 'export const b = 1;\n',
+  'lib/registry.mjs': "import '../src/a.mjs';\nimport '../src/b.mjs';\n",
+  'tools/roots.mjs': "export const roots = ['src/'];\n",
+  'test/a.test.mjs': "import '../src/a.mjs';\n",
+  'test/helper.test.mjs': "import '../src/a.mjs';\n",
+  'test/b.test.mjs': "import './helper.test.mjs';\n",
+  'test/reg.test.mjs': "import '../lib/registry.mjs';\n",
+  'test/roots.test.mjs': "import '../tools/roots.mjs';\n",
+  'util/gamma.mjs': 'export const g = 1;\n',
+  'test/key.test.mjs': "const name = 'gamma';\n",
+};
+const testsWith = (r, p, opts) => testsOf(r.dir, [p], [], [], opts).byPath.get(p);
+
+test('testsOf: no options gives the lists of the full graph', () => {
+  const r = repo(OPTS_FILES);
+  try {
+    assert.deepEqual(testsOf(r.dir, ['src/a.mjs'], []).byPath.get('src/a.mjs'),
+      ['test/a.test.mjs', 'test/b.test.mjs', 'test/helper.test.mjs', 'test/reg.test.mjs', 'test/roots.test.mjs']);
+    assert.deepEqual(testsOf(r.dir, ['src/b.mjs'], []).byPath.get('src/b.mjs'), ['test/reg.test.mjs', 'test/roots.test.mjs']);
+    // an empty opts object is the same as no opts
+    assert.deepEqual(testsWith(r, 'src/b.mjs', {}), ['test/reg.test.mjs', 'test/roots.test.mjs']);
+  } finally { cleanup(r); }
+});
+
+test('testsOf: folders false drops the tests that reach the path only through a folder text', () => {
+  const r = repo(OPTS_FILES);
+  try {
+    assert.deepEqual(testsWith(r, 'src/b.mjs', { folders: false }), ['test/reg.test.mjs']);
+    assert.ok(testsWith(r, 'src/b.mjs').includes('test/roots.test.mjs'));
+  } finally { cleanup(r); }
+});
+
+test('testsOf: testWalk false lists a reached test file but does not walk on through it', () => {
+  const r = repo(OPTS_FILES);
+  try {
+    const off = testsWith(r, 'src/a.mjs', { testWalk: false });
+    assert.ok(off.includes('test/a.test.mjs') && off.includes('test/helper.test.mjs'), off.join(' '));
+    assert.ok(!off.includes('test/b.test.mjs'), off.join(' '));
+    assert.ok(testsWith(r, 'src/a.mjs').includes('test/b.test.mjs'));
+  } finally { cleanup(r); }
+});
+
+test('testsOf: cut stops the walk at the given paths, but a cut path is still walked from itself', () => {
+  const r = repo(OPTS_FILES);
+  try {
+    assert.deepEqual(testsWith(r, 'src/b.mjs', { cut: ['lib/registry.mjs'] }), ['test/roots.test.mjs']);
+    assert.deepEqual(testsWith(r, 'lib/registry.mjs', { cut: ['lib/registry.mjs'] }), ['test/reg.test.mjs']);
+  } finally { cleanup(r); }
+});
+
+test('testsOf: nameKey false selects no test file by the name key', () => {
+  const r = repo(OPTS_FILES);
+  try {
+    assert.deepEqual(testsWith(r, 'util/gamma.mjs'), ['test/key.test.mjs']);
+    assert.deepEqual(testsWith(r, 'util/gamma.mjs', { nameKey: false }), []);
+  } finally { cleanup(r); }
+});
+
+test('importGraph: folders false in the fourth argument removes the folder links only', () => {
+  const r = repo(OPTS_FILES);
+  try {
+    const files = git(r.dir, 'ls-files', '-z').split('\0').filter((s) => s !== '');
+    assert.ok(importGraph(r.dir, files).get('src/a.mjs').has('tools/roots.mjs'));
+    const off = importGraph(r.dir, files, [], { folders: false }).get('src/a.mjs');
+    assert.ok(!off.has('tools/roots.mjs'));
+    assert.ok(off.has('lib/registry.mjs') && off.has('test/a.test.mjs'));
+  } finally { cleanup(r); }
 });
 
 test('isUnitTestPath: the third argument (pipeline.unitTestFiles) narrows the test files', () => {

@@ -48,6 +48,7 @@
 //          (not in the change and not a scoped test of it): "rerun alone: <k> test files", then each
 //          file; exit 1: "not a test file: …", "unknown submodule: …" or "touched by the change: …";
 //          exit 2: usage, a bad answers file or pattern, a bad base or an error.
+//          codex-step.mjs sort calls it with only the change as touched.
 //          flaky takes no --report; scope and flaky only read: they never write or delete a mark.
 //          For scope and flaky, a unit test file is a test file by its name that is not end to end
 //          and, when pipeline.unitTestFiles of <repo root>/.claude/bootstrap.json is set, matches
@@ -59,6 +60,10 @@
 // <repo root>/.claude/bootstrap.json names (the repo writes its files, for example an OpenAPI
 // export) counts by its commit only: its uncommitted files do not count. An entry is <git mode>:<content hash>, so the mark survives the
 // commit of the same content. Writes only the two mark files next to the report.
+//
+// importGraph() and testsOf() take an optional last argument (opts) that turns off one part of the
+// graph (the folder rule, the name key, the walk through test files, or the walk through the given
+// paths). The commands never pass it; scripts that measure the scope do.
 //
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, readlinkSync, realpathSync, existsSync } from 'node:fs';
@@ -606,8 +611,11 @@ function pathTexts(text) {
  * "/" and a bare word link no folder. The aliases of compilerOptions.paths
  * in the root tsconfig.json or jsconfig.json (also from the configs that it extends with a
  * relative path) resolve from baseUrl, else from the folder of the file that sets paths.
+ * opts.folders (default true): false → a text that names a folder links to no file (the folder
+ * rule is off); the other links stay.
  */
-export function importGraph(root, files, extra = []) {
+export function importGraph(root, files, extra = [], opts = {}) {
+  const folders = opts.folders !== false;
   const targets = new Set([...files, ...extra]);
   const below = new Map();
   for (const f of targets) {
@@ -627,7 +635,7 @@ export function importGraph(root, files, extra = []) {
   // with "/" (a folder, never a module name), so the folder rule wins over an index file in it
   const resolveOne = (c, folder, dirText) => {
     const hits = [];
-    if (folder && dirText && below.has(c)) return below.get(c);
+    if (folder && dirText && below.has(c)) return folders ? below.get(c) : [];
     if (targets.has(c)) return [c];
     for (const ext of RESOLVE_EXTS) {
       if (targets.has(c + ext)) hits.push(c + ext);
@@ -638,7 +646,7 @@ export function importGraph(root, files, extra = []) {
       if (re.test(c)) for (const ext of exts) if (targets.has(c.replace(re, ext))) hits.push(c.replace(re, ext));
     }
     if (hits.length) return hits;
-    return folder && below.has(c) ? below.get(c) : [];
+    return folders && folder && below.has(c) ? below.get(c) : [];
   };
   const clean = (c) => c.replace(/\/+$/, '');
   const usable = (c) => c !== '' && c !== '.' && !c.startsWith('..') && !c.startsWith('/');
@@ -681,8 +689,18 @@ export function importGraph(root, files, extra = []) {
  * that the graph cannot read (not JS or TS) whose text holds the name key of the path
  * (case-sensitive); when no test file reaches the path through the graph, the unit test files
  * whose text holds the name key. Each file is read once.
+ * opts (each option off only when set; no opts gives the lists above):
+ *   nameKey (default true): false → the name key selects no test file.
+ *   folders (default true): passed to importGraph().
+ *   testWalk (default true): false → a reached unit test file is a test of the path, but the walk
+ *     does not go on through it.
+ *   cut (default []): repo paths that the walk does not go on through; a cut path that is the path
+ *     itself is still walked from.
  */
-export function testsOf(root, paths, e2ePatterns, unitTestPatterns = []) {
+export function testsOf(root, paths, e2ePatterns, unitTestPatterns = [], opts = {}) {
+  const useKey = opts.nameKey !== false;
+  const testWalk = opts.testWalk !== false;
+  const cut = new Set(opts.cut ?? []);
   const files = repoFiles(root);
   const testFiles = files.filter((p) => isUnitTestPath(p, e2ePatterns, unitTestPatterns)).sort();
   const testSet = new Set(testFiles);
@@ -698,7 +716,7 @@ export function testsOf(root, paths, e2ePatterns, unitTestPatterns = []) {
     const b = path.posix.basename(f);
     baseCount.set(b, (baseCount.get(b) ?? 0) + 1);
   }
-  const graph = importGraph(root, files, paths.filter((p) => !fileSet.has(p)));
+  const graph = importGraph(root, files, paths.filter((p) => !fileSet.has(p)), { folders: opts.folders !== false });
   // the unit test files that reach p through the graph, directly or through other files
   const reachedTests = (p) => {
     const seen = new Set([p]);
@@ -709,7 +727,9 @@ export function testsOf(root, paths, e2ePatterns, unitTestPatterns = []) {
         if (seen.has(from)) continue;
         seen.add(from);
         // a test file can be a helper that other tests import: the walk goes on through it
-        if (testSet.has(from)) found.push(from);
+        const isTest = testSet.has(from);
+        if (isTest) found.push(from);
+        if (cut.has(from) || (isTest && !testWalk)) continue;
         queue.push(from);
       }
     }
@@ -724,7 +744,7 @@ export function testsOf(root, paths, e2ePatterns, unitTestPatterns = []) {
     // the path itself counts once, also when it is deleted (no longer a repo file)
     const base = path.posix.basename(p.replace(/\/+$/, ''));
     const count = (baseCount.get(base) ?? 0) + (fileSet.has(p) ? 0 : 1);
-    const key = nameKey(p, new Map([[base, count]]));
+    const key = useKey ? nameKey(p, new Map([[base, count]])) : null;
     const byKey = (list) => (key ? list.filter((t) => textOf(t).includes(key)) : []);
     const reached = reachedTests(p);
     // the name key runs over all test files only when no test reaches the path through the graph
@@ -844,8 +864,11 @@ export function normalizeFailed(root, name, testFiles, files = testFiles) {
  * Decides which failed test files may run again alone. Returns {rerun} (repo-relative, in the
  * given order, no duplicates) or {reason}: "not a test file: …", "unknown submodule: …" or
  * "touched by the change: …" (a file in the change or a scoped test of it), in that order.
+ * opts.scoped (default true): with false, only the files of the change count as touched, and
+ * the scoped tests of the change are not looked up.
  */
-export function flakyFiles(root, base, versionFile, names) {
+export function flakyFiles(root, base, versionFile, names, opts = {}) {
+  const scoped = opts.scoped !== false;
   const e2ePatterns = e2ePathsOf(root);
   const unitTestPatterns = unitTestFilesOf(root);
   const files = repoFiles(root);
@@ -855,9 +878,11 @@ export function flakyFiles(root, base, versionFile, names) {
   if (bad.length) return { reason: `not a test file: ${listPaths(bad)}` };
   const { change, unknown } = changeOf(root, base, versionFile);
   if (unknown.length) return { reason: `unknown submodule: ${listPaths(unknown)}` };
-  const { byPath } = testsOf(root, change, e2ePatterns, unitTestPatterns);
   const touched = new Set(change);
-  for (const list of byPath.values()) for (const t of list) touched.add(t);
+  if (scoped) {
+    const { byPath } = testsOf(root, change, e2ePatterns, unitTestPatterns);
+    for (const list of byPath.values()) for (const t of list) touched.add(t);
+  }
   const rerun = [...new Set(norm.map((x) => x.f))];
   const hit = rerun.filter((f) => touched.has(f));
   if (hit.length) return { reason: `touched by the change: ${listPaths(hit)}` };

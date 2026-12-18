@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog } from './watcher-helpers.mjs';
+import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, holdLock, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog } from './watcher-helpers.mjs';
 
 test('tick on demand: without the hook, or with the watcher off, POST /api/test/tick is not found', async () => {
   for (const [prefix, extra] of [['tk-off', { DASH_TEST_TICK: '' }], ['tk-nowatch', { DASH_WATCH_MS: '0' }]]) {
@@ -109,6 +109,16 @@ test('tick on demand: a cross-site request is refused and runs no tick', async (
   } finally { await stop(s); }
 });
 
+test('holdLock retries until a tick acquires the lock', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => new Response(JSON.stringify({ ran: ++calls >= 3 }), { status: 200 });
+  try {
+    await holdLock(12345, 5000);
+    assert.equal(calls, 3);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
 test('tick on demand: a second server in the HOME of the main server answers ran false', async () => {
   const [p2, q2] = [await freePort(), await freePort()];
   const second = await startServer(envFor(home, p2, q2));
@@ -116,6 +126,9 @@ test('tick on demand: a second server in the HOME of the main server answers ran
   try {
     assert.equal((await tick()).ran, true, 'the main server holds the lock');
     assert.equal((await tick(p2)).ran, false);
+    // a settle() on it names the lock in its timeout text, and holdLock() fails with the lock reason
+    await assert.rejects(settle(() => false, 'never', 1000, p2), /last tick ran: false\)/);
+    await assert.rejects(holdLock(p2, 1000), /timed out waiting for the test server on port \d+ holds the watcher lock/);
   } finally { await stop(second); }
 });
 
@@ -128,7 +141,9 @@ test('tick on demand: settle() asks one tick per check, takes a thrown error as 
     assert.equal((await tick(p)).tick - c0 - 1, 3, 'three ticks for three checks');
     let m = 0;
     assert.equal(await settle(async () => { if (++m === 1) throw new Error('not yet'); return true; }, 'the second try', WAIT_MS, p), true);
-    await assert.rejects(settle(() => false, 'never', 1000, p), /timed out waiting for never \(ticks asked: \d+\)/);
+    await assert.rejects(settle(() => false, 'never', 1000, p), /timed out waiting for never \(ticks asked: \d+, last tick ran: true\)/);
+    // the own-HOME server holds its lock: holdLock() resolves
+    await holdLock(p, 1000);
   } finally { await stop(s); }
 });
 

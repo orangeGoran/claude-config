@@ -483,6 +483,38 @@ test('planSections switches, the Test data rule once, the no-entry form and repo
     // skill-3-test sorts each failure by layer, with a regression rule
     const t3 = skillOf(def.repo, 'skill-3-test');
     for (const want of ['### Sort each failure by layer', '| Test data |', '| Frontend |', '| Backend |', '| Environment |', 'is a regression from this change until you show otherwise', '**Failures by layer:**']) assert.ok(t3.includes(want), want);
+    // the sort of failures outside the diff, and the partial step after a Codex fallback
+    for (const want of ['the same failure on', '[--after-codex]', '## After a Codex fallback', 'codex-step.mjs open --report',
+      'codex-step.mjs sort --worktree . --base origin/<base>', 'after codex: partial <n>', 'test step: after codex — <k> open files',
+      'except a file that `codex-step.mjs sort` called `- flaky:` or `- base failure:`',
+      'or only files that `codex-step.mjs sort` called `- flaky:` or `- base failure:`',
+      'Results from an earlier run do not count, except the Codex scoped run of **After a Codex fallback**',
+      'A result from an earlier run instead of a fresh one (except the Codex scoped run of **After a Codex fallback**']) assert.ok(t3.includes(want), want);
+    assert.ok(t3.indexOf('## After a Codex fallback') < t3.indexOf('## Step 1 '), 'the Codex fallback section comes before Step 1');
+    const afterCodex = t3.slice(t3.indexOf('## After a Codex fallback'), t3.indexOf('## Step 1 '));
+    for (const want of [
+      'Exit 1, exit 2 or a denied call → write the summary line `after codex: full step (<its line>)` and run this skill as written',
+      'The scope of Step 2 is the printed open files plus the test files that this session writes for the plan',
+      'A `sandbox` file that the end-to-end rows cover runs with "Test (end to end)" and its file filter',
+      'in place of the Scoped gate, run "Test (one file)" once with the open unit test files and this session\'s new test files',
+      'When this session changed any other file (a code file, a test helper, another test file, a lint fix',
+      'run the Scoped gate of `unit-suite.md` as written instead',
+      'open` then says `full: partial step ran before`',
+    ]) assert.ok(afterCodex.includes(want), want);
+    for (const want of [
+      'before the first fix of a test file that still fails',
+      'A file with no result line stays a failure',
+      '`- flaky:` and `- base failure:` lines are not from this change: no fix',
+      'A `- failed:` line is from this change: fix it',
+      'The command is denied or exits 2 → the failure stays a failure',
+    ]) assert.ok(t3.includes(want), want);
+    const us = readF(def.repo, '.claude/skills/skill-auto-pipeline/unit-suite.md');
+    for (const want of ['not from this change: <n> files', 'Before a failure counts, sort the failing test files']) assert.ok(us.includes(want), want);
+    for (const want of [
+      'A file with a `- flaky:` or `- base failure:` line does not count and gets no fix',
+      'When every failing file got such a line, the gate passes',
+      'Any other failure counts toward the failure budget',
+    ]) assert.ok(us.includes(want), want);
   } finally {
     rmSync(def.dir, { recursive: true, force: true });
     rmSync(own.dir, { recursive: true, force: true });
