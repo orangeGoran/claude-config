@@ -27,6 +27,7 @@ Instruction files are `AGENTS.md`. Each one has a one-line `CLAUDE.md` (`@AGENTS
 | `apps/dashboard/page/` | The dashboard page (page.html, js/main.js, styles.mjs) and its section modules and CSS files (`page/js/`) |
 | `apps/scout/` | The scout: finds problems in the projects and writes plan proposals |
 | `apps/ab-test/` | The A/B test harness: the pipeline against a plain Claude session on merged tickets; guide docs/ab-test.md |
+| `apps/test-worker/` | The test worker: takes test jobs from the dashboard's test line and runs them on another computer (worker.mjs, start.mjs, bench.mjs) |
 | `apps/plans-mac/` | Shipyard, the Mac app of the dashboard (Swift shell around the page); rules in `apps/plans-mac/AGENTS.md` |
 | `test/` | node --test tests of the skills (each app has its own test/ folder) |
 | `scripts/` | Setup, service templates and helper scripts |
