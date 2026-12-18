@@ -11,7 +11,7 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
 **After a Codex step.** The launcher runs a Codex implement or test step itself (the Timeline line `implement engine: codex` or `test engine: codex`) and writes the section, the status and the cut.
 - With `--start-at=test` after `implement engine: codex`: the open owner questions of the handoff file count as reported by `/skill-2-implement`. Apply `needs-decision.md` item 1 (the policy) before the Test phase, as after a Claude Implement phase.
 - For each Timeline line `codex hook checks: lint errors in <n> files (<lint file>)` with no later `codex lint fixed` line, read its lint file and fix those files first; then run their scoped tests, and write the Timeline line `codex lint fixed`. This also holds after a fallback (`implement engine: codex → claude (…)` or `test engine: codex → claude (…)`).
-- With `--start-at=test` after `test engine: codex → claude (…)`: the tests that Codex wrote are in the tree; review them as tests of the branch.
+- With `--start-at=test` after `test engine: codex → claude (…)`: the tests that Codex wrote are in the tree; review them as tests of the branch. Invoke `/skill-3-test` with `--after-codex` added: it runs only the open files of the Codex result (`codex-step.mjs open`), or the full step when there is no usable result.
 
 Open questions → read `needs-decision.md`. A finding whose cause is in another repo → read `defects.md`. A phase that fails gets the failure budget of the core.
 
