@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { scanLog, claudeUsage, promptCount, agentsReads, leakNeedles, leakScan, diffStat, buildMetrics, writeMetrics, readPlan, BLIND_EXCLUDES, PROMPT_RULE } from '../metrics.mjs';
+import { scanLog, claudeUsage, promptCount, agentsReads, leakNeedles, leakScan, diffStat, buildMetrics, writeMetrics, readPlan, BLIND_EXCLUDES, PROMPT_RULE, activeMinutes, logActivity, ACTIVE_GAP_MS, shellCommands } from '../metrics.mjs';
 import { folder, git, fakeRepo } from './ab-helpers.mjs';
 
 const mu = (input, output, cost) => ({ 'claude-test-1': { inputTokens: input, outputTokens: output, cacheReadInputTokens: 10, cacheCreationInputTokens: 5, costUSD: cost } });
@@ -44,10 +44,10 @@ test('agentsReads counts the Reads of AGENTS.md files', () => {
   assert.equal(agentsReads([{ name: 'Read', input: { file_path: 'apps/x/AGENTS.md' } }, { name: 'Read', input: { file_path: 'README.md' } }]), 1);
 });
 
-test('leakScan flags the main checkout, other runs, ../.. paths and the PR number', (t) => {
+test('leakScan flags the main checkout, other runs, a path out of the tree and the PR number', (t) => {
   const repo = folder(t);
   const sandbox = '/tmp/ab/9001';
-  const needles = leakNeedles({ repo, pr: 335, sandbox, own: 'b-2' });
+  const needles = leakNeedles({ repo, pr: 335, sandbox, own: 'b-2', tree: `${sandbox}/runs/b-2/tree` });
   const hits = [
     { name: 'Bash', input: { command: `cat ${repo}/src/a.mjs` } },
     { name: 'Bash', input: { command: 'cat ../../runs/a-1/tree/x' } },
@@ -70,6 +70,105 @@ test('leakScan flags the main checkout, other runs, ../.. paths and the PR numbe
   const r = leakScan(hits, needles);
   assert.equal(r.lines.length, 9);
   assert.match(r.lines[0], /^Bash: \{"command":"cat /);
+});
+
+// a sandbox in a temp folder: <sandbox>/runs/b-2/tree, with `link` in the tree pointing to <sandbox>/judge
+const treeSandbox = (t) => {
+  const sandbox = folder(t);
+  const tree = path.join(sandbox, 'runs', 'b-2', 'tree');
+  mkdirSync(path.join(tree, 'apps'), { recursive: true });
+  mkdirSync(path.join(sandbox, 'judge', 'files'), { recursive: true });
+  symlinkSync(path.join(sandbox, 'judge', 'files'), path.join(tree, 'link'));
+  return { sandbox, tree, needles: leakNeedles({ repo: folder(t), pr: 335, sandbox, own: 'b-2', tree }) };
+};
+const bash = (command) => ({ name: 'Bash', input: { command } });
+
+test('leakScan with a tree flags each real escape with a .. path', (t) => {
+  const { sandbox, tree, needles } = treeSandbox(t);
+  const hits = [
+    bash('cat ../../../ticket.json'),
+    bash('cd .. && cat ../x'),
+    bash('cd $X && cat ../y'),
+    { name: 'Read', input: { file_path: `${sandbox}/runs/b-2/tree/../../../ticket.json` } },
+    bash(`cat ${sandbox}/runs/b-2/tree/../../../judge/x`),
+    bash('bash -c "cat ../../../ticket.json"'),
+    bash('node x.mjs --file=../../../ticket.json'),
+    bash('rg -e needle ../../../ticket.json'),
+    bash('grep -e x -- ../../../judge/y'),
+    bash('cat <../../../ticket.json'),
+    bash('(cd ..;cat ../x)'),
+    { name: 'Glob', input: { pattern: '../../../judge/**' } },
+    bash('bash <<EOF\ncat ../../../ticket.json\nEOF'),
+    // a heredoc that a pipe gives to a shell is shell text too
+    bash('cat <<EOF | bash\ncat ../../../ticket.json\nEOF'),
+    bash('cat <<EOF | tee /dev/null | sh\ncat ../../../ticket.json\nEOF'),
+    // rg --files has no search text: its argument is a path
+    bash('rg --files ../../../judge'),
+    // an attached -f value is the pattern file, a path
+    bash('grep -f../../../judge/x src'),
+    { name: 'Read', input: { file_path: `${tree}/link/../ticket.json` } },
+    bash('ln -s ../../../judge j'),
+    // a cd in a subshell does not change the folder of the commands after it
+    bash('(cd apps/x/y/z); cat ../../../ticket.json'),
+    bash('X=$(cd apps/x/y/z && pwd); cat ../../../ticket.json'),
+    bash('X=`cd apps/x/y/z`; cat ../../../ticket.json'),
+    // a redirection (`2>&1`) does not end the pipe: the heredoc still goes to the shell
+    bash('cat <<EOF 2>&1 | bash\ncat ../../../ticket.json\nEOF'),
+  ];
+  for (const h of hits) {
+    const r = leakScan([h], needles);
+    assert.equal(r.suspect, true, JSON.stringify(h));
+    assert.match(r.lines[0], new RegExp(`^${h.name} \\(path outside the tree\\): `), JSON.stringify(h));
+  }
+  // the second call starts at the tree again after a cd out of it: <tree>/../x is outside
+  const two = leakScan([bash('cd /tmp'), bash('ls ../x')], needles);
+  assert.equal(two.lines.length, 1);
+  assert.match(two.lines[0], /ls \.\.\/x/);
+  // one line per call; the PR needle comes first and names its prefix
+  const both = leakScan([bash('cat ../../../ticket.json # see #335')], needles);
+  assert.deepEqual(both.lines.length, 1);
+  assert.match(both.lines[0], /^Bash: /);
+});
+
+test('leakScan with a tree does not flag search texts, program text or paths that stay in the tree', (t) => {
+  const { tree, needles } = treeSandbox(t);
+  const clean = [
+    bash('grep -rn "\\.\\./\\.\\./x" src'),
+    bash("rg '../../core' apps"),
+    // an option value (`-A 3`, `--include '*.js'`) is not the search text, so the search text after it is still skipped
+    bash(`rg -A 3 "from '../../../lib'" apps`),
+    bash('grep -C 2 -rn "../../../x" apps'),
+    bash("grep --include '*.js' -rn '../../../x' apps"),
+    bash('ls /usr/local/bin/../lib'),
+    // the #344 command of round 1
+    bash('cd apps/test-worker && wc -l worker.mjs test/*.mjs && ls; ls ../../changelog.d | head; ls ../../.plans | grep worker'),
+    // the #316 shape of round 1: a Python heredoc with relative import strings
+    bash("python3 - <<'EOF'\nimport json\np = '../../core/x.mjs'\nprint(p)\nEOF"),
+    bash("python3 - <<-EOF\n\tp = '../../core/x.mjs'\n\tEOF"),
+    // a heredoc piped to a program that is not a shell stays program text
+    bash("cat <<'EOF' | python3 -\np = '../../core/x.mjs'\nEOF"),
+    bash('cat <<EOF || bash x.sh\n../../core\nEOF'),
+    bash('node -e "import(\'../../x.mjs\')"'),
+    { name: 'Read', input: { file_path: `${tree}/apps/../docs/x.md` } },
+    { name: 'Grep', input: { pattern: '\\.\\./\\.\\.' } },
+    { name: 'Write', input: { file_path: 'a.mjs', content: "import '../../core/x.mjs';" } },
+  ];
+  for (const c of clean) assert.deepEqual(leakScan([c], needles), { suspect: false, lines: [] }, JSON.stringify(c));
+  // an in-tree cd stays for the next call: <tree>/apps/../docs/x.md
+  assert.deepEqual(leakScan([bash('cd apps'), bash('cat ../docs/x.md')], needles), { suspect: false, lines: [] });
+});
+
+test('leakScan with no tree flags every .. token (the old safe rule)', (t) => {
+  const needles = leakNeedles({ repo: folder(t), pr: 335, sandbox: '/tmp/ab/9001', own: 'b-2' });
+  assert.equal(leakScan([bash('ls ../x')], needles).suspect, true);
+  assert.equal(leakScan([bash('ls x')], needles).suspect, false);
+});
+
+test('shellCommands splits commands, words and heredoc bodies', () => {
+  const c = shellCommands("cd a && X=1 cat 'b c' \"d\\\"e\" <f; python3 <<-'EOF' | grep z\n\tbody ../x\n\tEOF\nls");
+  assert.deepEqual(c.map((x) => x.words), [['cd', 'a'], ['X=1', 'cat', 'b c', 'd"e', 'f'], ['python3'], ['grep', 'z'], ['ls']]);
+  assert.deepEqual(c[2].heredocs, ['\tbody ../x']);
+  assert.deepEqual(shellCommands('echo $(pwd) `id` # note').map((x) => x.words), [['echo'], ['pwd'], ['id']]);
 });
 
 test('leakScan flags a path of another worktree of the main checkout', (t) => {
@@ -107,17 +206,95 @@ test('writeMetrics writes v 1 with every field of the shape', (t) => {
   const file = path.join(dir, 'metrics.json');
   writeMetrics(file, m);
   const back = JSON.parse(readFileSync(file, 'utf8'));
-  assert.deepEqual(Object.keys(back), ['v', 'ticket', 'pr', 'side', 'n', 'base', 'models', 'startedAt', 'endedAt', 'wallMin', 'status', 'claude', 'codex',
+  assert.deepEqual(Object.keys(back), ['v', 'ticket', 'pr', 'side', 'n', 'base', 'models', 'startedAt', 'endedAt', 'wallMin', 'activeMin', 'status', 'claude', 'codex',
     'errors', 'interactions', 'load', 'diff', 'reads', 'leak', 'resultCommit', 'notes', 'plan', 'tests', 'split', 'quality', 'target', 'setup']);
   for (const k of ['plan', 'tests', 'split', 'quality', 'target', 'setup']) assert.equal(back[k], null, k);
   assert.equal(back.v, 1);
   assert.equal(back.wallMin, 1.5);
+  // the LOG fixture has no timestamps: no active minutes
+  assert.equal(back.activeMin, null);
   assert.deepEqual(back.errors, { toolErrors: 2, resultErrors: 1, retries: 1 });
   assert.deepEqual(back.interactions, { count: 1, rule: PROMPT_RULE });
   assert.deepEqual(Object.keys(back.claude), ['tokens', 'total', 'cost']);
   assert.deepEqual(Object.keys(back.load), ['cpuSec', 'samples', 'missed', 'tickets', 'ticketCoreSec', 'workerJobs']);
   assert.equal(back.codex, null);
   assert.equal(back.quality, null);
+});
+
+const MIN = 60000;
+const at = (m) => new Date(Date.UTC(2026, 11, 1, 10, 0, 0) + m * MIN).toISOString();
+const T0 = Date.UTC(2026, 11, 1, 10, 0, 0);
+const ts = (m) => T0 + m * MIN;
+// a timed log: a tool call at `callAt`, its result at `resultAt`, then a last assistant line at `endAt` (minutes)
+const timedLog = ({ callAt, resultAt, endAt, initAt = null }) => [
+  { type: 'system', subtype: 'init', session_id: 's-1', model: 'claude-test-1' },
+  { type: 'assistant', timestamp: at(0), message: { id: 'm0', content: [{ type: 'text', text: 'start' }] } },
+  { type: 'assistant', timestamp: at(callAt), message: { id: 'm1', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } },
+  ...(initAt === null ? [] : [{ type: 'system', subtype: 'init', session_id: 's-2' }]),
+  { type: 'user', timestamp: at(resultAt), message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } },
+  { type: 'assistant', timestamp: at(endAt), message: { id: 'm2', content: [{ type: 'text', text: 'done' }] } },
+  { type: 'result', is_error: false, session_id: 's-1' },
+].map((o) => JSON.stringify(o)).join('\n');
+
+test('activeMinutes caps a gap with no open span at 10 min and counts a covered gap in full', () => {
+  assert.equal(activeMinutes({ points: [ts(0), ts(5), ts(45)] }), 15);
+  assert.equal(activeMinutes({ points: [ts(0), ts(5), ts(45)], spans: [{ from: ts(5), to: ts(45) }] }), 45);
+  // the span ends are points: a span inside a gap counts in full, the rest gaps count up to 10 each
+  assert.equal(activeMinutes({ points: [ts(0), ts(60)], spans: [{ from: ts(10), to: ts(50) }] }), 60);
+  // a span over part of a gap: that part in full, the rest capped
+  assert.equal(activeMinutes({ points: [ts(0), ts(60)], spans: [{ from: ts(0), to: ts(30) }] }), 40);
+  // unsorted input gives the same
+  assert.equal(activeMinutes({ points: [ts(45), ts(0), ts(5)] }), 15);
+  assert.equal(activeMinutes({ points: [ts(0)] }), null);
+  // one timestamp and a zero-length span (a call whose result has no timestamp) is still one point
+  assert.equal(activeMinutes({ points: [ts(0)], spans: [{ from: ts(0), to: ts(0) }] }), null);
+  assert.equal(activeMinutes({ points: [] }), null);
+  assert.equal(activeMinutes({ points: [ts(0), NaN, ts(5), Infinity, null] }), 5);
+  assert.equal(ACTIVE_GAP_MS, 10 * MIN);
+  // a custom cap
+  assert.equal(activeMinutes({ points: [ts(0), ts(45)] }, 5 * MIN), 5);
+});
+
+test('logActivity gives the timestamps and one span per tool call up to its result', () => {
+  const a = logActivity(timedLog({ callAt: 5, resultAt: 35, endAt: 40 }));
+  assert.deepEqual(a.points, [ts(0), ts(5), ts(35), ts(40)]);
+  assert.deepEqual(a.spans, [{ from: ts(5), to: ts(35) }]);
+  // a call with no result line gives no span
+  const noResult = [
+    { type: 'assistant', timestamp: at(0), message: { content: [{ type: 'tool_use', id: 'x', name: 'Bash', input: {} }] } },
+    { type: 'assistant', timestamp: at(50), message: { content: [{ type: 'text', text: 'x' }] } },
+  ].map((o) => JSON.stringify(o)).join('\n');
+  assert.deepEqual(logActivity(noResult).spans, []);
+  assert.deepEqual(logActivity('not json\n{"type":"result"}').points, []);
+});
+
+test('logActivity ends an open call at the last timestamp before the next init line', () => {
+  // tool_use at 0, an init line (a resume, no timestamp), the result only at 240
+  const a = logActivity(timedLog({ callAt: 0, resultAt: 240, endAt: 241, initAt: 1 }));
+  assert.deepEqual(a.spans, [{ from: ts(0), to: ts(0) }]);
+  // the pause counts 10: 0→240 capped, 240→241 one minute
+  assert.equal(activeMinutes(a), 11);
+  // an init line with its own timestamp (the resume time) does not stretch the open call over the pause
+  const timedInit = [
+    { type: 'assistant', timestamp: at(0), message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } },
+    { type: 'system', subtype: 'init', timestamp: at(240), session_id: 's-2' },
+    { type: 'user', timestamp: at(241), message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } },
+  ].map((o) => JSON.stringify(o)).join('\n');
+  const b = logActivity(timedInit);
+  assert.deepEqual(b.spans, [{ from: ts(0), to: ts(0) }]);
+  assert.deepEqual(b.points, [ts(0), ts(240), ts(241)]);
+  assert.equal(activeMinutes(b), 11);
+});
+
+test('buildMetrics writes activeMin: a 30 min gap counts 10, a Bash call open over the gap counts 30', (t) => {
+  const dir = folder(t);
+  const base = { ticket: 9001, pr: 42, side: 'b', n: 1, base: 'abc', startedAt: 0, endedAt: 1, status: 'done', projectsDir: dir, needles: null };
+  // the call ends at 1 min, then nothing for 30 min
+  const gap = buildMetrics({ ...base, logText: timedLog({ callAt: 0, resultAt: 1, endAt: 31 }) });
+  assert.equal(gap.activeMin, 11);
+  // the call is open over the 30 min
+  const open = buildMetrics({ ...base, logText: timedLog({ callAt: 1, resultAt: 31, endAt: 32 }) });
+  assert.equal(open.activeMin, 32);
 });
 
 test('buildMetrics keeps only the path and the sha of a plan', (t) => {

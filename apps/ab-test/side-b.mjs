@@ -6,9 +6,9 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync,
 import os from 'node:os';
 import path from 'node:path';
 import { poolDirOf } from '../../.claude/scripts/check-slot.mjs';
-import { takeLock, freeLock, relabelLock, nextRun, addRun, stripAgentConfig, commitResult, gitCmdFiles, otherWorktrees, runSetup, KILL_WAIT_MS } from './sandbox.mjs';
+import { takeLock, freeLock, relabelLock, nextRun, addRun, stripAgentConfig, commitResult, gitCmdFiles, otherWorktrees, runSetup, defaultRun, KILL_WAIT_MS } from './sandbox.mjs';
 import { targetOf } from './targets.mjs';
-import { buildMetrics, diffStat, leakNeedles, writeMetrics } from './metrics.mjs';
+import { activeMinutes, buildMetrics, diffStat, leakNeedles, leakScan, logActivity, scanLog, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
 import { startSampler } from './sampler.mjs';
 
@@ -249,7 +249,7 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
       const m = buildMetrics({
         ticket: ticket.number, pr: ticket.pr, side: 'b', n, base: ticket.base, startedAt, endedAt, status, logText,
         projectsDir: path.join(runDir, 'home', '.claude', 'projects'),
-        needles: leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: `b-${n}`, others: [...others, ...extra] }), load, diff, resultCommit, notes, plan,
+        needles: leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: `b-${n}`, others: [...others, ...extra], tree }), load, diff, resultCommit, notes, plan,
         target: ticket.target ?? null, setup,
       });
       write(path.join(runDir, 'metrics.json'), m);
@@ -258,6 +258,49 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
       exitCode = 1;
     }
     return { status, exitCode, n, runDir };
+  } finally {
+    freeLock(dir);
+  }
+}
+
+/** An error for a refused rescan (the command gives exit 2 for it); `missing` marks a run with no log or no metrics. */
+const refuse = (msg, missing = false) => Object.assign(new Error(msg), { refused: true, missing });
+
+/**
+ * Measures B run `n` of the sandbox `dir` again from its log, with today's rules: `activeMin` (activeMinutes() of
+ * logActivity()) and the leak scan (with the run tree). The old `leak` goes to `leakBefore` (only when it is not there
+ * yet, so a second rescan keeps the first old value); every other key stays. Takes the sandbox lock before it reads
+ * ticket.json, the log and the metrics, and holds it through the write. The needles come from today's worktrees of
+ * `repo` and the `deny` paths of the target (ticket.json `target`, read from the targets file of `root`).
+ * Gives `{ n, activeMin, leak, leakBefore }`. Throws a refused error (`refused` true) on a busy lock, and also with
+ * `missing` true for a run with no `log.jsonl` or no `metrics.json`.
+ */
+export function rescanRun({ dir, n, repo, root = null, run = defaultRun }) {
+  try { takeLock(dir, 'rescan'); } catch (e) { throw refuse(e.message); }
+  try {
+    let ticket;
+    try { ticket = JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8')); } catch { throw refuse(`no sandbox in ${dir}: run prepare first`); }
+    const runDir = path.join(dir, 'runs', `b-${n}`);
+    let logText;
+    try { logText = readFileSync(path.join(runDir, 'log.jsonl'), 'utf8'); } catch { throw refuse(`b-${n} has no log.jsonl`, true); }
+    const file = path.join(runDir, 'metrics.json');
+    let m;
+    try { m = JSON.parse(readFileSync(file, 'utf8')); } catch { throw refuse(`b-${n} has no metrics.json`, true); }
+    const target = ticket.target ? targetOf(root, ticket.target) : null;
+    const others = [...otherWorktrees(repo, run), ...(target?.deny ?? [])];
+    const needles = leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: `b-${n}`, others, tree: path.join(runDir, 'tree') });
+    const active = activeMinutes(logActivity(logText));
+    const leakBefore = m.leakBefore !== undefined ? m.leakBefore : (m.leak ?? null);
+    const out = { ...m, activeMin: active === null ? null : Math.round(active * 10) / 10, leak: leakScan(scanLog(logText).toolUses, needles), leakBefore };
+    // a metrics file of an older shape: activeMin goes after wallMin, as buildMetrics() writes it
+    const ordered = {};
+    for (const [k, v] of Object.entries(out)) {
+      if (k === 'activeMin' && 'wallMin' in out) continue;
+      ordered[k] = v;
+      if (k === 'wallMin') ordered.activeMin = out.activeMin;
+    }
+    writeMetrics(file, ordered);
+    return { n, activeMin: ordered.activeMin, leak: ordered.leak, leakBefore: ordered.leakBefore };
   } finally {
     freeLock(dir);
   }

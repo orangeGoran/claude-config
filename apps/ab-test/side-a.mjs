@@ -9,7 +9,7 @@ import path from 'node:path';
 import { parseLog, weightOf } from '../../.claude/scripts/run-usage.mjs';
 import { runStats } from '../dashboard/features/insights/run-stats.mjs';
 import { defaultRun, takeLock, freeLock } from './sandbox.mjs';
-import { diffStat, writeMetrics } from './metrics.mjs';
+import { activeMinutes, diffStat, logActivity, writeMetrics } from './metrics.mjs';
 import { targetOf } from './targets.mjs';
 import { checkSlotCalls, codexTestCalls, scopeLines, toolResultTexts, unitFileCount, testTime } from './test-time.mjs';
 
@@ -105,9 +105,9 @@ const promptOfLine = (o) => {
 
 /**
  * Finds the Codex rollouts that start from `from` to `to` (ms, ± `slackMs`) and whose `session_meta` `cwd` is one of
- * `roots`, its real path or a path below one of them. Gives `{ file, cwd, startMs, prompt, tokens }` per rollout: `prompt`
- * is the first user message that does not start with the AGENTS.md text, `tokens` the last `total_tokens` of a
- * `token_count` event (null: not measured).
+ * `roots`, its real path or a path below one of them. Gives `{ file, cwd, startMs, endMs, prompt, tokens }` per rollout:
+ * `endMs` is the last line timestamp (`startMs` when no later line has one), `prompt` the first user message that does
+ * not start with the AGENTS.md text, `tokens` the last `total_tokens` of a `token_count` event (null: not measured).
  */
 export function rollouts({ codexDir, from, to, roots, slackMs = 0 }) {
   if (!codexDir || !existsSync(codexDir) || !finite(from) || !finite(to)) return [];
@@ -121,8 +121,10 @@ export function rollouts({ codexDir, from, to, roots, slackMs = 0 }) {
     if (meta?.type !== 'session_meta' || !inRoot(p?.cwd)) continue;
     const startMs = Date.parse(p.timestamp ?? meta.timestamp);
     if (Number.isNaN(startMs) || startMs < from - slackMs || startMs > to + slackMs) continue;
-    let prompt = null, tokens = null;
+    let prompt = null, tokens = null, endMs = startMs;
     for (const o of jsonLines(file).slice(1)) {
+      const ts = tsOf(o);
+      if (ts !== null && ts > endMs) endMs = ts;
       if (prompt === null) {
         const t = promptOfLine(o);
         if (t !== null && !t.trimStart().startsWith(AGENTS_TEXT)) prompt = t;
@@ -131,7 +133,7 @@ export function rollouts({ codexDir, from, to, roots, slackMs = 0 }) {
       const u = (o?.payload?.info ?? o?.info)?.total_token_usage;
       if (isCount && u && finite(u.total_tokens)) tokens = u.total_tokens;
     }
-    out.push({ file, cwd: p.cwd, startMs, prompt, tokens });
+    out.push({ file, cwd: p.cwd, startMs, endMs, prompt, tokens });
   }
   return out;
 }
@@ -180,20 +182,25 @@ export function findPlanSession({ projectsDir, slug, from }) {
 
 /**
  * Sums the usage of the assistant lines of the transcript `file` with a timestamp from `from` to `to` (ms), one count
- * per message (`message.id`, else `requestId`; the last usage of a message wins). Gives `{ tokens, firstMs, lastMs }`
- * (`firstMs` and `lastMs`: null when no line counts).
+ * per message (`message.id`, else `requestId`, else `<file>#<line index>`; the last usage of a message wins). `seen`
+ * (optional Set): the message keys that earlier calls counted; this call skips them and adds its own keys, so one
+ * message counts once over many windows and files. Gives `{ tokens, firstMs, lastMs }` (`firstMs` and `lastMs`: null
+ * when no line counts).
  */
-export function windowUsage({ file, from, to }) {
+export function windowUsage({ file, from, to, seen = null }) {
   const byId = new Map();
-  let firstMs = null, lastMs = null, anon = 0;
-  for (const o of jsonLines(file)) {
-    if (o?.type !== 'assistant' || !o.message?.usage) continue;
+  let firstMs = null, lastMs = null;
+  jsonLines(file).forEach((o, i) => {
+    if (o?.type !== 'assistant' || !o.message?.usage) return;
     const ts = tsOf(o);
-    if (ts === null || ts < from || ts > to) continue;
-    byId.set(o.message.id ?? o.requestId ?? `#${anon++}`, o.message.usage);
+    if (ts === null || ts < from || ts > to) return;
+    const key = o.message.id ?? o.requestId ?? `${file}#${i}`;
+    if (seen?.has(key)) return;
+    byId.set(key, o.message.usage);
     if (firstMs === null || ts < firstMs) firstMs = ts;
     if (lastMs === null || ts > lastMs) lastMs = ts;
-  }
+  });
+  if (seen) for (const k of byId.keys()) seen.add(k);
   const tokens = emptyTokens();
   for (const u of byId.values()) {
     tokens.input += num(u.input_tokens); tokens.cacheWrite += num(u.cache_creation_input_tokens);
@@ -225,51 +232,129 @@ const subagentFiles = (file, sessionId) => {
   try { return readdirSync(dir).filter((n) => n.endsWith('.jsonl')).sort().map((n) => path.join(dir, n)); } catch { return []; }
 };
 
-/**
- * Measures the plan session of `slug` (rule: docs/ab-test.md, "Side A"). The window starts at the last user line before
- * the first Write of the plan whose text names `skill-1-plan` (else at the slug time) and ends at the last Write of a
- * `.plans/.validations/<slug>-validation-round-<n>.md` file before `runStartMs` (else at the last Write of the plan).
- * Sums the main transcript and its subagent transcripts in the window, and the Codex rollouts that start in the window
- * in `repo` and whose prompt names `<slug>.md`. Gives `{ claude: { tokens, total }, codex: { total, sessions,
- * unmeasured }, min, from, to, notes }`; with no session the parts are null and the note is `plan session not found`.
- */
-export function planSession({ projectsDir, codexDir, slug, runStartMs, repo }) {
-  const notes = [];
-  const sMs = slugMs(slug);
-  const found = sMs === null ? null : findPlanSession({ projectsDir, slug, from: sMs });
-  if (!found) return { claude: null, codex: null, min: null, from: null, to: null, notes: ['plan session not found'] };
-  const lines = jsonLines(found.file);
-  let from = null;
-  for (const o of lines) {
-    const ts = tsOf(o);
-    if (ts === null || ts >= found.writeMs) continue;
-    const t = userText(o);
-    if (t !== null && t.includes('skill-1-plan')) from = ts;
-  }
-  if (from === null) { from = sMs; notes.push('plan session: no skill-1-plan line before the plan Write, the window starts at the slug time'); }
-  const before = (ts) => ts !== null && ts >= from && (!finite(runStartMs) || ts < runStartMs);
-  const roundRe = new RegExp(`/\\.plans/\\.validations/${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-validation-round-\\d+\\.md$`);
-  let to = null, lastPlanWrite = null;
-  for (const u of toolUsesOf(lines)) {
-    if (u.name !== 'Write' || !before(u.ts)) continue;
-    const f = String(u.input.file_path ?? '');
-    if (roundRe.test(f)) to = Math.max(to ?? u.ts, u.ts);
-    if (f.endsWith(`/.plans/${slug}.md`)) lastPlanWrite = Math.max(lastPlanWrite ?? u.ts, u.ts);
-  }
-  if (to === null) { to = lastPlanWrite ?? found.writeMs; notes.push('plan session: no validation-round Write before the run start, the window ends at the last Write of the plan'); }
+// a user line that the person typed: text, not a notice that the harness or another session put in the chat
+const NOT_TYPED = ['<task-notification>', '<system-reminder>', 'Another Claude session sent a message'];
+const typedText = (o) => {
+  const t = userText(o);
+  if (t === null || !t.trim()) return null;
+  const s = t.trimStart();
+  return NOT_TYPED.some((p) => s.startsWith(p)) ? null : t;
+};
+// a Skill call of the assistant line `o` whose input names one of `names`
+const skillCallNames = (o, names) => o?.type === 'assistant' && Array.isArray(o.message?.content)
+  && o.message.content.some((c) => c?.type === 'tool_use' && c.name === 'Skill' && names.some((n) => JSON.stringify(c.input ?? {}).includes(n)));
+const readText = (file) => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
+/** Gives the parts of the spans that lie in the interval `iv` (`{ from, to }`, ms). */
+const clipSpans = (spans, iv) => spans.filter((s) => s.to >= iv.from && s.from <= iv.to).map((s) => ({ from: Math.max(s.from, iv.from), to: Math.min(s.to, iv.to) }));
 
-  const tokens = emptyTokens();
-  for (const f of [found.file, ...subagentFiles(found.file, found.sessionId)]) {
-    const w = windowUsage({ file: f, from, to });
-    for (const k of Object.keys(tokens)) tokens[k] += w.tokens[k];
+/**
+ * Merges time windows (`{ from, to }`, ms) into intervals: sorted by start, and 2 windows that overlap or touch become
+ * one. Windows with a value that is not a finite number are left out. Example: 0–10 and 5–20 → 0–20; 0–10 and 40–50 stay 2.
+ */
+export function mergeWindows(windows) {
+  const sorted = (windows || []).filter((w) => finite(w?.from) && finite(w?.to))
+    .map((w) => ({ from: w.from, to: Math.max(w.from, w.to) })).sort((a, b) => a.from - b.from);
+  const out = [];
+  for (const w of sorted) {
+    const last = out[out.length - 1];
+    if (last && w.from <= last.to) last.to = Math.max(last.to, w.to); else out.push({ ...w });
   }
-  const codex = { total: 0, sessions: 0, unmeasured: 0 };
-  for (const r of rollouts({ codexDir, from, to, roots: [repo] })) {
-    if (!String(r.prompt ?? '').includes(`${slug}.md`)) continue;
-    codex.sessions++;
-    if (r.tokens === null) codex.unmeasured++; else codex.total += r.tokens;
+  return out;
+}
+
+/**
+ * Measures the planning of `slug` (rule: docs/ab-test.md, "Side A"): every session that wrote or edited the plan or one
+ * of its validation round files before `runStartMs`. Each writer transcript (top level, changed at or after the slug time)
+ * gets one window up to its last such Write or Edit before the run start. The window of the transcript with the first
+ * plan Write (findPlanSession()) starts at its last user line that names `skill-1-plan` before that Write; any other
+ * window starts at its last Skill call or user line that names `skill-auto-validate-plan` or `skill-1-plan` before its
+ * first such Write or Edit, and not before the slug time. Fallbacks, each with a note: the last typed user line, then the
+ * slug time (first transcript) or the first timestamp of the transcript, not before the slug time (others). The tokens of each window and of its session's subagent transcripts
+ * count once per message over all windows; the Codex rollouts that start in a window (in `repo` or a `cwd` of the
+ * transcript) and whose prompt names `<slug>.md` count once per file. The minutes: the windows merged (mergeWindows()),
+ * `activeMin` = the sum of activeMinutes() per interval (the line timestamps and tool spans of the windows, and the
+ * counted rollouts as spans, clipped to the interval), `wallMin` = the sum of the interval lengths.
+ * Gives `{ claude: { tokens, total }, codex: { total, sessions, unmeasured }, min, activeMin, wallMin, from, to,
+ * sessions: [{ sessionId, from, to, notes }], notes }` (`min` = `activeMin`; `from`/`to` in ms, the session windows as ISO
+ * strings); with no writer transcript the parts are null, `sessions` is [] and the note is `plan session not found`.
+ */
+export function planSessions({ projectsDir, codexDir, slug, runStartMs, repo }) {
+  const none = { claude: null, codex: null, min: null, activeMin: null, wallMin: null, from: null, to: null, sessions: [], notes: ['plan session not found'] };
+  const sMs = slugMs(slug);
+  if (sMs === null) return none;
+  const found = findPlanSession({ projectsDir, slug, from: sMs });
+  const planEnd = `/.plans/${slug}.md`;
+  const roundRe = new RegExp(`/\\.plans/\\.validations/${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-validation-round-\\d+\\.md$`);
+  const isTarget = (f) => f.endsWith(planEnd) || roundRe.test(f);
+  const beforeRun = (ts) => ts !== null && (!finite(runStartMs) || ts < runStartMs);
+
+  const windows = [];
+  for (const file of topTranscripts(projectsDir)) {
+    try { if (statSync(file).mtimeMs < sMs) continue; } catch { continue; }
+    const lines = jsonLines(file);
+    const writes = toolUsesOf(lines).filter((u) => (u.name === 'Write' || u.name === 'Edit') && beforeRun(u.ts) && isTarget(String(u.input.file_path ?? '')));
+    if (!writes.length) continue;
+    const sessionId = path.basename(file, '.jsonl');
+    // a first plan Write after the run start is no anchor: the session's pre-run writes follow the other-session rule
+    const isFirst = found?.file === file && beforeRun(found.writeMs);
+    const anchor = isFirst ? found.writeMs : Math.min(...writes.map((w) => w.ts));
+    const names = isFirst ? ['skill-1-plan'] : ['skill-auto-validate-plan', 'skill-1-plan'];
+    let from = null, typed = null, firstTs = null;
+    for (const o of lines) {
+      const ts = tsOf(o);
+      if (ts === null) continue;
+      if (firstTs === null || ts < firstTs) firstTs = ts;
+      // a later session works on a plan that exists: a mark before the slug time belongs to another plan
+      if (ts >= anchor || (!isFirst && ts < sMs)) continue;
+      const t = userText(o);
+      if ((t !== null && names.some((n) => t.includes(n))) || (!isFirst && skillCallNames(o, names))) from = Math.max(from ?? ts, ts);
+      if (typedText(o) !== null) typed = Math.max(typed ?? ts, ts);
+    }
+    const wNotes = [];
+    const what = isFirst ? 'no skill-1-plan line before the plan Write' : 'no skill-auto-validate-plan or skill-1-plan line before its first Write';
+    if (from === null && typed !== null) { from = typed; wNotes.push(`${what}, the window starts at the last typed user line`); }
+    if (from === null) {
+      from = isFirst ? sMs : Math.max(firstTs, sMs);
+      wNotes.push(`${what}, the window starts at ${isFirst ? 'the slug time' : 'the first timestamp of the transcript (not before the slug time)'}`);
+    }
+    const to = Math.max(from, ...writes.map((w) => w.ts));
+    const cwds = [...new Set(lines.map((o) => o?.cwd).filter((c) => typeof c === 'string' && c))];
+    windows.push({ file, sessionId, from, to, cwds, notes: wNotes });
   }
-  return { claude: { tokens, total: tokSum(tokens) }, codex, min: (to - from) / 60000, from, to, notes };
+  if (!windows.length) return none;
+  windows.sort((a, b) => a.from - b.from);
+
+  const notes = windows.flatMap((w) => w.notes.map((n) => `plan session ${w.sessionId}: ${n}`));
+  const seen = new Set(), counted = new Set();
+  const tokens = emptyTokens(), codex = { total: 0, sessions: 0, unmeasured: 0 };
+  const points = [], spans = [];
+  for (const w of windows) {
+    for (const f of [w.file, ...subagentFiles(w.file, w.sessionId)]) {
+      const u = windowUsage({ file: f, from: w.from, to: w.to, seen });
+      for (const k of Object.keys(tokens)) tokens[k] += u.tokens[k];
+      const a = logActivity(readText(f));
+      points.push(...a.points.filter((p) => p >= w.from && p <= w.to));
+      spans.push(...clipSpans(a.spans, w));
+    }
+    for (const r of rollouts({ codexDir, from: w.from, to: w.to, roots: [repo, ...w.cwds] })) {
+      if (counted.has(r.file) || !String(r.prompt ?? '').includes(`${slug}.md`)) continue;
+      counted.add(r.file);
+      codex.sessions++;
+      if (r.tokens === null) codex.unmeasured++; else codex.total += r.tokens;
+      spans.push(...clipSpans([{ from: r.startMs, to: r.endMs }], w));   // clipped to the window that counted it
+    }
+  }
+  let activeMin = 0, wallMin = 0;
+  for (const iv of mergeWindows(windows)) {
+    wallMin += (iv.to - iv.from) / 60000;
+    activeMin += activeMinutes({ points: [iv.from, iv.to, ...points.filter((p) => p >= iv.from && p <= iv.to)], spans: clipSpans(spans, iv) }) ?? 0;
+  }
+  const iso = (ms) => new Date(ms).toISOString();
+  return {
+    claude: { tokens, total: tokSum(tokens) }, codex, min: activeMin, activeMin, wallMin,
+    from: Math.min(...windows.map((w) => w.from)), to: Math.max(...windows.map((w) => w.to)),
+    sessions: windows.map((w) => ({ sessionId: w.sessionId, from: iso(w.from), to: iso(w.to), notes: w.notes })), notes,
+  };
 }
 
 /** Gives the run start of a report and a parsed log: the earlier of the first `- **Launched**:` value (local time) and the first log timestamp. */
@@ -303,7 +388,9 @@ const sessionFiles = (projectsDir, sessionIds) => {
 /**
  * Builds the side A metrics of the merged run `slug` (shape: docs/ab-test.md, "metrics.json"). `ticket` is the parsed
  * ticket.json (`number`, `pr`, `base`, `merge`), `runsDir` the folder of `<slug>.log` and `<slug>.md`. The cost is the
- * exact cost of the run plus the plan session cost as an estimate (the run's price per weighted token).
+ * exact cost of the run plus the plan session cost as an estimate (the run's price per weighted token). The run minutes
+ * come from the log timestamps and open tool calls plus the Codex rollouts of the run (`split.run` wallMin, activeMin,
+ * pausedMin); the top-level `wallMin` and `activeMin` add the planning minutes of planSessions().
  * `target` (targetOf(), or null): the unit files are counted by its `testPattern`, and `target` holds its key.
  */
 export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaultProjectsDir(), codexDir = defaultCodexDir(), tasksText = defaultTasksText, run = defaultRun, target = null }) {
@@ -320,7 +407,7 @@ export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaul
   const parsed = parseLog(logText);
   const runStart = runStartOf(reportText, parsed);
 
-  const plan = planSession({ projectsDir, codexDir, slug, runStartMs: runStart, repo });
+  const plan = planSessions({ projectsDir, codexDir, slug, runStartMs: runStart, repo });
   notes.push(...plan.notes);
 
   // the test time split: the Claude sessions of the run and their subagents, then the Codex rollouts of the worktree
@@ -332,12 +419,11 @@ export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaul
   }
   const worktree = ((String(reportText ?? '').match(WORKTREE_RE) || [])[1] || '').trim();
   const codexCalls = [];
-  if (worktree && runStart !== null) {
-    for (const r of rollouts({ codexDir, from: runStart, to: logMtimeMs, roots: [worktree], slackMs: RUN_SLACK_MS })) {
-      let text = '';
-      try { text = readFileSync(r.file, 'utf8'); } catch { continue; }
-      codexCalls.push(...codexTestCalls(text));
-    }
+  const runRollouts = worktree && runStart !== null ? rollouts({ codexDir, from: runStart, to: logMtimeMs, roots: [worktree], slackMs: RUN_SLACK_MS }) : [];
+  for (const r of runRollouts) {
+    let text = '';
+    try { text = readFileSync(r.file, 'utf8'); } catch { continue; }
+    codexCalls.push(...codexTestCalls(text));
   }
   const unit = unitFileCount({ repo, merge: ticket.merge, run, pattern: target ? new RegExp(target.testPattern) : null });
   if (unit.note) notes.push(unit.note);
@@ -360,18 +446,36 @@ export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaul
     ? { total: addNull(runCodex.total, plan.codex.total), sessions: runCodex.sessions + plan.codex.sessions, unmeasured: runCodex.unmeasured + plan.codex.unmeasured }
     : { total: null, sessions: (runCodex?.sessions ?? 0) + (plan.codex?.sessions ?? 0), unmeasured: (runCodex?.unmeasured ?? 0) + (plan.codex?.unmeasured ?? 0) };
 
-  const runMin = stats?.runMin ?? null;
+  // the run minutes: the log events plus each Codex rollout of the run as an open span, never the log change time
+  const act = logActivity(logText);
+  let runWall = null, runActive = null, runPaused = null, endedMs = logMtimeMs;
+  if (act.points.length) {
+    let lastLog = -Infinity;
+    for (const p of act.points) if (p > lastLog) lastLog = p;
+    const rSpans = runRollouts.filter((r) => r.startMs <= lastLog + RUN_SLACK_MS).map((r) => ({ from: r.startMs, to: r.endMs }));
+    let first = Infinity, last = -Infinity;
+    for (const p of [...act.points, ...rSpans.flatMap((s) => [s.from, s.to])]) { if (p < first) first = p; if (p > last) last = p; }
+    runActive = activeMinutes({ points: act.points, spans: [...act.spans, ...rSpans] });
+    // fewer than 2 different points: no minutes at all (null), as activeMinutes() gives
+    runWall = finite(runActive) ? (last - first) / 60000 : null;
+    runPaused = finite(runActive) ? runWall - runActive : null;
+    endedMs = last;
+  } else notes.push('run minutes: the log has no timestamps');
+
   const startedAt = plan.from ?? runStart;
   return {
     v: 1, ticket: ticket.number, pr: ticket.pr, side: 'a', n: 1, base: ticket.base, models: null,
-    startedAt: finite(startedAt) ? new Date(startedAt).toISOString() : null, endedAt: new Date(logMtimeMs).toISOString(),
-    wallMin: round1(addNull(runMin, plan.min)), status: 'merged',
+    startedAt: finite(startedAt) ? new Date(startedAt).toISOString() : null, endedAt: new Date(endedMs).toISOString(),
+    wallMin: round1(addNull(runWall, plan.wallMin)), activeMin: round1(addNull(runActive, plan.activeMin)), status: 'merged',
     claude, codex, errors: null, interactions: null, load: null,
     diff: diffStat(repo, ticket.base, ticket.merge, run), reads: null, leak: null, resultCommit: null, notes,
     plan: null, tests,
     split: {
-      plan: { claude: plan.claude ? { ...plan.claude, cost: planCost, costSource: 'estimate' } : null, codex: plan.codex, min: round1(plan.min), notes: plan.notes },
-      run: { claude: runClaude, codex: runCodex, min: round1(runMin) },
+      plan: {
+        claude: plan.claude ? { ...plan.claude, cost: planCost, costSource: 'estimate' } : null, codex: plan.codex,
+        min: round1(plan.activeMin), activeMin: round1(plan.activeMin), sessions: plan.sessions, notes: plan.notes,
+      },
+      run: { claude: runClaude, codex: runCodex, wallMin: round1(runWall), activeMin: round1(runActive), pausedMin: round1(runPaused), min: round1(runActive) },
     },
     quality: null, target: target?.key ?? null, setup: null,
   };
@@ -380,7 +484,8 @@ export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaul
 /**
  * Writes `runs/a-1/metrics.json` of the sandbox `dir` for the merged run `slug`. `repo` is the main checkout (the
  * `--repo` option, else ticket.json `repo`); `deps` gives `runsDir`, `projectsDir`, `codexDir`, `tasksText` and `run`.
- * Refuses a sandbox with no ticket.json, holds the sandbox lock, and keeps the `quality` of an existing A metrics file.
+ * Refuses a sandbox with no ticket.json, holds the sandbox lock, and keeps the `quality` of an existing A metrics file
+ * and its `tests` when they are not null (with the note `tests: kept from the earlier side-a`).
  * A target ticket (ticket.json `target`) reads its target from the targets file of the harness root `root`.
  * Gives `{ file, metrics }`.
  */
@@ -401,6 +506,8 @@ export function writeSideA({ dir, slug, repo = null, root = null, deps = {} }) {
       projectsDir: deps.projectsDir, codexDir: deps.codexDir, tasksText: deps.tasksText, run: deps.run, target,
     });
     metrics.quality = old?.quality ?? null;
+    // the background output files that the split reads can be gone now (a restart of the Mac): keep a good earlier split
+    if (old?.tests != null) { metrics.tests = old.tests; metrics.notes.push('tests: kept from the earlier side-a'); }
     writeMetrics(file, metrics);
     return { file, metrics };
   } finally { freeLock(dir); }

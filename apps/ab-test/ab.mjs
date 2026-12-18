@@ -9,6 +9,7 @@
 //   node apps/ab-test/ab.mjs report --round <1|2> [--notes <file>] [--dir <path>]
 //   node apps/ab-test/ab.mjs report --targets <k1,k2> [--notes <file>] [--dir <path>]
 //   node apps/ab-test/ab.mjs status [--ticket <n>] [--target <key>] [--dir <path>]
+//   node apps/ab-test/ab.mjs rescan --ticket <n> [--target <key>] [--n <k>] [--repo <path>] [--dir <path>]
 //   node apps/ab-test/ab.mjs cleanup --ticket <n> [--target <key>] [--dir <path>]
 //   node apps/ab-test/ab.mjs targets --check 1 [--dir <path>]
 //
@@ -23,7 +24,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { harnessRoot, prepare, cleanup, wholeNumber, readLock, alive, targetDir } from './sandbox.mjs';
-import { runB, defaultModel, envOf } from './side-b.mjs';
+import { runB, defaultModel, envOf, rescanRun } from './side-b.mjs';
 import { quotaCheck } from './quota.mjs';
 import { readPlan } from './metrics.mjs';
 import { startSampler } from './sampler.mjs';
@@ -46,9 +47,10 @@ export const USAGE = `usage: node apps/ab-test/ab.mjs <command> [options]
   report --round <1|2> [--notes <file>]           write the HTML page of a round
   report --targets <k1,k2> [--notes <file>]       write the HTML page of the targets, with a cross-repo summary
   status [--ticket <n>]                           one line per run
+  rescan --ticket <n> [--n <k>] [--repo <path>]   measure the B runs again from their logs: active minutes and the leak scan
   cleanup --ticket <n>                            remove the sandbox of a ticket
   targets --check 1                               check the targets file: roots, probes, judge rules, tickets
-  --target <key> (run-b, side-a, judge, status, cleanup) uses the sandbox of a target of <root>/targets.json
+  --target <key> (run-b, side-a, judge, status, rescan, cleanup) uses the sandbox of a target of <root>/targets.json
   --dir <path> sets the harness root (default: AB_TEST_DIR, else ~/.cache/claude-ab-test)`;
 
 /** The highest --max-minutes: a longer setTimeout delay (above 2^31 - 1 ms) fires at once. */
@@ -61,6 +63,7 @@ const OPTIONS = {
   judge: ['ticket', 'n', 'repo', 'dir', 'target'],
   report: ['round', 'notes', 'dir', 'targets'],
   status: ['ticket', 'dir', 'target'],
+  rescan: ['ticket', 'n', 'repo', 'dir', 'target'],
   cleanup: ['ticket', 'dir', 'target'],
   targets: ['check', 'dir'],
 };
@@ -81,6 +84,9 @@ export function parseArgs(argv) {
 
 const fmt = (v, d = 1) => (typeof v === 'number' && Number.isFinite(v) ? String(Math.round(v * 10 ** d) / 10 ** d) : 'n/a');
 const fmtTok = (n) => (typeof n === 'number' ? (n >= 1e6 ? fmt(n / 1e6) + 'M' : n >= 1e3 ? fmt(n / 1e3) + 'k' : String(n)) : 'n/a');
+const leakText = (leak) => (leak == null ? 'n/a' : leak.suspect ? 'leak suspected' : 'no leak');
+/** The minutes text of a metrics file: `active <m> min (wall <w>)`, or `wall <w> min` for an old file with no `activeMin`. */
+const minutesText = (m) => ('activeMin' in m ? `active ${fmt(m.activeMin)} min (wall ${fmt(m.wallMin)})` : `wall ${fmt(m.wallMin)} min`);
 
 /**
  * Gives the status lines of the sandboxes below `root` (only ticket `ticket` when given): one line per run. Without `key`,
@@ -121,8 +127,9 @@ function ticketLines(base, ticket, prefix) {
         lines.push(`${t}  ${side} ${n}  ${state}`);
         continue;
       }
-      const leak = m.leak == null ? 'n/a' : m.leak.suspect ? 'leak suspected' : 'no leak';
-      lines.push(`${t}  ${side} ${n}  ${m.status}  wall ${fmt(m.wallMin)} min  tokens ${fmtTok(m.claude?.total)}  cost ${fmt(m.claude?.cost, 2)}`
+      const leak = leakText(m.leak) + (m.leak != null && m.leakBefore != null && Boolean(m.leakBefore.suspect) !== Boolean(m.leak.suspect)
+        ? ` (before: ${leakText(m.leakBefore)})` : '');
+      lines.push(`${t}  ${side} ${n}  ${m.status}  ${minutesText(m)}  tokens ${fmtTok(m.claude?.total)}  cost ${fmt(m.claude?.cost, 2)}`
         + `  prompts ${m.interactions?.count ?? 'n/a'}  cpu ${fmt(m.load?.cpuSec)} s  files ${m.diff?.files ?? 'n/a'}  ${leak}`);
     }
   }
@@ -211,7 +218,7 @@ export async function main(argv, { log = console.log, error = console.error, env
         dir, slug: opts.slug, repo: mainRepo, root,
         deps: { projectsDir: deps.projectsDir, codexDir: deps.codexDir, tasksText: deps.tasksText, run: deps.run },
       });
-      log(`a-1: ${fmt(m.wallMin)} min, ${fmtTok(m.claude?.total)} tokens, cost ${fmt(m.claude?.cost, 2)}`);
+      log(`a-1: active ${fmt(m.activeMin)} min (wall ${fmt(m.wallMin)}), ${fmtTok(m.claude?.total)} tokens, cost ${fmt(m.claude?.cost, 2)}`);
       return 0;
     } catch (e) { error(e.message); return 2; }
   }
@@ -233,6 +240,30 @@ export async function main(argv, { log = console.log, error = console.error, env
     const h = r.hidden;
     log(`judge b-${r.n ?? '?'}: ${r.status}${h ? `, hidden ${h.pass} passed, ${h.behaviour} behaviour and ${h.shape} shape failures, ${h.unjudged} unjudged` : ''}${r.better ? `, better: ${r.better}` : ''}`);
     return r.exitCode;
+  }
+  if (cmd === 'rescan') {
+    const rn = opts.n === undefined ? null : wholeNumber(opts.n);
+    if (opts.n !== undefined && !rn) return bad('--n must be a positive whole number');
+    const dir = targetDir(root, key, ticket);
+    let saved;
+    try { saved = JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8')); } catch { return bad(`no sandbox for ticket ${ticket}: run prepare first`); }
+    const mainRepo = opts.repo === undefined && typeof saved?.repo === 'string' && saved.repo ? saved.repo : repo;
+    const runsDir = path.join(dir, 'runs');
+    const ns = rn ? [rn] : (existsSync(runsDir) ? readdirSync(runsDir) : [])
+      .map((r) => r.match(/^b-(\d+)$/)?.[1]).filter(Boolean).map(Number).sort((a, b) => a - b);
+    if (!ns.length) { log('no B runs'); return 0; }
+    for (const k of ns) {
+      let r;
+      try { r = rescanRun({ dir, n: k, repo: mainRepo, root, run: deps.run }); } catch (e) {
+        // without --n, a run with no log or no metrics is skipped; a busy lock or a bad sandbox stops the command
+        if (!rn && e.missing) { log(`b-${k}: skipped (${e.message.replace(/^b-\d+ has /, '')})`); continue; }
+        error(e.message);
+        return e.refused ? 2 : 1;
+      }
+      const leak = r.leak?.suspect ? `leak suspected (${r.leak.lines?.length ?? 0} lines)` : 'no leak';
+      log(`b-${k}: active ${fmt(r.activeMin)} min, ${leak}`);
+    }
+    return 0;
   }
   // run-b
   const n = opts.n === undefined ? null : wholeNumber(opts.n);
