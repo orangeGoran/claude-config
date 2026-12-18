@@ -50,7 +50,8 @@
 //          line or the time limit → `## Result: failed — no scoped run (<reason>)`; a failing test that
 //          has no place in a scoped file → `## Result: failed — tests incomplete (<part>; <log>)`.
 //          The time limit is CODEX_GATE_TIMEOUT seconds (a positive whole number, else 5400) for all
-//          of its work; a child that runs past it gets SIGTERM by its PID. Exit 0: no `- failed:` line
+//          of its work, also `git worktree add` of the base worktree and its hooks; a child that runs
+//          past it gets SIGTERM by its PID (the base worktree cleanup gets at least 10 s). Exit 0: no `- failed:` line
 //          and no failed result line; exit 1: one of them.
 // open   — reads the fallback line of the report and the Codex test result block after a fallback
 //          (<report without .md>-codex-test.txt), and prints the open files for the Claude test
@@ -111,7 +112,9 @@ export function parseArgs(argv) {
   return { cmd, opts };
 }
 
-const git = (args, cwd) => execFileSync('git', args, { cwd, env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+/** Runs git in cwd and returns its stdout. With timeout (ms), git is stopped after that time (an error with code ETIMEDOUT). */
+const git = (args, cwd, timeout) => execFileSync('git', args, { cwd, env: { ...process.env, GIT_LITERAL_PATHSPECS: '1' }, maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  ...(timeout === undefined ? {} : { timeout, killSignal: 'SIGTERM' }) });
 const out = (cwd, args) => git(args, cwd).toString('utf8').trim();
 
 /** Returns the status entries of the protected folders, also the ignored files there (`!!`). */
@@ -520,20 +523,31 @@ const lastLine = (text) => String(text).split('\n').map((l) => l.trim()).filter(
 /**
  * Sorts the test files that still fail after the fix loop (see sort at the head of the file).
  * Returns the result lines, one per file, in the order of the files. runOne(cwd, file) → { code, out }
- * runs one file alone (a test hook; the default is the "Test (one file)" row).
+ * runs one file alone (a test hook; the default is the "Test (one file)" row). deadline (ms since the epoch, the
+ * gate) is the time limit of `git worktree add` of the base worktree (also its hooks): no time left, or git
+ * still running at the deadline, throws GATE_TIMEOUT. The cleanup git calls get the time left, at least
+ * SORT_CLEANUP_MS each, so the base worktree goes also after the deadline.
  */
-export function sortFailures({ root, base, files, runOne = runAlone }) {
+export function sortFailures({ root, base, files, runOne = runAlone, deadline = null }) {
   const lines = [];
   let tree = null, tmp = null, treeError = null;
+  const left = () => (deadline === null ? undefined : deadline - Date.now());
+  const cleanupMs = () => (deadline === null ? undefined : Math.max(left(), SORT_CLEANUP_MS));
   const baseTree = () => {
     if (tree || treeError) return tree;
     try {
+      const ms = left();
+      if (ms !== undefined && ms <= 0) throw gateTimeout();
       tmp = mkdtempSync(path.join(os.tmpdir(), 'codex-base-'));
       const dir = path.join(tmp, 'tree');
-      git(['worktree', 'add', '--detach', '--quiet', dir, base], root);
+      git(['worktree', 'add', '--detach', '--quiet', dir, base], root, ms);
       tree = dir;
       if (existsSync(path.join(root, 'node_modules')) && !existsSync(path.join(dir, 'node_modules'))) symlinkSync(path.join(root, 'node_modules'), path.join(dir, 'node_modules'));
-    } catch (e) { treeError = String(e.stderr || e.message || e).trim().split('\n')[0]; }
+    } catch (e) {
+      if (e.code === 'GATE_TIMEOUT') throw e;
+      if (deadline !== null && e.code === 'ETIMEDOUT') throw gateTimeout();
+      treeError = String(e.stderr || e.message || e).trim().split('\n')[0];
+    }
     return tree;
   };
   try {
@@ -558,12 +572,15 @@ export function sortFailures({ root, base, files, runOne = runAlone }) {
       lines.push(`- base failure: ${first.at || file} — ${first.name}`);
     }
   } finally {
-    if (tree) { try { git(['worktree', 'remove', '--force', tree], root); } catch { /* the folder goes below */ } }
+    if (tree) { try { git(['worktree', 'remove', '--force', tree], root, cleanupMs()); } catch { /* the folder goes below */ } }
     if (tmp) rmSync(tmp, { recursive: true, force: true });
-    if (tmp) { try { git(['worktree', 'prune'], root); } catch { /* git prunes it later */ } }
+    if (tmp) { try { git(['worktree', 'prune'], root, cleanupMs()); } catch { /* git prunes it later */ } }
   }
   return lines;
 }
+
+/** The least time (ms) of each cleanup git call of sortFailures() with a deadline, also after the deadline. */
+const SORT_CLEANUP_MS = 10000;
 
 /** The time limit of the gate when CODEX_GATE_TIMEOUT is not a positive whole number (seconds). */
 const GATE_DEFAULT_S = 5400;
@@ -733,7 +750,7 @@ export function scopedGate({ root, base, log, limitMs, scope = runScope, runFile
     if (k > 0) return { lines: [scoped], noRun: null, unplaced: `scoped run part ${part.i}/${part.n}: ${k} failing tests not placed` };
   }
   try {
-    const sorted = sortFailures({ root, base, files: [...new Set(placed)], runOne: runOne ?? runOneBy(deadline) });
+    const sorted = sortFailures({ root, base, files: [...new Set(placed)], runOne: runOne ?? runOneBy(deadline), deadline });
     return { lines: [scoped, ...sorted], noRun: null, unplaced: null };
   } catch (e) {
     if (e.code === 'GATE_TIMEOUT') return stop(timeoutText);

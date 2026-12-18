@@ -721,6 +721,40 @@ repoTest('scopedGate: a runOne of the sort with no time left gives the timeout a
   assert.equal(t.git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
 });
 
+repoTest('scopedGate: a post-checkout hook of the base worktree that hangs ends at the time limit; the base worktree goes', (t) => {
+  sortRepo(t);
+  const hooks = path.join(path.dirname(t.root), 'hooks');
+  mkdirSync(hooks);
+  writeFileSync(path.join(hooks, 'post-checkout'), '#!/bin/sh\nsleep 20\n', { mode: 0o755 });
+  t.git('config', 'core.hooksPath', hooks);
+  const beta = FAIL([['test/beta.test.mjs:2', 'beta breaks']]);
+  const ran = [];
+  const runOne = (cwd) => { ran.push(cwd === t.root ? 'branch' : 'base'); return { code: 1, out: beta }; };
+  const start = Date.now();
+  assert.deepEqual(gate(t.root, { runFiles: RAN(1, beta), runOne, limitMs: 2000 }), { lines: [], noRun: 'gate timeout after 2 s', unplaced: null });
+  assert.ok(Date.now() - start < 30000, `took ${Date.now() - start} ms`);
+  assert.deepEqual(ran, ['branch']);
+  assert.equal(t.git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+  // no time left before the base worktree: GATE_TIMEOUT, and git makes no worktree
+  assert.throws(() => sortFailures({ root: t.root, base: 'main', files: ['test/beta.test.mjs'], runOne, deadline: Date.now() - 1 }), (e) => e.code === 'GATE_TIMEOUT');
+  assert.equal(t.git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+});
+
+repoTest('sortFailures: with a deadline, a git error that is no timeout gives no base check, not the gate timeout', (t) => {
+  sortRepo(t);
+  // a post-checkout hook that fails at once: git worktree add exits 1 with no timeout
+  const hooks = path.join(path.dirname(t.root), 'hooks');
+  mkdirSync(hooks);
+  writeFileSync(path.join(hooks, 'post-checkout'), '#!/bin/sh\necho hook says no >&2\nexit 1\n', { mode: 0o755 });
+  t.git('config', 'core.hooksPath', hooks);
+  const beta = FAIL([['test/beta.test.mjs:2', 'beta breaks']]);
+  const ran = [];
+  const runOne = (cwd) => { ran.push(cwd === t.root ? 'branch' : 'base'); return { code: 1, out: beta }; };
+  const lines = sortFailures({ root: t.root, base: 'main', files: ['test/beta.test.mjs'], runOne, deadline: Date.now() + 60000 });
+  assert.deepEqual(lines, ['- failed: test/beta.test.mjs — fails alone; no base check (hook says no)']);
+  assert.deepEqual(ran, ['branch']);
+});
+
 test('scopedGate: the default scope run reads the file list from stdout only; a stderr warning is no test file', () => {
   const root = mkdtempSync(path.join(tmpdir(), 'codex-gate-scope-'));
   try {
