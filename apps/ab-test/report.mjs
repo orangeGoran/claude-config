@@ -65,6 +65,41 @@ export function targetRows({ root, key }) {
 }
 
 const tokensOf = (m) => (finite(m?.claude?.total) ? m.claude.total + (finite(m?.codex?.total) ? m.codex.total : 0) : null);
+const addNull = (x, y) => (finite(x) && finite(y) ? x + y : null);
+
+/**
+ * Gives the planning of the ticket of `row` from `split.plan` of side A: `{ claude, cost, codex, activeMin }` (the Claude
+ * tokens, the estimated Claude cost, the Codex tokens and the active minutes of the planning windows). A field is null
+ * when A or that field is missing.
+ */
+export function planningOf(row) {
+  const p = row?.a?.split?.plan;
+  const val = (v) => (finite(v) ? v : null);
+  return { claude: val(p?.claude?.total), cost: val(p?.claude?.cost), codex: val(p?.codex?.total), activeMin: val(p?.activeMin) };
+}
+
+/**
+ * Gives the totals of the variant run `m` (a B run now) of `row`: `{ claude, codex, tokens, cost, min, wall, flow, planning }`.
+ * For a run with a plan (`m.plan` not null) each field is the run's own number plus the planning of planningOf(row), and a
+ * null planning field makes that total null; for a run with no plan the totals are the run's own numbers and `planning` is
+ * null. `min` is the active minutes, or `wallMin` with `wall` true for an old metrics file with no `activeMin`. `flow`
+ * holds the run's own numbers. Example: B 0.9M Claude tokens, planning 7.5M → `claude` 8.4M.
+ */
+export function variantTotal(m, row) {
+  const wall = !('activeMin' in (m ?? {}));
+  const flow = {
+    claude: finite(m?.claude?.total) ? m.claude.total : null,
+    codex: finite(m?.codex?.total) ? m.codex.total : 0,
+    cost: finite(m?.claude?.cost) ? m.claude.cost : null,
+    min: finite(wall ? m?.wallMin : m?.activeMin) ? (wall ? m.wallMin : m.activeMin) : null,
+  };
+  const planning = m?.plan ? planningOf(row) : null;
+  const t = planning
+    ? { claude: addNull(flow.claude, planning.claude), codex: addNull(flow.codex, planning.codex), cost: addNull(flow.cost, planning.cost), min: addNull(flow.min, planning.activeMin) }
+    : { ...flow };
+  return { ...t, tokens: addNull(t.claude, t.codex), wall, flow, planning };
+}
+
 const highs = (findings) => (Array.isArray(findings) ? findings.filter((f) => f?.severity === 'high').length : 0);
 
 /** Gives the behaviour pass rate of a hidden result: pass ÷ (pass + behaviour failures), or null with a denominator of 0. */
@@ -80,6 +115,8 @@ export function missingParts(row) {
   if (a && !(finite(a.claude?.total) && finite(a.split?.plan?.claude?.total))) out.push('A Claude total not measured');
   if (a && !(finite(a.codex?.total) && a.codex?.unmeasured === 0)) out.push('A Codex session not measured');
   if (b && !(finite(b.claude?.total) && b.claude.total > 0)) out.push('B Claude total not measured');
+  // a missing planning part (for example a null Codex planning total) makes the B total null: no ratio with it
+  if (a && b && finite(b.claude?.total) && b.claude.total > 0 && !(variantTotal(b, row).tokens > 0)) out.push('B total with planning not measured');
   const h = b?.quality?.hidden;
   if (b && !h) out.push('no hidden test result');
   if (b && h && h.unjudged !== 0) out.push('unjudged hidden test file');
@@ -89,14 +126,15 @@ export function missingParts(row) {
 
 /**
  * Applies the stop rule to the rows of roundRows(): `go` only with RULE.minTickets or more counted tickets, a median token
- * ratio (A ÷ B, Claude plus Codex) of RULE.minRatio or more, a median B behaviour pass rate of RULE.minPassRate or more and
+ * ratio (A ÷ B, Claude plus Codex, both with the planning of the ticket: variantTotal() for B) of RULE.minRatio or more, a median B behaviour pass rate of RULE.minPassRate or more and
  * no more `high` review findings for B than for A on `Math.ceil(winShare × counted)` or more tickets; fewer than
  * `minCounted` counted tickets → `not decided`; else `stop`. The defaults (`minCounted` RULE.minTickets, `winShare` 4/6)
  * keep the phase 1 rule. Gives `{ result, counted, ratio, passRate, reviewWins, why }`.
  */
 export function stopRule(rows, { minCounted = RULE.minTickets, winShare = 4 / 6 } = {}) {
   const counted = rows.filter((r) => missingParts(r).length === 0);
-  const ratios = counted.map((r) => tokensOf(r.a) / tokensOf(r.b));
+  // A's totals already hold its planning; B gets the same planning added (variantTotal())
+  const ratios = counted.map((r) => tokensOf(r.a) / variantTotal(r.b, r).tokens);
   const rates = counted.map((r) => passRateOf(r.b.quality.hidden));
   const reviewWins = counted.filter((r) => highs(r.b.quality.review.findings) <= highs(r.a.quality.review[`b-${r.bn}`].findings)).length;
   const ratio = median(ratios), passRate = median(rates);
@@ -116,14 +154,30 @@ export function stopRule(rows, { minCounted = RULE.minTickets, winShare = 4 / 6 
 
 const sumOf = (list) => list.reduce((s, v) => s + (finite(v) ? v : 0), 0);
 
-/** Gives the summary of one row set: stopRule() with `opts`, plus the cost, setup minute, unjudged and excluded sums. */
+/**
+ * Gives the null-aware sum of `list` (one value per row that has the side): `{ sum, measured, of }`. `sum` is null when one
+ * value is not a finite number; `measured` counts the finite values and `of` all values.
+ */
+export function nullSum(list) {
+  const measured = list.filter(finite).length;
+  return { sum: measured === list.length ? sumOf(list) : null, measured, of: list.length };
+}
+
+/**
+ * Gives the summary of one row set: stopRule() with `opts`, plus the cost sums (`costA` and `costB` with planning, each
+ * null when one value is missing, with `costAOf` and `costBOf` from nullSum()), and the setup minute, unjudged and excluded sums.
+ */
 function summaryOf(rows, opts) {
   const rule = stopRule(rows, opts);
+  const costA = nullSum(rows.filter((r) => r.a).map((r) => r.a.claude?.cost));
+  const costB = nullSum(rows.filter((r) => r.b).map((r) => variantTotal(r.b, r).cost));
   return {
     ...rule,
     tickets: rows.length,
-    costA: sumOf(rows.map((r) => r.a?.claude?.cost)),
-    costB: sumOf(rows.map((r) => r.b?.claude?.cost)),
+    costA: costA.sum,
+    costAOf: costA,
+    costB: costB.sum,
+    costBOf: costB,
     setupMin: sumOf(rows.map((r) => r.b?.setup?.sec)) / 60,
     unjudged: sumOf(rows.map((r) => r.b?.quality?.hidden?.unjudged)),
     excluded: sumOf(rows.map((r) => r.b?.quality?.hidden?.excluded?.length)),
@@ -182,6 +236,12 @@ const findingsCell = (review) => {
 };
 const hiddenCell = (h) => (h ? `${h.pass} passed, ${h.behaviour} behaviour and ${h.shape} shape failures, ${h.unjudged} unjudged (${h.files} files)` : 'not judged');
 const diffCell = (d) => (d ? `${d.files} files, +${d.added} −${d.deleted}` : 'n/a');
+/** `active (wall)` minutes of a metrics file, or `wallMin` alone for an old file with no `activeMin`. */
+const minutesCell = (m) => ('activeMin' in m ? `${num(m.activeMin)} (wall ${num(m.wallMin)})` : num(m.wallMin));
+const leakText = (l) => (l == null ? 'n/a' : l.suspect ? 'leak suspected' : 'no leak');
+/** The leak of a B run, plus `(before: …)` when the result before a rescan differs. */
+const leakCell = (m) => leakText(m.leak) + (m.leak != null && m.leakBefore != null && Boolean(m.leak.suspect) !== Boolean(m.leakBefore.suspect)
+  ? ` (before: ${leakText(m.leakBefore)})` : '');
 
 function ticketTable(row) {
   const { a, b, bn, bText, bTextN } = row;
@@ -189,36 +249,73 @@ function ticketTable(row) {
   if (row.notRun) return `${head}<p class="miss">not run</p>`;
   const cols = [['A (pipeline)', a, null], [b ? `B b-${bn} (plan)` : 'B (plan)', b, 'plan'], ...(bText ? [[`B b-${bTextN} (ticket text)`, bText, 'text']] : [])];
   const cell = (fn) => cols.map(([, m, kind]) => `<td>${m ? fn(m, kind) : 'not run'}</td>`).join('');
-  const ratio = (m, kind) => (kind && finite(tokensOf(a)) && finite(tokensOf(m)) && tokensOf(m) > 0 ? `${num(tokensOf(a) / tokensOf(m))}x` : '—');
+  // the variant columns show flow + planning for a run with a plan; the A column keeps its own totals (they hold its planning)
+  const vt = (m) => variantTotal(m, row);
+  const ratio = (m, kind) => {
+    const t = kind ? vt(m).tokens : null;
+    return kind && finite(tokensOf(a)) && finite(t) && t > 0 ? `${num(tokensOf(a) / t)}x` : '—';
+  };
+  const codexText = (m) => (m.codex ? `${tok(m.codex.total)}${m.codex.unmeasured ? ` (${m.codex.unmeasured} unmeasured)` : ''}` : '0');
   const rows = [
-    ['Cost', cell((m, kind) => (kind ? (finite(m.claude?.cost) ? `$${num(m.claude.cost, 2)}` : 'n/a') : costA(m)))],
-    ['Minutes', cell((m) => num(m.wallMin))],
-    ['Claude tokens', cell((m) => tok(m.claude?.total))],
-    ['Codex tokens', cell((m) => (m.codex ? `${tok(m.codex.total)}${m.codex.unmeasured ? ` (${m.codex.unmeasured} unmeasured)` : ''}` : '0'))],
+    ['Cost', cell((m, kind) => {
+      if (!kind) return costA(m);
+      const t = vt(m);
+      if (!t.planning) return finite(t.cost) ? `$${num(t.cost, 2)}` : 'n/a';
+      return finite(t.cost) ? `$${num(t.cost, 2)} (flow $${num(t.flow.cost, 2)} + planning ≈$${num(t.planning.cost, 2)})` : 'n/a';
+    })],
+    ['Minutes', cell((m, kind) => {
+      if (!kind || !vt(m).planning) return minutesCell(m);
+      const t = vt(m);
+      if (t.wall) return `${num(t.min)} (wall) (flow ${num(t.flow.min)} (wall) + planning ${num(t.planning.activeMin)})`;
+      return `${num(t.min)} (flow ${num(t.flow.min)} (wall ${num(m.wallMin)}) + planning ${num(t.planning.activeMin)})`;
+    })],
+    ['Claude tokens', cell((m, kind) => {
+      const t = kind ? vt(m) : null;
+      return t?.planning ? `${tok(t.claude)} (flow ${tok(t.flow.claude)} + planning ${tok(t.planning.claude)})` : tok(m.claude?.total);
+    })],
+    ['Codex tokens', cell((m, kind) => {
+      const t = kind ? vt(m) : null;
+      return t?.planning ? `${tok(t.codex)} (flow ${codexText(m)} + planning ${tok(t.planning.codex)})` : codexText(m);
+    })],
     ['A ÷ B tokens', cell(ratio)],
+    ['Leak', cell((m, kind) => (kind ? leakCell(m) : 'n/a'))],
     ['Hidden tests', cell((m, kind) => (kind ? hiddenCell(m.quality?.hidden) : 'all passed at the merge'))],
     // A keeps one review per B run: the A column shows the review against the plan run
     ['Review findings', cell((m, kind) => findingsCell(kind ? m.quality?.review : m.quality?.review?.[`b-${bn}`]))],
     ['Blind diff size', cell((m) => diffCell(m.quality?.diff))],
   ];
-  return `${head}<table><tr><th></th>${cols.map(([t]) => `<th>${esc(t)}</th>`).join('')}</tr>${rows.map(([k, v]) => `<tr><th>${k}</th>${v}</tr>`).join('')}</table>`;
+  return `${head}<table><tr><th></th>${cols.map(([t]) => `<th>${esc(t)}</th>`).join('')}</tr>${rows.map(([k, v]) => `<tr><th>${k}</th>${v}</tr>`).join('')}</table>`
+    + planningWindows(a);
+}
+
+/** The planning windows of side A under a ticket table: session id, from, to and notes of each `split.plan.sessions` item. */
+function planningWindows(a) {
+  if (!a) return '';
+  const list = Array.isArray(a.split?.plan?.sessions) ? a.split.plan.sessions : [];
+  if (!list.length) return '<p class="miss">Planning windows: none</p>';
+  const items = list.map((s) => `<li><code>${esc(s.sessionId)}</code> ${esc(s.from)} to ${esc(s.to)}${s.notes?.length ? ` (${esc(s.notes.join('; '))})` : ''}</li>`);
+  return `<p>Planning windows:</p><ul class="windows">${items.join('')}</ul>`;
 }
 
 function timeTable(rows) {
   const body = rows.map((r) => {
     const a = r.a, t = a?.tests, s = a?.split;
-    if (!a) return `<tr><td>#${esc(r.ticket)}</td><td colspan="12" class="miss">not run</td></tr>`;
+    if (!a) return `<tr><td>#${esc(r.ticket)}</td><td colspan="13" class="miss">not run</td></tr>`;
     const total = t ? (t.queueSec ?? 0) + (t.runSec ?? 0) + (t.unsplitSec ?? 0) : 0;
     // a call with no known end has no time: name it, so the share does not read as the whole unknown part
     const noEnd = t?.noEnd > 0 ? ` + ${t.noEnd} calls of unknown time` : '';
     const share = (t && total > 0 ? `${num((t.unsplitSec / total) * 100, 0)} %` : 'n/a') + noEnd;
     const scope = t?.scope?.length ? t.scope.map((x) => `${x.k} of ${t.unitFiles ?? 'n/a'} for ${x.n} changed`).join('; ') : 'n/a';
-    return `<tr><td>#${esc(r.ticket)}</td><td>${num(s?.run?.min)}</td><td>${num(s?.plan?.min)}</td><td>${t?.calls ?? 'n/a'}</td><td>${min(t?.queueSec)}</td>`
+    // an old A metrics file has no activeMin: its min is the wall time
+    const runMin = s?.run && 'activeMin' in s.run ? s.run.activeMin : s?.run?.min;
+    const planMin = s?.plan && 'activeMin' in s.plan ? s.plan.activeMin : s?.plan?.min;
+    return `<tr><td>#${esc(r.ticket)}</td><td>${num(runMin)}</td><td>${num(s?.run?.pausedMin)}</td><td>${num(planMin)}</td><td>${t?.calls ?? 'n/a'}</td><td>${min(t?.queueSec)}</td>`
       + `<td>${min(t?.runSec)}</td><td>${min(t?.unsplitSec)}</td><td>${share}</td><td>${t?.remote ?? 'n/a'}</td><td>${t?.multiPart ?? 'n/a'}</td>`
       + `<td>${t?.fullRuns ?? 'n/a'}</td><td>${esc(scope)}</td></tr>`;
   }).join('');
-  return '<h2>Side A: where the time goes</h2><p>The plan minutes include the owner\'s think time in the planning chat.</p>'
-    + '<table><tr><th>Ticket</th><th>Run min</th><th>Plan min</th><th>Test calls</th><th>Queue min</th><th>Test run min</th><th>Unsplit min</th>'
+  return '<h2>Side A: where the time goes</h2><p>The run minutes are active minutes; the paused minutes are the rest of the run wall time.'
+    + ' The plan minutes are the active minutes of the planning windows (a gap over 10 min with no open call counts 10).</p>'
+    + '<table><tr><th>Ticket</th><th>Run min</th><th>Paused min</th><th>Plan min</th><th>Test calls</th><th>Queue min</th><th>Test run min</th><th>Unsplit min</th>'
     + `<th>Unsplit share</th><th>Remote</th><th>Multi-part</th><th>Full runs</th><th>Scope</th></tr>${body}</table>`;
 }
 
@@ -285,6 +382,8 @@ function targetLists(rows) {
     + `<h3>Failures that also fail at the merge commit (not counted)</h3>${exc.length ? `<ul>${exc.join('')}</ul>` : '<p>none</p>'}`;
 }
 
+const costSum = (sum, of) => (sum === null ? `n/a (${of?.measured ?? 0} of ${of?.of ?? 0} measured)` : `$${num(sum, 2)}`);
+
 function summaryTable(keys, summary) {
   const cols = [...keys.map((k) => [k, summary.perKey[k]]), ['all', summary.all]];
   const cell = (fn) => cols.map(([, s]) => `<td>${s ? fn(s) : 'n/a'}</td>`).join('');
@@ -294,8 +393,8 @@ function summaryTable(keys, summary) {
     ['Median A ÷ B tokens', cell((s) => (s.ratio === null ? 'n/a' : `${num(s.ratio)}x`))],
     ['Median B behaviour pass rate', cell((s) => (s.passRate === null ? 'n/a' : `${num(s.passRate * 100, 0)} %`))],
     ['Review wins', cell((s) => String(s.reviewWins))],
-    ['A cost', cell((s) => `$${num(s.costA, 2)}`)],
-    ['B cost', cell((s) => `$${num(s.costB, 2)}`)],
+    ['A cost', cell((s) => costSum(s.costA, s.costAOf))],
+    ['B cost (flow + planning)', cell((s) => costSum(s.costB, s.costBOf))],
     ['B setup minutes', cell((s) => num(s.setupMin))],
     ['Unjudged files', cell((s) => String(s.unjudged))],
     ['Excluded failures', cell((s) => String(s.excluded))],
