@@ -15,7 +15,8 @@ import { checkSlotCalls, codexTestCalls, scopeLines, toolResultTexts, unitFileCo
 
 const LAUNCHED_RE = /^- \*\*Launched\*\*:[ \t]*(.+)$/m;   // the Launched rule of run-stats.mjs
 const WORKTREE_RE = /^- \*\*Worktree\*\*:[ \t]*`([^`\n]+)`/m;
-const AGENTS_TEXT = '# AGENTS.md instructions for ';
+/** The start of the user message in which Codex gives the AGENTS.md text to the model. */
+export const AGENTS_TEXT = '# AGENTS.md instructions for ';
 const DAY_MS = 24 * 60 * 60 * 1000;
 const RUN_SLACK_MS = 60 * 1000;   // the slack of codexRunUsage() for the Codex sessions of a run
 const PART = 64 * 1024;
@@ -484,8 +485,8 @@ export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaul
 /**
  * Writes `runs/a-1/metrics.json` of the sandbox `dir` for the merged run `slug`. `repo` is the main checkout (the
  * `--repo` option, else ticket.json `repo`); `deps` gives `runsDir`, `projectsDir`, `codexDir`, `tasksText` and `run`.
- * Refuses a sandbox with no ticket.json, holds the sandbox lock, and keeps the `quality` of an existing A metrics file
- * and its `tests` when they are not null (with the note `tests: kept from the earlier side-a`).
+ * Refuses a sandbox with no ticket.json, holds the sandbox lock, and keeps the `quality` and `quality2` (judge v2) of an
+ * existing A metrics file and its `tests` when they are not null (with the note `tests: kept from the earlier side-a`).
  * A target ticket (ticket.json `target`) reads its target from the targets file of the harness root `root`.
  * Gives `{ file, metrics }`.
  */
@@ -506,6 +507,7 @@ export function writeSideA({ dir, slug, repo = null, root = null, deps = {} }) {
       projectsDir: deps.projectsDir, codexDir: deps.codexDir, tasksText: deps.tasksText, run: deps.run, target,
     });
     metrics.quality = old?.quality ?? null;
+    if (old?.quality2 !== undefined) metrics.quality2 = old.quality2;
     // the background output files that the split reads can be gone now (a restart of the Mac): keep a good earlier split
     if (old?.tests != null) { metrics.tests = old.tests; metrics.notes.push('tests: kept from the earlier side-a'); }
     writeMetrics(file, metrics);

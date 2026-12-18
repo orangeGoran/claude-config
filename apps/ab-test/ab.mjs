@@ -8,6 +8,9 @@
 //   node apps/ab-test/ab.mjs judge --ticket <n> [--target <key>] [--n <k>] [--repo <path>] [--dir <path>]
 //   node apps/ab-test/ab.mjs report --round <1|2> [--notes <file>] [--dir <path>]
 //   node apps/ab-test/ab.mjs report --targets <k1,k2> [--notes <file>] [--dir <path>]
+//   node apps/ab-test/ab.mjs variants --ticket <n> [--only <C1,C2>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>] [--dir <path>]
+//   node apps/ab-test/ab.mjs judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>] [--dir <path>]
+//   node apps/ab-test/ab.mjs report --exp 2 [--notes <file>] [--dir <path>]
 //   node apps/ab-test/ab.mjs status [--ticket <n>] [--target <key>] [--dir <path>]
 //   node apps/ab-test/ab.mjs rescan --ticket <n> [--target <key>] [--n <k>] [--repo <path>] [--dir <path>]
 //   node apps/ab-test/ab.mjs cleanup --ticket <n> [--target <key>] [--dir <path>]
@@ -20,6 +23,7 @@
 // "sandbox busy"), 3 a quota stop, 130, 143 or 129 a stop by SIGINT, SIGTERM or SIGHUP. Guide: docs/ab-test.md.
 
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +35,10 @@ import { startSampler } from './sampler.mjs';
 import { writeSideA } from './side-a.mjs';
 import { judge } from './judge.mjs';
 import { writeReport, writeTargetsReport } from './report.mjs';
+import { writeExp2Report } from './report2.mjs';
+import { runVariants, FIX_VARIANTS } from './variants.mjs';
+import { judge2, JUDGE2_VARIANTS } from './judge2.mjs';
+import { codexDefaults } from './engines.mjs';
 import { readTargets, targetOf, checkTargets } from './targets.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -46,6 +54,9 @@ export const USAGE = `usage: node apps/ab-test/ab.mjs <command> [options]
   judge --ticket <n> [--n <k>] [--repo <path>]    hidden tests of B run b-<k> and a blind review of A and B
   report --round <1|2> [--notes <file>]           write the HTML page of a round
   report --targets <k1,k2> [--notes <file>]       write the HTML page of the targets, with a cross-repo summary
+  variants --ticket <n> [--only <C1,C2>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>]   run experiment 2: Codex impl, reviews, fixes, rechecks
+  judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>]   judge v2: requirements, blind judge, confirm step, hidden new and existing tests
+  report --exp 2 [--notes <file>]                 write the HTML page of experiment 2
   status [--ticket <n>]                           one line per run
   rescan --ticket <n> [--n <k>] [--repo <path>]   measure the B runs again from their logs: active minutes and the leak scan
   cleanup --ticket <n>                            remove the sandbox of a ticket
@@ -61,7 +72,9 @@ const OPTIONS = {
   'run-b': ['ticket', 'n', 'model', 'max-minutes', 'plan', 'repo', 'dir', 'target'],
   'side-a': ['ticket', 'slug', 'repo', 'dir', 'target'],
   judge: ['ticket', 'n', 'repo', 'dir', 'target'],
-  report: ['round', 'notes', 'dir', 'targets'],
+  report: ['round', 'notes', 'dir', 'targets', 'exp'],
+  variants: ['ticket', 'only', 'repo', 'dir', 'codex-model', 'codex-effort'],
+  judge2: ['ticket', 'variants', 'repo', 'dir'],
   status: ['ticket', 'dir', 'target'],
   rescan: ['ticket', 'n', 'repo', 'dir', 'target'],
   cleanup: ['ticket', 'dir', 'target'],
@@ -114,8 +127,9 @@ function ticketLines(base, ticket, prefix) {
     const dir = path.join(base, tn);
     if (!existsSync(path.join(dir, 'ticket.json'))) continue;
     const runsDir = path.join(dir, 'runs');
-    const runs = existsSync(runsDir) ? readdirSync(runsDir).filter((r) => /^[ab]-\d+$/.test(r)) : [];
+    const runs = existsSync(runsDir) ? readdirSync(runsDir).filter((r) => /^(a|b|x|c[1-4])-\d+$/.test(r)) : [];
     if (!runs.length) { lines.push(`${t}  no runs`); continue; }
+    const engines = (m) => `claude ${fmtTok(m.claude?.total)}  codex ${fmtTok(m.codex?.total)}`;
     const lock = readLock(dir);
     for (const r of runs.sort((x, y) => x.localeCompare(y, 'en', { numeric: true }))) {
       const [side, n] = r.split('-');
@@ -129,8 +143,23 @@ function ticketLines(base, ticket, prefix) {
       }
       const leak = leakText(m.leak) + (m.leak != null && m.leakBefore != null && Boolean(m.leakBefore.suspect) !== Boolean(m.leak.suspect)
         ? ` (before: ${leakText(m.leakBefore)})` : '');
-      lines.push(`${t}  ${side} ${n}  ${m.status}  ${minutesText(m)}  tokens ${fmtTok(m.claude?.total)}  cost ${fmt(m.claude?.cost, 2)}`
-        + `  prompts ${m.interactions?.count ?? 'n/a'}  cpu ${fmt(m.load?.cpuSec)} s  files ${m.diff?.files ?? 'n/a'}  ${leak}`);
+      if (side === 'a' || side === 'b') {
+        lines.push(`${t}  ${side} ${n}  ${m.status}  ${minutesText(m)}  tokens ${fmtTok(m.claude?.total)}  cost ${fmt(m.claude?.cost, 2)}`
+          + `  prompts ${m.interactions?.count ?? 'n/a'}  cpu ${fmt(m.load?.cpuSec)} s  files ${m.diff?.files ?? 'n/a'}  ${leak}`);
+      } else {
+        lines.push(`${t}  ${side} ${n}  ${m.status}  ${minutesText(m)}  ${engines(m)}  cost ${fmt(m.claude?.cost, 2)}  files ${m.diff?.files ?? 'n/a'}  ${leak}`);
+      }
+    }
+    // the stage folders of experiment 2: reviews/<snapshot>-<engine>/ and rechecks/<fix run>-<engine>/ (also their .try-<k> folders)
+    for (const sub of ['reviews', 'rechecks']) {
+      const subDir = path.join(dir, sub);
+      const folders = existsSync(subDir) ? readdirSync(subDir).sort((x, y) => x.localeCompare(y, 'en', { numeric: true })) : [];
+      for (const f of folders) {
+        let m = null;
+        try { m = JSON.parse(readFileSync(path.join(subDir, f, 'metrics.json'), 'utf8')); } catch { /* no metrics: running or lost */ }
+        if (!m) { lines.push(`${t}  ${sub}/${f}  ${lock?.run && alive(lock.pid) ? 'running' : 'no metrics'}`); continue; }
+        lines.push(`${t}  ${sub}/${f}  ${m.status}  ${minutesText(m)}  ${engines(m)}  cost ${fmt(m.claude?.cost, 2)}  ${leakText(m.leak)}`);
+      }
     }
   }
   return lines;
@@ -139,7 +168,9 @@ function ticketLines(base, ticket, prefix) {
 /**
  * Runs one command of the harness. `env` goes to the quota check and to side B; `deps` lets tests pass a fake `sampler`,
  * `quota`, `claude` path, `commitResult`, `writeMetrics` and `quotaEveryMs`, and for side-a the `projectsDir`, `codexDir`
- * and `tasksText` (default: the real folders), for judge the `codex` path, `random`, `runHidden` and `maxMinutes`, for report the `tickets` list. Gives the exit code.
+ * and `tasksText` (default: the real folders), for judge the `codex` path, `random`, `runHidden` and `maxMinutes`, for variants and judge2 the `claude` and `codex` paths,
+ * `realHome` (it holds `.codex/config.toml` and `.codex/auth.json`), `runCodex` and `otherWorktrees`, for report the
+ * `tickets` list. Gives the exit code.
  */
 export async function main(argv, { log = console.log, error = console.error, env = process.env, deps = {} } = {}) {
   const bad = (msg) => { error(`${msg}\n${USAGE}`); return 2; };
@@ -169,8 +200,9 @@ export async function main(argv, { log = console.log, error = console.error, env
     return 0;
   }
   if (cmd === 'report') {
-    if ((opts.round === undefined) === (opts.targets === undefined)) return bad('give --round <1|2> or --targets <k1,k2>');
+    if ([opts.round, opts.targets, opts.exp].filter((v) => v !== undefined).length !== 1) return bad('give one of --round <1|2>, --targets <k1,k2> and --exp 2');
     if (opts.round !== undefined && opts.round !== '1' && opts.round !== '2') return bad('--round must be 1 or 2');
+    if (opts.exp !== undefined && opts.exp !== '2') return bad('--exp must be 2');
     const keys = opts.targets === undefined ? null : String(opts.targets).split(',').map((k) => k.trim()).filter(Boolean);
     if (keys) {
       if (!keys.length) return bad('--targets needs at least one key');
@@ -182,7 +214,9 @@ export async function main(argv, { log = console.log, error = console.error, env
     }
     let file;
     try {
+      const tickets = deps.tickets ? { tickets: deps.tickets } : {};
       file = keys ? writeTargetsReport({ root, keys, notes })
+        : opts.exp !== undefined ? writeExp2Report({ root, notes, ...tickets })
         : writeReport({ root, round: Number(opts.round), notes, ...(deps.tickets ? { tickets: deps.tickets } : {}) });
     } catch (e) { error(e.message); return 1; }
     log(`report: ${file}`);
@@ -239,6 +273,31 @@ export async function main(argv, { log = console.log, error = console.error, env
     if (r.reason) error(`judge: ${r.reason}`);
     const h = r.hidden;
     log(`judge b-${r.n ?? '?'}: ${r.status}${h ? `, hidden ${h.pass} passed, ${h.behaviour} behaviour and ${h.shape} shape failures, ${h.unjudged} unjudged` : ''}${r.better ? `, better: ${r.better}` : ''}`);
+    return r.exitCode;
+  }
+  if (cmd === 'variants' || cmd === 'judge2') {
+    const names = cmd === 'variants' ? opts.only : opts.variants;
+    const allowed = cmd === 'variants' ? FIX_VARIANTS : JUDGE2_VARIANTS;
+    const list = names === undefined ? null : String(names).split(',').map((v) => v.trim()).filter(Boolean);
+    if (list && (!list.length || list.some((v) => !allowed.includes(v)))) return bad(`--${cmd === 'variants' ? 'only' : 'variants'} takes a comma list of ${allowed.join(', ')}`);
+    const realHome = deps.realHome ?? os.homedir();
+    const defaults = codexDefaults(realHome);
+    const codexModel = opts['codex-model'] ?? defaults.model;
+    if (cmd === 'variants' && !codexModel) return bad('no Codex model: pass --codex-model');
+    const dir = targetDir(root, null, ticket);
+    let saved;
+    try { saved = JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8')); } catch { return bad(`no sandbox for ticket ${ticket}: run prepare first`); }
+    const mainRepo = opts.repo === undefined && typeof saved?.repo === 'string' && saved.repo ? saved.repo : repo;
+    const common = {
+      dir, repo: mainRepo, env, quota: deps.quota ?? quotaCheck, claude: deps.claude ?? 'claude', codex: deps.codex ?? 'codex', codexModel, realHome, log,
+      deps: { run: deps.run, runHidden: deps.runHidden, runCodex: deps.runCodex, otherWorktrees: deps.otherWorktrees, quotaEveryMs: deps.quotaEveryMs },
+    };
+    let r;
+    try {
+      r = cmd === 'variants'
+        ? await runVariants({ ...common, only: list, codexEffort: opts['codex-effort'] ?? defaults.effort })
+        : await judge2({ ...common, root, effort: defaults.effort, ...(list ? { variants: list } : {}) });
+    } catch (e) { error(e.message); return e.refused ? 2 : 1; }
     return r.exitCode;
   }
   if (cmd === 'rescan') {

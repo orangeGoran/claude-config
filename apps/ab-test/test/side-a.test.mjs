@@ -2,7 +2,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { rollouts, findPlanSession, mergeWindows, planSessions, sideAMetrics, slugMs, windowUsage, writeSideA } from '../side-a.mjs';
 import { diffStat } from '../metrics.mjs';
@@ -359,6 +359,20 @@ test('writeSideA keeps the tests of an earlier side-a and writes a new split whe
   const fresh = writeSideA({ dir, slug: SLUG, repo: s.r.repo, deps }).metrics;
   assert.equal(fresh.tests.calls, 2);
   assert.ok(!fresh.notes.includes('tests: kept from the earlier side-a'));
+});
+
+test('writeSideA keeps the quality2 of the judge v2 on a second call', (t) => {
+  const s = scenario(t);
+  const dir = folder(t);
+  writeFileSync(path.join(dir, 'ticket.json'), JSON.stringify(s.ticket));
+  const deps = { runsDir: s.runsDir, projectsDir: s.projectsDir, codexDir: s.codexDir };
+  const first = writeSideA({ dir, slug: SLUG, repo: s.r.repo, deps });
+  assert.equal(first.metrics.quality2, undefined);
+  const quality2 = { requirements: { met: 3, partial: 0, missing: 1, total: 4, coverage: 0.75 }, findings: [], confirmed: { high: 0, medium: 1, low: 0, test: 0 } };
+  writeFileSync(first.file, JSON.stringify({ ...first.metrics, quality2 }));
+  const again = writeSideA({ dir, slug: SLUG, repo: s.r.repo, deps });
+  assert.deepEqual(again.metrics.quality2, quality2);
+  assert.deepEqual(JSON.parse(readFileSync(again.file, 'utf8')).quality2, quality2);
 });
 
 test('sideAMetrics adds the plan session to the run: tokens, an estimated cost, minutes and the test time', (t) => {
