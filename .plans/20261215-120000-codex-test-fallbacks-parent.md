@@ -35,8 +35,8 @@ Each child names this file in its `- **Parent**:` line. Write one child at a tim
 
 ## Owner decisions
 
-- None yet.
+- **Owner (2026-12-18), child 3:** after a Codex test fallback, Claude repeats only the open part and trusts the passed Codex runs; it runs the scoped gate again only when it changes another file. Built in [.plans/20261218-140958-test-stage-base-failures-partial-fallback.md](20261218-140958-test-stage-base-failures-partial-fallback.md).
 
 ## Open decisions
 
-- Child 3: may Claude trust the passed Codex runs, or does it run the scoped gate once again as evidence (as the verify session does today after a Codex test step)?
+- None.
