@@ -4,7 +4,6 @@
 - **Parent**: `.plans/20261216-113912-pipeline-ab-test-parent.md`
 - **Tickets**: #384
 - **Sprint**: pipeline-ab-test
-- **Waits for**: claude-config plan 20261218-123657-ab-variants-judge-v2-benchmark merged
 - **Lane**: full (R1 size: 26 files, limit 4)
 
 ## Goal
@@ -59,6 +58,7 @@ Example, end to end, for ticket #290 (PR #357), after judge v2 and the benchmark
 - **Only tickets of this repo.** `judge3` refuses a ticket with `ticket.json` `target` (exit 2, `judge3 runs only on claude-config tickets`): the tests are `node:test` files and the results are read as TAP. Reason: phase 2 is on hold (parent plan), and the targets use Jest and Vitest.
 - **`side-a` keeps `quality3`.** `writeSideA()` keeps `quality3` of an existing `runs/a-1/metrics.json` as it keeps `quality` (and `quality2` by judge v2), so a `side-a` call after `judge3` does not drop A's v3 result.
 - **Scope exceptions named.** Besides `apps/ab-test/` and `docs/ab-test.md`: `AGENTS.md` (1 hand-run Commands row), `docs/roadmap.md` (the A/B parent plan line) and `changelog.d/` (the release note). None is production pipeline code.
+- **Owner (2026-12-18):** A - the build starts only after the A/B benchmark ends; the conductor launches it by hand, after the judge v2 plan is merged.
 
 ## Cost estimate (for the owner, before the launch and before the first judge3 run)
 
