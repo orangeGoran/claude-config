@@ -179,6 +179,14 @@
         "what": "The scout: finds problems in the projects and writes plan proposals"
       },
       {
+        "path": "apps/ab-test/",
+        "what": "The A/B test harness: the pipeline against a plain Claude session on merged tickets; guide docs/ab-test.md"
+      },
+      {
+        "path": "apps/test-worker/",
+        "what": "The test worker: takes test jobs from the dashboard's test line and runs them on another computer (worker.mjs, start.mjs, bench.mjs)"
+      },
+      {
         "path": "apps/plans-mac/",
         "what": "Shipyard, the Mac app of the dashboard (Swift shell around the page); rules in `apps/plans-mac/AGENTS.md`"
       },
@@ -265,5 +273,5 @@
     "appUrl": "http://127.0.0.1:4899"
   },
   "firstPlanTs": "20261122-110845",
-  "renderHash": "e1baa4a78534798f"
+  "renderHash": "5d5f0e48ff4ba0ad"
 }
