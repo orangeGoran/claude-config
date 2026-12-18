@@ -8,6 +8,7 @@
 //   node .claude/scripts/codex-step.mjs finish --phase implement|test --report <r> --out <codex last message>
 //       --handoff <file> --plan <plan file> --base <ref> --worktree <dir> [--lint <file>]
 //   node .claude/scripts/codex-step.mjs sort --worktree <dir> --base <ref> --file <test file> [--file <test file> …]
+//   node .claude/scripts/codex-step.mjs gate --worktree <dir> --base <ref> --out <codex last message> --log <file>
 //   node .claude/scripts/codex-step.mjs open --report <r>
 //
 // mark   — writes JSON to --out: HEAD, and each changed path of git status (also the ignored files under
@@ -38,6 +39,19 @@
 //          the branch; the base run gives no test names: <last line>`; else `- failed: <file> —
 //          fails on the branch, not on <base>: <test name>`. Exit 0 when no line says `- failed:`,
 //          else 1.
+// gate   — the scoped gate of a Codex test step; the launcher runs it after the Codex session. When the
+//          result block in --out is not `## Result: done`, or its ## Test runs already has a `- sandbox:`
+//          or `- failed:` line, it prints `gate: skipped (…)`, changes nothing and exits 0. Else it runs
+//          `<worktree>/.claude/scripts/suite-mark.mjs scope full --base <ref>`, then
+//          `<worktree>/.claude/scripts/check-slot.mjs one <the scoped files>` (its output goes to --log),
+//          reads the failing tests of each failed part (failurePlaces) and runs sort on their files. It
+//          writes the `- scoped:` line and the sort lines at the end of ## Test runs of --out (the
+//          `- scoped:` lines of Codex go). A gate that cannot run the scope, a `[check-slot] cannot run:`
+//          line or the time limit → `## Result: failed — no scoped run (<reason>)`; a failing test that
+//          has no place in a scoped file → `## Result: failed — tests incomplete (<part>; <log>)`.
+//          The time limit is CODEX_GATE_TIMEOUT seconds (a positive whole number, else 5400) for all
+//          of its work; a child that runs past it gets SIGTERM by its PID. Exit 0: no `- failed:` line
+//          and no failed result line; exit 1: one of them.
 // open   — reads the fallback line of the report and the Codex test result block after a fallback
 //          (<report without .md>-codex-test.txt), and prints the open files for the Claude test
 //          session. Exit 0: `open: <k> files (<f> failed, <s> sandbox)`, `codex scoped: <text>`,
@@ -45,10 +59,10 @@
 //          `- base failure:` and `- flaky:` lines of the block. Exit 1: one line `full: <reason>`
 //          (the Claude test session runs the full step).
 //
-// Exit 0 = done, 1 = refused, fallback or a failed file (sort), 2 = a bad call or an error.
+// Exit 0 = done, 1 = refused, fallback or a failed file (sort, gate), 2 = a bad call or an error.
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, lstatSync, readlinkSync, realpathSync, existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { readFileSync, lstatSync, readlinkSync, realpathSync, existsSync, mkdtempSync, rmSync, symlinkSync, openSync, closeSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +72,7 @@ import console from 'node:console';
 import { statusEntries, gitIn } from './ship.mjs';
 import { checkReport, addTimeline, writeAtomic } from './run-report.mjs';
 import { globToRegExp, globHit } from './lane-check.mjs';
-import { flakyFiles } from './suite-mark.mjs';
+import { flakyFiles, normalizeFailed } from './suite-mark.mjs';
 
 const OPTIONS = {
   mark: { need: ['worktree', 'out'], may: [] },
@@ -66,9 +80,10 @@ const OPTIONS = {
   stays: { need: ['plan'], may: ['handoff'] },
   finish: { need: ['phase', 'report', 'out', 'handoff', 'plan', 'base', 'worktree'], may: ['lint'] },
   sort: { need: ['worktree', 'base', 'file'], may: [], many: ['file'] },
+  gate: { need: ['worktree', 'base', 'out', 'log'], may: [] },
   open: { need: ['report'], may: [] },
 };
-const USAGE = 'usage: codex-step.mjs <mark|check|stays|finish|sort|open> [options] (see the head of the file)';
+const USAGE = 'usage: codex-step.mjs <mark|check|stays|finish|sort|gate|open> [options] (see the head of the file)';
 
 /**
  * The folders that Codex must never change: Claude Code protects them, and Codex runs no Claude hooks.
@@ -476,7 +491,7 @@ export function failingTests(text) {
   if (at >= 0) {
     let place = '';
     for (const l of lines.slice(at + 1)) {
-      const m = /^test at (\S+):(\d+):\d+$/.exec(l);
+      const m = /^test at (.+):(\d+):\d+$/.exec(l);
       if (m) { place = `${m[1].replace(/^file:\/\//, '')}:${m[2]}`; continue; }
       if (/^✖ \S/.test(l)) { add(testName(l), place); place = ''; }
     }
@@ -548,6 +563,237 @@ export function sortFailures({ root, base, files, runOne = runAlone }) {
     if (tmp) { try { git(['worktree', 'prune'], root); } catch { /* git prunes it later */ } }
   }
   return lines;
+}
+
+/** The time limit of the gate when CODEX_GATE_TIMEOUT is not a positive whole number (seconds). */
+const GATE_DEFAULT_S = 5400;
+
+/** Returns the time limit of the gate in ms: CODEX_GATE_TIMEOUT seconds when it is a positive whole number, else 5400 s. */
+export function gateLimitMs(value) {
+  return /^[1-9]\d*$/.test(String(value ?? '').trim()) ? Number(String(value).trim()) * 1000 : GATE_DEFAULT_S * 1000;
+}
+
+/** Returns the error that a gate child throws when no time is left (code GATE_TIMEOUT). */
+function gateTimeout() {
+  const e = new Error('gate timeout');
+  e.code = 'GATE_TIMEOUT';
+  return e;
+}
+
+/** Returns the stdout and stderr of a spawnSync result as one text. */
+const outOf = (r) => `${r.stdout || ''}${r.stderr || ''}`;
+
+/**
+ * Runs `suite-mark.mjs scope full` of the worktree. Returns `{ code, out, err, timedOut }`: out is stdout only (the
+ * file list; a warning on stderr is never a test file), err is stderr.
+ */
+function runScope(root, base, timeout) {
+  const r = spawnSync(process.execPath, [path.join(root, '.claude', 'scripts', 'suite-mark.mjs'), 'scope', 'full', '--base', base],
+    { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout, killSignal: 'SIGTERM' });
+  return { code: r.status ?? 1, out: r.stdout || '', err: r.stderr || '', timedOut: r.error?.code === 'ETIMEDOUT' };
+}
+
+/**
+ * Runs `check-slot.mjs one <files>` of the worktree, with stdout and stderr into the file log (no buffer: a run
+ * of many files prints megabytes). Returns `{ code, out, timedOut }`; out is the text of the log.
+ */
+function runMany(root, files, log, timeout) {
+  noLink(log, '--log');
+  const fd = openSync(log, 'w');
+  let r;
+  try {
+    r = spawnSync(process.execPath, [path.join(root, '.claude', 'scripts', 'check-slot.mjs'), 'one', ...files],
+      { cwd: root, stdio: ['ignore', fd, fd], timeout, killSignal: 'SIGTERM' });
+  } finally { closeSync(fd); }
+  return { code: r.status ?? 1, out: readOr(log), timedOut: r.error?.code === 'ETIMEDOUT' };
+}
+
+/** Returns a runOne for sortFailures() that runs one file alone (runAlone) within the deadline, else throws GATE_TIMEOUT. */
+function runOneBy(deadline) {
+  return (cwd, file) => {
+    const left = deadline - Date.now();
+    if (left <= 0) throw gateTimeout();
+    const r = spawnSync(process.execPath, [CHECK_SLOT, 'one', file], { cwd, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: left, killSignal: 'SIGTERM' });
+    if (r.error?.code === 'ETIMEDOUT') throw gateTimeout();
+    return { code: r.status ?? 1, out: outOf(r) };
+  };
+}
+
+/**
+ * Returns the failing tests of one part of a test output as places: `{ places, unplaced }`, with no dedup by
+ * test name. Spec output: in the last `✖ failing tests:` summary, each `✖ <name>` line right after a
+ * `test at <loc>` line gives the place <loc>; a `✖ <name>` line with none counts in unplaced. TAP output (no
+ * such summary): each `not ok` line whose block has a `location: '<loc>'` line gives <loc>; one without counts
+ * in unplaced. A place is the text after `test at` or `location:`, with its `:<line>:<col>` end.
+ */
+export function failurePlaces(partText) {
+  const lines = String(partText).replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim());
+  const places = [];
+  let unplaced = 0;
+  const at = lines.lastIndexOf('✖ failing tests:');
+  if (at >= 0) {
+    let prev = '';
+    for (const l of lines.slice(at + 1)) {
+      if (!l) continue;
+      if (/^✖ \S/.test(l)) {
+        // a place can hold spaces (a file name with a space)
+        const m = /^test at (.+)$/.exec(prev);
+        if (m) places.push(m[1]); else unplaced++;
+      }
+      prev = l;
+    }
+    return { places, unplaced };
+  }
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^not ok\b/.test(lines[i])) continue;
+    let loc = null;
+    for (let j = i + 1; j < lines.length && !/^(not )?ok\b/.test(lines[j]); j++) {
+      const m = /^location: '(.+)'$/.exec(lines[j]);
+      if (m) { loc = m[1]; break; }
+    }
+    if (loc) places.push(loc); else unplaced++;
+  }
+  return { places, unplaced };
+}
+
+/**
+ * Cuts the output of check-slot.mjs one into its parts: `[{ i, n, code, text }]`. A part is the text after a
+ * `[check-slot] shard <i>/<n> exit <c>` line, up to the next such line or the first `[check-slot] failing in
+ * part` line. An output with no shard line is one part (1/1) with the exit code of the run.
+ */
+function partsOf(out, code) {
+  const lines = String(out).replace(/\r\n?/g, '\n').split('\n');
+  const parts = [];
+  let cur = null;
+  for (const l of lines) {
+    const m = /^\[check-slot\] shard (\d+)\/(\d+) exit (\d+)\s*$/.exec(l);
+    if (m) { cur = { i: Number(m[1]), n: Number(m[2]), code: Number(m[3]), lines: [] }; parts.push(cur); continue; }
+    if (/^\[check-slot\] failing in part /.test(l)) { if (parts.length) break; continue; }
+    if (cur) cur.lines.push(l);
+  }
+  if (!parts.length) return [{ i: 1, n: 1, code, text: String(out) }];
+  return parts.map((p) => ({ i: p.i, n: p.n, code: p.code, text: p.lines.join('\n') }));
+}
+
+/** Returns the sum of the numbers of the `ℹ <name> <n>` lines of a text, or null when it has none. */
+function countOf(out, name) {
+  const re = new RegExp(`^\\s*ℹ ${name} (\\d+)\\s*$`, 'gm');
+  let sum = null;
+  for (const m of String(out).matchAll(re)) sum = (sum ?? 0) + Number(m[1]);
+  return sum;
+}
+
+/**
+ * Runs the scoped gate of a Codex test step (see gate at the head of the file). Returns `{ lines, noRun,
+ * unplaced }`: lines are the ## Test runs lines of the gate (the `- scoped:` line, then the sort lines);
+ * noRun is null or the reason of a gate that could not run the scope; unplaced is null or
+ * `scoped run part <i>/<n>: <k> failing tests not placed`. The deadline is limitMs from the start, for every
+ * child. scope(root, base, timeout), runFiles(root, files, log, timeout) and runOne(cwd, file) are test hooks.
+ */
+export function scopedGate({ root, base, log, limitMs, scope = runScope, runFiles = runMany, runOne }) {
+  const deadline = Date.now() + limitMs;
+  const timeoutText = `gate timeout after ${Math.round(limitMs / 1000)} s`;
+  const stop = (noRun) => ({ lines: [], noRun, unplaced: null });
+  const left = () => deadline - Date.now();
+  if (left() <= 0) return stop(timeoutText);
+  const s = scope(root, base, left());
+  if (s.timedOut) return stop(timeoutText);
+  const scopeLines = String(s.out).replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim()).filter(Boolean);
+  const head = /^scoped: (\d+) test files\b/.exec(scopeLines[0] || '');
+  const errLine = String(s.err ?? '').split('\n').map((l) => l.trim()).find(Boolean);
+  if (s.code !== 0 || !head) return stop(`scope full exit ${s.code}: ${scopeLines[0] || errLine || 'no output'}`);
+  const files = scopeLines.slice(2);
+  if (!files.length) return { lines: [`- scoped: 0 test files — no scoped tests; ${scopeLines[1] || 'no test: none'}`], noRun: null, unplaced: null };
+  if (left() <= 0) return stop(timeoutText);
+  const run = runFiles(root, files, log, left());
+  if (run.timedOut) return stop(timeoutText);
+  const cannot = String(run.out).split('\n').map((l) => l.trim()).find((l) => /^\[check-slot\] cannot run:/.test(l));
+  if (cannot) return stop(cannot);
+  const counts = ['tests', 'pass', 'fail', 'skipped'].map((name) => countOf(run.out, name));
+  let scoped = `- scoped: ${files.length} test files, exit ${run.code}`;
+  if (counts.slice(0, 3).some((c) => c !== null)) {
+    const [t, p, f, sk] = counts.map((c) => c ?? 0);
+    scoped += `, ${t} tests, ${p} pass, ${f} fail${sk > 0 ? `, ${sk} skipped` : ''}`;
+  }
+  if (run.code === 0) return { lines: [scoped], noRun: null, unplaced: null };
+  const failed = partsOf(run.out, run.code).filter((p) => p.code !== 0);
+  // a run that failed with no failed part: no failing test can be placed (fail closed)
+  if (!failed.length) return { lines: [scoped], noRun: null, unplaced: `scoped run exit ${run.code}: 1 failing tests not placed` };
+  const placed = [];
+  for (const part of failed) {
+    const { places, unplaced } = failurePlaces(part.text);
+    let k = unplaced;
+    if (!places.length && !unplaced) k = 1;
+    for (const loc of places) {
+      // normalizeFailed() reads a file:// URL itself (with its %-escapes)
+      const file = loc.replace(/:\d+(:\d+)?$/, '');
+      const f = normalizeFailed(root, file, files);
+      if (f === null) k++; else placed.push(f);
+    }
+    if (k > 0) return { lines: [scoped], noRun: null, unplaced: `scoped run part ${part.i}/${part.n}: ${k} failing tests not placed` };
+  }
+  try {
+    const sorted = sortFailures({ root, base, files: [...new Set(placed)], runOne: runOne ?? runOneBy(deadline) });
+    return { lines: [scoped, ...sorted], noRun: null, unplaced: null };
+  } catch (e) {
+    if (e.code === 'GATE_TIMEOUT') return stop(timeoutText);
+    throw e;
+  }
+}
+
+/**
+ * Returns the result block text with the gate result: the `- scoped:` lines of ## Test runs go, the gate lines
+ * go at the end of that section (a new section before ## Lint, or at the end, when it is missing), and the
+ * result line becomes `## Result: failed — <reason>` when reason is set. The code fences are gone.
+ */
+export function withGate(text, gateLines, reason = null) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').filter((l) => !/^```/.test(l.trim()));
+  const isHead = (l) => /^## /.test(l);
+  let at = lines.findIndex((l) => l.replace(/\s+$/, '') === '## Test runs');
+  if (at < 0) {
+    const lint = lines.findIndex((l) => l.replace(/\s+$/, '') === '## Lint');
+    const block = ['## Test runs', '', ...gateLines, ''];
+    if (lint >= 0) lines.splice(lint, 0, ...block);
+    else lines.push(...(lines.at(-1)?.trim() ? [''] : []), ...block);
+  } else {
+    let end = lines.findIndex((l, i) => i > at && isHead(l));
+    if (end < 0) end = lines.length;
+    const body = lines.slice(at + 1, end).filter((l) => !/^- scoped: /.test(l));
+    while (body.length && !body.at(-1).trim()) body.pop();
+    lines.splice(at + 1, end - at - 1, ...(body.length ? body : ['']), ...gateLines, '');
+  }
+  if (reason) {
+    const r = lines.findIndex((l) => /^## Result\b/.test(l));
+    if (r >= 0) lines[r] = `## Result: failed — ${reason}`;
+  }
+  return lines.join('\n');
+}
+
+/**
+ * Runs the gate command (see gate at the head of the file). Returns its exit code. hooks holds the test hooks
+ * of scopedGate() (scope, runFiles, runOne) and env (default process.env, for CODEX_GATE_TIMEOUT).
+ */
+export function gateCommand(opts, hooks = {}) {
+  if (opts.base.startsWith('-')) throw new Error('--base is a ref');
+  const root = path.resolve(opts.worktree);
+  const text = readOr(opts.out);
+  const body = text.replace(/\r\n?/g, '\n').split('\n').filter((l) => !/^```/.test(l.trim()));
+  const result = (body.find((l) => /^## Result\b/.test(l)) || '').replace(/\s+$/, '');
+  if (result !== '## Result: done') { console.log('gate: skipped (result not done)'); return 0; }
+  const runs = sections(body.join('\n')).get('Test runs') || [];
+  if (runs.some((l) => /^- (sandbox|failed): /.test(l))) { console.log('gate: skipped (the block already falls back)'); return 0; }
+  const env = hooks.env ?? process.env;
+  const g = scopedGate({ root, base: opts.base, log: opts.log, limitMs: gateLimitMs(env.CODEX_GATE_TIMEOUT),
+    scope: hooks.scope, runFiles: hooks.runFiles, runOne: hooks.runOne });
+  let reason = null;
+  if (g.noRun) reason = `no scoped run (${g.noRun})`;
+  else if (g.unplaced) reason = `tests incomplete (${g.unplaced}; ${opts.log})`;
+  noLink(opts.out, '--out');
+  writeAtomic(opts.out, withGate(text, g.lines, reason));
+  if (g.noRun) console.log(`gate: no scoped run (${g.noRun})`);
+  else if (g.unplaced) console.log(`gate: tests incomplete (${g.unplaced})`);
+  else console.log(g.lines[0]);
+  return reason || g.lines.some((l) => /^- failed: /.test(l)) ? 1 : 0;
 }
 
 /** The fallback reasons of finish for open test work: only then did a Codex scoped run finish. */
@@ -647,6 +893,7 @@ export function main(argv, now = new Date()) {
       lines.forEach((l) => console.log(l));
       return lines.some((l) => /^- failed: /.test(l)) ? 1 : 0;
     }
+    if (cmd === 'gate') return gateCommand(opts);
     if (cmd === 'open') return openCommand(opts);
     return finishCommand(opts, now);
   } catch (e) {

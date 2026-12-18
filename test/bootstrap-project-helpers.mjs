@@ -178,12 +178,23 @@ exit 0
 `;
 
 // The fake core scripts of the worktree: check-slot.mjs records "SLOT <argv>", suite-mark.mjs records
-// "MARK <argv>"; both exit 0. The launcher runs no suite, so a chain test expects no record of them.
+// "MARK <argv>". The launcher's Codex test step calls both (the gate: scope full, then the scoped run);
+// a Claude-only chain calls neither, so it expects no record of them. suite-mark.mjs answers scope full
+// with two scoped files and exits 0. check-slot.mjs prints node:test counts and exits with FAKE_SLOT_EXIT
+// (default 0); with a non-zero exit it also prints a failing summary of test/a.test.mjs.
 export const fakeCheckSlot = (rec) => `import { appendFileSync } from 'node:fs';
 appendFileSync(${JSON.stringify(rec)}, 'SLOT ' + process.argv.slice(2).join(' ') + '\\n');
+const code = Number(process.env.FAKE_SLOT_EXIT || 0);
+console.log('ℹ tests 14');
+console.log('ℹ pass 14');
+if (code) console.log('✖ failing tests:\\n\\ntest at test/a.test.mjs:3:1\\n✖ a fails');
+process.exitCode = code;
 `;
 export const fakeSuiteMark = (rec) => `import { appendFileSync } from 'node:fs';
 appendFileSync(${JSON.stringify(rec)}, 'MARK ' + process.argv.slice(2).join(' ') + '\\n');
+if (process.argv[2] === 'scope' && process.argv[3] === 'full') {
+  console.log('scoped: 2 test files (1 changed files)\\nno test: none\\ntest/a.test.mjs\\ntest/b.test.mjs');
+}
 `;
 
 // a test identity for the commits of the tests (made-up)

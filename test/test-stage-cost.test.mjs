@@ -351,8 +351,11 @@ test('scopeVariants: the variants pick their files, the PR tests count only the 
   const s = scopeVariants(dir, base, head, ['lib/registry.mjs'], tmpParent);
   assert.equal(s.change, 3);
   const by = Object.fromEntries(s.variants.map((v) => [v.name, v]));
-  assert.deepEqual(Object.keys(by), ['today', 'no-name-key', 'no-folders', 'no-test-walk', 'cut', 'combined']);
-  assert.equal(by.today.picked, 3);
+  assert.deepEqual(Object.keys(by), ['before', 'today', 'no-name-key', 'no-folders', 'no-test-walk', 'cut', 'combined']);
+  // the old rule: the folder text 'src/' of tools/roots.mjs links test/roots.test.mjs too
+  assert.equal(by.before.picked, 3);
+  // the default links no folder
+  assert.equal(by.today.picked, 2);
   assert.equal(by['no-folders'].picked, 2);
   assert.equal(by.today.of, 6);
   assert.equal(by.today.prTests, 2);

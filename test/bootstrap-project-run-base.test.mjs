@@ -222,7 +222,7 @@ test('rendered skills: verify takes --base, the phase files compare with origin/
 
 const IMPL_DONE = ['## Result: done', '## Summary', '- notes.txt changed', '## Steps', '- Step 1: done — change the notes',
   '## Open questions', 'none', '## Lint', 'not available yet'].join('\n');
-const TEST_DONE = ['## Result: done', '## Summary', '- 2 test files written', '## Test runs', '- scoped: 2 test files, 14 passed', '## Lint', 'not available yet'].join('\n');
+const TEST_DONE = ['## Result: done', '## Summary', '- 2 test files written', '## Test runs', '- plan tests: 1 test files, 3 passed', '## Lint', 'not available yet'].join('\n');
 const CODEX_ENV = { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_ENGINE_TEST: 'codex', AUTO_PIPELINE_FRESH_SESSIONS: '',
   FAKE_VERIFY: 'VERIFIED — AWAITING REVIEW;;', FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'notes.txt', FAKE_CODEX_TEST: TEST_DONE };
 
@@ -247,6 +247,11 @@ process.exit(r.status ?? 1);
     const finishes = readFileSync(argvRec, 'utf8').split('\n').filter((l) => l.startsWith('finish '));
     assert.ok(finishes.length >= 1, readFileSync(argvRec, 'utf8'));
     for (const f of finishes) assert.ok(f.includes(` --base origin/${want} `), f);
+    // the scoped gate after the Codex test session gets the run base too, and passes it to the scope
+    const gates = readFileSync(argvRec, 'utf8').split('\n').filter((l) => l.startsWith('gate '));
+    assert.equal(gates.length, 1, readFileSync(argvRec, 'utf8'));
+    assert.ok(gates[0].includes(` --base origin/${want} `), gates[0]);
+    assert.ok(r.suite.includes(`MARK scope full --base origin/${want}`), r.suite.join('\n'));
   });
 }
 

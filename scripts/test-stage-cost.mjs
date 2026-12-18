@@ -366,8 +366,8 @@ export function prCommits(root, ref, pr) {
 }
 
 /**
- * Picks the scoped unit tests of the change from base to head for each variant of the import graph: today,
- * no-name-key, no-folders, no-test-walk, cut (only with cuts) and combined (no-folders, no-test-walk and cut). It
+ * Picks the scoped unit tests of the change from base to head for each variant of the import graph: before (the old
+ * rule: folder links and path-text links at every step), today (the default of testsOf()), no-name-key, no-folders, no-test-walk, cut (only with cuts) and combined (no-folders, no-test-walk and cut). It
  * checks head out in a throwaway `git clone --shared` in a new temp folder (no hook runs; nothing is written in root)
  * and removes the folder at the end, also on an error. Gives { change, variants: [{ name, picked, of, prTests,
  * prTestsPicked }] } or { reason } ("unknown submodule: …"). prTests: the unit test files of the change that exist
@@ -387,7 +387,7 @@ export function scopeVariants(root, base, head, cuts = [], tmpParent = os.tmpdir
     const isTest = (p) => isUnitTestPath(p, e2e, unit);
     const prTests = change.filter((p) => isTest(p) && existsSync(path.join(tmp, p)));
     const codePaths = change.filter((p) => !isTest(p));
-    const list = [['today', {}], ['no-name-key', { nameKey: false }], ['no-folders', { folders: false }], ['no-test-walk', { testWalk: false }]];
+    const list = [['before', { folders: true, textLinks: 'all' }], ['today', {}], ['no-name-key', { nameKey: false }], ['no-folders', { folders: false }], ['no-test-walk', { testWalk: false }]];
     if (cuts.length) list.push(['cut', { cut: cuts }]);
     list.push(['combined', { folders: false, testWalk: false, cut: cuts }]);
     const variants = [];
