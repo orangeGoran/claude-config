@@ -3,14 +3,17 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import {
-  existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync, linkSync, readdirSync, realpathSync, openSync, writeSync, closeSync,
+  existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync, linkSync, readdirSync, realpathSync, openSync, writeSync, closeSync, lstatSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
-/** The fixed git options of every git command of the harness: an identity, no signing, no hooks. */
-export const GIT_OPTS = ['-c', 'user.name=ab-test', '-c', 'user.email=ab-test@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'];
+/** The fixed git options of every git command of the harness: an identity, no signing, no hooks, no fsmonitor command. */
+export const GIT_OPTS = ['-c', 'user.name=ab-test', '-c', 'user.email=ab-test@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+
+/** The diff options of a harness diff in a tree that side B changed: no external diff command and no textconv command. */
+export const NO_DIFF_CMDS = ['--no-ext-diff', '--no-textconv'];
 
 /** Gives the harness root: `env.AB_TEST_DIR`, else `~/.cache/claude-ab-test`. */
 export function harnessRoot(env = process.env) {
@@ -381,8 +384,51 @@ export function stripAgentConfig(tree, run = defaultRun, { addAll = false } = {}
   return git(run, ['-C', tree, 'rev-parse', 'HEAD']);
 }
 
-/** Commits every change of `tree` as `ab: side result` (also an empty one) and gives the commit id. */
-export function commitResult(tree, run = defaultRun) {
+/** The files below `.git/` of a run tree that can make git run a command (a filter, a diff driver, an include): config and info attributes. */
+const GIT_CMD_FILES = ['config', 'info/attributes'];
+
+/** Throws when `.git` or `.git/info` of `tree` is not a plain folder (a symlink or a gitfile can point git at other files). */
+function plainGitDir(tree) {
+  for (const p of ['.git', '.git/info']) {
+    const st = lstatSync(path.join(tree, p), { throwIfNoEntry: false });
+    // `.git/info` can be missing; `.git` must be there
+    if (!st && p === '.git/info') continue;
+    if (!st || !st.isDirectory()) throw new Error(`${p} of the run tree is not a plain folder`);
+  }
+}
+
+/**
+ * Gives the text of the `.git/config` and `.git/info/attributes` files of `tree` (null for a missing file). The caller
+ * keeps it before side B starts and gives it to commitResult(), which puts the files back before the harness git calls.
+ */
+export function gitCmdFiles(tree) {
+  plainGitDir(tree);
+  const out = {};
+  for (const f of GIT_CMD_FILES) {
+    const full = path.join(tree, '.git', f);
+    out[f] = existsSync(full) ? readFileSync(full, 'utf8') : null;
+  }
+  return out;
+}
+
+/**
+ * Commits every change of `tree` as `ab: side result` (also an empty one) and gives the commit id. With `gitFiles`
+ * (gitCmdFiles() of the tree before side B), it first puts back `.git/config` and `.git/info/attributes`: side B must not
+ * leave a git setting (a `core.fsmonitor` command, a clean filter, `diff.external`) that runs its code in a harness git call.
+ */
+export function commitResult(tree, run = defaultRun, { gitFiles = null } = {}) {
+  if (gitFiles) {
+    plainGitDir(tree);
+    for (const f of GIT_CMD_FILES) {
+      const full = path.join(tree, '.git', f);
+      // remove first: a symlink in place of the file must not take the write to another file
+      rmSync(full, { force: true });
+      if (gitFiles[f] !== null && gitFiles[f] !== undefined) {
+        mkdirSync(path.dirname(full), { recursive: true });
+        writeFileSync(full, gitFiles[f]);
+      }
+    }
+  }
   git(run, ['-C', tree, 'add', '-A']);
   git(run, ['-C', tree, 'commit', '-q', '--allow-empty', '-m', 'ab: side result']);
   return git(run, ['-C', tree, 'rev-parse', 'HEAD']);

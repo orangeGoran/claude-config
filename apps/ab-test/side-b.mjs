@@ -6,7 +6,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync,
 import os from 'node:os';
 import path from 'node:path';
 import { poolDirOf } from '../../.claude/scripts/check-slot.mjs';
-import { takeLock, freeLock, relabelLock, nextRun, addRun, stripAgentConfig, commitResult, otherWorktrees, runSetup, KILL_WAIT_MS } from './sandbox.mjs';
+import { takeLock, freeLock, relabelLock, nextRun, addRun, stripAgentConfig, commitResult, gitCmdFiles, otherWorktrees, runSetup, KILL_WAIT_MS } from './sandbox.mjs';
 import { targetOf } from './targets.mjs';
 import { buildMetrics, diffStat, leakNeedles, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
@@ -144,7 +144,7 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
   let runDir = null;
   try {
     const notes = [];
-    let status = null, stripId = null, tree = null, smp = null, signal = null, childEnv = null, setup = null;
+    let status = null, stripId = null, tree = null, smp = null, signal = null, childEnv = null, setup = null, gitFiles = null;
     const fds = [];
     let startedAt = Date.now();
     try {
@@ -163,6 +163,8 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
       if (!status) {
         // after a setup: files that it made and that no .gitignore covers go into the strip commit, not into B's diff
         stripId = stripAgentConfig(tree, undefined, { addAll: Boolean(setup) });
+        // the git files that can run a command, as the harness left them: commitResult puts them back after the session
+        gitFiles = gitCmdFiles(tree);
         const home = makeHome(runDir);
         // the pool folder of the session's env (CHECK_SLOT_DIR below), so the sampler sees the tickets of the session
         smp = sampler({ mark: `${ticket.number}-b-${n}`, sandbox: realpathSync(dir), poolDir: poolDirOf(env) });
@@ -238,8 +240,9 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
     if (!runDir) return { status, exitCode: exitCodeOf(status, signal), n, runDir };
     let resultCommit = null, diff = null;
     if (tree && existsSync(tree) && stripId) {
-      try { resultCommit = commit(tree); } catch (e) { notes.push(`result commit: ${e.message}`); }
-      try { diff = diffStat(tree, stripId, resultCommit ?? 'HEAD'); } catch (e) { notes.push(`diff: ${e.message}`); }
+      try { resultCommit = commit(tree, undefined, { gitFiles }); } catch (e) { notes.push(`result commit: ${e.message}`); }
+      // with no result commit the git files can still hold B's settings: no diff then
+      if (resultCommit) { try { diff = diffStat(tree, stripId, resultCommit); } catch (e) { notes.push(`diff: ${e.message}`); } }
     }
     let exitCode = exitCodeOf(status, signal);
     try {

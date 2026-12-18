@@ -69,6 +69,8 @@ Side B gets only an env allowlist: `HOME` (the fresh home, with only a symlink t
 
 The prompt is the issue title and body only, read at `prepare` time. With `--plan`, the prompt is the line `Implement this plan in the repository in the current folder. Do not commit.` and then the plan text, with no ticket text.
 
+Before the result commit, the harness puts back the clone's `.git/config` and `.git/info/attributes` as they were before the session. So a git setting of side B (a clean filter, a diff driver, an fsmonitor command) never runs in a harness git call. Each harness git call also sets `core.fsmonitor=false`, and each harness diff uses `--no-ext-diff --no-textconv`.
+
 Side B can still read files outside its clone with Bash. The leak scan flags a tool call that names the main checkout or one of its other worktrees, a sandbox path outside the run's own folder (for example `ticket.json`), the folder of another run, `../..` or the PR number, and `status` shows the run as `leak suspected`.
 
 ## The quota stop

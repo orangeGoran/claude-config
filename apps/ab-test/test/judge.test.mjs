@@ -481,6 +481,23 @@ test('blindDiffs leaves out .plans and changelog.d, and B starts after the strip
   assert.equal(diffStat(tree, d2.strip, result, defaultRun, BLIND_EXCLUDES).files, 1);
 });
 
+test('blindDiffs and diffStat do not run a diff command or a textconv command that B wrote into its tree', async (t) => {
+  const s = await setup(t);
+  const m = metricsOf(s.dir, 'b-1');
+  const tk = JSON.parse(readFileSync(path.join(s.dir, 'ticket.json'), 'utf8'));
+  const tree = path.join(s.dir, 'runs', 'b-1', 'tree');
+  const mark = path.join(folder(t), 'ran');
+  const cmd = `touch ${mark}; echo b-made-diff`;
+  assert.equal(defaultRun('git', ['-C', tree, 'config', 'diff.external', cmd]).status, 0);
+  assert.equal(defaultRun('git', ['-C', tree, 'config', 'diff.evil.textconv', cmd]).status, 0);
+  writeFileSync(path.join(tree, '.git', 'info', 'attributes'), '* diff=evil\n');
+  const d = blindDiffs({ repo: s.r.repo, base: tk.base, merge: tk.merge, tree, result: m.resultCommit });
+  assert.match(d.b, /b\.txt/);
+  assert.doesNotMatch(d.b, /b-made-diff/);
+  assert.equal(diffStat(tree, d.strip, m.resultCommit).files, 1);
+  assert.equal(existsSync(mark), false);
+});
+
 test('runCodex stops the group at a quota hold, and judge then writes no review', async (t) => {
   const s = await setup(t, { codex: 'sleep', usage: (count) => (count <= 2 ? usageAt(50) : usageAt(85)) });
   const out = path.join(s.home, 'answer.json');

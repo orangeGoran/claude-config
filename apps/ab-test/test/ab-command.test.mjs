@@ -175,6 +175,18 @@ test('a result commit that throws gives resultCommit null and a note', async (t)
   assert.ok(m.notes.some((n) => /result commit: disk full/.test(n)));
 });
 
+test('run-b puts back the git config of the tree before the result commit, so a clean filter of B does not run', async (t) => {
+  const mark = path.join(folder(t), 'ran');
+  const s = await setup(t, { claude: `git config filter.evil.clean 'touch ${mark}; cat'\nprintf '* filter=evil\\n' > .git/info/attributes\nprintf 'Ana Example\\n' > b.txt\ncat <<'EOF'\n${FAKE_LOG}\nEOF\nexit 0` });
+  assert.equal(await s.runB(), 0, s.out.errors.join('\n'));
+  const m = metricsOf(s.dir);
+  assert.ok(m.resultCommit, m.notes.join('\n'));
+  assert.equal(existsSync(mark), false);
+  const tree = path.join(s.dir, 'runs', 'b-1', 'tree');
+  assert.doesNotMatch(readFileSync(path.join(tree, '.git', 'config'), 'utf8'), /evil/);
+  assert.equal(git(tree, 'show', `${m.resultCommit}:b.txt`), 'Ana Example');
+});
+
 test('a metrics write that fails gives metrics-error.txt, exit 1 and a free lock', async (t) => {
   const s = await setup(t);
   assert.equal(await s.runB([], { writeMetrics: () => { throw new Error('read-only folder'); } }), 1);

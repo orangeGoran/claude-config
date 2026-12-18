@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GIT_OPTS, defaultRun, isStripped, takeLock, freeLock, runSetup, writeSubmodule } from './sandbox.mjs';
+import { GIT_OPTS, NO_DIFF_CMDS, defaultRun, isStripped, takeLock, freeLock, runSetup, writeSubmodule } from './sandbox.mjs';
 import { BLIND_EXCLUDES, diffStat, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
 import { KILL_WAIT_MS, envOf, exitCodeOf, makeSetupHome, setupEnv } from './side-b.mjs';
@@ -323,8 +323,9 @@ export function blindDiffs({ repo, base, merge, tree, result, run = defaultRun, 
   const strip = git(run, ['-C', tree, 'rev-list', '--reverse', `origin/main..${result}`]).split('\n').filter(Boolean)[0];
   if (!strip) throw new Error(`no strip commit below ${result}`);
   return {
-    a: git(run, ['-C', repo, 'diff', base, merge, ...spec]),
-    b: git(run, ['-C', tree, 'diff', strip, result, ...spec]),
+    a: git(run, ['-C', repo, 'diff', ...NO_DIFF_CMDS, base, merge, ...spec]),
+    // B's tree: a diff driver in its config or its .gitattributes must not run a command of B
+    b: git(run, ['-C', tree, 'diff', ...NO_DIFF_CMDS, strip, result, ...spec]),
     strip,
   };
 }

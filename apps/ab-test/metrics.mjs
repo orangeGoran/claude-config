@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseLog, loadSubagents, phaseRows, applyCosts } from '../../.claude/scripts/run-usage.mjs';
-import { defaultRun, GIT_OPTS } from './sandbox.mjs';
+import { defaultRun, GIT_OPTS, NO_DIFF_CMDS } from './sandbox.mjs';
 
 /** The Bash commands that a plain session runs with no permission prompt (a command that starts with one, then a space or the end). */
 export const READ_ONLY = ['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'find', 'git status', 'git diff', 'git log', 'git show'];
@@ -154,7 +154,7 @@ export const BLIND_EXCLUDES = ['.plans', 'changelog.d'];
  */
 export function diffStat(tree, from, to, run = defaultRun, excludes = []) {
   const spec = excludes.length ? ['--', '.', ...excludes.map((p) => `:!${p}`)] : [];
-  const r = run('git', [...GIT_OPTS, '-C', tree, 'diff', '--numstat', from, to, ...spec]);
+  const r = run('git', [...GIT_OPTS, '-C', tree, 'diff', ...NO_DIFF_CMDS, '--numstat', from, to, ...spec]);
   if (!r || r.status !== 0) throw new Error(`git diff --numstat failed: ${String(r?.stderr ?? '').trim()}`);
   const out = { files: 0, added: 0, deleted: 0 };
   for (const l of String(r.stdout).split('\n')) {

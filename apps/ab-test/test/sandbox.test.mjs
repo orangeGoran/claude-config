@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   wholeNumber, hiddenPaths, refusedPaths, planLeaks, prepare, takeLock, freeLock, readLock, claimStale, nextRun, addRun,
-  stripAgentConfig, commitResult, cleanup, defaultRun, harnessRoot, otherWorktrees, targetDir, runSetup,
+  stripAgentConfig, commitResult, gitCmdFiles, cleanup, defaultRun, harnessRoot, otherWorktrees, targetDir, runSetup, GIT_OPTS,
 } from '../sandbox.mjs';
 import { folder, git, fakeRepo, fakeBin, fakeSubmoduleRepo } from './ab-helpers.mjs';
 
@@ -287,6 +287,73 @@ test('stripAgentConfig with addAll puts the files that a setup made into the str
   assert.ok(git(tree, 'show', '--stat', '--format=%s', id).includes('generated.txt'));
   const result = commitResult(tree);
   assert.equal(git(tree, 'diff', '--name-only', id, result).trim(), '');
+});
+
+test('commitResult with gitFiles puts back .git/config and info/attributes, so a clean filter of B does not run', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  stripAgentConfig(tree);
+  const kept = gitCmdFiles(tree);
+  assert.match(kept.config, /\[remote "origin"\]/);
+  // side B sets a clean filter, an fsmonitor command and a diff driver
+  const mark = path.join(folder(t), 'ran');
+  const cmd = `touch ${mark}; cat`;
+  assert.equal(defaultRun('git', ['-C', tree, 'config', 'filter.evil.clean', cmd]).status, 0);
+  assert.equal(defaultRun('git', ['-C', tree, 'config', 'core.fsmonitor', `touch ${mark}`]).status, 0);
+  writeFileSync(path.join(tree, '.git', 'info', 'attributes'), '* filter=evil\n');
+  writeFileSync(path.join(tree, 'b.txt'), 'Ana Example\n');
+  const result = commitResult(tree, defaultRun, { gitFiles: kept });
+  assert.equal(existsSync(mark), false);
+  assert.equal(readFileSync(path.join(tree, '.git', 'config'), 'utf8'), kept.config);
+  assert.equal(existsSync(path.join(tree, '.git', 'info', 'attributes')), kept['info/attributes'] !== null);
+  assert.equal(git(tree, 'show', `${result}:b.txt`), 'Ana Example');
+});
+
+test('commitResult with gitFiles refuses a .git/info that is a symlink, and writes no file through it', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  const kept = gitCmdFiles(tree);
+  const elsewhere = folder(t);
+  writeFileSync(path.join(elsewhere, 'attributes'), 'keep me\n');
+  rmSync(path.join(tree, '.git', 'info'), { recursive: true, force: true });
+  symlinkSync(elsewhere, path.join(tree, '.git', 'info'));
+  assert.throws(() => commitResult(tree, defaultRun, { gitFiles: kept }), /\.git\/info of the run tree is not a plain folder/);
+  assert.equal(readFileSync(path.join(elsewhere, 'attributes'), 'utf8'), 'keep me\n');
+});
+
+test('commitResult with gitFiles refuses a .git that is a gitfile pointing to another folder', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  const kept = gitCmdFiles(tree);
+  const moved = path.join(folder(t), 'git');
+  renameSync(path.join(tree, '.git'), moved);
+  writeFileSync(path.join(tree, '.git'), `gitdir: ${moved}\n`);
+  assert.throws(() => commitResult(tree, defaultRun, { gitFiles: kept }), /^Error: \.git of the run tree is not a plain folder$/);
+});
+
+test('commitResult with gitFiles replaces a .git/config symlink and does not write through it', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  const kept = gitCmdFiles(tree);
+  const outside = path.join(folder(t), 'config');
+  writeFileSync(outside, 'keep me\n');
+  rmSync(path.join(tree, '.git', 'config'));
+  symlinkSync(outside, path.join(tree, '.git', 'config'));
+  commitResult(tree, defaultRun, { gitFiles: kept });
+  assert.equal(readFileSync(outside, 'utf8'), 'keep me\n');
+  assert.equal(readFileSync(path.join(tree, '.git', 'config'), 'utf8'), kept.config);
+});
+
+test('GIT_OPTS turns off an fsmonitor command of the tree in every harness git call', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  const mark = path.join(folder(t), 'ran');
+  assert.equal(defaultRun('git', ['-C', tree, 'config', 'core.fsmonitor', `touch ${mark}`]).status, 0);
+  assert.equal(defaultRun('git', [...GIT_OPTS, '-C', tree, 'status', '--porcelain']).status, 0);
+  assert.equal(existsSync(mark), false);
+  // the same call without GIT_OPTS runs the command: the setup of this test is real
+  defaultRun('git', ['-C', tree, 'status', '--porcelain']);
+  assert.equal(existsSync(mark), true);
 });
 
 test('cleanup refuses a folder outside the root, one with no ticket.json and a live lock, and removes a sandbox', (t) => {
