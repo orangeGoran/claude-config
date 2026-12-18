@@ -4,7 +4,6 @@
 - **Parent**: `.plans/20261216-113912-pipeline-ab-test-parent.md`
 - **Tickets**: #382
 - **Sprint**: pipeline-ab-test
-- **Waits for**: claude-config plan 20261218-114831-ab-measurement-fixes merged
 - **Lane**: full (R1 size: 28 files, limit 4)
 
 ## Goal
