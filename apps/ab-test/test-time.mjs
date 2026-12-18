@@ -135,8 +135,14 @@ const globRe = (g) => new RegExp('^' + g.split('*').map((s) => s.replace(/[.+?^$
  * Counts the unit test files of the commit `merge` in `repo`: the files of `git ls-tree -r --name-only <merge>` that match
  * a test glob of the `test` script of its `package.json` (the arguments that end with `.test.mjs`). Gives
  * `{ count, note }`; `count` is null with a note when there is no `package.json` or no glob.
+ * With `pattern` (a RegExp, the test pattern of a target), it counts the files that match it and skips the `package.json` rule.
  */
-export function unitFileCount({ repo, merge, run = defaultRun }) {
+export function unitFileCount({ repo, merge, run = defaultRun, pattern = null }) {
+  if (pattern) {
+    const ls = run('git', [...GIT_OPTS, '-C', repo, 'ls-tree', '-r', '--name-only', merge]);
+    if (!ls || ls.status !== 0) return { count: null, note: 'unit files: git ls-tree failed' };
+    return { count: String(ls.stdout).split('\n').filter((f) => f && pattern.test(f)).length, note: null };
+  }
   const pkg = run('git', [...GIT_OPTS, '-C', repo, 'show', `${merge}:package.json`]);
   if (!pkg || pkg.status !== 0) return { count: null, note: 'unit files: no package.json in the merge commit' };
   let script = '';

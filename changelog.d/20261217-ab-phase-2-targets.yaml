@@ -1,0 +1,20 @@
+kind: added
+audience: internal
+scope: ab-test
+summary: |
+  The A/B test harness can now run on other repos, not only on claude-config
+  (#368). A local targets file names each repo, its setup and its test rules.
+  The judge runs the hidden tests of such a repo, checks failures against the
+  merged code, and a new report compares the repos.
+internal: |
+  New `apps/ab-test/targets.mjs` reads `<harness root>/targets.json` (outside
+  the repo) and checks it (`ab.mjs targets --check 1`). Each command takes
+  `--target <key>`; the sandbox is `<root>/<key>/<pr>/` and the ticket is the PR
+  number. A target can set a setup (for example `pnpm install`) that runs with
+  its own home before B's clock, extra env values, deny paths, a test pattern
+  and judge rules (`jest-json` or `tap`, one output file per hidden file).
+  Submodules are written as plain files. A failing hidden test runs again on a
+  control copy of the merge commit and is excluded when it also fails there.
+  `report --targets <k1,k2>` writes `<root>/report/phase-2.html` with a stop
+  rule per target and one for all. Metrics get the keys `target` and `setup`.
+  Guide: docs/ab-test.md, section Targets.

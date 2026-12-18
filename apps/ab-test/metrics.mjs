@@ -183,8 +183,10 @@ export function readPlan({ repo, base, file, run = defaultRun }) {
  * Builds the metrics of one run (shape `v: 1`, docs/ab-test.md). `logText` is the run's stream-json log, `projectsDir` the
  * projects folder of its home, `needles` the leakNeedles() of the run, `load` the sampler numbers, `diff` the diffStat(),
  * `plan` the readPlan() of a run with a plan (only its path and sha go into the metrics).
+ * `target` is the target key (null for claude-config); `setup` the runSetup() result of a target setup (only
+ * `{ sec, ok, cmd, endedAt }` is kept), or null when no setup ran.
  */
-export function buildMetrics({ ticket, pr, side, n, base, startedAt, endedAt, status, logText, projectsDir, needles, load = null, diff = null, resultCommit = null, notes = [], plan = null }) {
+export function buildMetrics({ ticket, pr, side, n, base, startedAt, endedAt, status, logText, projectsDir, needles, load = null, diff = null, resultCommit = null, notes = [], plan = null, target = null, setup = null }) {
   const scan = scanLog(logText);
   const usage = claudeUsage(logText, projectsDir);
   const wall = Number.isFinite(endedAt - startedAt) ? Math.round(((endedAt - startedAt) / 60000) * 10) / 10 : null;
@@ -200,6 +202,7 @@ export function buildMetrics({ ticket, pr, side, n, base, startedAt, endedAt, st
     leak: needles ? leakScan(scan.toolUses, needles) : { suspect: false, lines: [] },
     resultCommit, notes,
     plan: plan ? { path: plan.path, sha: plan.sha } : null, tests: null, split: null, quality: null,
+    target, setup: setup ? { sec: setup.sec, ok: setup.ok, cmd: setup.cmd, endedAt: setup.endedAt } : null,
   };
 }
 

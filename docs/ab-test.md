@@ -28,6 +28,12 @@ With `--plan`, side B gets the plan text in place of the ticket text. The harnes
 
 `cleanup --ticket <n>` removes the sandbox of a ticket. Example: `node apps/ab-test/ab.mjs cleanup --ticket 311`.
 
+`--target <key>` on `prepare`, `run-b`, `side-a`, `judge`, `status` and `cleanup` uses a target of the targets file (see Targets). Example: `node apps/ab-test/ab.mjs prepare --target web --pr 1220`.
+
+`report --targets <k1,k2> [--notes <file>]` writes the page of the targets to `<root>/report/phase-2.html`. Example: `node apps/ab-test/ab.mjs report --targets web,api`.
+
+`targets --check 1` checks the targets file before a run. Example: `node apps/ab-test/ab.mjs targets --check 1`.
+
 Exit codes: 0 done, 1 the run failed or hit the time cap, 2 bad arguments or a refused command (also "sandbox busy"), 3 a quota stop, 130, 143 or 129 a stop by SIGINT, SIGTERM or SIGHUP.
 
 ## The sandbox
@@ -135,6 +141,51 @@ Save the page with `node scripts/artifact-copies.mjs --save <page.html>`. The co
 
 Run `prepare` and then `side-a` for all tickets of the round first, while `/tmp` still holds the background output files (`side-a` needs the sandbox of `prepare`). Then run `run-b --plan` and `judge` for each ticket, and `report` at the end.
 
+## Targets
+
+A target is another repo that the harness runs on. The targets file is `<root>/targets.json`, outside the repo, because it holds real paths.
+
+Example:
+
+```json
+{
+  "targets": {
+    "web": {
+      "root": "/Users/ana/Workspace/shop-web",
+      "node": "/Users/ana/.nvm/versions/node/v20.20.2/bin",
+      "setup": [["pnpm", "install", "--frozen-lockfile"]],
+      "testPattern": "\\.spec\\.ts$",
+      "judge": [{ "match": "\\.spec\\.ts$", "suite": "one", "args": ["--json", "--outputFile={out}"], "format": "jest-json" }],
+      "env": { "TZ": "UTC" },
+      "deny": ["/Users/ana/Workspace/shop-api"],
+      "tickets": [{ "pr": 1220, "slug": "20261210-101500-cart-badge" }]
+    }
+  }
+}
+```
+
+The key is lowercase letters, digits and `-`, and is not `report` or `judge`. `root` is required. The other fields have defaults: `node` and `store` null, `setup` none, `setupMinutes` 15 (at most 35791), `testPattern` the phase 1 test pattern, `judge` the phase 1 TAP rule (only the hidden `.test.mjs` and `.selftest.mjs` files run), `probe` `node -v`, `env`, `envKeys`, `deny` and `tickets` empty.
+
+`env` adds values to the env of B, the setup and the judge. `envKeys` copies values of the harness env. A name that looks like a secret (`TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `ACCESS_KEY`, a `KEY` or `AUTH` part and similar) or that the harness sets (`HOME`, `PATH`, `AB_RUN`, `npm_config_store_dir`, `CHECK_SLOT_*` and the shell values) is refused. `node` goes first in `PATH`, and `store` sets `npm_config_store_dir`.
+
+`deny` adds paths that side B must not read, and the leak scan flags them.
+
+The sandbox of a target is `<root>/<key>/<pr>/`, and the ticket number is the PR number. `prepare --target <key> --pr <n>` takes the repo from `root` and the title from `gh pr view`; it reads no issue.
+
+`prepare` writes each submodule of the base as plain files and removes `.gitmodules`. `ticket.json` gets `target` and `submodules` (`[{ path, commit, moved }]`). A submodule commit that the local checkout does not have stops `prepare` with the fetch command.
+
+The setup runs in each B clone before B's clock starts, and in each judge copy. It gets its own home (`runs/b-<n>/setup-home`, `judge/setup-home`), its output goes to `setup.log`, and it stops after `setupMinutes` (SIGTERM, then SIGKILL 10 seconds later). A setup that fails or changes a tracked file fails the run, and no session starts. New files of the setup that no `.gitignore` covers go into B's strip commit, so they do not count as changes of B.
+
+A judge rule runs each hidden file that matches `match`, with `check-slot.mjs <suite> <args> <file>`. `{out}` in the args is the output file of that file (`judge/b-<k>-out/<index>.json`). The format is `jest-json` or `tap`. A hidden file that matches `testPattern` but no rule is a support file: it goes into the copy and does not run.
+
+A file whose run writes no result is `unjudged`, with its exit code and first error line in `unjudgedFiles`. A TypeScript error (`error TS<n>`, `has no exported member`) or a bundler import error (`Failed to resolve import`, `is not exported by`) is a shape failure.
+
+A failing hidden file runs once more on a control copy of the merge commit (`judge/merge`). A test that also fails there is not the fault of B: it moves to `excluded` (`[{ file, name }]`). When the control run of the file gives no result, or the file does not load in the control copy, the file is `unjudged` with the line `baseline unknown`.
+
+`report --targets` has one section per target with the stop rule of that target (4 or more counted tickets, B better or equal in the review on 2 of 3 counted tickets), and one summary of all targets (8 or more counted tickets). It shows the setup minutes, the unjudged files and the excluded failures. The page names no target root.
+
+`targets --check 1` prints per target: the root, `origin/HEAD`, the output of each `probe` command (run in the root with the env of B and a new temp home), the judge rules and the ticket count. A missing file, a bad file, a file with no targets or a failed item exits 2.
+
 ## metrics.json
 
 `v`: the shape version (1).
@@ -171,6 +222,10 @@ Run `prepare` and then `side-a` for all tickets of the round first, while `/tmp`
 
 `split`: side A only: `{ plan: { claude: { tokens, total, cost, costSource }, codex, min, notes }, run: { claude, codex, min } }`. `costSource` is `estimate`.
 
-`quality`: written by `judge`. For side B: `{ hidden: { files, pass, fail, shape, behaviour, unjudged, failures: [{ file, name, cls, line }] }, review: { findings, better }, diff }`. For side A: `{ hidden: null, review: { "b-<k>": { findings, better } }, diff }`. `diff` leaves out `.plans/` and `changelog.d/`.
+`target`: the target key, or null for claude-config.
+
+`setup`: `{ sec, ok, cmd, endedAt }` of the target setup, or null when no setup ran.
+
+`quality`: written by `judge`. For side B: `{ hidden: { files, pass, fail, shape, behaviour, unjudged, failures: [{ file, name, cls, line }], unjudgedFiles: [{ file, code, line }], excluded, support }, review: { findings, better }, diff }`. `excluded` lists the failures that also fail on the merge commit; `support` counts the support files. For side A: `{ hidden: null, review: { "b-<k>": { findings, better } }, diff }`. `diff` leaves out `.plans/` and `changelog.d/`.
 
 A reader treats a missing key as null.

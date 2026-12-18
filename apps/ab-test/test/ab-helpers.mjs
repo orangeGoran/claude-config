@@ -31,12 +31,50 @@ const put = (root, files) => {
 };
 
 /**
+ * The fake test line of a target repo (`.claude/scripts/check-slot.mjs` of the fake repo): exits 2 outside a git work tree
+ * (as the real one does), then writes Jest JSON to the path of the `--outputFile` argument. The text comes from the env
+ * value `FAKE_JEST_<index>` (`<index>` is the output file name without `.json`), or `FAKE_JEST_MERGE_<index>` in a folder
+ * with an `.ab-merge` mark; `{file}` in it becomes the absolute test path. No value: all pass; `none`: no output file.
+ * A `.claude/bootstrap.json` whose `stack.commands.testScoped` is `always-pass` gives all pass. Each call appends its
+ * arguments to `<out>.args`.
+ */
+export const FAKE_CHECK_SLOT = `import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+if (top.status !== 0) { console.error('[check-slot] not a git work tree'); process.exit(2); }
+const args = process.argv.slice(2);
+const file = args.at(-1);
+const outArg = args.find((a) => a.startsWith('--outputFile'));
+const out = outArg ? outArg.slice(outArg.indexOf('=') + 1) : null;
+if (!out) { console.error('[check-slot] no --outputFile'); process.exit(2); }
+appendFileSync(out + '.args', args.join(' ') + '\\n');
+const index = path.basename(out, '.json');
+let boot = {};
+try { boot = JSON.parse(readFileSync('.claude/bootstrap.json', 'utf8')); } catch {}
+const merge = existsSync('.ab-merge');
+const spec = boot?.stack?.commands?.testScoped === 'always-pass' ? undefined
+  : (merge ? process.env['FAKE_JEST_MERGE_' + index] : process.env['FAKE_JEST_' + index]);
+if (spec === 'none') { console.log('[check-slot] the runner wrote nothing'); process.exit(1); }
+const abs = path.join(process.cwd(), file);
+const text = spec === undefined
+  ? JSON.stringify({ testResults: [{ name: abs, status: 'passed', assertionResults: [{ status: 'passed', fullName: 'Ana passes' }] }] })
+  : spec.split('{file}').join(abs);
+writeFileSync(out, text);
+process.exit(text.includes('"failed"') ? 1 : 0);
+`;
+
+/** The `.claude/bootstrap.json` of the fake repo: the fake test line reads `stack.commands.testScoped`. */
+export const FAKE_BOOTSTRAP = JSON.stringify({ stack: { commands: { testScoped: 'fake' } } }, null, 2) + '\n';
+
+/**
  * A git repo with a base commit and a merge-like commit (a move of .plans/x.md to .plans/done/x.md with a changed text,
  * a changed .plans/x-parent.md, a new src/a.test.mjs and a changed src/a.mjs). The base also tracks data/keep.log, which
- * its .gitignore matches. Gives { repo, base, merge }.
- * `extra` adds files to the merge commit (for example a change of .claude/settings.json).
+ * its .gitignore matches, and the fake test line (`FAKE_CHECK_SLOT`, `FAKE_BOOTSTRAP`). Gives { repo, base, merge }.
+ * `extra` adds files to the merge commit (for example a change of .claude/settings.json). `hooks.base(repo)` and
+ * `hooks.merge(repo)` run before the base and the merge commit (for example to add a submodule).
  */
-export const fakeRepo = (t, extra = {}) => {
+export const fakeRepo = (t, extra = {}, hooks = {}) => {
   const repo = path.join(folder(t, 'ab-repo-'), 'repo');
   mkdirSync(repo);
   git(repo, 'init', '-q', '-b', 'main');
@@ -51,9 +89,12 @@ export const fakeRepo = (t, extra = {}) => {
     'CLAUDE.md': '@AGENTS.md\n',
     'apps/CLAUDE.md': '@AGENTS.md\n',
     'src/a.mjs': 'export const a = 1;\n',
-    '.gitignore': '*.log\n',
+    '.gitignore': '*.log\nnode_modules/\n',
     'data/keep.log': 'a tracked file that the .gitignore matches\n',
+    '.claude/scripts/check-slot.mjs': FAKE_CHECK_SLOT,
+    '.claude/bootstrap.json': FAKE_BOOTSTRAP,
   });
+  hooks.base?.(repo);
   git(repo, 'add', '-A');
   git(repo, 'add', '-f', 'data/keep.log');
   git(repo, 'commit', '-q', '-m', 'base');
@@ -66,11 +107,65 @@ export const fakeRepo = (t, extra = {}) => {
     'src/a.mjs': 'export const a = 2;\n',
     ...extra,
   });
+  hooks.merge?.(repo);
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '-m', 'merge-like');
   const merge = git(repo, 'rev-parse', 'HEAD');
   return { repo, base, merge };
 };
+
+/**
+ * A fakeRepo() whose base tree has the submodule `contracts` (one file `api.ts`, `export const v = 1;`), added with
+ * `git submodule add` from a source repo `src` that has only that first commit. With `moved`, the merge commit moves the
+ * pointer to a second commit (`export const v = 2;`) that only the local submodule checkout `<repo>/contracts` has.
+ * Gives { repo, base, merge, src, first, second }.
+ */
+export const fakeSubmoduleRepo = (t, { moved = false, extra = {} } = {}) => {
+  const src = path.join(folder(t, 'ab-sub-'), 'contracts');
+  mkdirSync(src);
+  git(src, 'init', '-q', '-b', 'main');
+  put(src, { 'api.ts': 'export const v = 1;\n' });
+  git(src, 'add', '-A');
+  git(src, 'commit', '-q', '-m', 'contracts 1');
+  const first = git(src, 'rev-parse', 'HEAD');
+  let second = null;
+  const r = fakeRepo(t, extra, {
+    base: (repo) => git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', src, 'contracts'),
+    merge: (repo) => {
+      if (!moved) return;
+      const sub = path.join(repo, 'contracts');
+      put(sub, { 'api.ts': 'export const v = 2;\n' });
+      git(sub, 'add', '-A');
+      git(sub, 'commit', '-q', '-m', 'contracts 2');
+      second = git(sub, 'rev-parse', 'HEAD');
+    },
+  });
+  return { ...r, src, first, second };
+};
+
+/** Writes `<root>/targets.json` with `{ targets }` (`targets`: an object or a raw text). Gives the file path. */
+export const writeTargets = (root, targets) => {
+  mkdirSync(root, { recursive: true });
+  const file = path.join(root, 'targets.json');
+  writeFileSync(file, typeof targets === 'string' ? targets : JSON.stringify({ targets }, null, 2));
+  return file;
+};
+
+/**
+ * The fake pnpm: writes `$PWD/node_modules/.ok` with the HOME, the npm_config_store_dir and the cwd it saw, then sleeps
+ * FAKE_PNPM_SLEEP seconds (default 0). It changes no tracked file (the fake repo ignores node_modules/). With
+ * FAKE_PNPM_FAIL_MERGE set, it exits 1 in the control copy of the judge (a folder that ends with `/judge/merge`); with
+ * FAKE_PNPM_FAIL_JUDGE set, it exits 1 in the judge copy of a B run (a folder `/judge/b-<n>`). With FAKE_PNPM_MAKE set,
+ * it also writes the untracked file of that name, which no .gitignore covers.
+ */
+const PNPM_SCRIPT = `#!/bin/sh
+case "$(pwd)" in */judge/merge) [ -n "$FAKE_PNPM_FAIL_MERGE" ] && exit 1 ;; */judge/b-*) [ -n "$FAKE_PNPM_FAIL_JUDGE" ] && exit 1 ;; esac
+mkdir -p node_modules
+[ -n "$FAKE_PNPM_MAKE" ] && echo "made by the setup" > "$FAKE_PNPM_MAKE"
+{ echo "HOME=$HOME"; echo "STORE=$npm_config_store_dir"; echo "PWD=$(pwd)"; } > node_modules/.ok
+sleep "\${FAKE_PNPM_SLEEP:-0}"
+exit 0
+`;
 
 /** The fixed stream-json lines of the fake claude: an init line, one Bash call, one Edit call and a result line. */
 export const FAKE_LOG = [
@@ -124,6 +219,7 @@ cat > "$HOME/codex-prompt.txt"
 echo "$C" > "$HOME/codex-dir.txt"
 ls -a "$C" > "$HOME/codex-seen.txt"
 cp "$C/diff-1.patch" "$HOME/codex-diff-1.txt" 2>/dev/null
+cp "$C/diff-2.patch" "$HOME/codex-diff-2.txt" 2>/dev/null
 ${body}
 `;
 
@@ -135,25 +231,30 @@ export const CODEX_BODIES = {
 };
 
 /**
- * A temp bin folder with a fake gh, a fake claude and a fake codex. The fake gh prints a PR in the state `state` (default
- * MERGED) with the merge id `merge` for `pr view`, and the ticket 9001 for `issue view`. Gives { bin, claude, codex, PATH }.
+ * A temp bin folder with a fake gh, a fake claude, a fake codex and a fake pnpm. The fake gh prints a PR in the state
+ * `state` (default MERGED) with the merge id `merge` for `pr view`, and the ticket 9001 for `issue view`. With `title`
+ * (the target mode), `pr view` also gives that title and `issue view` exits 1. Gives { bin, claude, codex, pnpm, PATH }.
  */
-export const fakeBin = (t, { merge, claude = 'ok', state = 'MERGED', codex = 'ok' } = {}) => {
+export const fakeBin = (t, { merge, claude = 'ok', state = 'MERGED', codex = 'ok', title = null } = {}) => {
   const bin = folder(t, 'ab-bin-');
+  const prView = title === null ? `{"state":"${state}","mergeCommit":{"oid":"${merge}"}}` : `{"state":"${state}","mergeCommit":{"oid":"${merge}"},"title":"${title}"}`;
+  const issueView = title === null ? `echo '{"number":9001,"title":"Ana Example adds a button","body":"Add a button that says hello."}'` : 'echo "no issue" >&2; exit 1';
   const gh = `#!/bin/sh
 case "$1 $2" in
-  "pr view") echo '{"state":"${state}","mergeCommit":{"oid":"${merge}"}}' ;;
-  "issue view") echo '{"number":9001,"title":"Ana Example adds a button","body":"Add a button that says hello."}' ;;
+  "pr view") echo '${prView}' ;;
+  "issue view") ${issueView} ;;
   *) exit 1 ;;
 esac
 `;
   writeFileSync(path.join(bin, 'gh'), gh);
+  writeFileSync(path.join(bin, 'pnpm'), PNPM_SCRIPT);
+  chmodSync(path.join(bin, 'pnpm'), 0o755);
   writeFileSync(path.join(bin, 'claude'), claudeScript(CLAUDE_BODIES[claude] ?? claude));
   chmodSync(path.join(bin, 'gh'), 0o755);
   writeFileSync(path.join(bin, 'codex'), codexScript(CODEX_BODIES[codex] ?? codex));
   chmodSync(path.join(bin, 'claude'), 0o755);
   chmodSync(path.join(bin, 'codex'), 0o755);
-  return { bin, claude: path.join(bin, 'claude'), codex: path.join(bin, 'codex'), PATH: `${bin}:${process.env.PATH}` };
+  return { bin, claude: path.join(bin, 'claude'), codex: path.join(bin, 'codex'), pnpm: path.join(bin, 'pnpm'), PATH: `${bin}:${process.env.PATH}` };
 };
 
 /**
