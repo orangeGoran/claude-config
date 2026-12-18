@@ -8,7 +8,7 @@ import { bootstrapRepo, pipelineBash, pipelineOf, readF, renderedFiles, skillOf,
 
 const rules = ['Bash(node .claude/scripts/ship.mjs preflight *)', 'Bash(node .claude/scripts/ship.mjs case *)'];
 const rows = [
-  '| Ship: git facts, tree mark, commit and merge (pipeline runs) | `node .claude/scripts/ship.mjs <preflight or case or commit or merge> --report <report .md>` |',
+  '| Ship: git facts, tree mark, commit, merge and stacked base (pipeline runs) | `node .claude/scripts/ship.mjs <preflight or case or commit or merge or base> --report <report .md>` |',
   '| Test ship.mjs | `node --test .claude/scripts/ship.selftest.mjs` |',
 ];
 
@@ -71,6 +71,7 @@ test('ship run permissions follow the mode and pin the merge base', { skip: NO_J
       assert.ok(allow.includes('Bash(node .claude/scripts/ship.mjs commit --report *)'));
       const merges = allow.filter((s) => s.includes('ship.mjs merge'));
       assert.deepEqual(merges, mode === 'pr' ? ['Bash(node .claude/scripts/ship.mjs merge --report * --base main)'] : []);
+      assert.equal(allow.includes('Bash(node .claude/scripts/ship.mjs base --report *)'), mode === 'pr');
       if (mode === 'pr') pr = merges;
     }
     const match = (cmd) => pipelineBash(repo, ['rule_matches'], 'rule_matches "$CMD" "$RULE"', { CMD: cmd, RULE: pr[0] }).status;

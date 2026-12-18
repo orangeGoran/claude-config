@@ -27,6 +27,8 @@ Ship: $ARGUMENTS
 
 ## Step 1 — Preflight
 
+**Stacked base.** Unattended, when the report has a `- **Final base**:` line, first run `node .claude/scripts/ship.mjs base --report <report>`, also when the Base was switched already: the `--base` of this session can be old (a fresh session or a compaction keeps the launch value). Exit 0 → its `base:` value is `<base>` for the rest of this skill (it is the final base when the parent PR merged and its branch is gone; the report says so). Exit 1 → stop: `BLOCKED: <the text of its stack: line>`. Exit 2 → run it once more; exit 2 again → stop: `BLOCKED: stacked base unknown (<first line of its error>)`.
+
 Unattended: one call `node .claude/scripts/ship.mjs preflight --report <report> --base <base> --plan <plan-file>` gives items 1 to 3 (`branch:`, `merge in progress:`, `conflicts:`, `status:`), the commits of Step 1.6 item 5 (`commits:`) and the plan check of Step 1.6 item 1 (`plan done:`). Read them from its output, and do not run those commands again. When `merge in progress:` names a hash, run `node .claude/scripts/ship.mjs merge --report <report> --base <base>` before you resolve anything: it prints `merge: in progress`, `conflicts:`, `mb:` and `both changed:` (from `HEAD` and `MERGE_HEAD`), and Step 3 uses that `both changed:` line after you commit the merge.
 
 1. `git branch --show-current`. Stop if it is @@PROTECTED_BRANCHES@@.
@@ -77,6 +79,8 @@ The order is important. Commit the work **before** you merge the base, and run t
 ## Step 2 — Merge the base branch
 
 Unattended: one call `node .claude/scripts/ship.mjs merge --report <report> --base <base>` (keep `--base` last) does Step 1 item 2, items 1 and 2, and writes the Timeline line. Its `merge:` line is the outcome: `up to date`, `clean <sha> …` (check the `both changed:` files for duplicates, below), `conflicts` or `in progress` (resolve the `conflicts:` files below, with `mb:` as `<mb>`), `refused` (stop, and name the `refused:` files). Exit 1 `nothing to ship` → stop as Step 1.6 item 5 says.
+
+In a stacked run (the report has a `- **Final base**:` line), when `ship.mjs merge` fails with `fetch failed` and `<base>` starts with `auto/`, run `ship.mjs base` once more first (the parent can merge during Ship): `stack: switched` → `<base>` is its `base:` value; run `ship.mjs preflight` and `ship.mjs merge` again with it.
 
 1. `git fetch origin <base>`.
 2. `git merge --no-edit origin/<base>`.

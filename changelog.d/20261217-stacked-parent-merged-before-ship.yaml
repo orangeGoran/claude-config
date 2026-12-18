@@ -1,0 +1,24 @@
+kind: fixed
+audience: both
+scope: pipeline
+summary: |
+  A stacked run no longer stops when its parent PR merges before the run
+  reaches Ship. When GitHub deleted the parent branch and the parent PR
+  merged, Ship (or a resume) writes the final base into the report's Base
+  line, merges that base and opens the PR there. The Stacked on line stays
+  for the Merge guard. A parent PR that was closed with no merge still stops
+  the run.
+internal: |
+  New `ship.mjs base --report <report>` command: it reads the Base, Final
+  base and Stacked on lines, runs `git ls-remote --exit-code` for the parent
+  branch and `gh pr view <n>`, and switches only when the branch is gone, the
+  PR merged into the Final base and `HEAD` has `.plans/done/<slug>.md`. The
+  switch fetches the final base and writes the Base line (new exported
+  `switchedReport()`, a copy of `movedReport()`) and one Timeline line in one
+  atomic write. New `RUN_FINAL_BASE` in `auto-pipeline.sh`: a stacked "to PR"
+  run gets the merge rules of its final base and the `ship.mjs base` rule.
+  `--resume` keeps the stacked base while the local ref of the parent exists,
+  and runs `ship.mjs base` when it is gone too. `skill-5-ship` Step 1 and
+  `phase-ship-finish.md` item 7.6 take `<base>` from `ship.mjs base`.
+customer:
+  en: When the first PR of a stacked pair merges early, the second run no longer stops. It moves its PR to the branch that the first PR merged into by itself, so you do not have to fix the run by hand.
