@@ -69,6 +69,8 @@ This is the roadmap: the goals and the architecture of the repo, and the list of
 
 - **Pipeline A/B test** — [.plans/20261216-113912-pipeline-ab-test-parent.md](../.plans/20261216-113912-pipeline-ab-test-parent.md): the real pipeline run of a merged ticket against a plain Claude session that gets the same validated plan, on 6 merged tickets in round 1 (6 more in round 2 only by the stop rule), judged by the merged PR's tests and a blind Codex review (owner request #345, round 1 #367). Plan 1 (the harness core and side B, .plans/20261216-113913-ab-harness-core-and-side-b.md) is done; plan 2 (.plans/20261217-145346-ab-round-1-same-plan.md) adds side A, the judge and the round report. Phase 2 (the same test on two private client repos, a web repo and an api repo, 5 tickets each, .plans/20261217-150020-ab-phase-2-two-client-repos.md) adds targets (`--target <key>`, another repo) to the harness; its 10 runs are hand-run. Experiment 2 (#382) compares A with light variants; its first plan (.plans/20261218-114831-ab-measurement-fixes.md) fixes the measurement faults of round 1: active minutes for every side, the planning cost in every variant that starts from the plan, and a leak scan that resolves `..` paths.
 
+- **Test stage cost** — [.plans/20261218-114812-test-stage-cost-parent.md](../.plans/20261218-114812-test-stage-cost-parent.md): the Test stage picks fewer tests, sorts old base failures right, runs once after a Codex fallback and waits in scripts, not in model turns (owner request 2026-12-18, #383). Five plans; plan 1 (the measuring script, .plans/done/20261218-114812-test-stage-cost-measure.md) is built; plans 2 to 5 are not written yet.
+
 ## Open decisions
 
 - None at the repo level. Each parent plan lists its own open decisions.

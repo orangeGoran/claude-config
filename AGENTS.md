@@ -131,6 +131,7 @@ The stack: Node.js 18+ ES-module scripts with no dependencies (`npm test` needs 
 | Build and install the Mac app (Shipyard) | `npm run build-app` |
 | Run a test dashboard by hand | `DASH_PORT=4911 DASH_NO_OPEN=1 DASH_WATCH_MS=0 node apps/dashboard/server.mjs` (stop it by its PID) |
 | Test cost per file (one at a time) | `node scripts/test-cost.mjs` (options: --json, --busy N, --fail-log FILE, test files; default: the npm test files) |
+| Test stage cost of finished runs (main checkout) | `node scripts/test-stage-cost.mjs --run <slug>:<pr> [--run …] [--cut <path>] [--json]` (hand-run only) |
 | Start a test worker (asks for the settings, saves them, a later start uses them) | `npm run worker` (options after `--`: `--ask`, `--yes`, `--config <file>`) |
 | Speed benchmark (this computer) | `node apps/test-worker/bench.mjs` (options: --runs N, --json) |
 | A/B test: prepare a ticket | `node apps/ab-test/ab.mjs prepare --ticket <n> --pr <n>` (hand-run only) |
