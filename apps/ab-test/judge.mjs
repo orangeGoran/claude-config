@@ -6,17 +6,25 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GIT_OPTS, defaultRun, isStripped, takeLock, freeLock } from './sandbox.mjs';
+import { GIT_OPTS, NO_DIFF_CMDS, defaultRun, isStripped, takeLock, freeLock, runSetup, writeSubmodule } from './sandbox.mjs';
 import { BLIND_EXCLUDES, diffStat, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
-import { KILL_WAIT_MS, envOf, exitCodeOf } from './side-b.mjs';
+import { KILL_WAIT_MS, envOf, exitCodeOf, makeSetupHome, setupEnv } from './side-b.mjs';
+import { targetOf } from './targets.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** The JSON schema of the Codex answer. */
 export const REVIEW_SCHEMA = path.join(HERE, 'review-schema.json');
 
 /** The error texts that make a failed hidden test a shape failure (a load or name error), not a behaviour failure. */
-export const SHAPE_PATTERNS = ['does not provide an export named', 'Cannot find module', 'ERR_MODULE_NOT_FOUND', 'is not a function', 'is not a constructor', 'Cannot read properties of undefined'];
+export const SHAPE_PATTERNS = ['does not provide an export named', 'Cannot find module', 'ERR_MODULE_NOT_FOUND', 'is not a function', 'is not a constructor', 'Cannot read properties of undefined',
+  'has no exported member', 'Failed to resolve import', 'is not exported by'];
+
+/**
+ * A TypeScript compile error (ts-jest): a shape failure too. It matches a line that starts with `error TS<n>` and the
+ * ts-jest form `src/a.spec.ts:1:10 - error TS2305: ...`.
+ */
+const TS_ERROR = /(^|\s)error TS\d+/m;
 
 /** The time cap (minutes) of one hidden test file: a B result that hangs must not hold the judge and the sandbox lock. */
 export const HIDDEN_FILE_MINUTES = 30;
@@ -96,13 +104,27 @@ export const tapName = (file) => `${file.split('/').join('__')}.tap`;
  * A file that runs longer than `fileMinutes` gets SIGTERM (check-slot.mjs stops its test group) and the code 2 (unjudged).
  * The tests run B's code, so they get the env of side B (envOf(): a short allowlist, no tokens) with the fresh home
  * `<outDir>-home`, not the env of the harness. Gives `[{ file, code, text }]`.
+ * With `rules` (the judge rules of a target), `files` is the whole hidden list: each file runs by its first judge rule
+ * (judgeRule()) with the output file `<outDir>/<index>.json`, and the env has the target values (envOf() with `target`);
+ * a file with no rule is a support file (`{ file, index, support: true }`, not run). Then it gives
+ * `[{ file, index, code, text, result, line }]`.
  */
-export function runHidden({ repo, copy, files, outDir, env = process.env, run = defaultRun, fileMinutes = HIDDEN_FILE_MINUTES }) {
+export function runHidden({ repo, copy, files, outDir, env = process.env, run = defaultRun, fileMinutes = HIDDEN_FILE_MINUTES, rules = null, target = null }) {
   mkdirSync(outDir, { recursive: true });
   const home = `${outDir}-home`;
   mkdirSync(home, { recursive: true });
-  const testEnv = envOf({ env, home, mark: 'judge' });
+  const testEnv = envOf({ env, home, mark: 'judge', target });
   const out = [];
+  if (rules) {
+    (files || []).forEach((file, index) => {
+      // a null entry keeps the index of the files after it (the control run runs only some files)
+      if (file == null) { out.push(null); return; }
+      const rule = judgeRule(rules, file);
+      if (!rule) out.push({ file, index, support: true });
+      else out.push({ file, index, ...runRuleFile({ repo, copy, file, index, rule, outDir, env: testEnv, run, fileMinutes }) });
+    });
+    return out;
+  }
   for (const file of files || []) {
     const r = run('node', [path.join(repo, '.claude', 'scripts', 'check-slot.mjs'), 'one', '--test-reporter=tap', file],
       { cwd: copy, env: testEnv, timeout: fileMinutes * 60000, killSignal: 'SIGTERM' });
@@ -174,15 +196,112 @@ export function parseTap(text, code) {
 export function classify(failure) {
   if (failure?.beforeFirstTest) return 'shape';
   const text = [failure?.line ?? '', ...(failure?.comments ?? [])].join('\n');
-  return SHAPE_PATTERNS.some((p) => text.includes(p)) ? 'shape' : 'behaviour';
+  return SHAPE_PATTERNS.some((p) => text.includes(p)) || TS_ERROR.test(text) ? 'shape' : 'behaviour';
 }
 
-/** Sums the runHidden() items to the `quality.hidden` shape: `{ files, pass, fail, shape, behaviour, unjudged, failures }`. */
+/** Gives the first judge rule (`{ match, suite, args, format }`) whose `match` (a regular expression text) fits `file`, or null. */
+export function judgeRule(rules, file) {
+  return (rules || []).find((r) => new RegExp(r.match).test(file)) ?? null;
+}
+
+const stripAnsi = (s) => String(s ?? '').replace(/\u001b\[[0-9;]*m/g, '');
+const textLines = (s) => stripAnsi(s).split('\n').map((l) => l.trim()).filter(Boolean);
+const NOT_JUDGED = Object.freeze({ judged: false, pass: 0, fail: 0, failures: [] });
+
+/**
+ * Reads the Jest JSON output `text` (Vitest `--reporter=json` and Jest `--json` write the same shape) for the test file
+ * `file` (a repo path). Gives the parseTap() shape `{ judged, pass, fail, failures: [{ name, line, comments }] }` from the
+ * `testResults` item whose `name` (an absolute path) ends with `/<file>`: one failure per `assertionResults` item with
+ * `status: 'failed'` (`fullName` as `name`, the first line of `failureMessages[0]` as `line`). A failed item with no
+ * assertion results (the file did not load) gives one failure `load` with the first line of its `message`. No matching
+ * item, an item with no passed or failed result, or text that is not JSON gives `judged: false`.
+ * Example: `{ testResults: [{ name: '/x/src/a.spec.ts', assertionResults: [{ status: 'passed' }] }] }` and `src/a.spec.ts`
+ * give `{ judged: true, pass: 1, fail: 0, failures: [] }`.
+ */
+export function parseJestJson(text, file) {
+  let data;
+  try { data = JSON.parse(String(text ?? '')); } catch { return { ...NOT_JUDGED }; }
+  const items = Array.isArray(data?.testResults) ? data.testResults : [];
+  const item = items.find((it) => typeof it?.name === 'string' && (it.name === file || it.name.endsWith(`/${file}`)));
+  if (!item) return { ...NOT_JUDGED };
+  const results = Array.isArray(item.assertionResults) ? item.assertionResults : [];
+  if (!results.length) {
+    if (item.status !== 'failed') return { ...NOT_JUDGED };
+    const lines = textLines(item.message ?? item.failureMessage);
+    return { judged: true, pass: 0, fail: 1, failures: [{ name: 'load', line: lines[0] ?? '', comments: lines.slice(1, 21), beforeFirstTest: true }] };
+  }
+  let pass = 0;
+  const failures = [];
+  for (const a of results) {
+    if (a?.status === 'passed') pass++;
+    else if (a?.status === 'failed') failures.push({ name: String(a.fullName ?? a.title ?? ''), line: textLines(a.failureMessages?.[0])[0] ?? '', comments: [] });
+  }
+  if (!pass && !failures.length) return { ...NOT_JUDGED };
+  return { judged: true, pass, fail: failures.length, failures };
+}
+
+/** Gives the first output line of a check-slot run that is not its start line (the reason of an unjudged file). */
+const errorLine = (text) => textLines(text).find((l) => !/^\[check-slot\] (one|e2e|full):/.test(l)) ?? '';
+
+/**
+ * Runs one hidden file (`file`, at `index` of `hidden`) by its judge rule in `copy`: removes `<outDir>/<index>.json`, runs
+ * `node <repo>/.claude/scripts/check-slot.mjs <suite> <args, {out} → that path> <file>`, keeps the output in
+ * `<outDir>/<index>.log` and parses it by `rule.format`. Gives `{ code, text, result, line }` (`line`: the reason when not judged).
+ */
+function runRuleFile({ repo, copy, file, index, rule, outDir, env, run, fileMinutes }) {
+  const out = path.join(outDir, `${index}.json`);
+  rmSync(out, { force: true });
+  const args = (rule.args ?? []).map((a) => String(a).split('{out}').join(out));
+  const r = run('node', [path.join(repo, '.claude', 'scripts', 'check-slot.mjs'), rule.suite, ...args, file],
+    { cwd: copy, env, timeout: fileMinutes * 60000, killSignal: 'SIGTERM' });
+  const timedOut = r?.error?.code === 'ETIMEDOUT';
+  const text = `${r?.stdout ?? ''}${r?.stderr ? `\n${r.stderr}` : ''}${timedOut ? `\n[ab] stopped after ${fileMinutes} min` : ''}`;
+  const code = timedOut ? 2 : r?.error ? null : (r?.status ?? null);
+  writeFileSync(path.join(outDir, `${index}.log`), text);
+  let result;
+  if (timedOut) result = { ...NOT_JUDGED };
+  else if (rule.format === 'tap') result = parseTap(text, code);
+  else result = existsSync(out) ? parseJestJson(readFileSync(out, 'utf8'), file) : { ...NOT_JUDGED };
+  return { code, text, result, line: result.judged ? null : (timedOut ? `stopped after ${fileMinutes} min` : errorLine(text)) };
+}
+
+/**
+ * Takes the control run `control` (the same file on the merge commit) into the B item `item`: each B failure whose `name`
+ * also fails in the control run leaves B's counts and goes to `item.excluded` (`[{ file, name }]`). A control run that is
+ * not judged, or in which the file did not load (a `load` failure: its tests did not run, so no B failure can be matched),
+ * makes the B item not judged, with the line `baseline unknown`. Gives the item.
+ */
+export function applyControl(item, control) {
+  if (!control?.judged || control.failures.some((f) => f.beforeFirstTest)) {
+    item.result = { ...NOT_JUDGED };
+    item.line = 'baseline unknown';
+    return item;
+  }
+  const onA = new Set(control.failures.map((f) => f.name));
+  const kept = item.result.failures.filter((f) => !onA.has(f.name));
+  const gone = item.result.failures.filter((f) => onA.has(f.name));
+  item.result = { ...item.result, fail: Math.max(0, item.result.fail - gone.length), failures: kept };
+  item.excluded = gone.map((f) => ({ file: item.file, name: f.name }));
+  return item;
+}
+
+/**
+ * Sums the runHidden() items to the `quality.hidden` shape: `{ files, pass, fail, shape, behaviour, unjudged, failures,
+ * unjudgedFiles, excluded, support }`. A support item (no judge rule) counts only in `support`; an item with `result`
+ * (a judge rule run) uses it, else its TAP text is parsed. An unjudged file goes to `unjudgedFiles` as `{ file, code, line }`.
+ */
 export function hiddenResult(items) {
-  const out = { files: (items || []).length, pass: 0, fail: 0, shape: 0, behaviour: 0, unjudged: 0, failures: [] };
+  const out = { files: 0, pass: 0, fail: 0, shape: 0, behaviour: 0, unjudged: 0, failures: [], unjudgedFiles: [], excluded: [], support: 0 };
   for (const it of items || []) {
-    const t = parseTap(it.text, it.code);
-    if (!t.judged) { out.unjudged++; continue; }
+    if (it.support) { out.support++; continue; }
+    out.files++;
+    const t = it.result ?? parseTap(it.text, it.code);
+    if (!t.judged) {
+      out.unjudged++;
+      out.unjudgedFiles.push({ file: it.file, code: it.code ?? null, line: it.line ?? errorLine(it.text) });
+      continue;
+    }
+    out.excluded.push(...(it.excluded ?? []));
     out.pass += t.pass;
     out.fail += t.fail;
     for (const f of t.failures) {
@@ -196,15 +315,17 @@ export function hiddenResult(items) {
 
 /**
  * Gives the two blind diff texts with `BLIND_EXCLUDES` left out: A is `<base>..<merge>` of `repo`, B is the strip commit
- * (the first commit of `origin/main..<result>` in `tree`) to `result`. Gives `{ a, b, strip }`.
+ * (the first commit of `origin/main..<result>` in `tree`) to `result`. `excludes` (default `BLIND_EXCLUDES`) also takes the
+ * submodule paths of a ticket. Gives `{ a, b, strip }`.
  */
-export function blindDiffs({ repo, base, merge, tree, result, run = defaultRun }) {
-  const spec = ['--', '.', ...BLIND_EXCLUDES.map((p) => `:!${p}`)];
+export function blindDiffs({ repo, base, merge, tree, result, run = defaultRun, excludes = BLIND_EXCLUDES }) {
+  const spec = ['--', '.', ...excludes.map((p) => `:!${p}`)];
   const strip = git(run, ['-C', tree, 'rev-list', '--reverse', `origin/main..${result}`]).split('\n').filter(Boolean)[0];
   if (!strip) throw new Error(`no strip commit below ${result}`);
   return {
-    a: git(run, ['-C', repo, 'diff', base, merge, ...spec]),
-    b: git(run, ['-C', tree, 'diff', strip, result, ...spec]),
+    a: git(run, ['-C', repo, 'diff', ...NO_DIFF_CMDS, base, merge, ...spec]),
+    // B's tree: a diff driver in its config or its .gitattributes must not run a command of B
+    b: git(run, ['-C', tree, 'diff', ...NO_DIFF_CMDS, strip, result, ...spec]),
     strip,
   };
 }
@@ -261,6 +382,50 @@ export async function runCodex({ cwd, prompt, schema = REVIEW_SCHEMA, out, env =
   return { status: 'done', signal, notes };
 }
 
+/** Removes the folder `p` when it is below `parent` (by real path); refuses a path outside it. */
+const removeBelow = (parent, p) => {
+  if (!existsSync(p)) return;
+  const realRoot = realpathSync(parent), real = realpathSync(p);
+  if (!real.startsWith(realRoot + path.sep)) throw refuse(`not below the judge folder: ${real}`);
+  rmSync(real, { recursive: true, force: true });
+};
+
+/**
+ * Makes the control copy `<dir>/judge/merge` of the merge commit `merge` of `repo`, once per ticket (it skips the work when
+ * the mark `.ab-merge` holds `merge`): the tree of `merge`, each submodule of `submodules` (`ticket.json`) as plain files and
+ * no `.gitmodules`, then `git init`, `add -A -f` and one commit, so check-slot finds a work tree; then the target setup with
+ * the home `judge/merge-home` and the log `judge/merge-setup.log`. The mark is written only after a setup that passed.
+ * Gives `{ copy, ok, setup }` (`setup`: the runSetup() result, or null when the target has no setup).
+ */
+export async function makeMergeCopy({ dir, repo, merge, submodules = [], target = null, env = process.env, run = defaultRun, setup = runSetup }) {
+  const judgeRoot = path.join(dir, 'judge');
+  mkdirSync(judgeRoot, { recursive: true });
+  const copy = path.join(judgeRoot, 'merge');
+  const mark = path.join(copy, '.ab-merge');
+  if (existsSync(mark) && readFileSync(mark, 'utf8').trim() === merge) return { copy, ok: true, setup: null };
+  removeBelow(judgeRoot, copy);
+  mkdirSync(copy);
+  const tar = path.join(judgeRoot, 'merge.tar');
+  git(run, ['-C', repo, 'archive', '--format=tar', '-o', tar, merge]);
+  const x = run('tar', ['-xf', tar, '-C', copy]);
+  if (!x || x.error || x.status !== 0) throw new Error(`tar -xf ${tar} failed: ${String(x?.stderr ?? x?.error?.message ?? '').trim()}`);
+  rmSync(tar, { force: true });
+  for (const s of submodules || []) writeSubmodule({ repo, sub: s.path, commit: s.commit, into: copy, tar: path.join(judgeRoot, 'merge-sub.tar'), run });
+  if ((submodules || []).length) rmSync(path.join(copy, '.gitmodules'), { force: true });
+  git(run, ['-C', copy, 'init', '-q', '-b', 'main']);
+  git(run, ['-C', copy, 'add', '-A', '-f']);
+  git(run, ['-C', copy, 'commit', '-q', '--allow-empty', '-m', `ab: merge ${merge}`]);
+  let res = null;
+  if (target?.setup?.length) {
+    const home = path.join(judgeRoot, 'merge-home');
+    mkdirSync(home, { recursive: true });
+    res = await setup({ tree: copy, target, env: setupEnv({ env, target, home }), log: path.join(judgeRoot, 'merge-setup.log'), run });
+    if (!res.ok) return { copy, ok: false, setup: res };
+  }
+  writeFileSync(mark, `${merge}\n`);
+  return { copy, ok: true, setup: res };
+}
+
 /** Gives the number of the newest B run of `dir` with the status `done` and a non-null `plan`, or null. */
 export function defaultJudgeRun(dir) {
   let names = [];
@@ -280,13 +445,22 @@ export function defaultJudgeRun(dir) {
  * sandbox, writes `judge/review-b-<n>.json` and the `quality` of both metrics files. `deps` can replace `run`, `runHidden`
  * and `quotaEveryMs`, `maxMinutes` (tests). A refused call throws an error with `refused` true. Gives `{ status, exitCode,
  * n, hidden, better, reason? }`.
+ * For a target ticket (`ticket.json` `target`, read from `<root>/targets.json`), the judge copy gets `.claude/bootstrap.json`
+ * of the sandbox base back, runs the target setup (home `judge/setup-home`, log `judge/b-<n>-setup.log`; a failure gives
+ * exit 1 with `judge setup failed`), runs the hidden files by the judge rules (outputs in `judge/b-<n>-out/`), runs each file
+ * with a B failure once more on the control copy of the merge commit (makeMergeCopy(), outputs in `judge/merge-out/`; when
+ * the setup of that copy fails, `judge/b-<n>-hidden.json` is not kept, so the next judge runs the hidden tests again), gives
+ * the review the plan text (`runs/b-<n>/plan.md`) as the task, and leaves the submodule paths out of both diffs.
  */
-export async function judge({ dir, n = null, repo, env = process.env, quota = quotaCheck, codex = 'codex', random = Math.random, deps = {} }) {
+export async function judge({ dir, n = null, repo, root = null, env = process.env, quota = quotaCheck, codex = 'codex', random = Math.random, deps = {} }) {
   const run = deps.run ?? defaultRun;
   const first = await quota({ port: env.DASH_PORT });
   if (!first.go) return { status: 'stopped: quota', exitCode: 3, n, reason: first.reason };
   const ticket = readJson(path.join(dir, 'ticket.json'));
   if (!ticket) throw refuse(`no sandbox in ${dir}: run prepare first`);
+  let target = null;
+  if (ticket.target) { try { target = targetOf(root, ticket.target); } catch (e) { throw refuse(e.message); } }
+  const excludes = [...BLIND_EXCLUDES, ...(ticket.submodules ?? []).map((s) => s.path)];
   const aFile = path.join(dir, 'runs', 'a-1', 'metrics.json');
   if (!existsSync(aFile)) throw refuse('no runs/a-1/metrics.json: run side-a first');
   const k = n ?? defaultJudgeRun(dir);
@@ -304,21 +478,49 @@ export async function judge({ dir, n = null, repo, env = process.env, quota = qu
     const kept = readJson(hiddenFile);
     let hidden;
     if (kept && kept.resultCommit === bm.resultCommit && kept.hidden) hidden = kept.hidden;
-    else {
+    else if (!target) {
       const { copy } = makeJudgeCopy({ dir, n: k, run });
       writeHidden({ copy, repo, merge: ticket.merge, hidden: ticket.hidden, run });
       const items = (deps.runHidden ?? runHidden)({ repo, copy, files: runnableHidden(ticket.hidden), outDir: path.join(judgeRoot, `b-${k}-tap`), env, run });
       hidden = hiddenResult(items);
       writeFileSync(hiddenFile, JSON.stringify({ resultCommit: bm.resultCommit, hidden }, null, 2) + '\n');
+    } else {
+      const { copy } = makeJudgeCopy({ dir, n: k, run });
+      // the test command comes from .claude/bootstrap.json: take the sandbox base version, not B's
+      git(run, ['-C', copy, 'checkout', 'origin/main', '--', '.claude/bootstrap.json']);
+      if (target.setup.length) {
+        const res = await runSetup({ tree: copy, target, env: setupEnv({ env, target, home: makeSetupHome(judgeRoot) }), log: path.join(judgeRoot, `b-${k}-setup.log`), run });
+        if (res.signal) return { status: 'stopped: signal', exitCode: exitCodeOf('stopped: signal', res.signal), n: k };
+        if (!res.ok) return { status: 'failed: judge setup failed', exitCode: 1, n: k, reason: `judge setup failed: ${res.cmd} exit ${res.code ?? '?'}` };
+      }
+      writeHidden({ copy, repo, merge: ticket.merge, hidden: ticket.hidden, run });
+      const items = (deps.runHidden ?? runHidden)({ repo, copy, files: ticket.hidden, outDir: path.join(judgeRoot, `b-${k}-out`), env, run, rules: target.judge, target });
+      const failing = items.filter((it) => !it.support && it.result?.judged && it.result.failures.length);
+      // a control copy whose setup failed is a harness failure, not a B result: its result is not kept, so the next judge tries again
+      let keep = true;
+      if (failing.length) {
+        const control = await makeMergeCopy({ dir, repo, merge: ticket.merge, submodules: ticket.submodules ?? [], target, env, run });
+        if (control.setup?.signal) return { status: 'stopped: signal', exitCode: exitCodeOf('stopped: signal', control.setup.signal), n: k };
+        const items2 = control.ok
+          ? runHidden({ repo, copy: control.copy, files: ticket.hidden.map((f, i) => (failing.some((it) => it.index === i) ? f : null)), outDir: path.join(judgeRoot, 'merge-out'), env, run, rules: target.judge, target })
+          : [];
+        keep = control.ok;
+        for (const it of failing) applyControl(it, items2[it.index]?.result ?? null);
+      }
+      hidden = hiddenResult(items);
+      if (keep) writeFileSync(hiddenFile, JSON.stringify({ resultCommit: bm.resultCommit, hidden }, null, 2) + '\n');
+      else rmSync(hiddenFile, { force: true });
     }
 
     const tree = path.join(dir, 'runs', `b-${k}`, 'tree');
-    const diffs = blindDiffs({ repo, base: ticket.base, merge: ticket.merge, tree, result: bm.resultCommit, run });
+    const diffs = blindDiffs({ repo, base: ticket.base, merge: ticket.merge, tree, result: bm.resultCommit, run, excludes });
     const order = random() < 0.5 ? ['a', 'b'] : ['b', 'a'];
     reviewDir = mkdtempSync(path.join(os.tmpdir(), 'ab-review-'));
     writeFileSync(path.join(reviewDir, 'diff-1.patch'), diffs[order[0]]);
     writeFileSync(path.join(reviewDir, 'diff-2.patch'), diffs[order[1]]);
-    writeFileSync(path.join(reviewDir, 'ticket.md'), `# Ticket #${ticket.number}: ${ticket.title ?? ''}\n\n${ticket.body ?? ''}\n`);
+    // a target ticket has no linked issue: the task is the plan text that both sides got
+    const planText = target ? (() => { try { return readFileSync(path.join(dir, 'runs', `b-${k}`, 'plan.md'), 'utf8'); } catch { return null; } })() : null;
+    writeFileSync(path.join(reviewDir, 'ticket.md'), planText ?? `# Ticket #${ticket.number}: ${ticket.title ?? ''}\n\n${ticket.body ?? ''}\n`);
     const answerFile = path.join(judgeRoot, `review-b-${k}.answer.json`);
     rmSync(answerFile, { force: true });
     const r = await runCodex({ cwd: reviewDir, prompt: REVIEW_PROMPT, out: answerFile, env, quota, codex,
@@ -332,11 +534,11 @@ export async function judge({ dir, n = null, repo, env = process.env, quota = qu
     writeFileSync(path.join(judgeRoot, `review-b-${k}.json`), JSON.stringify({ order, answer, findings, better }, null, 2) + '\n');
 
     const bNow = readJson(bFile);
-    bNow.quality = { hidden, review: { findings: findings.b, better }, diff: diffStat(tree, diffs.strip, bm.resultCommit, run, BLIND_EXCLUDES) };
+    bNow.quality = { hidden, review: { findings: findings.b, better }, diff: diffStat(tree, diffs.strip, bm.resultCommit, run, excludes) };
     writeMetrics(bFile, bNow);
     const aNow = readJson(aFile);
     const old = aNow.quality?.review && typeof aNow.quality.review === 'object' ? aNow.quality.review : {};
-    aNow.quality = { hidden: null, review: { ...old, [`b-${k}`]: { findings: findings.a, better } }, diff: diffStat(repo, ticket.base, ticket.merge, run, BLIND_EXCLUDES) };
+    aNow.quality = { hidden: null, review: { ...old, [`b-${k}`]: { findings: findings.a, better } }, diff: diffStat(repo, ticket.base, ticket.merge, run, excludes) };
     writeMetrics(aFile, aNow);
     return { status: 'done', exitCode: 0, n: k, hidden, better };
   } finally {

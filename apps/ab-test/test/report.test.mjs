@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { stopRule, passRateOf, roundRows, reportHtml, notesHtml, writeReport, median } from '../report.mjs';
-import { folder } from './ab-helpers.mjs';
+import { stopRule, passRateOf, roundRows, reportHtml, notesHtml, writeReport, median, ticketRow, targetRows, crossSummary, targetsReportHtml, writeTargetsReport } from '../report.mjs';
+import { folder, writeTargets } from './ab-helpers.mjs';
 
 const finding = (severity) => ({ severity, title: 'Ana breaks the button', file: 'src/a.mjs' });
 
@@ -147,6 +147,105 @@ test('reportHtml names every ticket and #367, shows not run, escapes the notes a
 
 test('notesHtml makes headings, bullets and paragraphs', () => {
   assert.equal(notesHtml('# A\n## B\n- one\n- two\n\nline 1\nline 2'), '<h2>A</h2>\n<h3>B</h3>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n<p>line 1 line 2</p>');
+});
+
+test('stopRule with minCounted 4 and winShare 2/3 needs ceil(2/3 of the counted tickets) review wins', () => {
+  const opts = { minCounted: 4, winShare: 2 / 3 };
+  const withLosses = (n, losses) => Array.from({ length: n }, (_, i) => row(9001 + i, i < losses ? { highA: 0, highB: 1 } : {}));
+  // 5 counted: 4 wins pass, 3 fail
+  assert.equal(stopRule(withLosses(5, 1), opts).result, 'go');
+  const five3 = stopRule(withLosses(5, 2), opts);
+  assert.equal(five3.result, 'stop');
+  assert.match(five3.why.join('\n'), /on 3 tickets, below 4/);
+  // 4 counted: 3 wins pass, 2 fail
+  assert.equal(stopRule(withLosses(4, 1), opts).result, 'go');
+  assert.equal(stopRule(withLosses(4, 2), opts).result, 'stop');
+  // 3 counted: below minCounted
+  const three = stopRule(withLosses(3, 0), opts);
+  assert.equal(three.result, 'not decided');
+  assert.match(three.why[0], /3 of 4 tickets count/);
+  // 5 rows, 1 not counted: the wins count only the 4 counted rows (3 of 4 pass)
+  const rows = withLosses(4, 1);
+  rows.push(row(9005, { unjudged: 1 }));
+  const r = stopRule(rows, opts);
+  assert.equal(r.counted, 4);
+  assert.equal(r.reviewWins, 3);
+  assert.equal(r.result, 'go', r.why.join('; '));
+});
+
+test('stopRule with no options keeps the phase 1 results', () => {
+  const rows = six();
+  rows[0] = row(9001, { highA: 0, highB: 1 });
+  rows[1] = row(9002, { highA: 0, highB: 1 });
+  assert.equal(stopRule(rows).reviewWins, 4);
+  assert.equal(stopRule(rows).result, 'go');
+  assert.equal(stopRule(six().slice(0, 4)).result, 'not decided');
+});
+
+test('crossSummary gives the medians per key and over all rows, plus the sums', () => {
+  const web = [12, 14, 16, 18].map((ratio, i) => row(9001 + i, { ratio }));
+  const api = [20, 22, 24, 26].map((ratio, i) => row(9101 + i, { ratio }));
+  web[0].b.setup = { sec: 120, ok: true, cmd: 'pnpm install', endedAt: 1 };
+  api[0].b.setup = { sec: 60, ok: true, cmd: 'pnpm install', endedAt: 1 };
+  api[1].b.quality.hidden.excluded = [{ file: 'test/a.spec.ts', name: 'Ana fails at the merge too' }];
+  const s = crossSummary({ web, api });
+  assert.equal(s.perKey.web.ratio, 15);
+  assert.equal(s.perKey.api.ratio, 23);
+  assert.equal(s.all.ratio, 19);
+  assert.equal(s.perKey.web.counted, 4);
+  assert.equal(s.perKey.web.result, 'go', s.perKey.web.why.join('; '));
+  assert.equal(s.all.counted, 8);
+  assert.equal(s.all.result, 'go', s.all.why.join('; '));
+  assert.equal(s.all.costA, 16);
+  assert.ok(Math.abs(s.all.costB - 1.6) < 1e-9);
+  assert.equal(s.all.setupMin, 3);
+  assert.equal(s.perKey.api.excluded, 1);
+  assert.equal(s.all.unjudged, 0);
+  // 7 counted tickets over all: below 8
+  assert.equal(crossSummary({ web, api: api.slice(0, 3) }).all.result, 'not decided');
+});
+
+test('targetRows reads <root>/<key>/<pr>/ for each ticket of the target', (t) => {
+  const root = folder(t);
+  writeTargets(root, { web: { root: '/tmp/made-up/shop-web', tickets: [{ pr: 1220, slug: '20261201-100000-ana-web' }, { pr: 1230, slug: '20261202-100000-ana-web' }] } });
+  const r = row(1220);
+  put(path.join(root, 'web'), 1220, 'a-1', r.a);
+  put(path.join(root, 'web'), 1220, 'b-1', r.b);
+  const [x, y] = targetRows({ root, key: 'web' });
+  assert.equal(x.ticket, 1220);
+  assert.equal(x.pr, 1220);
+  assert.equal(x.bn, 1);
+  assert.equal(y.notRun, true);
+  assert.deepEqual(ticketRow({ dir: path.join(root, 'web', '1220'), ticket: 1220, pr: 1220, slug: 's' }).bn, 1);
+});
+
+test('targetsReportHtml has one section per key in order, the title with both keys and #368, and no root path', (t) => {
+  const root = folder(t);
+  const marker = '/tmp/made-up/ROOT-MARKER-shop';
+  writeTargets(root, {
+    api: { root: `${marker}-api`, tickets: [{ pr: 77, slug: '20261201-100000-ana-api' }] },
+    web: { root: `${marker}-web`, tickets: [{ pr: 1220, slug: '20261201-100000-ana-web' }, { pr: 1230, slug: '20261202-100000-ana-web' }] },
+  });
+  const r = row(1220);
+  r.b.quality.hidden.unjudgedFiles = [{ file: 'src/__tests__/b.test.ts', code: 1, line: 'Cannot find module' }];
+  r.b.quality.hidden.excluded = [{ file: 'src/__tests__/a.test.ts', name: 'Ana sees the cart' }];
+  put(path.join(root, 'web'), 1220, 'a-1', r.a);
+  put(path.join(root, 'web'), 1220, 'b-1', r.b);
+  const file = writeTargetsReport({ root, keys: ['api', 'web'], notes: '# Notes\nAna Example' });
+  assert.equal(file, path.join(root, 'report', 'phase-2.html'));
+  const html = readFileSync(file, 'utf8');
+  assert.match(html, /<title>A\/B test phase 2: api, web \(#368\)<\/title>/);
+  const sections = [...html.matchAll(/<section id="target-([a-z]+)">/g)].map((m) => m[1]);
+  assert.deepEqual(sections, ['api', 'web']);
+  assert.match(html, /not run/);
+  assert.match(html, /src\/__tests__\/b\.test\.ts<\/code> — Cannot find module/);
+  assert.match(html, /src\/__tests__\/a\.test\.ts<\/code> Ana sees the cart/);
+  assert.match(html, /Stop rule of all targets/);
+  assert.ok(!html.includes('ROOT-MARKER'));
+  assert.ok(!html.includes(root));
+  // the page function alone gives the same sections
+  const byKey = { web: [r] };
+  assert.match(targetsReportHtml({ keys: ['web'], byKey, summary: crossSummary(byKey) }), /<section id="target-web">/);
 });
 
 test('writeReport writes report/round-<n>.html below the root', (t) => {

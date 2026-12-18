@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { realpathSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseLog, loadSubagents, phaseRows, applyCosts } from '../../.claude/scripts/run-usage.mjs';
-import { defaultRun, GIT_OPTS } from './sandbox.mjs';
+import { defaultRun, GIT_OPTS, NO_DIFF_CMDS } from './sandbox.mjs';
 
 /** The Bash commands that a plain session runs with no permission prompt (a command that starts with one, then a space or the end). */
 export const READ_ONLY = ['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'find', 'git status', 'git diff', 'git log', 'git show'];
@@ -154,7 +154,7 @@ export const BLIND_EXCLUDES = ['.plans', 'changelog.d'];
  */
 export function diffStat(tree, from, to, run = defaultRun, excludes = []) {
   const spec = excludes.length ? ['--', '.', ...excludes.map((p) => `:!${p}`)] : [];
-  const r = run('git', [...GIT_OPTS, '-C', tree, 'diff', '--numstat', from, to, ...spec]);
+  const r = run('git', [...GIT_OPTS, '-C', tree, 'diff', ...NO_DIFF_CMDS, '--numstat', from, to, ...spec]);
   if (!r || r.status !== 0) throw new Error(`git diff --numstat failed: ${String(r?.stderr ?? '').trim()}`);
   const out = { files: 0, added: 0, deleted: 0 };
   for (const l of String(r.stdout).split('\n')) {
@@ -183,8 +183,10 @@ export function readPlan({ repo, base, file, run = defaultRun }) {
  * Builds the metrics of one run (shape `v: 1`, docs/ab-test.md). `logText` is the run's stream-json log, `projectsDir` the
  * projects folder of its home, `needles` the leakNeedles() of the run, `load` the sampler numbers, `diff` the diffStat(),
  * `plan` the readPlan() of a run with a plan (only its path and sha go into the metrics).
+ * `target` is the target key (null for claude-config); `setup` the runSetup() result of a target setup (only
+ * `{ sec, ok, cmd, endedAt }` is kept), or null when no setup ran.
  */
-export function buildMetrics({ ticket, pr, side, n, base, startedAt, endedAt, status, logText, projectsDir, needles, load = null, diff = null, resultCommit = null, notes = [], plan = null }) {
+export function buildMetrics({ ticket, pr, side, n, base, startedAt, endedAt, status, logText, projectsDir, needles, load = null, diff = null, resultCommit = null, notes = [], plan = null, target = null, setup = null }) {
   const scan = scanLog(logText);
   const usage = claudeUsage(logText, projectsDir);
   const wall = Number.isFinite(endedAt - startedAt) ? Math.round(((endedAt - startedAt) / 60000) * 10) / 10 : null;
@@ -200,6 +202,7 @@ export function buildMetrics({ ticket, pr, side, n, base, startedAt, endedAt, st
     leak: needles ? leakScan(scan.toolUses, needles) : { suspect: false, lines: [] },
     resultCommit, notes,
     plan: plan ? { path: plan.path, sha: plan.sha } : null, tests: null, split: null, quality: null,
+    target, setup: setup ? { sec: setup.sec, ok: setup.ok, cmd: setup.cmd, endedAt: setup.endedAt } : null,
   };
 }
 

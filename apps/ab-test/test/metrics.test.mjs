@@ -108,8 +108,8 @@ test('writeMetrics writes v 1 with every field of the shape', (t) => {
   writeMetrics(file, m);
   const back = JSON.parse(readFileSync(file, 'utf8'));
   assert.deepEqual(Object.keys(back), ['v', 'ticket', 'pr', 'side', 'n', 'base', 'models', 'startedAt', 'endedAt', 'wallMin', 'status', 'claude', 'codex',
-    'errors', 'interactions', 'load', 'diff', 'reads', 'leak', 'resultCommit', 'notes', 'plan', 'tests', 'split', 'quality']);
-  for (const k of ['plan', 'tests', 'split', 'quality']) assert.equal(back[k], null, k);
+    'errors', 'interactions', 'load', 'diff', 'reads', 'leak', 'resultCommit', 'notes', 'plan', 'tests', 'split', 'quality', 'target', 'setup']);
+  for (const k of ['plan', 'tests', 'split', 'quality', 'target', 'setup']) assert.equal(back[k], null, k);
   assert.equal(back.v, 1);
   assert.equal(back.wallMin, 1.5);
   assert.deepEqual(back.errors, { toolErrors: 2, resultErrors: 1, retries: 1 });
@@ -125,6 +125,15 @@ test('buildMetrics keeps only the path and the sha of a plan', (t) => {
   const m = buildMetrics({ ticket: 9001, pr: 42, side: 'b', n: 1, base: 'abc', startedAt: 0, endedAt: 1, status: 'done', logText: LOG,
     projectsDir: dir, needles: null, plan: { path: '.plans/x.md', text: '# Plan x\n', sha: 'f00' } });
   assert.deepEqual(m.plan, { path: '.plans/x.md', sha: 'f00' });
+});
+
+test('buildMetrics writes the target key and the setup result', (t) => {
+  const dir = folder(t);
+  const setup = { sec: 40.2, ok: true, cmd: 'pnpm install --frozen-lockfile', code: null, endedAt: 1000, signal: null };
+  const m = buildMetrics({ ticket: 9001, pr: 9001, side: 'b', n: 1, base: 'abc', startedAt: 0, endedAt: 1, status: 'done', logText: LOG,
+    projectsDir: dir, needles: null, target: 'web', setup });
+  assert.equal(m.target, 'web');
+  assert.deepEqual(m.setup, { sec: 40.2, ok: true, cmd: 'pnpm install --frozen-lockfile', endedAt: 1000 });
 });
 
 test('diffStat with BLIND_EXCLUDES leaves out the .plans files', (t) => {

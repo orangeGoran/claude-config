@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultRun } from '../sandbox.mjs';
 import { main, USAGE } from '../ab.mjs';
-import { folder, git, fakeRepo, fakeBin, usageServer, usageAt, fakeSampler, failingSampler, FAKE_LOG, fakeRun } from './ab-helpers.mjs';
+import { folder, git, fakeRepo, fakeBin, writeTargets, usageServer, usageAt, fakeSampler, failingSampler, FAKE_LOG, fakeRun } from './ab-helpers.mjs';
 
 const AB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ab.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -173,6 +173,18 @@ test('a result commit that throws gives resultCommit null and a note', async (t)
   const m = metricsOf(s.dir);
   assert.equal(m.resultCommit, null);
   assert.ok(m.notes.some((n) => /result commit: disk full/.test(n)));
+});
+
+test('run-b puts back the git config of the tree before the result commit, so a clean filter of B does not run', async (t) => {
+  const mark = path.join(folder(t), 'ran');
+  const s = await setup(t, { claude: `git config filter.evil.clean 'touch ${mark}; cat'\nprintf '* filter=evil\\n' > .git/info/attributes\nprintf 'Ana Example\\n' > b.txt\ncat <<'EOF'\n${FAKE_LOG}\nEOF\nexit 0` });
+  assert.equal(await s.runB(), 0, s.out.errors.join('\n'));
+  const m = metricsOf(s.dir);
+  assert.ok(m.resultCommit, m.notes.join('\n'));
+  assert.equal(existsSync(mark), false);
+  const tree = path.join(s.dir, 'runs', 'b-1', 'tree');
+  assert.doesNotMatch(readFileSync(path.join(tree, '.git', 'config'), 'utf8'), /evil/);
+  assert.equal(git(tree, 'show', `${m.resultCommit}:b.txt`), 'Ana Example');
 });
 
 test('a metrics write that fails gives metrics-error.txt, exit 1 and a free lock', async (t) => {
@@ -368,8 +380,203 @@ test('cleanup removes the sandbox', async (t) => {
   assert.deepEqual(readdirSync(s.root), []);
 });
 
+/**
+ * Adds the target `web` (the fake repo of `s`, a fake node folder, the pnpm setup, `target` on top) to the targets file of
+ * `s.root` and prepares its sandbox `<root>/web/9001/` with a fake gh that gives the PR title and has no issue.
+ * Gives { bin, node, dir, runB(extraEnv) }.
+ */
+async function targetSandbox(t, s, target = {}) {
+  const bin = fakeBin(t, { merge: s.r.merge, title: 'Ana adds a cart' });
+  const node = folder(t, 'ab-node-');
+  writeTargets(s.root, { web: { root: s.r.repo, node, setup: [['pnpm', 'install', '--frozen-lockfile']], envKeys: ['FAKE_PNPM_SLEEP', 'FAKE_PNPM_MAKE'],
+    tickets: [{ pr: 9001, slug: SLUG }], ...target } });
+  const env = { ...s.env, PATH: bin.PATH };
+  const run = (cmd, args, opts = {}) => defaultRun(cmd, args, { ...opts, env: { ...process.env, PATH: bin.PATH } });
+  // no --ticket and no --repo: the PR number is the ticket, the repo is the target root
+  assert.equal(await main(['prepare', '--target', 'web', '--pr', '9001', '--dir', s.root], { ...s.io, env, deps: { run } }), 0, s.out.errors.join('\n'));
+  const dir = path.join(s.root, 'web', '9001');
+  const runB = (extraEnv = {}) => main(['run-b', '--target', 'web', '--ticket', '9001', '--dir', s.root, '--model', 'claude-test-1'],
+    { ...s.io, env: { ...env, ...extraEnv }, deps: { claude: bin.claude, sampler: fakeSampler() } });
+  return { bin, node, dir, runB };
+}
+
+test('prepare --target with an unknown key or a bad targets file exits 2 with the message', async (t) => {
+  const root = folder(t, 'ab-root-');
+  const errors = [];
+  const io = { log: () => {}, error: (e) => errors.push(e), env: { PATH: process.env.PATH } };
+  assert.equal(await main(['prepare', '--target', 'nope', '--pr', '1', '--dir', root], io), 2);
+  assert.match(errors.join('\n'), /no target nope in /);
+  writeTargets(root, { web: { root: 'made-up/shop-web' } });
+  errors.length = 0;
+  assert.equal(await main(['prepare', '--target', 'web', '--pr', '1', '--dir', root], io), 2);
+  assert.match(errors.join('\n'), /targets\.json: web\.root: must be an absolute path/);
+  assert.equal(existsSync(path.join(root, 'web')), false);
+});
+
+test('prepare and run-b with a target: target sandbox, PR title, pnpm setup with its own home, node folder first, clock after the setup', async (t) => {
+  const s = await setup(t);
+  const tg = await targetSandbox(t, s);
+  const saved = JSON.parse(readFileSync(path.join(tg.dir, 'ticket.json'), 'utf8'));
+  assert.equal(saved.target, 'web');
+  assert.equal(saved.number, 9001);
+  assert.equal(saved.title, 'Ana adds a cart');
+  assert.equal(saved.repo, s.r.repo);
+  assert.equal(await tg.runB({ FAKE_PNPM_SLEEP: '1' }), 0, s.out.errors.join('\n'));
+  const runDir = path.join(tg.dir, 'runs', 'b-1');
+  const ok = readFileSync(path.join(runDir, 'tree', 'node_modules', '.ok'), 'utf8');
+  assert.match(ok, new RegExp(`^HOME=${path.join(runDir, 'setup-home')}`, 'm'));
+  assert.match(readFileSync(path.join(runDir, 'setup.log'), 'utf8'), /^\$ pnpm install --frozen-lockfile$/m);
+  const m = metricsOf(tg.dir);
+  assert.equal(m.status, 'done');
+  assert.equal(m.target, 'web');
+  assert.equal(m.setup.ok, true);
+  // B's clock starts after the setup (wallMin rounds to 0.1 min and cannot show the 1 s sleep)
+  assert.ok(Date.parse(m.startedAt) >= m.setup.endedAt, `${m.startedAt} before ${m.setup.endedAt}`);
+  assert.match(seenOf(tg.dir), new RegExp(`^PATH=${tg.node}:${tg.bin.bin}:`, 'm'));
+  // the claude-config sandbox of the same ticket number stays as it was
+  assert.equal(existsSync(path.join(s.dir, 'runs', 'b-1')), false);
+});
+
+test('run-b with a target whose setup fails exits 1, starts no session and writes metrics with the setup status', async (t) => {
+  const s = await setup(t);
+  const tg = await targetSandbox(t, s);
+  writeFileSync(tg.bin.pnpm, '#!/bin/sh\necho "Ana lockfile is out of date" >&2\nexit 4\n');
+  assert.equal(await tg.runB(), 1);
+  const runDir = path.join(tg.dir, 'runs', 'b-1');
+  assert.equal(existsSync(path.join(runDir, 'log.jsonl')), false);
+  assert.equal(existsSync(path.join(runDir, 'metrics-error.txt')), false);
+  const m = metricsOf(tg.dir);
+  assert.equal(m.status, 'failed: target setup pnpm install --frozen-lockfile exit 4');
+  assert.equal(m.setup.ok, false);
+  assert.match(readFileSync(path.join(runDir, 'setup.log'), 'utf8'), /Ana lockfile is out of date/);
+  assert.equal(existsSync(path.join(tg.dir, '.lock')), false);
+});
+
+test('run-b with a target denies its deny paths, flags their reads as a leak, and keeps the setup files out of B\'s diff', async (t) => {
+  const s = await setup(t);
+  const deny = folder(t, 'ab-deny-');
+  const tg = await targetSandbox(t, s, { deny: [deny] });
+  // the fake session reads a file of the deny path with Bash (the deny rules do not stop Bash)
+  const log = FAKE_LOG.split('\n');
+  log.splice(1, 0, JSON.stringify({ type: 'assistant', session_id: 's-1', parent_tool_use_id: null,
+    message: { id: 'm0', content: [{ type: 'tool_use', id: 't0', name: 'Bash', input: { command: `cat ${deny}/cart.ts` } }] } }));
+  writeFileSync(tg.bin.claude, `#!/bin/sh\ncat > /dev/null\nprintf '%s\\n' "$@" > "$HOME/args.txt"\necho "made by b" > b.txt\ncat <<'EOF'\n${log.join('\n')}\nEOF\nexit 0\n`);
+  assert.equal(await tg.runB({ FAKE_PNPM_MAKE: 'setup-made.txt' }), 0, s.out.errors.join('\n'));
+  const runDir = path.join(tg.dir, 'runs', 'b-1');
+  const args = readFileSync(path.join(runDir, 'home', 'args.txt'), 'utf8').split('\n');
+  for (const tool of ['Read', 'Glob', 'Grep']) assert.ok(args.includes(`${tool}(/${deny}/**)`), `${tool} rule of ${deny}`);
+  const m = metricsOf(tg.dir);
+  assert.equal(m.leak.suspect, true);
+  assert.ok(m.leak.lines.some((l) => l.startsWith('Bash: ') && l.includes(`${deny}/cart.ts`)), m.leak.lines.join('\n'));
+  // the file that the setup made is in the strip commit: B's diff holds only b.txt
+  const tree = path.join(runDir, 'tree');
+  assert.equal(git(tree, 'diff', '--name-only', `${m.resultCommit}~1`, m.resultCommit), 'b.txt');
+  assert.equal(git(tree, 'ls-files', 'setup-made.txt'), 'setup-made.txt');
+  assert.deepEqual(m.diff, { files: 1, added: 1, deleted: 0 });
+});
+
+test('run-b with a target stopped by SIGTERM during the setup exits 143 with stopped: signal and starts no session', async (t) => {
+  const s = await setup(t);
+  const tg = await targetSandbox(t, s);
+  const child = spawn(process.execPath, [AB, 'run-b', '--target', 'web', '--ticket', '9001', '--dir', s.root, '--model', 'claude-test-1'],
+    { env: { ...s.env, PATH: tg.bin.PATH, FAKE_PNPM_SLEEP: '30' }, stdio: 'ignore' });
+  const closed = new Promise((r) => child.once('close', (code) => r(code)));
+  const ok = path.join(tg.dir, 'runs', 'b-1', 'tree', 'node_modules', '.ok');
+  for (let i = 0; i < 200 && !existsSync(ok); i++) await sleep(50);
+  assert.ok(existsSync(ok), 'the setup started');
+  child.kill('SIGTERM');
+  assert.equal(await closed, 143);
+  const m = metricsOf(tg.dir);
+  assert.equal(m.status, 'stopped: signal');
+  assert.equal(existsSync(path.join(tg.dir, 'runs', 'b-1', 'log.jsonl')), false);
+  assert.equal(existsSync(path.join(tg.dir, '.lock')), false);
+});
+
+test('side-a with a target counts the unit files by its test pattern and writes the target key', async (t) => {
+  const s = await setup(t);
+  const tg = await targetSandbox(t, s, { testPattern: '^src/' });
+  const root = folder(t, 'ab-records-');
+  const start = new Date(2026, 0, 5, 10, 5, 0).getTime();
+  fakeRun(t, { repo: s.r.repo, slug: SLUG, launchedMs: start, firstMs: start + 10000, endMs: start + 600000 });
+  const deps = { projectsDir: path.join(root, 'projects'), codexDir: path.join(root, 'codex'), tasksText: () => null };
+  assert.equal(await main(['side-a', '--target', 'web', '--ticket', '9001', '--slug', SLUG, '--dir', s.root], { ...s.io, deps }), 0, s.out.errors.join('\n'));
+  const m = metricsOf(tg.dir, 'a-1');
+  assert.equal(m.target, 'web');
+  // the merge tree of the fake repo has src/a.mjs and src/a.test.mjs below src/
+  assert.equal(m.tests.unitFiles, 2);
+  assert.equal(existsSync(path.join(s.dir, 'runs', 'a-1')), false);
+});
+
+test('status lists the target lines after the claude-config lines, --target only that target, and a bad targets file as one line', async (t) => {
+  const s = await setup(t);
+  assert.equal(await s.runB(), 0, s.out.errors.join('\n'));
+  const tg = await targetSandbox(t, s);
+  assert.equal(await tg.runB(), 0, s.out.errors.join('\n'));
+  const status = async (args) => { s.out.logs.length = 0; assert.equal(await main(['status', '--dir', s.root, ...args], s.io), 0); return s.out.logs.join('\n').split('\n'); };
+  const all = await status([]);
+  assert.match(all[0], /^9001 {2}b 1 {2}done /);
+  assert.match(all[1], /^web 9001 {2}b 1 {2}done /);
+  assert.equal(all.length, 2);
+  const web = await status(['--target', 'web']);
+  assert.deepEqual(web, [all[1]]);
+  writeTargets(s.root, '{ "targets": [] }');
+  const bad = await status([]);
+  assert.deepEqual(bad, [all[0], 'targets.json: targets: must be an object of targets']);
+});
+
+test('report --targets writes the phase 2 page; an unknown key, both or neither of --round and --targets exit 2', async (t) => {
+  const s = await setup(t);
+  const tg = await targetSandbox(t, s);
+  assert.equal(await tg.runB(), 0, s.out.errors.join('\n'));
+  const report = (args) => main(['report', '--dir', s.root, ...args], s.io);
+  assert.equal(await report(['--targets', 'web']), 0, s.out.errors.join('\n'));
+  const file = path.join(s.root, 'report', 'phase-2.html');
+  const html = readFileSync(file, 'utf8');
+  assert.match(html, /<section id="target-web">/);
+  assert.ok(!html.includes(s.r.repo), 'no target root in the page');
+  assert.ok(s.out.logs.includes(`next: node scripts/artifact-copies.mjs --save ${file}`));
+  s.out.errors.length = 0;
+  assert.equal(await report(['--targets', 'web,nope']), 2);
+  assert.match(s.out.errors.join('\n'), /no target nope in /);
+  assert.equal(await report(['--round', '1', '--targets', 'web']), 2);
+  assert.equal(await report([]), 2);
+  assert.match(s.out.errors.join('\n'), /give --round <1\|2> or --targets <k1,k2>/);
+});
+
+test('cleanup --target removes only the target sandbox', async (t) => {
+  const s = await setup(t);
+  const tg = await targetSandbox(t, s);
+  assert.equal(await main(['cleanup', '--target', 'web', '--ticket', '9001', '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
+  assert.equal(existsSync(tg.dir), false);
+  assert.ok(existsSync(path.join(s.dir, 'ticket.json')));
+  assert.ok(s.out.logs.includes('removed the sandbox of ticket 9001 of target web'));
+});
+
+test('targets --check 1: a good file exits 0; a failing probe, no file and no targets exit 2', async (t) => {
+  const r = fakeRepo(t);
+  git(r.repo, 'update-ref', 'refs/remotes/origin/HEAD', r.merge);
+  const root = folder(t, 'ab-root-');
+  const out = { logs: [], errors: [] };
+  const check = () => { out.logs.length = 0; return main(['targets', '--check', '1', '--dir', root], { log: (l) => out.logs.push(l), error: (e) => out.errors.push(e), env: { PATH: process.env.PATH } }); };
+  assert.equal(await check(), 2);
+  assert.match(out.logs.join('\n'), /^no targets file: /m);
+  writeTargets(root, {});
+  assert.equal(await check(), 2);
+  assert.match(out.logs.join('\n'), /^no targets in /m);
+  writeTargets(root, { web: { root: r.repo, tickets: [{ pr: 9001, slug: SLUG }] } });
+  assert.equal(await check(), 0, out.logs.join('\n'));
+  const lines = out.logs.join('\n');
+  assert.match(lines, new RegExp(`^web: origin/HEAD ${r.merge.slice(0, 8)}$`, 'm'));
+  assert.match(lines, /^web: node -v → v\d+\./m);
+  assert.match(lines, /^web: 1 judge rule, 1 ticket$/m);
+  writeTargets(root, { web: { root: r.repo, probe: [['node', '-e', 'process.exit(3)']] } });
+  assert.equal(await check(), 2);
+  assert.match(out.logs.join('\n'), /^web: node -e process\.exit\(3\) → exit 3 {2}FAILED$/m);
+});
+
 test('bad arguments exit 2 with the usage text', async () => {
   for (const argv of [['run-b'], ['run-b', '--ticket', '../x'], ['nothing'], [], ['status', '--what', '1'], ['run-b', '--ticket', '9001', '--n', '0'],
+    ['targets'], ['targets', '--check', '2'], ['report', '--round', '1', '--targets', 'web'],
     ['run-b', '--ticket', '9001', '--max-minutes', 'Infinity'], ['run-b', '--ticket', '9001', '--max-minutes', '50000'],
     ['judge'], ['judge', '--ticket', '9001', '--n', 'x'], ['judge', '--ticket', '9001', '--plan', 'x']]) {
     const errors = [];

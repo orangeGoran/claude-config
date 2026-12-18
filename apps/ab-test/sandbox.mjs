@@ -1,16 +1,19 @@
 // sandbox.mjs — the sandbox of one ticket of the A/B test harness: the base repo, the bare origin, ticket.json,
 // the lock, one clone per run, the strip commit, the result commit and the cleanup. Guide: docs/ab-test.md.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
-  existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync, linkSync, readdirSync, realpathSync,
+  existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync, linkSync, readdirSync, realpathSync, openSync, writeSync, closeSync, lstatSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
-/** The fixed git options of every git command of the harness: an identity, no signing, no hooks. */
-export const GIT_OPTS = ['-c', 'user.name=ab-test', '-c', 'user.email=ab-test@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'];
+/** The fixed git options of every git command of the harness: an identity, no signing, no hooks, no fsmonitor command. */
+export const GIT_OPTS = ['-c', 'user.name=ab-test', '-c', 'user.email=ab-test@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
+
+/** The diff options of a harness diff in a tree that side B changed: no external diff command and no textconv command. */
+export const NO_DIFF_CMDS = ['--no-ext-diff', '--no-textconv'];
 
 /** Gives the harness root: `env.AB_TEST_DIR`, else `~/.cache/claude-ab-test`. */
 export function harnessRoot(env = process.env) {
@@ -33,10 +36,21 @@ const nameStatusRows = (nameStatus) => String(nameStatus ?? '').split('\n').map(
   return { status: parts[0][0], path: parts[parts.length - 1] };
 });
 
-/** Gives the test paths of `git diff --name-status --no-renames` lines that the PR adds or changes (status D is left out). */
-export function hiddenPaths(nameStatus) {
-  return nameStatusRows(nameStatus).filter((r) => r.status !== 'D' && TEST_PATH.test(r.path)).map((r) => r.path);
+/**
+ * Gives the test paths of `git diff --name-status --no-renames` lines that the PR adds or changes (status D is left out).
+ * `pattern` (a RegExp) tells a test path; default TEST_PATH (claude-config). A target gives its `testPattern`.
+ */
+export function hiddenPaths(nameStatus, pattern = TEST_PATH) {
+  return nameStatusRows(nameStatus).filter((r) => r.status !== 'D' && pattern.test(r.path)).map((r) => r.path);
 }
+
+/** Gives the sandbox folder of a ticket: `<root>/<key>/<number>` for a target key, else `<root>/<number>`. */
+export function targetDir(root, key, number) {
+  return key ? path.join(root, key, String(number)) : path.join(root, String(number));
+}
+
+/** The time (ms) between SIGTERM and SIGKILL when the harness stops a process group. */
+export const KILL_WAIT_MS = 10000;
 
 /** The agent config that side B must not see: a path equal to or below one entry, plus every CLAUDE.md. */
 export const STRIP = ['.claude/settings.json', '.claude/settings.local.json', '.claude/skills/', '.claude/agents/', '.claude/commands/', '.codex/'];
@@ -117,20 +131,69 @@ const removeGlobs = (root, globs) => {
 };
 
 /**
- * Builds the sandbox of one ticket: `<root>/<ticket>/` with `repo/` (one commit: the base tree of the PR's merge commit
- * without the plan files that hold the solution), `origin.git` (a bare repo, the only remote, with `main`) and `ticket.json`
- * (`{ number, pr, title, body, base, merge, hidden, repo }`). It builds in a temp folder and renames it as the last step;
- * a failure removes the temp folder and throws. `run` is the command runner (tests inject one). Gives `{ dir, ticket }`.
+ * Writes the tree of the submodule `sub` (a repo path) at `commit` into `<into>/<sub>`, from the local submodule checkout
+ * `<repo>/<sub>`. Throws `submodule <sub> has no commit <id8>: run git -C <repo>/<sub> fetch (or git submodule update
+ * --init)` when that folder is not its own git checkout or does not have the commit. `tar` is the temp archive file.
  */
-export function prepare({ repo, ticket, pr, root, run = defaultRun }) {
-  const number = wholeNumber(ticket), prn = wholeNumber(pr);
-  if (!number || !prn) throw new Error('--ticket and --pr must be positive whole numbers');
-  mkdirSync(root, { recursive: true });
+export function writeSubmodule({ repo, sub, commit, into, tar, run = defaultRun }) {
+  const src = path.join(repo, sub);
+  const hint = () => new Error(`submodule ${sub} has no commit ${String(commit).slice(0, 8)}: run git -C ${src} fetch (or git submodule update --init)`);
+  const real = (p) => { try { return realpathSync(p); } catch { return null; } };
+  const self = real(src);
+  if (!self) throw hint();
+  // a folder that is not its own checkout gives the top level of the parent repo
+  const top = run('git', [...GIT_OPTS, '-C', src, 'rev-parse', '--show-toplevel']);
+  if (!top || top.error || top.status !== 0 || real(String(top.stdout ?? '').trim()) !== self) throw hint();
+  const has = run('git', [...GIT_OPTS, '-C', src, 'cat-file', '-e', `${commit}^{commit}`]);
+  if (!has || has.error || has.status !== 0) throw hint();
+  const dest = path.join(into, sub);
+  mkdirSync(dest, { recursive: true });
+  git(run, ['-C', src, 'archive', '--format=tar', '-o', tar, commit]);
+  must(run, 'tar', ['-xf', tar, '-C', dest]);
+  rmSync(tar, { force: true });
+}
+
+/**
+ * Gives the submodules (gitlinks, mode 160000) of the tree of `base` in `repo`: `[{ path, commit, moved }]`. `commit` is
+ * the gitlink of `merge` when `git diff --name-only <base> <merge> -- <path>` names the path (`moved` true), else the
+ * gitlink of `base`.
+ */
+export function submodulesOf({ repo, base, merge, run = defaultRun }) {
+  const links = git(run, ['-C', repo, 'ls-tree', '-r', base]).split('\n').filter((l) => l.startsWith('160000 '));
+  return links.map((l) => {
+    const [meta, p] = l.split('\t');
+    const baseCommit = meta.split(' ')[2];
+    const moved = git(run, ['-C', repo, 'diff', '--name-only', base, merge, '--', p]).split('\n').includes(p);
+    let commit = baseCommit;
+    if (moved) {
+      const m = git(run, ['-C', repo, 'ls-tree', merge, '--', p]).split('\t')[0].split(' ');
+      if (m[0] === '160000' && m[2]) commit = m[2];
+    }
+    return { path: p, commit, moved };
+  });
+}
+
+/**
+ * Builds the sandbox of one ticket: `<root>/<ticket>/` with `repo/` (one commit: the base tree of the PR's merge commit
+ * without the plan files that hold the solution, with each submodule tree as plain files and no `.gitmodules`), `origin.git`
+ * (a bare repo, the only remote, with `main`) and `ticket.json` (`{ number, pr, title, body, base, merge, hidden, repo,
+ * target, submodules }`). With `target` (`{ key, testPattern }`), the sandbox is `<root>/<key>/<pr>/`, the ticket number
+ * is the PR number, the title comes from `gh pr view` (no issue read) and the hidden paths match `target.testPattern`.
+ * It builds in a temp folder and renames it as the last step; a failure removes the temp folder and throws. `run` is the
+ * command runner (tests inject one). Gives `{ dir, ticket }`.
+ */
+export function prepare({ repo, ticket, pr, root, run = defaultRun, target = null }) {
+  const prn = wholeNumber(pr);
+  const number = target ? prn : wholeNumber(ticket);
+  if (!number || !prn) throw new Error(target ? '--pr must be a positive whole number' : '--ticket and --pr must be positive whole numbers');
+  mkdirSync(target ? path.join(root, target.key) : root, { recursive: true });
   const realRoot = realpathSync(root);
-  const dir = path.join(realRoot, String(number));
+  const dir = targetDir(realRoot, target?.key, number);
+  const parent = path.dirname(dir);
   if (existsSync(dir)) throw new Error('sandbox exists: run cleanup first');
   let view;
-  try { view = JSON.parse(must(run, 'gh', ['pr', 'view', String(prn), '--json', 'mergeCommit,state'], { cwd: repo })); } catch (e) { throw new Error(`gh pr view ${prn}: ${e.message}`); }
+  const fields = target ? 'mergeCommit,state,title' : 'mergeCommit,state';
+  try { view = JSON.parse(must(run, 'gh', ['pr', 'view', String(prn), '--json', fields], { cwd: repo })); } catch (e) { throw new Error(`gh pr view ${prn}: ${e.message}`); }
   if (view?.state !== 'MERGED') throw new Error(`PR ${prn} is not merged (state ${view?.state})`);
   const merge = view?.mergeCommit?.oid;
   if (typeof merge !== 'string' || !/^[0-9a-f]{7,64}$/.test(merge)) throw new Error(`PR ${prn} has no merge commit`);
@@ -142,8 +205,11 @@ export function prepare({ repo, ticket, pr, root, run = defaultRun }) {
   const refused = refusedPaths(names);
   if (refused.length) throw new Error(`the PR changes agent config: ${refused.join(', ')}`);
   let issue;
-  try { issue = JSON.parse(must(run, 'gh', ['issue', 'view', String(number), '--json', 'number,title,body'], { cwd: repo })); } catch (e) { throw new Error(`gh issue view ${number}: ${e.message}`); }
-  const tmp = path.join(realRoot, `.tmp-${number}-${process.pid}`);
+  if (target) issue = { title: view?.title, body: '' };
+  else {
+    try { issue = JSON.parse(must(run, 'gh', ['issue', 'view', String(number), '--json', 'number,title,body'], { cwd: repo })); } catch (e) { throw new Error(`gh issue view ${number}: ${e.message}`); }
+  }
+  const tmp = path.join(parent, `.tmp-${number}-${process.pid}`);
   rmSync(tmp, { recursive: true, force: true });
   try {
     mkdirSync(path.join(tmp, 'repo'), { recursive: true });
@@ -151,6 +217,10 @@ export function prepare({ repo, ticket, pr, root, run = defaultRun }) {
     git(run, ['-C', repo, 'archive', '--format=tar', '-o', tar, base]);
     must(run, 'tar', ['-xf', tar, '-C', path.join(tmp, 'repo')]);
     rmSync(tar);
+    // git archive leaves a submodule folder empty: write each submodule tree as plain files
+    const submodules = submodulesOf({ repo, base, merge, run });
+    for (const s of submodules) writeSubmodule({ repo, sub: s.path, commit: s.commit, into: path.join(tmp, 'repo'), tar: path.join(tmp, 'sub.tar'), run });
+    if (submodules.length) rmSync(path.join(tmp, 'repo', '.gitmodules'), { force: true });
     const leaks = planLeaks(nameStatus);
     for (const p of leaks.paths) rmSync(path.join(tmp, 'repo', p), { force: true });
     removeGlobs(path.join(tmp, 'repo'), leaks.globs);
@@ -162,7 +232,8 @@ export function prepare({ repo, ticket, pr, root, run = defaultRun }) {
     git(run, ['init', '-q', '--bare', path.join(tmp, 'origin.git')]);
     git(run, ['-C', r, 'remote', 'add', 'origin', '../origin.git']);
     git(run, ['-C', r, 'push', '-q', 'origin', 'main']);
-    const info = { number, pr: prn, title: String(issue?.title ?? ''), body: String(issue?.body ?? ''), base, merge, hidden: hiddenPaths(nameStatus), repo: path.resolve(repo) };
+    const hidden = hiddenPaths(nameStatus, target ? new RegExp(target.testPattern) : TEST_PATH);
+    const info = { number, pr: prn, title: String(issue?.title ?? ''), body: String(issue?.body ?? ''), base, merge, hidden, repo: path.resolve(repo), target: target?.key ?? null, submodules };
     writeFileSync(path.join(tmp, 'ticket.json'), JSON.stringify(info, null, 2) + '\n');
     renameSync(tmp, dir);
     return { dir, ticket: info };
@@ -300,36 +371,86 @@ export function addRun({ dir, ticket, side, n, run = defaultRun }) {
   return { runDir, tree, branch };
 }
 
-/** Removes the tracked agent config files (isStripped) from `tree`, commits `ab: strip agent config` and gives the commit id. */
-export function stripAgentConfig(tree, run = defaultRun) {
+/**
+ * Removes the tracked agent config files (isStripped) from `tree`, commits `ab: strip agent config` and gives the commit id.
+ * With `addAll` (after a target setup), the strip commit also takes the files that are not ignored and that the setup made,
+ * so they do not count as B's changes in the result commit.
+ */
+export function stripAgentConfig(tree, run = defaultRun, { addAll = false } = {}) {
+  if (addAll) git(run, ['-C', tree, 'add', '-A']);
   const files = git(run, ['-C', tree, 'ls-files', '-z']).split('\0').filter(Boolean).filter(isStripped);
   for (let i = 0; i < files.length; i += 200) git(run, ['-C', tree, 'rm', '-q', '--', ...files.slice(i, i + 200)]);
   git(run, ['-C', tree, 'commit', '-q', '--allow-empty', '-m', 'ab: strip agent config']);
   return git(run, ['-C', tree, 'rev-parse', 'HEAD']);
 }
 
-/** Commits every change of `tree` as `ab: side result` (also an empty one) and gives the commit id. */
-export function commitResult(tree, run = defaultRun) {
+/** The files below `.git/` of a run tree that can make git run a command (a filter, a diff driver, an include): config and info attributes. */
+const GIT_CMD_FILES = ['config', 'info/attributes'];
+
+/** Throws when `.git` or `.git/info` of `tree` is not a plain folder (a symlink or a gitfile can point git at other files). */
+function plainGitDir(tree) {
+  for (const p of ['.git', '.git/info']) {
+    const st = lstatSync(path.join(tree, p), { throwIfNoEntry: false });
+    // `.git/info` can be missing; `.git` must be there
+    if (!st && p === '.git/info') continue;
+    if (!st || !st.isDirectory()) throw new Error(`${p} of the run tree is not a plain folder`);
+  }
+}
+
+/**
+ * Gives the text of the `.git/config` and `.git/info/attributes` files of `tree` (null for a missing file). The caller
+ * keeps it before side B starts and gives it to commitResult(), which puts the files back before the harness git calls.
+ */
+export function gitCmdFiles(tree) {
+  plainGitDir(tree);
+  const out = {};
+  for (const f of GIT_CMD_FILES) {
+    const full = path.join(tree, '.git', f);
+    out[f] = existsSync(full) ? readFileSync(full, 'utf8') : null;
+  }
+  return out;
+}
+
+/**
+ * Commits every change of `tree` as `ab: side result` (also an empty one) and gives the commit id. With `gitFiles`
+ * (gitCmdFiles() of the tree before side B), it first puts back `.git/config` and `.git/info/attributes`: side B must not
+ * leave a git setting (a `core.fsmonitor` command, a clean filter, `diff.external`) that runs its code in a harness git call.
+ */
+export function commitResult(tree, run = defaultRun, { gitFiles = null } = {}) {
+  if (gitFiles) {
+    plainGitDir(tree);
+    for (const f of GIT_CMD_FILES) {
+      const full = path.join(tree, '.git', f);
+      // remove first: a symlink in place of the file must not take the write to another file
+      rmSync(full, { force: true });
+      if (gitFiles[f] !== null && gitFiles[f] !== undefined) {
+        mkdirSync(path.dirname(full), { recursive: true });
+        writeFileSync(full, gitFiles[f]);
+      }
+    }
+  }
   git(run, ['-C', tree, 'add', '-A']);
   git(run, ['-C', tree, 'commit', '-q', '--allow-empty', '-m', 'ab: side result']);
   return git(run, ['-C', tree, 'rev-parse', 'HEAD']);
 }
 
 /**
- * Removes the sandbox `<root>/<ticket>/` after it checks that the folder is below `root`, holds `ticket.json` and is not
- * locked by a live process (it takes the lock itself). Also removes the `.tmp-<ticket>-<pid>` folders of dead PIDs.
+ * Removes the sandbox `targetDir(root, target, ticket)` after it checks that the folder is below `root`, holds `ticket.json`
+ * and is not locked by a live process (it takes the lock itself). Also removes the `.tmp-<ticket>-<pid>` folders of dead
+ * PIDs in the same parent folder. `target` is a target key or null (claude-config).
  */
-export function cleanup({ root, ticket }) {
+export function cleanup({ root, ticket, target = null }) {
   const number = wholeNumber(ticket);
   if (!number) throw new Error('--ticket must be a positive whole number');
   if (!existsSync(root)) throw new Error(`no harness root: ${root}`);
   const realRoot = realpathSync(root);
-  for (const name of readdirSync(realRoot)) {
+  const dir = targetDir(realRoot, target, number);
+  const parent = path.dirname(dir);
+  for (const name of existsSync(parent) ? readdirSync(parent) : []) {
     const m = name.match(/^\.tmp-(\d+)-(\d+)$/);
-    if (m && Number(m[1]) === number && !alive(Number(m[2]))) rmSync(path.join(realRoot, name), { recursive: true, force: true });
+    if (m && Number(m[1]) === number && !alive(Number(m[2]))) rmSync(path.join(parent, name), { recursive: true, force: true });
   }
-  const dir = path.join(realRoot, String(number));
-  if (!existsSync(dir)) throw new Error(`no sandbox for ticket ${number}`);
+  if (!existsSync(dir)) throw new Error(`no sandbox for ticket ${number}${target ? ` of target ${target}` : ''}`);
   // a symlink can point outside the root: the check uses the real path
   const real = realpathSync(dir);
   const rel = path.relative(realRoot, real);
@@ -337,4 +458,89 @@ export function cleanup({ root, ticket }) {
   if (!existsSync(path.join(real, 'ticket.json'))) throw new Error(`not a sandbox (no ticket.json): ${real}`);
   takeLock(real, 'cleanup');
   rmSync(real, { recursive: true, force: true });
+}
+
+const SETUP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+/** Gives the tree id of the index of the git work tree `tree` (`git write-tree`), or null when git fails. */
+function indexTree(run, tree) {
+  const r = run('git', [...GIT_OPTS, '-C', tree, 'write-tree']);
+  return r && !r.error && r.status === 0 ? String(r.stdout).trim() : null;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Tells if the process group `pid` has no process left. */
+export const groupGone = (pid) => { try { process.kill(-pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; } };
+
+/** Stops the process group `pid`: SIGTERM, then SIGKILL after `killWaitMs`, and waits until the group is gone. */
+async function stopGroup(pid, killWaitMs) {
+  if (!pid || groupGone(pid)) return;
+  try { process.kill(-pid, 'SIGTERM'); } catch { /* the group ended */ }
+  for (let waited = 0; waited < killWaitMs && !groupGone(pid); waited += 50) await sleep(50);
+  if (groupGone(pid)) return;
+  try { process.kill(-pid, 'SIGKILL'); } catch { /* the group ended */ }
+  for (let i = 0; i < 200 && !groupGone(pid); i++) await sleep(50);
+}
+
+/**
+ * Runs the setup commands of `target` (`target.setup`, for example `pnpm install --frozen-lockfile`) in `tree`, one after
+ * the other, with the env `env` and stdout and stderr appended to the file `log`. Each command runs detached in its own
+ * process group. The group is stopped (SIGTERM, then SIGKILL after `killWaitMs`) at `target.setupMinutes`, on SIGINT,
+ * SIGTERM or SIGHUP of the harness, and after a normal exit for the processes left in it. It stops at the first failure.
+ * At the end `git -C <tree> diff --quiet` must pass and the index must be the same as at the start (`git write-tree`):
+ * a setup must not change a tracked file, also not a staged one.
+ * Gives `{ sec, ok, cmd, code, endedAt, signal }`: `cmd` is the failed command (or `setup changed tracked files`), or all
+ * commands joined with `; ` when `ok`; `code` is the exit code of the failed command (null for a stop or a spawn error).
+ */
+export async function runSetup({ tree, target, env, log, spawnImpl = spawn, run = defaultRun, killWaitMs = KILL_WAIT_MS }) {
+  const t0 = Date.now();
+  const cmds = target?.setup ?? [];
+  const label = (c) => c.join(' ');
+  const done = (ok, cmd, code = null, signal = null) => ({ sec: Math.round((Date.now() - t0) / 100) / 10, ok, cmd, code, endedAt: Date.now(), signal });
+  mkdirSync(path.dirname(log), { recursive: true });
+  const fd = openSync(log, 'a');
+  let signal = null, current = null, killTimer = null;
+  // SIGTERM now, SIGKILL after killWaitMs: a command that ignores SIGTERM must not hold the harness (and its lock) forever
+  const stopCurrent = () => {
+    const pid = current?.pid;
+    if (!pid || killTimer) return;
+    try { process.kill(-pid, 'SIGTERM'); } catch { /* the group ended */ }
+    killTimer = setTimeout(() => { try { process.kill(-pid, 'SIGKILL'); } catch { /* the group ended */ } }, killWaitMs);
+  };
+  const onSignal = (sig) => { signal = sig; stopCurrent(); };
+  const before = indexTree(run, tree);
+  for (const s of SETUP_SIGNALS) process.on(s, onSignal);
+  try {
+    for (const c of cmds) {
+      if (signal) return done(false, label(c), null, signal);
+      writeSync(fd, `$ ${label(c)}\n`);
+      let timedOut = false;
+      const child = spawnImpl(c[0], c.slice(1), { cwd: tree, env, detached: true, stdio: ['ignore', fd, fd] });
+      current = child;
+      const timer = setTimeout(() => { timedOut = true; stopCurrent(); }, (target.setupMinutes ?? 15) * 60000);
+      const exit = await new Promise((resolve) => {
+        child.once('error', (e) => resolve({ error: e.code || e.message }));
+        child.once('exit', (code, sig) => resolve({ code, sig }));
+      });
+      clearTimeout(timer);
+      clearTimeout(killTimer);
+      killTimer = null;
+      // a child that the command left in its group must not write to the tree after the setup
+      await stopGroup(child.pid, killWaitMs);
+      current = null;
+      if (signal) return done(false, label(c), null, signal);
+      if (timedOut) return done(false, `${label(c)} (stopped after ${target.setupMinutes} min)`);
+      if (exit.error) return done(false, `${label(c)} (${exit.error})`);
+      if (exit.code !== 0) return done(false, label(c), exit.code ?? exit.sig);
+    }
+    const diff = run('git', [...GIT_OPTS, '-C', tree, 'diff', '--quiet']);
+    if (!diff || diff.error || diff.status !== 0) return done(false, 'setup changed tracked files', diff?.status ?? null);
+    // a setup that changes a tracked file and stages it passes `git diff --quiet`: the index must be the one of the start
+    if (indexTree(run, tree) !== before) return done(false, 'setup changed tracked files');
+    return done(true, cmds.map(label).join('; '));
+  } finally {
+    clearTimeout(killTimer);
+    for (const s of SETUP_SIGNALS) process.off(s, onSignal);
+    closeSync(fd);
+  }
 }

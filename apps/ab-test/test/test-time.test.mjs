@@ -169,6 +169,20 @@ test('unitFileCount counts only the files that match the test globs; no package.
   assert.deepEqual(unitFileCount({ repo, merge: git(repo, 'rev-parse', 'HEAD') }), { count: 2, note: null });
 });
 
+test('unitFileCount with a target pattern counts the matching files and skips package.json', (t) => {
+  const repo = path.join(folder(t), 'repo');
+  mkdirSync(path.join(repo, 'src'), { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'jest' } }));
+  writeFileSync(path.join(repo, 'src', 'a.spec.ts'), '\n');
+  writeFileSync(path.join(repo, 'src', 'b.ts'), '\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'jest repo');
+  const merge = git(repo, 'rev-parse', 'HEAD');
+  assert.deepEqual(unitFileCount({ repo, merge, pattern: /\.spec\.ts$/ }), { count: 1, note: null });
+  assert.equal(unitFileCount({ repo, merge }).count, null);
+});
+
 test('testTime sums the calls to the tests shape', () => {
   const calls = [
     { suite: 'one', queueSec: 10, runSec: 20, unsplitSec: 0, remote: false, multiPart: false, split: true },

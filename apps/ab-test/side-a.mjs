@@ -10,6 +10,7 @@ import { parseLog, weightOf } from '../../.claude/scripts/run-usage.mjs';
 import { runStats } from '../dashboard/features/insights/run-stats.mjs';
 import { defaultRun, takeLock, freeLock } from './sandbox.mjs';
 import { diffStat, writeMetrics } from './metrics.mjs';
+import { targetOf } from './targets.mjs';
 import { checkSlotCalls, codexTestCalls, scopeLines, toolResultTexts, unitFileCount, testTime } from './test-time.mjs';
 
 const LAUNCHED_RE = /^- \*\*Launched\*\*:[ \t]*(.+)$/m;   // the Launched rule of run-stats.mjs
@@ -303,8 +304,9 @@ const sessionFiles = (projectsDir, sessionIds) => {
  * Builds the side A metrics of the merged run `slug` (shape: docs/ab-test.md, "metrics.json"). `ticket` is the parsed
  * ticket.json (`number`, `pr`, `base`, `merge`), `runsDir` the folder of `<slug>.log` and `<slug>.md`. The cost is the
  * exact cost of the run plus the plan session cost as an estimate (the run's price per weighted token).
+ * `target` (targetOf(), or null): the unit files are counted by its `testPattern`, and `target` holds its key.
  */
-export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaultProjectsDir(), codexDir = defaultCodexDir(), tasksText = defaultTasksText, run = defaultRun }) {
+export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaultProjectsDir(), codexDir = defaultCodexDir(), tasksText = defaultTasksText, run = defaultRun, target = null }) {
   const notes = [];
   const logFile = path.join(runsDir, `${slug}.log`);
   const logText = readFileSync(logFile, 'utf8');
@@ -337,7 +339,7 @@ export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaul
       codexCalls.push(...codexTestCalls(text));
     }
   }
-  const unit = unitFileCount({ repo, merge: ticket.merge, run });
+  const unit = unitFileCount({ repo, merge: ticket.merge, run, pattern: target ? new RegExp(target.testPattern) : null });
   if (unit.note) notes.push(unit.note);
   const tests = testTime({ calls, codexCalls, scope: scopeLines(texts), unitFiles: unit.count });
 
@@ -371,7 +373,7 @@ export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaul
       plan: { claude: plan.claude ? { ...plan.claude, cost: planCost, costSource: 'estimate' } : null, codex: plan.codex, min: round1(plan.min), notes: plan.notes },
       run: { claude: runClaude, codex: runCodex, min: round1(runMin) },
     },
-    quality: null,
+    quality: null, target: target?.key ?? null, setup: null,
   };
 }
 
@@ -379,11 +381,13 @@ export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaul
  * Writes `runs/a-1/metrics.json` of the sandbox `dir` for the merged run `slug`. `repo` is the main checkout (the
  * `--repo` option, else ticket.json `repo`); `deps` gives `runsDir`, `projectsDir`, `codexDir`, `tasksText` and `run`.
  * Refuses a sandbox with no ticket.json, holds the sandbox lock, and keeps the `quality` of an existing A metrics file.
+ * A target ticket (ticket.json `target`) reads its target from the targets file of the harness root `root`.
  * Gives `{ file, metrics }`.
  */
-export function writeSideA({ dir, slug, repo = null, deps = {} }) {
+export function writeSideA({ dir, slug, repo = null, root = null, deps = {} }) {
   let ticket;
   try { ticket = JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8')); } catch { throw new Error(`no sandbox in ${dir}: run prepare first`); }
+  const target = ticket.target ? targetOf(root, ticket.target) : null;
   const main = repo ?? ticket.repo;
   takeLock(dir, 'a-1');
   try {
@@ -394,7 +398,7 @@ export function writeSideA({ dir, slug, repo = null, deps = {} }) {
     try { old = JSON.parse(readFileSync(file, 'utf8')); } catch { /* the first side-a call */ }
     const metrics = sideAMetrics({
       ticket, repo: main, slug, runsDir: deps.runsDir ?? path.join(main, '.plans', 'auto-runs'),
-      projectsDir: deps.projectsDir, codexDir: deps.codexDir, tasksText: deps.tasksText, run: deps.run,
+      projectsDir: deps.projectsDir, codexDir: deps.codexDir, tasksText: deps.tasksText, run: deps.run, target,
     });
     metrics.quality = old?.quality ?? null;
     writeMetrics(file, metrics);

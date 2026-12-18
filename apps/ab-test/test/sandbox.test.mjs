@@ -1,14 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   wholeNumber, hiddenPaths, refusedPaths, planLeaks, prepare, takeLock, freeLock, readLock, claimStale, nextRun, addRun,
-  stripAgentConfig, commitResult, cleanup, defaultRun, harnessRoot, otherWorktrees,
+  stripAgentConfig, commitResult, gitCmdFiles, cleanup, defaultRun, harnessRoot, otherWorktrees, targetDir, runSetup, GIT_OPTS,
 } from '../sandbox.mjs';
-import { folder, git, fakeRepo, fakeBin } from './ab-helpers.mjs';
+import { folder, git, fakeRepo, fakeBin, fakeSubmoduleRepo } from './ab-helpers.mjs';
 
 const SANDBOX = fileURLToPath(new URL('../sandbox.mjs', import.meta.url));
 
@@ -53,6 +53,19 @@ test('wholeNumber accepts positive whole numbers only', () => {
 test('hiddenPaths keeps test files and drops deleted ones', () => {
   const lines = 'A\ttest/x.mjs\nM\ta/b.test.mjs\nA\tc.selftest.mjs\nM\tsrc/a.mjs\nD\told.test.mjs';
   assert.deepEqual(hiddenPaths(lines), ['test/x.mjs', 'a/b.test.mjs', 'c.selftest.mjs']);
+});
+
+test('hiddenPaths with a target pattern keeps its test files only', () => {
+  const vitest = /(^|\/)__tests__\/|(^|\/)tests\/|\.(test|spec)\.tsx?$/;
+  const lines = 'A\tsrc/a/__tests__/b.test.tsx\nM\tsrc/x.spec.ts\nM\tsrc/x.ts\nD\tsrc/y.spec.ts';
+  assert.deepEqual(hiddenPaths(lines, vitest), ['src/a/__tests__/b.test.tsx', 'src/x.spec.ts']);
+  // no pattern: the claude-config rule, which finds none of them
+  assert.deepEqual(hiddenPaths(lines), []);
+});
+
+test('targetDir puts a target sandbox below its key', () => {
+  assert.equal(targetDir('/r', 'web', 9001), path.join('/r', 'web', '9001'));
+  assert.equal(targetDir('/r', null, 9001), path.join('/r', '9001'));
 });
 
 test('refusedPaths finds agent config and keeps product code', () => {
@@ -266,6 +279,83 @@ test('stripAgentConfig removes the agent config and keeps .claude/scripts, with 
   for (const f of ['.claude/settings.json', '.claude/skills/s/SKILL.md', '.codex/skills/y.md', 'CLAUDE.md', 'apps/CLAUDE.md']) assert.ok(stat.includes(f), f);
 });
 
+test('stripAgentConfig with addAll puts the files that a setup made into the strip commit, not into B\'s result', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  writeFileSync(path.join(tree, 'generated.txt'), 'made by the setup\n');
+  const id = stripAgentConfig(tree, defaultRun, { addAll: true });
+  assert.ok(git(tree, 'show', '--stat', '--format=%s', id).includes('generated.txt'));
+  const result = commitResult(tree);
+  assert.equal(git(tree, 'diff', '--name-only', id, result).trim(), '');
+});
+
+test('commitResult with gitFiles puts back .git/config and info/attributes, so a clean filter of B does not run', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  stripAgentConfig(tree);
+  const kept = gitCmdFiles(tree);
+  assert.match(kept.config, /\[remote "origin"\]/);
+  // side B sets a clean filter, an fsmonitor command and a diff driver
+  const mark = path.join(folder(t), 'ran');
+  const cmd = `touch ${mark}; cat`;
+  assert.equal(defaultRun('git', ['-C', tree, 'config', 'filter.evil.clean', cmd]).status, 0);
+  assert.equal(defaultRun('git', ['-C', tree, 'config', 'core.fsmonitor', `touch ${mark}`]).status, 0);
+  writeFileSync(path.join(tree, '.git', 'info', 'attributes'), '* filter=evil\n');
+  writeFileSync(path.join(tree, 'b.txt'), 'Ana Example\n');
+  const result = commitResult(tree, defaultRun, { gitFiles: kept });
+  assert.equal(existsSync(mark), false);
+  assert.equal(readFileSync(path.join(tree, '.git', 'config'), 'utf8'), kept.config);
+  assert.equal(existsSync(path.join(tree, '.git', 'info', 'attributes')), kept['info/attributes'] !== null);
+  assert.equal(git(tree, 'show', `${result}:b.txt`), 'Ana Example');
+});
+
+test('commitResult with gitFiles refuses a .git/info that is a symlink, and writes no file through it', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  const kept = gitCmdFiles(tree);
+  const elsewhere = folder(t);
+  writeFileSync(path.join(elsewhere, 'attributes'), 'keep me\n');
+  rmSync(path.join(tree, '.git', 'info'), { recursive: true, force: true });
+  symlinkSync(elsewhere, path.join(tree, '.git', 'info'));
+  assert.throws(() => commitResult(tree, defaultRun, { gitFiles: kept }), /\.git\/info of the run tree is not a plain folder/);
+  assert.equal(readFileSync(path.join(elsewhere, 'attributes'), 'utf8'), 'keep me\n');
+});
+
+test('commitResult with gitFiles refuses a .git that is a gitfile pointing to another folder', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  const kept = gitCmdFiles(tree);
+  const moved = path.join(folder(t), 'git');
+  renameSync(path.join(tree, '.git'), moved);
+  writeFileSync(path.join(tree, '.git'), `gitdir: ${moved}\n`);
+  assert.throws(() => commitResult(tree, defaultRun, { gitFiles: kept }), /^Error: \.git of the run tree is not a plain folder$/);
+});
+
+test('commitResult with gitFiles replaces a .git/config symlink and does not write through it', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  const kept = gitCmdFiles(tree);
+  const outside = path.join(folder(t), 'config');
+  writeFileSync(outside, 'keep me\n');
+  rmSync(path.join(tree, '.git', 'config'));
+  symlinkSync(outside, path.join(tree, '.git', 'config'));
+  commitResult(tree, defaultRun, { gitFiles: kept });
+  assert.equal(readFileSync(outside, 'utf8'), 'keep me\n');
+  assert.equal(readFileSync(path.join(tree, '.git', 'config'), 'utf8'), kept.config);
+});
+
+test('GIT_OPTS turns off an fsmonitor command of the tree in every harness git call', (t) => {
+  const s = prepared(t);
+  const { tree } = addRun({ dir: s.dir, ticket: 9001, side: 'b', n: 1 });
+  const mark = path.join(folder(t), 'ran');
+  assert.equal(defaultRun('git', ['-C', tree, 'config', 'core.fsmonitor', `touch ${mark}`]).status, 0);
+  assert.equal(defaultRun('git', [...GIT_OPTS, '-C', tree, 'status', '--porcelain']).status, 0);
+  assert.equal(existsSync(mark), false);
+  // the same call without GIT_OPTS runs the command: the setup of this test is real
+  defaultRun('git', ['-C', tree, 'status', '--porcelain']);
+  assert.equal(existsSync(mark), true);
+});
+
 test('cleanup refuses a folder outside the root, one with no ticket.json and a live lock, and removes a sandbox', (t) => {
   const s = prepared(t);
   const outside = folder(t);
@@ -282,4 +372,177 @@ test('cleanup refuses a folder outside the root, one with no ticket.json and a l
   cleanup({ root: s.root, ticket: 9001 });
   assert.equal(existsSync(s.dir), false);
   assert.deepEqual(readdirSync(s.root).sort(), ['9002', '9003']);
+});
+
+test('prepare writes the submodule tree as plain files and lists it in ticket.json', (t) => {
+  const r = fakeSubmoduleRepo(t);
+  const bin = fakeBin(t, { merge: r.merge });
+  const root = folder(t);
+  const { dir } = prepare({ repo: r.repo, ticket: '9001', pr: '42', root, run: runner(bin) });
+  assert.equal(readFileSync(path.join(dir, 'repo', 'contracts', 'api.ts'), 'utf8'), 'export const v = 1;\n');
+  assert.equal(git(path.join(dir, 'repo'), 'ls-files', 'contracts/api.ts'), 'contracts/api.ts');
+  assert.equal(existsSync(path.join(dir, 'repo', '.gitmodules')), false);
+  const info = JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8'));
+  assert.deepEqual(info.submodules, [{ path: 'contracts', commit: r.first, moved: false }]);
+  assert.equal(info.target, null);
+});
+
+test('prepare takes the merge commit of a submodule whose pointer the PR moves', (t) => {
+  const r = fakeSubmoduleRepo(t, { moved: true });
+  const bin = fakeBin(t, { merge: r.merge });
+  const root = folder(t);
+  const { dir } = prepare({ repo: r.repo, ticket: '9001', pr: '42', root, run: runner(bin) });
+  assert.equal(readFileSync(path.join(dir, 'repo', 'contracts', 'api.ts'), 'utf8'), 'export const v = 2;\n');
+  assert.equal(existsSync(path.join(dir, 'repo', '.gitmodules')), false);
+  const info = JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8'));
+  assert.deepEqual(info.submodules, [{ path: 'contracts', commit: r.second, moved: true }]);
+});
+
+test('a submodule commit that the checkout does not have, or a folder that is not a checkout, gives the fetch hint', (t) => {
+  const r = fakeSubmoduleRepo(t, { moved: true });
+  const bin = fakeBin(t, { merge: r.merge });
+  const root = folder(t);
+  const sub = path.join(r.repo, 'contracts');
+  // a fresh clone of the source has only the first commit, not the moved pointer
+  rmSync(sub, { recursive: true, force: true });
+  git(r.repo, 'clone', '-q', r.src, sub);
+  const hint = new RegExp(`submodule contracts has no commit ${r.second.slice(0, 8)}: run git -C .*contracts fetch \\(or git submodule update --init\\)`);
+  assert.throws(() => prepare({ repo: r.repo, ticket: '9001', pr: '42', root, run: runner(bin) }), hint);
+  assert.deepEqual(readdirSync(root), []);
+  // a plain folder: rev-parse gives the parent repo, so it is not a checkout of its own
+  rmSync(sub, { recursive: true, force: true });
+  mkdirSync(sub);
+  writeFileSync(path.join(sub, 'api.ts'), 'export const v = 9;\n');
+  assert.throws(() => prepare({ repo: r.repo, ticket: '9001', pr: '42', root, run: runner(bin) }), hint);
+  assert.deepEqual(readdirSync(root), []);
+});
+
+test('prepare with a target writes below the key, reads no issue and takes the PR title', (t) => {
+  const r = fakeRepo(t, { 'src/b.spec.ts': 'it("b", () => {});\n' });
+  const bin = fakeBin(t, { merge: r.merge, title: 'Ana Example adds a spec' });
+  const root = folder(t);
+  const target = { key: 'web', testPattern: '\\.spec\\.ts$' };
+  const { dir, ticket } = prepare({ repo: r.repo, pr: '9001', root, run: runner(bin), target });
+  assert.equal(dir, path.join(root, 'web', '9001'));
+  assert.equal(ticket.number, 9001);
+  assert.equal(ticket.pr, 9001);
+  assert.equal(ticket.title, 'Ana Example adds a spec');
+  assert.equal(ticket.body, '');
+  assert.equal(ticket.target, 'web');
+  assert.deepEqual(ticket.hidden, ['src/b.spec.ts']);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8')).target, 'web');
+  // cleanup needs the key: the same number without it is another sandbox
+  assert.throws(() => cleanup({ root, ticket: 9001 }), /no sandbox for ticket 9001$/);
+  mkdirSync(path.join(root, 'web', `.tmp-9001-${deadPid()}`));
+  cleanup({ root, ticket: 9001, target: 'web' });
+  assert.equal(existsSync(dir), false);
+  assert.deepEqual(readdirSync(path.join(root, 'web')), []);
+  assert.throws(() => cleanup({ root, ticket: 9001, target: 'web' }), /no sandbox for ticket 9001 of target web/);
+});
+
+/** A git work tree with one tracked file `a.txt`, for runSetup. */
+const setupTree = (t) => {
+  const tree = folder(t, 'ab-setup-');
+  git(tree, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(tree, 'a.txt'), 'a\n');
+  git(tree, 'add', '-A');
+  git(tree, 'commit', '-q', '-m', 'a');
+  return tree;
+};
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+/** A shell command that starts a background child that appends to `file` every 0.2 s, then runs `then`. */
+const ticker = (file, then) => ['sh', '-c', `(while true; do echo x >> '${file}'; sleep 0.2; done) & ${then}`];
+const sizeOf = (file) => (existsSync(file) ? statSync(file).size : -1);
+
+test('runSetup runs the commands in order and stops at the first failure', async (t) => {
+  const tree = setupTree(t);
+  const log = path.join(folder(t), 'setup.log');
+  const target = { setup: [['sh', '-c', 'echo one > one.out'], ['sh', '-c', 'exit 3'], ['sh', '-c', 'echo three > three.out']], setupMinutes: 1 };
+  const res = await runSetup({ tree, target, env: process.env, log, killWaitMs: 500 });
+  assert.equal(res.ok, false);
+  assert.equal(res.cmd, 'sh -c exit 3');
+  assert.equal(res.code, 3);
+  assert.equal(existsSync(path.join(tree, 'one.out')), true);
+  assert.equal(existsSync(path.join(tree, 'three.out')), false);
+  assert.match(readFileSync(log, 'utf8'), /^\$ sh -c echo one > one\.out\n\$ sh -c exit 3\n$/);
+  const good = await runSetup({ tree, target: { setup: [['sh', '-c', 'true'], ['true']], setupMinutes: 1 }, env: process.env, log, killWaitMs: 500 });
+  assert.equal(good.ok, true);
+  assert.equal(good.cmd, 'sh -c true; true');
+  assert.equal(good.signal, null);
+  assert.ok(good.endedAt >= Date.now() - 5000 && typeof good.sec === 'number');
+});
+
+test('runSetup stops the whole group at setupMinutes', async (t) => {
+  const tree = setupTree(t);
+  const tick = path.join(folder(t), 'tick.txt');
+  const log = path.join(folder(t), 'setup.log');
+  const res = await runSetup({ tree, target: { setup: [ticker(tick, 'sleep 30')], setupMinutes: 0.02 }, env: process.env, log, killWaitMs: 500 });
+  assert.equal(res.ok, false);
+  assert.match(res.cmd, /\(stopped after 0\.02 min\)$/);
+  const size = sizeOf(tick);
+  assert.ok(size > 0);
+  await pause(1000);
+  assert.equal(sizeOf(tick), size);
+});
+
+test('runSetup kills a command that ignores SIGTERM at setupMinutes', async (t) => {
+  const tree = setupTree(t);
+  const log = path.join(folder(t), 'setup.log');
+  const t0 = Date.now();
+  const res = await runSetup({ tree, target: { setup: [['sh', '-c', "trap '' TERM; while true; do sleep 0.1; done"]], setupMinutes: 0.01 }, env: process.env, log, killWaitMs: 300 });
+  assert.equal(res.ok, false);
+  assert.match(res.cmd, /\(stopped after 0\.01 min\)$/);
+  assert.ok(Date.now() - t0 < 10000, 'the SIGKILL after killWaitMs ends the run');
+});
+
+test('runSetup stops a child that a command left in its group after a normal exit', async (t) => {
+  const tree = setupTree(t);
+  const tick = path.join(folder(t), 'tick.txt');
+  const log = path.join(folder(t), 'setup.log');
+  const res = await runSetup({ tree, target: { setup: [ticker(tick, 'sleep 0.5; exit 0')], setupMinutes: 1 }, env: process.env, log, killWaitMs: 500 });
+  assert.equal(res.ok, true);
+  const size = sizeOf(tick);
+  assert.ok(size > 0);
+  await pause(1000);
+  assert.equal(sizeOf(tick), size);
+});
+
+test('runSetup fails when the setup changes a tracked file', async (t) => {
+  const tree = setupTree(t);
+  const log = path.join(folder(t), 'setup.log');
+  const res = await runSetup({ tree, target: { setup: [['sh', '-c', 'echo b > a.txt; echo n > new.txt']], setupMinutes: 1 }, env: process.env, log, killWaitMs: 500 });
+  assert.equal(res.ok, false);
+  assert.equal(res.cmd, 'setup changed tracked files');
+});
+
+test('runSetup fails when the setup changes a tracked file and stages it', async (t) => {
+  const tree = setupTree(t);
+  const log = path.join(folder(t), 'setup.log');
+  const res = await runSetup({ tree, target: { setup: [['sh', '-c', 'echo b > a.txt; git add a.txt']], setupMinutes: 1 }, env: process.env, log, killWaitMs: 500 });
+  assert.equal(res.ok, false);
+  assert.equal(res.cmd, 'setup changed tracked files');
+});
+
+test('a SIGTERM of the harness stops the setup group and gives signal SIGTERM', async (t) => {
+  const tree = setupTree(t);
+  const tick = path.join(folder(t), 'tick.txt');
+  const log = path.join(folder(t), 'setup.log');
+  const target = { setup: [ticker(tick, 'sleep 30'), ['sh', '-c', 'echo late > late.out']], setupMinutes: 1 };
+  const code = `import { runSetup } from ${JSON.stringify(SANDBOX)};
+    const res = await runSetup({ tree: ${JSON.stringify(tree)}, target: ${JSON.stringify(target)}, env: process.env, log: ${JSON.stringify(log)}, killWaitMs: 500 });
+    console.log(JSON.stringify(res));`;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code]);
+  let out = '';
+  child.stdout.on('data', (d) => { out += d; });
+  const closed = new Promise((r) => child.once('close', (c) => r(c)));
+  for (let i = 0; i < 200 && sizeOf(tick) <= 0; i++) await pause(50);
+  child.kill('SIGTERM');
+  assert.equal(await closed, 0);
+  const res = JSON.parse(out.trim());
+  assert.equal(res.ok, false);
+  assert.equal(res.signal, 'SIGTERM');
+  assert.equal(existsSync(path.join(tree, 'late.out')), false);
+  const size = sizeOf(tick);
+  await pause(1000);
+  assert.equal(sizeOf(tick), size);
 });

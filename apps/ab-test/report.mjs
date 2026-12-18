@@ -4,6 +4,8 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { targetDir } from './sandbox.mjs';
+import { targetOf } from './targets.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** The ticket list of the rounds: `{ rounds: { "1": [{ ticket, pr, slug }], "2": [...] } }`. */
@@ -31,21 +33,35 @@ export const roundTickets = (round) => readJson(TICKETS_FILE)?.rounds?.[String(r
  * with status `done` and no plan, when there is one). A ticket with no metrics gets `notRun` true.
  */
 export function roundRows({ root, round, tickets = roundTickets(round) }) {
-  return tickets.map(({ ticket, pr, slug }) => {
-    const dir = path.join(root, String(ticket));
-    const a = readJson(path.join(dir, 'runs', 'a-1', 'metrics.json'));
-    let names = [];
-    try { names = readdirSync(path.join(dir, 'runs')); } catch { /* no runs */ }
-    const ns = names.map((r) => r.match(/^b-(\d+)$/)).filter(Boolean).map((m) => Number(m[1])).sort((x, y) => y - x);
-    let b = null, bn = null, bText = null, bTextN = null;
-    for (const n of ns) {
-      const m = readJson(path.join(dir, 'runs', `b-${n}`, 'metrics.json'));
-      if (m?.status !== 'done') continue;
-      if (m.plan && !b) { b = m; bn = n; }
-      if (!m.plan && !bText) { bText = m; bTextN = n; }
-    }
-    return { ticket, pr, slug, a, b, bn, bText, bTextN, notRun: !a && !b && !bText };
-  });
+  return tickets.map(({ ticket, pr, slug }) => ticketRow({ dir: path.join(root, String(ticket)), ticket, pr, slug }));
+}
+
+/**
+ * Reads the metrics of one ticket sandbox `dir` into the row shape of roundRows(): `a` (runs/a-1), `b` with `bn` (the
+ * highest done B run with a plan) and `bText` with `bTextN` (the highest done B run with no plan); `notRun` with no metrics.
+ */
+export function ticketRow({ dir, ticket, pr, slug }) {
+  const a = readJson(path.join(dir, 'runs', 'a-1', 'metrics.json'));
+  let names = [];
+  try { names = readdirSync(path.join(dir, 'runs')); } catch { /* no runs */ }
+  const ns = names.map((r) => r.match(/^b-(\d+)$/)).filter(Boolean).map((m) => Number(m[1])).sort((x, y) => y - x);
+  let b = null, bn = null, bText = null, bTextN = null;
+  for (const n of ns) {
+    const m = readJson(path.join(dir, 'runs', `b-${n}`, 'metrics.json'));
+    if (m?.status !== 'done') continue;
+    if (m.plan && !b) { b = m; bn = n; }
+    if (!m.plan && !bText) { bText = m; bTextN = n; }
+  }
+  return { ticket, pr, slug, a, b, bn, bText, bTextN, notRun: !a && !b && !bText };
+}
+
+/**
+ * Gives the rows of target `key` of the targets file of `root`: one ticketRow() per `tickets` item, read from
+ * `targetDir(root, key, pr)` (ticket = the PR number). Example: `{ pr: 1220, slug }` of `web` → `<root>/web/1220/`.
+ */
+export function targetRows({ root, key }) {
+  const target = targetOf(root, key);
+  return target.tickets.map(({ pr, slug }) => ticketRow({ dir: targetDir(root, key, pr), ticket: pr, pr, slug }));
 }
 
 const tokensOf = (m) => (finite(m?.claude?.total) ? m.claude.total + (finite(m?.codex?.total) ? m.codex.total : 0) : null);
@@ -74,25 +90,56 @@ export function missingParts(row) {
 /**
  * Applies the stop rule to the rows of roundRows(): `go` only with RULE.minTickets or more counted tickets, a median token
  * ratio (A ÷ B, Claude plus Codex) of RULE.minRatio or more, a median B behaviour pass rate of RULE.minPassRate or more and
- * no more `high` review findings for B than for A on RULE.minReviewWins or more tickets; fewer counted tickets → `not
- * decided`; else `stop`. Gives `{ result, counted, ratio, passRate, reviewWins, why }`.
+ * no more `high` review findings for B than for A on `Math.ceil(winShare × counted)` or more tickets; fewer than
+ * `minCounted` counted tickets → `not decided`; else `stop`. The defaults (`minCounted` RULE.minTickets, `winShare` 4/6)
+ * keep the phase 1 rule. Gives `{ result, counted, ratio, passRate, reviewWins, why }`.
  */
-export function stopRule(rows) {
+export function stopRule(rows, { minCounted = RULE.minTickets, winShare = 4 / 6 } = {}) {
   const counted = rows.filter((r) => missingParts(r).length === 0);
   const ratios = counted.map((r) => tokensOf(r.a) / tokensOf(r.b));
   const rates = counted.map((r) => passRateOf(r.b.quality.hidden));
   const reviewWins = counted.filter((r) => highs(r.b.quality.review.findings) <= highs(r.a.quality.review[`b-${r.bn}`].findings)).length;
   const ratio = median(ratios), passRate = median(rates);
   const why = [];
-  if (counted.length < RULE.minTickets) {
-    why.push(`${counted.length} of ${RULE.minTickets} tickets count`);
+  if (counted.length < minCounted) {
+    why.push(`${counted.length} of ${minCounted} tickets count`);
     for (const r of rows) { const m = missingParts(r); if (m.length) why.push(`#${r.ticket}: ${m.join(', ')}`); }
     return { result: 'not decided', counted: counted.length, ratio, passRate, reviewWins, why };
   }
+  // the small margin keeps a share such as 2/3 × 3 at 2 (no float rounding up to 3)
+  const needWins = Math.ceil(winShare * counted.length - 1e-9);
   if (!(ratio >= RULE.minRatio)) why.push(`token ratio ${ratio.toFixed(1)} is below ${RULE.minRatio}`);
   if (!(passRate >= RULE.minPassRate)) why.push(`B behaviour pass rate ${(passRate * 100).toFixed(0)} % is below ${RULE.minPassRate * 100} %`);
-  if (reviewWins < RULE.minReviewWins) why.push(`the review gives B no more high findings than A on ${reviewWins} tickets, below ${RULE.minReviewWins}`);
+  if (reviewWins < needWins) why.push(`the review gives B no more high findings than A on ${reviewWins} tickets, below ${needWins}`);
   return { result: why.length ? 'stop' : 'go', counted: counted.length, ratio, passRate, reviewWins, why };
+}
+
+const sumOf = (list) => list.reduce((s, v) => s + (finite(v) ? v : 0), 0);
+
+/** Gives the summary of one row set: stopRule() with `opts`, plus the cost, setup minute, unjudged and excluded sums. */
+function summaryOf(rows, opts) {
+  const rule = stopRule(rows, opts);
+  return {
+    ...rule,
+    tickets: rows.length,
+    costA: sumOf(rows.map((r) => r.a?.claude?.cost)),
+    costB: sumOf(rows.map((r) => r.b?.claude?.cost)),
+    setupMin: sumOf(rows.map((r) => r.b?.setup?.sec)) / 60,
+    unjudged: sumOf(rows.map((r) => r.b?.quality?.hidden?.unjudged)),
+    excluded: sumOf(rows.map((r) => r.b?.quality?.hidden?.excluded?.length)),
+  };
+}
+
+/**
+ * Gives the cross-repo summary of `byKey` (`{ <key>: rows of targetRows() }`): `perKey` with the stop rule of each target
+ * (`minCounted` 4, `winShare` 2/3) and `all` over every row (`minCounted` 8). Each item has the counted tickets, the
+ * median token ratio and B behaviour pass rate, the review wins, the A and B cost sums, the B setup minutes, the
+ * unjudged sum, the excluded count and the stop-rule result.
+ */
+export function crossSummary(byKey) {
+  const perKey = {};
+  for (const [key, rows] of Object.entries(byKey)) perKey[key] = summaryOf(rows, { minCounted: 4, winShare: 2 / 3 });
+  return { perKey, all: summaryOf(Object.values(byKey).flat(), { minCounted: 8 }) };
 }
 
 /** Escapes `&`, `<`, `>`, `"` and `'` for HTML. */
@@ -186,17 +233,12 @@ function failureList(rows) {
   return `<h2>Hidden test failures of B</h2>${items.length ? `<ul>${items.join('')}</ul>` : '<p>none</p>'}`;
 }
 
-/**
- * Gives the HTML page of round `round`: the title with every ticket number and #367, the stop-rule box `rule` (stopRule()),
- * one table per row of `rows` (roundRows()), the side A time table, the failure list and the notes Markdown `notes`.
- */
-export function reportHtml({ round, rows, rule, notes = '' }) {
-  const title = `A/B test round ${esc(round)}: ${rows.map((r) => `#${esc(r.ticket)}`).join(', ')} (#367)`;
-  const box = `<div class="rule ${rule.result.replace(' ', '-')}"><strong>Stop rule: ${esc(rule.result)}</strong>`
-    + `<p>${rule.counted} counted tickets; median token ratio ${rule.ratio === null ? 'n/a' : `${num(rule.ratio)}x`}; `
-    + `median B behaviour pass rate ${rule.passRate === null ? 'n/a' : `${num(rule.passRate * 100, 0)} %`}; review wins ${rule.reviewWins}</p>`
-    + `${rule.why.length ? `<ul>${rule.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</div>`;
-  return `<!doctype html>
+const ruleBox = (rule, label = 'Stop rule') => `<div class="rule ${rule.result.replace(' ', '-')}"><strong>${esc(label)}: ${esc(rule.result)}</strong>`
+  + `<p>${rule.counted} counted tickets; median token ratio ${rule.ratio === null ? 'n/a' : `${num(rule.ratio)}x`}; `
+  + `median B behaviour pass rate ${rule.passRate === null ? 'n/a' : `${num(rule.passRate * 100, 0)} %`}; review wins ${rule.reviewWins}</p>`
+  + `${rule.why.length ? `<ul>${rule.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</div>`;
+
+const page = (title, body) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>${title}</title>
 <style>
 body { font: 15px/1.5 system-ui, sans-serif; margin: 2rem auto; max-width: 70rem; padding: 0 1rem; color: #1d1d1f; }
@@ -209,16 +251,92 @@ th { background: #f3f3f6; }
 @media (prefers-color-scheme: dark) { body { background: #1d1d1f; color: #eee; } th { background: #2c2c30; } th, td { border-color: #444; } }
 </style></head><body>
 <h1>${title}</h1>
-${box}
-<p>Side A counts as all hidden tests passed: its result is the merged PR, which passed its own tests at the merge. ≈ marks the estimated cost of the plan session.</p>
+${body}
+</body></html>
+`;
+
+const SIDE_A_NOTE = '<p>Side A counts as all hidden tests passed: its result is the merged PR, which passed its own tests at the merge. ≈ marks the estimated cost of the plan session.</p>';
+
+/**
+ * Gives the HTML page of round `round`: the title with every ticket number and #367, the stop-rule box `rule` (stopRule()),
+ * one table per row of `rows` (roundRows()), the side A time table, the failure list and the notes Markdown `notes`.
+ */
+export function reportHtml({ round, rows, rule, notes = '' }) {
+  const title = `A/B test round ${esc(round)}: ${rows.map((r) => `#${esc(r.ticket)}`).join(', ')} (#367)`;
+  return page(title, `${ruleBox(rule)}
+${SIDE_A_NOTE}
 <h2>A against B per ticket</h2>
 ${rows.map(ticketTable).join('\n')}
 ${timeTable(rows)}
 ${failureList(rows)}
 <h2>Notes</h2>
-${notesHtml(notes)}
-</body></html>
-`;
+${notesHtml(notes)}`);
+}
+
+/** The unjudged hidden files (with the reason line) and the failures that also fail at the merge commit (excluded). */
+function targetLists(rows) {
+  const unj = [], exc = [];
+  for (const r of rows) {
+    const h = r.b?.quality?.hidden;
+    for (const u of h?.unjudgedFiles ?? []) unj.push(`<li>#${esc(r.ticket)}: <code>${esc(u.file)}</code> — ${esc(u.line)}</li>`);
+    for (const x of h?.excluded ?? []) exc.push(`<li>#${esc(r.ticket)}: <code>${esc(x.file)}</code> ${esc(x.name)}</li>`);
+  }
+  return `<h3>Unjudged hidden test files</h3>${unj.length ? `<ul>${unj.join('')}</ul>` : '<p>none</p>'}`
+    + `<h3>Failures that also fail at the merge commit (not counted)</h3>${exc.length ? `<ul>${exc.join('')}</ul>` : '<p>none</p>'}`;
+}
+
+function summaryTable(keys, summary) {
+  const cols = [...keys.map((k) => [k, summary.perKey[k]]), ['all', summary.all]];
+  const cell = (fn) => cols.map(([, s]) => `<td>${s ? fn(s) : 'n/a'}</td>`).join('');
+  const rows = [
+    ['Stop rule', cell((s) => esc(s.result))],
+    ['Counted tickets', cell((s) => `${s.counted} of ${s.tickets}`)],
+    ['Median A ÷ B tokens', cell((s) => (s.ratio === null ? 'n/a' : `${num(s.ratio)}x`))],
+    ['Median B behaviour pass rate', cell((s) => (s.passRate === null ? 'n/a' : `${num(s.passRate * 100, 0)} %`))],
+    ['Review wins', cell((s) => String(s.reviewWins))],
+    ['A cost', cell((s) => `$${num(s.costA, 2)}`)],
+    ['B cost', cell((s) => `$${num(s.costB, 2)}`)],
+    ['B setup minutes', cell((s) => num(s.setupMin))],
+    ['Unjudged files', cell((s) => String(s.unjudged))],
+    ['Excluded failures', cell((s) => String(s.excluded))],
+  ];
+  return `<h2>Summary</h2><table><tr><th></th>${cols.map(([k]) => `<th>${esc(k)}</th>`).join('')}</tr>`
+    + `${rows.map(([k, v]) => `<tr><th>${k}</th>${v}</tr>`).join('')}</table>`;
+}
+
+/**
+ * Gives the HTML page of phase 2: the title `A/B test phase 2: <keys> (#368)`, the summary table of `summary`
+ * (crossSummary()), one `<section>` per key of `keys` with the stop rule of that target, the phase 1 tables, the unjudged
+ * files and the excluded failures, then the notes Markdown `notes`. It shows the keys and PR numbers, never a root path.
+ */
+export function targetsReportHtml({ keys, byKey, summary, notes = '' }) {
+  const title = `A/B test phase 2: ${keys.map(esc).join(', ')} (#368)`;
+  const sections = keys.map((k) => {
+    const rows = byKey[k] ?? [];
+    return `<section id="target-${esc(k)}"><h2>${esc(k)}</h2>
+${ruleBox(summary.perKey[k], `Stop rule of ${k}`)}
+${rows.map(ticketTable).join('\n')}
+${timeTable(rows)}
+${failureList(rows)}
+${targetLists(rows)}
+</section>`;
+  }).join('\n');
+  return page(title, `${ruleBox(summary.all, 'Stop rule of all targets')}
+${summaryTable(keys, summary)}
+${SIDE_A_NOTE}
+${sections}
+<h2>Notes</h2>
+${notesHtml(notes)}`);
+}
+
+/** Writes `<root>/report/phase-2.html` for the target keys `keys` of the targets file of `root` and the notes `notes`; gives its path. */
+export function writeTargetsReport({ root, keys, notes = '' }) {
+  const byKey = {};
+  for (const k of keys) byKey[k] = targetRows({ root, key: k });
+  const file = path.join(root, 'report', 'phase-2.html');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, targetsReportHtml({ keys, byKey, summary: crossSummary(byKey), notes }));
+  return file;
 }
 
 /** Writes `<root>/report/round-<round>.html` from the metrics below `root` and the notes text `notes`; gives its path. */
