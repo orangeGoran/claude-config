@@ -416,6 +416,122 @@ repoTest('preflight excludes a modified base changelog entry', (c) => {
   c.git('checkout', '-q', `auto/${c.slug}`); c.git('reset', '--hard', '-q', 'origin/main'); c.file('changelog.d/old.yaml', 'changed'); c.git('commit', '-qam', 'change');
   assert.match(c.invoke('preflight', ['--base', 'main', '--plan', `${c.slug}.md`]).stdout, /^changelog entry: none$/m);
 });
+test('switchedReport writes only the first Base line of the parent branch', async () => {
+  const { switchedReport } = await import('./ship.mjs');
+  const rest = '- **Final base**: `main`\n- **Stacked on**: #400\n\n## Timeline\n';
+  assert.equal(switchedReport('# Run\n- **Base**: `auto/st-a`\n' + rest, 'auto/st-a', 'main'), '# Run\n- **Base**: `main`\n' + rest);
+  assert.equal(switchedReport('- **Base**: auto/st-a\n' + rest, 'auto/st-a', 'main'), '- **Base**: `main`\n' + rest);
+  const crlf = '- **Base**: `auto/st-a`\r\n- **Final base**: `main`\r\n- **Stacked on**: #400\r\n';
+  assert.equal(switchedReport(crlf, 'auto/st-a', 'main'), '- **Base**: `main`\r\n- **Final base**: `main`\r\n- **Stacked on**: #400\r\n');
+  assert.equal(switchedReport('- **Base**: `auto/other`\n' + rest, 'auto/st-a', 'main'), null);
+  assert.equal(switchedReport(rest, 'auto/st-a', 'main'), null);
+});
+
+test('base needs --report and takes no --base', async () => {
+  const { parseArgs } = await import('./ship.mjs');
+  const report = '.plans/auto-runs/20261208-090000-login-version.md';
+  assert.deepEqual(parseArgs(['base', '--report', report]), { cmd: 'base', opts: { report } });
+  assert.throws(() => parseArgs(['base']), /report is missing/);
+  assert.throws(() => parseArgs(['base', '--report', report, '--base', 'main']), /unknown or repeated option/);
+});
+
+const PARENT = 'auto/20261217-a';
+const stackedReport = (base = `\`${PARENT}\``, final = '- **Final base**: `main`\n') => `# Run\n\n- **Base**: ${base}\n${final}- **Stacked on**: #400\n\n## Status: RUNNING\n\n## Timeline\n`;
+const merged = (head = PARENT, base = 'main') => JSON.stringify({ state: 'MERGED', mergedAt: '2026-12-17T10:05:00Z', headRefName: head, baseRefName: base });
+/** Sets a fake gh that writes a mark file and prints a JSON answer; returns the mark file. */
+const ghAnswer = (c, json, exit = 0) => { const m = path.join(c.dir, 'gh-called'); c.gh(`touch "${m}"\necho '${json}'\nexit ${exit}`); return m; };
+const called = (m) => { try { readFileSync(m); return true; } catch { return false; } };
+const reportText = (c) => readFileSync(path.join(c.root, c.report), 'utf8');
+/** Commits the plan move to .plans/done/ on the run branch (the plan commit). */
+const planCommit = (c) => { c.file(`.plans/done/${c.slug}.md`, '# Plan\n'); c.git('add', '.plans/done'); c.git('commit', '-qm', 'feat: plan'); };
+
+repoTest('base: a plain report', (c) => {
+  const m = ghAnswer(c, merged());
+  c.file(c.report, '- **Base**: `main`\n\n## Timeline\n'); const r = c.invoke('base');
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, 'stack: none\nbase: main\n'); assert.equal(called(m), false);
+});
+repoTest('base: the parent branch is on origin', (c) => {
+  c.git('push', '-q', 'origin', `HEAD:refs/heads/${PARENT}`); const m = ghAnswer(c, merged());
+  c.file(c.report, stackedReport()); const r = c.invoke('base');
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, `stack: kept\nbase: ${PARENT}\n`); assert.equal(reportText(c), stackedReport()); assert.equal(called(m), false);
+});
+repoTest('base: the parent merged and its branch is gone', (c) => {
+  planCommit(c);
+  const other = path.join(c.dir, 'other'); c.run(c.dir, 'git', ['clone', '-q', '-b', 'main', path.join(c.dir, 'origin.git'), other]);
+  writeFileSync(path.join(other, 'parent.txt'), 'squash'); c.run(other, 'git', ['add', 'parent.txt']); c.run(other, 'git', ['commit', '-qm', 'parent squash']); c.run(other, 'git', ['push', '-q', 'origin', 'main']);
+  const newMain = c.run(other, 'git', ['rev-parse', 'HEAD']).trim();
+  assert.notEqual(c.git('rev-parse', 'origin/main'), newMain);
+  ghAnswer(c, merged()); c.file(c.report, stackedReport()); const r = c.invoke('base');
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, 'stack: switched\nbase: main\n');
+  const text = reportText(c);
+  assert.match(text, /^- \*\*Base\*\*: `main`$/m); assert.match(text, /^- \*\*Final base\*\*: `main`$/m); assert.match(text, /^- \*\*Stacked on\*\*: #400$/m);
+  assert.match(text, /^- \d\d:\d\d:\d\d — ship: base auto\/20261217-a is gone, PR #400 merged: base is now main$/m);
+  assert.equal(c.git('rev-parse', 'origin/main'), newMain);
+  const m = ghAnswer(c, merged()); rmSync(m, { force: true }); const again = c.invoke('base');
+  assert.equal(again.status, 0); assert.equal(again.stdout, 'stack: none\nbase: main\n'); assert.equal(called(m), false); assert.equal(reportText(c), text);
+});
+for (const [name, json, want] of [
+  ['closed with no merge', JSON.stringify({ state: 'CLOSED', mergedAt: null, headRefName: PARENT, baseRefName: 'main' }), 'stack: PR #400 was closed with no merge, and this run holds its code: run the plan again from main.'],
+  ['still open', JSON.stringify({ state: 'OPEN', mergedAt: null, headRefName: PARENT, baseRefName: 'main' }), `stack: ${PARENT} is gone, but PR #400 is still open: push the branch again or run the plan again from main.`],
+  ['another head', merged('auto/other'), `stack: PR #400 is not the merged PR of ${PARENT} into main: run the plan again from main.`],
+  ['another base', merged(PARENT, 'other'), `stack: PR #400 is not the merged PR of ${PARENT} into main: run the plan again from main.`],
+]) repoTest(`base: refused when the parent PR is ${name}`, (c) => {
+  planCommit(c); ghAnswer(c, json); c.file(c.report, stackedReport()); const r = c.invoke('base');
+  assert.equal(r.status, 1); assert.equal(r.stdout, `${want}\n`); assert.equal(reportText(c), stackedReport());
+});
+repoTest('base: refused when the parent merged before the plan commit', (c) => {
+  ghAnswer(c, merged()); c.file(c.report, stackedReport()); const r = c.invoke('base');
+  assert.equal(r.status, 1); assert.equal(r.stdout, 'stack: PR #400 merged before the plan commit: run the plan again from main.\n'); assert.equal(reportText(c), stackedReport());
+});
+repoTest('base: refused with a Final base and no Base line', (c) => {
+  const text = '- **Final base**: `main`\n- **Stacked on**: #400\n\n## Timeline\n'; c.file(c.report, text); const r = c.invoke('base');
+  assert.equal(r.status, 1); assert.equal(r.stdout, 'stack: the report has a Final base but no Base line\n'); assert.equal(reportText(c), text);
+});
+repoTest('base: a failed gh call is an error with no gh text', (c) => {
+  planCommit(c); c.gh('echo "token ghp_0000 secret" >&2; exit 1'); c.file(c.report, stackedReport()); const r = c.invoke('base');
+  assert.equal(r.status, 2); assert.match(r.stderr, /gh pr view failed/); assert.doesNotMatch(r.stderr, /ghp_0000/); assert.equal(reportText(c), stackedReport());
+});
+repoTest('base: an unknown PR state is an error', (c) => {
+  planCommit(c); ghAnswer(c, '{"state":"DRAFT"}'); c.file(c.report, stackedReport()); const r = c.invoke('base');
+  assert.equal(r.status, 2); assert.match(r.stderr, /gh gave no PR state/); assert.equal(reportText(c), stackedReport());
+});
+repoTest('base: a missing origin is an error with no gh call', (c) => {
+  const m = ghAnswer(c, merged()); c.git('remote', 'set-url', 'origin', path.join(c.dir, 'missing')); c.file(c.report, stackedReport()); const r = c.invoke('base');
+  assert.equal(r.status, 2); assert.match(r.stderr, /ls-remote failed/); assert.equal(called(m), false); assert.equal(reportText(c), stackedReport());
+});
+repoTest('base: a bad stacked pair needs no network', (c) => {
+  const m = ghAnswer(c, merged()); c.git('remote', 'set-url', 'origin', path.join(c.dir, 'missing'));
+  for (const [base, final] of [[`\`${PARENT}\``, '- **Final base**: `-x`\n'], [`\`${PARENT}\``, '- **Final base**: `staging..x`\n'], [`\`auto/${c.slug}\``, undefined], ['`auto/x.lock`', undefined]]) {
+    const text = stackedReport(base, final); c.file(c.report, text); const r = c.invoke('base');
+    assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, `stack: none\nbase: ${base.replace(/`/g, '')}\n`); assert.equal(reportText(c), text);
+  }
+  assert.equal(called(m), false);
+});
+repoTest('base: a Stacked on value that is no PR number needs no network', (c) => {
+  const m = ghAnswer(c, merged()); c.git('remote', 'set-url', 'origin', path.join(c.dir, 'missing'));
+  for (const on of ['400', '#abc', '#12345678', '']) {
+    const text = stackedReport().replace('- **Stacked on**: #400\n', `- **Stacked on**: ${on}\n`); c.file(c.report, text); const r = c.invoke('base');
+    assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, `stack: none\nbase: ${PARENT}\n`, on); assert.equal(reportText(c), text);
+  }
+  assert.equal(called(m), false);
+});
+repoTest('base: a Base that changed during the network calls is not written', (c) => {
+  planCommit(c); const file = path.join(c.root, c.report), moved = stackedReport('`main`');
+  // the fake gh answers "merged" and, like a resume in another process, writes another Base meanwhile
+  writeFileSync(path.join(c.dir, 'moved.md'), moved);
+  c.gh(`cp "${path.join(c.dir, 'moved.md')}" "${file}"\necho '${merged()}'`);
+  c.file(c.report, stackedReport()); const r = c.invoke('base');
+  assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, 'stack: none\nbase: main\n'); assert.equal(reportText(c), moved);
+});
+repoTest('base: a failed write leaves the report and a retry writes one line', (c) => {
+  planCommit(c); ghAnswer(c, merged()); c.file(c.report, stackedReport());
+  const folder = path.dirname(path.join(c.root, c.report)); chmodSync(folder, 0o555);
+  let r; try { r = c.invoke('base'); } finally { chmodSync(folder, 0o755); }
+  assert.equal(r.status, 2); assert.equal(reportText(c), stackedReport());
+  const again = c.invoke('base'); assert.equal(again.status, 0, again.stderr); assert.equal(again.stdout, 'stack: switched\nbase: main\n');
+  assert.equal(reportText(c).split('\n').filter((l) => l.includes('ship: base auto/20261217-a is gone')).length, 1);
+});
+
 repoTest('commit restores staged content after a clean filter changes it', ({ dir, file, git, mark, commit }) => {
   const filter = path.join(dir, 'filter.sh'), count = path.join(dir, 'count');
   writeFileSync(filter, `#!/bin/sh\nn=0\n[ ! -f "${count}" ] || n=$(cat "${count}")\nn=$((n+1))\necho "$n" > "${count}"\ncase "$(ps -o command= -p $PPID)" in *"git add"*) if [ -f "${count}.armed" ]; then echo changed; else cat; fi ;; *) cat ;; esac\n`, { mode: 0o755 });

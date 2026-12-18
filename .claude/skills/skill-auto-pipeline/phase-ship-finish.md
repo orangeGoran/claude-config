@@ -4,7 +4,7 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
 
 **pr mode:**
 
-7. **Ship** — `/skill-5-ship` cannot be invoked as a skill from here (`disable-model-invocation`). Read `.claude/skills/skill-5-ship/SKILL.md` and follow it end to end with `--unattended --report <report> --base <base>`. It sets the final status: `PR OPEN — <url>` (with a `PR: <url>` line) or `BLOCKED: …`.
+7. **Ship** — `/skill-5-ship` cannot be invoked as a skill from here (`disable-model-invocation`). Read `.claude/skills/skill-5-ship/SKILL.md` and follow it end to end with `--unattended --report <report> --base <base>`. Ship can change `<base>` (its Stacked base check, Step 1): from then on `<base>` is the report's `- **Base**:` value. It sets the final status: `PR OPEN — <url>` (with a `PR: <url>` line) or `BLOCKED: …`.
    - Its browser-test gate can stop the ship with `BLOCKED — browser test (<reason>)` and no PR. Copy the reason under `## Diagnosis`: the test did not run, it has no report page, or the PR body does not link it.
 
 **Cut after item 7:**
@@ -27,7 +27,7 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
       This project has no board rules: write the Timeline line `board skipped: no board rules`.
    6. **PR body.** `gh pr view <number> --json body --jq .body` gives the live body. Write it with the Write tool to `<report dir>/<slug>-pr-body-live.md`, with the block `<!-- defects-other-repos:start -->`, `## Defects in other repos` (one line per `D<n>`: the target, the one line, and the ticket link or the reason it has none), `<!-- defects-other-repos:end -->` in place of the old block, or added once at the end. Then `gh pr edit <number> --body-file <abs path>`. A failure of either command → the Timeline line `pr body: defects section not written (<reason>)` and an Open items line; the tickets keep their URLs, and a resume does item 7.5.6 again. Success → the Timeline line `pr body: defects section written`.
    7. Only `self` and the repos of the `--related` file get a new ticket. A cross-repo defect is not an owner question.
-7.6. **Finish** — after item 7.5, before item 8 (`RUNNING` was set in item 7.5). Read `.claude/skills/skill-6-finish/SKILL.md` and follow it end to end with `<PR#> --unattended --report <report> --base <base> --plan .plans/done/<plan-file>`. It ends with the `PR OPEN` status line again or a stop state. A stop state ends the session (item 8 does not run).
+7.6. **Finish** — after item 7.5, before item 8 (`RUNNING` was set in item 7.5). When the report has a `- **Final base**:` line, run `node .claude/scripts/ship.mjs base --report <report>` first (also in a new session: its `--base` is the launch value), with the exit rules of skill-5-ship Step 1 (**Stacked base**), and pass its `base:` value as `--base`. Read `.claude/skills/skill-6-finish/SKILL.md` and follow it end to end with `<PR#> --unattended --report <report> --base <base> --plan .plans/done/<plan-file>`. It ends with the `PR OPEN` status line again or a stop state. A stop state ends the session (item 8 does not run).
 8. On `PR OPEN`, append and end the session. Add one line to "Next — your part" for each `D<n>` that has no ticket URL (`failed`, `none`), so a failure inside item 7.5 is visible; a resume in "to PR" mode does item 7.5 again (not in a fast run: `phase-fast.md`).
 
 ```markdown

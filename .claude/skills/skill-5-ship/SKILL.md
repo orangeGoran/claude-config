@@ -34,6 +34,8 @@ These rules apply to every summary, report section, PR body, comment and status 
 
 ## Step 1 — Preflight
 
+**Stacked base.** Unattended, when the report has a `- **Final base**:` line, first run `node .claude/scripts/ship.mjs base --report <report>`, also when the Base was switched already: the `--base` of this session can be old (a fresh session or a compaction keeps the launch value). Exit 0 → its `base:` value is `<base>` for the rest of this skill (it is the final base when the parent PR merged and its branch is gone; the report says so). Exit 1 → stop: `BLOCKED: <the text of its stack: line>`. Exit 2 → run it once more; exit 2 again → stop: `BLOCKED: stacked base unknown (<first line of its error>)`.
+
 Unattended: one call `node .claude/scripts/ship.mjs preflight --report <report> --base <base> --plan <plan-file>` gives items 1 to 3 (`branch:`, `merge in progress:`, `conflicts:`, `status:`), the commits of Step 1.6 item 5 (`commits:`) and the plan check of Step 1.6 item 1 (`plan done:`). Read them from its output, and do not run those commands again. When `merge in progress:` names a hash, run `node .claude/scripts/ship.mjs merge --report <report> --base <base>` before you resolve anything: it prints `merge: in progress`, `conflicts:`, `mb:` and `both changed:` (from `HEAD` and `MERGE_HEAD`), and Step 3 uses that `both changed:` line after you commit the merge.
 
 1. `git branch --show-current`. Stop if it is `main`.
@@ -73,6 +75,8 @@ The order is important. Commit the work **before** you merge the base, and run t
 ## Step 2 — Merge the base branch
 
 Unattended: one call `node .claude/scripts/ship.mjs merge --report <report> --base <base>` (keep `--base` last) does Step 1 item 2, items 1 and 2, and writes the Timeline line. Its `merge:` line is the outcome: `up to date`, `clean <sha> …` (check the `both changed:` files for duplicates, below), `conflicts` or `in progress` (resolve the `conflicts:` files below, with `mb:` as `<mb>`), `refused` (stop, and name the `refused:` files). Exit 1 `nothing to ship` → stop as Step 1.6 item 5 says.
+
+In a stacked run (the report has a `- **Final base**:` line), when `ship.mjs merge` fails with `fetch failed` and `<base>` starts with `auto/`, run `ship.mjs base` once more first (the parent can merge during Ship): `stack: switched` → `<base>` is its `base:` value; run `ship.mjs preflight` and `ship.mjs merge` again with it.
 
 1. `git fetch origin <base>`.
 2. `git merge --no-edit origin/<base>`.
@@ -128,7 +132,7 @@ The decision sheet was built before the merge. When this step resolved conflicts
 
 Run the repo's real checks on the merged tree (AGENTS.md, **Commands**: lint, type check, tests), each as a bare command. If a check is "not available yet", say so. A failing check → stop. Unattended with `--report`, "Test (full)" does not run: apply the **Batched suite** of `.claude/skills/skill-auto-pipeline/unit-suite.md` (`<gate>` = `final unit-suite run`). For "Test (full)", "Test (one file)" and "Test (end to end)": start it in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: the row can wait in the test line first.
 
-**Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. One exception: unattended with `--report`, "Test (full)" runs as a batch on the tip of `<base>` after the merge (the **Batched suite**), so it is not run here. A second: an end-to-end suite that `suite-mark.mjs check e2e` reports unchanged or `suite-mark.mjs covers e2e` reports not covered, after either merge outcome (below). In a stacked run (the report has a `- **Final base**:` line), the batch of the first exception runs on the tip of the final base, after this PR moves there and merges. Read the whole output of each check, not only the last line (a saved output file over 800 lines: search it with the Grep tool for the failure markers, then read the ranges around them):
+**Nothing is pushed without fresh test and lint evidence from the merged tree.** A result from an earlier step does not count: the docs step, the review loop or the merge can have changed the code. The commit of Step 1.6 is only a local checkpoint. One exception: unattended with `--report`, "Test (full)" runs as a batch on the tip of `<base>` after the merge (the **Batched suite**), so it is not run here. A second: an end-to-end suite that `suite-mark.mjs check e2e` reports unchanged or `suite-mark.mjs covers e2e` reports not covered, after either merge outcome (below). In a stacked run (the report has a `- **Final base**:` line), the batch of the first exception runs on the tip of the final base, after this PR merges there. Read the whole output of each check, not only the last line (a saved output file over 800 lines: search it with the Grep tool for the failure markers, then read the ranges around them):
 
 - Tests pass when the summary shows 0 failed and 0 errors. A "flaky" test is a failure that you report, not a pass.
 - Lint passes only on exit code 0 and no `: error ` line in the output. Some linters print no summary line, so a missing summary is not a pass. Warnings do not fail the check.
@@ -170,7 +174,7 @@ Sections:
 ```markdown
 ## Summary
 <!-- changelog-entry: changelog.d/<file> -->
-<Stacked on: only when the report has a `- **Stacked on**:` line (a stacked run), this is the first paragraph of the Summary (after the changelog-entry marker line when there is one): `Stacked on \`<base>\` (#<n>): merge #<n> first. After that merge, this PR moves to \`<final base>\`.` `<base>`, `<n>` and `<final base>` come from the report lines (`- **Base**:`, `- **Stacked on**:`, `- **Final base**:`), with no GitHub call. Else leave this paragraph out.>
+<Stacked on: only when the report has a `- **Stacked on**:` line and its `- **Base**:` value starts with `auto/` (a stacked run; after the parent merges, the watcher writes the final base into the Base line and the paragraph goes), or, interactive with no run report, when the worktree started from an `auto/` branch that has an open PR (Step 6 item 2), this is the first paragraph of the Summary (after the changelog-entry marker line when there is one): `Stacked on \`<base>\` (#<n>): merge #<n> first. Until then, this diff also shows the change of #<n>.` In a run, `<base>` and `<n>` come from the report lines (`- **Base**:`, `- **Stacked on**:`), with no GitHub call; interactive, `<base>` is the `auto/` branch and `<n>` its open PR (`gh pr view <base> --json number`). Else leave this paragraph out.>
 
 <the `summary` text of the entry that the branch adds (`git diff --name-only --diff-filter=A origin/<base>...HEAD -- changelog.d/`), copied as it is>
 
@@ -262,7 +266,7 @@ Unattended: take the `pr:` line from a `ship.mjs preflight` output that you took
 
 0. Unattended, when the report has `- **Lane**: fast`: run `node .claude/scripts/lane-check.mjs diff --base origin/<base>` first, with the Timeline line `fast guard (final): exit <code> — <output>`. Exit 1 or 2 → do not push: the stop of `.claude/skills/skill-auto-pipeline/phase-fast.md` (**Last guard**).
 1. `git push -u origin <current branch>`.
-2. `gh pr create --draft --base <base> --title "<title>" --body-file <abs path to body>`. The title is a Conventional Commits subject for the whole change, for example `feat(orders): add the order export endpoint`. When the branch already has an open PR (`gh pr view --json number,url,state`), update its body instead: `gh pr edit <number> --body-file <abs path to body>`.
+2. `gh pr create --draft --base <base> --title "<title>" --body-file <abs path to body>`. In a stacked run (the report has a `- **Final base**:` line), `--base` here is that final base, not `<base>`: the PR of a stacked run always goes to the final base. Interactive, in a worktree that started from an `auto/` branch, the owner passes the final base as `--base`, and the Summary starts with the Stacked on paragraph of Step 5, with `<base>` the `auto/` branch and `<n>` its open PR, so the dashboard's Merge guard sees the parent (the guard reads only a PR whose branch is `auto/<slug>` in the same repo; another branch name gets no hold). The title is a Conventional Commits subject for the whole change, for example `feat(orders): add the order export endpoint`. When the branch already has an open PR (`gh pr view --json number,url,state`), update its body instead: `gh pr edit <number> --body-file <abs path to body>`.
 3. If Step 3.5 decided that no entry is necessary: `gh pr edit <number> --add-label no-changelog`.
 4. Unattended: set the report status `PR OPEN — <url>` and add a line `PR: <url>` below it.
 

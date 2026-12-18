@@ -39,14 +39,14 @@ After the commit in `--stop-after=pr`: read `phase-ship-finish.md` and continue 
 **commit mode:**
 
 1. **PR body** — write `<report dir>/<slug>-pr-body.md` with the Write tool, in the order of `skill-5-ship` Step 5. No AI attribution.
-   - Stacked on: only when the report has a `- **Stacked on**:` line (a stacked run), the first paragraph of `## Summary` (after the changelog-entry marker line when there is one) is `Stacked on \`<base>\` (#<n>): merge #<n> first. After that merge, this PR moves to \`<final base>\`.` `<base>`, `<n>` and `<final base>` come from the report lines (`- **Base**:`, `- **Stacked on**:`, `- **Final base**:`), with no GitHub call.
+   - Stacked on: only when the report has a `- **Stacked on**:` line and its `- **Base**:` value starts with `auto/` (a stacked run; after the parent merges, the watcher writes the final base into the Base line and the paragraph goes), the first paragraph of `## Summary` (after the changelog-entry marker line when there is one) is `Stacked on \`<base>\` (#<n>): merge #<n> first. Until then, this diff also shows the change of #<n>.` `<base>` and `<n>` come from the report lines (`- **Base**:`, `- **Stacked on**:`), with no GitHub call.
    - `## Summary`: the changelog entry of the Document phase, copied as Step 5 says. When the Document phase decided that no entry is necessary: `No changelog entry: <the reason the Document phase wrote in the Timeline>`, then at most 2 sentences in plain words.
    - The links line (the last line of `## Summary`, no heading): the report page link from `## Browser test` of this report, or `Report page: none (<the reason of the plan>)`.
    - `## Needs you`: one line per open item of this report that the owner must answer (the open items of `## Verification` and `## Code review`, and the `## Questions` of an earlier `NEEDS DECISION`), else `None`. Then the line `Your path to merge:` and its numbered steps: answer the items above in a PR comment (only when there are items), push the branch and open the PR (the hand-off commands), and `Merge, then do the <n> step(s) in the "After merge" box below.` (never the steps themselves), or `Merge. Nothing else.`. Commit mode makes no sheet, so never write that a sheet checked it.
    - `## After merge` (the box), `## Findings` and `## Architecture`, as Step 5 says.
    - The `Checks:` line, then the collapsed `Checks and details` block: the plan file, the commit, the verification table and the test results.
 2. Before the hand-off: set each `D<n>` with `ticket: open` to `ticket: would open in <repo>` (`self` for `unclear`), or `ticket: none (no list)`, and add the Timeline line `Would open a ticket in <repo>: <one line>` for each one with a target. A resume in "to PR" mode opens them (item 7.5, `phase-ship-finish.md`).
-3. Set status `COMMITTED — READY TO PUSH`, append the hand-off with the real worktree path, base, commit title and PR body path, and end the session. Do not run its commands yourself.
+3. Set status `COMMITTED — READY TO PUSH`, append the hand-off with the real worktree path, base, commit title and PR body path. In a stacked run (the report has a `- **Final base**:` line), the base of the gh pr create line is that final base. Then end the session. Do not run its commands yourself.
 
 ```markdown
 ## Hand-off

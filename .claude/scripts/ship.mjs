@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ship.mjs — read ship facts, mark and commit the tree, and merge the base.
-// Commands: case, preflight, commit and merge. Each command needs --report.
+// Commands: case, preflight, commit, merge and base. Each command needs --report.
 // Exit 0 means done, 1 means refused, and 2 means a bad call or error.
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
@@ -53,8 +53,76 @@ import process from 'node:process';
 import console from 'node:console';
 import { checkReport, addTimeline, writeAtomic } from './run-report.mjs';
 
-const OPTIONS = { case: ['report', 'base'], preflight: ['report', 'base', 'plan'], commit: ['report', 'plan', 'mark', 'message'], merge: ['report', 'base'] };
-const usage = 'usage: ship.mjs <case|preflight|commit|merge> --report <report> [options]';
+const OPTIONS = { case: ['report', 'base'], preflight: ['report', 'base', 'plan'], commit: ['report', 'plan', 'mark', 'message'], merge: ['report', 'base'], base: ['report'] };
+const usage = 'usage: ship.mjs <case|preflight|commit|merge|base> --report <report> [options]';
+
+const BASE_LINE = /^(\s*[-*]\s*\*\*Base\*\*:\s*)(.*?)\s*$/;
+/**
+ * Returns the report text with the first Base line set to the base, or null when the report has no
+ * Base line or its value (with or without backticks) is not the parent branch. The new line keeps
+ * the `\r` of a CRLF report. Every other line stays byte for byte (also Final base and Stacked on).
+ * Example: switchedReport('- **Base**: `auto/st-a`\n- **Stacked on**: #400\n', 'auto/st-a', 'main')
+ * gives '- **Base**: `main`\n- **Stacked on**: #400\n'.
+ */
+export function switchedReport(text, parentBranch, base) {
+  const all = String(text ?? '').split('\n');
+  const i = all.findIndex((l) => BASE_LINE.test(l));
+  if (i < 0) return null;
+  const m = all[i].match(BASE_LINE);
+  if (m[2].replace(/^`(.*)`$/, '$1').trim() !== parentBranch) return null;
+  all[i] = m[1] + '`' + base + '`' + (all[i].endsWith('\r') ? '\r' : '');
+  return all.join('\n');
+}
+
+/** Returns the value of the first `- **<key>**:` line of a report (backticks and spaces off), or null when there is no such line. */
+function reportValue(text, key) {
+  const re = new RegExp(`^\\s*[-*]\\s*\\*\\*${key}\\*\\*:(.*)$`);
+  for (const l of text.split('\n')) { const m = l.replace(/\r$/, '').match(re); if (m) return m[1].replace(/`/g, '').trim(); }
+  return null;
+}
+
+/** Tells if a Base is a stacked base auto/<slug> (the rules of stack_problem() in auto-pipeline.sh) for a report of the slug own. */
+const stackedBase = (b, own) => {
+  const s = b.startsWith('auto/') ? b.slice(5) : null;
+  return s !== null && /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$/.test(s) && !s.includes('..') && !s.endsWith('.lock') && s !== own;
+};
+/** Tells if a Final base can be a ref to fetch and merge: no leading dash, no auto/ branch, no "..", only [A-Za-z0-9._/-]. */
+const finalOk = (f) => !!f && !f.startsWith('-') && !f.startsWith('auto/') && !f.includes('..') && /^[A-Za-z0-9._/-]+$/.test(f);
+
+/**
+ * The base command: prints `stack: <none|kept|switched|refusal>` and `base: <value>`. When the
+ * stacked parent branch is gone on origin and its PR merged into the Final base after the plan
+ * commit, it fetches the Final base and writes it into the Base line with one Timeline line, in one
+ * write. Returns the exit code: 0 done, 1 refused. Throws on errors (no network, gh failed).
+ */
+function baseCommand(root, file, slug) {
+  const text = readFileSync(file, 'utf8');
+  const b = reportValue(text, 'Base') || '', final = reportValue(text, 'Final base'), on = reportValue(text, 'Stacked on');
+  if (!b) { console.log(`stack: the report has ${final !== null ? 'a Final base but ' : ''}no Base line`); return 1; }
+  const none = (value) => { console.log('stack: none'); console.log(`base: ${value}`); return 0; };
+  if (!stackedBase(b, slug) || !finalOk(final) || !/^#\d{1,7}$/.test(on || '')) return none(b);
+  try { git(['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${b}`], root); console.log('stack: kept'); console.log(`base: ${b}`); return 0; }
+  catch (e) { if (e.status !== 2) throw new Error('ls-remote failed'); }
+  const n = on.slice(1);
+  let pr;
+  try { pr = execFileSync('gh', ['pr', 'view', n, '--json', 'state,mergedAt,headRefName,baseRefName'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+  catch { throw new Error('gh pr view failed'); }
+  try { pr = JSON.parse(pr); } catch { pr = null; }
+  if (!pr || !['MERGED', 'CLOSED', 'OPEN'].includes(pr.state)) throw new Error('gh gave no PR state');
+  const again = `run the plan again from ${final}.`;
+  if (pr.headRefName !== b || (pr.state === 'MERGED' && pr.baseRefName !== final)) { console.log(`stack: PR #${n} is not the merged PR of ${b} into ${final}: ${again}`); return 1; }
+  if (pr.state === 'CLOSED') { console.log(`stack: PR #${n} was closed with no merge, and this run holds its code: ${again}`); return 1; }
+  if (pr.state === 'OPEN') { console.log(`stack: ${b} is gone, but PR #${n} is still open: push the branch again or ${again}`); return 1; }
+  try { git(['cat-file', '-e', `HEAD:.plans/done/${slug}.md`], root); } catch { console.log(`stack: PR #${n} merged before the plan commit: ${again}`); return 1; }
+  try { git(['fetch', 'origin', final], root); } catch { throw new Error('fetch failed'); }
+  // the run or the resume can change the report during the network calls
+  const now = readFileSync(file, 'utf8');
+  if (reportValue(now, 'Base') !== b) return none(reportValue(now, 'Base') || '');
+  const next = switchedReport(now, b, final);
+  if (next === null) return none(reportValue(now, 'Base') || '');
+  writeAtomic(file, addTimeline(next, [`ship: base ${b} is gone, PR #${n} merged: base is now ${final}`], new Date()));
+  console.log('stack: switched'); console.log(`base: ${final}`); return 0;
+}
 /** Parses the command and its options. */
 export function parseArgs(argv) {
   const [cmd, ...args] = argv, names = OPTIONS[cmd], opts = {};
@@ -173,6 +241,7 @@ export function main(argv, cwd = process.cwd()) {
         console.log(`committed: ${committed} (${selected.length} files)`); leftPrint(t.entries, opts.plan); return 0;
       } catch (e) { if (!committed) copyFileSync(backup, index); throw e; } finally { rmSync(backup, { force: true }); }
     }
+    if (cmd === 'base') return baseCommand(root, file, slug);
     const mh = mergeHead(root);
     if (mh) { progress(root, mh, 'in progress'); return 0; }
     try { git(['fetch', 'origin', opts.base], root); } catch { throw new Error('fetch failed'); }

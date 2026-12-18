@@ -24,7 +24,7 @@
 #   --fast            run the fast lane (one session, short chain) when the plan's lane line is "fast"; else a full run
 #   (no mode flag)    asks in a terminal [default: stop at verify]
 #   --trust-worktree  mark each new worktree trusted in ~/.claude.json, without the terminal question
-#   --stack-on=auto/<slug>  start the one plan from origin/auto/<slug> (an open PR on the plan base); its PR goes to that branch
+#   --stack-on=auto/<slug>  start the one plan from origin/auto/<slug> (an open PR on the plan base); its PR goes to the plan base
 #   --status          list all runs and their status
 #   --cleanup <slug>  remove a run's worktree and auto/<slug> branch (after merge)
 #   --describe        print the modes as JSON (read by the plans dashboard)
@@ -472,17 +472,23 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   # push + PR rights only in pr mode. The push names the run's own branch exactly: a prefix
   # rule on auto/* also matches a refspec (auto/x:main), a second branch or --force.
   local pr_rules='[]'
-  # RUN_BASE = the base of the run that the settings are for (empty: $BASE_BRANCH)
-  [ "${2:-}" = "pr" ] && pr_rules="$(jq -n --arg b "${RUN_BASE:-$BASE_BRANCH}" --arg s "${4:-}" '[
+  # RUN_BASE = the base of the run that the settings are for (empty: $BASE_BRANCH); RUN_FINAL_BASE =
+  # the Final base of a stacked run (empty: none): Ship can switch to it (ship.mjs base) in the session
+  local fb="${RUN_FINAL_BASE:-}"
+  [ "$fb" != "${RUN_BASE:-$BASE_BRANCH}" ] || fb=""
+  [ "${2:-}" = "pr" ] && pr_rules="$(jq -n --arg b "${RUN_BASE:-$BASE_BRANCH}" --arg s "${4:-}" --arg f "$fb" '[
     "Bash(git fetch origin " + $b + ")", "Bash(git merge --no-edit origin/" + $b + ")",
     "Bash(git merge --abort)", "Bash(git rev-list*)",
     "Bash(node .claude/scripts/ship.mjs merge --report * --base " + $b + ")",
+    "Bash(node .claude/scripts/ship.mjs base --report *)",
     "Bash(gh pr create --draft*)", "Bash(gh pr view*)", "Bash(gh pr edit*)",
     "Bash(gh issue comment*)", "Bash(gh issue edit*)", "Bash(gh project item-add*)",
     "Bash(gh issue create*)", "Bash(gh label create*)",
     "Bash(gh api repos/*/issues -X GET -f labels=from-pipeline*)"]
     + (if $s == "" then [] else ["Bash(git push -u origin auto/" + $s + ")", "Bash(git push origin auto/" + $s + ")",
-      "Bash(git merge --ff-only origin/auto/" + $s + ")"] end)')"
+      "Bash(git merge --ff-only origin/auto/" + $s + ")"] end)
+    + (if $f == "" then [] else ["Bash(git fetch origin " + $f + ")", "Bash(git merge --no-edit origin/" + $f + ")",
+      "Bash(node .claude/scripts/ship.mjs merge --report * --base " + $f + ")"] end)')"
   # gh issue edit is only for --add-assignee (skill-6-finish): in pr mode the run refuses its
   # other options, so text that the run reads (a ticket comment) cannot retitle or rewrite an issue
   local pr_deny='[]'
@@ -1365,6 +1371,8 @@ start_session() {
 # the base of the current run: each launch, resume and --chat-rules sets it; a RUN_BASE that the
 # caller exported never counts (else it reaches the preflight settings)
 RUN_BASE=""
+# the Final base of the current run when it is stacked (empty: not stacked); set wherever RUN_BASE is set
+RUN_FINAL_BASE=""
 
 # --- subcommand: describe -----------------------------------------------------
 case "${1:-}" in
@@ -1393,6 +1401,8 @@ JSON
     problem="$(report_base_problem "$RUNS_DIR/$slug.md")"
     [ -z "$problem" ] || { echo "$problem" >&2; exit 1; }
     RUN_BASE="$run_base"
+    RUN_FINAL_BASE=""
+    [ -n "$(stack_problem "$run_base" "$slug")" ] || RUN_FINAL_BASE="$(report_final_base "$RUNS_DIR/$slug.md")"
     tmp="$(mktemp)"
     trap 'rm -f "$tmp"' EXIT
     write_run_settings "$tmp" "$mode" "$(existing_worktree "$slug")" "$slug"
@@ -1535,11 +1545,21 @@ if [ "${1:-}" = "--resume" ]; then
   # a run base, or a stacked base auto/<slug> with a good Final base line
   problem="$(report_base_problem "$report")"
   [ -z "$problem" ] || { echo "$problem"; exit 1; }
-  # a stacked run: the parent branch must still be on origin (a merged or deleted parent would
-  # stop the run late, at the ship merge), as the launch checks it
-  if [ -z "$(stack_problem "$run_base" "$slug")" ] && \
-     ! git -C "$REPO" fetch --quiet origin "+refs/heads/$run_base:refs/remotes/origin/$run_base" >/dev/null 2>&1; then
-    echo "git fetch origin $run_base failed: the branch is not on origin, or no connection (a merged parent PR can delete it)"; exit 1
+  # a stacked run: fetch the parent branch. When it is gone on origin (its PR merged and GitHub
+  # deleted it), the run keeps the stacked base while the local ref origin/<parent> exists (Ship
+  # switches to the Final base: ship.mjs base); with no local ref, ship.mjs base switches here,
+  # after the live-run checks below, or the resume stops
+  stack_gone=no
+  RUN_FINAL_BASE=""
+  if [ -z "$(stack_problem "$run_base" "$slug")" ]; then
+    RUN_FINAL_BASE="$(report_final_base "$report")"
+    if ! git -C "$REPO" fetch --quiet origin "+refs/heads/$run_base:refs/remotes/origin/$run_base" >/dev/null 2>&1; then
+      if git -C "$REPO" rev-parse --verify --quiet "refs/remotes/origin/$run_base" >/dev/null 2>&1; then
+        echo "NOTE: $slug: $run_base is gone on origin; the run keeps the local ref, and Ship switches to the final base when the parent PR merged"
+      else
+        stack_gone=yes
+      fi
+    fi
   fi
   need_tools
   # an untrusted main checkout: a warning, never a stop
@@ -1557,6 +1577,25 @@ if [ "${1:-}" = "--resume" ]; then
   fi
   # one run at a time (ONE_RUN_AT_A_TIME): another run's live chain blocks this resume
   refuse_if_run_live
+  # the parent branch and its local ref are gone: switch to the Final base when the parent PR
+  # merged after the plan commit (ship.mjs base of the main checkout, run in the worktree)
+  if [ "$stack_gone" = yes ]; then
+    rc=0
+    base_out="$(cd "$wt" && node "$REPO/.claude/scripts/ship.mjs" base --report "$report" 2>/dev/null)" || rc=$?
+    base_stack="$(printf '%s\n' "$base_out" | sed -n 's/^stack: //p' | head -n 1)"
+    if [ "$rc" = 0 ] && [ "$base_stack" = switched ]; then
+      run_base="$(report_base "$report")"
+      problem="$(report_base_problem "$report")"
+      [ -z "$problem" ] || { echo "$problem"; exit 1; }
+      RUN_FINAL_BASE=""
+      [ -n "$(stack_problem "$run_base" "$slug")" ] || RUN_FINAL_BASE="$(report_final_base "$report")"
+      echo "NOTE: $slug: the parent PR merged; the run base is now $run_base"
+    elif [ "$rc" = 1 ] && [ -n "$base_stack" ]; then
+      echo "$base_stack"; exit 1
+    else
+      echo "git fetch origin $run_base failed: the branch is not on origin, or no connection (a merged parent PR can delete it)"; exit 1
+    fi
+  fi
   if [ -z "$STOP_AFTER" ]; then
     if [ -t 0 ]; then
       printf 'Stop at verify for hands-on review? [Y/n] '
@@ -1635,7 +1674,7 @@ if [ "$ONE_RUN_AT_A_TIME" = 1 ] && [ "${#PLANS[@]}" -gt 1 ]; then
   echo "REFUSED: one run at a time (ONE_RUN_AT_A_TIME=1 in the CONFIG block): launch one plan, not ${#PLANS[@]}."
   exit 1
 fi
-# a stacked launch: a value, and one plan (its PR goes to the stacked branch)
+# a stacked launch: a value, and one plan (its PR goes to the plan base)
 if [ "$STACK_SET" = yes ]; then
   [ -n "$STACK_ON" ] || { echo "$STACK_NEEDS"; exit 1; }
   if [ "${#PLANS[@]}" -gt 1 ]; then echo "REFUSED: --stack-on takes one plan, not ${#PLANS[@]}."; exit 1; fi
@@ -1735,8 +1774,8 @@ for plan in "${PLANS[@]}"; do
       echo "SKIP: $slug — the plan is done on $run_ref already"; continue
     fi
   fi
-  # a stacked run (--stack-on): the worktree and the PR use the branch of an open PR on the plan
-  # base; the plan base stays the final base, where the work lands after that PR merges
+  # a stacked run (--stack-on): the worktree starts from the branch of an open PR on the plan
+  # base; the PR goes to the plan base (the final base)
   final_base="$run_base"
   stacked_pr=""
   if [ "$STACK_SET" = yes ]; then
@@ -1807,6 +1846,8 @@ for plan in "${PLANS[@]}"; do
 
   # set on every pass, so a sprint base never leaks into the next plan's rules
   RUN_BASE="$run_base"
+  RUN_FINAL_BASE=""
+  [ "$STACK_SET" != yes ] || RUN_FINAL_BASE="$final_base"
   write_run_settings "$run_settings" "$STOP_AFTER" "$wt" "$slug"
   build_allow_rules "$run_settings"
 
