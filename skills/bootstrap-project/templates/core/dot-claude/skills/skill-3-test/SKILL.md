@@ -1,7 +1,7 @@
 ---
 name: skill-3-test
 description: Test step of the workflow (step 3). Writes the tests the plan asks for that are still missing (end-to-end tests are mandatory for each new or changed endpoint), then runs separate scoped run → diagnose → fix loops for unit tests, end-to-end tests and lint until they pass, and ends with one full-suite run as evidence. Use after /skill-2-implement; /skill-auto-pipeline calls it unattended.
-argument-hint: "[plan file | pattern | all] [--unattended] [--report <report .md> --base <base>]"
+argument-hint: "[plan file | pattern | all] [--unattended] [--report <report .md> --base <base>] [--after-codex]"
 ---
 
 Test: $ARGUMENTS
@@ -14,7 +14,7 @@ You run the **Test** step: `/skill-1-plan` → `/skill-2-implement` → `/skill-
 - **Run commands bare:** one command per call, no pipes, `&&`, `tee`, redirection or heredocs. Headless runs auto-deny compound commands. Read the failures from the command output itself. When the output is too long to read, search it with the Grep tool, not with a pipe. Never run a suite again only to find its failures.
 - **Command rows.** This skill names rows of the `AGENTS.md` **Commands** table: "Test (one file)", "Test (full)", "Test (end to end)", "Lint", "Lint (check only)" (only some repos have it) and "Format". A row that says "not available yet", or that the table does not have, has no command: write "not available yet" for that check and do not invent one.
 - **Test data.** @@TEST_DATA_RULE@@
-- **Unattended** (`--unattended`, set by `/skill-auto-pipeline`): never use AskUserQuestion. When this skill says "ask", write the question in the summary as an open question instead. `/skill-auto-pipeline` also passes `--report <report> --base <base>`: Step 3 then records each green full run with `suite-mark.mjs`. Without `--report`, run no `suite-mark` command.
+- **Unattended** (`--unattended`, set by `/skill-auto-pipeline`): never use AskUserQuestion. When this skill says "ask", write the question in the summary as an open question instead. `/skill-auto-pipeline` also passes `--report <report> --base <base>`: Step 3 then records each green full run with `suite-mark.mjs`. Without `--report`, run no `suite-mark` command. `--after-codex` is set by `/skill-auto-pipeline` after a Codex Test step fell back: see **After a Codex fallback**.
 - Do not run `git add`, `git commit` or `git push` here. The pipeline commits.
 
 @@REPORTING_RULES@@
@@ -25,6 +25,17 @@ You run the **Test** step: `/skill-1-plan` → `/skill-2-implement` → `/skill-
 - A pattern: test only the matching files.
 - `all`: every test command the repo has.
 - Nothing: use `git diff --name-only <base ref>...HEAD` (`<base ref>` is `origin/<base>` when `--base` is given, else `@@BASE_BRANCH@@`) and `git status --porcelain`. If the scope is still unclear, ask (interactive) or test the changed packages (unattended).
+
+## After a Codex fallback
+
+Only with `--after-codex` and `--report`.
+
+1. Run `node .claude/scripts/codex-step.mjs open --report <report>`. Exit 1, exit 2 or a denied call → write the summary line `after codex: full step (<its line>)` and run this skill as written.
+2. Exit 0 → first add the Timeline line `after codex: partial <n>` (`<n>` from its `attempt: <n>` line) with `node .claude/scripts/run-report.mjs timeline --report <report> --line "after codex: partial <n>"`. Then the passed files of the Codex scoped run count as run (its `codex scoped:` line is their evidence). Step 1 runs as written. The scope of Step 2 is the printed open files plus the test files that this session writes for the plan. A `sandbox` file that the end-to-end rows cover runs with "Test (end to end)" and its file filter (that row "not available yet" → the file goes to the summary as `not run: no Test (end to end) command`, as Step 3 item 1 says); any other file runs with "Test (one file)".
+3. Step 3: in place of the Scoped gate, run "Test (one file)" once with the open unit test files and this session's new test files (none → no run), and write the Timeline line `test step: after codex — <k> open files, <counts>; codex scoped: <n> test files`. When this session changed any other file (a code file, a test helper, another test file, a lint fix of the Codex lint lines that `phase-implement-test.md` asks for before this skill), run the Scoped gate of `unit-suite.md` as written instead: the Codex run was on another tree.
+4. The summary copies the `codex scoped:` line and the printed `- base failure:` and `- flaky:` lines (under Open items, with `(not from this change)`).
+
+A resumed or later session runs item 1 again: `open` then says `full: partial step ran before`, and the skill runs as written (an earlier session may have changed the tree).
 
 ## Step 1 — Write the missing tests
 
@@ -67,6 +78,7 @@ Every failure in this skill (a scoped loop or the evidence gate) gets one layer 
 | Environment | A service that is down, a port in use, a missing env value, a rate limit, a crash with a signal | Fix the cause (start the service, set the value), then run again. Never add a pause or a retry to the test code |
 
 - **A failure in a file this change did not touch is a regression from this change until you show otherwise.** First check the shared code, fixtures and helpers that the change touched. Call it "not from this change" only with evidence, for example the same failure on `<base ref>` (`origin/<base>` when `--base` is given, else `@@BASE_BRANCH@@`) without the change.
+- In a pipeline run (`--report`), the evidence is `codex-step.mjs sort`: before the first fix of a test file that still fails, run `node .claude/scripts/codex-step.mjs sort --worktree . --base origin/<base> --file <file> …` once with each still-failing unit test file (an end-to-end file stays in the end-to-end loop; no own diff filter: the sort says `in the change` for a file of the change and runs nothing for it), in the background (Bash `run_in_background: true`, `timeout: 7200000`), and wait with `node .claude/scripts/check-slot.mjs wait <its output file>`. The wait shows only the last 40 lines: read the result lines (`^- `) of the whole output file with the Grep tool. A file with no result line stays a failure. `- flaky:` and `- base failure:` lines are not from this change: no fix; copy them to the summary under **Open items** with `(not from this change)`; they do not fail a loop or a gate. A `- failed:` line is from this change: fix it. The command is denied or exits 2 → the failure stays a failure, as without the command.
 
 ### 2a — Unit tests
 
@@ -170,9 +182,9 @@ Call the skill's scripts with the home folder written out, for example `node /Us
    - Right after the command passed (its whole output read, 0 failed), run `node .claude/scripts/suite-mark.mjs record <suite> --report <report>`. Exit 0 → summary line `suite mark: <suite> recorded (<n> files)`. Exit 2 → summary line `suite mark: <suite> not recorded (<its output>)`; the run goes on (a later gate then runs the suite, because `check` exits 2).
    - A failed run, and a pass only through the item 2a retry of infra failures, record nothing: never run `record` after them; write `suite mark: <suite> not recorded (failed run)` or `suite mark: <suite> not recorded (passed through a retry)`. Their pending mark stays until the next `start` replaces it; no mark of the suite exists (the `start` deleted it), so a later `check` exits 2. A fix after a pass changes the tree; item 2a then runs the full commands again, each with its own `start` and `record`.
 2. Read every failure from that output; do not run the suite again to find them. Sort each one by layer (Step 2, "Sort each failure by layer"). Search a long output with the Grep tool for the failure markers: ` FAIL ` and `✗` or `×` lines (Vitest, Jest), `✘` and `<n> failed` lines (Playwright), `FAILED` and `ERROR` lines (pytest), `✖` lines, `not ok` lines and the `# fail <n>` line (`node --test`).
-   2a. A fix in this step changes the tree: after it, run the full commands of item 1 again. A failed full run stays in the evidence: write its counts. A failed suite gets one retry alone (its file with "Test (one file)", or with the file filter of "Test (end to end)") in three cases only: (1) every failing test in it shows a connection sign (`ECONNREFUSED`, `ECONNRESET`, `socket hang up`, a timeout while it connects to a service), and none shows an assertion failure (`expect(`, `Expected`, `Received`, `AssertionError`); (2) the suite crashed with a signal (`SIGSEGV`, `SIGKILL`) before it reported any test; (3) in the same full run, the suite failed after a suite of case 1, with the same connection sign and no assertion failure. Start the retry in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: the row can wait in the test line first. Any other failure gets no retry. The gate passes only when each failed suite qualified and its retry passed; write `full run: <counts>; infra: <suite> (<sign>), retried alone: <counts>`. Any other failure, a failed retry, or a retry that cannot start keeps the gate failed: fix it (or report it as open), then run the full command again. Take the counts from the saved output (search it with the Grep tool). Never run a suite again only to read its counts.
-3. Read the result counts per command: passed, failed, skipped. With shards (`[check-slot] shard <i>/<n>` lines), add the counts of each shard; the last line names the failed shards. Check for 0 failed (or only infra failures that item 2a cleared), and that the count of tests that ran is not 0 (this applies to a command that ran; a Scoped gate with 0 test files runs no command).
-4. Only then report. A skipped test is not a pass. Results from an earlier run do not count.
+   2a. A fix in this step changes the tree: after it, run the full commands of item 1 again. A failed full run stays in the evidence: write its counts. A failed suite gets one retry alone (its file with "Test (one file)", or with the file filter of "Test (end to end)") in three cases only: (1) every failing test in it shows a connection sign (`ECONNREFUSED`, `ECONNRESET`, `socket hang up`, a timeout while it connects to a service), and none shows an assertion failure (`expect(`, `Expected`, `Received`, `AssertionError`); (2) the suite crashed with a signal (`SIGSEGV`, `SIGKILL`) before it reported any test; (3) in the same full run, the suite failed after a suite of case 1, with the same connection sign and no assertion failure. Start the retry in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: the row can wait in the test line first. Any other failure gets no retry. The gate passes only when each failed suite qualified and its retry passed; write `full run: <counts>; infra: <suite> (<sign>), retried alone: <counts>`. Any other failure (except a file that `codex-step.mjs sort` called `- flaky:` or `- base failure:`, Step 2), a failed retry, or a retry that cannot start keeps the gate failed: fix it (or report it as open), then run the full command again. Take the counts from the saved output (search it with the Grep tool). Never run a suite again only to read its counts.
+3. Read the result counts per command: passed, failed, skipped. With shards (`[check-slot] shard <i>/<n>` lines), add the counts of each shard; the last line names the failed shards. Check for 0 failed (or only infra failures that item 2a cleared, or only files that `codex-step.mjs sort` called `- flaky:` or `- base failure:`; keep the raw counts in the line), and that the count of tests that ran is not 0 (this applies to a command that ran; a Scoped gate with 0 test files runs no command).
+4. Only then report. A skipped test is not a pass. Results from an earlier run do not count, except the Codex scoped run of **After a Codex fallback**, for the files it passed.
 @@IF MOD_STEP_GATE@@
 5. When all tests pass, run `bash .claude/scripts/workflow-complete-step.sh <plan-basename> test` (`<plan-basename>` without `.md`).
 @@END@@
@@ -180,7 +192,7 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 ### Red flags — stop if you catch yourself doing one of these
 
 - "The tests should pass" or "probably pass" without a run.
-- A result from an earlier run instead of a fresh one.
+- A result from an earlier run instead of a fresh one (except the Codex scoped run of **After a Codex fallback**, for the files it passed).
 - A lint or test verdict from the last lines of a long output.
 - "All tests pass" when some were skipped, or when a scoped run ran 0 tests or every file (a Scoped gate with 0 test files runs no command, and says so).
 - Only the unit tests ran, but the scope also needs the end-to-end tests.

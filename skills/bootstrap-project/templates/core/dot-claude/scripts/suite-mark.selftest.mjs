@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, unitTestFilesOf, generatedSubmodulesOf, nameKey, isUnitTestPath, normalizeFailed, importGraph, testsOf } from './suite-mark.mjs';
+import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, unitTestFilesOf, generatedSubmodulesOf, nameKey, isUnitTestPath, normalizeFailed, importGraph, testsOf, flakyFiles } from './suite-mark.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'suite-mark.mjs');
 const REPORT = '.plans/auto-runs/20261201-090000-demo.md';
@@ -1692,6 +1692,20 @@ test('flaky full: a test that imports the changed file is touched; one that does
     editOrders(r);
     expect(flaky(r, filler(1)), 1, /^touched by the change: test\/filler1\.test\.js$/m);
     expect(flaky(r, filler(2)), 0, /^rerun alone: 1 test files$/m);
+  } finally { cleanup(r); }
+});
+
+test('flakyFiles: scoped false counts only the change as touched; the default also counts its scoped tests', () => {
+  const r = scopeRepo({ ...ORDERS, [filler(1)]: "import './h.js';\n", 'test/h.js': "import '../src/feature/orders.js';\n" });
+  try {
+    editOrders(r);
+    r.put('test/orders.test.js', "import '../src/feature/orders';\n// edited\n");
+    const root = realpathSync(r.dir);
+    assert.deepEqual(flakyFiles(root, 'main', null, [filler(1)]), { reason: 'touched by the change: test/filler1.test.js' });
+    assert.deepEqual(flakyFiles(root, 'main', null, [filler(1)], { scoped: false }), { rerun: ['test/filler1.test.js'] });
+    // a test file of the change is touched in both
+    assert.deepEqual(flakyFiles(root, 'main', null, ['test/orders.test.js']), { reason: 'touched by the change: test/orders.test.js' });
+    assert.deepEqual(flakyFiles(root, 'main', null, ['test/orders.test.js'], { scoped: false }), { reason: 'touched by the change: test/orders.test.js' });
   } finally { cleanup(r); }
 });
 

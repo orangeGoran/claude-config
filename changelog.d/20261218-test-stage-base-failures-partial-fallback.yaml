@@ -1,0 +1,18 @@
+kind: changed
+audience: internal
+scope: pipeline-test
+summary: |
+  A failing test file that is not in the diff now runs alone on the branch, and then on the base
+  branch, before it counts as a failure of the change. A base failure needs the same failing test
+  names on both sides. After a Codex test step falls back to Claude, the Claude test session runs
+  only the files that are still open, not the full test step again.
+internal: |
+  `suite-mark.mjs` `flakyFiles(root, base, versionFile, names, { scoped: false })` counts only the
+  change as touched (no `testsOf()`); `codex-step.mjs sort` uses it, so a scoped test outside the diff
+  is sorted too. A base failure needs test names on both sides, and each branch name among the base
+  names; else `- failed:` with the reason. New `codex-step.mjs open --report <r.md>`: it reads
+  `<report>-codex-test.txt` and prints the open `failed` and `sandbox` files (exit 0) or
+  `full: <reason>` (exit 1). `skill-3-test --after-codex` (passed by `phase-implement-test.md`) runs
+  only those files; the scoped gate of `unit-suite.md` and `skill-3-test` Step 2 use the same sort.
+  `render.mjs` adds the allow rules for `codex-step.mjs sort` and `open` in every repo. Needs
+  `/bootstrap-project --upgrade` in a project.
