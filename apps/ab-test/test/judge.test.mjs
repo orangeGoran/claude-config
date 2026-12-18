@@ -9,7 +9,7 @@ import path from 'node:path';
 import { defaultRun, takeLock, freeLock } from '../sandbox.mjs';
 import { main } from '../ab.mjs';
 import { BLIND_EXCLUDES, diffStat } from '../metrics.mjs';
-import { SHAPE_PATTERNS, REVIEW_SCHEMA, parseTap, classify, hiddenResult, runHidden, makeJudgeCopy, blindDiffs, runCodex, judge, tapName, defaultJudgeRun, parseJestJson, judgeRule, applyControl } from '../judge.mjs';
+import { SHAPE_PATTERNS, REVIEW_SCHEMA, parseTap, classify, hiddenResult, runHidden, makeJudgeCopy, blindDiffs, runCodex, judge, tapName, defaultJudgeRun, parseJestJson, judgeRule, applyControl, makeResultCopy } from '../judge.mjs';
 import { folder, fakeRepo, fakeSubmoduleRepo, fakeBin, writeTargets, git, usageServer, usageAt, fakeSampler, CODEX_ANSWER, CODEX_BODIES } from './ab-helpers.mjs';
 
 // The real output of `check-slot.mjs one --test-reporter=tap` (Node 24) on a test file that imports a missing export.
@@ -132,6 +132,20 @@ test('parseTap reads the real behaviour output: counts, one failure per failed t
   assert.equal(r.failures[0].line, 'Expected values to be strictly equal:');
   assert.equal(r.failures[1].line, 'the button text');
   assert.deepEqual(r.failures.map(classify), ['behaviour', 'behaviour']);
+});
+
+test('parseTap gives the names of the passed tests in passes, with no suite and no skipped test, and hiddenResult keeps names', () => {
+  assert.deepEqual(parseTap(BEHAVIOUR_TAP, 1).passes, ['adds one and one']);
+  assert.deepEqual(parseTap(SHAPE_TAP, 1).passes, []);
+  const suiteTap = ['TAP version 13', '# Subtest: Ana group', '    # Subtest: greets Ana', '    ok 1 - greets Ana', '      ---', "      type: 'test'", '      ...',
+    '    # Subtest: later', '    ok 2 - later # SKIP', '    1..2', 'ok 1 - Ana group', '  ---', "  type: 'suite'", '  ...', '1..1', '# pass 1', '# fail 0', ''].join('\n');
+  assert.deepEqual(parseTap(suiteTap, 0).passes, ['greets Ana']);
+  const h = hiddenResult([{ file: 'test/b.test.mjs', code: 1, text: BEHAVIOUR_TAP }]);
+  assert.deepEqual(h.names, [
+    { file: 'test/b.test.mjs', name: 'adds one and one', ok: true },
+    { file: 'test/b.test.mjs', name: 'the count is right', ok: false },
+    { file: 'test/b.test.mjs', name: 'says hello', ok: false },
+  ]);
 });
 
 test('parseTap and classify give shape for the real missing-export output, from its comment lines', () => {
@@ -452,6 +466,23 @@ test('makeJudgeCopy removes an old copy, takes back the stripped config and refu
   mkdirSync(path.join(s.dir, 'runs', 'b-9'));
   writeFileSync(path.join(s.dir, 'runs', 'b-9', 'metrics.json'), JSON.stringify({ status: 'failed: result error', resultCommit: null }));
   assert.throws(() => makeJudgeCopy({ dir: s.dir, n: 9 }), (e) => e.refused === true && /not done/.test(e.message));
+});
+
+test('makeResultCopy clones a run at its result commit with the config back, and with restoreConfig false keeps it stripped', async (t) => {
+  const s = await setup(t);
+  const m = metricsOf(s.dir, 'b-1');
+  const into = path.join(s.dir, 'judge', 'copy-full');
+  assert.equal(makeResultCopy({ dir: s.dir, runName: 'b-1', resultCommit: m.resultCommit, into }), into);
+  assert.equal(git(into, 'rev-parse', 'HEAD'), m.resultCommit);
+  assert.ok(existsSync(path.join(into, 'b.txt')));
+  assert.ok(existsSync(path.join(into, 'CLAUDE.md')));
+  assert.ok(existsSync(path.join(into, '.claude', 'settings.json')));
+  const bare = path.join(s.dir, 'judge', 'copy-bare');
+  makeResultCopy({ dir: s.dir, runName: 'b-1', resultCommit: m.resultCommit, into: bare, restoreConfig: false });
+  assert.equal(git(bare, 'rev-parse', 'HEAD'), m.resultCommit);
+  assert.ok(existsSync(path.join(bare, 'b.txt')));
+  assert.equal(existsSync(path.join(bare, 'CLAUDE.md')), false);
+  assert.equal(existsSync(path.join(bare, '.claude', 'settings.json')), false);
 });
 
 test('blindDiffs leaves out .plans and changelog.d, and B starts after the strip commit', async (t) => {

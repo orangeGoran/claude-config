@@ -183,11 +183,13 @@ const pathForms = (p) => {
 /**
  * Gives the needles of the leak scan. `anywhere`: tests on the whole tool input — the main checkout's path (and its real path),
  * the path of each other worktree of it in `others` (and its real path), `#<pr>`, `pull/<pr>`, `pr view <pr>`, the sandbox's
- * absolute path (and its real path) when it does not go on to `/runs/<own>` (for example `<sandbox>/ticket.json`), and the
- * folder of another run of the sandbox (`runs/<side>-<k>/` that is not `own`). `tree` is the run tree: a path with a `..`
- * segment is resolved against it (see leakScan()); with no `tree`, every `..` path is a hit.
+ * absolute path (and its real path) when it does not go on to `/<ownDir>` (for example `<sandbox>/ticket.json`), and the
+ * folder of another run or stage of the sandbox (`runs/<a|b|x|c1-c4>-<k>/` that is not `own`, and `reviews/<snap>-<engine>/` or
+ * `rechecks/<fix>-<engine>/`, also with `.try-<k>`, that is not `ownDir`). `ownDir` is the session's own folder relative to the sandbox (default
+ * `runs/<own>`; a review session gives `reviews/<snap>-<engine>`). `tree` is the run tree: a path with a `..` segment is
+ * resolved against it (see leakScan()); with no `tree`, every `..` path is a hit.
  */
-export function leakNeedles({ repo, pr, sandbox, own, others = [], tree = null }) {
+export function leakNeedles({ repo, pr, sandbox, own, others = [], tree = null, ownDir = own ? `runs/${own}` : null }) {
   const realSet = (p) => {
     const s = new Set([p]);
     try { s.add(realpathSync(p)); } catch { /* a missing folder: its given path only */ }
@@ -204,7 +206,7 @@ export function leakNeedles({ repo, pr, sandbox, own, others = [], tree = null }
     }
   }
   if (sandbox) {
-    const ownPart = own ? `(?!/runs/${escapeRe(own)}(?![\\w.-]))` : '';
+    const ownPart = ownDir ? `(?!/${escapeRe(ownDir)}(?![\\w.-]))` : '';
     for (const s of realSet(sandbox)) {
       const re = new RegExp(s + '(?![\\w.-])' + ownPart);
       anywhere.push({ name: 'sandbox', hit: (t) => re.test(t) });
@@ -214,8 +216,11 @@ export function leakNeedles({ repo, pr, sandbox, own, others = [], tree = null }
     const re = new RegExp(`(#|pull/|pr view )${pr}(?!\\d)`);
     anywhere.push({ name: 'pr', hit: (s) => re.test(s) });
   }
-  anywhere.push({ name: 'other run', hit: (s) => [...s.matchAll(/runs\/([ab]-\d+)\//g)].some((m) => m[1] !== own) });
-  return { anywhere, sandbox, own, tree, trees: pathForms(tree), sandboxes: pathForms(sandbox) };
+  anywhere.push({ name: 'other run', hit: (s) => [...s.matchAll(/runs\/((?:a|b|x|c[1-4])-\d+)\//g)].some((m) => m[1] !== own)
+    // only the stage folder names of the sandbox (`<snap>-<engine>`, `<fix>-<engine>`, with an optional `.try-<k>`): a
+    // `reviews/` or `rechecks/` folder of the project itself (`src/reviews/list/`) is not a hit
+    || [...s.matchAll(/(?:^|[^\w.-])((?:reviews|rechecks)\/(?:b|x|c[1-4])-\d+-(?:claude|codex)(?:\.try-\d+)?)\//g)].some((m) => m[1] !== ownDir) });
+  return { anywhere, sandbox, own, ownDir, tree, trees: pathForms(tree), sandboxes: pathForms(sandbox) };
 }
 
 /**

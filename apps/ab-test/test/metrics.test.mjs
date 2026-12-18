@@ -72,6 +72,43 @@ test('leakScan flags the main checkout, other runs, a path out of the tree and t
   assert.match(r.lines[0], /^Bash: \{"command":"cat /);
 });
 
+test('leakScan flags the experiment 2 folders of another run or stage, and not the own stage folder (ownDir)', () => {
+  const sandbox = '/tmp/ab/9001';
+  const b2 = leakNeedles({ repo: '/tmp/ab/main', pr: 335, sandbox, own: 'b-2', tree: `${sandbox}/runs/b-2/tree` });
+  const other = [
+    { name: 'Read', input: { file_path: `${sandbox}/runs/c3-1/tree/x` } },
+    { name: 'Bash', input: { command: 'cat runs/x-1/tree/x' } },
+    { name: 'Bash', input: { command: 'cat reviews/b-1-codex/copy/x' } },
+    { name: 'Bash', input: { command: 'cat rechecks/c1-1-claude/fix.patch' } },
+  ];
+  for (const h of other) assert.equal(leakScan([h], b2).suspect, true, JSON.stringify(h));
+  const stage = `${sandbox}/reviews/b-1-codex`;
+  const review = leakNeedles({ repo: '/tmp/ab/main', pr: 335, sandbox, own: null, ownDir: 'reviews/b-1-codex', tree: stage });
+  assert.equal(review.ownDir, 'reviews/b-1-codex');
+  const own = [
+    { name: 'Bash', input: { command: `cat ${stage}/code/src/a.mjs` } },
+    { name: 'Bash', input: { command: `cat ${stage}/change.patch` } },
+    { name: 'Read', input: { file_path: `${stage}/plan.md` } },
+  ];
+  assert.deepEqual(leakScan(own, review), { suspect: false, lines: [] });
+  for (const h of [
+    { name: 'Read', input: { file_path: `${sandbox}/reviews/b-1-claude/code/x` } },
+    { name: 'Read', input: { file_path: `${sandbox}/runs/b-1/tree/x` } },
+    { name: 'Read', input: { file_path: `${sandbox}/judge/review-b-1.json` } },
+  ]) assert.equal(leakScan([h], review).suspect, true, JSON.stringify(h));
+  // a lost try of the own stage is another folder; a reviews/ or rechecks/ folder of the project is not a stage folder
+  assert.equal(leakScan([{ name: 'Bash', input: { command: 'cat reviews/b-1-codex.try-1/copy/x' } }], review).suspect, true);
+  const project = [
+    { name: 'Read', input: { file_path: `${sandbox}/runs/b-2/tree/src/reviews/list/x.mjs` } },
+    { name: 'Bash', input: { command: 'ls app/rechecks/new/' } },
+  ];
+  assert.deepEqual(leakScan(project, b2), { suspect: false, lines: [] });
+  assert.deepEqual(leakScan([{ name: 'Bash', input: { command: `cat ${stage}/code/src/reviews/list/x.mjs` } }], review), { suspect: false, lines: [] });
+  // the default ownDir is runs/<own>: a B run keeps its plan 1 result
+  assert.equal(b2.ownDir, 'runs/b-2');
+  assert.equal(leakScan([{ name: 'Read', input: { file_path: `${sandbox}/runs/b-2/tree/x` } }], b2).suspect, false);
+});
+
 // a sandbox in a temp folder: <sandbox>/runs/b-2/tree, with `link` in the tree pointing to <sandbox>/judge
 const treeSandbox = (t) => {
   const sandbox = folder(t);

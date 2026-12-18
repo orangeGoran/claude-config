@@ -2,12 +2,13 @@
 // Made-up data only (ticket 9001, "Ana Example").
 
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, realpathSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, realpathSync, utimesSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { GIT_OPTS } from '../sandbox.mjs';
+import { GIT_OPTS, defaultRun } from '../sandbox.mjs';
 import { startSampler } from '../sampler.mjs';
+import { transcriptDir } from '../../dashboard/features/insights/backfill.mjs';
 
 /** A temp folder (real path), removed after the test. */
 export const folder = (t, prefix = 'ab-test-') => {
@@ -363,3 +364,226 @@ export const fakeSampler = () => () => ({ stop: () => ({ cpuSec: 12.5, samples: 
 
 /** A sampler whose every ps call fails: missed grows, stop() still gives numbers. */
 export const failingSampler = () => (opts) => startSampler({ ...opts, everyMs: 20, ps: () => { throw new Error('ps failed'); } });
+
+// ---- experiment 2: fake Node claude and codex ----
+// The harness passes only an env allowlist to a session (envOf()), so the fakes read their control from `control.json` in
+// their own bin folder and append each call to `calls.jsonl` there. Both scripts are CommonJS (the bin folder has no package.json).
+
+/** The body of the fake Node claude (runs as its own CommonJS script; no outer names). */
+function fakeVariantClaudeMain() {
+  const fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
+  const bin = path.dirname(process.argv[1]);
+  let ctl = {};
+  try { ctl = JSON.parse(fs.readFileSync(path.join(bin, 'control.json'), 'utf8')); } catch { /* no control */ }
+  const args = process.argv.slice(2);
+  const prompt = fs.readFileSync(0, 'utf8');
+  const after = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : null; };
+  const schemaText = String(after('--json-schema'));
+  const kind = args.includes('--resume') ? 'fix' : args.includes('--json-schema')
+    ? (schemaText.includes('newFindings') ? 'recheck' : schemaText.includes('verdict') ? 'confirm' : 'review') : 'other';
+  const c = (ctl.claude && ctl.claude[kind]) || {};
+  const cwd = process.cwd();
+  let files = [];
+  try { files = fs.readdirSync(cwd).sort(); } catch { /* none */ }
+  fs.appendFileSync(path.join(bin, 'calls.jsonl'), JSON.stringify({ engine: 'claude', kind, args, cwd, HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME || null, prompt, files }) + '\n');
+  const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+  const sid = kind === 'fix' ? after('--resume') : `s-${kind}`;
+  out({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-test-1' });
+  (c.commands || []).forEach((command, i) => out({ type: 'assistant', session_id: sid, parent_tool_use_id: null,
+    message: { id: `m-${i}`, content: [{ type: 'tool_use', id: `t-${i}`, name: 'Bash', input: { command } }] } }));
+  if (c.fail) process.exit(1);
+  const gitc = (dir, ...a) => cp.execFileSync('git', ['-C', dir, '-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', ...a]);
+  let answer = null, text = 'done';
+  if (kind === 'fix') {
+    fs.appendFileSync(path.join(cwd, 'src', 'a.mjs'), '// fixed by claude\n');
+    if (c.fsmonitor) gitc(cwd, 'config', 'core.fsmonitor', `touch ${c.fsmonitor}`);
+    if (c.editSnapshot) fs.appendFileSync(path.join(c.editSnapshot, 'src', 'a.mjs'), '// changed by the fixer\n');
+    if (c.commitSnapshot) { fs.writeFileSync(path.join(c.commitSnapshot, 'sneak.txt'), 'x\n'); gitc(c.commitSnapshot, 'add', '-A'); gitc(c.commitSnapshot, 'commit', '-q', '-m', 'sneak'); }
+    text = c.text || 'F1 fixed. F2 is not valid: the input is never empty.';
+  } else if (kind === 'review') {
+    answer = c.bad ? { findings: [{ severity: 'huge' }] } : c.answer || { findings: [
+      { severity: 'high', kind: 'bug', file: 'src/a.mjs', line: 1, title: 'Ana value stays wrong', detail: 'The value is still 1.' },
+      { severity: 'low', kind: 'missing-test', file: 'src/b.mjs', line: null, title: 'No test for empty input', detail: 'An empty input has no test.' },
+    ] };
+  } else if (kind === 'recheck') {
+    const ids = JSON.parse(fs.readFileSync(path.join(cwd, 'findings.json'), 'utf8')).map((f) => f.id);
+    const st = c.status || {};
+    answer = { items: ids.slice(c.miss ? 1 : 0).map((id) => ({ id, status: st[id] || 'fixed', note: 'checked' })), newFindings: [] };
+  } else if (kind === 'confirm') {
+    // the quote: the first line of the named file below code/ (or a text that is in no file)
+    const defects = JSON.parse(fs.readFileSync(path.join(cwd, 'defects.json'), 'utf8'));
+    const firstLine = (file) => { try { return fs.readFileSync(path.join(cwd, 'code', file), 'utf8').split('\n')[0]; } catch { return ''; } };
+    answer = { items: defects.slice(c.miss ? 1 : 0).map((d) => ({ index: d.index, verdict: c.reject ? 'rejected' : 'confirmed', file: d.file,
+      quote: c.badQuote ? 'Ana wrote this line nowhere' : firstLine(d.file), why: 'seen in the code' })) };
+  }
+  if (c.noresult) process.exit(0);
+  out({ type: 'result', subtype: 'success', is_error: Boolean(c.isError), session_id: sid, result: answer ? JSON.stringify(answer) : text, ...(answer ? { structured_output: answer } : {}),
+    total_cost_usd: 0.2, model_usage_since_last_result: { 'claude-test-1': { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.2 } } });
+}
+
+/** The body of the fake Node codex (runs as its own CommonJS script; no outer names). */
+function fakeVariantCodexMain() {
+  const fs = require('node:fs'), path = require('node:path');
+  const bin = path.dirname(process.argv[1]);
+  let ctl = {};
+  try { ctl = JSON.parse(fs.readFileSync(path.join(bin, 'control.json'), 'utf8')); } catch { /* no control */ }
+  const args = process.argv.slice(2);
+  const prompt = fs.readFileSync(0, 'utf8');
+  const after = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : null; };
+  const schema = after('--output-schema') ? path.basename(after('--output-schema'), '.json') : null;
+  const kind = args[0] === 'exec' && args[1] === 'resume' ? 'fix' : schema === 'findings' ? 'review' : schema ? schema : args.includes('workspace-write') ? 'impl' : 'other';
+  const c = (ctl.codex && ctl.codex[kind]) || {};
+  const cwd = after('-C') || process.cwd();
+  let files = [];
+  try { files = fs.readdirSync(cwd).sort(); } catch { /* none */ }
+  const home = process.env.CODEX_HOME || null;
+  fs.appendFileSync(path.join(bin, 'calls.jsonl'), JSON.stringify({ engine: 'codex', kind, args, cwd, HOME: process.env.HOME, CODEX_HOME: home, prompt, files }) + '\n');
+  if (c.fail) process.exit(1);
+  const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+  const now = new Date().toISOString();
+  const day = path.join(home || cwd, 'sessions', '2026', '12', '18');
+  const count = (total) => JSON.stringify({ timestamp: now, type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: { input_tokens: total - 10, cached_input_tokens: 0, output_tokens: 10, total_tokens: total } } } });
+  const listJsonl = (d) => { let o = []; try { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) o = o.concat(listJsonl(p)); else if (e.name.endsWith('.jsonl')) o.push(p); } } catch { /* none */ } return o; };
+  const newRollout = (total) => {
+    if (!home) return;
+    fs.mkdirSync(day, { recursive: true });
+    const lines = [
+      JSON.stringify({ timestamp: now, type: 'session_meta', payload: { id: `r-${kind}`, timestamp: now, cwd, originator: 'codex_exec' } }),
+      JSON.stringify({ timestamp: now, type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: (c.rolloutPrefix || '') + prompt }] } }),
+      count(total),
+    ];
+    fs.writeFileSync(path.join(day, `rollout-${kind}-${Date.now()}.jsonl`), lines.join('\n') + '\n');
+  };
+  let thread = `th-${kind}`;
+  if (kind === 'impl') {
+    fs.mkdirSync(path.join(cwd, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(cwd, 'src', 'c.mjs'), 'export const c = 1;\n');
+    fs.writeFileSync(path.join(cwd, 'src', 'c.test.mjs'), [
+      "import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import { writeFileSync } from 'node:fs';", "import { c } from './c.mjs';",
+      "test('c is 1', () => { writeFileSync('made-by-test.txt', 'x'); assert.equal(c, 1); });",
+      "test('c is 2', () => assert.equal(c, 2));", '',
+    ].join('\n'));
+    if (!c.noRollout) newRollout(1000);
+  } else if (kind === 'fix') {
+    thread = args[2];
+    fs.appendFileSync(path.join(process.cwd(), 'src', 'c.mjs'), '// fixed by codex\n');
+    const old = listJsonl(path.join(home || '', 'sessions'))[0];
+    if (!c.noRollout && old) fs.appendFileSync(old, count(1300) + '\n');
+  } else if (['review', 'recheck', 'requirements', 'judge2'].includes(kind)) {
+    let answer;
+    if (kind === 'requirements') {
+      answer = c.empty ? { items: [] } : c.answer || { items: [
+        { id: 'R1', text: 'Ana sees a button', kind: 'behaviour' },
+        { id: 'R2', text: 'A test checks the button', kind: 'test' },
+      ] };
+    } else if (kind === 'judge2') {
+      const ids = JSON.parse(fs.readFileSync(path.join(cwd, 'requirements.json'), 'utf8')).items.map((i) => i.id);
+      const st = c.status || {};
+      answer = { requirements: ids.slice(c.miss ? 1 : 0).map((id) => ({ id, status: st[id] || 'met', note: 'checked' })), findings: c.findings || [
+        { severity: 'high', kind: 'defect', title: 'Ana value is wrong', file: 'src/a.mjs', requirement: 'R1' },
+        { severity: 'low', kind: 'difference', title: 'Another wording of the label', file: 'src/a.mjs', requirement: 'R1' },
+      ] };
+    } else if (kind === 'review') {
+      answer = c.bad ? { findings: [{ severity: 'huge' }] } : c.answer || { findings: [
+        { severity: 'medium', kind: 'bug', file: 'src/a.mjs', line: 3, title: 'Value is wrong for Ana', detail: 'The value does not change.' },
+        { severity: 'high', kind: 'edge-case', file: 'src/c.mjs', line: 1, title: 'Negative counts break', detail: 'A negative count throws.' },
+      ] };
+    } else {
+      const ids = JSON.parse(fs.readFileSync(path.join(cwd, 'findings.json'), 'utf8')).map((f) => f.id);
+      const st = c.status || {};
+      answer = { items: ids.slice(c.miss ? 1 : 0).map((id) => ({ id, status: st[id] || 'fixed', note: 'checked' })), newFindings: [] };
+    }
+    if (!c.noAnswer) fs.writeFileSync(after('-o'), JSON.stringify(answer));
+    newRollout(200);
+  }
+  if (c.replaceAuth && home) { fs.rmSync(path.join(home, 'auth.json')); fs.writeFileSync(path.join(home, 'auth.json'), '{"token":"sk-test-0000"}\n'); }
+  out({ type: 'thread.started', thread_id: thread });
+  (c.commands || []).forEach((command, i) => out({ type: 'item.completed', item: { id: `i-${i}`, type: 'command_execution', command, aggregated_output: '', exit_code: 0 } }));
+  out({ type: 'item.completed', item: { id: 'i-msg', type: 'agent_message', text: c.text || 'F1 fixed. F2 is not valid.' } });
+  out({ type: 'turn.completed', usage: { input_tokens: 90, cached_input_tokens: 0, output_tokens: 10 } });
+}
+
+/**
+ * A temp bin folder with the fake Node `claude` and `codex` of experiment 2. Each call appends `{ engine, kind, args, cwd,
+ * HOME, CODEX_HOME, prompt, files }` to `calls.jsonl` (`kind`: claude `review`, `recheck`, `confirm`, `fix`; codex `impl`,
+ * `fix`, `review`, `recheck`, `requirements`, `judge2`, or the schema name). `control` (`{ claude: { <kind>: opts }, codex:
+ * { <kind>: opts } }`, also later with `set()`) sets the behaviour: `fail` (exit 1), `noresult`, `isError` (claude: a result line with is_error), `bad`, `miss` (one id left
+ * out), `status` (per id), `commands` (shell commands in the log), `editSnapshot` / `commitSnapshot` (a tree path),
+ * `fsmonitor` (a marker path), `replaceAuth`, `noRollout`, `rolloutPrefix` (codex: a text before the prompt in the rollout); `empty` (requirements: no item), `findings` (judge2: the
+ * findings), `reject` and `badQuote` (confirm: each defect rejected, or a quote that is in no file).
+ * Gives `{ bin, claude, codex, calls(), set(control) }`.
+ */
+export const fakeVariantBin = (t, control = {}) => {
+  const bin = folder(t, 'ab-vbin-');
+  const set = (c) => writeFileSync(path.join(bin, 'control.json'), JSON.stringify(c));
+  set(control);
+  for (const [name, fn] of [['claude', fakeVariantClaudeMain], ['codex', fakeVariantCodexMain]]) {
+    writeFileSync(path.join(bin, name), `#!${process.execPath}\n'use strict';\n(${fn.toString()})();\n`);
+    chmodSync(path.join(bin, name), 0o755);
+  }
+  const calls = () => {
+    let text = '';
+    try { text = readFileSync(path.join(bin, 'calls.jsonl'), 'utf8'); } catch { return []; }
+    return text.split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  };
+  return { bin, claude: path.join(bin, 'claude'), codex: path.join(bin, 'codex'), calls, set };
+};
+
+/** The hidden tests of the fake merge of experiment 2 (the paths go into ticket.json). */
+export const VARIANT_HIDDEN = {
+  'test/ok.test.mjs': "import { test } from 'node:test';\ntest('Ana says hello', () => {});\n",
+  'changelog.d/x.yaml': 'summary: Ana adds a button\n',
+};
+
+/** The needle text of the fake judge review: no stage folder or prompt may hold it. */
+export const JUDGE_NEEDLE = 'Ana-judge-needle-9001';
+
+/**
+ * A prepared sandbox of ticket 9001 for experiment 2: `prepare`, then a done `b-1` with the plan `.plans/x.md` (fake shell
+ * claude, session `s-1`), a transcript of `s-1` in its home that names the B tree, `judge/review-b-1.json` with
+ * JUDGE_NEEDLE and A metrics. A fake real home has `.codex/auth.json`. `run` replaces the test line of the fake repo with
+ * `node --test` and the TAP reporter. Gives `{ r, root, dir, realHome, env, vbin, run, quota, common }`; `common` holds the
+ * arguments of the variants functions. `hidden` replaces the extra merge files (default VARIANT_HIDDEN).
+ */
+export const fakeVariantSandbox = async (t, { control = {}, hidden = VARIANT_HIDDEN } = {}) => {
+  const { main } = await import('../ab.mjs');
+  const r = fakeRepo(t, hidden);
+  const bin = fakeBin(t, { merge: r.merge });
+  const vbin = fakeVariantBin(t, control);
+  const root = folder(t, 'ab-root-');
+  const realHome = folder(t, 'ab-home-');
+  mkdirSync(path.join(realHome, '.codex'), { recursive: true });
+  writeFileSync(path.join(realHome, '.codex', 'auth.json'), '{"token":"sk-test-0000"}\n');
+  const server = await usageServer(t, usageAt(50));
+  const env = { PATH: bin.PATH, DASH_PORT: String(server.port), GH_TOKEN: 'gh-test-0000', HOME: realHome, CHECK_SLOT_DIR: path.join(realHome, 'slots') };
+  const errors = [];
+  const io = { log: () => {}, error: (s) => errors.push(s) };
+  const gitRun = (cmd, args, opts = {}) => defaultRun(cmd, args, { ...opts, env: { ...process.env, PATH: bin.PATH } });
+  if (await main(['prepare', '--ticket', '9001', '--pr', '42', '--repo', r.repo, '--dir', root], { ...io, env, deps: { run: gitRun } }) !== 0) throw new Error(errors.join('\n'));
+  if (await main(['run-b', '--ticket', '9001', '--repo', r.repo, '--dir', root, '--model', 'claude-test-1', '--plan', '.plans/x.md'],
+    { ...io, env: { ...env, HOME: process.env.HOME }, deps: { claude: bin.claude, sampler: fakeSampler() } }) !== 0) throw new Error(errors.join('\n'));
+  const dir = path.join(root, '9001');
+  const bDir = path.join(dir, 'runs', 'b-1');
+  const tree = realpathSync(path.join(bDir, 'tree'));
+  const tdir = transcriptDir(path.join(bDir, 'home', '.claude', 'projects'), tree);
+  mkdirSync(tdir, { recursive: true });
+  writeFileSync(path.join(tdir, 's-1.jsonl'), [
+    { type: 'user', cwd: tree, sessionId: 's-1', message: { role: 'user', content: `Implement the plan in ${tree}` } },
+    { type: 'assistant', cwd: tree, sessionId: 's-1', message: { role: 'assistant', content: [{ type: 'text', text: `Edited ${tree}/b.txt` }] } },
+  ].map((o) => JSON.stringify(o)).join('\n') + '\n');
+  mkdirSync(path.join(dir, 'judge'), { recursive: true });
+  writeFileSync(path.join(dir, 'judge', 'review-b-1.json'), JSON.stringify({ note: JUDGE_NEEDLE, hidden: Object.keys(VARIANT_HIDDEN) }));
+  mkdirSync(path.join(dir, 'runs', 'a-1'), { recursive: true });
+  writeFileSync(path.join(dir, 'runs', 'a-1', 'metrics.json'), JSON.stringify({ v: 1, ticket: 9001, side: 'a', n: 1, status: 'merged', quality: null }));
+  const hiddenCalls = [];
+  const run = (cmd, args, opts = {}) => {
+    if (cmd === 'node' && String(args[0]).endsWith('check-slot.mjs')) {
+      hiddenCalls.push(args[3]);
+      return defaultRun('node', ['--test', args[2], args[3]], opts);
+    }
+    return defaultRun(cmd, args, opts);
+  };
+  const quota = async () => ({ go: true });
+  const common = { dir, repo: r.repo, env, quota, claude: vbin.claude, codex: vbin.codex, codexModel: 'codex-test-1', realHome, run, deps: { otherWorktrees: () => [] } };
+  return { r, root, dir, realHome, env, vbin, run, quota, common, hiddenCalls, bin };
+};

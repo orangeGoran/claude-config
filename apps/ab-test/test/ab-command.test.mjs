@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultRun } from '../sandbox.mjs';
 import { main, USAGE } from '../ab.mjs';
-import { folder, git, fakeRepo, fakeBin, writeTargets, usageServer, usageAt, fakeSampler, failingSampler, FAKE_LOG, fakeRun } from './ab-helpers.mjs';
+import { folder, git, fakeRepo, fakeBin, writeTargets, usageServer, usageAt, fakeSampler, failingSampler, FAKE_LOG, fakeRun, fakeVariantSandbox } from './ab-helpers.mjs';
 
 const AB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ab.mjs');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -609,7 +609,78 @@ test('report --targets writes the phase 2 page; an unknown key, both or neither 
   assert.match(s.out.errors.join('\n'), /no target nope in /);
   assert.equal(await report(['--round', '1', '--targets', 'web']), 2);
   assert.equal(await report([]), 2);
-  assert.match(s.out.errors.join('\n'), /give --round <1\|2> or --targets <k1,k2>/);
+  assert.match(s.out.errors.join('\n'), /give one of --round <1\|2>, --targets <k1,k2> and --exp 2/);
+});
+
+// ---- experiment 2: variants, judge2, report --exp 2 ----
+
+/** The main() io and deps of a fakeVariantSandbox(): fake claude and codex, the fake real home, no other worktrees. */
+const variantIo = (s) => {
+  const out = { logs: [], errors: [] };
+  const io = {
+    log: (l) => out.logs.push(l), error: (e) => out.errors.push(e), env: s.env,
+    deps: { claude: s.vbin.claude, codex: s.vbin.codex, realHome: s.realHome, run: s.run, otherWorktrees: () => [], quota: s.quota },
+  };
+  return { out, io };
+};
+
+test('variants runs the stages and prints a line per stage; status lists the x and c runs and the review folders', async (t) => {
+  const s = await fakeVariantSandbox(t);
+  const { out, io } = variantIo(s);
+  const code = await main(['variants', '--ticket', '9001', '--codex-model', 'codex-test-1', '--repo', s.r.repo, '--dir', s.root], io);
+  assert.equal(code, 0, [...out.logs, ...out.errors].join('\n'));
+  assert.ok(out.logs.some((l) => /^C3 \(c3-1\): \d+ of \d+ findings fixed/.test(l)), out.logs.join('\n'));
+  const codexCalls = s.vbin.calls().filter((c) => c.engine === 'codex');
+  assert.ok(codexCalls.length > 0);
+  out.logs.length = 0;
+  assert.equal(await main(['status', '--ticket', '9001', '--dir', s.root], io), 0);
+  const lines = out.logs.join('\n');
+  assert.match(lines, /^9001 {2}x 1 {2}done /m);
+  assert.match(lines, /^9001 {2}c1 1 {2}done .* {2}claude \S+ {2}codex \S+ /m);
+  assert.match(lines, /^9001 {2}reviews\/b-1-codex {2}done /m);
+  assert.match(lines, /^9001 {2}rechecks\/c1-1-codex {2}done /m);
+});
+
+test('variants exits 2 with no sandbox, a bad --only and no Codex model', async (t) => {
+  const s = await fakeVariantSandbox(t);
+  const { out, io } = variantIo(s);
+  const variants = (args) => main(['variants', '--dir', s.root, ...args], io);
+  assert.equal(await variants(['--ticket', '9002', '--codex-model', 'codex-test-1']), 2);
+  assert.match(out.errors.join('\n'), /no sandbox for ticket 9002: run prepare first/);
+  assert.equal(await variants(['--ticket', '9001', '--codex-model', 'codex-test-1', '--only', 'C1,C9']), 2);
+  assert.match(out.errors.join('\n'), /--only takes a comma list of C1, C2, C3, C4/);
+  // the fake real home has no .codex/config.toml: no model
+  assert.equal(await variants(['--ticket', '9001']), 2);
+  assert.match(out.errors.join('\n'), /no Codex model: pass --codex-model/);
+  assert.equal(s.vbin.calls().length, 0, 'no session started');
+  // a model in the Codex config is the default
+  writeFileSync(path.join(s.realHome, '.codex', 'config.toml'), 'model = "codex-test-1"\n');
+  out.errors.length = 0;
+  assert.equal(await variants(['--ticket', '9001', '--only', 'C1']), 0, out.errors.join('\n'));
+  const codexCalls = s.vbin.calls().filter((c) => c.engine === 'codex');
+  assert.ok(codexCalls.length > 0);
+  assert.ok(codexCalls.every((c) => c.args.includes('codex-test-1')), JSON.stringify(codexCalls.map((c) => c.args)));
+});
+
+test('judge2 writes the requirement list and prints its lines; a bad --variants exits 2', async (t) => {
+  const s = await fakeVariantSandbox(t);
+  const { out, io } = variantIo(s);
+  const code = await main(['judge2', '--ticket', '9001', '--variants', 'A,B', '--repo', s.r.repo, '--dir', s.root], io);
+  assert.equal(code, 0, [...out.logs, ...out.errors].join('\n'));
+  assert.equal(out.logs[0], 'requirements: 2 items');
+  assert.ok(JSON.parse(readFileSync(path.join(s.dir, 'runs', 'b-1', 'metrics.json'), 'utf8')).quality2);
+  assert.equal(await main(['judge2', '--ticket', '9001', '--variants', 'B,Z', '--dir', s.root], io), 2);
+  assert.match(out.errors.join('\n'), /--variants takes a comma list of A, B, C1, C2, C3, C4/);
+});
+
+test('report --exp 2 writes the experiment 2 page and prints the artifact-copies line', async (t) => {
+  const s = await fakeVariantSandbox(t);
+  const { out, io } = variantIo(s);
+  const code = await main(['report', '--exp', '2', '--dir', s.root], { ...io, deps: { ...io.deps, tickets: [{ ticket: 9001, pr: 42, slug: SLUG }] } });
+  assert.equal(code, 0, out.errors.join('\n'));
+  const file = path.join(s.root, 'report', 'exp-2.html');
+  assert.match(readFileSync(file, 'utf8'), /A\/B experiment 2: #9001/);
+  assert.ok(out.logs.includes(`next: node scripts/artifact-copies.mjs --save ${file}`));
 });
 
 test('cleanup --target removes only the target sandbox', async (t) => {
@@ -647,7 +718,9 @@ test('bad arguments exit 2 with the usage text', async () => {
   for (const argv of [['run-b'], ['run-b', '--ticket', '../x'], ['nothing'], [], ['status', '--what', '1'], ['run-b', '--ticket', '9001', '--n', '0'],
     ['targets'], ['targets', '--check', '2'], ['report', '--round', '1', '--targets', 'web'],
     ['run-b', '--ticket', '9001', '--max-minutes', 'Infinity'], ['run-b', '--ticket', '9001', '--max-minutes', '50000'],
-    ['judge'], ['judge', '--ticket', '9001', '--n', 'x'], ['judge', '--ticket', '9001', '--plan', 'x']]) {
+    ['judge'], ['judge', '--ticket', '9001', '--n', 'x'], ['judge', '--ticket', '9001', '--plan', 'x'],
+    ['report', '--exp', '3'], ['report', '--round', '1', '--exp', '2'], ['variants'], ['variants', '--ticket', '9001', '--n', '1'],
+    ['judge2'], ['judge2', '--ticket', '9001', '--only', 'B']]) {
     const errors = [];
     assert.equal(await main(argv, { log: () => {}, error: (s) => errors.push(s), env: { AB_TEST_DIR: '/nonexistent-ab' } }), 2, argv.join(' '));
     assert.ok(errors.join('\n').includes(USAGE), argv.join(' '));
