@@ -3,8 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { bootstrapRepo, lanesWith, writePlans, runLanes } from './bootstrap-project-helpers.mjs';
 
 // write one file of the dashboard's central state for the project <name>, under HOME = dir
@@ -380,5 +381,58 @@ test('plan-lanes treats a soft folder entry as soft for every file under it', ()
     assert.deepEqual(ana.softFiles, ['src/locales/de/a.json', 'src/locales/en/a.json', 'src/locales/sl/a.json']);
   } finally {
     rmSync(c.dir, { recursive: true, force: true });
+  }
+});
+
+// This test reads the files of this repo, not of a rendered sample repo: the defect of #376 was a missing value here.
+test("this repo's plan-lanes roots cover every app folder", () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const line = readFileSync(path.join(root, '.claude/scripts/plan-lanes.mjs'), 'utf8').match(/^const FOOTPRINT_ROOTS = (.*);$/m);
+  assert.ok(line, 'plan-lanes.mjs has a FOOTPRINT_ROOTS line');
+  const roots = JSON.parse(line[1].replace(/'/g, '"'));
+  const appFolders = [...new Set(execFileSync('git', ['ls-files', 'apps'], { cwd: root, encoding: 'utf8' })
+    .split('\n').filter(Boolean).map((f) => f.split('/').slice(0, 2).join('/') + '/'))].sort();
+  assert.ok(appFolders.length > 0, 'git ls-files apps finds the app folders');
+  const missing = appFolders.filter((a) => !roots.some((r) => a.startsWith(r)));
+  assert.deepEqual(missing, [], `app folders with no FOOTPRINT_ROOTS entry: ${missing.join(', ')}`);
+  // the render rule of render.mjs: layout.folders (cleaned), then docs/, scripts/, .github/, with no duplicates
+  const folders = JSON.parse(readFileSync(path.join(root, '.claude/bootstrap.json'), 'utf8')).layout.folders;
+  const rendered = [...new Set([...folders.map((f) => f.path.replace(/^\.\//, '').replace(/\/?$/, '/')), 'docs/', 'scripts/', '.github/'])];
+  assert.deepEqual(roots, rendered, 'FOOTPRINT_ROOTS equals the render of layout.folders in .claude/bootstrap.json');
+});
+
+test('plan-lanes counts new and tracked files under a layout folder as hard', () => {
+  const withWorker = (p) => { p.layout.folders = [...p.layout.folders, { path: 'apps/test-worker/', what: 'Test worker' }]; return p; };
+  const a = bootstrapRepo(withWorker);
+  const b = bootstrapRepo();
+  const plans = {
+    'ana-worker-page': '# Plan: ana-worker-page\n\n## Affected files\n\n- `apps/test-worker/page.mjs` — new\n',
+    'bea-worker-fix': '# Plan: bea-worker-fix\n\n## Affected files\n\n- `apps/test-worker/worker.mjs` — modified\n',
+  };
+  try {
+    for (const c of [a, b]) {
+      mkdirSync(path.join(c.repo, 'apps/test-worker'), { recursive: true });
+      writeFileSync(path.join(c.repo, 'apps/test-worker/worker.mjs'), '// worker\n');
+      const git = (...args) => execFileSync('git', ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', ...args], { cwd: c.repo });
+      git('add', 'apps/test-worker/worker.mjs');
+      git('commit', '-q', '-m', 'worker');
+      writePlans(c.repo, plans);
+    }
+    const out = runLanes(a);
+    for (const slug of ['ana-worker-page', 'bea-worker-fix'])
+      assert.ok(!out.excluded.some((x) => x.slug === slug), `${slug} is placed: ${JSON.stringify(out.excluded)}`);
+    const ana = planOf(out, 'ana-worker-page');
+    assert.deepEqual(ana.hardFiles, ['apps/test-worker/page.mjs']);
+    assert.equal(ana.hardFileCount, 1);
+    assert.deepEqual(ana.unresolvedNames, []);
+    assert.deepEqual(planOf(out, 'bea-worker-fix').hardFiles, ['apps/test-worker/worker.mjs']);
+
+    // no layout entry for the folder: the defect shape of #376
+    const ex = runLanes(b).excluded.find((x) => x.slug === 'ana-worker-page');
+    assert.ok(ex, 'ana-worker-page is excluded without the layout folder');
+    assert.deepEqual(ex.unresolvedNames, ['apps/test-worker/page.mjs']);
+  } finally {
+    rmSync(a.dir, { recursive: true, force: true });
+    rmSync(b.dir, { recursive: true, force: true });
   }
 });

@@ -5,21 +5,25 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { stopRule, passRateOf, roundRows, reportHtml, notesHtml, writeReport, median, ticketRow, targetRows, crossSummary, targetsReportHtml, writeTargetsReport } from '../report.mjs';
+import { stopRule, passRateOf, roundRows, reportHtml, notesHtml, writeReport, median, ticketRow, targetRows, crossSummary, targetsReportHtml, writeTargetsReport, planningOf, variantTotal, nullSum } from '../report.mjs';
 import { folder, writeTargets } from './ab-helpers.mjs';
 
 const finding = (severity) => ({ severity, title: 'Ana breaks the button', file: 'src/a.mjs' });
 
-/** A row of roundRows() that counts: A has 1000 × `ratio` tokens, B 1000; B passes `pass` with `behaviour` failures. */
+/**
+ * A row of roundRows() that counts: A has 1000 × `ratio` tokens (with its planning of 300), B 700 of its own plus the same
+ * planning, so 1000 with planning; B passes `pass` with `behaviour` failures.
+ */
 const row = (ticket, { ratio = 14, pass = 19, behaviour = 1, shape = 0, unjudged = 0, highA = 1, highB = 0, aTotal, aCodex, bn = 2 } = {}) => {
   const findA = Array.from({ length: highA }, () => finding('high'));
   const findB = Array.from({ length: highB }, () => finding('high'));
   return {
     ticket, pr: ticket + 1, slug: `20260105-100000-ana-${ticket}`, bn, notRun: false,
     a: { side: 'a', status: 'merged', claude: { total: aTotal === undefined ? ratio * 1000 - 100 : aTotal, cost: 2 },
-      codex: aCodex ?? { total: 100, sessions: 1, unmeasured: 0 }, split: { plan: { claude: { total: 300 } } },
+      codex: aCodex ?? { total: 100, sessions: 1, unmeasured: 0 },
+      split: { plan: { claude: { total: 300, cost: 0.1 }, codex: { total: 0, sessions: 0, unmeasured: 0 }, activeMin: 5, sessions: [] } },
       quality: { hidden: null, review: { [`b-${bn}`]: { findings: findA, better: 'b' } }, diff: { files: 2, added: 10, deleted: 1 } } },
-    b: { side: 'b', status: 'done', plan: { path: '.plans/x.md', sha: 'abc' }, claude: { total: 1000, cost: 0.2 }, codex: null,
+    b: { side: 'b', status: 'done', plan: { path: '.plans/x.md', sha: 'abc' }, claude: { total: 700, cost: 0.2 }, codex: null,
       quality: { hidden: { files: 2, pass, fail: behaviour + shape, shape, behaviour, unjudged, failures: [] }, review: { findings: findB, better: 'b' }, diff: { files: 2, added: 9, deleted: 1 } } },
   };
 };
@@ -85,6 +89,13 @@ test('a ticket with missing numbers does not count', () => {
   const noPlanSession = row(9006);
   noPlanSession.a.split.plan.claude = null;
   assert.equal(stopRule([...six().slice(0, 4), noPlanSession]).counted, 4);
+  // the planning Codex total is null: B with its planning has no total, so no ratio (no Infinity, no go)
+  const noPlanCodex = row(9006);
+  noPlanCodex.a.split.plan.codex = null;
+  const pc = stopRule([...six().slice(0, 4), noPlanCodex]);
+  assert.equal(pc.counted, 4);
+  assert.ok(Number.isFinite(pc.ratio));
+  assert.match(pc.why.join('\n'), /#9006: .*B total with planning not measured/);
   const notJudged = row(9006);
   notJudged.a.quality.review = {};
   assert.equal(stopRule([...six().slice(0, 4), notJudged]).counted, 4);
@@ -139,7 +150,11 @@ test('reportHtml names every ticket and #367, shows not run, escapes the notes a
   assert.match(html, /116 of 300 for 12 changed/);
   r.a.tests.noEnd = 2;
   assert.match(reportHtml({ round: 1, rows, rule: stopRule(rows), notes: '' }), /<td>14 % \+ 2 calls of unknown time<\/td>/);
-  assert.match(html, /think time in the planning chat/);
+  assert.match(html, /The plan minutes are the active minutes of the planning windows \(a gap over 10 min with no open call counts 10\)\./);
+  assert.match(html, /<td>#9002<\/td><td colspan="13" class="miss">not run<\/td>/);
+  assert.match(html, /<th>Run min<\/th><th>Paused min<\/th><th>Plan min<\/th>/);
+  // an old A file with no activeMin: the run and plan minutes are its min values
+  assert.match(html, /<td>#9001<\/td><td>50<\/td><td>n\/a<\/td><td>30<\/td>/);
   assert.match(html, /plan ≈\$0\.4/);
   assert.match(html, /behaviour: <code>src\/a\.test\.mjs<\/code> a is 2 — Expected values to be strictly equal:/);
   assert.match(html, /Stop rule: not decided/);
@@ -197,7 +212,9 @@ test('crossSummary gives the medians per key and over all rows, plus the sums', 
   assert.equal(s.all.counted, 8);
   assert.equal(s.all.result, 'go', s.all.why.join('; '));
   assert.equal(s.all.costA, 16);
-  assert.ok(Math.abs(s.all.costB - 1.6) < 1e-9);
+  // B: 0.2 of its own plus the planning 0.1 of A, on 8 rows
+  assert.ok(Math.abs(s.all.costB - 2.4) < 1e-9);
+  assert.deepEqual(s.all.costBOf, { sum: s.all.costB, measured: 8, of: 8 });
   assert.equal(s.all.setupMin, 3);
   assert.equal(s.perKey.api.excluded, 1);
   assert.equal(s.all.unjudged, 0);
@@ -246,6 +263,96 @@ test('targetsReportHtml has one section per key in order, the title with both ke
   // the page function alone gives the same sections
   const byKey = { web: [r] };
   assert.match(targetsReportHtml({ keys: ['web'], byKey, summary: crossSummary(byKey) }), /<section id="target-web">/);
+});
+
+/** The text of the row `name` of the first ticket table of `html`, cells joined with `|`. */
+const rowText = (html, name) => {
+  const m = html.match(new RegExp(`<tr><th>${name}</th>(.*?)</tr>`));
+  return m ? [...m[1].matchAll(/<td>(.*?)<\/td>/g)].map((x) => x[1]).join(' | ') : null;
+};
+
+/** A row in the shape of round 1 #290: A 31.7M tokens with its planning of 7.5M, B 0.9M flow tokens, a no-plan B b-1. */
+const row290 = () => {
+  const r = row(9001);
+  r.a.claude = { total: 31.6e6, cost: 40 };
+  r.a.codex = { total: 0.1e6, sessions: 2, unmeasured: 0 };
+  r.a.wallMin = 300; r.a.activeMin = 120;
+  r.a.split.plan = { claude: { total: 7.5e6, cost: 6 }, codex: { total: 0, sessions: 0, unmeasured: 0 }, activeMin: 30,
+    sessions: [{ sessionId: 'chat-ana', from: '2026-01-05T09:00:00.000Z', to: '2026-01-05T09:30:00.000Z', notes: ['no skill-1-plan line before the plan Write, the window starts at the last typed user line'] },
+      { sessionId: 'lead-ana', from: '2026-01-05T09:40:00.000Z', to: '2026-01-05T09:50:00.000Z', notes: [] }] };
+  r.b.claude = { total: 0.9e6, cost: 1 };
+  r.b.wallMin = 40; r.b.activeMin = 12;
+  r.b.leak = { suspect: false, lines: [] }; r.b.leakBefore = { suspect: true, lines: ['Bash: ls ../..'] };
+  r.bTextN = 1;
+  r.bText = { ...r.b, plan: null, claude: { total: 2.5e6, cost: 2 }, wallMin: 60, leak: { suspect: true, lines: ['Bash: cat ../../../ticket.json'] }, leakBefore: { suspect: false, lines: [] } };
+  delete r.bText.activeMin;
+  return r;
+};
+
+test('variantTotal adds the planning of A to a run with a plan, field by field, and nothing to a run with no plan', () => {
+  const r = row290();
+  const t = variantTotal(r.b, r);
+  assert.equal(t.claude, 8.4e6);
+  assert.equal(t.tokens, 8.4e6);
+  assert.equal(t.cost, 7);
+  assert.equal(t.min, 42);
+  assert.equal(t.wall, false);
+  assert.deepEqual(planningOf(r), { claude: 7.5e6, cost: 6, codex: 0, activeMin: 30 });
+  const text = variantTotal(r.bText, r);
+  assert.equal(text.planning, null);
+  assert.equal(text.claude, 2.5e6);
+  assert.equal(text.cost, 2);
+  assert.equal(text.min, 60);
+  assert.equal(text.wall, true);
+  // a planning with tokens and a null cost: the tokens get the planning, the cost is null, never the flow cost alone
+  r.a.split.plan.claude.cost = null;
+  const noCost = variantTotal(r.b, r);
+  assert.equal(noCost.claude, 8.4e6);
+  assert.equal(noCost.cost, null);
+  // no A: every planning field is null, so every total of the plan run is null
+  assert.deepEqual(planningOf({ a: null }), { claude: null, cost: null, codex: null, activeMin: null });
+  assert.equal(variantTotal(r.b, { a: null }).tokens, null);
+});
+
+test('the ticket table adds the planning to the plan run only: ratio 3.8, flow + planning, minutes, leak and the planning windows', () => {
+  const r = row290();
+  const html = reportHtml({ round: 1, rows: [r], rule: stopRule([r]), notes: '' });
+  // A 31.7M ÷ (0.9M + 7.5M) = 3.8, not 31.7M ÷ 0.9M = 35.2; the no-plan run keeps its own tokens: 31.7M ÷ 2.5M = 12.7
+  assert.equal(rowText(html, 'A ÷ B tokens'), '— | 3.8x | 12.7x');
+  assert.ok(Math.abs(stopRule([r], { minCounted: 1 }).ratio - 31.7 / 8.4) < 1e-9);
+  // the A column is not changed: its totals already hold its planning
+  assert.equal(rowText(html, 'Claude tokens'), '31.6M | 8.4M (flow 900k + planning 7.5M) | 2.5M');
+  assert.equal(rowText(html, 'Codex tokens'), '100k | 0 (flow 0 + planning 0) | 0');
+  assert.equal(rowText(html, 'Cost'), '$40 (run $n/a + plan ≈$6) | $7 (flow $1 + planning ≈$6) | $2');
+  assert.equal(rowText(html, 'Minutes'), '120 (wall 300) | 42 (flow 12 (wall 40) + planning 30) | 60');
+  assert.equal(rowText(html, 'Leak'), 'n/a | no leak (before: leak suspected) | leak suspected (before: no leak)');
+  assert.match(html, /<p>Planning windows:<\/p><ul class="windows"><li><code>chat-ana<\/code> 2026-01-05T09:00:00\.000Z to 2026-01-05T09:30:00\.000Z \(no skill-1-plan line before the plan Write, the window starts at the last typed user line\)<\/li><li><code>lead-ana<\/code> 2026-01-05T09:40:00\.000Z to 2026-01-05T09:50:00\.000Z<\/li><\/ul>/);
+  // an old B file with no activeMin: its wall minutes plus the planning minutes, marked (wall)
+  delete r.b.activeMin;
+  delete r.a.activeMin;
+  r.a.split.plan.claude.cost = null;
+  const old = reportHtml({ round: 1, rows: [r], rule: stopRule([r]), notes: '' });
+  assert.equal(rowText(old, 'Minutes'), '300 | 70 (wall) (flow 40 (wall) + planning 30) | 60');
+  assert.equal(rowText(old, 'Cost'), '$40 | n/a | $2');
+  assert.equal(rowText(old, 'Claude tokens'), '31.6M | 8.4M (flow 900k + planning 7.5M) | 2.5M');
+  r.a.split.plan.sessions = [];
+  assert.match(reportHtml({ round: 1, rows: [r], rule: stopRule([r]), notes: '' }), /<p class="miss">Planning windows: none<\/p>/);
+});
+
+test('the targets summary shows n/a (k of n measured) for a cost sum with one null value, per target and over all', () => {
+  const web = [row(9001), row(9002)];
+  web[1].a.split.plan.claude.cost = null;
+  const byKey = { web };
+  const summary = crossSummary(byKey);
+  assert.equal(summary.perKey.web.costB, null);
+  assert.deepEqual(summary.perKey.web.costBOf, { sum: null, measured: 1, of: 2 });
+  assert.equal(summary.all.costB, null);
+  assert.equal(summary.perKey.web.costA, 4);
+  const html = targetsReportHtml({ keys: ['web'], byKey, summary });
+  assert.match(html, /<tr><th>B cost \(flow \+ planning\)<\/th><td>n\/a \(1 of 2 measured\)<\/td><td>n\/a \(1 of 2 measured\)<\/td><\/tr>/);
+  assert.match(html, /<tr><th>A cost<\/th><td>\$4<\/td><td>\$4<\/td><\/tr>/);
+  assert.deepEqual(nullSum([1, 2]), { sum: 3, measured: 2, of: 2 });
+  assert.deepEqual(nullSum([]), { sum: 0, measured: 0, of: 0 });
 });
 
 test('writeReport writes report/round-<n>.html below the root', (t) => {

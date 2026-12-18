@@ -85,7 +85,7 @@ test('prepare then run-b runs the fake claude isolated and writes the metrics', 
 
   s.out.logs.length = 0;
   assert.equal(await main(['status', '--dir', s.root], s.io), 0);
-  assert.match(s.out.logs.join('\n'), /^9001 {2}b 1 {2}done {2}wall .* tokens 460 .* prompts 2 .* files 1 {2}no leak$/m);
+  assert.match(s.out.logs.join('\n'), /^9001 {2}b 1 {2}done {2}active n\/a min \(wall .*\) {2}tokens 460 .* prompts 2 .* files 1 {2}no leak$/m);
 });
 
 test('a sampler whose ps fails still ends done', async (t) => {
@@ -307,10 +307,12 @@ test('side-a on a fake run writes the A metrics, status shows n/a for the leak, 
   // no plan session in the fake projects folder: the run part is measured, the sums stay unknown
   assert.ok(m.notes.includes('plan session not found'));
   assert.equal(m.split.run.claude.total, 460);
-  assert.equal(m.split.run.min, 10);
+  // the run minutes come from the log events (4 lines 1 s apart), not from the log change time 10 min later
+  assert.equal(m.split.run.min, Math.round((3 / 60) * 10) / 10);
   assert.equal(m.wallMin, null);
+  assert.equal(m.activeMin, null);
   assert.equal(m.claude.total, null);
-  assert.match(s.out.logs.join('\n'), /^a-1: n\/a min, n\/a tokens, cost n\/a$/m);
+  assert.match(s.out.logs.join('\n'), /^a-1: active n\/a min \(wall n\/a\), n\/a tokens, cost n\/a$/m);
   assert.equal(await main(['status', '--ticket', '9001', '--dir', s.root], s.io), 0);
   assert.match(s.out.logs.join('\n'), /^9001 {2}a 1 {2}merged .* n\/a$/m);
   const file = path.join(s.dir, 'runs', 'a-1', 'metrics.json');
@@ -372,6 +374,73 @@ test('status names a run with no metrics as running while a live process holds i
   writeFileSync(path.join(s.dir, '.lock'), JSON.stringify({ pid: process.pid, start: 1, run: 'b-3' }));
   assert.equal(await main(['status', '--ticket', '9001', '--dir', s.root], s.io), 0);
   assert.match(s.out.logs.join('\n'), /^9001 {2}b 3 {2}running$/m);
+});
+
+/** A B log of 2 Bash calls 40 min apart, each closed at once: 40 min of wall time, 10 active minutes. */
+const MIN = 60000;
+const rescanLog = (cmd2 = 'ls src') => [
+  { type: 'system', subtype: 'init', session_id: 's-1' },
+  { type: 'assistant', timestamp: new Date(0).toISOString(), message: { id: 'm1', content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } },
+  { type: 'user', timestamp: new Date(1000).toISOString(), message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } },
+  { type: 'assistant', timestamp: new Date(40 * MIN).toISOString(), message: { id: 'm2', content: [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: cmd2 } }] } },
+  { type: 'user', timestamp: new Date(40 * MIN + 1000).toISOString(), message: { content: [{ type: 'tool_result', tool_use_id: 't2', content: 'ok' }] } },
+].map((o) => JSON.stringify(o)).join('\n') + '\n';
+
+/** Writes run b-<k> of the sandbox `dir`: its tree folder, plus the log and the metrics when given. */
+const writeBRun = (dir, k, { log = null, metrics = null } = {}) => {
+  const runDir = path.join(dir, 'runs', `b-${k}`);
+  mkdirSync(path.join(runDir, 'tree'), { recursive: true });
+  if (log !== null) writeFileSync(path.join(runDir, 'log.jsonl'), log);
+  if (metrics !== null) writeFileSync(path.join(runDir, 'metrics.json'), JSON.stringify(metrics));
+};
+const bMetrics = (leak) => ({ v: 1, side: 'b', status: 'done', wallMin: 40, claude: { total: 460, cost: 0.5 }, leak });
+
+test('rescan measures each B run again: active minutes and the leak, and status shows the old leak result', async (t) => {
+  const s = await setup(t);
+  writeBRun(s.dir, 1, { log: rescanLog(), metrics: bMetrics({ suspect: true, lines: ['Bash: cat ../../x'] }) });
+  writeBRun(s.dir, 2, { log: rescanLog('cat ../../../ticket.json'), metrics: bMetrics({ suspect: false, lines: [] }) });
+  const rescan = (args = []) => main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root, ...args], s.io);
+  assert.equal(await rescan(), 0, s.out.errors.join('\n'));
+  assert.ok(s.out.logs.includes('b-1: active 10 min, no leak'), s.out.logs.join('\n'));
+  assert.ok(s.out.logs.includes('b-2: active 10 min, leak suspected (1 lines)'), s.out.logs.join('\n'));
+  const m = metricsOf(s.dir);
+  assert.equal(m.activeMin, 10);
+  assert.deepEqual(m.leakBefore, { suspect: true, lines: ['Bash: cat ../../x'] });
+  s.out.logs.length = 0;
+  assert.equal(await main(['status', '--ticket', '9001', '--dir', s.root], s.io), 0);
+  const out = s.out.logs.join('\n');
+  assert.match(out, /^9001 {2}b 1 {2}done {2}active 10 min \(wall 40\) {2}tokens 460 .* {2}no leak \(before: leak suspected\)$/m);
+  assert.match(out, /^9001 {2}b 2 {2}done {2}active 10 min \(wall 40\) .* {2}leak suspected \(before: no leak\)$/m);
+  // --n rescans one run only
+  s.out.logs.length = 0;
+  assert.equal(await rescan(['--n', '2']), 0, s.out.errors.join('\n'));
+  assert.deepEqual(s.out.logs, ['b-2: active 10 min, leak suspected (1 lines)']);
+});
+
+test('rescan with no sandbox, with --n of a missing run or with a busy lock exits 2', async (t) => {
+  const s = await setup(t);
+  const root = folder(t, 'ab-empty-');
+  assert.equal(await main(['rescan', '--ticket', '9001', '--dir', root], s.io), 2);
+  assert.match(s.out.errors.join('\n'), /no sandbox for ticket 9001: run prepare first/);
+  const rescan = (args = []) => main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root, ...args], s.io);
+  s.out.errors.length = 0;
+  assert.equal(await rescan(['--n', '5']), 2);
+  assert.match(s.out.errors.join('\n'), /b-5 has no log\.jsonl/);
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+  writeBRun(s.dir, 1, { log: rescanLog(), metrics: bMetrics({ suspect: false, lines: [] }) });
+  writeFileSync(path.join(s.dir, '.lock'), JSON.stringify({ pid: process.pid, start: 1, run: 'b-9' }));
+  assert.equal(await rescan(), 2);
+  assert.equal(metricsOf(s.dir).activeMin, undefined);
+});
+
+test('rescan with no --n skips a run with no metrics and a run with no log, and rescans the others', async (t) => {
+  const s = await setup(t);
+  writeBRun(s.dir, 1, { log: rescanLog(), metrics: bMetrics({ suspect: false, lines: [] }) });
+  writeBRun(s.dir, 2, { log: rescanLog() });
+  writeBRun(s.dir, 3, { metrics: bMetrics({ suspect: false, lines: [] }) });
+  assert.equal(await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
+  assert.deepEqual(s.out.logs.slice(-3), ['b-1: active 10 min, no leak', 'b-2: skipped (no metrics.json)', 'b-3: skipped (no log.jsonl)']);
+  assert.equal(metricsOf(s.dir, 'b-3').activeMin, undefined);
 });
 
 test('cleanup removes the sandbox', async (t) => {
