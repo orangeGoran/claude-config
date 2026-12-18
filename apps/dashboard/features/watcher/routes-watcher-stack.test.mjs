@@ -85,7 +85,7 @@ test('followStacks: a merged parent moves its stacked PR, rewrites the report an
   const text = readFileSync(path.join(w.dir, 'st-b.md'), 'utf8');
   assert.match(text, /- \*\*Base\*\*: `main`/);
   assert.match(text, /- \*\*Final base\*\*: `main`/);
-  assert.doesNotMatch(text, /Stacked on/);
+  assert.match(text, /^- \*\*Stacked on\*\*: #40$/m, 'the Stacked on line stays for the Merge guard');
   assert.deepEqual(readdirSync(w.dir), ['st-b.md'], 'no temp file is left');
   assert.equal(next.prUpdates['auto/st-b'].base, 'main');
   assert.equal(next.prUpdates['auto/st-b'].after, 40);

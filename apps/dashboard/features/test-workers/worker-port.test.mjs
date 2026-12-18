@@ -129,6 +129,27 @@ test('done with a 13 MB body → 413; beat of a lost job → 410; beat of an unk
   } finally { await s.close(); }
 });
 
+test('a beat with a status → 200 and liveJobs() has it; a beat with a bad status → 200 and status null', async () => {
+  const s = await start(2000);
+  try {
+    const poll = s.call('GET', NEXT);
+    await new Promise((r) => setTimeout(r, 50));
+    s.book.offer(spec('1-1-1'));
+    s.book.confirm('1-1-1');
+    await poll;
+    const status = { seq: 1, phase: 'test', elapsedMs: 125000, cpu: 412, rssKb: 1887436, procs: 14, pass: 233, fail: 1, skip: 0,
+      files: ['apps/dashboard/test/x.test.mjs'], fileCount: 1, silentMs: 4000, warn: false };
+    assert.equal((await s.call('POST', '/worker/beat?name=mini', { body: { id: '1-1-1', status } })).code, 200);
+    const got = s.book.liveJobs()[0].status;
+    assert.equal(typeof got.ageMs, 'number');
+    const { ageMs, ...rest } = got;
+    assert.deepEqual(rest, status);
+    assert.equal((await s.call('POST', '/worker/beat?name=mini', { body: { id: '1-1-1', status: 'x' } })).code, 200);
+    assert.equal(s.book.liveJobs()[0].status, null);
+    assert.equal(s.book.liveJobs()[0].state, 'run');
+  } finally { await s.close(); }
+});
+
 test('done of a running job → 200, and the job answer is done', async () => {
   const s = await start(2000);
   try {

@@ -83,13 +83,61 @@ function hereLine(here, benchV, now) {
   return 'This Mac: ' + s.text + ', ' + s.title;
 }
 
+/** Gives a time in ms as whole seconds. Example: 125400 → 125. */
+function wvSecs(ms) {
+  return Math.round(ms / 1000);
+}
+
+/**
+ * Gives a memory size in KB as text: `310 MB` below 1 GB (whole MB), else `1.8 GB` (one decimal). A copy of bytesText()
+ * of apps/test-worker/job-status.mjs: the page cannot import that module.
+ */
+function wvBytes(kb) {
+  if (kb < 1024 * 1024) return Math.round(kb / 1024) + ' MB';
+  return (kb / 1024 / 1024).toFixed(1) + ' GB';
+}
+
+/**
+ * Gives the status line of a job of GET /api/workers, or null when the job has no status. The parts are those of the
+ * worker's status line: `<project> <suite> <part>/<parts> · <phase> <s> s · cpu <n>% · mem <size> · <n> procs ·
+ * tests <p> passed, <f> failed[, <s> skipped] · now <file>, <file> (+N) · last output <s> s ago`, or
+ * `· WARNING: no output for <s> s` when `warn` is true. The two times add `ageMs` (the age of the status), so they go
+ * up at each redraw. A null field draws as `-` (`cpu -`, `mem -`, `<phase> - s`, `last output -`) or leaves its part
+ * out (procs, tests). Example: elapsedMs 125000, ageMs 5000 → `test 130 s`.
+ */
+function statusLine(j) {
+  const s = j && j.status;
+  if (!s || typeof s !== 'object') return null;
+  const n = (v) => typeof v === 'number' && Number.isFinite(v);
+  const age = n(s.ageMs) ? s.ageMs : 0;
+  const parts = [(j.project ? j.project + ' ' : '') + j.suite + ' ' + j.part + '/' + j.parts];
+  parts.push(s.phase + ' ' + (n(s.elapsedMs) ? wvSecs(s.elapsedMs + age) : '-') + ' s');
+  parts.push('cpu ' + (n(s.cpu) ? s.cpu + '%' : '-'));
+  parts.push('mem ' + (n(s.rssKb) ? wvBytes(s.rssKb) : '-'));
+  if (n(s.procs)) parts.push(s.procs + ' procs');
+  if (n(s.pass)) {
+    const skip = s.skip === null || s.skip === undefined ? ', - skipped' : n(s.skip) && s.skip > 0 ? ', ' + s.skip + ' skipped' : '';
+    parts.push('tests ' + s.pass + ' passed, ' + (n(s.fail) ? s.fail : '-') + ' failed' + skip);
+  }
+  const files = Array.isArray(s.files) ? s.files : [];
+  if (files.length) {
+    const more = (n(s.fileCount) ? s.fileCount : files.length) - 2;
+    parts.push('now ' + files.slice(0, 2).join(', ') + (more > 0 ? ' (+' + more + ')' : ''));
+  }
+  const silent = n(s.silentMs) ? wvSecs(s.silentMs + age) : null;
+  if (s.warn === true) parts.push('WARNING: no output for ' + (silent === null ? '-' : silent) + ' s');
+  else parts.push('last output ' + (silent === null ? '-' : silent + ' s ago'));
+  return parts.join(' · ');
+}
+
 /**
  * Gives the "Test workers" section of the drawer from the GET /api/workers answer `w`. `esc` escapes text, `now` is the
  * time in ms, `shown(project)` tells if the project picker holds the project. No answer → one line. The head has the
  * This Mac line when `w.here` is an object. An empty list → the section with only that line while this Mac has a score
  * or measures, else ''. Else one row per worker: Worker · OS · Cores (`held/budget`) · Speed (with the age as its title)
  * · Parts (the jobs of shown projects, `+<n> hidden` for the others) · Last seen · State (`on`, `off`, or `not seen` for
- * an on worker with no poll for over 60 s).
+ * an on worker with no poll for over 60 s). Under the row of a worker, each visible job with a status gets one line
+ * (`tr.tl-wstatus`, with `tl-warn` when the status warns) that holds statusLine(); a job of a hidden project gets none.
  */
 export function workersHtml(w, esc, now, shown) {
   if (!workersAnswer(w)) return '<div class="tl-workers dim">Test workers: the dashboard did not answer.</div>';
@@ -114,6 +162,10 @@ export function workersHtml(w, esc, now, shown) {
     // short cells stay on one line (.tl-table td breaks anywhere); only the Parts cell wraps
     h += '<tr' + (x.off ? ' class="tl-off"' : '') + '><td>' + t(x.name) + '</td><td class="tl-nowrap">' + t(x.os || '–') + '</td><td class="tl-nowrap">' +
       t(cores) + '</td><td class="tl-nowrap" title="' + t(speed.title) + '">' + t(speed.text) + '</td><td>' + t(parts.join(', ')) + '</td><td class="tl-nowrap">' + t(seen) + '</td><td class="tl-nowrap">' + t(state) + '</td></tr>';
+    for (const j of vis) {
+      const line = statusLine(j);
+      if (line) h += '<tr class="tl-wstatus' + (j.status.warn === true ? ' tl-warn' : '') + '"><td colspan="7">' + t(line) + '</td></tr>';
+    }
   }
   return h + '</tbody></table></div>';
 }

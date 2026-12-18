@@ -1,0 +1,23 @@
+kind: changed
+audience: both
+scope: dashboard-watcher
+summary: |
+  A stacked run now opens its PR against the final base (for example main),
+  not against the parent's branch. The PR diff holds the parent's change too
+  until the parent merges. So the dashboard Merge button now refuses a stacked
+  PR while its parent PR is open, closed with no merge or not readable, and
+  also after the parent merge until the PR has the parent's merge commit.
+internal: |
+  New pure module `features/pr/stack-hold.mjs` (`stackedOnOf()`,
+  `finalBaseOf()`, `bodyStackedOn()`, `stackHoldText()`, `baseMergeText()`,
+  and the `--jq` filters). `runPrAction()` merge calls `stackHold()` of
+  `features/pr/routes.mjs` before `gh pr merge`: a fresh `pulls/<n>` read of
+  the head, the parents from the run report's Stacked on line and the PR body,
+  a `pulls/<parent>` read per parent, then `compare/<merge sha>...<head>` must
+  be `ahead` or `identical`. Fork heads, non-`auto/` heads and `auto/` bases
+  (old stacked PRs) get no hold. `movedReport()` of `core/pr-update.mjs` keeps
+  the Stacked on line. `skill-5-ship` Step 6 and the `phase-document-commit`
+  hand-off use the report's Final base as the PR base. New fake gh switch
+  `fail-pr-after-merge` in the dashboard test helpers.
+customer:
+  en: A PR that is stacked on another PR now goes to the main branch from the start. The Merge button waits until you merge the first PR and the stacked PR has that merge, so you cannot merge the two changes in the wrong order.

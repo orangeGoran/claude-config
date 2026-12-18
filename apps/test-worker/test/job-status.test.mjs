@@ -4,8 +4,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
-  bytesText, countsOf, fileLog, LOG_MAX, newProgress, outputAt, readAll, readFrom, readProgress, READ_MAX, SILENT_WARN_MS,
-  STATUS_MS, statusText, stepText, summaryText, treeOf,
+  bytesText, countsOf, fileLog, LOG_MAX, newProgress, outputAt, PHASES, readAll, readFrom, readProgress, READ_MAX, SILENT_WARN_MS,
+  STATUS_MS, statusOf, statusText, stepText, summaryText, treeOf,
 } from '../job-status.mjs';
 
 const B = (s) => Buffer.from(s, 'utf8');
@@ -164,6 +164,61 @@ test('statusText(): each part in order; the warning; 2 names and (+N); no tree; 
   assert.match(three, /· now a\.test\.js, b\.test\.js \(\+1\) ·/);
   assert.equal(statusText({ phase: 'fetch', elapsedMs: 2000, tree: null, counts: null, silentMs: 1000, silentWarnMs: 120000 }),
     'status fetch 2 s · cpu - · mem - · last output 1 s ago');
+});
+
+test('statusOf(): the numbers, seq, at most 5 files and the count of all; a file outside the folder by its name only', () => {
+  const files = ['a/1.test.mjs', '/abs/private/2.test.mjs', '../private/3.test.mjs', 'a/4.test.mjs', 'a/5.test.mjs', 'a/6.test.mjs', 'a/7.test.mjs'];
+  const tree = { procs: 14, cpu: 412, rssKb: 1887436, files };
+  const s = statusOf({ seq: 13, phase: 'test', elapsedMs: 125000, tree, counts: { pass: 233, fail: 1, skip: 0 }, silentMs: 1234.56, silentWarnMs: 120000 });
+  assert.deepEqual(s, {
+    seq: 13, phase: 'test', elapsedMs: 125000, cpu: 412, rssKb: 1887436, procs: 14, pass: 233, fail: 1, skip: 0,
+    files: ['a/1.test.mjs', '2.test.mjs', '3.test.mjs', 'a/4.test.mjs', 'a/5.test.mjs'], fileCount: 7, silentMs: 1235, warn: false,
+  });
+  assert.equal(statusOf({ seq: 1, phase: 'test', elapsedMs: 10.4, tree, counts: null, silentMs: 0, silentWarnMs: 1 }).elapsedMs, 10);
+});
+
+test('statusOf(): no tree gives null cpu, rssKb and procs, no files; no counts gives null pass, fail and skip', () => {
+  const s = statusOf({ seq: 0, phase: 'fetch', elapsedMs: 2000, tree: null, counts: null, silentMs: 1000, silentWarnMs: Infinity });
+  assert.equal(s.cpu, null);
+  assert.equal(s.rssKb, null);
+  assert.equal(s.procs, null);
+  assert.equal(s.pass, null);
+  assert.equal(s.fail, null);
+  assert.equal(s.skip, null);
+  assert.deepEqual(s.files, []);
+  assert.equal(s.fileCount, 0);
+  assert.equal(s.warn, false);
+});
+
+test('statusOf(): warn is true at silentMs === silentWarnMs and false 1 ms before', () => {
+  const base = { seq: 1, phase: 'test', elapsedMs: 1, tree: null, counts: null, silentWarnMs: 120000 };
+  assert.equal(statusOf({ ...base, silentMs: 120000 }).warn, true);
+  assert.equal(statusOf({ ...base, silentMs: 119999 }).warn, false);
+});
+
+test('statusOf() and statusText() agree on the cpu, the memory, the counts and the warning of one input', () => {
+  for (const silentMs of [4000, 135000]) {
+    const input = { seq: 2, phase: 'test', elapsedMs: 180000, tree: { procs: 11, cpu: 388, rssKb: 1887437, files: ['apps/a/test/x.test.mjs'] }, counts: { pass: 2, fail: 1, skip: 3 }, silentMs, silentWarnMs: 120000 };
+    const s = statusOf(input);
+    const text = statusText(input);
+    assert.ok(text.includes(`cpu ${s.cpu}%`));
+    assert.ok(text.includes(`mem ${bytesText(s.rssKb)}`));
+    assert.ok(text.includes(`${s.procs} procs`));
+    assert.ok(text.includes(`tests ${s.pass} passed, ${s.fail} failed, ${s.skip} skipped`));
+    assert.equal(text.includes('WARNING: no output'), s.warn);
+    assert.ok(text.includes(`now ${s.files[0]}`));
+  }
+});
+
+test('PHASES holds every mark() and onStep() name and every OUTPUT_PHASES name of worker.mjs', () => {
+  assert.deepEqual([...PHASES], ['wait', 'fetch', 'checkout', 'patch', 'submodules', 'install', 'test', 'done']);
+  const src = readFileSync(new URL('../worker.mjs', import.meta.url), 'utf8');
+  const names = [...src.matchAll(/\b(?:mark|onStep)\('([a-z]+)'\)/g)].map((m) => m[1]);
+  assert.ok(names.length >= 8, `found ${names.length} names`);
+  const out = /const OUTPUT_PHASES = new Set\(\[([^\]]*)\]\)/.exec(src);
+  assert.ok(out, 'OUTPUT_PHASES is in worker.mjs');
+  names.push(...[...out[1].matchAll(/'([a-z]+)'/g)].map((m) => m[1]));
+  for (const n of names) assert.ok(PHASES.includes(n), `${n} is a phase`);
 });
 
 test('bytesText(): MB below 1 GB, else GB with one decimal', () => {

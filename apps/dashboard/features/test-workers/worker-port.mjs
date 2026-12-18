@@ -86,7 +86,8 @@ const codeOf = (r) => (r === 'ok' ? 200 : r === 'gone' ? 410 : 404);
  * - `GET /worker/patch?id=&name=` gives the patch of a handed or running job of that worker (a download is a receipt): 200 with the bytes
  *   (`application/octet-stream`), 410 (gone), 404 (unknown) or 400 (a bad name or id).
  * - `POST /worker/beat` and `POST /worker/done` with `{ id, … }`: 200, 410 (gone) or 404 (unknown); a body over 12 MB
- *   gives 413, a bad body 400.
+ *   gives 413, a bad body 400. A beat body may hold the job `status` (`{ id, status }`); the book checks it, and a bad
+ *   status never changes the answer.
  * - Any other path gives 404.
  * `log` gets one line per listen error. Gives `{ ready, close() }`: `ready` resolves on `listening` and rejects on a
  * listen error; `close()` gives a promise that resolves when the server closed.
@@ -128,7 +129,7 @@ export function startWorkerPort({ bind, port, token, book, log = console.log, po
       if (r.tooBig) return send(res, 413, { error: 'too big' });
       const b = r.value;
       if (r.bad || !b || typeof b !== 'object' || typeof b.id !== 'string' || !NAME_RE.test(name)) return send(res, 400, { error: 'bad body' });
-      const answer = url.pathname === '/worker/beat' ? book.beat(name, b.id) : book.done(name, b.id, b);
+      const answer = url.pathname === '/worker/beat' ? book.beat(name, b.id, b.status) : book.done(name, b.id, b);
       return send(res, codeOf(answer), { state: answer });
     }
     req.resume();

@@ -12,6 +12,7 @@ import { checkLogins } from '../checklist/questions.mjs';
 import { parseRef, sprintOverlaps, SPRINT_NAME_RE } from '../sprints/sprints.mjs';
 import { boardArgs, boardColumns, boardItems, BOARD_ITEMS_MAX } from '../../core/board.mjs';
 import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAGE_MAX, PR_IMAGE_CACHE_MAX } from './pr-images.mjs';
+import { stackedOnOf, finalBaseOf, bodyStackedOn, stackHoldText, baseMergeText, STACK_PR_JQ, STACK_HEAD_JQ, STACK_COMPARE_JQ } from './stack-hold.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const GITHUB_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'tilde', 'ENV', 'prLists', 'groupChatProj', 'gh', 'ghProblem', 'PR_TTL', 'refreshPrList', 'prsFor', 'issuesUrlFor', 'buttonMerged', 'pullRoot', 'loadConductor', 'sprintsLoad', 'saveQuestionSettings', 'gitRaw', 'localLocks', 'extWorktree', 'worktreeOf', 'pipelineBase', 'planBase', 'chats', 'parkedWorking', 'pipelineLive', 'prUpdateHeld', 'listOpenPrs', 'historyNow', 'chatNow', 'PROJECT_CHAT', 'chatCommitOffer'];
@@ -343,6 +344,43 @@ export function githubRoutes(ctx) {
     const live = await liveStackedRun(proj, head);
     return live ? 'Kept the branch on GitHub: the live run of plan ' + live + ' uses it as its base.' : null;
   };
+  /**
+   * The Merge guard of a stacked PR. Reads PR #`n` of `proj` fresh from GitHub and gives the refusal text when it is
+   * stacked on a parent PR that is not merged, or that merged but whose merge commit is not in the reviewed head `head`
+   * (40 hex). Gives null when the PR is not stacked: a head that is not `auto/<slug>`, a fork head, or an old stacked
+   * PR whose base is an `auto/` branch (its merge goes into the parent branch). The parent numbers come from the
+   * `- **Stacked on**:` line of the run report and the Stacked on paragraph of the PR body; each number can only add a hold.
+   */
+  const stackHold = async (proj, n, head) => {
+    const cannot = 'Cannot read PR #' + n + ': try the merge again.';
+    const r = await ctx.gh(proj, ['api', 'repos/{owner}/{repo}/pulls/' + n, '--jq', STACK_HEAD_JQ]);
+    let pr = null;
+    try { pr = r.ok ? JSON.parse(r.out) : null; } catch {}
+    if (!pr || typeof pr !== 'object' || typeof pr.headRefName !== 'string') return cannot;
+    const s = /^auto\/(.+)$/.exec(pr.headRefName);
+    if (!s || !ctx.safeName(s[1])) return null;
+    const same = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+    if (!same(pr.headRepo, pr.baseRepo)) return null;   // a fork (or no repo fields): no hold
+    if (typeof pr.baseRefName === 'string' && pr.baseRefName.startsWith('auto/')) return null;   // an old stacked PR (before D15)
+    let text = '';
+    try { text = readFileSync(path.join(proj.autoRunsDir, s[1] + '.md'), 'utf8'); } catch {}
+    const parents = [...new Set([stackedOnOf(text), bodyStackedOn(pr.body)].filter((x) => x !== null))];
+    for (const m of parents) {
+      const p = await ctx.gh(proj, ['api', 'repos/{owner}/{repo}/pulls/' + m, '--jq', STACK_PR_JQ]);
+      let parent = null;
+      try { parent = p.ok ? JSON.parse(p.out) : null; } catch {}
+      const hold = stackHoldText(m, parent, finalBaseOf(text));
+      if (hold) return hold;
+      const sha = String(parent.merge_commit_sha ?? '');
+      if (!/^[0-9a-f]{40}$/.test(sha)) return baseMergeText(m, {});
+      const c = await ctx.gh(proj, ['api', 'repos/{owner}/{repo}/compare/' + sha + '...' + head, '--jq', STACK_COMPARE_JQ]);
+      let compare = null;
+      try { compare = c.ok ? JSON.parse(c.out) : null; } catch {}
+      const late = baseMergeText(m, compare);
+      if (late) return late;
+    }
+    return null;
+  };
   const runPrAction = async (proj, b) => {
     const n = String(b.number);
     if (!/^\d{1,7}$/.test(n)) return { ok: false, output: 'Bad PR number.' };
@@ -362,6 +400,9 @@ export function githubRoutes(ctx) {
     if (b.action === 'merge') {
       if (!['merge', 'squash', 'rebase'].includes(b.method)) return { ok: false, output: 'Unknown merge method.' };
       if (!/^[0-9a-f]{40}$/.test(String(b.head))) return { ok: false, output: 'Bad head commit.' };
+      // a stacked PR waits for its parent PR and for the parent's merge commit (stack-hold.mjs)
+      const hold = await stackHold(proj, n, b.head);
+      if (hold) return { ok: false, output: hold };
       // GitHub refuses when someone pushed after the page loaded, so what you reviewed is what merges
       // marked before the merge: the watcher then leaves the pull to this button (no two pulls at once)
       const mark = proj.root + '#' + n;

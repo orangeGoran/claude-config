@@ -38,8 +38,8 @@ import {
 } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
 import { argsAllowed, normalizeOrigin } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import {
-  countsOf, fileLog, newProgress, outputAt, readAll, readProgress, SILENT_WARN_MS, STATUS_MS, statusText, stepText, summaryText,
-  treeOf,
+  countsOf, fileLog, newProgress, outputAt, readAll, readProgress, SILENT_WARN_MS, STATUS_MS, statusOf, statusText, stepText,
+  summaryText, treeOf,
 } from './job-status.mjs';
 import { makeWorkerBench } from './bench.mjs';
 
@@ -615,11 +615,12 @@ export function makeWorker({
      * The status of the job: the phase (`wait` for the git chain of the repo, then fetch, checkout, patch, submodules,
      * install, test, and `done` for the done request) and its start, the ended steps, the peak CPU and memory, the test
      * count parser, the file that gives the output of the phase (`src`) with the bytes read (`size`), the time of the
-     * last output, the outcome of the summary line, and whether the job ended (no status line after it).
+     * last output, the outcome of the summary line, whether the job ended (no status line after it), the process tree
+     * of the last tick of the phase (`tree`), and the number of the last status of the beat (`seq`).
      */
     const st = {
       phase: 'wait', at: started, steps: [], peak: { cpu: 0, rssKb: 0 }, progress: newProgress(), counts: null,
-      src: null, size: 0, lastOut: started, outcome: null, ended: false, ticking: false,
+      src: null, size: 0, lastOut: started, outcome: null, ended: false, ticking: false, tree: null, seq: 0,
     };
     const report = (text) => progress(jobText(job.id, text));
     /** Ends the current step (a phase that is not wait or done gets a step line) and starts phase `name`. */
@@ -632,11 +633,16 @@ export function makeWorker({
       st.phase = name;
       st.at = now;
       st.lastOut = now;
+      // a new phase has a new child: the tree of the old phase is not its tree
+      st.tree = null;
     };
+    /** Sends one beat with the status of the job (status()); a 410 or a 404 marks the job lost and stops it. */
     const beat = async () => {
       if (j.stopped) return;
+      let s = null;
+      try { s = status(); } catch { /* the beat still goes */ }
       try {
-        const r = await request('POST', `/worker/beat?${q}`, { id: job.id });
+        const r = await request('POST', `/worker/beat?${q}`, { id: job.id, status: s });
         if ((r.status === 410 || r.status === 404) && !j.stopped && !j.lost) {
           j.lost = true;
           st.outcome = 'lost';
@@ -645,9 +651,7 @@ export function makeWorker({
         }
       } catch { /* a missed beat: the next one tries again */ }
     };
-    beat();
-    const timer = setInterval(beat, beatMs);
-    const key = origin ? createHash('sha256').update(origin).digest('hex').slice(0, 12) : null;
+    const key = origin ?createHash('sha256').update(origin).digest('hex').slice(0, 12) : null;
     const clone = key ? path.join(home, 'repos', key) : null;
     /** The warm folder number of this job (null until taken), and whether it must be dropped (a failed add). */
     let slot = null, bad = false;
@@ -692,6 +696,7 @@ export function makeWorker({
         try { if (folder) base = realpathSync(folder); } catch { /* the folder path as it is */ }
         const tree = child?.pid ? treeOf(await ps(), child.pid, base) : null;
         if (st.ended || st.phase !== phase || j.child !== child) return;
+        st.tree = tree;
         if (tree) {
           st.peak.cpu = Math.max(st.peak.cpu, tree.cpu);
           st.peak.rssKb = Math.max(st.peak.rssKb, tree.rssKb);
@@ -706,6 +711,25 @@ export function makeWorker({
         st.ticking = false;
       }
     };
+    /**
+     * Gives the status of the job for the beat (statusOf()), or null after the end of the job. It reads the new output
+     * first, so the counts and the silent time are fresh; the CPU and memory come from the last tick of the phase.
+     */
+    const status = () => {
+      if (st.ended) return null;
+      drain();
+      st.seq += 1;
+      const now = Date.now();
+      const warnMs = OUTPUT_PHASES.has(st.phase) ? silentWarnMs : Infinity;
+      return statusOf({
+        seq: st.seq, phase: st.phase, elapsedMs: now - started, tree: st.tree, counts: st.phase === 'test' ? st.counts : null,
+        silentMs: now - st.lastOut, silentWarnMs: warnMs,
+      });
+    };
+    j.status = status;
+    // the first beat calls status(), so it starts only after status() exists
+    beat();
+    const timer = setInterval(beat, beatMs);
     const ticker = setInterval(tick, statusMs);
     /** How the job ended: 'done' or 'refused' (null: stopped or thrown); and whether a setup child step started. */
     let ended = null, stepStarted = false, threw = false;
