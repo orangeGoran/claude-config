@@ -128,7 +128,8 @@ test("the chat continues the plan's session live: history, permission prompts, s
   await until(async () => !(await chat()).busy, 'the end of the turn');
   assert.equal((await chat()).live, true, 'the session stays open between messages');
   // the open session reports its own context size
-  await until(async () => (await chat()).context?.used === 150000, 'the context size');
+  // wait for the live answer (max set too), not the transcript fallback of chatContext() ({ used, max: 0 }) (issue #322)
+  await until(async () => { const c = (await chat()).context; return c?.used === 150000 && c.max === 200000; }, 'the live context size');
   assert.deepEqual((await chat()).context, { used: 150000, max: 200000 });
   // a finished answer stays in the live area until the log has it, and the log's copy comes by itself
   const events = [];

@@ -6,9 +6,8 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import http from 'node:http';
-import { readdirSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, renameSync, linkSync, unlinkSync } from 'node:fs';
+import { readdirSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, utimesSync, statSync, renameSync, linkSync, unlinkSync } from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
@@ -27,6 +26,7 @@ import * as iconsM from '../page/js/icons.js';
 import * as mdM from '../page/js/markdown.js';
 import { slotWaiting } from '../page/js/slot-wait.js';
 import { stopServer, endRelays, chatSocks, RM_RETRY } from './teardown.mjs';
+import { testTmpDir } from '../../../test/test-tmp.mjs';
 export { planStamp } from '../features/contracts-jump/contracts-jump.mjs';
 export { LEAD_SLUG, EVENTS_HEAD, batchText } from '../features/conductor/conductor.mjs';
 export { SCOUT_NEEDS } from '../features/scout/routes.mjs';
@@ -273,8 +273,9 @@ const state = async () => (await get('/api/state')).json();
 const onlyPlan = async () => (await state())[0].plans[0];
 
 const setup = async () => {
-  // the real path (/private/var on macOS): the fake claude names its transcript folder after its cwd
-  tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'plans-dash-test-')));
+  // the real path (/private/var on macOS): the fake claude names its transcript folder after its cwd.
+  // testTmpDir() gives the real path, and refuses a temp folder inside a project (issue #322)
+  tmp = testTmpDir('plans-dash-test-');
   home = path.join(tmp, 'home');
   repo = path.join(tmp, 'repo');
   plansDir = path.join(repo, '.plans');

@@ -8,6 +8,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { testTmpDir } from './test-tmp.mjs';
 
 const SKILL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../skills/bootstrap-project');
 const SCRIPT = path.join(SKILL, 'scripts/upgrade-run.mjs');
@@ -137,7 +138,7 @@ if (mode === 'sleep-after' && applied) {
  * skill file gets a project line after the apply, so the run has work to do.
  */
 function setup({ edit = (p) => { p.git.base = 'main'; return p; }, branch = 'main', change = true } = {}) {
-  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-upgrade-test-')));
+  const dir = testTmpDir('bootstrap-upgrade-test-');
   const home = path.join(dir, 'home'), bin = path.join(dir, 'bin');
   mkdirSync(home); mkdirSync(bin);
   writeFileSync(path.join(bin, 'claude'), FAKE_CLAUDE, { mode: 0o755 });
@@ -1012,7 +1013,8 @@ test('checkTail redacts env secret names and token forms that redactText misses,
 });
 
 test('repoChecks does not wait for a process that left the group and holds the output pipe', async () => {
-  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'bootstrap-upgrade-checks-')));
+  // check.js uses require: testTmpDir() keeps it out of a "type": "module" project (issue #322)
+  const dir = testTmpDir('bootstrap-upgrade-checks-');
   const pidFile = path.join(dir, 'daemon.pid');
   try {
     // the check starts a daemon in a new session (detached) that keeps stdout, then exits 0
