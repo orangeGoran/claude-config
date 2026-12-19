@@ -48,6 +48,7 @@
       "Bash(~/.local/bin/codex exec*)",
       "Bash(~/.local/bin/codex login status*)",
       "Bash(bash .claude/scripts/workflow-complete-step.sh*)",
+      "Bash(node .claude/scripts/revert-checks.mjs *)",
       "Bash(node .claude/scripts/changelog-validate.mjs*)",
       "Bash(node apps/dashboard/state-load.mjs *)",
       "Bash(node apps/dashboard/dash.mjs *)",
