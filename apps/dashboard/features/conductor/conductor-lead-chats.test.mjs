@@ -217,9 +217,15 @@ test('e2e: a held reply goes to the conductor late when the background work ends
   await tick();
   assert.deepEqual(l.state().pending || [], []);
   assert.ok(l.state().heldReply);
+  // the turn ended, but its background task runs: the lead row and dash lead say working, not idle (#381)
+  assert.equal((await l.chat()).busy, false, 'no turn runs');
+  const row = async () => (await w.cond()).leads.find((x) => x.project === w.api && x.lead === 'lead');
+  assert.equal((await row()).busy, true, 'the lead row of GET /api/ledger counts the background task');
+  assert.match((await dash('lead', w.api)).stdout, new RegExp('^lead ' + w.api + ': working\n'));
   l.mark('bg-done');
   await until(() => !existsSync(path.join(l.cdir, 'bg-done')), 'the background task ends');
   await until(async () => (await l.chat()).bg === 0, 'the chat sees the task end');
+  assert.equal((await row()).busy, false, 'the task ended: the lead row is idle again');
   // the task_notification line is new: a tick right away holds the reply (the chat was not quiet for DASH_LEAD_LATE_MS)
   await tick();
   assert.equal((await l.events('lead-reply')).filter((x) => x.late).length, 0, 'no late reply before the quiet time');
@@ -354,6 +360,30 @@ test('e2e: a restart keeps the lead chat, with no second lead-asks or lead-reply
   // real time: the relay replays the last result after the restart
   await sleep(2500);
   assert.equal((await l.events('lead-reply')).length, replies, 'a restart after a turn adds no second lead-reply');
+  await l.end();
+});
+
+test('e2e: a restart keeps the background tasks of a lead chat: the lead stays working until they end (#381)', async () => {
+  const w = await world('cd-lbgrestart');
+  const l = leadOf(w);
+  l.mark('bg-task');
+  l.mark('bg-quiet');
+  assert.equal((await l.send('Plan #41')).body.ok, true);
+  await until(async () => (await l.events('lead-reply')).length === 1, 'the in-between lead-reply event');
+  await until(async () => (await l.chat()).bg === 1, 'the chat sees the background task');
+  const row = async () => (await w.cond()).leads.find((x) => x.project === w.api && x.lead === 'lead');
+  await restartMain(() => until(async () => (await l.chat()).live, 'the reattached lead chat'));
+  // real time: the relay replays the lines after the last result
+  await sleep(1500);
+  const c = await l.chat();
+  assert.equal(c.busy, false, 'no turn runs');
+  assert.equal(c.bg, 1, 'the reattached chat knows the background task from its meta file');
+  assert.equal((await row()).busy, true, 'the lead row says working after the restart');
+  l.mark('bg-done');
+  await until(async () => (await l.chat()).bg === 0, 'the chat sees the task end');
+  assert.equal((await row()).busy, false);
+  l.mark('bg-task', false);
+  l.mark('bg-quiet', false);
   await l.end();
 });
 

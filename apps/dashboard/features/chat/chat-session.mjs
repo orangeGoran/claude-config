@@ -91,7 +91,8 @@ export function chatSessionRoutes(ctx) {
     if (!ch.metaFile || !existsSync(ch.metaFile)) return;
     try {
       const m = JSON.parse(readFileSync(ch.metaFile, 'utf8'));
-      writeFileSync(ch.metaFile, JSON.stringify({ ...m, session: ch.session, fork: ch.fork, mode: ch.mode, model: ch.model }));
+      // bg: the background tasks that still run, so a reconnect after a restart knows them (#381)
+      writeFileSync(ch.metaFile, JSON.stringify({ ...m, session: ch.session, fork: ch.fork, mode: ch.mode, model: ch.model, bg: [...ch.bg] }));
     } catch {}
   };
   // how full the session's context is, asked of claude itself: the count includes the system
@@ -214,7 +215,7 @@ export function chatSessionRoutes(ctx) {
       chatMetaSave(ch);
       chatEmitState(proj, slug);
     }
-    if (ctx.chatNow().bgTrack(ch.bg, j)) chatEmitState(proj, slug);
+    if (ctx.chatNow().bgTrack(ch.bg, j)) { chatMetaSave(ch); chatEmitState(proj, slug); }
     if (j.type === 'system' && j.subtype === 'init' && ctx.chatNow().CHAT_MODES.includes(j.permissionMode) && j.permissionMode !== ch.mode) {
       ch.mode = j.permissionMode;
       chatMetaSave(ch);
@@ -379,10 +380,12 @@ export function chatSessionRoutes(ctx) {
   };
   // the chat's state around its claude. fresh: claude has just started; otherwise this is a
   // reconnect after a restart, and the relay replays the turn running now through chatOnLine.
-  const chatAttach = (proj, slug, child, { session, fork, mode, model, metaFile, fresh, park }) => {
+  // A reconnect takes the background tasks of the meta file (bg); a task that ended while the
+  // server was down sends its task_notification after the last result, so the replay removes it.
+  const chatAttach = (proj, slug, child, { session, fork, mode, model, metaFile, fresh, park, bg }) => {
     const key = proj.name + '/' + slug, { wtPath } = ctx.chatNow().planSessions(proj, slug);
     const ch = { key, proj, slug, child, metaFile, session, fork: !!fork, mode, model: model || 'default', busy: false,
-      closing: false, turnsEnded: 0, partial: '', landing: [], landed: 0, waits: new Map(), pending: new Map(), bg: new Set(), err: '', last: null,
+      closing: false, turnsEnded: 0, partial: '', landing: [], landed: 0, waits: new Map(), pending: new Map(), bg: new Set(fresh || !Array.isArray(bg) ? [] : bg.filter((x) => typeof x === "string")), err: '', last: null,
       lastLineAt: 0, carrying: null, stoppedByOwner: false, introSent: false, leadAsked: false };
     if (park) ctx.chatNow().chatPark(ch);
     else { ctx.chatNow().chats.set(key, ch); ctx.chatNow().chatNotes.delete(key); }

@@ -199,6 +199,12 @@ const ledgerState = async (group) => {
  * there; `lead-2` and `lead-3` only when their state file exists or their chat is live (plan 3f D6).
  * `lc` is the live chat of the slot, or undefined.
  */
+/**
+ * Tells if the chat `c` works for the state rows: a turn runs, or a background task (agent or shell) of the chat still
+ * runs (`bg`, bgTrack). A lead that ended its turn while its background command runs is working, not idle (#381).
+ */
+const chatBusy = (c) => !!(c && (c.busy || (c.bg && c.bg.size > 0)));
+
 const leadSlots = (members) => members.flatMap((p) => {
   const lp = leadChatProj(p.name);
   return LEAD_SLUGS.flatMap((slug) => {
@@ -231,9 +237,9 @@ const groupChats = (group) => {
   const ch = ctx.chats.get('group:' + group + '/' + CONDUCTOR_SLUG);
   const ask = ownerAsk(group);
   const leads = leadSlots(allProjects().filter((p) => p.group === group))
-    .map(({ project, lead, lc }) => ({ project, lead, live: !!lc, busy: !!(lc && lc.busy), asks: !!(lc && lc.waits.size > 0) }));
+    .map(({ project, lead, lc }) => ({ project, lead, live: !!lc, busy: chatBusy(lc), asks: !!(lc && lc.waits.size > 0) }));
   return {
-    conductor: { on: !!loadConductor(group).on, live: !!ch, busy: !!(ch && ch.busy), asks: !!(ch && ch.waits.size > 0),
+    conductor: { on: !!loadConductor(group).on, live: !!ch, busy: chatBusy(ch), asks: !!(ch && ch.waits.size > 0),
       ask: ask ? { at: ask.at, text: ask.text.slice(0, ASK_TEXT_MAX) } : null },
     leads,
   };
@@ -265,7 +271,7 @@ const conductorState = async (group) => {
       const w = waitView(id, r);
       return { id, tool: w.tool, what: w.what, description: w.description, buttons: ASK_BUTTONS.has(r.tool_name) && !!w.what && w.what === waitWhat(r) };
     }) : [];
-    return { project, lead, live: !!lc, busy: !!(lc && lc.busy), asks: !!(lc && lc.waits.size > 0), waits };
+    return { project, lead, live: !!lc, busy: chatBusy(lc), asks: !!(lc && lc.waits.size > 0), waits };
   });
   const go = [];
   for (const p of members) {
@@ -276,7 +282,7 @@ const conductorState = async (group) => {
     ...s,
     queued: count(conductorQueueFile(group)),
     sending: count(conductorSendingFile(group)),
-    paused: !!a.paused, live: !!ch, busy: !!(ch && ch.busy), asks: !!(ch && ch.waits.size > 0), context,
+    paused: !!a.paused, live: !!ch, busy: chatBusy(ch), asks: !!(ch && ch.waits.size > 0), context,
     ask, leads, go,
     // the Merge rows of "Needs you now" follow it; a file that cannot be read gives []
     mergeOrder: (() => { try { return readMergeOrder(CONDUCTOR_IO.read(path.join(LEDGER_DIR, group, MERGE_ORDER_FILE))); } catch { return []; } })(),

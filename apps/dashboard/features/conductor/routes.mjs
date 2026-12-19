@@ -430,7 +430,8 @@ const leadState = (name, slug = LEAD_SLUG) => {
     try { saveChat(lp, slug, { ...a, lastReply: { ...r, readAt: new Date().toISOString() } }); }
     catch (e) { console.log('lead ' + lp.project + ' ' + slug + ': cannot mark the reply as read (' + redact(String(e.message || e)) + ')'); }
   }
-  return { project: lp.project, lead: slug, live: !!ch, busy: !!(ch && ch.busy), asks: !!(ch && ch.waits.size > 0), lastReply: r };
+  // busy: a turn or a background task still runs (#381); a permission card is `asks`
+  return { project: lp.project, lead: slug, live: !!ch, busy: !!(ch && !ch.closing && (ch.busy || ch.bg.size > 0)), asks: !!(ch && ch.waits.size > 0), lastReply: r };
 };
 
 /**
