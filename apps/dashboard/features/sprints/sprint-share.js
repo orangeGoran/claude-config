@@ -134,7 +134,7 @@ async function copySprint(card, kind) {
 const forceBusy = new Set();
 /**
  * Binds the buttons of the sprint cards in `body` for the group `group`: the name copy, Copy image and Copy text,
- * the sprint actions, Force merge-back… of an ended long sprint, Mark done, the engine selects, the filter pills and the conductor buttons of the Next card.
+ * the sprint label button, the sprint actions, Force merge-back… of an ended long sprint, Mark done, the engine selects, the filter pills and the conductor buttons of the Next card.
  */
 function bindSprintBox(body, group) {
   // a click (or Enter or Space) on a sprint name copies the name; a tooltip above the name says the result for 2 s
@@ -156,6 +156,8 @@ function bindSprintBox(body, group) {
     b.innerHTML = ok ? icon('check') + 'Copied' : 'Copy failed';
     setTimeout(() => { b.innerHTML = label; b.disabled = false; }, 1500);
   }));
+  // the sprint label button opens the GitHub search of the labelled tickets in a new tab
+  body.querySelectorAll('[data-sprint-label]').forEach((b) => b.addEventListener('click', () => window.open(b.dataset.sprintLabel, '_blank', 'noopener')));
   body.querySelectorAll('[data-sprint-act]').forEach((b) => b.addEventListener('click', async (e) => {
     // a button in a fold's summary (✎ Edit of a history row) does not open or close the fold
     if (e) e.preventDefault();

@@ -499,7 +499,11 @@ function sprintDetailHtml(s, now, nxI, next, q = '', peek = false) {
   const rows = tickets.map((t, i) => [t, i]).filter(([t]) => (search ? sprintTicketHit(t, q) : tab === 'all' || sprintBucket(t) === tab));
   // copy the table as a picture or as text, to share it in a chat (Telegram)
   if (rows.length) h += '<div class="ck-tt-tools"><button class="mini" data-sprint-copy="img" title="Copy the table as a picture">' + icon('copy') + 'Copy image</button>' +
-    '<button class="mini" data-sprint-copy="text" title="Copy the table as plain text">Copy text</button></div>' +
+    '<button class="mini" data-sprint-copy="text" title="Copy the table as plain text">Copy text</button>' +
+    // the sprint label on GitHub (docs/plans-dashboard.md, "The sprint label"): the labelled tickets in a GitHub search
+    (s.label && s.label.url ? '<button class="mini" data-sprint-label="' + ctx.escA(s.label.url) + '" title="' +
+      ctx.escA('Open the ' + s.label.count + ' tickets with the label ' + s.label.name + ' on GitHub') + '">' + ctx.esc(s.label.name) + icon('external', 'after') + '</button>' : '') +
+    '</div>' +
     '<div class="ck-tt-wrap"><table class="ck-tt"><thead><tr><th>#</th><th>Item</th><th>Ticket</th><th>Repo</th><th>Plan</th><th>State</th><th>Waits for</th></tr></thead><tbody>' +
     rows.map(([t, i]) => sprintRowHtml(t, i + 1, now, i === nxI, ['proposed', 'active', 'paused'].includes(s.status) ? name : '', sname)).join('') + '</tbody></table></div>';
   if (!search) h += followUpsHtml(s.followUps);
@@ -726,7 +730,8 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name + sprintSyncNote(s, now)) : '') +
         // the sprint issue on GitHub (docs/plans-dashboard.md, "The sprint issue"), and its last error
         (s.issue && s.issue.url ? ' · <a href="' + ctx.escA(s.issue.url) + '" target="_blank" rel="noopener">issue #' + ctx.esc(String(s.issue.number || '')) + '</a>' : '') +
-        (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') + '</span>' + sprintEnginesHtml(s) + '</div>' +
+        (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') +
+        (s.label && s.label.error ? ' · <span class="bad">label: ' + ctx.esc(s.label.error) + '</span>' : '') + '</span>' + sprintEnginesHtml(s) + '</div>' +
       // the PO review requests that failed or are not confirmed (docs/plans-dashboard.md, "PO review handoff")
       reviewLinesHtml(s.reviews) + '</div>';
     groups[s.status].push(h);

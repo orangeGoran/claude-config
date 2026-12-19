@@ -138,3 +138,15 @@ test('at most LABEL_CALLS_MAX calls per sync; the rest follows in the next sync'
   await a.sync.sync(G, [sprintOf('s', 'active', tickets)]);
   assert.equal(a.recs().s.tickets.length, 40);
 });
+
+test('labelOf: the GitHub search of the record repos, the ticket count and the error; no record or no repo gives null', async () => {
+  const a = setup();
+  await a.sync.sync(G, [sprintOf('lang-demo', 'active')]);
+  assert.deepEqual(a.sync.labelOf(G, 'lang-demo'), {
+    name: 'sprint:lang-demo',
+    url: 'https://github.com/search?type=issues&q=' + encodeURIComponent('label:"sprint:lang-demo" repo:example/acme-api repo:example/acme-web'),
+    count: 1, error: null });
+  assert.equal(a.sync.labelOf(G, 'other'), null);
+  writeFileSync(a.file, JSON.stringify({ s: { repos: [], tickets: [] } }));
+  assert.equal(a.sync.labelOf(G, 's'), null);
+});

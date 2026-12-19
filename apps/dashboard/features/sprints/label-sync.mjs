@@ -118,5 +118,20 @@ export function sprintLabelSync(ctx, { dir }) {
     }
   };
 
-  return { loadLabels, sync };
+  /**
+   * Gives the `label` field of one sprint of GET /api/ledger: `{ name, url, count, error }`, or null when the sprint has
+   * no record or its record has no repo yet. `url` is a GitHub issue search for the label in the repos of the record;
+   * `count` the number of labelled tickets. `recs` is a loadLabels() result (read now when not given).
+   * Example: `lang-demo` with the repo `example/acme-api` gives the url
+   * `https://github.com/search?type=issues&q=label%3A%22sprint%3Alang-demo%22%20repo%3Aexample%2Facme-api`.
+   */
+  const labelOf = (group, name, recs = loadLabels(group)) => {
+    const r = recs && recs[name];
+    if (!r || typeof r !== 'object' || !Array.isArray(r.repos) || !r.repos.length) return null;
+    const q = 'label:"' + labelName(name) + '" ' + r.repos.map((x) => 'repo:' + x).join(' ');
+    return { name: labelName(name), url: 'https://github.com/search?type=issues&q=' + encodeURIComponent(q),
+      count: Array.isArray(r.tickets) ? r.tickets.length : 0, error: r.error || null };
+  };
+
+  return { loadLabels, labelOf, sync };
 }

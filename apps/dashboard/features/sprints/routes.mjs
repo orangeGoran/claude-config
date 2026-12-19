@@ -294,6 +294,7 @@ export function sprintsRoutes(ctx) {
     const othersOf = (name) => rows.filter((r) => r.sprint === name && open(r)).map((r) => ({ project: r.project, slug: r.slug, title: r.title }));
     const times = files.some((s) => s.sprint.status === 'ended') ? sprintTimes(group) : new Map();
     const recs = issues.loadIssues(group);
+    const lrecs = labels.loadLabels(group);
     const rv = reviews.load(group);
     // the ⚙ engines, so the `global` option of each engine select names the engine it stands for
     const choices = engineChoices(ctx.enginesNow().load());
@@ -311,6 +312,7 @@ export function sprintsRoutes(ctx) {
         endedAt: s.sprint.status === 'ended' ? (report && report.endedAt) || (s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null) : null,
         ...(report ? { report } : {}),
         issue: issues.issueOf(group, s.name, s.sprint.status, recs),
+        label: labels.labelOf(group, s.name, lrecs),
         reviews: reviews.reviewsOf(group, s.name, rv),
         // a live long sprint: how far each repo's sprint branch is behind its base, and the running or last merge
         ...(s.sprint.kind === 'long' && (s.sprint.status === 'active' || s.sprint.status === 'paused') ? { sync: merge.syncOf(group, s.name) } : {}),
