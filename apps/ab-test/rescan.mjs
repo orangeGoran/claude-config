@@ -88,8 +88,9 @@ const TRIAGE_REASONS = ['bad-test', 'unsure'];
  * every case. Gives null when `kept.json` is missing or cannot be read.
  *
  * The writers must be the ones that made the kept set: both writer `metrics.json` are readable and `done`, and keptIdOf()
- * with their `suiteHash` values equals `kept.keptId`. Else nothing is written and the result is `{ refreshed: false,
- * reason }` (`writer missing`, `writer not done` or `kept set made by other writers`).
+ * with their `suiteHash` values equals `kept.keptId`; when a suite of `kept.json` has a `writer` record with a `tree`, that
+ * writer's `metrics.json` has the same `tree` (an old `kept.json` has no `writer` record). Else nothing is written and the
+ * result is `{ refreshed: false, reason }` (`writer missing`, `writer not done` or `kept set made by other writers`).
  *
  * Per suite: a triage or wording stage counts only when its `metrics.json` is `done` and has `merge` = `kept.merge` and
  * `suiteHash` = the writer's. With a record in `kept.json` (`triage` or `wording`: `{ failuresHash, tree }`), the
@@ -119,7 +120,9 @@ export function refreshV3Leak({ dir }) {
     if (SUITES.some((s) => !writers[s])) return { refreshed: false, reason: 'writer missing' };
     if (SUITES.some((s) => writers[s].status !== 'done')) return { refreshed: false, reason: 'writer not done' };
     const suitesIn = kept.suites ?? {};
-    if (keptIdOf(suitesIn, { claude: writers.claude.suiteHash, codex: writers.codex.suiteHash }) !== kept.keptId) {
+    // a `writer` record with a `tree` names the writer session: a later writer with byte-equal tests has another tree
+    const otherWriter = (s) => suitesIn[s]?.writer?.tree != null && writers[s].tree !== suitesIn[s].writer.tree;
+    if (keptIdOf(suitesIn, { claude: writers.claude.suiteHash, codex: writers.codex.suiteHash }) !== kept.keptId || SUITES.some(otherWriter)) {
       return { refreshed: false, reason: 'kept set made by other writers' };
     }
     const reqLeak = readJson(path.join(dir, 'judge', 'v2', 'requirements.json'))?.leak?.suspect === true;

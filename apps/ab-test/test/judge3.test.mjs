@@ -456,6 +456,24 @@ test('checkEvidence: a-defect needs both quotes, bad-test needs its test quote a
   const defect = { verdict: 'a-defect', planQuote: 'Ana sees the value 2.', file: 'src/a.mjs', codeQuote: 'export const a = 2;', testQuote: '', why: 'x' };
   assert.equal(ev(defect), 'a-defect');
   assert.equal(ev({ ...defect, file: 'code/src/a.mjs' }), 'a-defect');
+  // a repo with its own code/ folder: a path that the merge has as given keeps its code/ part
+  const showOnly = (files) => (cmd, a) => {
+    const spec = String(a.at(-1));
+    const f = spec.slice(spec.indexOf(':') + 1);
+    return cmd === 'git' && a.includes('show') && f in files ? { status: 0, stdout: files[f] } : { status: 128, stdout: '' };
+  };
+  const evIn = (files, it, plan = planText) => checkEvidence({ item: it, planText: plan, testText, merge: 'm1', repo: sb.r.repo, baseDir, suitePaths: [], run: showOnly(files) });
+  const inCode = { 'code/lib/x.mjs': 'export const x = 2;\n', 'lib/x.mjs': 'export const x = 1;\n' };
+  const xDefect = { ...defect, file: 'code/lib/x.mjs', codeQuote: 'export const x = 2;' };
+  assert.equal(evIn(inCode, xDefect).result, 'a-defect', 'code/lib/x.mjs of the repo, not lib/x.mjs');
+  assert.deepEqual(evIn(inCode, { ...xDefect, codeQuote: 'export const x = 1;' }), { result: 'unsure', reason: 'code quote not in code/lib/x.mjs' });
+  assert.equal(evIn({ 'lib/x.mjs': 'export const x = 2;\n' }, xDefect).result, 'a-defect', 'the triage folder name is dropped when the merge has no code/ path');
+  const wording = { verdict: 'wording-only', planQuote: 'Ana sees the value 2.', testQuote: "test('runs', () => runAll());", file: 'code/lib/x.mjs', codeQuote: 'export const x = 2;', why: 'x' };
+  assert.equal(evIn(inCode, wording).result, 'wording-only');
+  // a file that the merge lacks: the path that the plan names
+  assert.equal(evIn({}, { ...defect, file: 'code/new.mjs', codeQuote: '' }, '# Plan x\nAna sees the value 2.\nAna adds code/new.mjs.\n').result, 'a-defect');
+  assert.equal(evIn({}, { ...defect, file: 'code/new.mjs', codeQuote: '' }, '# Plan x\nAna sees the value 2.\nAna adds new.mjs.\n').result, 'a-defect');
+  assert.deepEqual(evIn({}, { ...defect, file: 'code/test/ab-v3-codex-1.test.mjs', codeQuote: '' }), { result: 'unsure', reason: 'no code file' });
   assert.equal(ev({ ...defect, codeQuote: 'export const a = 9;' }), 'unsure');
   assert.equal(ev({ ...defect, planQuote: 'Ana sees nothing.' }), 'unsure');
   assert.equal(ev({ ...defect, file: 'test/ab-v3-codex-1.test.mjs' }), 'unsure');
@@ -1057,6 +1075,11 @@ test('a reworded result: a counted wording-only verdict drops the test for every
   assert.deepEqual([m.stage, m.engine, m.suite], ['wording', 'claude', 'codex']);
   assert.deepEqual(ks.wording, { failuresHash: m.failuresHash, tree: m.tree });
   assert.equal(typeof m.tree, 'string');
+  // the writer record names the writer session (its tree), so a later writer with byte-equal tests is another writer
+  const wm = readJson(path.join(sb.dir, 'judge', 'v3', 'codex', 'metrics.json'));
+  assert.equal(typeof wm.tree, 'string');
+  assert.deepEqual(ks.writer, { tree: wm.tree });
+  assert.deepEqual(keptJson(sb).suites.claude.writer, { tree: readJson(path.join(sb.dir, 'judge', 'v3', 'claude', 'metrics.json')).tree });
   // blindness: no excluded file, no variant folder and no copy path reach the wording check
   const calls = wordingCalls(sb);
   assert.equal(calls.length, 1);
@@ -1214,6 +1237,25 @@ test('a Codex wording check that reads a path outside its folder marks its suite
   assert.equal(keptJson(sb).suites.claude.leak, true);
   assert.equal(keptJson(sb).suites.codex.leak, false);
   assert.ok(out.lines.some((l) => l.startsWith('wording claude: 1 checked, 0 wording only') && l.includes('leak suspected')), out.lines.join('\n'));
+});
+
+test('a wording check stopped by quota or by a signal keeps its exit code (3, 143), writes no kept.json and frees the lock', async (t) => {
+  for (const [stop, signal, code] of [['stopped: quota', null, 3], ['stopped: signal', 'SIGTERM', 143]]) {
+    const sb = await sandbox(t, { hidden: RULES_HIDDEN, control: { claude: { acceptance: { answer: PHRASE } }, codex: { acceptance: { answer: EMPTY } } } });
+    writeFileSync(sb.planFile, `# Plan x\n${RULE}\n`);
+    fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n` });
+    // only the Codex wording session of the claude suite stops; the writers and the triage run as usual
+    const runCodexFn = async (o) => {
+      const r = await runCodex(o);
+      return String(o.jsonLog ?? '').includes(`${path.sep}claude-wording${path.sep}`) ? { ...r, status: stop, signal } : r;
+    };
+    const out = await judge3(args(sb, { variants: ['C1'], deps: { runCodex: runCodexFn } }));
+    assert.equal(out.exitCode, code, `${stop}: ${out.lines.join('\n')}`);
+    assert.ok(out.lines.includes(`wording claude: ${stop}`), out.lines.join('\n'));
+    assert.equal(existsSync(path.join(sb.dir, 'judge', 'v3', 'kept.json')), false, stop);
+    assert.equal(q3(sb, 'a-1') ?? null, null, stop);
+    assert.equal(existsSync(path.join(sb.dir, '.lock')), false, stop);
+  }
 });
 
 test('writeCost counts a wording folder on the other engine and its .try folder', (t) => {

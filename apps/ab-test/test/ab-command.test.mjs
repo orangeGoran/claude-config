@@ -489,6 +489,23 @@ test('rescan of a judge v3 stage with no tree keeps an old no-leak flag and name
   assert.equal(readFileSync(file, 'utf8'), before);
 });
 
+test('rescan stops with exit 2 when the lock is busy only at the judge v3 kept.json refresh', async (t) => {
+  const s = await setup(t);
+  writeStage(s.dir, 'judge/v3/codex', { sub: 'base', leak: { suspect: false, lines: [] }, commands: ["/bin/zsh -lc 'cat ../../ticket.json'"] });
+  // while the stage rescan holds the lock, another live process (the test runner's parent) takes it over
+  const busy = { pid: process.ppid, start: Date.now(), run: 'judge3' };
+  const run = (cmd, args, opts = {}) => {
+    if (args.includes('worktree') && args.includes('list')) writeFileSync(path.join(s.dir, '.lock'), JSON.stringify(busy));
+    return defaultRun(cmd, args, opts);
+  };
+  const code = await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root], { ...s.io, deps: { run } });
+  assert.equal(code, 2, s.out.logs.join('\n'));
+  assert.ok(s.out.logs.includes('judge/v3/codex: no leak (kept: no tree recorded)'), s.out.logs.join('\n'));
+  assert.ok(s.out.errors.some((e) => e.includes(`sandbox busy: judge3 pid ${process.ppid}`)), s.out.errors.join('\n'));
+  assert.ok(!s.out.logs.some((l) => l.startsWith('judge/v3/kept.json')), s.out.logs.join('\n'));
+  assert.equal(JSON.parse(readFileSync(path.join(s.dir, '.lock'), 'utf8')).pid, process.ppid, 'the other lock stays');
+});
+
 test('rescan of a sandbox with no B run and no stage prints no runs', async (t) => {
   const s = await setup(t);
   assert.equal(await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root], s.io), 0, s.out.errors.join('\n'));

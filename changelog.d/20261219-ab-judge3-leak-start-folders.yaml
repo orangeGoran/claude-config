@@ -18,10 +18,13 @@ internal: |
   `wordingPrompt()`, `WORDING_MINUTES`, results labelled `r1`..`r5`, schema
   `schemas/wording.json`); `promptHash` reuse for writer, triage and wording (an
   old stage becomes `.try-<k>`, so a rerun about doubles the v3 cost line);
-  `kept.json` records `triage` and `wording` per suite; `writeCost()` counts the
+  `kept.json` records `triage`, `wording` and `writer` (`{ tree }`) per suite;
+  `checkEvidence()` reads a `code/` path as given and strips `code/` only when the
+  merge lacks that path; `writeCost()` counts the
   wording folders. `rescan.mjs`: `listStages()` lists the judge v3 folders,
   `rescanStage()` uses the recorded `tree` (`kept: no tree recorded` for an old
-  stage), new `refreshV3Leak()`; `ab.mjs rescan` prints a `judge/v3/kept.json`
+  stage), new `refreshV3Leak()` (it refreshes nothing when a recorded writer
+  `tree` differs); `ab.mjs rescan` prints a `judge/v3/kept.json`
   line. `report2.mjs`: the drop reason `wording only`. `judge2.mjs extractTree()`
   leaves the stripped paths out with `git archive` pathspecs and deletes nothing
   through a symlink after the unpack, and it removes each symlink that leads out

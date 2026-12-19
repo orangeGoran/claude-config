@@ -353,3 +353,26 @@ test('refreshV3Leak: no kept suite, the requirements leak, bad writers, no kept.
   assert.equal(sb.raw('judge/v3/kept.json'), kept);
   assert.equal(readFileSync(path.join(sb.dir, '.lock'), 'utf8'), lock);
 });
+
+test('refreshV3Leak with a writer record: a writer with the same suiteHash and another tree is another writer; the same tree or no record refreshes', (t) => {
+  const rec = (tree) => ({
+    claude: { kept: KEPT('claude'), dropped: [], leak: false, triage: null, wording: null, writer: { tree: '/tmp/ab-v3-w0' } },
+    codex: { kept: KEPT('codex'), dropped: [], leak: true, triage: null, wording: null, ...(tree === undefined ? {} : { writer: { tree } }) },
+  });
+  const both = { claude: { tree: '/tmp/ab-v3-w0' }, codex: { tree: '/tmp/ab-v3-w2' } };
+  // a later Codex writer with byte-equal tests (same suiteHash) ran in another tree: nothing is written
+  let sb = v3Sandbox(t, { suites: rec('/tmp/ab-v3-w1'), writer: both });
+  const files = ['judge/v3/kept.json', 'runs/a-1/metrics.json', 'runs/b-1/metrics.json'].map(sb.raw);
+  assert.deepEqual(refreshV3Leak({ dir: sb.dir }), { refreshed: false, reason: 'kept set made by other writers' });
+  assert.deepEqual(['judge/v3/kept.json', 'runs/a-1/metrics.json', 'runs/b-1/metrics.json'].map(sb.raw), files);
+  // a writer with no tree is not the recorded one either
+  sb = v3Sandbox(t, { suites: rec('/tmp/ab-v3-w1'), writer: { claude: both.claude } });
+  assert.deepEqual(refreshV3Leak({ dir: sb.dir }), { refreshed: false, reason: 'kept set made by other writers' });
+  // the recorded tree, a null tree record and an old kept.json with no writer record refresh the false codex flag
+  for (const tree of ['/tmp/ab-v3-w2', null, undefined]) {
+    sb = v3Sandbox(t, { suites: rec(tree), writer: both });
+    const out = refreshV3Leak({ dir: sb.dir });
+    assert.equal(out.refreshed, true, String(tree));
+    assert.equal(sb.json('judge/v3/kept.json').suites.codex.leak, false);
+  }
+});

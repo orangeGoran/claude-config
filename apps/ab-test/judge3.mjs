@@ -507,17 +507,23 @@ export function quoteIn(quote, text) {
  * backticked name of `why` is in `testQuote` and is neither in `planText` nor in a file of `baseDir`. `wording-only` counts
  * only when `planQuote` is a quote of `planText`, `testQuote` a quote of `testText`, `codeQuote` a quote of `git show
  * <merge>:<file>` (`file`: a code path, never a suite file), and no backticked name of `planQuote` that is in `testText`
- * is missing from `codeQuote` (changedName()). Else `unsure`. Gives `{ result, reason }`.
+ * is missing from `codeQuote` (changedName()). Else `unsure`. A leading `code/` of `file` is dropped only when the merge
+ * has no file at the path as given (evidenceFile()). Gives `{ result, reason }`.
  */
 export function checkEvidence({ item, planText, testText, merge, repo, baseDir, suitePaths = [], run = defaultRun }) {
   const t = (v) => String(v ?? '').trim();
   const planQuote = t(item.planQuote), testQuote = t(item.testQuote), codeQuote = t(item.codeQuote), why = t(item.why);
-  const file = t(item.file).replace(/^code\//, '');
   const unsure = (reason) => ({ result: 'unsure', reason });
+  // the repo path of `item.file` and its text at the merge, or null for no path or a suite file
+  const codeFile = () => {
+    const f = t(item.file) ? evidenceFile(run, repo, merge, t(item.file), planText) : null;
+    return f && !isSuiteFile(f.file, suitePaths) ? f : null;
+  };
   if (item.verdict === 'a-defect') {
     if (!quoteIn(planQuote, planText)) return unsure('plan quote not in plan.md');
-    if (!file || isSuiteFile(file, suitePaths)) return unsure('no code file');
-    const text = showFile(run, repo, merge, file);
+    const f = codeFile();
+    if (!f) return unsure('no code file');
+    const { file, text } = f;
     if (codeQuote) return text !== null && quoteIn(codeQuote, text) ? { result: 'a-defect', reason: '' } : unsure(`code quote not in ${file}`);
     return text === null && planText.includes(file) ? { result: 'a-defect', reason: '' } : unsure(`${file} is in the merge or not in the plan`);
   }
@@ -531,13 +537,30 @@ export function checkEvidence({ item, planText, testText, merge, repo, baseDir, 
   if (item.verdict === 'wording-only') {
     if (!quoteIn(planQuote, planText)) return unsure('plan quote not in plan.md');
     if (!quoteIn(testQuote, testText)) return unsure('test quote not in the test file');
-    if (!file || isSuiteFile(file, suitePaths)) return unsure('no code file');
-    const text = showFile(run, repo, merge, file);
+    const f = codeFile();
+    if (!f) return unsure('no code file');
+    const { file, text } = f;
     if (text === null || !quoteIn(codeQuote, text)) return unsure(`code quote not in ${file}`);
     const changed = changedName(planQuote, testText, codeQuote);
     return changed ? unsure(`exact name changed: ${changed}`) : { result: 'wording-only', reason: '' };
   }
   return unsure(`unknown verdict ${item.verdict}`);
+}
+
+/**
+ * Gives the repo path of the triage answer path `raw` and its text at `commit` (`{ file, text }`): the path as given when
+ * the commit has it, else the path without a leading `code/` (the triage folder name) when the commit has that. When
+ * neither exists, `text` is null and `file` is the path as given, or the path without `code/` when only that one is in
+ * `planText`. So a repo with its own `code/` folder keeps its paths. Example: `code/src/a.mjs` gives `src/a.mjs` when the
+ * merge has no `code/src/a.mjs`.
+ */
+function evidenceFile(run, repo, commit, raw, planText) {
+  const text = showFile(run, repo, commit, raw);
+  const bare = raw.startsWith('code/') ? raw.slice('code/'.length) : '';
+  if (text !== null || !bare) return { file: raw, text };
+  const bareText = showFile(run, repo, commit, bare);
+  if (bareText !== null) return { file: bare, text: bareText };
+  return { file: !planText.includes(raw) && planText.includes(bare) ? bare : raw, text: null };
 }
 
 /** Gives true when `file` is a suite file: one of `suitePaths`, or a name of the form `ab-v3-<engine>-<n>.test.mjs`. */
@@ -1057,7 +1080,7 @@ const tallyOf = (items) => {
  * result (A: the merge run) with runSuites(), nameGuesses(), the wording check of each suite (checkWordingFailures() in
  * parallel, on the result failures that can be wording, the results labelled `r<k>`) and its drops (a kept test leaves
  * only when every result that fails it has a counted `wording-only` verdict), `kept.json` (with `keptId`, the leak of each
- * suite and the `triage` and `wording` records `{ failuresHash, tree }` or null), `quality3` into each result's
+ * suite, the `triage` and `wording` records `{ failuresHash, tree }` or null, and the `writer` record `{ tree }`), `quality3` into each result's
  * `metrics.json`, and `cost.json`. The leak of a suite also counts a suspected leak of the requirement list. A failed
  * writer, triage or wording check gives exit 1 and writes no `kept.json` and no `quality3`; a stop ends the call with its
  * exit code.
@@ -1326,6 +1349,8 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
       const record = (m) => (m ? { failuresHash: m.failuresHash ?? null, tree: m.tree ?? null } : null);
       ks.triage = record(triages[i].metrics);
       ks.wording = record(wordings[i].metrics);
+      // the writer session of the suite: a later writer with the same suiteHash (byte-equal tests) has another tree
+      ks.writer = { tree: writers[i].metrics?.tree ?? null };
     });
     if (wordingDropped) say(`wording drops: ${wordingDropped} kept tests dropped (wording only)`);
     const keptId = keptIdOf(kept, suiteHashes);
