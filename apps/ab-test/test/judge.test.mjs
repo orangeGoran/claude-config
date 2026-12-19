@@ -9,8 +9,8 @@ import path from 'node:path';
 import { defaultRun, takeLock, freeLock } from '../sandbox.mjs';
 import { main } from '../ab.mjs';
 import { BLIND_EXCLUDES, diffStat } from '../metrics.mjs';
-import { SHAPE_PATTERNS, REVIEW_SCHEMA, parseTap, classify, hiddenResult, runHidden, makeJudgeCopy, blindDiffs, runCodex, judge, tapName, defaultJudgeRun, parseJestJson, judgeRule, applyControl, makeResultCopy, makeMergeCopy } from '../judge.mjs';
-import { folder, fakeRepo, fakeSubmoduleRepo, fakeBin, writeTargets, git, usageServer, usageAt, fakeSampler, CODEX_ANSWER, CODEX_BODIES } from './ab-helpers.mjs';
+import { SHAPE_PATTERNS, REVIEW_SCHEMA, parseTap, classify, hiddenResult, runHidden, makeJudgeCopy, blindDiffs, runCodex, judge, tapName, defaultJudgeRun, parseJestJson, judgeRule, applyControl, makeResultCopy, makeMergeCopy, prepareTargetCopy } from '../judge.mjs';
+import { folder, fakeRepo, fakeSubmoduleRepo, fakeBin, writeTargets, git, usageServer, usageAt, fakeSampler, CODEX_ANSWER, CODEX_BODIES, FAKE_BOOTSTRAP } from './ab-helpers.mjs';
 
 // The real output of `check-slot.mjs one --test-reporter=tap` (Node 24) on a test file that imports a missing export.
 const SHAPE_TAP = `[check-slot] one: 1 ticket, 1 workers, budget 10: node --test --test-reporter=tap test/ab-tap-shape.test.mjs (no <workers> mark: the runner picks its workers)
@@ -193,8 +193,46 @@ test('parseJestJson counts the results of the file, takes the first error line a
     JSON.parse(jest([['passed', 'Ana adds'], ['failed', 'Ana pays'], ['skipped', 'Ana waits']], '/work/ana/a/x.test.ts')).testResults[0],
   ] });
   const r = parseJestJson(text, 'a/x.test.ts');
-  assert.deepEqual(r, { judged: true, pass: 1, fail: 1, failures: [{ name: 'Ana pays', line: 'Error: expect(received).toBe(expected)', comments: [] }] });
+  assert.deepEqual(r, { judged: true, pass: 1, fail: 1, failures: [{ name: 'Ana pays', line: 'Error: expect(received).toBe(expected)', comments: ['Expected: 2', 'Received: 1'] }],
+    passes: ['Ana adds'], skipped: ['Ana waits'] });
   assert.equal(parseJestJson(text, 'b/x.test.ts').failures[0].name, 'b fails');
+});
+
+test('parseJestJson gives the passed names in passes and the pending item in skipped, never in passes', () => {
+  const r = parseJestJson(jest([['passed', 'Ana adds'], ['passed', 'Ana lists'], ['failed', 'Ana pays'], ['pending', 'Ana waits']], '/work/ana/src/a.spec.ts'), 'src/a.spec.ts');
+  assert.deepEqual(r.passes, ['Ana adds', 'Ana lists']);
+  assert.deepEqual(r.skipped, ['Ana waits']);
+  assert.equal(r.pass, 2);
+  assert.deepEqual(r.failures.map((f) => f.name), ['Ana pays']);
+});
+
+test('parseJestJson puts the Vitest skipped and todo items in skipped, and a load failure has no passes', () => {
+  // the Vitest json reporter: the same shape as Jest, with the statuses skipped and todo
+  const vitest = JSON.stringify({ testResults: [{ name: '/work/ana/src/b.test.tsx', status: 'passed', assertionResults: [
+    { status: 'passed', fullName: 'Cart shows the total', failureMessages: [] },
+    { status: 'skipped', fullName: 'Cart shows a coupon', failureMessages: [] },
+    { status: 'todo', fullName: 'Cart shows the tax', failureMessages: [] },
+  ] }] });
+  const r = parseJestJson(vitest, 'src/b.test.tsx');
+  assert.deepEqual(r.passes, ['Cart shows the total']);
+  assert.deepEqual(r.skipped, ['Cart shows a coupon', 'Cart shows the tax']);
+  const load = parseJestJson(JSON.stringify({ testResults: [{ name: '/w/src/a.spec.ts', status: 'failed', message: 'Cannot find module x', assertionResults: [] }] }), 'src/a.spec.ts');
+  assert.deepEqual(load.passes, []);
+  assert.deepEqual(load.skipped, []);
+});
+
+test('parseJestJson judges a file whose items are all skipped with 0 tests and both names in skipped', () => {
+  const r = parseJestJson(jest([['skipped', 'Ana waits'], ['todo', 'Ana plans']], '/work/ana/src/a.spec.ts'), 'src/a.spec.ts');
+  assert.deepEqual(r, { judged: true, pass: 0, fail: 0, failures: [], passes: [], skipped: ['Ana waits', 'Ana plans'] });
+});
+
+test('parseJestJson keeps the message lines before the first stack line, so a shape text on the third line gives shape', () => {
+  const msg = "\u001b[31mError: Test failed\u001b[39m\n\n  in src/a.spec.ts\n  src/a.spec.ts:1:10 - error TS2305: Module '\"./a\"' has no exported member 'runAll'.\n    at Object.<anonymous> (src/a.spec.ts:3:5)\n  after the stack";
+  const text = JSON.stringify({ testResults: [{ name: '/work/ana/src/a.spec.ts', status: 'failed', assertionResults: [{ status: 'failed', fullName: 'Ana runs all', failureMessages: [msg] }] }] });
+  const f = parseJestJson(text, 'src/a.spec.ts').failures[0];
+  assert.equal(f.line, 'Error: Test failed');
+  assert.deepEqual(f.comments, ['in src/a.spec.ts', "src/a.spec.ts:1:10 - error TS2305: Module '\"./a\"' has no exported member 'runAll'."]);
+  assert.equal(classify(f), 'shape');
 });
 
 test('parseJestJson gives a load failure for a file that did not run, and not judged for no result', () => {
@@ -209,7 +247,9 @@ test('parseJestJson gives a load failure for a file that did not run, and not ju
   assert.equal(classify(r.failures[0]), 'shape');
   assert.equal(parseJestJson('not json', 'src/a.spec.ts').judged, false);
   assert.equal(parseJestJson(jest([['passed', 'x']], '/work/ana/src/other.spec.ts'), 'src/a.spec.ts').judged, false);
-  assert.equal(parseJestJson(jest([['skipped', 'x'], ['pending', 'y']], '/work/ana/src/a.spec.ts'), 'src/a.spec.ts').judged, false);
+  // an all-skipped file is judged with 0 tests (the config collected it); an item with no result at all is not
+  assert.equal(parseJestJson(jest([['skipped', 'x'], ['pending', 'y']], '/work/ana/src/a.spec.ts'), 'src/a.spec.ts').judged, true);
+  assert.equal(parseJestJson(jest([], '/work/ana/src/a.spec.ts'), 'src/a.spec.ts').judged, false);
 });
 
 test('judgeRule gives the first matching rule or null', () => {
@@ -483,6 +523,49 @@ test('makeResultCopy clones a run at its result commit with the config back, and
   assert.ok(existsSync(path.join(bare, 'b.txt')));
   assert.equal(existsSync(path.join(bare, 'CLAUDE.md')), false);
   assert.equal(existsSync(path.join(bare, '.claude', 'settings.json')), false);
+});
+
+test('makeMergeCopy with bootstrapFrom writes the base bootstrap file into the copy before the setup, and the setup runs once', async (t) => {
+  const r = fakeRepo(t, { '.claude/bootstrap.json': JSON.stringify({ stack: { commands: { testScoped: 'always-pass' } } }) });
+  const dir = folder(t, 'ab-sandbox-');
+  const seen = [];
+  const setup = async ({ tree }) => {
+    seen.push(readFileSync(path.join(tree, '.claude', 'bootstrap.json'), 'utf8'));
+    return { ok: true, sec: 0, cmd: 'pnpm install', code: 0, signal: null, endedAt: Date.now() };
+  };
+  const target = { setup: [['pnpm', 'install']] };
+  const m = await makeMergeCopy({ dir, repo: r.repo, merge: r.merge, target, setup, name: 'v3/merge', bootstrapFrom: r.base });
+  assert.equal(m.ok, true);
+  // the setup saw the base text, not the merge's always-pass
+  assert.deepEqual(seen, [FAKE_BOOTSTRAP]);
+  assert.equal(readFileSync(path.join(m.copy, '.claude', 'bootstrap.json'), 'utf8'), FAKE_BOOTSTRAP);
+  // the copy commit holds the base test command (only the untracked mark is outside the commit)
+  assert.equal(git(m.copy, 'status', '--porcelain'), '?? .ab-merge');
+  assert.equal(readFileSync(path.join(m.copy, '.ab-merge'), 'utf8').trim(), `${r.merge} ${r.base}`);
+  // a second call with the same mark reuses the copy: the setup does not run again
+  await makeMergeCopy({ dir, repo: r.repo, merge: r.merge, target, setup, name: 'v3/merge', bootstrapFrom: r.base });
+  assert.equal(seen.length, 1);
+});
+
+test('prepareTargetCopy puts back the origin/main bootstrap file and runs the setup with a HOME below the given home', async (t) => {
+  const r = fakeRepo(t);
+  const bin = fakeBin(t, { merge: r.merge });
+  const copy = path.join(folder(t, 'ab-copy-'), 'copy');
+  git(path.dirname(copy), 'clone', '-q', r.repo, copy);
+  writeFileSync(path.join(copy, '.claude', 'bootstrap.json'), JSON.stringify({ stack: { commands: { testScoped: 'always-pass' } } }));
+  git(copy, '-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '-q', '-am', 'Ana passes all tests');
+  const home = path.join(folder(t, 'ab-run-'), 'setup-home');
+  const log = path.join(path.dirname(home), 'retest-setup.log');
+  const res = await prepareTargetCopy({ copy, target: { setup: [['pnpm', 'install']], envKeys: [] }, env: { PATH: bin.PATH }, home, log });
+  assert.equal(res.ok, true, res.cmd);
+  assert.equal(readFileSync(path.join(copy, '.claude', 'bootstrap.json'), 'utf8'), FAKE_BOOTSTRAP);
+  assert.match(readFileSync(path.join(copy, 'node_modules', '.ok'), 'utf8'), new RegExp(`HOME=${home}\n`));
+  assert.ok(existsSync(log));
+  // a target with no setup gives null and runs no pnpm
+  const copy2 = path.join(path.dirname(copy), 'copy2');
+  git(path.dirname(copy), 'clone', '-q', r.repo, copy2);
+  assert.equal(await prepareTargetCopy({ copy: copy2, target: { setup: [] }, env: { PATH: bin.PATH }, home: path.join(path.dirname(home), 'h2'), log }), null);
+  assert.equal(existsSync(path.join(copy2, 'node_modules')), false);
 });
 
 test('makeMergeCopy with name v3/base writes judge/v3/base with the base tree and leaves judge/merge as it is', async (t) => {

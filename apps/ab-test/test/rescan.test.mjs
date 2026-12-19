@@ -65,6 +65,14 @@ test('rescanStage clears a zsh -lc heredoc write of a Codex run, keeps every oth
   assert.deepEqual(rescanStage({ dir, name: 'reviews/x-1-codex', repo: null }).leak, { suspect: false, lines: [] });
 });
 
+test('rescanStage with extra flags a Codex stage that read an extra path; with no extra it does not', (t) => {
+  const { dir } = stageSandbox(t);
+  const deny = '/tmp/ab-deny-target-api';
+  writeFileSync(path.join(dir, 'runs/x-1/codex.jsonl'), codexLog([`/bin/zsh -lc "cat ${deny}/secrets.txt"`]));
+  assert.equal(rescanStage({ dir, name: 'runs/x-1', repo: null, extra: [deny] }).leak.suspect, true);
+  assert.equal(rescanStage({ dir, name: 'runs/x-1', repo: null }).leak.suspect, false);
+});
+
 test('rescanStage of a Claude review reads log.jsonl', (t) => {
   const { dir, file } = stageSandbox(t);
   const out = rescanStage({ dir, name: 'reviews/b-1-claude', repo: null });

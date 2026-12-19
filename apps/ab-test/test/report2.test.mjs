@@ -6,8 +6,11 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { dualAnswer, exp2Html, exp2Rows, notCounted, snapOf, successRule, variantTokens, writeExp2Report } from '../report2.mjs';
-import { folder } from './ab-helpers.mjs';
+import {
+  dualAnswer, exp2Html, exp2Rows, notCounted, snapOf, successRule, targetExp2Rows, targetsExp2Html, variantTokens, writeExp2Report,
+  writeTargetsExp2Report,
+} from '../report2.mjs';
+import { folder, writeTargets } from './ab-helpers.mjs';
 
 const K = 1000;
 
@@ -302,6 +305,13 @@ test('variantTokens: an unmeasured Codex total of A is unknown, and the ticket d
   assert.ok(notCounted(nullCodex, 'C1').includes('A tokens not measured'));
   const partly = { ...row, a: { ...row.a, codex: { total: 10 * K, sessions: 2, unmeasured: 1 } } };
   assert.equal(variantTokens(partly, 'A').tokens, null);
+  // a planning Codex session that is not measured leaves a finite but partial planning total: B to C4 get null Codex tokens
+  assert.ok(Number.isFinite(variantTokens(row, 'B').codex));
+  const planPartly = { ...row, a: { ...row.a, split: { plan: { ...row.a.split.plan, codex: { total: 5 * K, sessions: 2, unmeasured: 1 } } } } };
+  for (const v of ['B', 'C3', 'C4']) {
+    assert.equal(variantTokens(planPartly, v).codex, null, `${v} codex`);
+    assert.equal(variantTokens(planPartly, v).tokens, null, `${v} tokens`);
+  }
 });
 
 test('writeExp2Report writes the page with no home path and the notes escaped', (t) => {
@@ -504,4 +514,102 @@ test('v3: with no quality3 anywhere the success rule and the page are the same a
   const html = exp2Html({ rows: empty, rule: b, dual: dualAnswer(empty) });
   assert.doesNotMatch(html, /v3/);
   assert.equal(html, exp2Html({ rows: plain, rule: a, dual: dualAnswer(plain) }));
+});
+
+// ---- experiment 2 on the targets ----
+
+/** A ticket of a target with no metrics, as exp2Row() reads it. */
+const notRunRow = (ticket) => ({ ticket, pr: ticket, slug: `20261219-100000-ana-${ticket}`, a: null, snaps: { claude: null, codex: null },
+  fixSnaps: {}, reviews: {}, fixes: {}, rechecks: {}, lost: [], v3: { kept: null, cost: null }, notRun: true });
+
+/** The first cell (column A) of the row `name` in `html`. */
+const firstCell = (html, name) => rowOf(html, name)?.match(/<td>(.*?)<\/td>/)?.[1];
+
+test('targetsExp2Html: one section per key in order, the columns, not run, the v3 rates, v3 stale, the medians, sums and cost in tokens', () => {
+  const rowA = (t, aTokens, q = {}) => withV3(makeRow(t, { aTokens: aTokens * K }), q);
+  const both = { ...q3({ pass: 9, fail: 1 }), rate: 12 / 14 };
+  both.suites.codex = { pass: 3, fail: 1, unjudged: 0, kept: 4, dropped: 0, leak: false };
+  const byKey = {
+    api: [rowA(9001, 10000, { B: q3({ keptId: 'kept-0000' }), C3: both }), rowA(9002, 20000), notRunRow(9003)],
+    web: [rowA(9004, 30000), rowA(9005, 40000), rowA(9006, 50000)],
+  };
+  const html = targetsExp2Html({ keys: ['api', 'web'], byKey, notes: '# Notes\nAna Example' });
+  assert.match(html, /<title>A\/B experiment 2 on the targets: api, web \(#403\)<\/title>/);
+  assert.deepEqual([...html.matchAll(/<section id="target-([a-z]+)">/g)].map((m) => m[1]), ['api', 'web']);
+  assert.match(html, /<tr><th>Ticket<\/th><th>A<\/th><th>B<\/th><th>C3<\/th><th>C4<\/th><\/tr>/);
+  assert.doesNotMatch(html, /<th>C1<\/th>|<th>C2<\/th>/);
+  const api = html.match(/<section id="target-api">([\s\S]*?)<\/section>/)[1];
+  const web = html.match(/<section id="target-web">([\s\S]*?)<\/section>/)[1];
+  const all = html.split('<h2>All targets</h2>')[1];
+  // a ticket with no metrics, the per-suite rates and a stale v3 result in its cell
+  assert.match(rowOf(api, 'PR #9003 <small>20261219-100000-ana-9003</small>'), /not run/);
+  assert.match(api, /v3 claude 90 %, codex 75 %, both 85\.7 %/);
+  assert.match(api, /not counted: v3 stale/);
+  // A: the overall median (30M) differs from both per-key medians (15M, 40M)
+  assert.equal(firstCell(api, 'Median Claude tokens'), '15M');
+  assert.equal(firstCell(web, 'Median Claude tokens'), '40M');
+  assert.equal(firstCell(all, 'Median Claude tokens'), '30M');
+  assert.equal(firstCell(api, 'Sum of Claude tokens'), '30M');
+  assert.equal(firstCell(all, 'Sum of Claude tokens'), '150M');
+  assert.equal(firstCell(all, 'Median Codex tokens'), '0');
+  assert.equal(firstCell(all, 'Median active minutes'), '120');
+  assert.equal(firstCell(all, 'Median v3 rate'), '95 %');
+  assert.equal(firstCell(api, 'Counted tickets'), '2');
+  // B of 9001 is stale: only 9002 counts in api
+  assert.match(rowOf(api, 'Counted tickets'), /^<td>2<\/td><td>1<\/td>/);
+  // the judge v3 cost in tokens per ticket and its sum, never a money value
+  assert.match(api, /PR #9101: claude 3\.1M, codex 4\.2M/);
+  assert.match(api, /Sum over 2 tickets: claude 6\.2M, codex 8\.4M/);
+  assert.match(all, /Sum over 5 tickets: claude 15\.5M, codex 21M/);
+  assert.ok(!html.includes('$'), 'no money value');
+  assert.doesNotMatch(html, /Winner/);
+  assert.match(html, /Ana Example/);
+});
+
+test('targetsExp2Html: a planning Codex session that is not measured keeps the ticket out of B, C3 and C4', () => {
+  const row = withV3(makeRow(9001, { aTokens: 10000 * K }), {});
+  row.a.split = { plan: { ...row.a.split.plan, codex: { total: 5 * K, sessions: 2, unmeasured: 1 } } };
+  const html = targetsExp2Html({ keys: ['api'], byKey: { api: [row] }, notes: '' });
+  const cells = rowOf(html, 'PR #9101 <small>20261218-100000-ana-9001</small>') ?? '';
+  const b = cells.match(/<td>(.*?)<\/td>/g)?.[1] ?? '';
+  assert.match(cells, /Claude/, 'the ticket row is found');
+  assert.match(b, /Codex tokens not measured/);
+  assert.match(rowOf(html, 'Counted tickets'), /^<td>\d+<\/td><td>0<\/td>/);
+});
+
+test('targetsExp2Html: each not-counted reason shows its exact text in its column, and the ticket counts in no column', () => {
+  // A: no Claude usage; B: an unjudged v3 result; C3: its own fix stage read a leak path; C4: a v3 suite leak
+  const row = withV3(makeRow(9001, { aTokens: 10000 * K }), { B: q3({ unjudged: 2 }), C4: q3({ leak: true }) });
+  row.a.claude = { total: null, cost: null };
+  row.fixes.C3.m.leak = { suspect: true, lines: ['cat /made-up/deny/notes.txt'] };
+  const html = targetsExp2Html({ keys: ['api'], byKey: { api: [row] }, notes: '' });
+  const cells = [...(rowOf(html, 'PR #9101 <small>20261218-100000-ana-9001</small>') ?? '').matchAll(/<td>(.*?)<\/td>/g)].map((m) => m[1]);
+  const why = cells.map((c) => c.match(/not counted: ([^<]*)/)?.[1] ?? null);
+  assert.deepEqual(why, ['Claude tokens not measured', 'v3 unjudged', 'suspected leak', 'v3 leak suspected']);
+  assert.match(rowOf(html, 'Counted tickets'), /^<td>0<\/td><td>0<\/td><td>0<\/td><td>0<\/td>$/);
+});
+
+test('writeTargetsExp2Report reads <root>/<key>/<pr>/ of each target ticket and writes exp2-targets.html with no root path', (t) => {
+  const root = folder(t, 'ab-report2-');
+  const marker = '/tmp/made-up/ROOT-MARKER-shop';
+  writeTargets(root, {
+    api: { root: `${marker}-api`, tickets: [{ pr: 9101, slug: '20261219-100000-ana-api' }, { pr: 9102, slug: '20261219-110000-ana-api' }] },
+    web: { root: `${marker}-web`, tickets: [{ pr: 9201, slug: '20261219-120000-ana-web' }] },
+  });
+  writeSandbox(path.join(root, 'api'), 9101);
+  const byKey = targetExp2Rows({ root, keys: ['api', 'web'] });
+  assert.deepEqual(byKey.api.map((r) => [r.ticket, r.pr, r.notRun]), [[9101, 9101, false], [9102, 9102, true]]);
+  assert.equal(byKey.api[0].snaps.claude.name, 'b-1');
+  assert.equal(byKey.web[0].notRun, true);
+  assert.throws(() => targetExp2Rows({ root, keys: ['nope'] }), /no target nope/);
+  const file = writeTargetsExp2Report({ root, keys: ['api', 'web'], notes: 'Ana Example' });
+  assert.equal(file, path.join(root, 'report', 'exp2-targets.html'));
+  const html = readFileSync(file, 'utf8');
+  assert.deepEqual([...html.matchAll(/<section id="target-([a-z]+)">/g)].map((m) => m[1]), ['api', 'web']);
+  // a ticket with tokens but no judge v3 result is shown and not counted
+  assert.match(html, /not counted: no v3 result/);
+  assert.match(html, /Judge v3 cost: no cost\.json yet\./);
+  assert.ok(!html.includes('ROOT-MARKER'), 'no target root');
+  assert.ok(!html.includes(root), 'no harness root');
+  assert.ok(!html.includes('$'), 'no money value');
 });

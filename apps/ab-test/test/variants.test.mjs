@@ -7,13 +7,14 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSyn
 import path from 'node:path';
 import { transcriptDir } from '../../dashboard/features/insights/backfill.mjs';
 import { LOGIN_HINT } from '../engines.mjs';
-import { makeResultCopy, runHidden } from '../judge.mjs';
+import { makeResultCopy, prepareTargetCopy, runHidden } from '../judge.mjs';
 import { AGENTS_TEXT } from '../side-a.mjs';
+import { targetOf } from '../targets.mjs';
 import {
-  fixPrompt, forkClaudeSession, forkCodexHome, makeFixTree, mergeFindings, recheckResult, retestRun, runCodexImpl, runFix, runRecheck,
+  excludeLine, excludeUntracked, fixPrompt, forkClaudeSession, forkCodexHome, makeFixTree, mergeFindings, recheckResult, retestRun, runCodexImpl, runFix, runRecheck,
   runReview, runVariants, snapshotOf, snapshotRetest, snapshotState,
 } from '../variants.mjs';
-import { JUDGE_NEEDLE, VARIANT_HIDDEN, fakeVariantSandbox, folder, git } from './ab-helpers.mjs';
+import { FAKE_BOOTSTRAP, JUDGE_NEEDLE, VARIANT_HIDDEN, fakeVariantSandbox, folder, git } from './ab-helpers.mjs';
 
 const readJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
 const metricsOf = (dir, rel) => readJson(path.join(dir, rel, 'metrics.json'));
@@ -171,7 +172,7 @@ test('retestRun runs only the changed test files on a copy and leaves the run tr
   await runCodexImpl(s.common);
   const x = snapshotOf(s.dir, 'codex', s.run);
   const before = snapshotState(x, s.run);
-  const r = snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run });
+  const r = await snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run });
   assert.equal(r.files, 1);
   assert.equal(r.pass, 1);
   assert.equal(r.fail, 1);
@@ -179,11 +180,11 @@ test('retestRun runs only the changed test files on a copy and leaves the run tr
   assert.equal(git(x.tree, 'status', '--porcelain', '--untracked-files=all'), '');
   assert.deepEqual(snapshotState(x, s.run), before);
   // cached per result commit
-  snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run });
+  await snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run });
   assert.equal(s.hiddenCalls.length, 1);
   // a B run with no changed test file
   const b = snapshotOf(s.dir, 'claude', s.run);
-  assert.equal(retestRun({ dir: s.dir, runName: 'b-1', from: b.stripCommit, to: b.resultCommit, repo: s.r.repo, env: s.env, run: s.run }).files, 0);
+  assert.equal((await retestRun({ dir: s.dir, runName: 'b-1', from: b.stripCommit, to: b.resultCommit, repo: s.r.repo, env: s.env, run: s.run })).files, 0);
 });
 
 test('snapshotRetest keeps no result with an unjudged file, so the next call runs the retest again', async (t) => {
@@ -193,11 +194,11 @@ test('snapshotRetest keeps no result with an unjudged file, so the next call run
   let n = 0;
   // a test line that timed out: every file is unjudged
   const timedOut = (a) => { n++; return a.files.map((file) => ({ file, code: 2, text: '', result: { judged: false } })); };
-  const r = snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run, hidden: timedOut });
+  const r = await snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run, hidden: timedOut });
   assert.equal(r.unjudged, 1);
   assert.equal(n, 1);
   assert.equal(existsSync(path.join(x.dir, 'retest.json')), false);
-  const again = snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run });
+  const again = await snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run });
   assert.equal(again.unjudged, 0);
   assert.equal(again.files, 1);
   assert.deepEqual(s.hiddenCalls, ['src/c.test.mjs']);
@@ -356,7 +357,7 @@ test('runFix of a Codex variant resumes the thread with the workspace-write sand
   const s = await fakeVariantSandbox(t);
   await runCodexImpl(s.common);
   const x = snapshotOf(s.dir, 'codex', s.run);
-  const snapRetest = snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run });
+  const snapRetest = await snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run });
   const reviews = await reviewsOf(s, x, ['claude']);
   const res = await runFix({ ...s.common, variant: 'C2', snap: x, reviews, snapRetest });
   assert.equal(res.status, 'done', JSON.stringify(res.metrics?.notes));
@@ -640,10 +641,16 @@ test('runVariants: a fix retest that throws blocks the variant, and the next cal
 
 test('runVariants: a review that throws in its setup fails only its variants, and the sibling review ends before the lock is free', async (t) => {
   const s = await fakeVariantSandbox(t);
-  // the first review (b-1-codex) gets the worktree list, the second (b-1-claude) throws before its session starts
+  // the first review (b-1-codex) writes its change.patch, the second (b-1-claude) throws in that setup step before its session starts
   let n = 0;
-  const otherWorktrees = () => { n += 1; if (n === 2) throw new Error('Ana worktree list down'); return []; };
-  const res = await runVariants({ ...s.common, only: ['C1', 'C3'], deps: { ...s.common.deps, otherWorktrees } });
+  const run = (cmd, args, opts) => {
+    if (cmd === 'git' && args.includes('diff') && args.includes('.') && args.some((a) => a.startsWith(':!'))) {
+      n += 1;
+      if (n === 2) throw new Error('Ana worktree list down');
+    }
+    return s.run(cmd, args, opts);
+  };
+  const res = await runVariants({ ...s.common, run, deps: { ...s.common.deps, run }, only: ['C1', 'C3'] });
   assert.equal(res.exitCode, 1, res.lines.join('\n'));
   assert.ok(res.lines.includes('reviews/b-1-claude: review failed: setup Ana worktree list down'), res.lines.join('\n'));
   assert.ok(res.lines.includes('C3: not done (reviews/b-1-claude failed: setup Ana worktree list down)'), res.lines.join('\n'));
@@ -665,4 +672,133 @@ test('a recheck of a fix that is not done throws', async (t) => {
   writeFileSync(path.join(s.dir, 'runs', 'c1-1', 'metrics.json'), JSON.stringify({ status: 'failed: resume' }));
   await assert.rejects(runRecheck({ ...s.common, fixRun: 'c1-1', engine: 'codex', snap: b }), /c1-1 is not done/);
   assert.ok(statSync(s.dir).isDirectory());
+});
+
+// ---- a target ticket (fake api target, fake pnpm, fake check-slot in Jest marks mode) ----
+
+const SPEC = ['// ab-fake passed Ana adds', '// ab-fake failed Ana pays :: Error: expect(received).toBe(expected)', ''].join('\n');
+
+test('runVariants of a target: the setup runs in x-1 and in each fix tree before the session, and its files stay out of the fix diff', async (t) => {
+  const s = await fakeVariantSandbox(t, { target: true, control: { claude: { fix: { files: { 'src/gen.txt': 'made by the session\n' } } } } });
+  const res = await runVariants({ ...s.common, env: { ...s.env, FAKE_PNPM_DEBUG: '1' }, only: ['C3', 'C4'] });
+  assert.equal(res.exitCode, 0, res.lines.join('\n'));
+  const calls = s.vbin.calls();
+  assert.equal(calls.find((c) => c.kind === 'impl').nodeOk, true, 'the setup ran before codex started');
+  assert.equal(metricsOf(s.dir, 'runs/x-1').setup.ok, true);
+  assert.match(readFileSync(path.join(s.dir, 'runs', 'x-1', 'tree', 'node_modules', '.ok'), 'utf8'), /^HOME=.*\/runs\/x-1\/setup-home$/m);
+  // the strip commit of x-1 holds the setup files, so the x-1 diff (strip commit to result commit) has none of them
+  const x1 = metricsOf(s.dir, 'runs/x-1');
+  const xTree = path.join(s.dir, 'runs', 'x-1', 'tree');
+  const xDiff = git(xTree, 'diff', '--name-only', `${x1.resultCommit}~1`, x1.resultCommit).split('\n');
+  assert.ok(!xDiff.includes('pnpm-debug.txt'), xDiff.join(', '));
+  assert.ok(git(xTree, 'ls-tree', '--name-only', `${x1.resultCommit}~1`).split('\n').includes('pnpm-debug.txt'), 'the strip commit has the setup file');
+  assert.deepEqual(calls.filter((c) => c.kind === 'fix').map((c) => `${c.engine}:${c.nodeOk}`).sort(), ['claude:true', 'codex:true']);
+  const c3 = path.join(s.dir, 'runs', 'c3-1', 'tree');
+  const exclude = readFileSync(path.join(c3, '.git', 'info', 'exclude'), 'utf8').split('\n');
+  assert.ok(exclude.includes('/pnpm-debug.txt') && exclude.includes('/gen.txt'), exclude.join('\n'));
+  const m3 = metricsOf(s.dir, 'runs/c3-1');
+  assert.equal(m3.setup.ok, true);
+  assert.ok(m3.notes.includes('setup files excluded: 2'), JSON.stringify(m3.notes));
+  const b = snapshotOf(s.dir, 'claude', s.run);
+  const diff = git(c3, 'diff', '--name-only', b.resultCommit, m3.resultCommit).split('\n');
+  assert.ok(diff.includes('src/gen.txt') && diff.includes('src/a.mjs'), diff.join(', '));
+  assert.ok(!diff.includes('pnpm-debug.txt') && !diff.includes('gen.txt'), diff.join(', '));
+  assert.equal(metricsOf(s.dir, 'runs/c4-1').status, 'done');
+});
+
+test('excludeLine escapes the special characters of a name, and git then ignores exactly that file', async (t) => {
+  assert.equal(excludeLine('plain.txt'), '/plain.txt');
+  assert.equal(excludeLine('a*b#.txt'), '/a\\*b\\#.txt');
+  assert.equal(excludeLine('sub/[x]?!\\y'), '/sub/\\[x]\\?\\!\\\\y');
+  // a real tree: the setup file `a*b#.txt` goes out of the diff, and its look-alike `aXb#.txt` stays
+  const s = await fakeVariantSandbox(t);
+  const tree = path.join(s.dir, 'exclude-tree');
+  mkdirSync(tree);
+  git(tree, 'init', '-q');
+  writeFileSync(path.join(tree, 'a*b#.txt'), 'made by a setup\n');
+  assert.equal(excludeUntracked(tree, s.run), 1);
+  assert.ok(readFileSync(path.join(tree, '.git', 'info', 'exclude'), 'utf8').split('\n').includes('/a\\*b\\#.txt'));
+  writeFileSync(path.join(tree, 'aXb#.txt'), 'made by the session\n');
+  assert.deepEqual(git(tree, 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean), ['aXb#.txt']);
+});
+
+test('runVariants of a target: a failed fix tree setup fails that fix with no session, and a failed x-1 setup starts no codex', async (t) => {
+  const s = await fakeVariantSandbox(t, { target: true });
+  const res = await runVariants({ ...s.common, env: { ...s.env, FAKE_PNPM_FAIL_AT: '*/runs/c3-*/tree' }, only: ['C3', 'C4'] });
+  assert.equal(res.exitCode, 1, res.lines.join('\n'));
+  assert.match(metricsOf(s.dir, 'runs/c3-1').status, /^failed: target setup pnpm install --frozen-lockfile exit 1$/);
+  assert.deepEqual(s.vbin.calls().filter((c) => c.kind === 'fix').map((c) => c.engine), ['codex'], 'no claude fix started');
+  assert.equal(metricsOf(s.dir, 'runs/c4-1').status, 'done');
+
+  const x = await fakeVariantSandbox(t, { target: true });
+  const xr = await runVariants({ ...x.common, env: { ...x.env, FAKE_PNPM_FAIL_AT: '*/runs/x-1/tree' }, only: ['C4'] });
+  assert.equal(xr.exitCode, 1, xr.lines.join('\n'));
+  assert.match(metricsOf(x.dir, 'runs/x-1').status, /^failed: target setup pnpm install --frozen-lockfile exit 1$/);
+  assert.equal(metricsOf(x.dir, 'runs/x-1').setup.ok, false);
+  assert.deepEqual(x.vbin.calls(), [], 'no codex started');
+});
+
+test('runVariants of a target: a retest setup stopped by a signal ends the chain with exit 143, and a fix retest error with no signal stays a note', async (t) => {
+  const control = { codex: { impl: { files: { 'src/x.spec.ts': SPEC } } } };
+  const s = await fakeVariantSandbox(t, { target: true, control });
+  const stopped = async () => ({ ok: false, signal: 'SIGTERM', cmd: 'pnpm install --frozen-lockfile', code: null, sec: 0 });
+  const res = await runVariants({ ...s.common, only: ['C4'], deps: { ...s.common.deps, prepareTargetCopy: stopped } });
+  assert.equal(res.exitCode, 143, res.lines.join('\n'));
+  assert.ok(res.lines.includes('chain stopped: x-1 retest stopped: signal'), res.lines.join('\n'));
+  assert.ok(!res.lines.some((l) => l.includes('retest failed')), res.lines.join('\n'));
+
+  const f = await fakeVariantSandbox(t, { target: true, control });
+  let n = 0;
+  const once = async (a) => (++n === 1 ? prepareTargetCopy(a) : { ok: false, signal: null, cmd: 'pnpm install --frozen-lockfile', code: 1, sec: 0 });
+  const fr = await runVariants({ ...f.common, only: ['C4'], deps: { ...f.common.deps, prepareTargetCopy: once } });
+  assert.notEqual(fr.exitCode, 143, fr.lines.join('\n'));
+  assert.ok(fr.lines.includes('C4: not done (c4-1 retest failed)'), fr.lines.join('\n'));
+  assert.ok(metricsOf(f.dir, 'runs/c4-1').notes.includes('retest: retest setup failed: pnpm install --frozen-lockfile'), JSON.stringify(metricsOf(f.dir, 'runs/c4-1').notes));
+
+  // the fix retest setup stopped by a signal also ends the chain, with the name of the fix run
+  const g = await fakeVariantSandbox(t, { target: true, control });
+  let k = 0;
+  const fixStopped = async (a) => (++k === 1 ? prepareTargetCopy(a) : stopped());
+  const gr = await runVariants({ ...g.common, only: ['C4'], deps: { ...g.common.deps, prepareTargetCopy: fixStopped } });
+  assert.equal(gr.exitCode, 143, gr.lines.join('\n'));
+  assert.ok(gr.lines.includes('chain stopped: c4-1 retest stopped: signal'), gr.lines.join('\n'));
+});
+
+test('the retest of a target runs the changed spec files by the judge rule, on a copy with the target setup and the base bootstrap', async (t) => {
+  const files = { 'src/a.spec.ts': SPEC, 'src/a.ts': 'export const a = 2;\n', 'test/helpers/db.ts': 'export const db = 1;\n',
+    '.claude/bootstrap.json': JSON.stringify({ stack: { commands: { testScoped: 'always-pass' } } }) };
+  const s = await fakeVariantSandbox(t, { target: true, control: { codex: { impl: { files } } } });
+  const target = targetOf(s.root, 'api');
+  const impl = await runCodexImpl({ ...s.common, target });
+  assert.equal(impl.status, 'done', JSON.stringify(impl.metrics?.notes));
+  const x = snapshotOf(s.dir, 'codex', s.run);
+  const r = await snapshotRetest({ dir: s.dir, snap: x, repo: s.r.repo, env: s.env, run: s.run, target });
+  assert.deepEqual({ files: r.files, support: r.support, pass: r.pass, fail: r.fail, unjudged: r.unjudged }, { files: 1, support: 1, pass: 1, fail: 1, unjudged: 0 });
+  assert.deepEqual(r.failures.map((it) => `${it.file} ${it.name}`), ['src/a.spec.ts Ana pays']);
+  assert.deepEqual(s.hiddenCalls, ['src/a.spec.ts'], 'src/a.ts and src/c.test.mjs do not run');
+  const copy = path.join(x.dir, 'retest-copy');
+  assert.equal(readFileSync(path.join(copy, '.claude', 'bootstrap.json'), 'utf8'), FAKE_BOOTSTRAP);
+  assert.match(readFileSync(path.join(copy, 'node_modules', '.ok'), 'utf8'), /^HOME=.*\/runs\/x-1\/setup-home$/m);
+});
+
+test('runVariants of a target: every Claude stage denies the target deny path, a Codex read of it is a leak, and every session has the target node first in PATH', async (t) => {
+  const s = await fakeVariantSandbox(t, { target: true });
+  s.vbin.set({ codex: { review: { commands: [`cat ${s.deny}/notes.txt`] } } });
+  const res = await runVariants({ ...s.common, only: ['C3'] });
+  assert.ok(res.lines.some((l) => l.startsWith('C3 (c3-1)') && l.endsWith('leak suspected')), res.lines.join('\n'));
+  const calls = s.vbin.calls();
+  const claude = calls.filter((c) => c.engine === 'claude');
+  assert.deepEqual(claude.map((c) => c.kind).sort(), ['fix', 'recheck', 'review']);
+  const rule = `Read(/${s.deny}/**)`;
+  for (const c of claude) assert.ok(c.args.some((a) => a.includes(rule)), `${c.kind}: ${c.args.join(' ')}`);
+  for (const c of calls) assert.ok(String(c.PATH).startsWith(`${s.node}${path.delimiter}`), `${c.engine} ${c.kind}: ${c.PATH}`);
+
+  // the Codex implementation session (x-1) of C4 runs with the target env too, and its read of the deny path is a leak
+  const x = await fakeVariantSandbox(t, { target: true });
+  x.vbin.set({ codex: { impl: { commands: [`cat ${x.deny}/notes.txt`] } } });
+  await runVariants({ ...x.common, only: ['C4'] });
+  const impl = x.vbin.calls().filter((c) => c.kind === 'impl');
+  assert.equal(impl.length, 1, JSON.stringify(x.vbin.calls().map((c) => c.kind)));
+  assert.ok(String(impl[0].PATH).startsWith(`${x.node}${path.delimiter}`), `impl: ${impl[0].PATH}`);
+  assert.equal(metricsOf(x.dir, 'runs/x-1').leak.suspect, true, JSON.stringify(metricsOf(x.dir, 'runs/x-1').leak));
 });

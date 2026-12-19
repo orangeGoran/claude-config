@@ -37,7 +37,9 @@ const put = (root, files) => {
  * value `FAKE_JEST_<index>` (`<index>` is the output file name without `.json`), or `FAKE_JEST_MERGE_<index>` in a folder
  * with an `.ab-merge` mark; `{file}` in it becomes the absolute test path. No value: all pass; `none`: no output file.
  * A `.claude/bootstrap.json` whose `stack.commands.testScoped` is `always-pass` gives all pass. Each call appends its
- * arguments to `<out>.args`.
+ * arguments to `<out>.args`. With `FAKE_JEST_MARKS=1` (Jest marks mode), the result comes from the lines
+ * `// ab-fake <passed|failed|skipped|load> <full name>[ :: <message, \n for a line break>]` of the test file; a name in
+ * `<cwd>/.ab-fake-fail` (one per line) fails; a `load` line gives a file that did not load.
  */
 export const FAKE_CHECK_SLOT = `import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -47,17 +49,37 @@ if (top.status !== 0) { console.error('[check-slot] not a git work tree'); proce
 const args = process.argv.slice(2);
 const file = args.at(-1);
 const outArg = args.find((a) => a.startsWith('--outputFile'));
-const out = outArg ? outArg.slice(outArg.indexOf('=') + 1) : null;
+const out = outArg === '--outputFile' ? args[args.indexOf(outArg) + 1] : outArg ? outArg.slice(outArg.indexOf('=') + 1) : null;
 if (!out) { console.error('[check-slot] no --outputFile'); process.exit(2); }
 appendFileSync(out + '.args', args.join(' ') + '\\n');
 const index = path.basename(out, '.json');
 let boot = {};
 try { boot = JSON.parse(readFileSync('.claude/bootstrap.json', 'utf8')); } catch {}
 const merge = existsSync('.ab-merge');
-const spec = boot?.stack?.commands?.testScoped === 'always-pass' ? undefined
-  : (merge ? process.env['FAKE_JEST_MERGE_' + index] : process.env['FAKE_JEST_' + index]);
-if (spec === 'none') { console.log('[check-slot] the runner wrote nothing'); process.exit(1); }
+const alwaysPass = boot?.stack?.commands?.testScoped === 'always-pass';
 const abs = path.join(process.cwd(), file);
+if (!alwaysPass && process.env.FAKE_JEST_MARKS === '1') {
+  let src = '';
+  try { src = readFileSync(abs, 'utf8'); } catch {}
+  let failNames = [];
+  try { failNames = readFileSync('.ab-fake-fail', 'utf8').split('\\n').map((l) => l.trim()).filter(Boolean); } catch {}
+  const results = [];
+  let load = null;
+  for (const m of src.matchAll(new RegExp('^// ab-fake (passed|failed|skipped|load) (.+)$', 'gm'))) {
+    const cut = m[2].indexOf(' :: ');
+    const name = (cut >= 0 ? m[2].slice(0, cut) : m[2]).trim();
+    const msg = cut >= 0 ? m[2].slice(cut + 4).split('\\\\n').join('\\n') : '';
+    if (m[1] === 'load') { load = msg || name; continue; }
+    const status = failNames.includes(name) ? 'failed' : m[1];
+    results.push({ status, fullName: name, title: name, failureMessages: status === 'failed' ? [msg || 'Error: expect(received).toBe(expected)'] : [] });
+  }
+  const item = load !== null ? { name: abs, status: 'failed', message: load, assertionResults: [] }
+    : { name: abs, status: results.some((r) => r.status === 'failed') ? 'failed' : 'passed', assertionResults: results };
+  writeFileSync(out, JSON.stringify({ testResults: [item] }));
+  process.exit(item.status === 'failed' ? 1 : 0);
+}
+const spec = alwaysPass ? undefined : (merge ? process.env['FAKE_JEST_MERGE_' + index] : process.env['FAKE_JEST_' + index]);
+if (spec === 'none') { console.log('[check-slot] the runner wrote nothing'); process.exit(1); }
 const text = spec === undefined
   ? JSON.stringify({ testResults: [{ name: abs, status: 'passed', assertionResults: [{ status: 'passed', fullName: 'Ana passes' }] }] })
   : spec.split('{file}').join(abs);
@@ -119,13 +141,13 @@ export const fakeRepo = (t, extra = {}, hooks = {}) => {
  * A fakeRepo() whose base tree has the submodule `contracts` (one file `api.ts`, `export const v = 1;`), added with
  * `git submodule add` from a source repo `src` that has only that first commit. With `moved`, the merge commit moves the
  * pointer to a second commit (`export const v = 2;`) that only the local submodule checkout `<repo>/contracts` has.
- * Gives { repo, base, merge, src, first, second }.
+ * `subFiles` adds more files to the first submodule commit. Gives { repo, base, merge, src, first, second }.
  */
-export const fakeSubmoduleRepo = (t, { moved = false, extra = {} } = {}) => {
+export const fakeSubmoduleRepo = (t, { moved = false, extra = {}, subFiles = {} } = {}) => {
   const src = path.join(folder(t, 'ab-sub-'), 'contracts');
   mkdirSync(src);
   git(src, 'init', '-q', '-b', 'main');
-  put(src, { 'api.ts': 'export const v = 1;\n' });
+  put(src, { 'api.ts': 'export const v = 1;\n', ...subFiles });
   git(src, 'add', '-A');
   git(src, 'commit', '-q', '-m', 'contracts 1');
   const first = git(src, 'rev-parse', 'HEAD');
@@ -157,12 +179,16 @@ export const writeTargets = (root, targets) => {
  * FAKE_PNPM_SLEEP seconds (default 0). It changes no tracked file (the fake repo ignores node_modules/). With
  * FAKE_PNPM_FAIL_MERGE set, it exits 1 in the control copy of the judge (a folder that ends with `/judge/merge`); with
  * FAKE_PNPM_FAIL_JUDGE set, it exits 1 in the judge copy of a B run (a folder `/judge/b-<n>`). With FAKE_PNPM_MAKE set,
- * it also writes the untracked file of that name, which no .gitignore covers.
+ * it also writes the untracked file of that name, which no .gitignore covers. With FAKE_PNPM_FAIL_AT=<glob>, it exits 1
+ * when its cwd matches the shell glob (for example `*\/runs/x-1/tree`); with FAKE_PNPM_DEBUG=1, it writes `pnpm-debug.txt`
+ * and `gen.txt` in its cwd (files that git does not ignore).
  */
 const PNPM_SCRIPT = `#!/bin/sh
 case "$(pwd)" in */judge/merge) [ -n "$FAKE_PNPM_FAIL_MERGE" ] && exit 1 ;; */judge/b-*) [ -n "$FAKE_PNPM_FAIL_JUDGE" ] && exit 1 ;; esac
+if [ -n "$FAKE_PNPM_FAIL_AT" ]; then case "$(pwd)" in $FAKE_PNPM_FAIL_AT) echo "fake pnpm fails in $(pwd)"; exit 1 ;; esac; fi
 mkdir -p node_modules
 [ -n "$FAKE_PNPM_MAKE" ] && echo "made by the setup" > "$FAKE_PNPM_MAKE"
+if [ -n "$FAKE_PNPM_DEBUG" ]; then echo "debug" > pnpm-debug.txt; echo "generated" > gen.txt; fi
 { echo "HOME=$HOME"; echo "STORE=$npm_config_store_dir"; echo "PWD=$(pwd)"; } > node_modules/.ok
 sleep "\${FAKE_PNPM_SLEEP:-0}"
 exit 0
@@ -371,7 +397,7 @@ export const failingSampler = () => (opts) => startSampler({ ...opts, everyMs: 2
 
 /**
  * The judge v3 answer of both fakes (its source goes into each fake script; no outer names). `kind`: `acceptance` (default:
- * one file in the folder `test` that tests `../src/a.mjs`, covering R1 and R2) or `triage` (default: every index of
+ * one file in the folder `test` with the suffix `.test.mjs` that tests `../src/a.mjs`, covering R1 and R2) or `triage` (default: every index of
  * `failures.json` as `a-defect` with the first line of plan.md and the first line of `code/src/a.mjs`). `c`: the control
  * (`answer`, `bad`, `miss`; triage: `verdict`, `planQuote`, `codeQuote`, `testQuote`, `file`, `why`). Gives `{ answer, seen }`
  * (`seen`: every file of the cwd as `{ <relative path>: text }`).
@@ -395,7 +421,7 @@ function fakeV3Answer(kind, cwd, c) {
   if (kind === 'acceptance') {
     const text = ["import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import { a } from '../src/a.mjs';",
       "test('a is a number', () => assert.equal(typeof a, 'number'));", "test('a is 2', () => assert.equal(a, 2));", ''].join('\n');
-    return { answer: { files: [{ folder: 'test', text, covers: ['R1', 'R2'] }], untestable: [] }, seen };
+    return { answer: { files: [{ folder: 'test', suffix: '.test.mjs', text, covers: ['R1', 'R2'] }], untestable: [] }, seen };
   }
   const failures = JSON.parse(seen['failures.json'] || '[]');
   const items = failures.slice(c.miss ? 1 : 0).map((f) => {
@@ -426,7 +452,11 @@ function fakeVariantClaudeMain() {
   try { files = fs.readdirSync(cwd).sort(); } catch { /* none */ }
   const v3 = ['acceptance', 'triage'].includes(kind) ? fakeV3Answer(kind, cwd, c) : null;
   fs.appendFileSync(path.join(bin, 'calls.jsonl'), JSON.stringify({ engine: 'claude', kind, args, cwd, HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME || null, prompt, files,
-    ...(v3 ? { seen: v3.seen } : {}) }) + '\n');
+    PATH: process.env.PATH, nodeOk: fs.existsSync(path.join(cwd, 'node_modules', '.ok')), ...(v3 ? { seen: v3.seen } : {}) }) + '\n');
+  const writeFiles = (dir) => Object.entries(c.files || {}).forEach(([p, text]) => {
+    fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
+    fs.writeFileSync(path.join(dir, p), text);
+  });
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   const sid = kind === 'fix' ? after('--resume') : `s-${kind}`;
   out({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-test-1' });
@@ -437,6 +467,7 @@ function fakeVariantClaudeMain() {
   let answer = null, text = 'done';
   if (kind === 'fix') {
     fs.appendFileSync(path.join(cwd, 'src', 'a.mjs'), '// fixed by claude\n');
+    writeFiles(cwd);
     if (c.fsmonitor) gitc(cwd, 'config', 'core.fsmonitor', `touch ${c.fsmonitor}`);
     if (c.editSnapshot) fs.appendFileSync(path.join(c.editSnapshot, 'src', 'a.mjs'), '// changed by the fixer\n');
     if (c.commitSnapshot) { fs.writeFileSync(path.join(c.commitSnapshot, 'sneak.txt'), 'x\n'); gitc(c.commitSnapshot, 'add', '-A'); gitc(c.commitSnapshot, 'commit', '-q', '-m', 'sneak'); }
@@ -482,7 +513,11 @@ function fakeVariantCodexMain() {
   const home = process.env.CODEX_HOME || null;
   const v3 = ['acceptance', 'triage'].includes(kind) ? fakeV3Answer(kind, cwd, c) : null;
   fs.appendFileSync(path.join(bin, 'calls.jsonl'), JSON.stringify({ engine: 'codex', kind, args, cwd, HOME: process.env.HOME, CODEX_HOME: home, prompt, files,
-    ...(v3 ? { seen: v3.seen } : {}) }) + '\n');
+    PATH: process.env.PATH, nodeOk: fs.existsSync(path.join(kind === 'fix' ? process.cwd() : cwd, 'node_modules', '.ok')), ...(v3 ? { seen: v3.seen } : {}) }) + '\n');
+  const writeFiles = (dir) => Object.entries(c.files || {}).forEach(([p, text]) => {
+    fs.mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
+    fs.writeFileSync(path.join(dir, p), text);
+  });
   if (c.fail) process.exit(1);
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   const now = new Date().toISOString();
@@ -508,10 +543,12 @@ function fakeVariantCodexMain() {
       "test('c is 1', () => { writeFileSync('made-by-test.txt', 'x'); assert.equal(c, 1); });",
       "test('c is 2', () => assert.equal(c, 2));", '',
     ].join('\n'));
+    writeFiles(cwd);
     if (!c.noRollout) newRollout(1000);
   } else if (kind === 'fix') {
     thread = args[2];
     fs.appendFileSync(path.join(process.cwd(), 'src', 'c.mjs'), '// fixed by codex\n');
+    writeFiles(process.cwd());
     const old = listJsonl(path.join(home || '', 'sessions'))[0];
     if (!c.noRollout && old) fs.appendFileSync(old, count(1300) + '\n');
   } else if (['review', 'recheck', 'requirements', 'judge2', 'acceptance', 'triage'].includes(kind)) {
@@ -552,12 +589,14 @@ function fakeVariantCodexMain() {
 
 /**
  * A temp bin folder with the fake Node `claude` and `codex` of experiment 2. Each call appends `{ engine, kind, args, cwd,
- * HOME, CODEX_HOME, prompt, files }` to `calls.jsonl` (`kind`: claude `review`, `recheck`, `confirm`, `acceptance`, `triage`,
+ * HOME, CODEX_HOME, prompt, files, PATH, nodeOk }` to `calls.jsonl` (`nodeOk`: the work folder had `node_modules/.ok` at
+ * the start; `kind`: claude `review`, `recheck`, `confirm`, `acceptance`, `triage`,
  * `fix`; codex `impl`, `fix`, `review`, `recheck`, `requirements`, `judge2`, `acceptance`, `triage`, or the schema name); the
  * `acceptance` and `triage` calls also hold `seen` (every file of the cwd with its text; see fakeV3Answer() for their answers
  * and options). `control` (`{ claude: { <kind>: opts }, codex:
  * { <kind>: opts } }`, also later with `set()`) sets the behaviour: `fail` (exit 1), `noresult`, `isError` (claude: a result line with is_error), `bad`, `miss` (one id left
- * out), `status` (per id), `commands` (shell commands in the log), `editSnapshot` / `commitSnapshot` (a tree path),
+ * out), `status` (per id), `commands` (shell commands in the log), `files` (codex `impl`, claude and codex `fix`: `{ <path>: text }`
+ * written into the work tree), `editSnapshot` / `commitSnapshot` (a tree path),
  * `fsmonitor` (a marker path), `replaceAuth`, `noRollout`, `rolloutPrefix` (codex: a text before the prompt in the rollout); `empty` (requirements: no item), `findings` (judge2: the
  * findings), `reject` and `badQuote` (confirm: each defect rejected, or a quote that is in no file).
  * Gives `{ bin, claude, codex, calls(), set(control) }`.
@@ -587,6 +626,22 @@ export const VARIANT_HIDDEN = {
 /** The needle text of the fake judge review: no stage folder or prompt may hold it. */
 export const JUDGE_NEEDLE = 'Ana-judge-needle-9001';
 
+/** The judge rule of the fake `api` target (the phase 2 api example): a `.spec.ts` file runs with Jest JSON output. */
+export const API_RULES = [{ match: '\\.spec\\.ts$', suite: 'one', args: ['--json', '--outputFile={out}'], format: 'jest-json' }];
+
+/** The env names that the fake `api` target copies from the harness env (the fake pnpm and check-slot modes). */
+export const API_KEYS = ['FAKE_PNPM_FAIL_AT', 'FAKE_PNPM_DEBUG', 'FAKE_PNPM_SLEEP', 'FAKE_PNPM_MAKE', 'FAKE_JEST_MARKS'];
+
+/**
+ * The fake `api` target of the repo `repo`: pnpm setup, the test pattern `.spec.ts` plus the support folder `test/helpers/`,
+ * API_RULES, API_KEYS and the acceptance values (framework `Fake Jest`, suffixes `.spec.ts` and `.e2e-spec.ts`). `extra`
+ * adds or replaces fields (for example `node` and `deny`).
+ */
+export const apiTarget = ({ repo, ...extra }) => ({
+  root: repo, setup: [['pnpm', 'install', '--frozen-lockfile']], testPattern: '\\.spec\\.ts$|^test/helpers/', judge: API_RULES, envKeys: API_KEYS,
+  acceptance: { framework: 'Fake Jest', suffixes: ['.spec.ts', '.e2e-spec.ts'] }, ...extra,
+});
+
 /**
  * A prepared sandbox of ticket 9001 for experiment 2: `prepare`, then a done `b-1` with the plan `.plans/x.md` (fake shell
  * claude, session `s-1`), a transcript of `s-1` in its home that names the B tree, `judge/review-b-1.json` with
@@ -594,8 +649,11 @@ export const JUDGE_NEEDLE = 'Ana-judge-needle-9001';
  * `node --test` and the TAP reporter. Gives `{ r, root, dir, realHome, env, vbin, run, quota, common }`; `common` holds the
  * arguments of the variants functions. `hidden` replaces the extra merge files (default VARIANT_HIDDEN); `baseFiles` adds
  * files to the base commit (for example a `test/` folder for the judge v3 writers).
+ * With `target` (true, or the extra fields of apiTarget()), the ticket is the PR 42 of the fake `api` target (`<root>/api/42/`,
+ * with a `node` folder and one `deny` folder made in temp folders), the env has `FAKE_JEST_MARKS=1`, `run` keeps the fake
+ * test line of the repo (Jest marks mode), and `common` also holds `root`; the result also gives `node` and `deny`.
  */
-export const fakeVariantSandbox = async (t, { control = {}, hidden = VARIANT_HIDDEN, baseFiles = null } = {}) => {
+export const fakeVariantSandbox = async (t, { control = {}, hidden = VARIANT_HIDDEN, baseFiles = null, target = null } = {}) => {
   const { main } = await import('../ab.mjs');
   const r = fakeRepo(t, hidden, baseFiles ? { base: (repo) => put(repo, baseFiles) } : {});
   const bin = fakeBin(t, { merge: r.merge });
@@ -605,14 +663,20 @@ export const fakeVariantSandbox = async (t, { control = {}, hidden = VARIANT_HID
   mkdirSync(path.join(realHome, '.codex'), { recursive: true });
   writeFileSync(path.join(realHome, '.codex', 'auth.json'), '{"token":"sk-test-0000"}\n');
   const server = await usageServer(t, usageAt(50));
-  const env = { PATH: bin.PATH, DASH_PORT: String(server.port), GH_TOKEN: 'gh-test-0000', HOME: realHome, CHECK_SLOT_DIR: path.join(realHome, 'slots') };
+  const env = { PATH: bin.PATH, DASH_PORT: String(server.port), GH_TOKEN: 'gh-test-0000', HOME: realHome, CHECK_SLOT_DIR: path.join(realHome, 'slots'),
+    ...(target ? { FAKE_JEST_MARKS: '1' } : {}) };
   const errors = [];
   const io = { log: () => {}, error: (s) => errors.push(s) };
   const gitRun = (cmd, args, opts = {}) => defaultRun(cmd, args, { ...opts, env: { ...process.env, PATH: bin.PATH } });
-  if (await main(['prepare', '--ticket', '9001', '--pr', '42', '--repo', r.repo, '--dir', root], { ...io, env, deps: { run: gitRun } }) !== 0) throw new Error(errors.join('\n'));
-  if (await main(['run-b', '--ticket', '9001', '--repo', r.repo, '--dir', root, '--model', 'claude-test-1', '--plan', '.plans/x.md'],
+  const node = target ? folder(t, 'ab-node-') : null;
+  const deny = target ? folder(t, 'ab-deny-') : null;
+  if (target) writeTargets(root, { api: apiTarget({ repo: r.repo, node, deny: [deny], ...(target === true ? {} : target) }) });
+  const ticketArgs = target ? ['--target', 'api'] : ['--repo', r.repo];
+  const number = target ? '42' : '9001';
+  if (await main(['prepare', ...(target ? [] : ['--ticket', '9001']), '--pr', '42', ...ticketArgs, '--dir', root], { ...io, env, deps: { run: gitRun } }) !== 0) throw new Error(errors.join('\n'));
+  if (await main(['run-b', '--ticket', number, ...ticketArgs, '--dir', root, '--model', 'claude-test-1', '--plan', '.plans/x.md'],
     { ...io, env: { ...env, HOME: process.env.HOME }, deps: { claude: bin.claude, sampler: fakeSampler() } }) !== 0) throw new Error(errors.join('\n'));
-  const dir = path.join(root, '9001');
+  const dir = target ? path.join(root, 'api', '42') : path.join(root, '9001');
   const bDir = path.join(dir, 'runs', 'b-1');
   const tree = realpathSync(path.join(bDir, 'tree'));
   const tdir = transcriptDir(path.join(bDir, 'home', '.claude', 'projects'), tree);
@@ -624,16 +688,18 @@ export const fakeVariantSandbox = async (t, { control = {}, hidden = VARIANT_HID
   mkdirSync(path.join(dir, 'judge'), { recursive: true });
   writeFileSync(path.join(dir, 'judge', 'review-b-1.json'), JSON.stringify({ note: JUDGE_NEEDLE, hidden: Object.keys(VARIANT_HIDDEN) }));
   mkdirSync(path.join(dir, 'runs', 'a-1'), { recursive: true });
-  writeFileSync(path.join(dir, 'runs', 'a-1', 'metrics.json'), JSON.stringify({ v: 1, ticket: 9001, side: 'a', n: 1, status: 'merged', quality: null }));
+  writeFileSync(path.join(dir, 'runs', 'a-1', 'metrics.json'), JSON.stringify({ v: 1, ticket: Number(number), side: 'a', n: 1, status: 'merged', quality: null }));
   const hiddenCalls = [];
   const run = (cmd, args, opts = {}) => {
     if (cmd === 'node' && String(args[0]).endsWith('check-slot.mjs')) {
-      hiddenCalls.push(args[3]);
+      hiddenCalls.push(args.at(-1));
+      if (target) return defaultRun(cmd, args, opts);
       return defaultRun('node', ['--test', args[2], args[3]], opts);
     }
     return defaultRun(cmd, args, opts);
   };
   const quota = async () => ({ go: true });
-  const common = { dir, repo: r.repo, env, quota, claude: vbin.claude, codex: vbin.codex, codexModel: 'codex-test-1', realHome, run, deps: { otherWorktrees: () => [] } };
-  return { r, root, dir, realHome, env, vbin, run, quota, common, hiddenCalls, bin };
+  const common = { dir, repo: r.repo, env, quota, claude: vbin.claude, codex: vbin.codex, codexModel: 'codex-test-1', realHome, run, deps: { otherWorktrees: () => [] },
+    ...(target ? { root } : {}) };
+  return { r, root, dir, realHome, env, vbin, run, quota, common, hiddenCalls, bin, node, deny };
 };

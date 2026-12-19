@@ -3,17 +3,17 @@
 // tests split into new and existing tests. Guide: docs/ab-test.md, "Experiment 2".
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GIT_OPTS, NO_DIFF_CMDS, STRIP, defaultRun, freeLock, isStripped, otherWorktrees, takeLock } from './sandbox.mjs';
-import { BLIND_EXCLUDES, claudeUsage, writeMetrics } from './metrics.mjs';
+import { GIT_OPTS, NO_DIFF_CMDS, STRIP, defaultRun, freeLock, isStripped, otherWorktrees, takeLock, writeSubmodule } from './sandbox.mjs';
+import { BLIND_EXCLUDES, claudeUsage, leakNeedles, leakScan, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
 import { claudeArgs, envOf, exitCodeOf, makeHome } from './side-b.mjs';
 import { applyControl, defaultJudgeRun, hiddenResult, makeMergeCopy, makeResultCopy, parseTap, removeBelow, runCodex, runHidden, runnableHidden, writeHidden } from './judge.mjs';
 import { runSession } from './session.mjs';
 import {
-  LOGIN_HINT, SCHEMAS, authLinkOk, checkCoverage, checkShape, claudeStageArgs, codexArgs, coverageOk, coverageText, loginChanged, makeCodexHome, structuredAnswer,
+  LOGIN_HINT, SCHEMAS, authLinkOk, checkCoverage, checkShape, claudeStageArgs, codexArgs, codexToolUses, coverageOk, coverageText, loginChanged, makeCodexHome, structuredAnswer,
 } from './engines.mjs';
 import { codexMeasure, snapshotOf } from './variants.mjs';
 
@@ -94,19 +94,61 @@ function freshCodexHome(dir, v2, realHome) {
   return { codexHome: makeCodexHome(v2, realHome), home };
 }
 
+/** The evidence files of a requirements try in `judge/v2/`. */
+const TRY_FILES = ['requirements.answer.json', 'requirements.codex.jsonl', 'codex-home'];
+
+/**
+ * The files that only a requirements try writes. `codex-home/` is not one of them: the judge sessions of judgeDiff() also
+ * leave it in `judge/v2/`.
+ */
+const TRY_MARKS = ['requirements.answer.json', 'requirements.codex.jsonl'];
+
+/** The name of the Codex log of the done requirements try in `judge/v2/`. */
+const DONE_LOG = 'requirements.codex.done.jsonl';
+
+/** The name of the answer of the done requirements try in `judge/v2/`. */
+const DONE_ANSWER = 'requirements.answer.done.json';
+
+/** The try status of evidence that an earlier call left in `judge/v2/` (its usage is not measured). */
+export const LEFT_OVER = 'stopped: left by an earlier call';
+
+/**
+ * Keeps the evidence of a requirements try that is not done: moves `requirements.answer.json`, `requirements.codex.jsonl`
+ * and `codex-home/` of `v2` (when present) into the new folder `requirements.try-<k>/` (k: the first free number from 1),
+ * and appends `{ status, codex, at, folder }` to `requirements-tries.json`.
+ */
+function keepTry({ dir, v2, status, usage }) {
+  let k = 1;
+  while (existsSync(path.join(v2, `requirements.try-${k}`))) k++;
+  const folder = `requirements.try-${k}`;
+  mkdirSync(path.join(v2, folder));
+  for (const name of TRY_FILES) {
+    if (existsSync(path.join(v2, name))) renameSync(path.join(v2, name), path.join(v2, folder, name));
+  }
+  const triesFile = path.join(v2, 'requirements-tries.json');
+  const tries = readJson(triesFile);
+  writeJson(triesFile, [...(Array.isArray(tries) ? tries : []), { status, codex: usage ?? null, at: new Date().toISOString(), folder: path.relative(dir, path.join(v2, folder)) }]);
+}
+
 /**
  * Makes the requirement list of the sandbox `dir` once: when `judge/v2/requirements.json` exists, it is reused (delete the
  * file to make it again). Else Codex reads only `plan.md` (the plan of the Claude snapshot `runs/b-<k>/plan.md`) in a new
  * temp folder, with a fresh Codex home `judge/v2/codex-home` and the cap of 30 min. The answer must pass checkShape()
- * `requirements`, hold one item or more and no repeated id, else `failed: bad answer (...)`. Writes `{ items, plan, codex }`.
- * Gives `{ status, exitCode, signal, items, reused, notes }`.
+ * `requirements`, hold one item or more and no repeated id, else `failed: bad answer (...)`. Writes `{ items, plan, codex,
+ * leak }`: `leak` is the leak scan of the Codex tool uses (leakNeedles() with `others`, the sandbox and the temp folder as
+ * `tree`). A try that is not done keeps its evidence: its answer, Codex log and Codex home move into
+ * `judge/v2/requirements.try-<k>/`, and `{ status, codex, at, folder }` is appended to `judge/v2/requirements-tries.json`.
+ * Evidence that an earlier call left (its process ended during the session: `requirements.answer.json` or
+ * `requirements.codex.jsonl` is in `judge/v2/`) moves there first, with the status LEFT_OVER and `codex` null. A done try
+ * renames its answer to `requirements.answer.done.json` and its log to `requirements.codex.done.jsonl`, so a later call does not take it as left over. Gives `{ status, exitCode, signal, items, reused, notes, usage }` (`usage`: the Codex usage of the session; of the kept
+ * list when reused).
  */
 export async function makeRequirements({ dir, repo, env = process.env, quota = quotaCheck, codex = 'codex', codexModel = null, effort = null,
-  realHome = os.homedir(), quotaEveryMs = 300000, run = defaultRun, runCodexFn = runCodex }) {
+  realHome = os.homedir(), quotaEveryMs = 300000, run = defaultRun, runCodexFn = runCodex, others = [] }) {
   const v2 = path.join(dir, 'judge', 'v2');
   const file = path.join(v2, 'requirements.json');
   const kept = readJson(file);
-  if (kept?.items?.length) return { status: 'done', exitCode: 0, signal: null, items: kept.items, reused: true, notes: [] };
+  if (kept?.items?.length) return { status: 'done', exitCode: 0, signal: null, items: kept.items, reused: true, notes: [], usage: kept.codex ?? null };
   const snap = snapshotOf(dir, 'claude', run);
   const planFile = snap ? path.join(snap.dir, 'plan.md') : null;
   if (!planFile || !existsSync(planFile)) throw refuse('no B run with the status done and a plan: run run-b first');
@@ -115,6 +157,8 @@ export async function makeRequirements({ dir, repo, env = process.env, quota = q
   const notes = [];
   try {
     writeFileSync(path.join(folder, 'plan.md'), readFileSync(planFile, 'utf8'));
+    // evidence that an earlier call left (its process ended during the session) is kept as a try before a new try starts
+    if (TRY_MARKS.some((name) => existsSync(path.join(v2, name)))) keepTry({ dir, v2, status: LEFT_OVER, usage: null });
     const { codexHome, home } = freshCodexHome(dir, v2, realHome);
     const out = path.join(v2, 'requirements.answer.json');
     rmSync(out, { force: true });
@@ -127,7 +171,10 @@ export async function makeRequirements({ dir, repo, env = process.env, quota = q
     notes.push(...(r.notes ?? []));
     let status = r.status;
     if (!authLinkOk(codexHome, realHome)) status = 'failed: codex login changed in judge/v2';
-    const usage = codexMeasure({ codexHome, startMs, jsonlText: readText(path.join(v2, 'requirements.codex.jsonl')), notes }).usage;
+    const jsonlText = readText(path.join(v2, 'requirements.codex.jsonl'));
+    const usage = codexMeasure({ codexHome, startMs, jsonlText, notes }).usage;
+    const ticket = readJson(path.join(dir, 'ticket.json'));
+    const leak = leakScan(codexToolUses(jsonlText), leakNeedles({ repo, pr: ticket?.pr ?? null, sandbox: dir, others, tree: folder }));
     const answer = readJson(out);
     if (status === 'done') {
       const errors = answer ? checkShape(answer, 'requirements') : ['no answer'];
@@ -137,9 +184,15 @@ export async function makeRequirements({ dir, repo, env = process.env, quota = q
       else if (!ids.length) status = 'failed: bad answer (empty requirement list)';
       else if (repeated.length) status = `failed: bad answer (${[...new Set(repeated)].map((id) => `repeated ${id}`).join(', ')})`;
     }
-    if (status !== 'done') return { status, exitCode: exitCodeOf(status, r.signal ?? null), signal: r.signal ?? null, items: null, reused: false, notes };
-    writeJson(file, { items: answer.items, plan: snap.name, codex: usage });
-    return { status, exitCode: 0, signal: null, items: answer.items, reused: false, notes };
+    if (status !== 'done') {
+      keepTry({ dir, v2, status, usage });
+      return { status, exitCode: exitCodeOf(status, r.signal ?? null), signal: r.signal ?? null, items: null, reused: false, notes, usage };
+    }
+    writeJson(file, { items: answer.items, plan: snap.name, codex: usage, leak });
+    // a done try leaves no try mark: its answer and its log get the done names
+    renameSync(out, path.join(v2, DONE_ANSWER));
+    if (existsSync(path.join(v2, 'requirements.codex.jsonl'))) renameSync(path.join(v2, 'requirements.codex.jsonl'), path.join(v2, DONE_LOG));
+    return { status, exitCode: 0, signal: null, items: answer.items, reused: false, notes, usage };
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
@@ -192,10 +245,11 @@ export function judgeFolder({ requirements, planText, resultRepo, from, commit, 
 
 /**
  * Writes the tree of `commit` of `repo` into the new folder `into` (`git archive`, so no `.git` and no commit message), with
- * `excludes` (default BLIND_EXCLUDES), the STRIP paths and every `CLAUDE.md` (isStripped()) left out. The judge v2 `code/`
- * and the judge v3 `base/` and `code/` use it. Gives `into`.
+ * `excludes` (default BLIND_EXCLUDES), the STRIP paths and every `CLAUDE.md` (isStripped()) left out. Each submodule of
+ * `submodules` (`ticket.json`: `{ path, commit }`) is written into `into` as plain files (writeSubmodule()), with the same
+ * paths left out (by repo path, and by path in the submodule), and no `.gitmodules` is left. The judge v2 `code/` and the judge v3 `base/` and `code/` use it. Gives `into`.
  */
-export function extractTree({ repo, commit, into, run = defaultRun, excludes = BLIND_EXCLUDES }) {
+export function extractTree({ repo, commit, into, run = defaultRun, excludes = BLIND_EXCLUDES, submodules = [] }) {
   mkdirSync(into, { recursive: true });
   const tar = `${into}.tar`;
   git(run, ['-C', repo, 'archive', '--format=tar', '-o', tar, commit]);
@@ -206,6 +260,16 @@ export function extractTree({ repo, commit, into, run = defaultRun, excludes = B
     if (leftOut(p, excludes)) rmSync(path.join(into, p), { recursive: true, force: true });
   }
   for (const p of [...excludes, ...STRIP]) rmSync(path.join(into, p), { recursive: true, force: true });
+  for (const s of submodules || []) {
+    writeSubmodule({ repo, sub: s.path, commit: s.commit, into, tar: `${into}-sub.tar`, run });
+    // the files of a submodule get the same removal: by their repo path, and by their path in the submodule (its own agent
+    // config); an exclude of the submodule path itself only removes the gitlink of the parent tree
+    const subExcludes = excludes.filter((e) => s.path !== e && !s.path.startsWith(`${e}/`));
+    for (const p of git(run, ['-C', path.join(repo, s.path), 'ls-tree', '-r', '--name-only', s.commit]).split('\n').filter(Boolean)) {
+      if (leftOut(`${s.path}/${p}`, subExcludes) || isStripped(p)) rmSync(path.join(into, s.path, p), { recursive: true, force: true });
+    }
+  }
+  if ((submodules || []).length) rmSync(path.join(into, '.gitmodules'), { force: true });
   return into;
 }
 
@@ -451,7 +515,7 @@ export async function judge2({ dir, repo, root = null, env = process.env, varian
   if (!first.go) { say(`stopped: quota (${first.reason ?? 'no go'})`); return { exitCode: 3, lines }; }
   const ticket = readJson(path.join(dir, 'ticket.json'));
   if (!ticket) throw refuse(`no sandbox in ${dir}: run prepare first`);
-  if (ticket.target) throw refuse('judge2 does not judge target tickets');
+  if (ticket.target) throw refuse('judge2 does not judge target tickets: judge3 makes their requirement list');
   const unknown = variants.filter((v) => !JUDGE2_VARIANTS.includes(v));
   if (unknown.length) throw refuse(`unknown variant: ${unknown.join(', ')} (use ${JUDGE2_VARIANTS.join(', ')})`);
   try { takeLock(dir, 'judge2'); } catch (e) { throw refuse(e.message); }

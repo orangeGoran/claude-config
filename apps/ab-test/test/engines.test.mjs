@@ -209,16 +209,17 @@ test('checkCoverage reports a missing, a repeated and an unknown id', () => {
 test('acceptance: a missing R3 is missing, a repeat of R1 in 2 files is fine, R99 is unknown', () => {
   const ids = ['R1', 'R2', 'R3'];
   const answer = {
-    files: [{ folder: 'apps/ab-test/test', text: 'x', covers: ['R1', 'R2'] }, { folder: 'apps/ab-test/test', text: 'y', covers: ['R1'] }],
+    files: [{ folder: 'apps/ab-test/test', suffix: '.test.mjs', text: 'x', covers: ['R1', 'R2'] }, { folder: 'apps/ab-test/test', suffix: '.test.mjs', text: 'y', covers: ['R1'] }],
     untestable: [],
   };
   assert.deepEqual(checkShape(answer, 'acceptance'), []);
+  assert.match(checkShape({ files: [{ folder: 'test', text: 'x', covers: ['R1'] }], untestable: [] }, 'acceptance').join(), /suffix: missing/);
   assert.deepEqual(checkCoverage(answer, 'acceptance', ids), { missing: ['R3'], repeated: [], unknown: [] });
   const full = { ...answer, untestable: [{ id: 'R3', why: 'no name in the plan' }] };
   assert.equal(coverageOk(checkCoverage(full, 'acceptance', ids)), true);
-  const extra = { ...full, files: [...full.files, { folder: 'test', text: 'z', covers: ['R99'] }] };
+  const extra = { ...full, files: [...full.files, { folder: 'test', suffix: '.test.mjs', text: 'z', covers: ['R99'] }] };
   assert.deepEqual(checkCoverage(extra, 'acceptance', ids).unknown, ['R99']);
-  assert.match(checkShape({ files: [{ folder: 'test', text: 'x' }], untestable: [] }, 'acceptance').join(), /covers: missing/);
+  assert.match(checkShape({ files: [{ folder: 'test', suffix: '.test.mjs', text: 'x' }], untestable: [] }, 'acceptance').join(), /covers: missing/);
   assert.match(checkShape({ files: [], untestable: [], note: 1 }, 'acceptance').join(), /unknown key/);
 });
 

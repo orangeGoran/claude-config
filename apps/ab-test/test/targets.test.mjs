@@ -65,6 +65,24 @@ test('each bad field throws with its key and field', (t) => {
   assert.throws(() => readTargets(bad), /targets\.json: targets: must be an object/);
 });
 
+test('a valid acceptance field is kept, a missing one stays missing, and each bad acceptance field throws', (t) => {
+  const acceptance = { framework: 'Jest 30 with ts-jest', suffixes: ['.spec.ts', '.e2e-spec.ts'] };
+  assert.deepEqual(readTargets(withWeb(t, { acceptance })).targets.web.acceptance, acceptance);
+  assert.equal('acceptance' in readTargets(withWeb(t)).targets.web, false);
+  const cases = [
+    ['x', /targets\.json: web\.acceptance: must be an object/],
+    [{ suffixes: ['.spec.ts'] }, /web\.acceptance\.framework: must be a text of 1 to 300/],
+    [{ framework: 'J'.repeat(301), suffixes: ['.spec.ts'] }, /web\.acceptance\.framework: must be a text of 1 to 300/],
+    [{ framework: 'Jest', suffixes: [] }, /web\.acceptance\.suffixes: must be a non-empty list/],
+    [{ framework: 'Jest', suffixes: ['spec.ts'] }, /web\.acceptance\.suffixes\[0\]: must start with "\."/],
+    [{ framework: 'Jest', suffixes: ['.spec.ts', './a.ts'] }, /web\.acceptance\.suffixes\[1\]/],
+    [{ framework: 'Jest', suffixes: [`.${'a'.repeat(20)}`] }, /web\.acceptance\.suffixes\[0\]/],
+  ];
+  for (const [a, re] of cases) assert.throws(() => readTargets(withWeb(t, { acceptance: a })), re, JSON.stringify(a));
+  // 20 characters is the most
+  assert.equal(readTargets(withWeb(t, { acceptance: { framework: 'Jest', suffixes: [`.${'a'.repeat(19)}`] } })).targets.web.acceptance.suffixes[0].length, 20);
+});
+
 test('secret-like and reserved env names are refused, in env and in envKeys', (t) => {
   assert.ok(SECRET_NAME.test('GH_TOKEN') && SECRET_NAME.test('OPENAI_API_KEY') && SECRET_NAME.test('OPENAI_APIKEY'));
   for (const name of ['AWS_ACCESS_KEY_ID', 'STRIPE_KEY', 'NPM_AUTH', 'AUTH_HEADER', 'KEY']) assert.ok(SECRET_NAME.test(name), name);
