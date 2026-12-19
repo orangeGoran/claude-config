@@ -6,7 +6,8 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync,
 import os from 'node:os';
 import path from 'node:path';
 import { poolDirOf } from '../../.claude/scripts/check-slot.mjs';
-import { takeLock, freeLock, relabelLock, nextRun, addRun, stripAgentConfig, commitResult, gitCmdFiles, otherWorktrees, runSetup, defaultRun, KILL_WAIT_MS } from './sandbox.mjs';
+import { takeLock, freeLock, relabelLock, nextRun, addRun, stripAgentConfig, commitResult, gitCmdFiles, otherWorktrees, runSetup, defaultRun, KILL_WAIT_MS,
+  V3_REFUSAL, v3TestsExist } from './sandbox.mjs';
 import { targetOf } from './targets.mjs';
 import { activeMinutes, buildMetrics, diffStat, leakNeedles, leakScan, logActivity, scanLog, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
@@ -126,6 +127,7 @@ export function exitCodeOf(status, signal = null) {
  * at `maxMinutes` (`stopped: time`) or on SIGINT, SIGTERM or SIGHUP of the harness (`stopped: signal`). After the session it commits
  * the result and writes `metrics.json` (or `metrics-error.txt`), each part on its own, and frees the lock.
  * Gives `{ status, exitCode, n, runDir, reason? }`. `deps` can replace commitResult, writeMetrics and otherWorktrees (tests).
+ * When the judge v3 tests exist (v3TestsExist()), it frees the lock and throws a refused error (`refused` true), nothing started.
  * `plan` (readPlan(), or null): the prompt is the plan text in place of the ticket text, and `<runDir>/plan.md` keeps it.
  */
 export async function runB({ dir, n = null, model = null, env = process.env, repo, maxMinutes = 180, claude = 'claude',
@@ -143,6 +145,8 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
   takeLock(dir, n ? `b-${n}` : 'b-?');
   let runDir = null;
   try {
+    // the judge v3 tests are hidden from every implementer: no run after a judge3 call (freeLock() runs in finally)
+    if (v3TestsExist(dir)) throw refuse(V3_REFUSAL);
     const notes = [];
     let status = null, stripId = null, tree = null, smp = null, signal = null, childEnv = null, setup = null, gitFiles = null;
     const fds = [];
@@ -263,7 +267,7 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
   }
 }
 
-/** An error for a refused rescan (the command gives exit 2 for it); `missing` marks a run with no log or no metrics. */
+/** An error for a refused rescan or run-b (the command gives exit 2 for it); `missing` marks a run with no log or no metrics. */
 const refuse = (msg, missing = false) => Object.assign(new Error(msg), { refused: true, missing });
 
 /**

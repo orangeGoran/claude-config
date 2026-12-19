@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { LOGIN_HINT } from '../engines.mjs';
-import { controlIdOf, judge2, judgeFolder, keptJudgment, makeRequirements, splitHidden } from '../judge2.mjs';
+import { controlIdOf, extractTree, judge2, judgeFolder, keptJudgment, makeRequirements, resultRuns, splitHidden } from '../judge2.mjs';
 import { makeFixTree, snapshotOf } from '../variants.mjs';
 import { VARIANT_HIDDEN, fakeVariantSandbox, folder, git } from './ab-helpers.mjs';
 
@@ -114,6 +114,41 @@ test('judgeFolder of A leaves out the pipeline paths, and the folder of B holds 
     }
   }
   assert.ok(!path.basename(b).includes('b-1'));
+});
+
+// ---- resultRuns and extractTree ----
+
+test('resultRuns gives b-1 and the done fix runs, and null for a variant whose only fix run failed', async (t) => {
+  const sb = await fakeVariantSandbox(t);
+  const c1 = fakeFix(sb, 'C1', { 'src/a.mjs': 'export const a = 3;\n' });
+  const c3 = fakeFix(sb, 'C3', { 'src/a.mjs': 'export const a = 4;\n' });
+  const failed = path.join(sb.dir, 'runs', c3, 'metrics.json');
+  writeFileSync(failed, JSON.stringify({ ...readJson(failed), status: 'failed: tests' }));
+  const runs = resultRuns(sb.dir);
+  assert.deepEqual(Object.keys(runs).sort(), ['B', 'C1', 'C2', 'C3', 'C4']);
+  assert.equal(runs.B.runName, 'b-1');
+  assert.equal(runs.B.runDir, path.join(sb.dir, 'runs', 'b-1'));
+  assert.equal(runs.B.resultCommit, readJson(path.join(sb.dir, 'runs', 'b-1', 'metrics.json')).resultCommit);
+  assert.equal(runs.C1.runName, c1);
+  assert.equal(runs.C1.resultCommit, readJson(path.join(sb.dir, 'runs', c1, 'metrics.json')).resultCommit);
+  assert.equal(runs.C2, null);
+  assert.equal(runs.C3, null, 'a failed fix run is no result');
+  assert.equal(runs.C4, null);
+});
+
+test('extractTree of a fake commit leaves out .plans, changelog.d, .claude/settings.json and CLAUDE.md and keeps src', async (t) => {
+  const sb = await fakeVariantSandbox(t);
+  const into = path.join(sb.root, 'extract');
+  t.after(() => rmSync(into, { recursive: true, force: true }));
+  assert.equal(extractTree({ repo: sb.r.repo, commit: sb.r.merge, into, run: sb.run }), into);
+  const files = filesBelow(into).map((f) => f.rel);
+  assert.ok(files.includes('src/a.mjs'));
+  assert.equal(readFileSync(path.join(into, 'src', 'a.mjs'), 'utf8'), 'export const a = 2;\n');
+  for (const bad of ['.plans/', 'changelog.d/', '.claude/settings.json', 'CLAUDE.md']) {
+    assert.ok(!files.some((f) => f.includes(bad)), `no ${bad} in the extract`);
+  }
+  assert.equal(existsSync(`${into}.tar`), false);
+  assert.equal(existsSync(path.join(into, '.git')), false);
 });
 
 // ---- judge2 ----

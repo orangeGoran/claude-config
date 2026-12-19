@@ -10,7 +10,7 @@ import { GIT_OPTS, NO_DIFF_CMDS, STRIP, defaultRun, freeLock, isStripped, otherW
 import { BLIND_EXCLUDES, claudeUsage, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
 import { claudeArgs, envOf, exitCodeOf, makeHome } from './side-b.mjs';
-import { applyControl, hiddenResult, makeMergeCopy, makeResultCopy, parseTap, removeBelow, runCodex, runHidden, runnableHidden, writeHidden } from './judge.mjs';
+import { applyControl, defaultJudgeRun, hiddenResult, makeMergeCopy, makeResultCopy, parseTap, removeBelow, runCodex, runHidden, runnableHidden, writeHidden } from './judge.mjs';
 import { runSession } from './session.mjs';
 import {
   LOGIN_HINT, SCHEMAS, authLinkOk, checkCoverage, checkShape, claudeStageArgs, codexArgs, coverageOk, coverageText, loginChanged, makeCodexHome, structuredAnswer,
@@ -182,22 +182,31 @@ export function judgeFolder({ requirements, planText, resultRepo, from, commit, 
     writeFileSync(path.join(folder, 'plan.md'), planText);
     writeJson(path.join(folder, 'requirements.json'), { items: requirements });
     writeFileSync(path.join(folder, 'change.patch'), git(run, ['-C', resultRepo, 'diff', ...NO_DIFF_CMDS, from, commit, ...blindSpec(excludes)]));
-    const code = path.join(folder, 'code');
-    mkdirSync(code);
-    const tar = path.join(folder, 'code.tar');
-    git(run, ['-C', resultRepo, 'archive', '--format=tar', '-o', tar, commit]);
-    const x = run('tar', ['-xf', tar, '-C', code]);
-    rmSync(tar, { force: true });
-    if (!x || x.error || x.status !== 0) throw new Error(`tar -xf failed: ${String(x?.stderr ?? x?.error?.message ?? '').trim()}`);
-    for (const p of git(run, ['-C', resultRepo, 'ls-tree', '-r', '--name-only', commit]).split('\n').filter(Boolean)) {
-      if (leftOut(p, excludes)) rmSync(path.join(code, p), { recursive: true, force: true });
-    }
-    for (const p of [...excludes, ...STRIP]) rmSync(path.join(code, p), { recursive: true, force: true });
+    extractTree({ repo: resultRepo, commit, into: path.join(folder, 'code'), run, excludes });
     return folder;
   } catch (e) {
     rmSync(folder, { recursive: true, force: true });
     throw e;
   }
+}
+
+/**
+ * Writes the tree of `commit` of `repo` into the new folder `into` (`git archive`, so no `.git` and no commit message), with
+ * `excludes` (default BLIND_EXCLUDES), the STRIP paths and every `CLAUDE.md` (isStripped()) left out. The judge v2 `code/`
+ * and the judge v3 `base/` and `code/` use it. Gives `into`.
+ */
+export function extractTree({ repo, commit, into, run = defaultRun, excludes = BLIND_EXCLUDES }) {
+  mkdirSync(into, { recursive: true });
+  const tar = `${into}.tar`;
+  git(run, ['-C', repo, 'archive', '--format=tar', '-o', tar, commit]);
+  const x = run('tar', ['-xf', tar, '-C', into]);
+  rmSync(tar, { force: true });
+  if (!x || x.error || x.status !== 0) throw new Error(`tar -xf failed: ${String(x?.stderr ?? x?.error?.message ?? '').trim()}`);
+  for (const p of git(run, ['-C', repo, 'ls-tree', '-r', '--name-only', commit]).split('\n').filter(Boolean)) {
+    if (leftOut(p, excludes)) rmSync(path.join(into, p), { recursive: true, force: true });
+  }
+  for (const p of [...excludes, ...STRIP]) rmSync(path.join(into, p), { recursive: true, force: true });
+  return into;
 }
 
 /**
@@ -307,29 +316,41 @@ function newestDoneFix(dir, variant) {
 }
 
 /**
+ * Gives the result runs of the sandbox `dir` that judge v2 and judge v3 judge: `B` is `runs/b-<k>` with `k` =
+ * defaultJudgeRun(), and `C1` to `C4` are the newest fix run `c<N>-<n>` with the status `done` and a result commit. Each
+ * value is `{ runName, runDir, resultCommit }`, or null when the variant has no such run.
+ */
+export function resultRuns(dir) {
+  const of = (runName) => {
+    if (!runName) return null;
+    const runDir = path.join(dir, 'runs', runName);
+    const resultCommit = readJson(path.join(runDir, 'metrics.json'))?.resultCommit;
+    return resultCommit ? { runName, runDir, resultCommit } : null;
+  };
+  const k = defaultJudgeRun(dir);
+  const out = { B: of(k ? `b-${k}` : null) };
+  for (const v of ['C1', 'C2', 'C3', 'C4']) out[v] = of(newestDoneFix(dir, v));
+  return out;
+}
+
+/**
  * Gives the result of `variant` in the sandbox `dir`: `{ name, runDir, tree, metricsFile, from, commit, resultRepo }`, or
  * null when it has none. A: `runs/a-1/metrics.json` must exist; its diff is base to merge of the main checkout `repo` (no
- * run tree). B: the Claude snapshot (snapshotOf()). C1 to C4: the newest done fix run, from its strip commit.
+ * run tree). B and C1 to C4: the run of resultRuns(); B from its strip commit, a fix run from its first commit after `origin/main`.
  */
-function resultOf({ dir, variant, repo, ticket, run }) {
+function resultOf({ dir, variant, repo, ticket, run, runs = resultRuns(dir) }) {
   if (variant === 'A') {
     const metricsFile = path.join(dir, 'runs', 'a-1', 'metrics.json');
     if (!existsSync(metricsFile)) return null;
     return { name: 'a-1', metricsFile, from: ticket.base, commit: ticket.merge, resultRepo: repo };
   }
-  if (variant === 'B') {
-    const snap = snapshotOf(dir, 'claude', run);
-    if (!snap?.stripCommit) return null;
-    return { name: snap.name, metricsFile: path.join(snap.dir, 'metrics.json'), from: snap.stripCommit, commit: snap.resultCommit, resultRepo: snap.tree };
-  }
-  const name = newestDoneFix(dir, variant);
-  if (!name) return null;
-  const runDir = path.join(dir, 'runs', name);
-  const tree = path.join(runDir, 'tree');
-  const commit = readJson(path.join(runDir, 'metrics.json')).resultCommit;
-  const from = git(run, ['-C', tree, 'rev-list', '--reverse', `origin/main..${commit}`]).split('\n').filter(Boolean)[0];
+  const r = runs[variant];
+  if (!r) return null;
+  const tree = path.join(r.runDir, 'tree');
+  // B: its strip commit; a fix run: its first commit; both are the first commit after origin/main (snapshotOf() rule)
+  const from = git(run, ['-C', tree, 'rev-list', '--reverse', `origin/main..${r.resultCommit}`]).split('\n').filter(Boolean)[0];
   if (!from) return null;
-  return { name, metricsFile: path.join(runDir, 'metrics.json'), from, commit, resultRepo: tree };
+  return { name: r.runName, metricsFile: path.join(r.runDir, 'metrics.json'), from, commit: r.resultCommit, resultRepo: tree };
 }
 
 /** Parses each TAP item into `result`; a file that fails before its first test becomes unjudged (never passed). */
@@ -450,6 +471,7 @@ export async function judge2({ dir, repo, root = null, env = process.env, varian
     const excludes = [...BLIND_EXCLUDES, ...(ticket.submodules ?? []).map((s) => s.path)];
     const others = (deps.otherWorktrees ?? otherWorktrees)(repo);
     const runnable = runnableHidden(ticket.hidden);
+    const runs = resultRuns(dir);
 
     const control = await makeMergeCopy({ dir, repo, merge: ticket.merge, submodules: ticket.submodules ?? [], env, run });
     writeHidden({ copy: control.copy, repo, merge: ticket.merge, hidden: ticket.hidden, run });
@@ -464,7 +486,7 @@ export async function judge2({ dir, repo, root = null, env = process.env, varian
       let folder = null;
       try {
         // a git error of one variant (a missing fix tree) fails that variant only
-        const res = resultOf({ dir, variant, repo, ticket, run });
+        const res = resultOf({ dir, variant, repo, ticket, run, runs });
         if (!res) { say(`${variant}: no result`); continue; }
         if (keep && hiddenResult(controlItems).unjudged === 0 && keptJudgment({ v2, variant, res, listId, controlId, judgeBy })) {
           say(`${variant}: kept (judged before)`);

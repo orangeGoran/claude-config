@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["items"],
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["index", "verdict", "planQuote", "testQuote", "file", "codeQuote", "why"],
+        "properties": {
+          "index": { "type": "integer" },
+          "verdict": { "type": "string", "enum": ["a-defect", "bad-test"] },
+          "planQuote": { "type": "string" },
+          "testQuote": { "type": "string" },
+          "file": { "type": "string" },
+          "codeQuote": { "type": "string" },
+          "why": { "type": "string" }
+        }
+      }
+    }
+  }
+}

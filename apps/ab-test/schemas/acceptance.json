@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["files", "untestable"],
+  "properties": {
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["folder", "text", "covers"],
+        "properties": {
+          "folder": { "type": "string" },
+          "text": { "type": "string" },
+          "covers": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "untestable": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "why"],
+        "properties": {
+          "id": { "type": "string" },
+          "why": { "type": "string" }
+        }
+      }
+    }
+  }
+}

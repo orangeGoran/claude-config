@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import {
   wholeNumber, hiddenPaths, refusedPaths, planLeaks, prepare, takeLock, freeLock, readLock, claimStale, nextRun, addRun,
   stripAgentConfig, commitResult, gitCmdFiles, cleanup, defaultRun, harnessRoot, otherWorktrees, targetDir, runSetup, GIT_OPTS,
+  v3TestsExist,
 } from '../sandbox.mjs';
 import { folder, git, fakeRepo, fakeBin, fakeSubmoduleRepo } from './ab-helpers.mjs';
 
@@ -217,6 +218,15 @@ test('freeLock leaves a lock of another process', (t) => {
   writeFileSync(path.join(dir, '.lock'), JSON.stringify({ pid: process.ppid, start: 1, run: 'b-1' }));
   freeLock(dir);
   assert.equal(existsSync(path.join(dir, '.lock')), true);
+});
+
+test('v3TestsExist is true with judge/v3/claude.try-1/ only, and false with no judge/v3/', (t) => {
+  const dir = folder(t);
+  assert.equal(v3TestsExist(dir), false);
+  mkdirSync(path.join(dir, 'judge', 'v2'), { recursive: true });
+  assert.equal(v3TestsExist(dir), false);
+  mkdirSync(path.join(dir, 'judge', 'v3', 'claude.try-1'), { recursive: true });
+  assert.equal(v3TestsExist(dir), true);
 });
 
 test('two callers that claim one stale lock end with one owner', async (t) => {

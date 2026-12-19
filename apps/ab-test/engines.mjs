@@ -11,13 +11,15 @@ import { AGENTS_TEXT } from './side-a.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-/** The paths of the 5 answer schemas of experiment 2 (apps/ab-test/schemas/). */
+/** The paths of the 7 answer schemas of experiment 2 (apps/ab-test/schemas/). */
 export const SCHEMAS = Object.freeze({
   findings: path.join(HERE, 'schemas', 'findings.json'),
   recheck: path.join(HERE, 'schemas', 'recheck.json'),
   requirements: path.join(HERE, 'schemas', 'requirements.json'),
   judge2: path.join(HERE, 'schemas', 'judge2.json'),
   confirm: path.join(HERE, 'schemas', 'confirm.json'),
+  acceptance: path.join(HERE, 'schemas', 'acceptance.json'),
+  triage: path.join(HERE, 'schemas', 'triage.json'),
 });
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -282,7 +284,7 @@ function walk(v, s, at, errors, root = s) {
 }
 
 /**
- * Checks an answer against one of the 5 schemas of SCHEMAS (`schemaName`): the types, the required keys, the enum values
+ * Checks an answer against one of the 7 schemas of SCHEMAS (`schemaName`): the types, the required keys, the enum values
  * and no unknown key. Gives the list of errors (empty: the shape is right).
  */
 export function checkShape(answer, schemaName) {
@@ -292,20 +294,26 @@ export function checkShape(answer, schemaName) {
 }
 
 /**
- * Checks that an answer covers its ids exactly once (the rule "Answers must cover their ids exactly once").
+ * Checks that an answer covers its ids (the rule "Answers must cover their ids exactly once").
  * `kind`: `judge` (the `requirements[].id` against the requirement ids), `recheck` (the `items[].id` against the merged
- * finding ids) or `confirm` (the `items[].index` against the defect indexes). Gives `{ missing, repeated, unknown }`.
+ * finding ids), `confirm` or `triage` (the `items[].index` against the defect or failure indexes), or `acceptance` (the ids
+ * of all `files[].covers` lists and of `untestable[].id` against the requirement ids; a repeat is fine there, so
+ * `repeated` stays empty). Gives `{ missing, repeated, unknown }`.
  */
 export function checkCoverage(answer, kind, ids) {
+  const indexes = () => (answer?.items ?? []).map((r) => r?.index);
   const listOf = { judge: () => (answer?.requirements ?? []).map((r) => r?.id), recheck: () => (answer?.items ?? []).map((r) => r?.id),
-    confirm: () => (answer?.items ?? []).map((r) => r?.index) }[kind];
+    confirm: indexes, triage: indexes,
+    acceptance: () => [...(answer?.files ?? []).flatMap((f) => (Array.isArray(f?.covers) ? f.covers : [])),
+      ...(answer?.untestable ?? []).map((u) => u?.id)] }[kind];
   if (!listOf) throw new Error(`checkCoverage: unknown kind ${kind}`);
+  const repeatOk = kind === 'acceptance';
   const got = listOf();
   const want = new Set(ids);
   const seen = new Set(), repeated = [], unknown = [];
   for (const id of got) {
     if (!want.has(id)) { if (!unknown.includes(id)) unknown.push(id); continue; }
-    if (seen.has(id)) { if (!repeated.includes(id)) repeated.push(id); continue; }
+    if (seen.has(id)) { if (!repeatOk && !repeated.includes(id)) repeated.push(id); continue; }
     seen.add(id);
   }
   return { missing: [...want].filter((id) => !seen.has(id)), repeated, unknown };

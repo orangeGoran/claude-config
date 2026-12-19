@@ -377,35 +377,39 @@ export const removeBelow = (parent, p) => {
 };
 
 /**
- * Makes the control copy `<dir>/judge/merge` of the merge commit `merge` of `repo`, once per ticket (it skips the work when
+ * Makes the control copy `<dir>/judge/<name>` (default `merge`; judge v3 uses `v3/base` and `v3/merge`) of the commit
+ * `merge` of `repo`, once per ticket (it skips the work when
  * the mark `.ab-merge` holds `merge`): the tree of `merge`, each submodule of `submodules` (`ticket.json`) as plain files and
  * no `.gitmodules`, then `git init`, `add -A -f` and one commit, so check-slot finds a work tree; then the target setup with
- * the home `judge/merge-home` and the log `judge/merge-setup.log`. The mark is written only after a setup that passed.
+ * the home `judge/<name>-home` and the log `judge/<name>-setup.log`. The mark is written only after a setup that passed.
  * Gives `{ copy, ok, setup }` (`setup`: the runSetup() result, or null when the target has no setup).
  */
-export async function makeMergeCopy({ dir, repo, merge, submodules = [], target = null, env = process.env, run = defaultRun, setup = runSetup }) {
+export async function makeMergeCopy({ dir, repo, merge, submodules = [], target = null, env = process.env, run = defaultRun, setup = runSetup,
+  name = 'merge' }) {
   const judgeRoot = path.join(dir, 'judge');
   mkdirSync(judgeRoot, { recursive: true });
-  const copy = path.join(judgeRoot, 'merge');
+  const copy = path.join(judgeRoot, name);
+  const at = (suffix) => path.join(judgeRoot, `${name}${suffix}`);
+  mkdirSync(path.dirname(copy), { recursive: true });
   const mark = path.join(copy, '.ab-merge');
   if (existsSync(mark) && readFileSync(mark, 'utf8').trim() === merge) return { copy, ok: true, setup: null };
   removeBelow(judgeRoot, copy);
   mkdirSync(copy);
-  const tar = path.join(judgeRoot, 'merge.tar');
+  const tar = at('.tar');
   git(run, ['-C', repo, 'archive', '--format=tar', '-o', tar, merge]);
   const x = run('tar', ['-xf', tar, '-C', copy]);
   if (!x || x.error || x.status !== 0) throw new Error(`tar -xf ${tar} failed: ${String(x?.stderr ?? x?.error?.message ?? '').trim()}`);
   rmSync(tar, { force: true });
-  for (const s of submodules || []) writeSubmodule({ repo, sub: s.path, commit: s.commit, into: copy, tar: path.join(judgeRoot, 'merge-sub.tar'), run });
+  for (const s of submodules || []) writeSubmodule({ repo, sub: s.path, commit: s.commit, into: copy, tar: at('-sub.tar'), run });
   if ((submodules || []).length) rmSync(path.join(copy, '.gitmodules'), { force: true });
   git(run, ['-C', copy, 'init', '-q', '-b', 'main']);
   git(run, ['-C', copy, 'add', '-A', '-f']);
   git(run, ['-C', copy, 'commit', '-q', '--allow-empty', '-m', `ab: merge ${merge}`]);
   let res = null;
   if (target?.setup?.length) {
-    const home = path.join(judgeRoot, 'merge-home');
+    const home = at('-home');
     mkdirSync(home, { recursive: true });
-    res = await setup({ tree: copy, target, env: setupEnv({ env, target, home }), log: path.join(judgeRoot, 'merge-setup.log'), run });
+    res = await setup({ tree: copy, target, env: setupEnv({ env, target, home }), log: at('-setup.log'), run });
     if (!res.ok) return { copy, ok: false, setup: res };
   }
   writeFileSync(mark, `${merge}\n`);

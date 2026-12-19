@@ -22,8 +22,8 @@ const writeRollout = (codexHome, name, lines) => {
   writeFileSync(path.join(d, name), jsonl(lines));
 };
 
-test('SCHEMAS names the 5 schema files, and each exists', () => {
-  assert.deepEqual(Object.keys(SCHEMAS).sort(), ['confirm', 'findings', 'judge2', 'recheck', 'requirements']);
+test('SCHEMAS names the 7 schema files, and each exists', () => {
+  assert.deepEqual(Object.keys(SCHEMAS).sort(), ['acceptance', 'confirm', 'findings', 'judge2', 'recheck', 'requirements', 'triage']);
   for (const p of Object.values(SCHEMAS)) assert.ok(existsSync(p), p);
 });
 
@@ -204,4 +204,30 @@ test('checkCoverage reports a missing, a repeated and an unknown id', () => {
   assert.equal(coverageOk(checkCoverage({ items: [{ id: 'F2' }, { id: 'F1' }] }, 'recheck', ['F1', 'F2'])), true);
   assert.deepEqual(checkCoverage({ items: [{ index: 0 }] }, 'confirm', [0, 1]).missing, [1]);
   assert.throws(() => checkCoverage({}, 'other', []), /unknown kind/);
+});
+
+test('acceptance: a missing R3 is missing, a repeat of R1 in 2 files is fine, R99 is unknown', () => {
+  const ids = ['R1', 'R2', 'R3'];
+  const answer = {
+    files: [{ folder: 'apps/ab-test/test', text: 'x', covers: ['R1', 'R2'] }, { folder: 'apps/ab-test/test', text: 'y', covers: ['R1'] }],
+    untestable: [],
+  };
+  assert.deepEqual(checkShape(answer, 'acceptance'), []);
+  assert.deepEqual(checkCoverage(answer, 'acceptance', ids), { missing: ['R3'], repeated: [], unknown: [] });
+  const full = { ...answer, untestable: [{ id: 'R3', why: 'no name in the plan' }] };
+  assert.equal(coverageOk(checkCoverage(full, 'acceptance', ids)), true);
+  const extra = { ...full, files: [...full.files, { folder: 'test', text: 'z', covers: ['R99'] }] };
+  assert.deepEqual(checkCoverage(extra, 'acceptance', ids).unknown, ['R99']);
+  assert.match(checkShape({ files: [{ folder: 'test', text: 'x' }], untestable: [] }, 'acceptance').join(), /covers: missing/);
+  assert.match(checkShape({ files: [], untestable: [], note: 1 }, 'acceptance').join(), /unknown key/);
+});
+
+test('triage: a repeated index fails the coverage, a wrong verdict fails the shape', () => {
+  const item = { index: 0, verdict: 'a-defect', planQuote: 'p', testQuote: 't', file: 'src/a.mjs', codeQuote: 'c', why: 'w' };
+  assert.deepEqual(checkShape({ items: [item, { ...item, index: 1, verdict: 'bad-test' }] }, 'triage'), []);
+  const bad = { items: [item, { ...item, verdict: 'maybe' }] };
+  assert.match(checkShape(bad, 'triage').join(), /verdict/);
+  const c = checkCoverage(bad, 'triage', [0, 1]);
+  assert.deepEqual(c, { missing: [1], repeated: [0], unknown: [] });
+  assert.equal(coverageOk(c), false);
 });

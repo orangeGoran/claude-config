@@ -1,0 +1,20 @@
+kind: added
+audience: internal
+scope: ab-test
+summary: |
+  The hand-run A/B test harness has a third judge (#384). Claude and Codex each
+  write hidden acceptance tests from the plan before they see any result, the
+  other provider checks every test that fails on the merged code, and each
+  variant is scored on the tests that stay. The experiment 2 report shows these
+  scores, their cost apart from the variants, and uses them in the success rule.
+internal: |
+  New module `apps/ab-test/judge3.mjs`: two writer sessions in temp folders
+  (`plan.md`, `requirements.json`, `base/`), suites in `judge/v3/<engine>/tests/`,
+  base and merge runs, a cross-provider triage with a quote check, the `<load>`
+  unit, the name-guess check, `kept.json` with its `keptId`, one scored run per
+  result (`quality3` in metrics.json) and `judge/v3/cost.json`. New schemas
+  `acceptance.json` and `triage.json`. `judge2.mjs` exports `resultRuns` and
+  `extractTree`; `makeMergeCopy` takes a folder name; `variants` and `run-b`
+  refuse when `judge/v3/` exists; `side-a` keeps `quality3`. `report2.mjs` adds
+  the v3 rows, the cost line and the v3 term of the success rule. `ab.mjs` adds
+  `judge3`. Guide: docs/ab-test.md.
