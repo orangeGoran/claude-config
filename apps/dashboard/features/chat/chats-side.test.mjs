@@ -414,6 +414,26 @@ test('a project chat row has an archive button: it archives the chat and closes 
   assert.match(p.els.chatlist.innerHTML, /data-chat-arch="0" data-key="solo\/q2" title="Unarchive/);
 });
 
+test('a pinned chat shows first under Pinned; the pin button pins and unpins without closing the tab; an archived chat has none', async () => {
+  sideState.view = 'chats';
+  const pcs = [pc('q1', 'solo', { createdAt: '2026-12-02T10:00:00Z' }), pc('q2', 'solo', { createdAt: '2026-12-01T10:00:00Z', pinned: true }),
+    pc('q3', 'solo', { archived: true, pinned: true })];
+  const m = chatsModel([], pcs, { projects: projects() });
+  const p = fakeSide({ pcs });
+  assert.deepEqual(m.chats.map((r) => [r.key, r.pinned]), [['solo/q2', true], ['solo/q1', false]], 'pinned first, then newest created');
+  renderChatSide();
+  const h = p.els.chatlist.innerHTML;
+  assert.ok(h.indexOf('Pinned <span class="cscnt">1</span>') < h.indexOf('data-key="solo/q2"') && h.indexOf('data-key="solo/q2"') < h.indexOf('Chats <span class="cscnt">2</span>'), 'Pinned, then Chats (with the asking lead)');
+  assert.match(h, /class="cstog cspin" data-chat-pin="0" data-key="solo\/q2" title="Unpin this chat"/);
+  assert.match(h, /class="cstog cspin" data-chat-pin="1" data-key="solo\/q1" title="Pin this chat to the top"/);
+  assert.doesNotMatch(h, /data-chat-pin="\d" data-key="solo\/q3"/, 'an archived row gets no pin button');
+  const btn = { dataset: { key: 'solo/q1', chatPin: '1' }, disabled: false };
+  p.handlers['chatlist.click']({ target: { closest: (q) => (q === '[data-chat-pin]' ? btn : null) } });
+  assert.match(p.els.chatlist.innerHTML, /Pinned <span class="cscnt">2<\/span>/, 'the row moves at once, before the answer');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(p.calls, [['post', '/api/project-chat/pin', { project: 'solo', slug: 'q1', pinned: true }], ['refresh']]);
+});
+
 test('the archive button folds the row away first, then archives (no jump of a row height in one frame)', async () => {
   sideState.view = 'chats';
   const p = fakeSide({ pcs: [pc('q1', 'solo'), pc('q2', 'solo')] });

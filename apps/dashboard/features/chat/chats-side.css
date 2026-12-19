@@ -77,8 +77,9 @@
   .cstog:hover { color:var(--fg); background:var(--sel); }
   .csli:hover .cstog, .cstog:focus-visible { display:grid; }
   .csli:hover .csmeta { visibility:hidden; }
-  /* a project chat row has two hover buttons: archive at the right edge, the unread mark left of it */
+  /* a project chat row has three hover buttons: archive at the right edge, the unread mark left of it, the pin left of that */
   .cstog[data-unread-toggle] { right:36px; }
+  .cstog.cspin { right:66px; }
   .csreadall { font-size:calc(11.5px * var(--fs)); padding:4px 8px; background:none; border:1px solid var(--line); border-radius:6px; color:var(--dim); cursor:pointer; }
   .csreadall:hover { color:var(--fg); background:var(--hover); }
   /* a project chat: its head is one compact row (renderProjectChatDetail) and sits on the chat as one card */

@@ -1,7 +1,7 @@
 // Tests of the shared archive action and icon of a project chat (page/js/chat-archive.js), with made-up chats.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ARCHIVE_ICON, setChatArchived, applyArchiveLocal, archiveLocal, clearArchiveLocal } from '../page/js/chat-archive.js';
+import { ARCHIVE_ICON, setChatArchived, setChatPinned, applyArchiveLocal, archiveLocal, pinLocal, clearArchiveLocal } from '../page/js/chat-archive.js';
 
 const chat = () => ({ kind: 'chat', key: 'example-app/chat-1', project: 'example-app', slug: 'chat-1' });
 const CHAT = chat();
@@ -54,6 +54,34 @@ test('applyArchiveLocal keeps a fresh pick over an old state answer and drops it
   applyArchiveLocal(stale, late, 17000);
   assert.equal(stale[0].chats[0].archived, undefined);
   assert.deepEqual(late, {});
+});
+
+test('setChatPinned pins without closing the tab; a refused answer puts the old value back; a non-chat does nothing', async () => {
+  clearArchiveLocal();
+  const d = deps({ ok: true });
+  const p = chat();
+  assert.equal(await setChatPinned(p, true, d), true);
+  assert.deepEqual(d.log, [['paint'], ['post', '/api/project-chat/pin', { project: 'example-app', slug: 'chat-1', pinned: true }], ['refresh']]);
+  assert.equal(p.pinned, true);
+  assert.equal(pinLocal['example-app/chat-1'].on, true);
+  const no = deps({ ok: false, output: 'cannot write' });
+  const q = { ...chat(), pinned: true };
+  assert.equal(await setChatPinned(q, false, no), false);
+  assert.deepEqual(no.log.map((x) => x[0]), ['paint', 'post', 'paint']);
+  assert.equal(q.pinned, true);
+  const plan = deps({ ok: true });
+  assert.equal(await setChatPinned({ kind: 'plan', key: 'example-app/p' }, true, plan), false);
+  assert.deepEqual(plan.log, []);
+});
+
+test('applyArchiveLocal with the field pinned keeps a fresh pin over an old state answer', () => {
+  const local = { 'example-app/chat-1': { on: true, at: 1000 } };
+  const old = [{ name: 'example-app', chats: [{ slug: 'chat-1' }] }];
+  applyArchiveLocal(old, local, 2000, 'pinned');
+  assert.equal(old[0].chats[0].pinned, true);
+  assert.equal(old[0].chats[0].archived, undefined);
+  applyArchiveLocal([{ name: 'example-app', chats: [{ slug: 'chat-1', pinned: true }] }], local, 3000, 'pinned');
+  assert.deepEqual(local, {});
 });
 
 test('the archive icon is a line drawing without an emoji', () => {
