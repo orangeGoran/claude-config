@@ -43,6 +43,18 @@ test('the page: sprintShareText gives the sprint table as chat text, and the car
   assert.ok(h.indexOf('data-sprint-copy') < h.indexOf('<table class="ck-tt">'));
 });
 
+test('the page: a sprint with a label record gets the label button and the label error; a sprint with none gets neither', () => {
+  const now = +new Date(2026, 11, 1, 15, 0);
+  const url = 'https://github.com/search?type=issues&q=label%3A%22sprint%3Ademo%22';
+  const h = sprintPage().sprintBoxHtml([sprintItem({ label: { name: 'sprint:demo', url, count: 2, error: 'HTTP 403: <Forbidden>' } })], now);
+  assert.ok(h.includes('data-sprint-label="' + url.replace(/&/g, '&amp;') + '"'), 'the button has the search address');
+  assert.ok(h.includes('title="Open the 2 tickets with the label sprint:demo on GitHub"'));
+  assert.ok(h.includes('<span class="bad">label: HTTP 403: &lt;Forbidden&gt;</span>'), 'the error is escaped');
+  assert.ok(h.indexOf('data-sprint-label') < h.indexOf('<table class="ck-tt">'));
+  const none = sprintPage().sprintBoxHtml([sprintItem()], now);
+  assert.ok(!none.includes('data-sprint-label') && !none.includes('label: '));
+});
+
 test('the page: sprintShareData takes the status sentence from the progress line, which the card does not show', () => {
   const src = readFileSync(new URL('./sprint-share.js', import.meta.url), 'utf8');
   const m = src.match(/^function sprintShareData\(card\) \{[\s\S]*?\n\}$/m);
