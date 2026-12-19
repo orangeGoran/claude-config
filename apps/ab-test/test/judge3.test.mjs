@@ -9,8 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
-  TRIAGE_MINUTES, WRITER_MINUTES, checkEvidence, folderError, judge3, keptSet, nameGuesses, runSuites, scoreResult, suiteFiles, triageFailures, triageItems,
-  triagePrompt, writeSuite, writerPrompt,
+  QUOTE_MIN, TRIAGE_MINUTES, WRITER_MINUTES, checkEvidence, folderError, judge3, keptSet, nameGuesses, quoteIn, runSuites, scoreResult, suiteFiles,
+  triageFailures, triageItems, triagePrompt, writeSuite, writeCost, writerPrompt,
 } from '../judge3.mjs';
 import { runHidden } from '../judge.mjs';
 import { makeFixTree, snapshotOf } from '../variants.mjs';
@@ -390,9 +390,33 @@ test('checkEvidence: a-defect needs both quotes, bad-test needs its test quote a
   assert.equal(ev(bad), 'bad-test');
   assert.equal(ev({ ...bad, testQuote: 'Ana wrote this line nowhere' }), 'unsure');
   assert.equal(ev({ ...bad, planQuote: '', why: 'uses `runAll`' }), 'bad-test');
-  assert.equal(ev({ ...bad, planQuote: '', testQuote: 'planName', why: 'uses `planName`' }), 'unsure', 'a name of the plan');
-  assert.equal(ev({ ...bad, planQuote: '', testQuote: 'HelperValue', why: 'uses `HelperValue`' }), 'unsure', 'a name of the base');
+  const importLine = "import { runAll, planName, HelperValue } from '../src/a.mjs';";
+  assert.equal(ev({ ...bad, planQuote: '', testQuote: importLine, why: 'uses `runAll`' }), 'bad-test');
+  assert.equal(ev({ ...bad, planQuote: '', testQuote: importLine, why: 'uses `planName`' }), 'unsure', 'a name of the plan');
+  assert.equal(ev({ ...bad, planQuote: '', testQuote: importLine, why: 'uses `HelperValue`' }), 'unsure', 'a name of the base');
   assert.equal(ev({ ...bad, planQuote: '', why: 'no name' }), 'unsure');
+});
+
+test('checkEvidence: a short part of a line is no quote; a whole line, whole lines or a part of 20 characters or more is', async (t) => {
+  const sb = await sandbox(t);
+  const planText = '# Plan x\nAna sees the value 2.\n  Ana adds src/new.mjs with a long sentence about the value.\n';
+  const testText = "import { a } from '../src/a.mjs';\ntest('runs', () => {\n  assert.equal(a, 2);\n});\n";
+  const ev = (it) => checkEvidence({ item: it, planText, testText, merge: sb.ticket.merge, repo: sb.r.repo, baseDir: tmp(t), run: sb.run }).result;
+  const defect = { verdict: 'a-defect', planQuote: 'Ana sees the value 2.', file: 'src/a.mjs', codeQuote: 'export const a = 2;', testQuote: '', why: 'x' };
+  assert.equal(ev({ ...defect, planQuote: 'Ana' }), 'unsure', 'a plan word');
+  assert.equal(ev({ ...defect, codeQuote: 'a = 2' }), 'unsure', 'a short part of the code line');
+  assert.equal(ev({ ...defect, planQuote: 'a long sentence about the value' }), 'a-defect', 'a part of 20 characters or more');
+  assert.equal(ev({ ...defect, planQuote: 'Ana sees the value 2.\nAna adds src/new.mjs with a long sentence about the value.' }), 'a-defect', 'two whole lines, the second indented in the plan');
+  assert.equal(ev({ ...defect, planQuote: 'Ana sees the value 2.\nAna invents a line.' }), 'unsure', 'a first line that matches and a second line that does not');
+  assert.equal(ev({ ...defect, planQuote: '# Plan x\nAna adds src/new.mjs with a long sentence about the value.' }), 'unsure', 'two lines that are not next to each other');
+  const bad = { verdict: 'bad-test', planQuote: 'Ana sees the value 2.', testQuote: 'assert.equal(a, 2);', file: '', codeQuote: '', why: 'x' };
+  assert.equal(ev(bad), 'bad-test', 'a whole indented test line');
+  assert.equal(ev({ ...bad, testQuote: '});' }), 'unsure', 'a whole line with no letter or digit');
+  assert.equal(ev({ ...bad, testQuote: 'equal(a, 2)' }), 'unsure', 'a short part of a test line');
+  assert.equal(ev({ ...bad, planQuote: 'Ana' }), 'unsure', 'a short part of a plan line for a bad-test');
+  assert.equal(QUOTE_MIN, 20);
+  assert.equal(quoteIn('x'.repeat(19), `a${'x'.repeat(19)}b`), false);
+  assert.equal(quoteIn('x'.repeat(20), `a${'x'.repeat(20)}b`), true);
 });
 
 test('the triage runs on the other provider; an a-defect with a code quote keeps the test, a wrong code quote drops it, and no failure starts no triage', async (t) => {
@@ -532,6 +556,21 @@ test('a missing module given as a file URL inside a result copy becomes its repo
   assert.deepEqual(unnamed.map((g) => g.why), ['module not in plan: src/new.mjs']);
 });
 
+test('a missing module path is known only when the base has that whole path, not a longer path that ends with it', (t) => {
+  const runs = { B: { codex: [item('test/f.test.mjs', { loaded: false, failures: [fail('test/f.test.mjs', 'test failed', { beforeFirstTest: true,
+    comments: ["Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/copy/B/src/new.mjs' imported from /copy/B/test/f.test.mjs"] })] })] } };
+  const kept = { codex: { kept: [{ file: 'test/f.test.mjs', name: '<load>' }] } };
+  const longer = tmp(t);
+  mkdirSync(path.join(longer, 'other', 'src'), { recursive: true });
+  writeFileSync(path.join(longer, 'other', 'src', 'new.mjs'), 'export const x = 1;\n');
+  const guessed = nameGuesses({ kept, runs, planText: '# Plan\n', baseDir: longer, copies: { B: ['/copy/B'] } });
+  assert.deepEqual(guessed.map((g) => g.why), ['module not in plan: src/new.mjs']);
+  const exact = tmp(t);
+  mkdirSync(path.join(exact, 'src'), { recursive: true });
+  writeFileSync(path.join(exact, 'src', 'new.mjs'), 'export const x = 1;\n');
+  assert.deepEqual(nameGuesses({ kept, runs, planText: '# Plan\n', baseDir: exact, copies: { B: ['/copy/B'] } }), []);
+});
+
 test('nameGuesses reads a name that is not a function or a constructor, and resolves a relative module against the test folder', (t) => {
   const kept = { codex: { kept: [{ file: 'test/f.test.mjs', name: 'runs' }, { file: 'test/f.test.mjs', name: 'makes' }, { file: 'test/g.test.mjs', name: '<load>' }] } };
   const runs = { B: { codex: [
@@ -563,6 +602,26 @@ test('keptSet and scoreResult: rate 1 with a failed dropped test, a file that do
   assert.deepEqual(notLoaded.failures.map((f) => f.name), ['old', 'new']);
   const missing = scoreResult({ kept, keptId: 'k1', runs: { claude: [item('f.mjs', { passes: ['old'] }), item('g.mjs', { passes: ['g1'] })] } });
   assert.deepEqual([missing.suites.claude.pass, missing.suites.claude.fail, missing.failures[0].line], [2, 1, 'missing']);
+});
+
+test('writeCost keeps an unmeasured stage as null and counts it per engine; the totals hold only the measured usage', (t) => {
+  const dir = tmp(t);
+  const put = (folder, m) => {
+    mkdirSync(path.join(dir, 'judge', 'v3', folder), { recursive: true });
+    writeFileSync(path.join(dir, 'judge', 'v3', folder, 'metrics.json'), JSON.stringify({ status: 'done', activeMin: 1, ...m }));
+  };
+  put('claude', { engine: 'claude', claude: { total: 100, cost: 0.5 }, codex: null });
+  put('codex', { engine: 'codex', claude: null, codex: { total: null, unmeasured: 1, threadId: null } });
+  put('claude-triage', { engine: 'codex', claude: null, codex: { total: 50, unmeasured: 0 } });
+  // no engine in metrics.json: the triage of the codex suite runs on claude
+  put('codex-triage', { claude: null, codex: null, status: 'failed' });
+  // a total with an unmeasured Codex session counts, and the stage is unmeasured too
+  put('codex.try-1', { engine: 'codex', claude: null, codex: { total: 70, unmeasured: 1 } });
+  const cost = writeCost(dir);
+  assert.deepEqual([cost.claude.total, cost.claude.cost, cost.claude.unmeasured], [100, 0.5, 1]);
+  assert.deepEqual([cost.codex.total, cost.codex.unmeasured], [120, 2]);
+  assert.deepEqual(cost.stages.find((s) => s.folder === 'codex').codex.total, null, 'no 0 for an unmeasured total');
+  assert.deepEqual(readJson(path.join(dir, 'judge', 'v3', 'cost.json')), cost);
 });
 
 // ---- the flow ----

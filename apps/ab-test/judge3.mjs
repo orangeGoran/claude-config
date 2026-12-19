@@ -102,10 +102,13 @@ const listFiles = (root) => {
   return out.sort();
 };
 
-/** Gives true when `needle` occurs in a file text of `root` (`grep -rqF`) or is a file path of `root`. */
+/**
+ * Gives true when `needle` occurs in a file text of `root` (`grep -rqF`) or, with `paths`, is a file path of `root` (the
+ * whole relative path: `src/new.mjs` does not match `other/src/new.mjs`).
+ */
 const inTree = (run, root, needle, { paths = false } = {}) => {
   if (!needle) return false;
-  if (paths && listFiles(root).some((f) => f === needle || f.endsWith(`/${needle}`))) return true;
+  if (paths && listFiles(root).includes(needle)) return true;
   const r = run('grep', ['-rqF', '--', needle, root]);
   return r?.status === 0;
 };
@@ -368,12 +371,31 @@ export function triageItems(items) {
   return out;
 }
 
+/** The shortest part of a line that counts as a quote; a shorter quote must be a whole line. */
+export const QUOTE_MIN = 20;
+
 /**
- * Checks the evidence of one triage answer item. `a-defect` counts only when `planQuote` is in `planText` and `codeQuote`
- * is in `git show <merge>:<file>` of `repo` (`file`: a code path, never a suite file), or `codeQuote` is empty, the plan
- * names `file` and the merge commit does not have it. `bad-test` counts only when `testQuote` is in `testText` and either
- * `planQuote` is in `planText`, or `planQuote` is empty and a backticked name of `why` is in `testQuote` and is neither in
- * `planText` nor in a file of `baseDir`. Else `unsure`. Gives `{ result, reason }`.
+ * Gives true when `quote` (trimmed) is a quote of `text`: it has a letter or a digit, and it is either whole lines of
+ * `text` (each line of the quote is a whole trimmed line, in order) or a part of `text` with at least QUOTE_MIN characters. Example:
+ * `}` or `a = 2` is no quote of `export const a = 2;`; the whole line is.
+ */
+export function quoteIn(quote, text) {
+  const q = String(quote ?? '').trim();
+  const body = String(text ?? '');
+  if (!q || !/[\p{L}\p{N}]/u.test(q)) return false;
+  if (q.length >= QUOTE_MIN && body.includes(q)) return true;
+  const lines = body.split('\n').map((l) => l.trim());
+  const want = q.split('\n').map((l) => l.trim());
+  return lines.some((_, i) => want.every((w, j) => lines[i + j] === w));
+}
+
+/**
+ * Checks the evidence of one triage answer item. `a-defect` counts only when `planQuote` is a quote (quoteIn()) of
+ * `planText` and `codeQuote` is a quote of `git show <merge>:<file>` of `repo` (`file`: a code path, never a suite file),
+ * or `codeQuote` is empty, the plan names `file` and the merge commit does not have it. `bad-test` counts only when
+ * `testQuote` is a quote of `testText` and either `planQuote` is a quote of `planText`, or `planQuote` is empty and a
+ * backticked name of `why` is in `testQuote` and is neither in `planText` nor in a file of `baseDir`. Else `unsure`. Gives
+ * `{ result, reason }`.
  */
 export function checkEvidence({ item, planText, testText, merge, repo, baseDir, suitePaths = [], run = defaultRun }) {
   const t = (v) => String(v ?? '').trim();
@@ -381,15 +403,15 @@ export function checkEvidence({ item, planText, testText, merge, repo, baseDir, 
   const file = t(item.file).replace(/^code\//, '');
   const unsure = (reason) => ({ result: 'unsure', reason });
   if (item.verdict === 'a-defect') {
-    if (!planQuote || !planText.includes(planQuote)) return unsure('plan quote not in plan.md');
+    if (!quoteIn(planQuote, planText)) return unsure('plan quote not in plan.md');
     if (!file || suitePaths.includes(file) || /(^|\/)ab-v3-(claude|codex)-\d+\.test\.mjs$/.test(file)) return unsure('no code file');
     const text = showFile(run, repo, merge, file);
-    if (codeQuote) return text !== null && text.includes(codeQuote) ? { result: 'a-defect', reason: '' } : unsure(`code quote not in ${file}`);
+    if (codeQuote) return text !== null && quoteIn(codeQuote, text) ? { result: 'a-defect', reason: '' } : unsure(`code quote not in ${file}`);
     return text === null && planText.includes(file) ? { result: 'a-defect', reason: '' } : unsure(`${file} is in the merge or not in the plan`);
   }
   if (item.verdict === 'bad-test') {
-    if (!testQuote || !String(testText ?? '').includes(testQuote)) return unsure('test quote not in the test file');
-    if (planQuote) return planText.includes(planQuote) ? { result: 'bad-test', reason: '' } : unsure('plan quote not in plan.md');
+    if (!quoteIn(testQuote, testText)) return unsure('test quote not in the test file');
+    if (planQuote) return quoteIn(planQuote, planText) ? { result: 'bad-test', reason: '' } : unsure('plan quote not in plan.md');
     const names = [...why.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
     const guessed = names.find((n) => testQuote.includes(n) && !planText.includes(n) && !inTree(run, baseDir, n));
     return guessed ? { result: 'bad-test', reason: `name not in plan: ${guessed}` } : unsure('no assumed name that is outside the plan and the base');
@@ -611,21 +633,28 @@ export function keptIdOf(kept, suiteHashes) {
 
 /**
  * Writes `judge/v3/cost.json`: the usage of every writer and triage stage folder of `judge/v3/` (also the `.try-<k>`
- * folders, `try: true`, and a stage that did not end done): `{ claude: { total, cost }, codex: { total }, activeMin,
- * stages: [{ stage, engine, claude, codex, activeMin, try }] }`. Gives the value.
+ * folders, `try: true`, and a stage that did not end done): `{ claude: { total, cost, unmeasured }, codex: { total,
+ * unmeasured }, activeMin, stages: [{ stage, engine, claude, codex, activeMin, try }] }`. A total that is not a number
+ * stays `total: null`, never 0. A stage whose own engine has no usage, no total or an `unmeasured` Codex session adds 1
+ * to `unmeasured` of that engine; the totals hold only the measured usage. Gives the value.
  */
 export function writeCost(dir) {
   const v3 = path.join(dir, 'judge', 'v3');
-  const cost = { claude: { total: 0, cost: 0 }, codex: { total: 0 }, activeMin: 0, stages: [] };
+  const cost = { claude: { total: 0, cost: 0, unmeasured: 0 }, codex: { total: 0, unmeasured: 0 }, activeMin: 0, stages: [] };
   let names = [];
   try { names = readdirSync(v3).sort(); } catch { names = []; }
+  const num = (v) => (Number.isFinite(v) ? v : null);
   for (const name of names) {
     const m = name.match(/^(claude|codex)(-triage)?(\.try-\d+)?$/);
     if (!m) continue;
     const metrics = readJson(path.join(v3, name, 'metrics.json'));
     if (!metrics) continue;
-    const claude = metrics.claude ? { total: metrics.claude.total ?? 0, cost: metrics.claude.cost ?? 0 } : null;
-    const codex = metrics.codex ? { total: metrics.codex.total ?? 0 } : null;
+    // the writer folder names its engine; a triage folder names the suite, so its engine is the other one
+    const engine = ENGINES.includes(metrics.engine) ? metrics.engine : m[2] ? ENGINES.find((e) => e !== m[1]) : m[1];
+    const own = metrics[engine];
+    if (!own || num(own.total) === null || own.unmeasured > 0) cost[engine].unmeasured++;
+    const claude = metrics.claude ? { total: num(metrics.claude.total), cost: num(metrics.claude.cost) } : null;
+    const codex = metrics.codex ? { total: num(metrics.codex.total) } : null;
     cost.stages.push({ stage: m[2] ? 'triage' : 'writer', folder: name, engine: metrics.engine ?? null, claude, codex, activeMin: metrics.activeMin ?? null,
       try: Boolean(m[3]) || metrics.status !== 'done' });
     cost.claude.total += claude?.total ?? 0;
@@ -827,7 +856,8 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
     try {
       if (stagesRan) {
         const c = writeCost(dir);
-        say(`judge v3 cost: claude ${tokText(c.claude.total)} $${c.claude.cost.toFixed(2)}, codex ${tokText(c.codex.total)}`);
+        const un = (u) => (u > 0 ? ` (${u} unmeasured)` : '');
+        say(`judge v3 cost: claude ${tokText(c.claude.total)} $${c.claude.cost.toFixed(2)}${un(c.claude.unmeasured)}, codex ${tokText(c.codex.total)}${un(c.codex.unmeasured)}`);
       }
     } finally {
       freeLock(dir);

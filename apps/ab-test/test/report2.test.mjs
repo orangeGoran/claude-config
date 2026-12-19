@@ -463,6 +463,32 @@ test('v3: the dropped tests, the passes on them, the new and regression sums and
   assert.equal(rowOf(html, 'Acceptance v3 new / regression').match(/<td>(.*?)<\/td>/g)[0], '<td>new 9 of 10, regression 0 of 0</td>');
 });
 
+test('v3: the kept tests that fail are listed per result, escaped, at most 10 with the rest counted', () => {
+  const fails = (n) => Array.from({ length: n }, (_, i) => ({ suite: 'claude', file: 'test/x.test.mjs', name: `t${i + 1}`, line: 'expected 2 <got 3>' }));
+  const row = withV3(makeRow(9001, { aTokens: forRatio(4) }), {
+    A: { ...q3({ pass: 9, fail: 1 }), failures: fails(1) }, C1: { ...q3({ pass: 3, fail: 12 }), failures: fails(12) },
+  });
+  const html = exp2Html({ rows: [row], rule: successRule([row]), dual: dualAnswer([row]) });
+  const cells = rowOf(html, 'v3 kept tests that fail').match(/<td>(.*?)<\/td>/g);
+  assert.equal(cells[0], '<td>claude test/x.test.mjs › t1: expected 2 &lt;got 3&gt;</td>');
+  assert.equal(cells[1], '<td>none</td>', 'B has no fail');
+  const c1 = cells[2].split('<br>');
+  assert.equal(c1.length, 11);
+  assert.equal(c1[9], 'claude test/x.test.mjs › t10: expected 2 &lt;got 3&gt;');
+  assert.equal(c1[10], 'and 2 more (metrics.json)</td>');
+  const stale = withV3(makeRow(9001, { aTokens: forRatio(4) }), { C1: { ...q3({ keptId: 'kept-0000' }), failures: fails(1) } });
+  const sHtml = exp2Html({ rows: [stale], rule: successRule([stale]), dual: dualAnswer([stale]) });
+  assert.equal(rowOf(sHtml, 'v3 kept tests that fail').match(/<td>(.*?)<\/td>/g)[2], '<td>v3 stale (run judge3 again)</td>');
+});
+
+test('v3: an unmeasured judge stage is named in the cost line and in the total over the tickets', () => {
+  const cost = { claude: { total: 3100 * K, cost: 2.4, unmeasured: 0 }, codex: { total: 4200 * K, unmeasured: 1 }, activeMin: 30, stages: [] };
+  const rows = [withV3(makeRow(9001, { aTokens: forRatio(4) }), {}, { cost }), withV3(makeRow(9002, { aTokens: forRatio(4) }), {}, { cost })];
+  const html = exp2Html({ rows, rule: successRule(rows), dual: dualAnswer(rows) });
+  assert.match(html, /<p>Judge v3 cost: claude 3\.1M \$2\.4, codex 4\.2M \(1 stage unmeasured, the total is low\) \(the same for every variant/);
+  assert.match(html, /Judge v3 cost over 2 tickets: claude 6\.2M \$4\.8, codex 8\.4M \(2 stages unmeasured, the total is low\)/);
+});
+
 test('v3: with no quality3 anywhere the success rule and the page are the same as before', () => {
   const plain = rowsOf((t) => ({ aTokens: forRatio(t === 9001 ? 2 : 4), q: t === 9002 ? { C1: q2({ newH: { pass: 47, fail: 3 } }) } : {} }));
   const empty = rowsOf((t) => ({ aTokens: forRatio(t === 9001 ? 2 : 4), q: t === 9002 ? { C1: q2({ newH: { pass: 47, fail: 3 } }) } : {} }));

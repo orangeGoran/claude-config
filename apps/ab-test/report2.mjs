@@ -472,7 +472,8 @@ const V3_DROP_REASONS = Object.freeze(['bad-test', 'unsure', 'name not in plan',
 /**
  * The judge v3 rows of the table of `row` (`cell` gives the cells of one row). A result with no `quality3` shows `not
  * judged`; a `quality3` of another kept set shows `v3 stale (run judge3 again)`; a suite with a suspected leak adds `leak
- * suspected`. The dropped tests are the same for every result and are read from `kept.json`.
+ * suspected`. The dropped tests are the same for every result and are read from `kept.json`. The last row lists the
+ * kept tests that fail on each result (v3FailuresCell()), so a reader can look for a bias that stays.
  */
 function v3Rows(row, cell) {
   const of = (v, fn) => {
@@ -503,23 +504,49 @@ function v3Rows(row, cell) {
     ['A defects found by v3', cell((v) => of(v, (q) => String(q.aDefects ?? 0)))],
     ['v3 tests dropped (bad test, unsure, name not in plan, unjudged on merge)', `<td colspan="${EXP2_COLUMNS.length}">${esc(dropText)}</td>`],
     ['v3 passes on dropped tests', cell((v) => of(v, (q) => `${q.dropped?.pass ?? 0} pass, ${q.dropped?.fail ?? 0} fail (not in the rate)`))],
+    ['v3 kept tests that fail', cell((v) => of(v, v3FailuresCell))],
   ];
 }
 
-/** The usage text of a judge v3 `cost.json`: `claude 3.1M $2.40, codex 4.2M`. */
-const v3CostText = (c) => `claude ${tok(c?.claude?.total)} ${usd(c?.claude?.cost)}, codex ${tok(c?.codex?.total)}`;
+/** The most kept-test fails that one cell of the `v3 kept tests that fail` row lists. */
+const V3_FAILURES_SHOWN = 10;
+
+/**
+ * The cell of the kept-test fails of one `quality3` `q`: one line per fail, `<suite> <file> › <name>: <line>` (escaped),
+ * at most V3_FAILURES_SHOWN, then `and <n> more (metrics.json)`; `none` with no fail.
+ */
+function v3FailuresCell(q) {
+  const list = q.failures ?? [];
+  if (!list.length) return 'none';
+  const lines = list.slice(0, V3_FAILURES_SHOWN).map((f) => esc(`${f.suite} ${f.file} › ${f.name}: ${f.line}`));
+  if (list.length > V3_FAILURES_SHOWN) lines.push(`and ${list.length - V3_FAILURES_SHOWN} more (metrics.json)`);
+  return lines.join('<br>');
+}
+
+/**
+ * The usage text of a judge v3 `cost.json`: `claude 3.1M $2.40, codex 4.2M`; an engine with unmeasured stages adds
+ * `(1 stage unmeasured, the total is low)`.
+ */
+const v3CostText = (c) => {
+  const un = (u) => (u > 0 ? ` (${u} ${u === 1 ? 'stage' : 'stages'} unmeasured, the total is low)` : '');
+  return `claude ${tok(c?.claude?.total)} ${usd(c?.claude?.cost)}${un(c?.claude?.unmeasured)}, codex ${tok(c?.codex?.total)}${un(c?.codex?.unmeasured)}`;
+};
 
 /** The judge v3 cost line below the table of `row`, or '' with no `cost.json`. */
 const v3CostLine = (row) => (row.v3?.cost ? `<p>Judge v3 cost: ${v3CostText(row.v3.cost)} (the same for every variant, not in the totals)</p>` : '');
 
-/** The judge v3 cost over the rows that have a `cost.json`: `{ tickets, claude: { total, cost }, codex: { total } }`, or null with none. */
+/**
+ * The judge v3 cost over the rows that have a `cost.json`: `{ tickets, claude: { total, cost, unmeasured }, codex: { total,
+ * unmeasured } }`, or null with none.
+ */
 function v3CostTotal(rows) {
   const costs = rows.map((r) => r.v3?.cost).filter(Boolean);
   if (!costs.length) return null;
+  const unmeasured = (e) => costs.reduce((n, c) => n + (Number(c[e]?.unmeasured) || 0), 0);
   return {
     tickets: costs.length,
-    claude: { total: sumAll(costs.map((c) => c.claude?.total)), cost: sumAll(costs.map((c) => c.claude?.cost)) },
-    codex: { total: sumAll(costs.map((c) => c.codex?.total)) },
+    claude: { total: sumAll(costs.map((c) => c.claude?.total)), cost: sumAll(costs.map((c) => c.claude?.cost)), unmeasured: unmeasured('claude') },
+    codex: { total: sumAll(costs.map((c) => c.codex?.total)), unmeasured: unmeasured('codex') },
   };
 }
 

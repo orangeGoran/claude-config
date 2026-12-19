@@ -321,11 +321,13 @@ The merge run: both suites run on a copy of the merge commit (`judge/v3/merge`).
 
 The harness checks the quotes. An `a-defect` counts only when its plan quote is in `plan.md` and its code quote is in the named file of the merge commit (or the code quote is empty and the plan names a file that the merge commit does not have). A `bad-test` counts only when its test quote is in the failing suite file, and its plan quote is in `plan.md` (or the plan quote is empty and `why` names an assumed name in backticks that is in the test quote and is neither in `plan.md` nor in `base/`). Any other answer is `unsure`.
 
+A quote counts only when it has a letter or a digit and is whole lines of its file (leading and trailing spaces do not count), or a part of a line with at least 20 characters. Example: `a = 2` is no quote of the line `export const a = 2;`; the whole line is.
+
 A file that fails before its first test on the merge commit is one triage item with the name `<load>`. As `a-defect`, the file is one kept unit: a result passes it when the file loads and none of its tests fails. As `bad-test` or `unsure`, the whole file leaves the kept set.
 
 The kept set: each test that passed on the merge commit, plus each `a-defect`. These leave it: `bad-test`, `unsure`, a duplicate name in one file, a test with `# SKIP` or `# TODO` on the merge run (`skipped on merge`), and every test of a merge file with no result (`unjudged on merge`).
 
-The name-guess check: a kept test that fails on a result with a missing export, function, constructor or module is checked by a script. When the missing name is neither in `plan.md` nor in `base/`, the test leaves the kept set for every result as `name not in plan`. Reason: such a test passes on A (A used that name) but fails a correct variant for a name that the plan never gave.
+The name-guess check: a kept test that fails on a result with a missing export, function, constructor or module is checked by a script. When the missing name is neither in `plan.md` nor in `base/` (a file text, or for a module the whole repo path of a file: `src/new.mjs` is not `other/src/new.mjs`), the test leaves the kept set for every result as `name not in plan`. Reason: such a test passes on A (A used that name) but fails a correct variant for a name that the plan never gave.
 
 The results: A is the merge run. B is `runs/b-<k>` of the judge; C1 to C4 are their newest done fix runs. Each result gets a copy `judge/v3/<V>-copy`, and both suites run there once. A flaky test can fail once.
 
@@ -341,7 +343,7 @@ File safety: the harness copies a suite file into a copy only when no file of th
 
 Bias that stays: a test that compares an output text that the plan does not quote, and that A happens to match, passes on A and is never triaged. The writer prompt forbids it; the report shows the fails of the kept tests per result.
 
-The cost of the 2 writers and the 2 triages is in `judge/v3/cost.json`, with every try (`try: true` for a stopped or failed stage). It is the same for every variant and is never added to a variant total.
+The cost of the 2 writers and the 2 triages is in `judge/v3/cost.json`, with every try (`try: true` for a stopped or failed stage). It is the same for every variant and is never added to a variant total. A stage with no usage reading of its own engine keeps `total: null` and counts in `unmeasured` of that engine. A stage with an unmeasured Codex session also counts there. The totals hold only the measured usage, so they are low when `unmeasured` is more than 0.
 
 Time caps: writer 30 minutes, triage 20. A quota stop ends `judge3` with exit 3 and frees the lock; a failed writer or triage gives exit 1 and writes no `quality3`.
 
@@ -367,9 +369,9 @@ The second reviewer adds value on a ticket when C3 has fewer confirmed defects o
 
 The page also shows the extra tokens and cost of the second reviewer (C3 − C1, C4 − C2).
 
-The judge v3 rows (only for a ticket with a judge v3 result): `Acceptance v3 (claude suite)`, `Acceptance v3 (codex suite)`, `Acceptance v3 new / regression`, `A defects found by v3`, `v3 tests dropped (bad test, unsure, name not in plan, unjudged on merge)` and `v3 passes on dropped tests` (never added to the rate). A result scored with an old kept set shows `v3 stale (run judge3 again)`; a suite with a suspected leak shows `leak suspected`.
+The judge v3 rows (only for a ticket with a judge v3 result): `Acceptance v3 (claude suite)`, `Acceptance v3 (codex suite)`, `Acceptance v3 new / regression`, `A defects found by v3`, `v3 tests dropped (bad test, unsure, name not in plan, unjudged on merge)`, `v3 passes on dropped tests` (never added to the rate) and `v3 kept tests that fail` (per result, `<suite> <file> › <test>: <error line>`, at most 10, then `and <n> more (metrics.json)`). A result scored with an old kept set shows `v3 stale (run judge3 again)`; a suite with a suspected leak shows `leak suspected`.
 
-Below each ticket table: `Judge v3 cost: claude <tokens> <dollars>, codex <tokens> (the same for every variant, not in the totals)`. The summary shows the v3 cost over the tickets. Neither is added to a variant total or to A ÷ variant.
+Below each ticket table: `Judge v3 cost: claude <tokens> <dollars>, codex <tokens> (the same for every variant, not in the totals)`; an engine with unmeasured stages adds `(<n> stage unmeasured, the total is low)`. The summary shows the v3 cost over the tickets. Neither is added to a variant total or to A ÷ variant.
 
 v3 mode: when at least one result has a judge v3 result, the hidden new term of the success rule is replaced by the v3 term. The median v3 pass rate of the variant (kept tests of both suites) must be at least A's, with no tolerance, and at least 90 %. Example: a variant with 95 % against A's 93 % passes the term; 92 % fails it. The hidden existing term stays.
 

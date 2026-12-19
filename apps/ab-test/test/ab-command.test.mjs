@@ -220,7 +220,8 @@ test('a usage server at 85 % during the run stops it: exit 3', async (t) => {
 
 test('the time cap stops the group and frees the lock', async (t) => {
   const s = await setup(t, { claude: 'sleep' });
-  assert.equal(await s.runB(['--max-minutes', '0.02']), 1);
+  // 6 s: the cap starts at the spawn, and under a loaded test line the fake can need more than 1 s to write its PID
+  assert.equal(await s.runB(['--max-minutes', '0.1']), 1);
   assert.equal(metricsOf(s.dir).status, 'stopped: time');
   const pid = Number(seenOf(s.dir).match(/^PID=(\d+)$/m)[1]);
   assert.ok(groupGone(pid));
