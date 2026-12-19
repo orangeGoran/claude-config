@@ -23,7 +23,7 @@ import { poReviewSync } from './po-review-sync.mjs';
 import { sprintMerge } from './sprint-merge.mjs';
 import { mergeBack } from './merge-back.mjs';
 import { followUpReader, sprintFollowUps } from './follow-ups.mjs';
-import { ENGINE_STEPS, ENGINE_VALUES, ENGINE_GLOBAL, engineChoices } from '../../engines.mjs';
+import { ENGINE_STEPS, ENGINE_GLOBAL, engineChoices, isEngineValue } from '../../engines.mjs';
 import { planUsage, runMinutes } from '../../insights.mjs';
 import { safeGroup, planRows } from '../../core/groups.mjs';
 import { noteRecover, writeIfUnchanged } from '../conductor/conductor.mjs';
@@ -497,7 +497,7 @@ export function sprintsRoutes(ctx) {
     if (!safeSprintName(name)) return no(400, 'bad name');
     const e = b.engines;
     if (!e || typeof e !== 'object' || Array.isArray(e) || !Object.keys(e).length
-      || !Object.entries(e).every(([k, v]) => ENGINE_STEPS.includes(k) && (ENGINE_VALUES.includes(v) || v === ENGINE_GLOBAL))) return no(400, 'bad engines');
+      || !Object.entries(e).every(([k, v]) => ENGINE_STEPS.includes(k) && (isEngineValue(k, v) || v === ENGINE_GLOBAL))) return no(400, 'bad engines');
     const s = loadSprints(group).find((x) => x.name === name);
     if (!s) return no(404, 'sprint not found');
     const cur = s.sprint.status;

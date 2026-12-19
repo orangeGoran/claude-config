@@ -23,9 +23,9 @@
 //   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
 //   node apps/dashboard/dash.mjs [--port <n>] merge-order <group> <project>#<pr>… | --clear
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
-//   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex, …"]
+//   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex|claude-lean, …"]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
-//   node apps/dashboard/dash.mjs [--port <n>] sprint-engines <group> <name> "<step> claude|codex|global, …"
+//   node apps/dashboard/dash.mjs [--port <n>] sprint-engines <group> <name> "<step> claude|codex|claude-lean|global, …"
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-done <group> <name> <ref> [--undo]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
@@ -40,7 +40,7 @@
 // It uses only fetch and Node built-ins.
 import { eventLine, hhmm, runTimesText, openedText, validRounds, validBoard, upgradeLine, contractsLine, leadSlug, LEAD_SLUG } from '../features/conductor/conductor.mjs';
 import { boardLine, BOARD_ITEMS_MAX } from '../core/board.mjs';
-import { ENGINE_STEPS, ENGINE_VALUES, ENGINE_GLOBAL } from '../engines.mjs';
+import { ENGINE_STEPS, ENGINE_GLOBAL, isEngineValue } from '../engines.mjs';
 
 const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
@@ -59,9 +59,9 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] merge-order <group> <project>#<pr>… | --clear
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
-  node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex, …"]
+  node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex|claude-lean, …"]
   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
-  node apps/dashboard/dash.mjs [--port <n>] sprint-engines <group> <name> "<step> claude|codex|global, …"
+  node apps/dashboard/dash.mjs [--port <n>] sprint-engines <group> <name> "<step> claude|codex|claude-lean|global, …"
   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] sprint-done <group> <name> <ref> [--undo]
   node apps/dashboard/dash.mjs [--port <n>] sprint-deadline <group> <name> <YYYY-MM-DD HH:MM>
@@ -404,7 +404,7 @@ const SPRINT_FLAGS = { '--goal': 'goal', '--deadline': 'deadline', '--cut': 'cut
 const SPRINT_LISTS = { '--ticket': 'tickets', '--checkpoint': 'checkpoints', '--hold': 'holds' };
 
 /**
- * Parses `"<step> <engine>, …"` into `{ step: engine }`: a known step (ENGINE_STEPS) once, an engine of ENGINE_VALUES
+ * Parses `"<step> <engine>, …"` into `{ step: engine }`: a known step (ENGINE_STEPS) once, an engine of that step (isEngineValue())
  * (plus `global` when `withGlobal`). Gives null for a bad or empty list.
  * Example: `"test codex, test-review codex"` → `{ test: 'codex', 'test-review': 'codex' }`.
  */
@@ -413,13 +413,13 @@ const parseEnginesArg = (v, withGlobal) => {
   for (const item of String(v).split(',')) {
     const [step, engine, ...more] = item.trim().toLowerCase().split(/\s+/);
     if (more.length || !ENGINE_STEPS.includes(step) || Object.hasOwn(out, step)
-      || !(ENGINE_VALUES.includes(engine) || (withGlobal && engine === ENGINE_GLOBAL))) return null;
+      || !(isEngineValue(step, engine) || (withGlobal && engine === ENGINE_GLOBAL))) return null;
     out[step] = engine;
   }
   return Object.keys(out).length ? out : null;
 };
 /** The engines of a sprint as one line in ENGINE_STEPS order (`test codex, test-review codex`); '' for none. */
-const enginesText = (map) => ENGINE_STEPS.filter((s) => map && ENGINE_VALUES.includes(map[s])).map((s) => s + ' ' + map[s]).join(', ');
+const enginesText = (map) => ENGINE_STEPS.filter((s) => map && isEngineValue(s, map[s])).map((s) => s + ' ' + map[s]).join(', ');
 
 const proposeSprint = async (rest) => {
   const [group, name, ...more] = rest;

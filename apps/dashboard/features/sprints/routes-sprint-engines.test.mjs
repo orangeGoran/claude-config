@@ -89,6 +89,18 @@ test('POST /api/sprint/engines: adds the line to an active sprint, then global r
   assert.equal(readFileSync(fileOf(ctx, 'lang-demo'), 'utf8'), before);
 });
 
+test('POST /api/sprint/engines: claude-lean is saved for code-review and refused with 400 for another step', () => {
+  const ctx = fakeCtx();
+  writeSprint(ctx, 'lang-demo', 'active');
+  const s = sprintsRoutes(ctx);
+  const before = readFileSync(fileOf(ctx, 'lang-demo'), 'utf8');
+  assert.deepEqual(s.setEngines({ group: 'acme', name: 'lang-demo', engines: { test: 'claude-lean' } }), { code: 400, body: { error: 'bad engines' } });
+  assert.equal(readFileSync(fileOf(ctx, 'lang-demo'), 'utf8'), before);
+  const r = s.setEngines({ group: 'acme', name: 'lang-demo', engines: { 'code-review': 'claude-lean' } });
+  assert.deepEqual(r, { code: 200, body: { ok: true, engines: { 'code-review': 'claude-lean' } } });
+  assert.equal(readFileSync(fileOf(ctx, 'lang-demo'), 'utf8'), addLines('- **Engines**: code-review claude-lean')(before));
+});
+
 test('POST /api/sprint/engines: 400 for bad input, 404 for a missing sprint, 409 for an ended sprint', () => {
   const ctx = fakeCtx();
   writeSprint(ctx, 'old', 'ended');
@@ -220,6 +232,7 @@ test('state: each sprint item carries its engines and four engineChoices', () =>
   for (const x of [act, pro]) {
     assert.deepEqual(x.engineChoices.map((c) => c.step), ENGINE_STEPS);
     assert.deepEqual(x.engineChoices[0].options.map((o) => o.value), ['global', 'claude', 'codex']);
+    assert.deepEqual(x.engineChoices[2].options.map((o) => o.value), ['global', 'claude', 'codex', 'claude-lean'], 'the sprint picker of code-review has claude-lean');
     // the global option names the saved ⚙ engine of its step
     assert.deepEqual(x.engineChoices.map((c) => c.options[0].label), ['Settings: Claude (today)', 'Settings: Codex', 'Settings: Both (today)', 'Settings: Claude (today)']);
   }

@@ -17,7 +17,7 @@ description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-te
 @@END@@
 @@END@@
 disable-model-invocation: true
-argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions[=all]] [--start-at=test|verify|document|finish] [--handoff=<abs-path>] [--fast] [--code-review-engine=claude|codex] [--test-review-engine=claude|codex]"
+argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions[=all]] [--start-at=test|verify|document|finish] [--handoff=<abs-path>] [--fast] [--code-review-engine=claude|codex|claude-lean] [--test-review-engine=claude|codex]"
 ---
 
 Run the unattended pipeline for: $ARGUMENTS

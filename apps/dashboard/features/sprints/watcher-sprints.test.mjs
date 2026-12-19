@@ -227,6 +227,11 @@ test('sprints: a plan of a sprint with an Engines line gets that engine env at l
     assert.ok(lineOf('spplan', from).endsWith('|claude|claude|claude|codex|sprint lang'), lineOf('spplan', from));
     // a bad value prints the usage and exits 2; propose-sprint --engines writes the line, a bad item exits 2
     assert.equal(dashRun('sprint-engines', 'enggrp', 'lang', 'test gpt').code, 2);
+    // claude-lean is a value of code-review only
+    assert.equal(dashRun('sprint-engines', 'enggrp', 'lang', 'test claude-lean').code, 2);
+    const lean = dashRun('sprint-engines', 'enggrp', 'lang', 'code-review claude-lean');
+    assert.equal(lean.code, 0, lean.stderr);
+    assert.ok(readFileSync(sprintFile, 'utf8').includes('code-review claude-lean'));
     const p = dashRun('propose-sprint', 'enggrp', 'later', '--goal', 'Demo', '--deadline', tomorrow18(), '--ticket', '#50 Later', '--engines', 'implement codex');
     assert.equal(p.code, 0, p.stderr);
     assert.ok(readFileSync(path.join(path.dirname(sprintFile), 'later.md'), 'utf8').includes('\n- **Engines**: implement codex\n'));

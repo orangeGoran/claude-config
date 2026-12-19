@@ -345,7 +345,7 @@ test('introText: a parent plan is pushed with no validation log and never launch
 test('introText: the conductor sets sprint engines with --engines and sprint-engines, only when the owner asks', () => {
   const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
   assert.ok(t.includes('[--engines "test codex, test-review codex"]'), 'propose-sprint names --engines');
-  assert.ok(t.includes('- sprint-engines acme <name> "<step> claude|codex|global, …" — sets the engine of pipeline steps for the plans of one sprint, only when the owner asks.'), 'sprint-engines tool line');
+  assert.ok(t.includes('- sprint-engines acme <name> "<step> claude|codex|claude-lean|global, …" — sets the engine of pipeline steps for the plans of one sprint, only when the owner asks.'), 'sprint-engines tool line');
 });
 
 test('introText: a reply names when the owner acts next', () => {

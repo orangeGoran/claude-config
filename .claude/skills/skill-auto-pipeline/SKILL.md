@@ -2,7 +2,7 @@
 name: skill-auto-pipeline
 description: Unattended pipeline runner. Runs /skill-2-implement → /skill-3-test → /skill-4-verify (/code-review loop + rule audit + test review) → plan to done/ (and in "to PR" mode the decision sheet) → one commit for the whole plan → optionally /skill-5-ship to a draft PR and /skill-6-finish, for one plan inside a dedicated auto/* worktree, and keeps a status report. Launched headlessly by .claude/scripts/auto-pipeline.sh — not for interactive use.
 disable-model-invocation: true
-argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions[=all]] [--start-at=test|verify|document|finish] [--handoff=<abs-path>] [--fast] [--code-review-engine=claude|codex] [--test-review-engine=claude|codex]"
+argument-hint: "<plan-file> --report=<abs-path> --stop-after=verify|commit|pr [--base=<branch>] [--related=<abs-path>] [--resume] [--fresh-sessions[=all]] [--start-at=test|verify|document|finish] [--handoff=<abs-path>] [--fast] [--code-review-engine=claude|codex|claude-lean] [--test-review-engine=claude|codex]"
 ---
 
 Run the unattended pipeline for: $ARGUMENTS

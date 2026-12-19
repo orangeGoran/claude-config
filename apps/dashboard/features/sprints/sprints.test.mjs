@@ -80,7 +80,7 @@ test('sprintBrief: counts the tickets and lists the projects of the tickets and 
 test('sprints.mjs imports only the pure engines module: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('./sprints.mjs', import.meta.url), 'utf8');
   const imports = src.match(/^\s*import\s.*$/gm) || [];
-  assert.deepEqual(imports, ["import { ENGINE_STEPS, ENGINE_VALUES } from '../../engines.mjs';"]);
+  assert.deepEqual(imports, ["import { ENGINE_STEPS, isEngineValue } from '../../engines.mjs';"]);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
 });
 
@@ -215,7 +215,7 @@ test('sprintText: kind short or missing keeps the text of today; kind long adds 
   assert.deepEqual(sprintText({ ...f, kind: 'Long' }), { error: 'bad kind' });
 });
 
-const ENGINES_ERR = 'the Engines line is not a list of <step> claude or codex (steps: ' + ENGINE_STEPS.join(', ') + '), each step once';
+const ENGINES_ERR = 'the Engines line is not a list of <step> claude or codex (code-review also claude-lean; steps: ' + ENGINE_STEPS.join(', ') + '), each step once';
 const withEngines = (t, ...vals) => t.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n' + vals.map((v) => '- **Engines**: ' + v + '\n').join(''));
 
 test('parseSprint: the Engines line (case-insensitive list, no line is {}, bad items are an error with the step list)', () => {
@@ -247,6 +247,10 @@ test('parseEnginesLine and enginesLine: the list form, in ENGINE_STEPS order', (
   assert.equal(enginesLine({ 'test-review': 'codex', test: 'codex' }), 'test codex, test-review codex');
   assert.equal(enginesLine({}), '');
   assert.equal(enginesLine(null), '');
+  // claude-lean: code-review only
+  assert.deepEqual(parseEnginesLine('code-review Claude-Lean, test codex'), { engines: { 'code-review': 'claude-lean', test: 'codex' } });
+  for (const step of ['implement', 'test', 'test-review']) assert.deepEqual(parseEnginesLine(step + ' claude-lean'), { error: ENGINES_ERR }, step);
+  assert.equal(enginesLine({ 'code-review': 'claude-lean', 'test-review': 'claude-lean' }), 'code-review claude-lean');
 });
 
 test('sprintText: engines writes the Engines line after the Kind place; {} and null write none; a bad map is refused', () => {

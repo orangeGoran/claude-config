@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { cleanEngines, codexNear, codexNearWindow, engineEnv, engineChoices, ENGINE_STEPS, ENGINE_VALUES, ENGINE_ENV, ENGINE_LABELS, ENGINE_VALUE_LABELS, CODEX_NEAR_PCT } from '../engines.mjs';
+import { cleanEngines, codexNear, codexNearWindow, engineEnv, engineChoices, engineValues, isEngineValue, ENGINE_STEP_EXTRA, ENGINE_STEPS, ENGINE_VALUES, ENGINE_ENV, ENGINE_LABELS, ENGINE_VALUE_LABELS, CODEX_NEAR_PCT } from '../engines.mjs';
 
 const NOW = Date.parse('2026-12-10T09:00:00Z');
 const HOUR = 60 * 60 * 1000;
@@ -32,7 +32,7 @@ test('the constants: four steps in pipeline order, two values, the env names and
   });
   assert.deepEqual(ENGINE_VALUE_LABELS.implement, { claude: 'Claude (today)', codex: 'Codex' });
   assert.deepEqual(ENGINE_VALUE_LABELS.test, { claude: 'Claude (today)', codex: 'Codex' });
-  assert.deepEqual(ENGINE_VALUE_LABELS['code-review'], { claude: 'Both (today)', codex: 'Codex only' });
+  assert.deepEqual(ENGINE_VALUE_LABELS['code-review'], { claude: 'Both (today)', codex: 'Codex only', 'claude-lean': 'Both, lean Claude' });
   assert.deepEqual(ENGINE_VALUE_LABELS['test-review'], { claude: 'Claude (today)', codex: 'Codex' });
   assert.equal(CODEX_NEAR_PCT, 90);
 });
@@ -152,6 +152,7 @@ test('engineChoices: four items in ENGINE_STEPS order with global, claude and co
       { value: 'global', label: 'Settings: ' + ENGINE_VALUE_LABELS[item.step].claude },
       { value: 'claude', label: ENGINE_VALUE_LABELS[item.step].claude },
       { value: 'codex', label: ENGINE_VALUE_LABELS[item.step].codex },
+      ...(item.step === 'code-review' ? [{ value: 'claude-lean', label: 'Both, lean Claude' }] : []),
     ]);
   }
   assert.equal(c[2].options[2].label, 'Codex only');
@@ -168,6 +169,39 @@ test('engineChoices: the global option names the saved ⚙ engine of each step; 
 });
 
 // --- quota guard: one Codex selection rule ---
+
+// --- claude-lean: a value of the code-review step only ---
+
+test('engineValues and isEngineValue: claude-lean only for code-review; an unknown step has no value', () => {
+  assert.deepEqual(ENGINE_STEP_EXTRA, { 'code-review': ['claude-lean'] });
+  assert.deepEqual(engineValues('code-review'), ['claude', 'codex', 'claude-lean']);
+  for (const step of ['implement', 'test', 'test-review']) {
+    assert.deepEqual(engineValues(step), ['claude', 'codex'], step);
+    assert.equal(isEngineValue(step, 'claude-lean'), false, step);
+  }
+  assert.equal(isEngineValue('code-review', 'claude-lean'), true);
+  assert.deepEqual(engineValues('deploy'), []);
+  assert.equal(isEngineValue('deploy', 'claude'), false);
+  assert.equal(isEngineValue('code-review', 'CLAUDE-LEAN'), false);
+});
+
+test('cleanEngines: claude-lean is kept for code-review and dropped for the other steps', () => {
+  assert.deepEqual(cleanEngines({ 'code-review': 'claude-lean' }), { ...ALL_CLAUDE, 'code-review': 'claude-lean' });
+  assert.deepEqual(cleanEngines({ implement: 'claude-lean', test: 'claude-lean', 'test-review': 'claude-lean' }), ALL_CLAUDE);
+});
+
+test('engineEnv: claude-lean passes through, from the ⚙ setting and from a sprint, and Codex near its limit does not change it', () => {
+  assert.deepEqual(engineEnv({ 'code-review': 'claude-lean' }, undefined, NOW), { ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude-lean', AUTO_PIPELINE_ENGINE_NOTE: '' });
+  assert.deepEqual(engineEnv(ALL_CLAUDE, { windows: [win('seven_day', 93)] }, NOW, LANG({ 'code-review': 'claude-lean', test: 'codex' })), {
+    ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude-lean', AUTO_PIPELINE_ENGINE_NOTE: 'sprint lang-demo; codex near its limit: seven_day 93%',
+  });
+  // a sprint that names claude-lean for another step names nothing: no note
+  assert.deepEqual(engineEnv(ALL_CLAUDE, undefined, NOW, LANG({ 'test-review': 'claude-lean' })), { ...ENV_CLAUDE, AUTO_PIPELINE_ENGINE_NOTE: '' });
+});
+
+test('engineChoices: the global option names a saved claude-lean as Both, lean Claude', () => {
+  assert.deepEqual(engineChoices({ 'code-review': 'claude-lean' })[2].options[0], { value: 'global', label: 'Settings: Both, lean Claude' });
+});
 
 const name = (w) => (w ? w.name : null);
 

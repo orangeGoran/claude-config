@@ -281,6 +281,15 @@ test('runRecord quality: all lines', () => {
   assert.equal(rq(ver).rounds, 1);
 });
 
+test('runRecord quality: the lean reviewer round line of skill-4-verify counts as a round', () => {
+  const r = rq(qualityReport({ review: [
+    '- Round 1, Claude (lean reviewer): 3 findings, 2 fixed, 0 deferred, 1 rejected',
+    '- Round 2, Claude (lean reviewer): 0 findings, 0 fixed, 0 deferred, 0 rejected',
+    '- F1 (lean). a.js — gist — fixed (test)', '- F2 (lean). b.js — gist — fixed', '- F3 (lean). c.js — gist — INVALID (it ran)'] }));
+  assert.equal(r.rounds, 2);
+  assert.deepEqual(r.findings, { fixed: 2, deferred: 0, decided: 0, other: 1 });
+});
+
 test('runRecord quality: only the review sections are read', () => {
   const r = rq(reportOf() + '\n## Browser test\n\n- Round 3 (browser): 2 findings.\n- F1. x — gist — fixed\n' +
     '\n## Implementation\n\nRevert checks: 9 killed, 0 survived, 0 invalid.\n');

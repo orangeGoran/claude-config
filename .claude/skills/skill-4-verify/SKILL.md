@@ -1,7 +1,7 @@
 ---
 name: skill-4-verify
-description: Verify step of the workflow (step 4). Runs a bug-hunt loop of max 2 rounds; round 2 only after a behaviour fix; each round is one Claude /code-review and then one Codex review (the repo's validate-implementation skill; skipped when Codex is missing or out of quota; with --code-review-engine=codex each round is one Codex review only, with the Claude review as its fallback), and it fixes and re-tests their valid findings (it stops when it converges or only deferrals are left), then audits the result against the hard rules in AGENTS.md (Restart after dashboard changes; No npm dependencies; Public repo: no private data; Global rules affect every project; Never stop processes by name; Tests for logic changes; Docs: current state only), contracts, doc comments, tests, secrets, security and plan scope, and reports an evidence table. Use after /skill-3-test; /skill-auto-pipeline calls it unattended.
-argument-hint: "[plan file | files] [--unattended] [--no-codex] [--base <ref>] [--code-review-engine=claude|codex] [--test-review-engine=claude|codex]"
+description: Verify step of the workflow (step 4). Runs a bug-hunt loop of max 2 rounds; round 2 only after a behaviour fix; each round is one Claude /code-review and then one Codex review (the repo's validate-implementation skill; skipped when Codex is missing or out of quota; with --code-review-engine=codex each round is one Codex review only, with the Claude review as its fallback; with --code-review-engine=claude-lean the Claude part is one read-only lean-reviewer agent that gets the patch as a file), and it fixes and re-tests their valid findings (it stops when it converges or only deferrals are left), then audits the result against the hard rules in AGENTS.md (Restart after dashboard changes; No npm dependencies; Public repo: no private data; Global rules affect every project; Never stop processes by name; Tests for logic changes; Docs: current state only), contracts, doc comments, tests, secrets, security and plan scope, and reports an evidence table. Use after /skill-3-test; /skill-auto-pipeline calls it unattended.
+argument-hint: "[plan file | files] [--unattended] [--no-codex] [--base <ref>] [--code-review-engine=claude|codex|claude-lean] [--test-review-engine=claude|codex]"
 ---
 
 Verify: $ARGUMENTS
@@ -13,6 +13,8 @@ You run the **Verify** step: `/skill-1-plan` → `/skill-2-implement` → `/skil
 `--no-codex` skips the Codex part of each round (Step 1, item 4).
 
 `--code-review-engine=codex` makes each round of Step 1 one Codex review (item 4) with no Claude part (items 1–3). `--no-codex` wins over it: with both, every round is the Claude part only, and row 1 says `engine: claude (--no-codex)`.
+
+`--code-review-engine=claude-lean` keeps both parts of each round, but the Claude part (item 1) is the **Lean reviewer** of Step 1 in place of the `Skill` call. It also holds with `--no-codex`.
 
 **Order matters.** The bug hunt runs first (each round: Claude, then Codex), the rule audit second. The reviewers' fixes are code too, so the audit must see them.
 
@@ -46,7 +48,7 @@ The rule audit (Step 2) checks compliance, not logic. Run the bug hunt yourself;
 
 With `--code-review-engine=codex` (and no `--no-codex`): skip items 1–3 and run item 4. When Codex is OFF in this round for any reason (item 4.1 or 4.2 set it OFF now, or an earlier round set it OFF for the rest of the run, so item 4 is skipped), run items 1–3 as the fallback, and write `Claude: fallback (Codex OFF: <reason>)` in the round log. A round never runs with no reviewer.
 
-1. **Claude.** Invoke the code-review skill: `Skill(skill: "code-review", args: "high --fix")`. You wrote this code, so do not review it inline yourself.
+1. **Claude.** Invoke the code-review skill: `Skill(skill: "code-review", args: "high --fix")`. You wrote this code, so do not review it inline yourself. With `--code-review-engine=claude-lean`, run the **Lean reviewer** below in place of this call.
 2. **Re-test Claude's fixes.** They are not checked yet. List the files it touched (`git diff --name-only`). For each one, run the scoped tests (AGENTS.md, **Commands**, "Test (one file)") again. When it touched an entry point that an end-to-end test covers (a route, a handler, a public interface), also run the matching end-to-end test ("Test (end to end)"). Start each test row in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: the row can wait in the test line first. A command that is "not available yet" is skipped with that reason. Fix a failure before the Codex part, or undo the fix as item 3 says.
 3. **Record Claude's part:** findings fixed, findings deferred, files touched, re-test result. A finding with one clear small fix in a file that this branch changes is fixed now, also when the defect is older than this branch, and re-tested as item 2 says. A fix that makes another test fail is undone, and the finding is deferred with the reason "no clear fix". Exception: when that test checks the old, wrong behavior that the plan or the finding corrects, change the test to the right behavior and keep the fix. Each deferred finding names one reason: "needs a PO decision", "too large for this PR" or "no clear fix". A defect of another repo is never deferred: it follows the rule in ## Rules. Number each finding `F1`, `F2`, … in the order found.
 4. **Codex** (skip with `--no-codex`, or when Codex is OFF for the run):
@@ -86,6 +88,18 @@ Stop the loop after a round as soon as any of these is true. An early stop is th
 
 - **Oscillation:** a reviewer undoes or argues against an earlier fix (its own or the other reviewer's). Report both versions and which one is in the tree. A person decides.
 - **A test keeps failing:** the same test still fails after two fix attempts. Report it; do not keep patching.
+
+### Lean reviewer (`--code-review-engine=claude-lean`)
+
+With `--code-review-engine=claude-lean`, item 1 of each round is these steps, in place of the `Skill` call. The rest of the round (the re-test, the record, the second reviewer of the round when there is one, the move check, round 2 and the stop rules) stays as written. `<n>` is the round number; `<branch>` is the branch name with slashes as dashes.
+
+1. **The patch.** Run `node .claude/scripts/review-patch.mjs --base <base> --out .plans/.code-reviews/<branch>-lean-<n>.patch`. It writes the diff against the merge base (the committed, staged, unstaged and untracked work, without `.plans/`) into that file and prints the changed files. Do not read the patch yourself. `0 files` → the Claude part of this round found nothing. An exit that is not 0, or a missing script → this round runs `Skill(skill: "code-review", args: "high --fix")` as its fallback, and the round log says `Claude: fallback (lean reviewer: <reason>)`.
+2. **The reviewer.** Dispatch the `lean-reviewer` agent (Agent tool, `subagent_type: "lean-reviewer"`). The briefing has **only** these items: the plan file path (or `none`), the patch file path, the changed-file lines that the script printed, the `## Hard rules` section of `AGENTS.md` word for word, and "Follow your instructions and return your JSON." Do not describe the change, the fixes of an earlier round or what you think is wrong: the reviewer must not know the author's story. A missing agent, or an answer with no JSON block that has a `findings` list → the fallback of step 1, with that reason.
+3. **Check each finding** against the code as `/apply-validation` does: VALID, PARTIALLY VALID or INVALID (a rejected finding), each with `file:line` evidence. A finding that repeats an earlier finding keeps its `F<n>`. Number the new ones after the last number and mark them `(lean)`.
+4. **Fix the VALID and PARTIALLY VALID findings** with the rules of the record item of the round (fix now, defer with one reason, a defect of another repo). Then the re-test and the record items of the round run as written.
+5. **The round line.** Write `Round <n>, Claude (lean reviewer): <f> findings, <k> fixed, <d> deferred, <r> rejected` in the round log: `<f>` is the number of findings in the reviewer's answer, `<k>` + `<d>` + `<r>` count the same findings (a finding that repeats an earlier one counts again, with its state now). A fallback round writes `Round <n>, Claude (lean reviewer): fallback (<reason>)` instead. The line goes into **Code review rounds** of the report word for word.
+
+In round 2, step 1 writes the patch again (`-lean-2.patch`), so the reviewer reads the fixes of round 1.
 
 **After the loop:** when the Commands table has no "Lint (check only)" row and the loop changed a file, run the "Lint" command once on the files the loop touched. When it changed a file, run the scoped tests of those files again ("Test (one file)"; start it in the background, Bash `run_in_background: true`, `timeout: 7200000`, and wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: the row can wait in the test line first); a failure → fix it, as in the re-test item. The Step 2 lint row uses this lint output.
 
@@ -201,12 +215,12 @@ Then the table:
 
 | # | Check | Result | Evidence |
 | --- | --- | --- | --- |
-| 1 | Code review | Pass/Fail | `engine: claude \| codex \| codex → claude in round <n> (<reason>)`; rounds, fixed, deferred, re-test result; per round `Codex ON: <n> VALID, <n> fixed, <n> deferred` or `Codex OFF: <reason>`; the Codex report path (`.plans/.code-reviews/<branch-with-slashes-as-dashes>-codex.md`) when a round ran Codex; `move check: <n> hits, <n> fixed` or `move check: no move` |
+| 1 | Code review | Pass/Fail | `engine: claude \| claude-lean \| codex \| codex → claude in round <n> (<reason>)`; rounds, fixed, deferred, re-test result; per round `Codex ON: <n> VALID, <n> fixed, <n> deferred` or `Codex OFF: <reason>`; the Codex report path (`.plans/.code-reviews/<branch-with-slashes-as-dashes>-codex.md`) when a round ran Codex; `move check: <n> hits, <n> fixed` or `move check: no move` |
 | 2–16 | (as above) | Pass/Fail/N/A | files and lines, or command and counts |
 
 Codex OFF does not make row 1 Fail.
 
-Then **Code review rounds** (per round one line for Claude and one line for Codex: ON with its counts and the report path, or OFF with the reason; then why the loop stopped: converged, only deferrals left, no behaviour fix, hit the cap, or escalated), **Findings**, **Violations** (file, line, what is wrong, the fix, and whether you fixed it), and **Open items**.
+Then **Code review rounds** (per round one line for Claude, with `claude-lean` the `Round <n>, Claude (lean reviewer): …` line, and one line for Codex: ON with its counts and the report path, or OFF with the reason; then why the loop stopped: converged, only deferrals left, no behaviour fix, hit the cap, or escalated), **Findings**, **Violations** (file, line, what is wrong, the fix, and whether you fixed it), and **Open items**.
 
 - **Findings:** every code-review finding of every round, numbered `F1`, `F2`, … in the order found: `F<n>. file:line — one-line gist — fixed | deferred | decided (<by whom>) | other repo (<repo>)`. Keep the numbers when you report again, so that "F3" means the same finding in the report, the PR and a follow-up chat.
 - **Security: needs validation:** when the security pass returned `needs_validation` items, one line per item below the table: its title, the missing fact, and who can answer it. These items are questions for a person, not failures. Leave the block out when there are none.

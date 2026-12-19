@@ -16,6 +16,9 @@ node_modules/
 # Pipeline run reports, logs and per-run settings (local only)
 .plans/auto-runs/
 
+# Code review reports and the patch files of the lean reviewer (local only)
+.plans/.code-reviews/
+
 # Plan snapshots that /skill-auto-validate-plan uses for rollback
 .plans/.validations/*-pre-round-*.md
 

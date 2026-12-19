@@ -2,7 +2,7 @@
 // No side effects: the server gives the data in, the tests check the result. The only import is the step and value
 // lists of ../../engines.mjs, a module with no imports and no side effects, so this module stays pure.
 // Guide: docs/plans-dashboard.md, "Sprints".
-import { ENGINE_STEPS, ENGINE_VALUES } from '../../engines.mjs';
+import { ENGINE_STEPS, isEngineValue } from '../../engines.mjs';
 
 /** A good sprint name: 1 to 40 characters of `a-z 0-9 -`, starting with a letter or digit. It is also a file name. */
 export const SPRINT_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -171,11 +171,11 @@ const refMatches = (r, key) => (r.repo ? String(key).toLowerCase() === refKey(r)
 export const ENGINES_TWICE = 'the header has more than one Engines line';
 
 /** The error of an Engines header line that parseEnginesLine() refuses. */
-const ENGINES_ERROR = 'the Engines line is not a list of <step> claude or codex (steps: ' + ENGINE_STEPS.join(', ') + '), each step once';
+const ENGINES_ERROR = 'the Engines line is not a list of <step> claude or codex (code-review also claude-lean; steps: ' + ENGINE_STEPS.join(', ') + '), each step once';
 
 /**
  * Reads the value of a `- **Engines**:` header line: a comma list of `<step> <engine>` items (case-insensitive, trimmed),
- * each step of ENGINE_STEPS at most once, each engine one of ENGINE_VALUES. An empty value gives `{ engines: {} }`.
+ * each step of ENGINE_STEPS at most once, each engine a value of that step (isEngineValue(); code-review also `claude-lean`). An empty value gives `{ engines: {} }`.
  * Returns `{ engines }` (step → engine) or `{ error }`.
  * Example: `test codex, Test-Review CODEX` → `{ engines: { test: 'codex', 'test-review': 'codex' } }`; `test gpt` → `{ error }`.
  */
@@ -185,15 +185,15 @@ export function parseEnginesLine(s) {
   if (!text) return { engines };
   for (const item of text.split(',')) {
     const words = item.trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (words.length !== 2 || !ENGINE_STEPS.includes(words[0]) || !ENGINE_VALUES.includes(words[1]) || words[0] in engines) return { error: ENGINES_ERROR };
+    if (words.length !== 2 || !ENGINE_STEPS.includes(words[0]) || !isEngineValue(words[0], words[1]) || words[0] in engines) return { error: ENGINES_ERROR };
     engines[words[0]] = words[1];
   }
   return { engines };
 }
 
-/** Tells if `map` is a plain object whose keys are steps of ENGINE_STEPS and whose values are in ENGINE_VALUES. */
+/** Tells if `map` is a plain object whose keys are steps of ENGINE_STEPS and whose values are values of their step (isEngineValue()). */
 const goodEngines = (map) => !!map && typeof map === 'object' && !Array.isArray(map)
-  && Object.entries(map).every(([k, v]) => ENGINE_STEPS.includes(k) && ENGINE_VALUES.includes(v));
+  && Object.entries(map).every(([k, v]) => isEngineValue(k, v));
 
 /**
  * Gives the value of an Engines header line for `map` (step → engine), in ENGINE_STEPS order; '' for an empty map or null.
@@ -202,7 +202,7 @@ const goodEngines = (map) => !!map && typeof map === 'object' && !Array.isArray(
  */
 export function enginesLine(map) {
   const m = map && typeof map === 'object' ? map : {};
-  return ENGINE_STEPS.filter((s) => ENGINE_VALUES.includes(m[s])).map((s) => s + ' ' + m[s]).join(', ');
+  return ENGINE_STEPS.filter((s) => isEngineValue(s, m[s])).map((s) => s + ' ' + m[s]).join(', ');
 }
 
 /**

@@ -17,6 +17,17 @@ const base = {
 // the select of one step, with its options
 const selectOf = (h, step) => h.match(new RegExp('<select data-engine="' + step + '"[^>]*>(.*?)</select>'));
 
+test('engineCardHtml: stepValues gives each step its own options (claude-lean only for code-review); no stepValues uses values', () => {
+  const stepValues = { implement: ['claude', 'codex'], test: ['claude', 'codex'], 'code-review': ['claude', 'codex', 'claude-lean'], 'test-review': ['claude', 'codex'] };
+  const h = engineCardHtml({ ...base, stepValues, engines: { ...base.engines, 'code-review': 'claude-lean' } });
+  const opts = (step) => [...selectOf(h, step)[1].matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(opts('code-review'), ['claude', 'codex', 'claude-lean']);
+  assert.match(selectOf(h, 'code-review')[1], /<option value="claude-lean" selected>Both, lean Claude<\/option>/);
+  for (const step of ['implement', 'test', 'test-review']) assert.deepEqual(opts(step), ['claude', 'codex'], step);
+  const old = engineCardHtml(base);
+  assert.deepEqual([...selectOf(old, 'code-review')[1].matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]), ['claude', 'codex']);
+});
+
 test('engineCardHtml: the foot text shows the nearPct of the server', () => {
   const h = engineCardHtml({ ...base, nearPct: 85 });
   assert.match(h, /a window is at 85 % or more/);

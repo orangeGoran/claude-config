@@ -31,17 +31,18 @@ export function changedEngines(saved, form) {
 
 /**
  * Gives the HTML of the engine card from the answer of GET /api/engines.
- * Each step gets one select (data-engine = the step) with one option per value; the saved value is selected.
+ * Each step gets one select (data-engine = the step) with one option per value of the step (`stepValues[step]`, else `values`);
+ * the saved value is selected.
  * The option text comes from valueLabels, the step text from labels; without a label the raw name shows.
  */
-export function engineCardHtml({ steps = [], labels = {}, values = [], valueLabels = {}, nearPct, engines = {}, codex } = {}) {
+export function engineCardHtml({ steps = [], labels = {}, values = [], stepValues = {}, valueLabels = {}, nearPct, engines = {}, codex } = {}) {
   let h = '<div class="pcard"><div class="pcard-body">' +
     '<span class="flabel">Engine per pipeline step (all projects)</span><span></span>';
   for (const step of steps) {
     const names = valueLabels[step] || {};
     h += '<span class="flabel">' + esc(String(labels[step] || step)) + '</span>' +
       '<select data-engine="' + escAttr(step) + '" aria-label="' + escAttr(labels[step] || step) + '">' +
-      values.map((v) => '<option value="' + escAttr(v) + '"' + (engines[step] === v ? ' selected' : '') + '>' +
+      (Array.isArray(stepValues[step]) ? stepValues[step] : values).map((v) => '<option value="' + escAttr(v) + '"' + (engines[step] === v ? ' selected' : '') + '>' +
         esc(String(names[v] || v)) + '</option>').join('') +
       '</select>';
   }

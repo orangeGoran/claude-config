@@ -70,6 +70,7 @@ test('GET: no file gives claude for each step, the lists, the labels, the limit 
   assert.deepEqual(r.body.engines, ALL_CLAUDE);
   assert.deepEqual(r.body.steps, ['implement', 'test', 'code-review', 'test-review']);
   assert.deepEqual(r.body.values, ['claude', 'codex']);
+  assert.deepEqual(r.body.stepValues, { implement: ['claude', 'codex'], test: ['claude', 'codex'], 'code-review': ['claude', 'codex', 'claude-lean'], 'test-review': ['claude', 'codex'] });
   assert.equal(r.body.labels['test-review'], 'verify › test-review');
   assert.equal(r.body.labels.implement, 'implement');
   assert.equal(r.body.labels.test, 'test');
@@ -97,6 +98,21 @@ test('POST merges, refuses a bad body with 400, and env() gives the saved engine
     assert.deepEqual(bad.body, { error: 'bad engines' });
   }
   assert.deepEqual(eng.load(), { ...ALL_CLAUDE, 'test-review': 'codex' });
+  rmSync(ctx.HOME, { recursive: true, force: true });
+});
+
+test('POST: claude-lean is saved for code-review and refused with 400 for every other step', async () => {
+  const ctx = fakeCtx();
+  const eng = enginesRoutes(ctx);
+  const ok = await call(eng.routes, 'POST', '/api/engines', { engines: { 'code-review': 'claude-lean' } });
+  assert.equal(ok.code, 200);
+  assert.deepEqual(ok.body, { ok: true, engines: { ...ALL_CLAUDE, 'code-review': 'claude-lean' } });
+  assert.equal(eng.env().AUTO_PIPELINE_ENGINE_CODE_REVIEW, 'claude-lean');
+  for (const step of ['implement', 'test', 'test-review']) {
+    const bad = await call(eng.routes, 'POST', '/api/engines', { engines: { [step]: 'claude-lean' } });
+    assert.equal(bad.code, 400, step);
+  }
+  assert.deepEqual(eng.load(), { ...ALL_CLAUDE, 'code-review': 'claude-lean' });
   rmSync(ctx.HOME, { recursive: true, force: true });
 });
 

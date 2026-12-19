@@ -1,0 +1,10 @@
+kind: added
+audience: internal
+scope: pipeline-verify
+summary: |
+  The code-review step of verify has a third engine: "Both, lean Claude" (claude-lean). Each verify round still runs the Codex review, but the Claude part is a small read-only reviewer that gets the patch as a file, in place of /code-review, which collects the change itself and costs much more. Set it in ⚙ Settings or per sprint (Engines line "code-review claude-lean"). Each lean round writes "Round <n>, Claude (lean reviewer): <f> findings, <k> fixed, <d> deferred, <r> rejected" in the run report, so a pilot can compare the findings per run with the /code-review runs. Projects get it with the next bootstrap upgrade.
+internal: |
+  apps/dashboard/engines.mjs: ENGINE_STEP_EXTRA ({ 'code-review': ['claude-lean'] }), engineValues(step) and isEngineValue(step, value). cleanEngines, the sprint Engines line, POST /api/engines, POST /api/sprint/engines and dash sprint-engines / propose-sprint --engines accept claude-lean only for code-review (400 or exit 2 for another step). GET /api/engines adds stepValues; the settings card and the sprint picker show the extra option. The Codex quota rule does not change claude-lean.
+  auto-pipeline.sh: engine_args passes --code-review-engine=claude-lean; engine_line names it and calls claude-lean a bad value for the other steps.
+  Bootstrap templates: new core agent .claude/agents/lean-reviewer.md (tools Read, Grep, Glob; prompt based on REVIEW_PROMPT of apps/ab-test/variants.mjs, plus the hard rules), new core script .claude/scripts/review-patch.mjs (writes the diff against the merge base, with untracked files, without .plans/, to a .plans/ file; Commands rows, allow rule, run overlay rule). skill-4-verify has a "Lean reviewer" section (also without Codex); phase-verify copies the lean round lines. .plans/.code-reviews/ is now in the core .gitignore lines.
+  Tests: apps/dashboard/test/engines.test.mjs, routes-engines.test.mjs, engine-card.test.mjs, features/sprints/*, features/insights/insights-more.test.mjs, test/bootstrap-project.test.mjs, .claude/scripts/review-patch.selftest.mjs.

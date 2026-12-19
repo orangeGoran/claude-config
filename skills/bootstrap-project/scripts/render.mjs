@@ -561,6 +561,8 @@ const SHIP_READ_RULES = ['Bash(node .claude/scripts/ship.mjs preflight *)', 'Bas
 const CHECK_SLOT_RULE = 'Bash(node .claude/scripts/check-slot.mjs *)';
 // the fast-lane check of /skill-1-plan and /skill-auto-validate-plan (chats): in the shared allow list only
 const LANE_CHECK_RULE = 'Bash(node .claude/scripts/lane-check.mjs *)';
+// the patch file of the lean reviewer of /skill-4-verify (--code-review-engine=claude-lean): in the shared allow list and in the run overlay
+const REVIEW_PATCH_RULE = 'Bash(node .claude/scripts/review-patch.mjs *)';
 // the sort and open calls of the Claude test sessions: in the shared allow list, because the upgrade keeps the CONFIG block of auto-pipeline.sh
 const CODEX_STEP_RULES = ['Bash(node .claude/scripts/codex-step.mjs sort *)', 'Bash(node .claude/scripts/codex-step.mjs open *)'];
 // the revert checks of the test-review module (one call runs them all): in the shared allow list, which every run reads
@@ -689,7 +691,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   ];
   // the repo's own rows (dev server, services, contract export), kept on every upgrade
   const extraRows = arr(st.extraCommands).map((x) => `| ${str(x.label)} | ${code(str(x.cmd))}${str(x.note) ? ' ' + str(x.note) : ''} |`);
-  // the core run-usage, suite-mark, run-report, ship, check-slot, lane-check and codex-step scripts (and revert-checks of the test-review module): fixed rows, not project commands
+  // the core run-usage, suite-mark, run-report, ship, check-slot, lane-check, review-patch and codex-step scripts (and revert-checks of the test-review module): fixed rows, not project commands
   const usageRows = ['| Run usage (one pipeline run) | `node .claude/scripts/run-usage.mjs <run .log>` |',
     '| Test run-usage.mjs | `node --test .claude/scripts/run-usage.selftest.mjs` |',
     '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
@@ -711,6 +713,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Lane check: plan | `node .claude/scripts/lane-check.mjs plan <plan .md>` |',
     '| Lane check: diff (pipeline runs) | `node .claude/scripts/lane-check.mjs diff --base <ref>` |',
     '| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |',
+    '| Review patch (lean reviewer of verify) | `node .claude/scripts/review-patch.mjs --base <ref> --out <.plans/ file>` |',
+    '| Test review-patch.mjs | `node --test .claude/scripts/review-patch.selftest.mjs` |',
     '| Codex step: mark, check, stays, finish, sort and open (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish or sort or open>` |',
     '| Test codex-step.mjs | `node --test .claude/scripts/codex-step.selftest.mjs` |',
     ...(moduleOn(p, 'test-review') ? [REVERT_CHECKS_ROW] : [])];
@@ -752,6 +756,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     'Bash(node --test .claude/scripts/test-line-guard.selftest.mjs)',
     CHECK_SLOT_RULE, 'Bash(node --test .claude/scripts/check-slot.selftest.mjs)',
     LANE_CHECK_RULE, 'Bash(node --test .claude/scripts/lane-check.selftest.mjs)',
+    REVIEW_PATCH_RULE, 'Bash(node --test .claude/scripts/review-patch.selftest.mjs)',
     'Bash(node --test .claude/scripts/codex-step.selftest.mjs)',
     ...CODEX_STEP_RULES,
     ...allowCmds.map((c) => `Bash(${c}*)`),
@@ -796,6 +801,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   runExtra.push(CHECK_SLOT_RULE);
   // the guard of the fast run (phase-fast.md, skill-5-ship Step 6); the launch preflight checks it
   runExtra.push(LANE_CHECK_RULE);
+  // the patch file of the lean reviewer (skill-4-verify, --code-review-engine=claude-lean)
+  runExtra.push(REVIEW_PATCH_RULE);
   if (moduleOn(p, 'step-gate')) runExtra.push('Bash(bash .claude/scripts/workflow-complete-step.sh*)');
   if (moduleOn(p, 'codex')) runExtra.push(...CODEX_RUN_ALLOW);
 
@@ -1094,7 +1101,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     CODEX_IN_VERIFY: moduleOn(p, 'codex') && p.pipeline?.codexInVerify !== false,
     // the engine options of the skill-4-verify argument-hint: code-review with the Codex review in verify,
     // test-review with the codex and test-review modules
-    VERIFY_ENGINE_HINT: (moduleOn(p, 'codex') && p.pipeline?.codexInVerify !== false ? ' [--code-review-engine=claude|codex]' : '') +
+    VERIFY_ENGINE_HINT: (moduleOn(p, 'codex') && p.pipeline?.codexInVerify !== false ? ' [--code-review-engine=claude|codex|claude-lean]' : ' [--code-review-engine=claude|claude-lean]') +
       (moduleOn(p, 'codex') && moduleOn(p, 'test-review') ? ' [--test-review-engine=claude|codex]' : ''),
     MOD_CHANGELOG: moduleOn(p, 'changelog'),
     // the rendered validator always accepts `summary`; a project validator

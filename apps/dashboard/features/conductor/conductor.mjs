@@ -452,7 +452,7 @@ export function introText({ group, projects, dashCmd }) {
     '- sprint-note ' + group + ' <name> <ref> "<text>"|--clear — what a sprint ticket waits for now, shown to the owner (e.g. "merge after #729"). Update it when that changes.',
     '- sprint-done ' + group + ' <name> <ref> [--undo] — a sprint ticket whose work was done with no plan (issue closed) then counts as done.',
     '- sprint-deadline ' + group + ' <name> "YYYY-MM-DD HH:MM" — moves a sprint deadline when the owner asks.',
-    '- sprint-engines ' + group + ' <name> "<step> claude|codex|global, …" — sets the engine of pipeline steps for the plans of one sprint, only when the owner asks.',
+    '- sprint-engines ' + group + ' <name> "<step> claude|codex|claude-lean|global, …" — sets the engine of pipeline steps for the plans of one sprint, only when the owner asks.',
     '- sprint-add ' + group + ' <name> "<#n label @project…>" [--after <ref>] — adds a ticket to a proposed or active sprint, at its place in the order. Do it yourself for a new ticket of the sprint goal and tell the owner; never ask the owner to add it with Edit.',
     '- notify --group ' + group + ' list | add <rule> | update <id> <rule> | remove <id> | send "<text>" — the owner\'s Telegram rules. Always pass --group ' + group + '.',
     '- board ' + group + ' ["<column>"] — the columns of the group\'s GitHub Projects board, or the open tickets of one column.',
