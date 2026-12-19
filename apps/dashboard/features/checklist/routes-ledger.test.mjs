@@ -30,7 +30,7 @@ test('LEDGER_NEEDS covers every context read and reports a missing key', () => {
 });
 test('route rows have the expected methods and paths', () => {
   const { routes } = ledgerRoutes(fakeCtx());
-  assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), ['GET /api/ledger', 'POST /api/ledger/open', 'POST /api/ledger/note']);
+  assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), ['GET /api/ledger', 'POST /api/ledger/open', 'POST /api/ledger/note', 'GET /api/lead-history', 'POST /api/lead-history/open']);
   assert.deepEqual(routeProblems(routes), []);
 });
 

@@ -5,6 +5,7 @@
 // The dock shows only when a group exists and the screen is wider than 600 px; a phone keeps the checklist drawer.
 import { icon } from '../../page/js/icons.js';
 import { setDividerValue, widthShare } from '../../page/js/shell/divider-value.js';
+import { initLeadHistory, setLeadHistoryGroup } from './lead-history.js';
 
 const DOCK_W_KEY = 'dash-dock-w';
 /** The smallest width of the dock in px; the largest is DOCK_MAX of the window width. */
@@ -80,6 +81,8 @@ export function initDock(operations) {
   wrap.append(split, el);
   Object.assign(dock, { el, split, tabs: el.querySelector('.stabs'), ck: el.querySelector('.dck'), body: el.querySelector('.dbody') });
   dock.pn = { chat: el.querySelector('.dchat'), csplit: el.querySelector('.dsep'), ch: null };
+  // the Lead history fold ends the card, under "Needs you now" (lead-history.js)
+  initLeadHistory(dock.ck, ctx);
   setDividerValue(split, 0);   // min 0, max 100, now: setDockWidth() sets the share
   try { setDockWidth(+localStorage.getItem(DOCK_W_KEY) || 0); } catch {}
   split.addEventListener('pointerdown', (e) => {
@@ -124,6 +127,7 @@ export function paintDock() {
   document.body.classList.toggle('ckdock', groups.length > 0);
   if (!groups.length) return null;
   const pick = ctx.ckPick(groups);
+  setLeadHistoryGroup(pick);
   const infos = (ctx.state || []).map((p) => p && p.chatsInfo).filter((i) => i && i.group);
   const mine = leads.group === pick;
   const h = dockTabsHtml(groups, infos, pick, ctx.esc, ctx.escA, mine ? leads.h : '', mine && leads.open);

@@ -9,6 +9,8 @@ export function initChecklistPanel(operations) { ctx = operations;
   // the conductor dock at the right edge (dock.js): a group tab picks its group and shows its conductor, a lead tab
   // (`{ project, slug }`, null: the conductor) shows that lead chat of the picked group
   initDock({ get state() { return ctx.state; }, ckGroups: ctx.ckGroups, ckPick: ctx.ckPick, esc: ctx.esc, escA: ctx.escA, watchChat: ctx.watchChat,
+    // the Lead history fold (lead-history.js): its rows and the chat that a row opens
+    projPill: (p) => ctx.projPill(p), post: (u, b) => ctx.post(u, b), refresh: () => ctx.refresh(), find: (k) => ctx.find(k), openSession: (k) => ctx.openSession(k),
     pickGroup: (g) => { ctx.ckChat = null; pickGroup(g); dock.body._ck = null; showDockChat(); },
     pickLead: (lead) => { ctx.ckChat = lead; ctx.ckChatGroup = ctx.ckPick(ctx.ckGroups(ctx.state)); dock.body._ck = null; showDockChat(); } });
  }
