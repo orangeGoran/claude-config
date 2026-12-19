@@ -1,6 +1,6 @@
 ---
 name: test-review
-description: Independent review of the TESTS of a change. Dispatches the read-only test-reviewer agent (it never sees the author's reasoning) to map every behavior to the test that proves it, then runs revert checks — undo one behavior in production code, run its test, put the code back byte for byte — to prove that each test fails without the fix. With --fix, it makes weak or missing tests stronger and checks them again. Writes one report whose last section is a short summary for the PR. Use after /skill-4-verify, inside /skill-auto-pipeline, or on any branch when asked to "review the tests" or "do the tests prove anything".
+description: Independent review of the TESTS of a change. Dispatches the read-only test-reviewer agent (it never sees the author's reasoning) to map every behavior to the test that proves it, then runs revert checks in one script call (revert-checks.mjs) — undo one behavior in production code, run its test, put the code back byte for byte — to prove that each test fails without the fix. With --fix, it makes weak or missing tests stronger and checks them again. Writes one report whose last section is a short summary for the PR. Use after /skill-4-verify, inside /skill-auto-pipeline, or on any branch when asked to "review the tests" or "do the tests prove anything".
 argument-hint: "[--base <ref>] [--plan <file>] [--out <report path>] [--fix] [--max-checks <n>] [--focus \"<behaviors>\"]"
 ---
 
@@ -8,8 +8,8 @@ Test review: $ARGUMENTS
 
 ## Hard rules — read first
 
-- **Never** run `git restore`, `git checkout -- <file>`, `git stash` or `git reset` to undo a revert check. The worktree can hold the whole change **uncommitted**, and each of these commands deletes it. Undo a check only with the reverse Edit, then prove that the file is identical (Step 3, item 5).
-- Never edit production code, except the temporary revert-check edit. Always undo it before the next step.
+- **Never** run `git restore`, `git checkout -- <file>`, `git stash` or `git reset` to undo a revert check. The worktree can hold the whole change **uncommitted**, and each of these commands deletes it. The script puts each file back itself; the crash recovery (Step 0) undoes a check only with the reverse Edit and a hash compare.
+- Never edit production code. The revert edits are made and undone only by `.claude/scripts/revert-checks.mjs` (Step 3), and by the crash recovery (Step 0).
 - Run shell commands bare: one command per call, no pipes, `&&`, redirection or heredocs. Headless pipeline runs auto-deny compound commands.
 - Run Bash in this session, never in a subagent. Subagents do not get the run's Bash permissions.
 - Commands come from the repo: `AGENTS.md`, section **Commands**, and the scripts in `package.json`. If a command is missing, write "not available yet". Never invent a command.
@@ -37,32 +37,26 @@ For each revert check, before you run it:
 
 Keep the first `--max-checks` valid checks. At most 3 of the kept checks may use a slow end-to-end test. A NOT RUN check is not a valid check: it does not count against `--max-checks`, and the report lists it.
 
-## Step 3 — Run each revert check
+## Step 3 — Run the revert checks
 
-Run the checks one at a time, in this order:
+Run all checks with one call of `.claude/scripts/revert-checks.mjs`. The script applies each revert edit, runs its test, puts the file back byte for byte (the saved bytes, then a `git hash-object` compare), and classifies the result. Do not apply a revert edit yourself.
 
-1. `git hash-object <file>`. Record the hash `H0`.
-2. Add this to the report:
-   ```
-   ## Revert check in progress
-   id: R1 · file: <file> · hash: <H0>
-   find: <find> / replace: <replace>   (fenced, word for word)
-   ```
-3. Edit `<file>`: `find` → `replace`.
-4. Run `command` exactly as given. A command that is the "Test (one file)" or "Test (end to end)" row (also with a filter) starts in the background (Bash `run_in_background: true`, `timeout: 7200000`); wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: the row can wait in the test line first. A command that is not bare, or that is not from the repo, is `INVALID (command)`: undo the edit (item 5) and do not run it.
-5. Edit `<file>`: `replace` → `find`. Run `git hash-object <file>`. The result must equal `H0`. If not, **stop the whole skill** and report. Keep the "in progress" section, so that the crash recovery can find it.
-6. Delete the "in progress" section. Classify the check from the test output:
+1. Write the valid checks that have a test row (not the NOT RUN ones) to `<report without .md>-checks.json` with the Write tool, in this form: `[{"id": "R1", "file": "<file>", "find": "<find>", "replace": "<replace>", "command": "<command>"}]`. `command` is the check's command exactly as given: the "Test (one file)" or "Test (end to end)" row (`node .claude/scripts/check-slot.mjs one <file>` or `... e2e`).
+2. Run `node .claude/scripts/revert-checks.mjs --checks <checks .json> --report <report>` in the background (Bash `run_in_background: true`, `timeout: 7200000`), and wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>` (exit 124: run the same wait again).
+3. Read one line per check: `<id> <result> · exit <code> · log <path>`. The results:
    - **KILLED** — at least one test failed on an assertion. The test proves the behavior.
    - **SURVIVED** — every test passed. The test does not prove the behavior.
-   - **INVALID** — the test suite did not load or run, or 0 tests ran. Markers: `SyntaxError`, `ReferenceError`, `Cannot find module`, `Test suite failed to run`, `Failed to load`, `No test files found`, or a count of 0 tests. This proves nothing either way.
+   - **INVALID (<reason>)** — the check did not run (`find not unique`, `command`, `file not found`, ...), or the test did not load or run (`did not load: SyntaxError`, `0 tests ran`, ...). This proves nothing either way.
+   When a KILLED result looks wrong (for example a crash and not an assertion), read its log and write `INVALID (<reason>)` in the report.
+4. Exit 3: a file did not come back byte for byte. **Stop the whole skill** and report. The script keeps the `## Revert check in progress` section in the report, so that the crash recovery (Step 0) can find it. Exit 2: the call was wrong; fix the checks file and run it again.
 
 ## Step 4 — Fix (only with `--fix`)
 
 At most 2 rounds. For each MISSING behavior, each WEAK test and each SURVIVED check:
 
 1. Write the test, or make it stronger. Follow the pattern of the tests next to it and the nested `AGENTS.md` of the test folder, if there is one.
-2. Run it against the unchanged code. It must pass. Run it with the "Test (one file)" row, or the "Test (end to end)" row for an end-to-end test, as Step 3 item 4 says. When that row is "not available yet", do not run it, never with "Test (full)": the test is not verified. List it under `## Fixes` as `not run (no Test (one file) row)` (or `not run (no Test (end to end) row)`), and add it to `Open for a human`. **If a new or stronger test fails against the real code, do not change the production code and do not make the test weaker.** Record it as `POSSIBLE PRODUCTION BUG` with the failure output. A person must decide about it.
-3. Run the matching revert check again (Step 3), when one exists. It must now be KILLED. A NOT RUN check stays NOT RUN: do not run it again.
+2. Run it against the unchanged code. It must pass. Run it with the "Test (one file)" row, or the "Test (end to end)" row for an end-to-end test: start it in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`. When that row is "not available yet", do not run it, never with "Test (full)": the test is not verified. List it under `## Fixes` as `not run (no Test (one file) row)` (or `not run (no Test (end to end) row)`), and add it to `Open for a human`. **If a new or stronger test fails against the real code, do not change the production code and do not make the test weaker.** Record it as `POSSIBLE PRODUCTION BUG` with the failure output. A person must decide about it.
+3. Run the matching revert checks again (Step 3, one call with a checks file of only those checks), when they exist. Each must now be KILLED. A NOT RUN check stays NOT RUN: do not run it again.
 
 At the end, lint and format **only the changed test files**: give their paths to the lint and format commands, one command per call (for example the per-file commands of the post-edit lint hook, when the repo has one). Never run a whole-repo command with `--fix` here: it changes files outside this review. When the repo has no per-file form, run the check-only form and fix the reported lines by hand. Judge by the exit code and the error count, not by the last lines of the output.
 
