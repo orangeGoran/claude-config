@@ -29,11 +29,18 @@ function makeTabSwBox() {
   });
   return el;
 }
+/** Gives the kind mark of a Ctrl+Tab row, so the chats and the plans differ in the one list: a chat icon and "Chat"
+ *  (accent color) for a project chat, a document icon and the kind (Plan, Worktree, Upgrade) for the other tabs, and
+ *  only "Checklist" for a checklist tab (its label has its own icon). */
+function tabSwKind(p) {
+  const chat = p.kind === 'chat';
+  return '<span class="tabswk' + (chat ? ' chat' : '') + '">' + (p.kind === 'ck' ? '' : icon(chat ? 'chat' : 'log')) + kindName(p) + '</span>';
+}
 function tabSwDraw() {
   tabSwBox.innerHTML = '<div class="tabswh">Recently used tabs</div>' + tabSw.list.map((key, i) => {
     const p = find(key);
     return '<div class="tabswi' + (i === tabSw.i ? ' on' : '') + '" role="option" aria-selected="' + (i === tabSw.i) + '" data-sw="' + i + '">' +
-      tabLabelHtml(p) + '<span class="tabswt">' + esc(tabTitle(p)) + '</span>' + (key === ctx.selected ? '<span class="dim">open</span>' : '') + '</div>';
+      tabSwKind(p) + tabLabelHtml(p) + '<span class="tabswt">' + esc(tabTitle(p)) + '</span>' + (key === ctx.selected ? '<span class="dim">open</span>' : '') + '</div>';
   }).join('');
   tabSwBox.querySelector('.tabswi.on')?.scrollIntoView({ block: 'nearest' });
 }

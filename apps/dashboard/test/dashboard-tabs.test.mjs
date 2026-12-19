@@ -160,6 +160,17 @@ test('the page: revealInSide opens the folds and clears a search that hide a pla
   assert.deepEqual([...env.collapsedProjects], ['grp:other'], 'the hidden group and its folded project open');
 });
 
+test('the page: the Ctrl+Tab list marks each row as a chat or a plan', () => {
+  const src = readFileSync(new URL('../features/palette/palette.js', import.meta.url), 'utf8');
+  const fn = src.slice(src.indexOf('function tabSwKind('), src.indexOf('function tabSwDraw('));
+  const kindName = (p) => p.kind === 'ck' ? 'Checklist' : p.kind === 'wt' ? 'Worktree' : p.kind === 'chat' ? 'Chat' : 'Plan';
+  const tabSwKind = new Function('icon', 'kindName', fn + 'return tabSwKind;')((n) => '<i ' + n + '>', kindName);
+  assert.equal(tabSwKind({ kind: 'chat' }), '<span class="tabswk chat"><i chat>Chat</span>');
+  assert.equal(tabSwKind({ kind: 'plan' }), '<span class="tabswk"><i log>Plan</span>');
+  assert.equal(tabSwKind({ kind: 'wt' }), '<span class="tabswk"><i log>Worktree</span>');
+  assert.equal(tabSwKind({ kind: 'ck' }), '<span class="tabswk">Checklist</span>', 'the checklist label has its own icon');
+});
+
 test('the page: a tab shows a readable title and a status word', () => {
   const src = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/palette/palette.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
