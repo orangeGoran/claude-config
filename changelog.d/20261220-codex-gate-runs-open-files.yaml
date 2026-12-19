@@ -1,0 +1,23 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  A Codex test step no longer sends the whole Test step to Claude when Codex could
+  not run some test files in its sandbox. After the Codex session, the launcher runs
+  each such file once itself, in the test line. A file that passes there is done; only
+  a file that still fails goes to the Claude test session, as open work.
+internal: |
+  `codex-step.mjs gate` now also runs on a `## Result: failed — tests failing` block, and
+  first runs the file of each `- sandbox:` and `- failed:` line of `## Test runs` once
+  outside the Codex sandbox (`<worktree>/.claude/scripts/check-slot.mjs e2e <file>` for a
+  file with an "e2e" name part, else `check-slot.mjs one <file>`), within
+  `CODEX_GATE_TIMEOUT`. A pass becomes `- gate passed: <file> — <row>, exit 0 (Codex: …)`
+  (Timeline `codex gate: <n> open files passed outside the Codex sandbox`); a failure
+  becomes `- failed: <file> — fails outside the Codex sandbox too (…)`; a row that cannot
+  run and a line with no file stay. The scope run follows in every case, so the block
+  always has a `- scoped:` line and `codex-step.mjs open` gives a partial step. A
+  `tests failing` block whose open files all pass becomes `## Result: done`.
+  `failurePlaces()` places Jest `FAIL <file>` lines when their count matches
+  `Test Suites: <k> failed` (else fail closed). The gate log is now one file for all
+  runs (the scoped run appends). skill-3-test runs an end-to-end open file (`sandbox` or
+  `failed`) with "Test (end to end)". Repos get it with `/bootstrap-project --upgrade`.

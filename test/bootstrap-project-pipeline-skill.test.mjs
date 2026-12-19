@@ -495,7 +495,7 @@ test('planSections switches, the Test data rule once, the no-entry form and repo
     for (const want of [
       'Exit 1, exit 2 or a denied call → write the summary line `after codex: full step (<its line>)` and run this skill as written',
       'The scope of Step 2 is the printed open files plus the test files that this session writes for the plan',
-      'A `sandbox` file that the end-to-end rows cover runs with "Test (end to end)" and its file filter',
+      'An end-to-end open file (`sandbox` or `failed`) runs with "Test (end to end)" and its file filter', 'The launcher\'s gate already ran each open file once outside the Codex sandbox',
       'in place of the Scoped gate, run "Test (one file)" once with the open unit test files and this session\'s new test files',
       'When this session changed any other file (a code file, a test helper, another test file, a lint fix',
       'run the Scoped gate of `unit-suite.md` as written instead',

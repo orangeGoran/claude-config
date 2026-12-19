@@ -175,9 +175,24 @@ test('codex chain: a test result with a sandbox line → the Claude test session
   const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'notes.txt', FAKE_CODEX_TEST: sandbox } });
   assert.match(r.out, /test engine: codex → claude \(sandbox: test\/orders\.test\.mjs\)/);
   assert.deepEqual(r.prompts, [`${s.base} --start-at=test --handoff=${s.handoff}`]);
-  // the block already falls back: the gate runs nothing
-  assert.deepEqual(r.suite, []);
-  assert.match(r.log, /gate: skipped \(the block already falls back\)/);
+  // test/orders.test.mjs is no file of the worktree: the gate cannot run it, the line stays open, and the
+  // gate still runs the scope, so the Claude session gets the partial step (the - scoped: line is there)
+  assert.deepEqual(r.suite, ['MARK scope full --base origin/develop', 'SLOT one test/a.test.mjs test/b.test.mjs']);
+  assert.match(r.log, /gate: open files outside the sandbox: 0 passed, 1 lines still open/);
+  assert.match(readFileSync(codexFile(s, 'test.txt'), 'utf8'), /^- scoped: 2 test files, exit 0/m);
+});
+
+test('codex chain: a sandbox end-to-end file that passes in the gate → the test step stays on Codex (Verify next)', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const sandbox = TEST_DONE.replace('- plan tests: 1 test files, 3 passed', '- plan tests: 1 test files, 3 passed\n- sandbox: orders.e2e-spec.ts — end-to-end');
+  const r = s.run({ mode: 'verify', codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'orders.e2e-spec.ts', FAKE_CODEX_TEST: sandbox } });
+  // the launcher's gate ran the file with the "Test (end to end)" row of the worktree, then the scope
+  assert.deepEqual(r.suite, ['SLOT e2e orders.e2e-spec.ts', 'MARK scope full --base origin/develop', 'SLOT one test/a.test.mjs test/b.test.mjs']);
+  assert.match(r.out, /test engine: codex$/m);
+  assert.match(r.out, /codex gate: 1 open files passed outside the Codex sandbox/);
+  assert.doesNotMatch(r.out, /test engine: codex → claude/);
+  assert.deepEqual(r.prompts, [`${s.base} --start-at=verify --handoff=${s.handoff}`]);
 });
 
 test('codex chain: a failing scoped gate → the Claude test session with --start-at=test and the failed file', { skip: NO_JQ }, (t) => {

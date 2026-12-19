@@ -782,7 +782,7 @@ test('gateLimitMs: a positive whole number of seconds, else 5400 s', () => {
 const TEST_DONE_BLOCK = ['## Result: done', '', '## Summary', '', '- the tests of the change', '', '## Test runs', '', '- plan tests: 1 test files, 3 pass', '- scoped: 1 test files, 3 pass', '', '## Lint', '', 'none', ''].join('\n');
 
 /** Runs gateCommand on a temp result file with injected hooks. Returns { code, text, stdout, calls }. */
-function gateOn(text, { scope = () => SCOPE(['test/a.test.mjs']), runFiles = RAN(0, 'ℹ tests 3\nℹ pass 3\nℹ fail 0\n'), runOne = () => ({ code: 0, out: '' }), env = {} } = {}) {
+function gateOn(text, { scope = () => SCOPE(['test/a.test.mjs']), runFiles = RAN(0, 'ℹ tests 3\nℹ pass 3\nℹ fail 0\n'), runOne = () => ({ code: 0, out: '' }), runOpen, env = {} } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'codex-gate-'));
   const out = path.join(dir, 'codex-test.txt');
   writeFileSync(out, text);
@@ -794,7 +794,7 @@ function gateOn(text, { scope = () => SCOPE(['test/a.test.mjs']), runFiles = RAN
   console.log = (l) => logs.push(l);
   try {
     const code = gateCommand({ worktree: dir, base: 'main', out, log: path.join(dir, 'gate.out') },
-      { scope: (...a) => { calls.push('scope'); return scope(...a); }, runFiles, runOne, env });
+      { scope: (...a) => { calls.push('scope'); return scope(...a); }, runFiles, runOne, runOpen, env });
     return { code, text: readFileSync(out, 'utf8'), stdout: logs.join('\n'), calls, log: path.join(dir, 'gate.out') };
   } finally { console.log = log; rmSync(dir, { recursive: true, force: true }); }
 }
@@ -814,16 +814,23 @@ test('gate command: the Codex scoped line is replaced; a fenced block and a bloc
   assert.equal(parseResult(r.text, 'test').ok, true);
 });
 
-test('gate command: a failed block and a block that already falls back stay byte for byte, and run nothing', () => {
-  const failed = TEST_DONE_BLOCK.replace('## Result: done', '## Result: failed — tests failing');
+test('gate command: a failed block of another reason stays byte for byte; an open line that names no file stays, and the scope runs', () => {
+  const failed = TEST_DONE_BLOCK.replace('## Result: done', '## Result: failed — no scoped run (no row)');
   let r = gateOn(failed);
   assert.deepEqual([r.code, r.text, r.stdout, r.calls], [0, failed, 'gate: skipped (result not done)', []]);
+  // test/api.test.mjs is no file of the gate folder: the line stays open, the scoped run still runs
   const sandbox = TEST_DONE_BLOCK.replace('- plan tests:', '- sandbox: test/api.test.mjs — EPERM\n- plan tests:');
-  r = gateOn(sandbox);
-  assert.deepEqual([r.code, r.text, r.stdout, r.calls], [0, sandbox, 'gate: skipped (the block already falls back)', []]);
-  const withFailure = TEST_DONE_BLOCK.replace('- plan tests:', '- failed: test/api.test.mjs — in the change\n- plan tests:');
-  r = gateOn(withFailure);
-  assert.deepEqual([r.code, r.text, r.stdout, r.calls], [0, withFailure, 'gate: skipped (the block already falls back)', []]);
+  r = gateOn(sandbox, { runOpen: () => assert.fail('no file to run') });
+  assert.equal(r.code, 1);
+  assert.deepEqual(r.calls, ['scope']);
+  assert.match(r.text, /^- sandbox: test\/api\.test\.mjs — EPERM$/m);
+  assert.match(r.text, /^- scoped: 1 test files, exit 0/m);
+  assert.deepEqual(parseResult(r.text, 'test'), { ok: false, reason: 'sandbox: test/api.test.mjs' });
+  const withFailure = TEST_DONE_BLOCK.replace('## Result: done', '## Result: failed — tests failing').replace('- plan tests:', '- failed: test/api.test.mjs — in the change\n- plan tests:');
+  r = gateOn(withFailure, { runOpen: () => assert.fail('no file to run') });
+  assert.equal(r.code, 1);
+  assert.match(r.text, /^## Result: failed — tests failing$/m);
+  assert.match(r.text, /^- scoped: 1 test files, exit 0/m);
 });
 
 test('gate command: unplaced → tests incomplete; noRun → no scoped run; a failed line keeps done and exits 1', () => {

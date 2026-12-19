@@ -40,8 +40,17 @@
 //          fails on the branch, not on <base>: <test name>`. Exit 0 when no line says `- failed:`,
 //          else 1.
 // gate   — the scoped gate of a Codex test step; the launcher runs it after the Codex session. When the
-//          result block in --out is not `## Result: done`, or its ## Test runs already has a `- sandbox:`
-//          or `- failed:` line, it prints `gate: skipped (…)`, changes nothing and exits 0. Else it runs
+//          result block in --out is not `## Result: done` or `## Result: failed — tests failing`, it
+//          prints `gate: skipped (result not done)`, changes nothing and exits 0. Else it first runs
+//          each open file once outside the Codex sandbox: the file of each `- sandbox:` and `- failed:`
+//          line of ## Test runs that names a file of the worktree, an end-to-end file (a name part
+//          "e2e") with `<worktree>/.claude/scripts/check-slot.mjs e2e <file>` ("Test (end to end)"),
+//          any other file with `check-slot.mjs one <file>` ("Test (one file)"); the output goes to --log.
+//          A file that passes → its lines become one `- gate passed: <file> — <row>, exit 0 (Codex: …)`
+//          line; a file that fails → one `- failed: <file> — fails outside the Codex sandbox too (…)`
+//          line; a row that cannot run, and a line that names no file, stay as they are. When every
+//          open line of a `failed — tests failing` block passed, the result line becomes
+//          `## Result: done`. Then it runs
 //          `<worktree>/.claude/scripts/suite-mark.mjs scope full --base <ref>`, then
 //          `<worktree>/.claude/scripts/check-slot.mjs one <the scoped files>` (its output goes to --log),
 //          reads the failing tests of each failed part (failurePlaces) and runs sort on their files. It
@@ -51,8 +60,8 @@
 //          has no place in a scoped file → `## Result: failed — tests incomplete (<part>; <log>)`.
 //          The time limit is CODEX_GATE_TIMEOUT seconds (a positive whole number, else 5400) for all
 //          of its work, also `git worktree add` of the base worktree and its hooks; a child that runs
-//          past it gets SIGTERM by its PID (the base worktree cleanup gets at least 10 s). Exit 0: no `- failed:` line
-//          and no failed result line; exit 1: one of them.
+//          past it gets SIGTERM by its PID (the base worktree cleanup gets at least 10 s). Exit 0: no `- failed:` or
+//          `- sandbox:` line and no failed result line; exit 1: one of them.
 // open   — reads the fallback line of the report and the Codex test result block after a fallback
 //          (<report without .md>-codex-test.txt), and prints the open files for the Claude test
 //          session. Exit 0: `open: <k> files (<f> failed, <s> sandbox)`, `codex scoped: <text>`,
@@ -63,7 +72,7 @@
 // Exit 0 = done, 1 = refused, fallback or a failed file (sort, gate), 2 = a bad call or an error.
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { readFileSync, lstatSync, readlinkSync, realpathSync, existsSync, mkdtempSync, rmSync, symlinkSync, openSync, closeSync } from 'node:fs';
+import { readFileSync, lstatSync, readlinkSync, realpathSync, existsSync, mkdtempSync, rmSync, symlinkSync, openSync, closeSync, statSync, appendFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -73,7 +82,7 @@ import console from 'node:console';
 import { statusEntries, gitIn } from './ship.mjs';
 import { checkReport, addTimeline, writeAtomic } from './run-report.mjs';
 import { globToRegExp, globHit } from './lane-check.mjs';
-import { flakyFiles, normalizeFailed } from './suite-mark.mjs';
+import { flakyFiles, normalizeFailed, E2E_PART_RE } from './suite-mark.mjs';
 
 const OPTIONS = {
   mark: { need: ['worktree', 'out'], may: [] },
@@ -448,6 +457,8 @@ function finishCommand(opts, now) {
   const lines = opts.phase === 'implement'
     ? res.steps.map((l) => l.replace(/^- /, ''))
     : res.runs.filter((l) => /^- scoped: /.test(l)).map((l) => `codex ${l.replace(/^- /, '')}`);
+  const gatePassed = opts.phase === 'test' ? res.runs.filter((l) => /^- gate passed: /.test(l)).length : 0;
+  if (gatePassed) lines.push(`codex gate: ${gatePassed} open files passed outside the Codex sandbox`);
   const cut = opts.phase === 'implement' ? 'handoff: written; Test starts in a new session' : 'handoff: written; Verify starts in a new session';
   let text = setSection(readFileSync(file, 'utf8'), name, body);
   text = addTimeline(text, [...lines, `${opts.phase} engine: codex`, cut], now);
@@ -611,18 +622,19 @@ function runScope(root, base, timeout) {
 }
 
 /**
- * Runs `check-slot.mjs one <files>` of the worktree, with stdout and stderr into the file log (no buffer: a run
- * of many files prints megabytes). Returns `{ code, out, timedOut }`; out is the text of the log.
+ * Runs `check-slot.mjs one <files>` of the worktree, with stdout and stderr added to the file log (no buffer: a
+ * run of many files prints megabytes). Returns `{ code, out, timedOut }`; out is the text that this run added.
  */
 function runMany(root, files, log, timeout) {
   noLink(log, '--log');
-  const fd = openSync(log, 'w');
+  const from = readOr(log).length;
+  const fd = openSync(log, 'a');
   let r;
   try {
     r = spawnSync(process.execPath, [path.join(root, '.claude', 'scripts', 'check-slot.mjs'), 'one', ...files],
       { cwd: root, stdio: ['ignore', fd, fd], timeout, killSignal: 'SIGTERM' });
   } finally { closeSync(fd); }
-  return { code: r.status ?? 1, out: readOr(log), timedOut: r.error?.code === 'ETIMEDOUT' };
+  return { code: r.status ?? 1, out: readOr(log).slice(from), timedOut: r.error?.code === 'ETIMEDOUT' };
 }
 
 /** Returns a runOne for sortFailures() that runs one file alone (runAlone) within the deadline, else throws GATE_TIMEOUT. */
@@ -641,7 +653,8 @@ function runOneBy(deadline) {
  * test name. Spec output: in the last `✖ failing tests:` summary, each `✖ <name>` line right after a
  * `test at <loc>` line gives the place <loc>; a `✖ <name>` line with none counts in unplaced. TAP output (no
  * such summary): each `not ok` line whose block has a `location: '<loc>'` line gives <loc>; one without counts
- * in unplaced. A place is the text after `test at` or `location:`, with its `:<line>:<col>` end.
+ * in unplaced. A place is the text after `test at` or `location:`, with its `:<line>:<col>` end. An output with
+ * neither gives the failed files of a Jest output (jestPlaces).
  */
 export function failurePlaces(partText) {
   const lines = String(partText).replace(/\r\n?/g, '\n').split('\n').map((l) => l.trim());
@@ -670,7 +683,28 @@ export function failurePlaces(partText) {
     }
     if (loc) places.push(loc); else unplaced++;
   }
-  return { places, unplaced };
+  if (places.length || unplaced) return { places, unplaced };
+  return jestPlaces(lines);
+}
+
+/**
+ * Returns the failed test files of a Jest output as places: `{ places, unplaced }`. A place is the file of a
+ * `FAIL <file>` line (with no ` > `: that is a Vitest test line), once per file. The `Test Suites: <k> failed`
+ * summary says how many files failed: each one with no FAIL line counts in unplaced. FAIL lines with no
+ * summary (the run stopped) give one more unplaced (fail closed).
+ */
+function jestPlaces(lines) {
+  // a Jest run with colors (FORCE_COLOR) writes escape codes around FAIL
+  const plain = lines.map((l) => l.replace(/\u001b\[[0-9;]*m/g, '').trim());
+  const files = new Set();
+  for (const l of plain) {
+    const m = /^FAIL\s+(\S.*?)(?:\s+\(\d+(?:\.\d+)?\s*m?s\))?$/.exec(l);
+    if (m && !m[1].includes(' > ')) files.add(m[1]);
+  }
+  const sum = plain.map((l) => /^Test Suites:\s+(\d+) failed\b/.exec(l)).filter(Boolean).at(-1);
+  const places = [...files];
+  if (!sum) return { places, unplaced: places.length ? 1 : 0 };
+  return { places, unplaced: Math.max(0, Number(sum[1]) - places.length) };
 }
 
 /**
@@ -705,10 +739,10 @@ function countOf(out, name) {
  * unplaced }`: lines are the ## Test runs lines of the gate (the `- scoped:` line, then the sort lines);
  * noRun is null or the reason of a gate that could not run the scope; unplaced is null or
  * `scoped run part <i>/<n>: <k> failing tests not placed`. The deadline is limitMs from the start, for every
- * child. scope(root, base, timeout), runFiles(root, files, log, timeout) and runOne(cwd, file) are test hooks.
+ * child (or the deadline given, ms since the epoch: the gate's open-file runs came first). scope(root, base,
+ * timeout), runFiles(root, files, log, timeout) and runOne(cwd, file) are test hooks.
  */
-export function scopedGate({ root, base, log, limitMs, scope = runScope, runFiles = runMany, runOne }) {
-  const deadline = Date.now() + limitMs;
+export function scopedGate({ root, base, log, limitMs, deadline = Date.now() + limitMs, scope = runScope, runFiles = runMany, runOne }) {
   const timeoutText = `gate timeout after ${Math.round(limitMs / 1000)} s`;
   const stop = (noRun) => ({ lines: [], noRun, unplaced: null });
   const left = () => deadline - Date.now();
@@ -758,59 +792,166 @@ export function scopedGate({ root, base, log, limitMs, scope = runScope, runFile
   }
 }
 
+/** A result line of ## Test runs with open test work: the step falls back to Claude for it. */
+const OPEN_LINE = /^- (sandbox|failed): /;
+
+/** Returns the file text of an open line: `- sandbox: <file> — <why>` → `<file>`. */
+const openFileText = (l) => l.replace(OPEN_LINE, '').split(' — ')[0].trim();
+
+/** Returns the `[at, end)` lines of the `## Test runs` body in the lines of a block, or null when it has none. */
+function runsRange(lines) {
+  const at = lines.findIndex((l) => l.replace(/\s+$/, '') === '## Test runs');
+  if (at < 0) return null;
+  let end = lines.findIndex((l, i) => i > at && /^## /.test(l));
+  if (end < 0) end = lines.length;
+  return [at + 1, end];
+}
+
+/** Returns the lines of a result block text with no code fence lines. */
+const blockLines = (text) => String(text).replace(/\r\n?/g, '\n').split('\n').filter((l) => !/^```/.test(l.trim()));
+
 /**
- * Returns the result block text with the gate result: the `- scoped:` lines of ## Test runs go, the gate lines
- * go at the end of that section (a new section before ## Lint, or at the end, when it is missing), and the
- * result line becomes `## Result: failed — <reason>` when reason is set. The code fences are gone.
+ * Returns the repo path of the file that an open line names, when it is a file of the worktree root (a path in
+ * root, relative or absolute), else null (a text such as `scoped gate`, a missing file, a folder).
  */
-export function withGate(text, gateLines, reason = null) {
-  const lines = String(text).replace(/\r\n?/g, '\n').split('\n').filter((l) => !/^```/.test(l.trim()));
-  const isHead = (l) => /^## /.test(l);
-  let at = lines.findIndex((l) => l.replace(/\s+$/, '') === '## Test runs');
-  if (at < 0) {
+export function openFileOf(root, line) {
+  const name = openFileText(line);
+  if (!name) return null;
+  const abs = path.resolve(root, name);
+  const rel = path.relative(root, abs);
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return null;
+  try { if (!statSync(abs).isFile()) return null; } catch { return null; }
+  return rel.split(path.sep).join('/');
+}
+
+/** The test row of an open file: an end-to-end file (a name part "e2e") → e2e, else one. */
+export const rowOf = (file) => (E2E_PART_RE.test(file) ? 'e2e' : 'one');
+
+/** The names of the test rows in AGENTS.md, Commands. */
+const ROW_NAME = { e2e: 'Test (end to end)', one: 'Test (one file)' };
+
+/**
+ * Returns a runOpen for rerunOpen(): it runs `<root>/.claude/scripts/check-slot.mjs <row> <file>` within the
+ * deadline (ms since the epoch) and returns `{ code, out }`; no time left, or the child still running at the
+ * deadline (SIGTERM by its PID), throws GATE_TIMEOUT.
+ */
+function runOpenBy(deadline) {
+  return (root, row, file) => {
+    const left = deadline - Date.now();
+    if (left <= 0) throw gateTimeout();
+    const r = spawnSync(process.execPath, [path.join(root, '.claude', 'scripts', 'check-slot.mjs'), row, file],
+      { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: left, killSignal: 'SIGTERM' });
+    if (r.error?.code === 'ETIMEDOUT') throw gateTimeout();
+    return { code: r.status ?? 1, out: outOf(r) };
+  };
+}
+
+/**
+ * Runs each open file of the ## Test runs body once outside the Codex sandbox (see gate at the head of the
+ * file), in the order of the lines, each file once. runOpen(root, row, file) → { code, out } runs one file
+ * (a test hook); log, when set, gets the output of each run. Returns `{ body, passed, open }`: body is the new
+ * body (the other lines as they are), passed the files that passed, open the count of open lines left.
+ * Throws GATE_TIMEOUT from runOpen.
+ */
+export function rerunOpen({ root, body, runOpen, log = null }) {
+  const done = new Map();
+  const passed = [];
+  const out = [];
+  for (const line of body) {
+    const file = OPEN_LINE.test(line) ? openFileOf(root, line) : null;
+    if (!file) { out.push(line); continue; }
+    if (done.has(file)) {
+      // the file ran for an earlier line: that line holds its result; a row that could not run keeps each line
+      if (done.get(file) === 'kept') out.push(line);
+      continue;
+    }
+    const row = rowOf(file);
+    const r = runOpen(root, row, file);
+    if (log) appendFileSync(log, `[gate] open file ${file} (${ROW_NAME[row]}): exit ${r.code}\n${r.out.replace(/\n*$/, '\n')}`);
+    const cannot = String(r.out).split('\n').map((l) => l.trim()).find((l) => /^\[check-slot\] cannot run:/.test(l));
+    if (cannot) { done.set(file, 'kept'); out.push(line); continue; }
+    const codex = line.replace(OPEN_LINE, '').split(' — ').slice(1).join(' — ').trim();
+    if (r.code === 0) {
+      done.set(file, 'passed');
+      passed.push(file);
+      out.push(`- gate passed: ${file} — ${ROW_NAME[row]}, exit 0 (Codex: ${line.replace(/^- (\w+): .*$/, '$1')}${codex ? ` — ${codex}` : ''})`);
+    } else {
+      done.set(file, 'failed');
+      out.push(`- failed: ${file} — fails outside the Codex sandbox too (${ROW_NAME[row]} exit ${r.code}: ${lastLine(r.out)})`);
+    }
+  }
+  return { body: out, passed, open: out.filter((l) => OPEN_LINE.test(l)).length };
+}
+
+/**
+ * Returns the result block text with the gate result: the ## Test runs body becomes runs when it is given (the
+ * body after rerunOpen), its `- scoped:` lines go, the gate lines go at the end of that section (a new section
+ * before ## Lint, or at the end, when it is missing), and the result line becomes `## Result: failed — <reason>`
+ * when reason is set, else `## Result: done` when done is true. The code fences are gone.
+ */
+export function withGate(text, gateLines, reason = null, { runs = null, done = false } = {}) {
+  const lines = blockLines(text);
+  const range = runsRange(lines);
+  if (!range) {
     const lint = lines.findIndex((l) => l.replace(/\s+$/, '') === '## Lint');
     const block = ['## Test runs', '', ...gateLines, ''];
     if (lint >= 0) lines.splice(lint, 0, ...block);
     else lines.push(...(lines.at(-1)?.trim() ? [''] : []), ...block);
   } else {
-    let end = lines.findIndex((l, i) => i > at && isHead(l));
-    if (end < 0) end = lines.length;
-    const body = lines.slice(at + 1, end).filter((l) => !/^- scoped: /.test(l));
+    const [from, end] = range;
+    const body = (runs ?? lines.slice(from, end)).filter((l) => !/^- scoped: /.test(l));
     while (body.length && !body.at(-1).trim()) body.pop();
-    lines.splice(at + 1, end - at - 1, ...(body.length ? body : ['']), ...gateLines, '');
+    lines.splice(from, end - from, ...(body.length ? body : ['']), ...gateLines, '');
   }
-  if (reason) {
-    const r = lines.findIndex((l) => /^## Result\b/.test(l));
-    if (r >= 0) lines[r] = `## Result: failed — ${reason}`;
-  }
+  const r = lines.findIndex((l) => /^## Result\b/.test(l));
+  if (r >= 0 && reason) lines[r] = `## Result: failed — ${reason}`;
+  else if (r >= 0 && done) lines[r] = '## Result: done';
   return lines.join('\n');
 }
 
 /**
  * Runs the gate command (see gate at the head of the file). Returns its exit code. hooks holds the test hooks
- * of scopedGate() (scope, runFiles, runOne) and env (default process.env, for CODEX_GATE_TIMEOUT).
+ * of scopedGate() (scope, runFiles, runOne), runOpen of rerunOpen() and env (default process.env, for
+ * CODEX_GATE_TIMEOUT).
  */
 export function gateCommand(opts, hooks = {}) {
   if (opts.base.startsWith('-')) throw new Error('--base is a ref');
   const root = path.resolve(opts.worktree);
   const text = readOr(opts.out);
-  const body = text.replace(/\r\n?/g, '\n').split('\n').filter((l) => !/^```/.test(l.trim()));
-  const result = (body.find((l) => /^## Result\b/.test(l)) || '').replace(/\s+$/, '');
-  if (result !== '## Result: done') { console.log('gate: skipped (result not done)'); return 0; }
-  const runs = sections(body.join('\n')).get('Test runs') || [];
-  if (runs.some((l) => /^- (sandbox|failed): /.test(l))) { console.log('gate: skipped (the block already falls back)'); return 0; }
+  const lines = blockLines(text);
+  const result = (lines.find((l) => /^## Result\b/.test(l)) || '').replace(/\s+$/, '');
+  const failing = result === '## Result: failed — tests failing';
+  if (result !== '## Result: done' && !failing) { console.log('gate: skipped (result not done)'); return 0; }
   const env = hooks.env ?? process.env;
-  const g = scopedGate({ root, base: opts.base, log: opts.log, limitMs: gateLimitMs(env.CODEX_GATE_TIMEOUT),
-    scope: hooks.scope, runFiles: hooks.runFiles, runOne: hooks.runOne });
+  const limitMs = gateLimitMs(env.CODEX_GATE_TIMEOUT);
+  const deadline = Date.now() + limitMs;
+  noLink(opts.log, '--log');
+  writeFileSync(opts.log, '');
+  const range = runsRange(lines);
+  const body = range ? lines.slice(...range) : [];
+  const openBefore = body.filter((l) => OPEN_LINE.test(l)).length;
+  let rerun = { body, passed: [], open: openBefore };
+  let g;
+  try {
+    if (openBefore) rerun = rerunOpen({ root, body, runOpen: hooks.runOpen ?? runOpenBy(deadline), log: opts.log });
+    g = scopedGate({ root, base: opts.base, log: opts.log, limitMs, deadline, scope: hooks.scope, runFiles: hooks.runFiles, runOne: hooks.runOne });
+  } catch (e) {
+    if (e.code !== 'GATE_TIMEOUT') throw e;
+    g = { lines: [], noRun: `gate timeout after ${Math.round(limitMs / 1000)} s`, unplaced: null };
+  }
   let reason = null;
   if (g.noRun) reason = `no scoped run (${g.noRun})`;
   else if (g.unplaced) reason = `tests incomplete (${g.unplaced}; ${opts.log})`;
+  const open = rerun.open + g.lines.filter((l) => OPEN_LINE.test(l)).length;
+  // a block that Codex ended as failing is done only when each of its open lines passed outside the sandbox
+  const done = failing && openBefore > 0 && open === 0;
   noLink(opts.out, '--out');
-  writeAtomic(opts.out, withGate(text, g.lines, reason));
+  writeAtomic(opts.out, withGate(text, g.lines, reason, { runs: range ? rerun.body : null, done }));
+  if (openBefore) console.log(`gate: open files outside the sandbox: ${rerun.passed.length} passed, ${rerun.open} lines still open`);
   if (g.noRun) console.log(`gate: no scoped run (${g.noRun})`);
   else if (g.unplaced) console.log(`gate: tests incomplete (${g.unplaced})`);
   else console.log(g.lines[0]);
-  return reason || g.lines.some((l) => /^- failed: /.test(l)) ? 1 : 0;
+  return reason || open ? 1 : 0;
 }
 
 /** The fallback reasons of finish for open test work: only then did a Codex scoped run finish. */
