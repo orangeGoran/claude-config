@@ -100,6 +100,25 @@ test('lean start in the launcher: --strict-mcp-config on each claude -p call and
   assert.deepEqual(leanLines(r.out), ['lean start: off (AUTO_PIPELINE_LEAN_START=0)']);
 });
 
+test('lean start in the launcher: each claude -p call and the /compact call get the LEAN_OFF_TOOLS after the deny rules; AUTO_PIPELINE_LEAN_START=0 passes the deny rules only', { skip: NO_JQ }, (t) => {
+  const s = chainSetup();
+  t.after(() => rmSync(s.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const src = readFileSync(path.join(s.repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+  const lean = src.match(/^LEAN_OFF_TOOLS=\(([^)]*)\)/m)[1].trim().split(/\s+/);
+  // the tools that runs call stay; the 15 tools that no pipeline skill calls go
+  for (const keep of ['Bash', 'Read', 'Edit', 'Write', 'Agent', 'Task', 'Skill', 'ToolSearch', 'TaskStop', 'Monitor', 'SendMessage']) assert.ok(!lean.includes(keep), keep);
+  assert.equal(lean.length, 15, lean.join(' '));
+  const pre = 'DENY_RULES=("Bash(git push --force*)")';
+  let r = s.run({ compact: 1, pre, env: { ...PR_FAKE, FAKE_TRANSCRIPT_DIR: s.tdir, AUTO_PIPELINE_LEAN_START: '' } });
+  const on = ['Bash(git push --force*)', ...lean].join('|');
+  assert.deepEqual(r.deny, [`prompt ${on}`, `prompt ${on}`, `prompt ${on}`, `compact ${on}`]);
+  r = s.run({ compact: 1, pre, env: { ...PR_FAKE, FAKE_TRANSCRIPT_DIR: s.tdir, AUTO_PIPELINE_LEAN_START: '0' } });
+  assert.deepEqual(r.deny, ['prompt Bash(git push --force*)', 'prompt Bash(git push --force*)', 'prompt Bash(git push --force*)', 'compact Bash(git push --force*)']);
+  // no deny rules and lean start off: no --disallowedTools at all, as before
+  r = s.run({ compact: 1, env: { ...PR_FAKE, FAKE_TRANSCRIPT_DIR: s.tdir, AUTO_PIPELINE_LEAN_START: '0' } });
+  assert.deepEqual(r.deny, ['prompt ', 'prompt ', 'prompt ', 'compact ']);
+});
+
 const windowLines = (out) => out.split('\n').filter((l) => / — compaction window: /.test(l));
 
 test('compaction window: every session gets 200000 by default, and one Timeline line per launch; 0 turns it off', { skip: NO_JQ }, (t) => {

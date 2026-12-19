@@ -616,9 +616,18 @@ test('--chat-rules prints the overlay of a run for its mode, and nothing for a b
 test('deny_args passes the deny rules as --disallowedTools, and nothing when there are none', () => {
   const { dir, repo } = bootstrapRepo();
   try {
-    const r = pipelineBash(repo, ['deny_args'], 'DENY_RULES=("Bash(rm -rf*)" "Bash(git *--ext*)"); deny_args; printf "%s\\n" "${DENY_ARGS[@]}"; DENY_RULES=(); deny_args; echo "N=${#DENY_ARGS[@]}"');
+    const body = 'DENY_RULES=("Bash(rm -rf*)" "Bash(git *--ext*)"); deny_args; printf "%s\\n" "${DENY_ARGS[@]}"; DENY_RULES=(); deny_args; echo "N=${#DENY_ARGS[@]}"';
+    let r = pipelineBash(repo, ['lean_start', 'deny_args'], body, { AUTO_PIPELINE_LEAN_START: '0' });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(r.stdout.trim().split('\n'), ['--disallowedTools', 'Bash(rm -rf*)', 'Bash(git *--ext*)', 'N=0']);
+    // lean start on: the tools of LEAN_OFF_TOOLS follow the deny rules, also with no deny rule
+    r = pipelineBash(repo, ['lean_start', 'deny_args'], body, { AUTO_PIPELINE_LEAN_START: '' });
+    assert.equal(r.status, 0, r.stderr);
+    const out = r.stdout.trim().split('\n');
+    assert.deepEqual(out.slice(0, 5), ['--disallowedTools', 'Bash(rm -rf*)', 'Bash(git *--ext*)', 'CronCreate', 'CronDelete']);
+    for (const t of ['Workflow', 'ScheduleWakeup', 'ReportFindings', 'WebSearch', 'ListAgents']) assert.ok(out.includes(t), t);
+    for (const t of ['TaskStop', 'Monitor', 'ToolSearch', 'SendMessage', 'Skill', 'Agent']) assert.ok(!out.includes(t), t);
+    assert.equal(out.at(-1), 'N=16', 'the flag and the 15 tools');
     const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
     const start = src.match(/^start_session\(\) \{[\s\S]*?^\}/m)[0];
     const d = start.indexOf('${DENY_ARGS[@]+"${DENY_ARGS[@]}"}');

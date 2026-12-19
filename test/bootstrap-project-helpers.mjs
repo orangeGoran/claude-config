@@ -118,12 +118,21 @@ export const COMPACTION_LINE = /compaction skipped:|session compacted|compaction
 // prompt waits up to 5 s for that file, then records "PIDFILE <pid> alive|dead" of it. With FAKE_TRANSCRIPT_DIR it
 // writes a transcript. With FAKE_AUTO_COMPACT=<n>, session n compacts itself: after its init line it prints a
 // compact_boundary line (trigger auto) and a second init line with the same session id, and adds the boundary
-// to its transcript. Each call records "STRICT <prompt|compact> <yes|no>": yes when it got --strict-mcp-config.
+// to its transcript. Each call records "STRICT <prompt|compact> <yes|no>": yes when it got --strict-mcp-config,
+// and "DENY <prompt|compact> <the values after --disallowedTools, joined by |, up to the next --flag>".
 export const fakeClaude = (rec, report, handoff) => `#!/usr/bin/env bash
-strict=no
-for a in "$@"; do [ "$a" != --strict-mcp-config ] || strict=yes; done
+strict=no deny="" in_deny=0
+for a in "$@"; do
+  [ "$a" != --strict-mcp-config ] || strict=yes
+  case "$a" in
+    --disallowedTools) in_deny=1; continue ;;
+    --*) in_deny=0 ;;
+  esac
+  [ "$in_deny" = 0 ] || deny="\${deny:+$deny|}$a"
+done
 if [ "\${2#/compact}" != "$2" ]; then
   echo "STRICT compact $strict" >> "${rec}"
+  echo "DENY compact $deny" >> "${rec}"
   echo "ENDED \${AUTO_PIPELINE_RUN_ENDED:-unset}" >> "${rec}"
   while [ $# -gt 0 ]; do
     if [ "$1" = --resume ]; then
@@ -137,6 +146,7 @@ fi
 printf 'PROMPT %s\\n' "$2" >> "${rec}"
 printf 'WINDOW %s\\n' "\${CLAUDE_CODE_AUTO_COMPACT_WINDOW:-unset}" >> "${rec}"
 echo "STRICT prompt $strict" >> "${rec}"
+echo "DENY prompt $deny" >> "${rec}"
 if [ -n "\${FAKE_PIDFILE:-}" ]; then
   # the launcher writes the file right after it starts the chain; on a busy machine a session can start first
   i=0; while [ ! -s "$FAKE_PIDFILE" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -403,6 +413,8 @@ export function chainSetup({ git = false } = {}) {
       ended: lines.filter((l) => l.startsWith('ENDED ')).map((l) => l.slice(6)),
       // "<prompt|compact> <yes|no>" of each claude call: yes when it got --strict-mcp-config
       strict: lines.filter((l) => l.startsWith('STRICT ')).map((l) => l.slice(7)),
+      // "<prompt|compact> <rule|rule|...>" of each claude call: its --disallowedTools values
+      deny: lines.filter((l) => l.startsWith('DENY ')).map((l) => l.slice(5)),
       log: readFileSync(log, 'utf8'),
       // the calls of the fake core scripts, in order: "SLOT <argv>", "MARK <argv>"
       suite: suite.filter((l) => l.startsWith('SLOT ') || l.startsWith('MARK ')),

@@ -1,0 +1,10 @@
+kind: performance
+audience: internal
+scope: auto-pipeline
+summary: |
+  Every session of a pipeline run now starts smaller: about 14k fewer tokens in each request (measured in a project checkout with the run settings: 39.4k before, 25.3k after). The run no longer loads the tools, skills and personal chat rules that no pipeline step uses. Set AUTO_PIPELINE_LEAN_START=0 to get the old start back. Projects get it with the next bootstrap upgrade.
+internal: |
+  With lean start on (AUTO_PIPELINE_LEAN_START unset or 1), auto-pipeline.sh adds the 15 tools of LEAN_OFF_TOOLS (CronCreate, CronDelete, CronList, EnterWorktree, ExitWorktree, ListAgents, McpTaskCheck, NotebookEdit, PushNotification, RemoteTrigger, ReportFindings, SavePlugin, ScheduleWakeup, WebSearch, Workflow) to --disallowedTools (deny_args), after the deny rules of the settings files. The end-of-run /compact call now also gets DENY_ARGS, so its tool list matches the session. TaskStop, Monitor, ToolSearch and SendMessage stay: run transcripts show them in use.
+  write_run_settings turns off (skillOverrides) the user skills, the synced claude.ai skills (~/.claude/skills/synced/<id>/<name>) and the built-in skills of LEAN_OFF_SKILLS; browser-usability-test, code-review and every skill the repo has in .claude/skills/ stay on. A probe showed that skillOverrides accepts built-in and plugin skill names (bare or anthropic-skills:<name>), with no wildcard. A new built-in skill stays on until it is added to LEAN_OFF_SKILLS.
+  The run settings also get claudeMdExcludes: [~/.claude/CLAUDE.md]. That drops the personal chat rules but keeps the user settings (for example attribution); --setting-sources was not used because it drops them. The project AGENTS.md still loads.
+  Tests: test/bootstrap-project.test.mjs, test/bootstrap-project-run-rules.test.mjs, test/bootstrap-project-fresh-sessions.test.mjs (the fake claude records --disallowedTools of each call).
