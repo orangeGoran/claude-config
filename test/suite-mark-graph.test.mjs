@@ -45,7 +45,8 @@ test('panel.js lists dashboard-page-checklist.test.mjs (a new URL path text)', (
 });
 
 test('importGraph: the folder text "../features/" makes features.test.mjs a direct importer; a lone ".." does not', () => {
-  const importers = importGraph(ROOT, files()).get(SPRINT_ISSUE) ?? new Set();
+  // the folder rule is an option now (the default links no folder)
+  const importers = importGraph(ROOT, files(), [], { folders: true }).get(SPRINT_ISSUE) ?? new Set();
   assert.ok(importers.has('apps/dashboard/test/features.test.mjs'), [...importers].join('\n'));
   assert.ok(!importers.has('apps/dashboard/test/dashboard-helpers.mjs'), [...importers].join('\n'));
 });
@@ -56,4 +57,20 @@ test('the suite-mark template lists this test file (a direct import), not every 
   const list = byPath.get(p);
   assert.ok(list.includes('test/suite-mark-graph.test.mjs'), list.join('\n'));
   notAll(list, testFiles);
+});
+
+test('apps/test-worker/worker.mjs lists fewer than 20 test files (no folder links)', () => {
+  const p = 'apps/test-worker/worker.mjs';
+  const { byPath } = testsFor(p);
+  const list = byPath.get(p);
+  assert.ok(list.length < 20, `${list.length} test files:\n${list.join('\n')}`);
+});
+
+test('AGENTS.md lists fewer than a quarter of the test files, and each test file that names it directly', () => {
+  const p = 'AGENTS.md';
+  const { byPath, testFiles } = testsFor(p);
+  const list = byPath.get(p);
+  assert.ok(list.length < testFiles.length / 4, `${list.length} of ${testFiles.length} test files`);
+  const direct = [...(importGraph(ROOT, files()).get(p) ?? [])].filter((f) => testFiles.includes(f));
+  for (const f of direct) assert.ok(list.includes(f), `${f} is not listed`);
 });

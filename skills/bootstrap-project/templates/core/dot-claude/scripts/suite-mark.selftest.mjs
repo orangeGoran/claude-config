@@ -16,7 +16,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, unitTestFilesOf, generatedSubmodulesOf, nameKey, isUnitTestPath, normalizeFailed, importGraph, testsOf, flakyFiles } from './suite-mark.mjs';
+import { entryOf, versionlessText, markPath, pendingPath, coveredPaths, e2ePathsOf, unitPathsOf, unitTestFilesOf, generatedSubmodulesOf, nameKey, isUnitTestPath, normalizeFailed, importGraph, testsOf, testSupportFiles, flakyFiles } from './suite-mark.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'suite-mark.mjs');
 const REPORT = '.plans/auto-runs/20261201-090000-demo.md';
@@ -1044,7 +1044,8 @@ test('scope full: a change that most tests reach exits 0 and lists them all (no 
 });
 
 // the import graph of a temp repo: the importers of one path
-const importersOf = (r, p) => importGraph(r.dir, git(r.dir, 'ls-files', '-z').split('\0').filter((s) => s !== '')).get(p) ?? new Set();
+const importersOf = (r, p, opts) => importGraph(r.dir, git(r.dir, 'ls-files', '-z').split('\0').filter((s) => s !== ''), [], opts).get(p) ?? new Set();
+const FOLDERS = { folders: true };
 
 test('scope full: a test that reaches the file through another file is listed (the walk)', () => {
   const r = scopeRepo({ 'src/feature/orders.js': 'export const orders = 1;\n', 'test/orders.test.js': "import './helpers.js';\n",
@@ -1065,31 +1066,32 @@ test('importGraph: a comma run of texts is one path; bare words, "/", "..", "../
     'test/words.test.js': "use('lib');\nuse('src');\nconst parts = x.split('/');\nconst u = `/${slug}`;\n",
     'src/feature/sub/dots.test.js': "use('..');\nuse('../');\n" });
   try {
-    assert.ok(importersOf(r, 'lib/server.js').has('test/server.test.js'));
-    assert.ok(!importersOf(r, 'lib/server.js').has('test/words.test.js'));
-    assert.ok(!importersOf(r, 'src/app.js').has('test/words.test.js'));
-    assert.ok(!importersOf(r, 'src/feature/tax.js').has('src/feature/sub/dots.test.js'));
+    assert.ok(importersOf(r, 'lib/server.js', FOLDERS).has('test/server.test.js'));
+    assert.ok(!importersOf(r, 'lib/server.js', FOLDERS).has('test/words.test.js'));
+    assert.ok(!importersOf(r, 'src/app.js', FOLDERS).has('test/words.test.js'));
+    assert.ok(!importersOf(r, 'src/feature/tax.js', FOLDERS).has('src/feature/sub/dots.test.js'));
   } finally { cleanup(r); }
 });
 
-test('scope full: a text that names a folder reaches every file below it', () => {
+test('scope full: a text that names a folder links nothing by default; with folders true it reaches every file below it', () => {
   const text = "const dir = new URL('../src/feature/', import.meta.url);\n";
   const r = scopeRepo({ 'src/feature/tax.js': 'export const tax = 1;\n', 'test/features.test.js': text });
   try {
-    assert.ok(importersOf(r, 'src/feature/tax.js').has('test/features.test.js'));
+    assert.ok(importersOf(r, 'src/feature/tax.js', FOLDERS).has('test/features.test.js'));
+    assert.ok(!importersOf(r, 'src/feature/tax.js').has('test/features.test.js'));
   } finally { cleanup(r); }
   // an index file in the folder (that does not import tax.js) does not hide the other files
   const i = scopeRepo({ 'src/feature/index.js': 'export {};\n', 'src/feature/tax.js': 'export const tax = 1;\n', 'test/features.test.js': text });
   try {
-    assert.ok(importersOf(i, 'src/feature/tax.js').has('test/features.test.js'));
-    assert.ok(importersOf(i, 'src/feature/index.js').has('test/features.test.js'));
+    assert.ok(importersOf(i, 'src/feature/tax.js', FOLDERS).has('test/features.test.js'));
+    assert.ok(importersOf(i, 'src/feature/index.js', FOLDERS).has('test/features.test.js'));
   } finally { cleanup(i); }
   const a = scopeRepo({ 'src/feature/orders.js': 'export const orders = 1;\n', 'test/features.test.js': text });
   try {
     a.put('src/feature/tax.js', 'export const tax = 1;\n');
     const res = scope(a);
     expect(res, 0);
-    assert.ok(outLines(res).includes('test/features.test.js'), res.stdout);
+    assert.ok(!outLines(res).includes('test/features.test.js'), res.stdout);
   } finally { cleanup(a); }
 });
 
@@ -1915,40 +1917,43 @@ const OPTS_FILES = {
   'test/key.test.mjs': "const name = 'gamma';\n",
 };
 const testsWith = (r, p, opts) => testsOf(r.dir, [p], [], [], opts).byPath.get(p);
+// the old rule: folder links, and path-text links at every step of the walk
+const OLD_RULE = { folders: true, textLinks: 'all' };
 
-test('testsOf: no options gives the lists of the full graph', () => {
+test('testsOf: the old rule gives the lists of the full graph', () => {
   const r = repo(OPTS_FILES);
   try {
-    assert.deepEqual(testsOf(r.dir, ['src/a.mjs'], []).byPath.get('src/a.mjs'),
+    assert.deepEqual(testsWith(r, 'src/a.mjs', OLD_RULE),
       ['test/a.test.mjs', 'test/b.test.mjs', 'test/helper.test.mjs', 'test/reg.test.mjs', 'test/roots.test.mjs']);
-    assert.deepEqual(testsOf(r.dir, ['src/b.mjs'], []).byPath.get('src/b.mjs'), ['test/reg.test.mjs', 'test/roots.test.mjs']);
+    assert.deepEqual(testsWith(r, 'src/b.mjs', OLD_RULE), ['test/reg.test.mjs', 'test/roots.test.mjs']);
     // an empty opts object is the same as no opts
-    assert.deepEqual(testsWith(r, 'src/b.mjs', {}), ['test/reg.test.mjs', 'test/roots.test.mjs']);
+    assert.deepEqual(testsWith(r, 'src/b.mjs', {}), testsOf(r.dir, ['src/b.mjs'], []).byPath.get('src/b.mjs'));
   } finally { cleanup(r); }
 });
 
-test('testsOf: folders false drops the tests that reach the path only through a folder text', () => {
+test('testsOf: folders false drops the tests that reach the path only through a folder text (the old rule has them)', () => {
   const r = repo(OPTS_FILES);
   try {
     assert.deepEqual(testsWith(r, 'src/b.mjs', { folders: false }), ['test/reg.test.mjs']);
-    assert.ok(testsWith(r, 'src/b.mjs').includes('test/roots.test.mjs'));
+    assert.ok(testsWith(r, 'src/b.mjs', OLD_RULE).includes('test/roots.test.mjs'));
   } finally { cleanup(r); }
 });
 
-test('testsOf: testWalk false lists a reached test file but does not walk on through it', () => {
+test('testsOf: testWalk false lists a reached test file but does not walk on through it (the old rule does)', () => {
   const r = repo(OPTS_FILES);
   try {
     const off = testsWith(r, 'src/a.mjs', { testWalk: false });
     assert.ok(off.includes('test/a.test.mjs') && off.includes('test/helper.test.mjs'), off.join(' '));
     assert.ok(!off.includes('test/b.test.mjs'), off.join(' '));
-    assert.ok(testsWith(r, 'src/a.mjs').includes('test/b.test.mjs'));
+    assert.ok(testsWith(r, 'src/a.mjs', OLD_RULE).includes('test/b.test.mjs'));
   } finally { cleanup(r); }
 });
 
 test('testsOf: cut stops the walk at the given paths, but a cut path is still walked from itself', () => {
   const r = repo(OPTS_FILES);
   try {
-    assert.deepEqual(testsWith(r, 'src/b.mjs', { cut: ['lib/registry.mjs'] }), ['test/roots.test.mjs']);
+    // the old rule: the folder text of tools/roots.mjs is the other way to src/b.mjs
+    assert.deepEqual(testsWith(r, 'src/b.mjs', { ...OLD_RULE, cut: ['lib/registry.mjs'] }), ['test/roots.test.mjs']);
     assert.deepEqual(testsWith(r, 'lib/registry.mjs', { cut: ['lib/registry.mjs'] }), ['test/reg.test.mjs']);
   } finally { cleanup(r); }
 });
@@ -1965,10 +1970,127 @@ test('importGraph: folders false in the fourth argument removes the folder links
   const r = repo(OPTS_FILES);
   try {
     const files = git(r.dir, 'ls-files', '-z').split('\0').filter((s) => s !== '');
-    assert.ok(importGraph(r.dir, files).get('src/a.mjs').has('tools/roots.mjs'));
+    assert.ok(importGraph(r.dir, files, [], { folders: true }).get('src/a.mjs').has('tools/roots.mjs'));
     const off = importGraph(r.dir, files, [], { folders: false }).get('src/a.mjs');
     assert.ok(!off.has('tools/roots.mjs'));
     assert.ok(off.has('lib/registry.mjs') && off.has('test/a.test.mjs'));
+  } finally { cleanup(r); }
+});
+
+// the new rule (textLinks 'ends', no folder links): a repo where each rule changes one list
+const ENDS_FILES = {
+  'src/core.mjs': 'export const core = 1;\n',
+  'src/use.mjs': "import './core.mjs';\n",
+  // a spawned script: only the text of the path, no import
+  'tools/runner.mjs': "export const script = 'src/use.mjs';\n",
+  'app/registry.mjs': "import '../src/use.mjs';\n",
+  'app/server.mjs': "import './registry.mjs';\n",
+  // a test support file that starts the server by its path text
+  'test/helpers.mjs': "import path from 'node:path';\nexport const server = path.join(dir, '..', 'app', 'server.mjs');\n",
+  'test/use.test.mjs': "import '../src/use.mjs';\n",
+  'test/server.test.mjs': "import './helpers.mjs';\n",
+  'test/runner.test.mjs': "import '../tools/runner.mjs';\n",
+  'tools/roots.mjs': "export const roots = ['src/'];\n",
+  'test/roots.test.mjs': "import '../tools/roots.mjs';\n",
+  'conf/settings.json': '{}\n',
+  'tools/reader.mjs': "export const file = 'conf/settings.json';\n",
+  'test/reader.test.mjs': "import '../tools/reader.mjs';\n",
+  'test/settings.test.mjs': "export const file = 'conf/settings.json';\n",
+  // so no file of tools/ is a test support file: each one has an importer that is not a test
+  'app/main.mjs': "import '../tools/runner.mjs';\nimport '../tools/reader.mjs';\nimport '../tools/roots.mjs';\n",
+  'lib/a.mjs': "import './b.mjs';\n",
+  'lib/b.mjs': "import './a.mjs';\n",
+  // a comma run after import( is no import
+  'x.mjs': 'export const x = 1;\n',
+  'tools/lazy.mjs': "export const load = () => import('..', 'x.mjs');\n",
+};
+const repoFilesOf = (r) => git(r.dir, 'ls-files', '-z').split('\0').filter((s) => s !== '');
+
+test('testsOf, default: an import chain and a support file text link reach; a middle text link and a folder text do not', () => {
+  const r = repo(ENDS_FILES);
+  try {
+    const list = testsWith(r, 'src/core.mjs');
+    // core <- use <- use.test (imports)
+    assert.ok(list.includes('test/use.test.mjs'), list.join(' '));
+    // core <- use <- registry <- server <- helpers (a text in a support file) <- server.test
+    assert.ok(list.includes('test/server.test.mjs'), list.join(' '));
+    // the text of tools/runner.mjs is in the middle of the walk
+    assert.ok(!list.includes('test/runner.test.mjs'), list.join(' '));
+    // the folder text 'src/' links nothing
+    assert.ok(!list.includes('test/roots.test.mjs'), list.join(' '));
+  } finally { cleanup(r); }
+});
+
+test('testsOf, default: a text link at the first step of a walk from a JS path counts', () => {
+  const r = repo(ENDS_FILES);
+  try {
+    assert.ok(testsWith(r, 'src/use.mjs').includes('test/runner.test.mjs'));
+  } finally { cleanup(r); }
+});
+
+test('testsOf, default: a path the graph cannot read gets no first-step text link; a test file text still counts', () => {
+  const r = repo(ENDS_FILES);
+  try {
+    assert.deepEqual(testsWith(r, 'conf/settings.json'), ['test/settings.test.mjs']);
+  } finally { cleanup(r); }
+});
+
+test('testsOf: the old rule (folders true, textLinks all) gives the old lists', () => {
+  const r = repo(ENDS_FILES);
+  try {
+    const core = testsWith(r, 'src/core.mjs', OLD_RULE);
+    assert.ok(core.includes('test/runner.test.mjs') && core.includes('test/roots.test.mjs'), core.join(' '));
+    assert.ok(core.includes('test/use.test.mjs') && core.includes('test/server.test.mjs'), core.join(' '));
+    assert.deepEqual(testsWith(r, 'conf/settings.json', OLD_RULE), ['test/reader.test.mjs', 'test/settings.test.mjs']);
+  } finally { cleanup(r); }
+});
+
+test('importGraph: importsOnly keeps the import links only; a comma run after import( is no import', () => {
+  const r = repo(ENDS_FILES);
+  try {
+    const files = repoFilesOf(r);
+    const imports = importGraph(r.dir, files, [], { importsOnly: true });
+    assert.ok(imports.get('src/use.mjs').has('app/registry.mjs'));
+    assert.ok(!imports.get('src/use.mjs').has('tools/runner.mjs'));
+    assert.ok(importGraph(r.dir, files).get('src/use.mjs').has('tools/runner.mjs'));
+    assert.ok(!(imports.get('x.mjs') ?? new Set()).has('tools/lazy.mjs'));
+    assert.ok(importGraph(r.dir, files).get('x.mjs').has('tools/lazy.mjs'));
+  } finally { cleanup(r); }
+});
+
+test('importGraph: importsOnly reads import( with block comments before the text (a bundler magic comment, also a long one) and from with many spaces as an import', () => {
+  const magic = `/* webpackChunkName: "page", webpackPrefetch: true, ${'a long magic comment '.repeat(5)}*/`;
+  const r = repo({
+    'src/page.mjs': 'export const P = 1;\n',
+    'src/router.mjs': `export const load = () => import(${magic} './page.mjs');\n`,
+    'src/other.mjs': "export const o = () => run(/* no import */ './page.mjs');\n",
+    // a comment longer than 512 characters, and more than 64 spaces between from and the text
+    'src/huge.mjs': `export const h = () => import(/* ${'x'.repeat(600)} */ /* two */\n  './page.mjs');\n`,
+    'src/wide.mjs': `export { P } from${' '.repeat(80)}\n'./page.mjs';\n`,
+  });
+  try {
+    const importers = importGraph(r.dir, repoFilesOf(r), [], { importsOnly: true }).get('src/page.mjs') ?? new Set();
+    for (const p of ['src/router.mjs', 'src/huge.mjs', 'src/wide.mjs']) assert.ok(importers.has(p), `${p}: ${[...importers].join(' ')}`);
+    assert.ok(!importers.has('src/other.mjs'), [...importers].join(' '));
+  } finally { cleanup(r); }
+});
+
+test('testSupportFiles: a file that only tests import is support; no test importer, another importer or a cycle is not', () => {
+  const r = repo(ENDS_FILES);
+  try {
+    const files = repoFilesOf(r);
+    const testSet = new Set(files.filter((p) => isUnitTestPath(p, [])));
+    const support = testSupportFiles(importGraph(r.dir, files, [], { importsOnly: true }), testSet);
+    assert.ok(support.has('test/helpers.mjs'));
+    for (const p of ['app/server.mjs', 'tools/runner.mjs', 'lib/a.mjs', 'lib/b.mjs']) assert.ok(!support.has(p), p);
+  } finally { cleanup(r); }
+});
+
+test('testsOf, default: cut and testWalk work with the new rule', () => {
+  const r = repo(ENDS_FILES);
+  try {
+    assert.ok(!testsWith(r, 'src/core.mjs', { cut: ['app/registry.mjs'] }).includes('test/server.test.mjs'));
+    assert.ok(testsWith(r, 'src/core.mjs', { testWalk: false }).includes('test/use.test.mjs'));
   } finally { cleanup(r); }
 });
 

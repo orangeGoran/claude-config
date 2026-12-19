@@ -1077,6 +1077,10 @@ compact_session() { # $1 = worktree, $2 = report, $3 = log, $4 = run settings, $
 CODEX_STEP_TIMEOUT="${CODEX_STEP_TIMEOUT:-5400}"
 # a value that is not a whole number would make the watchdog test fail on each loop, so it never fires
 case "$CODEX_STEP_TIMEOUT" in ''|*[!0-9]*) CODEX_STEP_TIMEOUT=5400 ;; esac
+# the time limit of the scoped gate after a Codex test session (codex-step.mjs gate reads it), in seconds
+CODEX_GATE_TIMEOUT="${CODEX_GATE_TIMEOUT:-5400}"
+case "$CODEX_GATE_TIMEOUT" in ''|*[!0-9]*|0) CODEX_GATE_TIMEOUT=5400 ;; esac
+export CODEX_GATE_TIMEOUT
 
 # Prints "codex" when the step $1 (implement or test) runs as one codex exec session, else nothing.
 # Codex only when the env value of the step (AUTO_PIPELINE_ENGINE_IMPLEMENT or AUTO_PIPELINE_ENGINE_TEST)
@@ -1120,8 +1124,10 @@ codex_phase_for() { # $1 = implement or test, $2 = report, $3 = worktree, $4 = p
 }
 
 # Runs one Codex step of the chain: the tree mark, one codex exec session with the pipeline-<phase>
-# skill, the hook checks (codex-step.mjs check), the post-edit lint of each changed file, a second check
-# after the lint, then codex-step.mjs finish. Sets CODEX_RESULT to cut (finish wrote the section, the
+# skill, for a test step that ended with exit 0 the scoped gate (codex-step.mjs gate: the scope, the
+# scoped run and the sort, written into the result block, within CODEX_GATE_TIMEOUT seconds), the hook
+# checks (codex-step.mjs check), the post-edit lint of each changed file, a second check after the lint,
+# then codex-step.mjs finish. Sets CODEX_RESULT to cut (finish wrote the section, the
 # status, the handoff file and the cut line), fallback (the Claude session of the same phase runs next;
 # CODEX_REASON says why) or failed (the report is FAILED: <phase>; the chain ends). CODEX_CHANGED holds
 # the paths that the first check printed. Each node and codex command runs under the tag
@@ -1134,7 +1140,7 @@ codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan
   # the implement lint file that its Timeline line names (nobody fixed it yet)
   local last="${3%.md}-codex-$1.txt" out="${3%.md}-codex-$1.out" mark="${3%.md}-codex-mark.json" lint="${3%.md}-codex-$1-lint.txt"
   local tag="auto-pipeline codex: /skill-auto-pipeline $5 $1" step_js="$REPO/.claude/scripts/codex-step.mjs"
-  local cli="" prompt rc=0 crc=0 frc=0 cpid wpid changed="" checks=0 linted f lrc err n=0 line
+  local cli="" prompt rc=0 crc=0 frc=0 grc=0 glog="" cpid wpid changed="" checks=0 linted f lrc err n=0 line
   CODEX_RESULT=fallback; CODEX_REASON=""; CODEX_CHANGED=""
   rm -f "$last" "$out" "$lint" || true
   cli="$(command -v codex 2>/dev/null || true)"
@@ -1186,6 +1192,14 @@ codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan
     exit "$crc"
   ) || rc=$?
   echo "$(now) codex $1: exit $rc" >> "$4" || true
+  # the scoped gate of a done test session runs here, not in Codex (Codex polls a long run), and before the
+  # hook checks: the check and the lint then also cover what the tests wrote. It rewrites the result block.
+  if [ "$1" = test ] && [ "$rc" -eq 0 ] && ! grep -q '^auto-pipeline: codex step timeout' "$out" 2>/dev/null; then
+    echo "- $(now) — codex test: gate started" >> "$3" || true
+    glog="${3%.md}-codex-gate.out"
+    ( cd "$2" && sh -c '"$@"; exit $?' "$tag" node "$step_js" gate --worktree "$2" --base "origin/${RUN_BASE:-$BASE_BRANCH}" \
+        --out "$last" --log "$glog" ) >> "$4" 2>&1 || grc=$?
+  fi
   # the hook checks, whatever the exit of Codex; once more after a lint run (the lint can rewrite files)
   while :; do
     crc=0
@@ -1236,6 +1250,10 @@ codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan
     # exit 0 and a done block are no proof of work: Codex can read the plan and stop with no change (#112);
     # a failed block keeps its own reason (finish below gives it)
     CODEX_REASON="no change"; return 0
+  fi
+  if [ "$grc" -gt 1 ]; then
+    # the gate could not rewrite the block (exit 2): the Claude test session runs; exit 1 is a block that falls back in finish
+    CODEX_REASON="gate exit $grc"; return 0
   fi
   line=""
   if [ -f "$lint" ]; then
@@ -1511,7 +1529,7 @@ if [ "${1:-}" = "--cleanup" ]; then
   # the files of a Codex implement or test step (codex_step)
   rm -f "$RUNS_DIR/$slug-codex-implement.txt" "$RUNS_DIR/$slug-codex-test.txt" "$RUNS_DIR/$slug-codex-implement.out" \
     "$RUNS_DIR/$slug-codex-test.out" "$RUNS_DIR/$slug-codex-mark.json" "$RUNS_DIR/$slug-codex-implement-lint.txt" \
-    "$RUNS_DIR/$slug-codex-test-lint.txt"
+    "$RUNS_DIR/$slug-codex-test-lint.txt" "$RUNS_DIR/$slug-codex-gate.out"
   rm -rf "$RUNS_DIR/$slug-gh"
   if [ -f "$RUNS_DIR/$slug.md" ]; then
     # the commit that put the plan in .plans/done/ on origin/<base>, when there is one: the PR
@@ -1824,7 +1842,7 @@ for plan in "${PLANS[@]}"; do
   rm -f "$RUNS_DIR/$slug-handoff.md"
   rm -f "$RUNS_DIR/$slug-codex-implement.txt" "$RUNS_DIR/$slug-codex-test.txt" "$RUNS_DIR/$slug-codex-implement.out" \
     "$RUNS_DIR/$slug-codex-test.out" "$RUNS_DIR/$slug-codex-mark.json" "$RUNS_DIR/$slug-codex-implement-lint.txt" \
-    "$RUNS_DIR/$slug-codex-test-lint.txt"
+    "$RUNS_DIR/$slug-codex-test-lint.txt" "$RUNS_DIR/$slug-codex-gate.out"
   fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md")"
   # the engine per review step of verify, from the plans dashboard setting
   engine_arg="$(engine_args)"

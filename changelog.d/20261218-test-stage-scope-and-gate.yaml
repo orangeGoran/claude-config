@@ -1,0 +1,18 @@
+kind: changed
+audience: internal
+scope: pipeline-test
+summary: |
+  The scoped Test step now picks about half as many test files: a folder name or a path text in a
+  doc or data file no longer pulls in every test near it. After a Codex test session, the launcher
+  runs the scoped tests and sorts the failures itself, so Codex does not wait for a long test run.
+internal: |
+  `suite-mark.mjs` `testsOf()` has new defaults `{ folders: false, textLinks: 'ends' }`: import links
+  are followed at each step, a path text only at the first step from a JS or TS path or when a unit
+  test file or a test support file holds it (`testSupportFiles()`). The old rule stays as
+  `{ folders: true, textLinks: 'all' }`; `scripts/test-stage-cost.mjs` measures it as the `before`
+  variant. New `codex-step.mjs gate --worktree --base --out --log`: scope full, the "Test (one file)"
+  row with all scoped files, `failurePlaces()` and `sortFailures()`, then it rewrites `## Test runs`
+  and the result line of the Codex test block. No scope or the time limit (`CODEX_GATE_TIMEOUT`,
+  default 5400 s) gives `no scoped run`; an unplaced failure gives `tests incomplete`. The Codex
+  `pipeline-test` skill runs only its own and the plan's test files and writes `- plan tests:`.
+  Needs `/bootstrap-project --upgrade` in a project.

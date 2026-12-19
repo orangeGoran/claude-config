@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import process from 'node:process';
-import { parseResult, staysReason, changedPaths, isProtected, setSection, takeMark, failingTests, openItems, sortFailures, openWork } from './codex-step.mjs';
+import { parseResult, staysReason, changedPaths, isProtected, setSection, takeMark, failingTests, openItems, sortFailures, openWork, scopedGate, failurePlaces, gateCommand, gateLimitMs } from './codex-step.mjs';
 import { globToRegExp } from './lane-check.mjs';
 
 const SCRIPT = path.join(path.dirname(new URL(import.meta.url).pathname), 'codex-step.mjs');
@@ -618,4 +618,251 @@ repoTest('bad calls exit 2', ({ step }) => {
   assert.equal(step('finish', ['--phase', 'test']).status, 2);
   assert.equal(step('sort', ['--worktree', '.', '--base', 'main']).status, 2);
   assert.equal(step('sort', ['--worktree', '.', '--base', '-x', '--file', 'a.test.mjs']).status, 2);
+  assert.equal(step('gate', ['--worktree', '.', '--base', 'main', '--out', 'o.txt']).status, 2);
+});
+
+// ---- gate: the scoped gate after a Codex test session ----
+
+/** The answer of `suite-mark.mjs scope full` for these test files. */
+const SCOPE = (files) => ({ code: 0, out: [`scoped: ${files.length} test files (2 changed files)`, files.length ? 'no test: none' : 'no test: README.md', ...files, ''].join('\n') });
+/** A check-slot part line, as printParts() of check-slot.mjs writes it. */
+const SHARD = (i, n, c) => `[check-slot] shard ${i}/${n} exit ${c}`;
+/** A scoped run result of runFiles. */
+const RAN = (code, out) => () => ({ code, out, timedOut: false });
+/** Runs scopedGate with the hooks, and records the files that the sort ran. */
+function gate(root, { scope = () => SCOPE(['test/notes.test.mjs', 'test/beta.test.mjs']), runFiles, runOne = () => ({ code: 0, out: '✔ fine' }), limitMs = 60000 }) {
+  return scopedGate({ root, base: 'main', log: path.join(root, 'gate.out'), limitMs, scope, runFiles, runOne });
+}
+
+test('scopedGate: scope exit 1, 0 files, cannot run, and the counts summed over parts', () => {
+  const root = tmpdir();
+  let ran = 0;
+  const runFiles = () => { ran++; return { code: 0, out: '', timedOut: false }; };
+  assert.deepEqual(gate(root, { scope: () => ({ code: 1, out: 'unknown submodule: sub\n' }), runFiles }), { lines: [], noRun: 'scope full exit 1: unknown submodule: sub', unplaced: null });
+  assert.deepEqual(gate(root, { scope: () => SCOPE([]), runFiles }), { lines: ['- scoped: 0 test files — no scoped tests; no test: README.md'], noRun: null, unplaced: null });
+  assert.equal(ran, 0);
+  assert.deepEqual(gate(root, { runFiles: RAN(2, '[check-slot] cannot run: no Test (one file) row\n[check-slot] done: exit 2\n') }).noRun, '[check-slot] cannot run: no Test (one file) row');
+  const two = [SHARD(1, 2, 0), 'ℹ tests 5', 'ℹ pass 5', 'ℹ fail 0', SHARD(2, 2, 0), 'ℹ tests 5', 'ℹ pass 5', 'ℹ fail 0', '[check-slot] done: exit 0'].join('\n');
+  assert.deepEqual(gate(root, { runFiles: RAN(0, two) }), { lines: ['- scoped: 2 test files, exit 0, 10 tests, 10 pass, 0 fail'], noRun: null, unplaced: null });
+  assert.equal(gate(root, { runFiles: RAN(0, 'ℹ tests 3\nℹ pass 2\nℹ fail 0\nℹ skipped 1\n') }).lines[0], '- scoped: 2 test files, exit 0, 3 tests, 2 pass, 0 fail, 1 skipped');
+  assert.equal(gate(root, { runFiles: RAN(0, 'all good\n') }).lines[0], '- scoped: 2 test files, exit 0');
+});
+
+repoTest('scopedGate: a place as a path, an absolute path or a file URL goes to the sort; in the change and a base failure', (t) => {
+  sortRepo(t);
+  for (const at of ['test/notes.test.mjs', path.join(t.root, 'test/notes.test.mjs'), `file://${path.join(t.root, 'test/notes.test.mjs')}`]) {
+    const r = gate(t.root, { runFiles: RAN(1, `${FAIL([[`${at}:3`, 'note saves']])}\nℹ tests 4\nℹ pass 3\nℹ fail 1\n`) });
+    assert.deepEqual(r, { lines: ['- scoped: 2 test files, exit 1, 4 tests, 3 pass, 1 fail', '- failed: test/notes.test.mjs — in the change'], noRun: null, unplaced: null }, at);
+  }
+  // beta fails on the branch and on main with the same test: a base failure, and no failed line
+  const beta = FAIL([['test/beta.test.mjs:2', 'beta breaks']]);
+  const r = gate(t.root, { runFiles: RAN(1, beta), runOne: () => ({ code: 1, out: beta }) });
+  assert.deepEqual(r.lines, ['- scoped: 2 test files, exit 1', '- base failure: test/beta.test.mjs:2 — beta breaks']);
+  assert.equal(r.unplaced, null);
+});
+
+test('failurePlaces: every place of a part with no dedup by name; TAP locations; a failure with no place is unplaced', () => {
+  const spec = FAIL([['test/a.test.mjs:3', 'adds'], ['test/c.test.mjs:9', 'adds']]);
+  assert.deepEqual(failurePlaces(spec), { places: ['test/a.test.mjs:3:1', 'test/c.test.mjs:9:1'], unplaced: 0 });
+  // failingTests() keys by name: it finds one of the two
+  assert.equal(failingTests(spec).length, 1);
+  const tap = ['TAP version 13', 'not ok 1 - adds', '  ---', "  location: '/w/test/a.test.mjs:3:1'", '  ...', 'not ok 2 - subtracts', '  ---', "  location: '/w/test/a.test.mjs:8:1'", '  ...', 'not ok 3 - boom', '  ---', '  error: x', '  ...', 'ok 4 - fine'].join('\n');
+  assert.deepEqual(failurePlaces(tap), { places: ['/w/test/a.test.mjs:3:1', '/w/test/a.test.mjs:8:1'], unplaced: 1 });
+  assert.deepEqual(failurePlaces('✖ failing tests:\n\n✖ boom (1ms)\n'), { places: [], unplaced: 1 });
+  // a place with a space in its file name is placed, and failingTests() keeps its place too
+  const spaced = FAIL([['test/my file.test.mjs:3', 'adds']]);
+  assert.deepEqual(failurePlaces(spaced), { places: ['test/my file.test.mjs:3:1'], unplaced: 0 });
+  assert.deepEqual(failingTests(spaced), [{ name: 'adds', at: 'test/my file.test.mjs:3' }]);
+});
+
+repoTest('scopedGate: two failed parts each give their files; a part with an unplaced failure fails closed', (t) => {
+  sortRepo(t);
+  const sorted = [];
+  const runOne = (cwd, f) => { if (cwd === t.root) sorted.push(f); return { code: 0, out: '✔ fine' }; };
+  const out = [SHARD(1, 3, 1), FAIL([['test/alpha.test.mjs:1', 'a']]), SHARD(2, 3, 0), 'ℹ pass 1', SHARD(3, 3, 1), FAIL([['test/gamma.test.mjs:1', 'g']]),
+    '[check-slot] failing in part 1/3 (exit 1):', '✖ a', '[check-slot] done: exit 1'].join('\n');
+  const scope = () => SCOPE(['test/alpha.test.mjs', 'test/gamma.test.mjs']);
+  // failingTests() on the whole text finds only the last summary (gamma)
+  assert.deepEqual(failingTests(out.split('[check-slot] failing in part')[0]).map((x) => x.name), ['g']);
+  let r = gate(t.root, { scope, runFiles: RAN(1, out), runOne });
+  assert.deepEqual(r.lines.slice(1), ['- flaky: test/alpha.test.mjs — passed alone', '- flaky: test/gamma.test.mjs — passed alone']);
+  assert.deepEqual(sorted, ['test/alpha.test.mjs', 'test/gamma.test.mjs']);
+  // part 3 has only ✖ boom: no failed line, also when part 1 sorts as a base failure
+  const boom = out.replace(FAIL([['test/gamma.test.mjs:1', 'g']]), '✖ failing tests:\n\n✖ boom (1ms)');
+  sorted.length = 0;
+  r = gate(t.root, { scope, runFiles: RAN(1, boom), runOne: (cwd, f) => { sorted.push(f); return { code: 1, out: FAIL([['test/alpha.test.mjs:1', 'a']]) }; } });
+  assert.equal(r.unplaced, 'scoped run part 3/3: 1 failing tests not placed');
+  assert.ok(!r.lines.some((l) => /^- (failed|base failure): /.test(l)), r.lines.join('\n'));
+  assert.deepEqual(sorted, []);
+  // a place that maps to no scoped file is unplaced too
+  r = gate(t.root, { scope, runFiles: RAN(1, FAIL([['/elsewhere/test/x.test.mjs:1', 'x']])) });
+  assert.equal(r.unplaced, 'scoped run part 1/1: 1 failing tests not placed');
+});
+
+test('scopedGate: exit 1 with no failing test, and the time limit of scope, run and sort', () => {
+  const root = tmpdir();
+  assert.deepEqual(gate(root, { runFiles: RAN(1, 'Error: cannot load\n') }), { lines: ['- scoped: 2 test files, exit 1'], noRun: null, unplaced: 'scoped run part 1/1: 1 failing tests not placed' });
+  let ran = 0;
+  const runFiles = () => { ran++; return { code: 1, out: '', timedOut: true }; };
+  assert.deepEqual(gate(root, { runFiles, limitMs: 1000 }), { lines: [], noRun: 'gate timeout after 1 s', unplaced: null });
+  assert.equal(ran, 1);
+  assert.equal(gate(root, { scope: () => ({ code: 1, out: '', timedOut: true }), runFiles, limitMs: 1000 }).noRun, 'gate timeout after 1 s');
+  assert.equal(ran, 1);
+});
+
+repoTest('scopedGate: a runOne of the sort with no time left gives the timeout and removes the base worktree', (t) => {
+  sortRepo(t);
+  const beta = FAIL([['test/beta.test.mjs:2', 'beta breaks']]);
+  const runOne = (cwd) => {
+    if (cwd === t.root) return { code: 1, out: beta };
+    throw Object.assign(new Error('gate timeout'), { code: 'GATE_TIMEOUT' });
+  };
+  assert.deepEqual(gate(t.root, { runFiles: RAN(1, beta), runOne, limitMs: 1000 }), { lines: [], noRun: 'gate timeout after 1 s', unplaced: null });
+  assert.equal(t.git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+});
+
+repoTest('scopedGate: a post-checkout hook of the base worktree that hangs ends at the time limit; the base worktree goes', (t) => {
+  sortRepo(t);
+  const hooks = path.join(path.dirname(t.root), 'hooks');
+  mkdirSync(hooks);
+  writeFileSync(path.join(hooks, 'post-checkout'), '#!/bin/sh\nsleep 20\n', { mode: 0o755 });
+  t.git('config', 'core.hooksPath', hooks);
+  const beta = FAIL([['test/beta.test.mjs:2', 'beta breaks']]);
+  const ran = [];
+  const runOne = (cwd) => { ran.push(cwd === t.root ? 'branch' : 'base'); return { code: 1, out: beta }; };
+  const start = Date.now();
+  assert.deepEqual(gate(t.root, { runFiles: RAN(1, beta), runOne, limitMs: 2000 }), { lines: [], noRun: 'gate timeout after 2 s', unplaced: null });
+  assert.ok(Date.now() - start < 30000, `took ${Date.now() - start} ms`);
+  assert.deepEqual(ran, ['branch']);
+  assert.equal(t.git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+  // no time left before the base worktree: GATE_TIMEOUT, and git makes no worktree
+  assert.throws(() => sortFailures({ root: t.root, base: 'main', files: ['test/beta.test.mjs'], runOne, deadline: Date.now() - 1 }), (e) => e.code === 'GATE_TIMEOUT');
+  assert.equal(t.git('worktree', 'list', '--porcelain').split('\n').filter((l) => l.startsWith('worktree ')).length, 1);
+});
+
+repoTest('sortFailures: with a deadline, a git error that is no timeout gives no base check, not the gate timeout', (t) => {
+  sortRepo(t);
+  // a post-checkout hook that fails at once: git worktree add exits 1 with no timeout
+  const hooks = path.join(path.dirname(t.root), 'hooks');
+  mkdirSync(hooks);
+  writeFileSync(path.join(hooks, 'post-checkout'), '#!/bin/sh\necho hook says no >&2\nexit 1\n', { mode: 0o755 });
+  t.git('config', 'core.hooksPath', hooks);
+  const beta = FAIL([['test/beta.test.mjs:2', 'beta breaks']]);
+  const ran = [];
+  const runOne = (cwd) => { ran.push(cwd === t.root ? 'branch' : 'base'); return { code: 1, out: beta }; };
+  const lines = sortFailures({ root: t.root, base: 'main', files: ['test/beta.test.mjs'], runOne, deadline: Date.now() + 60000 });
+  assert.deepEqual(lines, ['- failed: test/beta.test.mjs — fails alone; no base check (hook says no)']);
+  assert.deepEqual(ran, ['branch']);
+});
+
+test('scopedGate: the default scope run reads the file list from stdout only; a stderr warning is no test file', () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'codex-gate-scope-'));
+  try {
+    mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
+    writeFileSync(path.join(root, '.claude', 'scripts', 'suite-mark.mjs'), [
+      "console.log('scoped: 1 test files (1 changed files)\\nno test: none\\ntest/a.test.mjs');",
+      "console.error('(node:1) Warning: a made-up warning');",
+    ].join('\n'));
+    let got = null;
+    const runFiles = (r, files) => { got = files; return { code: 0, out: 'ℹ tests 1\nℹ pass 1\nℹ fail 0\n', timedOut: false }; };
+    const r = scopedGate({ root, base: 'main', log: path.join(root, 'gate.out'), limitMs: 60000, runFiles });
+    assert.deepEqual(got, ['test/a.test.mjs']);
+    assert.equal(r.lines[0], '- scoped: 1 test files, exit 0, 1 tests, 1 pass, 0 fail');
+    // a scope that fails with its reason only on stderr names that reason
+    writeFileSync(path.join(root, '.claude', 'scripts', 'suite-mark.mjs'), "console.error('no unit-suite paths'); process.exitCode = 2;\n");
+    assert.equal(scopedGate({ root, base: 'main', log: path.join(root, 'gate.out'), limitMs: 60000, runFiles }).noRun, 'scope full exit 2: no unit-suite paths');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('gateLimitMs: a positive whole number of seconds, else 5400 s', () => {
+  for (const v of ['', '0', '-1', 'abc', undefined, '1.5']) assert.equal(gateLimitMs(v), 5400000, String(v));
+  assert.equal(gateLimitMs('7'), 7000);
+});
+
+const TEST_DONE_BLOCK = ['## Result: done', '', '## Summary', '', '- the tests of the change', '', '## Test runs', '', '- plan tests: 1 test files, 3 pass', '- scoped: 1 test files, 3 pass', '', '## Lint', '', 'none', ''].join('\n');
+
+/** Runs gateCommand on a temp result file with injected hooks. Returns { code, text, stdout, calls }. */
+function gateOn(text, { scope = () => SCOPE(['test/a.test.mjs']), runFiles = RAN(0, 'ℹ tests 3\nℹ pass 3\nℹ fail 0\n'), runOne = () => ({ code: 0, out: '' }), env = {} } = {}) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'codex-gate-'));
+  const out = path.join(dir, 'codex-test.txt');
+  writeFileSync(out, text);
+  // an empty git repo: the sort finds no repo file, so a failing file sorts as "not a test file"
+  execFileSync('git', ['init', '-q'], { cwd: dir, stdio: 'ignore' });
+  const calls = [];
+  const logs = [];
+  const log = console.log;
+  console.log = (l) => logs.push(l);
+  try {
+    const code = gateCommand({ worktree: dir, base: 'main', out, log: path.join(dir, 'gate.out') },
+      { scope: (...a) => { calls.push('scope'); return scope(...a); }, runFiles, runOne, env });
+    return { code, text: readFileSync(out, 'utf8'), stdout: logs.join('\n'), calls, log: path.join(dir, 'gate.out') };
+  } finally { console.log = log; rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('gate command: the Codex scoped line is replaced; a fenced block and a block with no Test runs get the section', () => {
+  let r = gateOn(TEST_DONE_BLOCK);
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, '- scoped: 1 test files, exit 0, 3 tests, 3 pass, 0 fail');
+  assert.match(r.text, /## Test runs\n\n- plan tests: 1 test files, 3 pass\n- scoped: 1 test files, exit 0, 3 tests, 3 pass, 0 fail\n\n## Lint\n/);
+  assert.ok(!r.text.includes('- scoped: 1 test files, 3 pass'));
+  assert.equal(parseResult(r.text, 'test').ok, true);
+  r = gateOn(`\`\`\`\n${TEST_DONE_BLOCK}\`\`\`\n`);
+  assert.match(r.text, /## Test runs\n\n- plan tests: 1 test files, 3 pass\n- scoped: 1 test files, exit 0/);
+  assert.ok(!r.text.includes('```'));
+  r = gateOn(TEST_DONE_BLOCK.replace(/## Test runs[\s\S]*?(?=## Lint)/, ''));
+  assert.match(r.text, /## Summary\n\n- the tests of the change\n\n## Test runs\n\n- scoped: 1 test files, exit 0, 3 tests, 3 pass, 0 fail\n\n## Lint\n/);
+  assert.equal(parseResult(r.text, 'test').ok, true);
+});
+
+test('gate command: a failed block and a block that already falls back stay byte for byte, and run nothing', () => {
+  const failed = TEST_DONE_BLOCK.replace('## Result: done', '## Result: failed — tests failing');
+  let r = gateOn(failed);
+  assert.deepEqual([r.code, r.text, r.stdout, r.calls], [0, failed, 'gate: skipped (result not done)', []]);
+  const sandbox = TEST_DONE_BLOCK.replace('- plan tests:', '- sandbox: test/api.test.mjs — EPERM\n- plan tests:');
+  r = gateOn(sandbox);
+  assert.deepEqual([r.code, r.text, r.stdout, r.calls], [0, sandbox, 'gate: skipped (the block already falls back)', []]);
+  const withFailure = TEST_DONE_BLOCK.replace('- plan tests:', '- failed: test/api.test.mjs — in the change\n- plan tests:');
+  r = gateOn(withFailure);
+  assert.deepEqual([r.code, r.text, r.stdout, r.calls], [0, withFailure, 'gate: skipped (the block already falls back)', []]);
+});
+
+test('gate command: unplaced → tests incomplete; noRun → no scoped run; a failed line keeps done and exits 1', () => {
+  const unplaced = [SHARD(1, 3, 1), FAIL([['test/a.test.mjs:1', 'a']]), SHARD(2, 3, 0), SHARD(3, 3, 1), '✖ failing tests:', '', '✖ boom (1ms)'].join('\n');
+  let r = gateOn(TEST_DONE_BLOCK, { runFiles: RAN(1, unplaced) });
+  assert.equal(r.code, 1);
+  const reason = `tests incomplete (scoped run part 3/3: 1 failing tests not placed; ${r.log})`;
+  assert.match(r.text, new RegExp(`^## Result: failed — ${reason.replace(/[()/.]/g, '\\$&')}$`, 'm'));
+  assert.deepEqual(parseResult(r.text, 'test'), { ok: false, reason });
+  assert.equal(r.stdout, 'gate: tests incomplete (scoped run part 3/3: 1 failing tests not placed)');
+  r = gateOn(TEST_DONE_BLOCK, { scope: () => ({ code: 2, out: 'not a git repo\n' }) });
+  assert.equal(r.code, 1);
+  assert.match(r.text, /^## Result: failed — no scoped run \(scope full exit 2: not a git repo\)$/m);
+  assert.equal(r.stdout, 'gate: no scoped run (scope full exit 2: not a git repo)');
+  r = gateOn(TEST_DONE_BLOCK, { runFiles: RAN(1, FAIL([['test/a.test.mjs:1', 'a']])) });
+  assert.equal(r.code, 1);
+  assert.match(r.text, /^## Result: done$/m);
+  assert.match(r.text, /^- failed: test\/a\.test\.mjs — not a test file: test\/a\.test\.mjs$/m);
+  assert.deepEqual(parseResult(r.text, 'test'), { ok: false, reason: 'tests failed: test/a.test.mjs' });
+});
+
+test('gate command as a process: the time limit stops a hanging scoped run by its PID', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'codex-gate-real-'));
+  const scripts = path.join(dir, '.claude', 'scripts');
+  const pidFile = path.join(dir, 'slot.pid');
+  const out = path.join(dir, 'codex-test.txt');
+  try {
+    mkdirSync(scripts, { recursive: true });
+    writeFileSync(path.join(scripts, 'suite-mark.mjs'), "console.log('scoped: 1 test files (1 changed files)\\nno test: none\\ntest/a.test.mjs');\n");
+    writeFileSync(path.join(scripts, 'check-slot.mjs'), `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetTimeout(() => {}, 30000);\n`);
+    writeFileSync(out, TEST_DONE_BLOCK);
+    const start = Date.now();
+    // 2 s and not 1 s: the fake scope must end inside the limit also on a busy computer, so that the run starts
+    const r = spawnSync(process.execPath, [SCRIPT, 'gate', '--worktree', dir, '--base', 'main', '--out', out, '--log', path.join(dir, 'gate.out')],
+      { env: { ...process.env, CODEX_GATE_TIMEOUT: '2' }, encoding: 'utf8' });
+    assert.ok(Date.now() - start < 10000, `the gate took ${Date.now() - start} ms`);
+    assert.equal(r.status, 1, r.stderr + r.stdout);
+    assert.match(readFileSync(out, 'utf8'), /^## Result: failed — no scoped run \(gate timeout after 2 s\)$/m);
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    assert.throws(() => process.kill(pid, 0));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

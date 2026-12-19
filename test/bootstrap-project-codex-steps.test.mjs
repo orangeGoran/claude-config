@@ -11,7 +11,8 @@ import { readF, bootstrapRepo, pipelineBash, NO_JQ, between, chainSetup, sleepMs
 
 const IMPL_DONE = ['## Result: done', '## Summary', '- notes.txt changed', '## Steps', '- Step 1: done — change the notes',
   '- Step 2: done — add the notes test', '## Open questions', 'none', '## Lint', 'not available yet'].join('\n');
-const TEST_DONE = ['## Result: done', '## Summary', '- 2 test files written', '## Test runs', '- scoped: 2 test files, 14 passed',
+// Codex writes the plan tests line; the launcher's gate adds the scoped line (the fake scripts of the worktree)
+const TEST_DONE = ['## Result: done', '## Summary', '- 2 test files written', '## Test runs', '- plan tests: 1 test files, 3 passed',
   '## Lint', 'not available yet'].join('\n');
 // both steps on Codex, every step fresh; the Claude verify session ends the chain
 const CODEX_ENV = { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_ENGINE_TEST: 'codex', AUTO_PIPELINE_FRESH_SESSIONS: '',
@@ -120,9 +121,11 @@ test('codex chain: implement and test on Codex, both done → one Claude session
   assert.deepEqual(r.prompts, [`${s.base} --start-at=verify --handoff=${s.handoff}`]);
   const at = (re) => { const m = r.out.match(re); assert.ok(m, `missing ${re}\n${r.out}`); return m.index; };
   const order = [/codex implement: started/, /^- [\d:]+ — Step 1: done — change the notes$/m, /implement engine: codex$/m, /handoff: written; Test starts in a new session/,
-    /codex test: started/, /codex scoped: 2 test files, 14 passed/, /test engine: codex$/m, /handoff: written; Verify starts in a new session/,
-    /fresh session for verify started/].map(at);
+    /codex test: started/, /codex test: gate started/, /codex scoped: 2 test files, exit 0, 14 tests, 14 pass/, /test engine: codex$/m,
+    /handoff: written; Verify starts in a new session/, /fresh session for verify started/].map(at);
   assert.deepEqual(order, [...order].sort((x, y) => x - y), r.out);
+  // the gate ran the scope and the scoped run of the worktree, with the run base
+  assert.deepEqual(r.suite, ['MARK scope full --base origin/develop', 'SLOT one test/a.test.mjs test/b.test.mjs']);
   assert.match(r.out, /^## Implementation$/m);
   assert.match(r.out, /^## Tests$/m);
   assert.match(r.out, /^## Status: VERIFIED — AWAITING REVIEW$/m);
@@ -168,10 +171,26 @@ test('codex chain: a failed result with no tree change → the launch prompt; wi
 test('codex chain: a test result with a sandbox line → the Claude test session with --start-at=test', { skip: NO_JQ }, (t) => {
   const s = chainSetup({ git: true });
   cleanup(t, s);
-  const sandbox = TEST_DONE.replace('- scoped: 2 test files, 14 passed', '- scoped: 1 test files, 3 passed\n- sandbox: test/orders.test.mjs — listen EPERM');
+  const sandbox = TEST_DONE.replace('- plan tests: 1 test files, 3 passed', '- plan tests: 1 test files, 3 passed\n- sandbox: test/orders.test.mjs — listen EPERM');
   const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'notes.txt', FAKE_CODEX_TEST: sandbox } });
   assert.match(r.out, /test engine: codex → claude \(sandbox: test\/orders\.test\.mjs\)/);
   assert.deepEqual(r.prompts, [`${s.base} --start-at=test --handoff=${s.handoff}`]);
+  // the block already falls back: the gate runs nothing
+  assert.deepEqual(r.suite, []);
+  assert.match(r.log, /gate: skipped \(the block already falls back\)/);
+});
+
+test('codex chain: a failing scoped gate → the Claude test session with --start-at=test and the failed file', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  // test/a.test.mjs is no repo file of the chain worktree: the sort of the gate calls it "not a test file"
+  const r = s.run({ codexFirst: 'implement', env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'notes.txt', FAKE_CODEX_TEST: TEST_DONE, FAKE_SLOT_EXIT: '1' } });
+  assert.match(r.out, /codex test: gate started/);
+  assert.match(r.out, /test engine: codex → claude \(tests failed: test\/a\.test\.mjs\)/);
+  assert.doesNotMatch(r.out, /test engine: codex$/m);
+  assert.deepEqual(r.prompts, [`${s.base} --start-at=test --handoff=${s.handoff}`]);
+  assert.match(readFileSync(codexFile(s, 'test.txt'), 'utf8'), /^- failed: test\/a\.test\.mjs — not a test file: test\/a\.test\.mjs$/m);
+  assert.ok(existsSync(codexFile(s, 'gate.out')), 'the gate log stays for the Claude session');
 });
 
 test('codex chain: Codex changes a file and exits 1 → the check and the lint run first, then the resume fallback', { skip: NO_JQ }, (t) => {
@@ -323,9 +342,9 @@ test('the rendered launcher: the launch passes implement, the resume guard, the 
   assert.ok(resume.includes('A Codex step of $slug is still running.'));
   const resumeCall = sh.slice(sh.indexOf('start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$fresh_arg$engine_arg$fast_arg --resume'));
   assert.match(resumeCall.split('\n')[1], /"\$report" "\$log" "\$run_settings" "\$chain"$/);
-  // the cleanup and the launch remove the seven Codex files
+  // the cleanup and the launch remove the eight Codex files
   for (const f of ['codex-implement.txt', 'codex-test.txt', 'codex-implement.out', 'codex-test.out', 'codex-mark.json', 'codex-implement-lint.txt',
-    'codex-test-lint.txt']) {
+    'codex-test-lint.txt', 'codex-gate.out']) {
     assert.equal(sh.split(`"$RUNS_DIR/$slug-${f}"`).length - 1, 2, f);
   }
   assert.doesNotMatch(sh, /\bpkill\b|\bkillall\b/);
@@ -347,22 +366,20 @@ test('rendering: the codex module adds the two pipeline skills; without it neith
     assert.ok(text.includes('The "Test (one file)" row** runs `check-slot.mjs one`'), `${p}: the one-file row and the test line`);
     const exception = p === 'implement'
       ? 'The one exception: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`; never write there yourself.'
-      : 'The two exceptions: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`, and `codex-step.mjs sort` makes a temporary worktree of the base in the temp folder and removes it; never write there, or make a worktree, yourself.';
+      : 'The one exception: `check-slot.mjs` writes its ticket in the test line folder `~/.cache/claude-check-slots/`; never write there yourself.';
     assert.ok(text.includes(exception), `${p}: the Limits exception`);
     // issue #322: the test rows use the system temp folder, and the agent never moves TMPDIR into the worktree
     assert.ok(text.includes('The test rows make and remove their throwaway test folders in the system temp folder: these writes of the test processes are allowed.'), p + ': the test process temp folder allowance');
     assert.ok(text.includes('never set `TMPDIR` to a folder in the worktree.'), p + ': the temp folder rule');
     if (p === 'test') {
-      // failures after the fix loop: read from the end of the output, sorted by codex-step.mjs sort; base failures and flaky files are no failure
-      for (const s of ['[check-slot] failing in part <i>/<n> (exit <code>):', 'node .claude/scripts/codex-step.mjs sort --worktree . --base origin/<base> --file <file>',
-        '`- base failure: <file>:<line> — <test name>`', '`- flaky: <file> — passed alone`', 'Only `- base failure:` and `- flaky:` lines → `## Result: done`',
-        'A `- base failure:` or `- flaky:` line of `codex-step.mjs sort` does not',
-        // only a file of the diff is "in the change" without a run; the Claude sort rules wait until after the fix loop
-        'It runs each file that is not in the diff alone on the branch', 'one whose test names cannot be compared',
-        'the Claude test session runs only its open files', '**The sort rules of the test skill**']) assert.ok(text.includes(s), `test: ${s}`);
-      assert.ok(!text.includes('a file of the change or a scoped test of it'), 'test: no scoped test is in the change');
-      assert.ok(text.includes('do not sort inside the fix loop; sort once, after it'), 'test: sort only after the fix loop');
-      assert.ok(text.includes('That block keeps `## Summary`, `## Test runs` (with the `- scoped:` line of the gate) and `## Lint`'), 'test: partial fallback has the required evidence');
+      // Codex runs only its own and the plan's test files; the launcher's gate runs the scope and the sort after the session
+      for (const s of ['[check-slot] failing in part <i>/<n> (exit <code>):', 'the launcher runs the scoped gate after it (codex-step.mjs gate)',
+        'only with the test files that you wrote or changed and the test files that the plan\'s Tests section names, also in each run of the fix loop',
+        'Do not run `suite-mark.mjs scope` and do not run the scoped list.', 'it adds the `- scoped:` line and the sort lines to your block',
+        '`- failed: <file> — in the change`', '- plan tests: <k> test files, <counts>',
+        'A `## Result: done` block with no `- plan tests:` line is still done', 'A `- base failure:` or `- flaky:` line of the gate does not send the step back',
+        '**The sort rules of the test skill**', 'full access limited to the worktree and the test line folder']) assert.ok(text.includes(s), `test: ${s}`);
+      for (const s of ['codex-step.mjs sort', '- scoped: <k> test files', 'scope full --base origin/<base>']) assert.ok(!text.includes(s), `test: no ${s}`);
     }
     assert.doesNotMatch(text, /@@/);
   }
