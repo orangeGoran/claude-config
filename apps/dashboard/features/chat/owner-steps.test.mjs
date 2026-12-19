@@ -48,7 +48,7 @@ test('the agent row draws the boxes and the chat log sends the tick', () => {
   const stream = readFileSync(new URL('./stream.js', import.meta.url), 'utf8');
   const panel = readFileSync(new URL('./panel.js', import.meta.url), 'utf8');
   assert.match(stream, /ownerStepsHtml\(md\(it\.text\), it\.text, loadOwnerSteps\(ownerStepsKey\(c\.key, c\.view \|\| c\.session, it\.i\)\), !!c\.view\)/);
-  assert.match(panel, /closest\('input\.ostepbox'\)[\s\S]{0,400}chatSendMsg\(c, saveOwnerStep\(ownerStepsKey\(c\.key, c\.session, row\.dataset\.i\)/);
+  assert.match(panel, /closest\('input\.ostepbox'\)[\s\S]{0,400}chatSendMsg\(c, saveOwnerStep\(ownerStepsKey\(c\.key, c\.session, row\.dataset\.i\), \+box\.dataset\.ostep, box\.checked\), undefined, undefined, \{ stay: true \}\)/);
   const index = readFileSync(new URL('../index.mjs', import.meta.url), 'utf8');
   assert.match(index, /'owner-steps\.js'/);
 });

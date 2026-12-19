@@ -223,13 +223,14 @@ function chatBind(p, root = byId('chat')) {
       return;
     }
     if (j) { e.preventDefault(); return chatJump(find(c.key) || c.p, j.dataset.jump); }
-    // a [you] step box: the tick is saved, and the agent gets "N done" (or "N not done" when the owner takes the tick back)
+    // a [you] step box: the tick is saved, and the agent gets "N done" (or "N not done" when the owner takes the tick back);
+    // the log keeps its place, so the owner sees the other steps
     const box = e.target.closest && e.target.closest('input.ostepbox');
     if (box) {
       const row = box.closest('.amsg.agent[data-i]');
       if (!row || c.view) return;
       box.closest('li').classList.toggle('done', box.checked);
-      return chatSendMsg(c, saveOwnerStep(ownerStepsKey(c.key, c.session, row.dataset.i), +box.dataset.ostep, box.checked));
+      return chatSendMsg(c, saveOwnerStep(ownerStepsKey(c.key, c.session, row.dataset.i), +box.dataset.ostep, box.checked), undefined, undefined, { stay: true });
     }
     // "Do it" under an answer with a git add block and a commit message: the agent gets the request to run both
     const doit = e.target.closest && e.target.closest('button.cdoit');
