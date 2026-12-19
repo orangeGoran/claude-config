@@ -683,6 +683,44 @@ test('judge3 writes quality3 with the keptId for A, B and C1, kept.json and cost
   assert.equal(lineOf('C1', 'c1-1').startsWith('C1: claude 1/2 '), true);
   for (const [v, run] of [['A', 'a-1'], ['B', 'b-1'], ['C1', 'c1-1']]) assert.ok(out.lines.includes(lineOf(v, run)), `${lineOf(v, run)}\n${out.lines.join('\n')}`);
   assert.equal(existsSync(path.join(sb.dir, '.lock')), false);
+
+  // a second call whose C1 copy cannot be made: exit 1, and the older C1 score with the same keptId does not stay current
+  const c1Metrics = path.join(sb.dir, 'runs', 'c1-1', 'metrics.json');
+  const c1Score = q3(sb, 'c1-1');
+  const badClone = (cmd, a, o) => (cmd === 'git' && a.includes('clone') && String(a.at(-1)).endsWith('C1-copy')
+    ? { status: 128, stdout: '', stderr: 'fatal: Ana broke the clone' } : sb.run(cmd, a, o));
+  const again = await judge3(args(sb, { variants: ['B', 'C1'], deps: { run: badClone } }));
+  assert.equal(again.exitCode, 1, again.lines.join('\n'));
+  assert.ok(again.lines.some((l) => l.startsWith('C1: failed: ')), again.lines.join('\n'));
+  assert.ok(again.lines.includes('C1: older quality3 removed (no run in this call)'), again.lines.join('\n'));
+  assert.equal(q3(sb, 'c1-1'), undefined);
+  assert.equal(keptJson(sb).keptId, kept.keptId, 'the same kept set');
+  assert.equal(q3(sb, 'b-1').keptId, kept.keptId, 'B is scored again');
+
+  // the same failure again: C1 has no older score now, so no removal line
+  const third = await judge3(args(sb, { variants: ['B', 'C1'], deps: { run: badClone } }));
+  assert.equal(third.exitCode, 1, third.lines.join('\n'));
+  assert.ok(third.lines.some((l) => l.startsWith('C1: failed: ')), third.lines.join('\n'));
+  assert.equal(third.lines.some((l) => l.includes('older quality3 removed')), false, third.lines.join('\n'));
+
+  // a C1 suite run that does not end (a file at a suite path in the copy): exit 1, and the older score is removed
+  writeFileSync(c1Metrics, JSON.stringify({ ...readJson(c1Metrics), quality3: c1Score }));
+  const suitePath = suiteFiles(sb.dir, 'claude')[0];
+  const collide = (cmd, a, o) => {
+    const r = sb.run(cmd, a, o);
+    const into = String(a.at(-1));
+    if (cmd === 'git' && a.includes('clone') && into.endsWith('C1-copy')) {
+      mkdirSync(path.dirname(path.join(into, suitePath)), { recursive: true });
+      writeFileSync(path.join(into, suitePath), '// Ana left a file here\n');
+    }
+    return r;
+  };
+  const fourth = await judge3(args(sb, { variants: ['B', 'C1'], deps: { run: collide } }));
+  assert.equal(fourth.exitCode, 1, fourth.lines.join('\n'));
+  assert.ok(fourth.lines.includes(`C1: failed: name collision ${suitePath}`), fourth.lines.join('\n'));
+  assert.ok(fourth.lines.includes('C1: older quality3 removed (no run in this call)'), fourth.lines.join('\n'));
+  assert.equal(q3(sb, 'c1-1'), undefined);
+  assert.equal(q3(sb, 'b-1').keptId, kept.keptId, 'B is scored again');
 });
 
 test('judge3 refuses a missing result, an unknown target, a target with no acceptance and a sandbox with no requirement list; --variants B gives the new keptId to A and B only', async (t) => {
@@ -846,6 +884,17 @@ test('a quota stop of the target requirement list gives exit 3 with no judge/v3;
   assert.ok(reqStages().every((s) => s.codex.total > 0), JSON.stringify(reqStages()));
   assert.equal((await judge3(args(sb, { variants: ['B'], deps: { runCodex: runCodexFn } }))).exitCode, 0);
   assert.equal(reqStages().length, 2);
+});
+
+test('a requirement-list Codex session that reads a target deny folder is a leak, and the leak marks both suites', async (t) => {
+  const sb = await targetSandbox(t);
+  sb.vbin.set(codexOnly(ORDERS_SUITE, { codex: { requirements: { commands: [`cat ${sb.deny}/notes.txt`] } } }));
+  const out = await judge3(args(sb, { variants: ['B'] }));
+  assert.equal(out.exitCode, 0, out.lines.join('\n'));
+  const req = readJson(path.join(sb.dir, 'judge', 'v2', 'requirements.json'));
+  assert.equal(req.leak?.suspect, true, JSON.stringify(req.leak));
+  assert.ok(out.lines.includes('requirements: leak suspected'), out.lines.join('\n'));
+  assert.deepEqual([keptJson(sb).suites.claude.leak, keptJson(sb).suites.codex.leak], [true, true]);
 });
 
 test('a failed setup of the target base or merge copy gives exit 1 with its line, and no triage and no kept set', async (t) => {

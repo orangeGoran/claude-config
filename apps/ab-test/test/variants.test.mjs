@@ -11,7 +11,7 @@ import { makeResultCopy, prepareTargetCopy, runHidden } from '../judge.mjs';
 import { AGENTS_TEXT } from '../side-a.mjs';
 import { targetOf } from '../targets.mjs';
 import {
-  fixPrompt, forkClaudeSession, forkCodexHome, makeFixTree, mergeFindings, recheckResult, retestRun, runCodexImpl, runFix, runRecheck,
+  excludeLine, excludeUntracked, fixPrompt, forkClaudeSession, forkCodexHome, makeFixTree, mergeFindings, recheckResult, retestRun, runCodexImpl, runFix, runRecheck,
   runReview, runVariants, snapshotOf, snapshotRetest, snapshotState,
 } from '../variants.mjs';
 import { FAKE_BOOTSTRAP, JUDGE_NEEDLE, VARIANT_HIDDEN, fakeVariantSandbox, folder, git } from './ab-helpers.mjs';
@@ -706,6 +706,22 @@ test('runVariants of a target: the setup runs in x-1 and in each fix tree before
   assert.equal(metricsOf(s.dir, 'runs/c4-1').status, 'done');
 });
 
+test('excludeLine escapes the special characters of a name, and git then ignores exactly that file', async (t) => {
+  assert.equal(excludeLine('plain.txt'), '/plain.txt');
+  assert.equal(excludeLine('a*b#.txt'), '/a\\*b\\#.txt');
+  assert.equal(excludeLine('sub/[x]?!\\y'), '/sub/\\[x]\\?\\!\\\\y');
+  // a real tree: the setup file `a*b#.txt` goes out of the diff, and its look-alike `aXb#.txt` stays
+  const s = await fakeVariantSandbox(t);
+  const tree = path.join(s.dir, 'exclude-tree');
+  mkdirSync(tree);
+  git(tree, 'init', '-q');
+  writeFileSync(path.join(tree, 'a*b#.txt'), 'made by a setup\n');
+  assert.equal(excludeUntracked(tree, s.run), 1);
+  assert.ok(readFileSync(path.join(tree, '.git', 'info', 'exclude'), 'utf8').split('\n').includes('/a\\*b\\#.txt'));
+  writeFileSync(path.join(tree, 'aXb#.txt'), 'made by the session\n');
+  assert.deepEqual(git(tree, 'ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean), ['aXb#.txt']);
+});
+
 test('runVariants of a target: a failed fix tree setup fails that fix with no session, and a failed x-1 setup starts no codex', async (t) => {
   const s = await fakeVariantSandbox(t, { target: true });
   const res = await runVariants({ ...s.common, env: { ...s.env, FAKE_PNPM_FAIL_AT: '*/runs/c3-*/tree' }, only: ['C3', 'C4'] });
@@ -776,4 +792,13 @@ test('runVariants of a target: every Claude stage denies the target deny path, a
   const rule = `Read(/${s.deny}/**)`;
   for (const c of claude) assert.ok(c.args.some((a) => a.includes(rule)), `${c.kind}: ${c.args.join(' ')}`);
   for (const c of calls) assert.ok(String(c.PATH).startsWith(`${s.node}${path.delimiter}`), `${c.engine} ${c.kind}: ${c.PATH}`);
+
+  // the Codex implementation session (x-1) of C4 runs with the target env too, and its read of the deny path is a leak
+  const x = await fakeVariantSandbox(t, { target: true });
+  x.vbin.set({ codex: { impl: { commands: [`cat ${x.deny}/notes.txt`] } } });
+  await runVariants({ ...x.common, only: ['C4'] });
+  const impl = x.vbin.calls().filter((c) => c.kind === 'impl');
+  assert.equal(impl.length, 1, JSON.stringify(x.vbin.calls().map((c) => c.kind)));
+  assert.ok(String(impl[0].PATH).startsWith(`${x.node}${path.delimiter}`), `impl: ${impl[0].PATH}`);
+  assert.equal(metricsOf(x.dir, 'runs/x-1').leak.suspect, true, JSON.stringify(metricsOf(x.dir, 'runs/x-1').leak));
 });

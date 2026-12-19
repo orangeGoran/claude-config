@@ -1019,7 +1019,17 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
     writeJson(path.join(v3, 'kept.json'), { keptId, merge: ticket.merge, suites: kept });
 
     for (const v of list) {
-      if (!resultRunsOf[v]) continue;
+      if (!resultRunsOf[v]) {
+        // a result with no run in this call (its copy failed, or a suite run did not end) keeps no older score: an older
+        // `quality3` with the same keptId would show as current
+        const old = readJson(metricsFile[v]);
+        if (old?.quality3) {
+          delete old.quality3;
+          writeMetrics(metricsFile[v], old);
+          say(`${v}: older quality3 removed (no run in this call)`);
+        }
+        continue;
+      }
       const q = scoreResult({ kept, runs: resultRunsOf[v], keptId });
       const m = readJson(metricsFile[v]);
       if (!m) { say(`${v}: failed: no metrics.json`); exitCode = Math.max(exitCode, 1); continue; }

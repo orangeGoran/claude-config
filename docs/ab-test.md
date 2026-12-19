@@ -367,6 +367,7 @@ The results: A is the merge run. B is `runs/b-<k>` of the judge; C1 to C4 are th
 The score counts only the kept names of the TAP output. A kept name that a loaded file does not list counts as a fail. A `# SKIP` or `# TODO` test counts as a fail. A file that does not load counts each kept name as a fail. A file with no result counts its kept names in `unjudged`.
 
 `kept.json` holds the kept and dropped tests of each suite, the leak of each suite and the `keptId` (the start of the SHA-256 of the lists and the suite hashes). Each `quality3` holds the `keptId` it was made with. A `--variants` call with a smaller list can change the `keptId`; the results that it did not score then show `v3 stale` until a call with the full list.
+A listed result whose copy fails or whose suite run does not end gets no new score, and the call removes its older `quality3` (`<V>: older quality3 removed (no run in this call)`), so the report shows `not judged`, not an old score.
 
 Hidden rule: the writers and the triages work outside the sandbox; the Claude sessions cannot read the sandbox, the main checkout or its other worktrees. Every writer and triage gets the leak scan: a read of the main checkout, of another worktree or of a sandbox path is `leak suspected`. A suite with a suspected leak shows `leak suspected` in the report and the ticket does not count in v3 mode. The suites are in `judge/v3/`, which side B cannot read.
 

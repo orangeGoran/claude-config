@@ -577,6 +577,18 @@ test('targetsExp2Html: a planning Codex session that is not measured keeps the t
   assert.match(rowOf(html, 'Counted tickets'), /^<td>\d+<\/td><td>0<\/td>/);
 });
 
+test('targetsExp2Html: each not-counted reason shows its exact text in its column, and the ticket counts in no column', () => {
+  // A: no Claude usage; B: an unjudged v3 result; C3: its own fix stage read a leak path; C4: a v3 suite leak
+  const row = withV3(makeRow(9001, { aTokens: 10000 * K }), { B: q3({ unjudged: 2 }), C4: q3({ leak: true }) });
+  row.a.claude = { total: null, cost: null };
+  row.fixes.C3.m.leak = { suspect: true, lines: ['cat /made-up/deny/notes.txt'] };
+  const html = targetsExp2Html({ keys: ['api'], byKey: { api: [row] }, notes: '' });
+  const cells = [...(rowOf(html, 'PR #9101 <small>20261218-100000-ana-9001</small>') ?? '').matchAll(/<td>(.*?)<\/td>/g)].map((m) => m[1]);
+  const why = cells.map((c) => c.match(/not counted: ([^<]*)/)?.[1] ?? null);
+  assert.deepEqual(why, ['Claude tokens not measured', 'v3 unjudged', 'suspected leak', 'v3 leak suspected']);
+  assert.match(rowOf(html, 'Counted tickets'), /^<td>0<\/td><td>0<\/td><td>0<\/td><td>0<\/td>$/);
+});
+
 test('writeTargetsExp2Report reads <root>/<key>/<pr>/ of each target ticket and writes exp2-targets.html with no root path', (t) => {
   const root = folder(t, 'ab-report2-');
   const marker = '/tmp/made-up/ROOT-MARKER-shop';
