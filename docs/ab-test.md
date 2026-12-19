@@ -40,6 +40,8 @@ With `--plan`, side B gets the plan text in place of the ticket text. The harnes
 
 `judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>]` runs the judge v2 on the results of A, B and C1 to C4 (default: all six). It prints one line per variant. Example: `node apps/ab-test/ab.mjs judge2 --ticket 290`.
 
+`judge3 --ticket <n> [--variants <A,B,C1>] [--model <id>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>]` runs the judge v3 on the results of A, B and C1 to C4 (default: all six; `A` is always added). It needs the requirement list of `judge2`. `--model` is the Claude model (default: the side B model); the Codex model and effort come from `~/.codex/config.toml`, and with no model there the command exits 2 and asks for `--codex-model`. It prints one line per stage and per result. Example: `node apps/ab-test/ab.mjs judge3 --ticket 290`.
+
 `report --exp 2 [--notes <file>]` writes the page of experiment 2 to `<root>/report/exp-2.html` and prints the command that saves it. `report` takes exactly one of `--round`, `--targets` and `--exp`. Example: `node apps/ab-test/ab.mjs report --exp 2 --notes ~/.cache/claude-ab-test/report/exp-2-notes.md`.
 
 `status` also lists the runs `x-<n>` and `c1-<n>` to `c4-<n>` and the folders below `reviews/` and `rechecks/`, each with its status, its minutes, and its Claude and Codex tokens.
@@ -289,6 +291,50 @@ Side A has no run tree: its hidden result is the control run, and its blind diff
 
 Time caps: requirements 30 minutes, judge 30, confirm 20. A quota stop ends `judge2` with exit 3; the other failures are listed and the command exits 1.
 
+## The judge v3
+
+`judge3` measures the results of A, B and C1 to C4 with hidden acceptance tests that are written from the plan before any implementation is read. Reason: the hidden tests of `judge2` are A's own tests, so a test that checks A's exact names can fail on a correct variant.
+
+It runs only on claude-config tickets (a ticket with a `target` is refused with exit 2). It holds the sandbox lock. No variant runs again.
+
+Two writers, one per provider: Claude writes one suite, Codex writes the other, in parallel. Each writer is read-only and works in a new temp folder outside the sandbox with `plan.md` (the plan text of `runs/b-<k>`, the plan that every variant got), `requirements.json` (the `judge2` list) and `base/` (the files of the base commit, with no `.plans/`, no `changelog.d/`, no stripped agent config and no `CLAUDE.md`). The folder holds no result of A, B or C1 to C4.
+
+The writer tests only the behaviour that the plan states, and uses only names (paths, exports, commands, options, output texts) that the plan states or that exist in `base/`. A requirement that the plan gives no name for goes to `untestable`, with the reason.
+
+The writer answers in JSON; the harness writes the files. Each file is `<folder>/ab-v3-<engine>-<n>.test.mjs`. The folder must be a normalized relative path, must exist in `base/` with its real path below `base/`, and must be a `test/` folder or lie below one; else the writer fails with `failed: bad answer`. Each requirement id must occur in a `covers` list or in `untestable`. An answer with no file is a done suite with 0 tests.
+
+The suite of each engine is kept in `judge/v3/<engine>/tests/` and is made once. A later call reuses it; delete the folder to write it again. A writer that did not end done is renamed to `.try-<k>` and runs again.
+
+The base run: both suites run on a copy of the base commit (`judge/v3/base`). A test that passes there is `regression`; a test that fails there is `new`; a test of a file with no result there is `unknown` (it counts in the pass rate, not in the new or regression sums).
+
+The merge run: both suites run on a copy of the merge commit (`judge/v3/merge`). Each failing test goes to a triage of the other provider (Codex triages the Claude suite, Claude triages the Codex suite). The triage works read-only in a new temp folder with `plan.md`, `failures.json`, `tests/` and `code/` (the merge commit files). It marks each failure `a-defect` or `bad-test`, with quotes.
+
+The harness checks the quotes. An `a-defect` counts only when its plan quote is in `plan.md` and its code quote is in the named file of the merge commit (or the code quote is empty and the plan names a file that the merge commit does not have). A `bad-test` counts only when its test quote is in the failing suite file, and its plan quote is in `plan.md` (or the plan quote is empty and `why` names an assumed name in backticks that is in the test quote and is neither in `plan.md` nor in `base/`). Any other answer is `unsure`.
+
+A file that fails before its first test on the merge commit is one triage item with the name `<load>`. As `a-defect`, the file is one kept unit: a result passes it when the file loads and none of its tests fails. As `bad-test` or `unsure`, the whole file leaves the kept set.
+
+The kept set: each test that passed on the merge commit, plus each `a-defect`. These leave it: `bad-test`, `unsure`, a duplicate name in one file, a test with `# SKIP` or `# TODO` on the merge run (`skipped on merge`), and every test of a merge file with no result (`unjudged on merge`).
+
+The name-guess check: a kept test that fails on a result with a missing export, function, constructor or module is checked by a script. When the missing name is neither in `plan.md` nor in `base/`, the test leaves the kept set for every result as `name not in plan`. Reason: such a test passes on A (A used that name) but fails a correct variant for a name that the plan never gave.
+
+The results: A is the merge run. B is `runs/b-<k>` of the judge; C1 to C4 are their newest done fix runs. Each result gets a copy `judge/v3/<V>-copy`, and both suites run there once. A flaky test can fail once.
+
+The score counts only the kept names of the TAP output. A kept name that a loaded file does not list counts as a fail. A `# SKIP` or `# TODO` test counts as a fail. A file that does not load counts each kept name as a fail. A file with no result counts its kept names in `unjudged`.
+
+`kept.json` holds the kept and dropped tests of each suite, the leak of each suite and the `keptId` (the start of the SHA-256 of the lists and the suite hashes). Each `quality3` holds the `keptId` it was made with. A `--variants` call with a smaller list can change the `keptId`; the results that it did not score then show `v3 stale` until a call with the full list.
+
+Hidden rule: the writers and the triages work outside the sandbox; the Claude sessions cannot read the sandbox, the main checkout or its other worktrees. Every writer and triage gets the leak scan: a read of the main checkout, of another worktree or of a sandbox path is `leak suspected`. A suite with a suspected leak shows `leak suspected` in the report and the ticket does not count in v3 mode. The suites are in `judge/v3/`, which side B cannot read.
+
+`variants` and `run-b` refuse with exit 2 when `judge/v3/` exists (`judge v3 tests exist: the implementers must run before judge3`). They check it under the sandbox lock.
+
+File safety: the harness copies a suite file into a copy only when no file of that path exists there; else that copy fails with `failed: name collision <path>` and no file changes. It writes the manifest `<copy>/.ab-v3-installed-<engine>.json` before the copy and removes exactly its files after the run. A manifest that a stopped call left is used at the next call: its files are removed only when their text is unchanged; else the run fails with `failed: leftover changed <path>`.
+
+Bias that stays: a test that compares an output text that the plan does not quote, and that A happens to match, passes on A and is never triaged. The writer prompt forbids it; the report shows the fails of the kept tests per result.
+
+The cost of the 2 writers and the 2 triages is in `judge/v3/cost.json`, with every try (`try: true` for a stopped or failed stage). It is the same for every variant and is never added to a variant total.
+
+Time caps: writer 30 minutes, triage 20. A quota stop ends `judge3` with exit 3 and frees the lock; a failed writer or triage gives exit 1 and writes no `quality3`.
+
 ## The report v2
 
 `report --exp 2` reads the tickets of round 1 and the metrics of each sandbox. It reads files only.
@@ -310,6 +356,14 @@ The winner is the passing variant with the lowest median total tokens. With no p
 The second reviewer adds value on a ticket when C3 has fewer confirmed defects or a higher coverage than C1, or C4 than C2 (only tickets where both variants of the pair count). The answer: `not decided` with fewer than 3 such tickets; `not needed` when it adds value on none; `always` when it adds value on half of them or more; `only for complex changes` when every ticket where it adds value has an A diff above the median; else `not needed`.
 
 The page also shows the extra tokens and cost of the second reviewer (C3 − C1, C4 − C2).
+
+The judge v3 rows (only for a ticket with a judge v3 result): `Acceptance v3 (claude suite)`, `Acceptance v3 (codex suite)`, `Acceptance v3 new / regression`, `A defects found by v3`, `v3 tests dropped (bad test, unsure, name not in plan, unjudged on merge)` and `v3 passes on dropped tests` (never added to the rate). A result scored with an old kept set shows `v3 stale (run judge3 again)`; a suite with a suspected leak shows `leak suspected`.
+
+Below each ticket table: `Judge v3 cost: claude <tokens> <dollars>, codex <tokens> (the same for every variant, not in the totals)`. The summary shows the v3 cost over the tickets. Neither is added to a variant total or to A ÷ variant.
+
+v3 mode: when at least one result has a judge v3 result, the hidden new term of the success rule is replaced by the v3 term. The median v3 pass rate of the variant (kept tests of both suites) must be at least A's, with no tolerance, and at least 90 %. Example: a variant with 95 % against A's 93 % passes the term; 92 % fails it. The hidden existing term stays.
+
+In v3 mode a ticket does not count for a variant when A or the variant has `no v3 result`, a `v3 stale` result, a `v3 unjudged` file, or a suite with `v3 leak suspected`. A ticket with no kept v3 test still counts; only its v3 rate is left out, with a note. A v3 median over no ticket is `n/a` and fails the term.
 
 ## metrics.json
 
@@ -371,6 +425,8 @@ Experiment 2 adds these keys:
 
 `quality2`: written by `judge2`: `{ requirements: { met, partial, missing, total, coverage, listId }, findings, confirmed: { high, medium, low, test }, hidden: { new: { pass, fail }, existing: { pass, fail }, excluded, unjudged } }`. `listId` is the id of the requirement list of the score (the start of the SHA-256 of `judge/v2/requirements.json` items). `side-a` keeps it. A new `judge2` of the result removes it first, so a judgment that fails leaves no old score.
 
+`quality3`: written by `judge3`: `{ keptId, suites: { claude, codex: { pass, fail, unjudged, kept, dropped, leak } }, new, regression, unknown: { pass, fail }, unjudged, aDefects, dropped: { pass, fail }, rate, failures: [{ suite, file, name, line }] }`. `rate` is pass ÷ (pass + fail) of the kept tests of both suites, or null with no kept test. `aDefects` counts the `a-defect` tests that the result fails. `dropped` counts the result's passes and fails on the dropped tests. `side-a` keeps it.
+
 A reader treats a missing key as null.
 
 ## Runbook of experiment 2
@@ -380,6 +436,7 @@ A reader treats a missing key as null.
 3. For each round 1 ticket, run `node apps/ab-test/ab.mjs side-a --ticket <n> --slug <slug>` and `node apps/ab-test/ab.mjs rescan --ticket <n>`, so A has the active minutes and the full planning.
 4. Smoke ticket: run `node apps/ab-test/ab.mjs variants --ticket 290`, then `node apps/ab-test/ab.mjs status --ticket 290`. Check: every stage is `done`, no `leak suspected`, `codex login status` still works, `~/.codex/auth.json` is still a file, the `c2-1` fix tokens are below the `x-1` tokens, and the `x-1` retest result is near B's (the `variants` output prints a `<snapshot>: retest …` line for each; the full result is in `runs/<snapshot>/retest.json`; a test that fails only under Codex points at the sandbox network rule). Then run `node apps/ab-test/ab.mjs judge2 --ticket 290`. On `failed: resume` or `failed: codex login changed`, stop and tell the owner.
 5. The other 5 tickets, at most 3 at the same time (one terminal per ticket): `variants --ticket <n>`, then `judge2 --ticket <n>`, in the order of `tickets.json` (#344, #340, #343, #316, #311). A quota stop (exit 3) ends the chain: run the same command again after the window resets; done stages are skipped.
+5a. After the `judge2` lines of all 6 tickets: run `node apps/ab-test/ab.mjs judge3 --ticket <n>`, first #290 as the smoke ticket. The owner reads `judge/v3/kept.json` of #290 (the dropped tests, the A defects, the name-guess drops) and the leak lines, then says go for the other 5 tickets, at most 3 at the same time.
 6. Run `node apps/ab-test/ab.mjs report --exp 2 --notes <notes .md>`, then `node scripts/artifact-copies.mjs --save <page>`, and give the owner the link.
 7. Later, only after the owner's go: run the winner on the 6 round 2 tickets of `tickets.json`: `prepare`, `side-a`, `run-b --plan` (the Claude snapshot, also for a Codex winner, because B is the baseline), `variants --ticket <n> --only <winner>` (nothing for B), `judge2 --ticket <n> --variants A,B,<winner>`. `report --exp 2` has no round 2 page yet: until then, read the `judge2` lines and `status`.
 8. Later, with its own plan: one full unit suite run per result, when the test line has the hours for it.

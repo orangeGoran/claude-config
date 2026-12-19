@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claudeArgs, DENY, envOf, setupEnv, makeHome, makeSetupHome, defaultModel, promptOf, planPromptOf, exitCodeOf, rescanRun, KILL_WAIT_MS } from '../side-b.mjs';
+import { claudeArgs, DENY, envOf, setupEnv, makeHome, makeSetupHome, defaultModel, promptOf, planPromptOf, exitCodeOf, rescanRun, runB, KILL_WAIT_MS } from '../side-b.mjs';
 import { KILL_WAIT_MS as SANDBOX_KILL_WAIT_MS } from '../sandbox.mjs';
 import { folder, writeTargets } from './ab-helpers.mjs';
 
@@ -225,6 +225,31 @@ test('rescanRun refuses a sandbox that another live process holds and leaves met
   assert.throws(() => rescanRun({ dir, n: 1, repo: null }), (e) => e.refused === true && e.missing === false && /sandbox busy: b-9/.test(e.message));
   assert.equal(readFileSync(file, 'utf8'), before);
   assert.equal(readFileSync(path.join(dir, '.lock'), 'utf8'), lock);
+});
+
+test('runB refuses a sandbox with judge v3 tests, starts no claude and frees the lock', async (t) => {
+  const dir = folder(t);
+  writeFileSync(path.join(dir, 'ticket.json'), JSON.stringify({ number: 9001, pr: 42, base: 'b0', merge: 'm0' }));
+  mkdirSync(path.join(dir, 'judge', 'v3', 'claude', 'tests'), { recursive: true });
+  const marker = path.join(dir, 'claude-started');
+  const claude = path.join(dir, 'fake-claude');
+  writeFileSync(claude, `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
+  await assert.rejects(
+    runB({ dir, repo: '/tmp/made-up/claude-config', claude, quota: async () => ({ go: true }), deps: { otherWorktrees: () => [] } }),
+    (e) => e.refused === true && e.message === 'judge v3 tests exist: the implementers must run before judge3',
+  );
+  assert.equal(existsSync(marker), false);
+  assert.equal(existsSync(path.join(dir, 'runs')), false);
+  assert.equal(existsSync(path.join(dir, '.lock')), false);
+  // the check runs under the lock: with a live judge3 lock the busy lock answers first, and the lock stays
+  const lock = JSON.stringify({ pid: process.ppid, start: 1, run: 'judge3' });
+  writeFileSync(path.join(dir, '.lock'), lock);
+  await assert.rejects(
+    runB({ dir, repo: '/tmp/made-up/claude-config', claude, quota: async () => ({ go: true }), deps: { otherWorktrees: () => [] } }),
+    (e) => /^sandbox busy: judge3/.test(e.message),
+  );
+  assert.equal(readFileSync(path.join(dir, '.lock'), 'utf8'), lock);
+  assert.equal(existsSync(marker), false);
 });
 
 test('rescanRun checks the lock before reading any sandbox input', (t) => {

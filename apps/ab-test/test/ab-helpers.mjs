@@ -369,6 +369,44 @@ export const failingSampler = () => (opts) => startSampler({ ...opts, everyMs: 2
 // The harness passes only an env allowlist to a session (envOf()), so the fakes read their control from `control.json` in
 // their own bin folder and append each call to `calls.jsonl` there. Both scripts are CommonJS (the bin folder has no package.json).
 
+/**
+ * The judge v3 answer of both fakes (its source goes into each fake script; no outer names). `kind`: `acceptance` (default:
+ * one file in the folder `test` that tests `../src/a.mjs`, covering R1 and R2) or `triage` (default: every index of
+ * `failures.json` as `a-defect` with the first line of plan.md and the first line of `code/src/a.mjs`). `c`: the control
+ * (`answer`, `bad`, `miss`; triage: `verdict`, `planQuote`, `codeQuote`, `testQuote`, `file`, `why`). Gives `{ answer, seen }`
+ * (`seen`: every file of the cwd as `{ <relative path>: text }`).
+ */
+function fakeV3Answer(kind, cwd, c) {
+  const fs = require('node:fs'), path = require('node:path');
+  const seen = {};
+  const walk = (d, rel) => {
+    let es = [];
+    try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of es) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(path.join(d, e.name), r);
+      else { try { seen[r] = fs.readFileSync(path.join(d, e.name), 'utf8'); } catch { seen[r] = null; } }
+    }
+  };
+  walk(cwd, '');
+  const first = (rel) => String(seen[rel] ?? '').split('\n').find((l) => l.trim()) ?? '';
+  if (c.bad) return { answer: kind === 'acceptance' ? { files: [{ folder: 'test' }] } : { items: [{ index: 1, verdict: 'maybe' }] }, seen };
+  if (c.answer) return { answer: c.answer, seen };
+  if (kind === 'acceptance') {
+    const text = ["import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import { a } from '../src/a.mjs';",
+      "test('a is a number', () => assert.equal(typeof a, 'number'));", "test('a is 2', () => assert.equal(a, 2));", ''].join('\n');
+    return { answer: { files: [{ folder: 'test', text, covers: ['R1', 'R2'] }], untestable: [] }, seen };
+  }
+  const failures = JSON.parse(seen['failures.json'] || '[]');
+  const items = failures.slice(c.miss ? 1 : 0).map((f) => {
+    const verdict = c.verdict || 'a-defect';
+    const file = c.file ?? 'src/a.mjs';
+    return { index: f.index, verdict, planQuote: c.planQuote ?? first('plan.md'), testQuote: c.testQuote ?? (verdict === 'bad-test' ? first(`tests/${f.file}`) : ''),
+      file: verdict === 'a-defect' ? file : '', codeQuote: verdict === 'a-defect' ? (c.codeQuote ?? first(`code/${file}`)) : '', why: c.why ?? 'checked against the plan' };
+  });
+  return { answer: { items }, seen };
+}
+
 /** The body of the fake Node claude (runs as its own CommonJS script; no outer names). */
 function fakeVariantClaudeMain() {
   const fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
@@ -380,12 +418,15 @@ function fakeVariantClaudeMain() {
   const after = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : null; };
   const schemaText = String(after('--json-schema'));
   const kind = args.includes('--resume') ? 'fix' : args.includes('--json-schema')
-    ? (schemaText.includes('newFindings') ? 'recheck' : schemaText.includes('verdict') ? 'confirm' : 'review') : 'other';
+    ? (schemaText.includes('newFindings') ? 'recheck' : schemaText.includes('covers') ? 'acceptance' : schemaText.includes('planQuote') ? 'triage'
+      : schemaText.includes('verdict') ? 'confirm' : 'review') : 'other';
   const c = (ctl.claude && ctl.claude[kind]) || {};
   const cwd = process.cwd();
   let files = [];
   try { files = fs.readdirSync(cwd).sort(); } catch { /* none */ }
-  fs.appendFileSync(path.join(bin, 'calls.jsonl'), JSON.stringify({ engine: 'claude', kind, args, cwd, HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME || null, prompt, files }) + '\n');
+  const v3 = ['acceptance', 'triage'].includes(kind) ? fakeV3Answer(kind, cwd, c) : null;
+  fs.appendFileSync(path.join(bin, 'calls.jsonl'), JSON.stringify({ engine: 'claude', kind, args, cwd, HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME || null, prompt, files,
+    ...(v3 ? { seen: v3.seen } : {}) }) + '\n');
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   const sid = kind === 'fix' ? after('--resume') : `s-${kind}`;
   out({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-test-1' });
@@ -415,6 +456,8 @@ function fakeVariantClaudeMain() {
     const firstLine = (file) => { try { return fs.readFileSync(path.join(cwd, 'code', file), 'utf8').split('\n')[0]; } catch { return ''; } };
     answer = { items: defects.slice(c.miss ? 1 : 0).map((d) => ({ index: d.index, verdict: c.reject ? 'rejected' : 'confirmed', file: d.file,
       quote: c.badQuote ? 'Ana wrote this line nowhere' : firstLine(d.file), why: 'seen in the code' })) };
+  } else if (v3) {
+    answer = v3.answer;
   }
   if (c.noresult) process.exit(0);
   out({ type: 'result', subtype: 'success', is_error: Boolean(c.isError), session_id: sid, result: answer ? JSON.stringify(answer) : text, ...(answer ? { structured_output: answer } : {}),
@@ -437,7 +480,9 @@ function fakeVariantCodexMain() {
   let files = [];
   try { files = fs.readdirSync(cwd).sort(); } catch { /* none */ }
   const home = process.env.CODEX_HOME || null;
-  fs.appendFileSync(path.join(bin, 'calls.jsonl'), JSON.stringify({ engine: 'codex', kind, args, cwd, HOME: process.env.HOME, CODEX_HOME: home, prompt, files }) + '\n');
+  const v3 = ['acceptance', 'triage'].includes(kind) ? fakeV3Answer(kind, cwd, c) : null;
+  fs.appendFileSync(path.join(bin, 'calls.jsonl'), JSON.stringify({ engine: 'codex', kind, args, cwd, HOME: process.env.HOME, CODEX_HOME: home, prompt, files,
+    ...(v3 ? { seen: v3.seen } : {}) }) + '\n');
   if (c.fail) process.exit(1);
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
   const now = new Date().toISOString();
@@ -469,9 +514,11 @@ function fakeVariantCodexMain() {
     fs.appendFileSync(path.join(process.cwd(), 'src', 'c.mjs'), '// fixed by codex\n');
     const old = listJsonl(path.join(home || '', 'sessions'))[0];
     if (!c.noRollout && old) fs.appendFileSync(old, count(1300) + '\n');
-  } else if (['review', 'recheck', 'requirements', 'judge2'].includes(kind)) {
+  } else if (['review', 'recheck', 'requirements', 'judge2', 'acceptance', 'triage'].includes(kind)) {
     let answer;
-    if (kind === 'requirements') {
+    if (v3) {
+      answer = v3.answer;
+    } else if (kind === 'requirements') {
       answer = c.empty ? { items: [] } : c.answer || { items: [
         { id: 'R1', text: 'Ana sees a button', kind: 'behaviour' },
         { id: 'R2', text: 'A test checks the button', kind: 'test' },
@@ -505,8 +552,10 @@ function fakeVariantCodexMain() {
 
 /**
  * A temp bin folder with the fake Node `claude` and `codex` of experiment 2. Each call appends `{ engine, kind, args, cwd,
- * HOME, CODEX_HOME, prompt, files }` to `calls.jsonl` (`kind`: claude `review`, `recheck`, `confirm`, `fix`; codex `impl`,
- * `fix`, `review`, `recheck`, `requirements`, `judge2`, or the schema name). `control` (`{ claude: { <kind>: opts }, codex:
+ * HOME, CODEX_HOME, prompt, files }` to `calls.jsonl` (`kind`: claude `review`, `recheck`, `confirm`, `acceptance`, `triage`,
+ * `fix`; codex `impl`, `fix`, `review`, `recheck`, `requirements`, `judge2`, `acceptance`, `triage`, or the schema name); the
+ * `acceptance` and `triage` calls also hold `seen` (every file of the cwd with its text; see fakeV3Answer() for their answers
+ * and options). `control` (`{ claude: { <kind>: opts }, codex:
  * { <kind>: opts } }`, also later with `set()`) sets the behaviour: `fail` (exit 1), `noresult`, `isError` (claude: a result line with is_error), `bad`, `miss` (one id left
  * out), `status` (per id), `commands` (shell commands in the log), `editSnapshot` / `commitSnapshot` (a tree path),
  * `fsmonitor` (a marker path), `replaceAuth`, `noRollout`, `rolloutPrefix` (codex: a text before the prompt in the rollout); `empty` (requirements: no item), `findings` (judge2: the
@@ -518,7 +567,7 @@ export const fakeVariantBin = (t, control = {}) => {
   const set = (c) => writeFileSync(path.join(bin, 'control.json'), JSON.stringify(c));
   set(control);
   for (const [name, fn] of [['claude', fakeVariantClaudeMain], ['codex', fakeVariantCodexMain]]) {
-    writeFileSync(path.join(bin, name), `#!${process.execPath}\n'use strict';\n(${fn.toString()})();\n`);
+    writeFileSync(path.join(bin, name), `#!${process.execPath}\n'use strict';\n${fakeV3Answer.toString()}\n(${fn.toString()})();\n`);
     chmodSync(path.join(bin, name), 0o755);
   }
   const calls = () => {
@@ -543,11 +592,12 @@ export const JUDGE_NEEDLE = 'Ana-judge-needle-9001';
  * claude, session `s-1`), a transcript of `s-1` in its home that names the B tree, `judge/review-b-1.json` with
  * JUDGE_NEEDLE and A metrics. A fake real home has `.codex/auth.json`. `run` replaces the test line of the fake repo with
  * `node --test` and the TAP reporter. Gives `{ r, root, dir, realHome, env, vbin, run, quota, common }`; `common` holds the
- * arguments of the variants functions. `hidden` replaces the extra merge files (default VARIANT_HIDDEN).
+ * arguments of the variants functions. `hidden` replaces the extra merge files (default VARIANT_HIDDEN); `baseFiles` adds
+ * files to the base commit (for example a `test/` folder for the judge v3 writers).
  */
-export const fakeVariantSandbox = async (t, { control = {}, hidden = VARIANT_HIDDEN } = {}) => {
+export const fakeVariantSandbox = async (t, { control = {}, hidden = VARIANT_HIDDEN, baseFiles = null } = {}) => {
   const { main } = await import('../ab.mjs');
-  const r = fakeRepo(t, hidden);
+  const r = fakeRepo(t, hidden, baseFiles ? { base: (repo) => put(repo, baseFiles) } : {});
   const bin = fakeBin(t, { merge: r.merge });
   const vbin = fakeVariantBin(t, control);
   const root = folder(t, 'ab-root-');

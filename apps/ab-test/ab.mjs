@@ -10,6 +10,7 @@
 //   node apps/ab-test/ab.mjs report --targets <k1,k2> [--notes <file>] [--dir <path>]
 //   node apps/ab-test/ab.mjs variants --ticket <n> [--only <C1,C2>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>] [--dir <path>]
 //   node apps/ab-test/ab.mjs judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>] [--dir <path>]
+//   node apps/ab-test/ab.mjs judge3 --ticket <n> [--variants <A,B,C1>] [--model <id>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>] [--dir <path>]
 //   node apps/ab-test/ab.mjs report --exp 2 [--notes <file>] [--dir <path>]
 //   node apps/ab-test/ab.mjs status [--ticket <n>] [--target <key>] [--dir <path>]
 //   node apps/ab-test/ab.mjs rescan --ticket <n> [--target <key>] [--n <k>] [--repo <path>] [--dir <path>]
@@ -38,6 +39,7 @@ import { writeReport, writeTargetsReport } from './report.mjs';
 import { writeExp2Report } from './report2.mjs';
 import { runVariants, FIX_VARIANTS } from './variants.mjs';
 import { judge2, JUDGE2_VARIANTS } from './judge2.mjs';
+import { judge3 } from './judge3.mjs';
 import { codexDefaults } from './engines.mjs';
 import { readTargets, targetOf, checkTargets } from './targets.mjs';
 
@@ -56,6 +58,7 @@ export const USAGE = `usage: node apps/ab-test/ab.mjs <command> [options]
   report --targets <k1,k2> [--notes <file>]       write the HTML page of the targets, with a cross-repo summary
   variants --ticket <n> [--only <C1,C2>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>]   run experiment 2: Codex impl, reviews, fixes, rechecks
   judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>]   judge v2: requirements, blind judge, confirm step, hidden new and existing tests
+  judge3 --ticket <n> [--variants <A,B,C1>] [--model <id>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>]   judge v3: hidden acceptance tests from the plan, triage, scores
   report --exp 2 [--notes <file>]                 write the HTML page of experiment 2
   status [--ticket <n>]                           one line per run
   rescan --ticket <n> [--n <k>] [--repo <path>]   measure the B runs again from their logs: active minutes and the leak scan
@@ -75,6 +78,7 @@ const OPTIONS = {
   report: ['round', 'notes', 'dir', 'targets', 'exp'],
   variants: ['ticket', 'only', 'repo', 'dir', 'codex-model', 'codex-effort'],
   judge2: ['ticket', 'variants', 'repo', 'dir'],
+  judge3: ['ticket', 'variants', 'repo', 'dir', 'model', 'codex-model', 'codex-effort'],
   status: ['ticket', 'dir', 'target'],
   rescan: ['ticket', 'n', 'repo', 'dir', 'target'],
   cleanup: ['ticket', 'dir', 'target'],
@@ -168,7 +172,7 @@ function ticketLines(base, ticket, prefix) {
 /**
  * Runs one command of the harness. `env` goes to the quota check and to side B; `deps` lets tests pass a fake `sampler`,
  * `quota`, `claude` path, `commitResult`, `writeMetrics` and `quotaEveryMs`, and for side-a the `projectsDir`, `codexDir`
- * and `tasksText` (default: the real folders), for judge the `codex` path, `random`, `runHidden` and `maxMinutes`, for variants and judge2 the `claude` and `codex` paths,
+ * and `tasksText` (default: the real folders), for judge the `codex` path, `random`, `runHidden` and `maxMinutes`, for variants, judge2 and judge3 the `claude` and `codex` paths,
  * `realHome` (it holds `.codex/config.toml` and `.codex/auth.json`), `runCodex` and `otherWorktrees`, for report the
  * `tickets` list. Gives the exit code.
  */
@@ -297,6 +301,27 @@ export async function main(argv, { log = console.log, error = console.error, env
       r = cmd === 'variants'
         ? await runVariants({ ...common, only: list, codexEffort: opts['codex-effort'] ?? defaults.effort })
         : await judge2({ ...common, root, effort: defaults.effort, ...(list ? { variants: list } : {}) });
+    } catch (e) { error(e.message); return e.refused ? 2 : 1; }
+    return r.exitCode;
+  }
+  if (cmd === 'judge3') {
+    const list = opts.variants === undefined ? null : String(opts.variants).split(',').map((v) => v.trim()).filter(Boolean);
+    if (list && (!list.length || list.some((v) => !JUDGE2_VARIANTS.includes(v)))) return bad(`--variants takes a comma list of ${JUDGE2_VARIANTS.join(', ')}`);
+    const realHome = deps.realHome ?? os.homedir();
+    const defaults = codexDefaults(realHome);
+    const codexModel = opts['codex-model'] ?? defaults.model;
+    if (!codexModel) return bad('no Codex model: pass --codex-model');
+    const dir = targetDir(root, null, ticket);
+    let saved;
+    try { saved = JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8')); } catch { return bad(`no sandbox for ticket ${ticket}: run prepare first`); }
+    const mainRepo = opts.repo === undefined && typeof saved?.repo === 'string' && saved.repo ? saved.repo : repo;
+    let r;
+    try {
+      r = await judge3({
+        dir, repo: mainRepo, env, variants: list, model: opts.model ?? defaultModel(), codexModel, codexEffort: opts['codex-effort'] ?? defaults.effort,
+        quota: deps.quota ?? quotaCheck, claude: deps.claude ?? 'claude', codex: deps.codex ?? 'codex', realHome, log,
+        deps: { run: deps.run, runHidden: deps.runHidden, runCodex: deps.runCodex, otherWorktrees: deps.otherWorktrees, quotaEveryMs: deps.quotaEveryMs },
+      });
     } catch (e) { error(e.message); return e.refused ? 2 : 1; }
     return r.exitCode;
   }

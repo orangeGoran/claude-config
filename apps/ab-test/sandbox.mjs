@@ -343,6 +343,15 @@ export function freeLock(dir) {
   if (OWN_NAME.test(String(l.info.own))) rmSync(path.join(dir, l.info.own), { force: true });
 }
 
+/**
+ * Gives true when the judge v3 tests of the sandbox `dir` exist (the folder `judge/v3/`, so also the `.try-<k>` folder of a
+ * stopped writer). An entry point that starts an implementer checks it under the lock and refuses when it is true.
+ */
+export const v3TestsExist = (dir) => existsSync(path.join(dir, 'judge', 'v3'));
+
+/** The refusal text of an implementer entry point when v3TestsExist() is true. */
+export const V3_REFUSAL = 'judge v3 tests exist: the implementers must run before judge3';
+
 /** Gives the lowest n ≥ 1 with no `runs/<side>-<n>/` folder in the sandbox `dir`. The caller holds the lock. */
 export function nextRun(dir, side) {
   let n = 1;

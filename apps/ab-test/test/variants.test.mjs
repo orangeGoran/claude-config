@@ -557,6 +557,30 @@ test('runVariants: a quota stop in the review stage gives exit 3 and frees the l
   assert.equal(s.vbin.calls().length, 0);
 });
 
+test('runVariants refuses when the judge v3 tests exist, starts no session and frees the lock', async (t) => {
+  const s = await fakeVariantSandbox(t);
+  mkdirSync(path.join(s.dir, 'judge', 'v3', 'codex', 'tests'), { recursive: true });
+  await assert.rejects(runVariants({ ...s.common, only: ['C1'] }),
+    (e) => e.refused === true && e.message === 'judge v3 tests exist: the implementers must run before judge3');
+  assert.equal(s.vbin.calls().length, 0);
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
+  assert.equal(existsSync(path.join(s.dir, 'reviews')), false);
+  // the check runs under the lock: with a live judge3 lock the busy lock answers first, and the lock stays
+  const lock = JSON.stringify({ pid: process.ppid, start: 1, run: 'judge3' });
+  writeFileSync(path.join(s.dir, '.lock'), lock);
+  await assert.rejects(runVariants({ ...s.common, only: ['C1'] }), (e) => e.refused === true && /sandbox busy: judge3/.test(e.message));
+  assert.equal(readFileSync(path.join(s.dir, '.lock'), 'utf8'), lock);
+});
+
+test('runVariants fails on the lock of a judge3 call and starts nothing', async (t) => {
+  const s = await fakeVariantSandbox(t);
+  const lock = JSON.stringify({ pid: process.ppid, start: 1, run: 'judge3' });
+  writeFileSync(path.join(s.dir, '.lock'), lock);
+  await assert.rejects(runVariants({ ...s.common, only: ['C1'] }), (e) => e.refused === true && /sandbox busy: judge3/.test(e.message));
+  assert.equal(s.vbin.calls().length, 0);
+  assert.equal(readFileSync(path.join(s.dir, '.lock'), 'utf8'), lock);
+});
+
 test('runVariants: a failed review becomes .try-1 and runs again on the next call', async (t) => {
   const s = await fakeVariantSandbox(t, { control: { codex: { review: { bad: true } } } });
   const res = await runVariants({ ...s.common, only: ['C1'] });

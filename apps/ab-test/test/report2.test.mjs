@@ -318,3 +318,164 @@ test('writeExp2Report writes the page with no home path and the notes escaped', 
   assert.match(html, /Winner: not decided/);
   assert.match(html, /Second reviewer: not decided/);
 });
+
+// ---- judge v3 ----
+
+/** A judge v3 result: `pass` and `fail` kept tests in the claude suite, made with the kept set `keptId`. */
+const q3 = ({ pass = 95, fail = 5, keptId = 'kept-0001', unjudged = 0, leak = false, dropped = { pass: 0, fail: 0 }, aDefects = 0 } = {}) => ({
+  keptId, unjudged, aDefects, dropped, failures: [], rate: pass + fail ? pass / (pass + fail) : null,
+  suites: { claude: { pass, fail, unjudged, kept: pass + fail, dropped: 1, leak }, codex: { pass: 0, fail: 0, unjudged: 0, kept: 0, dropped: 0, leak: false } },
+  new: { pass, fail }, regression: { pass: 0, fail: 0 }, unknown: { pass: 0, fail: 0 },
+});
+
+const V3_COST = { claude: { total: 3100 * K, cost: 2.4 }, codex: { total: 4200 * K }, activeMin: 30, stages: [] };
+
+/** Puts the v3 results `q` (per column, `null` leaves one out) and the kept set `kept` into `row`; every other column gets q3(). */
+function withV3(row, q = {}, { keptId = 'kept-0001', cost = V3_COST, leak = false } = {}) {
+  const pick = (v) => (v in q ? q[v] : q3());
+  row.a.quality3 = pick('A');
+  row.snaps.claude.m.quality3 = pick('B');
+  for (const v of ['C1', 'C2', 'C3', 'C4']) row.fixes[v].m.quality3 = pick(v);
+  row.v3 = {
+    kept: { keptId, merge: 'a'.repeat(40), suites: {
+      claude: { kept: [], leak, dropped: [{ file: 'test/x.test.mjs', name: 'a', reason: 'bad-test' }, { file: 'test/x.test.mjs', name: 'b', reason: 'unsure' },
+        { file: 'test/x.test.mjs', name: 'c', reason: 'name not in plan' }] },
+      codex: { kept: [], leak: false, dropped: [{ file: 'test/y.test.mjs', name: '<file>', reason: 'unjudged on merge' }] },
+    } },
+    cost,
+  };
+  return row;
+}
+
+const v3Rows = (q = {}, opts = {}) => TICKETS.map((t) => withV3(makeRow(t, { aTokens: forRatio(4) }), typeof q === 'function' ? q(t) : q, opts));
+const rowOf = (html, name) => html.match(new RegExp(`<tr><th>${name.replace(/[()/]/g, '\\$&')}</th>(.*?)</tr>`))?.[1];
+
+test('v3: the cost line is shown, and the variant totals and the ratio are the same with and without cost.json', (t) => {
+  const root = folder(t, 'ab-report2-');
+  const dir = writeSandbox(root, 9001);
+  const tickets = [{ ticket: 9001, pr: 9101, slug: 'ana-example' }];
+  const [before] = exp2Rows({ root, tickets });
+  assert.deepEqual(before.v3, { kept: null, cost: null });
+  put(path.join(dir, 'judge', 'v3', 'cost.json'), V3_COST);
+  const [after] = exp2Rows({ root, tickets });
+  assert.deepEqual(after.v3.cost, V3_COST);
+  const htmlOf = (row) => exp2Html({ rows: [row], rule: successRule([row]), dual: dualAnswer([row]) });
+  const h0 = htmlOf(before), h1 = htmlOf(after);
+  assert.match(h1, /<p>Judge v3 cost: claude 3\.1M \$2\.4, codex 4\.2M \(the same for every variant, not in the totals\)<\/p>/);
+  assert.match(h1, /Judge v3 cost over 1 tickets: claude 3\.1M \$2\.4, codex 4\.2M/);
+  assert.doesNotMatch(h0, /Judge v3 cost/);
+  for (const name of ['Total tokens', 'A ÷ variant', 'Claude cost']) assert.equal(rowOf(h1, name), rowOf(h0, name), name);
+  for (const v of ['A', 'B', 'C1', 'C2', 'C3', 'C4']) assert.equal(variantTokens(after, v).tokens, variantTokens(before, v).tokens, v);
+});
+
+test('v3: a variant rate of 0.95 against A 0.93 passes the v3 term, 0.92 fails it (no tolerance)', () => {
+  const A = q3({ pass: 93, fail: 7 });
+  const ok = successRule(v3Rows({ A, C1: q3({ pass: 95, fail: 5 }) }));
+  assert.equal(ok.v3, true);
+  assert.equal(ok.perVariant.C1.result, 'pass');
+  assert.equal(ok.perVariant.C1.counted, 5);
+  assert.ok(Math.abs(ok.perVariant.C1.v3Rate - 0.95) < 1e-9);
+  assert.ok(Math.abs(ok.perVariant.C1.v3RateA - 0.93) < 1e-9);
+  const low = successRule(v3Rows({ A, C1: q3({ pass: 92, fail: 8 }) })).perVariant.C1;
+  assert.equal(low.result, 'fail');
+  assert.deepEqual(low.why, ["v3 rate 92 % is below A's 93 %"]);
+  // the judge v2 hidden new term is not used in v3 mode: 94 % hidden new with a good v3 rate passes
+  const v2low = v3Rows({ A, C1: q3({ pass: 95, fail: 5 }) });
+  for (const r of v2low) r.fixes.C1.m.quality2 = q2({ newH: { pass: 47, fail: 3 } });
+  assert.equal(successRule(v2low).perVariant.C1.result, 'pass');
+  // the judge v2 hidden existing term stays in v3 mode: a good v3 rate with a lower hidden existing rate fails
+  const exLow = v3Rows({ A, C1: q3({ pass: 95, fail: 5 }) });
+  for (const r of exLow) r.fixes.C1.m.quality2 = q2({ ex: { pass: 9, fail: 1 } });
+  const exP = successRule(exLow).perVariant.C1;
+  assert.equal(exP.result, 'fail');
+  assert.deepEqual(exP.why, ["hidden existing rate 90 % is below A's 100 %"]);
+  // the floor of 90 % stays, also when A has the same rate
+  const floor = successRule(v3Rows({ A: q3({ pass: 85, fail: 15 }), C1: q3({ pass: 85, fail: 15 }) })).perVariant.C1;
+  assert.deepEqual(floor.why, ['v3 rate 85 % is below 90 %']);
+});
+
+test('v3: a ticket with quality3 on A only does not count for that variant (no v3 result)', () => {
+  const rows = v3Rows((t) => (t === 9001 ? { C1: null } : {}));
+  assert.deepEqual(notCounted(rows[0], 'C1', { v3: true }), ['no v3 result']);
+  assert.deepEqual(notCounted(rows[0], 'C1'), [], 'judge v2 mode keeps the old reasons');
+  const p = successRule(rows).perVariant.C1;
+  assert.equal(p.counted, 4);
+  assert.ok(p.skipped.includes('#9001: no v3 result'));
+  const html = exp2Html({ rows, rule: successRule(rows), dual: dualAnswer(rows) });
+  assert.match(rowOf(html, 'Acceptance v3 (claude suite)'), /<td>not judged<\/td>/);
+});
+
+test('v3: an old keptId, an unjudged count or a suspected leak keeps the ticket out, and the row shows the reason', () => {
+  const stale = withV3(makeRow(9001, { aTokens: forRatio(4) }), { C1: q3({ keptId: 'kept-0000' }) });
+  assert.deepEqual(notCounted(stale, 'C1', { v3: true }), ['v3 stale']);
+  const staleHtml = exp2Html({ rows: [stale], rule: successRule([stale]), dual: dualAnswer([stale]) });
+  const cells = rowOf(staleHtml, 'Acceptance v3 (claude suite)').match(/<td>(.*?)<\/td>/g);
+  assert.equal(cells[2], '<td>v3 stale (run judge3 again)</td>');
+  assert.equal(cells[0], '<td>95 of 100</td>');
+
+  const unjudged = withV3(makeRow(9001, { aTokens: forRatio(4) }), { C1: q3({ unjudged: 2 }) });
+  assert.deepEqual(notCounted(unjudged, 'C1', { v3: true }), ['v3 unjudged']);
+  const uHtml = exp2Html({ rows: [unjudged], rule: successRule([unjudged]), dual: dualAnswer([unjudged]) });
+  assert.match(rowOf(uHtml, 'Acceptance v3 (claude suite)'), /95 of 100, unjudged 2/);
+
+  // a leak of the kept set is a leak for every variant, and the row shows it
+  const leak = withV3(makeRow(9001, { aTokens: forRatio(4) }), {}, { leak: true });
+  for (const v of ['B', 'C1', 'C4']) assert.deepEqual(notCounted(leak, v, { v3: true }), ['v3 leak suspected'], v);
+  const lHtml = exp2Html({ rows: [leak], rule: successRule([leak]), dual: dualAnswer([leak]) });
+  assert.match(rowOf(lHtml, 'Acceptance v3 (claude suite)'), /95 of 100, leak suspected/);
+  assert.doesNotMatch(rowOf(lHtml, 'Acceptance v3 (codex suite)'), /leak suspected/);
+  // a leak in the quality3 of one result only
+  const own = withV3(makeRow(9001, { aTokens: forRatio(4) }), { C2: q3({ leak: true }) });
+  assert.deepEqual(notCounted(own, 'C2', { v3: true }), ['v3 leak suspected']);
+  assert.deepEqual(notCounted(own, 'C1', { v3: true }), []);
+});
+
+test('v3: a null rate leaves the ticket out of the v3 median only; a median over no ticket is n/a and fails', () => {
+  const A = q3({ pass: 93, fail: 7 });
+  const rows = v3Rows((t) => (t === 9001 ? { A, C1: q3({ pass: 0, fail: 0 }) } : { A, C1: q3({ pass: 95, fail: 5 }) }));
+  const p = successRule(rows).perVariant.C1;
+  assert.equal(p.counted, 5);
+  assert.equal(p.result, 'pass');
+  assert.ok(p.notes.includes('#9001: no kept v3 test, left out of the v3 median'));
+  const none = successRule(v3Rows({ C1: q3({ pass: 0, fail: 0 }) })).perVariant.C1;
+  assert.equal(none.v3Rate, null);
+  assert.equal(none.result, 'fail');
+  assert.deepEqual(none.why, ['v3 rate n/a: no counted ticket has kept v3 tests']);
+  const rule = successRule(v3Rows({ C1: q3({ pass: 0, fail: 0 }) }));
+  const html = exp2Html({ rows: [], rule, dual: dualAnswer([]) });
+  assert.match(html, /C1: fail<\/strong>.*v3 rate n\/a \(A n\/a\)/);
+});
+
+test('v3: the dropped tests, the passes on them, the new and regression sums and the A defects show in their rows', () => {
+  const row = withV3(makeRow(9001, { aTokens: forRatio(4) }), {
+    A: q3({ pass: 9, fail: 1, aDefects: 1 }), C1: q3({ pass: 10, fail: 0, dropped: { pass: 3, fail: 1 } }),
+  });
+  const rule = successRule([row]);
+  // the passes on the dropped tests are not in the rate
+  assert.equal(rule.perVariant.C1.v3Rate, 1);
+  const html = exp2Html({ rows: [row], rule, dual: dualAnswer([row]) });
+  assert.equal(rowOf(html, 'v3 tests dropped (bad test, unsure, name not in plan, unjudged on merge)'),
+    '<td colspan="6">bad test 1, unsure 1, name not in plan 1, unjudged on merge 1</td>');
+  const passes = rowOf(html, 'v3 passes on dropped tests').match(/<td>(.*?)<\/td>/g);
+  assert.equal(passes[2], '<td>3 pass, 1 fail (not in the rate)</td>');
+  assert.match(rowOf(html, 'Acceptance v3 (claude suite)'), /<td>10 of 10<\/td>/);
+  assert.equal(rowOf(html, 'A defects found by v3').match(/<td>(.*?)<\/td>/g)[0], '<td>1</td>');
+  assert.equal(rowOf(html, 'Acceptance v3 new / regression').match(/<td>(.*?)<\/td>/g)[0], '<td>new 9 of 10, regression 0 of 0</td>');
+});
+
+test('v3: with no quality3 anywhere the success rule and the page are the same as before', () => {
+  const plain = rowsOf((t) => ({ aTokens: forRatio(t === 9001 ? 2 : 4), q: t === 9002 ? { C1: q2({ newH: { pass: 47, fail: 3 } }) } : {} }));
+  const empty = rowsOf((t) => ({ aTokens: forRatio(t === 9001 ? 2 : 4), q: t === 9002 ? { C1: q2({ newH: { pass: 47, fail: 3 } }) } : {} }));
+  for (const r of empty) r.v3 = { kept: null, cost: null };
+  const a = successRule(plain), b = successRule(empty);
+  assert.equal(b.v3, false);
+  assert.equal(b.result, a.result);
+  for (const v of ['B', 'C1', 'C2', 'C3', 'C4']) {
+    assert.equal(b.perVariant[v].result, a.perVariant[v].result, v);
+    assert.deepEqual(b.perVariant[v].why, a.perVariant[v].why, v);
+    assert.deepEqual(b.perVariant[v].skipped, a.perVariant[v].skipped, v);
+  }
+  const html = exp2Html({ rows: empty, rule: b, dual: dualAnswer(empty) });
+  assert.doesNotMatch(html, /v3/);
+  assert.equal(html, exp2Html({ rows: plain, rule: a, dual: dualAnswer(plain) }));
+});

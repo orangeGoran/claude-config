@@ -9,7 +9,7 @@ import path from 'node:path';
 import { defaultRun, takeLock, freeLock } from '../sandbox.mjs';
 import { main } from '../ab.mjs';
 import { BLIND_EXCLUDES, diffStat } from '../metrics.mjs';
-import { SHAPE_PATTERNS, REVIEW_SCHEMA, parseTap, classify, hiddenResult, runHidden, makeJudgeCopy, blindDiffs, runCodex, judge, tapName, defaultJudgeRun, parseJestJson, judgeRule, applyControl, makeResultCopy } from '../judge.mjs';
+import { SHAPE_PATTERNS, REVIEW_SCHEMA, parseTap, classify, hiddenResult, runHidden, makeJudgeCopy, blindDiffs, runCodex, judge, tapName, defaultJudgeRun, parseJestJson, judgeRule, applyControl, makeResultCopy, makeMergeCopy } from '../judge.mjs';
 import { folder, fakeRepo, fakeSubmoduleRepo, fakeBin, writeTargets, git, usageServer, usageAt, fakeSampler, CODEX_ANSWER, CODEX_BODIES } from './ab-helpers.mjs';
 
 // The real output of `check-slot.mjs one --test-reporter=tap` (Node 24) on a test file that imports a missing export.
@@ -483,6 +483,22 @@ test('makeResultCopy clones a run at its result commit with the config back, and
   assert.ok(existsSync(path.join(bare, 'b.txt')));
   assert.equal(existsSync(path.join(bare, 'CLAUDE.md')), false);
   assert.equal(existsSync(path.join(bare, '.claude', 'settings.json')), false);
+});
+
+test('makeMergeCopy with name v3/base writes judge/v3/base with the base tree and leaves judge/merge as it is', async (t) => {
+  const r = fakeRepo(t);
+  const dir = folder(t, 'ab-sandbox-');
+  const merge = await makeMergeCopy({ dir, repo: r.repo, merge: r.merge });
+  assert.equal(merge.copy, path.join(dir, 'judge', 'merge'));
+  const base = await makeMergeCopy({ dir, repo: r.repo, merge: r.base, name: 'v3/base' });
+  assert.equal(base.ok, true);
+  assert.equal(base.copy, path.join(dir, 'judge', 'v3', 'base'));
+  assert.equal(readFileSync(path.join(base.copy, 'src', 'a.mjs'), 'utf8'), 'export const a = 1;\n');
+  assert.equal(existsSync(path.join(base.copy, 'src', 'a.test.mjs')), false);
+  assert.equal(readFileSync(path.join(base.copy, '.ab-merge'), 'utf8').trim(), r.base);
+  assert.equal(existsSync(path.join(dir, 'judge', 'v3', 'base.tar')), false);
+  assert.equal(readFileSync(path.join(merge.copy, 'src', 'a.mjs'), 'utf8'), 'export const a = 2;\n');
+  assert.equal(readFileSync(path.join(merge.copy, '.ab-merge'), 'utf8').trim(), r.merge);
 });
 
 test('blindDiffs leaves out .plans and changelog.d, and B starts after the strip commit', async (t) => {

@@ -1,5 +1,6 @@
 // report2.mjs — the HTML page of A/B experiment 2: per ticket side A against the variants B and C1 to C4 (tokens per stage
-// and provider, the judge v2 scores, the findings and the fixes), the success rule, the winner and the dual-review answer.
+// and provider, the judge v2 scores, the judge v3 acceptance scores and cost, the findings and the fixes), the success rule,
+// the winner and the dual-review answer.
 // Guide: docs/ab-test.md, "The report v2".
 
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -66,7 +67,8 @@ function triesOwners(name) {
  * defaultJudgeRun(), `codex`: the newest done `x-<n>`; each `{ name, m }` or null), `reviews` (`{ <folder>: m }` of the done
  * review folders), per fix variant `fixes[V]` (the newest done fix run `{ name, m }` or null), `fixSnaps[V]` (the run that
  * the fix names in `snapshot`, `{ name, m }` or null; snapOf() checks its commit) and `rechecks[V]` (the
- * rechecks of that fix run, `[{ name, m }]`), and `lost` (the tries that did not end `done`: `[{ name, m, owners }]`).
+ * rechecks of that fix run, `[{ name, m }]`), `lost` (the tries that did not end `done`: `[{ name, m, owners }]`) and `v3`
+ * (`{ kept, cost }`: `judge/v3/kept.json` and `judge/v3/cost.json` of judge v3, each null when missing).
  */
 export function exp2Row({ dir, ticket, pr, slug }) {
   const a = readJson(path.join(dir, 'runs', 'a-1', 'metrics.json'));
@@ -93,7 +95,8 @@ export function exp2Row({ dir, ticket, pr, slug }) {
     if (m && m.status !== 'done') lost.push({ name: `x-${n}`, m });
   }
   for (const l of lost) l.owners = triesOwners(l.name);
-  return { ticket, pr, slug, a, snaps, fixSnaps, reviews: rv.done, fixes, rechecks, lost, notRun: !a && !bm };
+  const v3 = { kept: readJson(path.join(dir, 'judge', 'v3', 'kept.json')), cost: readJson(path.join(dir, 'judge', 'v3', 'cost.json')) };
+  return { ticket, pr, slug, a, snaps, fixSnaps, reviews: rv.done, fixes, rechecks, lost, v3, notRun: !a && !bm };
 }
 
 /** Gives the experiment 2 rows of the tickets `tickets` (default: round 1 of `tickets.json`) below the harness root `root`. */
@@ -197,8 +200,45 @@ export function variantTokens(row, variant) {
 const rate = (h) => (h && finite(h.pass) && finite(h.fail) && h.pass + h.fail > 0 ? h.pass / (h.pass + h.fail) : null);
 const confirmedSum = (q) => ['high', 'medium', 'low', 'test'].reduce((s, k) => s + (finite(q?.confirmed?.[k]) ? q.confirmed[k] : 0), 0);
 
-/** Gives the reasons why the ticket of `row` does not count for `variant`; an empty list means it counts. */
-export function notCounted(row, variant) {
+/** The judge v3 suites. */
+const V3_SUITES = Object.freeze(['claude', 'codex']);
+
+/** Gives the judge v3 result (`quality3`) of `variant` of `row`, or null. */
+const q3Of = (row, variant) => resultOf(row, variant)?.quality3 ?? null;
+
+/** True when the `quality3` of `variant` was made with another kept set than the current `judge/v3/kept.json`. */
+const v3Stale = (row, variant) => {
+  const q = q3Of(row, variant);
+  return Boolean(q) && q.keptId !== (row.v3?.kept?.keptId ?? null);
+};
+
+/** True when suite `suite` (or any suite, with no `suite`) of the ticket has a suspected leak (kept.json or the `quality3` of `variant`). */
+const v3Leak = (row, variant, suite = null) => (suite ? [suite] : V3_SUITES)
+  .some((s) => Boolean(row.v3?.kept?.suites?.[s]?.leak) || Boolean(q3Of(row, variant)?.suites?.[s]?.leak));
+
+/** True when at least one result of one row has a judge v3 result (`quality3`): the success rule uses the v3 term. */
+export const v3Mode = (rows) => rows.some((r) => EXP2_COLUMNS.some((v) => q3Of(r, v)));
+
+/**
+ * Gives the judge v3 reasons why the ticket of `row` does not count for `variant`: `no v3 result` (A or the variant has no
+ * `quality3`), `v3 stale` (a `keptId` that is not the one of `kept.json`), `v3 unjudged` (an `unjudged` count above 0) and
+ * `v3 leak suspected` (a suite with a suspected leak). An empty list means it counts.
+ */
+function v3NotCounted(row, variant) {
+  const out = [];
+  const both = ['A', variant];
+  if (both.some((v) => !q3Of(row, v))) out.push('no v3 result');
+  if (both.some((v) => v3Stale(row, v))) out.push('v3 stale');
+  if (both.some((v) => q3Of(row, v)?.unjudged > 0)) out.push('v3 unjudged');
+  if (both.some((v) => v3Leak(row, v))) out.push('v3 leak suspected');
+  return out;
+}
+
+/**
+ * Gives the reasons why the ticket of `row` does not count for `variant`; an empty list means it counts. With `v3` true (v3
+ * mode of successRule()), the judge v3 reasons of v3NotCounted() are added.
+ */
+export function notCounted(row, variant, { v3 = false } = {}) {
   const out = [];
   const a = row.a?.quality2, q = resultOf(row, variant)?.quality2;
   if (!a) out.push('no judge v2 result of A');
@@ -210,6 +250,7 @@ export function notCounted(row, variant) {
   else if (a && q && a.requirements.listId !== q.requirements.listId) out.push('different requirement lists');
   if ((a && a.hidden?.unjudged !== 0) || (q && q.hidden?.unjudged !== 0)) out.push('unjudged hidden test file');
   if (stageMetricsOf(row, variant).some((m) => m.leak?.suspect)) out.push('suspected leak');
+  if (v3) out.push(...v3NotCounted(row, variant));
   return out;
 }
 
@@ -223,8 +264,11 @@ function scoresOf(row, variant) {
     high: q.confirmed?.high ?? 0, highA: a.confirmed?.high ?? 0,
     newRate: rate(q.hidden?.new), newRateA: rate(a.hidden?.new),
     existingRate: rate(q.hidden?.existing), existingRateA: rate(a.hidden?.existing),
+    v3Rate: finiteOrNull(q3Of(row, variant)?.rate), v3RateA: finiteOrNull(q3Of(row, 'A')?.rate),
   };
 }
+
+const finiteOrNull = (v) => (finite(v) ? v : null);
 
 const med = (scores, key) => median(scores.map((s) => s[key]).filter(finite));
 const pct = (v) => (v === null ? 'n/a' : `${Math.round(v * 1000) / 10} %`);
@@ -234,17 +278,21 @@ const pct = (v) => (v === null ? 'n/a' : `${Math.round(v * 1000) / 10} %`);
  * pass when the median A ÷ variant tokens is RULE2.minRatio or more, the median coverage is at least A's, the sum of
  * confirmed high defects is not above A's, the median hidden new rate is at least A's minus RULE2.newTolerance and at least
  * RULE2.minNewRate, and the median hidden existing rate is at least A's (a median over no ticket is n/a and does not fail);
- * fewer than RULE.minTickets counted tickets → `not decided`. The winner is the passing variant with the lowest median
- * tokens. Gives `{ result, winner, perVariant, why }`: `result` the winner, `no winner`, or `not decided` when no variant
- * has a result.
+ * fewer than RULE.minTickets counted tickets → `not decided`. In v3 mode (v3Mode(): at least one result has `quality3`),
+ * a ticket also needs a current, judged and leak-free v3 result of A and the variant (notCounted() with `v3`), and the
+ * hidden new term is replaced by the v3 term: the median v3 pass rate of the variant is at least A's (no tolerance) and at
+ * least RULE2.minNewRate; a ticket with a null v3 rate on A or the variant is left out of that median only, and a median over
+ * no ticket is n/a and fails the term. The winner is the passing variant with the lowest median tokens. Gives
+ * `{ result, winner, perVariant, why, v3 }`: `result` the winner, `no winner`, or `not decided` when no variant has a result.
  */
 export function successRule(rows) {
   const perVariant = {};
+  const v3 = v3Mode(rows);
   for (const v of EXP2_COLUMNS.slice(1)) {
     const skipped = [], notes = [];
     const counted = [];
     for (const r of rows) {
-      const why = notCounted(r, v);
+      const why = notCounted(r, v, { v3 });
       if (why.length) skipped.push(`#${r.ticket}: ${why.join(', ')}`);
       else counted.push(r);
     }
@@ -252,13 +300,17 @@ export function successRule(rows) {
     for (const s of scores) {
       if (s.newRate === null || s.newRateA === null) notes.push(`#${s.ticket}: no hidden new test, left out of that median`);
       if (s.existingRate === null || s.existingRateA === null) notes.push(`#${s.ticket}: no hidden existing test, left out of that median`);
+      if (v3 && (s.v3Rate === null || s.v3RateA === null)) notes.push(`#${s.ticket}: no kept v3 test, left out of the v3 median`);
     }
+    // the v3 medians use only the tickets with a v3 rate on both A and the variant
+    const v3Scores = scores.filter((s) => s.v3Rate !== null && s.v3RateA !== null);
     const out = {
       counted: counted.length, ratio: med(scores, 'ratio'), medianTokens: med(scores, 'tokens'),
       coverage: med(scores, 'coverage'), coverageA: med(scores, 'coverageA'),
       high: scores.reduce((n, s) => n + s.high, 0), highA: scores.reduce((n, s) => n + s.highA, 0),
       newRate: med(scores, 'newRate'), newRateA: med(scores, 'newRateA'),
       existingRate: med(scores, 'existingRate'), existingRateA: med(scores, 'existingRateA'),
+      v3Rate: v3 ? med(v3Scores, 'v3Rate') : null, v3RateA: v3 ? med(v3Scores, 'v3RateA') : null,
       skipped, notes, why: [],
     };
     if (counted.length < RULE.minTickets) {
@@ -269,7 +321,13 @@ export function successRule(rows) {
       if (!(out.ratio >= RULE2.minRatio)) why.push(`token ratio ${out.ratio === null ? 'n/a' : out.ratio.toFixed(1)} is below ${RULE2.minRatio}`);
       if (out.coverage !== null && out.coverageA !== null && out.coverage < out.coverageA) why.push(`coverage ${pct(out.coverage)} is below A's ${pct(out.coverageA)}`);
       if (out.high > out.highA) why.push(`${out.high} confirmed high defects, A has ${out.highA}`);
-      if (out.newRate !== null) {
+      if (v3) {
+        if (out.v3Rate === null || out.v3RateA === null) why.push('v3 rate n/a: no counted ticket has kept v3 tests');
+        else {
+          if (out.v3Rate < out.v3RateA - 1e-9) why.push(`v3 rate ${pct(out.v3Rate)} is below A's ${pct(out.v3RateA)}`);
+          if (out.v3Rate < RULE2.minNewRate - 1e-9) why.push(`v3 rate ${pct(out.v3Rate)} is below ${RULE2.minNewRate * 100} %`);
+        }
+      } else if (out.newRate !== null) {
         if (out.newRateA !== null && out.newRate < out.newRateA - RULE2.newTolerance - 1e-9) why.push(`hidden new rate ${pct(out.newRate)} is more than ${RULE2.newTolerance * 100} points below A's ${pct(out.newRateA)}`);
         if (out.newRate < RULE2.minNewRate) why.push(`hidden new rate ${pct(out.newRate)} is below ${RULE2.minNewRate * 100} %`);
       }
@@ -279,10 +337,10 @@ export function successRule(rows) {
     perVariant[v] = out;
   }
   const passing = Object.entries(perVariant).filter(([, p]) => p.result === 'pass').sort(([, x], [, y]) => x.medianTokens - y.medianTokens);
-  if (passing.length) return { result: passing[0][0], winner: passing[0][0], perVariant, why: [] };
+  if (passing.length) return { result: passing[0][0], winner: passing[0][0], perVariant, why: [], v3 };
   const all = Object.values(perVariant);
   const why = Object.entries(perVariant).flatMap(([v, p]) => p.why.map((w) => `${v}: ${w}`));
-  return { result: all.every((p) => p.result === 'not decided') ? 'not decided' : 'no winner', winner: null, perVariant, why };
+  return { result: all.every((p) => p.result === 'not decided') ? 'not decided' : 'no winner', winner: null, perVariant, why, v3 };
 }
 
 /**
@@ -336,6 +394,7 @@ function successBox(rule, dual) {
   const items = Object.entries(rule.perVariant).map(([v, p]) => `<li><strong>${esc(v)}: ${esc(p.result)}</strong> — ${p.counted} counted; `
     + `median A ÷ ${esc(v)} ${p.ratio === null ? 'n/a' : `${num(p.ratio)}x`}; coverage ${pct(p.coverage)} (A ${pct(p.coverageA)}); `
     + `confirmed high ${p.high} (A ${p.highA}); hidden new ${pct(p.newRate)} (A ${pct(p.newRateA)}); hidden existing ${pct(p.existingRate)} (A ${pct(p.existingRateA)})`
+    + `${rule.v3 ? `; v3 rate ${pct(p.v3Rate)} (A ${pct(p.v3RateA)})` : ''}`
     + `${p.why.length ? `<ul>${p.why.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`
     + `${p.skipped.length ? `<ul class="miss">${p.skipped.map((w) => `<li>not counted: ${esc(w)}</li>`).join('')}</ul>` : ''}`
     + `${p.notes.length ? `<ul class="miss">${p.notes.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}</li>`).join('');
@@ -399,8 +458,69 @@ function exp2Table(row) {
       return mine.length ? `${mine.map((l) => esc(l.name)).join(', ')}: ${usageText(tokens[v].lost)} (not in the total)` : 'none';
     })],
   ];
+  if (hasV3(row)) rows.push(...v3Rows(row, cell));
   return `${head}<table><tr><th></th>${EXP2_COLUMNS.map((v) => `<th>${esc(v)}</th>`).join('')}</tr>`
-    + `${rows.map(([k, v]) => `<tr><th>${k}</th>${v}</tr>`).join('')}</table>`;
+    + `${rows.map(([k, v]) => `<tr><th>${k}</th>${v}</tr>`).join('')}</table>${v3CostLine(row)}`;
+}
+
+/** True when the ticket of `row` has a judge v3 file (`kept.json`, `cost.json`) or a `quality3`. */
+const hasV3 = (row) => Boolean(row.v3?.kept || row.v3?.cost || EXP2_COLUMNS.some((v) => q3Of(row, v)));
+
+/** The dropped reasons of the v3 dropped row, in their order. */
+const V3_DROP_REASONS = Object.freeze(['bad-test', 'unsure', 'name not in plan', 'unjudged on merge']);
+
+/**
+ * The judge v3 rows of the table of `row` (`cell` gives the cells of one row). A result with no `quality3` shows `not
+ * judged`; a `quality3` of another kept set shows `v3 stale (run judge3 again)`; a suite with a suspected leak adds `leak
+ * suspected`. The dropped tests are the same for every result and are read from `kept.json`.
+ */
+function v3Rows(row, cell) {
+  const of = (v, fn) => {
+    const q = q3Of(row, v);
+    if (!q) return 'not judged';
+    if (v3Stale(row, v)) return 'v3 stale (run judge3 again)';
+    return fn(q);
+  };
+  const h = (x) => (x ? `${x.pass} of ${x.pass + x.fail}` : 'n/a');
+  const suiteRow = (s) => [`Acceptance v3 (${s} suite)`, cell((v) => of(v, (q) => {
+    const x = q.suites?.[s];
+    const parts = [x ? h(x) : 'n/a'];
+    if (x?.unjudged > 0) parts.push(`unjudged ${x.unjudged}`);
+    if (v3Leak(row, v, s)) parts.push('leak suspected');
+    return parts.join(', ');
+  }))];
+  const suites = row.v3?.kept?.suites ?? {};
+  const dropped = V3_SUITES.flatMap((s) => suites[s]?.dropped ?? []);
+  const reason = (d) => (V3_DROP_REASONS.includes(d.reason) ? d.reason : 'other');
+  const dropText = row.v3?.kept
+    ? [...V3_DROP_REASONS, 'other'].map((k) => [k, dropped.filter((d) => reason(d) === k).length]).filter(([k, n]) => k !== 'other' || n > 0)
+      .map(([k, n]) => `${k === 'bad-test' ? 'bad test' : k} ${n}`).join(', ')
+    : 'n/a';
+  return [
+    suiteRow('claude'),
+    suiteRow('codex'),
+    ['Acceptance v3 new / regression', cell((v) => of(v, (q) => `new ${h(q.new)}, regression ${h(q.regression)}${q.unknown?.pass + q.unknown?.fail > 0 ? `, unknown ${h(q.unknown)}` : ''}`))],
+    ['A defects found by v3', cell((v) => of(v, (q) => String(q.aDefects ?? 0)))],
+    ['v3 tests dropped (bad test, unsure, name not in plan, unjudged on merge)', `<td colspan="${EXP2_COLUMNS.length}">${esc(dropText)}</td>`],
+    ['v3 passes on dropped tests', cell((v) => of(v, (q) => `${q.dropped?.pass ?? 0} pass, ${q.dropped?.fail ?? 0} fail (not in the rate)`))],
+  ];
+}
+
+/** The usage text of a judge v3 `cost.json`: `claude 3.1M $2.40, codex 4.2M`. */
+const v3CostText = (c) => `claude ${tok(c?.claude?.total)} ${usd(c?.claude?.cost)}, codex ${tok(c?.codex?.total)}`;
+
+/** The judge v3 cost line below the table of `row`, or '' with no `cost.json`. */
+const v3CostLine = (row) => (row.v3?.cost ? `<p>Judge v3 cost: ${v3CostText(row.v3.cost)} (the same for every variant, not in the totals)</p>` : '');
+
+/** The judge v3 cost over the rows that have a `cost.json`: `{ tickets, claude: { total, cost }, codex: { total } }`, or null with none. */
+function v3CostTotal(rows) {
+  const costs = rows.map((r) => r.v3?.cost).filter(Boolean);
+  if (!costs.length) return null;
+  return {
+    tickets: costs.length,
+    claude: { total: sumAll(costs.map((c) => c.claude?.total)), cost: sumAll(costs.map((c) => c.claude?.cost)) },
+    codex: { total: sumAll(costs.map((c) => c.codex?.total)) },
+  };
 }
 
 /**
@@ -410,7 +530,9 @@ function exp2Table(row) {
  */
 export function exp2Html({ rows, rule, dual, notes = '' }) {
   const title = `A/B experiment 2: ${rows.map((r) => `#${esc(r.ticket)}`).join(', ')} (#382)`;
-  return page(title, `${successBox(rule, dual)}
+  const v3Total = v3CostTotal(rows);
+  const v3Line = v3Total ? `\n<p>Judge v3 cost over ${v3Total.tickets} tickets: ${v3CostText(v3Total)} (the same for every variant, not in the totals)</p>` : '';
+  return page(title, `${successBox(rule, dual)}${v3Line}
 <p>The total tokens are Claude plus Codex. Each variant gets the planning of side A added once; side A keeps its own totals. A review that two variants use counts in full for each. Lost tries are listed but not added to the total.</p>
 <h2>A against the variants per ticket</h2>
 ${rows.map(exp2Table).join('\n')}

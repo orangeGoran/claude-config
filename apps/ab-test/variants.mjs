@@ -7,7 +7,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { poolDirOf } from '../../.claude/scripts/check-slot.mjs';
 import { transcriptDir } from '../dashboard/features/insights/backfill.mjs';
-import { GIT_OPTS, NO_DIFF_CMDS, addRun, commitResult, defaultRun, freeLock, gitCmdFiles, nextRun, otherWorktrees, stripAgentConfig, takeLock } from './sandbox.mjs';
+import { GIT_OPTS, NO_DIFF_CMDS, V3_REFUSAL, addRun, commitResult, defaultRun, freeLock, gitCmdFiles, nextRun, otherWorktrees, stripAgentConfig, takeLock,
+  v3TestsExist } from './sandbox.mjs';
 import { BLIND_EXCLUDES, buildMetrics, diffStat, leakNeedles, leakScan, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
 import { claudeArgs, envOf, exitCodeOf, makeHome, planPromptOf } from './side-b.mjs';
@@ -781,7 +782,8 @@ const stageLine = (res, what) => {
  * stage (also a snapshot retest that throws, and a fix retest that throws: the next call runs it again) stops only the
  * variants that need it (exit 1 at the end). A suspected leak
  * in a stage that a variant uses marks the variant `leak suspected`. `only`: a list of `C1` to `C4` (default all). Each
- * stage prints one line through `log`. The lock is freed in all cases. Gives `{ exitCode, lines }`.
+ * stage prints one line through `log`. The lock is freed in all cases. Gives `{ exitCode, lines }`. When the judge v3
+ * tests exist (v3TestsExist()), it refuses under the lock (`refused` true) and starts nothing.
  * `deps` can replace `run`, `runCodex`, `runHidden`, `otherWorktrees` and `quotaEveryMs` (tests).
  */
 export async function runVariants({ dir, repo, env = process.env, only = null, claude = 'claude', codex = 'codex', codexModel = null, codexEffort = null,
@@ -797,6 +799,8 @@ export async function runVariants({ dir, repo, env = process.env, only = null, c
   for (const v of selected) if (!FIX_VARIANTS.includes(v)) throw refuse(`unknown variant ${v}: use C1 to C4`);
   try { takeLock(dir, 'variants'); } catch (e) { throw refuse(e.message); }
   try {
+    // the judge v3 tests are hidden from every implementer: no run after a judge3 call (freeLock() runs in finally)
+    if (v3TestsExist(dir)) throw refuse(V3_REFUSAL);
     const claudeSnap = snapshotOf(dir, 'claude', run);
     if (!claudeSnap) throw refuse('no B run with the status done and a plan');
     const bm = readJson(path.join(claudeSnap.dir, 'metrics.json'));

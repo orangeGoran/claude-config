@@ -673,6 +673,55 @@ test('judge2 writes the requirement list and prints its lines; a bad --variants 
   assert.match(out.errors.join('\n'), /--variants takes a comma list of A, B, C1, C2, C3, C4/);
 });
 
+/** A fakeVariantSandbox() with a `test/` folder in the base (the writers' folder) and, with `requirements`, the judge v2 list. */
+const v3Sandbox = async (t, { requirements = true } = {}) => {
+  const s = await fakeVariantSandbox(t, { baseFiles: { 'test/helper.mjs': 'export const HelperValue = 1;\n' } });
+  if (requirements) {
+    mkdirSync(path.join(s.dir, 'judge', 'v2'), { recursive: true });
+    writeFileSync(path.join(s.dir, 'judge', 'v2', 'requirements.json'), JSON.stringify({ items: [
+      { id: 'R1', text: 'Ana sees a button', kind: 'behaviour' }, { id: 'R2', text: 'A test checks the button', kind: 'test' },
+    ] }));
+  }
+  return s;
+};
+
+test('judge3 exits 0 and prints its lines on a fake sandbox; --model and --codex-model reach the sessions', async (t) => {
+  const s = await v3Sandbox(t);
+  const { out, io } = variantIo(s);
+  const code = await main(['judge3', '--ticket', '9001', '--variants', 'B', '--model', 'claude-test-7', '--codex-model', 'codex-test-7',
+    '--repo', s.r.repo, '--dir', s.root], io);
+  assert.equal(code, 0, [...out.logs, ...out.errors].join('\n'));
+  assert.ok(out.logs.some((l) => /^writer claude: \d+ files, \d+ tests/.test(l)), out.logs.join('\n'));
+  assert.ok(out.logs.some((l) => l.startsWith('B: claude ')), out.logs.join('\n'));
+  assert.ok(out.logs.some((l) => l.startsWith('judge v3 cost: ')), out.logs.join('\n'));
+  const calls = s.vbin.calls();
+  assert.ok(calls.some((c) => c.engine === 'claude' && c.args.includes('claude-test-7')), 'the Claude model');
+  assert.ok(calls.some((c) => c.engine === 'codex' && c.args.includes('codex-test-7')), 'the Codex model');
+  assert.ok(JSON.parse(readFileSync(path.join(s.dir, 'runs', 'b-1', 'metrics.json'), 'utf8')).quality3);
+  assert.ok(existsSync(path.join(s.dir, 'judge', 'v3', 'kept.json')));
+});
+
+test('judge3 exits 2 with no sandbox, no requirement list, a target ticket, a bad --variants or no Codex model', async (t) => {
+  const s = await v3Sandbox(t, { requirements: false });
+  const { out, io } = variantIo(s);
+  const judge3 = (args) => main(['judge3', '--dir', s.root, ...args], io);
+  assert.equal(await judge3(['--ticket', '9002', '--codex-model', 'codex-test-1']), 2);
+  assert.match(out.errors.join('\n'), /no sandbox for ticket 9002: run prepare first/);
+  assert.equal(await judge3(['--ticket', '9001', '--variants', 'B', '--codex-model', 'codex-test-1']), 2);
+  assert.match(out.errors.join('\n'), /run judge2 first/);
+  assert.equal(await judge3(['--ticket', '9001', '--variants', 'B,Z', '--codex-model', 'codex-test-1']), 2);
+  assert.match(out.errors.join('\n'), /--variants takes a comma list of A, B, C1, C2, C3, C4/);
+  // the fake real home has no .codex/config.toml: no model
+  assert.equal(await judge3(['--ticket', '9001', '--variants', 'B']), 2);
+  assert.match(out.errors.join('\n'), /no Codex model: pass --codex-model/);
+  const ticketFile = path.join(s.dir, 'ticket.json');
+  writeFileSync(ticketFile, JSON.stringify({ ...JSON.parse(readFileSync(ticketFile, 'utf8')), target: { name: 'example-target' } }));
+  assert.equal(await judge3(['--ticket', '9001', '--variants', 'B', '--codex-model', 'codex-test-1']), 2);
+  assert.match(out.errors.join('\n'), /judge3 runs only on claude-config tickets/);
+  assert.equal(s.vbin.calls().length, 0, 'no session started');
+  assert.equal(existsSync(path.join(s.dir, 'judge', 'v3')), false);
+});
+
 test('report --exp 2 writes the experiment 2 page and prints the artifact-copies line', async (t) => {
   const s = await fakeVariantSandbox(t);
   const { out, io } = variantIo(s);
@@ -720,7 +769,7 @@ test('bad arguments exit 2 with the usage text', async () => {
     ['run-b', '--ticket', '9001', '--max-minutes', 'Infinity'], ['run-b', '--ticket', '9001', '--max-minutes', '50000'],
     ['judge'], ['judge', '--ticket', '9001', '--n', 'x'], ['judge', '--ticket', '9001', '--plan', 'x'],
     ['report', '--exp', '3'], ['report', '--round', '1', '--exp', '2'], ['variants'], ['variants', '--ticket', '9001', '--n', '1'],
-    ['judge2'], ['judge2', '--ticket', '9001', '--only', 'B']]) {
+    ['judge2'], ['judge2', '--ticket', '9001', '--only', 'B'], ['judge3'], ['judge3', '--ticket', '9001', '--n', '1']]) {
     const errors = [];
     assert.equal(await main(argv, { log: () => {}, error: (s) => errors.push(s), env: { AB_TEST_DIR: '/nonexistent-ab' } }), 2, argv.join(' '));
     assert.ok(errors.join('\n').includes(USAGE), argv.join(' '));
