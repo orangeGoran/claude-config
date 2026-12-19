@@ -3,7 +3,7 @@
 // Usage: node apps/test-worker/start.mjs [--ask] [--yes] [--config <file>]
 //
 // The first start finds the dashboard on the Tailscale devices (the peer whose worker port answers 401) for the URL
-// default, and asks 4 short questions (dashboard URL, repos, name, cores; the token file only when the default file
+// default, and asks 3 short questions (dashboard URL, name, cores; the token file only when the default file
 // is missing) and saves the answers to ~/.config/claude-test-worker/start.json. A later start shows the saved settings
 // and asks "Start? [Y/n/e]": Enter starts, e asks all settings again (also token file, gh login, speed measure) with
 // the saved values as defaults, n stops. --ask always asks all, --yes starts with the saved settings and asks nothing.
@@ -17,7 +17,6 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseOptions } from './worker.mjs';
 import { WORKER_PORT } from '../dashboard/features/test-workers/routes.mjs';
-import { normalizeOrigin } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** The default file of the saved settings. */
@@ -34,7 +33,6 @@ export function expandHome(p, home = os.homedir()) {
 /** Gives the worker command line of the settings `c`. */
 export function argvOf(c, home = os.homedir()) {
   const a = ['--url', c.url, '--token-file', expandHome(c.tokenFile, home)];
-  for (const r of c.repos || []) a.push('--repo', r);
   if (c.name) a.push('--name', c.name);
   if (c.budget) a.push('--budget', String(c.budget));
   if (c.ghLogin) a.push('--gh-login');
@@ -69,7 +67,7 @@ export function describe(c) {
   return [
     `  dashboard URL: ${c.url}`,
     `  token file:    ${c.tokenFile}`,
-    `  repos:         ${(c.repos || []).join(', ')}`,
+    '  repos:         all that the dashboard sends (its projects with test workers on)',
     `  name:          ${c.name || os.hostname().split('.')[0]}`,
     `  budget:        ${c.budget || '(the worker default)'}`,
     `  gh login:      ${c.ghLogin ? 'yes' : 'no'}`,
@@ -88,12 +86,6 @@ export function urlError(v) {
   try { u = new URL(v); } catch { return 'Type the full URL with http://, for example http://laptop:4897.'; }
   if ((u.protocol !== 'http:' && u.protocol !== 'https:') || !u.hostname) return 'The URL must start with http:// or https://.';
   return null;
-}
-
-/** Gives the HTTPS origin of the git checkout `dir` (an SSH origin in the HTTPS form), or '' when it has none. */
-export function originOf(dir = path.resolve(HERE, '../..')) {
-  const r = spawnSync('git', ['-C', dir, 'remote', 'get-url', 'origin'], { encoding: 'utf8' });
-  return (r.status === 0 && normalizeOrigin(r.stdout.trim())) || '';
 }
 
 /** The Tailscale command: `tailscale` on the PATH, else the one inside the Mac app, else null. */
@@ -141,13 +133,13 @@ export async function findDashboards({ bin = tailscaleBin(), port = WORKER_PORT,
 
 /**
  * Asks the settings with `ask(question)` (it gives the typed line, or null at the end of the input: that throws INPUT_ENDED). An empty answer keeps the default in [brackets]:
- * the saved value, else a built-in default (the repo default is `originRepo`, the origin of this checkout). Each
+ * the saved value, else a built-in default. Each
  * answer is checked at once; a bad or missing answer asks only that question again, with the reason. The first start
- * (`all` false) asks the URL, the repos, the name and the budget, and the token file only when `tokenExists(file)` is
+ * (`all` false) asks the URL, the name and the budget, and the token file only when `tokenExists(file)` is
  * false; `all` true also asks the token file, the gh login and the speed measure. Gives the settings.
  */
 export async function askConfig(ask, saved = {}, {
-  all = false, hostName = os.hostname().split('.')[0], originRepo = '', dashboards = [], check = null, tokenExists = (f) => existsSync(expandHome(f)), log = console.log,
+  all = false, hostName = os.hostname().split('.')[0], dashboards = [], check = null, tokenExists = (f) => existsSync(expandHome(f)), log = console.log,
 } = {}) {
   /** Asks one question until `check(answer)` gives null. */
   const q = async (help, label, def, check = () => null) => {
@@ -179,14 +171,8 @@ export async function askConfig(ask, saved = {}, {
     const keep = await q('', 'Use it anyway (y/n)', 'n', (v) => (yes(v) || no(v) ? null : 'Type y or n.'));
     if (yes(keep)) break;
   }
-  const repos = await q('Which repos may this worker test? The HTTPS URL; several with a space between them.',
-    'Repos', (saved.repos || []).join(' ') || originRepo, (v) => {
-      const list = v.split(/[\s,]+/).filter(Boolean);
-      if (!list.length) return 'Type at least one repo URL, for example https://github.com/example/claude-config.git.';
-      const bad = list.find((r) => !normalizeOrigin(r));
-      return bad ? `${bad} is not an https URL with no login.` : null;
-    });
-  c.repos = repos.split(/[\s,]+/).filter(Boolean).map(normalizeOrigin);
+  // the worker takes every repo that the dashboard sends: a saved repo list of an older start is dropped
+  delete c.repos;
   c.name = await q('The name of this worker in the dashboard.', 'Name', saved.name || hostName,
     (v) => (/^[A-Za-z0-9._-]{1,40}$/.test(v) ? null : 'Use only letters, digits, ".", "_" and "-" (max 40).'));
   const b = await q('How many CPU cores may the tests use? "-" lets the worker choose.', 'Cores',
@@ -274,7 +260,7 @@ export async function main(argv) {
         if (!saved) console.log('First start of this test worker: 4 short questions. Enter keeps the value in [brackets].');
         console.log('Looking for the dashboard on your Tailscale devices...');
         const dashboards = await findDashboards();
-        c = await askConfig(ask, saved || {}, { all, originRepo: originOf(), dashboards, check: probe });
+        c = await askConfig(ask, saved || {}, { all, dashboards, check: probe });
         const err = checkConfig(c);
         if (err) { console.error(`start: ${err}`); return 2; }
         saveConfig(o.config, c);

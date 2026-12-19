@@ -561,7 +561,7 @@ test('the switch file at build: a bad JSON file → no off worker; {"off":["mini
     writeFileSync(offFile(f), JSON.stringify({ off: ['mini'] }));
     const { call, made } = build(f, { book: makeBook() });
     const r = await call('GET', '/api/workers');
-    assert.deepEqual(r.obj.workers, [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: null }]);
+    assert.deepEqual(r.obj.workers, [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: null, refused: null }]);
     assert.deepEqual(r.obj.jobs, []);
     assert.equal(r.obj.here, null, 'no worker port: no speed check of this computer');
     assert.equal(r.obj.benchV, BENCH_V);

@@ -13,7 +13,7 @@ after(() => rmSync(tmp, { recursive: true, force: true }));
 
 const GOOD = {
   url: 'http://laptop:4897', tokenFile: '~/.config/claude-test-worker/token',
-  repos: ['https://github.com/example/claude-config.git'], name: 'mini', budget: 6, ghLogin: false, bench: 'on',
+  name: 'mini', budget: 6, ghLogin: false, bench: 'on',
 };
 
 /** Gives an ask function that answers the lines in order (null after the last), and the questions it got. */
@@ -29,20 +29,19 @@ test('expandHome changes a leading ~ only', () => {
   assert.equal(expandHome('/x/~/y', '/home/ana'), '/x/~/y');
 });
 
-test('argvOf builds the worker command line', () => {
-  assert.deepEqual(argvOf({ ...GOOD, ghLogin: true, bench: 'off', repos: [...GOOD.repos, 'https://github.com/example/acme-web.git'] }, '/home/ana'), [
+test('argvOf builds the worker command line with no --repo, also from an old saved repo list (the worker takes every repo)', () => {
+  assert.deepEqual(argvOf({ ...GOOD, ghLogin: true, bench: 'off', repos: ['https://github.com/example/claude-config.git'] }, '/home/ana'), [
     '--url', 'http://laptop:4897', '--token-file', '/home/ana/.config/claude-test-worker/token',
-    '--repo', 'https://github.com/example/claude-config.git', '--repo', 'https://github.com/example/acme-web.git',
     '--name', 'mini', '--budget', '6', '--gh-login', '--bench', 'off',
   ]);
   assert.deepEqual(argvOf({ ...GOOD, budget: null, name: '' }, '/h'), [
-    '--url', 'http://laptop:4897', '--token-file', '/h/.config/claude-test-worker/token', '--repo', 'https://github.com/example/claude-config.git',
+    '--url', 'http://laptop:4897', '--token-file', '/h/.config/claude-test-worker/token',
   ]);
 });
 
 test('checkConfig uses the worker option check', () => {
   assert.equal(checkConfig(GOOD), null);
-  assert.match(checkConfig({ ...GOOD, repos: [] }), /needed/);
+  assert.match(checkConfig({ ...GOOD, url: '' }), /needed/);
   assert.match(checkConfig({ ...GOOD, budget: 99 }), /budget/);
 });
 
@@ -56,12 +55,12 @@ test('saveConfig and loadConfig keep the settings; a broken file gives null', ()
   assert.equal(loadConfig(path.join(tmp, 'missing.json')), null);
 });
 
-test('askConfig: the first start asks 4 questions; Enter takes the origin repo, the host name and "-"', async () => {
-  const { ask, asked } = answers(['http://laptop:4897', '', '', '']);
-  const c = await askConfig(ask, {}, { ...quiet, originRepo: 'https://github.com/example/claude-config.git' });
-  assert.equal(asked.length, 4);
+test('askConfig: the first start asks 3 questions (no repo list); Enter takes the host name and "-"', async () => {
+  const { ask, asked } = answers(['http://laptop:4897', '', '']);
+  const c = await askConfig(ask, {}, quiet);
+  assert.equal(asked.length, 3);
   assert.deepEqual(c, {
-    url: 'http://laptop:4897', repos: ['https://github.com/example/claude-config.git'], name: 'host', budget: null,
+    url: 'http://laptop:4897', name: 'host', budget: null,
     tokenFile: '~/.config/claude-test-worker/token', ghLogin: false, bench: 'on',
   });
   assert.equal(checkConfig(c), null);
@@ -69,30 +68,29 @@ test('askConfig: the first start asks 4 questions; Enter takes the origin repo, 
 
 test('askConfig asks only the bad question again, with the reason', async () => {
   const logs = [];
-  const { ask, asked } = answers(['', 'laptop:4897', 'http://laptop:4897', '', 'git@github.com:example/a.git', 'my mini', 'mini', '99', '6']);
+  const { ask, asked } = answers(['', 'laptop:4897', 'http://laptop:4897', 'my mini', 'mini', '99', '6']);
   const c = await askConfig(ask, {}, { ...quiet, log: (l) => logs.push(l) });
-  assert.equal(asked.length, 9);
+  assert.equal(asked.length, 7);
   assert.deepEqual([asked[0], asked[1], asked[2]].map((q) => q.split(' [')[0].split(':')[0]), ['Dashboard URL', 'Dashboard URL', 'Dashboard URL']);
   assert.ok(logs.some((l) => /Type it, for example/.test(l)));
-  assert.deepEqual(c.repos, ['https://github.com/example/a.git']);
   assert.equal(c.name, 'mini');
   assert.equal(c.budget, 6);
 });
 
 test('askConfig asks the token file only when it is missing, or with all', async () => {
-  const one = answers(['http://laptop:4897', 'https://github.com/example/a.git', '', '', '/tmp/tok']);
+  const one = answers(['http://laptop:4897', '', '', '/tmp/tok']);
   const c = await askConfig(one.ask, {}, { ...quiet, tokenExists: (f) => f === '/tmp/tok' });
-  assert.equal(one.asked.length, 5);
+  assert.equal(one.asked.length, 4);
   assert.equal(c.tokenFile, '/tmp/tok');
-  const two = answers(['', '', '', '', '', 'y', 'n']);
-  const d = await askConfig(two.ask, GOOD, { ...quiet, all: true });
-  assert.equal(two.asked.length, 7);
+  const two = answers(['', '', '', '', 'y', 'n']);
+  const d = await askConfig(two.ask, { ...GOOD, repos: ['https://github.com/example/a.git'] }, { ...quiet, all: true });
+  assert.equal(two.asked.length, 6);
   assert.ok(two.asked[0].includes('[http://laptop:4897]'));
-  assert.deepEqual(d, { ...GOOD, ghLogin: true, bench: 'off' });
+  assert.deepEqual(d, { ...GOOD, ghLogin: true, bench: 'off' }, 'an old saved repo list is dropped');
 });
 
 test('askConfig keeps the saved gh login and speed measure when it does not ask them', async () => {
-  const { ask } = answers(['', '', '', '']);
+  const { ask } = answers(['', '', '']);
   const c = await askConfig(ask, { ...GOOD, ghLogin: true, bench: 'off' }, quiet);
   assert.equal(c.ghLogin, true);
   assert.equal(c.bench, 'off');
@@ -148,8 +146,8 @@ test('lineAsker keeps lines that come before the question, and gives null after 
 
 test('askConfig takes the found dashboard as the URL default and explains the URL', async () => {
   const logs = [];
-  const { ask, asked } = answers(['', '', '', '']);
-  const c = await askConfig(ask, {}, { ...quiet, log: (l) => logs.push(l), originRepo: 'https://github.com/example/a.git', dashboards: [{ name: 'laptop', url: 'http://100.64.0.10:4897' }] });
+  const { ask, asked } = answers(['', '', '']);
+  const c = await askConfig(ask, {}, { ...quiet, log: (l) => logs.push(l), dashboards: [{ name: 'laptop', url: 'http://100.64.0.10:4897' }] });
   assert.equal(c.url, 'http://100.64.0.10:4897');
   assert.ok(asked[0].includes('[http://100.64.0.10:4897]'));
   assert.ok(logs.some((l) => /gives test runs to this worker/.test(l) && /Found: laptop \(http:\/\/100\.64\.0\.10:4897\)/.test(l)));
@@ -158,13 +156,13 @@ test('askConfig takes the found dashboard as the URL default and explains the UR
 test('askConfig checks the URL: 401 passes; no answer asks "Use it anyway"', async () => {
   const codes = { 'http://a:4897': null, 'http://b:4897': 401 };
   const logs = [];
-  const { ask, asked } = answers(['http://a:4897', 'n', 'http://b:4897', 'https://github.com/example/a.git', '', '']);
+  const { ask, asked } = answers(['http://a:4897', 'n', 'http://b:4897', '', '']);
   const c = await askConfig(ask, {}, { ...quiet, log: (l) => logs.push(l), check: async (u) => codes[u] });
   assert.equal(c.url, 'http://b:4897');
   assert.ok(asked[1].startsWith('Use it anyway'));
   assert.ok(logs.some((l) => /Nothing answers at http:\/\/a:4897/.test(l)));
   assert.ok(logs.some((l) => /OK: the dashboard answers/.test(l)));
-  const two = answers(['http://a:4897', 'y', 'https://github.com/example/a.git', '', '']);
+  const two = answers(['http://a:4897', 'y', '', '']);
   assert.equal((await askConfig(two.ask, {}, { ...quiet, check: async () => 404 })).url, 'http://a:4897');
 });
 

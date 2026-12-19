@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { remoteText, speedText, withRemote, workerPill, workersHtml } from './workers-view.js';
+import { refusedLine, remoteText, speedText, withRemote, workerPill, workersHtml } from './workers-view.js';
 
 const esc = (x) => (x || '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const NOW = 100_000_000;
 const HOUR = 60 * 60 * 1000;
+// the time that a refusal shows (REFUSED_SHOW_MS of workers-view.js): 24 h
+const REFUSED_SHOW_MS = 24 * HOUR;
 const run = (o) => ({ place: 1, project: 'claude-config', slug: null, folder: null, suite: 'full', pid: 4242, parts: 3, running: 2,
   waiting: 0, cores: 4, need: null, ...o });
 const job = (o) => ({ id: '4242-7-1', pid: 4242, worker: 'mini', project: 'claude-config', suite: 'full', part: 3, parts: 3,
@@ -189,7 +191,7 @@ test('workerPill: no answer, no worker, only an old worker, only an off worker w
 
 test('workerPill: mini 6 of 6 held, and an off worker with a job adds its cores and counts in off', () => {
   assert.deepEqual(workerPill({ workers: [worker({})], jobs: [job({})] }, NOW),
-    { text: 'workers 6/6', off: 0, lines: ['mini (darwin): 6/6 cores, 1 part, seen 3 s ago'] });
+    { text: 'workers 6/6', off: 0, refused: 0, lines: ['mini (darwin): 6/6 cores, 1 part, seen 3 s ago'] });
   const two = workerPill({ workers: [worker({}), worker({ name: 'pc', os: 'linux', held: 2, budget: 4, off: true, jobs: ['5-1-1'] })], jobs: [] }, NOW);
   assert.equal(two.text, 'workers 8/10');
   assert.equal(two.off, 1);
@@ -206,4 +208,27 @@ test('workerPill: a worker with a speed score ends its title line with the speed
     ['mini (darwin): 6/6 cores, 1 part, seen 3 s ago, speed 40 s, off']);
   assert.deepEqual(workerPill({ workers: [worker({ speed: null })], jobs: [], benchV: 1 }, NOW).lines,
     ['mini (darwin): 6/6 cores, 1 part, seen 3 s ago']);
+});
+
+test('refusedLine: a refusal of the last 24 h with and with no project; an older one, a bad one or none → empty', () => {
+  const r = (o) => worker({ refused: { reason: 'origin not allowed', project: 'acme-web', at: NOW - 180_000, ...o } });
+  assert.equal(refusedLine(r({}), NOW), 'last refusal 3 min 0 s ago: origin not allowed (acme-web); the part ran here');
+  assert.equal(refusedLine(r({ project: null }), NOW), 'last refusal 3 min 0 s ago: origin not allowed; the part ran here');
+  assert.equal(refusedLine(r({ at: NOW - REFUSED_SHOW_MS }), NOW) !== '', true, 'exactly 24 h still shows');
+  assert.equal(refusedLine(r({ at: NOW - REFUSED_SHOW_MS - 1 }), NOW), '');
+  assert.equal(refusedLine(r({ reason: null }), NOW), '');
+  assert.equal(refusedLine(worker({ refused: null }), NOW), '');
+  assert.equal(refusedLine(worker({}), NOW), '', 'an older dashboard answer with no refused key');
+});
+
+test('workersHtml and workerPill: a refused worker gets a warn line under its row, a refused count and a title part', () => {
+  const x = worker({ jobs: [], held: 0, polling: true, refused: { reason: 'origin <not> allowed', project: 'acme-web', at: NOW - 180_000 } });
+  const html = workersHtml({ workers: [x], jobs: [] }, esc, NOW, () => true);
+  assert.match(html, /<tr class="tl-wstatus tl-warn"><td colspan="7">last refusal 3 min 0 s ago: origin &lt;not&gt; allowed \(acme-web\); the part ran here<\/td><\/tr>/);
+  const pill = workerPill({ workers: [x], jobs: [] }, NOW);
+  assert.equal(pill.refused, 1);
+  assert.match(pill.lines[0], /, last refusal 3 min 0 s ago: origin <not> allowed \(acme-web\); the part ran here$/);
+  const old = worker({ jobs: [], held: 0, polling: true, refused: { reason: 'origin not allowed', project: null, at: NOW - REFUSED_SHOW_MS - 1 } });
+  assert.doesNotMatch(workersHtml({ workers: [old], jobs: [] }, esc, NOW, () => true), /last refusal/);
+  assert.equal(workerPill({ workers: [old], jobs: [] }, NOW).refused, 0);
 });

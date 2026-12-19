@@ -1,13 +1,14 @@
 // worker.mjs — a test worker: runs waiting test parts of another computer's test line.
 //
-// Usage: node apps/test-worker/worker.mjs --url <url> --token-file <file> --repo <origin> [--repo <origin> …]
+// Usage: node apps/test-worker/worker.mjs --url <url> --token-file <file> [--repo <origin> …]
 //          [--name <name>] [--home <folder>] [--budget <cores>] [--gh-login] [--bench <on|off>]
 //
 // The worker asks the worker port of a dashboard for work (a long poll), fetches the commit of a job
 // from origin into a warm clone, checks it out in a warm job folder of the repo (<home>/trees/<repo key>/<n>,
 // used again so an install stays), updates the submodules, runs the install step when its key changed,
 // runs the part through the check-slot.mjs of that commit (so its own core budget holds), and sends the
-// exit code and the output back. The setup output goes to <home>/logs/<repo key>-<n>-setup.log.
+// exit code and the output back. With no --repo the worker takes every origin that the dashboard sends (the dashboard
+// offers only the parts of its projects with test workers on); each --repo limits it to the origins named. The setup output goes to <home>/logs/<repo key>-<n>-setup.log.
 // --gh-login lets every git call of the worker use the gh login for https://github.com (private repos and
 // SSH submodule URLs of github.com). A job with os 'darwin' (a part that runs a test with the Mac-only mark)
 // is refused on another OS with "needs macos". The poll says `caps=patch`: a job of a run with uncommitted
@@ -150,7 +151,7 @@ export function parseOptions(argv) {
     }
   }
   o.name = String(o.name || 'worker').replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 40);
-  if (!o.url || !o.tokenFile || !o.repos.length) return { error: '--url, --token-file and --repo are needed' };
+  if (!o.url || !o.tokenFile) return { error: '--url and --token-file are needed' };
   if (!NAME_RE.test(o.name)) return { error: '--name must match [A-Za-z0-9._-]{1,40}' };
   return o;
 }
@@ -333,7 +334,7 @@ export function runStep(j, cmd, args, cwd, env, logFile, timeoutMs, { graceMs = 
 const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
 
 /**
- * Makes a worker. Options: `url`, `token`, `repos` (normalized origins), `name`, `home`, `env` (the environment of
+ * Makes a worker. Options: `url`, `token`, `repos` (normalized origins; empty: every origin of the dashboard), `name`, `home`, `env` (the environment of
  * the jobs; also gives the pool folder), `resolve` (the DNS lookup of `checkedLookup`), `log`, `platform` (default
  * process.platform; only the `needs macos` check reads it: a job whose os is not 'any' needs 'darwin'; the poll always
  * sends process.platform as `os`), `ghPath` (default null: the git calls, the submodule update and the install get
@@ -361,7 +362,7 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  * `again; already running` for a job id that runs already (the worker starts no second run).
  */
 export function makeWorker({
-  url, token, repos, name, home, env = process.env, resolve = dns.lookup, log = (l) => console.error(l), platform = process.platform,
+  url, token, repos = [], name, home, env = process.env, resolve = dns.lookup, log = (l) => console.error(l), platform = process.platform,
   ghPath = null, folders = { free: {}, next: {} },
   beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = BACKOFF_MS, pollTimeoutMs = POLL_TIMEOUT_MS,
   setupMs = SETUP_MS, setupGraceMs = 30000, bench = false, benchOpts = {},
@@ -759,7 +760,8 @@ export function makeWorker({
       say(what + time + notSent);
     };
     try {
-      if (!origin || !repos.includes(origin)) { await finish({ refused: REFUSED.origin }); return; }
+      // no --repo: every origin of the dashboard; else only the origins named
+      if (!origin || (repos.length > 0 && !repos.includes(origin))) { await finish({ refused: REFUSED.origin }); return; }
       // the coordinator checks the args too; the worker checks again before it clones or runs anything
       if (!argsAllowed(job.args ?? [])) { await finish({ refused: REFUSED.args }); return; }
       // a job that needs macOS (also a job with no os, from a coordinator of plan 1) runs only on a Mac

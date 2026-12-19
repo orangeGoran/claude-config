@@ -170,6 +170,12 @@ export function normalizeOrigin(url) {
   return `${parsed.protocol}//${parsed.host.toLowerCase()}${pathname}`;
 }
 
+/** The reasons that spillable() gives to `opts.why`: fixed texts, so the wrapper can print them. */
+export const SPILL_WHY = Object.freeze({
+  args: 'test arguments not allowed', outside: 'a path outside the repo', origin: 'origin URL not allowed',
+  git: 'git error', patch: 'changes and no patch support', submodule: 'changes in a submodule', noBase: 'no commit on origin',
+});
+
 /**
  * Tells if a run can go to a test worker. Gives `{ sha, origin, dirty }`:
  * - a clean tree (`git status --porcelain`) whose HEAD an `origin/*` branch has → `{ sha: HEAD, dirty: false }`;
@@ -179,36 +185,44 @@ export function normalizeOrigin(url) {
  * Gives null when the origin is null after normalizeOrigin(), a git call fails, argsAllowed() refuses
  * the arguments, an argument that does not start with - is an absolute path or a path outside the root,
  * also with a test selector (`<path>::<name>`, `<path>:<line>`) (the worker does not have that file),
- * or, for a dirty run, the root has a `.gitmodules` file or HEAD has no ancestor on origin.
+ * or, for a dirty run, a submodule changed (another commit, changed or untracked files in it: the patch
+ * cannot carry them, and the worker checks the submodules out at the commits of the base) or HEAD has no
+ * ancestor on origin. A repo with submodules that did not change spills: the worker updates them.
  * A dirty run gives null also when `opts.patch` is not true: a caller that cannot send a patch (a
  * check-slot.mjs older than the patch rule) would offer the base alone, and the worker would test old code.
+ * `opts.why`, when it is a function, gets the reason of a null as one fixed text before the return
+ * (SPILL_WHY values). Example: a change in `contracts/` of a repo with the submodule `contracts` →
+ * why('changes in a submodule'), null.
  */
-export async function spillable(root, suite, args = [], { patch = false } = {}) {
+export async function spillable(root, suite, args = [], { patch = false, why } = {}) {
+  const no = (reason) => { if (typeof why === 'function') why(reason); return null; };
   const outside = (a) => {
     const p = a.replace(/::.*$/, '').replace(/:\d+(?::\d+)?$/, '');
     if (path.isAbsolute(p)) return true;
     const rel = path.relative(root, path.resolve(root, p));
     return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
   };
-  if (!argsAllowed(args)) return null;
-  if (args.some((a) => typeof a === 'string' && !a.startsWith('-') && outside(a))) return null;
+  if (!argsAllowed(args)) return no(SPILL_WHY.args);
+  if (args.some((a) => typeof a === 'string' && !a.startsWith('-') && outside(a))) return no(SPILL_WHY.outside);
   const origin = normalizeOrigin((await git(root, ['remote', 'get-url', 'origin']))?.trim());
-  if (!origin) return null;
-  const status = await git(root, ['--no-optional-locks', 'status', '--porcelain']);
-  if (status === null) return null;
+  if (!origin) return no(SPILL_WHY.origin);
+  // porcelain v2 marks a submodule entry (`1`, `2` or `u` line) with a field that starts with S; --ignore-submodules=none
+  // also shows a submodule whose .gitmodules entry says ignore = dirty or all
+  const status = await git(root, ['--no-optional-locks', 'status', '--porcelain=v2', '--ignore-submodules=none']);
+  if (status === null) return no(SPILL_WHY.git);
   const head = (await git(root, ['rev-parse', 'HEAD']))?.trim();
-  if (!head || !/^[0-9a-f]{40}$/.test(head)) return null;
+  if (!head || !/^[0-9a-f]{40}$/.test(head)) return no(SPILL_WHY.git);
   const branches = await git(root, ['branch', '-r', '--contains', head, '--list', 'origin/*']);
-  if (branches === null) return null;
+  if (branches === null) return no(SPILL_WHY.git);
   const onOrigin = !!branches.trim();
   if (onOrigin && !status.trim()) return { sha: head, origin, dirty: false };
-  if (patch !== true) return null;
-  if (existsSync(path.join(root, '.gitmodules'))) return null;
+  if (patch !== true) return no(SPILL_WHY.patch);
+  if (status.split('\n').some((l) => /^[12u] \S+ S/.test(l))) return no(SPILL_WHY.submodule);
   if (onOrigin) return { sha: head, origin, dirty: true };
   const bound = await git(root, ['rev-list', '--boundary', 'HEAD', '--not', '--remotes=origin']);
-  if (bound === null) return null;
+  if (bound === null) return no(SPILL_WHY.git);
   const base = bound.split('\n').find((l) => l.startsWith('-'))?.slice(1).trim();
-  if (!base || !/^[0-9a-f]{40}$/.test(base)) return null;
+  if (!base || !/^[0-9a-f]{40}$/.test(base)) return no(SPILL_WHY.noBase);
   return { sha: base, origin, dirty: true };
 }
 
@@ -241,7 +255,7 @@ const gitBuf = (root, args, env, timeout, maxBuffer) => new Promise((resolve) =>
  * `env` (the caller environment, default process.env; its GIT_* keys are dropped).
  * Gives `{ bytes, sha256 }` (an empty Buffer for no change), `{ error: 'too big' }` (more than max bytes, or
  * new files that git does not ignore of more than max bytes together: checked before `git add` reads them),
- * `{ error: 'slow' }` (the time limit), or `{ error: 'failed' }` (a git error, or a patch with a gitlink: mode 160000).
+ * `{ error: 'slow' }` (the time limit), or `{ error: 'failed' }` (a git error, or a patch with a gitlink: mode 160000, also a removed one).
  */
 export async function buildPatch(root, base, { tmp = os.tmpdir(), max = PATCH_MAX, env = process.env, ms = PATCH_BUILD_MS } = {}) {
   const until = Date.now() + ms;
@@ -278,7 +292,7 @@ async function buildIn(root, base, { tmp, max, env, left }) {
     if (d.error) return { error: d.error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'too big' : 'failed' };
     if (d.out.length > max) return { error: 'too big' };
     // a folder with its own .git becomes a gitlink, which a worker cannot apply
-    if (/^(new file mode 160000|index [0-9a-f]+\.\.[0-9a-f]+ 160000)$/m.test(d.out.toString('latin1'))) return { error: 'failed' };
+    if (/^((new|deleted) file mode 160000|index [0-9a-f]+\.\.[0-9a-f]+ 160000)$/m.test(d.out.toString('latin1'))) return { error: 'failed' };
     return { bytes: d.out, sha256: createHash('sha256').update(d.out).digest('hex') };
   } catch {
     return { error: 'failed' };

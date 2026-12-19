@@ -68,6 +68,25 @@ test('CHECK_SLOT_PART=2/3 runs only shard 2 of a 3-shard suite, and the test com
   } finally { await c.close(); }
 });
 
+test('no --repo (an empty list) → the worker takes the origin that the dashboard sends and runs the part', async () => {
+  const c = await coordinator();
+  try {
+    const { w } = worker(c, { repos: [] });
+    await w.runJob(job(shas.main));
+    assert.equal(c.calls.done.length, 1);
+    assert.equal(c.calls.done[0].refused, undefined, 'no refusal');
+    assert.equal(c.calls.done[0].code, 0);
+  } finally { await c.close(); }
+});
+
+test('parseOptions: --repo is optional (no --repo: an empty list, every origin); a bad --repo is still an error', () => {
+  const base = ['--url', 'https://mini.example.test', '--token-file', '/tmp/token'];
+  assert.deepEqual(parseOptions(base).repos, []);
+  assert.deepEqual(parseOptions([...base, '--repo', 'git@github.com:example/a.git']).repos, ['https://github.com/example/a.git']);
+  assert.match(parseOptions([...base, '--repo', 'https://ana:sk-test-0000@github.com/example/a.git']).error, /--repo/);
+  assert.match(parseOptions(['--url', 'https://mini.example.test']).error, /--url and --token-file are needed/);
+});
+
 test('an origin not in --repo → refused, no clone', async () => {
   const c = await coordinator();
   try {

@@ -425,6 +425,14 @@ test('the Test line header pill with test workers: the worker cores, the off cou
   const off = drawer(line, '', { pill: fakePill(), workers: { workers: [wWorker({ off: true })], jobs: [wJob({})] } });
   await off.pollPill();
   assert.match(off.els.hdtestline.innerHTML, /<\/svg>8\/10 · workers 6\/6 \(1 off\)$/);
+  assert.ok(!off.els.hdtestline.set.has('warn'), 'no wait and no refusal: no mark');
+  // a worker that refused a part 3 min ago: the count on the pill, the warn mark (also with no wait), and the title part
+  const refused = drawer(line, '', { pill: fakePill(), workers: { workers: [wWorker({ refused: { reason: 'origin not allowed', project: 'acme-web',
+    at: Date.now() - 180_000 } })], jobs: [wJob({})] } });
+  await refused.pollPill();
+  assert.match(refused.els.hdtestline.innerHTML, /<\/svg>8\/10 · workers 6\/6 · 1 refused$/);
+  assert.ok(refused.els.hdtestline.set.has('warn'), 'a refusal marks the pill');
+  assert.match(refused.els.hdtestline.title, /seen 3 s ago, last refusal 3 min 0 s ago: origin not allowed \(acme-web\); the part ran here\n/);
   // an empty local line with a part on a worker: the title names the remote run, not "The line is empty."
   const remote = drawer(wLine([]), '', { pill: fakePill(), workers: { workers: [wWorker({})], jobs: [wJob({ part: 1, parts: 1 })] } });
   await remote.pollPill();

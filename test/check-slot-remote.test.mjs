@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   argsAllowed, confirmPart, gitEnv, jobState, MAC_ONLY_LINES, MAC_ONLY_RE, macOnlyOf, markedFiles, normalizeOrigin, OFFER_OPTIONS, remoteOutput,
-  buildPatch, spillable,
+  buildPatch, SPILL_WHY, spillable,
 } from '../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import {
   DONE_LINE_RE, startHead, startOf, stillWaits, tryLineLock, withLineLock,
@@ -612,6 +612,22 @@ const dirty = (r) => {
   writeFileSync(path.join(r.root, 'new.test.mjs'), 'new file\n');
 };
 
+/**
+ * Adds the submodule `contracts` (a temp repo with one file) to the repo r, commits it and pushes it to origin.
+ * Gives the path of the submodule folder in r.
+ */
+const withSubmodule = (r) => {
+  const src = path.join(r.dir, 'contracts-src');
+  git(r.dir, 'init', '-q', '-b', 'main', src);
+  writeFileSync(path.join(src, 'api.yaml'), 'version: 1\n');
+  git(src, 'add', '-A');
+  git(src, 'commit', '-q', '-m', 'contracts');
+  git(r.root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', src, 'contracts');
+  git(r.root, 'commit', '-q', '-m', 'add contracts');
+  git(r.root, 'push', '-q', 'origin', 'main');
+  return path.join(r.root, 'contracts');
+};
+
 test('a dirty tree: a patch offer at HEAD, the upload before the confirm, the patch applies in a clean clone, no ignored file, the real and the other index stay', async () => {
   const run = await spillRun((r) => {
     // a tracked file that matches an ignore rule, and an ignored untracked file with a fake key
@@ -652,7 +668,7 @@ test('a dirty tree: a patch offer at HEAD, the upload before the confirm, the pa
   } finally { rmSync(r.dir, { recursive: true, force: true }); }
 });
 
-test('the base: a local commit (also on a second remote) → the origin commit; a commit and its revert → an empty patch; no origin ancestor or a .gitmodules → no offer', async () => {
+test('the base: a local commit (also on a second remote) → the origin commit; a commit and its revert → an empty patch; an unchanged submodule → a patch offer; no origin ancestor or a changed submodule → no offer', async () => {
   const cases = {
     localCommit: [(r) => {
       const other = path.join(r.dir, 'other.git');
@@ -672,7 +688,8 @@ test('the base: a local commit (also on a second remote) → the origin commit; 
       git(r.root, 'checkout', '-q', '--orphan', 'alone');
       git(r.root, 'commit', '-q', '-m', 'alone');
     }, 2500],
-    submodules: [(r) => { writeFileSync(path.join(r.root, '.gitmodules'), ''); dirty(r); }, 2500],
+    submodules: [(r) => { const sub = withSubmodule(r); dirty(r); writeFileSync(path.join(sub, 'api.yaml'), 'version: 2\n'); }, 2500],
+    subSame: [(r) => { withSubmodule(r); dirty(r); }, 20000],
   };
   const runs = {};
   try {
@@ -696,6 +713,16 @@ test('the base: a local commit (also on a second remote) → the origin commit; 
       assert.equal(runs[name].c.calls.offer.length, 0, name);
       assert.deepEqual(runs[name].r.starts(), ['start full'], name);
     }
+    // the reason of a run with no offer, once
+    const said = (x, reason) => x.w.err.split('\n').filter((l) => l === `[check-slot] not offered to test workers (${reason}); waits in the line here`).length;
+    assert.equal(said(runs.submodules, SPILL_WHY.submodule), 1, 'the submodule reason, once');
+    assert.equal(said(runs.noAncestor, SPILL_WHY.noBase), 1, 'the no-base reason, once');
+    const ss = runs.subSame;
+    assert.equal(ss.c.calls.offer[0].patch, true, 'a repo with an unchanged submodule sends a patch');
+    assert.equal(ss.c.calls.offer[0].sha, git(ss.r.root, 'rev-parse', 'HEAD'));
+    assert.match(ss.w.err, /sent to worker mini \(with changes\)/);
+    assert.doesNotMatch(ss.w.err, /not offered to test workers/);
+    assert.deepEqual(ss.r.starts(), []);
   } finally { for (const x of Object.values(runs)) rmSync(x.r.dir, { recursive: true, force: true }); }
 });
 
@@ -1363,6 +1390,59 @@ test('spillable: a dirty tree gives a base only with patch: true (an old check-s
     assert.equal(await spillable(r.root, 'full', [], { patch: 'yes' }), null, 'only patch: true counts');
     const s = await spillable(r.root, 'full', [], { patch: true });
     assert.deepEqual({ sha: s?.sha, dirty: s?.dirty }, { sha: head, dirty: true });
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('spillable with submodules: a change only outside the submodule spills; another commit, a changed or an untracked file in it, also with ignore = all, gives null and the reason', async () => {
+  const r = repo();
+  try {
+    const sub = withSubmodule(r);
+    const head = git(r.root, 'rev-parse', 'HEAD');
+    const reasons = [];
+    const opts = { patch: true, why: (x) => reasons.push(x) };
+    assert.deepEqual((await spillable(r.root, 'full', [], opts))?.dirty, false, 'a clean tree with a submodule');
+    dirty(r);
+    const s = await spillable(r.root, 'full', [], opts);
+    assert.deepEqual({ sha: s?.sha, dirty: s?.dirty }, { sha: head, dirty: true }, 'a change outside the submodule');
+    assert.deepEqual(reasons, []);
+    const cases = {
+      changed: () => writeFileSync(path.join(sub, 'api.yaml'), 'version: 2\n'),
+      untracked: () => writeFileSync(path.join(sub, 'new.yaml'), 'x\n'),
+      commit: () => { writeFileSync(path.join(sub, 'api.yaml'), 'version: 3\n'); git(sub, 'commit', '-q', '-am', 'next'); },
+    };
+    for (const [name, make] of Object.entries(cases)) {
+      make();
+      reasons.length = 0;
+      assert.equal(await spillable(r.root, 'full', [], opts), null, name);
+      assert.deepEqual(reasons, [SPILL_WHY.submodule], name);
+      git(r.root, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--force', '--checkout');
+      git(sub, 'clean', '-fdq');
+    }
+    // ignore = all hides the submodule from a plain git status: the rule still sees it
+    git(r.root, 'config', '-f', '.gitmodules', 'submodule.contracts.ignore', 'all');
+    writeFileSync(path.join(sub, 'api.yaml'), 'version: 4\n');
+    reasons.length = 0;
+    assert.equal(await spillable(r.root, 'full', [], opts), null, 'ignore = all');
+    assert.deepEqual(reasons, [SPILL_WHY.submodule]);
+    // the other reasons
+    reasons.length = 0;
+    assert.equal(await spillable(r.root, 'full', [], { why: (x) => reasons.push(x) }), null);
+    assert.equal(await spillable(r.root, 'one', ['--import=data:x'], opts), null);
+    assert.equal(await spillable(r.root, 'one', ['/etc/x.test.mjs'], opts), null);
+    assert.deepEqual(reasons, [SPILL_WHY.patch, SPILL_WHY.args, SPILL_WHY.args]);
+    assert.equal(await spillable(r.root, 'full', [], { patch: true, why: 'not a function' }), null, 'a why that is not a function is not called');
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('buildPatch: a removed gitlink → failed (a worker cannot apply it)', async () => {
+  const r = repo();
+  try {
+    const base = git(r.root, 'rev-parse', 'HEAD');
+    withSubmodule(r);
+    const withSub = git(r.root, 'rev-parse', 'HEAD');
+    assert.deepEqual(await buildPatch(r.root, base, { tmp: path.join(r.dir, 'tmp') }), { error: 'failed' }, 'an added gitlink');
+    git(r.root, 'rm', '-q', 'contracts');
+    assert.deepEqual(await buildPatch(r.root, withSub, { tmp: path.join(r.dir, 'tmp') }), { error: 'failed' }, 'a removed gitlink');
   } finally { rmSync(r.dir, { recursive: true, force: true }); }
 });
 

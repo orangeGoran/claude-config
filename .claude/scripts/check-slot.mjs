@@ -82,9 +82,11 @@
 //   has os: 'darwin' when the part runs a file with the Mac-only mark (`// test-worker: macos-only`
 //   in its first 10 lines; a full or e2e part when the repo has such a file), else 'any'. A signal
 //   cancels the jobs on workers. With no remote.json the run does no HTTP call and no git call.
-//   The git checks run again before each offer. A run whose tree has changes, or whose HEAD is not on
+//   The git checks run again before each offer. When they refuse the run, it says once per reason "not offered to
+//   test workers (<reason>); waits in the line here" (for example "changes in a submodule": a submodule has another
+//   commit or changed files; a repo whose submodules did not change spills, and the worker updates them). A run whose tree has changes, or whose HEAD is not on
 //   an origin branch, offers with patch: true and the base commit (HEAD when origin has it, else the
-//   newest ancestor that origin has), when the root has no .gitmodules. After the reservation (the
+//   newest ancestor that origin has), when no submodule changed. After the reservation (the
 //   offer answer, or the read of a queued part) the part is "patching": the patch (local commits, changed tracked files, new files that git does not
 //   ignore; at most CHECK_SLOT_PATCH_MAX bytes) is built and sent in the background, then the run
 //   withdraws and confirms as above and says "part <i>/<n> sent to worker <name> (with changes)".
@@ -1286,8 +1288,16 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
         try { client = await import('./check-slot-remote.mjs'); } catch { client = null; }
       }
     }
+    // the reasons of a run that offers nothing, each printed once (a run that waits with no offer says why)
+    const whySaid = new Set();
+    /** Prints the reason of a spill rule that gave null, once per reason and run. */
+    const why = (reason) => {
+      if (typeof reason !== 'string' || !/^[a-z ]{1,40}$/.test(reason) || whySaid.has(reason)) return;
+      whySaid.add(reason);
+      say(`not offered to test workers (${reason}); waits in the line here`);
+    };
     /** The spill rule now: { sha, origin, dirty } or null (a git error is null). */
-    const spillNow = async () => { try { return await client.spillable(root, a.suite, a.extra, { patch: true }); } catch { return null; } };
+    const spillNow = async () => { try { return await client.spillable(root, a.suite, a.extra, { patch: true, why }); } catch { return null; } };
     /** The OS that a part with these arguments needs ('darwin' or 'any'; an error is 'darwin'). */
     const osNow = async (args, marks) => { try { return await client.macOnlyOf(root, a.suite, args, marks); } catch { return 'darwin'; } };
     for (const p of parts) p.try = 1;

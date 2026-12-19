@@ -204,9 +204,11 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   running job keeps its beat and its done.
  * - `setRank(places)`: the owner's order, a Map of worker name → place (a whole number, 1 first). The match reads it
  *   on its next run. Example: `new Map([['mini', 1]])` puts `mini` before every other worker that can take the job.
- * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>], speed, rank }]`, sorted by name. The list
+ * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>], speed, rank, refused }]`, sorted by name. The list
  *   holds a worker that polled in the last 10 min, holds a job, or is off (an off name that never polled has `os`,
  *   `budget`, `seenAt` and `speed` null). `speed` is the score of its last poll (`{ ms, at, v }`), or null. `rank` is its place in the owner's order, or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
+ *   `refused` is its last refusal `{ reason, project, at }` (project: the registry name or null), or null; it stays while the
+ *   book keeps the worker. Example: `mini` refused a part of galileon-web → `{ reason: 'origin not allowed', project: 'galileon-web', at }`.
  * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since, status }]` of the reserved, waiting,
  *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
  *   reservation time, `status` the kept status of the last beat with its age `ageMs` and no `at`, or null when none
@@ -576,6 +578,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       if (j.state !== 'run' && !receivable(j)) return 'gone';
       if (typeof body?.refused === 'string') {
         j.reason = body.refused;
+        // the last refusal of the worker stays on its row: a refusal of its setup (for example a repo it may not test)
+        // repeats for each run, and the run only says it in its own output
+        const w = workers.get(name);
+        if (w) w.refused = { reason: body.refused.slice(0, 80), project: j.spec.project ?? null, at: now() };
         end(j, 'refused');
         match();
         return 'ok';
@@ -634,10 +640,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       const list = [...workers.values()].map((w) => ({
         name: w.name, os: w.os, budget: w.budget, held: heldBy(w.name), polling: !!w.poll,
         seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name), speed: w.speed ? { ...w.speed } : null,
-        rank: rank.get(w.name) ?? null,
+        rank: rank.get(w.name) ?? null, refused: w.refused ? { ...w.refused } : null,
       }));
       for (const name of off) {
-        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: rank.get(name) ?? null });
+        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: rank.get(name) ?? null, refused: null });
       }
       return list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     },

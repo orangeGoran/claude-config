@@ -136,9 +136,23 @@ function statusLine(j) {
  * This Mac line when `w.here` is an object. An empty list → the section with only that line while this Mac has a score
  * or measures, else ''. Else one row per worker: Worker · OS · Cores (`held/budget`) · Speed (with the age as its title)
  * · Parts (the jobs of shown projects, `+<n> hidden` for the others) · Last seen · State (`on`, `off`, or `not seen` for
- * an on worker with no poll for over 60 s). Under the row of a worker, each visible job with a status gets one line
+ * an on worker with no poll for over 60 s). Under the row of a worker, its refusedLine() (in the warn colour), then each visible job with a status gets one line
  * (`tr.tl-wstatus`, with `tl-warn` when the status warns) that holds statusLine(); a job of a hidden project gets none.
  */
+/** How long (ms) the last refusal of a worker shows in the drawer and on the 🧪 pill: 24 h. */
+const REFUSED_SHOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Gives the refusal line of the worker `x` at the time `now`, or '' when it has no refusal of the last REFUSED_SHOW_MS.
+ * Example: `{ reason: 'origin not allowed', project: 'acme-web', at: now - 180000 }` →
+ * `last refusal 3 min 0 s ago: origin not allowed (acme-web); the part ran here`.
+ */
+export function refusedLine(x, now) {
+  const r = x && x.refused;
+  if (!r || typeof r.reason !== 'string' || typeof r.at !== 'number' || now - r.at > REFUSED_SHOW_MS) return '';
+  return 'last refusal ' + seenText(Math.max(0, now - r.at)) + ' ago: ' + r.reason + (r.project ? ' (' + r.project + ')' : '') + '; the part ran here';
+}
+
 export function workersHtml(w, esc, now, shown) {
   if (!workersAnswer(w)) return '<div class="tl-workers dim">Test workers: the dashboard did not answer.</div>';
   const here = hereLine(w.here, w.benchV, now);
@@ -162,6 +176,9 @@ export function workersHtml(w, esc, now, shown) {
     // short cells stay on one line (.tl-table td breaks anywhere); only the Parts cell wraps
     h += '<tr' + (x.off ? ' class="tl-off"' : '') + '><td>' + t(x.name) + '</td><td class="tl-nowrap">' + t(x.os || '–') + '</td><td class="tl-nowrap">' +
       t(cores) + '</td><td class="tl-nowrap" title="' + t(speed.title) + '">' + t(speed.text) + '</td><td>' + t(parts.join(', ')) + '</td><td class="tl-nowrap">' + t(seen) + '</td><td class="tl-nowrap">' + t(state) + '</td></tr>';
+    // the last refusal of the worker, in the warn colour: a refusal of its setup repeats for each run
+    const refused = refusedLine(x, now);
+    if (refused) h += '<tr class="tl-wstatus tl-warn"><td colspan="7">' + t(refused) + '</td></tr>';
     for (const j of vis) {
       const line = statusLine(j);
       if (line) h += '<tr class="tl-wstatus' + (j.status.warn === true ? ' tl-warn' : '') + '"><td colspan="7">' + t(line) + '</td></tr>';
@@ -172,9 +189,10 @@ export function workersHtml(w, esc, now, shown) {
 
 /**
  * Gives the worker part of the 🧪 pill from the GET /api/workers answer `w` at the time `now`, or null with no answer
- * or no live worker. A live worker is on and polled in the last 2 min, or holds a job. Gives `{ text, off, lines }`:
- * the text sums `held` and `budget` of the live workers, `off` counts the live workers that are off, and `lines` has one
- * title line per live worker (with `, speed <s>` for a worker with a speed score). Example: `mini` holds 6 of 6 → `{ text: 'workers 6/6', off: 0, lines:
+ * or no live worker. A live worker is on and polled in the last 2 min, or holds a job. Gives `{ text, off, refused, lines }`:
+ * the text sums `held` and `budget` of the live workers, `off` counts the live workers that are off, `refused` the live
+ * workers with a refusedLine(), and `lines` has one title line per live worker (with `, speed <s>` for a worker with a
+ * speed score, and `, <refused line>` for a refusal). Example: `mini` holds 6 of 6 → `{ text: 'workers 6/6', off: 0, lines:
  * ['mini (darwin): 6/6 cores, 1 part, seen 3 s ago'] }`.
  */
 export function workerPill(w, now) {
@@ -186,6 +204,7 @@ export function workerPill(w, now) {
   const budget = live.reduce((n, x) => n + (x.budget || 0), 0);
   const lines = live.map((x) => x.name + ' (' + (x.os || '–') + '): ' + (x.held || 0) + '/' + (x.budget ?? '–') + ' cores, ' +
     wvCount(x.jobs?.length || 0, 'part', 'parts') + ', ' + (x.seenAt == null ? 'not seen yet' : 'seen ' + seenText(now - x.seenAt) + ' ago') +
-    (hasSpeed(x.speed) ? ', speed ' + speedText(x.speed, w.benchV, now).text : '') + (x.off ? ', off' : ''));
-  return { text: 'workers ' + held + '/' + budget, off: live.filter((x) => x.off).length, lines };
+    (hasSpeed(x.speed) ? ', speed ' + speedText(x.speed, w.benchV, now).text : '') + (x.off ? ', off' : '') +
+    (refusedLine(x, now) ? ', ' + refusedLine(x, now) : ''));
+  return { text: 'workers ' + held + '/' + budget, off: live.filter((x) => x.off).length, refused: live.filter((x) => refusedLine(x, now)).length, lines };
 }

@@ -160,6 +160,18 @@ test('done with refused gives refused with the reason', async () => {
   assert.deepEqual(book.job('1-1-1'), { state: 'refused', worker: 'mini', reason: 'commit not on origin' });
 });
 
+test('a refusal stays on the worker row (workers().refused) after the job ended', async () => {
+  const { book } = await running();
+  assert.equal(book.workers()[0].refused, null, 'no refusal yet');
+  assert.equal(book.done('mini', '1-1-1', { refused: 'origin not allowed' }), 'ok');
+  const r = book.workers()[0].refused;
+  assert.equal(r.reason, 'origin not allowed');
+  assert.equal(r.project, null, 'an offer with no project');
+  assert.equal(typeof r.at, 'number');
+  r.reason = 'changed';
+  assert.equal(book.workers()[0].refused.reason, 'origin not allowed', 'workers() gives a copy');
+});
+
 test('cancel makes the job gone for the worker; the job answer is lost', async () => {
   const { book } = await running();
   assert.equal(book.cancel('1-1-1'), true);
@@ -538,7 +550,7 @@ test('the 10-min list rule: a worker with no poll and no job leaves, an off work
 test('an off name that never polled is listed with null os, budget and seenAt', () => {
   const { book } = fake();
   book.setOff(['mini']);
-  assert.deepEqual(book.workers(), [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: null }]);
+  assert.deepEqual(book.workers(), [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: null, refused: null }]);
 });
 
 test('workers() gives the speed of the last poll: a score, then null after a poll with no score', () => {

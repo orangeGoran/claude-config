@@ -218,8 +218,8 @@ let pillTimer = null;   // the one timer of the header pill read
  * Paints the 🧪 pill of the header (#hdtestline) from the GET /api/test-line answer `l`: the cores in use and the
  * budget, for example "8/10", plus "· 2 wait" while runs wait (then the pill has the class `warn`). The title names
  * the budget and each run of the machine. An answer with no run list keeps the pill as it is. While a test worker of
- * the GET /api/workers answer `w` is live (workerPill), the pill adds " · workers 6/6" (and " (1 off)") and the title
- * one line per live worker; with no live worker or a failed read, the pill shows the line part only.
+ * the GET /api/workers answer `w` is live (workerPill), the pill adds " · workers 6/6" (and " (1 off)", and " · 1 refused"
+ * with the class `warn` while a worker refused a part in the last 24 h) and the title one line per live worker; with no live worker or a failed read, the pill shows the line part only.
  */
 function paintPill(l, w) {
   const el = byId('hdtestline');
@@ -227,8 +227,8 @@ function paintPill(l, w) {
   const wait = l.waitingRuns || 0;
   const wp = workerPill(w, Date.now());
   el.innerHTML = icon('test') + esc(String(l.used)) + '/' + esc(String(l.budget)) + (wait ? ' · ' + esc(String(wait)) + ' wait' : '') +
-    (wp ? ' · ' + esc(wp.text) + (wp.off ? ' (' + wp.off + ' off)' : '') : '');
-  el.classList.toggle('warn', wait > 0);
+    (wp ? ' · ' + esc(wp.text) + (wp.off ? ' (' + wp.off + ' off)' : '') + (wp.refused ? ' · ' + esc(String(wp.refused)) + ' refused' : '') : '');
+  el.classList.toggle('warn', wait > 0 || !!wp?.refused);
   const who = (r) => r.project ? r.project + (r.slug ? ' ' + r.slug : '') : r.folder || 'pid ' + r.pid;
   // the parts on test workers join their run, as in the drawer: a part on a worker is no empty line
   const runs = withRemote(l.runs, w && Array.isArray(w.workers) ? w.jobs : null);

@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: test-workers
+summary: |
+  Test workers now get the runs they silently missed before. A run with uncommitted changes in a repo with submodules goes to a worker when no submodule changed, and a worker takes every repo that the dashboard sends (no repo list to keep up to date). A run that cannot go to a worker says why, and the 🧪 drawer and pill show the last refusal of each worker for 24 h.
+internal: |
+  `spillable()` of check-slot-remote.mjs no longer refuses every repo with `.gitmodules`: it refuses a dirty run only when `git status --porcelain=v2 --ignore-submodules=none` shows a submodule entry. `buildPatch()` also refuses a removed gitlink. `spillable()` takes `opts.why` (fixed reasons in `SPILL_WHY`), and check-slot.mjs prints `not offered to test workers (<reason>); waits in the line here` once per reason. worker.mjs: `--repo` is optional; with none it takes every origin (the dashboard offers only projects with `testWorkers: true`). start.mjs no longer asks for repos and passes no `--repo`. The book keeps `refused { reason, project, at }` per worker in `GET /api/workers`; the drawer shows a warn line and the pill ` · 1 refused`. Other repos get the check-slot change with a bootstrap upgrade.
