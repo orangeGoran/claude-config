@@ -12,7 +12,7 @@
 //   node apps/ab-test/ab.mjs judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>] [--dir <path>]
 //   node apps/ab-test/ab.mjs report --exp 2 [--notes <file>] [--dir <path>]
 //   node apps/ab-test/ab.mjs status [--ticket <n>] [--target <key>] [--dir <path>]
-//   node apps/ab-test/ab.mjs rescan --ticket <n> [--target <key>] [--n <k>] [--repo <path>] [--dir <path>]
+//   node apps/ab-test/ab.mjs rescan --ticket <n> [--target <key>] [--n <k>] [--repo <path>] [--dir <path>]   (the B runs, then the experiment 2 stages)
 //   node apps/ab-test/ab.mjs cleanup --ticket <n> [--target <key>] [--dir <path>]
 //   node apps/ab-test/ab.mjs targets --check 1 [--dir <path>]
 //
@@ -39,6 +39,7 @@ import { writeExp2Report } from './report2.mjs';
 import { runVariants, FIX_VARIANTS } from './variants.mjs';
 import { judge2, JUDGE2_VARIANTS } from './judge2.mjs';
 import { codexDefaults } from './engines.mjs';
+import { listStages, rescanStage } from './rescan.mjs';
 import { readTargets, targetOf, checkTargets } from './targets.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -55,10 +56,10 @@ export const USAGE = `usage: node apps/ab-test/ab.mjs <command> [options]
   report --round <1|2> [--notes <file>]           write the HTML page of a round
   report --targets <k1,k2> [--notes <file>]       write the HTML page of the targets, with a cross-repo summary
   variants --ticket <n> [--only <C1,C2>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>]   run experiment 2: Codex impl, reviews, fixes, rechecks
-  judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>]   judge v2: requirements, blind judge, confirm step, hidden new and existing tests
+  judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>]   judge v2: requirements, blind judge, confirm step, hidden new and existing tests (a call with no --variants keeps the variants judged before)
   report --exp 2 [--notes <file>]                 write the HTML page of experiment 2
   status [--ticket <n>]                           one line per run
-  rescan --ticket <n> [--n <k>] [--repo <path>]   measure the B runs again from their logs: active minutes and the leak scan
+  rescan --ticket <n> [--n <k>] [--repo <path>]   measure the B runs and the experiment 2 stages again from their logs: B runs active minutes and the leak scan, stages the leak scan only (--n: B run b-<k> only)
   cleanup --ticket <n>                            remove the sandbox of a ticket
   targets --check 1                               check the targets file: roots, probes, judge rules, tickets
   --target <key> (run-b, side-a, judge, status, rescan, cleanup) uses the sandbox of a target of <root>/targets.json
@@ -296,7 +297,7 @@ export async function main(argv, { log = console.log, error = console.error, env
     try {
       r = cmd === 'variants'
         ? await runVariants({ ...common, only: list, codexEffort: opts['codex-effort'] ?? defaults.effort })
-        : await judge2({ ...common, root, effort: defaults.effort, ...(list ? { variants: list } : {}) });
+        : await judge2({ ...common, root, effort: defaults.effort, keep: !list, ...(list ? { variants: list } : {}) });
     } catch (e) { error(e.message); return e.refused ? 2 : 1; }
     return r.exitCode;
   }
@@ -310,7 +311,9 @@ export async function main(argv, { log = console.log, error = console.error, env
     const runsDir = path.join(dir, 'runs');
     const ns = rn ? [rn] : (existsSync(runsDir) ? readdirSync(runsDir) : [])
       .map((r) => r.match(/^b-(\d+)$/)?.[1]).filter(Boolean).map(Number).sort((a, b) => a - b);
-    if (!ns.length) { log('no B runs'); return 0; }
+    // the experiment 2 stages: only without --n, and never for a target (judge2 refuses target tickets)
+    const stages = rn || key ? [] : listStages(dir);
+    if (!ns.length && !stages.length) { log('no runs'); return 0; }
     for (const k of ns) {
       let r;
       try { r = rescanRun({ dir, n: k, repo: mainRepo, root, run: deps.run }); } catch (e) {
@@ -321,6 +324,18 @@ export async function main(argv, { log = console.log, error = console.error, env
       }
       const leak = r.leak?.suspect ? `leak suspected (${r.leak.lines?.length ?? 0} lines)` : 'no leak';
       log(`b-${k}: active ${fmt(r.activeMin)} min, ${leak}`);
+    }
+    for (const name of stages) {
+      let r;
+      try { r = rescanStage({ dir, name, repo: mainRepo, run: deps.run }); } catch (e) {
+        // a stage with no metrics, no engine or no log is skipped; a busy lock or a bad sandbox stops the command (the B rule)
+        if (e.missing) { log(`${name}: skipped (${e.message.replace(`${name} has `, '')})`); continue; }
+        error(e.message);
+        return e.refused ? 2 : 1;
+      }
+      const leak = r.leak?.suspect ? `leak suspected (${r.leak.lines?.length ?? 0} lines)` : 'no leak';
+      const before = r.leakBefore != null && Boolean(r.leakBefore.suspect) !== Boolean(r.leak?.suspect) ? ` (before: ${leakText(r.leakBefore)})` : '';
+      log(`${name}: ${leak}${before}`);
     }
     return 0;
   }

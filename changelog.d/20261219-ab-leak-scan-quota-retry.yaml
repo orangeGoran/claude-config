@@ -1,0 +1,22 @@
+kind: fixed
+audience: internal
+scope: ab-test
+summary: |
+  The A/B test harness no longer marks Codex stages as leaks when they only write
+  in their own folder. The rescan command now also measures the experiment 2 stages
+  again, so old false hits go away without a new run. A start no longer stops at once
+  when the dashboard does not answer for some seconds, and a judge2 retry keeps the
+  variants that it judged before.
+internal: |
+  Leak scan (`apps/ab-test/metrics.mjs`): a shell option word with `c` (`zsh -lc`,
+  `bash -ec`) gives shell text. New `stageNeedles()` and `STAGE_INPUTS`: a Codex review
+  or recheck call may also start in its `code/` folder, which clears only a `..` path to
+  a stage input file directly below `reviews/` or `rechecks/`.
+  `rescan` without `--n` also rescans `runs/x-<k>`, `runs/c<N>-<k>`, `reviews/` and
+  `rechecks/` (new `apps/ab-test/rescan.mjs`); it rewrites only `leak` and `leakBefore`.
+  `quotaCheck()` reads a missing reading again: 4 tries, waits of 5, 10 and 20 s
+  (`QUOTA_TRIES`, `QUOTA_WAITS_MS`); the checks during a run pass `tries: 1`.
+  `judge2` with no `--variants` keeps a done variant with the same result commit,
+  control run (`controlId`, a new field of `judge/v2/<V>.json`), judge models and effort
+  (`judgeBy`, also a new field) and requirement list.
+  A record of before this change has no `controlId`, so it is judged once more.

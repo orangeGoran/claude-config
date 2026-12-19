@@ -14,8 +14,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Runs one CLI session: `cmd` with `args` in `cwd`, with the env `env`, in its own process group, with the text `stdin` on
- * its standard input. `stdout` is `'ignore'` or a file path (opened for write). The quota is checked before the start (no go
- * → `stopped: quota`, nothing started) and every `quotaEveryMs` (a missing reading adds one note and does not stop). The
+ * its standard input. `stdout` is `'ignore'` or a file path (opened for write). The quota is checked before the start (a
+ * missing reading is read again; no go → `stopped: quota`, nothing started) and every `quotaEveryMs` with one try
+ * (`tries: 1`; a missing reading adds one note and does not stop). The
  * group is stopped (SIGTERM, then SIGKILL after `killWaitMs`) at a quota hold, at `maxMinutes` or on SIGINT, SIGTERM or
  * SIGHUP of the harness. After a normal exit, the processes that the session left in its group (a dev server, a watcher)
  * are stopped too, with the note `stopped the processes left in the run group`, so the caller commits a tree that nothing
@@ -52,7 +53,7 @@ export async function runSession({ cmd, args = [], cwd, env = process.env, stdin
     if (checking || stopReason) return;
     checking = true;
     try {
-      const q = await quota({ port });
+      const q = await quota({ port, tries: 1 });
       if (ended || stopReason) return;
       if (!q.go && MISSING_READING.test(q.reason)) { if (!notes.includes(`quota: ${q.reason}`)) notes.push(`quota: ${q.reason}`); }
       else if (!q.go) { notes.push(`quota stop: ${q.reason}`); stop('quota'); }

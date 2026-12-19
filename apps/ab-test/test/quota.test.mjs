@@ -1,17 +1,33 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { quotaCheck, QUOTA_MARGIN } from '../quota.mjs';
+import { quotaCheck, QUOTA_MARGIN, QUOTA_TRIES, QUOTA_WAITS_MS } from '../quota.mjs';
 import { usageServer } from './ab-helpers.mjs';
 
 const now = Date.now();
 const win = (name, pct, extra = {}) => ({ name, pct, resetsAt: now + 3600000, at: now, ...extra });
 const body = (claude, { codex = [], quotaPct = 90 } = {}) => ({ claude: { windows: claude }, codex: { windows: codex }, ...(quotaPct === undefined ? {} : { quotaPct }) });
+const noWait = async () => {};
 
 const check = async (t, b) => {
   const s = await usageServer(t, b);
-  return quotaCheck({ port: s.port, now });
+  return quotaCheck({ port: s.port, now, sleep: noWait });
 };
+
+/** A fetchImpl that runs `steps[i]` on call i (the last step for later calls); a step throws or gives an answer. Counts the calls. */
+const fakeFetch = (steps) => {
+  const f = async () => {
+    const step = steps[Math.min(f.calls, steps.length - 1)];
+    f.calls += 1;
+    return step();
+  };
+  f.calls = 0;
+  return f;
+};
+const answer = (b, status = 200) => () => ({ status, text: async () => JSON.stringify(b) });
+const fail = (code) => () => { const e = new Error('fetch failed'); e.cause = { code }; throw e; };
+/** A sleep fake that records its waits. */
+const recSleep = () => { const s = async (ms) => { s.waits.push(ms); }; s.waits = []; return s; };
 
 test('QUOTA_MARGIN is 10 points', () => assert.equal(QUOTA_MARGIN, 10));
 
@@ -63,7 +79,7 @@ test('a closed port gives no quota reading', async () => {
   await new Promise((r) => s.listen(0, '127.0.0.1', r));
   const port = s.address().port;
   await new Promise((r) => s.close(r));
-  const r = await quotaCheck({ port, now });
+  const r = await quotaCheck({ port, now, sleep: noWait });
   assert.equal(r.go, false);
   assert.match(r.reason, /^no quota reading/);
 });
@@ -79,4 +95,77 @@ test('an empty port uses 4899', async () => {
   const r = await quotaCheck({ port: '', now, fetchImpl: async (u) => { url = u; return { status: 200, text: async () => JSON.stringify(body([win('seven_day', 1)])) }; } });
   assert.equal(url, 'http://127.0.0.1:4899/api/usage');
   assert.equal(r.go, true);
+});
+
+test('QUOTA_TRIES is 4 with waits of 5, 10 and 20 s', () => {
+  assert.equal(QUOTA_TRIES, 4);
+  assert.deepEqual([...QUOTA_WAITS_MS], [5000, 10000, 20000]);
+});
+
+test('two ECONNRESET errors and then a fresh reading go after 3 calls, with waits of 5 and 10 s', async () => {
+  const f = fakeFetch([fail('ECONNRESET'), fail('ECONNRESET'), answer(body([win('seven_day', 41)]))]);
+  const sleep = recSleep();
+  assert.deepEqual(await quotaCheck({ port: 4911, now, fetchImpl: f, sleep }), { go: true, limit: 80 });
+  assert.equal(f.calls, 3);
+  assert.deepEqual(sleep.waits, [5000, 10000]);
+});
+
+test('a fetch that always fails gives no quota reading after QUOTA_TRIES calls', async () => {
+  const f = fakeFetch([fail('ECONNREFUSED')]);
+  const sleep = recSleep();
+  const r = await quotaCheck({ port: 4911, now, fetchImpl: f, sleep });
+  assert.deepEqual(r, { go: false, reason: 'no quota reading: ECONNREFUSED' });
+  assert.equal(f.calls, QUOTA_TRIES);
+  assert.deepEqual(sleep.waits, [5000, 10000, 20000]);
+});
+
+test('a 500 answer and then a good answer go (a status error is read again)', async () => {
+  const f = fakeFetch([answer({}, 500), answer(body([win('seven_day', 41)]))]);
+  assert.deepEqual(await quotaCheck({ port: 4911, now, fetchImpl: f, sleep: noWait }), { go: true, limit: 80 });
+  assert.equal(f.calls, 2);
+});
+
+test('an answer with no fresh Claude window is not read again', async () => {
+  const f = fakeFetch([answer(body([]))]);
+  const sleep = recSleep();
+  assert.deepEqual(await quotaCheck({ port: 4911, now, fetchImpl: f, sleep }), { go: false, reason: 'no fresh Claude reading' });
+  assert.equal(f.calls, 1);
+  assert.deepEqual(sleep.waits, []);
+});
+
+test('a window over the limit is not read again', async () => {
+  const f = fakeFetch([answer(body([win('seven_day', 85)]))]);
+  const r = await quotaCheck({ port: 4911, now, fetchImpl: f, sleep: noWait });
+  assert.equal(r.go, false);
+  assert.match(r.reason, /^weekly quota 85%/);
+  assert.equal(f.calls, 1);
+});
+
+test('a timeout is read again like a fetch error', async () => {
+  const f = fakeFetch([() => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); }]);
+  const r = await quotaCheck({ port: 4911, now, fetchImpl: f, sleep: noWait });
+  assert.equal(r.go, false);
+  assert.match(r.reason, /^no quota reading: /);
+  assert.equal(f.calls, QUOTA_TRIES);
+});
+
+test('the freshness uses the clock at the time of the answer, not at the call start', async () => {
+  const T = Date.now();
+  let t = T;
+  const f = fakeFetch([fail('ECONNRESET'), () => {
+    t = T + 30000;
+    return answer(body([win('seven_day', 10, { at: T - 2 * 3600000 + 10000 })]))();
+  }]);
+  const r = await quotaCheck({ port: 4911, fetchImpl: f, sleep: noWait, clock: () => t });
+  assert.deepEqual(r, { go: false, reason: 'no fresh Claude reading' });
+  assert.equal(f.calls, 2);
+});
+
+test('tries 1 with a failing fetch makes 1 call and no wait', async () => {
+  const f = fakeFetch([fail('ECONNRESET')]);
+  const sleep = recSleep();
+  const r = await quotaCheck({ port: 4911, now, fetchImpl: f, sleep, tries: 1 });
+  assert.deepEqual(r, { go: false, reason: 'no quota reading: ECONNRESET' });
+  assert.equal(f.calls, 1);
+  assert.deepEqual(sleep.waits, []);
 });
