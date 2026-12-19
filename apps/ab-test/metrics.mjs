@@ -187,9 +187,11 @@ const pathForms = (p) => {
  * folder of another run or stage of the sandbox (`runs/<a|b|x|c1-c4>-<k>/` that is not `own`, and `reviews/<snap>-<engine>/` or
  * `rechecks/<fix>-<engine>/`, also with `.try-<k>`, that is not `ownDir`). `ownDir` is the session's own folder relative to the sandbox (default
  * `runs/<own>`; a review session gives `reviews/<snap>-<engine>`). `tree` is the run tree: a path with a `..` segment is
- * resolved against it (see leakScan()); with no `tree`, every `..` path is a hit.
+ * resolved against it (see leakScan()); with no `tree`, every `..` path is a hit. `starts` (absolute folders, default `[]`)
+ * are more folders where a call can start (the `code/` folder of a Codex review or recheck), and `inputs` (file names,
+ * default `[]`) are the stage's own input files: leakScan() clears a `..` hit only for these names (see leakScan()).
  */
-export function leakNeedles({ repo, pr, sandbox, own, others = [], tree = null, ownDir = own ? `runs/${own}` : null }) {
+export function leakNeedles({ repo, pr, sandbox, own, others = [], tree = null, ownDir = own ? `runs/${own}` : null, starts = [], inputs = [] }) {
   const realSet = (p) => {
     const s = new Set([p]);
     try { s.add(realpathSync(p)); } catch { /* a missing folder: its given path only */ }
@@ -220,7 +222,33 @@ export function leakNeedles({ repo, pr, sandbox, own, others = [], tree = null, 
     // only the stage folder names of the sandbox (`<snap>-<engine>`, `<fix>-<engine>`, with an optional `.try-<k>`): a
     // `reviews/` or `rechecks/` folder of the project itself (`src/reviews/list/`) is not a hit
     || [...s.matchAll(/(?:^|[^\w.-])((?:reviews|rechecks)\/(?:b|x|c[1-4])-\d+-(?:claude|codex)(?:\.try-\d+)?)\//g)].some((m) => m[1] !== ownDir) });
-  return { anywhere, sandbox, own, ownDir, tree, trees: pathForms(tree), sandboxes: pathForms(sandbox) };
+  return { anywhere, sandbox, own, ownDir, tree, trees: pathForms(tree), sandboxes: pathForms(sandbox), starts: starts.flatMap(pathForms), inputs };
+}
+
+/** The input files that runReview() (`reviews`) and runRecheck() (`rechecks`) write into their stage folder. */
+export const STAGE_INPUTS = Object.freeze({ reviews: ['plan.md', 'change.patch'], rechecks: ['findings.json', 'fixer-notes.md', 'fix.patch'] });
+
+const RUN_NAME = /^runs\/((?:a|b|x|c[1-4])-\d+)$/;
+const STAGE_NAME = /^(reviews|rechecks)\/(?:b|x|c[1-4])-\d+-(claude|codex)$/;
+
+/**
+ * Gives the leakNeedles() of one experiment 2 stage by its folder name relative to the sandbox. A run `runs/<own>` gets
+ * its tree `runs/<own>/tree`. A review or recheck stage (`reviews/<x>`, `rechecks/<x>`) gets the stage folder as its tree
+ * and `ownDir`; a Codex stage (`<x>` ends in `-codex`) also gets the start folder `<stage>/code` and the STAGE_INPUTS of its
+ * kind. Any other name throws. Example: `reviews/b-1-codex` → tree `<sandbox>/reviews/b-1-codex`, starts
+ * `[<sandbox>/reviews/b-1-codex/code]`, inputs `['plan.md', 'change.patch']`.
+ */
+export function stageNeedles({ repo, pr, sandbox, name, others = [] }) {
+  const run = RUN_NAME.exec(String(name));
+  if (run) return leakNeedles({ repo, pr, sandbox, own: run[1], others, tree: path.join(sandbox, 'runs', run[1], 'tree') });
+  const stage = STAGE_NAME.exec(String(name));
+  if (!stage) throw new Error(`${name} is not a run or stage folder`);
+  const codex = stage[2] === 'codex';
+  const stageDir = path.join(sandbox, name);
+  return leakNeedles({
+    repo, pr, sandbox, own: null, ownDir: name, others, tree: stageDir,
+    starts: codex ? [path.join(stageDir, 'code')] : [], inputs: codex ? [...STAGE_INPUTS[stage[1]]] : [],
+  });
 }
 
 /**
@@ -342,21 +370,32 @@ const folderOf = (target, cwd) => (target.startsWith('/') ? resolveReal(target) 
 /**
  * Tells if the path token `tok` with a `..` segment leaves the run tree. With no tree, every `..` token is a hit. An
  * absolute token counts only when it starts with the sandbox path; a relative token is resolved against the folder
- * `cwd` (null: the folder is unknown, a hit).
+ * `cwd` (null: the folder is unknown, a hit). When `ctx.found` is a list, each hit adds its resolved path to it (null
+ * when the path is not known: no tree, or an unknown folder).
  */
 function dotHit(tok, cwd, ctx) {
   if (!hasDots(tok)) return false;
-  if (!ctx.trees.length) return true;
+  const hit = (p) => { ctx.found?.push(p); return true; };
+  if (!ctx.trees.length) return hit(null);
   if (tok.startsWith('/')) {
     if (!ctx.sandboxes.some((sb) => tok === sb || tok.startsWith(sb + '/'))) return false;
-    return !inTree(resolveReal(tok), ctx);
+    const p = resolveReal(tok);
+    return inTree(p, ctx) ? false : hit(p);
   }
-  if (cwd === null) return true;
-  return !inTree(resolveReal(`${cwd}/${tok}`), ctx);
+  if (cwd === null) return hit(null);
+  const p = resolveReal(`${cwd}/${tok}`);
+  return inTree(p, ctx) ? false : hit(p);
 }
 
-// the path tokens of a shell word: split at spaces, quotes, `=`, `;`, `&`, `|`, `(`, `)`, `<` and `>`
-const wordHit = (w, st, ctx) => String(w).split(/[\s='";&|()<>]+/).some((t) => t && dotHit(t, st.cwd, ctx));
+// the path tokens of a shell word: split at spaces, quotes, `=`, `;`, `&`, `|`, `(`, `)`, `<` and `>`; every token is
+// checked (no stop at the first hit), so `ctx.found` gets each path that leaves the tree
+const wordHit = (w, st, ctx) => {
+  let hit = false;
+  for (const t of String(w).split(/[\s='";&|()<>]+/)) if (t && dotHit(t, st.cwd, ctx)) hit = true;
+  return hit;
+};
+// a shell option word that holds `c` (`-c`, `-lc`, `-ec`): the next word is shell text. A long option (`--check`) is not.
+const SHELL_C = /^-[A-Za-z]*c[A-Za-z]*$/;
 
 /**
  * Scans one shell text with the folder state `st` (`{ cwd }`, changed by `cd`). A `cd` in a subshell (`( … )`, `$( … )`,
@@ -381,9 +420,13 @@ function shellHit(text, st, ctx) {
 function simpleHit({ words, heredocs, from }, st, ctx) {
   let k = 0;
   while (k < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k])) k++;
-  let hit = words.slice(0, k).some((w) => wordHit(w, st, ctx));
+  // every assignment is checked (no stop at the first hit), so `ctx.found` gets each path that leaves the tree
+  let hit = false;
+  for (const w of words.slice(0, k)) if (wordHit(w, st, ctx)) hit = true;
   const name = path.basename(words[k] ?? '');
   const args = words.slice(k + 1);
+  // the command word is a path too: `../../../tool.sh` (also as the text of `zsh -lc`) runs a file outside the tree
+  if (k < words.length && wordHit(words[k], st, ctx)) hit = true;
   // a heredoc body is shell text only for a shell; for any other command it is program text and is skipped.
   // A shell also reads the heredocs of the commands that pipe into it (`cat <<EOF | bash`).
   if (SHELLS.has(name)) {
@@ -409,7 +452,7 @@ function simpleHit({ words, heredocs, from }, st, ctx) {
   }
   if (SHELLS.has(name)) {
     for (let i = 0; i < args.length; i++) {
-      if (args[i] === '-c' && i + 1 < args.length) { if (shellHit(args[i + 1], { cwd: st.cwd }, ctx)) hit = true; i++; continue; }
+      if (SHELL_C.test(args[i]) && i + 1 < args.length) { if (shellHit(args[i + 1], { cwd: st.cwd }, ctx)) hit = true; i++; continue; }
       check([args[i]]);
     }
     return hit;
@@ -439,11 +482,32 @@ function simpleHit({ words, heredocs, from }, st, ctx) {
     const target = args.find((a) => !a.startsWith('-'));
     if (target !== undefined && ctx.trees.length) {
       const to = folderOf(target, st.cwd);
-      if (to === null || !inTree(to, ctx)) hit = true;
+      if (to === null || !inTree(to, ctx)) { hit = true; ctx.found?.push(null); }   // never cleared by a start folder
     }
   }
   check(args);
   return hit;
+}
+
+/**
+ * Gives the dot check of one tool call that starts in the folder `cwd`: `{ dot, bash, cwd }`, with `cwd` the folder after
+ * a Bash command (rules: leakScan()).
+ */
+function callDot(u, cwd, ctx) {
+  const inp = u.input ?? {};
+  if (u.name === 'Bash' && typeof inp.command === 'string') {
+    const st = { cwd };
+    return { dot: shellHit(inp.command, st, ctx), bash: true, cwd: st.cwd };
+  }
+  let dot = false;
+  if (['Read', 'Glob', 'Grep'].includes(u.name)) {
+    for (const f of [inp.file_path, inp.path]) if (typeof f === 'string' && dotHit(f, cwd, ctx)) dot = true;
+    if (u.name === 'Glob' && typeof inp.pattern === 'string') {
+      const base = typeof inp.path === 'string' && inp.path ? folderOf(inp.path, cwd) : cwd;
+      if (dotHit(inp.pattern, base, ctx)) dot = true;
+    }
+  }
+  return { dot, bash: false, cwd };
 }
 
 /**
@@ -455,32 +519,36 @@ function simpleHit({ words, heredocs, from }, st, ctx) {
  * unknown, so any `..` token is a hit until the next absolute `cd` or call. Not scanned: the program text of a heredoc whose
  * command is not a shell, of `python -c` and of `node -e`; the search text of `grep`, `egrep`, `rg` and `git grep` (an
  * option value such as `-A 3` or `--include '*.js'` is not the search text).
- * Scanned as shell text: `bash -c`, `sh -c` and a heredoc fed to a shell (also through a pipe, `cat <<EOF | bash`).
+ * Scanned as shell text: the word after a shell option with `c` (`bash -c`, `sh -c`, `zsh -lc`, `sh -ec`; not a long
+ * option such as `--check`) and a heredoc fed to a shell (also through a pipe, `cat <<EOF | bash`).
  * `rg --files` takes no search text, so each of its arguments is a path. An `ln -s` whose target leaves the tree is a
- * hit. Edit and Write text is never path-checked (a relative import is normal code). Gives `{ suspect, lines }` (max 20 lines).
+ * hit. Edit and Write text is never path-checked (a relative import is normal code).
+ * Start folders (`needles.starts`, a Codex review or recheck: its `code/` folder): a call that starts at the tree root and
+ * has `..` hits from there is also checked from each start folder. Its dot hit is cleared only when no start folder gives a
+ * hit and each path that hit from the root is directly below the parent of the root with a name in `needles.inputs`. A hit
+ * with an unknown folder is never cleared. Example for `reviews/b-1-codex`: `cat ../change.patch` is cleared;
+ * `cat ../notes.txt` and `cat ../x-1-codex/answer.json` stay hits. Gives `{ suspect, lines }` (max 20 lines).
  */
 export function leakScan(toolUses, needles) {
   const lines = [];
   const ctx = { trees: needles.trees ?? [], sandboxes: needles.sandboxes ?? [] };
   const home = needles.tree ? String(needles.tree).replace(/\/+$/, '') : null;
+  const starts = home ? needles.starts ?? [] : [];
+  const inputs = new Set(needles.inputs ?? []);
+  const parents = starts.length ? pathForms(path.dirname(home)) : [];
+  // a found path is cleared only when it is a stage input directly below the parent of the tree root
+  const inputPath = (p) => p !== null && parents.includes(path.dirname(p)) && inputs.has(path.basename(p));
   let persist = home;
   for (const u of toolUses || []) {
     const text = JSON.stringify(u.input ?? {});
     let prefix = needles.anywhere.some((n) => n.hit(text)) ? `${u.name}: ` : null;
-    let dot = false;
-    if (u.name === 'Bash' && typeof u.input?.command === 'string') {
-      const st = { cwd: persist };
-      dot = shellHit(u.input.command, st, ctx);
-      // Claude Code keeps a `cd` for the next call only when it stays in the project
-      persist = st.cwd !== null && ctx.trees.length && inTree(st.cwd, ctx) ? st.cwd : home;
-    } else if (['Read', 'Glob', 'Grep'].includes(u.name)) {
-      const inp = u.input ?? {};
-      for (const f of [inp.file_path, inp.path]) if (typeof f === 'string' && dotHit(f, persist, ctx)) dot = true;
-      if (u.name === 'Glob' && typeof inp.pattern === 'string') {
-        const base = typeof inp.path === 'string' && inp.path ? folderOf(inp.path, persist) : persist;
-        if (dotHit(inp.pattern, base, ctx)) dot = true;
-      }
-    }
+    const found = [];
+    const r = callDot(u, persist, { ...ctx, found });
+    let dot = r.dot;
+    if (dot && starts.length && persist === home && found.length && found.every(inputPath)
+      && starts.every((s) => !callDot(u, s, ctx).dot)) dot = false;
+    // Claude Code keeps a `cd` for the next call only when it stays in the project (the run from the root only)
+    if (r.bash) persist = r.cwd !== null && ctx.trees.length && inTree(r.cwd, ctx) ? r.cwd : home;
     if (!prefix && dot) prefix = `${u.name} (path outside the tree): `;
     if (prefix) lines.push(`${prefix}${text.slice(0, 200)}`);
   }

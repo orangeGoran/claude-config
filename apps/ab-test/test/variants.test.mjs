@@ -206,7 +206,7 @@ test('snapshotRetest keeps no result with an unjudged file, so the next call run
 // ---- reviews ----
 
 test('runReview of each engine writes the findings, runs once per snapshot commit and keeps the pipeline config out', async (t) => {
-  const s = await fakeVariantSandbox(t, { control: { claude: { review: { commands: ['cd code && cat ../change.patch'] } } } });
+  const s = await fakeVariantSandbox(t, { control: { claude: { review: { commands: ['cd code && cat ../change.patch'] } }, codex: { review: { commands: ["/bin/zsh -lc 'cat ../change.patch'"] } } } });
   const b = snapshotOf(s.dir, 'claude', s.run);
   for (const engine of ['claude', 'codex']) {
     const res = await runReview({ ...s.common, snap: b, engine });
@@ -449,13 +449,15 @@ test('runFix: a failed result commit fails the fix, and the next fix run is new,
 // ---- rechecks ----
 
 test('runRecheck marks valid and fixed, fails on a missing id, and a new fix run gets its own folder', async (t) => {
-  const s = await fakeVariantSandbox(t, { control: { codex: { recheck: { status: { F2: 'rejected-ok' } } } } });
+  const s = await fakeVariantSandbox(t, { control: { codex: { recheck: { status: { F2: 'rejected-ok' }, commands: ["/bin/zsh -lc 'cat ../fix.patch'"] } } } });
   const b = snapshotOf(s.dir, 'claude', s.run);
   const reviews = await reviewsOf(s, b, ['codex']);
   const fix = await runFix({ ...s.common, variant: 'C1', snap: b, reviews });
   const rc = await runRecheck({ ...s.common, fixRun: fix.name, engine: 'codex', snap: b });
   assert.equal(rc.status, 'done', JSON.stringify(rc.metrics.notes));
   assert.equal(rc.name, 'rechecks/c1-1-codex');
+  assert.deepEqual(rc.metrics.leak, { suspect: false, lines: [] });
+  assert.deepEqual(metricsOf(s.dir, rc.name).leak, { suspect: false, lines: [] });
   const stage = path.join(s.dir, 'rechecks', 'c1-1-codex');
   assert.deepEqual(readJson(path.join(stage, 'findings.json')).map((f) => f.id), ['F1', 'F2']);
   assert.match(readFileSync(path.join(stage, 'fixer-notes.md'), 'utf8'), /F2 is not valid/);
