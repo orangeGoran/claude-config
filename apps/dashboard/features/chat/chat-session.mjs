@@ -309,10 +309,12 @@ export function chatSessionRoutes(ctx) {
             // a reply written while the lead's background tasks still run is an in-between reply: it stays in
             // events.jsonl, and the chat file keeps it as heldReply until the next result (#241 D1, D3)
             const between = leadBetween({ ok: ch.last.ok, bg: ch.bg.size, tickets, parents });
-            // the created tickets are follow-ups: their origin is the tickets of the last /skill-1-plan request (#242 D6)
-            const origin = a.planReq && Array.isArray(a.planReq.tickets) ? a.planReq.tickets : [];
+            // the created tickets are follow-ups: their origin and sprint are those of the lead's request, read from
+            // the plan files it names (leadWorkOrigin()); an older chat file has only the /skill-1-plan request (#242 D6)
+            const wo = a.workOrigin && typeof a.workOrigin === 'object' ? a.workOrigin : null;
+            const origin = wo && Array.isArray(wo.tickets) ? wo.tickets : a.planReq && Array.isArray(a.planReq.tickets) ? a.planReq.tickets : [];
             const event = { type: 'lead-reply', lead: slug, ok: ch.last.ok, subtype: j.subtype || null, text: text.slice(0, 1000),
-              ...ctx.conductorNow().groupTickets(proj.group, tickets, origin, null, proj.project), ...(parents.length ? { parents } : {}),
+              ...ctx.conductorNow().groupTickets(proj.group, tickets, origin, wo && wo.sprint, proj.project), ...(parents.length ? { parents } : {}),
               ...(between ? { between: true } : {}) };
             const { heldReply: _old, ...rest } = a;
             // the key, the reply and the waiting event in one write: a restart or a failed event write never loses the event

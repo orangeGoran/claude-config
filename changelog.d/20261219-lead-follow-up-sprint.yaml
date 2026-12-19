@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: dashboard
+summary: |
+  Tickets that a lead chat creates now always show as follow-ups of their sprint, also when the conductor's request did not run /skill-1-plan (for example a replan of a plan file after a failed run). Before, such tickets had no origin and no sprint, so the sprint card did not list them. After the merge, run npm run restart.
+internal: |
+  New features/conductor/lead-origin.mjs: leadWorkOrigin(text, prev, open, readPlan) reads the plan files that a lead request names (.plans/ or .plans/done/) and gives { tickets, sprint, plans, at } from their Tickets and Sprint lines, else the ticket refs of the text. chat-actions.mjs saves it as workOrigin in the lead chat state on each send; chat-session.mjs gives the lead-reply event origin and sprint from it (planReq stays the fallback for old chat files). Tests: lead-origin.test.mjs and a replan e2e case in conductor-lead-chats.test.mjs; KNOWN_USES gets two pairs.

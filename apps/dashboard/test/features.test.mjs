@@ -166,6 +166,8 @@ const KNOWN_USES = {
   'features/checklist/routes.mjs': ['conductor'],
   'routes/page.mjs': ['conductor'],
   'features/chat/chat-session.mjs': ['conductor'],
+  // A lead request records the origin of the tickets the lead creates.
+  'features/chat/chat-actions.mjs': ['conductor'],
   'features/watcher/watcher-notify.mjs': ['conductor'],
   'features/sprints/routes.mjs': ['conductor'],
   // Sprint server tests share the conductor harness.
@@ -190,6 +192,8 @@ const KNOWN_USES = {
   'test/routes-watcher.test.mjs': ['watcher'],
   // The conductor parses sprint tickets.
   'features/conductor/routes.mjs': ['sprints'],
+  // A lead request reads the Sprint line of the plans it names.
+  'features/conductor/lead-origin.mjs': ['sprints'],
   // GitHub route tests parse sprint references.
   // PR board tests use sprint references.
   'features/pr/routes-github.test.mjs': ['sprints'],
