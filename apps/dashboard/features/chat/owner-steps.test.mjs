@@ -15,9 +15,11 @@ test('only the numbered [you] steps count, with their own numbers', () => {
 test('each [you] step gets a box with its number; a saved one is ticked; [conductor] steps stay plain', () => {
   const h = ownerStepsHtml(md(SRC), SRC, [2]);
   assert.equal((h.match(/class="ostepbox"/g) || []).length, 3);
-  assert.match(h, /data-ostep="1"(?! checked)[^>]*> Paste the link/);
-  assert.match(h, /<li class="ostep done"><label><input type="checkbox" class="ostepbox" data-ostep="2" checked/);
-  assert.match(h, /data-ostep="4"[^>]*> Merge/);
+  assert.match(h, /data-ostep="1"(?! checked)[^>]*> <span class="ostept">Paste the link/);
+  assert.match(h, /<li class="ostep done"><input type="checkbox" class="ostepbox" data-ostep="2" checked/);
+  // Only the box ticks the step: no label wraps the text, so a click on the text (to copy it) does not tick it.
+  assert.doesNotMatch(h, /<label/);
+  assert.match(h, /data-ostep="4"[^>]*> <span class="ostept">Merge/);
   assert.match(h, /<li>\[conductor\] Run sprint-merge/);
   assert.doesNotMatch(h, /\[you\]/);
 });
