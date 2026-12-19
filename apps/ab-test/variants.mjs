@@ -7,12 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { poolDirOf } from '../../.claude/scripts/check-slot.mjs';
 import { transcriptDir } from '../dashboard/features/insights/backfill.mjs';
-import { GIT_OPTS, NO_DIFF_CMDS, V3_REFUSAL, addRun, commitResult, defaultRun, freeLock, gitCmdFiles, nextRun, otherWorktrees, stripAgentConfig, takeLock,
+import { GIT_OPTS, NO_DIFF_CMDS, V3_REFUSAL, addRun, commitResult, defaultRun, freeLock, gitCmdFiles, nextRun, otherWorktrees, runSetup, stripAgentConfig, takeLock,
   v3TestsExist } from './sandbox.mjs';
 import { BLIND_EXCLUDES, buildMetrics, diffStat, leakNeedles, leakScan, stageNeedles, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
-import { claudeArgs, envOf, exitCodeOf, makeHome, planPromptOf } from './side-b.mjs';
-import { RUNNABLE_TEST, defaultJudgeRun, hiddenResult, makeResultCopy, removeBelow, runCodex, runHidden } from './judge.mjs';
+import { claudeArgs, envOf, exitCodeOf, makeHome, makeSetupHome, planPromptOf, setupEnv } from './side-b.mjs';
+import { RUNNABLE_TEST, defaultJudgeRun, hiddenResult, makeResultCopy, prepareTargetCopy, removeBelow, runCodex, runHidden } from './judge.mjs';
+import { targetOf } from './targets.mjs';
 import { runSession } from './session.mjs';
 import {
   LOGIN_HINT, SCHEMAS, authLinkOk, checkCoverage, checkShape, claudeStageArgs, codexArgs, codexLoadedAgents, codexRolloutUsage, codexToolUses,
@@ -78,6 +79,43 @@ const real = (p) => { try { return realpathSync(p); } catch { return p; } };
 const round1 = (v) => (typeof v === 'number' && Number.isFinite(v) ? Math.round(v * 10) / 10 : null);
 const isStop = (status) => String(status).startsWith('stopped: ');
 const blindSpec = (excludes = BLIND_EXCLUDES) => ['--', '.', ...excludes.map((p) => `:!${p}`)];
+
+/**
+ * Gives the paths that a stage session must not read: `others` when the caller gives it, else the other worktrees of
+ * `repo` (`deps.otherWorktrees` in tests) plus the `deny` paths of `target`.
+ */
+const othersOf = ({ others = null, repo, target = null, deps = {} }) => others ?? [...(deps.otherWorktrees ?? otherWorktrees)(repo), ...(target?.deny ?? [])];
+
+/**
+ * Runs the setup of `target` in the run tree `tree` (runSetup(), home `<runDir>/setup-home`, log `<runDir>/setup.log`).
+ * Gives `{ setup, status, signal }`: `setup` for `metrics.json`; `status` null when the setup passed, `stopped: signal` when a
+ * signal stopped it, else `failed: target setup <cmd> exit <code>`.
+ */
+async function treeSetup({ tree, runDir, target, env, run, setupFn = runSetup }) {
+  const res = await setupFn({ tree, target, env: setupEnv({ env, target, home: makeSetupHome(runDir) }), log: path.join(runDir, 'setup.log'), run });
+  const setup = { sec: res.sec, ok: res.ok, cmd: res.cmd, endedAt: res.endedAt };
+  if (res.signal) return { setup, status: 'stopped: signal', signal: res.signal };
+  if (!res.ok) return { setup, status: `failed: target setup ${res.cmd} exit ${res.code ?? '?'}`, signal: null };
+  return { setup, status: null, signal: null };
+}
+
+/** Gives the anchored `.git/info/exclude` line of the repo path `p`: `/` first, and `\` before each `*`, `?`, `[`, `!`, `#` and `\`. */
+export const excludeLine = (p) => `/${p.replace(/[\\*?[!#]/g, (c) => `\\${c}`)}`;
+
+/**
+ * Appends each file of `tree` that git does not track and does not ignore (`ls-files -z --others --exclude-standard`, split
+ * on the NUL byte) to `<tree>/.git/info/exclude` as an anchored line (excludeLine()), so the files that a setup made never
+ * count in a diff of the tree. Gives the count of the lines.
+ */
+export function excludeUntracked(tree, run = defaultRun) {
+  const files = git(run, ['-C', tree, 'ls-files', '-z', '--others', '--exclude-standard']).split('\0').filter(Boolean);
+  if (!files.length) return 0;
+  const file = path.join(tree, '.git', 'info', 'exclude');
+  mkdirSync(path.dirname(file), { recursive: true });
+  const old = readText(file);
+  writeFileSync(file, `${old}${old && !old.endsWith('\n') ? '\n' : ''}${files.map(excludeLine).join('\n')}\n`);
+  return files.length;
+}
 
 /** Gives a token count as text: `2.1M`, `350k` or `900`; `?` for null. */
 export const tokText = (n) => (typeof n !== 'number' || !Number.isFinite(n) ? '?'
@@ -180,11 +218,11 @@ const resultLines = (logText) => String(logText ?? '').split('\n').filter((l) =>
  * `command_execution` items. `extra` is merged last.
  */
 function stageMetrics({ ticket, side, n = null, stage, engine, startedAt, endedAt, status, logText = '', jsonlText = '', projectsDir = null,
-  needles, codexInfo = null, model = null, diff = null, resultCommit = null, notes = [], plan = null, extra = {} }) {
+  needles, codexInfo = null, model = null, diff = null, resultCommit = null, notes = [], plan = null, setup = null, extra = {} }) {
   const m = buildMetrics({
     ticket: ticket.number, pr: ticket.pr, side, n, base: ticket.base, startedAt, endedAt, status,
     logText: engine === 'claude' ? logText : '', projectsDir, needles: engine === 'claude' ? needles : null, diff, resultCommit, notes, plan,
-    target: ticket.target ?? null,
+    target: ticket.target ?? null, setup,
   });
   if (engine === 'codex') {
     m.codex = codexInfo?.usage ?? { total: null, unmeasured: 1, threadId: null };
@@ -202,10 +240,14 @@ function stageMetrics({ ticket, side, n = null, stage, engine, startedAt, endedA
  * workspace-write` (codexArgs() `impl`) with the cap of 180 min; then the result commit (with the git files of before),
  * the diff, the login link check (`failed: codex login changed in x-<n>`) and `metrics.json` (`stage: 'impl'`, `engine:
  * 'codex'`, the Codex tokens of the rollouts, the leak scan; notes `empty diff` and `codex loaded AGENTS.md`). The caller
- * holds the sandbox lock. Gives `{ status, exitCode, signal, name, runDir }`.
+ * holds the sandbox lock. With a `target` that has a setup, the setup runs in the run tree after `plan.md` and before the
+ * strip commit (which then adds all files), the clock starts after it, and `metrics.json` gets `setup`; a failed setup gives
+ * `failed: target setup <cmd> exit <code>` and a signal `stopped: signal`, both with no session. The session env is the
+ * target env (envOf() with `target`). `others` (default: the other worktrees plus `target.deny`) goes to the leak needles.
+ * Gives `{ status, exitCode, signal, name, runDir }`.
  */
 export async function runCodexImpl({ dir, repo, env = process.env, quota = quotaCheck, codex = 'codex', model = null, effort = null,
-  realHome = os.homedir(), run = defaultRun, quotaEveryMs = 300000, deps = {} }) {
+  realHome = os.homedir(), run = defaultRun, quotaEveryMs = 300000, target = null, others: given = null, deps = {} }) {
   const first = await quota({ port: env.DASH_PORT });
   if (!first.go) return { status: 'stopped: quota', exitCode: 3, signal: null, name: null, runDir: null, reason: first.reason };
   const ticket = readJson(path.join(dir, 'ticket.json'));
@@ -214,22 +256,31 @@ export async function runCodexImpl({ dir, repo, env = process.env, quota = quota
   if (!snapB) throw refuse('no B run with the status done and a plan');
   const planText = readFileSync(path.join(snapB.dir, 'plan.md'), 'utf8');
   const bm = readJson(path.join(snapB.dir, 'metrics.json'));
-  const others = (deps.otherWorktrees ?? otherWorktrees)(repo);
+  const others = othersOf({ others: given, repo, target, deps });
   const n = nextRun(dir, 'x');
   const name = `x-${n}`;
   const notes = [];
-  let status = null, runDir = null, tree = null, stripId = null, gitFiles = null, codexHome = null, childEnv = null, signal = null;
+  let status = null, runDir = null, tree = null, stripId = null, gitFiles = null, codexHome = null, childEnv = null, signal = null, setup = null;
   let startedAt = Date.now();
   try {
     const made = addRun({ dir, ticket: ticket.number, side: 'x', n, run });
     runDir = made.runDir; tree = made.tree;
     writeFileSync(path.join(runDir, 'plan.md'), planText);
-    stripId = stripAgentConfig(tree, run);
-    gitFiles = gitCmdFiles(tree);
-    const home = path.join(runDir, 'home');
-    mkdirSync(home, { recursive: true });
-    codexHome = makeCodexHome(runDir, realHome);
-    childEnv = { ...envOf({ env, home, mark: `${ticket.number}-${name}` }), CODEX_HOME: codexHome };
+    if (target?.setup.length) {
+      // the runB() order: the setup before the strip commit and before the clock (B's tree had its packages too)
+      const s = await treeSetup({ tree, runDir, target, env, run, setupFn: deps.runSetup });
+      ({ setup, status, signal } = s);
+      startedAt = Date.now();
+    }
+    if (!status) {
+      // after a setup: the files that it made and that no .gitignore covers go into the strip commit, not into the diff
+      stripId = stripAgentConfig(tree, run, { addAll: Boolean(setup) });
+      gitFiles = gitCmdFiles(tree);
+      const home = path.join(runDir, 'home');
+      mkdirSync(home, { recursive: true });
+      codexHome = makeCodexHome(runDir, realHome);
+      childEnv = { ...envOf({ env, home, mark: `${ticket.number}-${name}`, target }), CODEX_HOME: codexHome };
+    }
   } catch (e) { status = `failed: setup ${e.message}`; }
   if (!runDir) return { status, exitCode: 1, signal, name, runDir };
   if (!status) {
@@ -258,7 +309,7 @@ export async function runCodexImpl({ dir, repo, env = process.env, quota = quota
   const needles = leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: name, others, tree });
   const m = stageMetrics({
     ticket, side: 'x', n, stage: 'impl', engine: 'codex', startedAt, endedAt, status, jsonlText, needles, codexInfo, model, diff,
-    resultCommit, notes, plan: bm?.plan ?? null, extra: { effort },
+    resultCommit, notes, plan: bm?.plan ?? null, setup, extra: { effort },
   });
   (deps.writeMetrics ?? writeMetrics)(path.join(runDir, 'metrics.json'), m);
   return { status, exitCode: exitCodeOf(status, signal), signal, name, runDir, metrics: m };
@@ -269,29 +320,40 @@ export async function runCodexImpl({ dir, repo, env = process.env, quota = quota
  * match RUNNABLE_TEST and still exist) through the test line, on a copy of the run at `to` (`runs/<runName>/retest-copy`,
  * made new each time, with the agent config back), never in the run tree. The outputs go to `runs/<runName>/retest/`.
  * Gives the hiddenResult() of the items (`files: 0` with no such file).
+ * With a `target`: the files are the changed files that match `target.testPattern`; the copy gets the sandbox base
+ * `.claude/bootstrap.json` and the target setup (prepareTargetCopy(), home `runs/<runName>/setup-home`, log
+ * `runs/<runName>/retest-setup.log`), and each file runs by its judge rule (`rules: target.judge`; a file with no rule is a
+ * support file). A failed setup throws `retest setup failed: <cmd>`; a setup that a signal stopped throws an error with
+ * `signal`. `prepare` replaces prepareTargetCopy() (tests).
  */
-export function retestRun({ dir, runName, from, to, repo, env = process.env, run = defaultRun, hidden = runHidden }) {
+export async function retestRun({ dir, runName, from, to, repo, env = process.env, run = defaultRun, hidden = runHidden, target = null, prepare = prepareTargetCopy }) {
   const runDir = path.join(dir, 'runs', runName);
   const tree = path.join(runDir, 'tree');
-  const files = git(run, ['-C', tree, 'diff', ...NO_DIFF_CMDS, '--name-only', '--diff-filter=ACMR', from, to]).split('\n').filter(Boolean).filter((p) => RUNNABLE_TEST.test(p));
+  const pattern = target ? new RegExp(target.testPattern) : RUNNABLE_TEST;
+  const files = git(run, ['-C', tree, 'diff', ...NO_DIFF_CMDS, '--name-only', '--diff-filter=ACMR', from, to]).split('\n').filter(Boolean).filter((p) => pattern.test(p));
   const copy = path.join(runDir, 'retest-copy');
   const outDir = path.join(runDir, 'retest');
   removeBelow(dir, copy);
   removeBelow(dir, outDir);
   if (!files.length) return hiddenResult([]);
   makeResultCopy({ dir, runName, resultCommit: to, into: copy, run });
-  return hiddenResult(hidden({ repo, copy, files, outDir, env, run }));
+  if (!target) return hiddenResult(hidden({ repo, copy, files, outDir, env, run }));
+  const res = await prepare({ copy, target, env, home: makeSetupHome(runDir), log: path.join(runDir, 'retest-setup.log'), run });
+  if (res?.signal) throw Object.assign(new Error(`retest setup stopped: ${res.signal}`), { signal: res.signal });
+  if (res && !res.ok) throw new Error(`retest setup failed: ${res.cmd}`);
+  return hiddenResult(hidden({ repo, copy, files, outDir, env, run, rules: target.judge, target }));
 }
 
 /**
  * The retest of a snapshot (strip commit to result commit), kept in `runs/<snap>/retest.json` and made once per result commit.
  * A result with an unjudged file (a timeout, a runner that did not start) is not kept, so the next call runs it again.
+ * `target` and `prepare` go to retestRun().
  */
-export function snapshotRetest({ dir, snap, repo, env = process.env, run = defaultRun, hidden = runHidden }) {
+export async function snapshotRetest({ dir, snap, repo, env = process.env, run = defaultRun, hidden = runHidden, target = null, prepare = prepareTargetCopy }) {
   const file = path.join(snap.dir, 'retest.json');
   const kept = readJson(file);
   if (kept && kept.resultCommit === snap.resultCommit && kept.retest && !(kept.retest.unjudged > 0)) return kept.retest;
-  const retest = retestRun({ dir, runName: snap.name, from: snap.stripCommit, to: snap.resultCommit, repo, env, run, hidden });
+  const retest = await retestRun({ dir, runName: snap.name, from: snap.stripCommit, to: snap.resultCommit, repo, env, run, hidden, target, prepare });
   if (retest.unjudged > 0) rmSync(file, { force: true });
   else writeFileSync(file, JSON.stringify({ resultCommit: snap.resultCommit, retest }, null, 2) + '\n');
   return retest;
@@ -310,7 +372,7 @@ function codeCopy({ dir, runName, commit, into, run }) {
  * and `codex.jsonl`, then the login link check. Gives `{ status, signal, answer, logText, jsonlText, codexInfo, projectsDir, notes }`.
  */
 async function readonlySession({ stageDir, stageRel, engine, prompt, schemaName, cap, dir, repo, ticket, env, quota, quotaEveryMs, claude, codex,
-  model, codexModel, effort, realHome, others, runCodexFn }) {
+  model, codexModel, effort, realHome, others, target = null, runCodexFn }) {
   const notes = [];
   const startedAt = Date.now();
   const mark = `${ticket.number}-${stageRel.replace(/\//g, '-')}`;
@@ -320,7 +382,7 @@ async function readonlySession({ stageDir, stageRel, engine, prompt, schemaName,
       base: claudeArgs({ model, repo: real(repo), sandbox: real(dir), others: others.map(real) }), mode: 'readonly',
       schemaText: readFileSync(SCHEMAS[schemaName], 'utf8'),
     });
-    const r = await runSession({ cmd: claude, args, cwd: stageDir, env: envOf({ env, home, mark }), stdin: prompt, stdout: path.join(stageDir, 'log.jsonl'),
+    const r = await runSession({ cmd: claude, args, cwd: stageDir, env: envOf({ env, home, mark, target }), stdin: prompt, stdout: path.join(stageDir, 'log.jsonl'),
       quota, quotaEveryMs, maxMinutes: cap, port: env.DASH_PORT });
     notes.push(...r.notes);
     if (r.stderr?.trim()) writeFileSync(path.join(stageDir, 'stderr.txt'), r.stderr);
@@ -335,7 +397,7 @@ async function readonlySession({ stageDir, stageRel, engine, prompt, schemaName,
   const out = path.join(stageDir, 'answer.json');
   const r = await runCodexFn({
     cwd: stageDir, prompt, schema: SCHEMAS[schemaName], out, env, quota, quotaEveryMs, maxMinutes: cap, codex,
-    args: codexArgs({ mode: 'review', model: codexModel, effort }), codexEnv: { ...envOf({ env, home, mark }), CODEX_HOME: codexHome },
+    args: codexArgs({ mode: 'review', model: codexModel, effort }), codexEnv: { ...envOf({ env, home, mark, target }), CODEX_HOME: codexHome },
     jsonLog: path.join(stageDir, 'codex.jsonl'),
   });
   notes.push(...(r.notes ?? []));
@@ -355,7 +417,7 @@ async function readonlySession({ stageDir, stageRel, engine, prompt, schemaName,
  * `findings`, `leak`, the usage). Gives `{ status, exitCode, signal, name, reused, metrics }`.
  */
 export async function runReview({ dir, snap, engine, repo, env = process.env, quota = quotaCheck, claude = 'claude', codex = 'codex', model = null,
-  codexModel = null, effort = null, realHome = os.homedir(), run = defaultRun, quotaEveryMs = 300000, deps = {} }) {
+  codexModel = null, effort = null, realHome = os.homedir(), run = defaultRun, quotaEveryMs = 300000, target = null, others: given = null, deps = {} }) {
   const name = `reviews/${snap.name}-${engine}`;
   const stageDir = path.join(dir, name);
   const mf = path.join(stageDir, 'metrics.json');
@@ -364,7 +426,7 @@ export async function runReview({ dir, snap, engine, repo, env = process.env, qu
     return { status: 'done', exitCode: 0, signal: null, name, reused: true, metrics };
   }
   const ticket = readJson(path.join(dir, 'ticket.json'));
-  const others = (deps.otherWorktrees ?? otherWorktrees)(repo);
+  const others = othersOf({ others: given, repo, target, deps });
   moveToTry(dir, stageDir);
   mkdirSync(stageDir, { recursive: true });
   const notes = [];
@@ -378,7 +440,7 @@ export async function runReview({ dir, snap, engine, repo, env = process.env, qu
   } catch (e) { status = `failed: setup ${e.message}`; }
   if (!status) {
     s = await readonlySession({ stageDir, stageRel: name, engine, prompt: REVIEW_PROMPT, schemaName: 'findings', cap: CAPS.review, dir, repo, ticket, env, quota,
-      quotaEveryMs, claude, codex, model, codexModel, effort, realHome, others, runCodexFn: deps.runCodex ?? runCodex });
+      quotaEveryMs, claude, codex, model, codexModel, effort, realHome, others, target, runCodexFn: deps.runCodex ?? runCodex });
     notes.push(...s.notes);
     status = s.status;
     if (status === 'done') {
@@ -576,14 +638,21 @@ function reusableFix(dir, variant, snap, reviewNames) {
 
 /**
  * Runs the retest of the done fix run `fix` (`{ name, metrics }`) after the fix sessions end: the changed test files from
- * the snapshot strip commit to the fix result commit. Writes `retest` into the run's `metrics.json`; an error becomes a note.
+ * the snapshot strip commit to the fix result commit. Writes `retest` into the run's `metrics.json`; an error becomes a note,
+ * except an error with `signal` (a setup that a signal stopped): it is thrown again after the metrics are written.
  */
-function fixRetest({ dir, fix, snap, repo, env, run, deps }) {
+async function fixRetest({ dir, fix, snap, repo, env, run, target = null, deps }) {
   const m = fix.metrics;
+  let stop = null;
   try {
-    m.retest = retestRun({ dir, runName: fix.name, from: snap.stripCommit, to: m.resultCommit, repo, env, run, hidden: deps.runHidden ?? runHidden });
-  } catch (e) { m.notes = [...(m.notes ?? []), `retest: ${e.message}`]; }
+    m.retest = await retestRun({ dir, runName: fix.name, from: snap.stripCommit, to: m.resultCommit, repo, env, run, hidden: deps.runHidden ?? runHidden,
+      target, prepare: deps.prepareTargetCopy ?? prepareTargetCopy });
+  } catch (e) {
+    if (e.signal) stop = e;
+    else m.notes = [...(m.notes ?? []), `retest: ${e.message}`];
+  }
   writeMetrics(path.join(dir, 'runs', fix.name, 'metrics.json'), m);
+  if (stop) throw stop;
 }
 
 /**
@@ -599,21 +668,29 @@ function fixRetest({ dir, fix, snap, repo, env, run, deps }) {
  * because the test run blocks the event loop of the other sessions. Gives `{ status, exitCode, signal, name, reused, metrics }`.
  */
 export async function runFix({ dir, variant, snap, reviews, snapRetest = null, before = null, retestNow = true, repo, env = process.env, quota = quotaCheck,
-  claude = 'claude', codex = 'codex', model = null, codexModel = null, effort = null, realHome = os.homedir(), run = defaultRun, quotaEveryMs = 300000, deps = {} }) {
+  claude = 'claude', codex = 'codex', model = null, codexModel = null, effort = null, realHome = os.homedir(), run = defaultRun, quotaEveryMs = 300000,
+  target = null, others: given = null, deps = {} }) {
   const reviewNames = reviews.map((r) => r.name);
   const kept = reusableFix(dir, variant, snap, reviewNames);
   if (kept) return { status: 'done', exitCode: 0, signal: null, name: kept.name, reused: true, metrics: kept.metrics };
   const engine = VARIANTS[variant].impl;
   const ticket = readJson(path.join(dir, 'ticket.json'));
-  const others = (deps.otherWorktrees ?? otherWorktrees)(repo);
+  const others = othersOf({ others: given, repo, target, deps });
   const merged = mergeFindings(reviews.map((r) => ({ by: r.engine, findings: r.metrics?.findings?.findings ?? [] })));
   const state = before ?? snapshotState(snap, run);
   const notes = [];
-  let status = null, made = null, gitFiles = null, signal = null, logText = '', jsonlText = '', codexInfo = null, home = null, codexHome = null;
+  let status = null, made = null, gitFiles = null, signal = null, logText = '', jsonlText = '', codexInfo = null, home = null, codexHome = null, setup = null;
   let startedAt = Date.now();
   try {
     made = makeFixTree({ dir, ticket: ticket.number, variant, snap, run });
-    gitFiles = gitCmdFiles(made.tree);
+    if (target?.setup.length) {
+      // the packages of the snapshot tree: the fork starts where its implementer stopped
+      ({ setup, status, signal } = await treeSetup({ tree: made.tree, runDir: made.runDir, target, env, run, setupFn: deps.runSetup }));
+      startedAt = Date.now();
+      // the files that the setup made stay out of the fix diff; a file of the session with the same name in another folder still counts
+      if (!status) notes.push(`setup files excluded: ${excludeUntracked(made.tree, run)}`);
+    }
+    if (!status) gitFiles = gitCmdFiles(made.tree);
   } catch (e) { status = `failed: setup ${e.message}`; }
   if (!made) return { status, exitCode: 1, signal, name: null, reused: false, metrics: null };
   const { runDir, tree, name } = made;
@@ -627,7 +704,7 @@ export async function runFix({ dir, variant, snap, reviews, snapRetest = null, b
         const id = forkClaudeSession({ snapDir: snap.dir, snapTree: snap.tree, varHome: home, varTree: tree });
         const args = claudeStageArgs({ base: claudeArgs({ model, repo: real(repo), sandbox: real(dir), others: others.map(real) }), mode: 'fix', resume: id, denyMore: fixDeny(dir, name) });
         startedAt = Date.now();
-        const r = await runSession({ cmd: claude, args, cwd: tree, env: envOf({ env, home, mark }), stdin: prompt, stdout: path.join(runDir, 'log.jsonl'),
+        const r = await runSession({ cmd: claude, args, cwd: tree, env: envOf({ env, home, mark, target }), stdin: prompt, stdout: path.join(runDir, 'log.jsonl'),
           quota, quotaEveryMs, maxMinutes: CAPS.fix, port: env.DASH_PORT });
         notes.push(...r.notes);
         signal = r.signal;
@@ -646,7 +723,7 @@ export async function runFix({ dir, variant, snap, reviews, snapRetest = null, b
         startedAt = Date.now();
         const r = await runSession({
           cmd: codex, args: codexArgs({ mode: 'fix', model: codexModel, effort, resume: thread, poolDir: poolDirOf(env) }), cwd: tree,
-          env: { ...envOf({ env, home, mark }), CODEX_HOME: codexHome }, stdin: prompt, stdout: path.join(runDir, 'codex.jsonl'),
+          env: { ...envOf({ env, home, mark, target }), CODEX_HOME: codexHome }, stdin: prompt, stdout: path.join(runDir, 'codex.jsonl'),
           quota, quotaEveryMs, maxMinutes: CAPS.fix, port: env.DASH_PORT,
         });
         notes.push(...r.notes);
@@ -665,23 +742,33 @@ export async function runFix({ dir, variant, snap, reviews, snapRetest = null, b
   const endedAt = Date.now();
   // a stop (signal, quota) stays a stop: its exit code ends the chain
   if (!isStop(status) && !loginChanged(status) && !snapshotClean(snap, state, run)) status = 'failed: changed the snapshot tree';
-  let resultCommit = null, diff = null, fixDiff = null, retest = null;
-  try { resultCommit = commitResult(tree, run, { gitFiles }); } catch (e) { notes.push(`result commit: ${e.message}`); }
+  let resultCommit = null, diff = null, fixDiff = null, retest = null, stop = null;
+  // a setup that failed or stopped started no session: there is no result to commit
+  const setupBad = Boolean(setup && !setup.ok);
+  if (!setupBad) { try { resultCommit = commitResult(tree, run, { gitFiles }); } catch (e) { notes.push(`result commit: ${e.message}`); } }
   // a done fix with no result commit has nothing to recheck: it fails, so the next call makes a new fix run
   if (status === 'done' && !resultCommit) status = 'failed: result commit';
   if (resultCommit) {
     try { diff = diffStat(tree, snap.stripCommit, resultCommit, run); fixDiff = diffStat(tree, snap.resultCommit, resultCommit, run); } catch (e) { notes.push(`diff: ${e.message}`); }
     if (status === 'done' && retestNow) {
-      try { retest = retestRun({ dir, runName: name, from: snap.stripCommit, to: resultCommit, repo, env, run, hidden: deps.runHidden ?? runHidden }); } catch (e) { notes.push(`retest: ${e.message}`); }
+      try {
+        retest = await retestRun({ dir, runName: name, from: snap.stripCommit, to: resultCommit, repo, env, run, hidden: deps.runHidden ?? runHidden,
+          target, prepare: deps.prepareTargetCopy ?? prepareTargetCopy });
+      } catch (e) {
+        // a setup that a signal stopped ends the caller's chain; any other retest error is a note
+        if (e.signal) stop = e;
+        else notes.push(`retest: ${e.message}`);
+      }
     }
   }
   const needles = leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: name, others, tree });
   const m = stageMetrics({
     ticket, side: variant.toLowerCase(), n: made.n, stage: 'fix', engine, startedAt, endedAt, status, logText, jsonlText,
     projectsDir: home ? path.join(home, '.claude', 'projects') : null, needles, codexInfo, model: engine === 'codex' ? codexModel : null, diff, resultCommit, notes,
-    extra: { variant, snapshot: snap.name, snapshotCommit: snap.resultCommit, reviews: reviewNames, merged, retest, fixDiff, recheck: null },
+    setup, extra: { variant, snapshot: snap.name, snapshotCommit: snap.resultCommit, reviews: reviewNames, merged, retest, fixDiff, recheck: null },
   });
   writeMetrics(path.join(runDir, 'metrics.json'), m);
+  if (stop) throw stop;
   return { status, exitCode: exitCodeOf(status, signal), signal, name, reused: false, metrics: m };
 }
 
@@ -694,7 +781,7 @@ export async function runFix({ dir, variant, snap, reviews, snapRetest = null, b
  * 'recheck'`, `fixRun`, `fixCommit`, `findings`). Gives `{ status, exitCode, signal, name, reused, metrics }`.
  */
 export async function runRecheck({ dir, fixRun, engine, snap, repo, env = process.env, quota = quotaCheck, claude = 'claude', codex = 'codex', model = null,
-  codexModel = null, effort = null, realHome = os.homedir(), run = defaultRun, quotaEveryMs = 300000, deps = {} }) {
+  codexModel = null, effort = null, realHome = os.homedir(), run = defaultRun, quotaEveryMs = 300000, target = null, others: given = null, deps = {} }) {
   const name = `rechecks/${fixRun}-${engine}`;
   const stageDir = path.join(dir, name);
   const mf = path.join(stageDir, 'metrics.json');
@@ -702,7 +789,7 @@ export async function runRecheck({ dir, fixRun, engine, snap, repo, env = proces
   if (!fm || fm.status !== 'done' || !fm.resultCommit) throw new Error(`${fixRun} is not done`);
   if (stageReusable(mf, snap) && readJson(mf)?.fixCommit === fm.resultCommit) return { status: 'done', exitCode: 0, signal: null, name, reused: true, metrics: readJson(mf) };
   const ticket = readJson(path.join(dir, 'ticket.json'));
-  const others = (deps.otherWorktrees ?? otherWorktrees)(repo);
+  const others = othersOf({ others: given, repo, target, deps });
   moveToTry(dir, stageDir);
   mkdirSync(stageDir, { recursive: true });
   const merged = fm.merged ?? [];
@@ -717,7 +804,7 @@ export async function runRecheck({ dir, fixRun, engine, snap, repo, env = proces
   } catch (e) { status = `failed: setup ${e.message}`; }
   if (!status) {
     s = await readonlySession({ stageDir, stageRel: name, engine, prompt: RECHECK_PROMPT, schemaName: 'recheck', cap: CAPS.recheck, dir, repo, ticket, env, quota,
-      quotaEveryMs, claude, codex, model, codexModel, effort, realHome, others, runCodexFn: deps.runCodex ?? runCodex });
+      quotaEveryMs, claude, codex, model, codexModel, effort, realHome, others, target, runCodexFn: deps.runCodex ?? runCodex });
     notes.push(...s.notes);
     status = s.status;
     if (status === 'done') {
@@ -784,10 +871,14 @@ const stageLine = (res, what) => {
  * in a stage that a variant uses marks the variant `leak suspected`. `only`: a list of `C1` to `C4` (default all). Each
  * stage prints one line through `log`. The lock is freed in all cases. Gives `{ exitCode, lines }`. When the judge v3
  * tests exist (v3TestsExist()), it refuses under the lock (`refused` true) and starts nothing.
- * `deps` can replace `run`, `runCodex`, `runHidden`, `otherWorktrees` and `quotaEveryMs` (tests).
+ * A target ticket (`ticket.json` `target`) reads its target from the targets file of the harness root `root` (targetOf();
+ * an error refuses): each stage gets the target env, the deny list `others` (the other worktrees plus `target.deny`), the
+ * setup in `x-<n>` and in each fix tree, and the retests by the target test pattern and judge rules. A retest setup that a
+ * signal stopped ends the chain with the line `chain stopped: <run> retest stopped: signal` and the signal's exit code.
+ * `deps` can replace `run`, `runCodex`, `runHidden`, `runSetup`, `prepareTargetCopy`, `otherWorktrees` and `quotaEveryMs` (tests).
  */
 export async function runVariants({ dir, repo, env = process.env, only = null, claude = 'claude', codex = 'codex', codexModel = null, codexEffort = null,
-  model = null, quota = quotaCheck, realHome = os.homedir(), log = () => {}, deps = {} }) {
+  model = null, quota = quotaCheck, realHome = os.homedir(), log = () => {}, root = null, deps = {} }) {
   const run = deps.run ?? defaultRun;
   const lines = [];
   const say = (s) => { lines.push(s); log(s); };
@@ -795,6 +886,11 @@ export async function runVariants({ dir, repo, env = process.env, only = null, c
   if (!first.go) { say(`stopped: quota (${first.reason})`); return { exitCode: 3, lines }; }
   const ticket = readJson(path.join(dir, 'ticket.json'));
   if (!ticket) throw refuse(`no sandbox in ${dir}: run prepare first`);
+  // a target ticket: its setup, env, test pattern, judge rules and deny paths come from the targets file of the harness root
+  let target = null;
+  if (ticket.target) { try { target = targetOf(root, ticket.target); } catch (e) { throw refuse(e.message); } }
+  const others = [...(deps.otherWorktrees ?? otherWorktrees)(repo), ...(target?.deny ?? [])];
+  const prepare = deps.prepareTargetCopy ?? prepareTargetCopy;
   const selected = only ?? [...FIX_VARIANTS];
   for (const v of selected) if (!FIX_VARIANTS.includes(v)) throw refuse(`unknown variant ${v}: use C1 to C4`);
   try { takeLock(dir, 'variants'); } catch (e) { throw refuse(e.message); }
@@ -805,13 +901,18 @@ export async function runVariants({ dir, repo, env = process.env, only = null, c
     if (!claudeSnap) throw refuse('no B run with the status done and a plan');
     const bm = readJson(path.join(claudeSnap.dir, 'metrics.json'));
     const claudeModel = model ?? bm?.models?.[0] ?? null;
-    const common = { dir, repo, env, quota, claude, codex, model: claudeModel, codexModel, effort: codexEffort, realHome, run, quotaEveryMs: deps.quotaEveryMs ?? 300000, deps };
+    const common = { dir, repo, env, quota, claude, codex, model: claudeModel, codexModel, effort: codexEffort, realHome, run, quotaEveryMs: deps.quotaEveryMs ?? 300000,
+      target, others, deps };
     // a stop (quota, signal) and a changed Codex login link end the chain
     const stopOf = (results) => results.find((r) => isStop(r.status)) ?? results.find((r) => loginChanged(r.status));
     const stopWith = (r) => {
       say(`chain stopped: ${r.name ?? 'stage'} ${r.status}`);
       if (loginChanged(r.status)) say(LOGIN_HINT);
       return { exitCode: exitCodeOf(r.status, r.signal), lines };
+    };
+    const retestStop = (name, signal) => {
+      say(`chain stopped: ${name} retest stopped: signal`);
+      return { exitCode: exitCodeOf('stopped: signal', signal), lines };
     };
     let failed = false;
     const snaps = { claude: claudeSnap, codex: null };
@@ -834,9 +935,11 @@ export async function runVariants({ dir, repo, env = process.env, only = null, c
       const snap = snaps[eng];
       if (!snap || !selected.some((v) => !blocked[v] && VARIANTS[v].impl === eng)) continue;
       try {
-        retests[eng] = snapshotRetest({ dir, snap, repo, env, run, hidden: deps.runHidden ?? runHidden });
+        retests[eng] = await snapshotRetest({ dir, snap, repo, env, run, hidden: deps.runHidden ?? runHidden, target, prepare });
         say(`${snap.name}: ${retestText(retests[eng])}`);
       } catch (e) {
+        // a retest setup that a signal stopped ends the chain with the signal's exit code
+        if (e.signal) return retestStop(snap.name, e.signal);
         // no retest result: the fix prompt cannot name the failing tests, so the variants of this snapshot wait for the next call
         say(`${snap.name}: retest failed (${e.message})`);
         for (const v of selected) if (!blocked[v] && VARIANTS[v].impl === eng) blocked[v] = `${snap.name} retest failed`;
@@ -889,7 +992,11 @@ export async function runVariants({ dir, repo, env = process.env, only = null, c
     // the fix retests run one by one after every fix session ended: a test run blocks the event loop of the sessions
     // a reused fix whose retest failed before runs it again
     for (const f of fixes) {
-      if (f.status === 'done' && f.metrics?.resultCommit && (!f.reused || !f.metrics.retest)) fixRetest({ dir, fix: f, snap: snaps[VARIANTS[f.variant].impl], repo, env, run, deps });
+      if (!(f.status === 'done' && f.metrics?.resultCommit && (!f.reused || !f.metrics.retest))) continue;
+      try { await fixRetest({ dir, fix: f, snap: snaps[VARIANTS[f.variant].impl], repo, env, run, target, deps }); } catch (e) {
+        if (e.signal) return retestStop(f.name, e.signal);
+        throw e;
+      }
     }
     for (const f of fixes) say(`${stageLine(f, 'fix')}${f.status === 'done' ? `, ${f.metrics.merged?.length ?? 0} findings, ${retestText(f.metrics.retest)}` : ''}`);
     if (stopOf(fixes)) return stopWith(stopOf(fixes));

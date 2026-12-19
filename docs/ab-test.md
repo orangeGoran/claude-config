@@ -44,7 +44,11 @@ Without `--n`, `rescan` then measures the leak of the experiment 2 stages again:
 
 `judge3 --ticket <n> [--variants <A,B,C1>] [--model <id>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>]` runs the judge v3 on the results of A, B and C1 to C4 (default: all six; `A` is always added). It needs the requirement list of `judge2`. `--model` is the Claude model (default: the side B model); the Codex model and effort come from `~/.codex/config.toml`, and with no model there the command exits 2 and asks for `--codex-model`. It prints one line per stage and per result. Example: `node apps/ab-test/ab.mjs judge3 --ticket 290`.
 
-`report --exp 2 [--notes <file>]` writes the page of experiment 2 to `<root>/report/exp-2.html` and prints the command that saves it. `report` takes exactly one of `--round`, `--targets` and `--exp`. Example: `node apps/ab-test/ab.mjs report --exp 2 --notes ~/.cache/claude-ab-test/report/exp-2-notes.md`.
+`report --exp 2 [--notes <file>]` writes the page of experiment 2 to `<root>/report/exp-2.html` and prints the command that saves it. Example: `node apps/ab-test/ab.mjs report --exp 2 --notes ~/.cache/claude-ab-test/report/exp-2-notes.md`.
+
+`report --exp 2 --targets <k1,k2> [--notes <file>]` writes the experiment 2 page of the targets to `<root>/report/exp2-targets.html` (see The target report). An unknown key exits 2. `report` takes exactly one of `--round <1|2>`, `--targets <k1,k2>`, `--exp 2` and `--exp 2 --targets <k1,k2>`. Example: `node apps/ab-test/ab.mjs report --exp 2 --targets api,web`.
+
+`--target <key>` on `variants` and `judge3` runs them on a target ticket (see Experiment 2 on a target and The judge v3 on a target). `judge2` takes no `--target`. Example: `node apps/ab-test/ab.mjs variants --target api --ticket 383 --only C3,C4`, then `node apps/ab-test/ab.mjs judge3 --target api --ticket 383 --variants B,C3,C4`.
 
 `status` also lists the runs `x-<n>` and `c1-<n>` to `c4-<n>` and the folders below `reviews/` and `rechecks/`, each with its status, its minutes, and its Claude and Codex tokens.
 
@@ -201,6 +205,7 @@ Example:
       "judge": [{ "match": "\\.spec\\.ts$", "suite": "one", "args": ["--json", "--outputFile={out}"], "format": "jest-json" }],
       "env": { "TZ": "UTC" },
       "deny": ["/Users/ana/Workspace/shop-api"],
+      "acceptance": { "framework": "Jest with ts-jest", "suffixes": [".spec.ts"] },
       "tickets": [{ "pr": 1220, "slug": "20261210-101500-cart-badge" }]
     }
   }
@@ -212,6 +217,8 @@ The key is lowercase letters, digits and `-`, and is not `report` or `judge`. `r
 `env` adds values to the env of B, the setup and the judge. `envKeys` copies values of the harness env. A name that looks like a secret (`TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `ACCESS_KEY`, a `KEY` or `AUTH` part and similar) or that the harness sets (`HOME`, `PATH`, `AB_RUN`, `npm_config_store_dir`, `CHECK_SLOT_*` and the shell values) is refused. `node` goes first in `PATH`, and `store` sets `npm_config_store_dir`.
 
 `deny` adds paths that side B must not read, and the leak scan flags them.
+
+`acceptance` is optional and has no default. `framework` is a text of at most 300 characters that names the test framework of the repo. `suffixes` is a list of file endings; each one starts with `.`, has no `/` and has at most 20 characters. `judge3` needs it (see The judge v3 on a target).
 
 The sandbox of a target is `<root>/<key>/<pr>/`, and the ticket number is the PR number. `prepare --target <key> --pr <n>` takes the repo from `root` and the title from `gh pr view`; it reads no issue.
 
@@ -279,6 +286,32 @@ Time caps per stage: Codex implementation 180 minutes, review 30, fix 60, rechec
 
 Codex tokens come from the rollouts of the session's own Codex home: the last `total_token_usage.total_tokens` after the session start, minus the last total before it. With no rollout total, the harness uses the last `turn.completed` usage of `codex.jsonl`, with a note. With no total at all, `codex.total` is null with the note `codex tokens not measured`.
 
+The harness removes only the scratch copies that it made in the same call (`retest-copy`, the retest outputs, the judge copies, the suite files of its manifest). It renames a stage that did not end done to `.try-<k>`. It never removes a run folder, a log, a `metrics.json`, a review, a recheck or an answer.
+
+## Experiment 2 on a target
+
+`variants --target <key>` runs the same chain on a target ticket below `<root>/<key>/<pr>/`. The variants C1 to C4 all work; the runbook runs only C3 and C4.
+
+The setup of the target runs in every tree and copy that runs code:
+
+- `runs/x-<n>`: after the clone and before the strip commit, as in `run-b`. Its home is below `runs/x-<n>`, the clock starts after it, and `metrics.json` has `setup`.
+- Each fix tree `runs/c<N>-<n>/tree`: after the clone and before the forked session. Each file that the setup makes and that git does not ignore goes into `<tree>/.git/info/exclude` as an anchored line (`/gen.txt`, with `\` before `*`, `?`, `[`, `!`, `#` and `\`). So a setup file never counts in the fix diff, but a session file with the same name in another folder (`src/gen.txt`) still counts. The fix notes say `setup files excluded: <n>`.
+- Each retest copy: the copy gets the sandbox base `.claude/bootstrap.json` back, then the setup.
+
+The review and recheck `code/` folders get no setup, because no session runs code there.
+
+A failed setup gives `failed: target setup <cmd> exit <code>` in a run, and `<snapshot> retest failed` in a retest. A setup stopped by a signal ends the chain with exit 130, 143 or 129.
+
+Known failure: the strip commit of B and of `x-<n>` holds the setup files that git does not ignore. A setup in a tree or copy of such a result that writes one of these files with other content fails with `setup changed tracked files`. This is not an install failure.
+
+The retest of a target runs each changed file (added, copied, changed or renamed) that matches `testPattern`, by the judge rules of the target. A changed file with no judge rule is a support file: it goes into the copy and does not run.
+
+Every Claude session of the chain gets the deny paths of side B: the other worktrees and `target.deny`. Every stage, Claude and Codex, gets the leak scan of the same list. Codex has no path deny, so the leak scan is its only check.
+
+The Codex sandbox gets no new writable root. A `pnpm install` inside a Codex session fails (no network, no write to the package store). The setup has already installed the packages.
+
+`rescan --target <key> --ticket <n>` also measures the stages of a target again, with `target.deny` in the leak needles.
+
 ## The judge v2
 
 `judge2` judges the results of A, B and C1 to C4 against the same requirements. It holds the sandbox lock.
@@ -305,7 +338,7 @@ A `judge2` call with no `--variants` keeps a variant that it judged before: its 
 
 `judge3` measures the results of A, B and C1 to C4 with hidden acceptance tests that are written from the plan before any implementation is read. Reason: the hidden tests of `judge2` are A's own tests, so a test that checks A's exact names can fail on a correct variant.
 
-It runs only on claude-config tickets (a ticket with a `target` is refused with exit 2). It holds the sandbox lock. No variant runs again.
+It runs on claude-config tickets and on target tickets (see The judge v3 on a target). It holds the sandbox lock. No variant runs again.
 
 Two writers, one per provider: Claude writes one suite, Codex writes the other, in parallel. Each writer is read-only and works in a new temp folder outside the sandbox with `plan.md` (the plan text of `runs/b-<k>`, the plan that every variant got), `requirements.json` (the `judge2` list) and `base/` (the files of the base commit, with no `.plans/`, no `changelog.d/`, no stripped agent config and no `CLAUDE.md`). The folder holds no result of A, B or C1 to C4.
 
@@ -346,6 +379,40 @@ Bias that stays: a test that compares an output text that the plan does not quot
 The cost of the 2 writers and the 2 triages is in `judge/v3/cost.json`, with every try (`try: true` for a stopped or failed stage). It is the same for every variant and is never added to a variant total. A stage with no usage reading of its own engine keeps `total: null` and counts in `unmeasured` of that engine. A stage with an unmeasured Codex session also counts there. The totals hold only the measured usage, so they are low when `unmeasured` is more than 0.
 
 Time caps: writer 30 minutes, triage 20. A quota stop ends `judge3` with exit 3 and frees the lock; a failed writer or triage gives exit 1 and writes no `quality3`.
+
+A `judge3` call that ends early (a quota stop, a failure) still leaves `judge/v3/`. From then on, `variants` and `run-b` refuse that ticket. Rule: run every variant of a ticket before `judge3`.
+
+## The judge v3 on a target
+
+`judge3 --target <key>` runs on a target ticket. A target with no `acceptance` field is refused with exit 2: `targets.json: <key>.acceptance is missing: judge3 needs it`.
+
+`judge2` still refuses a target ticket: `judge2 does not judge target tickets: judge3 makes their requirement list`. When `judge/v2/requirements.json` is missing, `judge3` makes it first, with the same Codex session as `judge2`. That session gets the leak scan of the deny paths; a suspected leak there marks both v3 suites `leak suspected`. A failed list ends `judge3` with exit 1, and a quota stop with exit 3. Both end the call before `judge/v3/` exists, so `variants` and `run-b` still run on that ticket (the list reads only the plan text).
+
+A requirement try that is not done moves to `judge/v2/requirements.try-<k>/` and gets one item in `judge/v2/requirements-tries.json`. When an earlier call ended during the session (its process stopped), the next call moves the files that it left to a `.try-<k>` folder first, with the status `stopped: left by an earlier call` and no measured tokens. A done try keeps its answer as `judge/v2/requirements.answer.done.json` and its Codex log as `judge/v2/requirements.codex.done.jsonl`, so a later call does not take it as left over. The first `judge3` call that makes the list writes the stage `requirements` of `judge/v3/cost.json`, and each later call writes it again from these files, so a try is never lost and never counted twice.
+
+The writer answer has a `suffix` for each file. A target allows the suffixes of `acceptance.suffixes`; a claude-config ticket allows only `.test.mjs`. The file is `<folder>/ab-v3-<engine>-<n><suffix>`. For a target, the whole path must match `testPattern` and a judge rule with the format `jest-json`; the `test/` folder rule applies only to claude-config. Else the writer fails with `failed: bad answer (suffix <s>)` or `failed: bad answer (folder <f>)`. Example: when `testPattern` matches e2e files only below `test/`, the file `src/x.e2e-spec.ts` fails with `folder src`. A writer answer from before the `suffix` field is used again with no new check.
+
+The writer prompt of a target names the allowed suffixes, the `testPattern` text, the `match` text of each judge rule, and the framework: "use only the test framework of the repo: <framework>; import only packages that `package.json` of `base/` names". The writer's `base/` and the triage's `code/` hold the submodules of the ticket.
+
+Every copy that judge v3 runs (base, merge and each result) gets the sandbox base `.claude/bootstrap.json`, then the setup. So each copy runs the same base test command, never the one of a variant or of the merge. A failed setup of `judge/v3/base` or `judge/v3/merge` ends `judge3` with exit 1 and the line `judge3 setup failed: v3/<name> <cmd> exit <code>`, before any suite run or triage. A failed setup of a result copy counts every kept name of that result in `unjudged`. A setup stopped by a signal ends `judge3` with exit 130, 143 or 129.
+
+The suites of a target run by the judge rules and give Jest JSON (the `jest-json` format). The harness reads the passed names (`fullName`), the skipped names (`pending`, `skipped`, `todo`, `disabled`; never a pass) and up to 20 error lines of each failure before its first stack line. A file that fails before its first test is the unit `<load>`.
+
+A file whose tests are all skipped on the merge copy drops them as `skipped on merge`. A file that the Jest or Vitest config does not collect gives no result, so its tests drop as `unjudged on merge`.
+
+The name-guess check also reads the TypeScript and bundler forms: `has no exported member '<x>'`, `has no exported member named '<x>'`, `"<x>" is not exported by`, `(0 , _<m>.<x>) is not a function`, `Failed to resolve import "<m>"` and `Cannot find module '<m>' from`. A relative module is resolved against the folder of the test file. A module path with no JavaScript or TypeScript extension (also a dotted name such as `src/orders.service`) is known when `plan.md` names it, or when `base/` has it with `.ts`, `.tsx`, `.js`, `.mjs`, `/index.ts` or `/index.tsx`.
+
+Every Claude writer and triage of a target gets `target.deny` in its deny rules, and every session gets it in the leak scan.
+
+## The target report
+
+`report --exp 2 --targets <k1,k2>` writes `<root>/report/exp2-targets.html`. It reads files only. It shows hard numbers only: no money, no success rule and no winner.
+
+Per target, the page has one table with one row per ticket and the columns A, B, C3 and C4. Each cell shows the Claude tokens, the Codex tokens, the active minutes (the totals of The report v2, planning included) and the v3 rate (Claude suite, Codex suite, both). A ticket with no metrics shows `not run`.
+
+A ticket does not count for a variant when the tokens are not measured, a stage has a suspected leak, or the v3 result is `no v3 result`, `v3 stale`, `v3 unjudged` or `v3 leak suspected`. The cell shows the reason.
+
+Per target and over all targets, a summary table shows per column the counted tickets, the medians of the Claude tokens, the Codex tokens, the active minutes and the v3 rate, and the sums of the Claude and Codex tokens. Below it, the judge v3 cost per ticket and its sum, in tokens, with the requirement list included. The page names no target root.
 
 ## The report v2
 
@@ -452,3 +519,12 @@ A reader treats a missing key as null.
 6. Run `node apps/ab-test/ab.mjs report --exp 2 --notes <notes .md>`, then `node scripts/artifact-copies.mjs --save <page>`, and give the owner the link.
 7. Later, only after the owner's go: run the winner on the 6 round 2 tickets of `tickets.json`: `prepare`, `side-a`, `run-b --plan` (the Claude snapshot, also for a Codex winner, because B is the baseline), `variants --ticket <n> --only <winner>` (nothing for B), `judge2 --ticket <n> --variants A,B,<winner>`. `report --exp 2` has no round 2 page yet: until then, read the `judge2` lines and `status`.
 8. Later, with its own plan: one full unit suite run per result, when the test line has the hours for it.
+
+## Runbook of the targets
+
+Rules for the operator: never run `ab.mjs cleanup`; never delete or move anything below `~/.cache/claude-ab-test`; never push, open a PR or comment on GitHub in the target repos. Run one command per call. Exit 3 is a quota stop: wait for the window, then run the same command again.
+
+1. In `~/.cache/claude-ab-test/targets.json`, add only `acceptance` to each key (web: the Vitest and jsdom text, suffixes `.test.ts` and `.test.tsx`; api: the Jest and ts-jest text, suffixes `.spec.ts` and `.e2e-spec.ts`). Then run `node apps/ab-test/ab.mjs targets --check 1`.
+2. Smoke ticket: the first api ticket of the list. Its sandbox exists already: never run `prepare` for it again (it refuses, and cleanup is forbidden). Run `run-b --target api --ticket <p> --plan .plans/<slug>.md` only when `status --target api --ticket <p>` shows no done B run with a plan. Run `side-a --target api --ticket <p> --slug <slug>` only when `runs/a-1/metrics.json` is missing. Then run `variants --target api --ticket <p> --only C3,C4`, `judge3 --target api --ticket <p> --variants B,C3,C4` and `status --target api --ticket <p>`.
+3. The owner reads `judge/v3/kept.json` of the smoke ticket (dropped tests, A defects, name-guess drops), the leak lines and the token lines, then says go for the other tickets: api first, then web, in the order of `tickets`; at most 2 tickets at the same time, one terminal each.
+4. Run `node apps/ab-test/ab.mjs report --exp 2 --targets api,web --notes <notes .md>`, then `node scripts/artifact-copies.mjs --save ~/.cache/claude-ab-test/report/exp2-targets.html --project claude-config`, and give the owner the link.

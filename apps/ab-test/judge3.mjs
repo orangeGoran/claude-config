@@ -10,15 +10,16 @@ import path from 'node:path';
 import { GIT_OPTS, TEST_PATH, defaultRun, freeLock, otherWorktrees, takeLock } from './sandbox.mjs';
 import { BLIND_EXCLUDES, buildMetrics, leakNeedles, leakScan, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
-import { claudeArgs, envOf, exitCodeOf, makeHome } from './side-b.mjs';
-import { classify, defaultJudgeRun, makeMergeCopy, makeResultCopy, parseTap, removeBelow, runCodex, runHidden } from './judge.mjs';
+import { claudeArgs, envOf, exitCodeOf, makeHome, makeSetupHome } from './side-b.mjs';
+import { targetOf } from './targets.mjs';
+import { classify, defaultJudgeRun, judgeRule, makeMergeCopy, makeResultCopy, parseTap, prepareTargetCopy, removeBelow, runCodex, runHidden } from './judge.mjs';
 import { runSession } from './session.mjs';
 import {
   LOGIN_HINT, SCHEMAS, authLinkOk, checkCoverage, checkShape, claudeStageArgs, codexArgs, codexToolUses, coverageOk, coverageText, loginChanged, makeCodexHome,
   structuredAnswer,
 } from './engines.mjs';
 import { codexMeasure, moveToTry, tokText } from './variants.mjs';
-import { JUDGE2_VARIANTS, extractTree, resultRuns } from './judge2.mjs';
+import { JUDGE2_VARIANTS, extractTree, makeRequirements, resultRuns } from './judge2.mjs';
 
 /** The time cap (minutes) of one writer session. No option changes it. */
 export const WRITER_MINUTES = 30;
@@ -29,8 +30,27 @@ export const TRIAGE_MINUTES = 20;
 /** The 2 suites (one per provider), in order. */
 const ENGINES = ['claude', 'codex'];
 
-/** The fixed prompt of a writer. It names no variant, no run and no provider. */
-export function writerPrompt() {
+/** The suffixes of a claude-config writer file: the judge v3 name stays `ab-v3-<engine>-<n>.test.mjs`. */
+export const V3_SUFFIXES = Object.freeze(['.test.mjs']);
+
+/**
+ * The prompt of a writer. It names no variant, no run and no provider. With no `framework` (a claude-config ticket) the
+ * tests use `node:test` and lie in a `test/` folder; with a `framework` (a target ticket: `target.acceptance`) the tests
+ * use that framework, and each file path must match `testPattern` and one judge rule `match` of `matches`. `suffixes` are
+ * the allowed file suffixes.
+ */
+export function writerPrompt({ suffixes = V3_SUFFIXES, framework = null, testPattern = null, matches = [] } = {}) {
+  const tool = framework
+    ? `- Use only the test framework of the repo: ${framework}. Import only packages that package.json of base/ names.`
+    : '- Use node:test and node:assert/strict only.';
+  const where = framework
+    ? 'folder (a folder that exists in base/, as a relative path such as src/orders)'
+    : 'folder (a folder that exists in base/ and is a test/ folder or lies below one,\nas a relative path such as apps/x/test)';
+  const pathRule = framework
+    ? `\nEach file path <folder>/ab-v3-<engine>-<n><suffix> must match the regular expression ${testPattern} and one of these test
+rules: ${matches.join(', ')}. Choose the folder and the suffix so that the repo runs the file (for example an e2e test file
+goes below test/).`
+    : '';
   return `Write acceptance tests for a change that is not built yet. Your working folder holds plan.md (the plan of the change),
 requirements.json (the requirements of the plan, each with an id) and base/ (the code before the change; read it, do not
 change it).
@@ -41,14 +61,28 @@ Rules:
   the reason; do not guess a name.
 - Do not test a wording that the plan does not quote.
 - Each test name is unique in its file.
-- Use node:test and node:assert/strict only.
-Answer with test files. For each file give folder (a folder that exists in base/ and is a test/ folder or lies below one,
-as a relative path such as apps/x/test), text (the whole file) and covers (the requirement ids that the file tests). The
-harness names each file <folder>/ab-v3-<engine>-<n>.test.mjs, so a relative import starts from that folder. Every
-requirement id occurs in a covers list or under untestable.
+${tool}
+Answer with test files. For each file give ${where}, suffix (one of ${suffixes.join(', ')}), text (the whole file) and covers
+(the requirement ids that the file tests). The harness names each file <folder>/ab-v3-<engine>-<n><suffix> (for example
+ab-v3-<engine>-<n>${suffixes[0]}), so a relative import starts from that folder.${pathRule} Every requirement id occurs in a
+covers list or under untestable.
 Answer only with JSON in the given schema.
 `;
 }
+
+/** The judge rule format that an acceptance test file of a target needs (writerFileError() checks it). */
+const ACCEPTANCE_FORMAT = 'jest-json';
+
+/** Gives the judge rules of `target` that can run an acceptance test file (the format ACCEPTANCE_FORMAT). */
+const acceptanceRules = (target) => (target.judge ?? []).filter((r) => r.format === ACCEPTANCE_FORMAT);
+
+/**
+ * Gives the writer prompt options of `target` (null: claude-config): the suffixes, framework, testPattern and the matches
+ * of acceptanceRules().
+ */
+const promptOptions = (target) => (target
+  ? { suffixes: target.acceptance.suffixes, framework: target.acceptance.framework, testPattern: target.testPattern, matches: acceptanceRules(target).map((r) => r.match) }
+  : {});
 
 /** The fixed prompt of a triage. It names no variant, no run and no provider. */
 export function triagePrompt() {
@@ -119,18 +153,35 @@ const stageOf = (dir, rel) => path.join(dir, ...rel.split('/'));
 /**
  * Gives the reason why the writer folder `folder` is not allowed, or null: it must be a normalized relative path with no
  * `.` start and no `..` segment, a folder of `baseDir` whose real path is below the real path of `baseDir`, and a `test/`
- * folder or below one (TEST_PATH).
+ * folder or below one (TEST_PATH; only with `testPath` true, the claude-config rule).
  */
-export function folderError(folder, baseDir) {
+export function folderError(folder, baseDir, { testPath = true } = {}) {
   const f = String(folder ?? '');
   const bad = `folder ${f}`;
   if (!f || path.posix.isAbsolute(f) || path.posix.normalize(f) !== f || f.startsWith('.')) return bad;
   if (f.split('/').some((s) => s === '' || s === '.' || s === '..')) return bad;
-  if (!TEST_PATH.test(`${f}/`)) return bad;
+  if (testPath && !TEST_PATH.test(`${f}/`)) return bad;
   const p = path.join(baseDir, f);
   let isDir = false;
   try { isDir = statSync(p).isDirectory(); } catch { isDir = false; }
   if (!isDir || !below(baseDir, p)) return bad;
+  return null;
+}
+
+/**
+ * Gives the reason why the writer file `file` (`{ folder, suffix }`, the `n`-th file of `engine`) is not allowed, or null.
+ * claude-config (`target` null): `suffix` must be `.test.mjs` and the folder must pass folderError(). A target: `suffix`
+ * must be one of `target.acceptance.suffixes`, the folder must pass folderError() with no `test/` rule, and the path
+ * `<folder>/ab-v3-<engine>-<n><suffix>` must match `target.testPattern` and have a judge rule with the format `jest-json`.
+ * Gives `suffix <s>` or `folder <f>`.
+ */
+export function writerFileError({ file, engine, n, baseDir, target = null }) {
+  const suffixes = target ? target.acceptance?.suffixes ?? [] : V3_SUFFIXES;
+  if (!suffixes.includes(file?.suffix)) return `suffix ${file?.suffix ?? ''}`;
+  const bad = folderError(file.folder, baseDir, { testPath: !target });
+  if (bad || !target) return bad;
+  const p = `${file.folder}/ab-v3-${engine}-${n}${file.suffix}`;
+  if (!new RegExp(target.testPattern).test(p) || judgeRule(target.judge, p)?.format !== ACCEPTANCE_FORMAT) return `folder ${file.folder}`;
   return null;
 }
 
@@ -221,15 +272,17 @@ function freshStage(dir, rel) {
 /**
  * Writes the suite of `engine` (`judge/v3/<engine>/`) once: a done `metrics.json` is reused (delete the folder to write
  * it again); a folder that is not done is renamed to `.try-<k>`. A new temp folder outside the sandbox gets `plan.md`
- * (`planText`), `requirements.json` (`{ items }`) and `base/` (extractTree() of the base commit). One read-only session
- * (v3Session(), cap WRITER_MINUTES) answers in the `acceptance` schema; the answer must pass checkShape(), checkCoverage()
- * over the requirement ids and the folder rule (folderError()), else `failed: bad answer (<reason>)`. The files go to
- * `tests/<folder>/ab-v3-<engine>-<n>.test.mjs` (n from 1 in the answer order). `metrics.json` holds `stage: 'writer'`,
+ * (`planText`), `requirements.json` (`{ items }`) and `base/` (extractTree() of the base commit, with the ticket's
+ * submodules). One read-only session (v3Session(), cap WRITER_MINUTES, the prompt of writerPrompt() for `target`) answers
+ * in the `acceptance` schema; the answer must pass checkShape(), checkCoverage() over the requirement ids and the suffix
+ * and folder rule (writerFileError()), else `failed: bad answer (<reason>)`. The files go to
+ * `tests/<folder>/ab-v3-<engine>-<n><suffix>` (n from 1 in the answer order). `others` (with the `target.deny` paths)
+ * goes to the deny rules and the leak needles. `metrics.json` holds `stage: 'writer'`,
  * `engine`, `suiteHash`, the leak scan and the usage. The temp folder is removed in every case. Gives `{ status, exitCode,
  * signal, reused, metrics, files, answer }`.
  */
 export async function writeSuite({ dir, repo, ticket, engine, requirements, planText, model = null, codexModel = null, codexEffort = null, others = [],
-  env = process.env, quota = quotaCheck, codex = 'codex', claude = 'claude', realHome = os.homedir(), quotaEveryMs = 300000, run = defaultRun, deps = {} }) {
+  target = null, env = process.env, quota = quotaCheck, codex = 'codex', claude = 'claude', realHome = os.homedir(), quotaEveryMs = 300000, run = defaultRun, deps = {} }) {
   const stageRel = `judge/v3/${engine}`;
   const old = readJson(path.join(stageOf(dir, stageRel), 'metrics.json'));
   if (old?.status === 'done') {
@@ -241,8 +294,8 @@ export async function writeSuite({ dir, repo, ticket, engine, requirements, plan
     writeFileSync(path.join(tmp, 'plan.md'), planText);
     writeJson(path.join(tmp, 'requirements.json'), { items: requirements });
     const baseDir = path.join(tmp, 'base');
-    extractTree({ repo, commit: ticket.base, into: baseDir, run, excludes: [...BLIND_EXCLUDES, ...(ticket.submodules ?? []).map((s) => s.path)] });
-    const s = await v3Session({ stageDir, stageRel, cwd: tmp, engine, prompt: writerPrompt(), schemaName: 'acceptance', cap: WRITER_MINUTES, dir, repo, ticket, env, quota,
+    extractTree({ repo, commit: ticket.base, into: baseDir, run, excludes: [...BLIND_EXCLUDES, ...(ticket.submodules ?? []).map((s) => s.path)], submodules: ticket.submodules ?? [] });
+    const s = await v3Session({ stageDir, stageRel, cwd: tmp, engine, prompt: writerPrompt(promptOptions(target)), schemaName: 'acceptance', cap: WRITER_MINUTES, dir, repo, ticket, env, quota,
       quotaEveryMs, claude, codex, model, codexModel, codexEffort, realHome, others, runCodexFn: deps.runCodex ?? runCodex });
     let status = s.status;
     const answer = s.answer;
@@ -251,7 +304,7 @@ export async function writeSuite({ dir, repo, ticket, engine, requirements, plan
       if (errors.length) status = `failed: bad answer (${errors.slice(0, 3).join('; ')})`;
       else {
         const c = checkCoverage(answer, 'acceptance', requirements.map((r) => r.id));
-        const folderBad = answer.files.map((f) => folderError(f.folder, baseDir)).find(Boolean);
+        const folderBad = answer.files.map((f, i) => writerFileError({ file: f, engine, n: i + 1, baseDir, target })).find(Boolean);
         if (!coverageOk(c)) status = `failed: bad answer (${coverageText(c)})`;
         else if (folderBad) status = `failed: bad answer (${folderBad})`;
       }
@@ -260,7 +313,7 @@ export async function writeSuite({ dir, repo, ticket, engine, requirements, plan
     if (status === 'done') {
       mkdirSync(testsDir, { recursive: true });
       answer.files.forEach((f, i) => {
-        const file = path.join(testsDir, f.folder, `ab-v3-${engine}-${i + 1}.test.mjs`);
+        const file = path.join(testsDir, f.folder, `ab-v3-${engine}-${i + 1}${f.suffix}`);
         mkdirSync(path.dirname(file), { recursive: true });
         if (!below(testsDir, path.dirname(file))) throw new Error(`not below the suite folder: ${f.folder}`);
         writeFileSync(file, f.text);
@@ -278,6 +331,21 @@ export async function writeSuite({ dir, repo, ticket, engine, requirements, plan
 
 /** The SKIP and TODO directive of a TAP test line (after the name). */
 const DIRECTIVE = /^\s*(?:not ok|ok) \d+ - (.*?)\s+#\s*(SKIP|TODO)\b/i;
+
+/**
+ * Parses one runHidden() item of a target (its `result`, the Jest JSON of parseJestJson()) into the suiteItem() shape: a
+ * failure with `beforeFirstTest` becomes the unit `<load>` and `loaded: false`; a support file or an unjudged result is
+ * `judged: false` with its error line.
+ */
+function targetSuiteItem(it) {
+  const r = it.result;
+  if (it.support || !r?.judged) {
+    return { file: it.file, judged: false, loaded: false, passes: [], skipped: [], failures: [], line: it.support ? 'unjudged (no judge rule)' : `unjudged (${it.line || 'no test result'})` };
+  }
+  const failures = (r.failures ?? []).map((f) => (f.beforeFirstTest ? { ...f, name: '<load>' } : f));
+  const loaded = !failures.some((f) => f.beforeFirstTest);
+  return { file: it.file, judged: true, loaded, passes: r.passes ?? [], skipped: r.skipped ?? [], failures, line: loaded ? '' : 'failed before its first test' };
+}
 
 /** Parses one runHidden() item: `{ file, judged, loaded, passes, skipped, failures, line }`. */
 function suiteItem(it) {
@@ -299,8 +367,10 @@ function suiteItem(it) {
  * path may exist in the copy (else `failed: name collision <path>`, nothing written). Then the manifest is written, the files
  * are copied (the real path of each parent folder below the copy), run with runHidden() (outputs in `outDir`) and parsed
  * (suiteItem()); the manifest's files and the manifest are removed in every case. Gives `{ status, items }`.
+ * With `target`, the files run by the judge rules of the target (`rules: target.judge`) and each item is read from its Jest
+ * JSON result (targetSuiteItem()).
  */
-export function runSuites({ copy, engine, files, srcDir, outDir, repo, env = process.env, run = defaultRun, runHiddenFn = runHidden }) {
+export function runSuites({ copy, engine, files, srcDir, outDir, repo, env = process.env, run = defaultRun, runHiddenFn = runHidden, target = null }) {
   const manifest = path.join(copy, `.ab-v3-installed-${engine}.json`);
   const inCopy = (p) => {
     const abs = path.resolve(copy, p);
@@ -332,6 +402,10 @@ export function runSuites({ copy, engine, files, srcDir, outDir, repo, env = pro
       if (!below(copy, path.dirname(p))) throw new Error(`not below the copy: ${f}`);
       writeFileSync(p, texts[i]);
     });
+    if (target) {
+      const items = files.length ? runHiddenFn({ repo, copy, files, outDir, env, run, rules: target.judge, target }) : [];
+      return { status: 'done', items: items.map(targetSuiteItem) };
+    }
     const items = files.length ? runHiddenFn({ repo, copy, files, outDir, env, run }) : [];
     return { status: 'done', items: items.map(suiteItem) };
   } finally {
@@ -423,7 +497,8 @@ export function checkEvidence({ item, planText, testText, merge, repo, baseDir, 
  * Triages the failures of the suite `suite` on the merge commit `merge` with the other provider, once per failure set:
  * no failure starts no session; a done `judge/v3/<suite>-triage/metrics.json` with the same `merge`, `suiteHash` and
  * `failuresHash` is reused. A new temp folder outside the sandbox gets `plan.md`, `failures.json` (`index` from 1, file,
- * name, line, the first 20 comment lines), `tests/` (the suite) and `code/` (extractTree() of the merge commit). The answer
+ * name, line, the first 20 comment lines), `tests/` (the suite) and `code/` (extractTree() of the merge commit, with the
+ * ticket's submodules). The answer
  * (`triage` schema, cap TRIAGE_MINUTES) must pass checkShape() and checkCoverage() over the indexes; each item gets
  * checkEvidence(). Gives `{ status, exitCode, signal, reused, engine, verdicts, metrics }` (`verdicts`: `[{ file, name,
  * result, reason, why }]`).
@@ -454,7 +529,8 @@ export async function triageFailures({ dir, repo, ticket, suite, failures, planT
     writeFileSync(path.join(tmp, 'plan.md'), planText);
     writeFileSync(path.join(tmp, 'failures.json'), listText);
     cpSync(testsDir, path.join(tmp, 'tests'), { recursive: true });
-    extractTree({ repo, commit: ticket.merge, into: path.join(tmp, 'code'), run, excludes: [...BLIND_EXCLUDES, ...(ticket.submodules ?? []).map((s) => s.path)] });
+    extractTree({ repo, commit: ticket.merge, into: path.join(tmp, 'code'), run, excludes: [...BLIND_EXCLUDES, ...(ticket.submodules ?? []).map((s) => s.path)],
+      submodules: ticket.submodules ?? [] });
     const s = await v3Session({ stageDir, stageRel, cwd: tmp, engine, prompt: triagePrompt(), schemaName: 'triage', cap: TRIAGE_MINUTES, dir, repo, ticket, env, quota,
       quotaEveryMs, claude, codex, model, codexModel, codexEffort, realHome, others, runCodexFn: deps.runCodex ?? runCodex });
     let status = s.status;
@@ -510,15 +586,28 @@ export function keptSet({ base, merge, verdicts = [] }) {
   return { kept, dropped };
 }
 
-/** Gives the missing names of one shape failure: the export, function, constructor or module names of its error text. */
+/**
+ * Gives the missing names of one shape failure: the export, function, constructor or module names of its error text. The
+ * Node forms, plus the TypeScript forms of ts-jest (`has no exported member '<x>'`, `has no exported member named '<x>'`,
+ * `(0 , _<m>.<x>) is not a function`) and Vite (`"<x>" is not exported by`, `Failed to resolve import "<m>"`).
+ */
 function missingNames(failure) {
   const text = [failure?.line ?? '', ...(failure?.comments ?? [])].join('\n');
   const out = [];
   for (const m of text.matchAll(/does not provide an export named '([^']+)'/g)) out.push({ kind: 'name', x: m[1] });
+  for (const m of text.matchAll(/has no exported member (?:named )?'([^']+)'/g)) out.push({ kind: 'name', x: m[1] });
+  for (const m of text.matchAll(/"([^"]+)" is not exported by/g)) out.push({ kind: 'name', x: m[1] });
+  for (const m of text.matchAll(/\(0\s*,\s*([\w$.]+)\) is not a (?:function|constructor)/g)) out.push({ kind: 'name', x: m[1].split('.').pop() });
   for (const m of text.matchAll(/([\w$.]+) is not a (?:function|constructor)/g)) out.push({ kind: 'name', x: m[1].split('.').pop() });
   for (const m of text.matchAll(/Cannot find (?:module|package) '([^']+)'/g)) out.push({ kind: 'module', x: m[1] });
+  for (const m of text.matchAll(/Failed to resolve import "([^"]+)"/g)) out.push({ kind: 'module', x: m[1] });
   return out;
 }
+
+/** The file endings that a module path with no extension can have (TypeScript and JavaScript, also an index file). */
+const MODULE_ENDINGS = ['.ts', '.tsx', '.js', '.mjs', '/index.ts', '/index.tsx'];
+/** The JavaScript and TypeScript file extensions: a module path with one of them is a full file path, with no ending to add. */
+const CODE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.mts', '.cts', '.json']);
 
 /**
  * The name-guess check: for each kept test (or `<load>` unit) that fails on a result with a `shape` class (classify()), the
@@ -535,6 +624,15 @@ export function nameGuesses({ kept, runs, planText, baseDir, copies = {}, run = 
   const isKnown = (x) => {
     if (!known.has(x)) known.set(x, planText.includes(x) || inTree(run, baseDir, x, { paths: true }));
     return known.get(x);
+  };
+  let baseFiles = null;
+  // a module path with no extension is known when the base has it with one of the TypeScript or JavaScript endings
+  const isKnownModule = (x) => {
+    if (isKnown(x)) return true;
+    // a dotted name such as `orders.service` or `order.dto` has no JavaScript or TypeScript extension, so it also gets the endings
+    if (CODE_EXTENSIONS.has(path.posix.extname(x))) return false;
+    baseFiles ??= new Set(listFiles(baseDir));
+    return MODULE_ENDINGS.some((e) => baseFiles.has(`${x}${e}`));
   };
   const add = (suite, file, name, why) => {
     const key = `${suite}\0${file}\0${name}`;
@@ -562,7 +660,7 @@ export function nameGuesses({ kept, runs, planText, baseDir, copies = {}, run = 
               if (root) name = name.slice(root.length + 1);
               else if (name.startsWith('.')) name = path.posix.normalize(path.posix.join(path.posix.dirname(it.file), name));
             }
-            if (isKnown(name)) continue;
+            if (kind === 'module' ? isKnownModule(name) : isKnown(name)) continue;
             for (const k of targets) add(suite, it.file, k.name, `${kind === 'module' ? 'module' : 'name'} not in plan: ${name}`);
           }
         }
@@ -637,8 +735,11 @@ export function keptIdOf(kept, suiteHashes) {
  * unmeasured }, activeMin, stages: [{ stage, engine, claude, codex, activeMin, try }] }`. A total that is not a number
  * stays `total: null`, never 0. A stage whose own engine has no usage, no total or an `unmeasured` Codex session adds 1
  * to `unmeasured` of that engine; the totals hold only the measured usage. Gives the value.
+ * With `requirements` (a target ticket: judge3 makes its requirement list), the Codex stage `requirements` is added again
+ * on every call: the `codex` usage of `judge/v2/requirements.json` once, plus each item of `judge/v2/requirements-tries.json`
+ * (`try: true`), so a later call neither drops nor counts it twice.
  */
-export function writeCost(dir) {
+export function writeCost(dir, { requirements = false } = {}) {
   const v3 = path.join(dir, 'judge', 'v3');
   const cost = { claude: { total: 0, cost: 0, unmeasured: 0 }, codex: { total: 0, unmeasured: 0 }, activeMin: 0, stages: [] };
   let names = [];
@@ -662,6 +763,21 @@ export function writeCost(dir) {
     cost.codex.total += codex?.total ?? 0;
     cost.activeMin += metrics.activeMin ?? 0;
   }
+  if (requirements) {
+    const v2 = path.join(dir, 'judge', 'v2');
+    const tries = readJson(path.join(v2, 'requirements-tries.json'));
+    const done = readJson(path.join(v2, 'requirements.json'));
+    const reqStages = [
+      ...(Array.isArray(tries) ? tries : []).map((t) => ({ folder: t.folder ?? null, usage: t.codex ?? null, try: true })),
+      ...(done?.items?.length ? [{ folder: 'judge/v2', usage: done.codex ?? null, try: false }] : []),
+    ];
+    for (const s of reqStages) {
+      const total = num(s.usage?.total);
+      if (total === null || s.usage?.unmeasured > 0) cost.codex.unmeasured++;
+      cost.stages.push({ stage: 'requirements', folder: s.folder, engine: 'codex', claude: null, codex: s.usage ? { total } : null, activeMin: null, try: s.try });
+      cost.codex.total += total ?? 0;
+    }
+  }
   cost.activeMin = Math.round(cost.activeMin * 10) / 10;
   cost.claude.cost = Math.round(cost.claude.cost * 100) / 100;
   writeJson(path.join(v3, 'cost.json'), cost);
@@ -682,18 +798,25 @@ const tallyOf = (items) => {
 
 /**
  * Runs judge v3 on the sandbox `dir` for `variants` (default A, B and C1 to C4; `A` is always added): the quota check (exit
- * 3), the refusals (no sandbox, a target ticket, an unknown variant, no `judge/v2/requirements.json`), the sandbox lock
- * `judge3`, the refusals under the lock that free it again (a missing result, no `plan.md` of the B run of
- * defaultJudgeRun()), the 2 writers in parallel (writeSuite()), the base extract `judge/v3/base-extract`, the base
- * and merge copies (`judge/v3/base`, `judge/v3/merge`), runSuites() of both suites on both, the 2 triages in parallel
- * (triageFailures()), keptSet(), a result copy `judge/v3/<V>-copy` per result (A: the merge run) with runSuites(),
- * nameGuesses(), `kept.json` (with `keptId` and the leak of each suite), `quality3` into each result's `metrics.json`, and
- * `cost.json`. A failed writer or triage gives exit 1 and writes no `quality3`; a stop ends the call with its exit code.
- * `deps` can replace `run`, `runHidden`, `runCodex`, `otherWorktrees` and `quotaEveryMs`. A refused call throws an error
- * with `refused` true. Gives `{ exitCode, lines }`.
+ * 3), the refusals (no sandbox, a target with no `acceptance` or no `jest-json` judge rule, an unknown variant, no `judge/v2/requirements.json` of a
+ * claude-config ticket), the sandbox lock `judge3`, the refusals under the lock that free it again (a missing result, no
+ * `plan.md` of the B run of defaultJudgeRun()), the 2 writers in parallel (writeSuite()), the base extract
+ * `judge/v3/base-extract`, the base and merge copies (`judge/v3/base`, `judge/v3/merge`), runSuites() of both suites on
+ * both, the 2 triages in parallel (triageFailures()), keptSet(), a result copy `judge/v3/<V>-copy` per result (A: the merge
+ * run) with runSuites(), nameGuesses(), `kept.json` (with `keptId` and the leak of each suite), `quality3` into each
+ * result's `metrics.json`, and `cost.json`. A failed writer or triage gives exit 1 and writes no `quality3`; a stop ends the
+ * call with its exit code.
+ * A target ticket (`ticket.json` `target`) reads its target from the targets file of the harness root `root`. With no
+ * `judge/v2/requirements.json`, makeRequirements() makes the list first (a failed list ends the call with exit 1, a stop
+ * with its code); a suspected leak of the list marks both suites. The base and merge copies get the target setup and the
+ * base `.claude/bootstrap.json` (a failed setup ends the call with exit 1 before any suite run); each result copy gets
+ * prepareTargetCopy() (home `judge/v3/<V>-setup/setup-home`; a failed setup makes the kept names of that result
+ * unjudged); the suites run by the judge rules of the target; every session denies and scans `target.deny`.
+ * `deps` can replace `run`, `runHidden`, `runCodex`, `runSetup`, `otherWorktrees` and `quotaEveryMs`. A refused call throws
+ * an error with `refused` true. Gives `{ exitCode, lines }`.
  */
 export async function judge3({ dir, repo, env = process.env, variants = null, model = null, codexModel = null, codexEffort = null, quota = quotaCheck,
-  codex = 'codex', claude = 'claude', realHome = os.homedir(), log = () => {}, deps = {} }) {
+  codex = 'codex', claude = 'claude', realHome = os.homedir(), log = () => {}, root = null, deps = {} }) {
   const run = deps.run ?? defaultRun;
   const quotaEveryMs = deps.quotaEveryMs ?? 300000;
   const runHiddenFn = deps.runHidden ?? runHidden;
@@ -703,14 +826,21 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
   if (!first.go) { say(`stopped: quota (${first.reason ?? 'no go'})`); return { exitCode: 3, lines }; }
   const ticket = readJson(path.join(dir, 'ticket.json'));
   if (!ticket) throw refuse(`no sandbox in ${dir}: run prepare first`);
-  if (ticket.target) throw refuse('judge3 runs only on claude-config tickets');
+  let target = null;
+  if (ticket.target) {
+    try { target = targetOf(root, ticket.target); } catch (e) { throw refuse(e.message); }
+    if (!target.acceptance) throw refuse(`targets.json: ${ticket.target}.acceptance is missing: judge3 needs it`);
+    if (!acceptanceRules(target).length) throw refuse(`targets.json: ${ticket.target}.judge has no rule with the format ${ACCEPTANCE_FORMAT}: judge3 needs one`);
+  }
   const asked = variants ?? JUDGE2_VARIANTS;
   const unknown = asked.filter((v) => !JUDGE2_VARIANTS.includes(v));
   if (unknown.length) throw refuse(`unknown variant: ${unknown.join(', ')} (use ${JUDGE2_VARIANTS.join(', ')})`);
   const list = JUDGE2_VARIANTS.filter((v) => v === 'A' || asked.includes(v));
-  const req = readJson(path.join(dir, 'judge', 'v2', 'requirements.json'));
-  if (!req?.items?.length) throw refuse('no judge/v2/requirements.json: run judge2 first');
+  const reqFile = path.join(dir, 'judge', 'v2', 'requirements.json');
+  let req = readJson(reqFile);
+  if (!target && !req?.items?.length) throw refuse('no judge/v2/requirements.json: run judge2 first');
   try { takeLock(dir, 'judge3'); } catch (e) { throw refuse(e.message); }
+  let others;
   // the results and the plan are picked under the lock (no implementer can finish in between), and a refusal comes
   // before judge/v3/ exists, so a call with no result or no plan does not block the implementers
   const aMetrics = path.join(dir, 'runs', 'a-1', 'metrics.json');
@@ -722,16 +852,37 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
     const k = defaultJudgeRun(dir);
     planText = k ? readText(path.join(dir, 'runs', `b-${k}`, 'plan.md')) : '';
     if (!planText) throw refuse('no B run with the status done and a plan.md: run run-b --plan first');
+    // the deny paths of a target reach every session (deny rules and leak needles)
+    others = [...(deps.otherWorktrees ?? otherWorktrees)(repo), ...(target?.deny ?? [])];
   } catch (e) {
     freeLock(dir);
     throw e;
   }
+  if (target && !req?.items?.length) {
+    // the requirement list of a target ticket: judge v2 does not run on a target; a try that is not done keeps its
+    // evidence in judge/v2/ and ends the call before judge/v3/ exists
+    let r;
+    try {
+      r = await makeRequirements({ dir, repo, env, quota, codex, codexModel, effort: codexEffort, realHome, quotaEveryMs, run,
+        runCodexFn: deps.runCodex ?? runCodex, others });
+    } catch (e) {
+      freeLock(dir);
+      throw e;
+    }
+    say(`requirements: ${r.status === 'done' ? `${r.items.length} items, ${tokText(r.usage?.total)} codex tokens` : r.status}`);
+    if (r.status !== 'done') {
+      freeLock(dir);
+      return { exitCode: isStop(r.status) ? r.exitCode : Math.max(1, r.exitCode || 1), lines };
+    }
+    req = readJson(reqFile);
+  }
+  const reqLeak = Boolean(target && req?.leak?.suspect);
+  if (reqLeak) say('requirements: leak suspected');
   const v3 = path.join(dir, 'judge', 'v3');
   let stagesRan = false;
   try {
     mkdirSync(v3, { recursive: true });
-    const others = (deps.otherWorktrees ?? otherWorktrees)(repo);
-    const common = { dir, repo, ticket, planText, model, codexModel, codexEffort, others, env, quota, codex, claude, realHome, quotaEveryMs, run, deps };
+    const common = { dir, repo, ticket, planText, model, codexModel, codexEffort, others, target, env, quota, codex, claude, realHome, quotaEveryMs, run, deps };
     stagesRan = true;
     // a throw of one stage becomes its failed result, so Promise.all() waits for the other session before the lock is freed
     const settled = (fn, fallback) => Promise.resolve().then(fn).catch((e) => ({ status: `failed: setup ${e.message}`, exitCode: 1, signal: null, reused: false,
@@ -757,20 +908,32 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
     const excludes = [...BLIND_EXCLUDES, ...(ticket.submodules ?? []).map((s) => s.path)];
     const baseDir = path.join(v3, 'base-extract');
     removeBelow(dir, baseDir);
-    extractTree({ repo, commit: ticket.base, into: baseDir, run, excludes });
+    extractTree({ repo, commit: ticket.base, into: baseDir, run, excludes, submodules: ticket.submodules ?? [] });
     const suiteHashes = Object.fromEntries(ENGINES.map((e) => [e, suiteHashOf(path.join(v3, e, 'tests'))]));
     const runOn = (copy, tag) => {
       const out = {};
       for (const engine of ENGINES) {
         const r = runSuites({ copy, engine, files: suiteFiles(dir, engine), srcDir: path.join(v3, engine, 'tests'), outDir: path.join(v3, `${tag}-tap`, engine),
-          repo, env, run, runHiddenFn });
+          repo, env, run, runHiddenFn, target });
         if (r.status !== 'done') return { status: r.status, items: null };
         out[engine] = r.items;
       }
       return { status: 'done', items: out };
     };
-    const baseCopy = await makeMergeCopy({ dir, repo, merge: ticket.base, submodules: ticket.submodules ?? [], env, run, name: 'v3/base' });
-    const mergeCopy = await makeMergeCopy({ dir, repo, merge: ticket.merge, submodules: ticket.submodules ?? [], env, run, name: 'v3/merge' });
+    const stopOf = (res) => Object.assign(new Error('setup stopped: signal'), { status: 'stopped: signal', signal: res.signal });
+    const setupFn = deps.runSetup ? { setup: deps.runSetup } : {};
+    const copyOf = async (merge, name) => {
+      const c = await makeMergeCopy({ dir, repo, merge, submodules: ticket.submodules ?? [], target, env, run, name, ...setupFn,
+        bootstrapFrom: target ? ticket.base : null });
+      if (c.setup?.signal) throw stopOf(c.setup);
+      if (!c.ok) say(`judge3 setup failed: ${name} ${c.setup?.cmd ?? '?'} exit ${c.setup?.code ?? '?'}`);
+      return c;
+    };
+    // both copies before any suite run: a failed setup of either ends judge3 before a run or a triage
+    const baseCopy = await copyOf(ticket.base, 'v3/base');
+    if (!baseCopy.ok) return { exitCode: 1, lines };
+    const mergeCopy = await copyOf(ticket.merge, 'v3/merge');
+    if (!mergeCopy.ok) return { exitCode: 1, lines };
     const baseRun = runOn(baseCopy.copy, 'base');
     if (baseRun.status !== 'done') { say(`base: ${baseRun.status}`); return { exitCode: 1, lines }; }
     say(`base: ${ENGINES.map((e) => { const t = tallyOf(baseRun.items[e]); return `${e} ${t.pass} pass ${t.fail} fail`; }).join(', ')}`);
@@ -791,7 +954,7 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
 
     const kept = {};
     ENGINES.forEach((suite, i) => {
-      const leak = Boolean(writers[i].metrics?.leak?.suspect || triages[i].metrics?.leak?.suspect);
+      const leak = Boolean(reqLeak || writers[i].metrics?.leak?.suspect || triages[i].metrics?.leak?.suspect);
       kept[suite] = { leak, ...keptSet({ base: baseRun.items[suite], merge: mergeRun.items[suite], verdicts: triages[i].verdicts }) };
       const ks = kept[suite];
       const passed = ks.kept.filter((x) => !x.aDefect).length, aDef = ks.kept.filter((x) => x.aDefect).length;
@@ -814,11 +977,28 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
         removeBelow(dir, copy);
         makeResultCopy({ dir, runName: res.runName, resultCommit: res.resultCommit, into: copy, run });
         copies[v].push(real(copy));
+        if (target) {
+          const setupDir = path.join(v3, `${v}-setup`);
+          const home = makeSetupHome(setupDir);
+          let s;
+          // a throw of the setup (for example the bootstrap checkout) is a failed setup too, so no older score stays current
+          try { s = await prepareTargetCopy({ copy, target, env, home, log: path.join(setupDir, 'setup.log'), run, ...setupFn }); } catch (e) {
+            if (e.refused || isStop(e.status)) throw e;
+            s = { ok: false, cmd: e.message, code: null, signal: null };
+          }
+          if (s?.signal) throw stopOf(s);
+          if (s && !s.ok) {
+            // a result whose copy cannot be set up runs no suite: every kept name of it counts as unjudged
+            say(`${v}: setup failed: ${s.cmd} exit ${s.code ?? '?'}`);
+            resultRunsOf[v] = Object.fromEntries(ENGINES.map((e) => [e, []]));
+            continue;
+          }
+        }
         const r = runOn(copy, v);
         if (r.status !== 'done') { say(`${v}: ${r.status}`); exitCode = Math.max(exitCode, 1); continue; }
         resultRunsOf[v] = r.items;
       } catch (e) {
-        if (e.refused) throw e;
+        if (e.refused || isStop(e.status)) throw e;
         say(`${v}: failed: ${e.message}`);
         exitCode = Math.max(exitCode, 1);
       } finally {
@@ -855,7 +1035,7 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
   } finally {
     try {
       if (stagesRan) {
-        const c = writeCost(dir);
+        const c = writeCost(dir, { requirements: Boolean(target) });
         const un = (u) => (u > 0 ? ` (${u} unmeasured)` : '');
         say(`judge v3 cost: claude ${tokText(c.claude.total)} $${c.claude.cost.toFixed(2)}${un(c.claude.unmeasured)}, codex ${tokText(c.codex.total)}${un(c.codex.unmeasured)}`);
       }
