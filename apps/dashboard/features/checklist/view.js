@@ -313,6 +313,9 @@ function ckCondBarHtml(K) {
     '<i aria-hidden="true"></i>' + (K.on ? 'on' : 'off') + '</label>' +
     '<button type="button" class="mini ck-cond-gear" popovertarget="ckCondSet" aria-haspopup="true" title="Conductor settings" aria-label="Conductor settings">' +
     icon('settings', 'solo') + '</button>' +
+    // the past lead sessions of the group, in a dialog (lead-history.js)
+    '<button type="button" class="mini" data-lh-open title="Lead history: every past lead chat of this group. Open one as a chat and continue it." aria-label="Lead history">' +
+    icon('history', 'solo') + '</button>' +
     // the bar sits in the chat tab row: "paused" is a chip there, its tooltip says what to do
     (K.paused ? '<span class="chip bad" title="Send the conductor a message to go on">paused</span>' : '') + '</div>' +
     '<div class="hdmenu ck-cond-set" id="ckCondSet" popover aria-label="Conductor settings"><b>Conductor settings</b>' +

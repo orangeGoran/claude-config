@@ -16,16 +16,22 @@
   #ckdock .dchat { flex:1 1 0; min-height:0; width:auto !important; margin-top:6px; padding:0; display:flex; flex-direction:column; overflow:hidden;
                    background:var(--panel); border:1px solid var(--line); border-radius:8px; }
   #ckdock .dchat[hidden], #ckdock .dsep { display:none; }
-  /* the Lead history fold at the end of the dock card (lead-history.js): a search box and one button per past lead session */
-  #ckdock .lhist { margin-top:10px; }
-  #ckdock .lhist .lhq { width:100%; box-sizing:border-box; margin:8px 0 6px; }
-  #ckdock .lhist .lhl { list-style:none; margin:0; padding:0; max-height:calc(320px * var(--fs)); overflow:auto; }
-  #ckdock .lhist .lhrow { display:flex; flex-direction:column; gap:2px; width:100%; text-align:left; padding:6px 8px; border:0; border-top:1px solid var(--line);
-                          background:none; color:inherit; font:inherit; cursor:pointer; border-radius:0; }
-  #ckdock .lhist li:first-child .lhrow { border-top:0; }
-  #ckdock .lhist .lhrow:hover:not(:disabled), #ckdock .lhist .lhrow:focus-visible { background:var(--panel); }
-  #ckdock .lhist .lhrow:disabled { opacity:.55; cursor:default; }
-  #ckdock .lhist .lhhead { display:flex; align-items:center; gap:6px; font-size:calc(11px * var(--fs)); color:var(--dim); }
-  #ckdock .lhist .lhreq, #ckdock .lhist .lhrep { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  #ckdock .lhist .lhrep { font-size:calc(12px * var(--fs)); }
-  #ckdock .lhist .lhnone { padding:6px 8px; }
+  /* the Lead history dialog of the conductor bar (lead-history.js, #lhdlg): built like the ? sheet (.keysdlg), with a search
+     box and one button per past lead session */
+  .lhdlg { width:min(760px, calc(100vw - 32px)); }
+  .lhdlg h2 { display:flex; align-items:center; gap:6px; }
+  .lhdlg h2 .lhn { font-weight:400; font-size:calc(13px * var(--fs)); }
+  .lhdlg .lhhint { margin:6px 0 10px; font-size:calc(12px * var(--fs)); }
+  .lhdlg .lhq { width:100%; box-sizing:border-box; margin-bottom:8px; background:var(--input); color:var(--fg); border:1px solid transparent;
+                border-radius:8px; padding:6px 10px; font-size:calc(13px * var(--fs)); }
+  .lhdlg .lhq:focus { border-color:var(--accent); outline:none; }
+  .lhdlg .lhl { list-style:none; margin:0; padding:0; }
+  .lhdlg .lhrow { display:flex; flex-direction:column; gap:2px; width:100%; text-align:left; padding:7px 8px; border:0; border-top:1px solid var(--line);
+                  background:none; color:inherit; font:inherit; cursor:pointer; border-radius:0; }
+  .lhdlg li:first-child .lhrow { border-top:0; }
+  .lhdlg .lhrow:hover:not(:disabled), .lhdlg .lhrow:focus-visible { background:var(--bg); }
+  .lhdlg .lhrow:disabled { opacity:.55; cursor:default; }
+  .lhdlg .lhhead { display:flex; align-items:center; gap:6px; font-size:calc(11px * var(--fs)); color:var(--dim); }
+  .lhdlg .lhreq, .lhdlg .lhrep { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .lhdlg .lhrep { font-size:calc(12px * var(--fs)); }
+  .lhdlg .lhnone { padding:6px 8px; }

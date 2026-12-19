@@ -1,5 +1,6 @@
 import { openPeek, peekSyncSteps, bindCkSearch, ckSearch } from './peek.js';
 import { dock, dockOn, initDock, paintDock, setDockLeads } from './dock.js';
+import { initLeadHistory, openLeadHistory } from './lead-history.js';
 import { setIconText } from '../../page/js/icons.js';
 import { ckTabKey, isCkKey } from '../../page/js/shell/ck-tab.js';
 
@@ -9,10 +10,11 @@ export function initChecklistPanel(operations) { ctx = operations;
   // the conductor dock at the right edge (dock.js): a group tab picks its group and shows its conductor, a lead tab
   // (`{ project, slug }`, null: the conductor) shows that lead chat of the picked group
   initDock({ get state() { return ctx.state; }, ckGroups: ctx.ckGroups, ckPick: ctx.ckPick, esc: ctx.esc, escA: ctx.escA, watchChat: ctx.watchChat,
-    // the Lead history fold (lead-history.js): its rows and the chat that a row opens
-    projPill: (p) => ctx.projPill(p), post: (u, b) => ctx.post(u, b), refresh: () => ctx.refresh(), find: (k) => ctx.find(k), openSession: (k) => ctx.openSession(k),
     pickGroup: (g) => { ctx.ckChat = null; pickGroup(g); dock.body._ck = null; showDockChat(); },
     pickLead: (lead) => { ctx.ckChat = lead; ctx.ckChatGroup = ctx.ckPick(ctx.ckGroups(ctx.state)); dock.body._ck = null; showDockChat(); } });
+  // the Lead history dialog of the conductor bar: its rows and the chat that a row opens
+  initLeadHistory({ esc: ctx.esc, escA: ctx.escA, projPill: (p) => ctx.projPill(p), post: (u, b) => ctx.post(u, b), refresh: () => ctx.refresh(),
+    find: (k) => ctx.find(k), openSession: (k) => ctx.openSession(k) });
  }
 /** Makes `g` the group of the checklist and saves it in this browser. */
 function pickGroup(g) { ctx.checkGroup = g; try { localStorage.setItem('dash-check-group', g); } catch {} }
@@ -297,6 +299,8 @@ function bindCkCond(bar, pick, body) {
   const cond = bar.querySelector('#ckCond'), rounds = bar.querySelector('#ckRounds');
   if (cond) cond.addEventListener('change', () => save({ on: cond.checked }, 'conductor switch'));
   if (rounds) rounds.addEventListener('change', () => save({ maxRounds: rounds.value === 'ask' ? null : +rounds.value }, 'validation rounds'));
+  // the Lead history button: the dialog of every past lead session of the group (lead-history.js)
+  bar.querySelector('[data-lh-open]')?.addEventListener('click', () => openLeadHistory(pick));
   const leadAuto = bar.querySelector('#ckLeadAuto');
   if (leadAuto) leadAuto.addEventListener('change', () => save({ leadAuto: leadAuto.checked }, 'lead chat mode'));
   // the token limit: thousands in the field, tokens in the post; the server refuses a value out of its range

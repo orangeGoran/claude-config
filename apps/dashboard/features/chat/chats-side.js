@@ -92,7 +92,7 @@ export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', ans
     const state = c.chatWaits > 0 ? 'asks' : c.chatting ? 'working' : answered.has(c.key) ? 'answered' : 'idle';
     // the name is the short title of the summary model when the chat has one; asked is the first line of the first message
     const asked = c.asked && c.asked !== c.title ? c.asked : '';
-    const row = { key: c.key, kind: 'chat', archived: !!c.archived, name: c.title || c.slug || c.key, asked, project: c.project, group: groupOf(c.project), state, sub: c.project + (state === 'idle' || state === 'answered' ? '' : ' · ' + STATE_WORD[state]), at: lastMs(c), created: createdMs(c),
+    const row = { key: c.key, kind: 'chat', archived: !!c.archived, fromLead: !!c.fromLead, name: c.title || c.slug || c.key, asked, project: c.project, group: groupOf(c.project), state, sub: c.project + (state === 'idle' || state === 'answered' ? '' : ' · ' + STATE_WORD[state]), at: lastMs(c), created: createdMs(c),
       unread: answered.has(c.key) ? Math.max(1, unread.get(c.key) || 1) : 0 };
     if (!hit(needle, row.name, row.asked, row.project, row.group)) continue;
     (c.archived ? archived : chats).push(row);
@@ -175,7 +175,7 @@ export function drawChatsBtn() {
   if (all) all.hidden = !n.unread;
 }
 
-/** The row icons of icons.js: a checklist (a conductor opens the checklist), a compass (a lead), the chat bubble of the icon bar. */
+/** The row icons of icons.js: a checklist (a conductor opens the checklist), a compass (a lead, and a project chat opened from Lead history), the chat bubble of the icon bar. */
 const svg = (name) => icon(name, 'csico');
 const ICON = { conductor: svg('checklist'), lead: svg('lead'), chat: svg('chat') };
 /** The icons of the hover button of a row: an envelope with a dot (mark unread), a check (mark read). */
@@ -206,7 +206,7 @@ function rowHtml(r) {
     (r.archived ? 'Unarchive: ' : 'Archive: ') + escA(r.name) + '">' + (r.archived ? UNARCH_ICON : ARCH_ICON) + '</button>' : '';
   return '<div role="listitem" class="csli"><button type="button" class="csrow' + (un ? ' isunread' : '') + '" data-chat-row data-kind="' + r.kind + '" data-key="' + escA(r.key) +
     '" data-group="' + escA(r.group || '') + '" data-project="' + escA(r.project || '') + '" data-lead="' + escA(r.lead || '') + '"' + cur +
-    ' data-state="' + r.state + '"><span class="csic" aria-hidden="true">' + ICON[r.kind] +
+    ' data-state="' + r.state + '"><span class="csic" aria-hidden="true">' + (r.fromLead ? ICON.lead : ICON[r.kind]) +
     '</span><span class="csmain"><span class="csname"' + (r.asked ? ' title="' + escA(r.asked) + '"' : '') + '>' + esc(r.name) + '</span><span class="sub">' + esc(r.sub) + '</span>' +
     '</span><span class="csmeta">' + (age ? '<span class="csage">' + age + '</span>' : '') + mark + '</span></button>' + toggle + arch + '</div>';
 }

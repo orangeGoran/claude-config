@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { chatGroups, chatsModel, chatsCount, initChatsSide, renderChatSide, drawChatsBtn, openChatRow, revealChatRow, shortAge } from './chats-side.js';
 import { sideState, viewKey, revealKey } from '../../page/js/shell/activity-bar.js';
 import { pageCss } from '../../page/styles.mjs';
+import { icon } from '../../page/js/icons.js';
 import { initPrTabs, chatMid } from '../../page/js/pr/tabs.js';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -230,6 +231,16 @@ test('renderChatSide: a row reads the shared answered Set, so a paint after the 
   answered.delete('solo/q1');
   renderChatSide();
   assert.equal(dot(), 'csdot idle', 'after the read the next paint shows the row idle');
+  sideState.view = 'plans';
+});
+
+test('renderChatSide: a project chat opened from Lead history has the lead icon, a plain project chat the chat icon', () => {
+  sideState.view = 'chats';
+  const p = fakeSide({ pcs: [pc('q1', 'solo', { fromLead: true }), pc('q3', 'solo')] });
+  renderChatSide();
+  const iconOf = (key) => (p.els.chatlist.innerHTML.match(new RegExp('data-key="' + key + '"[\\s\\S]*?<span class="csic" aria-hidden="true">([\\s\\S]*?)</span>')) || [])[1];
+  assert.equal(iconOf('solo/q1'), icon('lead', 'csico'));
+  assert.equal(iconOf('solo/q3'), icon('chat', 'csico'));
   sideState.view = 'plans';
 });
 

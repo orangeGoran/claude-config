@@ -1,6 +1,7 @@
-// lead-history.js — the Lead history fold of the conductor dock (docs/plans-dashboard.md, "The conductor dock"): every past
+// lead-history.js — the Lead history dialog of the conductor bar (docs/plans-dashboard.md, "The conductor dock"): every past
 // lead chat session of the picked group, newest first. A click on a row opens the session as a project chat; the first
 // message there continues a copy of the session, so the lead slot and the conductor never meet it.
+import { icon } from '../../page/js/icons.js';
 
 /** Gives the time `iso` as `HH:MM` when it is today (by `now`), else `D Mon HH:MM`; '' for no time. */
 export function lhWhen(iso, now = new Date()) {
@@ -35,30 +36,29 @@ export function lhRowsHtml(rows, q, t, now = new Date()) {
 }
 
 let ctx;
-/** The fold: the element, the group it shows, its rows and if a load runs. */
+/** The dialog: the element, the group it shows, its rows and if a load runs. */
 const lh = { el: null, group: null, rows: null, busy: false };
 
-/** Gives the number in the fold title: the row count once the rows are loaded, else ''. */
-const countText = () => (lh.rows ? ' (' + lh.rows.length + ')' : '');
-
-/** Paints the title count and the rows of the fold with the search text of its box. */
+/** Paints the title and the rows of the dialog with the search text of its box. */
 function paintRows() {
   if (!lh.el) return;
-  lh.el.querySelector('.lhn').textContent = countText();
+  lh.el.querySelector('.lhn').textContent = (lh.group || '') + (lh.rows ? ' · ' + lh.rows.length + ' sessions' : '');
   lh.el.querySelector('.lhl').innerHTML = lh.rows ? lhRowsHtml(lh.rows, lh.el.querySelector('.lhq').value, ctx)
     : '<li class="dim lhnone">' + (lh.busy ? 'Loading…' : '') + '</li>';
 }
 
-/** Loads the rows of the group of the fold from GET /api/lead-history and paints them. */
+/** Loads the rows of the group of the dialog from GET /api/lead-history and paints them. */
 async function load() {
   const g = lh.group;
-  if (!g || lh.busy) return;
+  if (!g) return;
   lh.busy = true; paintRows();
+  let rows = [];
   try {
     const r = await fetch('/api/lead-history?group=' + encodeURIComponent(g)).then((x) => x.json());
-    if (g === lh.group) lh.rows = Array.isArray(r.sessions) ? r.sessions : [];
-  } catch { if (g === lh.group) lh.rows = []; }
-  lh.busy = false;
+    rows = Array.isArray(r.sessions) ? r.sessions : [];
+  } catch {}
+  if (g !== lh.group) return;
+  lh.rows = rows; lh.busy = false;
   paintRows();
 }
 
@@ -70,6 +70,7 @@ async function openRow(b) {
   try { r = await ctx.post('/api/lead-history/open', { project, session }); } catch (e) { r = { error: String((e && e.message) || e) }; }
   b.disabled = false;
   if (!r || !r.ok) { if (r && r.error && !r.output) alert('⚠️ ' + r.error); return; }
+  lh.el.close();
   const key = project + '/' + r.slug;
   // one refresh is not enough while another one runs: refresh until the state has the chat
   await ctx.refresh();
@@ -79,31 +80,37 @@ async function openRow(b) {
 }
 
 /**
- * Makes the Lead history fold at the end of the dock card `host` (the .dck section of dock.js) and binds it.
- * operations: esc, escA, projPill, post, refresh, find, openSession. The rows load when the fold opens.
+ * Makes the Lead history dialog (#lhdlg) at the end of the page body and binds it: the search box filters, a row opens
+ * its session, the ✕ and Esc close it. operations: esc, escA, projPill, post, refresh, find, openSession.
  */
-export function initLeadHistory(host, operations) {
+export function initLeadHistory(operations) {
   ctx = operations;
-  if (!host || lh.el) return;
-  const el = document.createElement('details');
-  el.className = 'ck-box ck-fold lhist';
-  el.innerHTML = '<summary><h3>Lead history<span class="lhn dim"></span></h3></summary>' +
+  if (lh.el || typeof document === 'undefined' || !document.body) return;
+  const el = document.createElement('dialog');
+  el.id = 'lhdlg'; el.className = 'keysdlg lhdlg'; el.setAttribute('aria-labelledby', 'lhdlgt');
+  el.innerHTML = '<div class="keyshead"><h2 id="lhdlgt">' + icon('history') + 'Lead history <span class="lhn dim"></span></h2>' +
+    '<button type="button" class="mini" data-lh-close aria-label="Close">' + icon('x', 'solo') + '</button></div>' +
+    '<p class="dim lhhint">Every past lead chat of the group, newest first. A click opens it as a chat; a message there continues a copy, so the lead and the conductor never see it.</p>' +
     '<input class="lhq" type="search" placeholder="Search requests and replies" aria-label="Search the lead history">' +
     '<ul class="lhl" aria-label="Past lead sessions"></ul>';
-  host.append(el);
+  document.body.append(el);
   lh.el = el;
-  el.addEventListener('toggle', () => { if (el.open) load(); });
   el.querySelector('.lhq').addEventListener('input', paintRows);
-  el.querySelector('.lhl').addEventListener('click', (e) => {
-    const b = e.target.closest && e.target.closest('.lhrow');
+  el.addEventListener('click', (e) => {
+    const t = e.target.closest ? e.target : null;
+    // a click on the backdrop (the dialog itself, outside its box) closes it, as #newdlg does
+    if (t === el || (t && t.closest('[data-lh-close]'))) return el.close();
+    const b = t && t.closest('.lhrow');
     if (b && !b.disabled) openRow(b);
   });
 }
 
-/** Sets the group of the fold to `group`; a new group drops the old rows and loads again when the fold is open. */
-export function setLeadHistoryGroup(group) {
-  if (!lh.el || group === lh.group) return;
-  lh.group = group;
-  lh.rows = null;
-  if (lh.el.open) load(); else paintRows();
+/** Opens the Lead history dialog for `group`: the rows load again each time, so a new session shows. */
+export function openLeadHistory(group) {
+  if (!lh.el || !group) return;
+  if (group !== lh.group) { lh.group = group; lh.rows = null; lh.el.querySelector('.lhq').value = ''; }
+  paintRows();
+  lh.el.showModal();
+  lh.el.querySelector('.lhq').focus();
+  load();
 }
