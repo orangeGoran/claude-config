@@ -31,8 +31,10 @@
 //          never writes or deletes a mark.
 // scope  — suite full only. Picks the scoped unit tests of the change (the paths that differ from
 //          the merge base with --base): a changed test file itself, else the test files that reach
-//          the path through the import graph (imports and path texts, directly or through other
-//          files), else the test files whose text holds the name key of the path. Exit 0: line 1
+//          the path through the import graph (directly or through other files: imports at every
+//          step; path texts only at the first step from a JS or TS path, or when a unit test file
+//          or a test support file holds the text; a text that names a folder links nothing), else
+//          the test files whose text holds the name key of the path. Exit 0: line 1
 //          "scoped: <k> test files (<n> changed files)", line 2 "no test: <list>" or "no test:
 //          none", then each test file on its own line; exit 1: "unknown submodule: …" or "odd test
 //          file name: …" (run the full suite); exit 2: usage, a bad answers file or pattern, a bad
@@ -61,9 +63,10 @@
 // export) counts by its commit only: its uncommitted files do not count. An entry is <git mode>:<content hash>, so the mark survives the
 // commit of the same content. Writes only the two mark files next to the report.
 //
-// importGraph() and testsOf() take an optional last argument (opts) that turns off one part of the
-// graph (the folder rule, the name key, the walk through test files, or the walk through the given
-// paths). The commands never pass it; scripts that measure the scope do.
+// importGraph() and testsOf() take an optional last argument (opts) that changes one part of the
+// graph (the folder rule, the text links, the name key, the walk through test files, or the walk
+// through the given paths). { folders: true, textLinks: 'all' } gives the old rule. The commands
+// never pass it; scripts that measure the scope do.
 //
 // The same in every repo that has this script (template: claude-config skills/bootstrap-project).
 import { readFileSync, writeFileSync, renameSync, rmSync, lstatSync, readlinkSync, realpathSync, existsSync } from 'node:fs';
@@ -565,9 +568,34 @@ function tsAliases(root) {
   return [];
 }
 
-/** Returns the path texts of a JS or TS file: quoted texts, comma runs of them joined with "/", and template literals, not in comments or regex literals. */
+// the end of the text right before an import text: from, import, import( or require(, then spaces
+// (pathTexts() skips the spaces and the block comments right before the text first)
+const IMPORT_BEFORE_RE = /(?<![\w$.])(?:from|import|import\s*\(|require\s*\()\s*$/;
+// how far back the import check looks from the end of the code before the text
+const IMPORT_LOOKBACK = 64;
+
+/**
+ * Returns the path texts of a JS or TS file: a list of {t, imp}. The texts are quoted texts, comma
+ * runs of them joined with "/", and template literals, not in comments or regex literals. imp is
+ * true when the text is in an import position: a quoted text or a template literal with no "${",
+ * directly after from, import, import( or require( (spaces and block comments in between are
+ * allowed, for example a webpackChunkName comment between import( and the text). A comma run is
+ * never an import. A text that is in an import position at least once has imp true.
+ */
 function pathTexts(text) {
   const found = [];
+  const isImport = (start) => {
+    // skip back over all the spaces and the block comments right before the text (a magic comment of a bundler)
+    let end = start;
+    for (;;) {
+      while (end > 0 && /\s/.test(text[end - 1])) end--;
+      if (end < 2 || text[end - 1] !== '/' || text[end - 2] !== '*') break;
+      const open = text.lastIndexOf('/*', end - 3);
+      if (open < 0) break;
+      end = open;
+    }
+    return IMPORT_BEFORE_RE.test(text.slice(Math.max(0, end - IMPORT_LOOKBACK), end));
+  };
   for (const m of text.matchAll(TEXT_RE)) {
     const start = m.index;
     const end = start + m[0].length;
@@ -575,27 +603,30 @@ function pathTexts(text) {
     if (m[1] === undefined && m[2] === undefined && m[3] === undefined) continue;
     if (m[3] !== undefined) {
       const at = m[3].indexOf('${');
-      if (at < 0) found.push({ t: m[3], start, end, quoted: false });
-      else if (m[3].slice(0, at).endsWith('/')) found.push({ t: m[3].slice(0, at), start, end, quoted: false });
+      if (at < 0) found.push({ t: m[3], start, end, quoted: false, imp: isImport(start) });
+      else if (m[3].slice(0, at).endsWith('/')) found.push({ t: m[3].slice(0, at), start, end, quoted: false, imp: false });
       continue;
     }
-    found.push({ t: m[1] ?? m[2], start, end, quoted: true });
+    found.push({ t: m[1] ?? m[2], start, end, quoted: true, imp: isImport(start) });
   }
-  const out = new Set();
+  const out = new Map();
+  const add = (t, imp) => out.set(t, (out.get(t) ?? false) || imp);
   let run = [];
   const flush = () => {
-    if (run.length > 1) out.add(run.map((x) => x.t).join('/'));
+    if (run.length > 1) add(run.map((x) => x.t).join('/'), false);
     run = [];
   };
   for (const x of found) {
-    out.add(x.t);
+    add(x.t, x.imp);
     if (!x.quoted) { flush(); continue; }
     const prev = run[run.length - 1];
     if (prev && !/^\s*,\s*$/.test(text.slice(prev.end, x.start))) flush();
     run.push(x);
   }
   flush();
-  return [...out].filter((t) => t !== '' && !t.startsWith('node:') && !t.includes('://') && !/\s/.test(t));
+  return [...out]
+    .filter(([t]) => t !== '' && !t.startsWith('node:') && !t.includes('://') && !/\s/.test(t))
+    .map(([t, imp]) => ({ t, imp }));
 }
 
 /**
@@ -605,17 +636,22 @@ function pathTexts(text) {
  * changelog.d/ has links out: each import and each path text in it (a quoted text, a comma run of
  * quoted texts joined with "/", a template literal; not in a comment or a regex literal) that resolves to a target file, against the
  * folder of the file, the repo root, or (for a text with a "/") a parent folder of the file. A text
- * may name a target with no extension, a folder with an index file, or a .js name of a .ts file. A
- * text with a "/" that names a folder (from the folder of the file or the root) links to every file
- * below it (a text that ends with "/" does so also when the folder has an index file); "..", "../",
- * "/" and a bare word link no folder. The aliases of compilerOptions.paths
+ * may name a target with no extension, a folder with an index file, or a .js name of a .ts file.
+ * The folder rule (only with opts.folders): a text with a "/" that names a folder (from the folder
+ * of the file or the root) links to every file below it (a text that ends with "/" does so also
+ * when the folder has an index file); "..", "../", "/" and a bare word link no folder. A text that
+ * ends with "/" never links to the index file of the folder. The aliases of compilerOptions.paths
  * in the root tsconfig.json or jsconfig.json (also from the configs that it extends with a
  * relative path) resolve from baseUrl, else from the folder of the file that sets paths.
- * opts.folders (default true): false → a text that names a folder links to no file (the folder
- * rule is off); the other links stay.
+ * opts.folders (default false): true → a text that names a folder links to the files below it (the
+ * folder rule above); with false, such a text links to no file, and the other links stay.
+ * opts.importsOnly (default false): true → only the texts in an import position link (a quoted text
+ * or a template literal directly after from, import, import( or require(), with the same candidates
+ * and aliases; a comma run never does.
  */
 export function importGraph(root, files, extra = [], opts = {}) {
-  const folders = opts.folders !== false;
+  const folders = opts.folders === true;
+  const importsOnly = opts.importsOnly === true;
   const targets = new Set([...files, ...extra]);
   const below = new Map();
   for (const f of targets) {
@@ -657,7 +693,8 @@ export function importGraph(root, files, extra = [], opts = {}) {
     const dir = path.posix.dirname(file);
     const parents = [];
     for (let d = path.posix.dirname(dir); dir !== '.' && d !== '.' && d !== '/'; d = path.posix.dirname(d)) parents.push(d);
-    for (const t of pathTexts(text)) {
+    for (const { t, imp } of pathTexts(text)) {
+      if (importsOnly && !imp) continue;
       const dirText = t.endsWith('/');
       const last = t.replace(/\/$/, '').split('/').pop();
       const folderText = t.includes('/') && !t.startsWith('/') && last !== '' && last !== '.' && last !== '..';
@@ -679,6 +716,24 @@ export function importGraph(root, files, extra = [], opts = {}) {
 }
 
 /**
+ * Returns the Set of test support files of an import-only graph (importGraph() with importsOnly).
+ * The set starts empty and grows until nothing changes: a file joins when it has at least one
+ * importer and every importer is in testSet (the unit test files) or already in the set. So a
+ * cycle of files that no test imports never joins.
+ */
+export function testSupportFiles(imports, testSet) {
+  const support = new Set();
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const [to, from] of imports) {
+      if (support.has(to) || !from.size) continue;
+      if ([...from].every((f) => testSet.has(f) || support.has(f))) { support.add(to); grew = true; }
+    }
+  }
+  return support;
+}
+
+/**
  * Returns {byPath, testFiles}: for each path the sorted unit test files that test it, and the
  * sorted list of all unit test files of the repo. The tests of a path: the path itself and the unit
  * test files that reach it through the import graph, when it is a unit test file that exists; only
@@ -689,9 +744,17 @@ export function importGraph(root, files, extra = [], opts = {}) {
  * that the graph cannot read (not JS or TS) whose text holds the name key of the path
  * (case-sensitive); when no test file reaches the path through the graph, the unit test files
  * whose text holds the name key. Each file is read once.
- * opts (each option off only when set; no opts gives the lists above):
+ * The walk (textLinks 'ends', the default): from each node it follows the import links (the
+ * import-only graph). It follows a path-text link only at the first step of a walk from a JS or TS
+ * path (GRAPH_EXT_RE), or when the file that holds the text is a unit test file or a test support
+ * file. The support set starts empty and grows until nothing changes: a file joins when it has at
+ * least one importer in the import-only graph and every such importer is a unit test file or
+ * already in the set (a cycle of files that no test imports never joins).
+ * opts (no opts gives the lists above):
  *   nameKey (default true): false → the name key selects no test file.
- *   folders (default true): passed to importGraph().
+ *   folders (default false): passed to importGraph().
+ *   textLinks (default 'ends'): 'all' → the walk follows every path-text link at every step. With
+ *     'all' and folders true, the lists are those of the old rule.
  *   testWalk (default true): false → a reached unit test file is a test of the path, but the walk
  *     does not go on through it.
  *   cut (default []): repo paths that the walk does not go on through; a cut path that is the path
@@ -716,14 +779,29 @@ export function testsOf(root, paths, e2ePatterns, unitTestPatterns = [], opts = 
     const b = path.posix.basename(f);
     baseCount.set(b, (baseCount.get(b) ?? 0) + 1);
   }
-  const graph = importGraph(root, files, paths.filter((p) => !fileSet.has(p)), { folders: opts.folders !== false });
+  const folders = opts.folders === true;
+  const allTexts = opts.textLinks === 'all';
+  const extra = paths.filter((p) => !fileSet.has(p));
+  const graph = importGraph(root, files, extra, { folders });
+  const imports = allTexts ? graph : importGraph(root, files, extra, { folders, importsOnly: true });
+  const support = allTexts ? new Set() : testSupportFiles(imports, testSet);
+  // the importers of node n that the walk from p follows
+  const importersOf = (n, p) => {
+    if (allTexts) return graph.get(n) ?? [];
+    const out = new Set(imports.get(n) ?? []);
+    const first = n === p && GRAPH_EXT_RE.test(p);
+    for (const from of graph.get(n) ?? []) {
+      if (first || testSet.has(from) || support.has(from)) out.add(from);
+    }
+    return out;
+  };
   // the unit test files that reach p through the graph, directly or through other files
   const reachedTests = (p) => {
     const seen = new Set([p]);
     const queue = [p];
     const found = [];
     for (let i = 0; i < queue.length; i++) {
-      for (const from of graph.get(queue[i]) ?? []) {
+      for (const from of importersOf(queue[i], p)) {
         if (seen.has(from)) continue;
         seen.add(from);
         // a test file can be a helper that other tests import: the walk goes on through it
