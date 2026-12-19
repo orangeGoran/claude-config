@@ -130,6 +130,15 @@ test('chatsModel: the search matches the title, the project, the group and the a
   assert.deepEqual([none.conductors, none.chats, none.archived].map((l) => l.length), [0, 0, 0]);
 });
 
+test('chatsModel: the search finds a project chat by its session id or its slug, also an archived one', () => {
+  const pcs = [pc('chat-20261201-100000', 'solo', { ids: ['3cf49154-0000-4000-8000-000000000001'] }),
+    pc('chat-20261202-100000', 'solo', { archived: true, ids: ['9ab00000-0000-4000-8000-000000000002', '9ab00000-0000-4000-8000-000000000003'] })];
+  const by = (q) => chatsModel([], pcs, { projects: projects(), q });
+  assert.deepEqual(by('3CF49154-0000-4000-8000-000000000001').chats.map((r) => r.key), ['solo/chat-20261201-100000'], 'the whole id, any case');
+  assert.deepEqual(by('9ab00000-0000-4000-8000-000000000003').archived.map((r) => r.key), ['solo/chat-20261202-100000'], 'an older session of the chat');
+  assert.deepEqual(by('chat-20261201').chats.map((r) => r.key), ['solo/chat-20261201-100000'], 'the slug');
+});
+
 test('chatsCount: conductors and 💬 Chats rows; Archived never counts', () => {
   const st = projects(info({ conductor: { asks: true, ask: null } }));
   const m = chatsModel(chatGroups(st), [pc('w', 'solo', { chatWaits: 1 }), pc('b', 'solo', { chatting: true }), pc('x', 'solo', { chatWaits: 1, archived: true })], { projects: st });

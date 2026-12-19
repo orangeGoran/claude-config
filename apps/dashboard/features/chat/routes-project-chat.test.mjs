@@ -53,6 +53,10 @@ test('pin and unpin a project chat: the pin is in its own file and stays when th
   const { proj, project, replies } = setup();
   const r = await project.projectChatStart(proj, { type: 'ask', text: 'Ana Example' });
   assert.equal(project.projectChatsOf(proj)[0].pinned, false);
+  // ids: the session ids of the chat file for the search, without repeats or empty values
+  const file0 = path.join(proj.stateDir, 'ask', r.slug + '.json');
+  writeFileSync(file0, JSON.stringify({ ...JSON.parse(readFileSync(file0, 'utf8')), own: ['s-1', 's-2'], current: { id: 's-2', base: 's-1' } }));
+  assert.deepEqual(project.projectChatsOf(proj)[0].ids, ['s-1', 's-2']);
   await project.routes[2].handler({ res: null, b: { slug: r.slug, pinned: true }, proj });
   assert.deepEqual(replies.at(-1), { code: 200, body: { ok: true } });
   assert.equal(project.projectChatsOf(proj)[0].pinned, true);

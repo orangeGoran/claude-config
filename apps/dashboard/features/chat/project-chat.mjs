@@ -20,7 +20,8 @@ export function projectChatRoutes(ctx) {
   const hasPlanSkill = (proj) => existsSync(path.join(proj.root, '.claude', 'skills', 'skill-1-plan', 'SKILL.md'));
   /**
    * Gives every project chat of `proj`, archived ones too, newest first, with only the small fields
-   * that the page needs: `{ slug, type, title, asked, createdAt, lastActive, archived, pinned, chatting, chatWaits }`.
+   * that the page needs: `{ slug, type, title, asked, createdAt, lastActive, archived, pinned, ids, chatting, chatWaits }`.
+   * `ids` holds the Claude session ids of the chat (its own sessions, the current one and its base, a lead session), for the search.
    * `title` is the title of the summary model (`aiTitle`), else the first line of the first message; `asked` is that first line.
    * `lastActive` is the time of the last write to the chat's transcript (one stat per chat), else `createdAt`.
    * A chat with no `aiTitle` that does not work goes into the title queue.
@@ -47,7 +48,8 @@ export function projectChatRoutes(ctx) {
       if (!a.aiTitle && !chatting && seen && !ctx.NO_SUMMARY) titles.want(proj, slug, first, lastActive);
       // fromLead: a past lead session opened from Lead history (checklist/lead-history.mjs): its row gets the lead icon;
       // leadRead: no message was sent in it yet (no session of its own), so it was only read and gets no Chats row
-      out.push({ slug, type: a.chat, title: a.aiTitle || a.title || slug, asked: a.title || '', createdAt: a.createdAt || null, lastActive, archived: !!a.archived, pinned: pins.has(slug),
+      const ids = [...new Set([...(Array.isArray(a.own) ? a.own : []), id, a.current?.base, a.fromLead?.session].filter((x) => typeof x === 'string' && x))];
+      out.push({ slug, type: a.chat, title: a.aiTitle || a.title || slug, asked: a.title || '', createdAt: a.createdAt || null, lastActive, archived: !!a.archived, pinned: pins.has(slug), ids,
         fromLead: !!(a.fromLead && a.fromLead.session), leadRead: !!(a.fromLead && a.fromLead.session) && !(Array.isArray(a.own) && a.own.length),
         chatting, chatWaits: ch?.waits.size || 0 });
     }

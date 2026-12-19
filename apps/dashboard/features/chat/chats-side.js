@@ -58,7 +58,7 @@ export function shortAge(at, now = Date.now()) {
  * pinned: true), then the other project chats, each part newest created first, then the
  * asking lead chats by project and slot; a state change never moves a row (an idle
  * project chat shows only its project on the small line). Archived is newest created first too. A search matches the title, the
- * first line of the first message (asked), the project and the group.
+ * first line of the first message (asked), the project and the group; for a project chat also its slug and its session ids (ids).
  */
 export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', answered = new Set(), unread = new Map() } = {}) {
   const needle = String(q || '').trim().toLowerCase();
@@ -96,7 +96,7 @@ export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', ans
     const asked = c.asked && c.asked !== c.title ? c.asked : '';
     const row = { key: c.key, kind: 'chat', archived: !!c.archived, pinned: !!c.pinned && !c.archived, fromLead: !!c.fromLead, name: c.title || c.slug || c.key, asked, project: c.project, group: groupOf(c.project), state, sub: c.project + (state === 'idle' || state === 'answered' ? '' : ' · ' + STATE_WORD[state]), at: lastMs(c), created: createdMs(c),
       unread: answered.has(c.key) ? Math.max(1, unread.get(c.key) || 1) : 0 };
-    if (!hit(needle, row.name, row.asked, row.project, row.group)) continue;
+    if (!hit(needle, row.name, row.asked, row.project, row.group, c.slug, ...(c.ids || []))) continue;
     (c.archived ? archived : chats).push(row);
   }
   // a fixed order: a chat keeps its place when it works, answers or asks (the tint, the dot and the 💬 count show the state)
