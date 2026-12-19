@@ -460,12 +460,19 @@ test('write_run_settings: the lean start keys, off with AUTO_PIPELINE_LEAN_START
   const { dir, repo } = bootstrapRepo();
   try {
     const home = path.join(dir, 'home');
-    for (const s of ['browser-usability-test', 'merge-parent', 'hand-review', 'skill-3-test']) {
+    // user skills, and synced claude.ai skills in ~/.claude/skills/synced/<id>/<name>/
+    for (const s of ['browser-usability-test', 'merge-parent', 'hand-review', 'skill-3-test', 'synced/bucket-1/pdf', 'synced/bucket-2/pdf', 'synced/bucket-2/docx']) {
       mkdirSync(path.join(home, '.claude/skills', s), { recursive: true });
-      writeFileSync(path.join(home, '.claude/skills', s, 'SKILL.md'), `---\nname: ${s}\n---\n`);
+      writeFileSync(path.join(home, '.claude/skills', s, 'SKILL.md'), `---\nname: ${path.basename(s)}\n---\n`);
     }
     // a folder with no SKILL.md is no skill
-    mkdirSync(path.join(home, '.claude/skills/synced'), { recursive: true });
+    mkdirSync(path.join(home, '.claude/skills/synced/bucket-1/notes'), { recursive: true });
+    // the worktree has its own skill named like a built-in skill: it stays on
+    mkdirSync(path.join(repo, '.claude/skills/verify'), { recursive: true });
+    const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+    const builtIn = src.match(/^LEAN_OFF_SKILLS=\(([^)]*)\)/m)[1].trim().split(/\s+/);
+    for (const keep of ['code-review', 'browser-usability-test']) assert.ok(!builtIn.includes(keep), keep);
+    const offMap = (names) => Object.fromEntries(names.map((n) => [n, 'off']));
     const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'compact_window', 'lean_start', 'write_run_settings'];
     const settings = (name, args, env = {}) => {
       const out = path.join(dir, name);
@@ -477,18 +484,19 @@ test('write_run_settings: the lean start keys, off with AUTO_PIPELINE_LEAN_START
     // the worktree ($3) has .claude/skills/skill-3-test: that user skill stays on
     const on = settings('on.json', `pr "${repo}" ${CHAIN_SLUG}`);
     assert.equal(on.disableClaudeAiConnectors, true);
-    assert.deepEqual(on.skillOverrides, { 'merge-parent': 'off', 'hand-review': 'off' });
+    assert.deepEqual(on.skillOverrides, offMap(['merge-parent', 'hand-review', 'pdf', 'docx', ...builtIn.filter((n) => n !== 'verify')]));
+    assert.deepEqual(on.claudeMdExcludes, [path.join(home, '.claude/CLAUDE.md')]);
     assert.deepEqual(on.env, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1' });
     assert.ok(on.hooks.PreCompact, 'the compaction hooks stay');
     // no worktree: the main checkout ($REPO, here with no .claude/skills/) decides, so skill-3-test is off too
     const main = settings('main.json', 'pr');
-    assert.deepEqual(main.skillOverrides, { 'merge-parent': 'off', 'hand-review': 'off', 'skill-3-test': 'off' });
+    assert.deepEqual(main.skillOverrides, offMap(['merge-parent', 'hand-review', 'skill-3-test', 'pdf', 'docx', ...builtIn]));
     const off = settings('off.json', `pr "${repo}" ${CHAIN_SLUG}`, { AUTO_PIPELINE_LEAN_START: '0' });
-    for (const k of ['disableClaudeAiConnectors', 'skillOverrides']) assert.ok(!(k in off), k);
+    for (const k of ['disableClaudeAiConnectors', 'skillOverrides', 'claudeMdExcludes']) assert.ok(!(k in off), k);
     assert.deepEqual(off.env, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' }, 'the compaction keys as before');
     assert.deepEqual(off.permissions, on.permissions);
     const none = settings('none.json', 'pr', { HOME: path.join(dir, 'no-home') });
-    assert.deepEqual(none.skillOverrides, {});
+    assert.deepEqual(none.skillOverrides, offMap(builtIn), 'no skills folder: only the built-in skills');
     assert.equal(none.disableClaudeAiConnectors, true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -565,6 +573,11 @@ test('engine_args: codex only for the exact value codex, in the order code-revie
     assert.equal(args({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex' }),
       '[ --code-review-engine=codex --test-review-engine=codex]|rc=0');
     assert.equal(args({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'CODEX', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'claude' }), '[]|rc=0');
+    // claude-lean: a value of the code-review step only
+    assert.equal(args({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude-lean', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex' }),
+      '[ --code-review-engine=claude-lean --test-review-engine=codex]|rc=0');
+    assert.equal(args({ AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'claude-lean' }), '[]|rc=0');
+    assert.equal(args({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude-leaner' }), '[]|rc=0');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -592,6 +605,11 @@ test('engine_line: the engines requested, a bad value named and cleaned, and the
       .endsWith('; AUTO_PIPELINE_ENGINE_TEST_REVIEW=gptrm is not claude or codex'));
     assert.equal(line({ AUTO_PIPELINE_ENGINE_TEST: 'gpt!' }), `${all}; AUTO_PIPELINE_ENGINE_TEST=gpt is not claude or codex`);
     assert.equal(line({ AUTO_PIPELINE_ENGINE_NOTE: 'first\nsecond' }), `${all} (first second)`);
+    // claude-lean: a known value of code-review, a bad value of every other step
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude-lean' }),
+      'engines requested: implement claude, test claude, code-review claude-lean, test-review claude');
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'claude-lean' }), `${all}; AUTO_PIPELINE_ENGINE_TEST_REVIEW=claude-lean is not claude or codex`);
+    assert.equal(line({ AUTO_PIPELINE_ENGINE_IMPLEMENT: 'x=codex' }), `${all}; AUTO_PIPELINE_ENGINE_IMPLEMENT=xcodex is not claude or codex`);
     // the length limits: a bad value keeps 40 characters, the note 160
     assert.equal(line({ AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'a'.repeat(60) }),
       `${all}; AUTO_PIPELINE_ENGINE_CODE_REVIEW=${'a'.repeat(40)} is not claude or codex`);
@@ -650,7 +668,7 @@ test('skill-4-verify: the code-review and test-review engines render with the co
       'a path under `.claude/`, `.vscode/` or `.codex/` is never allowed', 'git rev-parse HEAD', 'git hash-object', '--test-review-engine=codex']) {
       assert.ok(v.includes(x), `default: ${x}`);
     }
-    assert.deepEqual(hints(v), ['argument-hint: "[plan file | files] [--unattended] [--no-codex] [--base <ref>] [--code-review-engine=claude|codex] [--test-review-engine=claude|codex]"']);
+    assert.deepEqual(hints(v), ['argument-hint: "[plan file | files] [--unattended] [--no-codex] [--base <ref>] [--code-review-engine=claude|codex|claude-lean] [--test-review-engine=claude|codex]"']);
     assert.ok(v.indexOf('After it returns, write `test-review engine: codex → claude') > v.indexOf('then run the Claude test review'),
       'the engine line is written after the Claude fallback returns');
     const s25 = v.indexOf('## Step 2.5');
@@ -663,13 +681,14 @@ test('skill-4-verify: the code-review and test-review engines render with the co
     assert.doesNotMatch(v, /@@/);
 
     const c = skillOf(noCiv.repo, 'skill-4-verify');
-    assert.ok(!c.includes('--code-review-engine'), 'codexInVerify false: no code-review engine');
+    assert.ok(!c.includes('--code-review-engine=codex'), 'codexInVerify false: no codex code-review engine');
+    assert.ok(c.includes('--code-review-engine=claude-lean'), 'codexInVerify false: the lean reviewer stays');
     assert.ok(c.includes('--test-review-engine=codex') && c.includes('-before-codex.md') && c.includes('-codex-started.txt'));
-    assert.deepEqual(hints(c), ['argument-hint: "[plan file | files] [--unattended] [--base <ref>] [--test-review-engine=claude|codex]"']);
+    assert.deepEqual(hints(c), ['argument-hint: "[plan file | files] [--unattended] [--base <ref>] [--code-review-engine=claude|claude-lean] [--test-review-engine=claude|codex]"']);
 
     const n = skillOf(noCodex.repo, 'skill-4-verify');
-    assert.doesNotMatch(n, /engine/i, 'the codex module off: no engine text');
-    assert.equal(hints(n).length, 1);
+    assert.doesNotMatch(n, /engine=codex|test-review-engine/, 'the codex module off: no Codex engine text');
+    assert.deepEqual(hints(n), ['argument-hint: "[plan file | files] [--unattended] [--base <ref>] [--code-review-engine=claude|claude-lean]"']);
     assert.ok(!existsSync(path.join(noCodex.repo, '.codex/skills/test-review/SKILL.md')), 'the codex module off: no Codex test-review skill');
 
     const tr = skillOf(noTr.repo, 'skill-4-verify');
@@ -679,6 +698,55 @@ test('skill-4-verify: the code-review and test-review engines render with the co
     assert.ok(!existsSync(path.join(noTr.repo, '.codex/skills/test-review/SKILL.md')));
   } finally {
     for (const x of [def, noCiv, noCodex, noTr]) rmSync(x.dir, { recursive: true, force: true });
+  }
+});
+
+// ---- the lean reviewer of verify (--code-review-engine=claude-lean) ----
+const REVIEW_PATCH_ROWS = [
+  '| Review patch (lean reviewer of verify) | `node .claude/scripts/review-patch.mjs --base <ref> --out <.plans/ file>` |',
+  '| Test review-patch.mjs | `node --test .claude/scripts/review-patch.selftest.mjs` |'];
+const REVIEW_PATCH_RULE = 'Bash(node .claude/scripts/review-patch.mjs *)';
+
+test('the lean reviewer renders: a read-only agent, review-patch.mjs with its rows and rules, and the lean steps of verify', () => {
+  const def = bootstrapRepo();
+  const noCodex = bootstrapRepo((p) => { p.modules.codex = false; return p; });
+  try {
+    const { repo } = def;
+    const agent = readF(repo, '.claude/agents/lean-reviewer.md');
+    assert.match(agent, /^name: lean-reviewer$/m);
+    assert.match(agent, /^tools: Read, Grep, Glob$/m, 'read-only: no Bash, Edit or Write');
+    for (const x of ['the patch file', 'bug | missing-test | edge-case | failure-path', '"severity"', '"kind"', '"file"', '"line"', '"title"', '"detail"',
+      'A change that breaks a hard rule']) assert.ok(agent.includes(x), `agent: ${x}`);
+    assert.doesNotMatch(agent, /@@/);
+    for (const f of ['review-patch.mjs', 'review-patch.selftest.mjs']) assert.ok(existsSync(path.join(repo, '.claude/scripts', f)), f);
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const t = spawnSync(process.execPath, ['--test', '--test-reporter=tap', path.join(repo, '.claude/scripts/review-patch.selftest.mjs')], { encoding: 'utf8', env });
+    assert.equal(t.status, 0, t.stdout + t.stderr);
+    assert.match(t.stdout, /^# fail 0$/m);
+    for (const row of REVIEW_PATCH_ROWS) assert.ok(readF(repo, 'AGENTS.md').includes(row), row);
+    assert.ok(readF(repo, 'AGENTS.md').includes('the review-patch rows'));
+    const allow = JSON.parse(readF(repo, '.claude/settings.json')).permissions.allow;
+    assert.ok(allow.includes(REVIEW_PATCH_RULE) && allow.includes('Bash(node --test .claude/scripts/review-patch.selftest.mjs)'));
+    const r = pipelineBash(repo, [], 'printf "%s\\n" "${RUN_EXTRA_ALLOW[@]}"', { REPO: undefined });
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.stdout.split('\n').includes(REVIEW_PATCH_RULE), r.stdout);
+    assert.ok(readF(repo, '.gitignore').split('\n').includes('.plans/.code-reviews/'));
+    for (const v of [skillOf(repo, 'skill-4-verify'), skillOf(noCodex.repo, 'skill-4-verify')]) {
+      const lean = v.slice(v.indexOf('### Lean reviewer (`--code-review-engine=claude-lean`)'));
+      assert.ok(v.indexOf('### Lean reviewer') > v.indexOf('## Step 1') && v.indexOf('### Lean reviewer') < v.indexOf('## Step 2'), 'inside Step 1');
+      for (const x of ['node .claude/scripts/review-patch.mjs --base <base> --out .plans/.code-reviews/<branch>-lean-<n>.patch',
+        'subagent_type: "lean-reviewer"', 'the `## Hard rules` section of `AGENTS.md` word for word', 'Do not read the patch yourself',
+        'Round <n>, Claude (lean reviewer): <f> findings, <k> fixed, <d> deferred, <r> rejected',
+        'Claude: fallback (lean reviewer: <reason>)', '`-lean-2.patch`']) assert.ok(lean.includes(x), x);
+      assert.ok(v.includes('With `--code-review-engine=claude-lean`, run the **Lean reviewer** below in place of this call.'));
+      assert.doesNotMatch(v, /@@/);
+    }
+    const phase = readF(repo, '.claude/skills/skill-auto-pipeline/phase-verify.md');
+    assert.ok(phase.includes('(`--code-review-engine=codex` or `--code-review-engine=claude-lean`, `--test-review-engine=codex`)'));
+    assert.ok(phase.includes('Copy each of its `Round <n>, Claude (lean reviewer): …` lines word for word under `## Code review`.'));
+  } finally {
+    for (const x of [def, noCodex]) rmSync(x.dir, { recursive: true, force: true });
   }
 });
 
@@ -722,7 +790,7 @@ test('skill-auto-pipeline takes both engine options and its Verify phase passes 
   try {
     const core = skillOf(repo, 'skill-auto-pipeline');
     const hint = core.split('\n').find((l) => l.startsWith('argument-hint:'));
-    assert.ok(hint.includes('[--code-review-engine=claude|codex] [--test-review-engine=claude|codex]'), hint);
+    assert.ok(hint.includes('[--code-review-engine=claude|codex|claude-lean] [--test-review-engine=claude|codex]'), hint);
     assert.ok(core.includes('and the engine options (default `claude`; `phase-verify.md`)'));
     const verify = readF(repo, '.claude/skills/skill-auto-pipeline/phase-verify.md');
     assert.ok(verify.includes('invoke `/skill-4-verify <plan-file> --unattended --base origin/<base>`, plus each engine option that the run got'));

@@ -41,7 +41,7 @@
 # AUTO_PIPELINE_BIG_FILE_RULE: unset or any value but 0 = a Read hook (big-file-guard.mjs) refuses a whole read of a file over 800 lines and a range over 200 lines,
 # and logs each read of such a file to ~/.claude/pipeline-dashboard/big-file-reads.jsonl; 0 = off.
 # AUTO_PIPELINE_LEAN_START: unset or 1 (default) = each session starts lean: no claude.ai connectors, no MCP servers,
-# no auto memory, no built-in git instructions, and the user-level skills off (except browser-usability-test); 0 = off.
+# no auto memory, no git instructions, no ~/.claude/CLAUDE.md, LEAN_OFF_TOOLS off, and the skills that no run calls off; 0 = off.
 # DASH_RELATED_REPOS (set by the plans dashboard): the other repos of the project's group, for tickets.
 # DASH_LOCAL_REPOS (set by the plans dashboard): the roots of the other repos of the project's group, for read-only git rules.
 #
@@ -101,6 +101,18 @@ INSTALL_PREWARM_CMD="${INSTALL_PREWARM_CMD:-}"
 INSTALL_PREWARM_FIX="${INSTALL_PREWARM_FIX:-}"
 ONE_RUN_AT_A_TIME="${ONE_RUN_AT_A_TIME:-0}"
 
+# Lean start (lean_start): the tools that no pipeline skill calls. deny_args adds them to the
+# --disallowedTools of each claude -p call. A run keeps Bash, Read, Edit, Write, Agent, Skill,
+# ToolSearch, TaskStop, Monitor and SendMessage: runs load TaskStop and Monitor with ToolSearch
+# (stop or watch a background shell) and continue a browser-test helper with SendMessage.
+LEAN_OFF_TOOLS=(CronCreate CronDelete CronList EnterWorktree ExitWorktree ListAgents McpTaskCheck NotebookEdit
+  PushNotification RemoteTrigger ReportFindings SavePlugin ScheduleWakeup WebSearch Workflow)
+# Lean start: the built-in skills that no pipeline skill calls. write_run_settings turns them off
+# (skillOverrides), with the user skills and the synced claude.ai skills. code-review stays on.
+LEAN_OFF_SKILLS=(batch claude-api claude-approvals dataviz debug deep-research design-sync doctor eval-builder
+  fewer-permission-prompts loop plugin-authoring run run-skill-generator schedule simplify update-config verify
+  workflow-authoring)
+
 # --add-dir for a browser-test run: run.mjs runs click scripts only from a temp folder, and a
 # headless session writes only in its working directories. /tmp/claude-<uid> holds the
 # session scratchpad, so the click script can be written there. The flow library of the
@@ -119,9 +131,11 @@ add_dir_args() {
 
 # The deny rules of the settings files and the run overlay, passed as --disallowedTools: a
 # worktree is untrusted, so the deny rules of a settings file may not apply there (lesson 5).
+# With lean start on, the tools of LEAN_OFF_TOOLS are added.
 deny_args() {
   DENY_ARGS=()
   local rules=(${DENY_RULES[@]+"${DENY_RULES[@]}"})
+  [ "$(lean_start)" != on ] || rules+=("${LEAN_OFF_TOOLS[@]}")
   [ "${#rules[@]}" -gt 0 ] && DENY_ARGS=(--disallowedTools "${rules[@]}")
   return 0
 }
@@ -517,22 +531,26 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
     [ "${AUTO_PIPELINE_BIG_FILE_RULE:-1}" = "0" ] || read_guard=on
   fi
   # lean start (lean_start): no claude.ai connectors, no auto memory, no built-in git
-  # instructions, and the user-level skills off, except browser-usability-test and the names
-  # that the repo has in .claude/skills/ (the repo's own skill wins over a user skill of that name)
+  # instructions, no ~/.claude/CLAUDE.md (claudeMdExcludes: the user settings stay), and these
+  # skills off: the user-level skills, the synced claude.ai skills (~/.claude/skills/synced/<id>/<name>)
+  # and LEAN_OFF_SKILLS. browser-usability-test and the names that the repo has in .claude/skills/
+  # stay on (the repo's own skill wins over a user skill of that name).
   local lean=off skills='{}' d name own="${3:-$REPO}" names=()
   if [ "$(lean_start)" = on ]; then
     lean=on
-    for d in "$HOME"/.claude/skills/*/; do
-      [ -f "${d}SKILL.md" ] || continue
-      name="$(basename "$d")"
+    for d in "$HOME"/.claude/skills/*/ "$HOME"/.claude/skills/synced/*/*/ ${LEAN_OFF_SKILLS[@]+"${LEAN_OFF_SKILLS[@]}"}; do
+      case "$d" in
+        */) [ -f "${d}SKILL.md" ] || continue; name="$(basename "$d")" ;;
+        *) name="$d" ;;
+      esac
       [ "$name" != browser-usability-test ] || continue
       [ ! -d "$own/.claude/skills/$name" ] || continue
       names+=("$name")
     done
-    skills="$(jq -n '$ARGS.positional | map({ key: ., value: "off" }) | from_entries' --args ${names[@]+"${names[@]}"})"
+    skills="$(jq -n '$ARGS.positional | unique | map({ key: ., value: "off" }) | from_entries' --args ${names[@]+"${names[@]}"})"
   fi
   jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --arg hooks "$hooks" --arg window "$window" \
-    --arg guard "$guard" --arg lean "$lean" --argjson skills "$skills" \
+    --arg guard "$guard" --arg lean "$lean" --argjson skills "$skills" --arg userMd "$HOME/.claude/CLAUDE.md" \
     --arg script "$REPO/.claude/scripts/compact-hooks.mjs" --arg report "${RUNS_DIR:-$REPO/.plans/auto-runs}/${4:-}.md" \
     --arg readGuard "$read_guard" --arg guardScript "$REPO/.claude/scripts/big-file-guard.mjs" --arg slug "${4:-}" --arg project "$(basename "$REPO")" \
     --args '($repo | ltrimstr("/")) as $r
@@ -564,7 +582,7 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
     + (if $lean == "on" then { CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: "1" } else {} end))
     | if . == {} then {} else { env: . } end)
   + (if ($compact + $guardHooks) == {} then {} else { hooks: ($compact + $guardHooks) } end)
-  + (if $lean == "on" then { disableClaudeAiConnectors: true, skillOverrides: $skills } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
+  + (if $lean == "on" then { disableClaudeAiConnectors: true, skillOverrides: $skills, claudeMdExcludes: [$userMd] } else {} end)' ${RUN_EXTRA_ALLOW[@]+"${RUN_EXTRA_ALLOW[@]}"} ${derived[@]+"${derived[@]}"} > "$1"
 }
 
 # the related repos of the run (DASH_RELATED_REPOS, set by the plans dashboard) as a run file:
@@ -945,32 +963,33 @@ fresh_args() { # $1 = handoff file, $2 = "resume" on a resume
 }
 
 # Prints the engine options of the skill from the plans dashboard setting: " --code-review-engine=codex"
-# when AUTO_PIPELINE_ENGINE_CODE_REVIEW is exactly codex, then " --test-review-engine=codex" when
-# AUTO_PIPELINE_ENGINE_TEST_REVIEW is exactly codex. Any other value prints nothing (the default claude).
+# or " --code-review-engine=claude-lean" when AUTO_PIPELINE_ENGINE_CODE_REVIEW is exactly that value, then
+# " --test-review-engine=codex" when AUTO_PIPELINE_ENGINE_TEST_REVIEW is exactly codex. Any other value prints nothing (the default claude).
 # Returns 0.
 engine_args() {
-  [ "${AUTO_PIPELINE_ENGINE_CODE_REVIEW:-}" != codex ] || printf ' --code-review-engine=codex'
+  case "${AUTO_PIPELINE_ENGINE_CODE_REVIEW:-}" in codex|claude-lean) printf ' --code-review-engine=%s' "$AUTO_PIPELINE_ENGINE_CODE_REVIEW" ;; esac
   [ "${AUTO_PIPELINE_ENGINE_TEST_REVIEW:-}" != codex ] || printf ' --test-review-engine=codex'
   return 0
 }
 
 # Adds the Timeline line "engines requested: implement <i>, test <s>, code-review <c>, test-review <t>"
-# to the report. A value is codex only when the env value is exactly codex, else claude. A set value that is not
-# claude or codex adds "; <NAME>=<value> is not claude or codex" (only [A-Za-z0-9._-] kept, max 40
-# characters). A note of the dashboard (AUTO_PIPELINE_ENGINE_NOTE) adds " (<note>)" (one line, max 160
+# to the report. A value is codex only when the env value is exactly codex, else claude; code-review can also be
+# claude-lean. A set value that is not claude or codex (for code-review, also not claude-lean) adds
+# "; <NAME>=<value> is not claude or codex" (only [A-Za-z0-9._-] kept, max 40 characters). A note of the dashboard (AUTO_PIPELINE_ENGINE_NOTE) adds " (<note>)" (one line, max 160
 # characters). Returns 0.
 engine_line() { # $1 = report
   local line name val i s c t note nl=$'\n' cr=$'\r'
   i=claude; s=claude; c=claude; t=claude
   [ "${AUTO_PIPELINE_ENGINE_IMPLEMENT:-}" != codex ] || i=codex
   [ "${AUTO_PIPELINE_ENGINE_TEST:-}" != codex ] || s=codex
-  [ "${AUTO_PIPELINE_ENGINE_CODE_REVIEW:-}" != codex ] || c=codex
+  case "${AUTO_PIPELINE_ENGINE_CODE_REVIEW:-}" in codex|claude-lean) c="$AUTO_PIPELINE_ENGINE_CODE_REVIEW" ;; esac
   [ "${AUTO_PIPELINE_ENGINE_TEST_REVIEW:-}" != codex ] || t=codex
   line="engines requested: implement $i, test $s, code-review $c, test-review $t"
   for name in AUTO_PIPELINE_ENGINE_IMPLEMENT AUTO_PIPELINE_ENGINE_TEST AUTO_PIPELINE_ENGINE_CODE_REVIEW AUTO_PIPELINE_ENGINE_TEST_REVIEW; do
     val="${!name:-}"
     case "$val" in
       ''|claude|codex) ;;
+      claude-lean) [ "$name" = AUTO_PIPELINE_ENGINE_CODE_REVIEW ] || line="$line; $name=claude-lean is not claude or codex" ;;
       *) val="${val//[^A-Za-z0-9._-]/}"; line="$line; $name=${val:0:40} is not claude or codex" ;;
     esac
   done
@@ -1008,9 +1027,9 @@ compact_window() {
 
 # Prints the lean start state of a session for AUTO_PIPELINE_LEAN_START: "on" (unset, empty or
 # any value but 0), or "off: AUTO_PIPELINE_LEAN_START=0". On: the run settings turn off the
-# claude.ai connectors, the user-level skills that the run does not use, auto memory and the
-# built-in git instructions (write_run_settings), and both claude -p calls get --strict-mcp-config
-# (no MCP server of the repo or the user). A pure case on the value: it never fails under set -e.
+# claude.ai connectors, the skills that the run does not use, ~/.claude/CLAUDE.md, auto memory and
+# the built-in git instructions (write_run_settings), and both claude -p calls get --strict-mcp-config
+# (no MCP server of the repo or the user) and the tools of LEAN_OFF_TOOLS in --disallowedTools (deny_args). A pure case on the value: it never fails under set -e.
 lean_start() {
   case "${AUTO_PIPELINE_LEAN_START:-1}" in
     0) echo "off: AUTO_PIPELINE_LEAN_START=0" ;;
@@ -1056,12 +1075,14 @@ compact_session() { # $1 = worktree, $2 = report, $3 = log, $4 = run settings, $
   boundaries="$(grep -cF '"subtype":"compact_boundary"' "$file")"
   echo "-> compacting session $id ($before tokens)"
   add_dir_args
+  # the same tool list as the session (deny_args), so the resume keeps its prompt cache
+  deny_args
   local lean_args=()
   [ "$(lean_start)" != on ] || lean_args=(--strict-mcp-config)
   # AUTO_PIPELINE_RUN_ENDED=1: the SessionStart hook (compact-hooks.mjs post) says "the run has ended"
   ( cd "$1" && AUTO_PIPELINE_RUN_ENDED=1 claude -p "/compact $(compact_instructions)" --resume "$id" \
       --permission-mode acceptEdits --settings "$4" ${ADD_DIR_ARGS[@]+"${ADD_DIR_ARGS[@]}"} \
-      ${lean_args[@]+"${lean_args[@]}"} \
+      ${DENY_ARGS[@]+"${DENY_ARGS[@]}"} ${lean_args[@]+"${lean_args[@]}"} \
       --verbose --output-format stream-json ) || rc=$?
   if [ "$(grep -cF '"subtype":"compact_boundary"' "$file")" -le "$boundaries" ]; then
     echo "- $(now) — compaction failed (exit code $rc): session $id keeps its full context" >> "$2"
