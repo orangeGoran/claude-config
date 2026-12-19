@@ -3,7 +3,7 @@ import { paintEarlier } from './earlier.js';
 import { ownerStepsHtml, ownerStepsKey, loadOwnerSteps } from './owner-steps.js';
 import { commitOfferHtml, commitOfferKey, commitOfferSent } from './commit-offer.js';
 import { spinnerVerb, VERB_MS } from './spinner-verbs.js';
-import { toEnd } from './follow.js';
+import { toEnd, stayPut } from './follow.js';
 let ctx;
 let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel;
 export function initChatStream(operations) {
@@ -477,8 +477,9 @@ function askReady(card) {
 /**
  * Sends the box text of the chat `c` (or `command`, as a button sends it) with its pictures and selected lines.
  * `commitAdd`: the `git add` line of a "Do it: commit" click; the server then writes the owner grant of that commit.
+ * `stay`: keep the place of the log (a step box tick); else the log goes to the end and follows the answer.
  */
-async function chatSendMsg(c, command, commitAdd, commitMsg) {
+async function chatSendMsg(c, command, commitAdd, commitMsg, { stay } = {}) {
   if (!c || !c.live) return;
   const inp = c.$('cin'), text = command || inp.value.trim();
   const imgs = command ? [] : chatImgs[c.key] || [];
@@ -491,9 +492,11 @@ async function chatSendMsg(c, command, commitAdd, commitMsg) {
     sel: s ? [(s.file ? s.file.slice(s.file.lastIndexOf('/') + 1) : 'selected text') +
       (s.start ? ':' + s.start + (s.end > s.start ? '-' + s.end : '') : '') + (s.side === 'old' ? ' (before)' : '')] : [],
     selText: s ? [s.text] : [], urls: imgs.map((x) => x.url) };
+  // a tick of a step box higher up keeps the owner's place (stay); a typed message goes to the end
+  if (stay) stayPut(c, c.$('clog'));
   c.sent.push(mine);
   paintLive(c);
-  toEnd(c, c.$('clog'));
+  if (!stay) toEnd(c, c.$('clog'));
   const r = await post('/api/chat/send', { ...chatWho(c.p), text, mode: c.$('cmode').value || ctx.chatMode, model: c.$('cmodel').value || 'default',
     selection: s ? { file: s.file, side: s.side, start: s.start, end: s.end, text: s.text } : null,
     images: imgs.map((x) => ({ media_type: x.media_type, data: x.data })), ...(commitAdd ? { commitAdd, commitMsg } : {}) });

@@ -8,9 +8,10 @@ import { CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT
 import { MERGE_ORDER_FILE, readMergeOrder } from '../../features/conductor/merge-order.mjs';
 import { runEtaNow } from '../../insights.mjs';
 import { redact } from '../../core/watch.mjs';
+import { makeLeadHistory } from './lead-history.mjs';
 
 /** The server context keys used by the ledger. */
-export const LEDGER_NEEDS = ['json', 'CENTRAL', 'loadJson', 'allProjects', 'groupState', 'triageFor', 'tilde', 'STALE_RUN_MS', 'questionsState', 'jumpCards', 'sprintsState', 'chats', 'loadChat', 'chatContext', 'askFile', 'chatFile', 'waitView', 'waitWhat', 'ASK_BUTTONS', 'goList', 'openFolderInVsCode', 'safeName', 'projByName'];
+export const LEDGER_NEEDS = ['transcriptDirFor', 'PROJECT_CHAT', 'json', 'CENTRAL', 'loadJson', 'allProjects', 'groupState', 'triageFor', 'tilde', 'STALE_RUN_MS', 'questionsState', 'jumpCards', 'sprintsState', 'chats', 'loadChat', 'chatContext', 'askFile', 'chatFile', 'waitView', 'waitWhat', 'ASK_BUTTONS', 'goList', 'openFolderInVsCode', 'safeName', 'projByName'];
 
 /** Gives the ledger routes and shared group helpers. */
 export function ledgerRoutes(ctx) {
@@ -282,7 +283,7 @@ const conductorState = async (group) => {
     ...s,
     queued: count(conductorQueueFile(group)),
     sending: count(conductorSendingFile(group)),
-    paused: !!a.paused, live: !!ch, busy: chatBusy(ch), asks: !!(ch && ch.waits.size > 0), context,
+    paused: !!a.paused, limitUntil: Number.isFinite(a.limitUntil) ? a.limitUntil : null, live: !!ch, busy: chatBusy(ch), asks: !!(ch && ch.waits.size > 0), context,
     ask, leads, go,
     // the Merge rows of "Needs you now" follow it; a file that cannot be read gives []
     mergeOrder: (() => { try { return readMergeOrder(CONDUCTOR_IO.read(path.join(LEDGER_DIR, group, MERGE_ORDER_FILE))); } catch { return []; } })(),
@@ -379,6 +380,10 @@ const chatKind = (q) => {
 };
 
 
+  // the past lead sessions of a group (lead-history.mjs); the chat keys are read at call time
+  const leadHistory = makeLeadHistory({ LEAD_SLUGS, allProjects, leadChatProj, projByName, transcriptDirFor: (r) => ctx.transcriptDirFor(r),
+    loadChat: (p, s) => ctx.loadChat(p, s), chatFile: (p, s) => ctx.chatFile(p, s), get PROJECT_CHAT() { return ctx.PROJECT_CHAT; } });
+
   const routes = [
   // the group ledger and the computed chain of one group (docs/plans-dashboard.md, "Groups and the checklist")
   { method: 'GET', path: '/api/ledger', handler: async ({ res, url }) => {
@@ -396,6 +401,17 @@ const chatKind = (q) => {
   // dash note: one line under ## Notes of the group's ledger.md
   { method: 'POST', path: '/api/ledger/note', handler: async ({ res, b }) => {
     const r = ledgerNote(String(b.group || '').toLowerCase(), b.text);
+    return json(res, r.code, r.body);
+  } },
+  // Lead history of the conductor dock: every past lead session of the group, newest first
+  { method: 'GET', path: '/api/lead-history', handler: async ({ res, url }) => {
+    const group = (url.searchParams.get('group') || '').toLowerCase();
+    if (!safeGroup(group) || !allProjects().some((p) => p.group === group)) return json(res, 400, { error: 'bad group' });
+    return json(res, 200, { group, sessions: leadHistory.list(group) });
+  } },
+  // a click on a Lead history row: the session opens as a project chat (a copy on its first message)
+  { method: 'POST', path: '/api/lead-history/open', handler: async ({ res, b }) => {
+    const r = leadHistory.open(b.project, b.session);
     return json(res, r.code, r.body);
   } },
   ];

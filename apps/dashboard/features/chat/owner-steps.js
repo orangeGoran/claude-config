@@ -17,7 +17,8 @@ export function ownerStepNumbers(src) {
 /**
  * Puts a checkbox in front of each `[you]` step of the HTML that md() gave for `src`. The k-th `<li>[you] ` gets the
  * k-th number of ownerStepNumbers(src); a number in `done` is ticked; `off` disables the boxes (a read-only session).
- * Example: md("1. [you] Merge") with done [1] gives `<li class="ostep done"><label><input type="checkbox" class="ostepbox" data-ostep="1" checked> Merge</label></li>`.
+ * Example: md("1. [you] Merge") with done [1] gives `<li class="ostep done"><input type="checkbox" class="ostepbox" data-ostep="1" checked aria-label="Step 1 done"> <span class="ostept">Merge</span></li>`.
+ * Only the box ticks the step: the text is not in a label, so the owner can select and copy it.
  */
 export function ownerStepsHtml(html, src, done, off) {
   const nums = ownerStepNumbers(src);
@@ -28,8 +29,8 @@ export function ownerStepsHtml(html, src, done, off) {
     const n = nums[k++];
     if (n == null) return m;
     const on = ticked.has(n);
-    return '<li class="ostep' + (on ? ' done' : '') + '"><label><input type="checkbox" class="ostepbox" data-ostep="' + n + '"' +
-      (on ? ' checked' : '') + (off ? ' disabled' : '') + ' aria-label="Step ' + n + ' done"> ' + body + '</label></li>';
+    return '<li class="ostep' + (on ? ' done' : '') + '"><input type="checkbox" class="ostepbox" data-ostep="' + n + '"' +
+      (on ? ' checked' : '') + (off ? ' disabled' : '') + ' aria-label="Step ' + n + ' done"> <span class="ostept">' + body + '</span></li>';
   });
 }
 

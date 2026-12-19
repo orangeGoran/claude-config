@@ -443,6 +443,46 @@ test('rescan with no --n skips a run with no metrics and a run with no log, and 
   assert.equal(metricsOf(s.dir, 'b-3').activeMin, undefined);
 });
 
+/** Writes the experiment 2 stage `name` of the sandbox `dir`: its folders, the metrics and the Codex event stream when given. */
+const writeStage = (dir, name, { commands = null, leak = null, sub = 'code' } = {}) => {
+  const stageDir = path.join(dir, name);
+  mkdirSync(path.join(stageDir, sub), { recursive: true });
+  if (leak !== null) writeFileSync(path.join(stageDir, 'metrics.json'), JSON.stringify({ v: 1, status: 'done', engine: 'codex', leak }));
+  if (commands !== null) {
+    writeFileSync(path.join(stageDir, 'codex.jsonl'), commands.map((command) => JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command } })).join('\n') + '\n');
+  }
+};
+
+test('rescan with no --n also rescans the experiment 2 stages and names the old leak result', async (t) => {
+  const s = await setup(t);
+  writeBRun(s.dir, 1, { log: rescanLog(), metrics: bMetrics({ suspect: false, lines: [] }) });
+  const old = { suspect: true, lines: ['Bash (path outside the tree): x'] };
+  writeStage(s.dir, 'runs/x-1', { sub: 'tree', leak: old, commands: ["/bin/zsh -lc \"cat > src/a.mjs <<'EOF'\nimport x from '../../lib/x.mjs';\nEOF\""] });
+  writeStage(s.dir, 'reviews/x-1-codex', { leak: old, commands: ["/bin/zsh -lc \"sed -n '1,5p' ../change.patch\""] });
+  writeStage(s.dir, 'reviews/b-1-codex', { leak: { suspect: false, lines: [] }, commands: ["/bin/zsh -lc 'cat ../../ticket.json'"] });
+  writeStage(s.dir, 'rechecks/c1-1-codex');   // no metrics
+  writeStage(s.dir, 'reviews/x-1-codex.try-1', { leak: old, commands: [] });
+  assert.equal(await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
+  assert.deepEqual(s.out.logs.slice(-5), [
+    'b-1: active 10 min, no leak',
+    'runs/x-1: no leak (before: leak suspected)',
+    'reviews/b-1-codex: leak suspected (1 lines) (before: no leak)',
+    'reviews/x-1-codex: no leak (before: leak suspected)',
+    'rechecks/c1-1-codex: skipped (no metrics.json)',
+  ]);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(s.dir, 'runs/x-1/metrics.json'), 'utf8')).leakBefore, old);
+  // --n stays B run b-<n> only
+  s.out.logs.length = 0;
+  assert.equal(await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root, '--n', '1'], s.io), 0, s.out.errors.join('\n'));
+  assert.deepEqual(s.out.logs, ['b-1: active 10 min, no leak']);
+});
+
+test('rescan of a sandbox with no B run and no stage prints no runs', async (t) => {
+  const s = await setup(t);
+  assert.equal(await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
+  assert.equal(s.out.logs.at(-1), 'no runs');
+});
+
 test('cleanup removes the sandbox', async (t) => {
   const s = await setup(t);
   assert.equal(await main(['cleanup', '--ticket', '9001', '--dir', s.root], s.io), 0);
@@ -468,6 +508,20 @@ async function targetSandbox(t, s, target = {}) {
     { ...s.io, env: { ...env, ...extraEnv }, deps: { claude: bin.claude, sampler: fakeSampler() } });
   return { bin, node, dir, runB };
 }
+
+test('rescan --target rescans the B runs only and leaves a stage folder unchanged', async (t) => {
+  const s = await setup(t);
+  const { dir } = await targetSandbox(t, s);
+  writeBRun(dir, 1, { log: rescanLog(), metrics: bMetrics({ suspect: false, lines: [] }) });
+  const old = { suspect: true, lines: ['Bash (path outside the tree): x'] };
+  writeStage(dir, 'reviews/b-1-codex', { leak: old, commands: ["/bin/zsh -lc \"sed -n '1,5p' ../change.patch\""] });
+  const stageMetrics = path.join(dir, 'reviews/b-1-codex/metrics.json');
+  const before = readFileSync(stageMetrics, 'utf8');
+  s.out.logs.length = 0;
+  assert.equal(await main(['rescan', '--target', 'web', '--ticket', '9001', '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
+  assert.deepEqual(s.out.logs, ['b-1: active 10 min, no leak']);
+  assert.equal(readFileSync(stageMetrics, 'utf8'), before);
+});
 
 test('prepare --target with an unknown key or a bad targets file exits 2 with the message', async (t) => {
   const root = folder(t, 'ab-root-');
@@ -720,6 +774,33 @@ test('judge3 exits 2 with no sandbox, no requirement list, a target ticket, a ba
   assert.match(out.errors.join('\n'), /judge3 runs only on claude-config tickets/);
   assert.equal(s.vbin.calls().length, 0, 'no session started');
   assert.equal(existsSync(path.join(s.dir, 'judge', 'v3')), false);
+});
+
+test('judge2 with no --variants keeps the judged variants; --variants B judges B again', async (t) => {
+  const s = await fakeVariantSandbox(t);
+  const { out, io } = variantIo(s);
+  const judge = (extra = []) => main(['judge2', '--ticket', '9001', ...extra, '--repo', s.r.repo, '--dir', s.root], io);
+  const judges = () => s.vbin.calls().filter((c) => c.kind === 'judge2').length;
+  // Judge the other available variants first so the retry has no new variant to judge.
+  assert.equal(await judge(), 0, [...out.logs, ...out.errors].join('\n'));
+  assert.equal(await judge(['--variants', 'B']), 0, [...out.logs, ...out.errors].join('\n'));
+  const recFile = path.join(s.dir, 'judge', 'v2', 'B.json');
+  const recText = readFileSync(recFile, 'utf8');
+  const before = judges();
+  const callsBefore = s.vbin.calls().length;
+  out.logs.length = 0;
+  assert.equal(await judge(), 0, [...out.logs, ...out.errors].join('\n'));
+  assert.ok(out.logs.includes('B: kept (judged before)'), out.logs.join('\n'));
+  assert.ok(out.logs.includes('A: kept (judged before)'), out.logs.join('\n'));
+  assert.equal(judges(), before, 'no new judge session');
+  assert.equal(s.vbin.calls().length, callsBefore, 'no new AI session');
+  assert.equal(readFileSync(recFile, 'utf8'), recText);
+  writeFileSync(recFile, JSON.stringify({ ...JSON.parse(recText), testMarker: 'old record' }));
+  out.logs.length = 0;
+  assert.equal(await judge(['--variants', 'B']), 0, [...out.logs, ...out.errors].join('\n'));
+  assert.ok(!out.logs.includes('B: kept (judged before)'), out.logs.join('\n'));
+  assert.equal(judges(), before + 1);
+  assert.equal(JSON.parse(readFileSync(recFile, 'utf8')).testMarker, undefined, 'the record was rewritten');
 });
 
 test('report --exp 2 writes the experiment 2 page and prints the artifact-copies line', async (t) => {

@@ -28,6 +28,8 @@ With `--plan`, side B gets the plan text in place of the ticket text. The harnes
 
 `rescan --ticket <n> [--n <k>] [--repo <path>]` measures the B runs again from their logs, with the current rules: it rewrites `activeMin`, `leak` and `leakBefore` in each `metrics.json` and keeps the other keys. It holds the sandbox lock. Without `--n` it rescans each `runs/b-<k>` folder and skips a run with no `log.jsonl` or no `metrics.json`; with `--n`, such a run exits 2. It prints one line per run, for example `b-1: active 42.5 min, no leak`. Example: `node apps/ab-test/ab.mjs rescan --ticket 344`.
 
+Without `--n`, `rescan` then measures the leak of the experiment 2 stages again: each `runs/x-<k>` and `runs/c<N>-<k>` run, and each `reviews/` and `rechecks/` stage folder. It rewrites only `leak` and `leakBefore`. It prints one line per stage, with the old result when the result changed, for example `reviews/b-1-codex: no leak (before: leak suspected)`. A stage with no `metrics.json`, no engine or no log is skipped with a line, for example `rechecks/c1-1-codex: skipped (no metrics.json)`. A sandbox with no B run and no stage prints `no runs`.
+
 `cleanup --ticket <n>` removes the sandbox of a ticket. Example: `node apps/ab-test/ab.mjs cleanup --ticket 311`.
 
 `--target <key>` on `prepare`, `run-b`, `side-a`, `judge`, `status`, `rescan` and `cleanup` uses a target of the targets file (see Targets). Example: `node apps/ab-test/ab.mjs prepare --target web --pr 1220`.
@@ -89,13 +91,19 @@ The leak scan resolves each path with a `..` segment against the run's clone. Ea
 
 The scan skips text that is no path: the search text of `grep`, `egrep`, `rg` and `git grep` (also after `-e`, `--regexp`, `-f` and `--file`, and after an option with a value such as `-A 3`), the program text of `python -c` and `node -e`, a heredoc body that is not fed to `bash`, `sh` or `zsh`, the Grep pattern, and absolute paths outside the sandbox. Example: `cd apps/test-worker && ls ../../changelog.d` stays in the clone, so it is no hit; `cat ../../../ticket.json` from the clone root reads the sandbox, so it is a hit.
 
+A shell option word with `c`, for example `-c`, `-lc` or `-ec`, gives shell text: Codex runs each command as `zsh -lc "<command>"`, and the scan reads that text as commands. Example: `zsh -lc "cat > notes.md <<'EOF' … EOF"` writes in the tree, so it is no hit; `zsh -lc 'cat ../../../ticket.json'` is a hit.
+
+A Codex review or recheck stage may also start a call in its `code/` folder. That start clears only a `..` path to one of the stage's own input files directly below `reviews/` or `rechecks/`: `plan.md` and `change.patch` for a review, `findings.json`, `fixer-notes.md` and `fix.patch` for a recheck. Example: `cat ../change.patch` from `code/` is no hit; `cat ../../../ticket.json` is a hit from each start.
+
 ## The quota stop
 
 Before a run, the harness reads `GET http://127.0.0.1:<DASH_PORT or 4899>/api/usage`.
 
 The limit is the dashboard quota percent (or 90) minus 10. A Claude or Codex window at or over the limit, or no fresh Claude reading, stops the run before it starts (exit 3).
 
-During the run the harness reads the usage again every 5 minutes. A window at or over the limit stops the run (`stopped: quota`). A missing reading adds a note, and the run continues.
+Before a start, a missing reading (no answer, a timeout, a status that is not 200, or an answer that is not JSON) is read again 3 times, after 5, 10 and 20 seconds (at most about 75 seconds with the 10 second timeouts). Only the last missing reading stops the start. A window over the limit and no fresh Claude reading are not read again. Example: a dashboard that restarts for 8 seconds gives a reading on the 3rd try, and the run starts.
+
+During the run the harness reads the usage again every 5 minutes, with one try. A window at or over the limit stops the run (`stopped: quota`). A missing reading adds a note, and the run continues.
 
 A stop sends SIGTERM to the process group of the session, then SIGKILL after 10 seconds. The harness never stops a process by name.
 
@@ -290,6 +298,8 @@ A variant failure that also fails on the merge commit moves to `excluded`. A fil
 Side A has no run tree: its hidden result is the control run, and its blind diff is the base to the merge commit. A failed hidden test counts as a confirmed defect of the `test` kind.
 
 Time caps: requirements 30 minutes, judge 30, confirm 20. A quota stop ends `judge2` with exit 3; the other failures are listed and the command exits 1.
+
+A `judge2` call with no `--variants` keeps a variant that it judged before: its line is `<V>: kept (judged before)`, and it starts no judge or confirm session for it. A variant is kept when `judge/v2/<V>.json` is done, with the same result commit, the same control run (`controlId`) and the same judge models and effort (`judgeBy`), its `quality2` has the same requirement list and no unjudged file, and today's control run has no unjudged file. The control run still runs on each call. A call with `--variants` judges the named variants again. Example: a quota stop after A and B, then `judge2 --ticket 344` again keeps A and B and judges C1 to C4.
 
 ## The judge v3
 

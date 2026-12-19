@@ -15,9 +15,11 @@ test('only the numbered [you] steps count, with their own numbers', () => {
 test('each [you] step gets a box with its number; a saved one is ticked; [conductor] steps stay plain', () => {
   const h = ownerStepsHtml(md(SRC), SRC, [2]);
   assert.equal((h.match(/class="ostepbox"/g) || []).length, 3);
-  assert.match(h, /data-ostep="1"(?! checked)[^>]*> Paste the link/);
-  assert.match(h, /<li class="ostep done"><label><input type="checkbox" class="ostepbox" data-ostep="2" checked/);
-  assert.match(h, /data-ostep="4"[^>]*> Merge/);
+  assert.match(h, /data-ostep="1"(?! checked)[^>]*> <span class="ostept">Paste the link/);
+  assert.match(h, /<li class="ostep done"><input type="checkbox" class="ostepbox" data-ostep="2" checked/);
+  // Only the box ticks the step: no label wraps the text, so a click on the text (to copy it) does not tick it.
+  assert.doesNotMatch(h, /<label/);
+  assert.match(h, /data-ostep="4"[^>]*> <span class="ostept">Merge/);
   assert.match(h, /<li>\[conductor\] Run sprint-merge/);
   assert.doesNotMatch(h, /\[you\]/);
 });
@@ -46,7 +48,7 @@ test('the agent row draws the boxes and the chat log sends the tick', () => {
   const stream = readFileSync(new URL('./stream.js', import.meta.url), 'utf8');
   const panel = readFileSync(new URL('./panel.js', import.meta.url), 'utf8');
   assert.match(stream, /ownerStepsHtml\(md\(it\.text\), it\.text, loadOwnerSteps\(ownerStepsKey\(c\.key, c\.view \|\| c\.session, it\.i\)\), !!c\.view\)/);
-  assert.match(panel, /closest\('input\.ostepbox'\)[\s\S]{0,400}chatSendMsg\(c, saveOwnerStep\(ownerStepsKey\(c\.key, c\.session, row\.dataset\.i\)/);
+  assert.match(panel, /closest\('input\.ostepbox'\)[\s\S]{0,400}chatSendMsg\(c, saveOwnerStep\(ownerStepsKey\(c\.key, c\.session, row\.dataset\.i\), \+box\.dataset\.ostep, box\.checked\), undefined, undefined, \{ stay: true \}\)/);
   const index = readFileSync(new URL('../index.mjs', import.meta.url), 'utf8');
   assert.match(index, /'owner-steps\.js'/);
 });

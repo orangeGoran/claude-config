@@ -370,6 +370,39 @@ export function requirementsIdOf(items) {
   return createHash('sha256').update(JSON.stringify(items)).digest('hex').slice(0, 16);
 }
 
+/**
+ * Gives the id of a control run `items` (the parsed hidden items of the merge copy): the first 16 hex characters of the
+ * SHA-256 of the JSON of the items sorted by `file`, each as `{ file, judged, pass, fail, passes, failures }` of its
+ * `result` (`passes`: the sorted names of the passed tests; `failures`: the failed tests sorted, each with its name, the
+ * `load` mark of a failure before the first test, and the `line` and `comments` text that classify() reads). applyControl()
+ * matches by the failure names, and A's hidden score (hiddenResult(), splitHidden()) uses the passed names and the
+ * classify() text, so a change of any of them changes the id. The order of the items does not change the id.
+ */
+export function controlIdOf(items) {
+  const passesOf = (r) => (Array.isArray(r?.passes) ? r.passes.map(String) : []).sort();
+  const failuresOf = (r) => (Array.isArray(r?.failures) ? r.failures : [])
+    .map((f) => JSON.stringify([f.beforeFirstTest ? 'load' : 'test', String(f.name), f.line ?? '', f.comments ?? []])).sort();
+  const rows = [...items].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
+    .map((it) => ({ file: it.file, judged: it.result?.judged ?? false, pass: it.result?.pass ?? 0, fail: it.result?.fail ?? 0,
+      passes: passesOf(it.result), failures: failuresOf(it.result) }));
+  return createHash('sha256').update(JSON.stringify(rows)).digest('hex').slice(0, 16);
+}
+
+/**
+ * Tells if the judgment of `variant` in the folder `v2` (`judge/v2`) can be kept for the result `res`: `<V>.json` has
+ * status `done`, the result commit `res.commit` and the control id `controlId`, and the `quality2` of `res.metricsFile`
+ * has the requirement list id `listId` and no unjudged hidden file. A record with no `controlId` is not kept. The record's
+ * `judgeBy` (the models and the effort of the judge and the confirm step) must be equal to `judgeBy` (both missing is equal),
+ * so a call with another judge model judges again.
+ */
+export function keptJudgment({ v2, variant, res, listId, controlId, judgeBy = null }) {
+  const rec = readJson(path.join(v2, `${variant}.json`));
+  if (!rec || rec.status !== 'done' || rec.resultCommit !== res.commit || !rec.controlId || rec.controlId !== controlId) return false;
+  if (JSON.stringify(rec.judgeBy ?? null) !== JSON.stringify(judgeBy ?? null)) return false;
+  const q = readJson(res.metricsFile)?.quality2;
+  return q?.requirements?.listId === listId && q?.hidden?.unjudged === 0;
+}
+
 /** Builds the `quality2` value of one result. `listId` is the requirementsIdOf() of the list it was judged against. */
 function quality2Of({ answer, defects, hidden, split, listId }) {
   const count = (s) => answer.requirements.filter((r) => r.status === s).length;
@@ -398,12 +431,15 @@ const rate = (x) => `${x.pass}/${x.pass + x.fail}`;
  * (judgeFolder()), judgeDiff(), confirmDefects(), the removal of the temp folder, `quality2` in the result's `metrics.json`
  * and `judge/v2/<V>.json` (the answers, the hidden result and the usage). A variant with no done result gets the line
  * `<V>: no result`; the judging of a variant first removes its old `quality2`; a failed variant gives exit 1 and the others
- * still run; a stop and a changed Codex login link (with the line LOGIN_HINT) end the call. `deps` can replace `run`,
- * `runHidden`, `runCodex`, `otherWorktrees` and `quotaEveryMs`. A refused call throws an error with `refused` true.
- * Gives `{ exitCode, lines }`.
+ * still run; a stop and a changed Codex login link (with the line LOGIN_HINT) end the call. Each `judge/v2/<V>.json` holds
+ * the `controlId` (controlIdOf()) of the control run and the `judgeBy` (`codexModel`, `effort`, `model`) of the call.
+ * With `keep` true, a variant that keptJudgment() accepts, while the control run has no unjudged file, is not judged
+ * again: the line is `<V>: kept (judged before)` and its `quality2` stays.
+ * `deps` can replace `run`, `runHidden`, `runCodex`, `otherWorktrees` and `quotaEveryMs`. A refused call throws an error
+ * with `refused` true. Gives `{ exitCode, lines }`.
  */
 export async function judge2({ dir, repo, root = null, env = process.env, variants = JUDGE2_VARIANTS, quota = quotaCheck, claude = 'claude', codex = 'codex',
-  model = null, codexModel = null, effort = null, realHome = os.homedir(), log = () => {}, deps = {} }) {
+  model = null, codexModel = null, effort = null, realHome = os.homedir(), log = () => {}, keep = false, deps = {} }) {
   void root;
   const run = deps.run ?? defaultRun;
   const quotaEveryMs = deps.quotaEveryMs ?? 300000;
@@ -441,6 +477,10 @@ export async function judge2({ dir, repo, root = null, env = process.env, varian
     writeHidden({ copy: control.copy, repo, merge: ticket.merge, hidden: ticket.hidden, run });
     const controlItems = parseItems(hiddenFn({ repo, copy: control.copy, files: runnable, outDir: path.join(v2, 'merge-tap'), env, run }));
     const controlOf = new Map(controlItems.map((it) => [it.file, it.result]));
+    const controlId = controlIdOf(controlItems);
+    const listId = requirementsIdOf(req.items);
+    // the judge models and effort of this call: a kept judgment must come from the same ones
+    const judgeBy = { codexModel: codexModel ?? null, effort: effort ?? null, model: model ?? null };
 
     for (const variant of variants) {
       let folder = null;
@@ -448,6 +488,10 @@ export async function judge2({ dir, repo, root = null, env = process.env, varian
         // a git error of one variant (a missing fix tree) fails that variant only
         const res = resultOf({ dir, variant, repo, ticket, run, runs });
         if (!res) { say(`${variant}: no result`); continue; }
+        if (keep && hiddenResult(controlItems).unjudged === 0 && keptJudgment({ v2, variant, res, listId, controlId, judgeBy })) {
+          say(`${variant}: kept (judged before)`);
+          continue;
+        }
         // a new judgment replaces the old score: a judgment that fails leaves no quality2 of an earlier run
         const old = readJson(res.metricsFile);
         if (old && old.quality2 !== undefined) { delete old.quality2; writeMetrics(res.metricsFile, old); }
@@ -470,7 +514,7 @@ export async function judge2({ dir, repo, root = null, env = process.env, varian
           jsonLog: path.join(v2, `${variant}.codex.jsonl`), runCodexFn });
         if (j.status !== 'done') {
           say(`${variant}: judge ${j.status}`);
-          writeJson(path.join(v2, `${variant}.json`), { variant, run: res.name, resultCommit: res.commit, status: j.status, hidden, split, usage: { codex: j.usage }, notes: j.notes });
+          writeJson(path.join(v2, `${variant}.json`), { variant, run: res.name, resultCommit: res.commit, controlId, judgeBy, status: j.status, hidden, split, usage: { codex: j.usage }, notes: j.notes });
           exitCode = Math.max(exitCode, exitCodeOf(j.status, j.signal));
           if (isStop(j.status)) break;
           if (loginChanged(j.status)) { say(LOGIN_HINT); break; }
@@ -478,7 +522,7 @@ export async function judge2({ dir, repo, root = null, env = process.env, varian
         }
         const c = await confirmDefects({ dir, folder, answer: j.answer, resultRepo: res.resultRepo, commit: res.commit, repo, env, quota, claude, model,
           realHome, quotaEveryMs, others, run });
-        const record = { variant, run: res.name, resultCommit: res.commit, status: c.status, answer: j.answer, confirm: { answer: c.answer, defects: c.defects, sessionDir: c.sessionDir },
+        const record = { variant, run: res.name, resultCommit: res.commit, controlId, judgeBy, status: c.status, answer: j.answer, confirm: { answer: c.answer, defects: c.defects, sessionDir: c.sessionDir },
           hidden, split, usage: { codex: j.usage, claude: c.usage }, notes: [...j.notes, ...c.notes] };
         writeJson(path.join(v2, `${variant}.json`), record);
         if (c.status !== 'done') {
@@ -487,7 +531,7 @@ export async function judge2({ dir, repo, root = null, env = process.env, varian
           if (isStop(c.status)) break;
           continue;
         }
-        const q = quality2Of({ answer: j.answer, defects: c.defects, hidden, split, listId: requirementsIdOf(req.items) });
+        const q = quality2Of({ answer: j.answer, defects: c.defects, hidden, split, listId });
         const m = readJson(res.metricsFile);
         m.quality2 = q;
         writeMetrics(res.metricsFile, m);

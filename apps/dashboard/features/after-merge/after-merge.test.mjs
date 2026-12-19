@@ -130,7 +130,8 @@ test('card: one card per open entry; a muted project, a hidden card and a done e
   assert.ok(html.includes('PR #1 merged: 1 step left'), html);
   assert.ok(html.includes('Add &lt;script&gt;') && !html.includes('<script>'), 'step text escaped');
   assert.ok(html.includes('T &lt;b&gt;'), 'title escaped');
-  assert.ok(html.includes('<li class="done"><label><input type="checkbox" data-amstep="1" checked>'), 'a done step is ticked');
+  assert.ok(html.includes('<li class="done"><input type="checkbox" data-amstep="1" checked aria-label="Step 2 done">'), 'a done step is ticked');
+  assert.ok(!html.includes('<label'), 'only the box ticks a step: no label wraps the step text, so a click on the text does not tick it');
   assert.ok(html.includes('href="https://github.com/example/acme/pull/1"'));
   assert.ok(html.includes('data-amhide'), 'the – button');
 });

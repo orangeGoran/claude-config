@@ -66,6 +66,17 @@ test('runSession adds one note for a missing quota reading and does not stop', a
   assert.deepEqual(r.notes.filter((n) => n.startsWith('quota')), ['quota: no quota reading (the dashboard did not answer)']);
 });
 
+test('runSession checks the quota at the start with the default tries and during the run with tries 1', async (t) => {
+  const dir = folder(t);
+  const calls = [];
+  const q = async (opts) => { calls.push(opts); return { go: true }; };
+  const r = await runSession({ ...sh('sleep 0.4'), cwd: dir, quota: q, quotaEveryMs: 50, maxMinutes: 1, port: 4911 });
+  assert.equal(r.status, 'done');
+  assert.ok(calls.length > 2, `quota calls: ${calls.length}`);
+  assert.deepEqual(calls[0], { port: 4911 });
+  for (const c of calls.slice(1)) assert.deepEqual(c, { port: 4911, tries: 1 });
+});
+
 test('runSession stops a background child that the session leaves in its group after exit 0', async (t) => {
   const dir = folder(t);
   const pidFile = path.join(dir, 'child.pid');

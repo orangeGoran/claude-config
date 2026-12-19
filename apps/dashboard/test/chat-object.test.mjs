@@ -137,6 +137,19 @@ test('chatSendMsg sends the text and the selected lines of its own chat', async 
   assert.equal(c1.sel, null, 'a sent selection is cleared');
 });
 
+test('a step box tick (stay) keeps the place of the log; a typed message goes to the end', async () => {
+  const { c1 } = bindTwo();
+  const L = c1.$('clog');
+  L.scrollHeight = 3000; L.clientHeight = 500; L.scrollTop = 400; c1.follow = true;
+  await stream.chatSendMsg(c1, '2 done', undefined, undefined, { stay: true });
+  assert.equal(L.scrollTop, 400, 'the log stays at the ticked step');
+  assert.equal(c1.follow, false, 'the answer does not pull the log to the end');
+  c1.$('cin').value = 'Ana Example asks a question';
+  await stream.chatSendMsg(c1);
+  assert.equal(L.scrollTop, 3000);
+  assert.equal(c1.follow, true);
+});
+
 test('a history answer for a chat that left the page is dropped', async () => {
   const { c1, c2 } = bindTwo();
   await new Promise((r) => setTimeout(r, 5));   // the first loads that chatBind() started end first

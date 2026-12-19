@@ -44,7 +44,10 @@ export function projectChatRoutes(ctx) {
       // the title is made from the first question and its answer: the transcript of the first session of the chat
       const first = (Array.isArray(a.own) && a.own[0]) || a.current?.base || id;
       if (!a.aiTitle && !chatting && seen && !ctx.NO_SUMMARY) titles.want(proj, slug, first, lastActive);
+      // fromLead: a past lead session opened from Lead history (checklist/lead-history.mjs): its row gets the lead icon;
+      // leadRead: no message was sent in it yet (no session of its own), so it was only read and gets no Chats row
       out.push({ slug, type: a.chat, title: a.aiTitle || a.title || slug, asked: a.title || '', createdAt: a.createdAt || null, lastActive, archived: !!a.archived,
+        fromLead: !!(a.fromLead && a.fromLead.session), leadRead: !!(a.fromLead && a.fromLead.session) && !(Array.isArray(a.own) && a.own.length),
         chatting, chatWaits: ch?.waits.size || 0 });
     }
     return out.sort((x, y) => (x.slug < y.slug ? 1 : x.slug > y.slug ? -1 : 0));

@@ -1,5 +1,5 @@
 import { test, beforeEach } from 'node:test';
-import { assert, mkdirSync, rmSync, SAVE_NOTES_TEXT, at, merged, sleep, freePort, home, port, envFor, startServer, stop, until, tick, ticks, settle, CHILD_MS, quiet, newHome, call, world, two, server as sharedServer } from './conductor-helpers.mjs';
+import { assert, mkdirSync, rmSync, writeFileSync, renameSync, path, groupDir, SAVE_NOTES_TEXT, at, merged, sleep, freePort, home, port, envFor, startServer, stop, until, tick, ticks, settle, CHILD_MS, quiet, newHome, call, world, two, server as sharedServer } from './conductor-helpers.mjs';
 
 let server;
 beforeEach(() => { server = sharedServer; });
@@ -201,4 +201,52 @@ test('e2e: a closed conductor chat starts again in the mode and model the owner 
   assert.equal(s.length, 1, 'the batch starts the closed chat again');
   assert.equal(s[0].start[s[0].start.indexOf('--permission-mode') + 1], 'acceptEdits');
   assert.equal(s[0].start[s[0].start.indexOf('--model') + 1], 'opus');
+});
+
+test('e2e: a usage limit is no failed delivery: the batch waits for the reset, then goes out by itself', async () => {
+  const w = await world('cd-limit');
+  await w.on(true);
+  await w.send('warm');
+  await w.idle();
+  // real time: the conductor delivers only to a chat with 3 quiet seconds (chatIdleNow()), so the next tick delivers
+  await sleep(3500);
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  w.mark('limit-next', true, String(reset));
+  w.mergeRows(29);
+  // exactly one tick: it delivers once, and the limit stops that turn
+  await tick();
+  await until(async () => { const c = await w.cond(); return w.batches(29).length === 1 && c.queued === 1 && c.sending === 0 && c.limitUntil === reset * 1000; },
+    'the batch back in the queue, waiting for the reset');
+  assert.equal(w.ask().fails || 0, 0, 'a limit stop is no failed delivery');
+  assert.equal((await w.cond()).paused, false);
+  assert.match(server.out(), /conductor cd-limit: stopped by a Claude usage limit, the delivery waits until/);
+  // before the reset: two whole ticks send nothing
+  await sleep(3500);
+  await ticks(2);
+  await quiet();
+  assert.equal(w.batches(29).length, 1, 'nothing is sent before the reset');
+  // the reset time passed (written into the chat state: the test does not wait an hour). The chat ends first, so an
+  // open chat's own save cannot drop the test's write
+  await w.end();
+  const file = path.join(groupDir(w.g), 'ask', 'conductor.json');
+  writeFileSync(file + '.tmp', JSON.stringify({ ...w.ask(), limitUntil: Date.now() - 120000 }));
+  renameSync(file + '.tmp', file);
+  await settle(() => w.batches(29).length === 2, 'the delivery after the reset');
+  await until(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0 && c.limitUntil === null; }, 'the ack');
+});
+
+test('e2e: an owner message ends the wait for a usage limit', async () => {
+  const w = await world('cd-limit-owner');
+  await w.on(true);
+  await w.send('warm');
+  await w.idle();
+  await sleep(3500);
+  w.mark('limit-next', true, String(Math.floor(Date.now() / 1000) + 3600));
+  w.mergeRows(30);
+  await tick();
+  await until(async () => (await w.cond()).limitUntil > Date.now(), 'the wait for the reset');
+  await w.send('switched the subscription');
+  // the result of the owner turn starts the delivery (conductorSoon())
+  await until(() => w.batches(30).length === 2, 'the queued batch');
+  await until(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0 && c.limitUntil === null; }, 'the ack');
 });

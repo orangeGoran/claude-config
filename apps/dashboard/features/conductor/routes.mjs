@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, statSync } from 'node:fs';
-import { redact, statMemo, parseWaitsFor, sameConditions } from '../../core/watch.mjs';
+import { redact, statMemo, parseWaitsFor, sameConditions, LIMIT_RETRY_MS, LIMIT_SLACK_MS } from '../../core/watch.mjs';
 import { parseTickets, repoOf } from '../../core/groups.mjs';
 import { parseSprintLine, plansSprintTicket, sprintBaseProblem } from '../sprints/sprints.mjs';
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
@@ -72,13 +72,13 @@ const conductorDeliverOnce = async (group) => {
   }
   let a = loadChat(gp, CONDUCTOR_SLUG);
   // the switch went off and on (maybe in another dashboard): the owner resets the pause (D7)
-  if (a.gen !== s.gen) { a = { ...a, gen: s.gen, paused: false, fails: 0 }; saveChat(gp, CONDUCTOR_SLUG, a); }
+  if (a.gen !== s.gen) { a = { ...a, gen: s.gen, paused: false, fails: 0, limitUntil: null }; saveChat(gp, CONDUCTOR_SLUG, a); }
   // a batch that no live chat carries (a restart, a replaced chat) goes back to the front of the queue (D5)
   if (readLines(ledger.CONDUCTOR_IO, sf).length && !(ch && ch.carrying)) {
     fence();
     moveLines(ledger.CONDUCTOR_IO, sf, qf, Infinity, { front: true });
   }
-  if (a.paused || (ch && ch.carrying) || !readLines(ledger.CONDUCTOR_IO, qf).length || (ch && !chatIdleNow(ch))) return;
+  if (a.paused || limitWaits(a) || (ch && ch.carrying) || !readLines(ledger.CONDUCTOR_IO, qf).length || (ch && !chatIdleNow(ch))) return;
 
   // the fresh session: measure the context first (the answer is no conversation line, D12)
   const gen = s.gen;
@@ -140,6 +140,14 @@ const conductorDeliverOnce = async (group) => {
   if (kind === 'batch') { fence(); moveLines(ledger.CONDUCTOR_IO, sf, qf, Infinity, { front: true }); }
   conductorFailed(gp, kind);
 };
+// tells if the conductor chat state `a` waits for a Claude usage limit: until its reset time plus the slack
+const limitWaits = (a) => Number.isFinite(a.limitUntil) && Date.now() < a.limitUntil + LIMIT_SLACK_MS;
+// a turn that a Claude usage limit stopped is no failed delivery: the delivery waits for the reset (or LIMIT_RETRY_MS)
+const conductorLimited = (gp, limit) => {
+  const until = limit.resetsAt || Date.now() + LIMIT_RETRY_MS;
+  console.log('conductor ' + gp.group + ': stopped by a Claude usage limit, the delivery waits until ' + new Date(until).toISOString());
+  saveChat(gp, CONDUCTOR_SLUG, { ...loadChat(gp, CONDUCTOR_SLUG), limitUntil: until });
+};
 // counts one failed delivery of `kind` in the chat state: 3 failed batches pause; 2 failed notes turns give up the notes
 const conductorFailed = (gp, kind, stopped = false) => {
   const a = loadChat(gp, CONDUCTOR_SLUG);
@@ -158,7 +166,7 @@ const conductorFailed = (gp, kind, stopped = false) => {
  * back at the front of the queue and counts a failure. A chat that was replaced, a lost lock or a changed settings
  * generation only drops the carrier (D5). Gives true when it put a batch back.
  */
-const conductorAck = (ch, ok, why) => {
+const conductorAck = (ch, ok, why, limit = null) => {
   if (!ch.carrying) { ch.stoppedByOwner = false; return false; }
   const carrying = ch.carrying, stopped = !!ch.stoppedByOwner;
   ch.carrying = null;
@@ -172,17 +180,19 @@ const conductorAck = (ch, ok, why) => {
     else if (stopped) {
       console.log('conductor ' + group + ': the notes turn was stopped by the owner, the delivery pauses');
       saveChat(ch.proj, CONDUCTOR_SLUG, { ...loadChat(ch.proj, CONDUCTOR_SLUG), paused: true });
-    } else conductorFailed(ch.proj, 'notes');
+    } else if (limit) conductorLimited(ch.proj, limit);
+    else conductorFailed(ch.proj, 'notes');
     return false;
   }
   fence();
   if (good) {
     ledger.CONDUCTOR_IO.remove(ledger.conductorSendingFile(group));
     const a = loadChat(ch.proj, CONDUCTOR_SLUG);
-    if (a.fails) saveChat(ch.proj, CONDUCTOR_SLUG, { ...a, fails: 0 });
+    if (a.fails || a.limitUntil) saveChat(ch.proj, CONDUCTOR_SLUG, { ...a, fails: 0, limitUntil: null });
     return false;
   }
   moveLines(ledger.CONDUCTOR_IO, ledger.conductorSendingFile(group), ledger.conductorQueueFile(group), Infinity, { front: true });
+  if (limit && !stopped) { conductorLimited(ch.proj, limit); return true; }
   console.log('conductor ' + group + ': delivery failed (' + (stopped ? 'stopped by the owner' : redact(String(why || 'unknown'))) + ')');
   conductorFailed(ch.proj, 'batch', stopped);
   return true;

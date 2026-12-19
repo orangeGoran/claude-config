@@ -48,11 +48,11 @@ export function afterMergeCopyText(project, e, step) {
   return head + '\n\n' + open.map((x, i) => (i + 1) + '. ' + x.text).join('\n');
 }
 
-/** Gives the HTML of one card (`c` of afterMergeCards()). `esc`/`escA` escape text and attributes; `short` gives the short project name. */
+/** Gives the HTML of one card (`c` of afterMergeCards()). Only the box ticks a step: the step text is not in a label, so the owner can select and copy it. `esc`/`escA` escape text and attributes; `short` gives the short project name. */
 export function afterMergeCardHtml(c, esc, escA, short) {
   const e = c.entry, left = e.steps.filter((x) => !x.done).length;
-  const steps = e.steps.map((x, i) => '<li' + (x.done ? ' class="done"' : '') + '><label><input type="checkbox" data-amstep="' + i + '"' +
-    (x.done ? ' checked' : '') + '> ' + esc(x.text) + '</label>' +
+  const steps = e.steps.map((x, i) => '<li' + (x.done ? ' class="done"' : '') + '><input type="checkbox" data-amstep="' + i + '"' +
+    (x.done ? ' checked' : '') + ' aria-label="Step ' + (i + 1) + ' done"> <span>' + esc(x.text) + '</span>' +
     '<button class="amcopy" data-amcopy="' + i + '" title="Copy this step, with the PR link" aria-label="Copy step ' + (i + 1) + ' with the PR link">' + icon('copy') + '</button></li>').join('');
   const head = '<b>PR #' + e.number + ' merged: ' + left + ' step' + (left === 1 ? '' : 's') + ' left</b>' +
     '<div class="tb">' + esc(short(c.project)) + (e.title ? ' · ' + esc(e.title) : '') + '</div>';

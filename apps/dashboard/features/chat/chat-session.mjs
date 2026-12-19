@@ -3,7 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { chatRules, localRepos, permissionArgs, CHAT_RULES_RE } from '../../core/run-rules.mjs';
 import { changedParents, createdTickets, leadBetween } from '../conductor/conductor.mjs';
 import { chatTurnLine, appendChatTurn } from '../../insights.mjs';
-import { redact } from '../../core/watch.mjs';
+import { redact, turnLimitStop } from '../../core/watch.mjs';
 
 /** The server context keys used by the live chat session. */
 export const CHAT_SESSION_NEEDS = ['chatNow', 'historyNow', 'conductorNow', 'usageNow', 'chatState', 'noteAsk', 'waitWhat', 'worktreeOf', 'allProjects', 'prOpenNow', 'PROJECT_CHAT', 'ENV', 'DASH_REPO'];
@@ -182,7 +182,11 @@ export function chatSessionRoutes(ctx) {
     const { proj, slug } = ch;
     // the conductor's idle check waits for 3 quiet seconds; the answer to a control request does not count
     if (j.type !== 'control_response') ch.lastLineAt = Date.now();
-    if (j.type === 'rate_limit_event') ctx.usageNow().usageClaudeSave(j.rate_limit_info);
+    if (j.type === 'rate_limit_event') {
+      ctx.usageNow().usageClaudeSave(j.rate_limit_info);
+      // a rejected event of this turn: the turn's result tells the conductor to wait for the reset
+      if (j.rate_limit_info?.status === 'rejected') ch.turnLimit = j.rate_limit_info;
+    }
     // the claude of a tab that is not open: its lines change its tab's state, never the open tab's view
     const away = ctx.chatNow().isParked(ch);
     if (away && j.session_id && j.session_id !== ch.session && !j.parent_tool_use_id) {
@@ -282,12 +286,14 @@ export function chatSessionRoutes(ctx) {
       ch.waits.clear();
       ch.leadAsked = false;
       ch.last = { ok: !j.is_error && j.subtype === 'success', subtype: j.subtype, cost: j.total_cost_usd };
+      const limit = turnLimitStop(ch.turnLimit, j);
+      ch.turnLimit = null;
       try { appendChatTurn(chatTurnLine({ at: Date.now(), ...chatUsageOwner(proj, slug), slug, result: j })); }
       catch (e) { console.log('chat usage ' + proj.name + '/' + slug + ': ' + redact(String(e.message || e))); }
       if (proj.isGroup) {
         // the conductor: this result acks the batch it carries; a batch that failed waits for the next tick (D11)
         let putBack = false;
-        try { putBack = ctx.conductorNow().conductorAck(ch, ch.last.ok, j.subtype); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
+        try { putBack = ctx.conductorNow().conductorAck(ch, ch.last.ok, j.subtype, limit); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
         if (!putBack) ctx.conductorNow().conductorSoon(proj.group);
       }
       if (proj.isLead) {

@@ -313,8 +313,14 @@ function ckCondBarHtml(K) {
     '<i aria-hidden="true"></i>' + (K.on ? 'on' : 'off') + '</label>' +
     '<button type="button" class="mini ck-cond-gear" popovertarget="ckCondSet" aria-haspopup="true" title="Conductor settings" aria-label="Conductor settings">' +
     icon('settings', 'solo') + '</button>' +
+    // the past lead sessions of the group, in a dialog (lead-history.js)
+    '<button type="button" class="mini" data-lh-open title="Lead history: every past lead chat of this group. Open one as a chat and continue it." aria-label="Lead history">' +
+    icon('history', 'solo') + '</button>' +
     // the bar sits in the chat tab row: "paused" is a chip there, its tooltip says what to do
-    (K.paused ? '<span class="chip bad" title="Send the conductor a message to go on">paused</span>' : '') + '</div>' +
+    (K.paused ? '<span class="chip bad" title="Send the conductor a message to go on">paused</span>' : '') +
+    // a Claude usage limit stopped the last delivery: the events go out by themselves after the reset
+    (!K.paused && K.limitUntil ? '<span class="chip" title="' + ctx.escA('A Claude usage limit stopped the last delivery. The events go out by themselves after ' +
+      new Date(K.limitUntil).toLocaleString() + ', or now when you send the conductor a message.') + '">waits for the limit</span>' : '') + '</div>' +
     '<div class="hdmenu ck-cond-set" id="ckCondSet" popover aria-label="Conductor settings"><b>Conductor settings</b>' +
     '<label class="ck-rounds" title="On: the lead chats run in the permission mode Auto, so most commands run without a card">' +
     '<input type="checkbox" id="ckLeadAuto"' + (K.leadAuto ? ' checked' : '') + '> Auto mode for lead chats</label>' +

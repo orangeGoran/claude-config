@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { FOLLOW_AT_END, followAfter, bindFollow, toEnd } from './follow.js';
+import { FOLLOW_AT_END, followAfter, bindFollow, toEnd, stayPut } from './follow.js';
 
 // a log of 2000 px content in a 500 px box: the end is at top 1500
 const at = (top, height = 2000) => ({ top, height, view: 500 });
@@ -54,4 +54,15 @@ test('a scroll back to the end follows again, and toEnd follows at once', () => 
   toEnd(c, L);
   assert.equal(c.follow, true);
   assert.equal(L.scrollTop, 2000);
+});
+
+test('stayPut keeps the place: away from the end the follow stops, at the end it stays on', () => {
+  const c = { follow: true }, { L } = fakeLog();
+  L.scrollTop = 600;
+  stayPut(c, L);
+  assert.equal(c.follow, false);
+  assert.equal(L.scrollTop, 600);
+  c.follow = true; L.scrollTop = 1500;
+  stayPut(c, L);
+  assert.equal(c.follow, true);
 });

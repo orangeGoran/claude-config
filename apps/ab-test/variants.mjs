@@ -9,7 +9,7 @@ import { poolDirOf } from '../../.claude/scripts/check-slot.mjs';
 import { transcriptDir } from '../dashboard/features/insights/backfill.mjs';
 import { GIT_OPTS, NO_DIFF_CMDS, V3_REFUSAL, addRun, commitResult, defaultRun, freeLock, gitCmdFiles, nextRun, otherWorktrees, stripAgentConfig, takeLock,
   v3TestsExist } from './sandbox.mjs';
-import { BLIND_EXCLUDES, buildMetrics, diffStat, leakNeedles, leakScan, writeMetrics } from './metrics.mjs';
+import { BLIND_EXCLUDES, buildMetrics, diffStat, leakNeedles, leakScan, stageNeedles, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
 import { claudeArgs, envOf, exitCodeOf, makeHome, planPromptOf } from './side-b.mjs';
 import { RUNNABLE_TEST, defaultJudgeRun, hiddenResult, makeResultCopy, removeBelow, runCodex, runHidden } from './judge.mjs';
@@ -350,8 +350,8 @@ async function readonlySession({ stageDir, stageRel, engine, prompt, schemaName,
  * Runs the review `reviews/<snap>-<engine>/` of the snapshot `snap`, or reuses it when stageReusable() accepts it (a
  * folder that is not reusable is renamed to `.try-<k>` first). The stage folder is the session's working folder and holds
  * `plan.md`, `change.patch` (strip commit to result, BLIND_EXCLUDES left out) and `code/` (the result with the agent
- * config still stripped). The answer must pass checkShape() `findings`, else `failed: bad answer`. The leak scan uses the
- * stage folder as `tree` and `ownDir`. Writes `metrics.json` (`stage: 'review'`, `engine`, `snapshot`, `snapshotCommit`,
+ * config still stripped). The answer must pass checkShape() `findings`, else `failed: bad answer`. The leak scan uses
+ * stageNeedles() (the stage folder as `tree` and `ownDir`; a Codex stage also starts in `code/`). Writes `metrics.json` (`stage: 'review'`, `engine`, `snapshot`, `snapshotCommit`,
  * `findings`, `leak`, the usage). Gives `{ status, exitCode, signal, name, reused, metrics }`.
  */
 export async function runReview({ dir, snap, engine, repo, env = process.env, quota = quotaCheck, claude = 'claude', codex = 'codex', model = null,
@@ -386,7 +386,7 @@ export async function runReview({ dir, snap, engine, repo, env = process.env, qu
       if (errors.length) { status = 'failed: bad answer'; notes.push(`answer: ${errors.slice(0, 5).join('; ')}`); }
     }
   }
-  const needles = leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: null, ownDir: name, others, tree: stageDir });
+  const needles = stageNeedles({ repo, pr: ticket.pr, sandbox: dir, name, others });
   const m = stageMetrics({
     ticket, side: 'review', stage: 'review', engine, startedAt: s?.startedAt ?? startedAt, endedAt: Date.now(), status, logText: s?.logText ?? '',
     jsonlText: s?.jsonlText ?? '', projectsDir: s?.projectsDir ?? null, needles, codexInfo: s?.codexInfo ?? null, model: engine === 'codex' ? codexModel : null, notes,
@@ -729,7 +729,7 @@ export async function runRecheck({ dir, fixRun, engine, snap, repo, env = proces
       }
     }
   }
-  const needles = leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: null, ownDir: name, others, tree: stageDir });
+  const needles = stageNeedles({ repo, pr: ticket.pr, sandbox: dir, name, others });
   const m = stageMetrics({
     ticket, side: 'recheck', stage: 'recheck', engine, startedAt: s?.startedAt ?? startedAt, endedAt: Date.now(), status, logText: s?.logText ?? '',
     jsonlText: s?.jsonlText ?? '', projectsDir: s?.projectsDir ?? null, needles, codexInfo: s?.codexInfo ?? null, model: engine === 'codex' ? codexModel : null, notes,

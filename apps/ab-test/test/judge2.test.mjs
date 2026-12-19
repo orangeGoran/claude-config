@@ -7,9 +7,9 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { LOGIN_HINT } from '../engines.mjs';
-import { extractTree, judge2, judgeFolder, makeRequirements, resultRuns, splitHidden } from '../judge2.mjs';
+import { controlIdOf, extractTree, judge2, judgeFolder, keptJudgment, makeRequirements, resultRuns, splitHidden } from '../judge2.mjs';
 import { makeFixTree, snapshotOf } from '../variants.mjs';
-import { VARIANT_HIDDEN, fakeVariantSandbox, git } from './ab-helpers.mjs';
+import { VARIANT_HIDDEN, fakeVariantSandbox, folder, git } from './ab-helpers.mjs';
 
 const readJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
 
@@ -293,4 +293,131 @@ test('judge2 makes a passing and a failing variant file unjudged when the contro
   assert.equal(q.hidden.unjudged, 2);
   assert.deepEqual(q.hidden.new, { pass: 0, fail: 0 });
   assert.match(out.lines.find((l) => l.startsWith('B:')), /unjudged 2/);
+});
+
+// ---- keep a judged variant ----
+
+test('keptJudgment is true only for a done record of the same result commit, control id, list id and no unjudged file', (t) => {
+  const dir = folder(t);
+  const v2 = path.join(dir, 'v2');
+  mkdirSync(v2);
+  const metricsFile = path.join(dir, 'metrics.json');
+  const res = { commit: 'c0ffee1', metricsFile };
+  const good = { variant: 'B', resultCommit: 'c0ffee1', controlId: 'aaaa000011112222', status: 'done' };
+  const setRec = (rec) => (rec ? writeFileSync(path.join(v2, 'B.json'), JSON.stringify(rec)) : rmSync(path.join(v2, 'B.json'), { force: true }));
+  const setQ = (listId, unjudged) => writeFileSync(metricsFile, JSON.stringify({ quality2: { requirements: { listId }, hidden: { unjudged } } }));
+  const kept = () => keptJudgment({ v2, variant: 'B', res, listId: 'list0000aaaa1111', controlId: 'aaaa000011112222' });
+  setRec(good); setQ('list0000aaaa1111', 0);
+  assert.equal(kept(), true);
+  setRec({ ...good, resultCommit: 'beef002' });
+  assert.equal(kept(), false, 'another result commit');
+  setRec({ ...good, controlId: 'bbbb000011112222' });
+  assert.equal(kept(), false, 'another control id');
+  const { controlId, ...noControl } = good;
+  void controlId;
+  setRec(noControl);
+  assert.equal(kept(), false, 'a record with no control id');
+  setRec({ ...good, status: 'failed: bad answer (missing R1)' });
+  assert.equal(kept(), false, 'a failed record');
+  setRec(null);
+  assert.equal(kept(), false, 'no record');
+  setRec(good); setQ('list9999aaaa1111', 0);
+  assert.equal(kept(), false, 'another list id');
+  setQ('list0000aaaa1111', 1);
+  assert.equal(kept(), false, 'an unjudged file');
+  // the judge models and effort must be the same as the record's
+  const by = { codexModel: 'codex-test-1', effort: 'high', model: null };
+  setRec({ ...good, judgeBy: by }); setQ('list0000aaaa1111', 0);
+  const keptBy = (judgeBy) => keptJudgment({ v2, variant: 'B', res, listId: 'list0000aaaa1111', controlId: 'aaaa000011112222', judgeBy });
+  assert.equal(keptBy(by), true);
+  assert.equal(keptBy({ ...by, codexModel: 'codex-test-2' }), false, 'another judge model');
+  assert.equal(keptBy({ ...by, effort: 'low' }), false, 'another effort');
+  assert.equal(kept(), false, 'a record with judgeBy against a call with none');
+});
+
+test('controlIdOf does not change with the item order and changes with a pass count', () => {
+  const a = { file: 'test/a.test.mjs', result: { judged: true, pass: 2, fail: 0, failures: [], passes: [] } };
+  const b = { file: 'test/b.test.mjs', result: { judged: true, pass: 1, fail: 1, failures: [], passes: [] } };
+  assert.match(controlIdOf([a, b]), /^[0-9a-f]{16}$/);
+  assert.equal(controlIdOf([a, b]), controlIdOf([b, a]));
+  assert.notEqual(controlIdOf([a, b]), controlIdOf([{ ...a, result: { ...a.result, pass: 3 } }, b]));
+  // the same counts with another failed test name: applyControl() matches by name, so the id changes
+  const bx = { ...b, result: { ...b.result, failures: [{ name: 'Ana fails', line: '', comments: [] }] } };
+  const by = { ...b, result: { ...b.result, failures: [{ name: 'Ana fails again', line: '', comments: [] }] } };
+  assert.notEqual(controlIdOf([a, bx]), controlIdOf([a, by]));
+  // a load failure (before the first test) changes the id too
+  const bl = { ...b, result: { ...b.result, failures: [{ name: 'Ana fails', line: '', comments: [], beforeFirstTest: true }] } };
+  assert.notEqual(controlIdOf([a, bx]), controlIdOf([a, bl]));
+  // the same counts with another passed test name: A's new and existing split uses the passed names
+  const ap = { ...a, result: { ...a.result, passes: ['Ana logs in', 'Ana logs out'] } };
+  const aq = { ...a, result: { ...a.result, passes: ['Ana logs in', 'Ana signs up'] } };
+  assert.notEqual(controlIdOf([ap, b]), controlIdOf([aq, b]));
+  assert.equal(controlIdOf([ap, b]), controlIdOf([{ ...ap, result: { ...ap.result, passes: ['Ana logs out', 'Ana logs in'] } }, b]));
+  // the same failure name with another failure text: classify() reads it (shape or behaviour)
+  const bt = { ...b, result: { ...b.result, failures: [{ name: 'Ana fails', line: 'Cannot find module', comments: [] }] } };
+  assert.notEqual(controlIdOf([a, bx]), controlIdOf([a, bt]));
+});
+
+test('judge2 with keep skips a judged variant and keeps its record; with no keep it judges it again', async (t) => {
+  const sb = await fakeVariantSandbox(t);
+  const first = await judge2(args(sb, { variants: ['B'], keep: true }));
+  assert.equal(first.exitCode, 0, first.lines.join('\n'));
+  const recFile = path.join(sb.dir, 'judge', 'v2', 'B.json');
+  const recText = readFileSync(recFile, 'utf8');
+  assert.match(JSON.parse(recText).controlId, /^[0-9a-f]{16}$/);
+  const q = readJson(path.join(sb.dir, 'runs', 'b-1', 'metrics.json')).quality2;
+  const count = (kind) => sb.vbin.calls().filter((c) => c.kind === kind).length;
+  const judged = count('judge2'), confirmed = count('confirm');
+
+  const kept = await judge2(args(sb, { variants: ['B'], keep: true }));
+  assert.equal(kept.exitCode, 0, kept.lines.join('\n'));
+  assert.ok(kept.lines.includes('B: kept (judged before)'), kept.lines.join('\n'));
+  assert.equal(count('judge2'), judged);
+  assert.equal(count('confirm'), confirmed);
+  assert.equal(readFileSync(recFile, 'utf8'), recText);
+  assert.deepEqual(readJson(path.join(sb.dir, 'runs', 'b-1', 'metrics.json')).quality2, q);
+
+  // another judge effort: the old judgment is not kept
+  const otherEffort = await judge2(args(sb, { variants: ['B'], keep: true, effort: 'effort-test-2' }));
+  assert.equal(otherEffort.exitCode, 0, otherEffort.lines.join('\n'));
+  assert.ok(!otherEffort.lines.includes('B: kept (judged before)'), otherEffort.lines.join('\n'));
+  assert.equal(count('judge2'), judged + 1);
+  assert.equal(JSON.parse(readFileSync(recFile, 'utf8')).judgeBy.effort, 'effort-test-2');
+
+  const again = await judge2(args(sb, { variants: ['B'] }));
+  assert.equal(again.exitCode, 0, again.lines.join('\n'));
+  assert.ok(!again.lines.includes('B: kept (judged before)'));
+  assert.equal(count('judge2'), judged + 2);
+});
+
+test('judge2 with keep judges again when the control run changed or has an unjudged file', async (t) => {
+  const sb = await fakeVariantSandbox(t);
+  const okTap = 'TAP version 13\nok 1 - Ana passes\n1..1\n# pass 1\n# fail 0\n';
+  const twoTap = 'TAP version 13\nok 1 - Ana passes\nok 2 - Ana passes again\n1..2\n# pass 2\n# fail 0\n';
+  let control = okTap, controlCode = 0;
+  const runHidden = ({ files, outDir }) => files.map((file) => (outDir.endsWith('merge-tap')
+    ? { file, code: controlCode, text: control }
+    : { file, code: 0, text: okTap }));
+  const call = () => judge2({ ...args(sb), variants: ['B'], keep: true, deps: { ...sb.common.deps, run: sb.run, runHidden } });
+  const judges = () => sb.vbin.calls().filter((c) => c.kind === 'judge2').length;
+
+  assert.equal((await call()).exitCode, 0);
+  assert.equal(judges(), 1);
+  const same = await call();
+  assert.ok(same.lines.includes('B: kept (judged before)'), same.lines.join('\n'));
+  assert.equal(judges(), 1);
+
+  control = twoTap;
+  const changed = await call();
+  assert.ok(!changed.lines.includes('B: kept (judged before)'), changed.lines.join('\n'));
+  assert.equal(judges(), 2, 'another control id judges again');
+
+  control = ''; controlCode = 2;
+  const unjudged = await call();
+  assert.ok(!unjudged.lines.includes('B: kept (judged before)'), unjudged.lines.join('\n'));
+  assert.equal(judges(), 3, 'an unjudged control file judges again');
+  // the same unjudged control output again: the control id is the same, and the variant is still judged again
+  const sameUnjudged = await call();
+  assert.ok(!sameUnjudged.lines.includes('B: kept (judged before)'), sameUnjudged.lines.join('\n'));
+  assert.equal(judges(), 4, 'an unjudged control file is never kept');
 });

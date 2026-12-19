@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { scanLog, claudeUsage, promptCount, agentsReads, leakNeedles, leakScan, diffStat, buildMetrics, writeMetrics, readPlan, BLIND_EXCLUDES, PROMPT_RULE, activeMinutes, logActivity, ACTIVE_GAP_MS, shellCommands } from '../metrics.mjs';
+import { scanLog, claudeUsage, promptCount, agentsReads, leakNeedles, leakScan, diffStat, buildMetrics, writeMetrics, readPlan, BLIND_EXCLUDES, PROMPT_RULE, activeMinutes, logActivity, ACTIVE_GAP_MS, shellCommands, stageNeedles } from '../metrics.mjs';
 import { folder, git, fakeRepo } from './ab-helpers.mjs';
 
 const mu = (input, output, cost) => ({ 'claude-test-1': { inputTokens: input, outputTokens: output, cacheReadInputTokens: 10, cacheCreationInputTokens: 5, costUSD: cost } });
@@ -219,6 +219,96 @@ test('leakScan flags a path of another worktree of the main checkout', (t) => {
   // without others, the same read is not flagged
   const plain = leakNeedles({ repo, pr: 335, sandbox: '/tmp/ab/9001', own: 'b-2' });
   assert.equal(leakScan([{ name: 'Read', input: { file_path: `${wt}/apps/x.mjs` } }], plain).suspect, false);
+});
+
+test('leakScan reads a shell option word with c (zsh -lc) as -c: a heredoc body of a program is not scanned', (t) => {
+  const { needles } = treeSandbox(t);
+  const clean = [
+    bash("/bin/zsh -lc \"cat > src/a.mjs <<'EOF'\nimport x from '../../lib/x.mjs';\nEOF\""),
+    bash("/bin/zsh -lc \"python3 - <<'PY'\np='docs/a.md';s=open(p).read().replace('../old','../new')\nPY\""),
+  ];
+  for (const c of clean) assert.deepEqual(leakScan([c], needles), { suspect: false, lines: [] }, JSON.stringify(c));
+  const hits = [
+    bash("/bin/zsh -lc 'cat ../../../ticket.json'"),
+    bash("bash -ec 'cd ..; cat ../ticket.json'"),
+    // a long option with a c is not -c: its next word is still a path
+    bash('zsh --check ../../../ticket.json'),
+    // the command word of the shell text is a path: a script outside the tree
+    bash('/bin/zsh -lc ../../../tool.sh'),
+    bash("/bin/zsh -lc '../../../tool.sh --flag'"),
+  ];
+  for (const h of hits) {
+    const r = leakScan([h], needles);
+    assert.equal(r.suspect, true, JSON.stringify(h));
+    assert.match(r.lines[0], /^Bash \(path outside the tree\): /, JSON.stringify(h));
+  }
+});
+
+// a sandbox in a temp folder with experiment 2 stage folders: each review and recheck stage has a `code/` folder
+const stageSandbox = (t) => {
+  const sandbox = folder(t);
+  for (const d of ['reviews/b-1-codex/code/src', 'reviews/b-1-claude/code', 'reviews/x-1-codex/code', 'rechecks/c1-1-codex/code', 'rechecks/c1-1-claude/code', 'runs/x-1/tree']) {
+    mkdirSync(path.join(sandbox, d), { recursive: true });
+  }
+  const needles = (name) => stageNeedles({ repo: folder(t), pr: 335, sandbox, name });
+  return { sandbox, needles };
+};
+const codexCall = (inner) => bash(`/bin/zsh -lc ${inner}`);
+
+test('leakScan of a Codex review stage clears only a stage input read from its code folder', (t) => {
+  const { needles } = stageSandbox(t);
+  const review = needles('reviews/b-1-codex');
+  for (const c of [codexCall("\"sed -n '1,5p' ../change.patch\""), codexCall('"rg -n x ../plan.md"')]) {
+    assert.deepEqual(leakScan([c], review), { suspect: false, lines: [] }, JSON.stringify(c));
+  }
+  const hits = [
+    codexCall("'cat ../x-1-codex/answer.json'"),           // a neighbour stage: in the tree from code/, not a stage input
+    codexCall("'echo x > ../notes.txt; rm ../notes.txt'"),  // a name that is not a stage input
+    codexCall("'cat ../../ticket.json'"),                    // the sandbox root
+    codexCall("'cat ../../../ticket.json'"),
+    codexCall("'cat ../change.patch ../notes.txt'"),         // one input and one other name in the same call
+    codexCall("'A=../plan.md B=../notes.txt python3 read.py'"),  // each assignment counts, not only the first one
+    codexCall("'cat ../../reviews/change.patch'"),           // an input name from the stage root, but outside the tree from code/
+  ];
+  for (const h of hits) assert.equal(leakScan([h], review).suspect, true, JSON.stringify(h));
+  assert.deepEqual(review.inputs, ['plan.md', 'change.patch']);
+  assert.ok(review.starts.length > 0);
+});
+
+test('leakScan of a Claude review, a run and a Codex recheck stage', (t) => {
+  const { needles } = stageSandbox(t);
+  // a Claude stage gets no start folders: its folder is known
+  const claude = needles('reviews/b-1-claude');
+  assert.deepEqual(claude.starts, []);
+  assert.equal(leakScan([bash('cat ../plan.md')], claude).suspect, true);
+  // a Codex recheck: its own input names
+  const recheck = needles('rechecks/c1-1-codex');
+  assert.deepEqual(leakScan([codexCall('"cat ../fix.patch"')], recheck), { suspect: false, lines: [] });
+  assert.equal(leakScan([codexCall("'cat ../c1-1-claude/answer.json'")], recheck).suspect, true);
+  // a run gets its tree and no start folders: runs/x-1/plan.md is outside the tree
+  const run = needles('runs/x-1');
+  assert.deepEqual(run.starts, []);
+  assert.equal(run.ownDir, 'runs/x-1');
+  assert.equal(leakScan([bash('cat ../plan.md')], run).suspect, true);
+  assert.throws(() => needles('judge/v2'), /not a run or stage folder/);
+  assert.throws(() => needles('reviews/b-1-codex.try-1'), /not a run or stage folder/);
+});
+
+test('stage alternate starts apply to Read, Grep and Glob paths without clearing other escapes', (t) => {
+  const { needles } = stageSandbox(t);
+  const review = needles('reviews/b-1-codex');
+  const clean = [
+    { name: 'Read', input: { file_path: '../plan.md' } },
+    { name: 'Grep', input: { path: '../change.patch', pattern: 'example' } },
+    { name: 'Glob', input: { path: '.', pattern: '../change.patch' } },
+  ];
+  for (const call of clean) assert.deepEqual(leakScan([call], review), { suspect: false, lines: [] }, JSON.stringify(call));
+  const hits = [
+    { name: 'Read', input: { file_path: '../notes.txt' } },
+    { name: 'Grep', input: { path: '../../ticket.json', pattern: 'example' } },
+    { name: 'Glob', input: { path: '.', pattern: '../notes.txt' } },
+  ];
+  for (const call of hits) assert.equal(leakScan([call], review).suspect, true, JSON.stringify(call));
 });
 
 test('diffStat counts an added, a changed and a binary file', (t) => {

@@ -1,8 +1,10 @@
 // The pure checks of the watcher's auto-resume of a run that a Claude usage limit stopped.
 // Guide: docs/plans-dashboard.md, "Launch queue". The watcher step is in ./watcher.mjs.
 
+import { LIMIT_SLACK_MS } from '../../core/watch.mjs';
+
 /** A stop is due this long (ms) after its reset time; a Claude reading proves "low" only this long after the stop. */
-export const LIMIT_RESUME_SLACK_MS = 60000;
+export const LIMIT_RESUME_SLACK_MS = LIMIT_SLACK_MS;
 /** The number of resume tries per stop before the watcher gives up and tells the owner. */
 export const LIMIT_RESUME_TRIES = 3;
 

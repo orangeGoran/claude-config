@@ -38,4 +38,12 @@ function toEnd(c, L) {
   L.scrollTop = L.scrollHeight;
 }
 
-export { FOLLOW_AT_END, followAfter, bindFollow, toEnd };
+/**
+ * Keeps the place of the log `L` of the chat `c` (a step box ticked higher up sends a message). Away from the end the
+ * follow stops, so the paints of the sent message and of the answer do not pull the owner to the end.
+ */
+function stayPut(c, L) {
+  if (L.scrollHeight - L.scrollTop - L.clientHeight >= FOLLOW_AT_END) c.follow = false;
+}
+
+export { FOLLOW_AT_END, followAfter, bindFollow, toEnd, stayPut };

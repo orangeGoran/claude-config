@@ -204,7 +204,7 @@ export async function runB({ dir, n = null, model = null, env = process.env, rep
         if (checking || stopReason) return;
         checking = true;
         try {
-          const q = await quota({ port: env.DASH_PORT });
+          const q = await quota({ port: env.DASH_PORT, tries: 1 });
           if (ended || stopReason) return;
           if (!q.go && MISSING_READING.test(q.reason)) { if (!notes.includes(`quota: ${q.reason}`)) notes.push(`quota: ${q.reason}`); }
           else if (!q.go) { notes.push(`quota stop: ${q.reason}`); stop('quota'); }
