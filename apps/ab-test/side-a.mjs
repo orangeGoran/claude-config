@@ -485,7 +485,7 @@ export function sideAMetrics({ ticket, repo, slug, runsDir, projectsDir = defaul
 /**
  * Writes `runs/a-1/metrics.json` of the sandbox `dir` for the merged run `slug`. `repo` is the main checkout (the
  * `--repo` option, else ticket.json `repo`); `deps` gives `runsDir`, `projectsDir`, `codexDir`, `tasksText` and `run`.
- * Refuses a sandbox with no ticket.json, holds the sandbox lock, and keeps the `quality`, `quality2` (judge v2) and `quality3` (judge v3) of an
+ * Refuses a sandbox with no ticket.json, holds the sandbox lock, and keeps the `quality`, `quality2` (judge v2), `quality3` (judge v3) and `checks` (with `checksCommit`) of an
  * existing A metrics file and its `tests` when they are not null (with the note `tests: kept from the earlier side-a`).
  * A target ticket (ticket.json `target`) reads its target from the targets file of the harness root `root`.
  * Gives `{ file, metrics }`.
@@ -509,6 +509,8 @@ export function writeSideA({ dir, slug, repo = null, root = null, deps = {} }) {
     metrics.quality = old?.quality ?? null;
     if (old?.quality2 !== undefined) metrics.quality2 = old.quality2;
     if (old?.quality3 !== undefined) metrics.quality3 = old.quality3;
+    // the script checks of the merge commit (variants): the merge does not change, so they stay
+    if (old?.checks !== undefined) { metrics.checks = old.checks; metrics.checksCommit = old.checksCommit ?? null; }
     // the background output files that the split reads can be gone now (a restart of the Mac): keep a good earlier split
     if (old?.tests != null) { metrics.tests = old.tests; metrics.notes.push('tests: kept from the earlier side-a'); }
     writeMetrics(file, metrics);

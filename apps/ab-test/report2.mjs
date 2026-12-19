@@ -10,6 +10,7 @@ import { RULE, esc, median, notesHtml, page, planningOf, roundTickets } from './
 import { targetDir } from './sandbox.mjs';
 import { targetOf } from './targets.mjs';
 import { FIX_VARIANTS, VARIANTS } from './variants.mjs';
+import { checkText } from './checks.mjs';
 
 /** The columns of the experiment 2 tables: side A and the 5 variants. */
 export const EXP2_COLUMNS = Object.freeze(['A', 'B', ...FIX_VARIANTS]);
@@ -463,9 +464,20 @@ function exp2Table(row) {
       return mine.length ? `${mine.map((l) => esc(l.name)).join(', ')}: ${usageText(tokens[v].lost)} (not in the total)` : 'none';
     })],
   ];
+  if (EXP2_COLUMNS.some((v) => Array.isArray(resultOf(row, v)?.checks))) rows.push(['Script checks', cell((v) => checksCell(resultOf(row, v)))]);
   if (hasV3(row)) rows.push(...v3Rows(row, cell));
   return `${head}<table><tr><th></th>${EXP2_COLUMNS.map((v) => `<th>${esc(v)}</th>`).join('')}</tr>`
     + `${rows.map(([k, v]) => `<tr><th>${k}</th>${v}</tr>`).join('')}</table>${v3CostLine(row)}`;
+}
+
+/**
+ * The script checks cell of the result metrics `m`: one line per check (checkText(), escaped), or `not run` when `m` has no
+ * `checks`. A check with a first line shows it after `: ` when it failed.
+ */
+function checksCell(m) {
+  if (!Array.isArray(m?.checks)) return 'not run';
+  if (!m.checks.length) return 'none';
+  return m.checks.map((c) => esc(`${checkText(c)}${Number.isInteger(c.exit) && c.exit !== 0 && c.firstLine ? `: ${c.firstLine}` : ''}`)).join('<br>');
 }
 
 /** True when the ticket of `row` has a judge v3 file (`kept.json`, `cost.json`) or a `quality3`. */
@@ -629,6 +641,8 @@ function targetCell(row, v) {
   const t = variantTokens(row, v);
   const q = q3Of(row, v);
   const parts = [`Claude ${tok(t.claude)}`, `Codex ${tok(t.codex)}`, `${num(t.min)} min`, q ? `v3 ${v3RateText(q)}` : 'v3 not judged'];
+  const m = resultOf(row, v);
+  if (Array.isArray(m?.checks)) parts.push(`checks: ${checksCell(m)}`);
   const why = targetNotCounted(row, v);
   if (why.length) parts.push(`<span class="miss">not counted: ${why.map(esc).join(', ')}</span>`);
   return parts.join('<br>');
@@ -685,8 +699,8 @@ function targetCostList(rows) {
 /**
  * Gives the HTML page of experiment 2 on the targets: the title `A/B experiment 2 on the targets: <keys> (#403)`, one
  * `<section>` per key of `keys` (rows from `byKey`, targetExp2Rows()) with one table (a row per ticket, the columns
- * TARGET_EXP2_COLUMNS, per cell the Claude tokens, the Codex tokens, the active minutes and the v3 rate per suite and both,
- * or the not-counted reasons), the summary of that key and the judge v3 cost per ticket and its sum in tokens; then the
+ * TARGET_EXP2_COLUMNS, per cell the Claude tokens, the Codex tokens, the active minutes, the v3 rate per suite and both,
+ * the script checks of the result when it has them, and the not-counted reasons), the summary of that key and the judge v3 cost per ticket and its sum in tokens; then the
  * summary over all keys and the notes Markdown `notes`. It shows no money value, no winner and no root path.
  */
 export function targetsExp2Html({ keys, byKey, notes = '' }) {

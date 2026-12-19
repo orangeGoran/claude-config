@@ -993,7 +993,7 @@ test('targets --check 1: a good file exits 0; a failing probe, no file and no ta
   const lines = out.logs.join('\n');
   assert.match(lines, new RegExp(`^web: origin/HEAD ${r.merge.slice(0, 8)}$`, 'm'));
   assert.match(lines, /^web: node -v → v\d+\./m);
-  assert.match(lines, /^web: 1 judge rule, 1 ticket$/m);
+  assert.match(lines, /^web: 1 judge rule, 1 ticket, 0 checks, 0 hard rules$/m);
   writeTargets(root, { web: { root: r.repo, probe: [['node', '-e', 'process.exit(3)']] } });
   assert.equal(await check(), 2);
   assert.match(out.logs.join('\n'), /^web: node -e process\.exit\(3\) → exit 3 {2}FAILED$/m);

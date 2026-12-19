@@ -102,7 +102,40 @@ function checkTarget(key, t) {
     return { pr, slug: x.slug };
   });
   if (t.acceptance !== undefined) out.acceptance = checkAcceptance(t.acceptance, bad);
+  out.checks = checkChecks(t.checks ?? [], bad);
+  const rules = t.rules ?? [];
+  if (!isStrings(rules, false) || rules.some((r) => !r.trim() || r.length > MAX_RULE)) bad('rules', `must be a list of texts of 1 to ${MAX_RULE} characters`);
+  out.rules = [...rules];
   return out;
+}
+
+/** The longest label of a script check and the longest hard rule text of a target. */
+export const MAX_LABEL = 40;
+export const MAX_RULE = 500;
+
+/**
+ * Checks the optional `checks` field of a target (the script checks of each result): a list of `{ label, command, paths?,
+ * needs? }`. `label`: 1 to MAX_LABEL characters, unique in the list. `command`: a non-empty list of strings. `paths`: a list
+ * of regular expression texts; the check runs only when a changed file of the result matches one. `needs`: a command (a
+ * non-empty list of strings) that must pass before the check runs, else the check is `not run`. `bad(field, why)` throws.
+ * Gives the list with `paths` and `needs` filled (`[]`, null).
+ * Example: `{ label: 'migrations', command: ['pnpm', 'migration:check'], paths: ['\\.entity\\.ts$'], needs: ['node', 'db-up.mjs'] }`.
+ */
+function checkChecks(checks, bad) {
+  if (!Array.isArray(checks)) bad('checks', 'must be a list of checks');
+  const labels = new Set();
+  return checks.map((c, i) => {
+    if (!isObject(c)) bad(`checks[${i}]`, 'must be an object');
+    if (typeof c.label !== 'string' || !c.label.trim() || c.label.length > MAX_LABEL) bad(`checks[${i}].label`, `must be a text of 1 to ${MAX_LABEL} characters`);
+    if (labels.has(c.label)) bad(`checks[${i}].label`, `${c.label} is used twice`);
+    labels.add(c.label);
+    if (!isStrings(c.command, true)) bad(`checks[${i}].command`, 'must be a non-empty list of strings');
+    const paths = c.paths ?? [];
+    if (!Array.isArray(paths) || paths.some((p) => typeof p !== 'string' || !p || !compiles(p))) bad(`checks[${i}].paths`, 'must be a list of regular expression texts');
+    const needs = c.needs ?? null;
+    if (needs !== null && !isStrings(needs, true)) bad(`checks[${i}].needs`, 'must be a non-empty list of strings or null');
+    return { label: c.label, command: [...c.command], paths: [...paths], needs: needs && [...needs] };
+  });
 }
 
 /** The longest framework text and suffix of the `acceptance` field of a target. */
@@ -156,7 +189,7 @@ const firstLine = (text) => String(text ?? '').trim().split('\n')[0] ?? '';
 /**
  * Checks each target of the targets file of `root` before a run: the root folder, `origin/HEAD` of its repo, each probe
  * command (run in the root with the env of `envFor({ env, home, mark: 'probe', target })`, a new temp HOME), the judge rule
- * count and the ticket count. `run` is the command runner. Gives `{ ok, lines }`; `ok` is false for a missing file, a bad
+ * count, the ticket count, the script check count and the hard rule count. `run` is the command runner. Gives `{ ok, lines }`; `ok` is false for a missing file, a bad
  * file, a file with no targets or any failed item.
  */
 export function checkTargets({ root, env = process.env, run = defaultRun, envFor }) {
@@ -187,7 +220,8 @@ export function checkTargets({ root, env = process.env, run = defaultRun, envFor
         else lines.push(`${key}: ${label} → ${firstLine(r.stdout)}`);
       }
     } finally { rmSync(home, { recursive: true, force: true }); }
-    lines.push(`${key}: ${t.judge.length} judge rule${t.judge.length === 1 ? '' : 's'}, ${t.tickets.length} ticket${t.tickets.length === 1 ? '' : 's'}`);
+    const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    lines.push(`${key}: ${count(t.judge.length, 'judge rule')}, ${count(t.tickets.length, 'ticket')}, ${count(t.checks.length, 'check')}, ${count(t.rules.length, 'hard rule')}`);
   }
   return { ok, lines };
 }

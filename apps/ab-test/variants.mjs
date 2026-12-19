@@ -15,6 +15,7 @@ import { claudeArgs, envOf, exitCodeOf, makeHome, makeSetupHome, planPromptOf, s
 import { RUNNABLE_TEST, defaultJudgeRun, hiddenResult, makeResultCopy, prepareTargetCopy, removeBelow, runCodex, runHidden } from './judge.mjs';
 import { targetOf } from './targets.mjs';
 import { runSession } from './session.mjs';
+import { checksLine, failedCheckLines, runAChecks, runRunChecks } from './checks.mjs';
 import {
   LOGIN_HINT, SCHEMAS, authLinkOk, checkCoverage, checkShape, claudeStageArgs, codexArgs, codexLoadedAgents, codexRolloutUsage, codexToolUses,
   codexUsage, coverageOk, coverageText, loginChanged, makeCodexHome, structuredAnswer,
@@ -59,6 +60,21 @@ Then list the new defects that fix.patch adds in newFindings, with the fields of
 list style notes.
 Answer only with JSON in the given schema.
 `;
+
+/** The last line of the review and recheck prompts. */
+const ANSWER_LINE = 'Answer only with JSON in the given schema.\n';
+
+/**
+ * Gives `prompt` (REVIEW_PROMPT or RECHECK_PROMPT) with the hard rules `rules` of a target: one paragraph before the last
+ * line, `The project has these hard rules; a change that breaks one is a finding (kind bug):` and one `- <rule>` line per
+ * rule. With no rule it gives `prompt` unchanged, so the results of claude-config stay comparable.
+ */
+export function withRules(prompt, rules = []) {
+  if (!rules?.length) return prompt;
+  if (!prompt.endsWith(ANSWER_LINE)) throw new Error('withRules: the prompt has no answer line');
+  const para = ['The project has these hard rules; a change that breaks one is a finding (kind bug):', ...rules.map((r) => `- ${r}`)].join('\n');
+  return `${prompt.slice(0, -ANSWER_LINE.length)}${para}\n${ANSWER_LINE}`;
+}
 
 /** The first part of the fix prompt; `<tree>` becomes the variant tree. */
 const FIX_HEAD = (tree) => `The independent reviewers found the issues below in your change, and the test run of your changed test files gave the results below. Fix each valid finding in one pass, with a test where one is missing. When you think a finding is not valid, do not change the code for it and say why in one line. Your working folder is ${tree}; edit only files below it. Do not commit.`;
@@ -176,12 +192,24 @@ export function moveToTry(dir, p) {
   return `${r}.try-${k}`;
 }
 
-/** Gives the Codex usage of a session: the rollout delta, else the `turn.completed` fallback (with a note), else null. */
-export function codexMeasure({ codexHome, startMs, jsonlText, notes }) {
+/**
+ * Gives the Codex usage of a session: the rollout delta, else the `turn.completed` fallback (with a note), else null.
+ * The `turn.completed` usage of a resumed thread (`exec resume`) is the total of the whole thread, so it holds the tokens of
+ * the snapshot session too: with `resumed` true, the fallback subtracts `baseTotal` (the Codex total of the snapshot) and
+ * notes it. A resumed session with no `baseTotal`, or with a `turn.completed` total below it, is not measured.
+ * Example: a fix with `turn.completed` 4967659 and `baseTotal` 2015359 → `total` 2952300.
+ */
+export function codexMeasure({ codexHome, startMs, jsonlText, notes, resumed = false, baseTotal = null }) {
   const ru = codexRolloutUsage({ codexHome, startMs });
   const cu = codexUsage(jsonlText);
   let total = ru.total;
-  if (total === null && cu.total !== null) { total = cu.total; notes.push('codex tokens from turn.completed (no rollout token_count)'); }
+  if (total === null && cu.total !== null) {
+    if (!resumed) { total = cu.total; notes.push('codex tokens from turn.completed (no rollout token_count)'); }
+    else if (typeof baseTotal === 'number' && Number.isFinite(baseTotal) && cu.total >= baseTotal) {
+      total = cu.total - baseTotal;
+      notes.push(`codex tokens from turn.completed ${cu.total} minus the snapshot total ${baseTotal} (no rollout token_count)`);
+    } else notes.push(`codex turn.completed ${cu.total} holds the snapshot session, and the snapshot total ${baseTotal ?? 'is unknown'}`);
+  }
   if (total === null) notes.push('codex tokens not measured');
   return { usage: { total, unmeasured: total === null ? 1 : 0, threadId: cu.threadId }, activeMin: round1(ru.activeMin), rollout: ru.total !== null, turn: cu.total !== null };
 }
@@ -324,7 +352,8 @@ export async function runCodexImpl({ dir, repo, env = process.env, quota = quota
  * `.claude/bootstrap.json` and the target setup (prepareTargetCopy(), home `runs/<runName>/setup-home`, log
  * `runs/<runName>/retest-setup.log`), and each file runs by its judge rule (`rules: target.judge`; a file with no rule is a
  * support file). A failed setup throws `retest setup failed: <cmd>`; a setup that a signal stopped throws an error with
- * `signal`. `prepare` replaces prepareTargetCopy() (tests).
+ * `signal`. After a setup that passed, the mark `runs/<runName>/retest-copy.ok` holds `to`, so the script checks use the
+ * copy again (checkCopy() of checks.mjs). `prepare` replaces prepareTargetCopy() (tests).
  */
 export async function retestRun({ dir, runName, from, to, repo, env = process.env, run = defaultRun, hidden = runHidden, target = null, prepare = prepareTargetCopy }) {
   const runDir = path.join(dir, 'runs', runName);
@@ -333,6 +362,7 @@ export async function retestRun({ dir, runName, from, to, repo, env = process.en
   const files = git(run, ['-C', tree, 'diff', ...NO_DIFF_CMDS, '--name-only', '--diff-filter=ACMR', from, to]).split('\n').filter(Boolean).filter((p) => pattern.test(p));
   const copy = path.join(runDir, 'retest-copy');
   const outDir = path.join(runDir, 'retest');
+  rmSync(`${copy}.ok`, { force: true });
   removeBelow(dir, copy);
   removeBelow(dir, outDir);
   if (!files.length) return hiddenResult([]);
@@ -341,6 +371,8 @@ export async function retestRun({ dir, runName, from, to, repo, env = process.en
   const res = await prepare({ copy, target, env, home: makeSetupHome(runDir), log: path.join(runDir, 'retest-setup.log'), run });
   if (res?.signal) throw Object.assign(new Error(`retest setup stopped: ${res.signal}`), { signal: res.signal });
   if (res && !res.ok) throw new Error(`retest setup failed: ${res.cmd}`);
+  // the mark: the script checks (checkCopy()) use this copy again, with its setup
+  writeFileSync(`${copy}.ok`, `${to}\n`);
   return hiddenResult(hidden({ repo, copy, files, outDir, env, run, rules: target.judge, target }));
 }
 
@@ -439,7 +471,7 @@ export async function runReview({ dir, snap, engine, repo, env = process.env, qu
     codeCopy({ dir, runName: snap.name, commit: snap.resultCommit, into: path.join(stageDir, 'code'), run });
   } catch (e) { status = `failed: setup ${e.message}`; }
   if (!status) {
-    s = await readonlySession({ stageDir, stageRel: name, engine, prompt: REVIEW_PROMPT, schemaName: 'findings', cap: CAPS.review, dir, repo, ticket, env, quota,
+    s = await readonlySession({ stageDir, stageRel: name, engine, prompt: withRules(REVIEW_PROMPT, target?.rules), schemaName: 'findings', cap: CAPS.review, dir, repo, ticket, env, quota,
       quotaEveryMs, claude, codex, model, codexModel, effort, realHome, others, target, runCodexFn: deps.runCodex ?? runCodex });
     notes.push(...s.notes);
     status = s.status;
@@ -502,9 +534,11 @@ export function mergeFindings(lists) {
 /**
  * Gives the fix prompt: the fixed text with the variant tree, then the merged findings (id, severity, kind, file, line,
  * every reviewer text, the reviewer engines) and the result of the test run of the changed test files (the counts, the
- * failing test names with their first error line, and the files that did not run). No hidden test and no judge output.
+ * failing test names with their first error line, and the files that did not run). With `checks` (the script checks of the
+ * snapshot, a list), a part `Script checks of your change:` follows with the failed checks (failedCheckLines(), the
+ * commands from `targetChecks`), or `all passed` when none failed. No hidden test and no judge output.
  */
-export function fixPrompt({ tree, merged, retest }) {
+export function fixPrompt({ tree, merged, retest, checks = null, targetChecks = [] }) {
   const lines = [FIX_HEAD(tree), '', 'Findings:'];
   if (!merged?.length) lines.push('none');
   for (const f of merged || []) {
@@ -517,6 +551,10 @@ export function fixPrompt({ tree, merged, retest }) {
     lines.push(`${retest.files} files, ${retest.pass} passed, ${retest.fail} failed`);
     for (const f of retest.failures ?? []) lines.push(`- failed: ${f.file}: ${f.name}: ${f.line ?? ''}`.trimEnd());
     for (const u of retest.unjudgedFiles ?? []) lines.push(`- did not run: ${u.file}: ${u.line ?? ''}`.trimEnd());
+  }
+  if (Array.isArray(checks)) {
+    const failed = failedCheckLines(checks, targetChecks);
+    lines.push('', 'Script checks of your change:', ...(failed.length ? failed : ['all passed']));
   }
   return `${lines.join('\n')}\n`;
 }
@@ -577,7 +615,44 @@ export function forkCodexHome({ snapDir, snapTree, varDir, varTree, realHome = o
   makeCodexHome(varDir, realHome);
   const to = real(varTree);
   for (const f of jsonlBelow(path.join(dest, 'sessions'))) writeFileSync(f, repath(readFileSync(f, 'utf8'), [snapTree, real(snapTree)], to));
+  rehomeCodexState({ home: dest, from: [src, real(src)], to: real(dest) });
   return threadId;
+}
+
+/**
+ * Points the thread rows of the Codex state databases of the copied Codex home `home` (`state_<n>.sqlite`, table `threads`,
+ * column `rollout_path`) at the rollouts of `home`: each path that starts with a form of the source home (`from`) gets the
+ * start `to`. Without it, `codex exec resume` reads and appends the rollout of the snapshot home, not the copy (the fix
+ * then changes the snapshot's rollout, and the rollout of the copy gets no new token count). A database with no `threads`
+ * table or no `rollout_path` column stays as it is. Throws when a row still names a source path after the update, or when
+ * a database exists and Node has no `node:sqlite`. Gives the count of the changed rows.
+ */
+export function rehomeCodexState({ home, from, to }) {
+  let names = [];
+  try { names = readdirSync(home); } catch { return 0; }
+  const dbs = names.filter((n) => /^state_\d+\.sqlite$/.test(n));
+  if (!dbs.length) return 0;
+  const sqlite = process.getBuiltinModule?.('node:sqlite');
+  if (!sqlite?.DatabaseSync) throw new Error('no node:sqlite to update the Codex state');
+  const froms = [...new Set(from)].filter(Boolean).sort((a, b) => b.length - a.length);
+  let changed = 0;
+  for (const name of dbs) {
+    const db = new sqlite.DatabaseSync(path.join(home, name));
+    try {
+      const cols = db.prepare("SELECT name FROM pragma_table_info('threads')").all().map((r) => r.name);
+      if (!cols.includes('rollout_path')) continue;
+      for (const f of froms) {
+        const prefix = `${f}${path.sep}`;
+        const r = db.prepare('UPDATE threads SET rollout_path = ? || substr(rollout_path, ?) WHERE substr(rollout_path, 1, ?) = ?')
+          .run(`${to}${path.sep}`, prefix.length + 1, prefix.length, prefix);
+        changed += Number(r.changes);
+      }
+      const left = froms.reduce((n, f) => n + Number(db.prepare('SELECT count(*) AS n FROM threads WHERE substr(rollout_path, 1, ?) = ?')
+        .get(f.length + 1, `${f}${path.sep}`).n), 0);
+      if (left) throw new Error(`${name}: ${left} threads still name the snapshot Codex home`);
+    } finally { db.close(); }
+  }
+  return changed;
 }
 
 /**
@@ -662,12 +737,12 @@ async function fixRetest({ dir, fix, snap, repo, env, run, target = null, deps }
  * Claude `--resume <id> --fork-session` (forkClaudeSession(), the deny rules of the other runs); Codex `exec resume
  * <thread>` (forkCodexHome(), `workspace-write`, then the login link check). A session that is not done, a Claude log with
  * no result line, or a Codex session with no new token count and no `turn.completed` gives `failed: resume` (never a fresh
- * session). Then the snapshot check (`before`: snapshotState(); a change gives `failed: changed the snapshot tree`), the
+ * session). The prompt holds the failed script checks of the snapshot (`snapChecks`) when the target has checks. Then the snapshot check (`before`: snapshotState(); a change gives `failed: changed the snapshot tree`), the
  * result commit, the retest of the changed test files (strip commit to fix commit) and `metrics.json`. With `retestNow:
  * false` the retest is left out (`retest` stays null): the caller runs fixRetest() after all parallel fix sessions end,
  * because the test run blocks the event loop of the other sessions. Gives `{ status, exitCode, signal, name, reused, metrics }`.
  */
-export async function runFix({ dir, variant, snap, reviews, snapRetest = null, before = null, retestNow = true, repo, env = process.env, quota = quotaCheck,
+export async function runFix({ dir, variant, snap, reviews, snapRetest = null, snapChecks = null, before = null, retestNow = true, repo, env = process.env, quota = quotaCheck,
   claude = 'claude', codex = 'codex', model = null, codexModel = null, effort = null, realHome = os.homedir(), run = defaultRun, quotaEveryMs = 300000,
   target = null, others: given = null, deps = {} }) {
   const reviewNames = reviews.map((r) => r.name);
@@ -694,7 +769,7 @@ export async function runFix({ dir, variant, snap, reviews, snapRetest = null, b
   } catch (e) { status = `failed: setup ${e.message}`; }
   if (!made) return { status, exitCode: 1, signal, name: null, reused: false, metrics: null };
   const { runDir, tree, name } = made;
-  const prompt = fixPrompt({ tree: real(tree), merged, retest: snapRetest });
+  const prompt = fixPrompt({ tree: real(tree), merged, retest: snapRetest, checks: snapChecks, targetChecks: target?.checks ?? [] });
   writeFileSync(path.join(runDir, 'prompt.txt'), prompt);
   const mark = `${ticket.number}-${name}`;
   if (!status) {
@@ -730,7 +805,9 @@ export async function runFix({ dir, variant, snap, reviews, snapRetest = null, b
         signal = r.signal;
         if (r.stderr?.trim()) writeFileSync(path.join(runDir, 'stderr.txt'), r.stderr);
         jsonlText = readText(path.join(runDir, 'codex.jsonl'));
-        codexInfo = codexMeasure({ codexHome, startMs: startedAt, jsonlText, notes });
+        // turn.completed of a resumed thread counts the snapshot session too: its total is subtracted
+        const snapTotal = readJson(path.join(snap.dir, 'metrics.json'))?.codex?.total ?? codexUsage(readText(path.join(snap.dir, 'codex.jsonl'))).total;
+        codexInfo = codexMeasure({ codexHome, startMs: startedAt, jsonlText, notes, resumed: true, baseTotal: snapTotal });
         if (isStop(r.status)) status = r.status;
         else if (r.status !== 'done' || (!codexInfo.rollout && !codexInfo.turn)) { status = 'failed: resume'; notes.push(`resume: ${r.status}`); }
         else status = 'done';
@@ -803,7 +880,7 @@ export async function runRecheck({ dir, fixRun, engine, snap, repo, env = proces
     codeCopy({ dir, runName: fixRun, commit: fm.resultCommit, into: path.join(stageDir, 'code'), run });
   } catch (e) { status = `failed: setup ${e.message}`; }
   if (!status) {
-    s = await readonlySession({ stageDir, stageRel: name, engine, prompt: RECHECK_PROMPT, schemaName: 'recheck', cap: CAPS.recheck, dir, repo, ticket, env, quota,
+    s = await readonlySession({ stageDir, stageRel: name, engine, prompt: withRules(RECHECK_PROMPT, target?.rules), schemaName: 'recheck', cap: CAPS.recheck, dir, repo, ticket, env, quota,
       quotaEveryMs, claude, codex, model, codexModel, effort, realHome, others, target, runCodexFn: deps.runCodex ?? runCodex });
     notes.push(...s.notes);
     status = s.status;
@@ -875,6 +952,10 @@ const stageLine = (res, what) => {
  * an error refuses): each stage gets the target env, the deny list `others` (the other worktrees plus `target.deny`), the
  * setup in `x-<n>` and in each fix tree, and the retests by the target test pattern and judge rules. A retest setup that a
  * signal stopped ends the chain with the line `chain stopped: <run> retest stopped: signal` and the signal's exit code.
+ * A target with `checks` runs the script checks of A (runAChecks()) and of each snapshot (runRunChecks()) after the snapshot
+ * retests and before the reviews, and of each fix after the fix retests; the failed checks of a snapshot go into its fix
+ * prompts. A check setup that a signal stopped ends the chain with `chain stopped: <run> checks stopped: signal`; any
+ * other check error is a line (or a fix note) and stops nothing.
  * `deps` can replace `run`, `runCodex`, `runHidden`, `runSetup`, `prepareTargetCopy`, `otherWorktrees` and `quotaEveryMs` (tests).
  */
 export async function runVariants({ dir, repo, env = process.env, only = null, claude = 'claude', codex = 'codex', codexModel = null, codexEffort = null,
@@ -910,8 +991,8 @@ export async function runVariants({ dir, repo, env = process.env, only = null, c
       if (loginChanged(r.status)) say(LOGIN_HINT);
       return { exitCode: exitCodeOf(r.status, r.signal), lines };
     };
-    const retestStop = (name, signal) => {
-      say(`chain stopped: ${name} retest stopped: signal`);
+    const retestStop = (name, signal, what = 'retest') => {
+      say(`chain stopped: ${name} ${what} stopped: signal`);
       return { exitCode: exitCodeOf('stopped: signal', signal), lines };
     };
     let failed = false;
@@ -945,6 +1026,31 @@ export async function runVariants({ dir, repo, env = process.env, only = null, c
         for (const v of selected) if (!blocked[v] && VARIANTS[v].impl === eng) blocked[v] = `${snap.name} retest failed`;
       }
     }
+    // the script checks of A and of the snapshots (measurements, before any session runs: a check blocks the event loop);
+    // the failed checks of a snapshot go into the fix prompts of its variants
+    const snapChecks = {};
+    if (target?.checks?.length) {
+      try {
+        const a = await runAChecks({ dir, repo, ticket, target, env, run, setup: deps.runSetup });
+        say(a ? `a-1: ${checksLine(a.checks)}${a.reused ? ', reused' : ''}` : 'a-1: checks not run (no runs/a-1/metrics.json)');
+      } catch (e) {
+        if (e.signal) return retestStop('a-1', e.signal, 'checks');
+        say(`a-1: checks failed (${e.message})`);
+      }
+      for (const eng of ['claude', 'codex']) {
+        const snap = snaps[eng];
+        if (!snap) continue;
+        try {
+          const m = readJson(path.join(snap.dir, 'metrics.json'));
+          const c = await runRunChecks({ dir, runName: snap.name, m, from: snap.stripCommit, to: snap.resultCommit, target, env, run, prepare });
+          snapChecks[eng] = c.checks;
+          say(`${snap.name}: ${checksLine(c.checks)}${c.reused ? ', reused' : ''}`);
+        } catch (e) {
+          if (e.signal) return retestStop(snap.name, e.signal, 'checks');
+          say(`${snap.name}: checks failed (${e.message})`);
+        }
+      }
+    }
     // the reviews: each pair of snapshot and reviewer runs once
     const reviewKeys = [];
     for (const v of selected) {
@@ -976,7 +1082,8 @@ export async function runVariants({ dir, repo, env = process.env, only = null, c
     const fixes = await Promise.all(fixVariants.map((v) => {
       const impl = VARIANTS[v].impl;
       const reviews = VARIANTS[v].reviewers.map((eng) => reviewRes[`${impl}:${eng}`]);
-      return settled(() => runFix({ ...common, variant: v, snap: snaps[impl], reviews, snapRetest: retests[impl] ?? null, before: before[impl], retestNow: false }), v.toLowerCase())
+      return settled(() => runFix({ ...common, variant: v, snap: snaps[impl], reviews, snapRetest: retests[impl] ?? null, snapChecks: snapChecks[impl] ?? null,
+        before: before[impl], retestNow: false }), v.toLowerCase())
         .then((r) => ({ ...r, variant: v }));
     }));
     // a fork that changed the snapshot tree cannot be told from its sibling: every fix of that snapshot fails
@@ -998,7 +1105,19 @@ export async function runVariants({ dir, repo, env = process.env, only = null, c
         throw e;
       }
     }
-    for (const f of fixes) say(`${stageLine(f, 'fix')}${f.status === 'done' ? `, ${f.metrics.merged?.length ?? 0} findings, ${retestText(f.metrics.retest)}` : ''}`);
+    // the script checks of each fix with a retest result, one by one (a reused fix runs them when they are missing)
+    for (const f of fixes) {
+      if (!(target?.checks?.length && f.status === 'done' && f.metrics?.resultCommit && f.metrics.retest)) continue;
+      try {
+        await runRunChecks({ dir, runName: f.name, m: f.metrics, from: snaps[VARIANTS[f.variant].impl].stripCommit, to: f.metrics.resultCommit, target, env, run, prepare });
+      } catch (e) {
+        if (e.signal) return retestStop(f.name, e.signal, 'checks');
+        f.metrics.notes = [...(f.metrics.notes ?? []), `checks: ${e.message}`];
+        writeMetrics(path.join(dir, 'runs', f.name, 'metrics.json'), f.metrics);
+      }
+    }
+    const checksPart = (m) => (Array.isArray(m?.checks) ? `, ${checksLine(m.checks)}` : '');
+    for (const f of fixes) say(`${stageLine(f, 'fix')}${f.status === 'done' ? `, ${f.metrics.merged?.length ?? 0} findings, ${retestText(f.metrics.retest)}${checksPart(f.metrics)}` : ''}`);
     if (stopOf(fixes)) return stopWith(stopOf(fixes));
     for (const f of fixes) if (f.status !== 'done') blocked[f.variant] = `${f.name ?? f.variant.toLowerCase()} ${f.status}`;
     // a fix with no retest result waits for the next call (the fix stays done and is reused, its retest runs again)
@@ -1027,7 +1146,7 @@ export async function runVariants({ dir, repo, env = process.env, only = null, c
       const leak = used.some((m) => m?.leak?.suspect) ? ', leak suspected' : '';
       if (blocked[v]) { failed = true; say(`${v}: not done (${blocked[v]})${leak}`); continue; }
       const rc = Object.values(f.metrics.recheck ?? {});
-      say(`${v} (${f.name}): ${rc.filter((x) => x.fixed).length} of ${rc.length} findings fixed (recheck), ${retestText(f.metrics.retest)}, ${usageText(f.metrics)}${leak}`);
+      say(`${v} (${f.name}): ${rc.filter((x) => x.fixed).length} of ${rc.length} findings fixed (recheck), ${retestText(f.metrics.retest)}${checksPart(f.metrics)}, ${usageText(f.metrics)}${leak}`);
     }
     return { exitCode: failed ? 1 : 0, lines };
   } finally {

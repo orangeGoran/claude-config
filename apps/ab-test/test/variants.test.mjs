@@ -11,8 +11,8 @@ import { makeResultCopy, prepareTargetCopy, runHidden } from '../judge.mjs';
 import { AGENTS_TEXT } from '../side-a.mjs';
 import { targetOf } from '../targets.mjs';
 import {
-  excludeLine, excludeUntracked, fixPrompt, forkClaudeSession, forkCodexHome, makeFixTree, mergeFindings, recheckResult, retestRun, runCodexImpl, runFix, runRecheck,
-  runReview, runVariants, snapshotOf, snapshotRetest, snapshotState,
+  RECHECK_PROMPT, REVIEW_PROMPT, codexMeasure, excludeLine, excludeUntracked, fixPrompt, forkClaudeSession, forkCodexHome, makeFixTree, mergeFindings, recheckResult,
+  retestRun, runCodexImpl, runFix, runRecheck, runReview, runVariants, snapshotOf, snapshotRetest, snapshotState, withRules,
 } from '../variants.mjs';
 import { FAKE_BOOTSTRAP, JUDGE_NEEDLE, VARIANT_HIDDEN, fakeVariantSandbox, folder, git } from './ab-helpers.mjs';
 
@@ -801,4 +801,137 @@ test('runVariants of a target: every Claude stage denies the target deny path, a
   assert.equal(impl.length, 1, JSON.stringify(x.vbin.calls().map((c) => c.kind)));
   assert.ok(String(impl[0].PATH).startsWith(`${x.node}${path.delimiter}`), `impl: ${impl[0].PATH}`);
   assert.equal(metricsOf(x.dir, 'runs/x-1').leak.suspect, true, JSON.stringify(metricsOf(x.dir, 'runs/x-1').leak));
+});
+
+// ---- the hard rules, the Codex tokens of a resumed thread, the Codex state of a fork and the script checks ----
+
+test('withRules adds one rules paragraph before the answer line, and keeps the prompt as it is with no rule', () => {
+  assert.equal(withRules(REVIEW_PROMPT, []), REVIEW_PROMPT);
+  assert.equal(withRules(RECHECK_PROMPT), RECHECK_PROMPT);
+  const text = withRules(REVIEW_PROMPT, ['Every query is scoped to the tenant of Ana.', 'An error uses a coded exception.']);
+  assert.ok(text.startsWith(REVIEW_PROMPT.slice(0, -'Answer only with JSON in the given schema.\n'.length)));
+  assert.ok(text.endsWith(['The project has these hard rules; a change that breaks one is a finding (kind bug):',
+    '- Every query is scoped to the tenant of Ana.', '- An error uses a coded exception.', 'Answer only with JSON in the given schema.', ''].join('\n')));
+  assert.match(withRules(RECHECK_PROMPT, ['R']), /Do not\nlist style notes\.\nThe project has these hard rules; a change that breaks one is a finding \(kind bug\):\n- R\nAnswer only/);
+});
+
+test('codexMeasure subtracts the snapshot total from the turn.completed total of a resumed thread, and measures nothing without it', (t) => {
+  const codexHome = folder(t, 'ab-chome-');
+  // the numbers of a real fix: the resumed thread reports the whole thread (snapshot 2015359 plus the fix)
+  const jsonlText = [{ type: 'thread.started', thread_id: 'th-ana' }, { type: 'turn.completed', usage: { input_tokens: 4944684, cached_input_tokens: 4844599, output_tokens: 22975 } }]
+    .map((o) => JSON.stringify(o)).join('\n');
+  const notes = [];
+  assert.equal(codexMeasure({ codexHome, startMs: 0, jsonlText, notes, resumed: true, baseTotal: 2015359 }).usage.total, 2952300);
+  assert.deepEqual(notes, ['codex tokens from turn.completed 4967659 minus the snapshot total 2015359 (no rollout token_count)']);
+  const unknown = [];
+  const u = codexMeasure({ codexHome, startMs: 0, jsonlText, notes: unknown, resumed: true, baseTotal: null });
+  assert.deepEqual([u.usage.total, u.usage.unmeasured, u.turn], [null, 1, true]);
+  assert.deepEqual(unknown, ['codex turn.completed 4967659 holds the snapshot session, and the snapshot total is unknown', 'codex tokens not measured']);
+  assert.equal(codexMeasure({ codexHome, startMs: 0, jsonlText, notes: [], resumed: true, baseTotal: 5000000 }).usage.total, null, 'a total below the snapshot is not a thread total');
+  // a fresh session keeps the turn.completed total
+  const fresh = [];
+  assert.equal(codexMeasure({ codexHome, startMs: 0, jsonlText, notes: fresh }).usage.total, 4967659);
+  assert.deepEqual(fresh, ['codex tokens from turn.completed (no rollout token_count)']);
+});
+
+test('runFix of a Codex variant with no new rollout count measures the fix as turn.completed minus the snapshot total', async (t) => {
+  const s = await fakeVariantSandbox(t);
+  await runCodexImpl(s.common);
+  const x = snapshotOf(s.dir, 'codex', s.run);
+  // the snapshot total is 1000 (its rollout); the fake turn.completed of the fix is 100, below it: not a thread total
+  s.vbin.set({ codex: { fix: { noRollout: true } } });
+  const reviews = await reviewsOf(s, x, ['claude']);
+  const res = await runFix({ ...s.common, variant: 'C2', snap: x, reviews, snapRetest: null });
+  assert.equal(res.status, 'done', JSON.stringify(res.metrics?.notes));
+  assert.equal(res.metrics.codex.total, null);
+  assert.ok(res.metrics.notes.includes('codex turn.completed 100 holds the snapshot session, and the snapshot total 1000'), JSON.stringify(res.metrics.notes));
+});
+
+test('forkCodexHome points the thread rows of the copied Codex state at the copy and leaves the snapshot state as it was', async (t) => {
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const s = await fakeVariantSandbox(t);
+  await runCodexImpl(s.common);
+  const x = snapshotOf(s.dir, 'codex', s.run);
+  const home = path.join(x.dir, 'codex-home');
+  const rollout = path.join(home, 'sessions', '2026', '12', '18', 'rollout-th-impl.jsonl');
+  const db = new DatabaseSync(path.join(home, 'state_5.sqlite'));
+  db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)');
+  db.prepare('INSERT INTO threads VALUES (?, ?), (?, ?)').run('th-impl', rollout, 'th-other', '/work/ana/rollout.jsonl');
+  db.close();
+  // a state database of another shape stays as it is
+  const old = new DatabaseSync(path.join(home, 'state_4.sqlite'));
+  old.exec('CREATE TABLE notes (text TEXT)');
+  old.close();
+  const varDir = folder(t, 'ab-var-');
+  mkdirSync(path.join(varDir, 'tree'));
+  forkCodexHome({ snapDir: x.dir, snapTree: x.tree, varDir, varTree: path.join(varDir, 'tree'), realHome: s.realHome });
+  const rows = (file) => {
+    const d = new DatabaseSync(file);
+    try { return d.prepare('SELECT id, rollout_path FROM threads ORDER BY id').all().map((r) => `${r.id} ${r.rollout_path}`); } finally { d.close(); }
+  };
+  assert.deepEqual(rows(path.join(varDir, 'codex-home', 'state_5.sqlite')), [
+    `th-impl ${path.join(realpathSync(varDir), 'codex-home', 'sessions', '2026', '12', '18', 'rollout-th-impl.jsonl')}`, 'th-other /work/ana/rollout.jsonl']);
+  assert.deepEqual(rows(path.join(home, 'state_5.sqlite')), [`th-impl ${rollout}`, 'th-other /work/ana/rollout.jsonl']);
+});
+
+test('runVariants of a target with checks and rules: the checks of A, the snapshots and the fixes are kept, the failed ones reach the fix prompt, and the rules reach the reviews', async (t) => {
+  const counter = path.join(folder(t, 'ab-count-'), 'runs.txt');
+  const lint = `require('fs').appendFileSync(${JSON.stringify(counter)}, process.cwd() + '\\n');`
+    + "if (require('fs').existsSync('src/c.mjs')) { console.error('src/c.mjs: error Ana has no c'); process.exit(1); }";
+  const checks = [{ label: 'lint', command: [process.execPath, '-e', lint] }, { label: 'migrations', command: ['pnpm', 'migration:check'], paths: ['^src/migrations/'] }];
+  const rules = ['Every query is scoped to the tenant of Ana.'];
+  const s = await fakeVariantSandbox(t, { target: { checks, rules } });
+  const res = await runVariants({ ...s.common, only: ['C3', 'C4'] });
+  assert.equal(res.exitCode, 0, res.lines.join('\n'));
+  const skipped = { label: 'migrations', exit: null, errors: null, firstLine: null, skipped: 'no changed file matches' };
+  const pass = { label: 'lint', exit: 0, errors: 0, firstLine: '' };
+  const fail = { label: 'lint', exit: 1, errors: 1, firstLine: 'src/c.mjs: error Ana has no c' };
+  const ticket = readJson(path.join(s.dir, 'ticket.json'));
+  assert.deepEqual([metricsOf(s.dir, 'runs/a-1').checks, metricsOf(s.dir, 'runs/a-1').checksCommit], [[pass, skipped], ticket.merge]);
+  for (const [run, want] of [['b-1', pass], ['x-1', fail], ['c3-1', pass], ['c4-1', fail]]) {
+    const m = metricsOf(s.dir, `runs/${run}`);
+    assert.deepEqual(m.checks, [want, skipped], run);
+    assert.equal(m.checksCommit, m.resultCommit, run);
+  }
+  assert.ok(res.lines.includes('x-1: checks 0 passed, 1 failed, 1 skipped'), res.lines.join('\n'));
+  assert.ok(res.lines.some((l) => /^C4 \(c4-1\): .*, checks 0 passed, 1 failed, 1 skipped, /.test(l)), res.lines.join('\n'));
+  // A runs on the control copy of the merge; each other result on its retest copy
+  const cwds = readFileSync(counter, 'utf8').split('\n').filter(Boolean);
+  assert.equal(cwds.length, 5, cwds.join('\n'));
+  assert.ok(cwds.some((c) => c.endsWith('/judge/merge')), cwds.join('\n'));
+  for (const run of ['b-1', 'x-1', 'c3-1', 'c4-1']) assert.ok(cwds.some((c) => c.endsWith(`/runs/${run}/retest-copy`)), run);
+  const calls = s.vbin.calls();
+  const fixOf = (engine) => calls.find((c) => c.kind === 'fix' && c.engine === engine).prompt;
+  assert.match(fixOf('codex'), /\nScript checks of your change:\n- failed: lint \(.* -e .*\), exit 1, 1 errors: src\/c\.mjs: error Ana has no c\n$/);
+  assert.match(fixOf('claude'), /\nScript checks of your change:\nall passed\n$/);
+  for (const c of calls.filter((x) => x.kind === 'review')) assert.equal(c.prompt, withRules(REVIEW_PROMPT, rules), `${c.engine} review`);
+  for (const c of calls.filter((x) => x.kind === 'recheck')) assert.equal(c.prompt, withRules(RECHECK_PROMPT, rules), `${c.engine} recheck`);
+  // a second call keeps the checks of the same commits
+  const again = await runVariants({ ...s.common, only: ['C3', 'C4'] });
+  assert.equal(again.exitCode, 0, again.lines.join('\n'));
+  assert.equal(readFileSync(counter, 'utf8').split('\n').filter(Boolean).length, 5);
+  assert.ok(again.lines.includes('x-1: checks 0 passed, 1 failed, 1 skipped, reused'), again.lines.join('\n'));
+});
+
+test('runVariants with no checks and no rules keeps the prompts of claude-config and writes no checks', async (t) => {
+  const s = await fakeVariantSandbox(t);
+  const res = await runVariants({ ...s.common, only: ['C3'] });
+  assert.equal(res.exitCode, 0, res.lines.join('\n'));
+  const calls = s.vbin.calls();
+  for (const c of calls.filter((x) => x.kind === 'review')) assert.equal(c.prompt, REVIEW_PROMPT);
+  for (const c of calls.filter((x) => x.kind === 'recheck')) assert.equal(c.prompt, RECHECK_PROMPT);
+  assert.ok(!calls.find((c) => c.kind === 'fix').prompt.includes('Script checks'));
+  assert.equal('checks' in metricsOf(s.dir, 'runs/c3-1'), false);
+  assert.equal('checks' in metricsOf(s.dir, 'runs/b-1'), false);
+});
+
+test('fixPrompt adds the script checks part only when the snapshot has checks', () => {
+  const retest = { files: 0 };
+  const plain = fixPrompt({ tree: '/work/ana/tree', merged: [], retest });
+  assert.equal(fixPrompt({ tree: '/work/ana/tree', merged: [], retest, checks: null }), plain);
+  assert.ok(!plain.includes('Script checks'));
+  const checks = [{ label: 'build', exit: 2, errors: 4, firstLine: 'src/a.ts(1,1): error TS2304' }, { label: 'lint', exit: 0, errors: 0, firstLine: '' },
+    { label: 'db', exit: null, errors: null, firstLine: null, notRun: 'needs node db-up.mjs: exit 1' }];
+  const text = fixPrompt({ tree: '/work/ana/tree', merged: [], retest, checks, targetChecks: [{ label: 'build', command: ['pnpm', 'build'] }] });
+  assert.ok(text.endsWith('\nScript checks of your change:\n- failed: build (pnpm build), exit 2, 4 errors: src/a.ts(1,1): error TS2304\n'), text);
 });

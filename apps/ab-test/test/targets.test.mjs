@@ -25,7 +25,7 @@ test('a missing file gives no targets, and a valid file gets its defaults filled
   assert.equal(missing, false);
   assert.deepEqual(targets.web, {
     key: 'web', root: ROOT, node: null, store: null, setup: [], setupMinutes: 15, testPattern: TEST_PATH.source,
-    judge: DEFAULT_JUDGE, env: {}, envKeys: [], deny: [], probe: [['node', '-v']], tickets: [{ pr: 1220, slug: SLUG }],
+    judge: DEFAULT_JUDGE, env: {}, envKeys: [], deny: [], probe: [['node', '-v']], tickets: [{ pr: 1220, slug: SLUG }], checks: [], rules: [],
   });
   assert.deepEqual(DEFAULT_JUDGE, [{ match: '\\.(test|selftest)\\.mjs$', suite: 'one', args: ['--test-reporter=tap'], format: 'tap' }]);
   // phase 1 runs only RUNNABLE_TEST files: a helper below test/ is a support file, not a test run
@@ -83,6 +83,35 @@ test('a valid acceptance field is kept, a missing one stays missing, and each ba
   assert.equal(readTargets(withWeb(t, { acceptance: { framework: 'Jest', suffixes: [`.${'a'.repeat(19)}`] } })).targets.web.acceptance.suffixes[0].length, 20);
 });
 
+test('valid checks and rules are kept with the defaults filled, and each bad checks or rules field throws', (t) => {
+  const checks = [
+    { label: 'lint', command: ['pnpm', 'lint:check'] },
+    { label: 'migrations', command: ['pnpm', 'migration:check'], paths: ['\\.entity\\.ts$', '^src/migrations/'], needs: ['node', 'db-up.mjs'] },
+  ];
+  const rules = ['Every query is scoped to the tenant of Ana.'];
+  const web = readTargets(withWeb(t, { checks, rules })).targets.web;
+  assert.deepEqual(web.checks, [
+    { label: 'lint', command: ['pnpm', 'lint:check'], paths: [], needs: null },
+    { label: 'migrations', command: ['pnpm', 'migration:check'], paths: ['\\.entity\\.ts$', '^src/migrations/'], needs: ['node', 'db-up.mjs'] },
+  ]);
+  assert.deepEqual(web.rules, rules);
+  const cases = [
+    [{ checks: 'pnpm lint' }, /targets\.json: web\.checks: must be a list of checks/],
+    [{ checks: [['pnpm', 'lint']] }, /web\.checks\[0\]: must be an object/],
+    [{ checks: [{ command: ['pnpm', 'lint'] }] }, /web\.checks\[0\]\.label: must be a text of 1 to 40/],
+    [{ checks: [{ label: 'l'.repeat(41), command: ['pnpm'] }] }, /web\.checks\[0\]\.label/],
+    [{ checks: [{ label: 'lint', command: ['a'] }, { label: 'lint', command: ['b'] }] }, /web\.checks\[1\]\.label: lint is used twice/],
+    [{ checks: [{ label: 'lint', command: [] }] }, /web\.checks\[0\]\.command: must be a non-empty list of strings/],
+    [{ checks: [{ label: 'lint', command: 'pnpm lint' }] }, /web\.checks\[0\]\.command/],
+    [{ checks: [{ label: 'lint', command: ['pnpm'], paths: ['('] }] }, /web\.checks\[0\]\.paths: must be a list of regular expression texts/],
+    [{ checks: [{ label: 'lint', command: ['pnpm'], needs: [] }] }, /web\.checks\[0\]\.needs: must be a non-empty list of strings or null/],
+    [{ rules: 'one rule' }, /web\.rules: must be a list of texts of 1 to 500/],
+    [{ rules: ['  '] }, /web\.rules: must be a list of texts/],
+    [{ rules: ['r'.repeat(501)] }, /web\.rules: must be a list of texts/],
+  ];
+  for (const [w, re] of cases) assert.throws(() => readTargets(withWeb(t, w)), re, JSON.stringify(w));
+});
+
 test('secret-like and reserved env names are refused, in env and in envKeys', (t) => {
   assert.ok(SECRET_NAME.test('GH_TOKEN') && SECRET_NAME.test('OPENAI_API_KEY') && SECRET_NAME.test('OPENAI_APIKEY'));
   for (const name of ['AWS_ACCESS_KEY_ID', 'STRIPE_KEY', 'NPM_AUTH', 'AUTH_HEADER', 'KEY']) assert.ok(SECRET_NAME.test(name), name);
@@ -126,7 +155,7 @@ test('checkTargets prints each item, runs the probes in the root with the B env,
   const envFor = ({ env, home, mark, target }) => { homes.push(home); assert.equal(mark, 'probe'); assert.equal(target.key, 'web'); return { PATH: env.PATH, HOME: home }; };
   const good = checkTargets({ root, env: { PATH: '/bin', GH_TOKEN: 'gh-test-0000' }, run: fakeRun(calls), envFor });
   assert.equal(good.ok, true, good.lines.join('\n'));
-  assert.deepEqual(good.lines, [`web: root ${webRoot} found`, 'web: origin/HEAD abcdef12', 'web: node -v → v20.20.2', 'web: 1 judge rule, 1 ticket']);
+  assert.deepEqual(good.lines, [`web: root ${webRoot} found`, 'web: origin/HEAD abcdef12', 'web: node -v → v20.20.2', 'web: 1 judge rule, 1 ticket, 0 checks, 0 hard rules']);
   const probe = calls.find((c) => c.cmd === 'node');
   assert.equal(probe.opts.cwd, webRoot);
   assert.deepEqual(probe.opts.env, { PATH: '/bin', HOME: homes[0] });

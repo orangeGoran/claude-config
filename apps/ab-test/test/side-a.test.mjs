@@ -389,6 +389,19 @@ test('writeSideA keeps the quality3 of the judge v3 on a second call', (t) => {
   assert.deepEqual(JSON.parse(readFileSync(again.file, 'utf8')).quality3, quality3);
 });
 
+test('writeSideA keeps the script checks of the merge commit on a second call', (t) => {
+  const s = scenario(t);
+  const dir = folder(t);
+  writeFileSync(path.join(dir, 'ticket.json'), JSON.stringify(s.ticket));
+  const deps = { runsDir: s.runsDir, projectsDir: s.projectsDir, codexDir: s.codexDir };
+  const first = writeSideA({ dir, slug: SLUG, repo: s.r.repo, deps });
+  assert.equal(first.metrics.checks, undefined);
+  const checks = [{ label: 'lint', exit: 0, errors: 0, firstLine: 'clean' }];
+  writeFileSync(first.file, JSON.stringify({ ...first.metrics, checks, checksCommit: 'abc123' }));
+  const again = JSON.parse(readFileSync(writeSideA({ dir, slug: SLUG, repo: s.r.repo, deps }).file, 'utf8'));
+  assert.deepEqual([again.checks, again.checksCommit], [checks, 'abc123']);
+});
+
 test('sideAMetrics adds the plan session to the run: tokens, an estimated cost, minutes and the test time', (t) => {
   const s = scenario(t);
   const m = sideAMetrics({ ticket: s.ticket, repo: s.r.repo, slug: SLUG, runsDir: s.runsDir, projectsDir: s.projectsDir, codexDir: s.codexDir });

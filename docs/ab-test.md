@@ -210,17 +210,26 @@ Example:
       "env": { "TZ": "UTC" },
       "deny": ["/Users/ana/Workspace/shop-api"],
       "acceptance": { "framework": "Jest with ts-jest", "suffixes": [".spec.ts"] },
+      "checks": [
+        { "label": "lint", "command": ["pnpm", "lint"] },
+        { "label": "migrations", "command": ["pnpm", "migration:check"], "paths": ["\\.entity\\.ts$", "^src/migrations/"], "needs": ["node", "-e", "require('net').connect(5432, 'localhost').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"] }
+      ],
+      "rules": ["Every query is scoped to the tenant of the signed-in user."],
       "tickets": [{ "pr": 1220, "slug": "20261210-101500-cart-badge" }]
     }
   }
 }
 ```
 
-The key is lowercase letters, digits and `-`, and is not `report` or `judge`. `root` is required. The other fields have defaults: `node` and `store` null, `setup` none, `setupMinutes` 15 (at most 35791), `testPattern` the phase 1 test pattern, `judge` the phase 1 TAP rule (only the hidden `.test.mjs` and `.selftest.mjs` files run), `probe` `node -v`, `env`, `envKeys`, `deny` and `tickets` empty.
+The key is lowercase letters, digits and `-`, and is not `report` or `judge`. `root` is required. The other fields have defaults: `node` and `store` null, `setup` none, `setupMinutes` 15 (at most 35791), `testPattern` the phase 1 test pattern, `judge` the phase 1 TAP rule (only the hidden `.test.mjs` and `.selftest.mjs` files run), `probe` `node -v`, `env`, `envKeys`, `deny`, `checks`, `rules` and `tickets` empty.
 
 `env` adds values to the env of B, the setup and the judge. `envKeys` copies values of the harness env. A name that looks like a secret (`TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `ACCESS_KEY`, a `KEY` or `AUTH` part and similar) or that the harness sets (`HOME`, `PATH`, `AB_RUN`, `npm_config_store_dir`, `CHECK_SLOT_*` and the shell values) is refused. `node` goes first in `PATH`, and `store` sets `npm_config_store_dir`.
 
 `deny` adds paths that side B must not read, and the leak scan flags them.
+
+`checks` lists the script checks of each result (see Script checks). Each item has a `label` (1 to 40 characters, unique) and a `command` (a non-empty list of strings). `paths` (optional) is a list of regular expressions: the check runs only when a changed file of the result matches one. `needs` (optional) is a command that must pass first, for example a check that the database answers.
+
+`rules` lists the hard rules of the repo (texts of 1 to 500 characters). The review and recheck prompts of experiment 2 get them (see Experiment 2 on a target).
 
 `acceptance` is optional and has no default. `framework` is a text of at most 300 characters that names the test framework of the repo. `suffixes` is a list of file endings; each one starts with `.`, has no `/` and has at most 20 characters. `judge3` needs it (see The judge v3 on a target).
 
@@ -238,7 +247,7 @@ A failing hidden file runs once more on a control copy of the merge commit (`jud
 
 `report --targets` has one section per target with the stop rule of that target (4 or more counted tickets, B better or equal in the review on 2 of 3 counted tickets), and one summary of all targets (8 or more counted tickets). It shows the setup minutes, the unjudged files and the excluded failures. The page names no target root.
 
-`targets --check 1` prints per target: the root, `origin/HEAD`, the output of each `probe` command (run in the root with the env of B and a new temp home), the judge rules and the ticket count. A missing file, a bad file, a file with no targets or a failed item exits 2.
+`targets --check 1` prints per target: the root, `origin/HEAD`, the output of each `probe` command (run in the root with the env of B and a new temp home), and the counts of the judge rules, the tickets, the checks and the hard rules. A missing file, a bad file, a file with no targets or a failed item exits 2.
 
 ## Experiment 2
 
@@ -266,7 +275,9 @@ The script merges the findings of the reviewers of a variant into one list. Two 
 
 The fix pass resumes a fork of the implementer's session: Claude with `--resume <session> --fork-session`, Codex with `codex exec resume <thread>`. The harness copies the snapshot transcript (or the Codex home) into the run folder of the variant and replaces the snapshot tree path with the variant tree path. The source transcript does not change.
 
-The fix tree `runs/c<N>-<n>/tree` is a clone at the snapshot result commit. The fix prompt holds the merged findings and the failed tests of the retest. It holds no hidden test, no judge output and no data of another variant. The fixer fixes each valid finding in one pass and says in one line why it rejects a finding.
+The Codex state database of the copy (`state_<n>.sqlite`, table `threads`) holds the rollout path of each thread. The harness points it at the rollouts of the copy. Without that, `codex exec resume` reads and appends the rollout of the snapshot home: the fork then changes the snapshot rollout, and a sibling fork reads the history of the other fork.
+
+The fix tree `runs/c<N>-<n>/tree` is a clone at the snapshot result commit. The fix prompt holds the merged findings, the failed tests of the retest and, for a target with checks, the failed script checks of the snapshot. It holds no hidden test, no judge output and no data of another variant. The fixer fixes each valid finding in one pass and says in one line why it rejects a finding.
 
 A resume that fails makes the variant `failed: resume`. The harness never starts a fresh session in its place.
 
@@ -289,6 +300,8 @@ Time caps per stage: Codex implementation 180 minutes, review 30, fix 60, rechec
 `variants` holds the sandbox lock for the whole chain. It runs the 4 reviews, then the 4 fixes, then the rechecks in parallel. Different tickets can run at the same time from different terminals.
 
 Codex tokens come from the rollouts of the session's own Codex home: the last `total_token_usage.total_tokens` after the session start, minus the last total before it. With no rollout total, the harness uses the last `turn.completed` usage of `codex.jsonl`, with a note. With no total at all, `codex.total` is null with the note `codex tokens not measured`.
+
+The `turn.completed` usage of a resumed thread is the total of the whole thread, so it holds the snapshot session too. Example: the snapshot `x-1` has 2015359 tokens, and the `turn.completed` of its fix says 4967659. The fix gets 4967659 − 2015359 = 2952300 tokens, with the note `codex tokens from turn.completed 4967659 minus the snapshot total 2015359 (no rollout token_count)`. When the snapshot total is unknown or above the `turn.completed` total, the fix tokens are not measured.
 
 The harness removes only the scratch copies that it made in the same call (`retest-copy`, the retest outputs, the judge copies, the suite files of its manifest). It renames a stage that did not end done to `.try-<k>`. It never removes a run folder, a log, a `metrics.json`, a review, a recheck or an answer.
 
@@ -315,6 +328,25 @@ Every Claude session of the chain gets the deny paths of side B: the other workt
 The Codex sandbox gets no new writable root. A `pnpm install` inside a Codex session fails (no network, no write to the package store). The setup has already installed the packages.
 
 `rescan --target <key> --ticket <n>` also measures the stages of a target again, with `target.deny` in the leak needles.
+
+A target with `rules` adds one paragraph to the review and recheck prompts, before the answer line: `The project has these hard rules; a change that breaks one is a finding (kind bug):`, then one `- <rule>` line per rule. A target with no rules (and claude-config) keeps the prompts as they are, so the results stay comparable. A done review is used again also after the rules change: run a new ticket to measure the rules.
+
+## Script checks
+
+The script checks of a target (`checks`) are measurements of each result: A (the merge commit), B, `x-<n>` and each fix `c<N>-<n>`. `variants` runs them, one by one, while no session runs:
+
+- A and each snapshot: after the snapshot retests, before the reviews.
+- Each fix: after the fix retests, before the rechecks.
+
+A result runs its checks on its retest copy (`runs/<run>/retest-copy`), with the target setup and the env of the retest (home `runs/<run>/checks-home`). The mark `runs/<run>/retest-copy.ok` tells that the copy has the result commit and a setup that passed; with no mark, the harness makes the copy and runs the setup first. A runs its checks on the control copy of the merge (`judge/merge`). The output of each check goes to `runs/<run>/checks/<index>-<label>.log`.
+
+Each check gives `{ label, exit, errors, firstLine }` in `metrics.json` `checks`. `errors` is the count of a known summary line (ESLint, oxlint, tsc), else the count of the lines with `error` when the exit code is not 0. `firstLine` is the first line with `error`, else the first line, with the copy path removed.
+
+A check that cannot start (a missing command, a failed setup), that runs longer than 20 minutes, that a signal stops, or whose `needs` command fails is `not run` (`notRun: <reason>`, `exit` null). It is never a pass, and the next `variants` call runs it again. A check with `paths` and no matching changed file is `skipped`. The changed files of A are base to merge; of B, `x-<n>` and a fix, the strip commit to the result commit.
+
+The checks of a result run once per result commit (`checksCommit`). The fix prompt gets the failed checks of its snapshot: `- failed: <label> (<command>), exit <n>, <k> errors: <first line>`, or `all passed`.
+
+A check setup that a signal stops ends the chain with `chain stopped: <run> checks stopped: signal`. Any other check error is a line of the output (or a note of the fix) and stops nothing.
 
 ## The judge v2
 
@@ -419,7 +451,7 @@ Every Claude writer and triage of a target gets `target.deny` in its deny rules,
 
 `report --exp 2 --targets <k1,k2>` writes `<root>/report/exp2-targets.html`. It reads files only. It shows hard numbers only: no money, no success rule and no winner.
 
-Per target, the page has one table with one row per ticket and the columns A, B, C3 and C4. Each cell shows the Claude tokens, the Codex tokens, the active minutes (the totals of The report v2, planning included) and the v3 rate (Claude suite, Codex suite, both). A ticket with no metrics shows `not run`.
+Per target, the page has one table with one row per ticket and the columns A, B, C3 and C4. Each cell shows the Claude tokens, the Codex tokens, the active minutes (the totals of The report v2, planning included), the v3 rate (Claude suite, Codex suite, both) and, when the result has them, the script checks. A ticket with no metrics shows `not run`.
 
 A ticket does not count for a variant when the tokens are not measured, a stage has a suspected leak, or the v3 result is `no v3 result`, `v3 stale`, `v3 unjudged` or `v3 leak suspected`. The cell shows the reason.
 
@@ -429,7 +461,7 @@ Per target and over all targets, a summary table shows per column the counted ti
 
 `report --exp 2` reads the tickets of round 1 and the metrics of each sandbox. It reads files only.
 
-Per ticket, the page has one column for A, B and C1 to C4. The rows: total tokens, A ÷ variant, Claude cost, active minutes, the tokens per stage, requirements met, confirmed defects by severity, hidden new and existing results, findings, fixed findings, tokens per fixed finding, the leak result and the lost tries.
+Per ticket, the page has one column for A, B and C1 to C4. The rows: total tokens, A ÷ variant, Claude cost, active minutes, the tokens per stage, requirements met, confirmed defects by severity, hidden new and existing results, findings, fixed findings, tokens per fixed finding, the leak result and the lost tries. When a result of the ticket has script checks, the row `Script checks` shows per check `pass`, `fail (exit <n>, <k> errors): <first line>`, `not run (<reason>)` or `skipped (<reason>)`.
 
 The total of a variant is its planning (the rule of The report) plus the implementation, the reviews, the fix and the rechecks, Claude plus Codex. A review that two variants share counts in full in each, and is named as shared. A stage with no measured tokens makes the total `n/a`: also a missing recheck of one reviewer, and an A run with a Codex session that was not measured. The tokens of lost tries are listed, not added. A fix variant takes the implementation and the leak result of the snapshot that its fix run names; when that snapshot has another result commit now, the variant total is `n/a`.
 
@@ -512,6 +544,8 @@ Experiment 2 adds these keys:
 `findings`: the checked answer of a review or a recheck. `merged`: the merged findings of a fix run, with their ids. `recheck`: per finding id of a fix run, `{ statuses, valid, fixed }`.
 
 `retest`: the result of the changed test files of a snapshot or a fix (the shape of the hidden result of `judge`).
+
+`checks`: the script checks of A, a snapshot or a fix: `[{ label, exit, errors, firstLine }]`, plus `notRun` or `skipped` with the reason. `checksCommit`: the result commit of the checks (the merge commit for A). `side-a` keeps both.
 
 `quality2`: written by `judge2`: `{ requirements: { met, partial, missing, total, coverage, listId }, findings, confirmed: { high, medium, low, test }, hidden: { new: { pass, fail }, existing: { pass, fail }, excluded, unjudged } }`. `listId` is the id of the requirement list of the score (the start of the SHA-256 of `judge/v2/requirements.json` items). `side-a` keeps it. A new `judge2` of the result removes it first, so a judgment that fails leaves no old score.
 

@@ -621,3 +621,23 @@ test('writeTargetsExp2Report reads <root>/<key>/<pr>/ of each target ticket and 
   assert.ok(!html.includes(root), 'no harness root');
   assert.ok(!html.includes('$'), 'no money value');
 });
+
+// ---- the script checks ----
+
+test('the report v2 and the target page show the script checks of each result, and a page with no checks has no checks row', () => {
+  const plain = makeRow(9001);
+  assert.ok(!exp2Html({ rows: [plain], rule: successRule([plain]), dual: dualAnswer([plain]) }).includes('Script checks'));
+  assert.ok(!targetsExp2Html({ keys: ['api'], byKey: { api: [plain] } }).includes('checks:'));
+  const row = makeRow(9001);
+  row.a.checks = [{ label: 'lint', exit: 0, errors: 0, firstLine: 'clean' }];
+  row.fixes.C4.m.checks = [{ label: 'lint', exit: 1, errors: 3, firstLine: 'src/a.ts:3:1 error <no-x>' },
+    { label: 'db', exit: null, errors: null, firstLine: null, notRun: 'needs node db-up.mjs: exit 1' }];
+  const html = exp2Html({ rows: [row], rule: successRule([row]), dual: dualAnswer([row]) });
+  const cells = rowOf(html, 'Script checks');
+  assert.ok(cells, 'the row is there');
+  assert.equal(cells, ['lint pass', 'not run', 'not run', 'not run', 'not run',
+    'lint fail (exit 1, 3 errors): src/a.ts:3:1 error &lt;no-x&gt;<br>db not run (needs node db-up.mjs: exit 1)'].map((c) => `<td>${c}</td>`).join(''));
+  const page = targetsExp2Html({ keys: ['api'], byKey: { api: [row] } });
+  assert.ok(page.includes('checks: lint pass'), 'A');
+  assert.ok(page.includes('checks: lint fail (exit 1, 3 errors): src/a.ts:3:1 error &lt;no-x&gt;<br>db not run (needs node db-up.mjs: exit 1)'), 'C4');
+});
