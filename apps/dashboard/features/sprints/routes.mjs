@@ -18,6 +18,7 @@ import {
 } from './sprints.mjs';
 import { sprintBranch } from './sprint-branch.mjs';
 import { sprintIssueSync } from './issue-sync.mjs';
+import { sprintLabelSync } from './label-sync.mjs';
 import { poReviewSync } from './po-review-sync.mjs';
 import { sprintMerge } from './sprint-merge.mjs';
 import { mergeBack } from './merge-back.mjs';
@@ -44,7 +45,7 @@ export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledge
  * - `longSprints(group, cache)`: the long sprints that are not ended, `[{ name, branch, active }]`.
  * - `sprintGone(group, name)`: true when the sprint is conclusively over (ended, or no file and no `.note-old`).
  * - `state(group, st, opts)`: the `sprints` field of GET /api/ledger.
- * - `tick(group, st, cache)`: the watcher sprint step (the PO review requests, the sprint issue sync, then the checkpoints).
+ * - `tick(group, st, cache)`: the watcher sprint step (the PO review requests, the sprint issue and label syncs, then the checkpoints).
  * - `needsState(group, cache)`: tells if the watcher must build the plan state for the group: an active or paused
  *   sprint with no errors, or an ended sprint whose issue still needs its close.
  * - `propose`, `setStatus`, `deadline`, `setEngines`, `addTicket`, `discard`, `note`, `done`, `open`: the handlers of the POST rows; each
@@ -260,6 +261,8 @@ export function sprintsRoutes(ctx) {
   /** The sprint issue part (./issue-sync.mjs): the record file, the sync of the watcher step and the `issue` field. */
   const issues = sprintIssueSync(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g), savedOf: loadSprintState, marksOf: loadSprintDone, timesOf: sprintTimes,
     recordsOf: (g, n) => reviews.recordsOf(g, n) });
+  /** The sprint label part (./label-sync.mjs): the label `sprint:<name>` in the group repos and on the tickets. */
+  const labels = sprintLabelSync(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g) });
   /** The follow-up reader (./follow-ups.mjs): the tickets that lead chats and runs created, from the events.jsonl files. */
   const followUps = followUpReader({ read: (f) => { try { return readFileSync(f, 'utf8'); } catch { return ''; } },
     stat: (f) => { try { return statSync(f); } catch { return null; } } });
@@ -675,7 +678,7 @@ export function sprintsRoutes(ctx) {
   /**
    * The watcher's sprint step for `group`: first the daily merge of the base branch into the sprint branches (it starts
    * in the background, only with the watcher lock); when `st` is set, the PO review step (reviews.step()) and then the
-   * sprint issue sync (issues.sync()); a failure of either other than a lost watcher lock gives one log line, again only
+   * sprint issue sync (issues.sync()) and the sprint label sync (labels.sync()); a failure of any of them other than a lost watcher lock gives one log line, again only
    * when its text changes or after a run with no failure; then checkpointStep(). The PO review step runs before the sync,
    * so the issue body of this tick shows its new requests. The sync runs before checkpointStep(), so a closed issue of
    * this tick lets checkpointStep() drop the ended sprint's state in the same tick.
@@ -699,6 +702,11 @@ export function sprintsRoutes(ctx) {
         if (e === ctx.LOST_LOCK) throw e;
         const line = 'sprint issue ' + group + ': ' + redact(String((e && e.message) || e));
         if (syncErrors.get(group) !== line) { syncErrors.set(group, line); console.log(line); }
+      }
+      try { await labels.sync(group, sprintsOnce(group, cache)); syncErrors.delete('label:' + group); } catch (e) {
+        if (e === ctx.LOST_LOCK) throw e;
+        const line = 'sprint label ' + group + ': ' + redact(String((e && e.message) || e));
+        if (syncErrors.get('label:' + group) !== line) { syncErrors.set('label:' + group, line); console.log(line); }
       }
     }
     await checkpointStep(group, st, cache);
