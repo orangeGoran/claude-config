@@ -3,10 +3,10 @@
 // tests split into new and existing tests. Guide: docs/ab-test.md, "Experiment 2".
 
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { GIT_OPTS, NO_DIFF_CMDS, STRIP, defaultRun, freeLock, isStripped, otherWorktrees, takeLock } from './sandbox.mjs';
+import { GIT_OPTS, NO_DIFF_CMDS, STRIP, defaultRun, freeLock, otherWorktrees, takeLock } from './sandbox.mjs';
 import { BLIND_EXCLUDES, claudeUsage, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
 import { claudeArgs, envOf, exitCodeOf, makeHome } from './side-b.mjs';
@@ -79,9 +79,6 @@ const tapUnescape = (name) => String(name).replace(/\\(#|\\)/g, '$1');
 
 /** The paths that a blind judge folder leaves out: the excludes, the STRIP paths and every CLAUDE.md. */
 const blindSpec = (excludes) => ['--', '.', ...[...excludes, ...STRIP.map((p) => p.replace(/\/$/, ''))].map((p) => `:!${p}`), ':(exclude,glob)**/CLAUDE.md'];
-
-/** Gives true when the repo path `p` is left out of a blind judge folder. */
-const leftOut = (p, excludes) => isStripped(p) || excludes.some((e) => p === e || p.startsWith(`${e}/`));
 
 /**
  * Makes a fresh Codex home `<v2>/codex-home` for one judge session (an older one is removed first, so no session sees the
@@ -192,21 +189,45 @@ export function judgeFolder({ requirements, planText, resultRepo, from, commit, 
 
 /**
  * Writes the tree of `commit` of `repo` into the new folder `into` (`git archive`, so no `.git` and no commit message), with
- * `excludes` (default BLIND_EXCLUDES), the STRIP paths and every `CLAUDE.md` (isStripped()) left out. The judge v2 `code/`
- * and the judge v3 `base/` and `code/` use it. Gives `into`.
+ * `excludes` (default BLIND_EXCLUDES), the STRIP paths and every `CLAUDE.md` left out by the exclude pathspecs of
+ * blindSpec(), so they are never unpacked. No path is deleted through a symlink. After the unpack, unlinkOutside() removes
+ * each symlink that leads out of `into` (the link only, never its target), so a judge that reads the folder never reads
+ * another result, the sandbox or the home folder through a link of the commit. Example: a result commit with
+ * `docs/link.md -> /home/ana/notes.md` or `docs/r2.md -> ../../r2/docs/a.md` gives no `docs/link.md` and no `docs/r2.md`;
+ * `docs/b.md -> a.md` stays. The judge v2 `code/`, the judge v3 `base/` and `code/` and the `r<k>/` folders of the
+ * wording check use it. Gives `into`.
  */
 export function extractTree({ repo, commit, into, run = defaultRun, excludes = BLIND_EXCLUDES }) {
   mkdirSync(into, { recursive: true });
   const tar = `${into}.tar`;
-  git(run, ['-C', repo, 'archive', '--format=tar', '-o', tar, commit]);
+  git(run, ['-C', repo, 'archive', '--format=tar', '-o', tar, commit, ...blindSpec(excludes).slice(1)]);
   const x = run('tar', ['-xf', tar, '-C', into]);
   rmSync(tar, { force: true });
   if (!x || x.error || x.status !== 0) throw new Error(`tar -xf failed: ${String(x?.stderr ?? x?.error?.message ?? '').trim()}`);
-  for (const p of git(run, ['-C', repo, 'ls-tree', '-r', '--name-only', commit]).split('\n').filter(Boolean)) {
-    if (leftOut(p, excludes)) rmSync(path.join(into, p), { recursive: true, force: true });
-  }
-  for (const p of [...excludes, ...STRIP]) rmSync(path.join(into, p), { recursive: true, force: true });
+  unlinkOutside(into);
   return into;
+}
+
+/**
+ * Removes each symlink below `root` whose target leads out of `root`: by its text (the target resolved from the link's
+ * folder) or by its real path when the target exists. It removes the link itself (unlinkSync), never a target, and it
+ * never goes into a linked folder. A dangling link whose text stays below `root` stays.
+ */
+function unlinkOutside(root) {
+  const realRoot = realpathSync.native(root);
+  const below = (p) => p === realRoot || p.startsWith(realRoot + path.sep);
+  const walk = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name);
+      if (e.isSymbolicLink()) {
+        let real = null;
+        // realpathSync.native: the OS rule (a `..` after a link goes up from the link's target), as a shell `cat` follows it
+        try { real = realpathSync.native(p); } catch { /* dangling: only its text counts */ }
+        if (!below(path.resolve(dir, readlinkSync(p))) || (real !== null && !below(real))) unlinkSync(p);
+      } else if (e.isDirectory()) walk(p);
+    }
+  };
+  walk(realRoot);
 }
 
 /**

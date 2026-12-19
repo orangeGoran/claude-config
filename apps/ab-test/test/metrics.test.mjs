@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { scanLog, claudeUsage, promptCount, agentsReads, leakNeedles, leakScan, diffStat, buildMetrics, writeMetrics, readPlan, BLIND_EXCLUDES, PROMPT_RULE, activeMinutes, logActivity, ACTIVE_GAP_MS, shellCommands, stageNeedles } from '../metrics.mjs';
+import { scanLog, claudeUsage, promptCount, agentsReads, leakNeedles, leakScan, diffStat, buildMetrics, writeMetrics, readPlan, BLIND_EXCLUDES, PROMPT_RULE, activeMinutes, logActivity, ACTIVE_GAP_MS, shellCommands, stageNeedles, V3_STAND_IN } from '../metrics.mjs';
 import { folder, git, fakeRepo } from './ab-helpers.mjs';
 
 const mu = (input, output, cost) => ({ 'claude-test-1': { inputTokens: input, outputTokens: output, cacheReadInputTokens: 10, cacheCreationInputTokens: 5, costUSD: cost } });
@@ -309,6 +309,83 @@ test('stage alternate starts apply to Read, Grep and Glob paths without clearing
     { name: 'Glob', input: { path: '.', pattern: '../notes.txt' } },
   ];
   for (const call of hits) assert.equal(leakScan([call], review).suspect, true, JSON.stringify(call));
+});
+
+// a judge v3 temp folder: its parent is a test folder, so `..` paths from the root land in a known place
+const v3Tree = (t, dirs) => {
+  const tree = path.join(folder(t), 'ab-v3-abc123');
+  for (const d of dirs) mkdirSync(path.join(tree, d), { recursive: true });
+  for (const f of ['plan.md', 'requirements.json', 'failures.json']) writeFileSync(path.join(tree, f), '{}');
+  const sandbox = folder(t);
+  writeFileSync(path.join(sandbox, 'ticket.json'), '{}');
+  const needles = (name, opts = {}) => stageNeedles({ repo: folder(t), pr: 335, sandbox, name, tree, ...opts });
+  return { tree, sandbox, needles };
+};
+// the 3 calls of the #405 false hit: a Codex writer reads its inputs from base/
+const WRITER_CALLS = [
+  codexCall("\"rg -n 'x' ../plan.md\""),
+  codexCall("'cat ../requirements.json'"),
+  codexCall("\"sed -n '1,5p' test/a.mjs && sed -n '1,5p' ../plan.md\""),
+];
+
+test('stageNeedles of a Codex judge v3 writer clears its own inputs read from base/', (t) => {
+  const { tree, sandbox, needles } = v3Tree(t, ['base/test']);
+  const writer = needles('judge/v3/codex');
+  assert.deepEqual(writer.inputs, ['plan.md', 'requirements.json']);
+  assert.ok(writer.starts.includes(path.join(tree, 'base')));
+  assert.equal(writer.ownDir, 'judge/v3/codex');
+  for (const c of WRITER_CALLS) assert.deepEqual(leakScan([c], writer), { suspect: false, lines: [] }, JSON.stringify(c));
+  const hits = [
+    codexCall("'cat ../failures.json'"),                  // not a writer input
+    codexCall("'cat ../../x.txt'"),
+    codexCall("'cat ../notes.txt'"),
+    codexCall(`'cat ${sandbox}/ticket.json'`),            // the sandbox
+    codexCall("'cat ../plan.md ../notes.txt'"),           // one input and one other name in the same call
+  ];
+  for (const h of hits) assert.equal(leakScan([h], writer).suspect, true, JSON.stringify(h));
+});
+
+test('stageNeedles of a Codex judge v3 triage and wording check clear paths into their other start folder', (t) => {
+  const { tree, needles } = v3Tree(t, ['code/src', 'tests/a', 'r1/docs', 'r2']);
+  const triage = needles('judge/v3/claude-triage');   // the triage of the claude suite runs on Codex
+  assert.deepEqual(triage.inputs, ['plan.md', 'failures.json']);
+  for (const c of [
+    codexCall("'cat ../tests/a/x.test.mjs'"),   // from code/
+    codexCall("'cat ../code/src/a.mjs'"),       // from tests/
+    codexCall("'ls ../tests'"),                 // the start folder itself
+    codexCall("'cat ../failures.json'"),
+  ]) assert.deepEqual(leakScan([c], triage), { suspect: false, lines: [] }, JSON.stringify(c));
+  for (const h of [codexCall("'cat ../requirements.json'"), codexCall("'cat ../../x.txt'"), codexCall("'cat ../ab-v3-other/plan.md'")]) {
+    assert.equal(leakScan([h], triage).suspect, true, JSON.stringify(h));
+  }
+  const wording = needles('judge/v3/claude-wording');
+  assert.deepEqual(wording.starts.filter((s) => s.startsWith(tree)), ['tests', 'r1', 'r2', 'r3', 'r4', 'r5'].map((s) => path.join(tree, s)));
+  for (const c of [codexCall("'cat ../r1/docs/a.md'"), codexCall("'cat ../plan.md'"), codexCall("'cat ../failures.json'")]) {
+    assert.deepEqual(leakScan([c], wording), { suspect: false, lines: [] }, JSON.stringify(c));
+  }
+  assert.equal(leakScan([codexCall("'cat ../requirements.json'")], wording).suspect, true);
+});
+
+test('stageNeedles of a Claude judge v3 stage has no start folders; the stand-in tree clears the #405 calls', (t) => {
+  const { needles } = v3Tree(t, ['base']);
+  for (const name of ['judge/v3/claude', 'judge/v3/codex-triage', 'judge/v3/codex-wording']) {
+    const n = needles(name);
+    assert.deepEqual(n.starts, [], name);
+    assert.equal(leakScan([bash('cat ../plan.md')], n).suspect, true, name);
+  }
+  assert.throws(() => needles('judge/v3/base'), /not a run or stage folder/);
+  assert.throws(() => needles('judge/v3/codex.try-1'), /not a run or stage folder/);
+  const standIn = needles('judge/v3/codex', { tree: null });
+  assert.equal(standIn.tree, V3_STAND_IN);
+  assert.doesNotMatch(path.basename(V3_STAND_IN), /^ab-v3-[A-Za-z0-9]{6}$/);
+  for (const c of WRITER_CALLS) assert.deepEqual(leakScan([c], standIn), { suspect: false, lines: [] }, JSON.stringify(c));
+});
+
+test('the start-folder name rule keeps a review path that leaves the tree from code/ a hit', (t) => {
+  const { needles } = stageSandbox(t);
+  const review = needles('reviews/b-1-codex');
+  // from the root it lands below <sandbox>/reviews/code/, from code/ it leaves the tree
+  assert.equal(leakScan([codexCall("'cat ../code/../../reviews/code/y'")], review).suspect, true);
 });
 
 test('diffStat counts an added, a changed and a binary file', (t) => {

@@ -13,7 +13,7 @@
 //   node apps/ab-test/ab.mjs judge3 --ticket <n> [--variants <A,B,C1>] [--model <id>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>] [--dir <path>]
 //   node apps/ab-test/ab.mjs report --exp 2 [--notes <file>] [--dir <path>]
 //   node apps/ab-test/ab.mjs status [--ticket <n>] [--target <key>] [--dir <path>]
-//   node apps/ab-test/ab.mjs rescan --ticket <n> [--target <key>] [--n <k>] [--repo <path>] [--dir <path>]   (the B runs, then the experiment 2 stages)
+//   node apps/ab-test/ab.mjs rescan --ticket <n> [--target <key>] [--n <k>] [--repo <path>] [--dir <path>]   (the B runs, then the experiment 2 and judge v3 stages and the judge v3 kept.json leak flags)
 //   node apps/ab-test/ab.mjs cleanup --ticket <n> [--target <key>] [--dir <path>]
 //   node apps/ab-test/ab.mjs targets --check 1 [--dir <path>]
 //
@@ -41,7 +41,7 @@ import { runVariants, FIX_VARIANTS } from './variants.mjs';
 import { judge2, JUDGE2_VARIANTS } from './judge2.mjs';
 import { judge3 } from './judge3.mjs';
 import { codexDefaults } from './engines.mjs';
-import { listStages, rescanStage } from './rescan.mjs';
+import { listStages, refreshV3Leak, rescanStage } from './rescan.mjs';
 import { readTargets, targetOf, checkTargets } from './targets.mjs';
 
 const SELF = fileURLToPath(import.meta.url);
@@ -62,7 +62,7 @@ export const USAGE = `usage: node apps/ab-test/ab.mjs <command> [options]
   judge3 --ticket <n> [--variants <A,B,C1>] [--model <id>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>]   judge v3: hidden acceptance tests from the plan, triage, scores
   report --exp 2 [--notes <file>]                 write the HTML page of experiment 2
   status [--ticket <n>]                           one line per run
-  rescan --ticket <n> [--n <k>] [--repo <path>]   measure the B runs and the experiment 2 stages again from their logs: B runs active minutes and the leak scan, stages the leak scan only (--n: B run b-<k> only)
+  rescan --ticket <n> [--n <k>] [--repo <path>]   measure the B runs and the experiment 2 stages (also the judge v3 writer, triage and wording stages) again from their logs: B runs active minutes and the leak scan, stages the leak scan only, then the leak flags of judge/v3/kept.json and quality3 (--n: B run b-<k> only)
   cleanup --ticket <n>                            remove the sandbox of a ticket
   targets --check 1                               check the targets file: roots, probes, judge rules, tickets
   --target <key> (run-b, side-a, judge, status, rescan, cleanup) uses the sandbox of a target of <root>/targets.json
@@ -360,7 +360,23 @@ export async function main(argv, { log = console.log, error = console.error, env
       }
       const leak = r.leak?.suspect ? `leak suspected (${r.leak.lines?.length ?? 0} lines)` : 'no leak';
       const before = r.leakBefore != null && Boolean(r.leakBefore.suspect) !== Boolean(r.leak?.suspect) ? ` (before: ${leakText(r.leakBefore)})` : '';
-      log(`${name}: ${leak}${before}`);
+      log(`${name}: ${leak}${before}${r.kept ? ` (kept: ${r.kept})` : ''}`);
+    }
+    // the leak flags that judge v3 copied into kept.json and quality3: only after a judge v3 stage was rescanned
+    if (stages.some((s) => s.startsWith('judge/v3/'))) {
+      let r;
+      try { r = refreshV3Leak({ dir }); } catch (e) { error(e.message); return e.refused ? 2 : 1; }
+      if (r && !r.refreshed) log(`judge/v3/kept.json: not refreshed (${r.reason})`);
+      else if (r) {
+        const flag = (b) => (b ? 'leak suspected' : 'no leak');
+        const parts = ['claude', 'codex'].map((s) => {
+          const left = r.kept.find((k) => k.suite === s);
+          if (left) return `${s} ${r.suites[s] == null ? 'n/a' : flag(r.suites[s])} (kept: ${left.reason})`;
+          const changed = r.before[s] != null && r.before[s] !== r.suites[s];
+          return `${s} ${flag(r.suites[s])}${changed ? ` (before: ${flag(r.before[s])})` : ''}`;
+        });
+        log(`judge/v3/kept.json: ${parts.join(', ')}, quality3 of ${r.results.length} results`);
+      }
     }
     return 0;
   }

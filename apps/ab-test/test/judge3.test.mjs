@@ -9,8 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
-  QUOTE_MIN, TRIAGE_MINUTES, WRITER_MINUTES, checkEvidence, folderError, judge3, keptSet, nameGuesses, quoteIn, runSuites, scoreResult, suiteFiles,
-  triageFailures, triageItems, triagePrompt, writeSuite, writeCost, writerPrompt,
+  QUOTE_MIN, TRIAGE_MINUTES, WORDING_MINUTES, WRITER_MINUTES, checkEvidence, checkWording, folderError, judge3, keptSet,
+  nameGuesses, quoteIn, runSuites, scoreResult, suiteFiles, triageFailures, triageItems, triagePrompt, wordingCandidates, wordingPrompt, writeSuite, writeCost, writerPrompt,
 } from '../judge3.mjs';
 import { runHidden } from '../judge.mjs';
 import { makeFixTree, snapshotOf } from '../variants.mjs';
@@ -98,7 +98,8 @@ const fail = (name, line = 'Expected values to be strictly equal', o = {}) => ({
 test('the prompts name no variant, no run and no provider, and the caps are 30 and 20 minutes', () => {
   assert.equal(WRITER_MINUTES, 30);
   assert.equal(TRIAGE_MINUTES, 20);
-  for (const p of [writerPrompt(), triagePrompt()]) {
+  assert.equal(WORDING_MINUTES, 20);
+  for (const p of [writerPrompt(), triagePrompt(), wordingPrompt()]) {
     for (const word of ['B ', 'C1', 'C2', 'C3', 'C4', 'runs/', 'b-1', 'Claude', 'Codex', 'claude', 'codex']) assert.ok(!p.includes(word), `${word} in a prompt`);
   }
   assert.match(writerPrompt(), /ab-v3-<engine>-<n>\.test\.mjs/);
@@ -110,6 +111,16 @@ test('the prompts name no variant, no run and no provider, and the caps are 30 a
   assert.match(writerPrompt(), /Use node:test and node:assert\/strict only/);
   assert.match(triagePrompt(), /a-defect/);
   assert.match(triagePrompt(), /bad-test/);
+  // the prose rule of the writers (the meaning, not the wording)
+  assert.match(writerPrompt(), /checks the rule, not the wording/);
+  assert.match(writerPrompt(), /case-insensitively/);
+  assert.match(writerPrompt(), /Never copy a whole sentence of the plan/);
+  assert.match(writerPrompt(), /may be checked exactly/);
+  assert.match(triagePrompt(), /wording-only/);
+  for (const p of [triagePrompt(), wordingPrompt()]) assert.match(p, /must stay exact: a change of it is not wording/);
+  assert.match(wordingPrompt(), /wording-only/);
+  assert.match(wordingPrompt(), /resultQuote/);
+  assert.match(wordingPrompt(), /r<k>\//);
 });
 
 // ---- isolation and the deny list ----
@@ -325,6 +336,39 @@ test('runSuites: a file at a suite path gives a name collision and stays; a left
   const c5 = runSuites({ copy: s3.copy, engine: 'claude', files: [p], srcDir: s3.src, outDir: s3.outDir, repo: '/repo', runHiddenFn: s3.runHiddenFn });
   assert.equal(c5.status, `failed: leftover changed ${p}`);
   assert.equal(readFileSync(path.join(outDir, 'ab-v3-claude-1.test.mjs'), 'utf8'), 'Ana outside\n');
+  assert.equal(s3.seen.length, 0);
+});
+
+test('runSuites: a manifest name that is a symlink in the copy is a name collision; nothing is written, read or run through it', (t) => {
+  const p = 'test/ab-v3-claude-1.test.mjs';
+  const manifestName = '.ab-v3-installed-claude.json';
+  const outside = mkdtempSync(path.join(os.tmpdir(), 'ab-v3-outside-'));
+  t.after(() => rmSync(outside, { recursive: true, force: true }));
+  // a dangling link: the write would make a new file outside the copy
+  const s = suiteSetup(t, { [p]: 'new text\n' });
+  symlinkSync(path.join(outside, 'outside.json'), path.join(s.copy, manifestName));
+  const c1 = runSuites({ copy: s.copy, engine: 'claude', files: [p], srcDir: s.src, outDir: s.outDir, repo: '/repo', runHiddenFn: s.runHiddenFn });
+  assert.equal(c1.status, `failed: name collision ${manifestName}`);
+  assert.equal(existsSync(path.join(outside, 'outside.json')), false, 'no file outside the copy');
+  assert.equal(existsSync(path.join(s.copy, p)), false, 'no suite file written');
+  assert.equal(s.seen.length, 0, 'nothing runs');
+  // a link to a manifest outside that lists a file outside: nothing outside is read as a leftover or removed
+  const s2 = suiteSetup(t, { [p]: 'new text\n' });
+  writeFileSync(path.join(outside, 'victim.txt'), 'Ana outside\n');
+  writeFileSync(path.join(outside, 'list.json'), JSON.stringify([{ path: 'test/x.mjs', sha256: sha('Ana outside\n') }]));
+  symlinkSync(path.join(outside, 'list.json'), path.join(s2.copy, manifestName));
+  const c2 = runSuites({ copy: s2.copy, engine: 'claude', files: [p], srcDir: s2.src, outDir: s2.outDir, repo: '/repo', runHiddenFn: s2.runHiddenFn });
+  assert.equal(c2.status, `failed: name collision ${manifestName}`);
+  assert.equal(readFileSync(path.join(outside, 'list.json'), 'utf8').includes('test/x.mjs'), true, 'the linked manifest stays');
+  assert.equal(readFileSync(path.join(outside, 'victim.txt'), 'utf8'), 'Ana outside\n');
+  // a leftover path that is a symlink: leftover changed, the link target is not read and stays
+  const s3 = suiteSetup(t, { [p]: 'new text\n' });
+  mkdirSync(path.join(s3.copy, 'test'));
+  symlinkSync(path.join(outside, 'victim.txt'), path.join(s3.copy, p));
+  writeFileSync(path.join(s3.copy, manifestName), JSON.stringify([{ path: p, sha256: sha('Ana outside\n') }]));
+  const c3 = runSuites({ copy: s3.copy, engine: 'claude', files: [p], srcDir: s3.src, outDir: s3.outDir, repo: '/repo', runHiddenFn: s3.runHiddenFn });
+  assert.equal(c3.status, `failed: leftover changed ${p}`);
+  assert.equal(readFileSync(path.join(outside, 'victim.txt'), 'utf8'), 'Ana outside\n');
   assert.equal(s3.seen.length, 0);
 });
 
@@ -640,7 +684,9 @@ test('judge3 writes quality3 with the keptId for A, B and C1, kept.json and cost
   assert.equal(q3(sb, 'a-1').rate, 1);
   assert.deepEqual([q3(sb, 'c1-1').suites.claude.pass, q3(sb, 'c1-1').suites.claude.fail], [1, 1]);
   const cost = readJson(path.join(sb.dir, 'judge', 'v3', 'cost.json'));
-  assert.deepEqual(cost.stages.map((s) => [s.folder, s.try]), [['claude', false], ['codex', false]]);
+  // C1 fails a kept test of each suite, so each suite gets a wording check (default answer: real, nothing dropped)
+  assert.deepEqual(cost.stages.map((s) => [s.folder, s.stage, s.try]),
+    [['claude', 'writer', false], ['claude-wording', 'wording', false], ['codex', 'writer', false], ['codex-wording', 'wording', false]]);
   for (const copy of ['merge', 'base']) {
     assert.deepEqual(filesBelow(path.join(sb.dir, 'judge', 'v3', copy)).filter((f) => f.includes('ab-v3-')), [], copy);
   }
@@ -707,4 +753,400 @@ test('a quota stop in the writer stage gives exit 3 and frees the lock; a failed
   assert.equal(tryStage.try, true);
   assert.ok(tryStage.codex.total > 0, JSON.stringify(tryStage));
   assert.ok(cost.codex.total >= tryStage.codex.total);
+});
+
+// ---- the prompt reuse, the leak start folders and the kept.json records ----
+
+test('a done writer is reused only with the same promptHash; another or no promptHash becomes .try-1 and a new writer runs', async (t) => {
+  const sb = await sandbox(t);
+  assert.equal((await writeSuite(writerArgs(sb, { engine: 'codex' }))).status, 'done');
+  const file = path.join(sb.dir, 'judge', 'v3', 'codex', 'metrics.json');
+  assert.match(readJson(file).promptHash, /^[0-9a-f]{64}$/);
+  const writers = () => sb.vbin.calls().filter((c) => c.kind === 'acceptance').length;
+  assert.equal((await writeSuite(writerArgs(sb, { engine: 'codex' }))).reused, true);
+  assert.equal(writers(), 1);
+  const { promptHash, ...old } = readJson(file);
+  writeFileSync(file, JSON.stringify(old));
+  const again = await writeSuite(writerArgs(sb, { engine: 'codex' }));
+  assert.deepEqual([again.status, again.reused], ['done', false]);
+  assert.equal(writers(), 2);
+  assert.ok(existsSync(path.join(sb.dir, 'judge', 'v3', 'codex.try-1', 'metrics.json')));
+  writeFileSync(file, JSON.stringify({ ...readJson(file), promptHash: 'f'.repeat(64) }));
+  assert.equal((await writeSuite(writerArgs(sb, { engine: 'codex' }))).reused, false);
+  assert.equal(writers(), 3);
+  assert.ok(existsSync(path.join(sb.dir, 'judge', 'v3', 'codex.try-2')));
+  assert.ok(writeCost(sb.dir).stages.some((s) => s.folder === 'codex.try-1' && s.try === true));
+});
+
+test('a Codex writer that reads plan.md and requirements.json from base/ is no leak; kept.json records the triage and wording stages', async (t) => {
+  const failing = suite(T("test('a is 5', () => assert.equal(a, 5));"));
+  // the start folders are a Codex rule only: the Claude triage of the codex suite gets no `..` command here
+  const sb = await sandbox(t, { control: codexOnly(failing, { codexWriter: { commands: ['cat ../plan.md', 'cat ../requirements.json'] } }) });
+  assert.equal((await judge3(args(sb, { variants: ['B'] }))).exitCode, 0);
+  const m = readJson(path.join(sb.dir, 'judge', 'v3', 'codex', 'metrics.json'));
+  assert.equal(m.leak.suspect, false, JSON.stringify(m.leak));
+  assert.equal(typeof m.tree, 'string');
+  assert.ok(m.tree.startsWith(realpathSync(os.tmpdir())) || m.tree.startsWith(os.tmpdir()), m.tree);
+  assert.ok(!existsSync(m.tree), 'the temp folder is removed');
+  const kept = keptJson(sb);
+  assert.equal(kept.suites.codex.leak, false);
+  const triage = readJson(path.join(sb.dir, 'judge', 'v3', 'codex-triage', 'metrics.json'));
+  assert.deepEqual(kept.suites.codex.triage, { failuresHash: triage.failuresHash, tree: triage.tree });
+  assert.equal(typeof triage.tree, 'string');
+  assert.match(triage.promptHash, /^[0-9a-f]{64}$/);
+  assert.equal(kept.suites.claude.triage, null);
+  assert.equal(kept.suites.codex.wording, null);
+  assert.equal(kept.suites.claude.wording, null);
+});
+
+test('a Codex triage can read its suite from the sibling tests folder without a leak', async (t) => {
+  const failing = suite(T("test('a is 7', () => assert.equal(a, 7));"));
+  const sb = await sandbox(t, { control: { claude: { acceptance: { answer: failing } }, codex: { acceptance: { answer: EMPTY },
+    triage: { commands: ['cat ../tests/test/ab-v3-claude-1.test.mjs'] } } } });
+  const out = await judge3(args(sb, { variants: ['B'] }));
+  assert.equal(out.exitCode, 0, out.lines.join('\n'));
+  assert.equal(readJson(path.join(sb.dir, 'judge', 'v3', 'claude-triage', 'metrics.json')).leak.suspect, false);
+  assert.equal(keptJson(sb).suites.claude.leak, false);
+});
+
+test('a requirements leak of judge v2 marks both suites in kept.json and quality3, as rescan does', async (t) => {
+  const sb = await sandbox(t, { control: codexOnly(suite(T("test('a is 5', () => assert.equal(a, 5));"))) });
+  const reqFile = path.join(sb.dir, 'judge', 'v2', 'requirements.json');
+  writeFileSync(reqFile, JSON.stringify({ ...readJson(reqFile), leak: { suspect: true, lines: ['cat ../x.txt'] } }));
+  const out = await judge3(args(sb, { variants: ['B'] }));
+  assert.equal(out.exitCode, 0, out.lines.join('\n'));
+  assert.deepEqual([keptJson(sb).suites.claude.leak, keptJson(sb).suites.codex.leak], [true, true]);
+  assert.deepEqual([q3(sb, 'b-1').suites.claude.leak, q3(sb, 'b-1').suites.codex.leak], [true, true]);
+});
+
+test('wordingCandidates hides a result copy path with a space also in its file URL form', () => {
+  const copy = '/tmp/my work/judge/v3/B-copy';
+  const kept = { claude: { kept: [{ file: 'test/a.test.mjs', name: 'rule' }] }, codex: { kept: [] } };
+  const items = { claude: [item('test/a.test.mjs', { failures: [fail('rule', 'Expected values to be strictly equal', {
+    comments: [`at file:///tmp/my%20work/judge/v3/B-copy/docs/a.md`, `read ${copy}/docs/a.md`] })] })], codex: [] };
+  const out = wordingCandidates({ kept, items, roots: [copy] });
+  assert.equal(out.claude.length, 1);
+  assert.deepEqual(out.claude[0].comments, ['at file://<result>/docs/a.md', 'read <result>/docs/a.md']);
+  assert.ok(!JSON.stringify(out).includes('B-copy'), JSON.stringify(out));
+});
+
+test('a done triage with another or no promptHash is not reused, also with the same suiteHash', async (t) => {
+  const sb = await sandbox(t, { control: codexOnly(suite(T("test('a is 5', () => assert.equal(a, 5));"))) });
+  assert.equal((await writeSuite(writerArgs(sb, { engine: 'codex' }))).status, 'done');
+  const suiteHash = readJson(path.join(sb.dir, 'judge', 'v3', 'codex', 'metrics.json')).suiteHash;
+  const call = () => triageFailures({ ...writerArgs(sb), suite: 'codex', suiteHash, baseDir: tmp(t),
+    failures: [{ file: 'test/ab-v3-codex-1.test.mjs', name: 'a is 5', line: 'Expected 2 to be 5', comments: [] }] });
+  assert.equal((await call()).reused, false);
+  assert.equal((await call()).reused, true);
+  const file = path.join(sb.dir, 'judge', 'v3', 'codex-triage', 'metrics.json');
+  const { promptHash, ...old } = readJson(file);
+  writeFileSync(file, JSON.stringify(old));
+  assert.equal((await call()).reused, false);
+  assert.equal(sb.vbin.calls().filter((c) => c.kind === 'triage').length, 2);
+});
+
+// ---- the wording-only verdict ----
+
+const RULE = 'An open check stays open.';
+const REWORDED = 'A matching check that is open stays open: do not run it again.';
+const RULES_HIDDEN = { ...VARIANT_HIDDEN, 'docs/rules.md': `# Rules\n${RULE}\n` };
+const PHRASE_QUOTE = "assert.ok(text.includes('An open check stays open')";
+
+test('checkEvidence of wording-only on the merge needs the 3 quotes, a code file and the exact names', async (t) => {
+  const sb = await sandbox(t, { hidden: { ...RULES_HIDDEN, 'docs/cmd.md': 'First run `npm run check`.\n' } });
+  const planText = `# Plan x\n${RULE}\nRun \`npm run check\` first.\n`;
+  const testText = `const text = read();\n${PHRASE_QUOTE}, 'no rule');\nassert.ok(text.includes('npm run check'));\n`;
+  const ev = (it) => checkEvidence({ item: it, planText, testText, merge: sb.ticket.merge, repo: sb.r.repo, baseDir: tmp(t), suitePaths: ['test/ab-v3-codex-1.test.mjs'], run: sb.run }).result;
+  const w = { verdict: 'wording-only', planQuote: RULE, testQuote: PHRASE_QUOTE, file: 'docs/rules.md', codeQuote: RULE, why: 'the merge says it another way' };
+  assert.equal(ev(w), 'wording-only');
+  assert.equal(ev({ ...w, codeQuote: REWORDED }), 'unsure', 'a code quote not in the merge file');
+  assert.equal(ev({ ...w, testQuote: 'Ana wrote this line nowhere in the test' }), 'unsure');
+  assert.equal(ev({ ...w, planQuote: 'Ana wrote this line nowhere in the plan' }), 'unsure');
+  assert.equal(ev({ ...w, file: 'test/ab-v3-codex-1.test.mjs' }), 'unsure', 'a suite file');
+  const cmd = { ...w, planQuote: 'Run `npm run check` first.', testQuote: "assert.ok(text.includes('npm run check'));", file: 'docs/cmd.md', codeQuote: 'First run `npm run check`.' };
+  assert.equal(ev(cmd), 'wording-only', 'the same exact name in other words');
+  const sb2 = await sandbox(t, { hidden: { ...VARIANT_HIDDEN, 'docs/cmd.md': 'Run `npm run verify` first.\n' } });
+  assert.equal(checkEvidence({ item: { ...cmd, codeQuote: 'Run `npm run verify` first.' }, planText, testText, merge: sb2.ticket.merge, repo: sb2.r.repo, baseDir: tmp(t), run: sb2.run }).result, 'unsure', 'an exact name changed');
+  // the test keeps the name in a constant: a test quote with no name does not skip the exact-name rule
+  const constText = "const EXPECTED = 'Run npm run check first';\nassert.ok(text.toLowerCase().includes(EXPECTED.toLowerCase()));\n";
+  const viaConst = { ...cmd, testQuote: 'assert.ok(text.toLowerCase().includes(EXPECTED.toLowerCase()));', codeQuote: 'Run `npm run verify` first.' };
+  assert.equal(checkEvidence({ item: viaConst, planText, testText: constText, merge: sb2.ticket.merge, repo: sb2.r.repo, baseDir: tmp(t), run: sb2.run }).result, 'unsure',
+    'an exact name changed, the name only in a constant line');
+  // a longer name that holds the exact name is a changed name
+  const sb3 = await sandbox(t, { hidden: { ...VARIANT_HIDDEN, 'docs/cmd.md': 'Run `npm run check-extra` first.\n' } });
+  assert.equal(checkEvidence({ item: { ...cmd, codeQuote: 'Run `npm run check-extra` first.' }, planText, testText, merge: sb3.ticket.merge, repo: sb3.r.repo, baseDir: tmp(t), run: sb3.run }).result, 'unsure',
+    'check-extra');
+  // a name that a `:` joins to more name characters is a changed name
+  const sb4 = await sandbox(t, { hidden: { ...VARIANT_HIDDEN, 'docs/cmd.md': 'Run `npm run check:fix` first.\n' } });
+  assert.equal(checkEvidence({ item: { ...cmd, codeQuote: 'Run `npm run check:fix` first.' }, planText, testText, merge: sb4.ticket.merge, repo: sb4.r.repo, baseDir: tmp(t), run: sb4.run }).result, 'unsure',
+    'check:fix');
+});
+
+test('keptSet drops a wording-only verdict as wording only with source triage and the code quote in why', () => {
+  const merge = [item('f.mjs', { passes: ['ok'], failures: [fail('rule')] })];
+  const ks = keptSet({ base: [], merge, verdicts: [{ file: 'f.mjs', name: 'rule', result: 'wording-only', reason: '', why: 'other words', codeQuote: REWORDED }] });
+  assert.deepEqual(ks.kept.map((k) => k.name), ['ok']);
+  assert.equal(ks.dropped.length, 1);
+  const d = ks.dropped[0];
+  assert.deepEqual([d.name, d.reason, d.source], ['rule', 'wording only', 'triage']);
+  assert.ok(d.why.startsWith('other words'), d.why);
+  assert.ok(d.why.includes(`code: ${REWORDED}`), d.why);
+});
+
+test('checkWording: the 3 quotes, the result file path rules and the exact names', (t) => {
+  const root = tmp(t);
+  const outside = tmp(t);
+  const r1 = path.join(root, 'r1');
+  const r2 = path.join(root, 'r2');
+  mkdirSync(path.join(r1, 'docs'), { recursive: true });
+  mkdirSync(path.join(r2, 'docs'), { recursive: true });
+  writeFileSync(path.join(r1, 'docs', 'rules.md'), `# Rules\n${REWORDED}\n`);
+  writeFileSync(path.join(r2, 'docs', 'rules.md'), '# Rules\nA check that is open stays open forever and ever.\n');
+  writeFileSync(path.join(outside, 'rules.md'), `# Rules\n${REWORDED}\n`);
+  symlinkSync(path.join(outside, 'rules.md'), path.join(r1, 'docs', 'link.md'));
+  writeFileSync(path.join(r1, 'docs', 'cmd.md'), 'Run `npm run verify` first.\nFirst run `npm run check`.\n');
+  const planText = `# Plan x\n${RULE}\nRun \`npm run check\` first.\n`;
+  const testText = `${PHRASE_QUOTE}, 'no rule');\nassert.ok(text.includes('npm run check'));\n`;
+  const check = (it) => checkWording({ item: it, planText, testText, resultRoot: r1, suitePaths: ['test/ab-v3-codex-1.test.mjs'] }).result;
+  const w = { verdict: 'wording-only', planQuote: RULE, testQuote: PHRASE_QUOTE, file: 'docs/rules.md', resultQuote: REWORDED, why: 'other words' };
+  assert.equal(check(w), 'wording-only');
+  assert.equal(check({ ...w, resultQuote: 'A check that is open stays open forever and ever.' }), 'unsure', 'a quote of another result only');
+  assert.equal(check({ ...w, file: 'docs/missing.md' }), 'unsure');
+  assert.equal(check({ ...w, testQuote: 'Ana wrote this line nowhere in the test' }), 'unsure');
+  assert.equal(check({ ...w, planQuote: 'Ana wrote this line nowhere in the plan' }), 'unsure');
+  assert.equal(check({ ...w, file: 'test/ab-v3-codex-1.test.mjs' }), 'unsure', 'a suite file');
+  assert.equal(check({ ...w, verdict: 'real' }), 'real');
+  // path safety: each of these is unsure although the file it names is readable and holds the quote
+  for (const file of [path.join(r1, 'docs', 'rules.md'), '../r2/docs/rules.md', './docs/rules.md', 'docs/link.md']) {
+    assert.equal(check({ ...w, file }), 'unsure', file);
+  }
+  // a result file in a dot folder (a script message in .claude/scripts/) is a normal result path
+  mkdirSync(path.join(r1, '.claude', 'scripts'), { recursive: true });
+  writeFileSync(path.join(r1, '.claude', 'scripts', 'msg.md'), `# Rules\n${REWORDED}\n`);
+  assert.equal(check({ ...w, file: '.claude/scripts/msg.md' }), 'wording-only');
+  // exact names
+  const cmd = { ...w, planQuote: 'Run `npm run check` first.', testQuote: "assert.ok(text.includes('npm run check'));", file: 'docs/cmd.md' };
+  assert.equal(check({ ...cmd, resultQuote: 'Run `npm run verify` first.' }), 'unsure');
+  assert.equal(check({ ...cmd, resultQuote: 'First run `npm run check`.' }), 'wording-only');
+  // the name only in a constant line of the test file: the exact-name rule still holds
+  const constText = "const EXPECTED = 'Run npm run check first';\nassert.ok(text.toLowerCase().includes(EXPECTED.toLowerCase()));\n";
+  const viaConst = { ...cmd, testQuote: 'assert.ok(text.toLowerCase().includes(EXPECTED.toLowerCase()));', resultQuote: 'Run `npm run verify` first.' };
+  assert.equal(checkWording({ item: viaConst, planText, testText: constText, resultRoot: r1 }).result, 'unsure');
+  // a longer name that holds the exact name is a changed name
+  writeFileSync(path.join(r1, 'docs', 'extra.md'), 'Run `npm run check-extra` first.\n');
+  assert.equal(check({ ...cmd, file: 'docs/extra.md', resultQuote: 'Run `npm run check-extra` first.' }), 'unsure', 'check-extra');
+  // a name that punctuation joins to more name characters is a changed name; sentence punctuation is not
+  writeFileSync(path.join(r1, 'docs', 'punct.md'), 'Run `npm run check:fix` first.\nRun `npm run check.sh` first.\nRun npm run check.\nRun npm run check: it is fast.\n');
+  for (const resultQuote of ['Run `npm run check:fix` first.', 'Run `npm run check.sh` first.']) {
+    assert.equal(check({ ...cmd, file: 'docs/punct.md', resultQuote }), 'unsure', resultQuote);
+  }
+  for (const resultQuote of ['Run npm run check.', 'Run npm run check: it is fast.']) {
+    assert.equal(check({ ...cmd, file: 'docs/punct.md', resultQuote }), 'wording-only', resultQuote);
+  }
+});
+
+/** A codex suite with one test that reads docs/rules.md and checks the exact plan sentence (the failure text names the path). */
+const PHRASE = suite(["import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import { readFileSync } from 'node:fs';",
+  "test('an open check stays open', () => {", "  const url = new URL('../docs/rules.md', import.meta.url);", "  const text = readFileSync(url, 'utf8');",
+  `  ${PHRASE_QUOTE}, \`no rule in \${url.pathname}\`);`, '});', ''].join('\n'));
+const WORDING_OK = { verdict: 'wording-only', planQuote: RULE, testQuote: PHRASE_QUOTE, file: 'docs/rules.md', resultQuote: REWORDED };
+/** A judge3 sandbox with the plan sentence RULE, the merge file docs/rules.md and the codex suite PHRASE. */
+const ruleSandbox = async (t, more = {}) => {
+  const sb = await sandbox(t, { hidden: RULES_HIDDEN, control: codexOnly(PHRASE, more) });
+  writeFileSync(sb.planFile, `# Plan x\n${RULE}\n`);
+  return sb;
+};
+const wordingCalls = (sb) => sb.vbin.calls().filter((c) => c.kind === 'wording');
+
+test('a reworded result: a counted wording-only verdict drops the test for every result; the wording check is blind', async (t) => {
+  const sb = await ruleSandbox(t, { claude: { wording: WORDING_OK } });
+  const c1 = fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n`, '.plans/done/y.md': '# Plan y\n', 'changelog.d/y.yaml': 'summary: y\n', 'CLAUDE.md': '# Ana rules\n' });
+  const out = await judge3(args(sb, { variants: ['C1'] }));
+  assert.equal(out.exitCode, 0, out.lines.join('\n'));
+  const ks = keptJson(sb).suites.codex;
+  assert.deepEqual(ks.kept, []);
+  assert.deepEqual(ks.dropped.map((d) => [d.name, d.reason, d.source]), [['an open check stays open', 'wording only', 'wording']]);
+  assert.match(ks.dropped[0].why, /result r1: /);
+  assert.ok(!ks.dropped[0].why.includes('C1'), ks.dropped[0].why);
+  assert.equal(q3(sb, c1).suites.codex.fail, 0);
+  assert.equal(q3(sb, 'a-1').suites.codex.kept, 0);
+  assert.ok(out.lines.includes('wording drops: 1 kept tests dropped (wording only)'), out.lines.join('\n'));
+  assert.ok(out.lines.includes('wording codex: 1 checked, 1 wording only'), out.lines.join('\n'));
+  const m = readJson(path.join(sb.dir, 'judge', 'v3', 'codex-wording', 'metrics.json'));
+  const resultCommit = readJson(path.join(sb.dir, 'runs', c1, 'metrics.json')).resultCommit;
+  assert.deepEqual(m.results, [{ label: 'r1', variant: 'C1', resultCommit }]);
+  assert.deepEqual([m.stage, m.engine, m.suite], ['wording', 'claude', 'codex']);
+  assert.deepEqual(ks.wording, { failuresHash: m.failuresHash, tree: m.tree });
+  assert.equal(typeof m.tree, 'string');
+  // blindness: no excluded file, no variant folder and no copy path reach the wording check
+  const calls = wordingCalls(sb);
+  assert.equal(calls.length, 1);
+  const seen = Object.keys(calls[0].seen);
+  assert.ok(seen.includes('r1/docs/rules.md'), seen.join(','));
+  assert.ok(seen.includes('tests/test/ab-v3-codex-1.test.mjs'), seen.join(','));
+  assert.ok(!seen.some((k) => k.includes('.plans') || k.includes('changelog.d') || k.endsWith('CLAUDE.md')), seen.join(','));
+  assert.ok(!seen.some((k) => /(^|\/)(A|B|C[1-4])(-copy)?\//.test(k)), seen.join(','));
+  const failures = calls[0].seen['failures.json'];
+  assert.ok(failures.includes('<result>'), failures);
+  for (const bad of ['C1-copy', sb.dir, realpathSync(sb.dir), 'c1-1']) assert.ok(!failures.includes(bad), `${bad} in failures.json`);
+  assert.ok(!existsSync(calls[0].cwd), 'the temp folder is removed');
+});
+
+test('a wording-only answer whose result quote is not in the result file keeps the test, and the result fails it', async (t) => {
+  const sb = await ruleSandbox(t, { claude: { wording: { ...WORDING_OK, resultQuote: 'Ana wrote this line nowhere in the result.' } } });
+  const c1 = fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n` });
+  assert.equal((await judge3(args(sb, { variants: ['C1'] }))).exitCode, 0);
+  assert.deepEqual(keptJson(sb).suites.codex.kept.map((k) => k.name), ['an open check stays open']);
+  assert.equal(q3(sb, c1).suites.codex.fail, 1);
+});
+
+test('all failing results must agree: one real or unsure item keeps the test', async (t) => {
+  for (const r2 of [{ verdict: 'real' }, WORDING_OK]) {
+    const sb = await ruleSandbox(t, { claude: { wording: { byResult: { r1: WORDING_OK, r2 } } } });
+    const c1 = fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n` });
+    const c2 = fakeFix(sb, 'C2', { 'docs/rules.md': '# Rules\n' });
+    assert.equal((await judge3(args(sb, { variants: ['C1', 'C2'] }))).exitCode, 0);
+    assert.deepEqual(keptJson(sb).suites.codex.kept.map((k) => k.name), ['an open check stays open'], r2.verdict);
+    assert.deepEqual([q3(sb, c1).suites.codex.fail, q3(sb, c2).suites.codex.fail], [1, 1]);
+    const m = readJson(path.join(sb.dir, 'judge', 'v3', 'codex-wording', 'metrics.json'));
+    assert.deepEqual(m.results.map((r) => [r.label, r.variant]), [['r1', 'C1'], ['r2', 'C2']]);
+  }
+});
+
+test('a failure that cannot be checked for wording keeps the test for every result', async (t) => {
+  const text = ["import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import { readFileSync } from 'node:fs';",
+    "const text = readFileSync(new URL('../docs/rules.md', import.meta.url), 'utf8');",
+    "if (text.includes('LOAD ERROR')) throw new Error('load error');",
+    "if (!text.includes('MISSING NAME')) (text.includes('SKIP NAME') ? test.skip : test)('an open check stays open', () => {",
+    "  if (text.includes('SHAPE ERROR')) { const x = 1; x(); }",
+    `  ${PHRASE_QUOTE}, 'no rule');`, '});', ''].join('\n');
+  for (const other of ['SHAPE ERROR', 'LOAD ERROR', 'MISSING NAME', 'SKIP NAME']) {
+    const sb = await sandbox(t, { hidden: RULES_HIDDEN, control: codexOnly(suite(text), { claude: { wording: WORDING_OK } }) });
+    writeFileSync(sb.planFile, `# Plan x\n${RULE}\nThe name x is used.\n`);
+    const c1 = fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n` });
+    const c2 = fakeFix(sb, 'C2', { 'docs/rules.md': `# Rules\n${other}\n` });
+    const out = await judge3(args(sb, { variants: ['C1', 'C2'] }));
+    assert.equal(out.exitCode, 0, `${other}: ${out.lines.join('\n')}`);
+    assert.deepEqual(keptJson(sb).suites.codex.kept.map((k) => k.name), ['an open check stays open'], other);
+    assert.deepEqual([q3(sb, c1).suites.codex.fail, q3(sb, c2).suites.codex.fail], [1, 1], other);
+    assert.equal(wordingCalls(sb).length, 1, other);
+    assert.equal(JSON.parse(wordingCalls(sb)[0].seen['failures.json']).length, 1, other);
+  }
+});
+
+test('a second failure of the same test name (a shape error) keeps the test: the wording failure is not collected', async (t) => {
+  const text = ["import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import { readFileSync } from 'node:fs';",
+    "const text = readFileSync(new URL('../docs/rules.md', import.meta.url), 'utf8');",
+    "test('an open check stays open', () => {", `  ${PHRASE_QUOTE}, 'no rule');`, '});',
+    "if (text.includes('SHAPE ERROR')) test('an open check stays open', () => { const x = 1; x(); });", ''].join('\n');
+  const sb = await sandbox(t, { hidden: RULES_HIDDEN, control: codexOnly(suite(text), { claude: { wording: WORDING_OK } }) });
+  writeFileSync(sb.planFile, `# Plan x\n${RULE}\nThe name x is used.\n`);
+  const c1 = fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\nSHAPE ERROR\n` });
+  const out = await judge3(args(sb, { variants: ['C1'] }));
+  assert.equal(out.exitCode, 0, out.lines.join('\n'));
+  assert.deepEqual(keptJson(sb).suites.codex.kept.map((k) => k.name), ['an open check stays open']);
+  assert.equal(q3(sb, c1).suites.codex.fail, 1);
+  assert.equal(wordingCalls(sb).length, 0);
+});
+
+test('a result that did not run stops the wording check: no test leaves by wording', async (t) => {
+  const sb = await ruleSandbox(t, { claude: { wording: WORDING_OK } });
+  const c1 = fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n` });
+  // C2 owns a file at the suite path, so its suite run fails with a name collision
+  fakeFix(sb, 'C2', { 'test/ab-v3-codex-1.test.mjs': 'Ana owns this file\n' });
+  const out = await judge3(args(sb, { variants: ['C1', 'C2'] }));
+  assert.equal(out.exitCode, 1, out.lines.join('\n'));
+  assert.ok(out.lines.includes('wording: not checked (C2 did not run)'), out.lines.join('\n'));
+  const ks = keptJson(sb).suites.codex;
+  assert.deepEqual(ks.kept.map((k) => k.name), ['an open check stays open']);
+  assert.equal(ks.wording, null);
+  assert.equal(q3(sb, c1).suites.codex.fail, 1);
+  assert.equal(wordingCalls(sb).length, 0);
+});
+
+test('a meaning-based prose test accepts a reworded result without a wording check', async (t) => {
+  const text = ["import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import { readFileSync } from 'node:fs';",
+    "test('an open check stays open', () => {", "  const text = readFileSync(new URL('../docs/rules.md', import.meta.url), 'utf8');",
+    "  assert.ok(/open[\\s\\S]*stays open/i.test(text));", '});', ''].join('\n');
+  const sb = await sandbox(t, { hidden: RULES_HIDDEN, control: { claude: { acceptance: { answer: suite(text) } }, codex: { acceptance: { answer: EMPTY } } } });
+  writeFileSync(sb.planFile, `# Plan x\n${RULE}\n`);
+  const c1 = fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n` });
+  const out = await judge3(args(sb, { variants: ['C1'] }));
+  assert.equal(out.exitCode, 0, out.lines.join('\n'));
+  assert.equal(q3(sb, c1).suites.claude.pass, 1);
+  assert.equal(wordingCalls(sb).length, 0);
+  assert.equal(keptJson(sb).suites.claude.wording, null);
+});
+
+test('a capitalization-only failure drops when the exact plan name is preserved', async (t) => {
+  const planQuote = 'There is no `find` check.';
+  const resultQuote = 'There is No `find` check.';
+  const testQuote = "assert.ok(text.includes('no `find` check'))";
+  const text = ["import { test } from 'node:test';", "import assert from 'node:assert/strict';", "import { readFileSync } from 'node:fs';",
+    "test('no find check', () => {", "  const text = readFileSync(new URL('../docs/rules.md', import.meta.url), 'utf8');",
+    `  ${testQuote};`, '});', ''].join('\n');
+  const answer = { verdict: 'wording-only', planQuote, testQuote, file: 'docs/rules.md', resultQuote };
+  const sb = await sandbox(t, { hidden: { ...VARIANT_HIDDEN, 'docs/rules.md': `${planQuote}\n` }, control: codexOnly(suite(text), { claude: { wording: answer } }) });
+  writeFileSync(sb.planFile, `# Plan x\n${planQuote}\n`);
+  const c1 = fakeFix(sb, 'C1', { 'docs/rules.md': `${resultQuote}\n` });
+  const out = await judge3(args(sb, { variants: ['C1'] }));
+  assert.equal(out.exitCode, 0, out.lines.join('\n'));
+  assert.deepEqual(keptJson(sb).suites.codex.dropped.map((d) => [d.name, d.reason, d.source]), [['no find check', 'wording only', 'wording']]);
+  assert.equal(q3(sb, c1).suites.codex.fail, 0);
+});
+
+test('a wording check that ends failed stops judge3 with exit 1 and no kept.json; a second call reuses the done stage; a new result commit runs it again', async (t) => {
+  const sb = await ruleSandbox(t, { claude: { wording: { bad: true } } });
+  fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n` });
+  const bad = await judge3(args(sb, { variants: ['C1'] }));
+  assert.equal(bad.exitCode, 1, bad.lines.join('\n'));
+  assert.ok(bad.lines.some((l) => l.startsWith('wording codex: failed: bad answer')), bad.lines.join('\n'));
+  assert.equal(existsSync(path.join(sb.dir, 'judge', 'v3', 'kept.json')), false);
+  assert.equal(q3(sb, 'a-1') ?? null, null);
+  assert.equal(existsSync(path.join(sb.dir, '.lock')), false);
+  sb.vbin.set(codexOnly(PHRASE, { claude: { wording: WORDING_OK } }));
+  assert.equal((await judge3(args(sb, { variants: ['C1'] }))).exitCode, 0);
+  assert.equal(wordingCalls(sb).length, 2);
+  const again = await judge3(args(sb, { variants: ['C1'] }));
+  assert.equal(again.exitCode, 0);
+  assert.equal(wordingCalls(sb).length, 2, 'the done wording stage is reused');
+  assert.ok(again.lines.includes('wording codex: 1 checked, 1 wording only, reused'), again.lines.join('\n'));
+  assert.equal(keptJson(sb).suites.codex.dropped[0].reason, 'wording only', 'the verdicts are checked again');
+  // a done wording stage with no promptHash (another prompt) is not reused
+  const wordingFile = path.join(sb.dir, 'judge', 'v3', 'codex-wording', 'metrics.json');
+  const { promptHash, ...noHash } = readJson(wordingFile);
+  assert.ok(promptHash, 'the wording stage records its promptHash');
+  writeFileSync(wordingFile, JSON.stringify(noHash));
+  assert.equal((await judge3(args(sb, { variants: ['C1'] }))).exitCode, 0);
+  assert.equal(wordingCalls(sb).length, 3, 'a wording stage with another promptHash runs again');
+  // a new result commit with the same failure text and the same quoted line
+  fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n`, 'docs/other.md': 'Ana adds a note.\n' });
+  assert.equal((await judge3(args(sb, { variants: ['C1'] }))).exitCode, 0);
+  assert.equal(wordingCalls(sb).length, 4, 'a new result commit runs the wording check again');
+});
+
+test('a Codex wording check that reads a path outside its folder marks its suite as a leak', async (t) => {
+  const sb = await sandbox(t, { hidden: RULES_HIDDEN, control: { claude: { acceptance: { answer: PHRASE } }, codex: { acceptance: { answer: EMPTY }, wording: { commands: ['cat ../../x.txt'] } } } });
+  writeFileSync(sb.planFile, `# Plan x\n${RULE}\n`);
+  fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n` });
+  const out = await judge3(args(sb, { variants: ['C1'] }));
+  assert.equal(out.exitCode, 0, out.lines.join('\n'));
+  assert.equal(readJson(path.join(sb.dir, 'judge', 'v3', 'claude-wording', 'metrics.json')).leak.suspect, true);
+  assert.equal(keptJson(sb).suites.claude.leak, true);
+  assert.equal(keptJson(sb).suites.codex.leak, false);
+  assert.ok(out.lines.some((l) => l.startsWith('wording claude: 1 checked, 0 wording only') && l.includes('leak suspected')), out.lines.join('\n'));
+});
+
+test('writeCost counts a wording folder on the other engine and its .try folder', (t) => {
+  const dir = tmp(t);
+  const put = (folder, m) => {
+    mkdirSync(path.join(dir, 'judge', 'v3', folder), { recursive: true });
+    writeFileSync(path.join(dir, 'judge', 'v3', folder, 'metrics.json'), JSON.stringify({ status: 'done', activeMin: 1, ...m }));
+  };
+  put('claude-wording', { engine: 'codex', claude: null, codex: { total: 40, unmeasured: 0 } });
+  put('claude-wording.try-1', { engine: 'codex', claude: null, codex: { total: 30, unmeasured: 0 } });
+  const cost = writeCost(dir);
+  assert.deepEqual(cost.stages.map((s) => [s.folder, s.stage, s.engine, s.try]),
+    [['claude-wording', 'wording', 'codex', false], ['claude-wording.try-1', 'wording', 'codex', true]]);
+  assert.equal(cost.codex.total, 70);
 });

@@ -4,7 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { LOGIN_HINT } from '../engines.mjs';
 import { controlIdOf, extractTree, judge2, judgeFolder, keptJudgment, makeRequirements, resultRuns, splitHidden } from '../judge2.mjs';
@@ -149,6 +149,60 @@ test('extractTree of a fake commit leaves out .plans, changelog.d, .claude/setti
   }
   assert.equal(existsSync(`${into}.tar`), false);
   assert.equal(existsSync(path.join(into, '.git')), false);
+});
+
+test('extractTree of a result commit with .codex and .claude/skills as symlinks to a canary folder deletes nothing outside and unpacks no stripped path', (t) => {
+  const root = folder(t), canary = folder(t, 'ab-canary-');
+  mkdirSync(path.join(canary, 'skills'));
+  writeFileSync(path.join(canary, 'auth.json'), '{"key":"sk-test-0000"}\n');
+  writeFileSync(path.join(canary, 'skills', 'SKILL.md'), 'Ana skill\n');
+  const repo = path.join(root, 'repo');
+  mkdirSync(path.join(repo, 'src'), { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(repo, 'src', 'a.mjs'), 'export const a = 1;\n');
+  mkdirSync(path.join(repo, '.claude'));
+  mkdirSync(path.join(repo, 'docs'));
+  writeFileSync(path.join(repo, 'docs', 'CLAUDE.md'), 'Ana rules\n');
+  symlinkSync(canary, path.join(repo, '.codex'));
+  symlinkSync(path.join(canary, 'skills'), path.join(repo, '.claude', 'skills'));
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'side result with links');
+  const into = path.join(root, 'r1');
+  assert.equal(extractTree({ repo, commit: 'HEAD', into }), into);
+  assert.equal(readFileSync(path.join(canary, 'auth.json'), 'utf8'), '{"key":"sk-test-0000"}\n', 'the canary file stays');
+  assert.equal(readFileSync(path.join(canary, 'skills', 'SKILL.md'), 'utf8'), 'Ana skill\n', 'the canary skill stays');
+  assert.equal(readFileSync(path.join(into, 'src', 'a.mjs'), 'utf8'), 'export const a = 1;\n');
+  const present = (p) => { try { lstatSync(path.join(into, p)); return true; } catch { return false; } };
+  for (const p of ['.codex', '.claude/skills', 'docs/CLAUDE.md']) assert.equal(present(p), false, `${p} is not unpacked`);
+  assert.equal(existsSync(`${into}.tar`), false);
+});
+
+test('extractTree removes each symlink of the commit that leads out of its folder and keeps a link inside it', (t) => {
+  const root = folder(t), outside = folder(t, 'ab-canary-');
+  writeFileSync(path.join(outside, 'notes.md'), 'Ana notes\n');
+  const repo = path.join(root, 'repo');
+  mkdirSync(path.join(repo, 'docs', 'sub'), { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(repo, 'docs', 'a.md'), 'An open check stays open.\n');
+  symlinkSync(path.join(outside, 'notes.md'), path.join(repo, 'docs', 'abs.md'));
+  symlinkSync('../../r2/docs/a.md', path.join(repo, 'docs', 'r2.md'));
+  symlinkSync(outside, path.join(repo, 'docs', 'outdir'));
+  symlinkSync('a.md', path.join(repo, 'docs', 'inside.md'));
+  symlinkSync('..', path.join(repo, 'docs', 'sub', 'up'));
+  symlinkSync('sub/up/../..', path.join(repo, 'docs', 'chain'));
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'result with links');
+  const r2 = path.join(root, 'r2', 'docs');
+  mkdirSync(r2, { recursive: true });
+  writeFileSync(path.join(r2, 'a.md'), 'Ana r2\n');
+  const into = path.join(root, 'r1');
+  extractTree({ repo, commit: 'HEAD', into });
+  const present = (p) => { try { lstatSync(path.join(into, p)); return true; } catch { return false; } };
+  for (const p of ['docs/abs.md', 'docs/r2.md', 'docs/outdir', 'docs/chain']) assert.equal(present(p), false, `${p} is removed`);
+  assert.equal(readFileSync(path.join(into, 'docs', 'inside.md'), 'utf8'), 'An open check stays open.\n', 'a link inside stays');
+  assert.equal(present('docs/sub/up'), true, 'a link to a folder inside stays');
+  assert.equal(readFileSync(path.join(outside, 'notes.md'), 'utf8'), 'Ana notes\n', 'the target outside stays');
+  assert.equal(readFileSync(path.join(r2, 'a.md'), 'utf8'), 'Ana r2\n');
 });
 
 // ---- judge2 ----

@@ -11,7 +11,7 @@
         "required": ["index", "verdict", "planQuote", "testQuote", "file", "codeQuote", "why"],
         "properties": {
           "index": { "type": "integer" },
-          "verdict": { "type": "string", "enum": ["a-defect", "bad-test"] },
+          "verdict": { "type": "string", "enum": ["a-defect", "bad-test", "wording-only"] },
           "planQuote": { "type": "string" },
           "testQuote": { "type": "string" },
           "file": { "type": "string" },

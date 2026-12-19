@@ -22,8 +22,8 @@ const writeRollout = (codexHome, name, lines) => {
   writeFileSync(path.join(d, name), jsonl(lines));
 };
 
-test('SCHEMAS names the 7 schema files, and each exists', () => {
-  assert.deepEqual(Object.keys(SCHEMAS).sort(), ['acceptance', 'confirm', 'findings', 'judge2', 'recheck', 'requirements', 'triage']);
+test('SCHEMAS names the 8 schema files, and each exists', () => {
+  assert.deepEqual(Object.keys(SCHEMAS).sort(), ['acceptance', 'confirm', 'findings', 'judge2', 'recheck', 'requirements', 'triage', 'wording']);
   for (const p of Object.values(SCHEMAS)) assert.ok(existsSync(p), p);
 });
 
@@ -230,4 +230,15 @@ test('triage: a repeated index fails the coverage, a wrong verdict fails the sha
   const c = checkCoverage(bad, 'triage', [0, 1]);
   assert.deepEqual(c, { missing: [1], repeated: [0], unknown: [] });
   assert.equal(coverageOk(c), false);
+  assert.deepEqual(checkShape({ items: [{ ...item, verdict: 'wording-only' }] }, 'triage'), []);
+});
+
+test('wording: a full answer passes the shape; a missing resultQuote, the verdict maybe and a repeated index fail', () => {
+  const item = { index: 1, verdict: 'wording-only', planQuote: 'p', testQuote: 't', file: 'docs/a.md', resultQuote: 'r', why: 'w' };
+  assert.deepEqual(checkShape({ items: [item, { ...item, index: 2, verdict: 'real' }] }, 'wording'), []);
+  const { resultQuote, ...noQuote } = item;
+  assert.match(checkShape({ items: [noQuote] }, 'wording').join(), /resultQuote/);
+  assert.match(checkShape({ items: [{ ...item, verdict: 'maybe' }] }, 'wording').join(), /verdict/);
+  const c = checkCoverage({ items: [item, item] }, 'wording', [1, 2]);
+  assert.deepEqual(c, { missing: [2], repeated: [1], unknown: [] });
 });

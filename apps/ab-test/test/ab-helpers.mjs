@@ -371,10 +371,12 @@ export const failingSampler = () => (opts) => startSampler({ ...opts, everyMs: 2
 
 /**
  * The judge v3 answer of both fakes (its source goes into each fake script; no outer names). `kind`: `acceptance` (default:
- * one file in the folder `test` that tests `../src/a.mjs`, covering R1 and R2) or `triage` (default: every index of
- * `failures.json` as `a-defect` with the first line of plan.md and the first line of `code/src/a.mjs`). `c`: the control
- * (`answer`, `bad`, `miss`; triage: `verdict`, `planQuote`, `codeQuote`, `testQuote`, `file`, `why`). Gives `{ answer, seen }`
- * (`seen`: every file of the cwd as `{ <relative path>: text }`).
+ * one file in the folder `test` that tests `../src/a.mjs`, covering R1 and R2), `triage` (default: every index of
+ * `failures.json` as `a-defect` with the first line of plan.md and the first line of `code/src/a.mjs`) or `wording`
+ * (default: every index of `failures.json` as `real`). `c`: the control (`answer`, `bad`, `miss`; triage: `verdict`,
+ * `planQuote`, `codeQuote`, `testQuote`, `file`, `why`; wording: `verdict`, `planQuote`, `testQuote`, `file`,
+ * `resultQuote`, `why`, and `byResult` (`{ r<k>: <the same options> }` for the items of one result)). Gives `{ answer,
+ * seen }` (`seen`: every file of the cwd, also below `r<k>/`, as `{ <relative path>: text }`).
  */
 function fakeV3Answer(kind, cwd, c) {
   const fs = require('node:fs'), path = require('node:path');
@@ -398,6 +400,15 @@ function fakeV3Answer(kind, cwd, c) {
     return { answer: { files: [{ folder: 'test', text, covers: ['R1', 'R2'] }], untestable: [] }, seen };
   }
   const failures = JSON.parse(seen['failures.json'] || '[]');
+  if (kind === 'wording') {
+    return { answer: { items: failures.slice(c.miss ? 1 : 0).map((f) => {
+      const o = { ...c, ...((c.byResult && c.byResult[f.result]) || {}) };
+      const verdict = o.verdict || 'real';
+      const w = verdict === 'wording-only';
+      return { index: f.index, verdict, planQuote: w ? (o.planQuote ?? first('plan.md')) : '', testQuote: w ? (o.testQuote ?? '') : '', file: w ? (o.file ?? '') : '',
+        resultQuote: w ? (o.resultQuote ?? '') : '', why: o.why ?? 'checked against the plan' };
+    }) }, seen };
+  }
   const items = failures.slice(c.miss ? 1 : 0).map((f) => {
     const verdict = c.verdict || 'a-defect';
     const file = c.file ?? 'src/a.mjs';
@@ -418,13 +429,14 @@ function fakeVariantClaudeMain() {
   const after = (flag) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : null; };
   const schemaText = String(after('--json-schema'));
   const kind = args.includes('--resume') ? 'fix' : args.includes('--json-schema')
-    ? (schemaText.includes('newFindings') ? 'recheck' : schemaText.includes('covers') ? 'acceptance' : schemaText.includes('planQuote') ? 'triage'
+    ? (schemaText.includes('newFindings') ? 'recheck' : schemaText.includes('covers') ? 'acceptance' : schemaText.includes('resultQuote') ? 'wording'
+      : schemaText.includes('planQuote') ? 'triage'
       : schemaText.includes('verdict') ? 'confirm' : 'review') : 'other';
   const c = (ctl.claude && ctl.claude[kind]) || {};
   const cwd = process.cwd();
   let files = [];
   try { files = fs.readdirSync(cwd).sort(); } catch { /* none */ }
-  const v3 = ['acceptance', 'triage'].includes(kind) ? fakeV3Answer(kind, cwd, c) : null;
+  const v3 = ['acceptance', 'triage', 'wording'].includes(kind) ? fakeV3Answer(kind, cwd, c) : null;
   fs.appendFileSync(path.join(bin, 'calls.jsonl'), JSON.stringify({ engine: 'claude', kind, args, cwd, HOME: process.env.HOME, CODEX_HOME: process.env.CODEX_HOME || null, prompt, files,
     ...(v3 ? { seen: v3.seen } : {}) }) + '\n');
   const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
@@ -480,7 +492,7 @@ function fakeVariantCodexMain() {
   let files = [];
   try { files = fs.readdirSync(cwd).sort(); } catch { /* none */ }
   const home = process.env.CODEX_HOME || null;
-  const v3 = ['acceptance', 'triage'].includes(kind) ? fakeV3Answer(kind, cwd, c) : null;
+  const v3 = ['acceptance', 'triage', 'wording'].includes(kind) ? fakeV3Answer(kind, cwd, c) : null;
   fs.appendFileSync(path.join(bin, 'calls.jsonl'), JSON.stringify({ engine: 'codex', kind, args, cwd, HOME: process.env.HOME, CODEX_HOME: home, prompt, files,
     ...(v3 ? { seen: v3.seen } : {}) }) + '\n');
   if (c.fail) process.exit(1);
@@ -514,7 +526,7 @@ function fakeVariantCodexMain() {
     fs.appendFileSync(path.join(process.cwd(), 'src', 'c.mjs'), '// fixed by codex\n');
     const old = listJsonl(path.join(home || '', 'sessions'))[0];
     if (!c.noRollout && old) fs.appendFileSync(old, count(1300) + '\n');
-  } else if (['review', 'recheck', 'requirements', 'judge2', 'acceptance', 'triage'].includes(kind)) {
+  } else if (['review', 'recheck', 'requirements', 'judge2', 'acceptance', 'triage', 'wording'].includes(kind)) {
     let answer;
     if (v3) {
       answer = v3.answer;
@@ -553,8 +565,8 @@ function fakeVariantCodexMain() {
 /**
  * A temp bin folder with the fake Node `claude` and `codex` of experiment 2. Each call appends `{ engine, kind, args, cwd,
  * HOME, CODEX_HOME, prompt, files }` to `calls.jsonl` (`kind`: claude `review`, `recheck`, `confirm`, `acceptance`, `triage`,
- * `fix`; codex `impl`, `fix`, `review`, `recheck`, `requirements`, `judge2`, `acceptance`, `triage`, or the schema name); the
- * `acceptance` and `triage` calls also hold `seen` (every file of the cwd with its text; see fakeV3Answer() for their answers
+ * `wording`, `fix`; codex `impl`, `fix`, `review`, `recheck`, `requirements`, `judge2`, `acceptance`, `triage`, `wording`, or
+ * the schema name); the `acceptance`, `triage` and `wording` calls also hold `seen` (every file of the cwd with its text; see fakeV3Answer() for their answers
  * and options). `control` (`{ claude: { <kind>: opts }, codex:
  * { <kind>: opts } }`, also later with `set()`) sets the behaviour: `fail` (exit 1), `noresult`, `isError` (claude: a result line with is_error), `bad`, `miss` (one id left
  * out), `status` (per id), `commands` (shell commands in the log), `editSnapshot` / `commitSnapshot` (a tree path),

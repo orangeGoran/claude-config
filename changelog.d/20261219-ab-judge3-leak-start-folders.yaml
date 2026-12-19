@@ -1,0 +1,31 @@
+kind: fixed
+audience: internal
+scope: ab-test
+summary: |
+  The judge v3 of the hand-run A/B test harness is fairer and its leak flags are
+  correct (#405). A Codex writer or triage that reads its own input files with a
+  `..` path is no longer a leak. A hidden test that fails a result only because the
+  result states the plan's rule in other words now leaves the kept set, after a
+  check by the other provider with checked quotes. `rescan` now also measures the
+  judge v3 stages again and corrects the leak flags of kept.json and the scores.
+internal: |
+  `metrics.mjs`: `STAGE_STARTS` and new `STAGE_INPUTS` kinds (writer, triage,
+  wording); `stageNeedles()` takes judge v3 names and an optional `tree`
+  (`V3_STAND_IN` when none); `leakScan()` also clears a `..` path into a start
+  folder. `judge3.mjs`: a prose rule in the writer prompt; a `wording-only` triage
+  verdict (reason `wording only`, `source: triage`); a new wording check stage
+  `judge/v3/<suite>-wording` (`checkWording()`, `checkWordingFailures()`,
+  `wordingPrompt()`, `WORDING_MINUTES`, results labelled `r1`..`r5`, schema
+  `schemas/wording.json`); `promptHash` reuse for writer, triage and wording (an
+  old stage becomes `.try-<k>`, so a rerun about doubles the v3 cost line);
+  `kept.json` records `triage` and `wording` per suite; `writeCost()` counts the
+  wording folders. `rescan.mjs`: `listStages()` lists the judge v3 folders,
+  `rescanStage()` uses the recorded `tree` (`kept: no tree recorded` for an old
+  stage), new `refreshV3Leak()`; `ab.mjs rescan` prints a `judge/v3/kept.json`
+  line. `report2.mjs`: the drop reason `wording only`. `judge2.mjs extractTree()`
+  leaves the stripped paths out with `git archive` pathspecs and deletes nothing
+  through a symlink after the unpack, and it removes each symlink that leads out
+  of its folder (the link only); new `judge.mjs writeBelow()` (used by `writeHidden()` and
+  `runSuites()`) never writes through a symlink out of a result copy; `runSuites()`
+  treats a symlinked manifest as a name collision. Guide:
+  docs/ab-test.md.
