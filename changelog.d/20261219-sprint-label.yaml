@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  Each active or paused sprint now gets the GitHub label sprint:<name>. The watcher makes the label in each GitHub repo of the group and puts it on the sprint's tickets, so the PO can filter the sprint with label:sprint:<name> on GitHub and on the Projects board. A ticket taken out of the sprint loses the label; an ended sprint keeps its labels as history. Nobody makes the label by hand. After the merge, run npm run restart.
+internal: |
+  New features/sprints/label-sync.mjs (sprintLabelSync: record file groups/<group>/sprint-labels.json, sync()) and pure helpers features/sprints/sprint-label.mjs (labelName, labelTargets, labelWork, keyRef). sprintTick() in features/sprints/routes.mjs runs labels.sync() after the sprint issue sync. Calls: GET repos/<r>/labels/<label>, POST repos/<r>/labels after a 404, POST repos/<r>/issues/<n>/labels, DELETE repos/<r>/issues/<n>/labels/<label>; at most 30 per group per tick; a 404 on a ticket counts as done. Docs: "The sprint label" in docs/plans-dashboard.md. Tests: features/sprints/label-sync.test.mjs.

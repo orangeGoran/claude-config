@@ -1433,6 +1433,25 @@ When `origin/sprint/<name>` is missing (a long sprint that has no branch yet), t
 The contracts of a long sprint come from the branch `sprint/<name>` of the contracts repo (see [Contracts jump](#contracts-jump)). Owner step, once in each backend repo: let the contracts sync of the backend CI also run on `sprint/**`, so the first push to `sprint/<name>` publishes `sprint/<name>` in the contracts repo. The dashboard does not change `.gitmodules`: the sprint record reads the branch name from the sprint. Before each sprint check, the watcher asks both origins for the branch (`git ls-remote`), so a stale local ref never counts. The sprint record then gives one of these errors: `no origin/sprint/<name> on <project>: run dash sprint-branch`, `cannot read the origin of <project>`, `cannot fetch origin/sprint/<name>`, `no origin/sprint/<name> in the submodule: the backend CI makes it on the first push to sprint/<name>` or `cannot read the submodule origin`. After End, `dash sprint-merge` refuses the sprint, so merge the base branch into `sprint/<name>` by hand when you still need it. A sprint jump plan that did not run before End stays held until you archive it or the merge-back moves it. The merge-back brings the pin back to the contracts base branch.
 A base jump and a sprint jump in the same sprint both move the pin, so the next merge of the base branch into `sprint/<name>` can stop on a pin conflict: resolve it with `/merge-parent <base>` in the sprint worktree.
 
+### The sprint label
+
+Each active or paused sprint gets the GitHub label `sprint:<name>`, so that the product owner (PO) can filter the sprint's tickets on GitHub and on the Projects board. The watcher step of the dashboard that holds the watcher lock makes the label and puts it on the tickets. Nobody needs to make the label by hand.
+
+Example (made-up values):
+
+1. Group `acme` has `acme-api` (repo `example/acme-api`) and `acme-web` (repo `example/acme-web`). You click **Confirm** on sprint `lang-demo` with the tickets `#41 Language support @acme-api` and `example/acme-web#42 Language picker`.
+2. At the next tick, the dashboard makes the label `sprint:lang-demo` in `example/acme-api` and `example/acme-web`, then puts it on `example/acme-api#41` and `example/acme-web#42`.
+3. On GitHub, the filter `label:sprint:lang-demo` (in the issue list, or on the board) shows the two tickets.
+4. You take #41 out of the sprint with **Edit**. At the next tick, #41 loses the label.
+5. You end the sprint. The labels stay on the tickets as history.
+
+- **Where**: the label is made in each GitHub repo of the group, also a repo with no ticket of the sprint, so the PO can add the label to a ticket of that repo too. A ticket of a repo outside the group gets the label in its own repo.
+- **Which issue**: an `owner/repo#n` ticket is that issue; a bare `#n` ticket is the issue of the repo of its first `@project`, else of the first GitHub repo of the group.
+- **When**: only for an active or paused sprint with no errors. A proposed sprint gets no label, and an ended sprint keeps its labels. A label that the PO puts on a ticket by hand does not add the ticket to the sprint.
+- **Calls**: a label that GitHub already has is used as it is (a GET first, a POST only after a 404). A tick makes at most 30 calls per group, so a big sprint gets its labels over a few ticks. A tick with no change makes no call. An issue that GitHub says is gone counts as done.
+- **Errors**: a failed call saves its error, logs it once (`sprint label <group>/<name>: <error>`) and stops that sprint until the next tick, which repeats only the open work.
+- The records are in `groups/<group>/sprint-labels.json`, one per sprint: `repos` (the repos that have the label), `tickets` (the labelled tickets, `owner/repo#n` in lower case), `error` and `at`. A file that cannot be read stops the label writes of its group until you fix it.
+
 ### PO review handoff
 
 When a PR of a sprint plan is ready, the dashboard asks the product owner (PO) for one review on GitHub and shows the handoff in the [sprint issue](#the-sprint-issue). The watcher step of the dashboard that holds the watcher lock sends the request; the conductor does not.
