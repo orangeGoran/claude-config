@@ -241,6 +241,10 @@ test('renderChatSide: a project chat opened from Lead history has the lead icon,
   const iconOf = (key) => (p.els.chatlist.innerHTML.match(new RegExp('data-key="' + key + '"[\\s\\S]*?<span class="csic" aria-hidden="true">([\\s\\S]*?)</span>')) || [])[1];
   assert.equal(iconOf('solo/q1'), icon('lead', 'csico'));
   assert.equal(iconOf('solo/q3'), icon('chat', 'csico'));
+  // a past lead session opened only to read (no message sent yet) has no row
+  const q = fakeSide({ pcs: [pc('q4', 'solo', { fromLead: true, leadRead: true })] });
+  renderChatSide();
+  assert.doesNotMatch(q.els.chatlist.innerHTML, /data-key="solo\/q4"/);
   sideState.view = 'plans';
 });
 

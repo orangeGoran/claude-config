@@ -88,7 +88,8 @@ export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', ans
   }
   const groupOf = (project) => (projects.find((p) => p.name === project) || {}).group || '';
   for (const c of pcs || []) {
-    if (!inPick(c.project)) continue;
+    // a past lead session that was only opened to read (Lead history, no message sent) has no row: its tab shows it
+    if (!inPick(c.project) || c.leadRead) continue;
     const state = c.chatWaits > 0 ? 'asks' : c.chatting ? 'working' : answered.has(c.key) ? 'answered' : 'idle';
     // the name is the short title of the summary model when the chat has one; asked is the first line of the first message
     const asked = c.asked && c.asked !== c.title ? c.asked : '';
