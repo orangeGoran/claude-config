@@ -45,12 +45,13 @@ const readText = (file, msg) => {
  * (the engine comes from `metrics.engine`). The old `leak` goes to `leakBefore` (only when it is not there yet, so a second
  * rescan keeps the first old value); every other key stays. A judge v3 stage uses its recorded `tree` (the temp folder
  * of its session), else the stand-in of stageNeedles(), which can only clear a flag: when the new scan of a stage with no
- * `tree` has a hit and the old `leak` had none, nothing is written and the result has `kept: 'no tree recorded'`. Takes
- * the sandbox lock and holds it through the write. Gives `{ name, leak, leakBefore }` (plus `kept` for a kept old flag).
- * Throws a refused error (`refused` true) on a busy lock or a bad sandbox, and also with `missing` true for a stage with
- * no `metrics.json`, no engine or no log.
+ * `tree` has a hit and the old `leak` had none, nothing is written and the result has `kept: 'no tree recorded'`. `extra`
+ * adds paths to the other worktrees of the needles (a target ticket: `target.deny`). Takes the sandbox lock and holds it
+ * through the write. Gives `{ name, leak, leakBefore }` (plus `kept` for a kept old flag). Throws a refused error
+ * (`refused` true) on a busy lock or a bad sandbox, and also with `missing` true for a stage with no `metrics.json`, no
+ * engine or no log.
  */
-export function rescanStage({ dir, name, repo, run = defaultRun }) {
+export function rescanStage({ dir, name, repo, extra = [], run = defaultRun }) {
   try { takeLock(dir, 'rescan'); } catch (e) { throw refuse(e.message); }
   try {
     let ticket;
@@ -61,7 +62,7 @@ export function rescanStage({ dir, name, repo, run = defaultRun }) {
     try { m = JSON.parse(readFileSync(file, 'utf8')); } catch { throw refuse(`${name} has no metrics.json`, true); }
     if (m?.engine !== 'claude' && m?.engine !== 'codex') throw refuse(`${name} has no engine`, true);
     const tree = typeof m.tree === 'string' && m.tree ? m.tree : null;
-    const needles = stageNeedles({ repo, pr: ticket.pr, sandbox: dir, name, others: otherWorktrees(repo, run), tree });
+    const needles = stageNeedles({ repo, pr: ticket.pr, sandbox: dir, name, others: [...otherWorktrees(repo, run), ...extra], tree });
     const leak = m.engine === 'codex'
       ? leakScan(codexToolUses(readText(path.join(stageDir, 'codex.jsonl'), `${name} has no codex.jsonl`)), needles)
       : leakScan(scanLog(readText(path.join(stageDir, 'log.jsonl'), `${name} has no log.jsonl`)).toolUses, needles);

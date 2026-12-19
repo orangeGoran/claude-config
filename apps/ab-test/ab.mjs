@@ -8,10 +8,11 @@
 //   node apps/ab-test/ab.mjs judge --ticket <n> [--target <key>] [--n <k>] [--repo <path>] [--dir <path>]
 //   node apps/ab-test/ab.mjs report --round <1|2> [--notes <file>] [--dir <path>]
 //   node apps/ab-test/ab.mjs report --targets <k1,k2> [--notes <file>] [--dir <path>]
-//   node apps/ab-test/ab.mjs variants --ticket <n> [--only <C1,C2>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>] [--dir <path>]
+//   node apps/ab-test/ab.mjs variants --ticket <n> [--target <key>] [--only <C1,C2>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>] [--dir <path>]
 //   node apps/ab-test/ab.mjs judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>] [--dir <path>]
-//   node apps/ab-test/ab.mjs judge3 --ticket <n> [--variants <A,B,C1>] [--model <id>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>] [--dir <path>]
+//   node apps/ab-test/ab.mjs judge3 --ticket <n> [--target <key>] [--variants <A,B,C1>] [--model <id>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>] [--dir <path>]
 //   node apps/ab-test/ab.mjs report --exp 2 [--notes <file>] [--dir <path>]
+//   node apps/ab-test/ab.mjs report --exp 2 --targets <k1,k2> [--notes <file>] [--dir <path>]
 //   node apps/ab-test/ab.mjs status [--ticket <n>] [--target <key>] [--dir <path>]
 //   node apps/ab-test/ab.mjs rescan --ticket <n> [--target <key>] [--n <k>] [--repo <path>] [--dir <path>]   (the B runs, then the experiment 2 and judge v3 stages and the judge v3 kept.json leak flags)
 //   node apps/ab-test/ab.mjs cleanup --ticket <n> [--target <key>] [--dir <path>]
@@ -36,7 +37,7 @@ import { startSampler } from './sampler.mjs';
 import { writeSideA } from './side-a.mjs';
 import { judge } from './judge.mjs';
 import { writeReport, writeTargetsReport } from './report.mjs';
-import { writeExp2Report } from './report2.mjs';
+import { writeExp2Report, writeTargetsExp2Report } from './report2.mjs';
 import { runVariants, FIX_VARIANTS } from './variants.mjs';
 import { judge2, JUDGE2_VARIANTS } from './judge2.mjs';
 import { judge3 } from './judge3.mjs';
@@ -61,11 +62,12 @@ export const USAGE = `usage: node apps/ab-test/ab.mjs <command> [options]
   judge2 --ticket <n> [--variants <A,B,C1>] [--repo <path>]   judge v2: requirements, blind judge, confirm step, hidden new and existing tests (a call with no --variants keeps the variants judged before)
   judge3 --ticket <n> [--variants <A,B,C1>] [--model <id>] [--codex-model <id>] [--codex-effort <e>] [--repo <path>]   judge v3: hidden acceptance tests from the plan, triage, scores
   report --exp 2 [--notes <file>]                 write the HTML page of experiment 2
+  report --exp 2 --targets <k1,k2> [--notes <file>]   write the HTML page of experiment 2 on the targets: tokens, minutes and judge v3 rates
   status [--ticket <n>]                           one line per run
   rescan --ticket <n> [--n <k>] [--repo <path>]   measure the B runs and the experiment 2 stages (also the judge v3 writer, triage and wording stages) again from their logs: B runs active minutes and the leak scan, stages the leak scan only, then the leak flags of judge/v3/kept.json and quality3 (--n: B run b-<k> only)
   cleanup --ticket <n>                            remove the sandbox of a ticket
   targets --check 1                               check the targets file: roots, probes, judge rules, tickets
-  --target <key> (run-b, side-a, judge, status, rescan, cleanup) uses the sandbox of a target of <root>/targets.json
+  --target <key> (run-b, side-a, judge, variants, judge3, status, rescan, cleanup) uses the sandbox of a target of <root>/targets.json
   --dir <path> sets the harness root (default: AB_TEST_DIR, else ~/.cache/claude-ab-test)`;
 
 /** The highest --max-minutes: a longer setTimeout delay (above 2^31 - 1 ms) fires at once. */
@@ -77,9 +79,9 @@ const OPTIONS = {
   'side-a': ['ticket', 'slug', 'repo', 'dir', 'target'],
   judge: ['ticket', 'n', 'repo', 'dir', 'target'],
   report: ['round', 'notes', 'dir', 'targets', 'exp'],
-  variants: ['ticket', 'only', 'repo', 'dir', 'codex-model', 'codex-effort'],
+  variants: ['ticket', 'only', 'repo', 'dir', 'codex-model', 'codex-effort', 'target'],
   judge2: ['ticket', 'variants', 'repo', 'dir'],
-  judge3: ['ticket', 'variants', 'repo', 'dir', 'model', 'codex-model', 'codex-effort'],
+  judge3: ['ticket', 'variants', 'repo', 'dir', 'model', 'codex-model', 'codex-effort', 'target'],
   status: ['ticket', 'dir', 'target'],
   rescan: ['ticket', 'n', 'repo', 'dir', 'target'],
   cleanup: ['ticket', 'dir', 'target'],
@@ -205,7 +207,10 @@ export async function main(argv, { log = console.log, error = console.error, env
     return 0;
   }
   if (cmd === 'report') {
-    if ([opts.round, opts.targets, opts.exp].filter((v) => v !== undefined).length !== 1) return bad('give one of --round <1|2>, --targets <k1,k2> and --exp 2');
+    // --exp 2 with --targets is the experiment 2 page of the targets; else exactly one of the three
+    const given = [opts.round, opts.targets, opts.exp].filter((v) => v !== undefined).length;
+    const expTargets = opts.exp !== undefined && opts.targets !== undefined && opts.round === undefined;
+    if (given !== 1 && !expTargets) return bad('give one of --round <1|2>, --targets <k1,k2>, --exp 2 and --exp 2 --targets <k1,k2>');
     if (opts.round !== undefined && opts.round !== '1' && opts.round !== '2') return bad('--round must be 1 or 2');
     if (opts.exp !== undefined && opts.exp !== '2') return bad('--exp must be 2');
     const keys = opts.targets === undefined ? null : String(opts.targets).split(',').map((k) => k.trim()).filter(Boolean);
@@ -220,7 +225,8 @@ export async function main(argv, { log = console.log, error = console.error, env
     let file;
     try {
       const tickets = deps.tickets ? { tickets: deps.tickets } : {};
-      file = keys ? writeTargetsReport({ root, keys, notes })
+      file = expTargets ? writeTargetsExp2Report({ root, keys, notes })
+        : keys ? writeTargetsReport({ root, keys, notes })
         : opts.exp !== undefined ? writeExp2Report({ root, notes, ...tickets })
         : writeReport({ root, round: Number(opts.round), notes, ...(deps.tickets ? { tickets: deps.tickets } : {}) });
     } catch (e) { error(e.message); return 1; }
@@ -289,7 +295,8 @@ export async function main(argv, { log = console.log, error = console.error, env
     const defaults = codexDefaults(realHome);
     const codexModel = opts['codex-model'] ?? defaults.model;
     if (cmd === 'variants' && !codexModel) return bad('no Codex model: pass --codex-model');
-    const dir = targetDir(root, null, ticket);
+    // judge2 takes no --target, so its key is null
+    const dir = targetDir(root, key, ticket);
     let saved;
     try { saved = JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8')); } catch { return bad(`no sandbox for ticket ${ticket}: run prepare first`); }
     const mainRepo = opts.repo === undefined && typeof saved?.repo === 'string' && saved.repo ? saved.repo : repo;
@@ -300,7 +307,7 @@ export async function main(argv, { log = console.log, error = console.error, env
     let r;
     try {
       r = cmd === 'variants'
-        ? await runVariants({ ...common, only: list, codexEffort: opts['codex-effort'] ?? defaults.effort })
+        ? await runVariants({ ...common, root, only: list, codexEffort: opts['codex-effort'] ?? defaults.effort })
         : await judge2({ ...common, root, effort: defaults.effort, keep: !list, ...(list ? { variants: list } : {}) });
     } catch (e) { error(e.message); return e.refused ? 2 : 1; }
     return r.exitCode;
@@ -312,14 +319,14 @@ export async function main(argv, { log = console.log, error = console.error, env
     const defaults = codexDefaults(realHome);
     const codexModel = opts['codex-model'] ?? defaults.model;
     if (!codexModel) return bad('no Codex model: pass --codex-model');
-    const dir = targetDir(root, null, ticket);
+    const dir = targetDir(root, key, ticket);
     let saved;
     try { saved = JSON.parse(readFileSync(path.join(dir, 'ticket.json'), 'utf8')); } catch { return bad(`no sandbox for ticket ${ticket}: run prepare first`); }
     const mainRepo = opts.repo === undefined && typeof saved?.repo === 'string' && saved.repo ? saved.repo : repo;
     let r;
     try {
       r = await judge3({
-        dir, repo: mainRepo, env, variants: list, model: opts.model ?? defaultModel(), codexModel, codexEffort: opts['codex-effort'] ?? defaults.effort,
+        dir, repo: mainRepo, env, root, variants: list, model: opts.model ?? defaultModel(), codexModel, codexEffort: opts['codex-effort'] ?? defaults.effort,
         quota: deps.quota ?? quotaCheck, claude: deps.claude ?? 'claude', codex: deps.codex ?? 'codex', realHome, log,
         deps: { run: deps.run, runHidden: deps.runHidden, runCodex: deps.runCodex, otherWorktrees: deps.otherWorktrees, quotaEveryMs: deps.quotaEveryMs },
       });
@@ -336,8 +343,8 @@ export async function main(argv, { log = console.log, error = console.error, env
     const runsDir = path.join(dir, 'runs');
     const ns = rn ? [rn] : (existsSync(runsDir) ? readdirSync(runsDir) : [])
       .map((r) => r.match(/^b-(\d+)$/)?.[1]).filter(Boolean).map(Number).sort((a, b) => a - b);
-    // the experiment 2 stages: only without --n, and never for a target (judge2 refuses target tickets)
-    const stages = rn || key ? [] : listStages(dir);
+    // the experiment 2 stages: only without --n; a target adds its deny paths to the needles
+    const stages = rn ? [] : listStages(dir);
     if (!ns.length && !stages.length) { log('no runs'); return 0; }
     for (const k of ns) {
       let r;
@@ -352,7 +359,7 @@ export async function main(argv, { log = console.log, error = console.error, env
     }
     for (const name of stages) {
       let r;
-      try { r = rescanStage({ dir, name, repo: mainRepo, run: deps.run }); } catch (e) {
+      try { r = rescanStage({ dir, name, repo: mainRepo, extra: target?.deny ?? [], run: deps.run }); } catch (e) {
         // a stage with no metrics, no engine or no log is skipped; a busy lock or a bad sandbox stops the command (the B rule)
         if (e.missing) { log(`${name}: skipped (${e.message.replace(`${name} has `, '')})`); continue; }
         error(e.message);

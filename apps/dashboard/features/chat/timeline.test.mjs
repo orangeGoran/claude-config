@@ -85,8 +85,8 @@ test('the send button sits in the bottom row of the one message box', () => {
   assert.match(PANEL, /'Queue another message\. The agent reads it after this step\.' : CHAT_HINT/);
 });
 
-test('the answer before the next message (or at the end) has no dot and no line', () => {
-  assert.match(CSS, /\[data-c="citems"\] > \.amsg\.agent\.tl:has\(\+ \.cyou\), \[data-c="citems"\] > \.amsg\.agent\.tl:last-child \{ background:none; padding-left:0;/);
+test('the answer before the next message (or at the end) has no dot and no line, and keeps the place where it streamed', () => {
+  assert.match(CSS, /\[data-c="citems"\] > \.amsg\.agent\.tl:has\(\+ \.cyou\), \[data-c="citems"\] > \.amsg\.agent\.tl:last-child \{ background:none; \}/);
   assert.match(CSS, /\[data-c="citems"\] > \.amsg\.agent\.tl:has\(\+ \.cyou\) > \.tdot, \[data-c="citems"\] > \.amsg\.agent\.tl:last-child > \.tdot \{ display:none; \}/);
 });
 

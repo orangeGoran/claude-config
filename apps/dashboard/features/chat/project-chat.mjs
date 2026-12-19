@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, statSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { planStamp } from '../contracts-jump/contracts-jump.mjs';
@@ -20,12 +20,14 @@ export function projectChatRoutes(ctx) {
   const hasPlanSkill = (proj) => existsSync(path.join(proj.root, '.claude', 'skills', 'skill-1-plan', 'SKILL.md'));
   /**
    * Gives every project chat of `proj`, archived ones too, newest first, with only the small fields
-   * that the page needs: `{ slug, type, title, asked, createdAt, lastActive, archived, chatting, chatWaits }`.
+   * that the page needs: `{ slug, type, title, asked, createdAt, lastActive, archived, pinned, ids, chatting, chatWaits }`.
+   * `ids` holds the Claude session ids of the chat (its own sessions, the current one and its base, a lead session), for the search.
    * `title` is the title of the summary model (`aiTitle`), else the first line of the first message; `asked` is that first line.
    * `lastActive` is the time of the last write to the chat's transcript (one stat per chat), else `createdAt`.
    * A chat with no `aiTitle` that does not work goes into the title queue.
    */
   const projectChatsOf = (proj) => {
+    const pins = new Set(loadPins(proj));
     let names = [];
     try { names = readdirSync(path.join(proj.stateDir, 'ask')); } catch { return []; }
     const dir = transcriptDirFor(proj.root);
@@ -46,7 +48,8 @@ export function projectChatRoutes(ctx) {
       if (!a.aiTitle && !chatting && seen && !ctx.NO_SUMMARY) titles.want(proj, slug, first, lastActive);
       // fromLead: a past lead session opened from Lead history (checklist/lead-history.mjs): its row gets the lead icon;
       // leadRead: no message was sent in it yet (no session of its own), so it was only read and gets no Chats row
-      out.push({ slug, type: a.chat, title: a.aiTitle || a.title || slug, asked: a.title || '', createdAt: a.createdAt || null, lastActive, archived: !!a.archived,
+      const ids = [...new Set([...(Array.isArray(a.own) ? a.own : []), id, a.current?.base, a.fromLead?.session].filter((x) => typeof x === 'string' && x))];
+      out.push({ slug, type: a.chat, title: a.aiTitle || a.title || slug, asked: a.title || '', createdAt: a.createdAt || null, lastActive, archived: !!a.archived, pinned: pins.has(slug), ids,
         fromLead: !!(a.fromLead && a.fromLead.session), leadRead: !!(a.fromLead && a.fromLead.session) && !(Array.isArray(a.own) && a.own.length),
         chatting, chatWaits: ch?.waits.size || 0 });
     }
@@ -103,6 +106,29 @@ export function projectChatRoutes(ctx) {
     ctx.chatNow().saveChat(proj, slug, { ...a, archived });
     return { ok: true };
   };
+  /** The file of the pinned project chats of `proj`: a JSON list of slugs. Not the chat file: a turn saves that file from an old copy. */
+  const pinsFile = (proj) => path.join(proj.stateDir, 'chat-pins.json');
+  /** Gives the slugs of the pinned project chats of `proj`; a missing or bad file gives []. */
+  const loadPins = (proj) => {
+    try {
+      const v = JSON.parse(readFileSync(pinsFile(proj), 'utf8'));
+      return Array.isArray(v) ? v.filter((s) => typeof s === 'string' && PROJECT_CHAT.test(s)) : [];
+    } catch { return []; }
+  };
+  /**
+   * Pins (`pinned` true) or unpins the project chat `slug` of `proj`. A pin also works while the agent works.
+   * Gives null when the chat file is missing, `{ ok: false, output }` when the pin file cannot be written, else `{ ok: true }`.
+   */
+  const projectChatPin = (proj, slug, pinned) => {
+    if (!ctx.chatNow().loadChat(proj, slug).chat) return null;
+    const pins = loadPins(proj).filter((s) => s !== slug);
+    if (pinned) pins.push(slug);
+    try {
+      mkdirSync(proj.stateDir, { recursive: true });
+      writeFileSync(pinsFile(proj), JSON.stringify(pins));
+    } catch (e) { return { ok: false, output: 'Cannot write ' + tilde(pinsFile(proj)) + ': ' + ((e && e.code) || 'unknown') }; }
+    return { ok: true };
+  };
   const routes = [
   // the ⌘N sheet: a project chat has no slug before it starts (docs/plans-dashboard.md, "New session")
   { method: 'POST', path: '/api/project-chat', handler: async ({ res, b, proj }) => {
@@ -113,6 +139,11 @@ export function projectChatRoutes(ctx) {
   { method: 'POST', path: '/api/project-chat/archive', handler: async ({ res, b, proj }) => {
     if (!proj || !PROJECT_CHAT.test(String(b.slug || '')) || typeof b.archived !== 'boolean') return json(res, 400, { error: 'bad request' });
     const r = projectChatArchive(proj, b.slug, b.archived);
+    return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
+  } },
+  { method: 'POST', path: '/api/project-chat/pin', handler: async ({ res, b, proj }) => {
+    if (!proj || !PROJECT_CHAT.test(String(b.slug || '')) || typeof b.pinned !== 'boolean') return json(res, 400, { error: 'bad request' });
+    const r = projectChatPin(proj, b.slug, b.pinned);
     return r === null ? json(res, 404, { error: 'not a project chat' }) : json(res, 200, r);
   } },
   // Copy image of a sprint table: the page draws the PNG; the server puts it on the macOS clipboard, because a page
@@ -126,5 +157,5 @@ export function projectChatRoutes(ctx) {
     return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
   } },
   ];
-  return { routes, PROJECT_CHAT, hasPlanSkill, projectChatsOf, projectChatStart, projectChatArchive };
+  return { routes, PROJECT_CHAT, hasPlanSkill, projectChatsOf, projectChatStart, projectChatArchive, projectChatPin };
 }

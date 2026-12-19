@@ -1113,7 +1113,7 @@ test('tick: a lost watcher lock in the issue sync rejects the tick; another sync
   const bs = sprintsRoutes(b.ctx);
   await bs.tick('acme', [], new Map());
   assert.equal(JSON.parse(readFileSync(b.stateFile, 'utf8')).gone, undefined, 'the checkpoint step ran');
-  assert.deepEqual(log.mock.calls.map((c) => c.arguments[0]), ['sprint issue acme: boom']);
+  assert.deepEqual(log.mock.calls.map((c) => c.arguments[0]), ['sprint issue acme: boom', 'sprint label acme: boom']);
   // F17: a lasting error logs once; a new text logs; a sync with no failure forgets the line, so the error logs again.
   // The line is kept per group: a sync of the group beta (no sprints, no failure) does not forget the line of acme.
   await bs.tick('beta', [], new Map());

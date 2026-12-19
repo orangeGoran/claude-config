@@ -149,9 +149,10 @@
   [data-c="clog"] .tdot.run { background:var(--accent); animation:cpulse 1s ease-in-out infinite; }
   @media (prefers-reduced-motion: reduce) { [data-c="clog"] .tdot.run { animation:none; } }
   [data-c="clog"] .tl.cwork::after { display:none; }
-  /* the answer (the agent's text right before the owner's next message, or the last item) is not a step: no dot, no line,
-     flush left at the full width, as in the VS Code panel. The step before it ends its line at its dot */
-  [data-c="citems"] > .amsg.agent.tl:has(+ .cyou), [data-c="citems"] > .amsg.agent.tl:last-child { background:none; padding-left:0; padding-top:6px; }
+  /* the answer (the agent's text right before the owner's next message, or the last item) is not a step: no dot, no line.
+     It keeps the step's padding, so the text stays where it streamed (the live text in clive is a step) and does not jump
+     at the end of the turn. The step before it ends its line at its dot */
+  [data-c="citems"] > .amsg.agent.tl:has(+ .cyou), [data-c="citems"] > .amsg.agent.tl:last-child { background:none; }
   [data-c="citems"] > .amsg.agent.tl:has(+ .cyou) > .tdot, [data-c="citems"] > .amsg.agent.tl:last-child > .tdot { display:none; }
   [data-c="citems"] > .tl:has(+ .amsg.agent:last-child), [data-c="citems"] > .tl:has(+ .amsg.agent + .cyou) { background-size:1px 14px; }
   /* the working line ("Thinking…") is not a step: no line to it or from it. The step before it ends its line at its dot;

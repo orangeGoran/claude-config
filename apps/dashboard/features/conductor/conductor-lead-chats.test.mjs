@@ -79,7 +79,7 @@ test('e2e: a lead chat gets the .plans/ guard and the ticket rules of the group 
   assert.deepEqual(ev.parents, ['.plans/20261129-172836-big-parent.md'], 'the parent plan line past the cut');
   // the lead result adds the event and starts the delivery (leadFlushOne(), conductorSoon()): no tick needed
   await until(() => w.users().some((u) => u.includes(w.api + ' lead chat done (tickets created: example/' + w.web + '#12 for ' + w.web
-    + ', other/lib#3 for no project of the group) (parent plans changed: .plans/20261129-172836-big-parent.md): ')),
+    + ', other/lib#3 for no project of the group; from example/' + w.api + '#41) (parent plans changed: .plans/20261129-172836-big-parent.md): ')),
     'the conductor gets the tickets and the parent plan');
   const [first] = l.starts();
   const si = first.start.indexOf('--settings');
@@ -290,6 +290,24 @@ test('e2e: a lead reply that names created tickets goes to the conductor at once
   await until(() => doneLines(w).some((u) => u.includes('example/' + w.web + '#12') && u.includes('; from example/' + w.api + '#202)')), 'the conductor gets the tickets with the origin');
   assert.equal('heldReply' in l.state(), false);
   l.mark('bg-task', false);
+  await l.end();
+  await w.on(false);
+  await w.idle();
+  await w.end();
+});
+
+test('e2e: a replan request with no /skill-1-plan gives the created tickets the origin and the sprint of the named plan (#242)', async () => {
+  const w = await world('cd-lrepl', { github: true });
+  const l = leadOf(w);
+  await w.on(true);
+  writeFileSync(path.join(l.root, '.plans', '20261211-232739-check-1152.md'), '# Plan: check\n\n- **Tickets**: #1152\n- **Sprint**: demo-1\n\n## Goal\n');
+  writeFileSync(path.join(l.cdir, 'reply.txt'), 'Plan: replanned\nTickets created: example/' + w.web + '#14');
+  assert.equal((await l.send('Replan for .plans/20261211-232739-check-1152.md: its run failed in step 0. Note: #1151 is PR #1252.')).body.ok, true);
+  const [ev] = await until(async () => { const e = await l.events('lead-reply'); return e.length && e; }, 'the lead-reply event');
+  assert.deepEqual(ev.origin, ['example/' + w.api + '#1152'], 'the origin is the Tickets line of the named plan');
+  assert.equal(ev.sprint, 'demo-1', 'the sprint is the Sprint line of the named plan');
+  await until(() => doneLines(w).some((u) => u.includes('example/' + w.web + '#14') && u.includes('; from example/' + w.api + '#1152, sprint demo-1)')), 'the conductor gets the tickets with the origin and the sprint');
+  await l.idle();
   await l.end();
   await w.on(false);
   await w.idle();

@@ -71,6 +71,8 @@ export const ICONS = Object.freeze({
   lead: '<circle cx="12" cy="12" r="8"/><path d="M15.2 8.8l-1.9 4.5-4.5 1.9 1.9-4.5z"/>',
   archive: '<rect x="3.5" y="5" width="17" height="4" rx="1"/><path d="M5 9v10h14V9M10 12.5h4"/>',
   unarchive: '<rect x="3.5" y="5" width="17" height="4" rx="1"/><path d="M5 9v10h14V9M12 17.5v-5.5M9.5 14.5 12 12l2.5 2.5"/>',
+  pin: '<path d="M9 3.5h6M10 3.5v6l-3 4h10l-3-4v-6M12 13.5v7"/>',
+  unpin: '<path d="M9 3.5h6M10 3.5v6l-3 4h10l-3-4v-6M12 13.5v7M4 4l16 16"/>',
   markUnread: '<path d="M4.5 7.5h10M4.5 7.5v10h15v-5"/><path d="M4.5 8l7.5 5 3-2"/><circle cx="18.5" cy="6.5" r="2.2"/>',
 });
 

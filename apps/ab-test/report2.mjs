@@ -7,6 +7,8 @@ import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { defaultJudgeRun } from './judge.mjs';
 import { RULE, esc, median, notesHtml, page, planningOf, roundTickets } from './report.mjs';
+import { targetDir } from './sandbox.mjs';
+import { targetOf } from './targets.mjs';
 import { FIX_VARIANTS, VARIANTS } from './variants.mjs';
 
 /** The columns of the experiment 2 tables: side A and the 5 variants. */
@@ -163,7 +165,8 @@ function stageMetricsOf(row, variant) {
  * (they hold its planning, as plan 1's report reads them), `stages` null. B to C4: the sum of the stages `planning`
  * (planningOf(row), added once), `impl` (the snapshot), `review`, `fix` and `recheck`, each `{ claude, codex, cost, min }`; a
  * missing stage or a null field makes that total null (the recheck stage needs one done recheck per reviewer of the variant;
- * A needs a measured Codex total with no unmeasured session). `shared` names the review folders that another variant also uses
+ * A needs a measured Codex total with no unmeasured session; an unmeasured Codex session of the planning makes the planning
+ * Codex total null for B to C4). `shared` names the review folders that another variant also uses
  * (counted in full for each). `lost` is the usage sum of the tries of the variant that did not end `done` (not in the total).
  */
 export function variantTokens(row, variant) {
@@ -177,7 +180,9 @@ export function variantTokens(row, variant) {
       min: finite(a?.activeMin) ? a.activeMin : null, stages: null, shared: [], lost: lostOf };
   }
   const p = planningOf(row);
-  const planning = { claude: p.claude, codex: p.codex, cost: p.cost, min: p.activeMin };
+  // an unmeasured Codex session of the planning leaves the planning Codex total unknown (the rule of A above)
+  const planCodex = row.a?.split?.plan?.codex?.unmeasured > 0 ? null : p.codex;
+  const planning = { claude: p.claude, codex: planCodex, cost: p.cost, min: p.activeMin };
   const impl = stageUsage(variant === 'B' ? row.snaps?.claude?.m : snapOf(row, variant)?.m);
   const stages = { planning, impl, review: ZERO, fix: ZERO, recheck: ZERO };
   const shared = [];
@@ -573,5 +578,145 @@ export function writeExp2Report({ root, notes = '', tickets = roundTickets(1) })
   const file = path.join(root, 'report', 'exp-2.html');
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, exp2Html({ rows, rule: successRule(rows), dual: dualAnswer(rows), notes }));
+  return file;
+}
+
+/** The columns of the experiment 2 page of the targets: side A, B and the two-reviewer variants. */
+export const TARGET_EXP2_COLUMNS = Object.freeze(['A', 'B', 'C3', 'C4']);
+
+/**
+ * Gives the experiment 2 rows of the target keys `keys` of the targets file of `root`: `{ <key>: rows }`, one exp2Row() per
+ * `tickets` item of targetOf(), read from `targetDir(root, key, pr)` (ticket = the PR number). An unknown key throws
+ * (targetOf()). Example: `{ pr: 1220, slug }` of `web` → `<root>/web/1220/`.
+ */
+export function targetExp2Rows({ root, keys }) {
+  const byKey = {};
+  for (const key of keys) {
+    byKey[key] = targetOf(root, key).tickets.map(({ pr, slug }) => exp2Row({ dir: targetDir(root, key, pr), ticket: pr, pr, slug }));
+  }
+  return byKey;
+}
+
+/**
+ * Gives the reasons why the ticket of `row` does not count for column `v` of the target page; an empty list means it
+ * counts. A target ticket has no judge v2 and no winner, so only the column itself is checked: `not run`, the Claude or
+ * Codex tokens not measured, a suspected leak of a stage, and the judge v3 reasons of the result (`no v3 result`, `v3 stale`,
+ * `v3 unjudged`, `v3 leak suspected`).
+ */
+function targetNotCounted(row, v) {
+  if (row.notRun) return ['not run'];
+  const out = [];
+  const t = variantTokens(row, v);
+  if (!finite(t.claude)) out.push('Claude tokens not measured');
+  if (!finite(t.codex)) out.push('Codex tokens not measured');
+  if (stageMetricsOf(row, v).some((m) => m.leak?.suspect)) out.push('suspected leak');
+  const q = q3Of(row, v);
+  if (!q) out.push('no v3 result');
+  else {
+    if (v3Stale(row, v)) out.push('v3 stale');
+    if (q.unjudged > 0) out.push('v3 unjudged');
+    if (v3Leak(row, v)) out.push('v3 leak suspected');
+  }
+  return out;
+}
+
+/** The v3 rate text of a `quality3` `q`: per suite and both, for example `claude 90 %, codex 80 %, both 85 %`. */
+const v3RateText = (q) => `${V3_SUITES.map((s) => `${s} ${pct(rate(q.suites?.[s]))}`).join(', ')}, both ${pct(finiteOrNull(q.rate))}`;
+
+/** The cell of column `v` of the ticket `row`: the tokens, the active minutes and the v3 rates, then the not-counted reasons. */
+function targetCell(row, v) {
+  if (row.notRun) return '<span class="miss">not run</span>';
+  const t = variantTokens(row, v);
+  const q = q3Of(row, v);
+  const parts = [`Claude ${tok(t.claude)}`, `Codex ${tok(t.codex)}`, `${num(t.min)} min`, q ? `v3 ${v3RateText(q)}` : 'v3 not judged'];
+  const why = targetNotCounted(row, v);
+  if (why.length) parts.push(`<span class="miss">not counted: ${why.map(esc).join(', ')}</span>`);
+  return parts.join('<br>');
+}
+
+/**
+ * The summary of the counted tickets of `rows` per column: `{ <column>: { counted, claude, codex, min, v3Rate, claudeSum,
+ * codexSum } }`, the medians and sums over the tickets that targetNotCounted() counts (a median over no ticket is null).
+ */
+function targetSummary(rows) {
+  const out = {};
+  for (const v of TARGET_EXP2_COLUMNS) {
+    const counted = rows.filter((r) => !targetNotCounted(r, v).length);
+    const ts = counted.map((r) => variantTokens(r, v));
+    const vals = (key) => ts.map((t) => t[key]).filter(finite);
+    out[v] = {
+      counted: counted.length, claude: median(vals('claude')), codex: median(vals('codex')), min: median(vals('min')),
+      v3Rate: median(counted.map((r) => q3Of(r, v)?.rate).filter(finite)),
+      claudeSum: vals('claude').reduce((s, x) => s + x, 0), codexSum: vals('codex').reduce((s, x) => s + x, 0),
+    };
+  }
+  return out;
+}
+
+/** The summary table of `rows` (targetSummary()) with the heading `title`. */
+function targetSummaryTable(title, rows) {
+  const s = targetSummary(rows);
+  const line = (label, fn) => `<tr><th>${label}</th>${TARGET_EXP2_COLUMNS.map((v) => `<td>${fn(s[v])}</td>`).join('')}</tr>`;
+  return `<h3>${esc(title)}</h3><table><tr><th></th>${TARGET_EXP2_COLUMNS.map((v) => `<th>${esc(v)}</th>`).join('')}</tr>`
+    + line('Counted tickets', (x) => String(x.counted))
+    + line('Median Claude tokens', (x) => tok(x.claude))
+    + line('Median Codex tokens', (x) => tok(x.codex))
+    + line('Median active minutes', (x) => num(x.min))
+    + line('Median v3 rate', (x) => pct(x.v3Rate))
+    + line('Sum of Claude tokens', (x) => tok(x.claudeSum))
+    + line('Sum of Codex tokens', (x) => tok(x.codexSum))
+    + '</table>';
+}
+
+/** The judge v3 cost of one `cost.json` `c` in tokens only (the target page shows no money value). */
+const v3CostTokens = (c) => {
+  const un = (u) => (u > 0 ? ` (${u} ${u === 1 ? 'stage' : 'stages'} unmeasured, the total is low)` : '');
+  return `claude ${tok(c?.claude?.total)}${un(c?.claude?.unmeasured)}, codex ${tok(c?.codex?.total)}${un(c?.codex?.unmeasured)}`;
+};
+
+/** The judge v3 cost list of `rows`: one line per ticket with a `cost.json`, then the sum; '' with none. */
+function targetCostList(rows) {
+  const total = v3CostTotal(rows);
+  if (!total) return '<p>Judge v3 cost: no cost.json yet.</p>';
+  const items = rows.filter((r) => r.v3?.cost).map((r) => `<li>PR #${esc(r.pr)}: ${v3CostTokens(r.v3.cost)}</li>`).join('');
+  return `<p>Judge v3 cost (the same for every column, not in the totals):</p><ul>${items}<li><strong>Sum over ${total.tickets} tickets: ${v3CostTokens(total)}</strong></li></ul>`;
+}
+
+/**
+ * Gives the HTML page of experiment 2 on the targets: the title `A/B experiment 2 on the targets: <keys> (#403)`, one
+ * `<section>` per key of `keys` (rows from `byKey`, targetExp2Rows()) with one table (a row per ticket, the columns
+ * TARGET_EXP2_COLUMNS, per cell the Claude tokens, the Codex tokens, the active minutes and the v3 rate per suite and both,
+ * or the not-counted reasons), the summary of that key and the judge v3 cost per ticket and its sum in tokens; then the
+ * summary over all keys and the notes Markdown `notes`. It shows no money value, no winner and no root path.
+ */
+export function targetsExp2Html({ keys, byKey, notes = '' }) {
+  const title = `A/B experiment 2 on the targets: ${keys.map(esc).join(', ')} (#403)`;
+  const head = `<tr><th>Ticket</th>${TARGET_EXP2_COLUMNS.map((v) => `<th>${esc(v)}</th>`).join('')}</tr>`;
+  const sections = keys.map((k) => {
+    const rows = byKey[k] ?? [];
+    const body = rows.map((r) => `<tr><th>PR #${esc(r.pr)} <small>${esc(r.slug)}</small></th>`
+      + `${TARGET_EXP2_COLUMNS.map((v) => `<td>${targetCell(r, v)}</td>`).join('')}</tr>`).join('');
+    return `<section id="target-${esc(k)}"><h2>${esc(k)}</h2>
+<table>${head}${body}</table>
+${targetSummaryTable(`Summary of ${k}`, rows)}
+${targetCostList(rows)}
+</section>`;
+  }).join('\n');
+  const all = keys.flatMap((k) => byKey[k] ?? []);
+  return page(title, `<p>The tokens of B, C3 and C4 hold the planning of side A once. A ticket counts in a column only with measured tokens, no suspected leak and a current, judged, leak-free judge v3 result.</p>
+${sections}
+<h2>All targets</h2>
+${targetSummaryTable('Summary of all targets', all)}
+${targetCostList(all)}
+<h2>Notes</h2>
+${notesHtml(notes)}`);
+}
+
+/** Writes `<root>/report/exp2-targets.html` for the target keys `keys` of the targets file of `root` and the notes `notes`; gives its path. */
+export function writeTargetsExp2Report({ root, keys, notes = '' }) {
+  const byKey = targetExp2Rows({ root, keys });
+  const file = path.join(root, 'report', 'exp2-targets.html');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, targetsExp2Html({ keys, byKey, notes }));
   return file;
 }

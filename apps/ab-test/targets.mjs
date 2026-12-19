@@ -101,7 +101,30 @@ function checkTarget(key, t) {
     if (typeof x.slug !== 'string' || !SLUG.test(x.slug)) bad(`tickets[${i}].slug`, `must match ${SLUG.source}`);
     return { pr, slug: x.slug };
   });
+  if (t.acceptance !== undefined) out.acceptance = checkAcceptance(t.acceptance, bad);
   return out;
+}
+
+/** The longest framework text and suffix of the `acceptance` field of a target. */
+export const MAX_FRAMEWORK = 300;
+export const MAX_SUFFIX = 20;
+
+/**
+ * Checks the optional `acceptance` field of a target (judge v3 on a target): `{ framework: <text, 1 to MAX_FRAMEWORK
+ * characters>, suffixes: [<text that starts with ".", at most MAX_SUFFIX characters, no "/">, at least one] }`. `bad(field,
+ * why)` throws. Gives `{ framework, suffixes }`.
+ * Example: `{ framework: 'Jest 30 with ts-jest', suffixes: ['.spec.ts', '.e2e-spec.ts'] }`.
+ */
+function checkAcceptance(a, bad) {
+  if (!isObject(a)) bad('acceptance', 'must be an object');
+  if (typeof a.framework !== 'string' || !a.framework.trim() || a.framework.length > MAX_FRAMEWORK) bad('acceptance.framework', `must be a text of 1 to ${MAX_FRAMEWORK} characters`);
+  if (!Array.isArray(a.suffixes) || !a.suffixes.length) bad('acceptance.suffixes', 'must be a non-empty list');
+  a.suffixes.forEach((s, i) => {
+    if (typeof s !== 'string' || !s.startsWith('.') || s.length < 2 || s.length > MAX_SUFFIX || s.includes('/')) {
+      bad(`acceptance.suffixes[${i}]`, `must start with "." and have at most ${MAX_SUFFIX} characters and no "/"`);
+    }
+  });
+  return { framework: a.framework, suffixes: [...a.suffixes] };
 }
 
 /**

@@ -1,0 +1,22 @@
+kind: added
+audience: internal
+scope: ab-test
+summary: |
+  The hand-run A/B test harness now runs the experiment 2 variants and the
+  third judge on the target repos too (#403). The target setup runs in every
+  tree and copy that runs code, the hidden acceptance tests use the test
+  framework of the target, and a new report page shows hard numbers only:
+  Claude and Codex tokens, active minutes and the judge v3 pass rates.
+internal: |
+  `variants --target` and `judge3 --target` in `apps/ab-test/ab.mjs`; the setup
+  in `x-<n>`, in each fix tree (setup files go into `.git/info/exclude`), in
+  each retest copy and in each judge v3 copy (`prepareTargetCopy()` and the
+  `bootstrapFrom` field of `makeMergeCopy()` in `judge.mjs`). The retest of a
+  target runs by the judge rules. `target.deny` reaches every session and leak
+  scan. `targets.json` gets the optional `acceptance` field (framework,
+  suffixes). judge3 makes the requirement list of a target ticket, with a leak
+  scan and its cost for every try; the writer answer has a checked `suffix`;
+  `parseJestJson()` gives the passed and skipped names and the error lines;
+  `nameGuesses()` reads the TypeScript and bundler forms. `rescan` covers the
+  stages of a target. New page `report --exp 2 --targets <k1,k2>`
+  (`exp2-targets.html`). Guide: docs/ab-test.md.

@@ -1,6 +1,7 @@
 import path from 'node:path';
-import { mkdirSync, existsSync, openSync, readSync, closeSync, statSync } from 'node:fs';
+import { mkdirSync, existsSync, openSync, readSync, closeSync, statSync, readFileSync } from 'node:fs';
 import { leadPlanRequest } from '../../core/groups.mjs';
+import { leadWorkOrigin } from '../conductor/lead-origin.mjs';
 import { fileURLToPath } from 'node:url';
 import { grantOwnerCommit, dropOwnerCommit } from './owner-commit.mjs';
 import { commitRequest, commitOffer } from './commit-offer.js';
@@ -80,7 +81,15 @@ export function chatActionsRoutes(ctx) {
       }
       // the plan request of the slot, for the "Planning now" group of the run strip (ctx.conductorNow().leadPlanning)
       const lb = ctx.chatNow().loadChat(proj, slug), planReq = leadPlanRequest(b.text, lb.planReq, !!lb.current);
-      if (JSON.stringify(planReq || null) !== JSON.stringify(lb.planReq || null)) ctx.chatNow().saveChat(proj, slug, { ...lb, planReq });
+      // the origin of the slot's work: the tickets and the sprint of each ticket the lead creates (#242 D6), from
+      // each request, also one that does not run /skill-1-plan (a replan of a plan file)
+      const readPlan = (name) => {
+        for (const dir of ['.plans', '.plans/done']) try { return readFileSync(path.join(proj.root, dir, name + '.md'), 'utf8'); } catch {}
+        return '';
+      };
+      const workOrigin = leadWorkOrigin(b.text, lb.workOrigin, !!lb.current, readPlan);
+      if (JSON.stringify(planReq || null) !== JSON.stringify(lb.planReq || null) || JSON.stringify(workOrigin || null) !== JSON.stringify(lb.workOrigin || null))
+        ctx.chatNow().saveChat(proj, slug, { ...lb, planReq, workOrigin });
     }
     const content = [];
     // a group or lead chat has no plan file and no worktree: it takes no selected lines (D10)

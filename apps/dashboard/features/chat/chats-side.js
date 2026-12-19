@@ -1,7 +1,7 @@
 import { scopeHas } from '../../page/js/shell/scope.js';
 import { esc } from '../../page/js/text.js';
 import { sideState, viewKey, revealKey } from '../../page/js/shell/activity-bar.js';
-import { setChatArchived } from '../../page/js/chat-archive.js';
+import { setChatArchived, setChatPinned } from '../../page/js/chat-archive.js';
 import { icon } from '../../page/js/icons.js';
 
 // --- 💬 Chats side view: the second view of the side bar, in the place of the plan list. It lists the conductors,
@@ -54,10 +54,11 @@ export function shortAge(at, now = Date.now()) {
  * number of answers not read yet (a project chat row gets unread: that number, else 0).
  * A row is { key, kind: 'conductor' | 'lead' | 'chat', name, project, group, state, sub }. A project chat or lead row
  * shows when its project is in the pick (a lead only while it asks you: the conductor drives the others); a conductor row
- * shows when one project of its group is in the pick. 💬 Chats lists the project chats newest created first, then the
+ * shows when one project of its group is in the pick. 💬 Chats lists the pinned project chats first (a chat row has
+ * pinned: true), then the other project chats, each part newest created first, then the
  * asking lead chats by project and slot; a state change never moves a row (an idle
  * project chat shows only its project on the small line). Archived is newest created first too. A search matches the title, the
- * first line of the first message (asked), the project and the group.
+ * first line of the first message (asked), the project and the group; for a project chat also its slug and its session ids (ids).
  */
 export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', answered = new Set(), unread = new Map() } = {}) {
   const needle = String(q || '').trim().toLowerCase();
@@ -93,14 +94,15 @@ export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', ans
     const state = c.chatWaits > 0 ? 'asks' : c.chatting ? 'working' : answered.has(c.key) ? 'answered' : 'idle';
     // the name is the short title of the summary model when the chat has one; asked is the first line of the first message
     const asked = c.asked && c.asked !== c.title ? c.asked : '';
-    const row = { key: c.key, kind: 'chat', archived: !!c.archived, fromLead: !!c.fromLead, name: c.title || c.slug || c.key, asked, project: c.project, group: groupOf(c.project), state, sub: c.project + (state === 'idle' || state === 'answered' ? '' : ' · ' + STATE_WORD[state]), at: lastMs(c), created: createdMs(c),
+    const row = { key: c.key, kind: 'chat', archived: !!c.archived, pinned: !!c.pinned && !c.archived, fromLead: !!c.fromLead, name: c.title || c.slug || c.key, asked, project: c.project, group: groupOf(c.project), state, sub: c.project + (state === 'idle' || state === 'answered' ? '' : ' · ' + STATE_WORD[state]), at: lastMs(c), created: createdMs(c),
       unread: answered.has(c.key) ? Math.max(1, unread.get(c.key) || 1) : 0 };
-    if (!hit(needle, row.name, row.asked, row.project, row.group)) continue;
+    if (!hit(needle, row.name, row.asked, row.project, row.group, c.slug, ...(c.ids || []))) continue;
     (c.archived ? archived : chats).push(row);
   }
   // a fixed order: a chat keeps its place when it works, answers or asks (the tint, the dot and the 💬 count show the state)
   const byCreated = (a, b) => b.created - a.created || a.key.localeCompare(b.key);
-  chats.sort(byCreated);
+  const byPin = (a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || byCreated(a, b);
+  chats.sort(byPin);
   archived.sort(byCreated);
   // the leads keep their slot order inside a project (a stable sort)
   leadsOut.sort((a, b) => a.project.localeCompare(b.project));
@@ -185,6 +187,9 @@ const MARK_READ = svg('check');
 /** The archive icon (the Archived fold, the archive button of a row) and the unarchive icon (an arrow out of the box). */
 const ARCH_ICON = svg('archive');
 const UNARCH_ICON = svg('unarchive');
+/** The pin icon (pin a chat to the top of Chats) and the unpin icon (a pin with a slash). */
+const PIN_ICON = svg('pin');
+const UNPIN_ICON = svg('unpin');
 /** The words of the unread pill of a row. */
 const unreadWord = (n) => n + (n === 1 ? ' unread answer' : ' unread answers');
 /**
@@ -205,11 +210,15 @@ function rowHtml(r) {
   const arch = r.kind === 'chat' ? '<button type="button" class="cstog csarc" data-chat-arch="' + (r.archived ? '0' : '1') + '" data-key="' + escA(r.key) +
     '" title="' + (r.archived ? 'Unarchive: show this chat in Chats again' : 'Archive this chat (the transcript stays)') + '" aria-label="' +
     (r.archived ? 'Unarchive: ' : 'Archive: ') + escA(r.name) + '">' + (r.archived ? UNARCH_ICON : ARCH_ICON) + '</button>' : '';
+  // a project chat row that is not archived also gets a pin button (a pinned row: unpin)
+  const pin = r.kind === 'chat' && !r.archived ? '<button type="button" class="cstog cspin" data-chat-pin="' + (r.pinned ? '0' : '1') + '" data-key="' + escA(r.key) +
+    '" title="' + (r.pinned ? 'Unpin this chat' : 'Pin this chat to the top') + '" aria-label="' + (r.pinned ? 'Unpin: ' : 'Pin: ') + escA(r.name) + '">' +
+    (r.pinned ? UNPIN_ICON : PIN_ICON) + '</button>' : '';
   return '<div role="listitem" class="csli"><button type="button" class="csrow' + (un ? ' isunread' : '') + '" data-chat-row data-kind="' + r.kind + '" data-key="' + escA(r.key) +
     '" data-group="' + escA(r.group || '') + '" data-project="' + escA(r.project || '') + '" data-lead="' + escA(r.lead || '') + '"' + cur +
     ' data-state="' + r.state + '"><span class="csic" aria-hidden="true">' + (r.fromLead ? ICON.lead : ICON[r.kind]) +
     '</span><span class="csmain"><span class="csname"' + (r.asked ? ' title="' + escA(r.asked) + '"' : '') + '>' + esc(r.name) + '</span><span class="sub">' + esc(r.sub) + '</span>' +
-    '</span><span class="csmeta">' + (age ? '<span class="csage">' + age + '</span>' : '') + mark + '</span></button>' + toggle + arch + '</div>';
+    '</span><span class="csmeta">' + (age ? '<span class="csage">' + age + '</span>' : '') + mark + '</span></button>' + pin + toggle + arch + '</div>';
 }
 /** Gives the HTML of a section head with its row count. */
 const headHtml = (title, n) => '<div role="listitem" class="csgrp">' + title + ' <span class="cscnt">' + n + '</span></div>';
@@ -218,7 +227,9 @@ const headHtml = (title, n) => '<div role="listitem" class="csgrp">' + title + '
 function listHtml(m, q) {
   let h = '';
   if (m.conductors.length) h += headHtml('Conductors', m.conductors.length) + m.conductors.map((r) => rowHtml(r)).join('');
-  if (m.chats.length) h += headHtml('Chats', m.chats.length) + m.chats.map((r) => rowHtml(r)).join('');
+  const pinned = m.chats.filter((r) => r.pinned), rest = m.chats.filter((r) => !r.pinned);
+  if (pinned.length) h += headHtml(PIN_ICON + 'Pinned', pinned.length) + pinned.map((r) => rowHtml(r)).join('');
+  if (rest.length) h += headHtml('Chats', rest.length) + rest.map((r) => rowHtml(r)).join('');
   if (m.archived.length) {
     const open = archOpen || !!q;
     h += '<div role="listitem"><button type="button" class="csgrp csfold" data-arch-fold aria-expanded="' + open + '"><span class="cschev" aria-hidden="true">' + icon(open ? 'chevDown' : 'chevRight', 'solo') +
@@ -302,7 +313,7 @@ function foldRow(li, done) {
 
 /**
  * Wires the Chats side view. operations: byId, escA, selectionIn, openSession, openNewSession, showChecklist, find, post,
- * closeSession, refresh (the archive button of a row),
+ * closeSession, refresh (the archive and pin buttons of a row),
  * chatAnswered, chatUnread, markUnread, markAnswered, unreadChanged (draws the other views that show the marks), openChatKey (the key of the chat on screen), the getters state, pcs, projScope and selected, and the setters ckChat and ckChatGroup.
  */
 export function initChatsSide(operations) {
@@ -323,6 +334,12 @@ export function initChatsSide(operations) {
       // the row folds away first, so the rows below slide up instead of jumping a row height in one frame
       foldRow(a.closest && a.closest('.csli'), () =>
         setChatArchived(ctx.find(a.dataset.key), a.dataset.chatArch === '1', { ...ctx, paint: renderChatSide }).then(() => renderChatSide(), () => renderChatSide()));
+      return;
+    }
+    const pn = e.target.closest('[data-chat-pin]');
+    if (pn) {
+      pn.disabled = true;
+      setChatPinned(ctx.find(pn.dataset.key), pn.dataset.chatPin === '1', { ...ctx, paint: renderChatSide }).then(() => renderChatSide(), () => renderChatSide());
       return;
     }
     const t = e.target.closest('[data-unread-toggle]');

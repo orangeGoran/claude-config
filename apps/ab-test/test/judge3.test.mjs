@@ -9,12 +9,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import {
-  QUOTE_MIN, TRIAGE_MINUTES, WORDING_MINUTES, WRITER_MINUTES, checkEvidence, checkWording, folderError, judge3, keptSet,
-  nameGuesses, quoteIn, runSuites, scoreResult, suiteFiles, triageFailures, triageItems, triagePrompt, wordingCandidates, wordingPrompt, writeSuite, writeCost, writerPrompt,
+  QUOTE_MIN, TRIAGE_MINUTES, WORDING_MINUTES, WRITER_MINUTES, checkEvidence, checkWording, checkWordingFailures, folderError, judge3, keptSet,
+  nameGuesses, quoteIn, runSuites, scoreResult, suiteFiles, triageFailures, triageItems, triagePrompt, wordingCandidates, wordingPrompt, writeSuite, writeCost,
+  writerFileError, writerPrompt,
 } from '../judge3.mjs';
-import { runHidden } from '../judge.mjs';
+import { parseJestJson, runCodex, runHidden } from '../judge.mjs';
 import { makeFixTree, snapshotOf } from '../variants.mjs';
-import { JUDGE_NEEDLE, VARIANT_HIDDEN, fakeVariantSandbox, git } from './ab-helpers.mjs';
+import { API_RULES, FAKE_BOOTSTRAP, JUDGE_NEEDLE, VARIANT_HIDDEN, apiTarget, fakeSubmoduleRepo, fakeVariantSandbox, git } from './ab-helpers.mjs';
 
 const readJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
 const sha = (t) => createHash('sha256').update(t).digest('hex');
@@ -31,8 +32,8 @@ const T = (body, names = 'a', from = '../src/a.mjs') => [
   "import { test } from 'node:test';", "import assert from 'node:assert/strict';", `import { ${names} } from '${from}';`, body, '',
 ].join('\n');
 
-/** A writer answer with one file in `folder` (default `test`). */
-const suite = (text, folder = 'test') => ({ files: [{ folder, text, covers: ['R1', 'R2'] }], untestable: [] });
+/** A writer answer with one file in `folder` (default `test`) with `suffix` (default `.test.mjs`). */
+const suite = (text, folder = 'test', suffix = '.test.mjs') => ({ files: [{ folder, suffix, text, covers: ['R1', 'R2'] }], untestable: [] });
 
 /** A writer answer with no file: every requirement is untestable. */
 const EMPTY = { files: [], untestable: [{ id: 'R1', why: 'the plan gives no name' }, { id: 'R2', why: 'the plan gives no name' }] };
@@ -54,8 +55,9 @@ const sandbox = async (t, opts = {}) => {
 
 /** Makes a done fix run of `variant` on the Claude snapshot with `files` changed (no session). Gives the run name. */
 const fakeFix = (sb, variant, files) => {
+  const ticket = sb.ticket?.number ?? 9001;
   const snap = snapshotOf(sb.dir, 'claude', sb.run);
-  const { runDir, tree, name } = makeFixTree({ dir: sb.dir, ticket: 9001, variant, snap, run: sb.run });
+  const { runDir, tree, name } = makeFixTree({ dir: sb.dir, ticket, variant, snap, run: sb.run });
   for (const [p, text] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(tree, p)), { recursive: true });
     writeFileSync(path.join(tree, p), text);
@@ -63,7 +65,7 @@ const fakeFix = (sb, variant, files) => {
   git(tree, 'add', '-A');
   git(tree, 'commit', '-q', '-m', 'fix');
   const resultCommit = git(tree, 'rev-parse', 'HEAD');
-  writeFileSync(path.join(runDir, 'metrics.json'), JSON.stringify({ v: 1, ticket: 9001, side: variant.toLowerCase(), n: 1, status: 'done', resultCommit,
+  writeFileSync(path.join(runDir, 'metrics.json'), JSON.stringify({ v: 1, ticket, side: variant.toLowerCase(), n: 1, status: 'done', resultCommit,
     stage: 'fix', engine: 'claude', variant }));
   return name;
 };
@@ -218,8 +220,8 @@ test('writeSuite fails a bad folder with no file outside the suite folder, names
   }
   assert.ok(!existsSync('/tmp/test/ab-v3-codex-1.test.mjs'));
   rmSync(path.join(sb.dir, 'judge', 'v3'), { recursive: true, force: true });
-  const two = { files: [{ folder: 'apps/ab-test/test', text: T("test('x', () => {});", 'x', '../x.mjs'), covers: ['R1'] },
-    { folder: 'test', text: T("test('a is 2', () => assert.equal(a, 2));"), covers: ['R2'] }], untestable: [] };
+  const two = { files: [{ folder: 'apps/ab-test/test', suffix: '.test.mjs', text: T("test('x', () => {});", 'x', '../x.mjs'), covers: ['R1'] },
+    { folder: 'test', suffix: '.test.mjs', text: T("test('a is 2', () => assert.equal(a, 2));"), covers: ['R2'] }], untestable: [] };
   sb.vbin.set({ codex: { acceptance: { answer: two } } });
   const before = sb.vbin.calls().length;
   const r = await writeSuite(writerArgs(sb, { engine: 'codex' }));
@@ -235,7 +237,7 @@ test('writeSuite fails a bad folder with no file outside the suite folder, names
 
 test('writeSuite fails an answer that misses a requirement id, and the plan text of the newest B run with a plan and the models reach the writers', async (t) => {
   const sb = await sandbox(t);
-  sb.vbin.set({ codex: { acceptance: { answer: { files: [{ folder: 'test', text: 'x', covers: ['R1'] }], untestable: [] } } } });
+  sb.vbin.set({ codex: { acceptance: { answer: { files: [{ folder: 'test', suffix: '.test.mjs', text: 'x', covers: ['R1'] }], untestable: [] } } } });
   const r = await writeSuite(writerArgs(sb, { engine: 'codex' }));
   assert.equal(r.status, 'failed: bad answer (missing R2)');
 
@@ -393,6 +395,35 @@ test('runSuites: a SKIP or TODO name goes to skipped; keptSet drops it as skippe
   const empty = run('TAP version 13\n1..0\n');
   assert.equal(empty[0].loaded, true);
   assert.equal(triageItems(empty).length, 0);
+});
+
+test('target suites distinguish all-skipped, uncollected and load failures, and score a skipped result as a failure', (t) => {
+  const p = 'src/ab-v3-claude-1.spec.ts';
+  const s = suiteSetup(t, { [p]: 'test source\n' });
+  const target = apiTarget({ repo: '/repo' });
+  const run = (testResults) => runSuites({ copy: s.copy, engine: 'claude', files: [p], srcDir: s.src, outDir: s.outDir, repo: '/repo', target,
+    runHiddenFn: ({ files, rules, target: received }) => {
+      assert.deepEqual(rules, target.judge);
+      assert.equal(received, target);
+      return files.map((file) => ({ file, result: parseJestJson(JSON.stringify({ testResults }), file) }));
+    } }).items;
+  const suiteResult = (assertionResults) => [{ name: `/copy/${p}`, status: 'passed', assertionResults }];
+  const assertions = (...entries) => entries.map(([status, fullName]) => ({ status, fullName, failureMessages: [] }));
+  const skipped = run(suiteResult(assertions(['skipped', 'wait'], ['todo', 'later'])));
+  assert.equal(skipped[0].judged, true);
+  assert.deepEqual(keptSet({ base: [], merge: skipped, verdicts: [] }).dropped.map((d) => [d.name, d.reason]),
+    [['wait', 'skipped on merge'], ['later', 'skipped on merge']]);
+  const uncollected = run([]);
+  assert.equal(uncollected[0].judged, false);
+  assert.equal(keptSet({ base: [], merge: uncollected, verdicts: [] }).dropped[0].reason, 'unjudged on merge');
+  const load = run([{ name: `/copy/${p}`, status: 'failed', message: 'Cannot find module example', assertionResults: [] }]);
+  assert.equal(load[0].loaded, false);
+  assert.equal(load[0].failures[0].name, '<load>');
+  const merge = run(suiteResult(assertions(['passed', 'works'])));
+  const kept = { claude: keptSet({ base: [], merge, verdicts: [] }), codex: { kept: [], dropped: [] } };
+  const result = run(suiteResult(assertions(['skipped', 'works'])));
+  const score = scoreResult({ kept, runs: { claude: result }, keptId: 'k1' });
+  assert.deepEqual([score.suites.claude.pass, score.suites.claude.fail], [0, 1]);
 });
 
 // ---- new and regression ----
@@ -699,9 +730,47 @@ test('judge3 writes quality3 with the keptId for A, B and C1, kept.json and cost
   assert.equal(lineOf('C1', 'c1-1').startsWith('C1: claude 1/2 '), true);
   for (const [v, run] of [['A', 'a-1'], ['B', 'b-1'], ['C1', 'c1-1']]) assert.ok(out.lines.includes(lineOf(v, run)), `${lineOf(v, run)}\n${out.lines.join('\n')}`);
   assert.equal(existsSync(path.join(sb.dir, '.lock')), false);
+
+  // a second call whose C1 copy cannot be made: exit 1, and the older C1 score with the same keptId does not stay current
+  const c1Metrics = path.join(sb.dir, 'runs', 'c1-1', 'metrics.json');
+  const c1Score = q3(sb, 'c1-1');
+  const badClone = (cmd, a, o) => (cmd === 'git' && a.includes('clone') && String(a.at(-1)).endsWith('C1-copy')
+    ? { status: 128, stdout: '', stderr: 'fatal: Ana broke the clone' } : sb.run(cmd, a, o));
+  const again = await judge3(args(sb, { variants: ['B', 'C1'], deps: { run: badClone } }));
+  assert.equal(again.exitCode, 1, again.lines.join('\n'));
+  assert.ok(again.lines.some((l) => l.startsWith('C1: failed: ')), again.lines.join('\n'));
+  assert.ok(again.lines.includes('C1: older quality3 removed (no run in this call)'), again.lines.join('\n'));
+  assert.equal(q3(sb, 'c1-1'), undefined);
+  assert.equal(keptJson(sb).keptId, kept.keptId, 'the same kept set');
+  assert.equal(q3(sb, 'b-1').keptId, kept.keptId, 'B is scored again');
+
+  // the same failure again: C1 has no older score now, so no removal line
+  const third = await judge3(args(sb, { variants: ['B', 'C1'], deps: { run: badClone } }));
+  assert.equal(third.exitCode, 1, third.lines.join('\n'));
+  assert.ok(third.lines.some((l) => l.startsWith('C1: failed: ')), third.lines.join('\n'));
+  assert.equal(third.lines.some((l) => l.includes('older quality3 removed')), false, third.lines.join('\n'));
+
+  // a C1 suite run that does not end (a file at a suite path in the copy): exit 1, and the older score is removed
+  writeFileSync(c1Metrics, JSON.stringify({ ...readJson(c1Metrics), quality3: c1Score }));
+  const suitePath = suiteFiles(sb.dir, 'claude')[0];
+  const collide = (cmd, a, o) => {
+    const r = sb.run(cmd, a, o);
+    const into = String(a.at(-1));
+    if (cmd === 'git' && a.includes('clone') && into.endsWith('C1-copy')) {
+      mkdirSync(path.dirname(path.join(into, suitePath)), { recursive: true });
+      writeFileSync(path.join(into, suitePath), '// Ana left a file here\n');
+    }
+    return r;
+  };
+  const fourth = await judge3(args(sb, { variants: ['B', 'C1'], deps: { run: collide } }));
+  assert.equal(fourth.exitCode, 1, fourth.lines.join('\n'));
+  assert.ok(fourth.lines.includes(`C1: failed: name collision ${suitePath}`), fourth.lines.join('\n'));
+  assert.ok(fourth.lines.includes('C1: older quality3 removed (no run in this call)'), fourth.lines.join('\n'));
+  assert.equal(q3(sb, 'c1-1'), undefined);
+  assert.equal(q3(sb, 'b-1').keptId, kept.keptId, 'B is scored again');
 });
 
-test('judge3 refuses a missing result, a target ticket and a sandbox with no requirement list; --variants B gives the new keptId to A and B only', async (t) => {
+test('judge3 refuses a missing result, an unknown target, a target with no acceptance and a sandbox with no requirement list; --variants B gives the new keptId to A and B only', async (t) => {
   const sb = await sandbox(t);
   await assert.rejects(judge3(args(sb)), (e) => e.refused && /C1: no result/.test(e.message));
   // the refusals under the lock free it and make no judge/v3/, so run-b and variants still run
@@ -714,9 +783,19 @@ test('judge3 refuses a missing result, a target ticket and a sandbox with no req
   rmSync(path.join(sb.dir, 'judge', 'v2', 'requirements.json'));
   await assert.rejects(judge3(args(sb, { variants: ['B'] })), (e) => e.refused && /run judge2 first/.test(e.message));
   const sb2 = await sandbox(t);
-  writeFileSync(path.join(sb2.dir, 'ticket.json'), JSON.stringify({ ...sb2.ticket, target: { name: 'example-target' } }));
-  await assert.rejects(judge3(args(sb2, { variants: ['B'] })), (e) => e.refused && /only on claude-config tickets/.test(e.message));
+  writeFileSync(path.join(sb2.dir, 'ticket.json'), JSON.stringify({ ...sb2.ticket, target: 'example-target' }));
+  const noTargets = tmp(t);
+  writeFileSync(path.join(noTargets, 'targets.json'), JSON.stringify({ targets: {} }));
+  await assert.rejects(judge3(args(sb2, { variants: ['B'], root: noTargets })), (e) => e.refused && /no target example-target/.test(e.message));
   assert.equal(existsSync(path.join(sb2.dir, '.lock')), false);
+  const noAcc = await fakeVariantSandbox(t, { target: { acceptance: undefined } });
+  await assert.rejects(judge3({ ...noAcc.common, variants: ['B'] }), (e) => e.refused && /api\.acceptance is missing: judge3 needs it/.test(e.message));
+  assert.equal(existsSync(path.join(noAcc.dir, 'judge', 'v3')), false);
+  // a target whose judge rules are all tap: no writer can place a file that the judge runs, so judge3 refuses before them
+  const tapOnly = await fakeVariantSandbox(t, { target: { judge: [{ match: '\\.spec\\.ts$', suite: 'one', args: ['--test-reporter=tap'], format: 'tap' }] } });
+  await assert.rejects(judge3({ ...tapOnly.common, variants: ['B'] }), (e) => e.refused && /api\.judge has no rule with the format jest-json: judge3 needs one/.test(e.message));
+  assert.equal(existsSync(path.join(tapOnly.dir, 'judge', 'v3')), false);
+  assert.equal(tapOnly.vbin.calls().filter((c) => ['requirements', 'acceptance'].includes(c.kind)).length, 0, 'no session starts');
 
   const sb3 = await sandbox(t);
   fakeFix(sb3, 'C1', { 'src/a.mjs': 'export const a = 3;\n' });
@@ -1149,4 +1228,235 @@ test('writeCost counts a wording folder on the other engine and its .try folder'
   assert.deepEqual(cost.stages.map((s) => [s.folder, s.stage, s.engine, s.try]),
     [['claude-wording', 'wording', 'codex', false], ['claude-wording.try-1', 'wording', 'codex', true]]);
   assert.equal(cost.codex.total, 70);
+});
+
+// ---- a target ticket ----
+
+/** The always-pass test line config: a merge copy that keeps it (no base bootstrap) passes every file as `Ana passes`. */
+const ALWAYS_PASS = `${JSON.stringify({ stack: { commands: { testScoped: 'always-pass' } } })}\n`;
+
+/** A Jest marks suite of the fake `api` target in src/orders: 2 passing tests and 1 skipped test. */
+const ORDERS_SUITE = { files: [{ folder: 'src/orders', suffix: '.spec.ts', covers: ['R1', 'R2'], text: [
+  "import { listOrders } from './orders.service';", '// ab-fake passed lists the orders', '// ab-fake passed runs all orders',
+  '// ab-fake skipped later work', '',
+].join('\n') }], untestable: [] };
+
+/** A fakeVariantSandbox() of the fake `api` target (PR 42) with src/orders in the base and no requirement list. */
+const targetSandbox = async (t, opts = {}) => {
+  const sb = await fakeVariantSandbox(t, { target: true, control: codexOnly(ORDERS_SUITE), hidden: { ...VARIANT_HIDDEN, '.claude/bootstrap.json': ALWAYS_PASS },
+    baseFiles: { 'src/orders/orders.service.ts': 'export const listOrders = () => [];\n' }, ...opts });
+  sb.ticket = readJson(path.join(sb.dir, 'ticket.json'));
+  sb.planFile = path.join(sb.dir, 'runs', 'b-1', 'plan.md');
+  return sb;
+};
+
+test('judge3 on a target ticket makes the requirement list, sets up the copies, runs the Jest suites and scores B and C3', async (t) => {
+  // a tap rule of the target is not a place for an acceptance file: the writer prompt does not name it
+  const tapRule = { match: '\\.tap-only\\.mjs$', suite: 'one', args: ['--test-reporter=tap'], format: 'tap' };
+  const sb = await targetSandbox(t, { target: { judge: [...API_RULES, tapRule] } });
+  fakeFix(sb, 'C3', { '.ab-fake-fail': 'runs all orders\n' });
+  const out = await judge3(args(sb, { variants: ['B', 'C3'] }));
+  assert.equal(out.exitCode, 0, out.lines.join('\n'));
+  const v2 = path.join(sb.dir, 'judge', 'v2');
+  const v3 = path.join(sb.dir, 'judge', 'v3');
+  assert.deepEqual(sb.vbin.calls().filter((c) => c.kind === 'requirements').map((c) => c.engine), ['codex']);
+  assert.ok(existsSync(path.join(v2, 'requirements.json')));
+  assert.ok(out.lines.some((l) => /^requirements: 2 items, /.test(l)), out.lines.join('\n'));
+  for (const copy of ['base', 'merge']) assert.ok(existsSync(path.join(v3, copy, 'node_modules', '.ok')), copy);
+  assert.equal(readFileSync(path.join(v3, 'merge', '.claude', 'bootstrap.json'), 'utf8'), FAKE_BOOTSTRAP, 'the merge copy runs the test line of the base');
+  assert.ok(existsSync(path.join(v3, 'C3-setup', 'setup.log')));
+  const ks = keptJson(sb).suites.codex;
+  assert.deepEqual(ks.kept.map((k) => k.name).sort(), ['lists the orders', 'runs all orders']);
+  assert.deepEqual(ks.dropped.map((d) => [d.name, d.reason]), [['later work', 'skipped on merge']]);
+  assert.equal(ks.leak, false);
+  const b = q3(sb, 'b-1').suites.codex;
+  const c3 = q3(sb, 'c3-1').suites.codex;
+  assert.deepEqual([b.pass, b.fail, c3.pass, c3.fail], [2, 0, 1, 1]);
+  const writer = sb.vbin.calls().find((c) => c.kind === 'acceptance' && c.engine === 'codex');
+  assert.match(writer.prompt, /Fake Jest/);
+  assert.doesNotMatch(writer.prompt, /node:test/);
+  assert.ok(writer.prompt.includes('\\.spec\\.ts$|^test/helpers/'), writer.prompt);
+  assert.ok(!writer.prompt.includes('tap-only'), 'the prompt names only the jest-json rules');
+  const claudeWriter = sb.vbin.calls().find((c) => c.kind === 'acceptance' && c.engine === 'claude');
+  assert.ok(claudeWriter.args.some((a) => a.includes(`Read(/${sb.deny}/**)`)), 'the target deny path is denied');
+  const cost = readJson(path.join(v3, 'cost.json'));
+  assert.deepEqual(cost.stages.filter((s) => s.stage === 'requirements').map((s) => [s.folder, s.try]), [['judge/v2', false]]);
+
+  // a second call: the list is reused, its leak marks both suites, and a result whose setup fails counts as unjudged
+  const req = readJson(path.join(v2, 'requirements.json'));
+  writeFileSync(path.join(v2, 'requirements.json'), JSON.stringify({ ...req, leak: { suspect: true, hits: [] } }));
+  const again = await judge3(args(sb, { variants: ['B', 'C3'], env: { ...sb.env, FAKE_PNPM_FAIL_AT: '*/judge/v3/C3-copy' } }));
+  assert.equal(again.exitCode, 0, again.lines.join('\n'));
+  assert.ok(again.lines.includes('requirements: leak suspected'), again.lines.join('\n'));
+  assert.ok(again.lines.some((l) => l.startsWith('C3: setup failed: ')), again.lines.join('\n'));
+  assert.equal(sb.vbin.calls().filter((c) => c.kind === 'requirements').length, 1, 'no new requirements session');
+  assert.deepEqual([keptJson(sb).suites.codex.leak, keptJson(sb).suites.claude.leak], [true, true]);
+  assert.deepEqual([q3(sb, 'c3-1').unjudged, q3(sb, 'c3-1').suites.codex.pass, q3(sb, 'c3-1').suites.codex.fail], [2, 0, 0]);
+  assert.deepEqual([q3(sb, 'b-1').suites.codex.pass, q3(sb, 'b-1').suites.codex.leak], [2, true]);
+  const cost2 = readJson(path.join(v3, 'cost.json'));
+  assert.equal(cost2.stages.filter((s) => s.stage === 'requirements').length, 1);
+
+  // a third call whose bootstrap checkout of the C3 copy throws: C3 is unjudged again, and no older score stays current
+  const m = readJson(path.join(sb.dir, 'runs', 'c3-1', 'metrics.json'));
+  writeFileSync(path.join(sb.dir, 'runs', 'c3-1', 'metrics.json'), JSON.stringify({ ...m, quality3: { ...m.quality3, unjudged: 0, rate: 1 } }));
+  const badCheckout = (cmd, a, o) => (cmd === 'git' && a.includes('checkout') && a.includes('.claude/bootstrap.json') && a.some((x) => String(x).endsWith('C3-copy'))
+    ? { status: 128, stdout: '', stderr: 'fatal: Ana broke the checkout' } : sb.run(cmd, a, o));
+  const third = await judge3(args(sb, { variants: ['B', 'C3'], deps: { ...sb.common.deps, run: badCheckout } }));
+  assert.equal(third.exitCode, 0, third.lines.join('\n'));
+  assert.ok(third.lines.some((l) => l.startsWith('C3: setup failed: git -C') && l.includes('Ana broke the checkout')), third.lines.join('\n'));
+  assert.deepEqual([q3(sb, 'c3-1').unjudged, q3(sb, 'c3-1').rate], [2, null]);
+});
+
+test('a quota stop of the target requirement list gives exit 3 with no judge/v3; the next call makes it and cost.json keeps the try once', async (t) => {
+  const sb = await targetSandbox(t);
+  let stop = true;
+  const runCodexFn = async (o) => {
+    const r = await runCodex(o);
+    return stop && String(o.jsonLog ?? '').endsWith('requirements.codex.jsonl') ? { ...r, status: 'stopped: quota' } : r;
+  };
+  const first = await judge3(args(sb, { variants: ['B'], deps: { runCodex: runCodexFn } }));
+  assert.equal(first.exitCode, 3, first.lines.join('\n'));
+  assert.ok(first.lines.includes('requirements: stopped: quota'), first.lines.join('\n'));
+  assert.equal(existsSync(path.join(sb.dir, 'judge', 'v3')), false);
+  assert.equal(existsSync(path.join(sb.dir, '.lock')), false);
+  stop = false;
+  const second = await judge3(args(sb, { variants: ['B'], deps: { runCodex: runCodexFn } }));
+  assert.equal(second.exitCode, 0, second.lines.join('\n'));
+  const reqStages = () => readJson(path.join(sb.dir, 'judge', 'v3', 'cost.json')).stages.filter((s) => s.stage === 'requirements');
+  assert.deepEqual(reqStages().map((s) => [s.folder, s.try]), [['judge/v2/requirements.try-1', true], ['judge/v2', false]]);
+  assert.ok(reqStages().every((s) => s.codex.total > 0), JSON.stringify(reqStages()));
+  assert.equal((await judge3(args(sb, { variants: ['B'], deps: { runCodex: runCodexFn } }))).exitCode, 0);
+  assert.equal(reqStages().length, 2);
+});
+
+test('a requirement-list Codex session that reads a target deny folder is a leak, and the leak marks both suites', async (t) => {
+  const sb = await targetSandbox(t);
+  sb.vbin.set(codexOnly(ORDERS_SUITE, { codex: { requirements: { commands: [`cat ${sb.deny}/notes.txt`] } } }));
+  const out = await judge3(args(sb, { variants: ['B'] }));
+  assert.equal(out.exitCode, 0, out.lines.join('\n'));
+  const req = readJson(path.join(sb.dir, 'judge', 'v2', 'requirements.json'));
+  assert.equal(req.leak?.suspect, true, JSON.stringify(req.leak));
+  assert.ok(out.lines.includes('requirements: leak suspected'), out.lines.join('\n'));
+  assert.deepEqual([keptJson(sb).suites.claude.leak, keptJson(sb).suites.codex.leak], [true, true]);
+});
+
+test('a failed setup of the target base or merge copy gives exit 1 with its line, and no triage and no kept set', async (t) => {
+  for (const name of ['merge', 'base']) {
+    const sb = await targetSandbox(t);
+    const out = await judge3(args(sb, { variants: ['B'], env: { ...sb.env, FAKE_PNPM_FAIL_AT: `*/judge/v3/${name}` } }));
+    assert.equal(out.exitCode, 1, out.lines.join('\n'));
+    assert.ok(out.lines.some((l) => l.startsWith(`judge3 setup failed: v3/${name} `)), out.lines.join('\n'));
+    assert.equal(sb.vbin.calls().filter((c) => c.kind === 'triage').length, 0);
+    assert.equal(existsSync(path.join(sb.dir, 'judge', 'v3', 'kept.json')), false);
+    assert.equal(existsSync(path.join(sb.dir, '.lock')), false);
+  }
+});
+
+test('a copy setup stopped by a signal gives exit 143 and frees the lock', async (t) => {
+  const sb = await targetSandbox(t);
+  const stoppedSetup = async () => ({ ok: false, signal: 'SIGTERM', cmd: 'pnpm install --frozen-lockfile', code: null, sec: 0 });
+  const out = await judge3(args(sb, { variants: ['B'], deps: { runSetup: stoppedSetup } }));
+  assert.equal(out.exitCode, 143, out.lines.join('\n'));
+  assert.equal(existsSync(path.join(sb.dir, 'judge', 'v3', 'kept.json')), false);
+  assert.equal(existsSync(path.join(sb.dir, '.lock')), false);
+});
+
+test('writerFileError: a target needs one of its suffixes, a path of its test pattern and a jest-json rule; claude-config needs .test.mjs in a test/ folder', (t) => {
+  const baseDir = tmp(t);
+  for (const d of ['src/orders', 'test']) mkdirSync(path.join(baseDir, d), { recursive: true });
+  const target = apiTarget({ repo: '/repo' });
+  const err = (folder, suffix, tg = target) => writerFileError({ file: { folder, suffix }, engine: 'codex', n: 1, baseDir, target: tg });
+  assert.equal(err('src/orders', '.spec.ts'), null);
+  assert.equal(err('src/orders', '.test.mjs'), 'suffix .test.mjs');
+  assert.equal(err('src/orders', '.spec.js'), 'suffix .spec.js');
+  assert.equal(err('src', '.e2e-spec.ts'), 'folder src', 'the path does not match the test pattern');
+  assert.equal(err('../x', '.spec.ts'), 'folder ../x');
+  assert.equal(err('src/nope', '.spec.ts'), 'folder src/nope');
+  const noJestRule = { ...target, judge: [{ ...target.judge[0], format: 'tap' }] };
+  assert.equal(err('src/orders', '.spec.ts', noJestRule), 'folder src/orders');
+  assert.equal(err('test', '.test.mjs', null), null);
+  assert.equal(err('src/orders', '.spec.ts', null), 'suffix .spec.ts');
+  assert.equal(err('src/orders', '.test.mjs', null), 'folder src/orders');
+});
+
+test('the writer base/ holds the submodule files of the ticket base', async (t) => {
+  const sb = await sandbox(t);
+  const r = fakeSubmoduleRepo(t);
+  await writeSuite(writerArgs(sb, { engine: 'codex', repo: r.repo, ticket: { ...sb.ticket, base: r.base, submodules: [{ path: 'contracts', commit: r.first }] } }));
+  const writer = sb.vbin.calls().find((c) => c.kind === 'acceptance');
+  assert.equal(writer.seen['base/contracts/api.ts'], 'export const v = 1;\n');
+});
+
+test('the triage code/ holds the submodule files of the ticket merge', async (t) => {
+  const sb = await sandbox(t, { control: codexOnly(suite(T("test('a is 5', () => assert.equal(a, 5));"))) });
+  assert.equal((await writeSuite(writerArgs(sb, { engine: 'codex' }))).status, 'done');
+  const suiteHash = readJson(path.join(sb.dir, 'judge', 'v3', 'codex', 'metrics.json')).suiteHash;
+  const r = fakeSubmoduleRepo(t);
+  await triageFailures({ ...writerArgs(sb), repo: r.repo, ticket: { ...sb.ticket, merge: r.merge, submodules: [{ path: 'contracts', commit: r.first }] },
+    suite: 'codex', suiteHash, baseDir: tmp(t), failures: [{ file: 'test/ab-v3-codex-1.test.mjs', name: 'a is 5', line: 'Expected 2 to be 5', comments: [] }] });
+  const triage = sb.vbin.calls().find((c) => c.kind === 'triage');
+  assert.equal(triage.seen['code/contracts/api.ts'], 'export const v = 1;\n');
+  assert.ok(!('code/.gitmodules' in triage.seen));
+});
+
+test('the wording r<k>/ folder keeps the files at a submodule path of the ticket: the run tree holds them as plain files', async (t) => {
+  const sb = await ruleSandbox(t, { claude: { wording: WORDING_OK } });
+  assert.equal((await writeSuite(writerArgs(sb, { engine: 'codex' }))).status, 'done');
+  const suiteHash = readJson(path.join(sb.dir, 'judge', 'v3', 'codex', 'metrics.json')).suiteHash;
+  const c1 = fakeFix(sb, 'C1', { 'docs/rules.md': `# Rules\n${REWORDED}\n` });
+  const runDir = path.join(sb.dir, 'runs', c1);
+  const resultCommit = readJson(path.join(runDir, 'metrics.json')).resultCommit;
+  const out = await checkWordingFailures({ ...writerArgs(sb), ticket: { ...sb.ticket, submodules: [{ path: 'docs', commit: '0'.repeat(40) }] }, suite: 'codex', suiteHash,
+    failures: [{ result: 'r1', file: 'test/ab-v3-codex-1.test.mjs', name: 'an open check stays open', line: 'no rule', comments: [] }],
+    results: [{ label: 'r1', variant: 'C1', runDir, resultCommit }] });
+  assert.equal(out.status, 'done');
+  assert.deepEqual(out.verdicts.map((v) => v.result), ['wording-only']);
+  assert.equal(wordingCalls(sb)[0].seen['r1/docs/rules.md'], `# Rules\n${REWORDED}\n`);
+});
+
+test('nameGuesses reads the TypeScript and Vite forms and resolves a module with no extension against the base files', (t) => {
+  const file = 'src/a.spec.ts';
+  const guess = (lineOrComments, { planText = '# Plan\n', baseDir = tmp(t), load = false } = {}) => {
+    const f = load ? fail(file, 'Test suite failed to run', { beforeFirstTest: true, comments: lineOrComments }) : fail('runs', lineOrComments);
+    const it = item(file, load ? { loaded: false, failures: [f] } : { passes: [], failures: [f] });
+    return nameGuesses({ kept: { codex: { kept: [{ file, name: 'runs' }] } }, runs: { B: { codex: [it] } }, planText, baseDir });
+  };
+  const ts2305 = ["src/a.spec.ts:1:10 - error TS2305: Module '\"../orders/orders.service\"' has no exported member 'runAll'."];
+  assert.deepEqual(guess(ts2305, { load: true }).map((g) => g.why), ['name not in plan: runAll']);
+  assert.deepEqual(guess(['', 'at the top of the file', ...ts2305], { load: true }).map((g) => g.why), ['name not in plan: runAll'], 'the third comment line');
+  assert.deepEqual(guess(ts2305, { load: true, planText: '# Plan\nAna adds `runAll`.\n' }), []);
+  assert.deepEqual(guess('TypeError: (0 , _orders.runAll) is not a function').map((g) => g.why), ['name not in plan: runAll']);
+  assert.deepEqual(guess(["Module '\"x\"' has no exported member named 'runAll'"], { load: true }).map((g) => g.why), ['name not in plan: runAll']);
+  assert.deepEqual(guess(['SyntaxError: "runAll" is not exported by "src/orders.ts"'], { load: true }).map((g) => g.why), ['name not in plan: runAll']);
+  assert.deepEqual(guess(['Error: Failed to resolve import "./new" from "src/a.spec.ts"'], { load: true }).map((g) => g.why), ['module not in plan: src/new']);
+  const base = tmp(t);
+  mkdirSync(path.join(base, 'src'), { recursive: true });
+  writeFileSync(path.join(base, 'src', 'new.ts'), 'export const n = 1;\n');
+  const missing = ["Cannot find module '../src/new' from 'src/a.spec.ts'"];
+  assert.deepEqual(guess(missing, { load: true }).map((g) => g.why), ['module not in plan: src/new']);
+  assert.deepEqual(guess(missing, { load: true, baseDir: base }), [], 'src/new.ts is in the base');
+  // a dotted module name (NestJS style) is no file extension: it also gets the endings
+  writeFileSync(path.join(base, 'src', 'orders.service.ts'), 'export const s = 1;\n');
+  const dotted = ["Cannot find module '../src/orders.service' from 'src/a.spec.ts'"];
+  assert.deepEqual(guess(dotted, { load: true, baseDir: base }), [], 'src/orders.service.ts is in the base');
+  assert.deepEqual(guess(["Cannot find module '../src/gone.service' from 'src/a.spec.ts'"], { load: true, baseDir: base }).map((g) => g.why),
+    ['module not in plan: src/gone.service']);
+});
+
+test('writeCost with requirements adds the done list once and each try with try true; an unmeasured try counts as unmeasured', (t) => {
+  const dir = tmp(t);
+  const v2 = path.join(dir, 'judge', 'v2');
+  mkdirSync(v2, { recursive: true });
+  mkdirSync(path.join(dir, 'judge', 'v3'), { recursive: true });
+  writeFileSync(path.join(v2, 'requirements-tries.json'), JSON.stringify([
+    { status: 'stopped: quota', codex: { total: 40, unmeasured: 0 }, at: '2026-12-19T10:00:00Z', folder: 'judge/v2/requirements.try-1' },
+    { status: 'failed: bad answer (empty requirement list)', codex: null, at: '2026-12-19T10:05:00Z', folder: 'judge/v2/requirements.try-2' },
+  ]));
+  writeFileSync(path.join(v2, 'requirements.json'), JSON.stringify({ items: [{ id: 'R1' }], codex: { total: 60, unmeasured: 0 } }));
+  const cost = writeCost(dir, { requirements: true });
+  assert.deepEqual(cost.stages.map((s) => [s.stage, s.folder, s.try, s.codex?.total ?? null]), [
+    ['requirements', 'judge/v2/requirements.try-1', true, 40], ['requirements', 'judge/v2/requirements.try-2', true, null], ['requirements', 'judge/v2', false, 60]]);
+  assert.deepEqual([cost.codex.total, cost.codex.unmeasured], [100, 1]);
+  assert.deepEqual(writeCost(dir, { requirements: true }), cost, 'a second call counts nothing twice');
+  assert.deepEqual(writeCost(dir).stages, [], 'a claude-config ticket has no requirements stage');
 });

@@ -8,9 +8,10 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["folder", "text", "covers"],
+        "required": ["folder", "suffix", "text", "covers"],
         "properties": {
           "folder": { "type": "string" },
+          "suffix": { "type": "string" },
           "text": { "type": "string" },
           "covers": { "type": "array", "items": { "type": "string" } }
         }

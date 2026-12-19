@@ -7,9 +7,10 @@ import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { LOGIN_HINT } from '../engines.mjs';
-import { controlIdOf, extractTree, judge2, judgeFolder, keptJudgment, makeRequirements, resultRuns, splitHidden } from '../judge2.mjs';
+import { LEFT_OVER, controlIdOf, extractTree, judge2, judgeFolder, keptJudgment, makeRequirements, resultRuns, splitHidden } from '../judge2.mjs';
 import { makeFixTree, snapshotOf } from '../variants.mjs';
-import { VARIANT_HIDDEN, fakeVariantSandbox, folder, git } from './ab-helpers.mjs';
+import { runCodex } from '../judge.mjs';
+import { VARIANT_HIDDEN, fakeSubmoduleRepo, fakeVariantSandbox, folder, git } from './ab-helpers.mjs';
 
 const readJson = (f) => JSON.parse(readFileSync(f, 'utf8'));
 
@@ -67,6 +68,88 @@ test('makeRequirements fails on an empty list and writes no file', async (t) => 
   assert.equal(r.status, 'failed: bad answer (empty requirement list)');
   assert.equal(r.exitCode, 1);
   assert.equal(existsSync(path.join(sb.dir, 'judge', 'v2', 'requirements.json')), false);
+});
+
+test('makeRequirements with others writes leak.suspect when the Codex session reads a deny path, and no leak without that read', async (t) => {
+  const deny = folder(t, 'ab-deny-');
+  const sb = await fakeVariantSandbox(t, { control: { codex: { requirements: { commands: [`cat ${deny}/notes.txt`] } } } });
+  const r = await makeRequirements({ ...sb.common, others: [deny] });
+  assert.equal(r.status, 'done');
+  assert.ok(r.usage, 'the result holds the Codex usage');
+  const req = readJson(path.join(sb.dir, 'judge', 'v2', 'requirements.json'));
+  assert.equal(req.leak.suspect, true, JSON.stringify(req.leak));
+  assert.deepEqual(req.codex, r.usage);
+  const clean = await fakeVariantSandbox(t);
+  await makeRequirements({ ...clean.common, others: [deny] });
+  assert.equal(readJson(path.join(clean.dir, 'judge', 'v2', 'requirements.json')).leak.suspect, false);
+});
+
+test('makeRequirements keeps a try that stops on quota: its files move to requirements.try-1 and requirements-tries.json gets one item', async (t) => {
+  const sb = await fakeVariantSandbox(t);
+  const v2 = path.join(sb.dir, 'judge', 'v2');
+  const stopped = async (o) => ({ ...(await runCodex(o)), status: 'stopped: quota' });
+  const r = await makeRequirements({ ...sb.common, runCodexFn: stopped });
+  assert.equal(r.status, 'stopped: quota');
+  assert.equal(r.exitCode, 3);
+  assert.ok(r.usage, 'a stopped try gives its usage');
+  assert.equal(existsSync(path.join(v2, 'requirements.json')), false);
+  const tries = readJson(path.join(v2, 'requirements-tries.json'));
+  assert.equal(tries.length, 1);
+  assert.equal(tries[0].status, 'stopped: quota');
+  assert.deepEqual(tries[0].codex, r.usage);
+  assert.equal(tries[0].folder, 'judge/v2/requirements.try-1');
+  assert.ok(!Number.isNaN(Date.parse(tries[0].at)));
+  for (const name of ['requirements.answer.json', 'requirements.codex.jsonl', 'codex-home']) {
+    assert.ok(existsSync(path.join(v2, 'requirements.try-1', name)), `${name} moved`);
+    assert.equal(existsSync(path.join(v2, name)), false, `no ${name} left in judge/v2`);
+  }
+  // the next try makes the list and leaves the kept try and its item as they are
+  const next = await makeRequirements(sb.common);
+  assert.equal(next.status, 'done');
+  assert.equal(readJson(path.join(v2, 'requirements-tries.json')).length, 1);
+  assert.ok(existsSync(path.join(v2, 'requirements.try-1', 'codex-home')));
+  assert.ok(existsSync(path.join(v2, 'codex-home')));
+});
+
+test('makeRequirements keeps the evidence that an ended process left in judge/v2 as a try before the new try starts', async (t) => {
+  const sb = await fakeVariantSandbox(t);
+  const v2 = path.join(sb.dir, 'judge', 'v2');
+  // a call whose process ended during the session: its Codex home, log and answer stay in judge/v2, with no tries item
+  mkdirSync(path.join(v2, 'codex-home'), { recursive: true });
+  writeFileSync(path.join(v2, 'codex-home', 'rollout.jsonl'), '{"type":"left"}\n');
+  writeFileSync(path.join(v2, 'requirements.codex.jsonl'), '{"type":"left"}\n');
+  writeFileSync(path.join(v2, 'requirements.answer.json'), '{"items":[]}\n');
+  const r = await makeRequirements(sb.common);
+  assert.equal(r.status, 'done');
+  const tries = readJson(path.join(v2, 'requirements-tries.json'));
+  assert.equal(tries.length, 1);
+  assert.equal(tries[0].status, LEFT_OVER);
+  assert.equal(tries[0].codex, null);
+  assert.equal(tries[0].folder, 'judge/v2/requirements.try-1');
+  assert.equal(readFileSync(path.join(v2, 'requirements.try-1', 'codex-home', 'rollout.jsonl'), 'utf8'), '{"type":"left"}\n');
+  assert.equal(readFileSync(path.join(v2, 'requirements.try-1', 'requirements.codex.jsonl'), 'utf8'), '{"type":"left"}\n');
+  assert.ok(existsSync(path.join(v2, 'requirements.try-1', 'requirements.answer.json')));
+  // a sandbox with no left files gets no tries item
+  const clean = await fakeVariantSandbox(t);
+  await makeRequirements(clean.common);
+  assert.equal(existsSync(path.join(clean.dir, 'judge', 'v2', 'requirements-tries.json')), false);
+});
+
+test('makeRequirements after a done try and a judge codex-home: a remade list adds no left-over try', async (t) => {
+  const sb = await fakeVariantSandbox(t);
+  const v2 = path.join(sb.dir, 'judge', 'v2');
+  assert.equal((await makeRequirements(sb.common)).status, 'done');
+  assert.equal(existsSync(path.join(v2, 'requirements.answer.json')), false, 'a done try renames its answer');
+  assert.ok(JSON.parse(readFileSync(path.join(v2, 'requirements.answer.done.json'), 'utf8')).items.length, 'a done try keeps its answer');
+  assert.equal(existsSync(path.join(v2, 'requirements.codex.jsonl')), false, 'a done try renames its log');
+  // a judge session of judgeDiff leaves its own codex-home; the owner deletes requirements.json to make the list again
+  mkdirSync(path.join(v2, 'codex-home'), { recursive: true });
+  rmSync(path.join(v2, 'requirements.json'));
+  const again = await makeRequirements(sb.common);
+  assert.equal(again.status, 'done');
+  assert.equal(again.reused, false);
+  assert.equal(existsSync(path.join(v2, 'requirements-tries.json')), false);
+  assert.equal(existsSync(path.join(v2, 'requirements.try-1')), false);
 });
 
 // ---- splitHidden ----
@@ -203,6 +286,56 @@ test('extractTree removes each symlink of the commit that leads out of its folde
   assert.equal(present('docs/sub/up'), true, 'a link to a folder inside stays');
   assert.equal(readFileSync(path.join(outside, 'notes.md'), 'utf8'), 'Ana notes\n', 'the target outside stays');
   assert.equal(readFileSync(path.join(r2, 'a.md'), 'utf8'), 'Ana r2\n');
+});
+
+test('extractTree writes each submodule as plain files below its path and leaves no .gitmodules', (t) => {
+  const r = fakeSubmoduleRepo(t);
+  const into = path.join(folder(t, 'ab-extract-'), 'code');
+  extractTree({ repo: r.repo, commit: r.merge, into, submodules: [{ path: 'contracts', commit: r.first }] });
+  assert.equal(readFileSync(path.join(into, 'contracts', 'api.ts'), 'utf8'), 'export const v = 1;\n');
+  assert.equal(existsSync(path.join(into, '.gitmodules')), false);
+  assert.equal(existsSync(`${into}-sub.tar`), false);
+  // with no submodules the tree is as before: the gitmodules file of the commit stays and the folder holds no files
+  const plain = path.join(folder(t, 'ab-extract-'), 'code');
+  extractTree({ repo: r.repo, commit: r.merge, into: plain });
+  assert.ok(existsSync(path.join(plain, '.gitmodules')));
+  assert.equal(existsSync(path.join(plain, 'contracts', 'api.ts')), false);
+});
+
+test('extractTree leaves out the agent config and the blind excludes of a submodule too', (t) => {
+  const subFiles = { 'CLAUDE.md': '# rules\n', 'AGENTS.md': '# rules\n', '.claude/settings.json': '{}\n', 'lib/b.ts': 'export const b = 1;\n' };
+  const r = fakeSubmoduleRepo(t, { subFiles });
+  const into = path.join(folder(t, 'ab-extract-'), 'code');
+  extractTree({ repo: r.repo, commit: r.merge, into, submodules: [{ path: 'contracts', commit: r.first }], excludes: ['contracts', 'contracts/AGENTS.md'] });
+  const files = filesBelow(into).map((f) => f.rel);
+  assert.ok(files.includes('contracts/api.ts'));
+  assert.ok(files.includes('contracts/lib/b.ts'));
+  for (const bad of ['contracts/CLAUDE.md', 'contracts/AGENTS.md', 'contracts/.claude/settings.json']) assert.ok(!files.includes(bad), `no ${bad} in the extract`);
+});
+
+test('extractTree removes a symlink of a submodule that leads out of its folder and unpacks no stripped path of it', (t) => {
+  const r = fakeSubmoduleRepo(t);
+  const canary = folder(t, 'ab-canary-');
+  writeFileSync(path.join(canary, 'auth.json'), '{"key":"sk-test-0000"}\n');
+  symlinkSync(canary, path.join(r.src, 'out'));
+  mkdirSync(path.join(r.src, '.claude'));
+  symlinkSync(canary, path.join(r.src, '.claude', 'skills'));
+  git(r.src, 'add', '-A');
+  git(r.src, 'commit', '-q', '-m', 'contracts with links');
+  const linked = git(r.src, 'rev-parse', 'HEAD');
+  git(path.join(r.repo, 'contracts'), '-c', 'protocol.file.allow=always', 'fetch', '-q', r.src, 'main');
+  const into = path.join(folder(t, 'ab-extract-'), 'code');
+  extractTree({ repo: r.repo, commit: r.merge, into, submodules: [{ path: 'contracts', commit: linked }] });
+  const present = (p) => { try { lstatSync(path.join(into, p)); return true; } catch { return false; } };
+  assert.equal(readFileSync(path.join(into, 'contracts', 'api.ts'), 'utf8'), 'export const v = 1;\n');
+  for (const p of ['contracts/out', 'contracts/.claude/skills']) assert.equal(present(p), false, `${p} is not in the extract`);
+  assert.equal(readFileSync(path.join(canary, 'auth.json'), 'utf8'), '{"key":"sk-test-0000"}\n', 'the canary file stays');
+});
+
+test('judge2 refuses a target ticket and names judge3 as the maker of its requirement list', async (t) => {
+  const sb = await fakeVariantSandbox(t, { target: true });
+  await assert.rejects(judge2(args(sb)), (e) => e.refused === true && e.message === 'judge2 does not judge target tickets: judge3 makes their requirement list');
+  assert.equal(sb.vbin.calls().length, 0);
 });
 
 // ---- judge2 ----

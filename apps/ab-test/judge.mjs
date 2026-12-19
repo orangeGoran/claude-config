@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { GIT_OPTS, NO_DIFF_CMDS, defaultRun, isStripped, takeLock, freeLock, runSetup, writeSubmodule } from './sandbox.mjs';
 import { BLIND_EXCLUDES, diffStat, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
-import { envOf, exitCodeOf, makeSetupHome, setupEnv } from './side-b.mjs';
+import { envOf, exitCodeOf, setupEnv } from './side-b.mjs';
 import { runSession } from './session.mjs';
 import { targetOf } from './targets.mjs';
 
@@ -253,38 +253,69 @@ export function judgeRule(rules, file) {
 
 const stripAnsi = (s) => String(s ?? '').replace(/\u001b\[[0-9;]*m/g, '');
 const textLines = (s) => stripAnsi(s).split('\n').map((l) => l.trim()).filter(Boolean);
-const NOT_JUDGED = Object.freeze({ judged: false, pass: 0, fail: 0, failures: [] });
+const NOT_JUDGED = Object.freeze({ judged: false, pass: 0, fail: 0, failures: [], passes: [], skipped: [] });
+const notJudged = () => ({ ...NOT_JUDGED, failures: [], passes: [], skipped: [] });
+
+/** The Jest and Vitest statuses of a test that did not run (never a pass). */
+const SKIP_STATUS = ['pending', 'skipped', 'todo', 'disabled'];
+
+/** A stack line of a failure message: `at ` after its indent. */
+const STACK_LINE = /^\s*at\s/;
+
+/**
+ * Gives the comment lines of a Jest failure message: the next up to 20 non-empty lines after its first line, before its
+ * first stack line (ANSI colours removed).
+ */
+const messageComments = (msg) => {
+  const out = [];
+  const lines = stripAnsi(msg).split('\n');
+  let first = true;
+  for (const l of lines) {
+    if (!l.trim()) continue;
+    if (first) { first = false; continue; }
+    if (STACK_LINE.test(l)) break;
+    out.push(l.trim());
+    if (out.length >= 20) break;
+  }
+  return out;
+};
 
 /**
  * Reads the Jest JSON output `text` (Vitest `--reporter=json` and Jest `--json` write the same shape) for the test file
- * `file` (a repo path). Gives the parseTap() shape `{ judged, pass, fail, failures: [{ name, line, comments }] }` from the
- * `testResults` item whose `name` (an absolute path) ends with `/<file>`: one failure per `assertionResults` item with
- * `status: 'failed'` (`fullName` as `name`, the first line of `failureMessages[0]` as `line`). A failed item with no
- * assertion results (the file did not load) gives one failure `load` with the first line of its `message`. No matching
- * item, an item with no passed or failed result, or text that is not JSON gives `judged: false`.
- * Example: `{ testResults: [{ name: '/x/src/a.spec.ts', assertionResults: [{ status: 'passed' }] }] }` and `src/a.spec.ts`
- * give `{ judged: true, pass: 1, fail: 0, failures: [] }`.
+ * `file` (a repo path). Gives the parseTap() shape `{ judged, pass, fail, failures: [{ name, line, comments }], passes,
+ * skipped }` from the `testResults` item whose `name` (an absolute path) ends with `/<file>`: one failure per
+ * `assertionResults` item with `status: 'failed'` (`fullName` as `name`, the first line of `failureMessages[0]` as `line`,
+ * its next up to 20 non-empty lines before the first stack line as `comments`); `passes` holds the `fullName` of each
+ * `passed` item and `skipped` each `pending`, `skipped`, `todo` or `disabled` item. A failed item with no assertion results
+ * (the file did not load) gives one failure `load` with the first line of its `message`. A file whose items are all skipped
+ * is judged with 0 tests. No matching item (the config did not collect the file), an item with no result, or text that is
+ * not JSON gives `judged: false`.
+ * Example: `{ testResults: [{ name: '/x/src/a.spec.ts', assertionResults: [{ status: 'passed', fullName: 'a' }] }] }` and
+ * `src/a.spec.ts` give `{ judged: true, pass: 1, fail: 0, failures: [], passes: ['a'], skipped: [] }`.
  */
 export function parseJestJson(text, file) {
   let data;
-  try { data = JSON.parse(String(text ?? '')); } catch { return { ...NOT_JUDGED }; }
+  try { data = JSON.parse(String(text ?? '')); } catch { return notJudged(); }
   const items = Array.isArray(data?.testResults) ? data.testResults : [];
   const item = items.find((it) => typeof it?.name === 'string' && (it.name === file || it.name.endsWith(`/${file}`)));
-  if (!item) return { ...NOT_JUDGED };
+  if (!item) return notJudged();
   const results = Array.isArray(item.assertionResults) ? item.assertionResults : [];
   if (!results.length) {
-    if (item.status !== 'failed') return { ...NOT_JUDGED };
+    if (item.status !== 'failed') return notJudged();
     const lines = textLines(item.message ?? item.failureMessage);
-    return { judged: true, pass: 0, fail: 1, failures: [{ name: 'load', line: lines[0] ?? '', comments: lines.slice(1, 21), beforeFirstTest: true }] };
+    return { judged: true, pass: 0, fail: 1, failures: [{ name: 'load', line: lines[0] ?? '', comments: lines.slice(1, 21), beforeFirstTest: true }], passes: [], skipped: [] };
   }
-  let pass = 0;
-  const failures = [];
+  const failures = [], passes = [], skipped = [];
+  const nameOf = (a) => String(a.fullName ?? a.title ?? '');
   for (const a of results) {
-    if (a?.status === 'passed') pass++;
-    else if (a?.status === 'failed') failures.push({ name: String(a.fullName ?? a.title ?? ''), line: textLines(a.failureMessages?.[0])[0] ?? '', comments: [] });
+    if (a?.status === 'passed') passes.push(nameOf(a));
+    else if (a?.status === 'failed') {
+      const msg = a.failureMessages?.[0];
+      failures.push({ name: nameOf(a), line: textLines(msg)[0] ?? '', comments: messageComments(msg) });
+    } else if (SKIP_STATUS.includes(a?.status)) skipped.push(nameOf(a));
   }
-  if (!pass && !failures.length) return { ...NOT_JUDGED };
-  return { judged: true, pass, fail: failures.length, failures };
+  if (!passes.length && !failures.length && !skipped.length) return notJudged();
+  return { judged: true, pass: passes.length, fail: failures.length, failures, passes, skipped };
 }
 
 /** Gives the first output line of a check-slot run that is not its start line (the reason of an unjudged file). */
@@ -306,9 +337,9 @@ function runRuleFile({ repo, copy, file, index, rule, outDir, env, run, fileMinu
   const code = timedOut ? 2 : r?.error ? null : (r?.status ?? null);
   writeFileSync(path.join(outDir, `${index}.log`), text);
   let result;
-  if (timedOut) result = { ...NOT_JUDGED };
+  if (timedOut) result = notJudged();
   else if (rule.format === 'tap') result = parseTap(text, code);
-  else result = existsSync(out) ? parseJestJson(readFileSync(out, 'utf8'), file) : { ...NOT_JUDGED };
+  else result = existsSync(out) ? parseJestJson(readFileSync(out, 'utf8'), file) : notJudged();
   return { code, text, result, line: result.judged ? null : (timedOut ? `stopped after ${fileMinutes} min` : errorLine(text)) };
 }
 
@@ -320,7 +351,7 @@ function runRuleFile({ repo, copy, file, index, rule, outDir, env, run, fileMinu
  */
 export function applyControl(item, control) {
   if (!control?.judged || control.failures.some((f) => f.beforeFirstTest)) {
-    item.result = { ...NOT_JUDGED };
+    item.result = notJudged();
     item.line = 'baseline unknown';
     return item;
   }
@@ -334,8 +365,8 @@ export function applyControl(item, control) {
 
 /**
  * Sums the runHidden() items to the `quality.hidden` shape: `{ files, pass, fail, shape, behaviour, unjudged, failures,
- * unjudgedFiles, excluded, support, names }` (`names`: `{ file, name, ok }` per passed or kept failed test of a judged file;
- * a Jest result has no passed-test names). A support item (no judge rule) counts only in `support`; an item with `result`
+ * unjudgedFiles, excluded, support, names }` (`names`: `{ file, name, ok }` per passed or kept failed test of a judged file,
+ * from TAP or Jest JSON). A support item (no judge rule) counts only in `support`; an item with `result`
  * (a judge rule run) uses it, else its TAP text is parsed. An unjudged file goes to `unjudgedFiles` as `{ file, code, line }`.
  */
 export function hiddenResult(items) {
@@ -409,22 +440,40 @@ export const removeBelow = (parent, p) => {
 };
 
 /**
+ * Prepares a clone of a run tree (`copy`) of a target ticket for a test run: takes `.claude/bootstrap.json` back from
+ * `origin/main` (the sandbox base version, so the base test command runs, never a variant's), then, when `target.setup` is
+ * not empty, runs the target setup in the copy with the isolated `home` and the log file `log`. Gives the runSetup() result
+ * (`{ ok, sec, cmd, code, signal, endedAt }`), or null when the target has no setup. A failed checkout throws.
+ * Example: `prepareTargetCopy({ copy: '<dir>/runs/x-1/retest-copy', target, env, home: '<dir>/runs/x-1/setup-home', log })`.
+ */
+export async function prepareTargetCopy({ copy, target, env = process.env, home, log, run = defaultRun, setup = runSetup }) {
+  git(run, ['-C', copy, 'checkout', 'origin/main', '--', '.claude/bootstrap.json']);
+  if (!target?.setup?.length) return null;
+  mkdirSync(home, { recursive: true });
+  return setup({ tree: copy, target, env: setupEnv({ env, target, home }), log, run });
+}
+
+/**
  * Makes the control copy `<dir>/judge/<name>` (default `merge`; judge v3 uses `v3/base` and `v3/merge`) of the commit
  * `merge` of `repo`, once per ticket (it skips the work when
  * the mark `.ab-merge` holds `merge`): the tree of `merge`, each submodule of `submodules` (`ticket.json`) as plain files and
  * no `.gitmodules`, then `git init`, `add -A -f` and one commit, so check-slot finds a work tree; then the target setup with
  * the home `judge/<name>-home` and the log `judge/<name>-setup.log`. The mark is written only after a setup that passed.
  * Gives `{ copy, ok, setup }` (`setup`: the runSetup() result, or null when the target has no setup).
+ * With `bootstrapFrom` (a commit of `repo`, judge v3 passes the sandbox base), the copy gets `.claude/bootstrap.json` of that
+ * commit (when the commit has the file) before `git init`, so the base test command runs and the setup runs once; the mark
+ * then holds `<merge> <bootstrapFrom>`.
  */
 export async function makeMergeCopy({ dir, repo, merge, submodules = [], target = null, env = process.env, run = defaultRun, setup = runSetup,
-  name = 'merge' }) {
+  name = 'merge', bootstrapFrom = null }) {
   const judgeRoot = path.join(dir, 'judge');
   mkdirSync(judgeRoot, { recursive: true });
   const copy = path.join(judgeRoot, name);
   const at = (suffix) => path.join(judgeRoot, `${name}${suffix}`);
   mkdirSync(path.dirname(copy), { recursive: true });
   const mark = path.join(copy, '.ab-merge');
-  if (existsSync(mark) && readFileSync(mark, 'utf8').trim() === merge) return { copy, ok: true, setup: null };
+  const markText = bootstrapFrom ? `${merge} ${bootstrapFrom}` : merge;
+  if (existsSync(mark) && readFileSync(mark, 'utf8').trim() === markText) return { copy, ok: true, setup: null };
   removeBelow(judgeRoot, copy);
   mkdirSync(copy);
   const tar = at('.tar');
@@ -434,6 +483,14 @@ export async function makeMergeCopy({ dir, repo, merge, submodules = [], target 
   rmSync(tar, { force: true });
   for (const s of submodules || []) writeSubmodule({ repo, sub: s.path, commit: s.commit, into: copy, tar: at('-sub.tar'), run });
   if ((submodules || []).length) rmSync(path.join(copy, '.gitmodules'), { force: true });
+  if (bootstrapFrom) {
+    // the test command of the sandbox base, not the merge's: one rule for every copy that judge v3 compares
+    const b = run('git', [...GIT_OPTS, '-C', repo, 'show', `${bootstrapFrom}:.claude/bootstrap.json`]);
+    if (b && !b.error && b.status === 0) {
+      mkdirSync(path.join(copy, '.claude'), { recursive: true });
+      writeFileSync(path.join(copy, '.claude', 'bootstrap.json'), String(b.stdout ?? ''));
+    }
+  }
   git(run, ['-C', copy, 'init', '-q', '-b', 'main']);
   git(run, ['-C', copy, 'add', '-A', '-f']);
   git(run, ['-C', copy, 'commit', '-q', '--allow-empty', '-m', `ab: merge ${merge}`]);
@@ -444,7 +501,7 @@ export async function makeMergeCopy({ dir, repo, merge, submodules = [], target 
     res = await setup({ tree: copy, target, env: setupEnv({ env, target, home }), log: at('-setup.log'), run });
     if (!res.ok) return { copy, ok: false, setup: res };
   }
-  writeFileSync(mark, `${merge}\n`);
+  writeFileSync(mark, `${markText}\n`);
   return { copy, ok: true, setup: res };
 }
 
@@ -509,12 +566,9 @@ export async function judge({ dir, n = null, repo, root = null, env = process.en
     } else {
       const { copy } = makeJudgeCopy({ dir, n: k, run });
       // the test command comes from .claude/bootstrap.json: take the sandbox base version, not B's
-      git(run, ['-C', copy, 'checkout', 'origin/main', '--', '.claude/bootstrap.json']);
-      if (target.setup.length) {
-        const res = await runSetup({ tree: copy, target, env: setupEnv({ env, target, home: makeSetupHome(judgeRoot) }), log: path.join(judgeRoot, `b-${k}-setup.log`), run });
-        if (res.signal) return { status: 'stopped: signal', exitCode: exitCodeOf('stopped: signal', res.signal), n: k };
-        if (!res.ok) return { status: 'failed: judge setup failed', exitCode: 1, n: k, reason: `judge setup failed: ${res.cmd} exit ${res.code ?? '?'}` };
-      }
+      const res = await prepareTargetCopy({ copy, target, env, home: path.join(judgeRoot, 'setup-home'), log: path.join(judgeRoot, `b-${k}-setup.log`), run });
+      if (res?.signal) return { status: 'stopped: signal', exitCode: exitCodeOf('stopped: signal', res.signal), n: k };
+      if (res && !res.ok) return { status: 'failed: judge setup failed', exitCode: 1, n: k, reason: `judge setup failed: ${res.cmd} exit ${res.code ?? '?'}` };
       writeHidden({ copy, repo, merge: ticket.merge, hidden: ticket.hidden, run });
       const items = (deps.runHidden ?? runHidden)({ repo, copy, files: ticket.hidden, outDir: path.join(judgeRoot, `b-${k}-out`), env, run, rules: target.judge, target });
       const failing = items.filter((it) => !it.support && it.result?.judged && it.result.failures.length);

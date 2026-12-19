@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The sprint card now has a button sprint:<name> beside Copy image and Copy text. It opens a GitHub search of the tickets with the sprint label in a new tab, so you see on GitHub which tickets the sprint labelled. A label error shows in red in the deadline line. After the merge, run npm run restart.
+internal: |
+  label-sync.mjs: new labelOf(group, name, recs) gives { name, url, count, error } or null; GET /api/ledger sprints get `label`. features/sprints/sprints.js draws the button (data-sprint-label) and the error; sprint-share.js opens the url with window.open. Tests: labelOf in label-sync.test.mjs, the button in dashboard-page-sprints-a.test.mjs; routes-sprints.test.mjs expects the label sync log line of a gh throw.

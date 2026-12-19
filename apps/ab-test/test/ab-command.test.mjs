@@ -568,18 +568,21 @@ async function targetSandbox(t, s, target = {}) {
   return { bin, node, dir, runB };
 }
 
-test('rescan --target rescans the B runs only and leaves a stage folder unchanged', async (t) => {
+test('rescan --target rescans the B runs and the experiment 2 stages, and a read of a target deny path is a leak', async (t) => {
   const s = await setup(t);
-  const { dir } = await targetSandbox(t, s);
+  const deny = folder(t, 'ab-deny-');
+  const { dir } = await targetSandbox(t, s, { deny: [deny] });
   writeBRun(dir, 1, { log: rescanLog(), metrics: bMetrics({ suspect: false, lines: [] }) });
   const old = { suspect: true, lines: ['Bash (path outside the tree): x'] };
   writeStage(dir, 'reviews/b-1-codex', { leak: old, commands: ["/bin/zsh -lc \"sed -n '1,5p' ../change.patch\""] });
-  const stageMetrics = path.join(dir, 'reviews/b-1-codex/metrics.json');
-  const before = readFileSync(stageMetrics, 'utf8');
+  writeStage(dir, 'reviews/x-1-codex', { leak: { suspect: false, lines: [] }, commands: [`/bin/zsh -lc 'cat ${deny}/secrets.txt'`] });
   s.out.logs.length = 0;
   assert.equal(await main(['rescan', '--target', 'web', '--ticket', '9001', '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
-  assert.deepEqual(s.out.logs, ['b-1: active 10 min, no leak']);
-  assert.equal(readFileSync(stageMetrics, 'utf8'), before);
+  assert.deepEqual(s.out.logs, [
+    'b-1: active 10 min, no leak',
+    'reviews/b-1-codex: no leak (before: leak suspected)',
+    'reviews/x-1-codex: leak suspected (1 lines) (before: no leak)',
+  ]);
 });
 
 test('prepare --target with an unknown key or a bad targets file exits 2 with the message', async (t) => {
@@ -722,7 +725,21 @@ test('report --targets writes the phase 2 page; an unknown key, both or neither 
   assert.match(s.out.errors.join('\n'), /no target nope in /);
   assert.equal(await report(['--round', '1', '--targets', 'web']), 2);
   assert.equal(await report([]), 2);
-  assert.match(s.out.errors.join('\n'), /give one of --round <1\|2>, --targets <k1,k2> and --exp 2/);
+  assert.match(s.out.errors.join('\n'), /give one of --round <1\|2>, --targets <k1,k2>, --exp 2 and --exp 2 --targets <k1,k2>/);
+  s.out.errors.length = 0;
+  assert.equal(await report(['--round', '1', '--exp', '2', '--targets', 'web']), 2);
+  // --exp 2 with --targets: the experiment 2 page of the targets; an unknown key exits 2
+  s.out.logs.length = 0;
+  assert.equal(await report(['--exp', '2', '--targets', 'web']), 0, s.out.errors.join('\n'));
+  const exp2 = path.join(s.root, 'report', 'exp2-targets.html');
+  const page2 = readFileSync(exp2, 'utf8');
+  assert.match(page2, /<title>A\/B experiment 2 on the targets: web \(#403\)<\/title>/);
+  assert.match(page2, /<section id="target-web">/);
+  assert.ok(!page2.includes(s.r.repo), 'no target root in the page');
+  assert.ok(s.out.logs.includes(`report: ${exp2}`));
+  s.out.errors.length = 0;
+  assert.equal(await report(['--exp', '2', '--targets', 'nope']), 2);
+  assert.match(s.out.errors.join('\n'), /no target nope in /);
 });
 
 // ---- experiment 2: variants, judge2, report --exp 2 ----
@@ -814,7 +831,7 @@ test('judge3 exits 0 and prints its lines on a fake sandbox; --model and --codex
   assert.ok(existsSync(path.join(s.dir, 'judge', 'v3', 'kept.json')));
 });
 
-test('judge3 exits 2 with no sandbox, no requirement list, a target ticket, a bad --variants or no Codex model', async (t) => {
+test('judge3 exits 2 with no sandbox, no requirement list, an unknown target of the ticket, a bad --variants or no Codex model', async (t) => {
   const s = await v3Sandbox(t, { requirements: false });
   const { out, io } = variantIo(s);
   const judge3 = (args) => main(['judge3', '--dir', s.root, ...args], io);
@@ -828,9 +845,11 @@ test('judge3 exits 2 with no sandbox, no requirement list, a target ticket, a ba
   assert.equal(await judge3(['--ticket', '9001', '--variants', 'B']), 2);
   assert.match(out.errors.join('\n'), /no Codex model: pass --codex-model/);
   const ticketFile = path.join(s.dir, 'ticket.json');
-  writeFileSync(ticketFile, JSON.stringify({ ...JSON.parse(readFileSync(ticketFile, 'utf8')), target: { name: 'example-target' } }));
+  // a ticket that names a target the targets file does not have
+  writeTargets(s.root, {});
+  writeFileSync(ticketFile, JSON.stringify({ ...JSON.parse(readFileSync(ticketFile, 'utf8')), target: 'example-target' }));
   assert.equal(await judge3(['--ticket', '9001', '--variants', 'B', '--codex-model', 'codex-test-1']), 2);
-  assert.match(out.errors.join('\n'), /judge3 runs only on claude-config tickets/);
+  assert.match(out.errors.join('\n'), /no target example-target/);
   assert.equal(s.vbin.calls().length, 0, 'no session started');
   assert.equal(existsSync(path.join(s.dir, 'judge', 'v3')), false);
 });
@@ -870,6 +889,66 @@ test('report --exp 2 writes the experiment 2 page and prints the artifact-copies
   const file = path.join(s.root, 'report', 'exp-2.html');
   assert.match(readFileSync(file, 'utf8'), /A\/B experiment 2: #9001/);
   assert.ok(out.logs.includes(`next: node scripts/artifact-copies.mjs --save ${file}`));
+});
+
+// ---- experiment 2 on a target ----
+
+/** The judge v3 writers of a target sandbox: the Claude writer gives no file, the Codex writer one Jest marks suite in src/orders. */
+const TARGET_V3_CONTROL = {
+  claude: { acceptance: { answer: { files: [], untestable: [{ id: 'R1', why: 'no name' }, { id: 'R2', why: 'no name' }] } } },
+  codex: { acceptance: { answer: { files: [{ folder: 'src/orders', suffix: '.spec.ts', covers: ['R1', 'R2'], text: [
+    "import { listOrders } from './orders.service';", '// ab-fake passed lists the orders', '',
+  ].join('\n') }], untestable: [] } } },
+};
+
+test('variants --target and judge3 --target run on the target sandbox <root>/api/42/ and print their lines', async (t) => {
+  const s = await fakeVariantSandbox(t, { target: true, control: TARGET_V3_CONTROL, baseFiles: { 'src/orders/orders.service.ts': 'export const listOrders = () => [];\n' } });
+  const { out, io } = variantIo(s);
+  assert.equal(s.dir, path.join(s.root, 'api', '42'));
+  const code = await main(['variants', '--target', 'api', '--ticket', '42', '--only', 'C3,C4', '--codex-model', 'codex-test-1', '--dir', s.root], io);
+  assert.equal(code, 0, [...out.logs, ...out.errors].join('\n'));
+  assert.ok(out.logs.some((l) => /^C3 \(c3-1\): \d+ of \d+ findings fixed/.test(l)), out.logs.join('\n'));
+  for (const run of ['x-1', 'c3-1', 'c4-1']) assert.equal(metricsOf(s.dir, run).status, 'done', run);
+  assert.equal(metricsOf(s.dir, 'x-1').setup.ok, true, 'the target setup ran in x-1');
+  out.logs.length = 0;
+  const j = await main(['judge3', '--target', 'api', '--ticket', '42', '--variants', 'B,C3,C4', '--codex-model', 'codex-test-1', '--dir', s.root], io);
+  assert.equal(j, 0, [...out.logs, ...out.errors].join('\n'));
+  assert.ok(out.logs.some((l) => /^requirements: 2 items/.test(l)), out.logs.join('\n'));
+  for (const v of ['B', 'C3', 'C4']) assert.ok(out.logs.some((l) => l.startsWith(`${v}: `)), `${v}\n${out.logs.join('\n')}`);
+  assert.ok(out.logs.some((l) => l.startsWith('judge v3 cost: ')), out.logs.join('\n'));
+  assert.ok(metricsOf(s.dir, 'c4-1').quality3, 'C4 has a judge v3 result');
+});
+
+test('variants, judge3 and report --exp 2 with an unknown --target exit 2 with no target nope', async (t) => {
+  const s = await fakeVariantSandbox(t, { target: true });
+  const { out, io } = variantIo(s);
+  const calls = s.vbin.calls().length;
+  const cases = [
+    ['variants', '--target', 'nope', '--ticket', '42', '--codex-model', 'codex-test-1'],
+    ['judge3', '--target', 'nope', '--ticket', '42', '--codex-model', 'codex-test-1'],
+    ['report', '--exp', '2', '--targets', 'nope'],
+  ];
+  for (const args of cases) {
+    out.errors.length = 0;
+    assert.equal(await main([...args, '--dir', s.root], io), 2, args.join(' '));
+    assert.match(out.errors.join('\n'), /no target nope/, args.join(' '));
+  }
+  assert.equal(s.vbin.calls().length, calls, 'no session started');
+});
+
+test('variants --target stopped by SIGTERM during the x-1 setup exits 143 with stopped: signal and starts no codex', async (t) => {
+  const s = await fakeVariantSandbox(t, { target: true });
+  const child = spawn(process.execPath, [AB, 'variants', '--target', 'api', '--ticket', '42', '--only', 'C4', '--codex-model', 'codex-test-1', '--dir', s.root],
+    { env: { ...s.env, FAKE_PNPM_SLEEP: '30' }, stdio: 'ignore' });
+  const closed = new Promise((r) => child.once('close', (code) => r(code)));
+  const ok = path.join(s.dir, 'runs', 'x-1', 'tree', 'node_modules', '.ok');
+  for (let i = 0; i < 200 && !existsSync(ok); i++) await sleep(50);
+  assert.ok(existsSync(ok), 'the setup started');
+  child.kill('SIGTERM');
+  assert.equal(await closed, 143);
+  assert.equal(metricsOf(s.dir, 'x-1').status, 'stopped: signal');
+  assert.deepEqual(s.vbin.calls(), [], 'no codex started');
+  assert.equal(existsSync(path.join(s.dir, '.lock')), false);
 });
 
 test('cleanup --target removes only the target sandbox', async (t) => {
