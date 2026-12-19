@@ -139,6 +139,13 @@ const endTurn = (ok) => {
   turn = null;
   let sub = ok ? 'success' : 'error_during_execution';
   if (has('fail-next')) { try { fs.unlinkSync(f('fail-next')); } catch {} sub = 'error_during_execution'; }
+  // limit-next (its text: the reset time in Unix seconds): the turn ends as Claude Code ends a turn at a usage limit
+  if (has('limit-next')) {
+    const r = +fs.readFileSync(f('limit-next'), 'utf8');
+    try { fs.unlinkSync(f('limit-next')); } catch {}
+    out({ type: 'rate_limit_event', session_id: sid, rate_limit_info: { status: 'rejected', resetsAt: r, rateLimitType: 'five_hour' } });
+    out({ type: 'result', subtype: 'success', is_error: true, session_id: sid, total_cost_usd: 0, result: "You've hit your 5-hour limit", uuid: 'r-' + sid + '-' + seq });
+  } else
   out({ type: 'result', subtype: sub, is_error: sub !== 'success', session_id: sid, total_cost_usd: 0, result: has('reply.txt') ? fs.readFileSync(f('reply.txt'), 'utf8') : 'ok ' + seq, uuid: 'r-' + sid + '-' + seq });
   if (t.own && t.later) setTimeout(() => { if (!turn) startTurn(); }, 500);
 };

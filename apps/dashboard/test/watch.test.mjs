@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseWaitsFor, prMap, prEvents, headMoves, outcomeEvents, runLimit, runLimitStop, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
+import { parseWaitsFor, prMap, prEvents, headMoves, outcomeEvents, runLimit, runLimitStop, turnLimitStop, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
 import * as textM from '../page/js/text.js';
 import { slotReason } from '../page/js/slot-wait.js';
 import { fastLaneChip } from '../features/fast-lane/page.js';
@@ -602,4 +602,26 @@ test('statMemo: at max entries the cache starts again empty', async () => {
   assert.equal(calls, 2);
   await get('c'); await get('a');
   assert.equal(calls, 4, 'c cleared the cache, so a is computed again');
+});
+
+// ---------- turnLimitStop: a chat turn that a Claude usage limit stopped ----------
+
+test('turnLimitStop: a rejected event, the limit text, and turns that did not stop on a limit', () => {
+  const err = (result) => ({ type: 'result', subtype: 'success', is_error: true, result });
+  const rejected = { status: 'rejected', resetsAt: 1797615600, rateLimitType: 'five_hour' };
+  assert.deepEqual(turnLimitStop(rejected, err("You've hit your 5-hour limit")), { window: 'five_hour', resetsAt: 1797615600000 });
+  assert.deepEqual(turnLimitStop({ status: 'rejected', resetsAt: 'x' }, err('x')), { window: null, resetsAt: null });
+  // no event: Claude Code's limit text alone
+  assert.deepEqual(turnLimitStop(null, err("You've hit your 5-hour limit · resets 6:40pm (Europe/Ljubljana)")), { window: null, resetsAt: null });
+  assert.deepEqual(turnLimitStop(null, err('You have hit your weekly limit')), { window: null, resetsAt: null });
+  // a turn that ended well, another error, or no result
+  assert.equal(turnLimitStop(rejected, { type: 'result', subtype: 'success', is_error: false, result: 'ok' }), null);
+  assert.equal(turnLimitStop(null, { type: 'result', subtype: 'error_during_execution', is_error: true, result: 'boom' }), null);
+  assert.equal(turnLimitStop(rejected, null), null);
+});
+
+test('runLimit: the "hit your limit" text of a failed run is a limit stop', () => {
+  const tail = [JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' }),
+    JSON.stringify({ type: 'result', subtype: 'success', is_error: true, result: "You've hit your 5-hour limit" })].join('\n');
+  assert.equal(runLimit({ logTail: tail, outcome: 'failed' }), 'stopped by a Claude limit');
 });

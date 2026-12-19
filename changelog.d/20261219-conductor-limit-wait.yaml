@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: dashboard
+summary: |
+  The conductor chat now wakes up by itself after a Claude usage limit. Before, each event batch that hit "You've hit your 5-hour limit" counted as a failed delivery, so 3 tries in 3 minutes paused the conductor until the owner sent a message. Now a turn that a usage limit stopped is no failed delivery: the events go back to the queue, and the delivery waits until 1 minute after the limit's reset time (10 minutes when the reset time is not known). The bar shows "waits for the limit" with the reset time. A message from the owner ends the wait at once. Pipeline runs also read Claude Code's "hit your limit" text as a limit stop now. After the merge, run npm run restart.
+internal: |
+  core/watch.mjs: new turnLimitStop(rejected, result), LIMIT_SLACK_MS and LIMIT_RETRY_MS; LIMIT_TEXT also matches "hit your ... limit". features/watcher/limit-resume.mjs takes its slack from LIMIT_SLACK_MS. features/chat/chat-session.mjs keeps the rejected rate_limit_event of a turn (ch.turnLimit) and passes the limit stop to conductorAck(). features/conductor/routes.mjs: conductorAck() saves limitUntil in the conductor chat state in place of a failure; conductorDeliverOnce() waits while limitWaits(); a good ack, a gen change and an owner message (features/chat/chat-actions.mjs) clear it. GET /api/ledger conductor gets limitUntil; features/checklist/view.js shows the chip. Tests: turnLimitStop cases in test/watch.test.mjs; two e2e tests in conductor-conductor-delivery-b.test.mjs (fake claude limit-next).

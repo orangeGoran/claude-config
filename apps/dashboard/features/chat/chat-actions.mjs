@@ -60,8 +60,8 @@ export function chatActionsRoutes(ctx) {
         q = ctx.conductorNow().INTRO_CHANGED + '\n' + intro + '\n\n' + q;
         a = { ...a, introHash: ctx.conductorNow().introHash(intro) }; ctx.chatNow().saveChat(proj, slug, a);
       }
-      // an owner message ends a pause (D11)
-      if (!opts.fromConductor && (a.paused || a.fails)) ctx.chatNow().saveChat(proj, slug, { ...a, paused: false, fails: 0 });
+      // an owner message ends a pause (D11) and a wait for a usage limit (the owner may have switched the subscription)
+      if (!opts.fromConductor && (a.paused || a.fails || a.limitUntil)) ctx.chatNow().saveChat(proj, slug, { ...a, paused: false, fails: 0, limitUntil: null });
       // an owner message closes the conductor's open owner message (plan 3b D11); a slash command (/model, /compact)
       // is no answer, so the message stays open
       if (!opts.fromConductor && !String(b.text || '').trim().startsWith('/')) try { ctx.ledgerNow().CONDUCTOR_IO.remove(ctx.conductorNow().askFile(proj.group)); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }

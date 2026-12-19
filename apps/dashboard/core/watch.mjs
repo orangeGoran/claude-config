@@ -168,7 +168,30 @@ export function runLimit({ report, logTail, outcome } = {}) {
   return notes.length ? notes.join('; ') : null;
 }
 
-const LIMIT_TEXT = /usage limit|rate limit|limit reached/i;
+// "You've hit your 5-hour limit · resets 6:40pm" is the text of Claude Code's limit message
+const LIMIT_TEXT = /usage limit|rate limit|limit reached|hit your (?:[\w-]+ )*limit/i;
+
+/** A limit stop is over this long (ms) after its reset time (the watcher's auto-resume and the conductor use it). */
+export const LIMIT_SLACK_MS = 60000;
+/** A conductor turn that a limit stopped with no reset time waits this long (ms) before the next try. */
+export const LIMIT_RETRY_MS = 10 * 60 * 1000;
+
+/**
+ * Gives the Claude usage limit stop of one chat turn, or null. `rejected` is the `rate_limit_info` of a
+ * `rate_limit_event` with the status `rejected` in the turn (or null), `result` the turn's `result` line. Only a turn
+ * that did not end well counts. Gives `{ window, resetsAt }` (`resetsAt` in ms, or null when it is not known).
+ * Example: rejected `{ resetsAt: 1797615600, rateLimitType: 'five_hour' }` and a result with `is_error: true` →
+ * `{ window: 'five_hour', resetsAt: 1797615600000 }`; no event and the result text "You've hit your 5-hour limit" →
+ * `{ window: null, resetsAt: null }`.
+ */
+export function turnLimitStop(rejected, result) {
+  if (!result || (result.is_error !== true && result.subtype === 'success')) return null;
+  if (rejected && rejected.status === 'rejected') {
+    const w = rejected.rateLimitType, r = rejected.resetsAt;
+    return { window: typeof w === 'string' && w ? w : null, resetsAt: typeof r === 'number' && Number.isFinite(r) && r > 0 ? r * 1000 : null };
+  }
+  return LIMIT_TEXT.test(String(result.result ?? '')) ? { window: null, resetsAt: null } : null;
+}
 
 /**
  * Gives `{ objs, sessionId }` of a run log tail: the parsed JSON objects of the last Claude session, and that session's

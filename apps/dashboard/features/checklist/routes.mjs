@@ -283,7 +283,7 @@ const conductorState = async (group) => {
     ...s,
     queued: count(conductorQueueFile(group)),
     sending: count(conductorSendingFile(group)),
-    paused: !!a.paused, live: !!ch, busy: chatBusy(ch), asks: !!(ch && ch.waits.size > 0), context,
+    paused: !!a.paused, limitUntil: Number.isFinite(a.limitUntil) ? a.limitUntil : null, live: !!ch, busy: chatBusy(ch), asks: !!(ch && ch.waits.size > 0), context,
     ask, leads, go,
     // the Merge rows of "Needs you now" follow it; a file that cannot be read gives []
     mergeOrder: (() => { try { return readMergeOrder(CONDUCTOR_IO.read(path.join(LEDGER_DIR, group, MERGE_ORDER_FILE))); } catch { return []; } })(),
