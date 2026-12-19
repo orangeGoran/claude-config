@@ -1,0 +1,23 @@
+kind: changed
+audience: internal
+scope: test-review
+summary: |
+  The test review now runs all its revert checks with one script call. Before, the
+  agent made each check by hand in about six steps (break the code, save the hash,
+  run the test, wait, put the code back, compare the hash), so 8 checks took about
+  48 model turns. Now one call runs them all, one at a time. The script puts each
+  file back byte for byte itself, also when the run is stopped.
+internal: |
+  New test-review module script `.claude/scripts/revert-checks.mjs` (`--checks
+  <checks .json> --report <report .md> [--baseline]`): for each check it checks the
+  check (find exactly once, file in the repo, command is the `check-slot.mjs one|e2e`
+  row, no shell characters), with `--baseline` it runs the test on the unchanged code
+  first, then it writes the `## Revert check in progress` section, applies the edit,
+  runs the test with no shell, writes the saved bytes back, compares `git
+  hash-object`, and classifies KILLED / SURVIVED / INVALID. Exit 3 when a file does
+  not come back (the section stays for the crash recovery). SIGINT, SIGTERM and SIGHUP
+  put the file back. The logs go to `<report>-revert/<id>.log`. `render.mjs` adds its
+  Commands row and the allow rule `Bash(node .claude/scripts/revert-checks.mjs *)`
+  when the test-review module is on. The Claude and Codex test-review skills (Step 3,
+  Step 4 item 3, Baseline first, a run that did not end) call it. Tests:
+  test/revert-checks.test.mjs.

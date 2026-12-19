@@ -692,8 +692,8 @@ test('the Codex test-review skill renders with the test-review module and names 
     }
     assert.match(s, /^name: test-review$/m);
     const base = s.indexOf('**Baseline first**');
-    assert.ok(s.indexOf('`INVALID (command)`, and you do not run it', base) > base &&
-      s.indexOf('`INVALID (command)`, and you do not run it', base) < s.indexOf('Else run the check', base),
+    assert.ok(s.indexOf('`INVALID (command)`, and the script does not run it', base) > base &&
+      s.indexOf('`INVALID (command)`, and the script does not run it', base) < s.indexOf('Else the script runs each check', base),
       'the command check comes before the baseline run');
     // the old Codex label is gone (built from two parts, so a grep for it does not find this test)
     assert.ok(!s.includes('sandbox: ' + 'check slot'));

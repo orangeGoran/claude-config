@@ -99,7 +99,7 @@ test('the skill texts start every test row in the background, because it can wai
     const want = { 'skill-2-implement': 2, 'skill-3-test': 2, 'skill-4-verify': 1, 'skill-auto-pipeline': 3, 'skill-5-ship': 2, 'skill-6-finish': 2, 'test-review': 1 };
     for (const [s, n] of Object.entries(want)) assert.equal((s === 'skill-auto-pipeline' ? pipelineOf(repo) : skillOf(repo, s)).split(SLOT_WAIT).length - 1, n, s);
     assert.ok(readF(repo, '.claude/agents/test-reviewer.md').includes('The caller runs every test row command in the background'));
-    assert.match(between(skillOf(repo, 'test-review'), 'Run `command` exactly as given.', 'A command that is not bare'), /run_in_background: true/);
+    assert.match(between(skillOf(repo, 'test-review'), 'node .claude/scripts/revert-checks.mjs --checks', 'Read one line per check'), /run_in_background: true/);
     // no "check slot" in the rendered Claude skills, agents, AGENTS.md or auto-pipeline.sh
     const texts = [['AGENTS.md', readF(repo, 'AGENTS.md')], ['auto-pipeline.sh', readF(repo, '.claude/scripts/auto-pipeline.sh')], ['skill-auto-pipeline', pipelineOf(repo)],
       ['test-reviewer.md', readF(repo, '.claude/agents/test-reviewer.md')]];
@@ -124,13 +124,14 @@ test('test-review: with no Test (one file) row, revert checks are NOT RUN, never
     const s2 = between(tr, '## Step 2', '## Step 3');
     for (const x of ['starts with `not run:`', 'the "Test (full)" row', 'NOT RUN (full suite)', 'it does not count against `--max-checks`']) assert.ok(s2.includes(x), x);
     assert.ok(s2.indexOf('starts with `not run:`') < s2.indexOf('must occur **exactly once**'), 'NOT RUN before the find check');
-    // Step 3 item 4: no full suite, the other rows still in the background
-    const run = between(tr, 'Run `command` exactly as given.', 'A command that is not bare');
+    // Step 3: the script runs only the test-row checks, in the background
+    const run = between(tr, '## Step 3', '## Step 4');
     assert.ok(!run.includes('"Test (full)"'), run);
+    assert.ok(run.includes('(not the NOT RUN ones)'), run);
     assert.match(run, /run_in_background: true/);
     // Step 4 (--fix): a new test with no one-file row is not run and reaches a person
     const s4 = between(tr, '## Step 4', '## Step 5');
-    for (const x of ['never with "Test (full)"', 'not run (no Test (one file) row)', 'not run (no Test (end to end) row)', 'as Step 3 item 4 says',
+    for (const x of ['never with "Test (full)"', 'not run (no Test (one file) row)', 'not run (no Test (end to end) row)', 'the row can wait in the test line first',
       'add it to `Open for a human`', 'A NOT RUN check stays NOT RUN']) assert.ok(s4.includes(x), x);
     // Step 5: the table names NOT RUN; the Insights line keeps its format; NOT RUN checks and unrun tests go to a person
     assert.ok(between(tr, '## Step 5', '## Summary for the PR').includes('KILLED / SURVIVED / INVALID / NOT RUN and the reason'), 'Step 5 table lists NOT RUN');

@@ -50,7 +50,7 @@ test('the diet texts: one lint and drift check after the loop, a third stop rule
     assert.ok(t2.includes('skip the full "Test (full)"'));
     assert.ok(t2.includes('With `--unattended`'));
     assert.match(t2, /argument-hint: "<plan file> \[--unattended\] \[--report=<abs-path>\]"/);
-    assert.ok(skillOf(def.repo, 'test-review').includes('(Step 3), when one exists'));
+    assert.ok(skillOf(def.repo, 'test-review').includes('(Step 3, one call with a checks file of only those checks), when they exist'));
     const pipe = pipelineOf(def.repo);
     // no full unit-suite run in a pipeline run: the plan's "Test (full)" runs as a batch
     assert.ok(pipe.includes('Timeline line `Test (full): batched — <base>`'));

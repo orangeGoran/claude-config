@@ -563,6 +563,10 @@ const CHECK_SLOT_RULE = 'Bash(node .claude/scripts/check-slot.mjs *)';
 const LANE_CHECK_RULE = 'Bash(node .claude/scripts/lane-check.mjs *)';
 // the sort and open calls of the Claude test sessions: in the shared allow list, because the upgrade keeps the CONFIG block of auto-pipeline.sh
 const CODEX_STEP_RULES = ['Bash(node .claude/scripts/codex-step.mjs sort *)', 'Bash(node .claude/scripts/codex-step.mjs open *)'];
+// the revert checks of the test-review module (one call runs them all): in the shared allow list, which every run reads
+const REVERT_CHECKS_RULE = 'Bash(node .claude/scripts/revert-checks.mjs *)';
+/** The Commands row of the revert-checks script of the test-review module. */
+const REVERT_CHECKS_ROW = '| Revert checks (test review) | `node .claude/scripts/revert-checks.mjs --checks <checks .json> --report <report .md>` (option: --baseline) |';
 
 // Bash rule `inner` is covered by prefix rule `pat` ("x*"): the same match as Claude Code.
 const ruleCovers = (pat, inner) => pat.endsWith('*') && inner !== pat && inner.startsWith(pat.slice(0, -1));
@@ -685,7 +689,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   ];
   // the repo's own rows (dev server, services, contract export), kept on every upgrade
   const extraRows = arr(st.extraCommands).map((x) => `| ${str(x.label)} | ${code(str(x.cmd))}${str(x.note) ? ' ' + str(x.note) : ''} |`);
-  // the core run-usage, suite-mark, run-report, ship, check-slot, lane-check and codex-step scripts: fixed rows, not project commands
+  // the core run-usage, suite-mark, run-report, ship, check-slot, lane-check and codex-step scripts (and revert-checks of the test-review module): fixed rows, not project commands
   const usageRows = ['| Run usage (one pipeline run) | `node .claude/scripts/run-usage.mjs <run .log>` |',
     '| Test run-usage.mjs | `node --test .claude/scripts/run-usage.selftest.mjs` |',
     '| Suite mark: start (pipeline runs) | `node .claude/scripts/suite-mark.mjs start <suite> --report <report .md> --base <ref>` |',
@@ -708,7 +712,8 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     '| Lane check: diff (pipeline runs) | `node .claude/scripts/lane-check.mjs diff --base <ref>` |',
     '| Test lane-check.mjs | `node --test .claude/scripts/lane-check.selftest.mjs` |',
     '| Codex step: mark, check, stays, finish, sort and open (pipeline runs) | `node .claude/scripts/codex-step.mjs <mark or check or stays or finish or sort or open>` |',
-    '| Test codex-step.mjs | `node --test .claude/scripts/codex-step.selftest.mjs` |'];
+    '| Test codex-step.mjs | `node --test .claude/scripts/codex-step.selftest.mjs` |',
+    ...(moduleOn(p, 'test-review') ? [REVERT_CHECKS_ROW] : [])];
   // the three test rows run their command in the machine-wide test line; the note shows the real command
   const slotSuite = { 'Test (full)': 'full', 'Test (one file)': 'one <file>', 'Test (end to end)': 'e2e' };
   const cell = (k, v) => {
@@ -752,6 +757,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     ...allowCmds.map((c) => `Bash(${c}*)`),
     ...(moduleOn(p, 'codex') ? CODEX_ALLOW : []),
     ...(moduleOn(p, 'step-gate') ? ['Bash(bash .claude/scripts/workflow-complete-step.sh*)'] : []),
+    ...(moduleOn(p, 'test-review') ? [REVERT_CHECKS_RULE] : []),
     ...(moduleOn(p, 'changelog') ? [clValidateCmd ? `Bash(${clValidateCmd})` : 'Bash(node .claude/scripts/changelog-validate.mjs*)'] : []),
     ...submoduleAllow(submodules),
     ...arr(r.extraAllow),
