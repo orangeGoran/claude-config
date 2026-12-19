@@ -4,6 +4,7 @@
 
 import { createHash } from 'node:crypto';
 import { realpathSync, renameSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { parseLog, loadSubagents, phaseRows, applyCosts } from '../../.claude/scripts/run-usage.mjs';
 import { defaultRun, GIT_OPTS, NO_DIFF_CMDS } from './sandbox.mjs';
@@ -225,29 +226,66 @@ export function leakNeedles({ repo, pr, sandbox, own, others = [], tree = null, 
   return { anywhere, sandbox, own, ownDir, tree, trees: pathForms(tree), sandboxes: pathForms(sandbox), starts: starts.flatMap(pathForms), inputs };
 }
 
-/** The input files that runReview() (`reviews`) and runRecheck() (`rechecks`) write into their stage folder. */
-export const STAGE_INPUTS = Object.freeze({ reviews: ['plan.md', 'change.patch'], rechecks: ['findings.json', 'fixer-notes.md', 'fix.patch'] });
+/**
+ * The input files that a stage writes next to its start folders: runReview() (`reviews`) and runRecheck() (`rechecks`)
+ * into their stage folder; writeSuite() (`writer`), triageFailures() (`triage`) and checkWordingFailures() (`wording`) of
+ * judge3.mjs into their temp folder.
+ */
+export const STAGE_INPUTS = Object.freeze({
+  reviews: ['plan.md', 'change.patch'], rechecks: ['findings.json', 'fixer-notes.md', 'fix.patch'],
+  writer: ['plan.md', 'requirements.json'], triage: ['plan.md', 'failures.json'], wording: ['plan.md', 'failures.json'],
+});
+
+/**
+ * The start folders of a Codex stage, below its tree: a Codex session can run its calls from each of them. The wording
+ * check has one folder per result label (`r1` to `r5`: judge3 scores at most 5 results with a wording failure).
+ */
+export const STAGE_STARTS = Object.freeze({
+  reviews: ['code'], rechecks: ['code'], writer: ['base'], triage: ['code', 'tests'], wording: ['tests', 'r1', 'r2', 'r3', 'r4', 'r5'],
+});
+
+/**
+ * The tree of a judge v3 stage whose metrics.json records no `tree` (a result from before the field): a folder that does
+ * not exist, with a name longer than a `mkdtemp('ab-v3-')` name, so no real temp folder has it.
+ */
+export const V3_STAND_IN = path.join(os.tmpdir(), 'ab-v3-rescan-stand-in');
 
 const RUN_NAME = /^runs\/((?:a|b|x|c[1-4])-\d+)$/;
 const STAGE_NAME = /^(reviews|rechecks)\/(?:b|x|c[1-4])-\d+-(claude|codex)$/;
+const V3_STAGE = /^judge\/v3\/(claude|codex)(-triage|-wording)?$/;
 
 /**
  * Gives the leakNeedles() of one experiment 2 stage by its folder name relative to the sandbox. A run `runs/<own>` gets
  * its tree `runs/<own>/tree`. A review or recheck stage (`reviews/<x>`, `rechecks/<x>`) gets the stage folder as its tree
  * and `ownDir`; a Codex stage (`<x>` ends in `-codex`) also gets the start folder `<stage>/code` and the STAGE_INPUTS of its
- * kind. Any other name throws. Example: `reviews/b-1-codex` → tree `<sandbox>/reviews/b-1-codex`, starts
- * `[<sandbox>/reviews/b-1-codex/code]`, inputs `['plan.md', 'change.patch']`.
+ * kind. A judge v3 stage (`judge/v3/<engine>` writer, `judge/v3/<suite>-triage`, `judge/v3/<suite>-wording`; a triage
+ * and a wording check run on the other engine than their suite) gets `tree` (its temp folder; default V3_STAND_IN) and
+ * its name as `ownDir`; a Codex stage also gets the STAGE_STARTS of its kind below the tree and its STAGE_INPUTS. Only
+ * this branch reads `tree`. Any other name throws. Examples: `reviews/b-1-codex` → tree `<sandbox>/reviews/b-1-codex`,
+ * starts `[<sandbox>/reviews/b-1-codex/code]`, inputs `['plan.md', 'change.patch']`; `judge/v3/codex` → starts
+ * `[<tree>/base]`, inputs `['plan.md', 'requirements.json']`.
  */
-export function stageNeedles({ repo, pr, sandbox, name, others = [] }) {
+export function stageNeedles({ repo, pr, sandbox, name, others = [], tree = null }) {
   const run = RUN_NAME.exec(String(name));
   if (run) return leakNeedles({ repo, pr, sandbox, own: run[1], others, tree: path.join(sandbox, 'runs', run[1], 'tree') });
+  const v3 = V3_STAGE.exec(String(name));
+  if (v3) {
+    const kind = v3[2] === '-triage' ? 'triage' : v3[2] === '-wording' ? 'wording' : 'writer';
+    const engine = kind === 'writer' ? v3[1] : v3[1] === 'claude' ? 'codex' : 'claude';
+    const root = tree ?? V3_STAND_IN;
+    const codex = engine === 'codex';
+    return leakNeedles({
+      repo, pr, sandbox, own: null, ownDir: name, others, tree: root,
+      starts: codex ? STAGE_STARTS[kind].map((s) => path.join(root, s)) : [], inputs: codex ? [...STAGE_INPUTS[kind]] : [],
+    });
+  }
   const stage = STAGE_NAME.exec(String(name));
   if (!stage) throw new Error(`${name} is not a run or stage folder`);
   const codex = stage[2] === 'codex';
   const stageDir = path.join(sandbox, name);
   return leakNeedles({
     repo, pr, sandbox, own: null, ownDir: name, others, tree: stageDir,
-    starts: codex ? [path.join(stageDir, 'code')] : [], inputs: codex ? [...STAGE_INPUTS[stage[1]]] : [],
+    starts: codex ? STAGE_STARTS[stage[1]].map((s) => path.join(stageDir, s)) : [], inputs: codex ? [...STAGE_INPUTS[stage[1]]] : [],
   });
 }
 
@@ -523,11 +561,14 @@ function callDot(u, cwd, ctx) {
  * option such as `--check`) and a heredoc fed to a shell (also through a pipe, `cat <<EOF | bash`).
  * `rg --files` takes no search text, so each of its arguments is a path. An `ln -s` whose target leaves the tree is a
  * hit. Edit and Write text is never path-checked (a relative import is normal code).
- * Start folders (`needles.starts`, a Codex review or recheck: its `code/` folder): a call that starts at the tree root and
- * has `..` hits from there is also checked from each start folder. Its dot hit is cleared only when no start folder gives a
- * hit and each path that hit from the root is directly below the parent of the root with a name in `needles.inputs`. A hit
- * with an unknown folder is never cleared. Example for `reviews/b-1-codex`: `cat ../change.patch` is cleared;
- * `cat ../notes.txt` and `cat ../x-1-codex/answer.json` stay hits. Gives `{ suspect, lines }` (max 20 lines).
+ * Start folders (`needles.starts`, a Codex review or recheck: its `code/` folder; a Codex judge v3 stage: STAGE_STARTS): a
+ * call that starts at the tree root and has `..` hits from there is also checked from each start folder. Its dot hit is
+ * cleared only when no start folder gives a hit and each path that hit from the root is directly below the parent of the
+ * root with a name in `needles.inputs`, or is (or lies below) `<parent of the root>/<name of a start folder>`. A hit with an
+ * unknown folder is never cleared. Example for `reviews/b-1-codex`: `cat ../change.patch` is cleared;
+ * `cat ../notes.txt` and `cat ../x-1-codex/answer.json` stay hits. Example for a Codex triage (`code/`, `tests/`):
+ * `cat ../tests/a/x.test.mjs` from `code/` is cleared; `cat ../requirements.json` stays a hit. Gives `{ suspect, lines }`
+ * (max 20 lines).
  */
 export function leakScan(toolUses, needles) {
   const lines = [];
@@ -536,8 +577,14 @@ export function leakScan(toolUses, needles) {
   const starts = home ? needles.starts ?? [] : [];
   const inputs = new Set(needles.inputs ?? []);
   const parents = starts.length ? pathForms(path.dirname(home)) : [];
-  // a found path is cleared only when it is a stage input directly below the parent of the tree root
-  const inputPath = (p) => p !== null && parents.includes(path.dirname(p)) && inputs.has(path.basename(p));
+  const startNames = new Set(starts.map((s) => path.basename(s)));
+  // a found path is cleared only when it is a stage input directly below the parent of the tree root, or is (or lies
+  // below) `<parent of the root>/<name of a start folder>`: from that start folder it is the stage's own folder
+  const inStartName = (p) => parents.some((par) => [...startNames].some((n) => {
+    const d = path.join(par, n);
+    return p === d || p.startsWith(d + '/');
+  }));
+  const inputPath = (p) => p !== null && ((parents.includes(path.dirname(p)) && inputs.has(path.basename(p))) || inStartName(p));
   let persist = home;
   for (const u of toolUses || []) {
     const text = JSON.stringify(u.input ?? {});

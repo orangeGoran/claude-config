@@ -464,13 +464,21 @@ test('v3: the dropped tests, the passes on them, the new and regression sums and
   // the passes on the dropped tests are not in the rate
   assert.equal(rule.perVariant.C1.v3Rate, 1);
   const html = exp2Html({ rows: [row], rule, dual: dualAnswer([row]) });
-  assert.equal(rowOf(html, 'v3 tests dropped (bad test, unsure, name not in plan, unjudged on merge)'),
-    '<td colspan="6">bad test 1, unsure 1, name not in plan 1, unjudged on merge 1</td>');
+  assert.equal(rowOf(html, 'v3 tests dropped (bad test, unsure, wording only, name not in plan, unjudged on merge)'),
+    '<td colspan="6">bad test 1, unsure 1, wording only 0, name not in plan 1, unjudged on merge 1</td>');
   const passes = rowOf(html, 'v3 passes on dropped tests').match(/<td>(.*?)<\/td>/g);
   assert.equal(passes[2], '<td>3 pass, 1 fail (not in the rate)</td>');
   assert.match(rowOf(html, 'Acceptance v3 (claude suite)'), /<td>10 of 10<\/td>/);
   assert.equal(rowOf(html, 'A defects found by v3').match(/<td>(.*?)<\/td>/g)[0], '<td>1</td>');
   assert.equal(rowOf(html, 'Acceptance v3 new / regression').match(/<td>(.*?)<\/td>/g)[0], '<td>new 9 of 10, regression 0 of 0</td>');
+});
+
+test('v3: a wording only drop counts in the dropped row as wording only, not as other', () => {
+  const row = withV3(makeRow(9001, { aTokens: forRatio(4) }));
+  row.v3.kept.suites.claude.dropped.push({ file: 'test/x.test.mjs', name: 'd', reason: 'wording only', source: 'wording', why: 'same rule; result r1: An open check stays open' });
+  const html = exp2Html({ rows: [row], rule: successRule([row]), dual: dualAnswer([row]) });
+  assert.equal(rowOf(html, 'v3 tests dropped (bad test, unsure, wording only, name not in plan, unjudged on merge)'),
+    '<td colspan="6">bad test 1, unsure 1, wording only 1, name not in plan 1, unjudged on merge 1</td>');
 });
 
 test('v3: the kept tests that fail are listed per result, escaped, at most 10 with the rest counted', () => {

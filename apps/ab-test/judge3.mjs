@@ -7,12 +7,13 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { GIT_OPTS, TEST_PATH, defaultRun, freeLock, otherWorktrees, takeLock } from './sandbox.mjs';
-import { BLIND_EXCLUDES, buildMetrics, leakNeedles, leakScan, writeMetrics } from './metrics.mjs';
+import { BLIND_EXCLUDES, buildMetrics, leakScan, stageNeedles, writeMetrics } from './metrics.mjs';
 import { quotaCheck } from './quota.mjs';
 import { claudeArgs, envOf, exitCodeOf, makeHome, makeSetupHome } from './side-b.mjs';
 import { targetOf } from './targets.mjs';
-import { classify, defaultJudgeRun, judgeRule, makeMergeCopy, makeResultCopy, parseTap, prepareTargetCopy, removeBelow, runCodex, runHidden } from './judge.mjs';
+import { classify, defaultJudgeRun, judgeRule, makeMergeCopy, makeResultCopy, parseTap, prepareTargetCopy, removeBelow, runCodex, runHidden, writeBelow } from './judge.mjs';
 import { runSession } from './session.mjs';
 import {
   LOGIN_HINT, SCHEMAS, authLinkOk, checkCoverage, checkShape, claudeStageArgs, codexArgs, codexToolUses, coverageOk, coverageText, loginChanged, makeCodexHome,
@@ -26,6 +27,12 @@ export const WRITER_MINUTES = 30;
 
 /** The time cap (minutes) of one triage session. No option changes it. */
 export const TRIAGE_MINUTES = 20;
+
+/** The time cap (minutes) of one wording check session. No option changes it. */
+export const WORDING_MINUTES = 20;
+
+/** The sentence of the triage and the wording check that keeps an exact name exact. */
+const EXACT_NAMES = 'A code name, file name, command, option or label that the plan names exactly must stay exact: a change of it is not wording.';
 
 /** The 2 suites (one per provider), in order. */
 const ENGINES = ['claude', 'codex'];
@@ -60,6 +67,7 @@ Rules:
   that exist in base/. When the plan states a behaviour but no name to reach it, put the requirement under untestable with
   the reason; do not guess a name.
 - Do not test a wording that the plan does not quote.
+- A test of prose (Markdown, skill and template text, messages) checks the rule, not the wording: compare case-insensitively with runs of spaces and line breaks made one space, and check the key terms, their order or the presence of the rule. Never copy a whole sentence of the plan into an assertion. Code names, file names, commands, options and labels that the plan names exactly may be checked exactly.
 - Each test name is unique in its file.
 ${tool}
 Answer with test files. For each file give ${where}, suffix (one of ${suffixes.join(', ')}), text (the whole file) and covers
@@ -96,6 +104,26 @@ For each item of failures.json, give one item with its index and a verdict:
 - bad-test: the test asks for something that the plan text does not say, or uses a name that the plan does not give.
   Quote the wrong line of the test file exactly (testQuote). Quote the plan line that the test contradicts (planQuote), or
   give an empty planQuote and name the assumed name in backticks in why.
+- wording-only: the code states the rule of the plan in other words, and the test fails only because it checks the exact
+  wording. ${EXACT_NAMES} Quote the plan line (planQuote), the test line that checks the wording (testQuote), and give
+  file and one line of that file that states the rule (codeQuote).
+Give a short why. No style notes. List every index exactly once.
+Answer only with JSON in the given schema.
+`;
+}
+
+/** The fixed prompt of a wording check. It names no variant, no run and no provider. */
+export function wordingPrompt() {
+  return `Check failing acceptance tests of changes. Your working folder holds plan.md (the plan), failures.json (the failing
+tests, each with an index, the result label, the test file, the test name, the error line and comment lines), tests/ (the
+test files) and one folder per result label (r1/, r2/, ...): r<k>/ holds the files of result r<k> after its change; read
+them, do not change them.
+For each item of failures.json, give one item with its index and a verdict:
+- wording-only: the files of the item's result state the rule of the plan in other words, and the test fails only because
+  it checks the exact wording. ${EXACT_NAMES} Quote the plan line (planQuote), the test line that checks the wording
+  (testQuote), give file (a path below the result's folder, without the r<k>/ part, never a test file of tests/) and quote
+  one line of that file that states the rule (resultQuote).
+- real: the result does not state the rule of the plan, or the test fails for another reason. Give empty quotes and file.
 Give a short why. No style notes. List every index exactly once.
 Answer only with JSON in the given schema.
 `;
@@ -106,7 +134,8 @@ const refuse = (msg) => Object.assign(new Error(msg), { refused: true });
 
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 const readText = (file) => { try { return readFileSync(file, 'utf8'); } catch { return ''; } };
-const real = (p) => { try { return realpathSync(p); } catch { return p; } };
+// realpathSync.native: the OS rule (a `..` after a symlink goes up from its target); the JS realpathSync joins it as text
+const real = (p) => { try { return realpathSync.native(p); } catch { return p; } };
 const writeJson = (file, value) => writeFileSync(file, JSON.stringify(value, null, 2) + '\n');
 const sha = (text) => createHash('sha256').update(text).digest('hex');
 const isStop = (status) => String(status).startsWith('stopped: ');
@@ -198,7 +227,7 @@ export function suiteFiles(dir, engine) {
 }
 
 /**
- * Runs one read-only session of judge v3 (a writer or a triage) with its working folder `cwd` (a temp folder outside the
+ * Runs one read-only session of judge v3 (a writer, a triage or a wording check) with its working folder `cwd` (a temp folder outside the
  * sandbox) and its stage folder `stageDir` (home, log, Codex home and answer). Claude: an isolated `claude -p` with the
  * deny list of B plus the whole sandbox (`extra`), claudeStageArgs() `readonly` and the schema. Codex: runCodex() with a
  * fresh Codex home in the stage folder, then the login link check. Gives `{ status, signal, answer, logText, jsonlText,
@@ -245,7 +274,7 @@ async function v3Session({ stageDir, stageRel, cwd, engine, prompt, schemaName, 
 
 /**
  * Builds the `metrics.json` of a judge v3 stage (the `v: 1` shape of buildMetrics()) with the usage and the leak scan of
- * its session (`needles`: leakNeedles() with the temp folder as `tree` and the stage folder as `ownDir`), plus `extra`.
+ * its session (`needles`: stageNeedles() of the stage with the temp folder as `tree`), plus `extra`.
  */
 function v3Metrics({ ticket, engine, s, status, needles, model, extra }) {
   const m = buildMetrics({
@@ -270,22 +299,25 @@ function freshStage(dir, rel) {
 }
 
 /**
- * Writes the suite of `engine` (`judge/v3/<engine>/`) once: a done `metrics.json` is reused (delete the folder to write
- * it again); a folder that is not done is renamed to `.try-<k>`. A new temp folder outside the sandbox gets `plan.md`
+ * Writes the suite of `engine` (`judge/v3/<engine>/`) once per prompt: a done `metrics.json` with the same `promptHash` (the
+ * sha256 of the writerPrompt() text for `target`) is reused; any other folder (not done, no or another `promptHash`) is
+ * renamed to `.try-<k>` (freshStage(); its files stay). A new temp folder outside the sandbox gets `plan.md`
  * (`planText`), `requirements.json` (`{ items }`) and `base/` (extractTree() of the base commit, with the ticket's
  * submodules). One read-only session (v3Session(), cap WRITER_MINUTES, the prompt of writerPrompt() for `target`) answers
  * in the `acceptance` schema; the answer must pass checkShape(), checkCoverage() over the requirement ids and the suffix
  * and folder rule (writerFileError()), else `failed: bad answer (<reason>)`. The files go to
  * `tests/<folder>/ab-v3-<engine>-<n><suffix>` (n from 1 in the answer order). `others` (with the `target.deny` paths)
- * goes to the deny rules and the leak needles. `metrics.json` holds `stage: 'writer'`,
- * `engine`, `suiteHash`, the leak scan and the usage. The temp folder is removed in every case. Gives `{ status, exitCode,
- * signal, reused, metrics, files, answer }`.
+ * goes to the deny rules and the leak needles. `metrics.json` holds `stage: 'writer'`, `engine`, `suiteHash`,
+ * `promptHash`, `tree` (the temp folder path), the leak scan (stageNeedles()) and the usage. The temp folder is removed in
+ * every case. Gives `{ status, exitCode, signal, reused, metrics, files, answer }`.
  */
 export async function writeSuite({ dir, repo, ticket, engine, requirements, planText, model = null, codexModel = null, codexEffort = null, others = [],
   target = null, env = process.env, quota = quotaCheck, codex = 'codex', claude = 'claude', realHome = os.homedir(), quotaEveryMs = 300000, run = defaultRun, deps = {} }) {
   const stageRel = `judge/v3/${engine}`;
+  const prompt = writerPrompt(promptOptions(target));
+  const promptHash = sha(prompt);
   const old = readJson(path.join(stageOf(dir, stageRel), 'metrics.json'));
-  if (old?.status === 'done') {
+  if (old?.status === 'done' && old.promptHash === promptHash) {
     return { status: 'done', exitCode: 0, signal: null, reused: true, metrics: old, files: suiteFiles(dir, engine), answer: readJson(path.join(stageOf(dir, stageRel), 'answer.json')) };
   }
   const stageDir = freshStage(dir, stageRel);
@@ -295,7 +327,7 @@ export async function writeSuite({ dir, repo, ticket, engine, requirements, plan
     writeJson(path.join(tmp, 'requirements.json'), { items: requirements });
     const baseDir = path.join(tmp, 'base');
     extractTree({ repo, commit: ticket.base, into: baseDir, run, excludes: [...BLIND_EXCLUDES, ...(ticket.submodules ?? []).map((s) => s.path)], submodules: ticket.submodules ?? [] });
-    const s = await v3Session({ stageDir, stageRel, cwd: tmp, engine, prompt: writerPrompt(promptOptions(target)), schemaName: 'acceptance', cap: WRITER_MINUTES, dir, repo, ticket, env, quota,
+    const s = await v3Session({ stageDir, stageRel, cwd: tmp, engine, prompt, schemaName: 'acceptance', cap: WRITER_MINUTES, dir, repo, ticket, env, quota,
       quotaEveryMs, claude, codex, model, codexModel, codexEffort, realHome, others, runCodexFn: deps.runCodex ?? runCodex });
     let status = s.status;
     const answer = s.answer;
@@ -319,8 +351,9 @@ export async function writeSuite({ dir, repo, ticket, engine, requirements, plan
         writeFileSync(file, f.text);
       });
     }
-    const needles = leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: null, ownDir: stageRel, others, tree: tmp });
-    const extra = { stage: 'writer', suiteHash: status === 'done' ? suiteHashOf(testsDir) : null, untestable: status === 'done' ? answer.untestable : [] };
+    const needles = stageNeedles({ repo, pr: ticket.pr, sandbox: dir, name: stageRel, others, tree: tmp });
+    const extra = { stage: 'writer', suiteHash: status === 'done' ? suiteHashOf(testsDir) : null, untestable: status === 'done' ? answer.untestable : [],
+      promptHash, tree: tmp };
     const m = v3Metrics({ ticket, engine, s, status, needles, model: engine === 'codex' ? codexModel : model, extra });
     writeMetrics(path.join(stageDir, 'metrics.json'), m);
     return { status, exitCode: exitCodeOf(status, s.signal ?? null), signal: s.signal ?? null, reused: false, metrics: m, files: status === 'done' ? suiteFiles(dir, engine) : [], answer };
@@ -361,11 +394,13 @@ function suiteItem(it) {
 }
 
 /**
- * Runs the suite of `engine` (`files`: repo paths, read from `srcDir`) in the copy `copy`. First the leftover rule: when
- * the manifest `<copy>/.ab-v3-installed-<engine>.json` exists, every listed file must still have its recorded sha256 (else
- * `failed: leftover changed <path>`, nothing removed, nothing run); then they and the manifest are removed. Then no suite
- * path may exist in the copy (else `failed: name collision <path>`, nothing written). Then the manifest is written, the files
- * are copied (the real path of each parent folder below the copy), run with runHidden() (outputs in `outDir`) and parsed
+ * Runs the suite of `engine` (`files`: repo paths, read from `srcDir`) in the copy `copy`. Each check uses lstat, so a
+ * symlink of the copy (also a dangling one) is never followed. A manifest path `<copy>/.ab-v3-installed-<engine>.json` that
+ * is a symlink or not a plain file gives `failed: name collision <manifest name>` (nothing read, removed or run). Then the
+ * leftover rule: when the manifest is a plain file, every listed file must still be a plain file with its recorded sha256
+ * (else `failed: leftover changed <path>`, nothing removed, nothing run); then they and the manifest are removed. Then no
+ * suite path may exist in the copy (else `failed: name collision <path>`, nothing written). Then the manifest and the files
+ * are written with writeBelow() (the real path of each parent folder below the copy), run with runHidden() (outputs in `outDir`) and parsed
  * (suiteItem()); the manifest's files and the manifest are removed in every case. Gives `{ status, items }`.
  * With `target`, the files run by the judge rules of the target (`rules: target.judge`) and each item is read from its Jest
  * JSON result (targetSuiteItem()).
@@ -379,29 +414,30 @@ export function runSuites({ copy, engine, files, srcDir, outDir, repo, env = pro
   };
   // a remove goes through the real parent folder: a parent that became a symlink out of the copy is never followed
   const removeOwn = (f) => { const p = inCopy(f); if (below(copy, path.dirname(p))) rmSync(p, { force: true }); };
-  if (existsSync(manifest)) {
+  // lstat, not existsSync: a symlink (also a dangling one) is seen and never followed by a read or a write
+  const stat = (p) => { try { return lstatSync(p); } catch { return null; } };
+  const manifestName = path.basename(manifest);
+  const ms = stat(manifest);
+  // the manifest of a result commit: a symlink or another kind of file is a name collision, as a suite path
+  if (ms && !ms.isFile()) return { status: `failed: name collision ${manifestName}`, items: null };
+  if (ms) {
     const left = readJson(manifest) ?? [];
     for (const it of left) {
       const p = inCopy(it.path);
       if (!below(copy, path.dirname(p))) return { status: `failed: leftover changed ${it.path}`, items: null };
-      if (existsSync(p) && sha(readFileSync(p)) !== it.sha256) return { status: `failed: leftover changed ${it.path}`, items: null };
+      const ps = stat(p);
+      if (ps && (!ps.isFile() || sha(readFileSync(p)) !== it.sha256)) return { status: `failed: leftover changed ${it.path}`, items: null };
     }
     for (const it of left) removeOwn(it.path);
     rmSync(manifest, { force: true });
   }
-  // lstat, not existsSync: a dangling symlink at a suite path is a collision too (a write would follow it out of the copy)
-  const present = (p) => { try { lstatSync(p); return true; } catch { return false; } };
-  const hit = files.find((f) => present(inCopy(f)));
+  const hit = files.find((f) => stat(inCopy(f)));
   if (hit) return { status: `failed: name collision ${hit}`, items: null };
   const texts = files.map((f) => readFileSync(path.join(srcDir, f), 'utf8'));
-  writeJson(manifest, files.map((f, i) => ({ path: f, sha256: sha(texts[i]) })));
+  writeBelow(copy, manifestName, JSON.stringify(files.map((f, i) => ({ path: f, sha256: sha(texts[i]) })), null, 2) + '\n');
   try {
-    files.forEach((f, i) => {
-      const p = inCopy(f);
-      mkdirSync(path.dirname(p), { recursive: true });
-      if (!below(copy, path.dirname(p))) throw new Error(`not below the copy: ${f}`);
-      writeFileSync(p, texts[i]);
-    });
+    // writeBelow() makes each parent folder only below the real copy: a symlink out of the copy is never followed
+    files.forEach((f, i) => writeBelow(copy, f, texts[i]));
     if (target) {
       const items = files.length ? runHiddenFn({ repo, copy, files, outDir, env, run, rules: target.judge, target }) : [];
       return { status: 'done', items: items.map(targetSuiteItem) };
@@ -468,8 +504,10 @@ export function quoteIn(quote, text) {
  * `planText` and `codeQuote` is a quote of `git show <merge>:<file>` of `repo` (`file`: a code path, never a suite file),
  * or `codeQuote` is empty, the plan names `file` and the merge commit does not have it. `bad-test` counts only when
  * `testQuote` is a quote of `testText` and either `planQuote` is a quote of `planText`, or `planQuote` is empty and a
- * backticked name of `why` is in `testQuote` and is neither in `planText` nor in a file of `baseDir`. Else `unsure`. Gives
- * `{ result, reason }`.
+ * backticked name of `why` is in `testQuote` and is neither in `planText` nor in a file of `baseDir`. `wording-only` counts
+ * only when `planQuote` is a quote of `planText`, `testQuote` a quote of `testText`, `codeQuote` a quote of `git show
+ * <merge>:<file>` (`file`: a code path, never a suite file), and no backticked name of `planQuote` that is in `testText`
+ * is missing from `codeQuote` (changedName()). Else `unsure`. Gives `{ result, reason }`.
  */
 export function checkEvidence({ item, planText, testText, merge, repo, baseDir, suitePaths = [], run = defaultRun }) {
   const t = (v) => String(v ?? '').trim();
@@ -478,7 +516,7 @@ export function checkEvidence({ item, planText, testText, merge, repo, baseDir, 
   const unsure = (reason) => ({ result: 'unsure', reason });
   if (item.verdict === 'a-defect') {
     if (!quoteIn(planQuote, planText)) return unsure('plan quote not in plan.md');
-    if (!file || suitePaths.includes(file) || /(^|\/)ab-v3-(claude|codex)-\d+\.test\.mjs$/.test(file)) return unsure('no code file');
+    if (!file || isSuiteFile(file, suitePaths)) return unsure('no code file');
     const text = showFile(run, repo, merge, file);
     if (codeQuote) return text !== null && quoteIn(codeQuote, text) ? { result: 'a-defect', reason: '' } : unsure(`code quote not in ${file}`);
     return text === null && planText.includes(file) ? { result: 'a-defect', reason: '' } : unsure(`${file} is in the merge or not in the plan`);
@@ -490,18 +528,88 @@ export function checkEvidence({ item, planText, testText, merge, repo, baseDir, 
     const guessed = names.find((n) => testQuote.includes(n) && !planText.includes(n) && !inTree(run, baseDir, n));
     return guessed ? { result: 'bad-test', reason: `name not in plan: ${guessed}` } : unsure('no assumed name that is outside the plan and the base');
   }
+  if (item.verdict === 'wording-only') {
+    if (!quoteIn(planQuote, planText)) return unsure('plan quote not in plan.md');
+    if (!quoteIn(testQuote, testText)) return unsure('test quote not in the test file');
+    if (!file || isSuiteFile(file, suitePaths)) return unsure('no code file');
+    const text = showFile(run, repo, merge, file);
+    if (text === null || !quoteIn(codeQuote, text)) return unsure(`code quote not in ${file}`);
+    const changed = changedName(planQuote, testText, codeQuote);
+    return changed ? unsure(`exact name changed: ${changed}`) : { result: 'wording-only', reason: '' };
+  }
   return unsure(`unknown verdict ${item.verdict}`);
+}
+
+/** Gives true when `file` is a suite file: one of `suitePaths`, or a name of the form `ab-v3-<engine>-<n>.test.mjs`. */
+const isSuiteFile = (file, suitePaths) => suitePaths.includes(file) || /(^|\/)ab-v3-(claude|codex)-\d+\.test\.mjs$/.test(file);
+
+/**
+ * The exact-name rule of a `wording-only` verdict: gives the first backticked name of `planQuote` that is in `testText`
+ * (the whole failing test file, not only the quoted line: a test can keep the name in a constant on another line) and not
+ * in `otherQuote` (the code or result line) as a whole name (hasWholeName()), or null. So `npm run check-extra` and
+ * `npm run check:fix` do not keep `npm run check`. Example: plan ``Run `npm run check` first.``,
+ * a test file that checks `npm run check` and a result ``Run `npm run verify` first.`` give `npm run check`.
+ */
+function changedName(planQuote, testText, otherQuote) {
+  const names = [...String(planQuote).matchAll(/`([^`]+)`/g)].map((m) => m[1]).filter(Boolean);
+  return names.find((n) => String(testText).includes(n) && !hasWholeName(String(otherQuote), n)) ?? null;
+}
+
+/**
+ * Gives true when `text` holds `name` as a whole name: no letter, digit, `_` or `-` right before or after it, and no `.`,
+ * `:` or `/` right before or after it that has a letter, digit, `_` or `-` on its other side. So `npm run check:fix`,
+ * `check.mjs` and `a/check` do not hold `check`, but ``Run `check`.`` and `check: done` do.
+ */
+function hasWholeName(text, name) {
+  const part = /[\w-]/, joint = /[.:/]/;
+  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+    const end = at + name.length;
+    const before = at > 0 ? text[at - 1] : '', after = text[end] ?? '';
+    const joinedBefore = joint.test(before) && part.test(at > 1 ? text[at - 2] : '');
+    const joinedAfter = joint.test(after) && part.test(text[end + 1] ?? '');
+    if (!part.test(before) && !part.test(after) && !joinedBefore && !joinedAfter) return true;
+  }
+  return false;
+}
+
+/**
+ * Checks the evidence of one wording check answer item of one result. `wording-only` counts only when `file` is a
+ * normalized relative path (not absolute, no empty, `.` or `..` segment; a dot folder such as `.github/` is fine) whose real path is below the real
+ * path of `resultRoot` (the `r<k>/` folder of the item's result) and is not a suite file; `testQuote` is a quote
+ * (quoteIn()) of `testText`; `planQuote` a quote of `planText`; `resultQuote` a quote of that result file; and no
+ * backticked name of `planQuote` that is in `testText` is missing from `resultQuote` (changedName()). A path that fails
+ * is `unsure` and no file is read. `real` stays `real`. Else `unsure`. Gives `{ result, reason, resultQuote }`.
+ */
+export function checkWording({ item, planText, testText, resultRoot, suitePaths = [] }) {
+  const t = (v) => String(v ?? '').trim();
+  const planQuote = t(item.planQuote), testQuote = t(item.testQuote), resultQuote = t(item.resultQuote), file = t(item.file);
+  const unsure = (reason) => ({ result: 'unsure', reason, resultQuote });
+  if (item.verdict === 'real') return { result: 'real', reason: '', resultQuote };
+  if (item.verdict !== 'wording-only') return unsure(`unknown verdict ${item.verdict}`);
+  // a dot folder such as `.claude/scripts/` or `.github/` is a normal result path; `./x` and `../x` fail the checks below
+  if (!file || path.posix.isAbsolute(file) || path.posix.normalize(file) !== file
+    || file.split('/').some((s) => s === '' || s === '.' || s === '..')) return unsure(`file ${file}`);
+  if (isSuiteFile(file, suitePaths)) return unsure('no result file');
+  const p = path.join(resultRoot, file);
+  let isFile = false;
+  try { isFile = statSync(p).isFile(); } catch { isFile = false; }
+  if (!isFile || !below(resultRoot, p)) return unsure(`file ${file}`);
+  if (!quoteIn(testQuote, testText)) return unsure('test quote not in the test file');
+  if (!quoteIn(planQuote, planText)) return unsure('plan quote not in plan.md');
+  if (!quoteIn(resultQuote, readText(p))) return unsure(`result quote not in ${file}`);
+  const changed = changedName(planQuote, testText, resultQuote);
+  return changed ? unsure(`exact name changed: ${changed}`) : { result: 'wording-only', reason: '', resultQuote };
 }
 
 /**
  * Triages the failures of the suite `suite` on the merge commit `merge` with the other provider, once per failure set:
- * no failure starts no session; a done `judge/v3/<suite>-triage/metrics.json` with the same `merge`, `suiteHash` and
- * `failuresHash` is reused. A new temp folder outside the sandbox gets `plan.md`, `failures.json` (`index` from 1, file,
- * name, line, the first 20 comment lines), `tests/` (the suite) and `code/` (extractTree() of the merge commit, with the
- * ticket's submodules). The answer
- * (`triage` schema, cap TRIAGE_MINUTES) must pass checkShape() and checkCoverage() over the indexes; each item gets
- * checkEvidence(). Gives `{ status, exitCode, signal, reused, engine, verdicts, metrics }` (`verdicts`: `[{ file, name,
- * result, reason, why }]`).
+ * no failure starts no session; a done `judge/v3/<suite>-triage/metrics.json` with the same `merge`, `suiteHash`,
+ * `failuresHash` and `promptHash` (the sha256 of triagePrompt()) is reused. A new temp folder outside the sandbox gets
+ * `plan.md`, `failures.json` (`index` from 1, file, name, line, the first 20 comment lines), `tests/` (the suite) and
+ * `code/` (extractTree() of the merge commit, with the ticket's submodules). The answer (`triage` schema, cap
+ * TRIAGE_MINUTES) must pass checkShape() and checkCoverage() over the indexes; each item gets checkEvidence().
+ * `metrics.json` also holds `promptHash` and `tree` (the temp folder path). Gives `{ status, exitCode, signal, reused,
+ * engine, verdicts, metrics }` (`verdicts`: `[{ file, name, result, reason, why, codeQuote }]`).
  */
 export async function triageFailures({ dir, repo, ticket, suite, failures, planText, suiteHash, baseDir, model = null, codexModel = null, codexEffort = null,
   others = [], env = process.env, quota = quotaCheck, codex = 'codex', claude = 'claude', realHome = os.homedir(), quotaEveryMs = 300000, run = defaultRun, deps = {} }) {
@@ -516,11 +624,14 @@ export async function triageFailures({ dir, repo, ticket, suite, failures, planT
   const verdictsOf = (answer) => answer.items.map((a) => {
     const f = list.find((x) => x.index === a.index);
     const ev = checkEvidence({ item: a, planText, testText: readText(path.join(testsDir, f.file)), merge: ticket.merge, repo, baseDir, suitePaths, run });
-    return { file: f.file, name: f.name, result: ev.result, reason: ev.reason, why: String(a.why ?? '') };
+    return { file: f.file, name: f.name, result: ev.result, reason: ev.reason, why: String(a.why ?? ''), codeQuote: String(a.codeQuote ?? '').trim() };
   });
+  const prompt = triagePrompt();
+  const promptHash = sha(prompt);
   const old = readJson(path.join(stageOf(dir, stageRel), 'metrics.json'));
   const oldAnswer = readJson(path.join(stageOf(dir, stageRel), 'answer.json'));
-  if (old?.status === 'done' && old.merge === ticket.merge && old.suiteHash === suiteHash && old.failuresHash === failuresHash && oldAnswer) {
+  if (old?.status === 'done' && old.merge === ticket.merge && old.suiteHash === suiteHash && old.failuresHash === failuresHash && old.promptHash === promptHash
+    && oldAnswer) {
     return { status: 'done', exitCode: 0, signal: null, reused: true, engine, verdicts: verdictsOf(oldAnswer), metrics: old };
   }
   const stageDir = freshStage(dir, stageRel);
@@ -531,7 +642,7 @@ export async function triageFailures({ dir, repo, ticket, suite, failures, planT
     cpSync(testsDir, path.join(tmp, 'tests'), { recursive: true });
     extractTree({ repo, commit: ticket.merge, into: path.join(tmp, 'code'), run, excludes: [...BLIND_EXCLUDES, ...(ticket.submodules ?? []).map((s) => s.path)],
       submodules: ticket.submodules ?? [] });
-    const s = await v3Session({ stageDir, stageRel, cwd: tmp, engine, prompt: triagePrompt(), schemaName: 'triage', cap: TRIAGE_MINUTES, dir, repo, ticket, env, quota,
+    const s = await v3Session({ stageDir, stageRel, cwd: tmp, engine, prompt, schemaName: 'triage', cap: TRIAGE_MINUTES, dir, repo, ticket, env, quota,
       quotaEveryMs, claude, codex, model, codexModel, codexEffort, realHome, others, runCodexFn: deps.runCodex ?? runCodex });
     let status = s.status;
     if (status === 'done') {
@@ -543,9 +654,86 @@ export async function triageFailures({ dir, repo, ticket, suite, failures, planT
       }
     }
     const verdicts = status === 'done' ? verdictsOf(s.answer) : [];
-    const needles = leakNeedles({ repo, pr: ticket.pr, sandbox: dir, own: null, ownDir: stageRel, others, tree: tmp });
+    const needles = stageNeedles({ repo, pr: ticket.pr, sandbox: dir, name: stageRel, others, tree: tmp });
     const m = v3Metrics({ ticket, engine, s, status, needles, model: engine === 'codex' ? codexModel : model,
-      extra: { stage: 'triage', suite, merge: ticket.merge, suiteHash, failuresHash, verdicts } });
+      extra: { stage: 'triage', suite, merge: ticket.merge, suiteHash, failuresHash, promptHash, verdicts, tree: tmp } });
+    writeMetrics(path.join(stageDir, 'metrics.json'), m);
+    return { status, exitCode: exitCodeOf(status, s.signal ?? null), signal: s.signal ?? null, reused: false, engine, verdicts, metrics: m };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Checks the result failures of the suite `suite` that can be wording with the other provider, once per failure set.
+ * `failures`: `[{ result, file, name, line, comments }]` (`result`: the label `r<k>`); `results`: `[{ label, variant,
+ * runDir, resultCommit }]`. No failure starts no session. The stage is `judge/v3/<suite>-wording`. A temp folder outside
+ * the sandbox gets `plan.md`, `failures.json` (`index` from 1, result, file, name, line, the first 20 comment lines),
+ * `tests/` (the suite) and one folder `r<k>/` per result (extractTree() of its result commit from `<runDir>/tree`, with the
+ * blind excludes; the run tree holds the ticket's submodules as plain files, so they stay). A done stage with an `answer.json` and the same `merge`, `suiteHash`, `failuresHash`, `promptHash` (the
+ * sha256 of wordingPrompt()) and `results` (label, variant, resultCommit) is reused: the results are extracted again and
+ * each old item gets checkWording() again. Else the answer (`wording` schema, cap WORDING_MINUTES) must pass checkShape()
+ * and checkCoverage() over the indexes; each item gets checkWording() with the `r<k>/` folder of its result.
+ * `metrics.json` holds `stage: 'wording'`, `results` (the `r<k>` → variant map) and `tree`. The temp folder is removed in
+ * every case. Gives `{ status, exitCode, signal, reused, engine, verdicts, metrics }` (`verdicts`: `[{ file, name, label,
+ * result, reason, why, resultQuote }]`).
+ */
+export async function checkWordingFailures({ dir, repo, ticket, suite, failures, results = [], planText, suiteHash, model = null, codexModel = null,
+  codexEffort = null, others = [], env = process.env, quota = quotaCheck, codex = 'codex', claude = 'claude', realHome = os.homedir(),
+  quotaEveryMs = 300000, run = defaultRun, deps = {} }) {
+  const engine = suite === 'claude' ? 'codex' : 'claude';
+  if (!failures.length) return { status: 'done', exitCode: 0, signal: null, reused: false, engine, verdicts: [], metrics: null };
+  const stageRel = `judge/v3/${suite}-wording`;
+  const list = failures.map((f, i) => ({ index: i + 1, result: f.result, file: f.file, name: f.name, line: f.line, comments: (f.comments ?? []).slice(0, 20) }));
+  const listText = JSON.stringify(list, null, 2) + '\n';
+  const failuresHash = sha(listText);
+  const resultsRec = results.map((r) => ({ label: r.label, variant: r.variant, resultCommit: r.resultCommit }));
+  const testsDir = path.join(dir, 'judge', 'v3', suite, 'tests');
+  const suitePaths = listFiles(testsDir);
+  const prompt = wordingPrompt();
+  const promptHash = sha(prompt);
+  const extractResults = (tmp) => {
+    const used = new Set(list.map((x) => x.result));
+    for (const r of results.filter((x) => used.has(x.label))) {
+      // the run tree holds the ticket's submodules as plain files (prepare writes them), so they stay in the extract
+      extractTree({ repo: path.join(r.runDir, 'tree'), commit: r.resultCommit, into: path.join(tmp, r.label), run, excludes: BLIND_EXCLUDES });
+    }
+  };
+  const verdictsOf = (answer, tmp) => answer.items.map((a) => {
+    const f = list.find((x) => x.index === a.index);
+    const ev = checkWording({ item: a, planText, testText: readText(path.join(testsDir, f.file)), resultRoot: path.join(tmp, f.result), suitePaths });
+    return { file: f.file, name: f.name, label: f.result, result: ev.result, reason: ev.reason, why: String(a.why ?? ''), resultQuote: ev.resultQuote };
+  });
+  const old = readJson(path.join(stageOf(dir, stageRel), 'metrics.json'));
+  const oldAnswer = readJson(path.join(stageOf(dir, stageRel), 'answer.json'));
+  const reuse = old?.status === 'done' && old.merge === ticket.merge && old.suiteHash === suiteHash && old.failuresHash === failuresHash
+    && old.promptHash === promptHash && JSON.stringify(old.results ?? null) === JSON.stringify(resultsRec) && Array.isArray(oldAnswer?.items);
+  const stageDir = reuse ? null : freshStage(dir, stageRel);
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'ab-v3-'));
+  try {
+    if (reuse) {
+      extractResults(tmp);
+      return { status: 'done', exitCode: 0, signal: null, reused: true, engine, verdicts: verdictsOf(oldAnswer, tmp), metrics: old };
+    }
+    writeFileSync(path.join(tmp, 'plan.md'), planText);
+    writeFileSync(path.join(tmp, 'failures.json'), listText);
+    cpSync(testsDir, path.join(tmp, 'tests'), { recursive: true });
+    extractResults(tmp);
+    const s = await v3Session({ stageDir, stageRel, cwd: tmp, engine, prompt, schemaName: 'wording', cap: WORDING_MINUTES, dir, repo, ticket, env, quota,
+      quotaEveryMs, claude, codex, model, codexModel, codexEffort, realHome, others, runCodexFn: deps.runCodex ?? runCodex });
+    let status = s.status;
+    if (status === 'done') {
+      const errors = s.answer ? checkShape(s.answer, 'wording') : ['no answer'];
+      if (errors.length) status = `failed: bad answer (${errors.slice(0, 3).join('; ')})`;
+      else {
+        const c = checkCoverage(s.answer, 'wording', list.map((x) => x.index));
+        if (!coverageOk(c)) status = `failed: bad answer (${coverageText(c)})`;
+      }
+    }
+    const verdicts = status === 'done' ? verdictsOf(s.answer, tmp) : [];
+    const needles = stageNeedles({ repo, pr: ticket.pr, sandbox: dir, name: stageRel, others, tree: tmp });
+    const m = v3Metrics({ ticket, engine, s, status, needles, model: engine === 'codex' ? codexModel : model,
+      extra: { stage: 'wording', suite, merge: ticket.merge, suiteHash, failuresHash, promptHash, results: resultsRec, verdicts, tree: tmp } });
     writeMetrics(path.join(stageDir, 'metrics.json'), m);
     return { status, exitCode: exitCodeOf(status, s.signal ?? null), signal: s.signal ?? null, reused: false, engine, verdicts, metrics: m };
   } finally {
@@ -557,7 +745,9 @@ export async function triageFailures({ dir, repo, ticket, suite, failures, planT
  * Builds the kept set of one suite from its base run, its merge run (`items` of runSuites()) and the triage `verdicts`.
  * Kept: each test that passed on the merge commit, plus each `a-defect` test or `<load>` unit; `kind` is `regression` when
  * it passed on the base run, `unknown` when its base file was unjudged, else `new`. Dropped (with `reason`): `bad-test`,
- * `unsure`, `duplicate name`, `skipped on merge`, `unjudged on merge` (the whole file, name `<file>`). Gives `{ kept, dropped }`.
+ * `unsure`, `wording only` (a counted `wording-only` verdict: `source: 'triage'`, `why` = the triage why plus `code: <first
+ * 120 characters of codeQuote>`), `duplicate name`, `skipped on merge`, `unjudged on merge` (the whole file, name `<file>`).
+ * Gives `{ kept, dropped }`.
  */
 export function keptSet({ base, merge, verdicts = [] }) {
   const baseOf = new Map((base ?? []).map((it) => [it.file, it]));
@@ -572,7 +762,9 @@ export function keptSet({ base, merge, verdicts = [] }) {
   const failed = (file, name) => {
     const v = verdictOf(file, name);
     if (v?.result === 'a-defect') kept.push({ file, name, kind: kindOf(file, name), aDefect: true });
-    else dropped.push({ file, name, reason: v?.result === 'bad-test' ? 'bad-test' : 'unsure', why: v ? (v.reason || v.why) : 'no triage verdict' });
+    else if (v?.result === 'wording-only') {
+      dropped.push({ file, name, reason: 'wording only', source: 'triage', why: `${v.why}${v.why ? '; ' : ''}code: ${String(v.codeQuote ?? '').slice(0, 120)}` });
+    } else dropped.push({ file, name, reason: v?.result === 'bad-test' ? 'bad-test' : 'unsure', why: v ? (v.reason || v.why) : 'no triage verdict' });
   };
   for (const it of merge ?? []) {
     if (!it.judged) { dropped.push({ file: it.file, name: '<file>', reason: 'unjudged on merge', why: it.line }); continue; }
@@ -678,6 +870,64 @@ function passesUnit(k, it) {
 }
 
 /**
+ * Gives the failures of one result (`items`: `{ <suite>: items }` of runSuites()) that can be wording, per suite: a named
+ * failure (not `beforeFirstTest`) in a loaded, judged file, of a kept test that is not an `aDefect` unit, whose classify()
+ * class is not `shape`, and that is the only failure of its name in its file (a second failure of the same name, for
+ * example a shape error, could be a real fail that one wording verdict must not hide). Each path of `roots` (the result
+ * copy and its real path, also in its URL-encoded form, for example `/tmp/my%20work/B-copy` of a file URL) in the line and
+ * the comment lines becomes `<result>`. Gives `{ <suite>: [{ file, name, line, comments }] }`.
+ */
+export function wordingCandidates({ kept, items, roots = [] }) {
+  const forms = (p) => [p, pathToFileURL(p).pathname, encodeURI(p)];
+  const paths = [...new Set(roots.filter(Boolean).flatMap(forms))].sort((a, b) => b.length - a.length);
+  const hide = (text) => paths.reduce((t, p) => t.split(p).join('<result>'), String(text ?? ''));
+  const out = {};
+  for (const suite of ENGINES) {
+    out[suite] = [];
+    const keptHere = (kept[suite]?.kept ?? []).filter((k) => !k.aDefect && k.name !== '<load>');
+    for (const it of items?.[suite] ?? []) {
+      if (!it.judged || !it.loaded) continue;
+      const named = it.failures.filter((f) => !f.beforeFirstTest);
+      for (const f of named) {
+        if (it.skipped.includes(f.name)) continue;
+        if (named.filter((g) => g.name === f.name).length > 1) continue;
+        if (!keptHere.some((k) => k.file === it.file && k.name === f.name) || classify(f) === 'shape') continue;
+        out[suite].push({ file: it.file, name: f.name, line: hide(f.line), comments: (f.comments ?? []).map(hide) });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The wording drops of one suite: a kept test that is not an `aDefect` unit leaves when at least one result of `runs`
+ * (`{ <V>: { <suite>: items } }`) fails it (passesUnit() on a judged file) and every failing result has a counted
+ * `wording-only` verdict for it (`verdicts` of checkWordingFailures(); `labelOf`: `{ <V>: 'r<k>' }`). Gives `[{ file, name,
+ * why }]` (`why`: per counted verdict, the judge why plus `result r<k>: <first 120 characters of resultQuote>`).
+ */
+function wordingDrops({ suite, keptList, runs, labelOf, verdicts }) {
+  const out = [];
+  for (const k of keptList) {
+    if (k.aDefect) continue;
+    const counted = [];
+    let failing = 0, ok = true;
+    for (const [v, bySuite] of Object.entries(runs)) {
+      const it = (bySuite?.[suite] ?? []).find((x) => x.file === k.file);
+      if (!it || !it.judged || passesUnit(k, it)) continue;
+      failing++;
+      const label = labelOf[v];
+      const hit = label ? verdicts.find((x) => x.label === label && x.file === k.file && x.name === k.name && x.result === 'wording-only') : null;
+      if (!hit) { ok = false; break; }
+      counted.push(hit);
+    }
+    if (!failing || !ok) continue;
+    const why = counted.map((x) => `${x.why}${x.why ? '; ' : ''}result ${x.label}: ${String(x.resultQuote ?? '').slice(0, 120)}`).join(' | ');
+    out.push({ file: k.file, name: k.name, why });
+  }
+  return out;
+}
+
+/**
  * Scores one result on the kept set `kept` (`{ <suite>: { kept, dropped, leak } }`) with its suite runs `runs` (`{ <suite>:
  * items }`): per suite the pass and fail of the kept names (a missing name in a loaded file, a SKIP or TODO name and every
  * name of a file that did not load are fails; a file that is unjudged or missing counts its names in `unjudged`), the
@@ -730,7 +980,8 @@ export function keptIdOf(kept, suiteHashes) {
 }
 
 /**
- * Writes `judge/v3/cost.json`: the usage of every writer and triage stage folder of `judge/v3/` (also the `.try-<k>`
+ * Writes `judge/v3/cost.json`: the usage of every writer, triage and wording stage folder of `judge/v3/` (`stage`:
+ * `writer`, `triage` or `wording`; a triage or wording folder runs on the other engine than its suite; also the `.try-<k>`
  * folders, `try: true`, and a stage that did not end done): `{ claude: { total, cost, unmeasured }, codex: { total,
  * unmeasured }, activeMin, stages: [{ stage, engine, claude, codex, activeMin, try }] }`. A total that is not a number
  * stays `total: null`, never 0. A stage whose own engine has no usage, no total or an `unmeasured` Codex session adds 1
@@ -746,17 +997,17 @@ export function writeCost(dir, { requirements = false } = {}) {
   try { names = readdirSync(v3).sort(); } catch { names = []; }
   const num = (v) => (Number.isFinite(v) ? v : null);
   for (const name of names) {
-    const m = name.match(/^(claude|codex)(-triage)?(\.try-\d+)?$/);
+    const m = name.match(/^(claude|codex)(-triage|-wording)?(\.try-\d+)?$/);
     if (!m) continue;
     const metrics = readJson(path.join(v3, name, 'metrics.json'));
     if (!metrics) continue;
-    // the writer folder names its engine; a triage folder names the suite, so its engine is the other one
+    // the writer folder names its engine; a triage or wording folder names the suite, so its engine is the other one
     const engine = ENGINES.includes(metrics.engine) ? metrics.engine : m[2] ? ENGINES.find((e) => e !== m[1]) : m[1];
     const own = metrics[engine];
     if (!own || num(own.total) === null || own.unmeasured > 0) cost[engine].unmeasured++;
     const claude = metrics.claude ? { total: num(metrics.claude.total), cost: num(metrics.claude.cost) } : null;
     const codex = metrics.codex ? { total: num(metrics.codex.total) } : null;
-    cost.stages.push({ stage: m[2] ? 'triage' : 'writer', folder: name, engine: metrics.engine ?? null, claude, codex, activeMin: metrics.activeMin ?? null,
+    cost.stages.push({ stage: m[2] ? m[2].slice(1) : 'writer', folder: name, engine: metrics.engine ?? null, claude, codex, activeMin: metrics.activeMin ?? null,
       try: Boolean(m[3]) || metrics.status !== 'done' });
     cost.claude.total += claude?.total ?? 0;
     cost.claude.cost += claude?.cost ?? 0;
@@ -798,14 +1049,18 @@ const tallyOf = (items) => {
 
 /**
  * Runs judge v3 on the sandbox `dir` for `variants` (default A, B and C1 to C4; `A` is always added): the quota check (exit
- * 3), the refusals (no sandbox, a target with no `acceptance` or no `jest-json` judge rule, an unknown variant, no `judge/v2/requirements.json` of a
- * claude-config ticket), the sandbox lock `judge3`, the refusals under the lock that free it again (a missing result, no
- * `plan.md` of the B run of defaultJudgeRun()), the 2 writers in parallel (writeSuite()), the base extract
- * `judge/v3/base-extract`, the base and merge copies (`judge/v3/base`, `judge/v3/merge`), runSuites() of both suites on
- * both, the 2 triages in parallel (triageFailures()), keptSet(), a result copy `judge/v3/<V>-copy` per result (A: the merge
- * run) with runSuites(), nameGuesses(), `kept.json` (with `keptId` and the leak of each suite), `quality3` into each
- * result's `metrics.json`, and `cost.json`. A failed writer or triage gives exit 1 and writes no `quality3`; a stop ends the
- * call with its exit code.
+ * 3), the refusals (no sandbox, a target with no `acceptance` or no `jest-json` judge rule, an unknown variant, no
+ * `judge/v2/requirements.json` of a claude-config ticket), the sandbox lock `judge3`, the refusals under the lock that free
+ * it again (a missing result, no `plan.md` of the B run of defaultJudgeRun()), the 2 writers in parallel (writeSuite()),
+ * the base extract `judge/v3/base-extract`, the base and merge copies (`judge/v3/base`, `judge/v3/merge`), runSuites() of
+ * both suites on both, the 2 triages in parallel (triageFailures()), keptSet(), a result copy `judge/v3/<V>-copy` per
+ * result (A: the merge run) with runSuites(), nameGuesses(), the wording check of each suite (checkWordingFailures() in
+ * parallel, on the result failures that can be wording, the results labelled `r<k>`) and its drops (a kept test leaves
+ * only when every result that fails it has a counted `wording-only` verdict), `kept.json` (with `keptId`, the leak of each
+ * suite and the `triage` and `wording` records `{ failuresHash, tree }` or null), `quality3` into each result's
+ * `metrics.json`, and `cost.json`. The leak of a suite also counts a suspected leak of the requirement list. A failed
+ * writer, triage or wording check gives exit 1 and writes no `kept.json` and no `quality3`; a stop ends the call with its
+ * exit code.
  * A target ticket (`ticket.json` `target`) reads its target from the targets file of the harness root `root`. With no
  * `judge/v2/requirements.json`, makeRequirements() makes the list first (a failed list ends the call with exit 1, a stop
  * with its code); a suspected leak of the list marks both suites. The base and merge copies get the target setup and the
@@ -954,7 +1209,8 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
 
     const kept = {};
     ENGINES.forEach((suite, i) => {
-      const leak = Boolean(reqLeak || writers[i].metrics?.leak?.suspect || triages[i].metrics?.leak?.suspect);
+      // the same sum as refreshV3Leak() of rescan.mjs: writer, triage (wording below) and the requirements leak
+      const leak = Boolean(writers[i].metrics?.leak?.suspect || triages[i].metrics?.leak?.suspect || req?.leak?.suspect === true);
       kept[suite] = { leak, ...keptSet({ base: baseRun.items[suite], merge: mergeRun.items[suite], verdicts: triages[i].verdicts }) };
       const ks = kept[suite];
       const passed = ks.kept.filter((x) => !x.aDefect).length, aDef = ks.kept.filter((x) => x.aDefect).length;
@@ -967,6 +1223,9 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
     // both paths of each copy, taken while the copy exists (an error text can hold either)
     const copies = { A: [mergeCopy.copy, real(mergeCopy.copy)] };
     const metricsFile = { A: aMetrics };
+    // the result failures that can be wording, taken while the copy exists (A: the merge run, where every kept
+    // non-aDefect test passed, so it has none)
+    const collected = {};
     for (const v of list) {
       if (v === 'A') continue;
       const res = runs[v];
@@ -997,6 +1256,7 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
         const r = runOn(copy, v);
         if (r.status !== 'done') { say(`${v}: ${r.status}`); exitCode = Math.max(exitCode, 1); continue; }
         resultRunsOf[v] = r.items;
+        collected[v] = wordingCandidates({ kept, items: r.items, roots: copies[v] });
       } catch (e) {
         if (e.refused || isStop(e.status)) throw e;
         say(`${v}: failed: ${e.message}`);
@@ -1015,6 +1275,59 @@ export async function judge3({ dir, repo, env = process.env, variants = null, mo
       ks.dropped.push({ file: g.file, name: g.name, reason: 'name not in plan', why: g.why });
     }
     if (guesses.length) say(`name guesses: ${guesses.length} kept tests dropped (name not in plan)`);
+
+    // the wording check: per suite, the collected failures of the tests that are still kept, labels r1, r2, … in the
+    // list order for the results with such a failure (no variant name reaches the judge). A result that did not run can
+    // fail a test for a real reason that nobody saw, so then no wording check runs and no test leaves by wording.
+    const missingRuns = list.filter((v) => v !== 'A' && !resultRunsOf[v]);
+    if (missingRuns.length) say(`wording: not checked (${missingRuns.join(', ')} did not run)`);
+    const wordingIn = ENGINES.map((suite) => {
+      const stillKept = (f) => kept[suite].kept.some((k) => k.file === f.file && k.name === f.name && !k.aDefect);
+      const failures = [], results = [], labelOf = {};
+      for (const v of missingRuns.length ? [] : list) {
+        const mine = (collected[v]?.[suite] ?? []).filter(stillKept);
+        if (!mine.length) continue;
+        const label = `r${results.length + 1}`;
+        labelOf[v] = label;
+        results.push({ label, variant: v, runDir: runs[v].runDir, resultCommit: runs[v].resultCommit });
+        for (const f of mine) failures.push({ result: label, ...f });
+      }
+      return { failures, results, labelOf };
+    });
+    const wordings = await Promise.all(ENGINES.map((suite, i) => settled(() => checkWordingFailures({ ...common, suite, failures: wordingIn[i].failures,
+      results: wordingIn[i].results, suiteHash: suiteHashes[suite] }), { engine: suite === 'claude' ? 'codex' : 'claude', verdicts: [] })));
+    let wordingExit = 0;
+    ENGINES.forEach((suite, i) => {
+      const w = wordings[i];
+      if (w.status !== 'done') {
+        say(`wording ${suite}: ${w.status}`);
+        if (loginChanged(w.status)) say(LOGIN_HINT);
+        wordingExit = Math.max(wordingExit, w.exitCode || 1);
+        return;
+      }
+      if (!wordingIn[i].failures.length) return;
+      const k = w.verdicts.filter((x) => x.result === 'wording-only').length;
+      say(`wording ${suite}: ${w.verdicts.length} checked, ${k} wording only${w.reused ? ', reused' : ''}${w.metrics?.leak?.suspect ? ', leak suspected' : ''}`);
+    });
+    if (wordingExit) return { exitCode: Math.max(exitCode, wordingExit), lines };
+    let wordingDropped = 0;
+    ENGINES.forEach((suite, i) => {
+      const ks = kept[suite];
+      for (const d of wordingDrops({ suite, keptList: ks.kept, runs: resultRunsOf, labelOf: wordingIn[i].labelOf, verdicts: wordings[i].verdicts })) {
+        const at = ks.kept.findIndex((x) => x.file === d.file && x.name === d.name);
+        if (at < 0) continue;
+        ks.kept.splice(at, 1);
+        ks.dropped.push({ file: d.file, name: d.name, reason: 'wording only', source: 'wording', why: d.why });
+        wordingDropped++;
+      }
+      ks.leak = Boolean(ks.leak || wordings[i].metrics?.leak?.suspect);
+      // `tree` (the temp folder of the session) names the one stage that the kept set used: a later session with the same
+      // failures (a new prompt or new results) has another tree
+      const record = (m) => (m ? { failuresHash: m.failuresHash ?? null, tree: m.tree ?? null } : null);
+      ks.triage = record(triages[i].metrics);
+      ks.wording = record(wordings[i].metrics);
+    });
+    if (wordingDropped) say(`wording drops: ${wordingDropped} kept tests dropped (wording only)`);
     const keptId = keptIdOf(kept, suiteHashes);
     writeJson(path.join(v3, 'kept.json'), { keptId, merge: ticket.merge, suites: kept });
 

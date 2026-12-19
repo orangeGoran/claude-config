@@ -1,7 +1,7 @@
 // judge.mjs — the judge of the A/B test: the hidden tests of the merged PR on a copy of B's result, and one blind Codex
 // review of the A and B diffs in a random order. Guide: docs/ab-test.md, "The judge".
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -88,13 +88,45 @@ export function makeResultCopy({ dir, runName, resultCommit, into, run = default
   return into;
 }
 
-/** Writes each hidden test file (`hidden`: repo paths) of the merge commit `merge` of `repo` into the judge copy `copy`. */
+/**
+ * Writes each hidden test file (`hidden`: repo paths) of the merge commit `merge` of `repo` into the judge copy `copy`, with
+ * writeBelow(): a symlink of the result commit never takes a write out of the copy.
+ */
 export function writeHidden({ copy, repo, merge, hidden, run = defaultRun }) {
-  for (const p of hidden || []) {
-    const text = git(run, ['-C', repo, 'show', `${merge}:${p}`]);
-    mkdirSync(path.dirname(path.join(copy, p)), { recursive: true });
-    writeFileSync(path.join(copy, p), text);
+  for (const p of hidden || []) writeBelow(copy, p, git(run, ['-C', repo, 'show', `${merge}:${p}`]));
+}
+
+/** Tells if `p` exists as a name, also as a dangling symlink (lstat, not existsSync). */
+const nameExists = (p) => { try { lstatSync(p); return true; } catch { return false; } };
+
+/**
+ * Writes `text` to the repo path `p` below the folder `root` and never through a symlink that leads out of `root`. It makes
+ * the parent folders one at a time; each folder that exists must have its real path below the real path of `root`, else it
+ * throws `not below the copy: <p>` and writes nothing. The error is a plain error, not a refusal: judge2 and judge3 fail
+ * only the result with that path and go on with the other results. A symlink at the file path itself is removed first (the
+ * link, not its target), so the file is written in its place. Example: a copy with `test -> /home/ana` refuses
+ * `test/a.test.mjs`; a copy with `test -> tests` (inside the copy) writes `tests/a.test.mjs`. Gives the real path of the
+ * written file.
+ */
+export function writeBelow(root, p, text) {
+  const notBelow = () => new Error(`not below the copy: ${p}`);
+  // realpathSync.native: the OS rule, as the write follows it (the JS realpathSync joins `link/..` as text)
+  const realRoot = realpathSync.native(root);
+  const parts = String(p).split('/');
+  if (!p || path.isAbsolute(p) || parts.some((s) => s === '' || s === '.' || s === '..')) throw notBelow();
+  let dir = realRoot;
+  for (const part of parts.slice(0, -1)) {
+    const next = path.join(dir, part);
+    if (!nameExists(next)) mkdirSync(next);
+    let real;
+    try { real = realpathSync.native(next); } catch { throw notBelow(); }
+    if (!real.startsWith(realRoot + path.sep)) throw notBelow();
+    dir = real;
   }
+  const file = path.join(dir, parts.at(-1));
+  if (nameExists(file) && lstatSync(file).isSymbolicLink()) rmSync(file);
+  writeFileSync(file, text);
+  return file;
 }
 
 /** The hidden paths that run as test files; the other paths of a test folder (helpers, fixtures) are only written. */

@@ -472,7 +472,7 @@ function exp2Table(row) {
 const hasV3 = (row) => Boolean(row.v3?.kept || row.v3?.cost || EXP2_COLUMNS.some((v) => q3Of(row, v)));
 
 /** The dropped reasons of the v3 dropped row, in their order. */
-const V3_DROP_REASONS = Object.freeze(['bad-test', 'unsure', 'name not in plan', 'unjudged on merge']);
+const V3_DROP_REASONS = Object.freeze(['bad-test', 'unsure', 'wording only', 'name not in plan', 'unjudged on merge']);
 
 /**
  * The judge v3 rows of the table of `row` (`cell` gives the cells of one row). A result with no `quality3` shows `not
@@ -507,7 +507,7 @@ function v3Rows(row, cell) {
     suiteRow('codex'),
     ['Acceptance v3 new / regression', cell((v) => of(v, (q) => `new ${h(q.new)}, regression ${h(q.regression)}${q.unknown?.pass + q.unknown?.fail > 0 ? `, unknown ${h(q.unknown)}` : ''}`))],
     ['A defects found by v3', cell((v) => of(v, (q) => String(q.aDefects ?? 0)))],
-    ['v3 tests dropped (bad test, unsure, name not in plan, unjudged on merge)', `<td colspan="${EXP2_COLUMNS.length}">${esc(dropText)}</td>`],
+    ['v3 tests dropped (bad test, unsure, wording only, name not in plan, unjudged on merge)', `<td colspan="${EXP2_COLUMNS.length}">${esc(dropText)}</td>`],
     ['v3 passes on dropped tests', cell((v) => of(v, (q) => `${q.dropped?.pass ?? 0} pass, ${q.dropped?.fail ?? 0} fail (not in the rate)`))],
     ['v3 kept tests that fail', cell((v) => of(v, v3FailuresCell))],
   ];

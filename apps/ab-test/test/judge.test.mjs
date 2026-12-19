@@ -4,12 +4,12 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { defaultRun, takeLock, freeLock } from '../sandbox.mjs';
 import { main } from '../ab.mjs';
 import { BLIND_EXCLUDES, diffStat } from '../metrics.mjs';
-import { SHAPE_PATTERNS, REVIEW_SCHEMA, parseTap, classify, hiddenResult, runHidden, makeJudgeCopy, blindDiffs, runCodex, judge, tapName, defaultJudgeRun, parseJestJson, judgeRule, applyControl, makeResultCopy, makeMergeCopy, prepareTargetCopy } from '../judge.mjs';
+import { SHAPE_PATTERNS, REVIEW_SCHEMA, parseTap, classify, hiddenResult, runHidden, makeJudgeCopy, blindDiffs, runCodex, judge, tapName, defaultJudgeRun, parseJestJson, judgeRule, applyControl, makeResultCopy, makeMergeCopy, prepareTargetCopy, writeBelow, writeHidden } from '../judge.mjs';
 import { folder, fakeRepo, fakeSubmoduleRepo, fakeBin, writeTargets, git, usageServer, usageAt, fakeSampler, CODEX_ANSWER, CODEX_BODIES, FAKE_BOOTSTRAP } from './ab-helpers.mjs';
 
 // The real output of `check-slot.mjs one --test-reporter=tap` (Node 24) on a test file that imports a missing export.
@@ -785,4 +785,43 @@ test('runCodex gives failed when codex writes no answer', async (t) => {
   const s = await setup(t, { codex: 'noanswer' });
   const r = await runCodex({ cwd: s.home, prompt: 'review', out: path.join(s.home, 'answer.json'), env: s.env, codex: s.bin.codex });
   assert.equal(r.status, 'failed: no JSON answer');
+});
+
+test('writeBelow and writeHidden never write through a symlink of a result copy that leads out of the copy', (t) => {
+  const copy = folder(t), outside = folder(t, 'ab-canary-');
+  writeFileSync(path.join(outside, 'a.test.mjs'), 'Ana outside\n');
+  // a parent folder that leads out of the copy: refused, nothing written or made outside
+  symlinkSync(outside, path.join(copy, 'test'));
+  assert.throws(() => writeBelow(copy, 'test/a.test.mjs', 'hidden\n'), /not below the copy: test\/a\.test\.mjs/);
+  // a plain error, not a refusal: judge2 and judge3 fail only that result and go on with the others
+  assert.throws(() => writeBelow(copy, 'test/a.test.mjs', 'hidden\n'), (e) => /not below the copy/.test(e.message) && e.refused !== true);
+  assert.throws(() => writeBelow(copy, 'test/sub/b.test.mjs', 'hidden\n'), /not below the copy/);
+  assert.equal(readFileSync(path.join(outside, 'a.test.mjs'), 'utf8'), 'Ana outside\n');
+  assert.deepEqual(readdirSync(outside), ['a.test.mjs'], 'no folder is made outside');
+  for (const bad of ['../x.mjs', '/tmp/x.mjs', 'a/./b.mjs', '']) assert.throws(() => writeBelow(copy, bad, 'x'), /not below the copy/);
+  // a symlink at the file path itself: the link is replaced, its target outside stays
+  rmSync(path.join(copy, 'test'));
+  mkdirSync(path.join(copy, 'test'));
+  symlinkSync(path.join(outside, 'a.test.mjs'), path.join(copy, 'test', 'a.test.mjs'));
+  writeBelow(copy, 'test/a.test.mjs', 'hidden\n');
+  assert.equal(lstatSync(path.join(copy, 'test', 'a.test.mjs')).isSymbolicLink(), false);
+  assert.equal(readFileSync(path.join(copy, 'test', 'a.test.mjs'), 'utf8'), 'hidden\n');
+  assert.equal(readFileSync(path.join(outside, 'a.test.mjs'), 'utf8'), 'Ana outside\n');
+  // a symlink that stays inside the copy is followed
+  mkdirSync(path.join(copy, 'tests'));
+  symlinkSync(path.join(copy, 'tests'), path.join(copy, 'spec'));
+  writeBelow(copy, 'spec/new/c.test.mjs', 'inside\n');
+  assert.equal(readFileSync(path.join(copy, 'tests', 'new', 'c.test.mjs'), 'utf8'), 'inside\n');
+
+  // writeHidden of a merge commit into a copy whose test folder leads out: refused, the canary stays
+  const repo = folder(t);
+  git(repo, 'init', '-q', '-b', 'main');
+  mkdirSync(path.join(repo, 'test'));
+  writeFileSync(path.join(repo, 'test', 'a.test.mjs'), 'merge hidden\n');
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'merge');
+  const copy2 = folder(t);
+  symlinkSync(outside, path.join(copy2, 'test'));
+  assert.throws(() => writeHidden({ copy: copy2, repo, merge: 'HEAD', hidden: ['test/a.test.mjs'] }), /not below the copy/);
+  assert.equal(readFileSync(path.join(outside, 'a.test.mjs'), 'utf8'), 'Ana outside\n');
 });

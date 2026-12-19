@@ -134,8 +134,10 @@ const removeGlobs = (root, globs) => {
  * Writes the tree of the submodule `sub` (a repo path) at `commit` into `<into>/<sub>`, from the local submodule checkout
  * `<repo>/<sub>`. Throws `submodule <sub> has no commit <id8>: run git -C <repo>/<sub> fetch (or git submodule update
  * --init)` when that folder is not its own git checkout or does not have the commit. `tar` is the temp archive file.
+ * `spec` (optional) are pathspecs for `git archive` (for example `['.', ':!.claude']`), so the left-out paths are never
+ * unpacked.
  */
-export function writeSubmodule({ repo, sub, commit, into, tar, run = defaultRun }) {
+export function writeSubmodule({ repo, sub, commit, into, tar, run = defaultRun, spec = [] }) {
   const src = path.join(repo, sub);
   const hint = () => new Error(`submodule ${sub} has no commit ${String(commit).slice(0, 8)}: run git -C ${src} fetch (or git submodule update --init)`);
   const real = (p) => { try { return realpathSync(p); } catch { return null; } };
@@ -148,7 +150,7 @@ export function writeSubmodule({ repo, sub, commit, into, tar, run = defaultRun 
   if (!has || has.error || has.status !== 0) throw hint();
   const dest = path.join(into, sub);
   mkdirSync(dest, { recursive: true });
-  git(run, ['-C', src, 'archive', '--format=tar', '-o', tar, commit]);
+  git(run, ['-C', src, 'archive', '--format=tar', '-o', tar, commit, ...spec]);
   must(run, 'tar', ['-xf', tar, '-C', dest]);
   rmSync(tar, { force: true });
 }

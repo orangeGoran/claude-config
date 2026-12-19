@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultRun } from '../sandbox.mjs';
 import { main, USAGE } from '../ab.mjs';
+import { keptIdOf } from '../judge3.mjs';
 import { folder, git, fakeRepo, fakeBin, writeTargets, usageServer, usageAt, fakeSampler, failingSampler, FAKE_LOG, fakeRun, fakeVariantSandbox } from './ab-helpers.mjs';
 
 const AB = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'ab.mjs');
@@ -478,10 +479,67 @@ test('rescan with no --n also rescans the experiment 2 stages and names the old 
   assert.deepEqual(s.out.logs, ['b-1: active 10 min, no leak']);
 });
 
+test('rescan of a judge v3 stage with no tree keeps an old no-leak flag and names the reason on its line', async (t) => {
+  const s = await setup(t);
+  writeStage(s.dir, 'judge/v3/codex', { sub: 'base', leak: { suspect: false, lines: [] }, commands: ["/bin/zsh -lc 'cat ../../ticket.json'"] });
+  const file = path.join(s.dir, 'judge', 'v3', 'codex', 'metrics.json');
+  const before = readFileSync(file, 'utf8');
+  assert.equal(await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
+  assert.ok(s.out.logs.includes('judge/v3/codex: no leak (kept: no tree recorded)'), s.out.logs.join('\n'));
+  assert.equal(readFileSync(file, 'utf8'), before);
+});
+
 test('rescan of a sandbox with no B run and no stage prints no runs', async (t) => {
   const s = await setup(t);
   assert.equal(await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
   assert.equal(s.out.logs.at(-1), 'no runs');
+});
+
+test('rescan clears the false hit of a Codex judge v3 writer and refreshes kept.json and the quality3 of its keptId', async (t) => {
+  const s = await setup(t);
+  writeBRun(s.dir, 1, { log: rescanLog(), metrics: bMetrics({ suspect: false, lines: [] }) });
+  const v3 = path.join(s.dir, 'judge', 'v3');
+  const old = { suspect: true, lines: ['Bash (path outside the tree): x'] };
+  const putJson = (file, o) => { mkdirSync(path.dirname(file), { recursive: true }); writeFileSync(file, JSON.stringify(o)); };
+  // the 3 commands of #405, read from base/ of the writer's temp folder
+  writeStage(s.dir, 'judge/v3/codex', { sub: 'base', commands: ["/bin/zsh -lc \"rg -n 'x' ../plan.md\"", "/bin/zsh -lc 'cat ../requirements.json'", "/bin/zsh -lc \"sed -n '1,5p' test/a.mjs && sed -n '1,5p' ../plan.md\""] });
+  putJson(path.join(v3, 'codex', 'metrics.json'), { v: 1, status: 'done', stage: 'writer', engine: 'codex', merge: 'm1', suiteHash: 'h-codex', leak: old });
+  putJson(path.join(v3, 'claude', 'metrics.json'), { v: 1, status: 'done', stage: 'writer', engine: 'claude', merge: 'm1', suiteHash: 'h-claude', leak: { suspect: false, lines: [] } });
+  writeFileSync(path.join(v3, 'claude', 'log.jsonl'), rescanLog());
+  const suites = {
+    claude: { kept: [{ file: 'test/a.test.mjs', name: 'Ana keeps the rule' }], dropped: [], leak: false, triage: null, wording: null },
+    codex: { kept: [{ file: 'test/b.test.mjs', name: 'Ana keeps the rule' }], dropped: [], leak: true, triage: null, wording: null },
+  };
+  const keptId = keptIdOf(suites, { claude: 'h-claude', codex: 'h-codex' });
+  putJson(path.join(v3, 'kept.json'), { keptId, merge: 'm1', suites });
+  for (const r of ['a-1', 'b-1']) {
+    const file = path.join(s.dir, 'runs', r, 'metrics.json');
+    const m = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { v: 1, side: 'a', status: 'done' };
+    putJson(file, { ...m, quality3: { keptId, rate: 1, suites: { claude: { rate: 1, leak: false }, codex: { rate: 1, leak: true } } } });
+  }
+  assert.equal(await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
+  const logs = s.out.logs;
+  assert.ok(logs.includes('judge/v3/codex: no leak (before: leak suspected)'), logs.join('\n'));
+  assert.equal(logs.at(-1), 'judge/v3/kept.json: claude no leak, codex no leak (before: leak suspected), quality3 of 2 results');
+  assert.equal(JSON.parse(readFileSync(path.join(v3, 'kept.json'), 'utf8')).suites.codex.leak, false);
+  assert.equal(metricsOf(s.dir, 'a-1').quality3.suites.codex.leak, false);
+  assert.equal(metricsOf(s.dir, 'b-1').quality3.suites.codex.leak, false);
+  // a writer that did not make the kept set: no refresh
+  putJson(path.join(v3, 'claude', 'metrics.json'), { v: 1, status: 'done', stage: 'writer', engine: 'claude', merge: 'm1', suiteHash: 'h-other', leak: { suspect: false, lines: [] } });
+  s.out.logs.length = 0;
+  assert.equal(await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
+  assert.equal(s.out.logs.at(-1), 'judge/v3/kept.json: not refreshed (kept set made by other writers)');
+  // an old kept.json (no triage key) whose codex suite needs a triage that is not on disk: that suite is left as it was
+  putJson(path.join(v3, 'claude', 'metrics.json'), { v: 1, status: 'done', stage: 'writer', engine: 'claude', merge: 'm1', suiteHash: 'h-claude', leak: { suspect: false, lines: [] } });
+  const oldSuites = {
+    claude: { kept: [{ file: 'test/a.test.mjs', name: 'Ana keeps the rule' }], dropped: [], leak: false },
+    codex: { kept: [{ file: 'test/b.test.mjs', name: 'Ana keeps the rule', aDefect: true }], dropped: [], leak: true },
+  };
+  putJson(path.join(v3, 'kept.json'), { keptId: keptIdOf(oldSuites, { claude: 'h-claude', codex: 'h-codex' }), merge: 'm1', suites: oldSuites });
+  s.out.logs.length = 0;
+  assert.equal(await main(['rescan', '--ticket', '9001', '--repo', s.r.repo, '--dir', s.root], s.io), 0, s.out.errors.join('\n'));
+  assert.equal(s.out.logs.at(-1), 'judge/v3/kept.json: claude no leak, codex leak suspected (kept: triage not proven), quality3 of 0 results');
+  assert.equal(JSON.parse(readFileSync(path.join(v3, 'kept.json'), 'utf8')).suites.codex.leak, true);
 });
 
 test('cleanup removes the sandbox', async (t) => {
