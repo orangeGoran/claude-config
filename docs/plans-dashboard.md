@@ -171,6 +171,14 @@ A failed pipeline run can be blocked. The plan row then has `run.blocked` with `
 
 A `CLEANED` report, a report with no PID line, a report whose status starts with `PR OPEN`, `COMMITTED` or `NEEDS DECISION`, and a report whose own Outcome line is not `running` are never lost. A run that a usage limit stopped is not blocked: the auto-resume of the [launch queue](#launch-queue) takes it.
 
+## Stop a run
+
+The plan view of a live run has a ■ Stop button. It asks first, then stops the run's processes: the session chain of `<slug>-chain.pid`, each process with `skill-auto-pipeline <slug>.md` in its command line (the claude and Codex sessions), and all their child processes (tests, dev servers). SIGTERM goes first; a process that still lives after 5 s gets SIGKILL.
+
+A pipeline run that is not at a final status gets `## Status: ENDED — stopped by the owner; Resume` and a Timeline line. The worktree, the branch, the report and the log stay, so ▶ Resume continues the run. A generic run stops its launcher process. A plan with no live process answers "the run is not running".
+
+Example: the run of `a.md` is in Verify. You click ■ Stop and OK. The claude session and its test run end, the plan shows ENDED, and a later ▶ Resume starts again in the same worktree.
+
 Generic run state (pid, exit code, log) lives under `~/.claude/pipeline-dashboard/`. Statuses, tags, ⏸ Hold and the fast-lane pick are written to `~/.claude/pipeline-dashboard/state/<project>/plan-meta.json` for every project, never into the repo.
 
 ## Launch queue
