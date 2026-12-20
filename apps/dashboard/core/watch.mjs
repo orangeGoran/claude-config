@@ -356,16 +356,20 @@ export function capLines(text, max) {
 /**
  * Removes secrets from a text that a command printed: the user and password in a URL,
  * URL query strings, `Bearer <x>`, `<name>=<x>` for names with token, secret, password or key,
- * and GitHub or API tokens. Returns at most 500 characters.
+ * and GitHub or API tokens. Returns the full text, with no length cut.
  */
-export function redact(text) {
+export function redactFull(text) {
   return String(text ?? '')
     .replace(/(https?:\/\/)[^\s/@?#]+@/g, '$1[redacted]@')
     .replace(/(https?:\/\/[^\s?#]*)\?[^\s#]*/g, '$1?[redacted]')
     .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
     .replace(/([A-Za-z0-9_.-]*(?:token|secret|password|key)[A-Za-z0-9_.-]*)=([^\s&]+)/gi, '$1=[redacted]')
-    .replace(/\b(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-)[A-Za-z0-9_-]+/g, '[redacted]')
-    .slice(0, 500);
+    .replace(/\b(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|sk-)[A-Za-z0-9_-]+/g, '[redacted]');
+}
+
+/** Removes secrets from a text as redactFull() does. Returns at most 500 characters. */
+export function redact(text) {
+  return redactFull(text).slice(0, 500);
 }
 
 /** A file that changed this recently is never cached: it can change again with the same stat (git's "racy clean" rule). */

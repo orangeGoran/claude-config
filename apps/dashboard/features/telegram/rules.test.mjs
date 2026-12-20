@@ -51,6 +51,8 @@ test('a plan-done rule sends one text per plan PR, counts the plans, and leaves 
   const rules = [{ id: 'r4', kind: 'plan-done', plans: ['0412-login', '0413-export'], merged: false, done: [] }];
   const one = eventTexts(rules, PROJ, [opened(87, '20261215-101010-0412-login', 'Login page'), opened(90, '20261215-101010-other')]);
   assert.deepEqual(one.texts, ['shop · PR #87 opened · Login page\n1 of 2 done\nhttps://github.test/pr/87']);
+  // the card has the PR address as its link, not as a line
+  assert.deepEqual(one.cards, [{ text: 'shop · PR #87 opened · Login page\n1 of 2 done', link: 'https://github.test/pr/87', slug: '20261215-101010-0412-login', run: false }]);
   assert.equal(one.changed, true);
   assert.deepEqual(one.rules[0].done, ['0412-login']);
   // the same PR again (a second event) sends nothing
@@ -65,11 +67,29 @@ test('a plan-done rule sends one text per plan PR, counts the plans, and leaves 
 test('a run-failed rule sends the reason and the urgency once per failure', () => {
   const rules = [{ id: 'r1', kind: 'run-failed' }];
   const ev = { type: 'run-outcome', slug: '0413-export', outcome: 'failed', previous: 'running', status: 'tests failed in skill-3-test' };
-  const r = eventTexts(rules, PROJ, [ev], { urgency: (slug) => 'URGENT: x waits for ' + slug });
+  const r = eventTexts(rules, PROJ, [ev], { urgency: (slug) => 'URGENT: x waits for ' + slug, link: (slug) => 'http://h.test/?sel=' + slug });
   assert.deepEqual(r.texts, ['shop · run failed · 0413-export\nReason: tests failed in skill-3-test\nURGENT: x waits for 0413-export']);
+  assert.deepEqual(r.cards, [{ text: r.texts[0], link: 'http://h.test/?sel=0413-export', slug: '0413-export', run: true }]);
   assert.equal(r.changed, false);
+  // no options object, or only a link: no urgency line and no error
+  assert.deepEqual(eventTexts(rules, PROJ, [ev]).texts, ['shop · run failed · 0413-export\nReason: tests failed in skill-3-test']);
+  assert.equal(eventTexts(rules, PROJ, [ev]).cards[0].link, null);
+  const onlyLink = eventTexts(rules, PROJ, [ev], { link: () => 'http://h.test/x' });
+  assert.deepEqual(onlyLink.texts, ['shop · run failed · 0413-export\nReason: tests failed in skill-3-test']);
+  assert.equal(onlyLink.cards[0].link, 'http://h.test/x');
   assert.deepEqual(eventTexts(rules, PROJ, [{ ...ev, previous: 'failed' }]).texts, []);
   assert.deepEqual(eventTexts([], PROJ, [ev]).texts, []);
+});
+
+test('cards follow the order of run and PR texts in the same event batch', () => {
+  const rules = [{ id: 'r1', kind: 'run-failed' }, { id: 'r4', kind: 'plan-done', plans: ['0413-export'], merged: false, done: [] }];
+  const run = { type: 'run-outcome', slug: '0414-test', outcome: 'failed', previous: 'running', status: 'tests failed' };
+  const result = eventTexts(rules, PROJ, [run, opened(88, '0413-export', 'Export CSV')], { link: (slug) => 'http://h.test/' + slug });
+  assert.equal(result.texts.length, 2);
+  assert.deepEqual(result.cards.map(({ text, link, run: isRun }) => ({ text, link, run: isRun })), [
+    { text: result.texts[0], link: 'http://h.test/0414-test', run: true },
+    { text: result.texts[1].replace('\nhttps://github.test/pr/88', ''), link: 'https://github.test/pr/88', run: false },
+  ]);
 });
 
 test('a run-failed rule sends "run blocked" with the reason and the next step, and nothing for an old or repeat lost run', () => {
@@ -77,8 +97,10 @@ test('a run-failed rule sends "run blocked" with the reason and the next step, a
   const blocked = { kind: 'permission', reason: 'permission denied for x; last denied: Bash: git',
     next: 'Add an allow rule for the command or fix its cause, then Resume.' };
   const ev = { type: 'run-outcome', slug: '0413-export', outcome: 'failed', previous: 'running', status: 'BLOCKED: permission denied for x', blocked };
-  const [text, ...rest] = eventTexts(rules, PROJ, [ev], { urgency: () => 'Can wait.' }).texts;
+  const both = eventTexts(rules, PROJ, [ev], { urgency: () => 'Can wait.', link: (slug) => 'http://h.test/' + slug });
+  const [text, ...rest] = both.texts;
   assert.equal(rest.length, 0);
+  assert.deepEqual(both.cards, [{ text, link: 'http://h.test/0413-export', slug: '0413-export', run: true }]);
   assert.ok(text.startsWith('shop · run blocked · 0413-export\n'), text);
   assert.match(text, /\nReason: permission denied for x; last denied: Bash: git\n/);
   assert.match(text, /\nNext: Add an allow rule/);
@@ -169,6 +191,8 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
     mutedNow: () => false, listPlans: async () => [], STALE_RUN_MS: 1000,
     usageNow: () => ({ usageClaude: () => ({ windows: [{ name: 'five_hour', pct: 85, resetsAt }] }), usageCodex: () => ({ windows: [] }) }),
     sprintsNow: () => ({ active: () => [{ name: 'dec-w3' }] }),
+    dashUrl: () => 'http://127.0.0.1:4898', selQuery: (p, s) => '?sel=' + encodeURIComponent(p.name + '/' + s),
+    ledgerNow: () => ({ groupChats: () => ({ conductor: { on: true, live: false } }) }),
   };
   for (const k of TELEGRAM_NEEDS) assert.ok(k in ctx, k);
   const tg = telegramRoutes(ctx);
@@ -213,15 +237,21 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
 
     tg.onEvents(proj, [failed, opened(88, '20261215-101010-0413-export', 'Export CSV')]);
     await tg.onTick([proj]);
-    tg.onConductorAsk('shop', 'Merge #88 first?');   // r3 removed: no text
+    await tg.onConductorAsk('shop', 'Merge #88 first?');   // r3 removed: no text
     await post({ action: 'send', text: 'free text' });
     await new Promise((r) => setTimeout(r, 200));
     const texts = sent.map((s) => s.text);
     assert.ok(sent.every((s) => s.chat_id === 42 && s.url === '/bot000000:test-token-0000/sendMessage'));
-    assert.ok(texts.includes('shop · run failed · 20261215-101010-0413-export\nReason: tests failed\nURGENT: 0415-audit waits for it; its ticket is in the active sprint dec-w3.'), texts.join('|'));
-    assert.ok(texts.some((t) => t.startsWith('shop · PR #88 opened · Export CSV')));
-    assert.ok(texts.some((t) => /^Claude 5-hour usage 85% \(alert at 80%\)/.test(t)));
-    assert.ok(texts.includes('free text'));
+    // the rule cards are HTML: a bold title, bold labels and the Open link of the plan
+    assert.ok(texts.includes('<b>shop · run failed · 20261215-101010-0413-export</b>\n<b>Reason:</b> tests failed\n'
+      + '<b>URGENT:</b> 0415-audit waits for it; its ticket is in the active sprint dec-w3.\n'
+      + '<a href="http://127.0.0.1:4898/?sel=shop-api%2F20261215-101010-0413-export">Open</a>'), texts.join('|'));
+    // the PR card links to its PR and shows no second URL line
+    assert.ok(texts.includes('<b>shop · PR #88 opened · Export CSV</b>\n<a href="https://github.test/pr/88">Open</a>'), texts.join('|'));
+    assert.ok(texts.some((t) => /^<b>Claude 5-hour usage 85% \(alert at 80%\)/.test(t)));
+    assert.ok(sent.filter((s) => s.text !== 'free text').every((s) => s.parse_mode === 'HTML'));
+    // the free text of the send action stays plain
+    assert.ok(sent.some((s) => s.text === 'free text' && !('parse_mode' in s)));
     assert.ok(!texts.some((t) => t.includes('conductor asks you')));
     assert.equal(texts.length, 4, texts.join(' | '));
     // the done plan-done rule left the file; a second tick sends no quota text again
@@ -236,9 +266,398 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
     assert.equal((await get()).short, true);
     tg.onEvents(proj, [{ ...failed, slug: '20261215-101010-0415-audit' }]);
     await new Promise((r) => setTimeout(r, 200));
-    assert.equal(sent.at(-1).text, 'shop · run failed · 20261215-101010-0415-audit');
+    assert.equal(sent.at(-1).text, '<b>shop · run failed · 20261215-101010-0415-audit</b>\n'
+      + '<a href="http://127.0.0.1:4898/?sel=shop-api%2F20261215-101010-0415-audit">Open</a>');
   } finally {
     delete process.env.DASH_TELEGRAM_API;
+    fake.close();
+    rmSync(central, { recursive: true, force: true });
+  }
+});
+
+// the hold: a run card of a group with a live conductor waits for the conductor's card (fake ctx, real rules file)
+test('the hold: a run card of a group with a live conductor waits for the conductor card, and goes out when it does not come', async () => {
+  const sent = [];
+  let gate = null, refuseConductor = false;
+  const fake = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', async () => {
+      const b = JSON.parse(body || '{}');
+      sent.push(b);
+      const conductor = String(b.text).startsWith('<b>shop · the conductor asks you');
+      if (conductor && gate) await gate.promise;
+      if (conductor && refuseConductor) { res.statusCode = 500; res.end('{"ok":false}'); return; }
+      res.end('{"ok":true}');
+    });
+  });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  process.env.DASH_TELEGRAM_API = 'http://127.0.0.1:' + fake.address().port;
+  const central = mkdtempSync(path.join(os.tmpdir(), 'tg-hold-'));
+  writeFileSync(path.join(central, 'telegram.json'), JSON.stringify({ token: '000000:test-token-0000', chatId: 42 }));
+  const rulesFile = path.join(central, 'telegram-rules.json');
+  const live = { shop: true, blog: true };
+  const muted = new Set();
+  const off = new Set();
+  let listWait = null, answer;
+  const deferred = () => { let release; const promise = new Promise((r) => { release = r; }); return { promise, release }; };
+  const ctx = {
+    CENTRAL: central, json: (res, code, body) => { answer = { code, body }; },
+    loadJson: (f, d) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return d; } },
+    writeJsonFile: (f, o) => writeFileSync(f, JSON.stringify(o)),
+    mutedNow: (name) => muted.has(name), STALE_RUN_MS: 1000,
+    listPlans: async () => { if (listWait) await listWait.promise; return []; },
+    usageNow: () => ({ usageClaude: () => ({ windows: [] }), usageCodex: () => ({ windows: [] }) }),
+    sprintsNow: () => ({ active: () => [] }),
+    dashUrl: () => 'http://127.0.0.1:4898', selQuery: (p, s) => '?sel=' + encodeURIComponent(p.name + '/' + s),
+    ledgerNow: () => ({ groupChats: (g) => ({ conductor: { on: !off.has(g), live: !!live[g] } }) }),
+  };
+  for (const k of TELEGRAM_NEEDS) assert.ok(k in ctx, k);
+  const tg = telegramRoutes(ctx);
+  const post = (b) => tg.routes.find((r) => r.method === 'POST').handler({ res: {}, b }).then(() => answer);
+  const shop = { name: 'shop-api', short: 'shop', root: central, group: 'shop' };
+  const shopWeb = { name: 'shop-web', root: central, group: 'shop' };
+  const blog = { name: 'blog-web', short: 'blog', root: central, group: 'blog' };
+  const blocked = (slug, reason = 'the local API has no export route') => ({ type: 'run-outcome', slug, outcome: 'failed', previous: 'running',
+    status: 'BLOCKED: x', blocked: { kind: 'permission', reason, next: 'Fix the cause, then Resume.' } });
+  const held = () => { try { return JSON.parse(readFileSync(rulesFile, 'utf8')).state.held || []; } catch { return []; } };
+  const editHeld = (fn) => { const f = JSON.parse(readFileSync(rulesFile, 'utf8')); f.state.held = fn(f.state.held); writeFileSync(rulesFile, JSON.stringify(f)); };
+  const runSent = () => sent.filter((s) => /run (blocked|failed)/.test(s.text));
+  const askSent = () => sent.filter((s) => s.text.includes('the conductor asks you'));
+  const quiet = () => new Promise((r) => setTimeout(r, 150));
+  const until = async (fn) => { for (let i = 0; i < 150 && !fn(); i++) await new Promise((r) => setTimeout(r, 20)); assert.ok(fn(), 'until timed out'); };
+  const hold = (ms) => { process.env.DASH_TELEGRAM_HOLD_MS = String(ms); };
+  const reset = async () => { await quiet(); rmSync(rulesFile, { force: true }); sent.length = 0; hold(0); };
+  try {
+    // (a) conductor live: the run card waits; the conductor's message sends one card and ends the hold
+    await reset();
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    await quiet();
+    assert.equal(sent.length, 0, '(a) the run card waits');
+    assert.equal(held().length, 1);
+    assert.deepEqual(Object.keys(held()[0]).sort(), ['at', 'group', 'id', 'link', 'project', 'text']);
+    await tg.onConductorAsk('shop', '**Blocked run:** 0413-export');
+    await quiet();
+    assert.equal(sent.length, 1, '(a) one card');
+    assert.match(sent[0].text, /<b>Blocked run:<\/b> 0413-export/);
+    assert.match(sent[0].text, /\?checklist=shop">Open<\/a>$/);
+    assert.deepEqual(held(), []);
+
+    // The conductor card keeps text beyond the old 600-character limit and redacts secrets there.
+    await reset();
+    await tg.onConductorAsk('shop', 'a'.repeat(700) + ' token=sk-test-0000');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].text, '<b>shop · the conductor asks you</b>\n' + 'a'.repeat(700)
+      + ' token=[redacted]\n<a href="http://127.0.0.1:4898/?checklist=shop">Open</a>');
+
+    // A missing setup leaves the hold untouched. A dependency error resolves instead of rejecting.
+    await reset();
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    const setupFile = path.join(central, 'telegram.json');
+    rmSync(setupFile);
+    await assert.doesNotReject(tg.onConductorAsk('shop', 'x'));
+    assert.equal(held().length, 1);
+    assert.ok(!('sending' in held()[0]));
+    assert.equal(sent.length, 0);
+    writeFileSync(setupFile, JSON.stringify({ token: '000000:test-token-0000', chatId: 42 }));
+    const dashUrl = ctx.dashUrl;
+    ctx.dashUrl = () => { throw new Error('test error'); };
+    try { await assert.doesNotReject(tg.onConductorAsk('shop', 'x')); } finally { ctx.dashUrl = dashUrl; }
+    assert.equal(held().length, 1);
+    assert.equal(typeof held()[0].sending, 'number');
+    assert.equal(sent.length, 0);
+
+    // Short mode sends the title and checklist link and still ends the hold.
+    await reset();
+    writeFileSync(setupFile, JSON.stringify({ token: '000000:test-token-0000', chatId: 42, short: true }));
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    await tg.onConductorAsk('shop', 'The full message');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].text, '<b>shop · the conductor asks you</b>\n<a href="http://127.0.0.1:4898/?checklist=shop">Open</a>');
+    assert.deepEqual(held(), []);
+    writeFileSync(setupFile, JSON.stringify({ token: '000000:test-token-0000', chatId: 42 }));
+
+    // (b) no conductor message: the run card goes out at the first tick after the hold time, once
+    await reset();
+    hold(3600000);
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    await tg.onTick([]);
+    await quiet();
+    assert.equal(sent.length, 0, '(b) not before the hold time');
+    hold(0);
+    await tg.onTick([]);
+    await until(() => sent.length === 1);
+    assert.match(sent[0].text, /^<b>shop · run blocked · 20261215-101010-0413-export<\/b>/);
+    assert.match(sent[0].text, /\?sel=shop-api%2F20261215-101010-0413-export">Open<\/a>$/);
+    await tg.onTick([]);
+    await quiet();
+    assert.equal(sent.length, 1, '(b) a second tick sends nothing');
+
+    // (c) conductor not live: the run card goes out at once
+    await reset();
+    live.shop = false;
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    await until(() => sent.length === 1);
+    assert.deepEqual(held(), []);
+    live.shop = true;
+
+    // (d) conductor-asks paused: the run card goes out at once
+    await reset();
+    assert.equal((await post({ action: 'pause', id: 'r3', off: true })).body.ok, true);
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    await until(() => sent.length === 1);
+    assert.deepEqual(held(), []);
+
+    // (e) a changed open message sends nothing with no held card, and the card with a held card of the group
+    await reset();
+    await tg.onConductorAsk('shop', 'still waiting', { open: true });
+    await quiet();
+    assert.equal(sent.length, 0, '(e) open, nothing held');
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    await tg.onConductorAsk('shop', 'Blocked run: 0413-export', { open: true });
+    await quiet();
+    assert.equal(sent.length, 1);
+    assert.equal(askSent().length, 1);
+    assert.deepEqual(held(), []);
+
+    // (f) the hold is per group: shop's conductor message leaves blog's held card
+    await reset();
+    tg.onEvents(blog, [blocked('20261215-101010-0420-feed')]);
+    await tg.onConductorAsk('shop', 'Merge #88 first?');
+    await quiet();
+    assert.equal(sent.length, 1);
+    assert.equal(askSent().length, 1);
+    assert.deepEqual(held().map((e) => e.group), ['blog']);
+
+    // (g) conductor-asks paused after the hold: the conductor message sends nothing and keeps the entry; the tick sends it
+    await reset();
+    hold(3600000);
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    await post({ action: 'pause', id: 'r3', off: true });
+    await tg.onConductorAsk('shop', 'x');
+    await quiet();
+    assert.equal(sent.length, 0, '(g) nothing sent');
+    assert.equal(held().length, 1);
+    await tg.onTick([]);
+    await until(() => runSent().length === 1);
+    assert.deepEqual(held(), []);
+
+    // (h) a muted project sends no run blocked and no run failed card
+    await reset();
+    muted.add('shop-api');
+    live.shop = false;
+    const failedEv = { type: 'run-outcome', slug: '20261215-101010-0414-x', outcome: 'failed', previous: 'running', status: 'FAILED: test' };
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export'), failedEv]);
+    await quiet();
+    assert.equal(sent.length, 0, '(h) muted');
+    assert.deepEqual(held(), []);
+    muted.delete('shop-api');
+    live.shop = true;
+
+    // (i) 21 held cards: the oldest goes out at once and 20 stay
+    await reset();
+    hold(3600000);
+    for (let i = 1; i <= 21; i++) tg.onEvents(shop, [blocked('20261215-101010-' + String(i).padStart(4, '0') + '-x')]);
+    await until(() => sent.length === 1);
+    assert.match(sent[0].text, /20261215-101010-0001-x/);
+    assert.equal(held().length, 20);
+
+    // (j) a tick keeps a rule and a held entry that changed during its await
+    await reset();
+    hold(3600000);
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    await post({ action: 'add', rule: { kind: 'idle', minutes: 5 } });
+    listWait = deferred();
+    const tick = tg.onTick([shop]);
+    await tg.onConductorAsk('shop', 'Blocked run: 0413-export');
+    assert.equal((await post({ action: 'add', rule: { kind: 'plan-done', plans: ['0499-other'] } })).body.ok, true);
+    listWait.release();
+    await tick;
+    listWait = null;
+    const file = JSON.parse(readFileSync(rulesFile, 'utf8'));
+    assert.deepEqual(file.state.held, [], '(j) the held entry stays removed');
+    assert.ok(file.state.idle && file.state.idle.since != null, '(j) the tick saved its idle state');
+    assert.ok(file.rules.some((r) => r.kind === 'plan-done'), '(j) the new rule stays');
+    hold(0);
+    await tg.onTick([]);
+    await quiet();
+    assert.equal(runSent().length, 0, '(j) no run card');
+
+    // (k) a refused conductor card sends the held run card at once; for a muted project it sends none
+    await reset();
+    refuseConductor = true;
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    await tg.onConductorAsk('shop', 'Blocked run: 0413-export');
+    await until(() => runSent().length === 1);
+    assert.deepEqual(held(), []);
+    await reset();
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    muted.add('shop-api');
+    await tg.onConductorAsk('shop', 'Blocked run: 0413-export');
+    await quiet();
+    assert.equal(runSent().length, 0, '(k) muted: no run card');
+    assert.deepEqual(held(), []);
+    muted.delete('shop-api');
+    refuseConductor = false;
+
+    // (l) the conductor stops: the held card goes out at the next tick, before its hold time
+    await reset();
+    hold(3600000);
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    live.shop = false;
+    await tg.onTick([]);
+    await until(() => runSent().length === 1);
+    live.shop = true;
+
+    // (m) a fresh sending mark: no tick releases it, no second conductor message takes it; a 61 s old mark is released
+    await reset();
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    editHeld((h) => h.map((e) => ({ ...e, sending: Date.now() })));
+    await tg.onTick([]);
+    await tg.onConductorAsk('shop', 'x');
+    await quiet();
+    assert.equal(runSent().length, 0, '(m) a fresh mark holds');
+    assert.equal(held().length, 1);
+    editHeld((h) => h.map((e) => ({ ...e, sending: Date.now() - 61000 })));
+    await tg.onTick([]);
+    await until(() => runSent().length === 1);
+    assert.deepEqual(held(), []);
+
+    // (n) a run card hides secrets in the sent card and in state.held
+    await reset();
+    const secret = 'token=sk-test-0000 at https://x.test/a?key=1';
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export', secret)]);
+    assert.doesNotMatch(JSON.stringify(held()), /sk-test-0000|key=1/);
+    assert.match(held()[0].text, /token=\[redacted\]/);
+    live.shop = false;
+    tg.onEvents(shop, [{ type: 'run-outcome', slug: '20261215-101010-0414-x', outcome: 'failed', previous: 'running', status: 'FAILED: ' + secret }]);
+    await tg.onTick([]);
+    await until(() => runSent().length === 2);
+    for (const s of runSent()) assert.doesNotMatch(s.text, /sk-test-0000|key=1/);
+    live.shop = true;
+
+    // (o) the overflow drops the oldest entry when its project is muted now
+    await reset();
+    hold(3600000);
+    tg.onEvents(shopWeb, [blocked('20261215-101010-0001-web')]);
+    muted.add('shop-web');
+    for (let i = 2; i <= 21; i++) tg.onEvents(shop, [blocked('20261215-101010-' + String(i).padStart(4, '0') + '-x')]);
+    await quiet();
+    assert.equal(sent.length, 0, '(o) the muted oldest is dropped');
+    assert.equal(held().length, 20);
+    assert.ok(!held().some((e) => e.project === 'shop-web'));
+    muted.delete('shop-web');
+
+    // (p) a card held while the conductor card is on its way stays held
+    await reset();
+    hold(3600000);
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    gate = deferred();
+    const ask = tg.onConductorAsk('shop', 'Blocked run: 0413-export');
+    await until(() => askSent().length === 1);
+    tg.onEvents(shop, [blocked('20261215-101010-0414-other')]);
+    gate.release();
+    await ask;
+    gate = null;
+    assert.equal(held().length, 1);
+    assert.match(held()[0].text, /0414-other/);
+    assert.ok(!('sending' in held()[0]));
+
+    // (q) a tick releases a stale mark during the send; the refusal after it sends no second run card
+    await reset();
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    refuseConductor = true;
+    gate = deferred();
+    const ask2 = tg.onConductorAsk('shop', 'Blocked run: 0413-export');
+    await until(() => askSent().length === 1);
+    editHeld((h) => h.map((e) => ({ ...e, sending: Date.now() - 61000 })));
+    await tg.onTick([]);
+    await until(() => runSent().length === 1);
+    gate.release();
+    await ask2;
+    gate = null;
+    refuseConductor = false;
+    await quiet();
+    assert.equal(runSent().length, 1, '(q) no second run card');
+    assert.deepEqual(held(), []);
+
+    // (r) the overflow skips an entry with a fresh sending mark
+    await reset();
+    hold(3600000);
+    for (let i = 1; i <= 20; i++) tg.onEvents(shop, [blocked('20261215-101010-' + String(i).padStart(4, '0') + '-x')]);
+    editHeld((h) => h.map((e, i) => (i === 0 ? { ...e, sending: Date.now() } : e)));
+    tg.onEvents(shop, [blocked('20261215-101010-0021-x')]);
+    await until(() => sent.length === 1);
+    assert.match(sent[0].text, /20261215-101010-0002-x/);
+    assert.equal(held().length, 20);
+    assert.match(held()[0].text, /20261215-101010-0001-x/);
+
+    // (s) a due held card of a project that is muted now is dropped at the tick, not sent
+    await reset();
+    hold(3600000);
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    assert.equal(held().length, 1);
+    muted.add('shop-api');
+    hold(0);
+    await tg.onTick([]);
+    await quiet();
+    assert.equal(runSent().length, 0, '(s) muted: no run card');
+    assert.deepEqual(held(), []);
+    muted.delete('shop-api');
+
+    // (t) with no DASH_TELEGRAM_HOLD_MS the hold time is 10 minutes
+    await reset();
+    delete process.env.DASH_TELEGRAM_HOLD_MS;
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    editHeld((h) => h.map((e) => ({ ...e, at: Date.now() - 9 * 60000 })));
+    await tg.onTick([]);
+    await quiet();
+    assert.equal(runSent().length, 0, '(t) not after 9 minutes');
+    editHeld((h) => h.map((e) => ({ ...e, at: Date.now() - 11 * 60000 })));
+    await tg.onTick([]);
+    await until(() => runSent().length === 1);
+    assert.deepEqual(held(), []);
+
+    // (u) a conductor that is live but off holds nothing: the run card goes out at once
+    await reset();
+    off.add('shop');
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    await until(() => runSent().length === 1);
+    assert.deepEqual(held(), []);
+    off.delete('shop');
+
+    // (v) a refusal acts only on entries with its own sending mark: a second ask took the entry again
+    await reset();
+    hold(3600000);
+    tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
+    refuseConductor = true;
+    const g1 = deferred();
+    gate = g1;
+    const ask3 = tg.onConductorAsk('shop', 'Blocked run: 0413-export');
+    await until(() => askSent().length === 1);
+    editHeld((h) => h.map((e) => ({ ...e, sending: Date.now() - 61000 })));
+    gate = deferred();
+    const ask4 = tg.onConductorAsk('shop', 'Blocked run: 0413-export');
+    await until(() => askSent().length === 2);
+    const mark2 = held()[0].sending;
+    assert.ok(Date.now() - mark2 < 60000, '(v) the second ask marked the entry');
+    g1.release();
+    await ask3;
+    await quiet();
+    assert.equal(runSent().length, 0, '(v) the first refusal sends no run card');
+    assert.equal(held().length, 1);
+    assert.equal(held()[0].sending, mark2);
+    gate.release();
+    await ask4;
+    gate = null;
+    refuseConductor = false;
+    await until(() => runSent().length === 1);
+    assert.deepEqual(held(), []);
+  } finally {
+    delete process.env.DASH_TELEGRAM_API;
+    delete process.env.DASH_TELEGRAM_HOLD_MS;
+    gate?.release();
+    listWait?.release();
     fake.close();
     rmSync(central, { recursive: true, force: true });
   }

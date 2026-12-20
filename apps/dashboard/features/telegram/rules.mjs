@@ -89,17 +89,19 @@ export const samePlan = (slug, want) => slug === want || slug.replace(/^\d{8}-\d
 const branchSlug = (branch) => (/^auto\/(.+)$/.exec(String(branch || '')) || [])[1] || null;
 
 /**
- * Gives the Telegram texts of the watcher events `events` of the project `proj` (`{ name, short }`), and the changed
- * rules: `{ texts, rules, changed }`. A plan-done rule with all its plans done leaves `rules`.
- * `urgency(slug)` gives the urgency line of a failed run (see urgencyLine()).
+ * Gives the Telegram texts of the watcher events `events` of the project `proj` (`{ name, short }`), their cards and the
+ * changed rules: `{ texts, cards, rules, changed }`. A plan-done rule with all its plans done leaves `rules`.
+ * `cards` has one card `{ text, link, slug, run }` per text, in the same order: a PR card has no URL line (its link is
+ * the PR address); a run card (`run: true`) has the link `link(slug)`. The texts are not redacted here.
+ * `urgency(slug)` gives the urgency line of a failed run (see urgencyLine()); `link(slug)` gives the Open link of a run.
  * With a `run-failed` rule, a failed `run-outcome` gives `<label> · run failed · <slug>` with its status, or, when the event
  * has `blocked` (core/blocked.mjs), `<label> · run blocked · <slug>` with the reason and the next step. An event whose
  * `blocked` is `old` or `repeat` (an old lost run, a second event of the same lost session) gives no text. A lost event of
  * a new session PID, and another block whose event has no `previousBlocked`, give their text also when the previous
  * outcome was failed.
  */
-export const eventTexts = (rules, proj, events, { urgency = () => '' } = {}) => {
-  const texts = [];
+export const eventTexts = (rules, proj, events, { urgency = () => '', link = () => null } = {}) => {
+  const texts = [], cards = [];
   let changed = false;
   let out = rules.map((r) => ({ ...r }));
   const label = proj.short || proj.name;
@@ -115,9 +117,11 @@ export const eventTexts = (rules, proj, events, { urgency = () => '' } = {}) => 
         r.done = [...(r.done || []), want];
         changed = true;
         const all = r.done.length === r.plans.length;
-        texts.push([label + ' · PR #' + e.number + (e.type === 'pr-merged' ? ' merged' : ' opened') + ' · ' + (e.title || slug),
-          r.plans.length > 1 ? r.done.length + ' of ' + r.plans.length + ' done' + (all ? ': all plans of this rule are done.' : '') : '',
-          e.url || ''].filter(Boolean).join('\n'));
+        const lines = [label + ' · PR #' + e.number + (e.type === 'pr-merged' ? ' merged' : ' opened') + ' · ' + (e.title || slug),
+          r.plans.length > 1 ? r.done.length + ' of ' + r.plans.length + ' done' + (all ? ': all plans of this rule are done.' : '') : ''];
+        texts.push([...lines, e.url || ''].filter(Boolean).join('\n'));
+        // the card shows the PR address as its Open link, not as a line
+        cards.push({ text: lines.filter(Boolean).join('\n'), link: e.url || null, slug, run: false });
       }
       out = out.filter((r) => r.kind !== 'plan-done' || (r.done || []).length < r.plans.length);
     }
@@ -126,12 +130,14 @@ export const eventTexts = (rules, proj, events, { urgency = () => '' } = {}) => 
     // PID), or another block when the saved entry was not blocked (FAILED to BLOCKED)
     const newBlock = !!e.blocked && (e.blocked.kind === 'lost' || !e.previousBlocked);
     if (e.type === 'run-outcome' && e.outcome === 'failed' && (e.previous !== 'failed' || newBlock) && out.some((r) => r.kind === 'run-failed')) {
-      texts.push((e.blocked
+      const text = (e.blocked
         ? [label + ' · run blocked · ' + e.slug, 'Reason: ' + e.blocked.reason, 'Next: ' + e.blocked.next, urgency(e.slug)]
-        : [label + ' · run failed · ' + e.slug, 'Reason: ' + (e.status || 'unknown'), urgency(e.slug)]).filter(Boolean).join('\n'));
+        : [label + ' · run failed · ' + e.slug, 'Reason: ' + (e.status || 'unknown'), urgency(e.slug)]).filter(Boolean).join('\n');
+      texts.push(text);
+      cards.push({ text, link: link(e.slug), slug: e.slug, run: true });
     }
   }
-  return { texts, rules: out, changed };
+  return { texts, cards, rules: out, changed };
 };
 
 /**

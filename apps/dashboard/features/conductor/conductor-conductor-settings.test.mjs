@@ -1,5 +1,26 @@
 import { test } from 'node:test';
+import http from 'node:http';
+import { mkdirSync } from 'node:fs';
 import { assert, readFileSync, writeFileSync, existsSync, path, at, sleep, freePort, tmp, bin, home, envFor, startServer, stop, until, settle, newHome, call, groupDir, readJson, relaySocks, killRelay, world, dashAt, dash, two } from './conductor-helpers.mjs';
+
+/** Starts a fake Telegram API on a free port. `bodies` holds the JSON body of each request. */
+const fakeTelegram = async () => {
+  const bodies = [];
+  const srv = http.createServer((req, res) => {
+    let b = '';
+    req.on('data', (c) => { b += c; });
+    req.on('end', () => { try { bodies.push(JSON.parse(b)); } catch {} res.end('{"ok":true}'); });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  return { url: 'http://127.0.0.1:' + srv.address().port, bodies, close: () => new Promise((r) => srv.close(r)) };
+};
+/** Writes a Telegram setup with a fake token into the dashboard folder of the test HOME h. */
+const telegramSetup = (h) => {
+  const d = path.join(h, '.claude', 'pipeline-dashboard');
+  mkdirSync(d, { recursive: true });
+  writeFileSync(path.join(d, 'telegram.json'), JSON.stringify({ token: '000000:test-token-0000', chatId: 42 }));
+};
+const askCards = (tg) => tg.bodies.filter((b) => String(b.text).includes('the conductor asks you'));
 
 test('e2e: dash ask writes one owner message with one notification; an owner message to the conductor closes it', async () => {
   const h = newHome('home-ask');
@@ -7,7 +28,9 @@ test('e2e: dash ask writes one owner message with one notification; an owner mes
   const notifyLog = path.join(tmp, 'ask-notify.log');
   const notifier = path.join(tmp, 'ask-notifier');
   writeFileSync(notifier, '#!/bin/sh\necho "$*" >> "$NOTIFY_LOG"\n', { mode: 0o755 });
-  const srv = await startServer(envFor(h, p, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: notifier, NOTIFY_LOG: notifyLog }));
+  const tg = await fakeTelegram();
+  telegramSetup(h);
+  const srv = await startServer(envFor(h, p, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: notifier, NOTIFY_LOG: notifyLog, DASH_TELEGRAM_API: tg.url }));
   try {
     const w = await world('cd-ask', { h, p });
     const f = path.join(groupDir(w.g, h), 'owner-ask.json');
@@ -22,11 +45,18 @@ test('e2e: dash ask writes one owner message with one notification; an owner mes
     assert.ok(!Number.isNaN(Date.parse(ask.at)));
     assert.match((await dashAt(p, 'ledger', w.g)).stdout, /owner ask open since \d\d:\d\d\n/);
     await until(() => existsSync(notifyLog), 'the notification');
-    // real time: a late second notification would show here
+    await until(() => askCards(tg).length >= 1, 'the Telegram card');
+    // real time: a late second notification or Telegram card would show here
     await sleep(1000);
     const calls = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('the conductor asks you'));
     assert.equal(calls.length, 1, 'one notification for two asks');
     assert.match(calls[0], /-title cd-ask · the conductor asks you -subtitle Push the plan -message Answer in the conductor chat\. -open \S+\/\?checklist=cd-ask/);
+    // one Telegram card for two asks of one open message (the second changes the open message and ends no hold)
+    const cards = askCards(tg);
+    assert.equal(cards.length, 1, 'one Telegram card for two asks');
+    assert.equal(cards[0].parse_mode, 'HTML');
+    assert.ok(cards[0].text.startsWith('<b>cd-ask · the conductor asks you</b>'), cards[0].text);
+    assert.match(cards[0].text, /\/\?checklist=cd-ask">Open<\/a>$/);
     // a typed \n (the conductor runs one-line commands) is a line break of the message
     r = await dashAt(p, 'ask', w.g, 'All plans done.\\n**Web:**\\n1. #12 merge first');
     assert.equal(r.code, 0, r.stderr);
@@ -43,7 +73,26 @@ test('e2e: dash ask writes one owner message with one notification; an owner mes
     assert.equal(r.stdout.trim(), 'cleared', r.stderr);
     assert.equal(existsSync(f), false);
     for (const s of relaySocks(h, p, w.g)) await killRelay(s);
-  } finally { await stop(srv); }
+  } finally { await stop(srv); await tg.close(); }
+});
+
+test('e2e: DASH_NO_NOTIFY turns off the macOS notification of dash ask, not its Telegram card', async () => {
+  const h = newHome('home-ask-tg');
+  const p = await freePort();
+  const tg = await fakeTelegram();
+  telegramSetup(h);
+  // the default env of envFor() has DASH_NO_NOTIFY=1
+  const srv = await startServer(envFor(h, p, { DASH_TELEGRAM_API: tg.url }));
+  try {
+    const w = await world('cd-asktg', { h, p });
+    const r = await dashAt(p, 'ask', w.g, 'Merge #12 first?');
+    assert.equal(r.code, 0, r.stderr);
+    await until(() => askCards(tg).length >= 1, 'the Telegram card');
+    await sleep(1000);
+    assert.equal(askCards(tg).length, 1);
+    assert.ok(askCards(tg)[0].text.startsWith('<b>cd-asktg · the conductor asks you</b>'));
+    for (const s of relaySocks(h, p, w.g)) await killRelay(s);
+  } finally { await stop(srv); await tg.close(); }
 });
 
 test('e2e: a delivery of events to the conductor leaves the owner message open', async () => {

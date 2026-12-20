@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseWaitsFor, prMap, prEvents, headMoves, outcomeEvents, runLimit, runLimitStop, turnLimitStop, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
+import { parseWaitsFor, prMap, prEvents, headMoves, outcomeEvents, runLimit, runLimitStop, turnLimitStop, runTicketEvents, runningCount, canAutoLaunch, capLines, redact, redactFull, sameConditions, upgradeStale, statMemo, RACY_MS } from '../core/watch.mjs';
 import * as textM from '../page/js/text.js';
 import { slotReason } from '../page/js/slot-wait.js';
 import { fastLaneChip } from '../features/fast-lane/page.js';
@@ -80,6 +80,12 @@ test('redact: removes query strings, bearer tokens, key=value secrets and known 
   assert.equal(redact('plain text, nothing secret'), 'plain text, nothing secret');
   assert.equal(redact('x'.repeat(2000)).length, 500);
   assert.equal(redact(null), '');
+});
+
+test('redactFull: hides a secret after character 500 and cuts nothing; redact keeps its 500 cut', () => {
+  const text = 'a'.repeat(1000) + ' token=abc ' + 'b'.repeat(1000);
+  assert.equal(redactFull(text), 'a'.repeat(1000) + ' token=[redacted] ' + 'b'.repeat(1000));
+  assert.equal(redact(text), 'a'.repeat(500));
 });
 
 const row = (number, state, extra = {}) => ({ number, state, isDraft: false, title: 'PR ' + number,
