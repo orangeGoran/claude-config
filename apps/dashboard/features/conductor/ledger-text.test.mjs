@@ -1,0 +1,43 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { ledgerText, enginesText } from './ledger-text.mjs';
+
+// a made-up group: one ticket with one plan row with no run, a conductor with one lead, one sprint, a ledger file
+const d = {
+  group: 'shop',
+  projects: [{ name: 'shop-api' }, { name: 'shop-web', bootstrap: 'outdated', upgradeRun: { state: 'running', pr: 12 } }],
+  chain: { tickets: [{ key: 'shop-api#7', done: false, plans: [{ project: 'shop-api', slug: '20261215-101010-0413-export', step: 'ready', pr: { number: 88, state: 'OPEN' } }] }], untracked: [] },
+  conductor: { on: true, queued: 1, maxRounds: 2, board: null, leads: [{ lead: 'lead', project: 'shop-api', live: true, busy: true }], go: [] },
+  sprints: [{ name: 'export', status: 'active', priority: 1, deadlineText: '2026-12-31', engines: { test: 'codex' }, tickets: [{ done: true }, { done: false }] }],
+  contracts: [],
+  ledger: { path: '/tmp/shop-ledger.md', exists: true, text: '# Ledger\n\n- note one\n' },
+};
+
+const LINES = [
+  'group shop: shop-api, shop-web',
+  'ticket shop-api#7',
+  '  shop-api 20261215-101010-0413-export ready PR #88 OPEN',
+  'conductor: on, 1 queued',
+  'validation rounds: 2',
+  'board: none',
+  'lead shop-api: working',
+  'sprint export: active, priority 1, deadline 2026-12-31, engines test codex, 1/2 tickets done',
+  'upgrade shop-web: outdated, run running, PR #12',
+];
+
+test('ledgerText gives the lines of dash ledger, with the ledger line and the ledger file text at the end', () => {
+  assert.equal(ledgerText(d), [...LINES, 'ledger: /tmp/shop-ledger.md', '', '# Ledger\n\n- note one'].join('\n'));
+});
+
+test('ledgerText with file: false leaves out the ledger line and the ledger file text', () => {
+  const t = ledgerText(d, { file: false });
+  assert.equal(t, LINES.join('\n'));
+  assert.doesNotMatch(t, /ledger:/);
+  assert.doesNotMatch(t, /note one/);
+});
+
+test('ledgerText says "no file yet" for a missing ledger file, and enginesText gives "" for no engines', () => {
+  assert.ok(ledgerText({ group: 'blog', ledger: { path: '/tmp/b.md', exists: false } }).endsWith('ledger: /tmp/b.md (no file yet)'));
+  assert.equal(enginesText(null), '');
+  assert.equal(enginesText({ test: 'codex', implement: 'nope' }), 'test codex');
+});
