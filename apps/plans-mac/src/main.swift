@@ -4,7 +4,7 @@
 // Closing the window hides it: the page stays loaded, and runs and chats never stop (they run under the server).
 // Run with -message, the program only sends one notification with the Shipyard icon and exits (see sendNotification).
 // Native parts: Allow / Deny on a permission ask notification, the Dock badge, keep awake, the reload after a server
-// restart and the update bar (Build and install). The app calls the server natively only on appURL.
+// restart, the update bar (Build and install) and shipyard:// links (pageURL). The app calls the server natively only on appURL.
 import AppKit
 import UserNotifications
 import WebKit
@@ -28,6 +28,21 @@ let appOrigin = origin(appURL)
 func sameOrigin(_ url: URL?) -> Bool {
   guard let a = appOrigin, let b = origin(url) else { return false }
   return a.0 == b.0 && a.1 == b.1 && a.2 == b.2
+}
+
+/// The link type that build.mjs registers in Info.plist (LINK_SCHEME): the server's /open page sends these links.
+let linkScheme = "shipyard"
+
+/// Gives the dashboard page of a shipyard:// link: shipyard://open/?checklist=a → <appURL>/?checklist=a.
+/// The page is always the root path, so a link can only select what the page shows. nil for another scheme or host.
+func pageURL(fromLink link: URL) -> URL? {
+  guard link.scheme?.lowercased() == linkScheme, link.host?.lowercased() == "open",
+        let parts = URLComponents(url: link, resolvingAgainstBaseURL: false),
+        var out = URLComponents(url: appURL, resolvingAgainstBaseURL: false) else { return nil }
+  out.path = "/"
+  out.percentEncodedQuery = parts.percentEncodedQuery
+  out.fragment = nil
+  return out.url
 }
 
 /// Gives the URL of a server path (for example "/api/app") on the app's origin.
@@ -842,6 +857,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     } else {
       headerTitleBar(false)
     }
+  }
+
+  // --- shipyard:// links (a Telegram Open link goes through the server's /open page, which sends one)
+
+  /// Opens each shipyard:// link as its dashboard page in the window, as a notification click does.
+  func application(_ application: NSApplication, open urls: [URL]) {
+    for url in urls { if let page = pageURL(fromLink: url) { openFromNotification(page) } }
   }
 
   // --- notification clicks

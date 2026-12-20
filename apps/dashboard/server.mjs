@@ -154,6 +154,8 @@ Environment
                       osascript)
   DASH_BUILD_APP=<f>  the program that POST /api/app/build runs instead of
                       node apps/plans-mac/build.mjs (for tests)
+  DASH_APP_PATH=<dir> the Shipyard app that GET /open checks for the
+                      shipyard:// link type (default ~/Applications/Shipyard.app)
   QA_REPORTS_PORT=<n> port for the browser-usability-test report pages
                       (default 4898, http://localhost:<n>/<project>/<file>.html)
   QA_HOME=<dir>       where those reports live (default
@@ -675,7 +677,7 @@ const ROUTES = [
     }
     return json(res, 200, { ok: true, hold: value });
   }) },
-  ...shipyard.routes.slice(4, 5),
+  ...shipyard.routes.slice(4, 6),
   ...FEATURES.flatMap((entry) => features[entry.name]?.routes || []),
 ];
 // the server does not start with a bad route table: a duplicate row would make the answer depend on the row order

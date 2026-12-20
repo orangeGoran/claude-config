@@ -16,7 +16,7 @@ const SENDING_MS = 60000;
 /**
  * The Telegram feature: one-way messages to the owner for the rules the owner set (features/telegram/rules.mjs).
  * Each message is a card (cardHtml() of telegram.mjs): a bold title, bold labels, and an Open link — a run card links to
- * its plan (`<dashUrl>/?sel=…`), a PR card to its PR, a conductor card to the group's checklist (`?checklist=<group>`).
+ * its plan (`<dashUrl>/open?sel=…`), a PR card to its PR, a conductor card to the group's checklist (`/open?checklist=<group>`). /open hands the link to Shipyard when this Mac has it.
  * Quota and idle cards have no link. Each card text is redacted (redactFull()) before it is saved or sent.
  * The hold: a run card (failed or blocked) of a group whose conductor is on and live, while the conductor-asks rule is
  * active, waits in `state.held` (at most HELD_MAX) for the conductor's message. The next conductor message of the group
@@ -84,7 +84,7 @@ export function telegramRoutes(ctx) {
     const { rules, state } = load();
     // a paused rule (off) sends nothing and keeps its place; the done marks of the active rules come back in place
     const r = eventTexts(rules.filter((x) => !x.off), proj, events, { urgency: (slug) => urgencyOf(proj, slug),
-      link: (slug) => ctx.dashUrl() + '/' + ctx.selQuery(proj, slug) });
+      link: (slug) => ctx.dashUrl() + '/open' + ctx.selQuery(proj, slug) });
     const after = new Map(r.rules.map((x) => [x.id, x]));
     const merged = rules.filter((x) => x.off || after.has(x.id)).map((x) => (x.off ? x : after.get(x.id)));
     // a muted project sends no run card (failed or blocked); its plan-done rules still count (the owner named those plans)
@@ -176,7 +176,7 @@ export function telegramRoutes(ctx) {
       if (open && !claimed.size) return;
       // part 2: the conductor card
       const ok = await sendCard(c, { text: group + ' · the conductor asks you\n' + redactFull(String(text)),
-        link: ctx.dashUrl() + '/?checklist=' + encodeURIComponent(group) });
+        link: ctx.dashUrl() + '/open?checklist=' + encodeURIComponent(group) });
       if (!claimed.size) return;
       // part 3: only the claimed entries that still carry this call's mark (a tick can have released a stale one)
       const cur = load();
