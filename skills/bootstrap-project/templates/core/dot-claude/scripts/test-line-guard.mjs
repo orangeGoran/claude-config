@@ -37,7 +37,7 @@ import { suiteCommand } from './check-slot.mjs';
 
 /** The core scripts that ship a self-test: their fixed rows `node --test .claude/scripts/<name>.selftest.mjs` pass. */
 export const CORE_SELFTESTS = ['big-file-guard', 'check-slot', 'codex-step', 'compact-hooks', 'lane-check',
-  'run-report', 'run-usage', 'ship', 'suite-mark', 'test-line-guard'];
+  'review-patch', 'run-report', 'run-usage', 'ship', 'suite-mark', 'test-line-guard'];
 
 /** The wrappers that the hook skips before it reads the command word. */
 export const WRAPPERS = ['env', 'command', 'time', 'nice', 'timeout', 'nohup', 'exec', 'stdbuf', 'npx', 'bunx', 'pnpm exec', 'pnpm dlx', 'yarn exec', 'npm exec'];

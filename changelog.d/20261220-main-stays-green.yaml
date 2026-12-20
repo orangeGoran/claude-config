@@ -1,0 +1,20 @@
+kind: fixed
+audience: internal
+scope: tests
+summary: |
+  Six tests that failed on main from time to time, or always, are fixed, so a
+  red test on main means a new defect again. The test-line hook now also lets
+  the "Test review-patch.mjs" row run.
+internal: |
+  The template test-line-guard.mjs names review-patch in CORE_SELFTESTS (#413),
+  and the engines test of dashboard-router.test.mjs takes its labels from
+  ENGINE_VALUE_LABELS (#413). bootstrap-collect-run.test.mjs clones a private
+  --no-local fixture once per file instead of the live checkout (#407). The
+  watcher resume tests wait with resumeWhenFree() of watcher-helpers.mjs until
+  the server accepts the resume (#399). The check-slot self-test waits for the
+  waiting ticket, stops the whole process tree before cleanup and removes its
+  folder with retries (#399). The worker tests wait for events instead of
+  fixed time windows, through FAKE_GATE_DIR of the fake suite and a held done
+  answer (#379). The repo copies `.claude/scripts/test-line-guard.mjs` and
+  `.claude/scripts/check-slot.selftest.mjs` must be copied from the template
+  by hand.
