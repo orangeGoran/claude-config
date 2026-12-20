@@ -6,7 +6,7 @@
 // test/bootstrap-project*.test.mjs files, the clone keeps only a stub test/bootstrap-project.test.mjs
 // (VERIFY_STUB), so the verify step of a run takes milliseconds: the real files run once in
 // npm test, not once more in each run test.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync, appendFileSync, symlinkSync, readdirSync } from 'node:fs';
@@ -110,8 +110,37 @@ test('stub: no template has the break placeholder', () => {
 });
 `;
 
+// #407: a local-path clone of the live checkout copies the files of its object store one by one.
+// That store is shared by the main checkout and every worktree, where runs and chats commit and
+// fetch at the same time, so a temp object or pack file that goes away during the walk fails the
+// copy ("failed to copy file"). The file therefore makes one private fixture clone with
+// --no-local (git's normal transport, a consistent copy that ignores temp files) on the first
+// setup() call, and each test clones that fixture, which nothing else writes to. The fixture keeps
+// the full history: the run computes a merge base.
+let fixture = null;
+const FIXTURE_ENV = { ...process.env, GIT_CONFIG_NOSYSTEM: '1' };
+for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete FIXTURE_ENV[k];
+
+/** Returns the path of the private fixture clone of this repo, and makes it on the first call. */
+function fixtureRepo() {
+  if (fixture) return fixture.repo;
+  const dir = testTmpDir('bootstrap-collect-fixture-');
+  const repo = path.join(dir, 'claude-config');
+  try {
+    execFileSync('git', ['clone', '-q', '--no-local', ROOT, repo], { env: { ...FIXTURE_ENV, HOME: dir }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (e) {
+    // a failed clone leaves no fixture, so the next setup() tries the clone again
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    throw e;
+  }
+  fixture = { dir, repo };
+  return repo;
+}
+after(() => { if (fixture) rmSync(fixture.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+
 /** Makes a throwaway claude-config clone with a bare origin, a temp HOME with a wave of two projects, and the fakes. */
 function setup({ wave = true, extra = {} } = {}) {
+  const source = fixtureRepo();
   const dir = testTmpDir('bootstrap-collect-test-');
   const home = path.join(dir, 'home'), bin = path.join(dir, 'bin');
   mkdirSync(home); mkdirSync(bin);
@@ -123,7 +152,7 @@ function setup({ wave = true, extra = {} } = {}) {
   for (const k of ['FAKE_MODE', 'FAKE_TOUCH', 'FAKE_FILE', 'FAKE_LINE']) delete env[k];
   const g = (cwd, ...a) => execFileSync('git', a, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   const repo = path.join(dir, 'claude-config'), origin = path.join(dir, 'origin.git');
-  g(dir, 'clone', '-q', '--no-hardlinks', ROOT, repo);
+  g(dir, 'clone', '-q', '--no-hardlinks', source, repo);
   g(repo, 'checkout', '-q', '-B', 'main');
   writeFileSync(path.join(repo, 'test/bootstrap-project.test.mjs'), VERIFY_STUB);
   // the clone keeps only the stub: the other bootstrap-project test files go (HEAD may have none yet)
@@ -166,6 +195,18 @@ const collectedLines = (t, hash = WAVE) => read(path.join(t.home, '.claude/pipel
   .split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.kind === 'collected');
 const slugOf = (hash, round = 1) => C.collectSlug(hash, round);
 const NIMBUS = /nimbus|Nimbus Example Co/i;
+
+test('setup() clones the private fixture, not the live checkout', () => {
+  const t = setup({ wave: false });
+  try {
+    // the oldest HEAD reflog entry is "clone: from <source>"; setup() later points origin at the bare repo
+    const first = t.g(t.repo, 'reflog', 'show', '--format=%gs', 'HEAD').split('\n').pop();
+    const m = /^clone: from (.+)$/.exec(first);
+    assert.ok(m, first);
+    assert.equal(realpathSync(m[1]), realpathSync(fixture.repo));
+    assert.notEqual(realpathSync(m[1]), realpathSync(ROOT));
+  } finally { done(t); }
+});
 
 test('the happy path with --no-push commits the template and the changelog entry; a push run then opens the PR and marks the ids collected', () => {
   const t = setup();

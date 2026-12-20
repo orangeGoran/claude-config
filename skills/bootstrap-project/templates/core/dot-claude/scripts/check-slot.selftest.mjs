@@ -90,7 +90,8 @@ function repo({ test: testCmd = `${NODE} fake-suite.mjs --workers=<workers>`, te
 
 const cleanup = (r) => {
   try { chmodSync(r.pool, 0o755); } catch { /* gone */ }
-  rmSync(r.dir, { recursive: true, force: true });
+  // retries: a killed process that still writes makes a plain rmSync fail with ENOTEMPTY
+  rmSync(r.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 };
 const run = (r, args, env = {}) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: r.repo, env: { ...r.env, ...env }, encoding: 'utf8', timeout: 60000 });
 
@@ -136,6 +137,49 @@ const readTicket = (r, n) => JSON.parse(readFileSync(ticketPath(r, n), 'utf8'));
 const hold = (r, k, pid = process.pid) => writeFileSync(path.join(r.pool, `slot-${k}.lock`), JSON.stringify({ pid }));
 const killPidFile = (f) => { try { process.kill(Number(readFileSync(f, 'utf8')), 'SIGKILL'); } catch { /* gone */ } };
 const stopAll = (ws) => { for (const w of ws) { if (w && w.code === null) w.child.kill('SIGKILL'); } };
+/** Tells if a process group still has a member (EPERM counts as alive). */
+const groupLive = (pgid) => { try { process.kill(-pgid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+/** Gives the pid in a pid file, or null when the file is missing or holds no number. */
+const pidIn = (f) => { try { const n = Number(readFileSync(f, 'utf8').trim()); return n > 0 ? n : null; } catch { return null; } };
+/** Counts the parts that the wrapper said it starts: the "part <i>/<n> started" lines, or 1 for the one-ticket line. */
+const partsSaid = (w) => (w ? (w.out.match(/part \d+\/\d+ started/g) || []).length || (/: 1 ticket, /.test(w.out) ? 1 : 0) : 0);
+
+/**
+ * Stops the wrappers in ws and every fake suite and grandchild they started, and waits until all ended, so
+ * cleanup() never races a process that still writes. (1) It writes waitFile, so each fake suite stops waiting and
+ * exits by itself, also one whose pid file is not written yet. (2) It kills each wrapper that still runs and awaits
+ * its exit, so no new part starts. (3) It kills each pid of the fake pid files in r.pids and of gcFiles that still
+ * runs, and each process group of the groups files in r.pool that still has a member, until none runs and each
+ * part that a wrapper said has its pid file (bound 5000 ms). A missing pid file is
+ * not an error; at the bound it throws an error that names the pids that still run.
+ */
+async function stopTree(r, ws, { waitFile, gcFiles = [] } = {}) {
+  if (waitFile) { try { writeFileSync(waitFile, ''); } catch { /* the folder is gone */ } }
+  for (const w of ws) {
+    if (w && w.code === null) { w.child.kill('SIGKILL'); await w.exit; }
+  }
+  const said = ws.reduce((n, w) => n + partsSaid(w), 0);
+  let live = [];
+  const done = () => {
+    let fakes = [];
+    try { fakes = readdirSync(r.pids).filter((f) => /^fake-.+\.pid$/.test(f)).map((f) => path.join(r.pids, f)); } catch { /* gone */ }
+    live = [...fakes, ...gcFiles].map(pidIn).filter((p) => p !== null && running(p));
+    for (const p of live) { try { process.kill(p, 'SIGKILL'); } catch { /* gone */ } }
+    // each part shell writes its group id before the fake starts, and the grandchild stays in that
+    // group: a grandchild whose pid file the killed fake never wrote still ends with its group
+    let groups = [];
+    try { groups = groupFiles(r.pool).flatMap((f) => readFileSync(path.join(r.pool, f), 'utf8').split('\n')).map(Number).filter((g) => g > 0); } catch { /* gone */ }
+    const liveGroups = groups.filter(groupLive);
+    for (const g of liveGroups) { try { process.kill(-g, 'SIGKILL'); } catch { /* gone */ } }
+    live.push(...liveGroups.map((g) => `group ${g}`));
+    return live.length === 0 && fakes.length >= said;
+  };
+  try {
+    await until(done, 5000, 'the stop of the tree');
+  } catch {
+    throw new Error(`stopTree: after 5000 ms, still running: ${live.join(', ') || 'none'}; parts said: ${said}`);
+  }
+}
 
 /**
  * Writes a ticket file of the test process (or of pid) with the given need and state; a "run"
@@ -1409,8 +1453,9 @@ test('an error of the wrapper is exit 2 with a cannot-run line, not a failed sui
 test('signal: SIGTERM stops the suite and its grandchild, exit 143, the ticket is given back', async () => {
   const r = repo();
   const gc = r.file('gc');
+  let w;
   try {
-    const w = launch(r, ['full'], { FAKE_GRANDCHILD: gc, FAKE_WAIT_FILE: r.file('never') });
+    w = launch(r, ['full'], { FAKE_GRANDCHILD: gc, FAKE_WAIT_FILE: r.file('never') });
     const groups = path.join(r.pool, 'ticket-000000000001.groups');
     await until(() => existsSync(`${gc}-1`) && existsSync(groups) && readFileSync(groups, 'utf8').trim() !== '', 15000, 'group');
     const fake = Number(readFileSync(path.join(r.pids, 'fake-1.pid'), 'utf8'));
@@ -1424,8 +1469,7 @@ test('signal: SIGTERM stops the suite and its grandchild, exit 143, the ticket i
     assert.deepEqual(tickets(r.pool), []);
     assert.deepEqual(groupFiles(r.pool), []);
   } finally {
-    killPidFile(`${gc}-1`);
-    cleanup(r);
+    try { await stopTree(r, [w], { waitFile: r.file('never'), gcFiles: [`${gc}-1`] }); } finally { cleanup(r); }
   }
 });
 
@@ -1437,7 +1481,8 @@ test('signal while one part runs and one waits: exit 143, the waiting ticket goe
     // part 1 has a grandchild that ignores SIGTERM: its group lives until the SIGKILL after KILL_WAIT_MS
     w = launch(r, ['full'], { CHECK_SLOT_BUDGET: '2', FAKE_WAIT_FILE: r.file('never'), FAKE_WAIT_SHARD: '1', FAKE_GRANDCHILD: gc, FAKE_GRANDCHILD_SHARD: '1', FAKE_GRANDCHILD_TRAP: '1' });
     await until(() => /part 1\/2 started/.test(w.out) && existsSync(path.join(r.pids, 'fake-1.pid')) && existsSync(`${gc}-1.ready`), 15000, 'part 1 runs');
-    assert.equal(readTicket(r, 2).state, 'wait');
+    // readTicket() throws while the ticket file is missing; the until() of this file does not catch
+    await until(() => { try { return readTicket(r, 2).state === 'wait'; } catch { return false; } }, 15000, 'part 2 waits');
     const fake = Number(readFileSync(path.join(r.pids, 'fake-1.pid'), 'utf8'));
     const grand = Number(readFileSync(`${gc}-1`, 'utf8'));
     w.child.kill('SIGTERM');
@@ -1451,7 +1496,9 @@ test('signal while one part runs and one waits: exit 143, the waiting ticket goe
     assert.equal(running(grand), false);
     assert.doesNotMatch(w.out, /part 2\/2 started/);
     assert.deepEqual(tickets(r.pool), []);
-  } finally { killPidFile(`${gc}-1`); stopAll([w]); cleanup(r); }
+  } finally {
+    try { await stopTree(r, [w], { waitFile: r.file('never'), gcFiles: [`${gc}-1`] }); } finally { cleanup(r); }
+  }
 });
 
 test('signal during the wait: exit 143, the suite never starts, its ticket is gone', async () => {

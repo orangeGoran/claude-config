@@ -88,6 +88,10 @@ test('end to end: the rendered hook blocks a bare vitest run with the one row an
     const line = hook('node .claude/scripts/check-slot.mjs one src/orders.test.ts');
     assert.equal(line.status, 0, line.stderr);
     assert.equal(line.stderr, '');
+    // #413: the core self-test row "Test review-patch.mjs" passes the hook
+    const selftest = hook('node --test .claude/scripts/review-patch.selftest.mjs');
+    assert.equal(selftest.status, 0, selftest.stderr);
+    assert.equal(selftest.stderr, '');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

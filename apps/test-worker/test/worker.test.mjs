@@ -386,7 +386,9 @@ test('a done that the coordinator never accepts logs its line with not sent (sta
     const c = await coordinator({ done: () => answer });
     try {
       const lines = [];
-      const { w } = worker(c, { repos: ['https://github.com/example/other.git'], doneMaxMs: 250, log: (l) => lines.push(l) });
+      // #379: a 3 s window, so a slow first done under load still leaves time for the retry (sendDone() retries only
+      // when now + doneRetryMs is inside the window)
+      const { w } = worker(c, { repos: ['https://github.com/example/other.git'], doneMaxMs: 3000, doneRetryMs: 50, log: (l) => lines.push(l) });
       const j = job(shas.main);
       await w.runJob(j);
       assert.ok(c.calls.done.length >= 2, 'the done rule tried again');
@@ -542,15 +544,29 @@ test('two workers that start on one stale lock → exactly one takes it', async 
   writeFileSync(path.join(home, 'worker.lock'), JSON.stringify({ pid: dead, start: null }));
   const script = `const { takeLock } = await import(${JSON.stringify(WORKER)});
 console.log(takeLock(${JSON.stringify(home)}) ? 'took' : 'busy');
-await new Promise((r) => setTimeout(r, 1500));`;
-  const run = () => new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
-    let out = '';
-    child.stdout.on('data', (d) => { out += d; });
-    child.on('exit', () => resolve(out.trim()));
-  });
-  const results = await Promise.all([run(), run()]);
-  assert.deepEqual(results.sort(), ['busy', 'took']);
+process.stdin.resume();
+await new Promise((r) => process.stdin.on('end', r));`;
+  // #379: each child holds the lock until the test ends its stdin, not for a fixed time, so the two children
+  // always overlap: a second child that starts after the first exited would see a dead pid and also take the lock
+  const run = () => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['pipe', 'pipe', 'inherit'] });
+    const res = { child, out: '' };
+    child.stdout.on('data', (d) => { res.out += d; });
+    res.exit = new Promise((resolve) => child.on('exit', resolve));
+    return res;
+  };
+  const kids = [run(), run()];
+  try {
+    assert.ok(await until(() => kids.every((k) => k.out.includes('\n')), 15000), 'both children printed a line: ' + kids.map((k) => k.out).join('|'));
+    assert.deepEqual(kids.map((k) => k.out.trim()).sort(), ['busy', 'took']);
+  } finally {
+    for (const k of kids) {
+      k.child.stdin.end();
+      const t = setTimeout(() => k.child.kill('SIGKILL'), 2000);
+      await k.exit;
+      clearTimeout(t);
+    }
+  }
 });
 
 test('the command: --budget 6 writes {"cores": 6} into the pool budget.json; SIGTERM ends it and drops the lock', async () => {
@@ -919,15 +935,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 test('a running job: the job lines stay the same; step lines before the done line, status lines with counts and the warning, the summary last', async () => {
   const c = await coordinator();
+  // #379: the fake suite prints until the test writes `quiet`, then stays silent until `end`; no real ps, so a slow ps
+  // under load cannot make every test-phase line a WARNING line
+  const gate = mkdtempSync(path.join(tmp, 'gate-'));
+  let pending;
   try {
     const said = [];
     const all = [];
     const { w } = worker(c, {
-      env: { FAKE_TESTS: '1', FAKE_SLEEP: '1500' }, statusMs: 100, silentWarnMs: 300,
+      env: { FAKE_TESTS: '1', FAKE_GATE_DIR: gate }, statusMs: 100, silentWarnMs: 300, ps: async () => '',
       log: (l) => { said.push(l); all.push(l); }, progress: (l) => all.push(l),
     });
     const j = job(shas.red, { part: 1, parts: 3 });
-    await w.runJob(j);
+    pending = w.runJob(j);
+    const lastOutput = new RegExp(` job ${j.id} status test \\d+ s · .* · tests 3 passed, 1 failed( · .*)? · last output \\d+ s ago$`);
+    assert.ok(await until(() => all.some((l) => lastOutput.test(l))), 'a status line with the counts and the last output time:\n' + all.join('\n'));
+    writeFileSync(path.join(gate, 'quiet'), '');
+    const warning = new RegExp(` job ${j.id} status test \\d+ s · .* · WARNING: no output for \\d+ s$`);
+    assert.ok(await until(() => all.some((l) => warning.test(l))), 'the WARNING line:\n' + all.join('\n'));
+    writeFileSync(path.join(gate, 'end'), '');
+    await pending;
     assert.equal(said.length, 2, said.join('\n'));
     assert.match(said[0], new RegExp(`job ${j.id} got job origin ${shas.red.slice(0, 7)} full part 1/3$`));
     assert.match(said[1], new RegExp(`job ${j.id} done exit 1 in \\d+ s$`));
@@ -942,7 +969,11 @@ test('a running job: the job lines stay the same; step lines before the done lin
     assert.ok(all.some((l) => new RegExp(` job ${j.id} status test \\d+ s · .* · last output \\d+ s ago$`).test(l)), all.join('\n'));
     assert.ok(all.some((l) => new RegExp(` job ${j.id} status test \\d+ s · .* · WARNING: no output for \\d+ s$`).test(l)), all.join('\n'));
     assert.match(all.at(-1), new RegExp(`^test worker mini: ${STAMP} job ${j.id} summary done exit 1 in \\d+ s · steps fetch ${S}, checkout ${S}, test ${S} · tests 3 passed, 1 failed, 0 skipped`));
-  } finally { await c.close(); }
+  } finally {
+    writeFileSync(path.join(gate, 'end'), '');
+    await pending?.catch(() => {});
+    await c.close();
+  }
 });
 
 test('a ps hook gives the CPU, the memory, the processes and the test file of the job child; the summary has the peak', async () => {
@@ -1022,16 +1053,24 @@ test('a done answered 410 → the summary says lost; a done never accepted → t
     await w.runJob(job(shas.main));
     assert.match(all.at(-1), / summary lost in \d+ s · steps /, all.join('\n'));
   } finally { await c.close(); }
-  const c2 = await coordinator({ done: () => 500 });
+  // #379: the first done answer is held until a status line of phase done shows (at most 10 s), then it is 500; with
+  // doneMaxMs 100 the done rule then gives up, so the phase done lasts as long as the test needs, not a fixed 400 ms
+  const all = [];
+  const statusDone = / status done \d+ s · cpu - · mem - · last output \d+ s ago$/;
+  let released = false;
+  const hold = async () => { await until(() => released || all.some((l) => statusDone.test(l)), 10000); return 500; };
+  const c2 = await coordinator({ done: (n) => (n === 1 ? hold() : 500) });
   try {
-    const all = [];
-    // the done is retried for 400 ms: status lines also show in phase done; phase done reads no output, so it never warns
-    const { w } = worker(c2, { doneMaxMs: 400, doneRetryMs: 100, statusMs: 50, silentWarnMs: 1, progress: (l) => all.push(l) });
+    // status lines also show in phase done; phase done reads no output, so it never warns
+    const { w } = worker(c2, { doneMaxMs: 100, doneRetryMs: 100, statusMs: 50, silentWarnMs: 1, ps: async () => '', progress: (l) => all.push(l) });
     await w.runJob(job(shas.main));
-    assert.ok(all.some((l) => / status done \d+ s · cpu - · mem - · last output \d+ s ago$/.test(l)), all.join('\n'));
+    assert.ok(all.some((l) => statusDone.test(l)), all.join('\n'));
     assert.ok(!all.some((l) => / status (wait|fetch|checkout|patch|done) .*WARNING/.test(l)), all.join('\n'));
     assert.match(all.at(-1), / summary done exit 0; not sent \(500\) in \d+ s · steps /, all.join('\n'));
-  } finally { await c2.close(); }
+  } finally {
+    released = true;
+    await c2.close();
+  }
 });
 
 test('a stopped job: the summary says stopped and has the counts of its output', async () => {
@@ -1053,12 +1092,23 @@ test('a stopped job: the summary says stopped and has the counts of its output',
 
 test('the real ps: a status line of the test phase has the CPU and the memory', async () => {
   const c = await coordinator();
+  // #379: the fake suite runs until a status line with the real ps facts showed, not for a fixed 600 ms
+  const gate = mkdtempSync(path.join(tmp, 'gate-'));
+  let run;
   try {
     const all = [];
-    const { w } = worker(c, { env: { FAKE_SLEEP: '600' }, statusMs: 100, progress: (l) => all.push(l) });
-    await w.runJob(job(shas.main, { part: 1, parts: 3 }));
-    assert.ok(all.some((l) => / status test \d+ s · cpu \d+% · mem \d+(\.\d)? [MG]B · \d+ procs/.test(l)), all.join('\n'));
-  } finally { await c.close(); }
+    const { w } = worker(c, { env: { FAKE_GATE_DIR: gate }, statusMs: 100, progress: (l) => all.push(l) });
+    run = w.runJob(job(shas.main, { part: 1, parts: 3 }));
+    const real = / status test \d+ s · cpu \d+% · mem \d+(\.\d)? [MG]B · \d+ procs/;
+    const seen = await until(() => all.some((l) => real.test(l)), 30000);
+    writeFileSync(path.join(gate, 'end'), '');
+    await run;
+    assert.ok(seen, all.join('\n'));
+  } finally {
+    writeFileSync(path.join(gate, 'end'), '');
+    await run?.catch(() => {});
+    await c.close();
+  }
 });
 
 test('the command: every line after the lock goes to the terminal and to <home>/logs/worker.log', async () => {

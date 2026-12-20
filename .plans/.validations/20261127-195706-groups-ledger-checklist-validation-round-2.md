@@ -23,7 +23,7 @@
 | F12 | Claude NB | Skip a repaint while `#ckGroup` has focus | VALID | A repaint replaces the open select | Step 11 |
 | F13 | Claude NB | Add "Checklist" to the ⋯ button title | VALID | `page.html`: `#hdmenuBtn` title lists the menu items | Step 9, Affected files |
 | F14 | Claude NB | Remove the "Path detail" note in Context | INVALID | The note explains why the path differs from the owner's example text in question 3; the implementer needs it | No change |
-| F15 | Claude NB | `"client": "Galileon"` in the example registry | RAISED BEFORE (round 1, F21) | No new evidence | No change |
+| F15 | Claude NB | `"client": "<client>"` in the example registry | RAISED BEFORE (round 1, F21) | No new evidence | No change |
 
 Findings raised by one validator only: Claude R1, F3, F6–F15; Codex F1, F2, F4, F5.
 

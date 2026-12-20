@@ -28,7 +28,7 @@
 | F18 | Claude NB11 | `state-load.mjs compare` of old vs new build shows a difference | VALID | `state-load.mjs` compares bodies | Contracts → Consumers line |
 | F19 | Codex NB2 | The `grep` checks pass when only one file matches | VALID | `grep -n x a b c` exits 0 on one match | How to verify: one `grep` per required place |
 | F20 | Claude edge cases | Archived ticket leaves the list; a renamed group keeps its old folder | VALID (docs) | Rules of `buildChain()` and `ledgerFile()` | Step 16 docs text |
-| F21 | Claude NB12 (public repo) | `scripts/pipeline-projects.example.json` has `"client": "Galileon"` | NO PLAN CHANGE | An existing line; this plan only adds `group` to the other entry. Whether the name may be in the public repo is the owner's call | Reported to the owner in the final report |
+| F21 | Claude NB12 (public repo) | `scripts/pipeline-projects.example.json` has `"client": "<client>"` | NO PLAN CHANGE | An existing line; this plan only adds `group` to the other entry. Whether the name may be in the public repo is the owner's call | Reported to the owner in the final report |
 
 Findings raised by one validator only: Claude F5, F6, F8, F10, F12–F18, F20, F21; Codex F11, F19. Both: F1–F4, F7, F9.
 
