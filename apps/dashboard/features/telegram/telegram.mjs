@@ -44,18 +44,102 @@ export const request = (url, { method = 'GET', headers = {}, body, timeoutMs = 1
   req.end();
 });
 
+/** The maximum length (UTF-16 units, as Telegram counts) of the text of a card, before its link. */
+export const CARD_TEXT_MAX = 3500;
+/** The maximum length of the link of a card. A longer link is not used: the card then has no Open link. */
+export const CARD_LINK_MAX = 500;
+
+const cardLink = (link) => (typeof link === 'string' && link && link.length <= CARD_LINK_MAX ? link : null);
+
+/**
+ * Gives the text of a card for Telegram: only the first line in short mode, then cut to CARD_TEXT_MAX units.
+ * A cut keeps CARD_TEXT_MAX - 1 units (one less when the cut splits a surrogate pair), goes back to the last line
+ * break in the last 300 units, else to the last space in the last 100 units, and adds `…`.
+ */
+const cardText = (text, short) => {
+  let s = String(text ?? '');
+  if (short) s = s.split('\n')[0];
+  if (s.length <= CARD_TEXT_MAX) return s;
+  let end = CARD_TEXT_MAX - 1;
+  const c = s.charCodeAt(end - 1);
+  if (c >= 0xd800 && c <= 0xdbff) end--;
+  let cut = s.slice(0, end);
+  const nl = cut.lastIndexOf('\n');
+  const sp = cut.lastIndexOf(' ');
+  if (nl >= 0 && nl >= end - 300) cut = cut.slice(0, nl);
+  else if (sp >= 0 && sp >= end - 100) cut = cut.slice(0, sp);
+  return cut + '…';
+};
+
+const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+// 1 to 3 words of letters before a colon that has a space or the line end after it (Reason:, Next:, Can wait:)
+const LABEL_RX = /^(\p{L}+(?: \p{L}+){0,2}:)(?=\s|$)/u;
+
+/** Gives the HTML of one line: `x` spans as <code>, **x** as <b> outside code spans. `tags` is true when it made a tag. */
+const lineHtml = (line) => {
+  let out = '', tags = false, last = 0;
+  const plain = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, (_, x) => { tags = true; return '<b>' + x + '</b>'; });
+  for (const m of line.matchAll(/`([^`]+)`/g)) {
+    out += plain(line.slice(last, m.index)) + '<code>' + esc(m[1]) + '</code>';
+    tags = true;
+    last = m.index + m[0].length;
+  }
+  out += plain(line.slice(last));
+  return { html: out, tags };
+};
+
+/**
+ * Gives the plain text of the card `{ text, link }`: the cut text (see CARD_TEXT_MAX), then a line break and the link
+ * when the card has a link of at most CARD_LINK_MAX characters. With `short`, the text is only its first line.
+ */
+export const cardPlain = ({ text, link } = {}, { short = false } = {}) => {
+  const l = cardLink(link);
+  return cardText(text, short) + (l ? '\n' + l : '');
+};
+
+/**
+ * Gives the Telegram HTML (parse_mode HTML) of the card `{ text, link }`. It cuts the plain text first (as cardPlain()),
+ * escapes `&`, `<`, `>` and `"`, shows `x` spans as <code> and **x** outside code spans as <b>, puts the first line in
+ * <b> (when that line has no tag of its own), puts the leading label of a later line (`Reason:`, `Next:`) in <b>, and
+ * adds an `Open` link when the card has a link. With `short`, the text is only its first line.
+ */
+export const cardHtml = ({ text, link } = {}, { short = false } = {}) => {
+  const l = cardLink(link);
+  const lines = cardText(text, short).split('\n').map((line, i) => {
+    if (i === 0) {
+      const { html, tags } = lineHtml(line);
+      return tags || !line ? html : '<b>' + html + '</b>';
+    }
+    const m = LABEL_RX.exec(line);
+    if (m) return '<b>' + esc(m[1]) + '</b>' + lineHtml(line.slice(m[1].length)).html;
+    return lineHtml(line).html;
+  });
+  return lines.join('\n') + (l ? '\n<a href="' + esc(l) + '">Open</a>' : '');
+};
+
 /**
  * Sends one Telegram message with the settings `cfg`. Gives true when Telegram accepted it. It never throws, and it
  * never logs the address (the address holds the token). `fetchFn` replaces request() in a test.
+ * With `html` (see cardHtml()), it sends `html` with parse_mode HTML and `text` as it is; when Telegram refuses the
+ * HTML (HTTP 400), it sends `text` once more with no parse_mode and gives that result. With no `html`, it sends `text`
+ * cut to 4000 characters.
  */
-export const sendTelegram = async (cfg, text, { fetchFn = request, timeoutMs = 10000 } = {}) => {
+export const sendTelegram = async (cfg, text, { fetchFn = request, timeoutMs = 10000, html } = {}) => {
   if (!cfg || !cfg.token || cfg.chatId == null || !text) return false;
   try {
-    const r = await fetchFn(telegramApi() + '/bot' + cfg.token + '/sendMessage', {
+    const post = (fields) => fetchFn(telegramApi() + '/bot' + cfg.token + '/sendMessage', {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: cfg.chatId, text: text.slice(0, 4000), disable_web_page_preview: true }),
+      body: JSON.stringify({ chat_id: cfg.chatId, ...fields, disable_web_page_preview: true }),
       timeoutMs,
     });
+    let r;
+    if (html) {
+      r = await post({ text: html, parse_mode: 'HTML' });
+      if (r.status === 400) {
+        console.log('telegram: the HTML was refused (HTTP 400); sending the plain text');
+        r = await post({ text });
+      }
+    } else r = await post({ text: text.slice(0, 4000) });
     if (!r.ok) console.log('telegram: send failed with HTTP ' + r.status);
     return r.ok;
   } catch (e) {

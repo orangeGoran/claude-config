@@ -452,7 +452,8 @@ const leadState = (name, slug = LEAD_SLUG) => {
 
 /**
  * Writes or clears the conductor's one open owner message of `b.group` (POST /api/conductor/ask, D11). A macOS
- * notification goes out only when no message was open before. Returns `{ code, body }` of the HTTP answer.
+ * notification goes out only when no message was open before. The Telegram card goes out for each message (see
+ * onConductorAsk() of features/telegram/routes.mjs). Returns `{ code, body }` of the HTTP answer.
  */
 const conductorAsk = (b) => {
   const group = String(b.group || '').toLowerCase();
@@ -473,8 +474,11 @@ const conductorAsk = (b) => {
         message: 'Answer in the conductor chat.' }, '?checklist=' + encodeURIComponent(group));
       notified = true;
     } catch (e) { console.log('conductor ' + group + ': cannot notify (' + redact(String(e.message || e)) + ')'); }
-    // the owner's conductor-asks rule on Telegram (features/telegram/)
-    try { ctx.telegramNow()?.onConductorAsk(group, text); } catch (e) { console.log('conductor ' + group + ': telegram (' + redact(String(e.message || e)) + ')'); }
+  }
+  // the owner's conductor-asks rule on Telegram (features/telegram/): also for a changed open message, because the
+  // message can end the hold of a run card; DASH_NO_NOTIFY turns off only the macOS notification
+  if (holdsLock()) {
+    try { ctx.telegramNow()?.onConductorAsk(group, text, { open }); } catch (e) { console.log('conductor ' + group + ': telegram (' + redact(String(e.message || e)) + ')'); }
   }
   return { code: 200, body: { ok: true, notified } };
 };

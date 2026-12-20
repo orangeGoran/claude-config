@@ -1,0 +1,16 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  Each Telegram message of a notification rule is now a readable card: a bold title, bold labels and the conductor's
+  full message (up to about 3500 characters). A run card, a PR card and a conductor card have an Open link to the
+  plan, the PR or the group's checklist; quota and idle cards and `dash notify send` texts have no link.
+  A failed or blocked run of a group with a running conductor gives one card (the conductor's), not two; the run
+  card goes out after 10 minutes when the conductor says nothing.
+internal: |
+  `features/telegram/telegram.mjs` adds cardHtml() and cardPlain() (HTML escape, a small Markdown subset, the cut
+  at 3500 UTF-16 units) and sends with parse_mode HTML, with a plain-text fallback on HTTP 400. eventTexts() gives
+  `cards` beside `texts`. The routes hold run cards in `state.held` of `telegram-rules.json` (at most 20;
+  DASH_TELEGRAM_HOLD_MS, default 600000), onConductorAsk() ends the hold, and onTick() releases due cards and saves
+  quota and idle on a fresh read. Run card texts go through the new redactFull() of `core/watch.mjs`. conductorAsk()
+  calls Telegram also for a changed open message and without the DASH_NO_NOTIFY check. `dashUrl` is in the server CTX.
