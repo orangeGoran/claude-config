@@ -2,27 +2,33 @@ import { test } from 'node:test';
 import { originRefs, leadBetween, heldDue } from './conductor.mjs';
 import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
 
-test('conductor.mjs imports only ./event-pr.mjs, which has no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
+test('conductor.mjs imports only ./event-pr.mjs and ./shadow.mjs, which have no imports: pure helpers, no npm dependency (AGENTS.md hard rule)', () => {
   const src = readFileSync(new URL('./conductor.mjs', import.meta.url), 'utf8');
   const imports = src.match(/^\s*import\s.*$/gm) || [];
-  assert.equal(imports.length, 1, 'exactly one import line');
+  assert.equal(imports.length, 2, 'exactly two import lines');
   assert.match(imports[0], /from '\.\/event-pr\.mjs';$/);
+  assert.match(imports[1], /from '\.\/shadow\.mjs';$/);
   assert.doesNotMatch(src, /\brequire\(|\bimport\(/);
-  const pr = readFileSync(new URL('./event-pr.mjs', import.meta.url), 'utf8');
-  assert.doesNotMatch(pr, /^\s*import\s/m);
-  assert.doesNotMatch(pr, /\brequire\(|\bimport\(/);
+  for (const f of ['./event-pr.mjs', './shadow.mjs']) {
+    const dep = readFileSync(new URL(f, import.meta.url), 'utf8');
+    assert.doesNotMatch(dep, /^\s*import\s/m, f);
+    assert.doesNotMatch(dep, /\brequire\(|\bimport\(/, f);
+  }
   assert.equal(CONDUCTOR_SLUG, 'conductor');
   assert.match(SAVE_NOTES_TEXT, /dash note/);
 });
 
 test('conductorSettings: defaults, kept values and bad values', () => {
-  const off = { on: false, freshAtTokens: FRESH_AT_DEFAULT, gen: 0, maxRounds: null, board: null, leadAuto: false };
+  const off = { on: false, freshAtTokens: FRESH_AT_DEFAULT, gen: 0, maxRounds: null, board: null, leadAuto: false, shadow: null };
   for (const raw of [undefined, null, {}, { on: 'yes' }, 'x']) assert.deepEqual(conductorSettings(raw), off, JSON.stringify(raw));
   assert.equal(conductorSettings({ gen: 3 }).gen, 3);
   assert.equal(conductorSettings({ gen: -1 }).gen, 0);
   assert.equal(conductorSettings({ gen: 1.5 }).gen, 0);
-  assert.deepEqual(conductorSettings({ on: true, freshAtTokens: 300000 }), { on: true, freshAtTokens: 300000, gen: 0, maxRounds: null, board: null, leadAuto: false });
+  assert.deepEqual(conductorSettings({ on: true, freshAtTokens: 300000 }), { on: true, freshAtTokens: 300000, gen: 0, maxRounds: null, board: null, leadAuto: false, shadow: null });
   assert.equal(conductorSettings({ leadAuto: true }).leadAuto, true);
+  // the shadow engine: only a value of SHADOW_ENGINES, else null
+  assert.equal(conductorSettings({ shadow: 'codex' }).shadow, 'codex');
+  assert.equal(conductorSettings({ shadow: 'gpt' }).shadow, null);
   for (const v of ['true', 1, null]) assert.equal(conductorSettings({ leadAuto: v }).leadAuto, false, String(v));
   assert.equal(conductorSettings({ maxRounds: 1 }).maxRounds, 1);
   assert.equal(conductorSettings({ maxRounds: 2 }).maxRounds, 2);

@@ -98,7 +98,8 @@ export function chatActionsRoutes(ctx) {
     content.push(...imgs);
     if (q) content.push({ type: 'text', text: q });
     // the batch is carried from the send on, with no await in between, so no result can come before it (D5)
-    if (proj.isGroup && opts.carry) ch.carrying = { kind: opts.carry, gen: opts.gen };
+    // a batch with a shadow id also collects the conductor's Bash commands, for the shadow compare (conductor/shadow-run.mjs)
+    if (proj.isGroup && opts.carry) ch.carrying = { kind: opts.carry, gen: opts.gen, ...(opts.shadow ? { shadow: opts.shadow, cmds: [] } : {}) };
     ctx.chatSessionNow().chatSend(ch, { type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content } });
     ch.busy = true;
     ch.partial = '';

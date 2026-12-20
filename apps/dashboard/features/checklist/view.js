@@ -314,6 +314,9 @@ function ckCondBarHtml(K) {
     '<button type="button" class="mini ck-cond-gear" popovertarget="ckCondSet" aria-haspopup="true" title="Conductor settings" aria-label="Conductor settings">' +
     icon('settings', 'solo') + '</button>' +
     // the past lead sessions of the group, in a dialog (lead-history.js)
+    // the shadow compare (shadow-view.js): only while a shadow engine gets the batches too
+    (K.shadow ? '<button type="button" class="mini" data-sh-open title="Shadow: what ' + ctx.escA(K.shadow) + ' would do with each batch, next to what the conductor did" aria-label="Shadow compare">' +
+      icon('split') + 'Shadow</button>' : '') +
     '<button type="button" class="mini" data-lh-open title="Lead history: every past lead chat of this group. Open one as a chat and continue it." aria-label="Lead history">' +
     icon('history', 'solo') + '</button>' +
     // the bar sits in the chat tab row: "paused" is a chip there, its tooltip says what to do
@@ -324,6 +327,8 @@ function ckCondBarHtml(K) {
     '<div class="hdmenu ck-cond-set" id="ckCondSet" popover aria-label="Conductor settings"><b>Conductor settings</b>' +
     '<label class="ck-rounds" title="On: the lead chats run in the permission mode Auto, so most commands run without a card">' +
     '<input type="checkbox" id="ckLeadAuto"' + (K.leadAuto ? ' checked' : '') + '> Auto mode for lead chats</label>' +
+    '<label class="ck-rounds" title="On: Codex gets each event batch too, in a read-only sandbox with no network, and lists what it would do. It never acts.">' +
+    '<input type="checkbox" id="ckShadow"' + (K.shadow ? ' checked' : '') + '> Codex shadow (advises only)</label>' +
         '<label class="ck-rounds">Validation rounds <select id="ckRounds">' + ['ask', ...(K.rounds && K.rounds.max >= K.rounds.min
       ? Array.from({ length: K.rounds.max - K.rounds.min + 1 }, (_, i) => String(K.rounds.min + i)) : [])].map((v) =>
       '<option value="' + v + '"' + (String(K.maxRounds ?? 'ask') === v ? ' selected' : '') + '>' + v + '</option>').join('') + '</select></label>' +

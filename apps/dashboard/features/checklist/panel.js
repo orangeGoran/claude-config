@@ -1,6 +1,7 @@
 import { openPeek, peekSyncSteps, bindCkSearch, ckSearch } from './peek.js';
 import { dock, dockOn, initDock, paintDock, setDockLeads } from './dock.js';
 import { initLeadHistory, openLeadHistory } from './lead-history.js';
+import { initShadowView, openShadowView } from './shadow-view.js';
 import { setIconText } from '../../page/js/icons.js';
 import { ckTabKey, isCkKey } from '../../page/js/shell/ck-tab.js';
 
@@ -15,6 +16,8 @@ export function initChecklistPanel(operations) { ctx = operations;
   // the Lead history dialog of the conductor bar: its rows and the chat that a row opens
   initLeadHistory({ esc: ctx.esc, escA: ctx.escA, projPill: (p) => ctx.projPill(p), post: (u, b) => ctx.post(u, b), refresh: () => ctx.refresh(),
     find: (k) => ctx.find(k), openSession: (k) => ctx.openSession(k) });
+  // the Shadow dialog of the conductor bar: the conductor's actions next to the shadow's, per batch
+  initShadowView({ esc: ctx.esc, escA: ctx.escA, post: (u, b) => ctx.post(u, b) });
  }
 /** Makes `g` the group of the checklist and saves it in this browser. */
 function pickGroup(g) { ctx.checkGroup = g; try { localStorage.setItem('dash-check-group', g); } catch {} }
@@ -301,6 +304,9 @@ function bindCkCond(bar, pick, body) {
   if (rounds) rounds.addEventListener('change', () => save({ maxRounds: rounds.value === 'ask' ? null : +rounds.value }, 'validation rounds'));
   // the Lead history button: the dialog of every past lead session of the group (lead-history.js)
   bar.querySelector('[data-lh-open]')?.addEventListener('click', () => openLeadHistory(pick));
+  bar.querySelector('[data-sh-open]')?.addEventListener('click', () => openShadowView(pick));
+  const shadowBox = bar.querySelector('#ckShadow');
+  if (shadowBox) shadowBox.addEventListener('change', () => save({ shadow: shadowBox.checked ? 'codex' : null }, 'shadow switch'));
   const leadAuto = bar.querySelector('#ckLeadAuto');
   if (leadAuto) leadAuto.addEventListener('change', () => save({ leadAuto: leadAuto.checked }, 'lead chat mode'));
   // the token limit: thousands in the field, tokens in the post; the server refuses a value out of its range

@@ -182,6 +182,9 @@ export function chatSessionRoutes(ctx) {
     const { proj, slug } = ch;
     // the conductor's idle check waits for 3 quiet seconds; the answer to a control request does not count
     if (j.type !== 'control_response') ch.lastLineAt = Date.now();
+    // the conductor's Bash commands of a batch with a shadow: the dash calls in them are its actions in the compare
+    if (j.type === 'assistant' && ch.carrying?.shadow && ch.carrying.cmds.length < 100) for (const b of j.message?.content || [])
+      if (b.type === 'tool_use' && b.name === 'Bash' && typeof b.input?.command === 'string') ch.carrying.cmds.push(b.input.command);
     if (j.type === 'rate_limit_event') {
       ctx.usageNow().usageClaudeSave(j.rate_limit_info);
       // a rejected event of this turn: the turn's result tells the conductor to wait for the reset
@@ -293,6 +296,7 @@ export function chatSessionRoutes(ctx) {
       if (proj.isGroup) {
         // the conductor: this result acks the batch it carries; a batch that failed waits for the next tick (D11)
         let putBack = false;
+        if (ch.carrying?.shadow) try { ctx.conductorNow().shadowClaudeDone(proj.group, ch.carrying, j); } catch (e) { console.log('shadow ' + proj.group + ': ' + redact(String(e.message || e))); }
         try { putBack = ctx.conductorNow().conductorAck(ch, ch.last.ok, j.subtype, limit); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
         if (!putBack) ctx.conductorNow().conductorSoon(proj.group);
       }

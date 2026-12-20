@@ -1,8 +1,9 @@
 // Pure helpers of the conductor: the group chat that gets the watcher events of its group (server.mjs, section "conductor").
-// No side effects, and only one import: ./event-pr.mjs (the PR event texts), which has no imports.
+// No side effects, and only pure imports: ./event-pr.mjs (the PR event texts) and ./shadow.mjs (the shadow engines).
 // The server gives the data and the file API in, the tests check the result.
 // Guide: docs/plans-dashboard.md, "The conductor".
 import { val, prUpdateText, stackText } from './event-pr.mjs';
+import { SHADOW_ENGINES } from './shadow.mjs';
 
 /** The slug of the group chat. The chat routes take `group` and this slug. */
 export const CONDUCTOR_SLUG = 'conductor';
@@ -47,12 +48,13 @@ const BULLET_MAX = 300;
 export const BULLETS_MAX = 50;
 
 /**
- * Gives the settings of one group from the raw conductor.json value `raw`: `{ on, freshAtTokens, gen, maxRounds, board, leadAuto }`.
+ * Gives the settings of one group from the raw conductor.json value `raw`: `{ on, freshAtTokens, gen, maxRounds, board, leadAuto, shadow }`.
  * `on` is true only for `true`. `freshAtTokens` is `raw.freshAtTokens` when it is an integer from FRESH_AT_MIN to
  * FRESH_AT_MAX, else FRESH_AT_DEFAULT. `gen` is `raw.gen` when it is a whole number of 0 or more, else 0.
  * `maxRounds` is `raw.maxRounds` when it is an integer from ROUNDS_MIN to ROUNDS_MAX, else null (ask the owner).
  * `board` is `raw.board` when validBoard() accepts it, else null (no GitHub Projects board).
  * `leadAuto` is true only for `true`: the lead chats of the group then run in the permission mode Auto.
+ * `shadow` is `raw.shadow` when it is in SHADOW_ENGINES (an engine that gets each batch too and only advises), else null.
  */
 export function conductorSettings(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
@@ -64,6 +66,7 @@ export function conductorSettings(raw) {
     maxRounds: validRounds(r.maxRounds) ? r.maxRounds : null,
     board: validBoard(r.board) ? r.board : null,
     leadAuto: r.leadAuto === true,
+    shadow: SHADOW_ENGINES.includes(r.shadow) ? r.shadow : null,
   };
 }
 

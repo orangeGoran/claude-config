@@ -35,3 +35,32 @@
   .lhdlg .lhreq, .lhdlg .lhrep { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .lhdlg .lhrep { font-size:calc(12px * var(--fs)); }
   .lhdlg .lhnone { padding:6px 8px; }
+  /* the Shadow dialog of the conductor bar (shadow-view.js, #shdlg): the score, then one card per event batch with the
+     conductor's side, the shadow's side, the compare rows and the pick buttons */
+  .shdlg { width:min(1100px, calc(100vw - 32px)); }
+  .shdlg h2 { display:flex; align-items:center; gap:6px; }
+  .shdlg h2 .shn { font-weight:400; font-size:calc(13px * var(--fs)); }
+  .shdlg .shhint { margin:6px 0 10px; font-size:calc(12px * var(--fs)); }
+  .shdlg .shscore { display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:8px; margin-bottom:10px; }
+  .shdlg .shscore > div { display:flex; flex-direction:column; gap:2px; border:1px solid var(--line); border-radius:8px; padding:6px 9px; }
+  .shdlg .shscore span { font-size:calc(11px * var(--fs)); }
+  .shdlg .shl { list-style:none; margin:0; padding:0; }
+  .shdlg .shrec { border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:10px; }
+  .shdlg .shrec-h, .shdlg .shside-h, .shdlg .shpick { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .shdlg .shcols { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:12px; margin:6px 0; }
+  .shdlg .chip.shc { color:var(--accent); border-color:var(--accent); }
+  .shdlg .chip.shx { color:var(--run); border-color:var(--run); }
+  .shdlg .shbad { color:var(--bad); }
+  .shdlg .shwhy { font-size:calc(12px * var(--fs)); margin-top:3px; overflow-wrap:anywhere; }
+  .shdlg pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:18em; overflow:auto; font-size:calc(12px * var(--fs)); margin:4px 0; }
+  .shdlg details summary { cursor:pointer; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .shdlg .shrows { border:1px solid var(--line); border-radius:8px; margin:6px 0; }
+  .shdlg .shrow { display:grid; grid-template-columns:96px minmax(0, 1fr) minmax(0, 1fr); gap:8px; align-items:start; padding:5px 8px; border-top:1px solid var(--line); }
+  .shdlg .shrow:first-child { border-top:0; }
+  .shdlg .shrow code { overflow-wrap:anywhere; }
+  .shdlg .sh-same .chip { color:var(--ok); border-color:var(--ok); }
+  .shdlg :is(.sh-claude, .sh-codex) .chip { color:var(--warn); border-color:var(--warn); }
+  .shdlg .shpick { margin-top:6px; }
+  .shdlg .shpick .shon { border-color:var(--ok); color:var(--ok); }
+  .shdlg .shwhyin { flex:1; min-width:160px; background:var(--input); color:var(--fg); border:1px solid transparent; border-radius:6px; padding:3px 8px; font:inherit; }
+  .shdlg .shwhyin:focus { border-color:var(--accent); outline:none; }
