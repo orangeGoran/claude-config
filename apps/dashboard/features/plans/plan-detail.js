@@ -108,6 +108,8 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   const lastStep = p.run && p.run.lastEvent ? '<div class="laststep">last: ' + esc(p.run.lastEvent.slice(0, 200)) + '</div>' : '';
   // the usage limit that stopped or changed the run (runLimit() of core/watch.mjs)
   const limitLine = p.run && p.run.limit ? '<div class="laststep">' + icon('warn') + esc(p.run.limit) + '</div>' : '';
+  // why the auto-resume after that limit does not start now (the row field resumeHeld, #394)
+  const resumeLine = p.resumeHeld && !p.live ? '<div class="laststep">auto-resume waits: ' + esc(p.resumeHeld) + '</div>' : '';
   // the tickets of the plan (its Tickets line) at the top: a click opens the ticket on GitHub (the run strip chips are plain)
   const tickets = (p.tickets || []).map((t) => ({ t, url: ticketUrl(t, p.issuesUrl) }));
   const ticketChips = tickets.map(({ t, url }) => '<span class="chip tkt"' + (url ? ' data-tkt="' + escA(url) + '"' : '') +
@@ -123,7 +125,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     ${withPr ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div><span class="btns" data-v="ract"></span></div>'
     : (localOnly(p) ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div></div>' : '') + badges}
     <div data-v="morebox" ${moreOpen.has(p.key) ? '' : 'hidden'}>
-    ${withPr ? badges + lastStep + limitLine : ''}
+    ${withPr ? badges + lastStep + limitLine + resumeLine : ''}
     <div class="metabox"><b>Status:</b>
       <select data-v="stSel"><option value="">—</option>
         ${STATUSES.map((s) => '<option ' + (p.status === s ? 'selected' : '') + '>' + s + '</option>').join('')}
@@ -139,7 +141,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     ${mergedLine(p)}
     ${p.summary ? '<div class="summary">' + icon('idea') + esc(p.summary) + '</div>'
       : p.summarizing ? '<div class="summary dim">' + icon('spark') + 'plain-language summary is being generated…</div>' : ''}
-    ${withPr ? '' : lastStep + limitLine}
+    ${withPr ? '' : lastStep + limitLine + resumeLine}
     ${p.live ? '' : launcherModes}${pipelineModes}${fastLaneSwitch(p)}
     ${!p.pr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '. Run <code>' +
       (/not installed/.test(p.prError) ? 'brew install gh &amp;&amp; gh auth login' : 'gh auth login') + '</code> in a terminal.</div>' : ''}

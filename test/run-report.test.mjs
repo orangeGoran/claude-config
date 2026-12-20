@@ -100,6 +100,11 @@ test('run-report.mjs and its self-test import process (and console) explicitly',
 });
 
 test('the finish and ship skills call run-report.mjs, with and without the tickets answers', () => {
+  // a render directive is @@NAME@@, @@IF NAME@@, @@IFNOT NAME@@ or @@END@@: the same pattern as the leftover checks of
+  // skills/bootstrap-project/scripts/render.mjs (end of renderText()), verify.mjs and upgrade-run.mjs (a change there changes this one);
+  // a plain @@ (a diff hunk in test data) is no directive
+  const LEFTOVER = /@@[A-Z][A-Z0-9_ ]*@@/;
+  assert.ok(LEFTOVER.test('@@END@@') && LEFTOVER.test('@@IF HAS_TICKETS@@') && !LEFTOVER.test('@@ -0,0 +1 @@') && LEFTOVER.test('@@ -0,0 +1 @@\n@@END@@'));
   const on = bootstrapRepo();
   const noTickets = bootstrapRepo((p) => { delete p.git.tickets; delete p.policy.backend.status; return p; });
   try {
@@ -118,7 +123,7 @@ test('the finish and ship skills call run-report.mjs, with and without the ticke
       assert.ok(line > 0 && line < commit && commit < hash, `${line} ${commit} ${hash}`);
       assert.match(skillOf(repo, 'skill-5-ship'), /\*\*Report lines by script\.\*\*[^\n]*run-report\.mjs timeline/);
       assert.ok(readF(repo, 'AGENTS.md').includes('the run-report rows'));
-      for (const f of walk(repo)) assert.ok(!readF(repo, f).includes('@@'), `leftover @@ in ${f}`);
+      for (const f of walk(repo)) assert.ok(!LEFTOVER.test(readF(repo, f)), `leftover @@ in ${f}`);
     }
   } finally {
     rmSync(on.dir, { recursive: true, force: true });

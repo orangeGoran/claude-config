@@ -1,6 +1,8 @@
 import { runningCount } from '../../core/watch.mjs';
 import { sessionPid } from '../../core/blocked.mjs';
-import { limitStopKey, limitResumeDue, LIMIT_RESUME_TRIES } from './limit-resume.mjs';
+import { limitStopKey, limitResumeDue, limitResumeRecords, resumeHeldNext, pruneHolds } from './limit-resume.mjs';
+import { gateText } from '../../core/launch-gate.mjs';
+import { startRecord, failedStartRetry, dropFailedLaunch } from '../../core/failed-start.mjs';
 import { goAfterCheck } from './go-after.mjs';
 
 export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'headMoves', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'followStacks', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow', 'gh'];
@@ -35,7 +37,7 @@ const watchProject = async (proj, projects, cache) => {
   const saved = loadWatch(proj);
   const next = { ...saved, launched: { ...saved.launched }, met: { ...saved.met }, waits: { ...saved.waits }, errors: { ...saved.errors },
     prBases: { ...saved.prBases }, prUpdates: { ...saved.prUpdates }, prStops: { ...saved.prStops }, pushWaits: { ...saved.pushWaits }, stacks: { ...saved.stacks },
-    lostRung: { ...(saved.lostRung || {}) } };
+    lostRung: { ...(saved.lostRung || {}) }, resumeHolds: { ...(saved.resumeHolds && typeof saved.resumeHolds === 'object' ? saved.resumeHolds : {}) } };
   const events = [];
   // 1. PRs: saved before any pull, so a crash never pulls twice
   const rows = await readUpdatedPrs(proj, saved);
@@ -207,39 +209,26 @@ const watchProject = async (proj, projects, cache) => {
       if (!r || sessionPid(r.content) !== next.lostRung[slug]) delete next.lostRung[slug];
     }
     // 3b. what became of the auto-resumes after a usage limit (step 6a): a record stays while the plan has a run report
-    next.limitResumes = {};
-    for (const [slug, rec] of Object.entries(saved.limitResumes ?? {})) {
-      const p = bySlug.get(slug);
-      if (!p || !p.run || !rec || typeof rec !== 'object') continue;
-      const lk = proj.name + '/' + slug;
-      if (p.live || p.run.outcome !== 'failed') { next.limitResumes[slug] = { ...rec, state: 'started' }; continue; }
-      next.limitResumes[slug] = rec;
-      if (rec.state !== 'pending') continue;
-      // a launcher that refused the resume (no worktree, one run at a time), or a resume that shows no run
-      const lr = launch.launches.get(lk);
-      // a refused launcher started no Claude session, so a changed key (an `at:` key after the log was written again)
-      // is still this stop: the try counts under the new key. Else the failed launch record holds the plan for good
-      const key = limitStopKey(p.run.limitStop);
-      if (key !== rec.key && !(key && lr?.state === 'failed')) continue;
-      if (!(lr?.state === 'failed' || (!lr && Date.now() - rec.at > PENDING_MS))) continue;
-      const tries = (rec.tries || 0) + 1;
-      if (tries >= LIMIT_RESUME_TRIES) {
-        // the failed launch record stays: startBusy() holds the plan until the owner acts
-        next.limitResumes[slug] = { ...rec, key, tries, state: 'failed' };
-        events.push({ type: 'run-auto-resume-failed', slug, output: lr?.output ? redact(lr.output) : 'no run started' });
-      } else {
-        next.limitResumes[slug] = { ...rec, key, tries, state: 'retry' };
-        launch.launches.delete(lk);
-      }
-    }
+    const lr = limitResumeRecords({ saved: saved.limitResumes, bySlug, launches: launch.launches, projName: proj.name, now: Date.now(), pendingMs: PENDING_MS, redact });
+    next.limitResumes = lr.records;
+    events.push(...lr.events);
+    for (const k of lr.drop) launch.launches.delete(k);
   }
   // 4. what became of the plans the watcher started. A failed start stays failed (the watcher starts a plan only
   // once), except a launcher skip because the plan is not on origin/<base>: the record goes, so the next tick checks
-  // the plan again and starts it after the push (#313)
+  // the plan again and starts it after the push (#313). A dash launch of the changed plan (a go record with `retry`, the
+  // `at` of the failed start) drops the failed record too: the go plan starts with its own guards (#395 D2)
+  const go = proj.group ? conductor.loadGo(proj) : {};
   for (const [slug, rec] of Object.entries(next.launched)) {
     const inPlans = existsSync(path.join(proj.plansDir, slug + '.md')), inDone = existsSync(path.join(proj.doneDir, slug + '.md'));
     const rk = proj.name + '/' + slug;
     if (!inPlans && !inDone) { delete next.launched[slug]; pushRetries.delete(rk); continue; }
+    if (rec.state === 'failed' && go[slug] && go[slug].retry === rec.at) {
+      delete next.launched[slug];
+      dropFailedLaunch(launch.launches, rk);
+      events.push({ type: 'auto-launch-reset', slug, by: 'conductor' });
+      continue;
+    }
     if (rec.state !== 'pending') { pushRetries.delete(rk); continue; }
     const p = bySlug.get(slug);
     if (!p) { if (inDone) next.launched[slug] = { ...rec, state: 'started' }; continue; }
@@ -261,7 +250,6 @@ const watchProject = async (proj, projects, cache) => {
   for (const slug of Object.keys(next.met)) if (!bySlug.has(slug)) delete next.met[slug];
   for (const slug of Object.keys(next.waits)) if (!bySlug.has(slug)) delete next.waits[slug];
   // 5. waits; a plan of a dash launch (a go record, plan 3b D4) has the one met condition GO_CONDITION, in memory only
-  const go = proj.group ? conductor.loadGo(proj) : {};
   const waitsOf = new Map(), errorsNow = new Set(), newErrors = [];
   // a go plan with a parent (dash launch --after): the stacked base of its start, or why it waits (watch.json stackWaits)
   const stackOf = new Map();
@@ -291,6 +279,16 @@ const watchProject = async (proj, projects, cache) => {
       // a go plan that started (by the watcher or by hand) is done with its go: a later Discard must not start it again
       else if (go[p.slug]) { fence(); conductor.dropGo(proj, p.slug); }
       continue;
+    }
+    // a failed start whose Waits for lines changed since (no run report, no worktree): the record goes, the new lines
+    // are checked now (#395 D1)
+    const fr = next.launched[p.slug];
+    if (fr?.state === 'failed' && !p.run && !existsSync(worktreeOf(proj, p.slug))
+      && failedStartRetry({ rec: fr, text, savedWaits: saved.waits?.[p.slug], conds }).lines) {
+      const was = fr.waits === null ? [] : Array.isArray(fr.waits) ? fr.waits : saved.waits[p.slug].map((w) => (w && typeof w === 'object' ? w.text : w));
+      delete next.launched[p.slug]; delete next.met[p.slug];
+      dropFailedLaunch(launch.launches, key);
+      events.push({ type: 'auto-launch-reset', slug: p.slug, was, conditions: conds.map((c) => c.text) });
     }
     if (next.launched[p.slug] || p.run) continue;   // started: not checked again
     // the owner changed the lines of a met plan: met goes, and the new lines are checked now
@@ -440,7 +438,16 @@ const watchProject = async (proj, projects, cache) => {
     for (const p of plans) if (pushable(p)) await pushCheck(p);
     // 6a. a run that a Claude usage limit stopped resumes by itself when the limit opens (docs/plans-dashboard.md,
     // "Launch queue"): through the gate and the start lock, once per stop, before a new auto-start of the project
-    let resumed = false;
+    let resumed = null;
+    // a due resume that does not start: its record of watch.json resumeHolds, and one event per stop and kind (#394 D4)
+    const touched = new Set();
+    const held = (p, kind, reason) => {
+      const stop = p.run.limitStop;
+      const r = resumeHeldNext(next.resumeHolds[p.slug], { key: limitStopKey(stop), kind, reason, now: Date.now() });
+      next.resumeHolds[p.slug] = r.rec;
+      touched.add(p.slug);
+      if (r.event) events.push({ type: 'run-auto-resume-held', slug: p.slug, kind, reason, ...(stop.resetsAt ? { resetsAt: stop.resetsAt } : {}) });
+    };
     // the holds of an auto-resume: the reason, or null. Checked before the gate (the gate reads every project, so a
     // held plan must not cost a gate check each tick) and again inside resumeRun()
     const resumeHold = (p) => {
@@ -464,13 +471,17 @@ const watchProject = async (proj, projects, cache) => {
       const others = runningCount(plans.filter((x) => x.slug !== p.slug), Date.now(), STALE_RUN_MS);
       if (!limitResumeDue({ stop, saved: next.limitResumes[p.slug], now: Date.now(), windows: usageNow().usageClaude().windows,
         limitPct: launch.loadQuotaPct(), hold: launch.quotaHoldNow(), maxAgeMs: launch.QUOTA_EVENT_AGE_MS, othersRunning: others })) continue;
-      if (cache.get('launch-gate-closed')) break;
-      if (startBusy(p) || resumeHold(p) || await pipelineLive(proj, p.slug)) continue;
+      // the owner's own reason first, then the gate; a closed gate holds every later due plan too (D5)
+      if (startBusy(p)) { held(p, 'busy', 'the plan\'s start or chat works now'); continue; }
+      const hw = resumeHold(p);
+      if (hw) { held(p, 'hold', hw); continue; }
+      if (await pipelineLive(proj, p.slug)) { held(p, 'live', launch.RESUME_BUSY.live); continue; }
+      if (cache.get('launch-gate-closed')) { held(p, 'gate', gateText(cache.get('launch-gate-closed'))); continue; }
       const key = limitStopKey(stop);
       let lost = null;
       const r = await launch.withStartLock(async () => {
         const gate = await launch.gateNow(projects);
-        if (!gate.open) { cache.set('launch-gate-closed', true); return { closed: true }; }
+        if (!gate.open) { cache.set('launch-gate-closed', gate); return { closed: true, gate }; }
         await launch.testGateDelay();
         // runs inside resumeRun() after its live check, with no await until the launcher starts
         const before = () => {
@@ -491,10 +502,10 @@ const watchProject = async (proj, projects, cache) => {
         return launch.resumeRun(proj, p.slug, undefined, before);
       });
       if (lost) throw lost;
-      if (r.closed) break;
+      if (r.closed) { held(p, 'gate', gateText(r.gate)); continue; }
       if (r.ok) {
         events.push({ type: 'run-auto-resume', slug: p.slug, limit: p.run.limit || null, ...(stop.resetsAt ? { resetsAt: stop.resetsAt } : {}) });
-        resumed = true;
+        resumed = p.slug;
         break;
       }
       const why = r.busy === 'resume' || r.busy === 'live' ? launch.RESUME_BUSY[r.busy]
@@ -502,7 +513,10 @@ const watchProject = async (proj, projects, cache) => {
         // resumeRun() gives a throw of before() a worktree text; here it is a hold check that threw
         : r.busy === 'write' ? 'a hold check of the auto-resume failed' : r.output;
       console.log('watcher: ' + proj.name + ' ' + p.slug + ': auto-resume held: ' + why);
+      held(p, 'refused', redact(why));
     }
+    next.resumeHolds = pruneHolds(next.resumeHolds, { stopKeyOf: (s) => { const x = bySlug.get(s); return x?.run?.outcome === 'failed' ? limitStopKey(x.run.limitStop) : null; },
+      live: (s) => !!bySlug.get(s)?.live, touched, resumed });
     // one start per tick: an auto-resume ends the auto-starts of the project too (D5)
     if (!resumed) for (const p of byOrder(slotOrder(plans, sprintsNow, keysOf), (x) => proj.name + '/' + x.slug, order)) {
       // the cap of runs is in the gate now (gateNow), so canAutoLaunch gets no count of its own
@@ -521,7 +535,7 @@ const watchProject = async (proj, projects, cache) => {
       // 'skip' goes on with the next plan, 'stop' and 'started' end the auto-starts of this tick
       const r = await launch.withStartLock(async () => {
         const gate = await launch.gateNow(projects);
-        if (!gate.open) { cache.set('launch-gate-closed', true); return 'stop'; }
+        if (!gate.open) { cache.set('launch-gate-closed', gate); return 'stop'; }
         await launch.testGateDelay();
         if (await pipelineLive(proj, p.slug)) return 'skip';
         await goCheck(p);
@@ -531,9 +545,12 @@ const watchProject = async (proj, projects, cache) => {
         // from here to the launch no await: no request handler can start the plan in between
         fence();
         if (notNow(p)) return 'skip';
+        // the record keeps the lines and the hash of this start: a failed start starts again only after a change (#395)
+        let nowText;
+        try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return 'skip'; }
         if (launch.loadLast() !== gate.lastStartAt) return 'stop';           // a start in any server during the awaits
         const mode = autoMode(proj);
-        next.launched[p.slug] = { at: new Date().toISOString(), mode, state: 'pending' };
+        next.launched[p.slug] = startRecord({ at: new Date().toISOString(), mode, text: nowText, conds: isGo(p.slug) ? null : parseWaitsFor(nowText) });
         saveWatch(proj, next);   // saved before the launch: a crash never starts a plan twice
         launch.noteStart();
         const stack = stackOf.get(p.slug);
@@ -549,7 +566,7 @@ const watchProject = async (proj, projects, cache) => {
     }
   }
   // no auto-pipeline.sh any more: no plan starts by itself, so no push wait stays in watch.json
-  else next.pushWaits = {};
+  else { next.pushWaits = {}; next.resumeHolds = {}; }
   // 7. state, then events, then notifications: a crash can lose an event, never repeat one
   saveWatch(proj, next);
   for (const k of [...launchedNow.keys()]) if (k.startsWith(proj.name + '/')) launchedNow.delete(k);

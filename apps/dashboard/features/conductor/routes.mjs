@@ -8,12 +8,14 @@ import { parseSprintLine, plansSprintTicket, sprintBaseProblem } from '../sprint
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
 import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, poQuestions, validRounds, validBoard, originRefs, heldDue } from './conductor.mjs';
 import { envMs } from '../../core/env.mjs';
+import { gateText } from '../../core/launch-gate.mjs';
+import { failedStartRetry } from '../../core/failed-start.mjs';
 import { SHADOW_ENGINES } from './shadow.mjs';
 import { conductorShadow } from './shadow-run.mjs';
 import { handleRoutine } from './routine.mjs';
 
 /** The server context keys used by these routes. */
-export const CONDUCTOR_NEEDS = ['DASH_REPO', 'ENV', 'usageCodex', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json', 'telegramNow'];
+export const CONDUCTOR_NEEDS = ['DASH_REPO', 'ENV', 'usageCodex', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json', 'telegramNow', 'launchNow', 'GATE_FRESH_MS'];
 
 /** Gives the conductor and lead chat routes. */
 export function conductorRoutes(ctx) {
@@ -615,6 +617,8 @@ const sprintPaused = (group, text) => {
   const sp = parseSprintLine(text);
   return !!sp && sprints.load(group).some((x) => x.name === sp && x.sprint.status === 'paused');
 };
+/** Tells if the go record `r` is the dash launch retry of the failed watcher start `rec` (D2). Example: `{ retry: rec.at }` → true. */
+const goRetry = (rec, r) => rec?.state === 'failed' && typeof r?.retry === 'string' && r.retry === rec.at;
 /**
  * Gives the go records of `proj` that the watcher has not started, for the checklist: `{ project, slug, at,
  * decisions, held }`. `held` is null when the plan starts at the next check, else why it does not.
@@ -623,7 +627,7 @@ const goList = async (proj) => {
   const w = loadWatch(proj), recs = loadGo(proj), launched = w.launched || {}, stackWaits = w.stackWaits || {}, meta = loadMeta(proj), out = [];
   for (const [slug, r] of Object.entries(recs)) {
     const file = path.join(proj.plansDir, slug + '.md');
-    if (launched[slug] || !existsSync(file)) continue;
+    if ((launched[slug] && !goRetry(launched[slug], r)) || !existsSync(file)) continue;
     let text = '';
     try { text = readFileSync(file, 'utf8'); } catch { continue; }
     const st = meta[slug]?.status;
@@ -673,10 +677,14 @@ const pushPlan = async (proj, slug) => {
  * it gets the watcher's sprint rules (paused sprint, Sprint and Base lines), is pushed when origin does not have it, and
  * gets no go record, because the watcher starts it by its Waits for lines (#313). When its push fails while
  * origin/<base> has another version, the answer is 409 `the plan on origin/<base> differs and the push failed: …`.
+ * A failed watcher start goes again only when the plan changed since (failedStartRetry(), D2): the go record gets
+ * `retry` (the `at` of the failed start) and the answer `retry: true`. A success answer has `slotWhy` while a fresh gate check is closed (D3).
  * Returns `{ code, body }` of the HTTP answer; on success the body has the plan's decisions taken for the owner.
  */
 const conductorLaunch = async (b) => {
   const no = (code, error) => ({ code, body: { error } });
+  // why a start waits for a run slot now (D3): read before the git work, which can take longer than GATE_FRESH_MS
+  const g = ctx.launchNow().lastGate(), slotWhy = g && Date.now() - g.at <= ctx.GATE_FRESH_MS ? gateText(g) : null;
   const proj = safeName(b.project) ? projByName(String(b.project)) : null;
   if (!proj || !proj.group) return no(400, 'bad project');
   if (!proj.hasPipeline) return no(400, 'not a pipeline project');
@@ -695,6 +703,7 @@ const conductorLaunch = async (b) => {
   const metNow = !!conds && !!w.met?.[slug] && Array.isArray(w.waits?.[slug]) && sameConditions(w.waits[slug], conds)
     && w.waits[slug].every((x) => x && x.met === true);
   if (conds && after) return no(409, 'a plan with Waits for lines takes no --after: the watcher starts it by its lines');
+  if (conds && w.launched?.[slug]?.state === 'failed') return no(409, 'the watcher start of this plan failed: change its Waits for lines (the watcher checks them again) or remove them and run dash launch again');
   if (conds && !metNow) return no(409, 'the plan waits for its Waits for lines: the watcher starts it when they are met');
   if (ownerQuestions(text).length) return no(409, 'the plan has questions for the owner');
   // a plan with questions for the PO waits for their answers (plan 4c-2 D6)
@@ -712,15 +721,21 @@ const conductorLaunch = async (b) => {
   const st = loadMeta(proj)[slug]?.status;
   if (st === 'parked' || st === 'proposed') return no(409, 'the plan is ' + st);
   const launched = w.launched || {};
-  // a start that failed needs the owner's hand; a start that is pending or running needs nothing
-  if (launched[slug]?.state === 'failed') return no(409, 'the watcher started this plan before (failed): start it again by hand in the dashboard');
-  if (launched[slug]) return no(409, 'the watcher started this plan already (' + (launched[slug].state || 'unknown') + ')');
+  const rel = path.relative(proj.root, file);
+  // a failed start goes again only when the plan changed since (D2); a start that is pending or running needs nothing
+  let retry = false;
+  if (launched[slug]?.state === 'failed') {
+    const c = launched[slug].hash == null ? await gitIn(proj.root, ['log', '-1', '--format=%ct', '--', rel]) : null;
+    const commitAt = c?.ok && /^\d+$/.test(String(c.out || '').trim()) ? Number(String(c.out).trim()) * 1000 : null;
+    retry = failedStartRetry({ rec: launched[slug], text, commitAt }).content;
+    if (!retry) return no(409, 'the watcher start of this plan failed and the plan did not change since: fix the cause, change the plan, push it and run dash launch again');
+  }
+  if (launched[slug] && !retry) return no(409, 'the watcher started this plan already (' + (launched[slug].state || 'unknown') + ')');
   if (existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has a run already');
   // a jump plan that the server wrote, unchanged, needs no validation log (plan 3e D6)
   if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, text)) return no(409, 'validate the plan first');
   const base = pipelineBase(proj);
   await gitIn(proj.root, ['fetch', '-q', 'origin', base]);   // best effort: a failed fetch keeps the last known origin
-  const rel = path.relative(proj.root, file);
   const local = await localBlob(proj, rel);
   if (!local) return no(404, 'plan not found');
   let pushWhy = null;
@@ -736,14 +751,15 @@ const conductorLaunch = async (b) => {
     // a met plan starts from its origin copy: an older version there, with a failed push, would run the old plan
     if (waitsPush && (await goBlob(proj, rel)) !== null) return no(409, 'the plan on origin/' + base + ' differs and the push failed: ' + (pushWhy || 'no reason'));
     // no go record: the watcher starts the plan by its Waits for lines (its push hold waits for a plan not on origin)
-    return { code: 200, body: { ok: true, queued: true, slug, decisions,
+    return { code: 200, body: { ok: true, queued: true, slug, decisions, ...(slotWhy ? { slotWhy } : {}),
       ...(waitsPush ? { waitsForPush: true, why: pushWhy || 'origin/' + base + ' does not have the local plan' } : {}) } };
   }
-  // the go files that the watcher will ignore: their plan started or is gone
-  for (const s of Object.keys(loadGo(proj)))
-    if (s !== slug && (launched[s] || !existsSync(path.join(proj.plansDir, s + '.md')))) dropGo(proj, s);
-  saveGo(proj, slug, { at: new Date().toISOString(), blob: local, decisions, ...(waitsPush ? { push: true } : {}), ...(after ? { after } : {}) });
-  return { code: 200, body: { ok: true, queued: true, slug, decisions, ...(after ? { after } : {}),
+  // the go files that the watcher will ignore: their plan started (not a retry of a failed start) or is gone
+  const gos = loadGo(proj);
+  for (const s of Object.keys(gos))
+    if (s !== slug && ((launched[s] && !goRetry(launched[s], gos[s])) || !existsSync(path.join(proj.plansDir, s + '.md')))) dropGo(proj, s);
+  saveGo(proj, slug, { at: new Date().toISOString(), blob: local, decisions, ...(waitsPush ? { push: true } : {}), ...(after ? { after } : {}), ...(retry ? { retry: launched[slug].at } : {}) });
+  return { code: 200, body: { ok: true, queued: true, slug, decisions, ...(after ? { after } : {}), ...(retry ? { retry: true } : {}), ...(slotWhy ? { slotWhy } : {}),
     ...(waitsPush ? { waitsForPush: true, why: pushWhy || 'origin/' + base + ' does not have the local plan' } : {}) } };
 };
 

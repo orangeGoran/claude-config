@@ -98,6 +98,11 @@ test('ship scripts import their globals explicitly', () => {
 });
 
 test('rendered ship instructions cover both optional modules', () => {
+  // a render directive is @@NAME@@, @@IF NAME@@, @@IFNOT NAME@@ or @@END@@: the same pattern as the leftover checks of
+  // skills/bootstrap-project/scripts/render.mjs (end of renderText()), verify.mjs and upgrade-run.mjs (a change there changes this one);
+  // a plain @@ (a diff hunk in test data) is no directive
+  const LEFTOVER = /@@[A-Z][A-Z0-9_ ]*@@/;
+  assert.ok(LEFTOVER.test('@@END@@') && LEFTOVER.test('@@IF HAS_TICKETS@@') && !LEFTOVER.test('@@ -0,0 +1 @@') && LEFTOVER.test('@@ -0,0 +1 @@\n@@END@@'));
   const on = bootstrapRepo();
   const off = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; p.modules.changelog = false; return p; });
   try {
@@ -111,7 +116,7 @@ test('rendered ship instructions cover both optional modules', () => {
       const ship = skillOf(repo, 'skill-5-ship');
       for (const text of ['ship.mjs preflight', 'ship.mjs merge', 'merge commit:', 'both changed:', 'The push and `gh pr create` stay your own calls.']) assert.ok(ship.includes(text), text);
       assert.ok(readF(repo, 'AGENTS.md').includes('the ship rows'));
-      for (const f of renderedFiles(repo)) assert.ok(!readF(repo, f).includes('@@'), f);
+      for (const f of renderedFiles(repo)) assert.ok(!LEFTOVER.test(readF(repo, f)), f);
     }
     assert.ok(!skillOf(off.repo, 'skill-5-ship').includes('changelog entry:'));
   } finally { rmSync(on.dir, { recursive: true, force: true }); rmSync(off.dir, { recursive: true, force: true }); }

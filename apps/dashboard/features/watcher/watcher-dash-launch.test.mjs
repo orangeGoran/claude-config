@@ -3,6 +3,10 @@ import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, app
 
 // one question for the PO (plan 4c-2 D2)
 const PO_SECTION = '## Questions for the PO\n\n- **Q1:** Default sort of the list | A (recommended): by date | B: by amount\n\n';
+// the refusal of a plan with Waits for lines whose watcher start failed (D2)
+const FAILED_WAITS = 'the watcher start of this plan failed: change its Waits for lines (the watcher checks them again) or remove them and run dash launch again';
+// an answer with no slotWhy: a test with a closed gate cannot know if the last gate check is still fresh (D3)
+const noSlot = (a) => { const { slotWhy: _s, ...body } = a.body || {}; return { ...a, body }; };
 
 test('dash launch: the watcher starts a pushed and validated go plan at its next check, for the conductor', async () => {
   const r = goRepo('go1', 'go1g', { alpha: goPlan() });
@@ -57,7 +61,7 @@ test('dash launch: the refusals write no go record, and a plan with no go and no
       ['go2', 'waits', 409, 'the plan waits for its Waits for lines: the watcher starts it when they are met'],
       ['go2', 'parkd', 409, 'the plan is parked'],
       ['go2', 'ran', 409, 'the plan has a run already'],
-      ['go2', 'failed', 409, 'the watcher started this plan before (failed): start it again by hand in the dashboard'],
+      ['go2', 'failed', 409, 'the watcher start of this plan failed and the plan did not change since: fix the cause, change the plan, push it and run dash launch again'],
       ['go2', 'nope', 404, 'plan not found'],
       ['go2', '../../x', 404, 'plan not found'],
       ['go2solo', 'a', 400, 'bad project'],
@@ -200,7 +204,7 @@ test('dash launch: a plan whose Waits for lines the watcher saw met is accepted 
     assert.match(older.body.error, /^the plan on origin\/main differs and the push failed: local main differs from origin\/main/);
     const nocopy = await launchGo('mle', 'nocopy');
     assert.equal(nocopy.status, 200);
-    const { why, ...rest } = nocopy.body;
+    const { why, slotWhy: _s, ...rest } = nocopy.body;
     assert.deepEqual(rest, { ok: true, queued: true, slug: 'nocopy', decisions: ['D1 one'], waitsForPush: true });
     assert.match(why, /local main differs from origin\/main/, 'the answer names why the push failed');
     assert.equal(existsSync(goDir('mle')), false, 'no go record for mle');
@@ -215,18 +219,18 @@ test('dash launch: a plan whose Waits for lines the watcher saw met is accepted 
     // (c) the Waits for line changes after the met check
     r.edit('edited', metPlan('ml-api PR #2 merged'));
     // (a) a pushed met plan
-    assert.deepEqual(await launchGo('ml', 'pushed'), { status: 200, body: { ok: true, queued: true, slug: 'pushed', decisions: ['D1 one'] } });
+    assert.deepEqual(noSlot(await launchGo('ml', 'pushed')), { status: 200, body: { ok: true, queued: true, slug: 'pushed', decisions: ['D1 one'] } });
     // (b) a met plan that is not pushed: dash launch pushes it
-    assert.deepEqual(await launchGo('ml', 'unpushed'), { status: 200, body: { ok: true, queued: true, slug: 'unpushed', decisions: ['D1 one'] } });
+    assert.deepEqual(noSlot(await launchGo('ml', 'unpushed')), { status: 200, body: { ok: true, queued: true, slug: 'unpushed', decisions: ['D1 one'] } });
     assert.equal(onOrigin(r.root, 'unpushed'), git(r.root, 'hash-object', '.plans/unpushed.md'));
     const WAITS = 'the plan waits for its Waits for lines: the watcher starts it when they are met';
     assert.deepEqual(await launchGo('ml', 'edited'), { status: 409, body: { error: WAITS } }, '(c)');
-    assert.deepEqual(await launchGo('ml', 'failed'), { status: 409, body: { error: 'the watcher started this plan before (failed): start it again by hand in the dashboard' } }, '(d)');
+    assert.deepEqual(await launchGo('ml', 'failed'), { status: 409, body: { error: FAILED_WAITS } }, '(d)');
     assert.deepEqual(await launchGo('ml', 'paused'), { status: 409, body: { error: "the plan's sprint mlsp is paused" } }, '(f)');
     assert.deepEqual(await launchGo('ml', 'notmet'), { status: 409, body: { error: WAITS } }, '(g)');
     assert.deepEqual(await launchGo('ml', 'based'), { status: 409, body: { error: "the plan's Base header line is not one good value" } }, '(h)');
     // the sprint rules of a plan with no Waits for line (sprint mlprop is proposed) do not hold a met plan
-    assert.deepEqual(await launchGo('ml', 'propd'), { status: 200, body: { ok: true, queued: true, slug: 'propd', decisions: ['D1 one'] } }, '(i)');
+    assert.deepEqual(noSlot(await launchGo('ml', 'propd')), { status: 200, body: { ok: true, queued: true, slug: 'propd', decisions: ['D1 one'] } }, '(i)');
     assert.equal(existsSync(goDir('ml')), false, 'a met plan gets no go record');
     // the watcher starts the three accepted plans by their Waits for lines, not as go plans
     setLoad(CALM);
@@ -413,4 +417,104 @@ test('dash launch --after: the watcher starts the plan stacked on the open paren
     await quiet();
     assert.deepEqual(argsOf(r.root), ['--to-pr --stack-on=auto/parent child.md'], 'started once');
   } finally { unregister(['ga1']); }
+});
+
+// a launcher that logs each call in calls.log and skips each plan on its first call (`SKIP: preflight failed for <plan> — test`)
+const SKIP_FIRST = PIPE_SCRIPT.replace('echo "$*"', 'd="$(dirname "$0")"\necho "$*" >> "$d/calls.log"\ns=""\n'
+  + 'for a in "$@"; do case "$a" in *.md) if [ ! -f "$d/skipped-$a" ]; then touch "$d/skipped-$a"; echo "SKIP: preflight failed for $a — test"; s=1; fi ;; esac; done\n'
+  + 'if [ -n "$s" ]; then exit 0; fi\necho "$*"');
+// the launcher calls that name the plan file `file`, the failed ones too
+const callsOf = (root, file) => {
+  const f = path.join(root, '.claude', 'scripts', 'calls.log');
+  return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter((l) => l.split(' ').includes(file)) : [];
+};
+// writes failed watcher starts into watch.json of `name` until the watcher keeps them
+const failedIn = (name, recs) => settle(() => {
+  const w = watchJson(name);
+  if (w && Object.keys(recs).every((s) => w.launched?.[s]?.state === 'failed')) return true;
+  if (w) writeFileSync(path.join(stateDir(name), 'watch.json'), JSON.stringify({ ...w, launched: { ...w.launched, ...recs } }));
+  return false;
+}, 'the failed launches in watch.json');
+
+test('dash launch: a go plan whose watcher start failed starts again only after a change of the plan (#395 D2)', async () => {
+  const r = goRepo('gf1', 'gf1g', { retry: goPlan(), wt: goPlan(['W1 only']) });
+  writeFileSync(path.join(r.root, '.claude', 'scripts', 'auto-pipeline.sh'), SKIP_FIRST);
+  try {
+    await seen('gf1');
+    r.push('retry', 'wt'); r.validate('retry', 'wt');
+    assert.equal((await launchGo('gf1', 'retry')).status, 200);
+    assert.equal((await launchGo('gf1', 'wt')).status, 200);
+    await settle(async () => ofType(await events('gf1'), 'auto-launch-failed').length === 2, 'the two failed starts');
+    await settle(() => { const l = watchJson('gf1')?.launched; return l?.retry?.state === 'failed' && l?.wt?.state === 'failed'; }, 'the failed records');
+    // (a) the plan did not change since its failed start
+    assert.deepEqual(await launchGo('gf1', 'retry'), { status: 409, body: { error: 'the watcher start of this plan failed and the plan did not change since: fix the cause, change the plan, push it and run dash launch again' } }, '(a)');
+    // (b2) a changed plan that gets a worktree folder before the next check: the go plan guards hold it
+    r.edit('wt', goPlan(['W1 only']) + '\nfixed\n'); r.push('wt');
+    assert.equal((await launchGo('gf1', 'wt')).body.retry, true);
+    mkdirSync(path.join(tmp, 'worktrees', 'gf1', 'wt'), { recursive: true });
+    // the go list shows the retry go plan of a failed start, with the reason that holds it; the failed retry plan with no retry go record is not in it
+    assert.deepEqual((await goList('gf1g')).map((g) => [g.slug, g.held]), [['wt', 'has a run or a worktree']], 'the go list keeps a retry go plan');
+    // (b) the plan changed and is pushed: a new try, with retry in the go record and in the dash launch print
+    r.edit('retry', goPlan() + '\nfixed\n'); r.push('retry');
+    const d = dashRun('launch', 'gf1', 'retry');
+    assert.equal(d.code, 0, d.stderr);
+    assert.match(d.stdout, /^queued: retry starts at the next watcher check \(a new try of the failed watcher start\)/);
+    assert.equal(JSON.parse(readFileSync(path.join(goDir('gf1'), 'retry.json'), 'utf8')).retry, watchJson('gf1').launched.retry.at);
+    // the go file of the other retry plan stays
+    assert.equal(existsSync(path.join(goDir('gf1'), 'wt.json')), true, 'the cleanup keeps a retry go record');
+    await settle(() => callsOf(r.root, 'retry.md').length === 2, 'the second start of retry');
+    const reset = await settle(async () => { const e = ofType(await events('gf1'), 'auto-launch-reset').filter((x) => x.slug === 'retry'); return e.length && e; }, 'the reset event');
+    assert.deepEqual(reset.map((e) => e.by), ['conductor']);
+    await ticks(3);
+    await quiet();
+    assert.equal(callsOf(r.root, 'retry.md').length, 2, 'exactly one second call');
+    assert.deepEqual(argsOf(r.root), ['--to-pr retry.md']);
+    assert.equal(callsOf(r.root, 'wt.md').length, 1, 'the worktree holds the retry of wt');
+  } finally { unregister(['gf1']); }
+});
+
+test('dash launch: an old failed start with no hash starts again after a new commit; a plan with Waits for lines gets its own refusal (#395 D2)', async () => {
+  const r = goRepo('gf2', 'gf2g', { old: goPlan(), lines: planText(['gf2 PR #1 merged']) });
+  try {
+    await seen('gf2');
+    r.push('old', 'lines'); r.validate('old', 'lines');
+    // (c) a failed start of an older dashboard: no hash and no waits, one hour ago; (c2) a plan with Waits for lines
+    await failedIn('gf2', { old: { at: ago(3600000), mode: 'pr', state: 'failed' }, lines: { at: ago(0), mode: 'pr', state: 'failed' } });
+    r.edit('old', goPlan() + '\nnew commit\n'); r.push('old');
+    const old = await launchGo('gf2', 'old');
+    assert.equal(old.status, 200);
+    assert.equal(old.body.retry, true);
+    assert.deepEqual(await launchGo('gf2', 'lines'), { status: 409, body: { error: FAILED_WAITS } }, '(c2)');
+    assert.deepEqual(await settle(() => argsOf(r.root).length && argsOf(r.root), 'the start of old'), ['--to-pr old.md']);
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(r.root), ['--to-pr old.md'], 'one start');
+  } finally { unregister(['gf2']); }
+});
+
+test('dash launch: the answer and the print name why a met plan waits for a run slot (#395 D3)', async () => {
+  const h = path.join(tmp, 'home-dls');
+  mkdirSync(path.join(h, '.claude'), { recursive: true });
+  const hold = path.join(tmp, 'gate-hold-dls.json');
+  writeFileSync(hold, JSON.stringify(HIGH));
+  const api = makeRepo('dls-api', { pipeline: false });
+  setPrs('dls-api', [prRow(1, 'MERGED')]);
+  const web = makeRepo('dls-web', { plans: { met: metPlan('dls-api PR #1 merged') } });
+  mkdirSync(path.join(web, '.plans', '.validations'), { recursive: true });
+  writeFileSync(path.join(web, '.plans', '.validations', 'met-validation-round-1.md'), '# round 1\n');
+  setPrs('dls-web', []);
+  register([{ name: 'dls-api', root: api }, { name: 'dls-web', root: web, group: 'dlsg' }], h);
+  const [p, q] = [await freePort(), await freePort()];
+  const s = await startServer(envFor(h, p, q, { DASH_GATE_FRESH_MS: '60000', DASH_GATE_HOLD_FILE: hold }));
+  extraServers.push(s);
+  try {
+    // the watcher saw the lines met, and its start found the closed gate
+    await settle(async () => watchJson('dls-web', h)?.met?.met && (await plan('dls-web', 'met', p)).slotWhy, 'the met plan and the closed gate', WAIT_MS, p);
+    const a = await launchGo('dls-web', 'met', p);
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    assert.match(a.body.slotWhy, /^test hold \(run slots \d+\/\d+\)$/);
+    const out = execFileSync(process.execPath, [DASH, '--port', String(p), 'launch', 'dls-web', 'met'], { encoding: 'utf8' });
+    assert.match(out.split('\n')[0], /; now it waits: test hold \(run slots \d+\/\d+\)$/);
+    assert.deepEqual(argsOf(web), [], 'the closed gate holds the plan');
+  } finally { await stop(s); }
 });

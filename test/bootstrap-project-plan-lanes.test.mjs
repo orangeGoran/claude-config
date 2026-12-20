@@ -152,12 +152,13 @@ test("plan-lanes reads the watcher's result per condition: changed lines are not
     assert.equal(w.note, "the Waits for lines changed after the watcher's last check: it checks them again on its next tick");
     assert.equal(w.results, null);
 
-    // other texts on a plan the watcher started before (a failed start): the watcher never checks it again, so the note says to launch by hand
+    // other texts on a plan the watcher started before (a failed start): the watcher checks them again only when that start
+    // failed and it knows the old lines, so the note names both cases
     out = watchWith({ met: { 'ana-plan': true }, launched: { 'ana-plan': { at: now, mode: 'pr', state: 'failed' } },
       waits: { 'ana-plan': [{ text: 'acme-web PR #11 merged', met: true, error: null }] }, checkedAt: now });
     assert.ok(!inBatch(out, 'ana-plan'));
     assert.equal(out.waiting.find((x) => x.slug === 'ana-plan').note,
-      'the Waits for lines changed after the watcher started the plan: it does not check or start it again; launch it by hand when the condition is met');
+      'the Waits for lines changed after the watcher started the plan: the watcher checks them again only when that start failed and it knows the old lines; else launch it by hand when the condition is met');
 
     // not met, a fresh check, a saved error → the error is in the note
     out = watchWith({ met: {}, waits: { 'ana-plan': [{ text: 'acme-web PR #12 merged', met: false, error: 'unknown project' }] }, checkedAt: now });
