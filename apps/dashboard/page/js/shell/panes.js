@@ -45,6 +45,11 @@ export function panesLoad(raw) {
 /** Gives the share `r` inside 0.15 … 0.85, so each pane keeps some width. */
 export const clampRatio = (r) => Math.min(0.85, Math.max(0.15, r));
 
+/** Gives the share of the left pane after its right edge moves `over` px right of its place at the share `start`, in a
+ *  row `rowW` px wide with a `gapW` px divider. The share is never less than `start` and stays inside clampRatio(). */
+export const pushedRatio = (start, over, rowW, gapW) =>
+  clampRatio(Math.max(start, start + Math.max(0, over) / Math.max(1, rowW - gapW)));
+
 /** Gives the tabs of `into` with the tabs of `from` added at the end (a key that is in both stays once). */
 export const panesMerge = (into, from) => [...into, ...from.filter((k) => !into.includes(k))];
 
@@ -347,7 +352,15 @@ const count = () => panes.length;
 const chatShown = (key) => (ctx?.boundChats?.() || []).some((c) => c.key === key);
 
 /** The pane operations that the page modules call through `ctx.panes` (each call is optional, so a module test needs none). */
-export const panesApi = { moveTab, menuMove, moveOut, owner, open, syncChat, mark, empty, tick, strips, count, closeEmpty, chatShown, save };
+/** For the chat divider `bar` at the start of a drag: gives a function that moves the line between the panes `over` px
+ *  right of its place at the start (0 puts it back), so a chat at its smallest width pushes the right pane smaller.
+ *  Gives null when `bar` is not in the left pane of two panes on screen. */
+function chatPush(bar) {
+  if (panes.length < 2 || !gap?.offsetWidth || !panes[1].el.offsetWidth || !panes[0].el.contains?.(bar)) return null;
+  const start = ratio, rowW = gap.parentElement.getBoundingClientRect().width, gapW = gap.offsetWidth;
+  return (over) => { const r = pushedRatio(start, over, rowW, gapW); if (r !== ratio) { ratio = r; sizes(); } };
+}
+export const panesApi = { moveTab, menuMove, moveOut, owner, open, syncChat, mark, empty, tick, strips, count, closeEmpty, chatShown, save, chatPush };
 
 /**
  * Starts the panes: pane 1 is the `.pane` of page.html with the view `operations.view`. A saved layout (`dash-panes`)

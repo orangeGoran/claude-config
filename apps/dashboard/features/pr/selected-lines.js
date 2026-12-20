@@ -1,5 +1,6 @@
 import { icon } from '../../page/js/icons.js';
 import { setReview } from '../../page/js/shell/view.js';
+import { stacked, stackShare, setStackTop, loadStackTop } from '../../page/js/shell/stack-split.js';
 let ctx;
 let prTabs, byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr;
 
@@ -22,6 +23,7 @@ export function initSelectedLines(operations) {
     });
   });
   bindChatDivider(byId('csplit'));
+  loadStackTop();
   try { setLogWidth(+localStorage.getItem('dash-log-w') || 0); } catch {}
   byId('lsplit').addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -310,25 +312,59 @@ function splitPrBody(body) {
   return { pre: body.slice(0, s), dec: sheet.slice(0, cut), post: sheet.slice(cut) + after };
 }
 
+/** Gives the share in percent of the plan view above the stacked chat divider `bar`, `dy` px lower. */
+function stackNow(bar, dy = 0) {
+  const row = bar.parentElement.getBoundingClientRect(), top = bar.previousElementSibling?.getBoundingClientRect();
+  return stackShare((top ? top.bottom : row.top) + dy, row.top, row.height);
+}
 /** Binds the drag, the double-click and the arrow keys of a chat divider `el` (one per pane, shell/panes.js). A press or
- *  a keyboard focus gives its pane the focus first, so setChatWidth() sizes the chat of that pane. */
+ *  a keyboard focus gives its pane the focus first, so setChatWidth() sizes the chat of that pane. With the plan view
+ *  above the chat (shell/stack-split.js), the divider sets the plan view's share of the height instead. */
 function bindChatDivider(el) {
   el.addEventListener('pointerdown', (e) => {
     e.preventDefault();
     const bar = e.currentTarget;
+    if (stacked(bar)) {
+      const row = bar.parentElement.getBoundingClientRect();
+      let pct = stackNow(bar);
+      const moveY = (ev) => { pct = stackShare(ev.clientY, row.top, row.height); setStackTop(pct); };
+      document.body.classList.add('dragging', 'dragrow'); bar.classList.add('on');
+      document.addEventListener('pointermove', moveY);
+      document.addEventListener('pointerup', () => {
+        document.removeEventListener('pointermove', moveY);
+        document.body.classList.remove('dragging', 'dragrow'); bar.classList.remove('on');
+        setStackTop(pct, true);
+      }, { once: true });
+      return;
+    }
     // the chat of the pane is right of its divider: its new width runs from the pointer to the chat's right edge
-    const right = byId('chat').getBoundingClientRect().right;
-    const move = (ev) => setChatWidth(right - ev.clientX);
+    const C = byId('chat'), right0 = C.getBoundingClientRect().right;
+    // in the left pane of two, a chat at its smallest width pushes the line between the panes to the right, so one
+    // drag widens the plan view past that width; a drag back puts the line back first
+    const push = ctx.panes?.chatPush?.(bar);
+    const min = parseFloat(getComputedStyle(C).minWidth) || 320;
+    let right = right0;
+    const move = (ev) => {
+      if (push) { push(ev.clientX + min - right0); right = byId('chat').getBoundingClientRect().right; }
+      setChatWidth(right - ev.clientX);
+    };
     document.body.classList.add('dragging'); bar.classList.add('on');
     document.addEventListener('pointermove', move);
     document.addEventListener('pointerup', () => {
       document.removeEventListener('pointermove', move);
       document.body.classList.remove('dragging'); bar.classList.remove('on');
       setChatWidth(ctx.chatW, true);
+      if (push) ctx.panes.save?.();
     }, { once: true });
   });
-  el.addEventListener('dblclick', () => setChatWidth(0, true));
+  el.addEventListener('dblclick', (e) => (stacked(e.currentTarget) ? setStackTop(0, true) : setChatWidth(0, true)));
   el.addEventListener('keydown', (e) => {
+    if (stacked(e.currentTarget)) {
+      if (!/^Arrow(Up|Down)$/.test(e.key)) return;
+      e.preventDefault();
+      setStackTop(stackNow(e.currentTarget, e.key === 'ArrowUp' ? -40 : 40), true);
+      return;
+    }
     if (!/^Arrow(Left|Right)$/.test(e.key)) return;
     e.preventDefault();
     setChatWidth(byId('chat').offsetWidth + (e.key === 'ArrowLeft' ? 40 : -40), true);

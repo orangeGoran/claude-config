@@ -601,7 +601,7 @@ const chatOperations = {
   get selected() { return selected; }, set selected(v) { selected = v; },
 };
 
-const selectedLinesOperations = { get view() { return view; },
+const selectedLinesOperations = { panes: panesApi, get view() { return view; },
   get byId() { return byId; },
   get escA() { return escA; },
   get esc() { return esc; },

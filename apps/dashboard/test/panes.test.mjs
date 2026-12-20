@@ -60,7 +60,7 @@ function fakePage(store = {}) {
 // fixes the parent links that the fake innerHTML parser makes flat (good enough for closest('.pane'))
 const linkKids = (el) => { for (const k of el.kids) { k.parent = el; linkKids(k); } };
 
-const { initPanes, panesApi, panesLoad, panesMerge, tabsInsert } = await import('../page/js/shell/panes.js');
+const { initPanes, panesApi, panesLoad, panesMerge, tabsInsert, pushedRatio } = await import('../page/js/shell/panes.js');
 const { viewBind } = await import('../page/js/shell/view.js');
 
 /** Gives the page operations of a fake main.js: the globals live in `g`, and `calls` records the drawing calls. */
@@ -432,4 +432,12 @@ test('ck-tab: the focus on a pane with a sprints tab paints its changed answer; 
   await panesApi.moveOut('ck:shop');
   assert.deepEqual([g.sessionTabs, g.selected], [['shop-api/a', 'ck:shop'], 'ck:shop'], 'the checklist tab stays in its pane');
   assert.ok(panesApi.menuMove('shop-api/a'), 'a plan tab can still move');
+});
+
+test('pushedRatio: a chat at its smallest width pushes the pane line right, never left of its start, at most to 0.85', () => {
+  // row 1006 px with a 6 px gap: 1000 px to share, so 100 px is a share of 0.1
+  assert.equal(pushedRatio(0.5, 0, 1006, 6), 0.5, 'no push keeps the start');
+  assert.equal(pushedRatio(0.5, -80, 1006, 6), 0.5, 'a drag back never takes the line left of its start');
+  assert.ok(Math.abs(pushedRatio(0.5, 100, 1006, 6) - 0.6) < 1e-9, '100 px more for the left pane');
+  assert.equal(pushedRatio(0.5, 5000, 1006, 6), 0.85, 'the right pane keeps its smallest share');
 });
