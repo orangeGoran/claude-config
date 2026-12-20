@@ -34,7 +34,7 @@ TLDR: The plan cites real code. The functions, constants, test names, the lean b
 - [Parsing edge cases] `planParts()` counts a `## ` line or an `N. ` line inside a fenced code block (plans quote report sections and commands). Skip lines inside ``` fences. Also say how a title is matched: trim it, and decide whether `## Steps (each 2–5 minutes)` matches `Steps`. Decide what happens when `### ` subsections in the steps section start their numbers again at 1 (today the first match wins without a word).
 - [Test gap] The selftest checks the skill part of `CONTINUE_RULE` (`compact-hooks.selftest.mjs:123`). Add the same checks for `PLAN_RULE` (`skill-auto-pipeline/SKILL.md`, **Where you are**, "Step lines apply only to the Implement phase").
 - [Skipped steps] A skipped step counts as handled. After the policy answers a skipped step (`needs-decision.md:7`), a compaction during that work shows the next step, not the step in progress. The old rule text stays in `PLAN_RULE`, so the risk is small. Name this case in the plan.
-- [Public repo] Plan lines 19–22 name the client project and run, while plan line 40 says "no galileon value goes into a file". The parent plan and `docs/plans-dashboard.md` already hold the name, so this follows what the repo does today. Change the line 40 claim to match, or use a generic run name in this plan.
+- [Public repo] Plan lines 19–22 name the client project and run, while plan line 40 says "no client project value goes into a file". The parent plan and `docs/plans-dashboard.md` already hold the name, so this follows what the repo does today. Change the line 40 claim to match, or use a generic run name in this plan.
 
 ### Edge cases the plan should address
 
