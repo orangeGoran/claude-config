@@ -16,7 +16,7 @@ Expected saving: about $0.21 per compaction (part 1) and about $0.50–0.85 per 
 ## Context
 
 - Parent plan sections: **Findings of the compaction check (2026-12-10)** (item d: the session start), **Plans** item 12 (a smaller session start, built: it added lean start and `skillOverrides` for the user-level skills), **Measurement**.
-- Measured on galileon-solver-api run `20261211-214051-cause-check-at-confirm-d4-fs2-1126`, implement session `8757a299` (the transcript in `~/.claude/projects/`, read with a Python script in the chat of 2026-12-14):
+- Measured on acme-api run `20261211-214051-cause-check-at-confirm-d4-fs2-1126`, implement session `8757a299` (the transcript in `~/.claude/projects/`, read with a Python script in the chat of 2026-12-14):
   - $40.40 exact (the `total_cost_usd` of its result line), 428 assistant turns, average context 124k, 17 compactions inside the session.
   - The session read the whole plan file 20 times (585,013 characters of Read results; the plan has 65,116 characters, `wc -c`), mostly right after a compaction. The trigger is `CONTINUE_RULE` in `compact-hooks.mjs`: "read git status, the skill of that phase … and the plan again before you continue".
   - The first turn holds 46,196 tokens (input + cache read + cache write of the first assistant line). Its skill list is 25,541 characters (the `skill_listing` attachment of the transcript). Of these: 14 bundled skills that no run calls, 6,412 characters; 5 repo skills that no run calls, 2,313 characters; 13 `anthropic-skills` skills, about 9,500 characters.
