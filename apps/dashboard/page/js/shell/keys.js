@@ -116,7 +116,7 @@ const { switchSession, nextSession, closeSession, reopenSession, IS_MAC } = ctx.
 const { getTabSw, tabSwStep, tabSwEnd, paletteOpen, openSearch, closeSearch } = ctx.palette;
 // an overlay that owns the keys: the guide, the tour, a full-screen diagram or picture, the selection dialog
 const keysOwned = () => byId('onb').classList.contains('open') || tourState.tourStep >= 0 ||
-  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open || byId('peekdlg').open || byId('keysdlg').open || !!byId('lhdlg')?.open;
+  !!document.querySelector('.mmdfull, .imgview') || byId('seldlg').open || byId('grpdlg').open || byId('newdlg').open || byId('boarddlg').open || byId('peekdlg').open || byId('keysdlg').open || !!byId('lhdlg')?.open || !!byId('shdlg')?.open;
 keysOwnedNow = keysOwned;   // the key / of the checklist search reads it (features/checklist/peek.js)
 // the global keys, in the capture phase so they work in text boxes too (on macOS, Ctrl with a digit, W or T types nothing)
 document.addEventListener('keydown', (e) => {

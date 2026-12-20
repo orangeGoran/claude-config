@@ -149,7 +149,7 @@ test('e2e: GET /api/board and POST /api/conductor board: bad group, bad column, 
   assert.equal((await call(port, '/api/conductor', { method: 'POST', body: { group: w.g, board: 'example/1' }, headers: evil })).status, 403);
   assert.equal(readJson(path.join(groupDir(w.g), 'conductor.json'))?.board ?? null, null, 'the cross-site request saved nothing');
   const ok = await call(port, '/api/conductor', { method: 'POST', body: { group: w.g, board: 'example/1' } });
-  assert.deepEqual(ok, { status: 200, body: { ok: true, conductor: { on: false, freshAtTokens: 200000, maxRounds: null, board: 'example/1', leadAuto: false } } });
+  assert.deepEqual(ok, { status: 200, body: { ok: true, conductor: { on: false, freshAtTokens: 200000, maxRounds: null, board: 'example/1', leadAuto: false, shadow: null } } });
   assert.deepEqual((await call(port, '/api/board?group=' + w.g.toUpperCase())).body, { board: 'example/1', columns: [{ name: 'Backlog' }, { name: 'Ready' }, { name: 'Done' }] });
 });
 

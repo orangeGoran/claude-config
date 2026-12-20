@@ -182,6 +182,9 @@ export function chatSessionRoutes(ctx) {
     const { proj, slug } = ch;
     // the conductor's idle check waits for 3 quiet seconds; the answer to a control request does not count
     if (j.type !== 'control_response') ch.lastLineAt = Date.now();
+    // the conductor's Bash commands of a turn with a shadow: the dash calls in them are its actions in the compare
+    if (j.type === 'assistant' && ch.shadowTurn && ch.shadowTurn.cmds.length < 100) for (const b of j.message?.content || [])
+      if (b.type === 'tool_use' && b.name === 'Bash' && typeof b.input?.command === 'string') ch.shadowTurn.cmds.push(b.input.command);
     if (j.type === 'rate_limit_event') {
       ctx.usageNow().usageClaudeSave(j.rate_limit_info);
       // a rejected event of this turn: the turn's result tells the conductor to wait for the reset
@@ -286,6 +289,8 @@ export function chatSessionRoutes(ctx) {
       ch.waits.clear();
       ch.leadAsked = false;
       ch.last = { ok: !j.is_error && j.subtype === 'success', subtype: j.subtype, cost: j.total_cost_usd };
+      // the turn of a shadow compare ends here: its side of the compare
+      if (ch.shadowTurn) { const t = ch.shadowTurn; ch.shadowTurn = null; try { ctx.conductorNow().shadow.claudeDone(proj.group, t, j); } catch (e) { console.log('shadow ' + proj.group + ': ' + redact(String(e.message || e))); } }
       const limit = turnLimitStop(ch.turnLimit, j);
       ch.turnLimit = null;
       try { appendChatTurn(chatTurnLine({ at: Date.now(), ...chatUsageOwner(proj, slug), slug, result: j })); }
@@ -394,7 +399,7 @@ export function chatSessionRoutes(ctx) {
     const key = proj.name + '/' + slug, { wtPath } = ctx.chatNow().planSessions(proj, slug);
     const ch = { key, proj, slug, child, metaFile, session, fork: !!fork, mode, model: model || 'default', busy: false,
       closing: false, turnsEnded: 0, partial: '', landing: [], landed: 0, waits: new Map(), pending: new Map(), bg: new Set(fresh || !Array.isArray(bg) ? [] : bg.filter((x) => typeof x === "string")), err: '', last: null,
-      lastLineAt: 0, carrying: null, stoppedByOwner: false, introSent: false, leadAsked: false };
+      lastLineAt: 0, carrying: null, shadowTurn: null, stoppedByOwner: false, introSent: false, leadAsked: false };
     if (park) ctx.chatNow().chatPark(ch);
     else { ctx.chatNow().chats.set(key, ch); ctx.chatNow().chatNotes.delete(key); }
     const gone = () => { try { unlinkSync(metaFile); } catch {} };
@@ -418,6 +423,7 @@ export function chatSessionRoutes(ctx) {
     const done = (code) => {
       // a conductor batch that this claude carried goes back to the queue (a replaced chat only drops it)
       if (proj.isGroup) try { ctx.conductorNow().conductorAck(ch, false, 'claude ended'); } catch (e) { console.log('conductor ' + proj.group + ': ' + redact(String(e.message || e))); }
+      if (ch.shadowTurn) { const t = ch.shadowTurn; ch.shadowTurn = null; try { ctx.conductorNow().shadow.claudeEnded(proj.group, t); } catch {} }
       if (ctx.chatNow().isParked(ch)) {
         // the claude of a tab that is not open ended: its tab shows it is no longer working
         ctx.chatNow().chatUnpark(ch);

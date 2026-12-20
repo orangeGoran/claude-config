@@ -50,7 +50,7 @@ test('e2e: on, the wake-up of a stopped chat, and one batch for two events', asy
   await w.idle();
   const r = await w.on(true);
   assert.equal(r.status, 200);
-  assert.deepEqual(r.body, { ok: true, conductor: { on: true, freshAtTokens: 200000, maxRounds: null, board: null, leadAuto: false } });
+  assert.deepEqual(r.body, { ok: true, conductor: { on: true, freshAtTokens: 200000, maxRounds: null, board: null, leadAuto: false, shadow: null } });
   await w.end();
   await w.merge(3, 4);
   const users = await settle(() => w.users().length === 2 && w.users(), 'the batch');

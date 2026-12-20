@@ -8,14 +8,19 @@ import { parseSprintLine, plansSprintTicket, sprintBaseProblem } from '../sprint
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
 import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, poQuestions, validRounds, validBoard, originRefs, heldDue } from './conductor.mjs';
 import { envMs } from '../../core/env.mjs';
+import { SHADOW_ENGINES } from './shadow.mjs';
+import { conductorShadow } from './shadow-run.mjs';
 
 /** The server context keys used by these routes. */
-export const CONDUCTOR_NEEDS = ['DASH_REPO', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json', 'telegramNow'];
+export const CONDUCTOR_NEEDS = ['DASH_REPO', 'ENV', 'usageCodex', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json', 'telegramNow'];
 
 /** Gives the conductor and lead chat routes. */
 export function conductorRoutes(ctx) {
   const { DASH_REPO, PORT, addEvents, allProjects, applyModeModel, chatContextRefresh, chatEmitState, chatFile, chatMessage, chatRestart, chats, conductorPush, fence, gitCommonDir, gitIn, holdsLock, jumpPlanTrusted, loadChat, loadJson, loadMeta, loadWatch, notifyMac, ownsWatcher, pipelineBase, projByName, safeName, saveChat, savedModeModel, worktreeOf, ledgerNow, sprintsNow, json } = ctx;
   const ledger = ledgerNow(), sprints = sprintsNow();
+  // the shadow conductor (shadow-run.mjs): Codex gets each batch and owner message too, read-only, and only advises
+  const shadow = conductorShadow({ ledger, dashRepo: DASH_REPO, port: PORT, env: ctx.ENV, usageCodex: () => ctx.usageCodex(), json, holdsLock,
+    intro: (g) => conductorIntro(g), slug: CONDUCTOR_SLUG });
 // ---------- conductor: one group chat that gets the watcher events of its group ----------
 // Guide: docs/plans-dashboard.md, "The conductor". Pure helpers: conductor.mjs. The plan's decisions D1–D12
 // are in .plans/done/20261129-172837-conductor-chat-and-events.md.
@@ -124,14 +129,15 @@ const conductorDeliverOnce = async (group) => {
   }
   // an open chat keeps the owner's mode and model (D3); a closed one gets them back from its record
   const { mode, model } = savedModeModel(ch, a);
+  const shadowId = kind === 'batch' && s.shadow ? shadow.newId() : null;
   let r;
-  try { r = await chatMessage(gp, CONDUCTOR_SLUG, { text, mode, model }, { fromConductor: true, carry: kind, gen: s.gen }); } catch (e) {
+  try { r = await chatMessage(gp, CONDUCTOR_SLUG, { text, mode, model }, { fromConductor: true, carry: kind, gen: s.gen, shadow: shadowId }); } catch (e) {
     // a throw after the send: the live chat carries the batch, and its result acks it
     if (chats.get(key)?.carrying) throw e;
     // a throw before the send (for example the chat start) is one failed delivery, as a refused send is
     r = { ok: false, output: String((e && e.message) || e) };
   }
-  if (r.ok) { conductorSendError.delete(group); return; }
+  if (r.ok) { conductorSendError.delete(group); if (shadowId) shadow.started(group, shadowId, text, 'batch', false); return; }
   // no send was made, so nothing carries the batch: it goes back, and the failure counts
   if (conductorSendError.get(group) !== r.output) {
     conductorSendError.set(group, r.output);
@@ -756,6 +762,7 @@ const conductorLaunch = async (b) => {
     // the GitHub Projects board of the group: `<owner>/<number>`, or null (no board) (plan 3c-2 D2)
     if (b.board !== undefined && b.board !== null && !validBoard(b.board)) return json(res, 400, { error: 'bad board' });
     if (b.leadAuto !== undefined && typeof b.leadAuto !== 'boolean') return json(res, 400, { error: 'bad leadAuto' });
+    if (b.shadow !== undefined && b.shadow !== null && !SHADOW_ENGINES.includes(b.shadow)) return json(res, 400, { error: 'bad shadow' });
     const s = ledger.loadConductor(group);
     if (typeof b.on === 'boolean' && b.on !== s.on) { s.on = b.on; s.gen += 1; }
     if (f !== undefined) s.freshAtTokens = f;
@@ -763,10 +770,11 @@ const conductorLaunch = async (b) => {
     if (b.board !== undefined) s.board = b.board;
     const autoChanged = b.leadAuto !== undefined && b.leadAuto !== s.leadAuto;
     if (b.leadAuto !== undefined) s.leadAuto = b.leadAuto;
+    if (b.shadow !== undefined) s.shadow = b.shadow;
     ledger.saveConductor(group, s);
     // the open lead chats of the group switch now: Auto when on, Ask before edits when off
     if (autoChanged) leadChatsSetMode(group, s.leadAuto ? 'auto' : 'default');
-    return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds, board: s.board, leadAuto: s.leadAuto } });
+    return json(res, 200, { ok: true, conductor: { on: s.on, freshAtTokens: s.freshAtTokens, maxRounds: s.maxRounds, board: s.board, leadAuto: s.leadAuto, shadow: s.shadow } });
   } },
   // dash send: work for the lead chat of a project (plan 3b D8)
   { method: 'POST', path: '/api/lead/send', handler: async ({ res, b }) => {
@@ -783,6 +791,7 @@ const conductorLaunch = async (b) => {
     const r = conductorAsk(b);
     return json(res, r.code, r.body);
   } },
+  ...shadow.routes,
   ];
-  return { routes, groupTickets, ownsConductors, introHash, INTRO_CHANGED, conductorIntro, conductorDeliver, conductorAck, conductorSoon, NOT_OWNER, leadIntro, leadArgs, leadChatsSetMode, askFile, leadPendingAdd, leadFlushOne, leadFlush, leadPlanning, leadSend, leadState, conductorAsk, loadGo, saveGo, dropGo, goBlob, goSame, sprintHold, sprintBaseHold, sprintPaused, goList, hasRoundLog, conductorLaunch };
+  return { routes, shadow, groupTickets, ownsConductors, introHash, INTRO_CHANGED, conductorIntro, conductorDeliver, conductorAck, conductorSoon, NOT_OWNER, leadIntro, leadArgs, leadChatsSetMode, askFile, leadPendingAdd, leadFlushOne, leadFlush, leadPlanning, leadSend, leadState, conductorAsk, loadGo, saveGo, dropGo, goBlob, goSame, sprintHold, sprintBaseHold, sprintPaused, goList, hasRoundLog, conductorLaunch };
 }

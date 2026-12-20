@@ -2,7 +2,9 @@
 
 <img src="apps/dashboard/page/icon.svg" alt="Shipyard icon" width="96">
 
-A Claude Code setup in one repo: a local dashboard that runs plan files in the background, plus global rules and skills linked into `~/.claude/`.
+**This is not a harness. It is one layer higher: an orchestrator that starts harnesses (Claude Code, Codex) and tells them what to do, step by step: plan, implement, test, review, open a PR.**
+
+In one repo: a local dashboard (Shipyard) that runs plan files in the background, plus global rules and skills linked into `~/.claude/`.
 
 ## Why
 

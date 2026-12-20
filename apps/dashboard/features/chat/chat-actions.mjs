@@ -99,11 +99,20 @@ export function chatActionsRoutes(ctx) {
     if (q) content.push({ type: 'text', text: q });
     // the batch is carried from the send on, with no await in between, so no result can come before it (D5)
     if (proj.isGroup && opts.carry) ch.carrying = { kind: opts.carry, gen: opts.gen };
+    // the shadow compare (conductor/shadow-run.mjs): a batch with a shadow id, or an owner message of the conductor while
+    // its shadow is on. Only a send to an idle conductor gets a turn that collects its Bash commands; an owner message
+    // sent during a turn still goes to the shadow (its context), with no compare
+    const said = String(b.text || '').trim();
+    const own = proj.isGroup && !opts.fromConductor && said && !said.startsWith('/') ? ctx.conductorNow().shadow.ownerId(proj.group, slug) : null;
+    const shadowId = opts.shadow || own, claudeBusy = !!(ch.busy || ch.shadowTurn);
+    if (shadowId && !claudeBusy) ch.shadowTurn = { id: shadowId, cmds: [] };
     ctx.chatSessionNow().chatSend(ch, { type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content } });
     ch.busy = true;
     ch.partial = '';
     ctx.chatSessionNow().chatIdle(ch);
     ctx.chatSessionNow().chatEmitState(proj, slug);
+    if (own) try { ctx.conductorNow().shadow.started(proj.group, own, said + (imgs.length ? '\n(' + imgs.length + ' pictures, not shown to the shadow)' : ''), 'owner', claudeBusy); }
+    catch (e) { console.log('shadow ' + proj.group + ': ' + redact(String(e.message || e))); }
     return { ok: true };
   };
   // pasted pictures, as the image blocks the VS Code extension sends; the page scales them down first
