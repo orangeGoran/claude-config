@@ -185,6 +185,8 @@ test('dash launch: a plan whose Waits for lines the watcher saw met is accepted 
     paused: metPlan(MET, ['- **Sprint**: mlsp']), notmet: metPlan('ml-api PR #2 merged'),
     // (h) two Base values: the Sprint and Base rule refuses it; (i) a proposed sprint: the met plan still starts
     based: metPlan(MET, ['- **Base**: sprint/mlx']), propd: metPlan(MET, ['- **Sprint**: mlprop']),
+    // (j) a proposed sprint with a branch: Confirm makes sprint/mlpb, so the met plan waits for it
+    propb: metPlan(MET, ['- **Sprint**: mlpb']).replace('- **Base**: main', '- **Base**: sprint/mlpb'),
   });
   const e = goRepo('mle', 'mleg', { older: metPlan(MET), nocopy: metPlan(MET) });
   const onOrigin = (root, slug) => { try { return git(root, 'rev-parse', 'origin/main:.plans/' + slug + '.md'); } catch { return null; } };
@@ -192,10 +194,11 @@ test('dash launch: a plan whose Waits for lines the watcher saw met is accepted 
     writeSprint('mlg', 'mlsp', { status: 'paused' });
     // Kind base: a proposed sprint with no Kind line reads as a branch sprint, and the Base: main plan propd would wait
     writeSprint('mlg', 'mlprop', { status: 'proposed', kind: 'base' });
-    r.push('pushed', 'edited', 'failed', 'paused', 'notmet', 'based', 'propd');
-    r.validate('pushed', 'unpushed', 'edited', 'failed', 'paused', 'notmet', 'based', 'propd');
+    writeSprint('mlg', 'mlpb', { status: 'proposed' });
+    r.push('pushed', 'edited', 'failed', 'paused', 'notmet', 'based', 'propd', 'propb');
+    r.validate('pushed', 'unpushed', 'edited', 'failed', 'paused', 'notmet', 'based', 'propd', 'propb');
     e.push('older'); e.validate('older', 'nocopy');
-    await settle(() => { const m = watchJson('ml')?.met; return m?.pushed && m.unpushed && m.edited && m.failed && m.paused && m.based && m.propd; }, 'the met plans of ml');
+    await settle(() => { const m = watchJson('ml')?.met; return m?.pushed && m.unpushed && m.edited && m.failed && m.paused && m.based && m.propd && m.propb; }, 'the met plans of ml');
     await settle(() => { const m = watchJson('mle')?.met; return m?.older && m.nocopy; }, 'the met plans of mle');
     // (e) the push fails (a local commit that is not on origin): an older origin copy refuses, no origin copy waits for the push
     e.edit('older', metPlan(MET) + '\nchanged\n');
@@ -232,6 +235,7 @@ test('dash launch: a plan whose Waits for lines the watcher saw met is accepted 
     assert.deepEqual(await launchGo('ml', 'based'), { status: 409, body: { error: "the plan's Base header line is not one good value" } }, '(h)');
     // the sprint rules of a plan with no Waits for line (sprint mlprop is proposed) do not hold a met plan
     assert.deepEqual(noSlot(await launchGo('ml', 'propd')), { status: 200, body: { ok: true, queued: true, slug: 'propd', decisions: ['D1 one'] } }, '(i)');
+    assert.deepEqual(await launchGo('ml', 'propb'), { status: 409, body: { error: "the plan's sprint mlpb is proposed" } }, '(j)');
     assert.equal(existsSync(goDir('ml')), false, 'a met plan gets no go record');
     // the watcher starts the three accepted plans by their Waits for lines, not as go plans
     setLoad(CALM);

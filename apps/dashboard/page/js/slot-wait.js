@@ -33,7 +33,7 @@ export function slotWaiting(p) {
  * else "starts at the next watcher check".
  * A plan with met `Waits for:` lines: its Sprint and Base problem (`sprintBaseHold`), its merge wait, its push wait
  * (`pushWait`: the plan file is not on origin/<base> yet), its paused sprint
- * ("sprint <name> is paused"), its busy chat, the last gate check,
+ * ("sprint <name> is paused"), its proposed sprint with a branch ("sprint <name> waits for Confirm"), its busy chat, the last gate check,
  * else "starts at the next watcher check".
  */
 export function slotReason(p) {
@@ -51,6 +51,8 @@ export function slotReason(p) {
   if (p.pushWait) return p.pushWait;
   // the watcher does not start a plan of a paused sprint by its Waits for lines (docs/plans-dashboard.md, "Sprints")
   if (p.sprintPaused) return 'sprint ' + p.sprint + ' is paused';
+  // nor a plan of a proposed sprint with a branch: Confirm makes the branch sprint/<name> first
+  if (p.sprintUnconfirmed) return 'sprint ' + p.sprint + ' waits for Confirm';
   return (chatBusy(p) ? 'waits for its chat' : '') || lastCheck(p) || 'starts at the next watcher check';
 }
 

@@ -154,8 +154,8 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   assert.ok(stale.includes('<span class="ck-sec-hint">sprint items first · their runs are done</span>'));
   assert.ok(stale.indexOf('data-sopen="acme-web/m9"') < stale.indexOf('data-sopen="acme-web/m3"'));
   // a Merge row: the project, the PR, its ticket numbers (from the chain), then the title; no sprint chip per row
-  // every part opens inside the dashboard: the PR number opens the Files changed tab, the ticket opens its sprint
-  assert.ok(you.includes('<div class="ck-yrow ck-mrow"><span class="ppill">acme-web</span><a class="ck-pr" href="#" data-sopen="acme-web/m9" data-ptab="files" title="Open the changes of PR #9">PR #9</a>' +
+  // every part opens inside the dashboard: the PR number opens the Plan tab, the ticket opens its sprint
+  assert.ok(you.includes('<div class="ck-yrow ck-mrow"><span class="ppill">acme-web</span><a class="ck-pr" href="#" data-sopen="acme-web/m9" data-ptab="plan" title="Open the plan of PR #9">PR #9</a>' +
     '<span class="ck-mtks"><a class="ck-mtk" href="#" data-ck-tk-sprint="lang-demo" title="x/y#41 · open sprint lang-demo">#41</a></span><a class="ck-yt" href="#" data-sopen="acme-web/m9" title="T m9">T m9</a></div>'));
   const mergeSec = you.slice(you.indexOf('ck-ysec-merge'), you.indexOf('ck-ysec-review'));
   assert.ok(!mergeSec.includes('target="_blank"') && !mergeSec.includes('example.test/pull'), 'no GitHub link in the Merge rows');

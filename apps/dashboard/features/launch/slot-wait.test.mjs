@@ -117,6 +117,9 @@ test('slotReason: Waits for met — paused sprint, chat, last check, fallback', 
   // the watcher does not start a plan of a paused sprint by its Waits for lines (notNow(), sprintPaused())
   assert.equal(slotReason(row({ waits: met, sprint: 'lang-demo', sprintPaused: true, chatting: true, slotWhy: GATE })), 'sprint lang-demo is paused');
   assert.equal(slotReason(row({ waits: met, sprint: 'lang-demo', sprintPaused: true, hold: HOLD })), 'held by you');
+  // nor a plan of a proposed sprint with a branch: Confirm makes sprint/<name> first (notNow(), sprintUnconfirmed())
+  assert.equal(slotReason(row({ waits: met, sprint: 'lang-demo', sprintUnconfirmed: true, chatting: true, slotWhy: GATE })), 'sprint lang-demo waits for Confirm');
+  assert.equal(slotReason(row({ waits: met, sprint: 'lang-demo', sprintUnconfirmed: true, hold: HOLD })), 'held by you');
   assert.equal(slotReason(row({ waits: met, chatting: true, slotWhy: GATE })), 'waits for its chat');
   assert.equal(slotReason(row({ waits: met, slotWhy: GATE })), 'last check: ' + GATE);
   assert.equal(slotReason(row({ waits: met })), 'starts at the next watcher check');

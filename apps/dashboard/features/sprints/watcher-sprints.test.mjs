@@ -46,6 +46,29 @@ test('sprints: a Waits for plan of a paused sprint does not start; after Resume 
   } finally { unregister(['api41z', 'web41z']); }
 });
 
+test('sprints: a Waits for plan of a proposed sprint with a branch does not start before Confirm', async () => {
+  const api = makeRepo('api41u', { pipeline: false });
+  setPrs('api41u', [prRow(1, 'MERGED')]);
+  // the plan names the sprint and its branch: the branch sprint/s1 comes only at Confirm
+  const text = '# Plan: test\n\n- **Base**: sprint/s1\n- **Sprint**: s1\n- **Tickets**: #41\n- **Waits for**: api41u PR #1 merged\n\n## Goal\n\nDo it.\n';
+  const web = makeRepo('web41u', { plans: { zzz: text } });
+  // a proposed sprint with no Kind line runs on its branch once confirmed
+  writeSprint('sp41u', 's1', { status: 'proposed' });
+  try {
+    register([{ name: 'api41u', root: api }, { name: 'web41u', root: web, group: 'sp41u' }]);
+    await settle(async () => ofType(await events('web41u'), 'wait-met').length === 1, 'the wait is met');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web), [], 'the plan of the proposed sprint did not start');
+    // the row tells the page why it waits (slot-wait.js: "sprint s1 waits for Confirm")
+    const row = await plan('web41u', 'zzz');
+    assert.equal(row.sprintUnconfirmed, true);
+    assert.equal(row.sprintBaseHold, null, 'the Sprint and Base lines agree: only the Confirm hold holds it');
+    writeSprint('sp41u', 's1', { kind: 'branch' });
+    assert.equal((await plan('web41u', 'zzz')).sprintUnconfirmed, false, 'Confirm clears the flag');
+  } finally { unregister(['api41u', 'web41u']); }
+});
+
 test('sprints: dash launch refuses a plan whose sprint is not active, and a plan with no sprint while everything else waits', async () => {
   const sp = (name) => sprintPlanText([], ['- **Sprint**: ' + name, '- **Tickets**: #41']);
   const r = goRepo('gos', 'gosg', { s9plan: sp('s9'), nosprint: goPlan(), runs: goPlan(), late: goPlan(), errplan: sp('s2'),
