@@ -96,7 +96,7 @@ A read-only analysis of the `## Code review` sections of api (63), web (103) and
 
 ## Child plans in proposed order
 
-Order of 2026-12-20 (replaces the order below where they differ): A. a cheaper Claude reviewer (pilot sprint) — not written yet; B. smaller session start — not written yet; C. the launcher waits for tests in api and web (check first whether the bootstrap upgrade already brought `.plans/done/20261218-142752-test-stage-scope-and-gate.md` to them) — not written yet; D. no repeated plan reads and skill reloads — not written yet; E. item 7 (Ship and Finish); F. web browser test — not written yet; G. item 9 (whole-run comparison).
+Order of 2026-12-20 (replaces the order below where they differ): A. a cheaper Claude reviewer (pilot sprint) — not written yet; B. smaller session start — not written yet; C. the launcher waits for tests in api and web (check first whether the bootstrap upgrade already brought `.plans/done/20261218-142752-test-stage-scope-and-gate.md` to them) — not written yet; D. no repeated plan reads and skill reloads — not written yet; E. item 7 (Ship and Finish); F. web browser test — split in [.plans/20261220-130143-browser-test-diet-parent.md](20261220-130143-browser-test-diet-parent.md) (plan 1, the lean browser tester, is written); G. item 9 (whole-run comparison).
 
 Each child names this file in its `- **Parent**:` line. Write one child at a time. Use the findings of child 1 to rank the remaining work and drop items that duplicate existing work.
 
