@@ -4,7 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
-import { PAGE_PORT, pageBindOk, pageHtml, pageLine, requestOk, startWorkerPage } from '../page.mjs';
+import { PAGE_PORT, pageBindOk, pageHtml, pageLine, pageUrl, requestOk, startWorkerPage } from '../page.mjs';
 import { pageHomes } from '../worker.mjs';
 
 /** Sends one request to 127.0.0.1:`port`. Gives `{ status, headers, body }`. */
@@ -24,6 +24,13 @@ const fakeNets = (address) => () => ({ lo0: [{ address: '127.0.0.1' }], utun4: [
 
 test('PAGE_PORT is 4896', () => {
   assert.equal(PAGE_PORT, 4896);
+});
+
+test('pageUrl(): an IPv6 bind is in brackets, an IPv4 bind is not (the page on line)', () => {
+  assert.equal(pageUrl('::1', 4896), 'http://[::1]:4896/');
+  assert.equal(pageUrl('fd7a:115c:a1e0::5', 5000), 'http://[fd7a:115c:a1e0::5]:5000/');
+  assert.equal(pageUrl('127.0.0.1', 4896), 'http://127.0.0.1:4896/');
+  assert.equal(pageUrl('100.101.102.103', 4896), 'http://100.101.102.103:4896/');
 });
 
 test('pageHomes(): a home behind a symlink gives the link and its real path; with pageLine() both become <home>', () => {

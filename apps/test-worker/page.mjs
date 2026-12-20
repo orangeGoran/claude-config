@@ -41,6 +41,12 @@ export function pageBindOk(bind, nets = os.networkInterfaces) {
 const hostText = (address, port) => (String(address).includes(':') ? `[${address}]:${port}` : `${address}:${port}`);
 
 /**
+ * Gives the URL of the worker page on `bind`:`port`, with an IPv6 bind in brackets (the `page on` line of worker.mjs).
+ * Example: `('::1', 4896)` → `http://[::1]:4896/`; `('127.0.0.1', 4896)` → `http://127.0.0.1:4896/`.
+ */
+export const pageUrl = (bind, port) => `http://${hostText(bind, port)}/`;
+
+/**
  * Checks the headers of one page request for the server on `bind`:`port` (`port` is the real listening port).
  * Gives null when the request is fine, else `[421, 'unknown host']` or `[403, 'cross-site request']`.
  * The Host must be `<bind>:<port>` (`[<bind>]:<port>` for IPv6), or, for a loopback bind, `localhost:<port>`,

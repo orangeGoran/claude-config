@@ -1355,6 +1355,36 @@ test('the command: the page on --page-port serves the state with the worker line
   }
 });
 
+test('the command: --page-bind ::1 prints the page on line with the address in brackets', async (t) => {
+  // a free port on the IPv6 loopback; a machine with no ::1 skips the test
+  const probe = http.createServer();
+  const port = await new Promise((res) => {
+    probe.once('error', () => res(null));
+    probe.listen(0, '::1', () => res(probe.address().port));
+  });
+  await new Promise((r) => (port === null ? r() : probe.close(r)));
+  if (port === null) { t.skip('no IPv6 loopback'); return; }
+  const c = await coordinator();
+  const home = mkdtempSync(path.join(tmp, 'home-page-v6-'));
+  const pool = mkdtempSync(path.join(tmp, 'pool-page-v6-'));
+  const tokenFile = path.join(tmp, 'token-page-v6');
+  writeFileSync(tokenFile, TOKEN + '\n');
+  const env = { ...process.env, CHECK_SLOT_DIR: pool };
+  delete env.CHECK_SLOT_HELD;
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--name', 'mini', '--bench', 'off',
+    '--page-bind', '::1', '--page-port', String(port)], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  try {
+    assert.ok(await until(() => /for work$/m.test(stderr)), stderr);
+    assert.match(stderr, new RegExp(`^test worker mini: page on http://\\[::1\\]:${port}/$`, 'm'));
+  } finally {
+    const ended = new Promise((resolve) => child.on('exit', resolve));
+    if (child.exitCode === null) { process.kill(child.pid, 'SIGTERM'); await ended; }
+    await c.close();
+  }
+});
+
 test('the command: the page redacts the home in a real install failure line', async () => {
   const sha = commit('page-redaction', {
     answers: { stack: { installCmd: 'node install.mjs', commands: { test: 'node fake-suite.mjs <shard> <shards>' } } },

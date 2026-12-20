@@ -47,7 +47,7 @@ import {
   stepText, summaryText, treeOf,
 } from './job-status.mjs';
 import { makeWorkerBench } from './bench.mjs';
-import { PAGE_PORT, pageBindOk, pageLine, startWorkerPage } from './page.mjs';
+import { PAGE_PORT, pageBindOk, pageLine, pageUrl, startWorkerPage } from './page.mjs';
 
 /** The most output bytes that one done sends: the last 4 MB. */
 export const OUTPUT_MAX = 4 * 1024 * 1024;
@@ -1227,8 +1227,7 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
       });
       try {
         await page.ready;
-        const host = o.pageBind.includes(':') ? `[${o.pageBind}]` : o.pageBind;
-        out(`test worker ${o.name}: page on http://${host}:${page.port()}/`);
+        out(`test worker ${o.name}: page on ${pageUrl(o.pageBind, page.port())}`);
       } catch (e) {
         out(`test worker ${o.name}: page not started (${e?.code || 'error'})`);
         page = null;
