@@ -1,0 +1,13 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The owner can answer the dashboard's Telegram cards. A run card has Resume and Status buttons, a conductor card
+  has Status, a reply to a card goes to the group's conductor, and /status <group> gives the group's ledger lines.
+internal: |
+  New `features/telegram/bot.mjs` (pure store and update helpers) and `features/telegram/poll.mjs` (the long-poll
+  loop and the button, reply and /status handlers). Only the watcher-lock holder polls, and it checks the lock
+  again after each await. `telegram.mjs` gets `botCall`, `sendTelegramMsg`, `getUpdates`, `answerButton` and
+  `setButtons`; a failed call logs `telegram: <method> failed`. Sent cards and their buttons are in
+  `~/.claude/pipeline-dashboard/telegram-bot.json`. Resume goes through `resumeRun()`. `ledgerText()` moved from
+  `bin/dash.mjs` to `features/conductor/ledger-text.mjs`. New env value `DASH_TELEGRAM_POLL_MS`.

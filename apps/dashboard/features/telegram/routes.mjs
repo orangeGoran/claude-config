@@ -1,12 +1,15 @@
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { envMs } from '../../core/env.mjs';
 import { runningCount, redact, redactFull } from '../../core/watch.mjs';
-import { loadTelegram, telegramFile, sendTelegram, cardHtml, cardPlain } from './telegram.mjs';
+import { loadTelegram, telegramFile, sendTelegram, sendTelegramMsg, cardHtml, cardPlain } from './telegram.mjs';
 import { readRules, checkRule, sameRule, nextId, ruleLine, eventTexts, urgencyLine, quotaTexts, idleText } from './rules.mjs';
+import { BOT_FILE, readBot, addCard, cardButtons, forBot, botIdOf, sameConfig } from './bot.mjs';
+import { telegramBot } from './poll.mjs';
 
-export const TELEGRAM_NEEDS = ['CENTRAL', 'json', 'loadJson', 'writeJsonFile', 'mutedNow', 'listPlans', 'STALE_RUN_MS', 'usageNow', 'sprintsNow', 'dashUrl', 'selQuery', 'ledgerNow'];
+export const TELEGRAM_NEEDS = ['CENTRAL', 'json', 'loadJson', 'writeJsonFile', 'mutedNow', 'listPlans', 'STALE_RUN_MS', 'usageNow', 'sprintsNow', 'dashUrl', 'selQuery', 'ledgerNow',
+  'holdsLock', 'launchNow', 'chatMessage', 'conductorNow', 'projByName', 'allProjects', 'safeName', 'PR_UPDATE_BUSY', 'ledgerText', 'CONDUCTOR_SLUG', 'pipelineRunInfo', 'chats', 'parkedWorking', 'loadMeta'];
 const TEXT_MAX = 1000;
 // the most run cards that wait for a conductor message; a new one sends the oldest at once
 const HELD_MAX = 20;
@@ -14,7 +17,11 @@ const HELD_MAX = 20;
 const SENDING_MS = 60000;
 
 /**
- * The Telegram feature: one-way messages to the owner for the rules the owner set (features/telegram/rules.mjs).
+ * The Telegram feature: messages to the owner for the rules the owner set (features/telegram/rules.mjs), and the
+ * two-way bot (features/telegram/poll.mjs): while this dashboard holds the watcher lock, it reads the bot's updates
+ * (long polling) — the Resume and Status buttons of a card, a reply to a conductor card or a run card (an owner message
+ * to the group's conductor; the conductor's next card is a reply in that thread), and `/status <group>`. The sent cards,
+ * their buttons, the update offset and the threads are in telegram-bot.json (bot.mjs).
  * Each message is a card (cardHtml() of telegram.mjs): a bold title, bold labels, and an Open link — a run card links to
  * its plan (`<dashUrl>/open?sel=…`), a PR card to its PR, a conductor card to the group's checklist (`/open?checklist=<group>`). /open hands the link to Shipyard when this Mac has it.
  * Quota and idle cards have no link. Each card text is redacted (redactFull()) before it is saved or sent.
@@ -23,15 +30,15 @@ const SENDING_MS = 60000;
  * ends the hold (the conductor card is sent, the run card is not); a refused conductor card sends the run cards at once.
  * onTick() sends a held card after DASH_TELEGRAM_HOLD_MS (default 10 minutes), or when conductor-asks is off or the
  * conductor is not live any more. A muted project sends no run card.
- * Gives `{ routes, onEvents, onTick, onConductorAsk }`:
+ * Gives `{ routes, onEvents, onTick, onConductorAsk, pollOnce, pollTick }` (pollOnce and pollTick for the tests):
  * - GET /api/notify: `{ ready, chatId, short, rules: [{ …rule, line }] }`; `ready` is true when telegram.json has a token
  *   and a chat id. The token never leaves the server.
  * - POST /api/notify: `{ action: 'add', rule }` (an equal rule gives the one that exists, `existing: true`),
  *   `{ action: 'update', id, rule }`, `{ action: 'pause', id, off }` (a paused rule sends nothing), `{ action: 'remove', id }`, `{ action: 'settings', short }` or
  *   `{ action: 'send', text }`. With `by` (a conductor's group), update and remove refuse a rule of another owner (409).
  * - `onEvents(proj, events)`: the watcher events of a project (plan-done, run-failed). addEvents() calls it.
- * - `onTick(projects)`: the release of the held cards that are due, then the quota thresholds and the idle rule, once
- *   per watcher tick.
+ * - `onTick(projects)`: starts the bot's poll loop when it does not run, then the release of the held cards that are
+ *   due, then the quota thresholds and the idle rule, once per watcher tick.
  * - `onConductorAsk(group, text, { open })`: a conductor message to the owner (conductor-asks). With `open` (the
  *   conductor changed its open message) it sends a card only when the card ends a hold. Gives a promise that never rejects.
  * Each step saves the rules file before it sends, so a crash loses a message and never repeats one.
@@ -42,10 +49,54 @@ export function telegramRoutes(ctx) {
   const ready = (c) => !!(c && c.chatId != null);
   const load = () => readRules(ctx.loadJson(rulesFile(), null));
   const save = (rules, state) => ctx.writeJsonFile(rulesFile(), { rules, state });
-  // short mode (telegram.json `short`) sends only the first line and the link of each card
-  const sendCard = (c, card) => sendTelegram(c, cardPlain(card, { short: c.short }), { html: cardHtml(card, { short: c.short }) });
+  const botFile = () => path.join(ctx.CENTRAL, BOT_FILE);
+  // the store as it belongs to today's bot and chat (forBot()): records of another bot or chat never match
+  const loadBot = () => {
+    const raw = readBot(ctx.loadJson(botFile(), null));
+    const c = config();
+    return c && c.token && c.chatId != null ? forBot(raw, botIdOf(c.token), String(c.chatId)) : raw;
+  };
+  const saveBot = (bot) => ctx.writeJsonFile(botFile(), bot);
+  const recordFailed = (e) => console.log('telegram: card record failed (' + redactFull(String(e?.message || e)) + ')');
+
+  /**
+   * Sends one card and records it in telegram-bot.json (only the lock holder writes the file). A `run` card of a
+   * pipeline plan gets Resume, a `run` or `conductor` card of a group gets Status; buttons only in the dashboard that
+   * holds the watcher lock (only it reads the taps). A card with buttons is recorded before the send (`msg: null`), so a
+   * fast tap finds its button; after the answer its `msg` is set, or the record is removed when the send failed. A new
+   * setup during the send (another bot or chat in telegram.json) writes nothing.
+   * A card with no `kind` is a `note`. Short mode (telegram.json `short`) sends only the first line and the link, unless
+   * `full`. `replyTo` makes the card a reply. Gives the `ok` of the send; it never rejects.
+   */
+  const sendCard = async (c, card, { replyTo, full = false } = {}) => {
+    const kind = card.kind || 'note';
+    const lock = ctx.holdsLock();
+    const acts = [];
+    if (lock && kind === 'run' && card.slug && ctx.projByName(card.project)?.hasPipeline) acts.push('resume');
+    if (lock && (kind === 'run' || kind === 'conductor') && card.group) acts.push('status');
+    const at = Date.now();
+    const rec = { msg: null, at, kind, group: card.group || null, project: card.project || null, slug: card.slug || null,
+      buttons: acts.map((a) => ({ t: randomBytes(6).toString('hex'), a })) };
+    if (rec.buttons.length) { try { saveBot(addCard(loadBot(), rec)); } catch (e) { recordFailed(e); } }
+    const short = !full && c.short;
+    const r = await sendTelegramMsg(c, cardPlain(card, { short }), { html: cardHtml(card, { short }), buttons: cardButtons(rec, at), replyTo });
+    try {
+      // only the lock holder writes, and only while telegram.json still has the bot and chat of this send
+      if (ctx.holdsLock() && sameConfig(c, config())) {
+        const store = loadBot();
+        if (rec.buttons.length) {
+          const t = rec.buttons[0].t;
+          const has = (x) => (x.buttons || []).some((b) => b.t === t);
+          if (!r.ok) saveBot({ ...store, cards: store.cards.filter((x) => !has(x)) });
+          else if (r.messageId != null) saveBot({ ...store, cards: store.cards.map((x) => (has(x) ? { ...x, msg: r.messageId } : x)) });
+        } else if (r.ok && r.messageId != null) saveBot(addCard(store, { ...rec, msg: r.messageId }));
+      }
+    } catch (e) { recordFailed(e); }
+    return r.ok;
+  };
   // a string item is a card with no link (the quota and idle texts)
   const send = (c, cards) => { for (const item of cards) sendCard(c, typeof item === 'string' ? { text: item } : item); };
+  const bot = telegramBot(ctx, { config, ready, sendCard, loadBot, saveBot });
 
   const holdMs = () => envMs('DASH_TELEGRAM_HOLD_MS', 10 * 60000, 24 * 3600000);
   const asksOn = (rules) => rules.some((r) => r.kind === 'conductor-asks' && !r.off);
@@ -55,7 +106,9 @@ export function telegramRoutes(ctx) {
   const heldOf = (state) => (Array.isArray(state.held) ? state.held : []);
   const marked = (e, now) => e.sending != null && now - e.sending < SENDING_MS;
   // the run cards of held entries, without the cards of a project that is muted now
-  const runCards = (entries) => entries.filter((e) => !ctx.mutedNow(e.project)).map((e) => ({ text: e.text, link: e.link }));
+  // (an entry with no slug, written before the two-way bot, gets no Resume button)
+  const runCards = (entries) => entries.filter((e) => !ctx.mutedNow(e.project)).map((e) => ({ text: e.text, link: e.link, run: true,
+    kind: 'run', project: e.project, group: e.group || null, slug: e.slug || null }));
 
   /** Gives the slugs of the open plans of `proj` that wait for `slug`, and the active sprint of its plan. */
   const urgencyOf = (proj, slug) => {
@@ -89,14 +142,15 @@ export function telegramRoutes(ctx) {
     const merged = rules.filter((x) => x.off || after.has(x.id)).map((x) => (x.off ? x : after.get(x.id)));
     // a muted project sends no run card (failed or blocked); its plan-done rules still count (the owner named those plans)
     const muted = ctx.mutedNow(proj.name);
-    const cards = r.cards.filter((k) => !(muted && k.run)).map((k) => ({ ...k, text: redactFull(k.text) }));
+    const cards = r.cards.filter((k) => !(muted && k.run)).map((k) => ({ ...k, text: redactFull(k.text),
+      ...(k.run ? { kind: 'run', project: proj.name, group: proj.group || null } : {}) }));
     // a run card of a group with a live conductor waits for the conductor's message (onConductorAsk(), onTick())
     const hold = !!proj.group && asksOn(rules) && conductorLive(proj.group);
     const now = Date.now(), out = [];
     let held = heldOf(state), holds = false;
     for (const k of cards) {
       if (!k.run || !hold) { out.push(k); continue; }
-      held = [...held, { id: randomUUID(), at: now, project: proj.name, group: proj.group, text: k.text, link: k.link }];
+      held = [...held, { id: randomUUID(), at: now, project: proj.name, group: proj.group, slug: k.slug, text: k.text, link: k.link }];
       holds = true;
       if (held.length <= HELD_MAX) continue;
       // the list is full: the oldest entry with no fresh sending mark goes out at once, so no card is lost
@@ -110,6 +164,8 @@ export function telegramRoutes(ctx) {
   };
 
   const onTick = async (projects) => {
+    // the bot reads updates only in the dashboard that holds the watcher lock; the loop runs on its own
+    try { bot.pollTick(); } catch (e) { console.log('telegram: poll (' + redactFull(String(e?.message || e)) + ')'); }
     const c = config();
     if (!ready(c)) return;
     {
@@ -174,9 +230,12 @@ export function telegramRoutes(ctx) {
       if (claimed.size) save(rules, { ...state, held: held.map((e) => (claimed.has(e.id) ? { ...e, sending: now } : e)) });
       // a changed open message sends a card only when it ends a hold
       if (open && !claimed.size) return;
-      // part 2: the conductor card
+      // part 2: the conductor card, as a reply in the thread of the owner's last reply to this conductor
+      const to = bot.threadFor(group);
       const ok = await sendCard(c, { text: group + ' · the conductor asks you\n' + redactFull(String(text)),
-        link: ctx.dashUrl() + '/open?checklist=' + encodeURIComponent(group) });
+        link: ctx.dashUrl() + '/open?checklist=' + encodeURIComponent(group), kind: 'conductor', group }, { replyTo: to ?? undefined });
+      // the next card starts a new thread, also after a failed send
+      if (to != null) bot.endThread(c, group, to);
       if (!claimed.size) return;
       // part 3: only the claimed entries that still carry this call's mark (a tick can have released a stale one)
       const cur = load();
@@ -259,5 +318,5 @@ export function telegramRoutes(ctx) {
     } },
   ];
 
-  return { routes, onEvents, onTick, onConductorAsk };
+  return { routes, onEvents, onTick, onConductorAsk, pollOnce: bot.pollOnce, pollTick: bot.pollTick };
 }
