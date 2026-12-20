@@ -60,7 +60,7 @@ function fakePage(store = {}) {
 // fixes the parent links that the fake innerHTML parser makes flat (good enough for closest('.pane'))
 const linkKids = (el) => { for (const k of el.kids) { k.parent = el; linkKids(k); } };
 
-const { initPanes, panesApi, panesLoad, panesMerge, tabsInsert, pushedRatio } = await import('../page/js/shell/panes.js');
+const { initPanes, panesApi, panesLoad, panesMerge, tabsInsert, pushedRatio, dockOver } = await import('../page/js/shell/panes.js');
 const { viewBind } = await import('../page/js/shell/view.js');
 
 /** Gives the page operations of a fake main.js: the globals live in `g`, and `calls` records the drawing calls. */
@@ -440,4 +440,12 @@ test('pushedRatio: a chat at its smallest width pushes the pane line right, neve
   assert.equal(pushedRatio(0.5, -80, 1006, 6), 0.5, 'a drag back never takes the line left of its start');
   assert.ok(Math.abs(pushedRatio(0.5, 100, 1006, 6) - 0.6) < 1e-9, '100 px more for the left pane');
   assert.equal(pushedRatio(0.5, 5000, 1006, 6), 0.85, 'the right pane keeps its smallest share');
+});
+
+test('dockOver: the dock gives room only past the largest share of the left pane, enough for the line to reach the pointer', () => {
+  // row from 100 px, 1000 px wide: the line can go to 100 + 0.85 × 1000 = 950 px by itself
+  assert.equal(dockOver(900, 100, 1000), 0, 'the panes take the drag');
+  assert.equal(dockOver(950, 100, 1000), 0, 'at the largest share');
+  // at 1035 px the row must be 1100 px wide: 0.85 × 1100 = 935, 100 + 935 = 1035
+  assert.ok(Math.abs(dockOver(1035, 100, 1000) - 100) < 1e-9, 'the dock gives 100 px');
 });

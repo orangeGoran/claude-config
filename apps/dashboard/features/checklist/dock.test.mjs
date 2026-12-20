@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { dockTabsHtml, dockState, initDock, paintDock, dockOn, dock } from './dock.js';
+import { dockTabsHtml, dockState, initDock, paintDock, dockOn, dock, dockPush } from './dock.js';
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const escA = (s) => esc(s).replace(/"/g, '&quot;');
@@ -44,6 +44,7 @@ test('initDock with no page makes nothing, and paintDock and dockOn then say no 
   assert.equal(dock.el, null);
   assert.equal(paintDock(), null);
   assert.equal(dockOn(), false);
+  assert.equal(dockPush(), null, 'no dock: a pane drag has nothing to push');
 });
 
 test('the dock CSS hides it with no group and on a narrow screen; Needs you now takes its height, the chat the rest', () => {
@@ -55,4 +56,14 @@ test('the dock CSS hides it with no group and on a narrow screen; Needs you now 
   assert.match(css, /#ckdock \.dchat \{ flex:1 1 0;/, 'the chat fills the rest');
   assert.match(css, /#ckdock \.dchat \{ [^}]*width:auto !important;/, 'the width of a pane chat does not apply');
   assert.doesNotMatch(css, /nosprint/, 'no Hide sprints: the sprints are a tab of the panes');
+});
+
+test('the bar between Needs you now and the chat: shown with the chat, a dragged share sizes the card, the chat takes the rest', () => {
+  const css = readFileSync(new URL('./dock.css', import.meta.url), 'utf8');
+  assert.match(css, /#ckdock \.dchat\[hidden\], #ckdock \.dsep\[hidden\] \{ display:none; \}/, 'the bar hides with the chat only');
+  assert.match(css, /#ckdock \.dsep \{ flex:0 0 6px; cursor:row-resize;/);
+  assert.match(css, /body\.docktop #ckdock \.dck \{ flex:0 0 var\(--dock-top\); max-height:none; \}/);
+  const js = readFileSync(new URL('./dock.js', import.meta.url), 'utf8');
+  assert.match(js, /stackDrag\(sep, 'dock'\)/, 'a drag of the bar sets the dock share');
+  assert.match(js, /loadStackTop\('dock'\)/, 'the saved share comes back at the start');
 });
