@@ -34,11 +34,10 @@ Example (2026-12-18, group of a client project): one blocked run of a web projec
 2. **Two-way bot** (#415) — `.plans/20261220-022334-telegram-two-way-bot.md`
    Scope: the server reads the bot's updates with long polling (`getUpdates` with a timeout, Node built-ins only) while it holds the watcher lock (3A); it accepts only the saved `chatId`. The message id of each sent card and a store of message id → group or plan (`telegram-bot.json`). Buttons under a card (`inline_keyboard` with `callback_data`): Resume for a blocked or failed run (through `resumeRun()` of `features/launch/routes.mjs`, the function of the dashboard's ▶ Resume), Status for a group; each button acts once (1B). A reply to a conductor card goes into that group's conductor chat as an owner message; a reply to a run card goes there too, with the plan name added (2A); the conductor's next owner message comes back as a reply in the same thread. `/status <group>` gives the text of the group's checklist state (as `dash ledger` prints it, without the ledger file).
    Owner decisions: 1B (Resume and Status part), 2A, 3A.
-3. **Launch and Allow / Deny from Telegram** (#415, part 2)
-   not written yet
+3. **Launch and Allow / Deny from Telegram** (#437, #415 part 2) — `.plans/20261220-182321-telegram-launch-and-allow.md`
    Scope: the rest of decision 1B, on the bot of plan 2. A Launch button (through the same function as the dashboard's ▶ Launch: the `/api/launch` handler body moves into one function of `features/launch/routes.mjs` that both call, so the hold, the PR update lock and the launch line apply). A Telegram card for a chat permission ask that shows the full command (only an `ASK_BUTTONS` tool whose whole input shows unchanged, as `noteAsk()` of `features/watcher/watcher-notify.mjs` decides today), with Allow / Deny through `chatAnswer()` of `features/chat/chat-actions.mjs` (the function of the dashboard's Allow / Deny).
    Owner decisions: 1B.
-   Open decisions: which card carries the Launch button (a go plan of the conductor, a plan that waits for its Launch, or both); whether a permission ask card needs its own Telegram rule (`asks`) or always goes out.
+   Open decisions (in the plan under Questions for the owner, Q1 and Q2): which card carries the Launch button (a go plan of the conductor, a plan that waits for its Launch, or both); whether a permission ask card needs its own Telegram rule (`asks`) or always goes out.
 
 ## Open decisions
 

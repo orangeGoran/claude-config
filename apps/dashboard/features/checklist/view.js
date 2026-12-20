@@ -186,7 +186,7 @@ function checklistHtml(d, ckChat, part = 'all') {
           if (!tks.get(k).includes(t.key)) tks.get(k).push(t.key);
         }
         // every part of a Merge row opens inside the dashboard, no GitHub link: the PR number opens the plan on its
-        // Files changed tab, a ticket number opens the plan's sprint, the title opens the plan
+        // Plan tab, a ticket number opens the plan's sprint, the title opens the plan
         const tkHtml = (r) => {
           const sp = (where(r) || {}).name || r.sprint || '';
           return (tks.get(r.project + '/' + r.slug) || []).map((key) => {
@@ -195,7 +195,7 @@ function checklistHtml(d, ckChat, part = 'all') {
               : '<span class="ck-mtk" title="' + ctx.escA(key) + '">' + n + '</span>';
           }).join(' ');
         };
-        const prHtml = (r) => '<a class="ck-pr" href="#" data-sopen="' + ctx.escA(r.project + '/' + r.slug) + '" data-ptab="files" title="Open the changes of PR #' +
+        const prHtml = (r) => '<a class="ck-pr" href="#" data-sopen="' + ctx.escA(r.project + '/' + r.slug) + '" data-ptab="plan" title="Open the plan of PR #' +
           ctx.escA(String(r.pr.number)) + '">PR #' + ctx.esc(String(r.pr.number)) + '</a>';
         // one row: the project, the PR, its tickets, then the title (it gets the rest of the line)
         const mRow = (r) => '<div class="ck-yrow ck-mrow">' + ctx.projPill(r.project) + prHtml(r) + '<span class="ck-mtks">' + tkHtml(r) + '</span>' +

@@ -50,6 +50,10 @@ export const clampRatio = (r) => Math.min(0.85, Math.max(0.15, r));
 export const pushedRatio = (start, over, rowW, gapW) =>
   clampRatio(Math.max(start, start + Math.max(0, over) / Math.max(1, rowW - gapW)));
 
+/** Gives how many px the conductor dock must give for the line between the panes to be at the pointer `x`, in a row that
+ *  started at `left` and was `w` px wide: 0 while the line can be at `x` with the largest share of the left pane. */
+export const dockOver = (x, left, w) => Math.max(0, (x - left) / clampRatio(1) - w);
+
 /** Gives the tabs of `into` with the tabs of `from` added at the end (a key that is in both stays once). */
 export const panesMerge = (into, from) => [...into, ...from.filter((k) => !into.includes(k))];
 
@@ -115,10 +119,17 @@ function makeGap() {
     e.preventDefault();
     el.setPointerCapture?.(e.pointerId);
     el.classList.add('on'); document.body.classList.add('dragging');
-    const row = el.parentElement.getBoundingClientRect();
-    const move = (m) => set((m.clientX - row.left) / row.width);
+    const row0 = el.parentElement.getBoundingClientRect();
+    // past the largest share of the left pane, the drag goes on into the conductor dock (features/checklist/dock.js): the
+    // dock gets narrower, so the row gets wider and the line follows the pointer
+    const dock = ctx.dockPush?.() || null;
+    const move = (m) => {
+      dock?.push(dockOver(m.clientX, row0.left, row0.width));
+      const row = el.parentElement.getBoundingClientRect();
+      set((m.clientX - row.left) / row.width);
+    };
     const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up);
-      el.classList.remove('on'); document.body.classList.remove('dragging'); save(); };
+      el.classList.remove('on'); document.body.classList.remove('dragging'); save(); dock?.done(); };
     el.addEventListener('pointermove', move); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
   });
   el.addEventListener('dblclick', () => { set(0.5); save(); });
@@ -352,13 +363,27 @@ const count = () => panes.length;
 const chatShown = (key) => (ctx?.boundChats?.() || []).some((c) => c.key === key);
 
 /** The pane operations that the page modules call through `ctx.panes` (each call is optional, so a module test needs none). */
-/** For the chat divider `bar` at the start of a drag: gives a function that moves the line between the panes `over` px
- *  right of its place at the start (0 puts it back), so a chat at its smallest width pushes the right pane smaller.
- *  Gives null when `bar` is not in the left pane of two panes on screen. */
+/** For the chat divider `bar` at the start of a drag: gives a function `push(over)` that makes room for the chat when
+ *  it is at its smallest width and the pointer is `over` px past that place (0 or less puts all back): in the left pane
+ *  of two, the line between the panes moves right first; what that line cannot take (and all of it in the last pane)
+ *  makes the conductor dock narrower. `push.done()` saves the changes at the release. Gives null when nothing can move. */
 function chatPush(bar) {
-  if (panes.length < 2 || !gap?.offsetWidth || !panes[1].el.offsetWidth || !panes[0].el.contains?.(bar)) return null;
-  const start = ratio, rowW = gap.parentElement.getBoundingClientRect().width, gapW = gap.offsetWidth;
-  return (over) => { const r = pushedRatio(start, over, rowW, gapW); if (r !== ratio) { ratio = r; sizes(); } };
+  const dock = ctx.dockPush?.() || null;
+  const left = panes.length > 1 && !!gap?.offsetWidth && !!panes[1].el.offsetWidth && !!panes[0].el.contains?.(bar);
+  if (!left && !dock) return null;
+  const start = ratio, rowW = left ? gap.parentElement.getBoundingClientRect().width : 0, gapW = left ? gap.offsetWidth : 0;
+  const push = (over) => {
+    let rest = over;
+    if (left) {
+      const r = pushedRatio(start, over, rowW, gapW);
+      if (r !== ratio) { ratio = r; sizes(); }
+      // the dock gives room to the whole row, and the left pane gets its share of it
+      rest = (over - (r - start) * (rowW - gapW)) / r;
+    }
+    dock?.push(rest);
+  };
+  push.done = () => { if (left) save(); dock?.done(); };
+  return push;
 }
 export const panesApi = { moveTab, menuMove, moveOut, owner, open, syncChat, mark, empty, tick, strips, count, closeEmpty, chatShown, save, chatPush };
 

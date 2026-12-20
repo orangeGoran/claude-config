@@ -1,7 +1,7 @@
 # Plan: judge v3 leak scan knows the start folders and inputs of its stages, and judge v3 tests of prose check the meaning, not the wording
 
 - **Base**: main
-- **Parent**: `.plans/20261216-113912-pipeline-ab-test-parent.md`
+- **Parent**: `.plans/done/20261216-113912-pipeline-ab-test-parent.md`
 - **Tickets**: #405
 - **Sprint**: pipeline-ab-test
 - **Lane**: full (R1 size: 16 files, limit 4)

@@ -5,6 +5,7 @@
 // The dock shows only when a group exists and the screen is wider than 600 px; a phone keeps the checklist drawer.
 import { icon } from '../../page/js/icons.js';
 import { setDividerValue, widthShare } from '../../page/js/shell/divider-value.js';
+import { loadStackTop, setStackTop, stackDrag, stackKey } from '../../page/js/shell/stack-split.js';
 
 const DOCK_W_KEY = 'dash-dock-w';
 /** The smallest width of the dock in px; the largest is DOCK_MAX of the window width. */
@@ -57,6 +58,20 @@ function setDockWidth(px, save) {
 }
 
 /**
+ * For a drag of a pane divider that starts now (shell/panes.js): gives { push, done }, or null when the dock is not on
+ * screen. push(over) makes the dock `over` px narrower than at the start, never under DOCK_MIN (0 or less: the start
+ * width), so a drag to the right that the panes cannot take goes on into the dock. done() saves a changed width.
+ */
+export function dockPush() {
+  if (!dockOn() || !dock.el.offsetWidth) return null;
+  const w0 = dock.el.offsetWidth, had = dock.el.style.width;
+  return {
+    push: (over) => { if (over > 0) setDockWidth(w0 - over); else if (dock.el.style.width !== had) { dock.el.style.width = had; setDividerValue(dock.split, widthShare(dock.el.offsetWidth)); } },
+    done: () => { if (dock.el.style.width !== had) setDockWidth(dock.el.offsetWidth, true); },
+  };
+}
+
+/**
  * Makes the dock and its divider at the right end of the page row (.wrap) and binds them. operations: the checklist
  * operations (esc, escA, ckGroups, ckPick, state, watchChat) and `pickGroup(g)`, which the checklist panel gives: a tab
  * click picks its group.
@@ -96,6 +111,16 @@ export function initDock(operations) {
     }, { once: true });
   });
   split.addEventListener('dblclick', () => setDockWidth(0, true));
+  // the bar between the "Needs you now" card and the chat: a drag sets the card's share of the height (shell/stack-split.js)
+  const sep = dock.pn.csplit;
+  sep.setAttribute('role', 'separator'); sep.setAttribute('aria-orientation', 'horizontal'); sep.tabIndex = 0;
+  sep.setAttribute('aria-label', 'Divider between Needs you now and the chat');
+  sep.title = 'Drag to resize Needs you now and the chat. Double-click: default height.';
+  setDividerValue(sep, 0);
+  loadStackTop('dock');
+  sep.addEventListener('pointerdown', (e) => { if (e.button) return; e.preventDefault(); stackDrag(sep, 'dock'); });
+  sep.addEventListener('dblclick', () => setStackTop(0, true, 'dock'));
+  sep.addEventListener('keydown', (e) => { if (stackKey(sep, e.key, 'dock')) e.preventDefault(); });
   split.addEventListener('keydown', (e) => {
     if (!/^Arrow(Left|Right)$/.test(e.key)) return;
     e.preventDefault();

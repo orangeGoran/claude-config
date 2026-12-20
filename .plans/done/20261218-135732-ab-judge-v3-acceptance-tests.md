@@ -1,7 +1,7 @@
 # Plan: A/B judge v3 — acceptance tests written from the plan before any implementation is read, the same tests for A, B and C1 to C4
 
 - **Base**: main
-- **Parent**: `.plans/20261216-113912-pipeline-ab-test-parent.md`
+- **Parent**: `.plans/done/20261216-113912-pipeline-ab-test-parent.md`
 - **Tickets**: #384
 - **Sprint**: pipeline-ab-test
 - **Lane**: full (R1 size: 26 files, limit 4)

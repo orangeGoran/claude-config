@@ -67,10 +67,9 @@ function openFromAlert(key, tab) {
   ctx.lastPrDraw = null; ctx.renderList(); ctx.renderDetail(true);
   ctx.scrollToSelected();
 }
-// A card in the page for each alert, so you see it while you read another plan, without the 🔔
-// and without leaving what you do. A card stays open until you hide it with the – button; it never
-// hides by itself. Hidden cards wait behind the 🔔 pill at the bottom right; a click on the pill
-// shows them again. Only a click on the card (it opens the plan) or × removes it. The list is kept
+// A card in the page for each alert. Only a card that asks you to act (opensOpen) opens on the page; it stays
+// open until you hide it with the – button (or Hide all), it never hides by itself. Each other card starts hidden.
+// Hidden cards wait behind the 🔔 pill at the bottom right; a click on the pill shows them again. Only a click on the card (it opens the plan) or × removes it. The list is kept
 // in the browser, so a reload or a dashboard restart keeps it. A newer card for the same plan and
 // event replaces the older one.
 let alertCards = [], trayOpen = false;
@@ -117,12 +116,18 @@ export function pillParts(cards, tray) {
     : tray ? 'Hide these alerts again' : 'Show the alerts you hid or did not get to';
   return { hidden: !hidden.length && cards.length < 2, html, title };
 }
+/**
+ * True when a new alert card of kind `kind` opens on the page: a card that asks the owner to act ('warn': needs you,
+ * a permission ask, a stale upgrade; 'bad': a failed or blocked run). An 'ok' card (a finished run, an answer)
+ * starts hidden behind the 🔔 pill.
+ */
+export function opensOpen(kind) { return kind === 'warn' || kind === 'bad'; }
 // `act`: an optional button on the card, { label, title, url, data, chat } (a POST of `data` to `url`; `chat` is the
 // session key that a click on the card opens instead of a plan)
 function toast(title, body, key, tab, kind, act) {
   const id = key + '|' + title;
   alertCards = alertCards.filter((c) => c.id !== id);
-  alertCards.push({ id, title, body, key, tab, kind, act, at: Date.now(), open: true });
+  alertCards.push({ id, title, body, key, tab, kind, act, at: Date.now(), open: opensOpen(kind) });
   saveCards(); paintCards();
 }
 /** Gives the body of an alert about plan p, read like its tab: "acme-web · PR #903 / Claim type: empty and clear fields". */

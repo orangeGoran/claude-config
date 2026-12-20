@@ -29,3 +29,14 @@ test('setStackTop saves the share and loadStackTop puts it back; 0 goes back to 
   setStackTop(0, true);
   assert.deepEqual([props.has('--stack-top'), cls.has('stacktop'), store.has('dash-stack-top')], [false, false, false]);
 });
+
+test('the dock stack has its own share, key, property and class', () => {
+  setStackTop(30, true);
+  setStackTop(60, true, 'dock');
+  assert.deepEqual([props.get('--stack-top'), props.get('--dock-top'), cls.has('docktop'), store.get('dash-dock-top'), store.get('dash-stack-top')], ['30%', '60%', true, '60', '30']);
+  setStackTop(0, false, 'dock');
+  loadStackTop('dock');
+  assert.equal(props.get('--dock-top'), '60%', 'the saved dock share comes back');
+  setStackTop(0, true, 'dock'); setStackTop(0, true);
+  assert.deepEqual([cls.has('docktop'), store.has('dash-dock-top'), cls.has('stacktop')], [false, false, false]);
+});

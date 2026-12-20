@@ -247,7 +247,7 @@ async function renderChecklist(byUser) {
   body.querySelectorAll('[data-sopen]').forEach((a) => a.addEventListener('click', (e) => {
     e.preventDefault(); e.stopPropagation();
     const openFull = (k) => { if (drawer) ctx.closeLog(); ctx.selected = k; ctx.renderList(); ctx.renderDetail(true); };
-    // a PR number of a Merge row opens the plan on its Files changed tab
+    // a PR number of a Merge row opens the plan on its Plan tab
     if (a.dataset.ptab && ctx.prTab) ctx.prTab[a.dataset.sopen] = a.dataset.ptab;
     // a plan link of a sprint table row opens the peek; the other plan links open the full page
     if (a.dataset.peekSprint) openPeek(body, a.dataset.sopen, a.dataset.peekSprint, openFull);
