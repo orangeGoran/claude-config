@@ -1,0 +1,16 @@
+kind: added
+audience: internal
+scope: test-workers
+summary: |
+  Each test worker now has its own read-only status page at http://127.0.0.1:4896/. The page
+  shows the worker name, one row for each running job (with its CPU, memory, test counts and
+  the no-output warning in red) and the last 100 worker lines. It refreshes every 2 s.
+  Turn it off with `--page off`, or move it with `--page-port` and `--page-bind`.
+internal: |
+  New `apps/test-worker/page.mjs`: `startWorkerPage()` serves `/` and `/status.json` with a Host
+  check (421), a cross-site check (403), no-store, nosniff, DENY framing and a CSP; `pageLine()`
+  hides the home path and shortens other absolute paths. `makeWorker()` gives `pageState()`, and
+  the job tick and the page share one `ps` sample per `sampleMs` (5 s) through `sample()` in
+  `runJob()`. `statusTextOf()` in `job-status.mjs` builds the status text from `statusOf()`.
+  Tests that spawn `worker.mjs` pass `--page off`. After merge: pull and restart the worker on
+  each worker computer.

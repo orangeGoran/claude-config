@@ -7,7 +7,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import {
-  BACKOFF_MS, checkedLookup, cleanHome, main, parseOptions, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
+  BACKOFF_MS, checkedLookup, cleanHome, main, openCommand, openInBrowser, parseOptions, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
 } from '../worker.mjs';
 import { writeScore } from '../bench.mjs';
 import { normalizeOrigin } from '../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
@@ -561,7 +561,7 @@ test('the command: --budget 6 writes {"cores": 6} into the pool budget.json; SIG
   writeFileSync(tokenFile, TOKEN + '\n');
   const env = { ...process.env, CHECK_SLOT_DIR: pool };
   delete env.CHECK_SLOT_HELD;
-  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--budget', '6', '--name', 'mini', '--bench', 'off'],
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--budget', '6', '--name', 'mini', '--bench', 'off', '--page', 'off'],
     { env, stdio: 'ignore' });
   try {
     for (let i = 0; i < 100 && !c.calls.next.length; i++) await new Promise((r) => setTimeout(r, 100));
@@ -588,7 +588,7 @@ test('the command: a second SIGTERM during a git call that hangs exits at once w
   writeFileSync(tokenFile, TOKEN + '\n');
   const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   delete env.CHECK_SLOT_HELD;
-  const child = spawn(process.execPath, [WORKER, '--url', 'http://127.0.0.1:9', '--token-file', tokenFile, '--repo', origin, '--home', home, '--bench', 'off'],
+  const child = spawn(process.execPath, [WORKER, '--url', 'http://127.0.0.1:9', '--token-file', tokenFile, '--repo', origin, '--home', home, '--bench', 'off', '--page', 'off'],
     { env, stdio: 'ignore' });
   const ended = new Promise((r) => child.on('exit', (code) => r(code)));
   try {
@@ -618,7 +618,7 @@ test('the command: one SIGTERM during the start cleanup → exit 0, no poll, and
   writeFileSync(tokenFile, TOKEN + '\n');
   const env = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` };
   delete env.CHECK_SLOT_HELD;
-  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--bench', 'off'],
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--bench', 'off', '--page', 'off'],
     { env, stdio: 'ignore' });
   const ended = new Promise((r) => child.on('exit', (code) => r(code)));
   try {
@@ -1070,7 +1070,7 @@ test('the command: every line after the lock goes to the terminal and to <home>/
   writeFileSync(tokenFile, TOKEN + '\n');
   const env = { ...process.env, ...fx.gitEnv, CHECK_SLOT_DIR: pool };
   delete env.CHECK_SLOT_HELD;
-  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--budget', '4', '--name', 'mini', '--bench', 'off'],
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--budget', '4', '--name', 'mini', '--bench', 'off', '--page', 'off'],
     { env, stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (d) => { stderr += d; });
@@ -1093,8 +1093,412 @@ test('the command: every line after the lock goes to the terminal and to <home>/
       assert.match(logged, re);
       assert.match(stderr, re);
     }
+    // --page off: the worker starts no page (no page on and no page not started line)
+    assert.doesNotMatch(stderr, /: page (on|not started)/);
   } finally {
     if (child.exitCode === null) process.kill(child.pid, 'SIGKILL');
+    await c.close();
+  }
+});
+
+// --- the worker page: the options, the shared process sample, pageState() and the command (#344) ---
+
+test('parseOptions: the page options and their defaults; a bad value is an error', () => {
+  const base = ['--url', 'https://mini.example.test', '--token-file', '/tmp/token'];
+  const o = parseOptions(base);
+  assert.equal(o.page, 'on');
+  assert.equal(o.pageBind, '127.0.0.1');
+  assert.equal(o.pagePort, 4896);
+  assert.deepEqual(parseOptions([...base, '--page', 'maybe']), { error: '--page must be on or off' });
+  assert.equal(parseOptions([...base, '--page', 'off']).page, 'off');
+  for (const p of ['0', '70000', '-1', 'x']) assert.deepEqual(parseOptions([...base, '--page-port', p]), { error: '--page-port must be a whole number from 1 to 65535' }, p);
+  assert.equal(parseOptions([...base, '--page-port', '4900']).pagePort, 4900);
+  assert.deepEqual(parseOptions([...base, '--page-bind', '192.168.1.10']), { error: '--page-bind must be 127.0.0.1, ::1 or a Tailscale address of this computer' });
+  assert.equal(parseOptions([...base, '--page-bind', '::1']).pageBind, '::1');
+});
+
+test('parseOptions: --open is off by default, on or off, else an error', () => {
+  const base = ['--url', 'https://mini.example.test', '--token-file', '/tmp/token'];
+  assert.equal(parseOptions(base).open, 'off');
+  assert.equal(parseOptions([...base, '--open', 'on']).open, 'on');
+  assert.deepEqual(parseOptions([...base, '--open', 'yes']), { error: '--open must be on or off' });
+});
+
+test('openCommand() and openInBrowser(): the opener of each platform; a missing opener or a spawn error is no crash', () => {
+  const url = 'http://127.0.0.1:4896/';
+  assert.deepEqual(openCommand(url, 'darwin'), ['open', [url]]);
+  assert.deepEqual(openCommand(url, 'linux'), ['xdg-open', [url]]);
+  assert.deepEqual(openCommand(url, 'win32'), ['cmd', ['/c', 'start', '', url]]);
+  assert.equal(openCommand(url, 'aix'), null);
+  const calls = [];
+  const fake = (cmd, args, opts) => { calls.push([cmd, args, opts.detached]); return { on() {}, unref() {} }; };
+  assert.equal(openInBrowser(url, { platform: 'darwin', run: fake }), true);
+  assert.deepEqual(calls, [['open', [url], true]]);
+  assert.equal(openInBrowser(url, { platform: 'aix', run: fake }), false);
+  assert.equal(openInBrowser(url, { platform: 'linux', run: () => { throw new Error('ENOENT'); } }), false);
+});
+
+/** Waits until `ok()` is true (every 10 ms, at most `ms`). */
+const until = async (ok, ms = 10000) => {
+  for (const end = Date.now() + ms; Date.now() < end && !ok();) await sleep(10);
+  return ok();
+};
+
+test('pageState() during a running job: the job facts and its status text; two reads within sampleMs take at most one ps sample; after the job no job', async () => {
+  const c = await coordinator();
+  try {
+    const j = job(shas.main, { part: 1, parts: 3 });
+    let w;
+    let calls = 0;
+    const ps = async () => {
+      calls++;
+      const pid = w.jobs.get(j.id)?.child?.pid;
+      return pid ? `${pid} 1 250.0 204800 node /x/apps/a/test/x.test.mjs\n` : '';
+    };
+    w = worker(c, { env: { FAKE_SLEEP: '2000' }, statusMs: 60000, sampleMs: 300, ps }).w;
+    assert.deepEqual(w.pageState('mini').jobs, []);
+    const run = w.runJob(j);
+    let item = null;
+    assert.ok(await until(() => {
+      item = w.pageState('mini').jobs[0];
+      return /^status test .* cpu 250% /.test(item?.text || '');
+    }), JSON.stringify(item));
+    assert.equal(item.id, j.id);
+    assert.equal(item.repo, 'origin');
+    assert.equal(item.sha, shas.main.slice(0, 7));
+    assert.equal(item.suite, 'full');
+    assert.equal(item.part, 1);
+    assert.equal(item.parts, 3);
+    assert.equal(typeof item.startedAt, 'number');
+    assert.equal(item.warn, false);
+    const s = w.pageState('mini');
+    assert.equal(s.name, 'mini');
+    assert.equal(typeof s.at, 'number');
+    assert.deepEqual(s.lines, []);
+    // the sample rule: a read starts at most one sample per sampleMs
+    const before = calls;
+    w.pageState('mini');
+    await sleep(50);
+    w.pageState('mini');
+    assert.ok(calls - before <= 1, `${calls - before} ps calls`);
+    await run;
+    assert.deepEqual(w.pageState('mini').jobs, []);
+  } finally { await c.close(); }
+});
+
+test('pageState() of a test phase with no output after silentWarnMs: warn true and the WARNING text', async () => {
+  const c = await coordinator();
+  try {
+    const j = job(shas.main);
+    const { w } = worker(c, { env: { FAKE_SLEEP: '1500' }, statusMs: 60000, silentWarnMs: 200, sampleMs: 60000 });
+    const run = w.runJob(j);
+    let item = null;
+    assert.ok(await until(() => {
+      item = w.pageState('mini').jobs[0];
+      return item?.warn === true;
+    }), JSON.stringify(item));
+    assert.match(item.text, /WARNING: no output for/);
+    await run;
+  } finally { await c.close(); }
+});
+
+test('a tick within sampleMs of a page sample starts no ps call and still prints its status line', async () => {
+  const c = await coordinator();
+  try {
+    const all = [];
+    const j = job(shas.main, { part: 1, parts: 3 });
+    let w;
+    const perPid = new Map();
+    const ps = async () => {
+      const pid = w.jobs.get(j.id)?.child?.pid;
+      if (pid) perPid.set(pid, (perPid.get(pid) || 0) + 1);
+      return pid ? `${pid} 1 250.0 204800 node /x/apps/a/test/x.test.mjs\n` : '';
+    };
+    w = worker(c, { env: { FAKE_SLEEP: '800' }, statusMs: 100, sampleMs: 60000, ps, progress: (l) => all.push(l) }).w;
+    const run = w.runJob(j);
+    assert.ok(await until(() => !!w.jobs.get(j.id)?.child?.pid));
+    w.pageState('mini');
+    await run;
+    assert.deepEqual([...perPid.values()], [1], 'one ps call for the test child');
+    assert.ok(all.filter((l) => / status test \d+ s · cpu 250% · mem 200 MB · 1 procs/.test(l)).length >= 2, all.join('\n'));
+  } finally { await c.close(); }
+});
+
+/** A commit with an install step (the fake install) before the fake suite. */
+const installCommit = (branch) => commit(branch, {
+  answers: { stack: { installCmd: 'node install.mjs', commands: { test: 'node fake-suite.mjs <shard> <shards>' } }, pipeline: { shards: { full: 3 } } },
+  files: { 'install.mjs': FAKE_INSTALL, 'package.json': '{"name":"example-app"}\n', '.gitignore': 'node_modules/\n' },
+});
+
+test('a phase change right after a sample: the next read samples the new child at once (no sampleMs wait)', async () => {
+  const sha = installCommit('page-install');
+  const c = await coordinator();
+  try {
+    const j = job(sha, { part: 1, parts: 3 });
+    let w;
+    const perPid = new Map();
+    const ps = async () => {
+      const pid = w.jobs.get(j.id)?.child?.pid;
+      if (pid) perPid.set(pid, (perPid.get(pid) || 0) + 1);
+      return pid ? `${pid} 1 250.0 204800 node /x/apps/a/test/x.test.mjs\n` : '';
+    };
+    w = worker(c, { env: { FAKE_SLEEP: '800', FAKE_INSTALL_SLEEP: '400' }, statusMs: 60000, sampleMs: 60000, ps }).w;
+    const texts = [];
+    const run = w.runJob(j);
+    let ended = false;
+    run.then(() => { ended = true; });
+    while (!ended) {
+      const t = w.pageState('mini').jobs[0]?.text;
+      if (t) texts.push(t);
+      await sleep(20);
+    }
+    assert.ok(texts.some((t) => /^status install .* cpu 250% /.test(t)), texts.join('\n'));
+    assert.ok(texts.some((t) => /^status test .* cpu 250% /.test(t)), texts.join('\n'));
+    assert.equal(perPid.size, 2, 'the install child and the test child');
+    assert.deepEqual([...perPid.values()], [1, 1], 'one sample per child');
+  } finally { await c.close(); }
+});
+
+test('a ps answer that comes after the phase changed is not kept; the next read samples again', async () => {
+  const sha = installCommit('page-late');
+  const c = await coordinator();
+  try {
+    const all = [];
+    const j = job(sha, { part: 1, parts: 3 });
+    let w;
+    let first = true;
+    const ps = async () => {
+      const pid = w.jobs.get(j.id)?.child?.pid;
+      if (pid && first) {
+        // the answer of the install child comes only after the install ended
+        first = false;
+        await until(() => w.jobs.get(j.id)?.child?.pid !== pid, 5000);
+        return `${pid} 1 999.0 204800 node install.mjs\n`;
+      }
+      return pid ? `${pid} 1 250.0 204800 node /x/apps/a/test/x.test.mjs\n` : '';
+    };
+    w = worker(c, { env: { FAKE_SLEEP: '800', FAKE_INSTALL_SLEEP: '300' }, statusMs: 60000, sampleMs: 60000, ps, progress: (l) => all.push(l) }).w;
+    const texts = [];
+    const run = w.runJob(j);
+    let ended = false;
+    run.then(() => { ended = true; });
+    while (!ended) {
+      const t = w.pageState('mini').jobs[0]?.text;
+      if (t) texts.push(t);
+      await sleep(20);
+    }
+    assert.ok(!texts.some((t) => /cpu 999%/.test(t)), texts.join('\n'));
+    assert.ok(texts.some((t) => /^status test .* cpu 250% /.test(t)), texts.join('\n'));
+    assert.match(all.at(-1), / peak cpu 250%, mem 200 MB$/, 'the late answer is not in the peak');
+  } finally { await c.close(); }
+});
+
+test('a ps hook that throws on every call: pageState() still answers, the job ends normally with cpu -, no unhandled rejection', async () => {
+  const c = await coordinator();
+  const rejections = [];
+  const onRejection = (e) => rejections.push(e);
+  process.on('unhandledRejection', onRejection);
+  try {
+    const all = [];
+    let calls = 0;
+    const ps = () => { calls++; throw new Error('no ps'); };
+    const { w } = worker(c, { env: { FAKE_SLEEP: '600' }, statusMs: 100, sampleMs: 300, ps, progress: (l) => all.push(l) });
+    const j = job(shas.main, { part: 1, parts: 3 });
+    const run = w.runJob(j);
+    let ended = false;
+    run.then(() => { ended = true; });
+    let reads = 0;
+    while (!ended) {
+      const s = w.pageState('mini');
+      assert.equal(s.name, 'mini');
+      reads++;
+      await sleep(30);
+    }
+    await sleep(50);
+    assert.ok(calls >= 1 && reads >= 1);
+    assert.equal(c.calls.done[0].code, 0);
+    assert.ok(all.some((l) => / status test \d+ s · cpu - · mem - /.test(l)), all.join('\n'));
+    assert.deepEqual(rejections, []);
+  } finally {
+    process.off('unhandledRejection', onRejection);
+    await c.close();
+  }
+});
+
+/** Gives a port that was free a moment ago. */
+const freePort = () => new Promise((resolve) => {
+  const s = http.createServer();
+  s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
+
+/** GET `route` on 127.0.0.1:`port` with the Host `127.0.0.1:<port>`. Gives `{ status, body }`. */
+const pageGet = (port, route) => new Promise((resolve, reject) => {
+  const req = http.request({ host: '127.0.0.1', port, path: route, headers: { host: `127.0.0.1:${port}` }, agent: false }, (res) => {
+    let body = '';
+    res.on('data', (d) => { body += d; });
+    res.on('end', () => resolve({ status: res.statusCode, body }));
+  });
+  req.on('error', reject);
+  req.end();
+});
+
+test('the command: the page on --page-port serves the state with the worker lines; after SIGTERM the port is closed and the lock is gone', async () => {
+  const c = await coordinator();
+  const home = mkdtempSync(path.join(tmp, 'home-page-'));
+  const pool = mkdtempSync(path.join(tmp, 'pool-page-'));
+  const tokenFile = path.join(tmp, 'token-page');
+  writeFileSync(tokenFile, TOKEN + '\n');
+  const env = { ...process.env, CHECK_SLOT_DIR: pool };
+  delete env.CHECK_SLOT_HELD;
+  const port = await freePort();
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--name', 'mini', '--bench', 'off', '--page-port', String(port)],
+    { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  try {
+    assert.ok(await until(() => /for work$/m.test(stderr)), stderr);
+    assert.match(stderr, new RegExp(`^test worker mini: page on http://127\\.0\\.0\\.1:${port}/$`, 'm'));
+    const r = await pageGet(port, '/status.json');
+    assert.equal(r.status, 200);
+    const s = JSON.parse(r.body);
+    assert.equal(s.name, 'mini');
+    assert.deepEqual(s.jobs, []);
+    assert.ok(s.lines.some((l) => /^test worker mini: asks 127\.0\.0\.1:\d+ for work$/.test(l)), r.body);
+    assert.ok(!r.body.includes(home), 'no home path on the page');
+    const ended = new Promise((res) => child.on('exit', res));
+    process.kill(child.pid, 'SIGTERM');
+    await ended;
+    await assert.rejects(pageGet(port, '/status.json'), (e) => e.code === 'ECONNREFUSED');
+    assert.equal(existsSync(path.join(home, 'worker.lock')), false);
+  } finally {
+    if (child.exitCode === null) process.kill(child.pid, 'SIGKILL');
+    await c.close();
+  }
+});
+
+test('the command: --page-bind ::1 prints the page on line with the address in brackets', async (t) => {
+  // a free port on the IPv6 loopback; a machine with no ::1 skips the test
+  const probe = http.createServer();
+  const port = await new Promise((res) => {
+    probe.once('error', () => res(null));
+    probe.listen(0, '::1', () => res(probe.address().port));
+  });
+  await new Promise((r) => (port === null ? r() : probe.close(r)));
+  if (port === null) { t.skip('no IPv6 loopback'); return; }
+  const c = await coordinator();
+  const home = mkdtempSync(path.join(tmp, 'home-page-v6-'));
+  const pool = mkdtempSync(path.join(tmp, 'pool-page-v6-'));
+  const tokenFile = path.join(tmp, 'token-page-v6');
+  writeFileSync(tokenFile, TOKEN + '\n');
+  const env = { ...process.env, CHECK_SLOT_DIR: pool };
+  delete env.CHECK_SLOT_HELD;
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--name', 'mini', '--bench', 'off',
+    '--page-bind', '::1', '--page-port', String(port)], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  try {
+    assert.ok(await until(() => /for work$/m.test(stderr)), stderr);
+    assert.match(stderr, new RegExp(`^test worker mini: page on http://\\[::1\\]:${port}/$`, 'm'));
+  } finally {
+    const ended = new Promise((resolve) => child.on('exit', resolve));
+    if (child.exitCode === null) { process.kill(child.pid, 'SIGTERM'); await ended; }
+    await c.close();
+  }
+});
+
+test('the command: the page redacts the home in a real install failure line', async () => {
+  const sha = commit('page-redaction', {
+    answers: { stack: { installCmd: 'node install.mjs', commands: { test: 'node fake-suite.mjs <shard> <shards>' } } },
+    files: { 'install.mjs': FAKE_INSTALL, 'package.json': '{"name":"example-app"}\n', 'install-exit': '1\n' },
+  });
+  const offered = job(sha, { os: 'any' });
+  const c = await coordinator({ next: (n) => n === 1 ? offered : 'hold' });
+  const home = mkdtempSync(path.join(tmp, 'home-page-redaction-'));
+  const pool = mkdtempSync(path.join(tmp, 'pool-page-redaction-'));
+  const tokenFile = path.join(tmp, 'token-page-redaction');
+  writeFileSync(tokenFile, TOKEN + '\n');
+  const env = { ...process.env, ...fx.gitEnv, CHECK_SLOT_DIR: pool };
+  delete env.CHECK_SLOT_HELD;
+  const port = await freePort();
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--name', 'mini', '--bench', 'off', '--page-port', String(port)],
+    { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  try {
+    assert.ok(await until(() => stderr.includes(`see ${home}/logs/`), 30000), stderr);
+    const state = JSON.parse((await pageGet(port, '/status.json')).body);
+    assert.ok(state.lines.some((line) => line.includes('install failed') && line.includes('see <home>/logs/')), JSON.stringify(state.lines));
+    assert.ok(state.lines.every((line) => !line.includes(home)), JSON.stringify(state.lines));
+  } finally {
+    const ended = new Promise((resolve) => child.on('exit', resolve));
+    if (child.exitCode === null) { process.kill(child.pid, 'SIGTERM'); await ended; }
+    await c.close();
+  }
+});
+
+test('the command: the page keeps the last 100 worker lines in order', async () => {
+  const offers = Array.from({ length: 110 }, () => job(shas.main, { os: 'any', args: ['../outside.test.mjs'] }));
+  const c = await coordinator({ next: (n) => offers[n - 1] || 'hold' });
+  const home = mkdtempSync(path.join(tmp, 'home-page-ring-'));
+  const pool = mkdtempSync(path.join(tmp, 'pool-page-ring-'));
+  const tokenFile = path.join(tmp, 'token-page-ring');
+  writeFileSync(tokenFile, TOKEN + '\n');
+  const env = { ...process.env, ...fx.gitEnv, CHECK_SLOT_DIR: pool };
+  delete env.CHECK_SLOT_HELD;
+  const port = await freePort();
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--name', 'mini', '--bench', 'off', '--page-port', String(port)],
+    { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  try {
+    assert.ok(await until(() => c.calls.done.length === offers.length && (stderr.match(/ job \d+-\d+-\d+ summary /g) || []).length === offers.length, 30000), stderr);
+    const expected = stderr.trimEnd().split('\n');
+    assert.ok(expected.length > 100, String(expected.length));
+    const state = JSON.parse((await pageGet(port, '/status.json')).body);
+    assert.deepEqual(state.lines, expected.slice(-100));
+  } finally {
+    const ended = new Promise((resolve) => child.on('exit', resolve));
+    if (child.exitCode === null) { process.kill(child.pid, 'SIGTERM'); await ended; }
+    await c.close();
+  }
+});
+
+test('the command: --page-bind 192.168.1.10 → exit 2 with the bind error, no lock and no logs folder', async () => {
+  const home = path.join(tmp, 'home-page-bind');
+  const said = [];
+  const code = await main(['--url', 'http://127.0.0.1:9', '--token-file', path.join(tmp, 'missing-token'), '--repo', origin, '--home', home,
+    '--page-bind', '192.168.1.10'], process.env, { log: (l) => said.push(l) });
+  assert.equal(code, 2);
+  assert.deepEqual(said, ['test worker: --page-bind must be 127.0.0.1, ::1 or a Tailscale address of this computer']);
+  assert.equal(existsSync(path.join(home, 'worker.lock')), false);
+  assert.equal(existsSync(path.join(home, 'logs')), false);
+});
+
+test('the command: a page port that another server holds → one page not started (EADDRINUSE) line, and the worker still polls', async () => {
+  const c = await coordinator();
+  const home = mkdtempSync(path.join(tmp, 'home-page-busy-'));
+  const pool = mkdtempSync(path.join(tmp, 'pool-page-busy-'));
+  const tokenFile = path.join(tmp, 'token-page-busy');
+  writeFileSync(tokenFile, TOKEN + '\n');
+  const env = { ...process.env, CHECK_SLOT_DIR: pool };
+  delete env.CHECK_SLOT_HELD;
+  const holder = http.createServer((q, res) => res.end('other'));
+  await new Promise((r) => holder.listen(0, '127.0.0.1', r));
+  const port = holder.address().port;
+  const child = spawn(process.execPath, [WORKER, '--url', c.url, '--token-file', tokenFile, '--repo', origin, '--home', home, '--name', 'mini', '--bench', 'off', '--page-port', String(port)],
+    { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (d) => { stderr += d; });
+  try {
+    assert.ok(await until(() => c.calls.next.length >= 1), stderr);
+    assert.equal(stderr.match(/^test worker mini: page not started \(EADDRINUSE\)$/gm)?.length, 1, stderr);
+    assert.doesNotMatch(stderr, /page on /);
+    const ended = new Promise((res) => child.on('exit', res));
+    process.kill(child.pid, 'SIGTERM');
+    await ended;
+  } finally {
+    if (child.exitCode === null) process.kill(child.pid, 'SIGKILL');
+    await new Promise((r) => holder.close(r));
     await c.close();
   }
 });

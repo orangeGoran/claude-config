@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: test-workers
+summary: |
+  `npm run worker` now opens the worker page in the default browser as soon as the page is up.
+internal: |
+  New worker option `--open <on|off>` (default off). With on, main() opens the page URL after the page serves (openInBrowser(): `open` on macOS, `xdg-open` on Linux, `cmd /c start` on Windows; a missing opener is no error). start.mjs argvOf() always adds `--open on`. A started worker with `--page off` or a busy page port opens nothing.

@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The bootstrap-project templates get 1 update that the upgrade runs of the projects found: Release note hunt item and checklist row in the Claude plan validator.
+internal: |
+  Release note hunt item and checklist row in the Claude plan validator: The Codex plan validator already flags a plan with no release-note step when the changelog module is on, but the Claude plan validator did not, so the two validators disagreed and such a plan passed the Claude review in every project with the changelog module. (core/dot-claude/agents/plan-validator.md)

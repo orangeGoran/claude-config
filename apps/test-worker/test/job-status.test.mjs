@@ -5,7 +5,7 @@ import os from 'node:os';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
   bytesText, countsOf, fileLog, LOG_MAX, newProgress, outputAt, PHASES, readAll, readFrom, readProgress, READ_MAX, SILENT_WARN_MS,
-  STATUS_MS, statusOf, statusText, stepText, summaryText, treeOf,
+  STATUS_MS, statusOf, statusText, statusTextOf, stepText, summaryText, treeOf,
 } from '../job-status.mjs';
 
 const B = (s) => Buffer.from(s, 'utf8');
@@ -208,6 +208,23 @@ test('statusOf() and statusText() agree on the cpu, the memory, the counts and t
     assert.equal(text.includes('WARNING: no output'), s.warn);
     assert.ok(text.includes(`now ${s.files[0]}`));
   }
+});
+
+test('statusTextOf(statusOf(x)) equals statusText(x): 2 files, no tree, no counts, the warning; 7 files end with (+5)', () => {
+  const tree = { procs: 11, cpu: 388, rssKb: 1887437, files: ['apps/a/test/x.test.mjs', 'apps/b/test/y.test.mjs'] };
+  const counts = { pass: 233, fail: 1, skip: 0 };
+  const inputs = [
+    { seq: 1, phase: 'test', elapsedMs: 125000, tree, counts, silentMs: 4000, silentWarnMs: 120000 },
+    { seq: 2, phase: 'fetch', elapsedMs: 2000, tree: null, counts: null, silentMs: 1000, silentWarnMs: Infinity },
+    { seq: 3, phase: 'install', elapsedMs: 40000, tree: { ...tree, files: [] }, counts: null, silentMs: 2000, silentWarnMs: 120000 },
+    { seq: 4, phase: 'test', elapsedMs: 180000, tree, counts: { pass: 2, fail: 1, skip: 3 }, silentMs: 135000, silentWarnMs: 120000 },
+  ];
+  for (const x of inputs) assert.equal(statusTextOf(statusOf(x)), statusText(x));
+  assert.equal(statusTextOf(statusOf(inputs[3])), 'status test 180 s · cpu 388% · mem 1.8 GB · 11 procs · tests 2 passed, 1 failed, 3 skipped · now apps/a/test/x.test.mjs, apps/b/test/y.test.mjs · WARNING: no output for 135 s');
+  const seven = { ...inputs[0], tree: { ...tree, files: ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((n) => `apps/${n}.test.mjs`) } };
+  const text = statusTextOf(statusOf(seven));
+  assert.equal(text, statusText(seven));
+  assert.match(text, / · now apps\/a\.test\.mjs, apps\/b\.test\.mjs \(\+5\) · last output 4 s ago$/);
 });
 
 test('PHASES holds every mark() and onStep() name and every OUTPUT_PHASES name of worker.mjs', () => {
