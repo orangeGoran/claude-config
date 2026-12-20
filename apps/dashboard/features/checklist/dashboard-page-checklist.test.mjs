@@ -404,7 +404,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   // "Needs you now" lists a plan in two tickets once, with its PR; a waiting plan is in no list (no Tickets box)
   const you = h.slice(h.indexOf('Needs you now'), h.indexOf('data-ckv="sprint"'));
   assert.equal(you.split('class="ck-yt" href="#" data-sopen="acme-api/20261127-100000-invoice-export"').length - 1, 1);
-  assert.ok(you.includes('<a class="ck-pr" href="#" data-sopen="acme-api/20261127-100000-invoice-export" data-ptab="files" title="Open the changes of PR #7">PR #7</a>'));
+  assert.ok(you.includes('<a class="ck-pr" href="#" data-sopen="acme-api/20261127-100000-invoice-export" data-ptab="plan" title="Open the plan of PR #7">PR #7</a>'));
   // a plan in no sprint: its two tickets show as plain numbers, each once
   assert.ok(you.includes('<span class="ck-mtks"><span class="ck-mtk" title="example/acme-api#41">#41</span> <span class="ck-mtk" title="example/acme-api#52">#52</span></span>'));
   assert.ok(!h.includes('invoice-screen') && !h.includes('<h3>Tickets</h3>'), 'a waiting plan is not shown');
@@ -445,7 +445,7 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   const shownBad = '&lt;img src=x onerror=alert(1)&gt;';
   assert.ok(x.includes('<h2>' + icon('checklist') + shownBad + '</h2>'), 'the group name is shown, escaped');
   assert.ok(x.includes('data-sopen="acme-api/s1"') && x.split(shownBad).length > 2, 'the title is shown, escaped');
-  assert.ok(!x.includes('github.com/x/y') && x.includes('data-sopen="acme-api/s1" data-ptab="files" title="Open the changes of PR #9">PR #9</a>'), 'no PR URL, the PR opens the plan');
+  assert.ok(!x.includes('github.com/x/y') && x.includes('data-sopen="acme-api/s1" data-ptab="plan" title="Open the plan of PR #9">PR #9</a>'), 'no PR URL, the PR opens the plan');
 
   for (const ledger of [{ path: '~/x', exists: false, text: '', truncated: false },
     { path: '~/x', exists: true, text: '# Ledger: acme-product\n\nGoals, holds and notes of this group. x\n\n## Goals\n\n## Holds\n\n## Notes\n', truncated: false }])

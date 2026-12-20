@@ -1,7 +1,7 @@
 # Plan: The plan peek and the checklist search
 
 - **Base**: main
-- **Parent**: .plans/20261211-172343-dashboard-navigation-parent.md
+- **Parent**: .plans/done/20261211-172343-dashboard-navigation-parent.md
 - **Tickets**: orangeGoran/claude-config#190
 - **Sprint**: dashboard-navigation
 - **Lane**: full (off: pipeline.fastLane is not set)

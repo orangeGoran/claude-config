@@ -1,7 +1,7 @@
 # Plan: A/B experiment 2 — variants C1 to C4 (independent review and one fix pass), judge v2 (the same requirements for every variant), report v2 and the benchmark runbook
 
 - **Base**: main
-- **Parent**: `.plans/20261216-113912-pipeline-ab-test-parent.md`
+- **Parent**: `.plans/done/20261216-113912-pipeline-ab-test-parent.md`
 - **Tickets**: #382
 - **Sprint**: pipeline-ab-test
 - **Lane**: full (R1 size: 28 files, limit 4)

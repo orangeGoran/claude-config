@@ -7,7 +7,7 @@
 
 ## Goal
 
-The Test stage of a pipeline run picks only the unit tests that the change can break, sorts an old failure of the base branch as a base failure, does not run the whole step twice (Codex, then Claude), and does not spend model turns on waiting for a test run. Owner request of 2026-12-18, separate from the A/B benchmark of [.plans/20261216-113912-pipeline-ab-test-parent.md](../20261216-113912-pipeline-ab-test-parent.md) (no change in `apps/ab-test/`).
+The Test stage of a pipeline run picks only the unit tests that the change can break, sorts an old failure of the base branch as a base failure, does not run the whole step twice (Codex, then Claude), and does not spend model turns on waiting for a test run. Owner request of 2026-12-18, separate from the A/B benchmark of [.plans/done/20261216-113912-pipeline-ab-test-parent.md](20261216-113912-pipeline-ab-test-parent.md) (no change in `apps/ab-test/`).
 
 Example (run #340, `20261216-233010-branch-suite-install-key`): the change has 9 files. `suite-mark.mjs scope full` picks 205 test files. Codex runs them for 23 min, 3 old failures of main (#348) are sorted as "in the change", Codex ends with `tests failing`, and a Claude session runs the same 205 files again. The Codex session makes 62 tool calls, 56 of them waits. The step adds no test.
 

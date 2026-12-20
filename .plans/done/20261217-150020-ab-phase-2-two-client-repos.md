@@ -1,7 +1,7 @@
 # Plan: A/B test phase 2 — run the A/B harness on two private client repos (a web repo and an api repo), 5 merged tickets each
 
 - **Base**: main
-- **Parent**: `.plans/20261216-113912-pipeline-ab-test-parent.md`
+- **Parent**: `.plans/done/20261216-113912-pipeline-ab-test-parent.md`
 - **Tickets**: #368
 - **Sprint**: pipeline-ab-test
 - **Waits for**: claude-config plan 20261217-145346-ab-round-1-same-plan merged

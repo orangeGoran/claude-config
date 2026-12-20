@@ -1,7 +1,7 @@
 # Plan: A/B harness: no false leak hits on Codex `zsh -lc` commands, a stage rescan, a quota retry, and judge2 keeps judged variants
 
 - **Base**: main
-- **Parent**: `.plans/20261216-113912-pipeline-ab-test-parent.md`
+- **Parent**: `.plans/done/20261216-113912-pipeline-ab-test-parent.md`
 - **Tickets**: #401
 - **Sprint**: pipeline-ab-test
 - **Lane**: full (R1 size: 19 files, limit 4)

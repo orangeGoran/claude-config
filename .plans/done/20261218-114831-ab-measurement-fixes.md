@@ -1,7 +1,7 @@
 # Plan: A/B harness measurement fixes — active minutes for every side, the full planning cost counted the same for every side, a leak scan without false alarms
 
 - **Base**: main
-- **Parent**: `.plans/20261216-113912-pipeline-ab-test-parent.md`
+- **Parent**: `.plans/done/20261216-113912-pipeline-ab-test-parent.md`
 - **Tickets**: #382
 - **Sprint**: pipeline-ab-test
 - **Lane**: full (R1 size: 13 files, limit 4)

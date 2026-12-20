@@ -1,7 +1,7 @@
 # Plan: A/B — variants C3 and C4 and judge v3 on the target repos (Vitest, Jest)
 
 - **Base**: main
-- **Parent**: `.plans/20261216-113912-pipeline-ab-test-parent.md`
+- **Parent**: `.plans/done/20261216-113912-pipeline-ab-test-parent.md`
 - **Tickets**: [#403](https://github.com/orangeGoran/claude-config/issues/403)
 - **Sprint**: pipeline-ab-test
 - **Lane**: full (R1 size: 21 files, limit 4)
