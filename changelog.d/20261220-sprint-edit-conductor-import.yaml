@@ -1,0 +1,15 @@
+kind: fixed
+audience: internal
+scope: tests
+summary: |
+  The feature-import test of the dashboard is green again. The save of the
+  sprint Edit dialog gets the guarded write from the sprint routes and imports
+  no other feature.
+internal: |
+  `sprintEdit(ctx, { load, projectErrors, write })` in
+  `apps/dashboard/features/sprints/sprint-edit.mjs` no longer imports
+  `writeIfUnchanged` from the conductor: `sprintsRoutes()` in
+  `features/sprints/routes.mjs` passes it as `write`. The `KNOWN_USES` list of
+  `apps/dashboard/test/features.test.mjs` does not change. The unit test uses
+  a fake guarded write and has a new case: a write that the guard refuses
+  gives 409 and keeps the file.

@@ -1,6 +1,5 @@
 // The ✎ Edit dialog of a sprint card saves the whole sprint file here (POST /api/sprint/text).
 import { safeSprintName, parseSprint } from './sprints.mjs';
-import { writeIfUnchanged } from '../conductor/conductor.mjs';
 
 /** The largest sprint text that the dialog can save (the read limit of loadSprints()). */
 export const SPRINT_TEXT_MAX = 64 * 1024;
@@ -25,11 +24,13 @@ export function sprintEditCheck(oldSprint, newSprint) {
  * Gives the handler of POST /api/sprint/text: the body `{ group, name, text, base }` replaces the file of the sprint
  * `name` with `text`. `base` is the text that the dialog loaded (GET /api/sprint); when the file is not that text any
  * more, the save is refused, so an edit of the conductor or of another window is never lost. `load` is loadSprints(),
- * `projectErrors(group, tickets)` gives the `@<project>` errors of the tickets. Sends no event, as an edit in an editor
- * sends none. Returns `{ code, body }`; a good answer is `{ ok: true }`.
+ * `projectErrors(group, tickets)` gives the `@<project>` errors of the tickets. `write(io, file, stamp, text)` is
+ * writeIfUnchanged() of the conductor (the caller passes it, so this file imports no other feature); it gives false when
+ * the file changed since `stamp`. Sends no event, as an edit in an editor sends none. Returns `{ code, body }`; a good
+ * answer is `{ ok: true }`.
  * Example: `{ group: 'acme', name: 'lang-demo', text: '# Sprint: lang-demo\n…', base: '# Sprint: lang-demo\n…' }` gives `{ ok: true }`.
  */
-export function sprintEdit(ctx, { load, projectErrors }) {
+export function sprintEdit(ctx, { load, projectErrors, write }) {
   return (b) => {
     const no = (code, error) => ({ code, body: { error } });
     const group = String(b.group || '').toLowerCase();
@@ -47,7 +48,7 @@ export function sprintEdit(ctx, { load, projectErrors }) {
     const refused = sprintEditCheck(s.sprint, next);
     if (refused) return no(409, refused);
     if (text === s.text) return { code: 200, body: { ok: true } };
-    if (!writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+    if (!write(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
     return { code: 200, body: { ok: true } };
   };
 }

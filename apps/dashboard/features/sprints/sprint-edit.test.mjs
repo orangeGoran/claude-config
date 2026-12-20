@@ -1,7 +1,7 @@
 // Tests of the save of the ✎ Edit dialog of a sprint (POST /api/sprint/text, sprint-edit.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, renameSync, linkSync, unlinkSync, statSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, statSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sprintEdit, sprintEditCheck } from './sprint-edit.mjs';
@@ -11,16 +11,17 @@ const TEXT = ['# Sprint: demo', '', '- **Status**: active', '- **Priority**: 2',
   '- **Everything else**: waits', '', '## Goal', '', 'G', '', '## Tickets', '', '1. #41 a', '', '## Checkpoints', '',
   '## Holds', '', '## Cut rule', ''].join('\n');
 
-/** Gives a sprint folder with demo.md = `text`, the save handler on it, and the file path. */
-function world(text = TEXT) {
+/**
+ * Gives a sprint folder with demo.md = `text`, the save handler on it, the file path and the count of guarded writes.
+ * The fake guarded write writes only when the file still has the size and time of `stamp` (as writeIfUnchanged() of
+ * the conductor); with `refuse` it always gives false and writes nothing.
+ */
+function world(text = TEXT, { refuse = false } = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'sprint-edit-'));
   const file = path.join(dir, 'demo.md');
   writeFileSync(file, text);
   const io = {
     write: (f, t) => writeFileSync(f, t),
-    remove: (f) => { try { unlinkSync(f); } catch {} },
-    rename: (a, b) => renameSync(a, b),
-    link: (a, b) => linkSync(a, b),
     stat: (f) => { try { const s = statSync(f); return { size: s.size, mtimeMs: s.mtimeMs, ino: s.ino }; } catch { return null; } },
   };
   const load = () => {
@@ -30,7 +31,15 @@ function world(text = TEXT) {
   };
   const ctx = { groupChatProj: (g) => (g === 'acme' ? 'acme-api' : null), ledgerNow: () => ({ CONDUCTOR_IO: io }) };
   const projectErrors = (g, tickets) => (tickets.some((x) => x.projects.includes('nobody')) ? ['@nobody is not a project of the group'] : []);
-  return { save: sprintEdit(ctx, { load, projectErrors }), file, done: () => rmSync(dir, { recursive: true, force: true }) };
+  const writes = { n: 0 };
+  const write = (fio, f, stamp, t) => {
+    writes.n++;
+    const now = fio.stat(f);
+    if (refuse || !now || !stamp || now.size !== stamp.size || now.mtimeMs !== stamp.mtimeMs) return false;
+    fio.write(f, t);
+    return true;
+  };
+  return { save: sprintEdit(ctx, { load, projectErrors, write }), file, writes, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('sprintEdit: a good edit replaces the file; the refusals keep it', () => {
@@ -59,6 +68,20 @@ test('sprintEdit: a good edit replaces the file; the refusals keep it', () => {
     // a text with no last new line gets one
     assert.equal(w.save({ group: 'acme', name: 'demo', text: next.replace('G\n', 'G2\n').trimEnd(), base: next }).code, 200);
     assert.ok(readFileSync(w.file, 'utf8').endsWith('\n'));
+    // a save with the same text answers 200 and calls no write
+    const same = readFileSync(w.file, 'utf8'), before = w.writes.n;
+    assert.deepEqual(w.save({ group: 'acme', name: 'demo', text: same, base: same }), { code: 200, body: { ok: true } });
+    assert.equal(w.writes.n, before);
+  } finally { w.done(); }
+});
+
+test('sprintEdit: a write that the guard refuses gives 409 and keeps the file', () => {
+  const w = world(TEXT, { refuse: true });
+  try {
+    const next = TEXT.replace('1. #41 a', '1. #41 a\n2. #42 b');
+    assert.deepEqual(w.save({ group: 'acme', name: 'demo', text: next, base: TEXT }), { code: 409, body: { error: 'sprint changed, try again' } });
+    assert.equal(w.writes.n, 1);
+    assert.equal(readFileSync(w.file, 'utf8'), TEXT);
   } finally { w.done(); }
 });
 

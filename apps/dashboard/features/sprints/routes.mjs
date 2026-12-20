@@ -716,7 +716,7 @@ export function sprintsRoutes(ctx) {
   /** The handler of POST /api/sprint/branch: the git work of the branches of a long sprint (./sprint-branch.mjs). */
   const branch = sprintBranch(ctx, { load: loadSprints });
   /** The handler of POST /api/sprint/text: the save of the ✎ Edit dialog (./sprint-edit.mjs). */
-  const sprintSave = sprintEdit(ctx, { load: loadSprints, projectErrors: (g, t) => sprintProjectErrors(t, new Set(ctx.allProjects().filter((p) => p.group === g).map((p) => p.name))) });
+  const sprintSave = sprintEdit(ctx, { load: loadSprints, projectErrors: (g, t) => sprintProjectErrors(t, new Set(ctx.allProjects().filter((p) => p.group === g).map((p) => p.name))), write: writeIfUnchanged });
   /**
    * Starts the merge of origin/<base> into sprint/<name> in every pipeline repo of the long sprint of the body
    * `{ group, name }` (POST /api/sprint/merge, dash sprint-merge). It answers at once (D10) with
