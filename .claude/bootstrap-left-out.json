@@ -3,6 +3,10 @@
     {
       "text": "README.md keeps its public product text (why, quick start, skills, license) in place of the template's short developer README, because it already links AGENTS.md, docs/roadmap.md and .plans/ and points to AGENTS.md for the full command list.",
       "since": "88e6918e7869ea2d"
+    },
+    {
+      "text": "auto-pipeline.sh keeps its own RUN_EXTRA_ALLOW, so the run rules that the answers now add (ship.mjs preflight and case, lane-check.mjs, review-patch.mjs) are not in the CONFIG block; CONFIG values stay as the repo has them, and --reset-config --apply .claude/scripts/auto-pipeline.sh takes them when a run needs them.",
+      "since": "a166d5266662ebd7"
     }
   ]
 }
