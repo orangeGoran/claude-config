@@ -612,6 +612,8 @@ test('an incomplete browser test reaches the owner: decision sheet, finish and f
         'items not tested (an `incomplete` line)',
         'and the `incomplete: <k> items not tested` line when there is one',
         'they are the one Needs you item of the Browser test line',
+        // F8: a not-retested Open items line and its browser-test finding give one item, not two
+        'each one is the item of its browser-test finding, so give that finding one item that names the reason, not a second item',
         'the finish rerun tested those items, so the `incomplete` line no longer counts',
       ]) assert.ok(sheet.includes(want), `decision-sheet: ${want}`);
       const finish = skillOf(repo, 'skill-6-finish');
