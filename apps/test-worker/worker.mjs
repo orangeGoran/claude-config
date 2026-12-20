@@ -2,6 +2,7 @@
 //
 // Usage: node apps/test-worker/worker.mjs --url <url> --token-file <file> [--repo <origin> …]
 //          [--name <name>] [--home <folder>] [--budget <cores>] [--gh-login] [--bench <on|off>]
+//          [--page <on|off>] [--page-bind <address>] [--page-port <n>]
 //
 // The worker asks the worker port of a dashboard for work (a long poll), fetches the commit of a job
 // from origin into a warm clone, checks it out in a warm job folder of the repo (<home>/trees/<repo key>/<n>,
@@ -20,7 +21,10 @@
 // While a job runs, the worker prints a status line every 30 s (phase, time, CPU, memory, processes, test counts, the
 // test files that run now, the time since the last output; a warning after 120 s with no output), a step line when a
 // setup step ends, and a summary line at the end of the job (job-status.mjs). Every line after the home lock also goes
-// to <home>/logs/worker.log (renamed to worker.log.1 at 5 MB). Guide: docs/plans-dashboard.md, "Test workers".
+// to <home>/logs/worker.log (renamed to worker.log.1 at 5 MB). With --page on (the default) the worker serves a
+// read-only page of its running jobs and its last 100 lines on http://<--page-bind>:<--page-port>/ (127.0.0.1:4896 by
+// default; page.mjs); a port in use prints one "page not started" line and the worker goes on.
+// Guide: docs/plans-dashboard.md, "Test workers".
 import http from 'node:http';
 import https from 'node:https';
 import dns from 'node:dns';
@@ -39,10 +43,11 @@ import {
 } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
 import { argsAllowed, normalizeOrigin } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import {
-  countsOf, fileLog, newProgress, outputAt, readAll, readProgress, SILENT_WARN_MS, STATUS_MS, statusOf, statusText, stepText,
-  summaryText, treeOf,
+  countsOf, fileLog, newProgress, outputAt, readAll, readProgress, SILENT_WARN_MS, STATUS_MS, statusOf, statusText, statusTextOf,
+  stepText, summaryText, treeOf,
 } from './job-status.mjs';
 import { makeWorkerBench } from './bench.mjs';
+import { PAGE_PORT, pageBindOk, pageLine, startWorkerPage } from './page.mjs';
 
 /** The most output bytes that one done sends: the last 4 MB. */
 export const OUTPUT_MAX = 4 * 1024 * 1024;
@@ -68,6 +73,8 @@ const PATCH_APPLY_MS = 60 * 1000;
 const OUTPUT_PHASES = new Set(['submodules', 'install', 'test']);
 /** The most bytes of an answer that is not 200 to a request with a size limit (the JSON of a 410 or a 404). */
 const RAW_OTHER_MAX = 64 * 1024;
+/** The count of the last worker lines that the worker page shows. */
+const PAGE_LINES = 100;
 const two = (n) => String(n).padStart(2, '0');
 
 /** Gives the local time `at` as `YYYY-MM-DD HH:MM:SS` (the stamp of the job lines). */
@@ -125,13 +132,14 @@ export async function urlOk(raw, resolve = dns.lookup) {
 export function parseOptions(argv) {
   const o = {
     url: null, tokenFile: null, repos: [], name: os.hostname().split('.')[0], home: path.join(os.homedir(), '.cache', 'claude-test-worker'), budget: null,
-    ghLogin: false, bench: 'on',
+    ghLogin: false, bench: 'on', page: 'on', pageBind: '127.0.0.1', pagePort: PAGE_PORT,
   };
+  const known = ['--url', '--token-file', '--repo', '--name', '--home', '--budget', '--bench', '--page', '--page-bind', '--page-port'];
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const v = argv[i + 1];
     if (k === '--gh-login') { o.ghLogin = true; continue; }
-    if (!['--url', '--token-file', '--repo', '--name', '--home', '--budget', '--bench'].includes(k)) return { error: `unknown option ${k}` };
+    if (!known.includes(k)) return { error: `unknown option ${k}` };
     if (v === undefined) return { error: `${k} needs a value` };
     i++;
     if (k === '--url') o.url = v;
@@ -148,6 +156,16 @@ export function parseOptions(argv) {
     } else if (k === '--bench') {
       if (v !== 'on' && v !== 'off') return { error: '--bench must be on or off' };
       o.bench = v;
+    } else if (k === '--page') {
+      if (v !== 'on' && v !== 'off') return { error: '--page must be on or off' };
+      o.page = v;
+    } else if (k === '--page-bind') {
+      // checked before the home lock: a bad bind never starts the home cleanup
+      if (!pageBindOk(v)) return { error: '--page-bind must be 127.0.0.1, ::1 or a Tailscale address of this computer' };
+      o.pageBind = v;
+    } else if (k === '--page-port') {
+      if (!/^\d+$/.test(v) || Number(v) < 1 || Number(v) > 65535) return { error: '--page-port must be a whole number from 1 to 65535' };
+      o.pagePort = Number(v);
     }
   }
   o.name = String(o.name || 'worker').replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 40);
@@ -344,7 +362,9 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  * `benchOpts` (passed to makeWorkerBench(): `measure`, `speedFile`, `now`, `dayMs`), `beatMs` (10000), `doneRetryMs` (5000), `doneMaxMs` (120000), `backoffMs` (BACKOFF_MS), `pollTimeoutMs`
  * (POLL_TIMEOUT_MS), `setupMs` (20 min: the time of one setup step), `setupGraceMs` (30000: SIGTERM to SIGKILL),
  * `statusMs` (STATUS_MS: the time between two status lines), `silentWarnMs` (SILENT_WARN_MS: the time with no output
- * before the warning) and `ps` (psList(): gives the process list text of `ps`).
+ * before the warning), `sampleMs` (5000: the age of a process sample that the status tick and the page take again)
+ * and `ps` (psList(): gives the process list text of `ps`). One process sample (`ps`) runs at a time per job; a new
+ * phase gets its own sample at once.
  * `progress` (default: no lines) gets the status lines of a job, with the same prefix as the job lines: `step <name>
  * <s.s> s` when a step ends (fetch, checkout, patch, submodules, install, test), `status <phase> …` every `statusMs`
  * while the job runs (job-status.mjs statusText()), and one `summary <outcome> in <s> s …` line as the last line of
@@ -353,9 +373,11 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  * which keeps ignored files such as node_modules) or makes a new one (a number that is never used twice), marks it
  * with `<n>.busy`, and gives it back after a done or a refusal before any setup step. A stopped job, a thrown error or a
  * refusal after a setup step started removes the folder.
- * Gives `{ loop(), stop(), runJob(job), jobs }`: `loop()` asks for work until `stop()`, then waits until the running
+ * Gives `{ loop(), stop(), runJob(job), jobs, request, pageState(name) }`: `loop()` asks for work until `stop()`, then waits until the running
  * jobs cleaned up (so the home lock stays until then); `stop()` stops the job groups and a running measure by PID and
- * sends no done.
+ * sends no done; `pageState(name)` gives the page state `{ name, at, jobs: [{ id, repo, sha, suite, part, parts,
+ * startedAt, text, warn }], lines: [] }` (`text`: statusTextOf() of the job status, null before the first status) and
+ * starts a process sample of each job when the last one is older than `sampleMs` (it does not wait for it).
  * `log` gets one line per job event: `test worker <name>: <stamp> job <id> got job <repo> <sha7> <suite>`,
  * `done exit <code> in <s> s`, `refused (<reason>)` (both with `; not sent (<status or no answer>)` when the done
  * rule ended with no 200), `lost (the coordinator answered <404|410>)` (once per job), `stopped`, and
@@ -366,7 +388,7 @@ export function makeWorker({
   ghPath = null, folders = { free: {}, next: {} },
   beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = BACKOFF_MS, pollTimeoutMs = POLL_TIMEOUT_MS,
   setupMs = SETUP_MS, setupGraceMs = 30000, bench = false, benchOpts = {},
-  progress = () => {}, statusMs = STATUS_MS, silentWarnMs = SILENT_WARN_MS, ps = psList,
+  progress = () => {}, statusMs = STATUS_MS, silentWarnMs = SILENT_WARN_MS, ps = psList, sampleMs = 5000,
 }) {
   const stepTime = { graceMs: setupGraceMs };
   const gitEnv = gitAuthEnv(env, { ghPath });
@@ -612,16 +634,21 @@ export function makeWorker({
     const repo = origin ? path.posix.basename(origin).replace(/\.git$/, '') : 'unknown';
     const part = Number(job.parts) > 1 ? ` part ${job.part}/${job.parts}` : '';
     say(`got job ${repo} ${String(job.sha || '').slice(0, 7)} ${job.suite}${part}`);
+    // the fixed facts of the job for the worker page (pageState())
+    j.info = { repo, sha: String(job.sha || '').slice(0, 7), suite: job.suite, part: job.part, parts: job.parts, startedAt: started };
     /**
      * The status of the job: the phase (`wait` for the git chain of the repo, then fetch, checkout, patch, submodules,
      * install, test, and `done` for the done request) and its start, the ended steps, the peak CPU and memory, the test
      * count parser, the file that gives the output of the phase (`src`) with the bytes read (`size`), the time of the
      * last output, the outcome of the summary line, whether the job ended (no status line after it), the process tree
-     * of the last tick of the phase (`tree`), and the number of the last status of the beat (`seq`).
+     * of the last sample of the phase (`tree`), the number of the last status of the beat (`seq`), the time of the last
+     * kept process sample (`sampledAt`, 0: none in this phase) and the running sample (`sampling`, with the phase and the
+     * child it samples in `samplingFor`).
      */
     const st = {
       phase: 'wait', at: started, steps: [], peak: { cpu: 0, rssKb: 0 }, progress: newProgress(), counts: null,
       src: null, size: 0, lastOut: started, outcome: null, ended: false, ticking: false, tree: null, seq: 0,
+      sampledAt: 0, sampling: null, samplingFor: null,
     };
     const report = (text) => progress(jobText(job.id, text));
     /** Ends the current step (a phase that is not wait or done gets a step line) and starts phase `name`. */
@@ -634,8 +661,9 @@ export function makeWorker({
       st.phase = name;
       st.at = now;
       st.lastOut = now;
-      // a new phase has a new child: the tree of the old phase is not its tree
+      // a new phase has a new child: the tree of the old phase is not its tree, and it needs its own sample at once
       st.tree = null;
+      st.sampledAt = 0;
     };
     /** Sends one beat with the status of the job (status()); a 410 or a 404 marks the job lost and stops it. */
     const beat = async () => {
@@ -681,9 +709,55 @@ export function makeWorker({
         if (size > st.size) { st.size = size; seen(); }
       } catch { /* no file */ }
     };
+    /** The child of the last kept process sample (a sample of another child is not used again). */
+    let sampledChild = null;
     /**
-     * Prints one status line: reads the new output, then the process tree of the job child. A tick never prints after
-     * the end of the job, after a phase change or for another child (the `ps` wait can take up to 5 s).
+     * Takes one process sample of the job child (`ps`, then treeOf()) and keeps its tree in `st.tree` and the peak.
+     * It gives the running sample when one runs for the current phase and child (a running sample of an older phase or
+     * child is waited for, then a new one starts); it gives at once when the kept sample of this phase and child is
+     * younger than `maxAgeMs`. A sample that ends after the job end, a phase change or a child change keeps nothing,
+     * so the next call samples again. A sample of another child first drops the kept tree, so a failed sample never
+     * shows the tree of an earlier child. Never rejects (a failed `ps` keeps nothing).
+     */
+    const sample = (maxAgeMs) => {
+      const child = j.child;
+      const phase = st.phase;
+      if (st.sampling) {
+        const f = st.samplingFor;
+        if (f.phase === phase && f.child === child) return st.sampling;
+        return st.sampling.then(() => sample(maxAgeMs));
+      }
+      if (st.ended) return Promise.resolve();
+      if (st.sampledAt > 0 && sampledChild === child && Date.now() - st.sampledAt < maxAgeMs) return Promise.resolve();
+      // the tree of another child of this phase is not the tree of this child (a failed sample must not show it)
+      if (sampledChild !== child) st.tree = null;
+      const run = (async () => {
+        try {
+          // the test runner gives absolute test paths from its cwd, which is the real path (a symlink in the home resolved)
+          let base = folder;
+          try { if (folder) base = realpathSync(folder); } catch { /* the folder path as it is */ }
+          const tree = child?.pid ? treeOf(await ps(), child.pid, base) : null;
+          if (st.ended || st.phase !== phase || j.child !== child) return;
+          st.tree = tree;
+          if (tree) {
+            st.peak.cpu = Math.max(st.peak.cpu, tree.cpu);
+            st.peak.rssKb = Math.max(st.peak.rssKb, tree.rssKb);
+          }
+          st.sampledAt = Date.now();
+          sampledChild = child;
+        } catch { /* a failed sample keeps nothing: the next call tries again */ }
+      })();
+      st.sampling = run;
+      st.samplingFor = { phase, child };
+      // cleared after the assignment: a sample with no `ps` call ends in the same turn
+      run.then(() => { if (st.sampling === run) { st.sampling = null; st.samplingFor = null; } });
+      return run;
+    };
+    j.sample = sample;
+    /**
+     * Prints one status line: reads the new output, then takes a process sample (sample(); a sample of this phase and
+     * child younger than `sampleMs` is used again). A tick never prints after the end of the job, after a phase change
+     * or for another child (the `ps` wait can take up to 5 s).
      */
     const tick = async () => {
       if (st.ticking || j.stopped || st.ended) return;
@@ -692,16 +766,9 @@ export function makeWorker({
         drain();
         const child = j.child;
         const phase = st.phase;
-        // the test runner gives absolute test paths from its cwd, which is the real path (a symlink in the home resolved)
-        let base = folder;
-        try { if (folder) base = realpathSync(folder); } catch { /* the folder path as it is */ }
-        const tree = child?.pid ? treeOf(await ps(), child.pid, base) : null;
+        await sample(sampleMs);
         if (st.ended || st.phase !== phase || j.child !== child) return;
-        st.tree = tree;
-        if (tree) {
-          st.peak.cpu = Math.max(st.peak.cpu, tree.cpu);
-          st.peak.rssKb = Math.max(st.peak.rssKb, tree.rssKb);
-        }
+        const tree = st.tree;
         const now = Date.now();
         // only a phase whose output the worker reads can be silent: wait, fetch, checkout, patch and done never warn
         const warnMs = OUTPUT_PHASES.has(phase) ? silentWarnMs : Infinity;
@@ -969,7 +1036,24 @@ export function makeWorker({
     pollReq?.destroy();
   };
 
-  return { loop, stop, runJob, jobs, request };
+  /**
+   * Gives the state of the worker page of the worker `pageName`: one item per running job with its fixed facts and its
+   * status text. Each read calls status() of the job (it reads the new output and adds 1 to the status number) and
+   * starts a process sample when the last one is older than `sampleMs`, with no wait (sample() never rejects).
+   */
+  const pageState = (pageName) => {
+    const list = [];
+    for (const j of jobs.values()) {
+      if (!j.info) continue;
+      let s = null;
+      try { s = j.status?.() ?? null; } catch { /* no status: the row shows starting */ }
+      list.push({ id: j.id, ...j.info, text: s ? statusTextOf(s) : null, warn: !!s?.warn });
+      j.sample?.(sampleMs);
+    }
+    return { name: pageName, at: Date.now(), jobs: list, lines: [] };
+  };
+
+  return { loop, stop, runJob, jobs, request, pageState };
 }
 
 /**
@@ -1075,6 +1159,16 @@ export async function ghLogin(env) {
   return { ghPath };
 }
 
+/**
+ * Gives the paths of the worker home that the page hides (pageLine()): the home as given and, when it differs, its
+ * real path (a home behind a symlink). Example: `/var/x` on macOS gives `['/var/x', '/private/var/x']`.
+ */
+export function pageHomes(home) {
+  const homes = [home];
+  try { const real = realpathSync(home); if (real !== home) homes.push(real); } catch { /* the home as given */ }
+  return homes;
+}
+
 /** Runs the worker command. Gives the exit code (2 on a bad option, a bad URL, a failed --gh-login check or a busy home). */
 export async function main(argv, env = process.env, { resolve = dns.lookup, log = (l) => console.error(l) } = {}) {
   const o = parseOptions(argv);
@@ -1090,9 +1184,17 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
     ghPath = g.ghPath;
   }
   if (!takeLock(o.home)) { log(`test worker: another worker uses ${o.home}`); return 2; }
-  // after the lock: every line of the worker also goes to its log file (the lines before stay on the terminal only)
-  const out = fileLog(path.join(o.home, 'logs', 'worker.log'), { write: log });
+  // after the lock: every line of the worker also goes to its log file (the lines before stay on the terminal only),
+  // and the last PAGE_LINES lines stay in memory for the worker page
+  const toFile = fileLog(path.join(o.home, 'logs', 'worker.log'), { write: log });
+  const ring = [];
+  const out = (line) => {
+    ring.push(line);
+    if (ring.length > PAGE_LINES) ring.shift();
+    toFile(line);
+  };
   let worker = null;
+  let page = null;
   // the first signal stops the jobs and lets a running git call end; a second signal exits now
   // (a clone or a fetch can take up to GIT_TIMEOUT_MS; cleanHome() removes what it leaves)
   let signals = 0;
@@ -1115,12 +1217,30 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
     });
     // a signal during the start (worker still null) is a stop request too: the loop then asks for no work
     if (signals > 0) { worker.stop(); return 0; }
+    if (o.page === 'on') {
+      // the page never shows a path of the home: the home as given and its real path become <home>
+      const homes = pageHomes(o.home);
+      const w = worker;
+      page = startWorkerPage({
+        bind: o.pageBind, port: o.pagePort,
+        state: () => ({ ...w.pageState(o.name), lines: ring.map((l) => pageLine(l, homes)) }),
+      });
+      try {
+        await page.ready;
+        const host = o.pageBind.includes(':') ? `[${o.pageBind}]` : o.pageBind;
+        out(`test worker ${o.name}: page on http://${host}:${page.port()}/`);
+      } catch (e) {
+        out(`test worker ${o.name}: page not started (${e?.code || 'error'})`);
+        page = null;
+      }
+    }
     out(`test worker ${o.name}: asks ${new URL(o.url).host} for work`);
     await worker.loop();
     return 0;
   } finally {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
+    await page?.close().catch(() => {});
     dropLock(o.home);
   }
 }

@@ -251,6 +251,27 @@ export function statusOf({ seq, phase, elapsedMs, tree, counts, silentMs, silent
   };
 }
 
+/**
+ * Gives the text of a status object of statusOf(), with the parts and the words of statusText(): the CPU, memory and
+ * processes when `cpu` is not null, the tests when `pass` is not null, the first 2 of `files` with `(+N)` from
+ * `fileCount`, and the warning when `warn` is true. The worker page shows it.
+ * Example: `{ phase: 'test', elapsedMs: 125000, cpu: null, pass: null, files: [], fileCount: 0, silentMs: 4000, warn: false, … }`
+ * → `status test 125 s · cpu - · mem - · last output 4 s ago`.
+ */
+export function statusTextOf(s) {
+  const parts = [`status ${s.phase} ${secs(s.elapsedMs)} s`];
+  if (s.cpu !== null && s.cpu !== undefined) parts.push(`cpu ${s.cpu}%`, `mem ${bytesText(s.rssKb)}`, `${s.procs} procs`);
+  else parts.push('cpu -', 'mem -');
+  if (s.pass !== null && s.pass !== undefined) parts.push(`tests ${s.pass} passed, ${s.fail} failed${s.skip > 0 ? `, ${s.skip} skipped` : ''}`);
+  const files = s.files || [];
+  if (files.length) {
+    const more = (s.fileCount ?? files.length) - 2;
+    parts.push(`now ${files.slice(0, 2).join(', ')}${more > 0 ? ` (+${more})` : ''}`);
+  }
+  parts.push(s.warn ? `WARNING: no output for ${secs(s.silentMs)} s` : `last output ${secs(s.silentMs)} s ago`);
+  return parts.join(' · ');
+}
+
 /** Gives the text of one step line: `step <name> <s.s> s`. Example: `stepText('fetch', 2100)` → `step fetch 2.1 s`. */
 export function stepText(name, ms) {
   return `step ${name} ${(ms / 1000).toFixed(1)} s`;
