@@ -1,7 +1,7 @@
 # Plan: The Chats side view and the chat in the middle
 
 - **Base**: main
-- **Parent**: .plans/20261211-172343-dashboard-navigation-parent.md
+- **Parent**: .plans/done/20261211-172343-dashboard-navigation-parent.md
 - **Waits for**: claude-config plan 20261211-172344-dashboard-icon-bar merged
 - **Tickets**: orangeGoran/claude-config#191
 - **Sprint**: dashboard-navigation
@@ -124,7 +124,7 @@ The project has no shared contract source. Changed:
 - `apps/dashboard/test/routes-sprints.test.mjs` — modified: the live option of sprintsState.
 - `docs/plans-dashboard.md` — modified: the "Chats side view" section and the lines that name 💬, the chat head and appStatus.
 - `docs/roadmap.md` — modified: the parent plan line (plan 3 built, plan 5 added).
-- `.plans/20261211-172343-dashboard-navigation-parent.md` — modified: plan 3 marked built (the pipeline run's doc step).
+- `.plans/done/20261211-172343-dashboard-navigation-parent.md` — modified: plan 3 marked built (the pipeline run's doc step).
 - `changelog.d/20261211-dashboard-chats-side-view.yaml` — new: the release note.
 
 ## Wiring & registration
@@ -179,7 +179,7 @@ No new route, process or Shipyard hook.
 24. `apps/dashboard/page/js/settings/panel.js` `renderProjectChatDetail()`: add `goHome` to the `initSettings()` destructuring and its `let` line; start `.dtitle` with `<button id="pcBack" class="pcback" title="Close the chat. Its tab stays in the top bar.">‹ Back</button>`; bind its click to `goHome()`. Change the tooltip of `↩ Unarchive` to "Show this chat in 💬 Chats again" and of `📦 Archive chat` to "Move this chat to 📦 Archived in 💬 Chats. The transcript stays.". Add a `.pcback` rule (a small plain button) to `chats-side.css`.
 25. `apps/dashboard/test/chats-side.test.mjs`, `apps/dashboard/test/dashboard-activity-bar.test.mjs`, `apps/dashboard/test/dashboard-sessions-page.test.mjs` and `apps/dashboard/test/dashboard-page-layout.test.mjs`: the tests of the Tests section. Run each file alone.
 26. `docs/plans-dashboard.md`: a new section "Chats side view" after "Icon bar and side bar" (plan 1): the four groups and their order, the row states, the search, ＋ New, what a click on each kind opens, the middle layout and ‹ Back, the tab, the 💬 count and the pick, narrow screens, the `chatsInfo` fields. Update "New session" (＋ New in the Chats side view; a new chat fills the middle), "Chat with the agent" (a project chat fills the middle; conductor and lead chats are in the right panel beside the checklist), the 💬 line of "Icon bar and side bar" (it opens the Chats side view), and the three lines that name what `appStatus()` and the Dock badge count (the hook list line with `appStatus()` in "Tabs and keyboard shortcuts"; in "Mac app" the line "The Dock icon shows a badge …", and the line "The Dock badge and keep awake count plans, their chats and the project chats. A conductor chat (a group's checklist) is not in them.", which becomes wrong: conductors and lead chats now count).
-27. `docs/roadmap.md`: in the "Dashboard navigation" line, mark plan 3 as built with its `.plans/done/` path and name plan 5. `.plans/20261211-172343-dashboard-navigation-parent.md`: mark plan 3 as built with its `.plans/done/` path.
+27. `docs/roadmap.md`: in the "Dashboard navigation" line, mark plan 3 as built with its `.plans/done/` path and name plan 5. `.plans/done/20261211-172343-dashboard-navigation-parent.md`: mark plan 3 as built with its `.plans/done/` path.
 28. Measure the refresh (D11) on the test dashboard of the browser test (its HOME with the group, the owner message, a live sprint and 5 ended sprints): `node apps/dashboard/state-load.mjs load <port>` (the times) on the new code. The size of the `chatsInfo` part is measured in the e2e test (see Tests: it prints the body length and the `chatsInfo` length with `console.log`). Put both in the run report. A `chatsInfo` part above 10% of the body goes to Open items.
 29. Add `changelog.d/20261211-dashboard-chats-side-view.yaml` with `/changelog-entry` (kind `added`, audience `both`, scope `dashboard`, a `customer` `en` text), then run `node .claude/scripts/changelog-validate.mjs --base origin/main` (must print `PASS`).
 

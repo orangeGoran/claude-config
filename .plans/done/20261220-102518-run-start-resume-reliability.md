@@ -13,7 +13,7 @@ Three defects stop or hide the start or the resume of a pipeline run. This plan 
 2. #394: when a usage limit stops two runs and the run-slot cap is 1, the watcher resumes the first run. The second run waits for a slot with no event, no log line and nothing on the plan row.
 3. #408: a resume that does not come from the dashboard (a hand or chat call of `auto-pipeline.sh --resume`) has no `AUTO_PIPELINE_ENGINE_*` env, so every step goes back to Claude and the sprint engines are lost.
 
-It serves the Orchestrator parent plan (`.plans/20261123-100855-orchestrator-parent.md`, the watcher and `dash launch`) and the Sprint settings parent plan (`.plans/20261212-211724-sprint-settings-parent.md`, the engines per sprint). No step of those parent plans changes.
+It serves the Orchestrator parent plan (`.plans/20261123-100855-orchestrator-parent.md`, the watcher and `dash launch`) and the Sprint settings parent plan (`.plans/done/20261212-211724-sprint-settings-parent.md`, the engines per sprint). No step of those parent plans changes.
 
 ## Context
 

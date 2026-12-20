@@ -1,6 +1,8 @@
 # Plan: Dashboard navigation — parent plan
 
-> **Master plan.** This file holds no implementation steps. Each plan below gets its own child plan through `/skill-1-plan`, and only those child plans are implemented. Each child plan names this file in its `- **Parent**:` line.
+> **Master plan.** Closed 2026-12-20: plans 1 to 4 are built, and the split-panes work covers plan 5 (owner decision 2026-12-20).
+
+> This file holds no implementation steps. Each plan below gets its own child plan through `/skill-1-plan`, and only those child plans are implemented. Each child plan names this file in its `- **Parent**:` line.
 
 - **Base**: main
 
@@ -53,8 +55,12 @@ These apply to plan 3 and plan 4. Plan 3 checks each one against the code again 
 
 ## Plans, in order
 
-1. **The icon bar and the side bar** — `.plans/20261211-172344-dashboard-icon-bar.md`. The icon bar (🗂 Plans, 💬 Chats, ⚓ Ship, 📊 Stats, ⚙ Settings); ⌘B and the 🗂 icon show or hide the plan list, and the page remembers it; Ship and Stats, ＋ and 💬 leave the header; 💬 opens today's chat list until plan 3; the plan list starts hidden at 600 px or less (ticket #95); Shipyard: ⌘B side bar, ⇧⌘B Board. The owner can try it alone.
-2. **The plan peek and the checklist search** — `.plans/20261211-175008-checklist-plan-peek-and-search.md`. The side peek from a sprint row (1B), with `‹ ›`, `[` `]`, Esc, the blink on close and "Open full page"; the search box of the checklist (`/`) over all sprints. Builds on the layout of plan 1.
-3. **The Chats side view and the chat in the middle** — `.plans/20261211-175211-dashboard-chats-side-view.md`. The 💬 side view (search, **＋ New**, the groups of the carried-over decisions, the folded Archived section); a project chat fills the middle area (2A) with a back bar; the chat tab stays in the top bar (Q2 A); a conductor, lead or sprint row opens the checklist with that chat in the right panel; `chatsInfo` in `/api/state`. Waits for plan 1 (the 💬 icon).
+1. **The icon bar and the side bar** — `.plans/done/20261211-172344-dashboard-icon-bar.md` (built). The icon bar (🗂 Plans, 💬 Chats, ⚓ Ship, 📊 Stats, ⚙ Settings); ⌘B and the 🗂 icon show or hide the plan list, and the page remembers it; Ship and Stats, ＋ and 💬 leave the header; 💬 opens today's chat list until plan 3; the plan list starts hidden at 600 px or less (ticket #95); Shipyard: ⌘B side bar, ⇧⌘B Board. The owner can try it alone.
+2. **The plan peek and the checklist search** — `.plans/done/20261211-175008-checklist-plan-peek-and-search.md` (built). The side peek from a sprint row (1B), with `‹ ›`, `[` `]`, Esc, the blink on close and "Open full page"; the search box of the checklist (`/`) over all sprints. Builds on the layout of plan 1.
+3. **The Chats side view and the chat in the middle** — `.plans/done/20261211-175211-dashboard-chats-side-view.md` (built). The 💬 side view (search, **＋ New**, the groups of the carried-over decisions, the folded Archived section); a project chat fills the middle area (2A) with a back bar; the chat tab stays in the top bar (Q2 A); a conductor, lead or sprint row opens the checklist with that chat in the right panel; `chatsInfo` in `/api/state`. Waits for plan 1 (the 💬 icon).
 4. **The keys** — `.plans/done/20261211-181222-dashboard-keys.md` (built). Control+Shift+A (next ask), the `?` sheet, the key names in the tooltips, Shipyard's View → Chats and Next Ask, the doc table "Tabs and keyboard shortcuts", and a key test in a real browser at 1440 px. Project chats are already in the Control+Tab switcher (they are tabs). Waits for plans 3 and 2 (the sheet lists plan 2's keys).
-5. **The Conductor beside a chat in the middle** — not written yet. While a project chat fills the middle area, the right panel shows the conductor of its group (the rest of 2A). The chat panel code (`page/js/chat/panel.js`, `stream.js`, `composer.js`) holds one open chat and fixed element ids, so this plan makes it run as two panels. Plan 3 decision D1 moved this part here. Waits for plan 3.
+5. **The Conductor beside a chat in the middle** — covered by the split-panes work (`.plans/done/20261213-163343-split-panes-parent.md`), no child plan: each pane has its own chat object, and the conductor dock stays right of all panes (`apps/dashboard/features/checklist/dock.js:1-5`). Old scope: While a project chat fills the middle area, the right panel shows the conductor of its group (the rest of 2A). The chat panel code (`page/js/chat/panel.js`, `stream.js`, `composer.js`) holds one open chat and fixed element ids, so this plan makes it run as two panels. Plan 3 decision D1 moved this part here. Waits for plan 3.
+
+## Decisions taken for the owner
+
+- **Owner (2026-12-20):** plan 5 is covered by the split-panes work; the parent plan is closed and moves to `.plans/done/`.
