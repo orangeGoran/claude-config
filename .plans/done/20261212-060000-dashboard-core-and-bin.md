@@ -11,7 +11,7 @@ The server code that many features use moves to `apps/dashboard/core/`, and the 
 
 Example, end to end:
 
-1. Today `routes/scout.mjs` imports `plistScript` from `../restart.mjs`, and 9 modules import `../watch.mjs`. A conductor chat runs `node <repo>/apps/dashboard/dash.mjs --port 4823 ledger galileon`.
+1. Today `routes/scout.mjs` imports `plistScript` from `../restart.mjs`, and 9 modules import `../watch.mjs`. A conductor chat runs `node <repo>/apps/dashboard/dash.mjs --port 4823 ledger acme`.
 2. After this plan `watch.mjs` is `core/watch.mjs`, `plistScript` is in `core/launchd.mjs`, and the code of `dash.mjs` is in `bin/dash.mjs`. The same conductor command still works: `apps/dashboard/dash.mjs` is a one-line forwarder that runs `bin/dash.mjs` with the same arguments.
 
 ## Decisions taken for the owner

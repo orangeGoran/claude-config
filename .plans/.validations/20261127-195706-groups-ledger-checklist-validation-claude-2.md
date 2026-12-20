@@ -23,7 +23,7 @@ Round 1 fixes F1–F20 are in the plan and match the code. Exception: F9 (the cu
 - [Repaint while the select is open] `renderChecklist()` runs on every tick (each second during fast ticks, `app.js:5474-5478`). When the answer changes (a run moves), it repaints and closes an open `#ckGroup` dropdown. The plan guards only against a text selection. — Also skip the repaint while `#ckGroup` has focus.
 - [Docs/UI text] `page.html:7`: the `#hdmenuBtn` title lists the ⋯ items ("Board, Scout, QA reports, Add project, Settings, alerts and theme"). The plan does not add "Checklist". — Add it in step 9.
 - [Context accuracy] Plan line 33 says the owner's 3A example said `state/groups/<group>/`. The parent plan now records 3A as `~/.claude/pipeline-dashboard/groups/<group>/ledger.md` (`.plans/20261123-100855-orchestrator-parent.md:76`). — Remove the stale note or reword it. The plan and the parent agree.
-- [Public repo, carried over from round 1 F21] `scripts/pipeline-projects.example.json` still has `"client": "Galileon"` and `~/Workspace/galileon/...` paths. The plan edits this file (step 17). This is outside the plan's goal, so it is still the owner's call. The run report should name it again.
+- [Public repo, carried over from round 1 F21] `scripts/pipeline-projects.example.json` still has `"client": "<client>"` and `~/Workspace/<client>/...` paths. The plan edits this file (step 17). This is outside the plan's goal, so it is still the owner's call. The run report should name it again.
 
 ### Edge cases the plan should address
 
@@ -40,7 +40,7 @@ Round 1 fixes F1–F20 are in the plan and match the code. Exception: F9 (the cu
 - [x] Tests cover success / validation error / 403 / no-match per endpoint (no login, so no 401, owner 4A; an unknown group is 400 `bad group`, like `bad project`)
 - [x] Restart after dashboard changes respected
 - [x] No npm dependencies respected
-- [x] Public repo: no private data respected (the existing Galileon line is outside the plan)
+- [x] Public repo: no private data respected (the existing `<client>` line is outside the plan)
 - [x] Global rules affect every project respected
 - [x] Never stop processes by name respected
 - [ ] Tests for logic changes respected (B1: one case cannot fail; B2: two flaky assertions)
