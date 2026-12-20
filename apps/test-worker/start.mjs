@@ -30,13 +30,14 @@ export function expandHome(p, home = os.homedir()) {
   return s === '~' ? home : s.startsWith('~/') ? path.join(home, s.slice(2)) : s;
 }
 
-/** Gives the worker command line of the settings `c`. */
+/** Gives the worker command line of the settings `c`. The worker opens its page in the browser (`--open on`). */
 export function argvOf(c, home = os.homedir()) {
   const a = ['--url', c.url, '--token-file', expandHome(c.tokenFile, home)];
   if (c.name) a.push('--name', c.name);
   if (c.budget) a.push('--budget', String(c.budget));
   if (c.ghLogin) a.push('--gh-login');
   if (c.bench === 'off') a.push('--bench', 'off');
+  a.push('--open', 'on');
   return a;
 }
 

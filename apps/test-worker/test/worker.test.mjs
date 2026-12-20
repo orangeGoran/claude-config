@@ -7,7 +7,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import {
-  BACKOFF_MS, checkedLookup, cleanHome, main, parseOptions, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
+  BACKOFF_MS, checkedLookup, cleanHome, main, openCommand, openInBrowser, parseOptions, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
 } from '../worker.mjs';
 import { writeScore } from '../bench.mjs';
 import { normalizeOrigin } from '../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
@@ -1115,6 +1115,27 @@ test('parseOptions: the page options and their defaults; a bad value is an error
   assert.equal(parseOptions([...base, '--page-port', '4900']).pagePort, 4900);
   assert.deepEqual(parseOptions([...base, '--page-bind', '192.168.1.10']), { error: '--page-bind must be 127.0.0.1, ::1 or a Tailscale address of this computer' });
   assert.equal(parseOptions([...base, '--page-bind', '::1']).pageBind, '::1');
+});
+
+test('parseOptions: --open is off by default, on or off, else an error', () => {
+  const base = ['--url', 'https://mini.example.test', '--token-file', '/tmp/token'];
+  assert.equal(parseOptions(base).open, 'off');
+  assert.equal(parseOptions([...base, '--open', 'on']).open, 'on');
+  assert.deepEqual(parseOptions([...base, '--open', 'yes']), { error: '--open must be on or off' });
+});
+
+test('openCommand() and openInBrowser(): the opener of each platform; a missing opener or a spawn error is no crash', () => {
+  const url = 'http://127.0.0.1:4896/';
+  assert.deepEqual(openCommand(url, 'darwin'), ['open', [url]]);
+  assert.deepEqual(openCommand(url, 'linux'), ['xdg-open', [url]]);
+  assert.deepEqual(openCommand(url, 'win32'), ['cmd', ['/c', 'start', '', url]]);
+  assert.equal(openCommand(url, 'aix'), null);
+  const calls = [];
+  const fake = (cmd, args, opts) => { calls.push([cmd, args, opts.detached]); return { on() {}, unref() {} }; };
+  assert.equal(openInBrowser(url, { platform: 'darwin', run: fake }), true);
+  assert.deepEqual(calls, [['open', [url], true]]);
+  assert.equal(openInBrowser(url, { platform: 'aix', run: fake }), false);
+  assert.equal(openInBrowser(url, { platform: 'linux', run: () => { throw new Error('ENOENT'); } }), false);
 });
 
 /** Waits until `ok()` is true (every 10 ms, at most `ms`). */

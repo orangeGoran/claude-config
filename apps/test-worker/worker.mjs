@@ -2,7 +2,7 @@
 //
 // Usage: node apps/test-worker/worker.mjs --url <url> --token-file <file> [--repo <origin> …]
 //          [--name <name>] [--home <folder>] [--budget <cores>] [--gh-login] [--bench <on|off>]
-//          [--page <on|off>] [--page-bind <address>] [--page-port <n>]
+//          [--page <on|off>] [--page-bind <address>] [--page-port <n>] [--open <on|off>]
 //
 // The worker asks the worker port of a dashboard for work (a long poll), fetches the commit of a job
 // from origin into a warm clone, checks it out in a warm job folder of the repo (<home>/trees/<repo key>/<n>,
@@ -23,7 +23,8 @@
 // setup step ends, and a summary line at the end of the job (job-status.mjs). Every line after the home lock also goes
 // to <home>/logs/worker.log (renamed to worker.log.1 at 5 MB). With --page on (the default) the worker serves a
 // read-only page of its running jobs and its last 100 lines on http://<--page-bind>:<--page-port>/ (127.0.0.1:4896 by
-// default; page.mjs); a port in use prints one "page not started" line and the worker goes on.
+// default; page.mjs); a port in use prints one "page not started" line and the worker goes on. --open on opens that page
+// in the default browser once it serves (start.mjs passes it; the default is off).
 // Guide: docs/plans-dashboard.md, "Test workers".
 import http from 'node:http';
 import https from 'node:https';
@@ -132,9 +133,9 @@ export async function urlOk(raw, resolve = dns.lookup) {
 export function parseOptions(argv) {
   const o = {
     url: null, tokenFile: null, repos: [], name: os.hostname().split('.')[0], home: path.join(os.homedir(), '.cache', 'claude-test-worker'), budget: null,
-    ghLogin: false, bench: 'on', page: 'on', pageBind: '127.0.0.1', pagePort: PAGE_PORT,
+    ghLogin: false, bench: 'on', page: 'on', pageBind: '127.0.0.1', pagePort: PAGE_PORT, open: 'off',
   };
-  const known = ['--url', '--token-file', '--repo', '--name', '--home', '--budget', '--bench', '--page', '--page-bind', '--page-port'];
+  const known = ['--url', '--token-file', '--repo', '--name', '--home', '--budget', '--bench', '--page', '--page-bind', '--page-port', '--open'];
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     const v = argv[i + 1];
@@ -159,6 +160,9 @@ export function parseOptions(argv) {
     } else if (k === '--page') {
       if (v !== 'on' && v !== 'off') return { error: '--page must be on or off' };
       o.page = v;
+    } else if (k === '--open') {
+      if (v !== 'on' && v !== 'off') return { error: '--open must be on or off' };
+      o.open = v;
     } else if (k === '--page-bind') {
       // checked before the home lock: a bad bind never starts the home cleanup
       if (!pageBindOk(v)) return { error: '--page-bind must be 127.0.0.1, ::1 or a Tailscale address of this computer' };
@@ -1169,8 +1173,31 @@ export function pageHomes(home) {
   return homes;
 }
 
+/**
+ * Gives the program and its arguments that open `url` in the default browser on `platform`, or null when the platform
+ * has no known opener. Example: `('http://127.0.0.1:4896/', 'darwin')` → `['open', ['http://127.0.0.1:4896/']]`.
+ */
+export function openCommand(url, platform = process.platform) {
+  if (platform === 'darwin') return ['open', [url]];
+  if (platform === 'win32') return ['cmd', ['/c', 'start', '', url]];
+  if (platform === 'linux' || platform === 'freebsd' || platform === 'openbsd') return ['xdg-open', [url]];
+  return null;
+}
+
+/** Opens `url` in the default browser (openCommand()). A missing opener is no error: the worker goes on. */
+export function openInBrowser(url, { platform = process.platform, run = spawn } = {}) {
+  const c = openCommand(url, platform);
+  if (!c) return false;
+  try {
+    const child = run(c[0], c[1], { stdio: 'ignore', detached: true });
+    child.on?.('error', () => {});
+    child.unref?.();
+    return true;
+  } catch { return false; }
+}
+
 /** Runs the worker command. Gives the exit code (2 on a bad option, a bad URL, a failed --gh-login check or a busy home). */
-export async function main(argv, env = process.env, { resolve = dns.lookup, log = (l) => console.error(l) } = {}) {
+export async function main(argv, env = process.env, { resolve = dns.lookup, log = (l) => console.error(l), openUrl = openInBrowser } = {}) {
   const o = parseOptions(argv);
   if (o.error) { log(`test worker: ${o.error}`); return 2; }
   if (!(await urlOk(o.url, resolve))) {
@@ -1227,7 +1254,9 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
       });
       try {
         await page.ready;
-        out(`test worker ${o.name}: page on ${pageUrl(o.pageBind, page.port())}`);
+        const url = pageUrl(o.pageBind, page.port());
+        out(`test worker ${o.name}: page on ${url}`);
+        if (o.open === 'on') openUrl(url);
       } catch (e) {
         out(`test worker ${o.name}: page not started (${e?.code || 'error'})`);
         page = null;

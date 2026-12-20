@@ -32,10 +32,10 @@ test('expandHome changes a leading ~ only', () => {
 test('argvOf builds the worker command line with no --repo, also from an old saved repo list (the worker takes every repo)', () => {
   assert.deepEqual(argvOf({ ...GOOD, ghLogin: true, bench: 'off', repos: ['https://github.com/example/claude-config.git'] }, '/home/ana'), [
     '--url', 'http://laptop:4897', '--token-file', '/home/ana/.config/claude-test-worker/token',
-    '--name', 'mini', '--budget', '6', '--gh-login', '--bench', 'off',
+    '--name', 'mini', '--budget', '6', '--gh-login', '--bench', 'off', '--open', 'on',
   ]);
   assert.deepEqual(argvOf({ ...GOOD, budget: null, name: '' }, '/h'), [
-    '--url', 'http://laptop:4897', '--token-file', '/h/.config/claude-test-worker/token',
+    '--url', 'http://laptop:4897', '--token-file', '/h/.config/claude-test-worker/token', '--open', 'on',
   ]);
 });
 
