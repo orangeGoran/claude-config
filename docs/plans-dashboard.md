@@ -832,7 +832,7 @@ A blocked run (see [Pipeline modes and run reports](#pipeline-modes-and-run-repo
 
 ### Telegram
 
-The server can send you Telegram messages, one way, only for the rules that you set. It does not copy the macOS notifications.
+The server can send you Telegram messages, only for the rules that you set, and you can answer them (two-way). It does not copy the macOS notifications.
 
 Set it up once:
 
@@ -861,7 +861,7 @@ Tell the conductor in its chat what you want, for example "notify me on Telegram
 | `dash notify list` / `update <id> <rule>` / `pause <id>` / `resume <id>` / `remove <id>` | shows the rules / changes one (the same words as add) / stops one from sending and keeps it / starts it again / removes one |
 | `dash notify send "<text>"` | one free message |
 
-`dash` is `node apps/dashboard/dash.mjs`. A rule equal to one that exists (the same kind and values) is not added again: two conductors that ask for the same thing give one message. A conductor (`--group <group>`) changes and removes only its own rules; you change every rule. A conductor's `plan-done` rule counts only the PRs of its own group's projects. A new rules file starts with `run-failed`, `quota 80 90` and `conductor-asks`. The rules and their sent state are in `~/.claude/pipeline-dashboard/telegram-rules.json`. Only the server that runs the watcher sends rule messages. A muted project sends no `run failed` and no `run blocked` card. A send that fails writes `telegram: send failed …` to the server log.
+`dash` is `node apps/dashboard/dash.mjs`. A rule equal to one that exists (the same kind and values) is not added again: two conductors that ask for the same thing give one message. A conductor (`--group <group>`) changes and removes only its own rules; you change every rule. A conductor's `plan-done` rule counts only the PRs of its own group's projects. A new rules file starts with `run-failed`, `quota 80 90` and `conductor-asks`. The rules and their sent state are in `~/.claude/pipeline-dashboard/telegram-rules.json`. Only the server that runs the watcher sends rule messages. A muted project sends no `run failed` and no `run blocked` card. A failed Telegram call writes `telegram: <method> failed …` (for example `telegram: sendMessage failed …`) to the server log.
 
 Each rule message is a card: a bold title, bold labels (`Reason:`, `Next:`, `URGENT:`), and the conductor's `**bold**` and `` `code` `` shown as format.
 A run card links to its plan, a PR card to its PR, and a conductor card to the group's checklist (the **Open** link; the dashboard link opens on the Mac).
@@ -874,6 +874,17 @@ Any conductor message of that group (also one about another topic) ends the hold
 The run card goes out at the first watcher tick after 10 minutes (`DASH_TELEGRAM_HOLD_MS`) when the conductor writes nothing.
 It goes out at the next tick when `conductor-asks` is paused or removed, or when the conductor stops; and at once when the conductor card cannot be sent.
 At most 20 run cards wait; a new one sends the oldest at once.
+
+**Answer in Telegram.** The server that runs the watcher reads your messages and button taps (long polling); a second dashboard only sends.
+Only the saved chat id counts: a message from another chat or a group chat does nothing.
+A run card has **Resume** (a pipeline plan) and **Status** (a project of a group); a conductor card has **Status**.
+Each button acts once, and does nothing after 7 days.
+Resume does what ▶ Resume does, and also refuses a finished run, a plan whose chat works, a plan on ⏸ Hold and a time with the usage hold on; the toast says the result.
+A reply to a conductor card goes to the group's conductor as your message; a reply to a run card too, with the plan name in front (`About the plan <project>/<slug>: `).
+The conductor's next message to you comes as a reply in the same thread (within 24 hours).
+`/status <group>` (or `/status` with one group) gives the lines of `dash ledger <group>` without the ledger file, with Open. Other text gives the help.
+A message or tap that reaches the server just before a crash, or while the watcher moves to another dashboard, can be lost (each update acts at most once): send it again.
+The sent cards and their buttons are in `~/.claude/pipeline-dashboard/telegram-bot.json`.
 
 Example: you add `quota 60 80 90`. At 10:00 the Claude weekly usage is 82%: one message `Claude weekly usage 82% (alert at 80%)`. At 10:01 it is 84%: no message. At 15:00 it is 91%: one message for 90%. After the weekly reset, the thresholds count again.
 
@@ -1680,6 +1691,7 @@ The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Mark
 | `DASH_LEAD_LATE_MS` | the quiet time after which a held in-between lead reply goes to the conductor late, when the lead's background work ended, in milliseconds (default `30000`, at most `600000`) |
 | `DASH_LEAD_HOLD_MAX_MS` | the age at which a held in-between lead reply goes to the conductor late also while a background task stays open, in milliseconds (default `1800000`, at most `86400000`) |
 | `DASH_TELEGRAM_HOLD_MS` | how long a Telegram run card of a group with a live conductor waits for the conductor's message, in milliseconds (default `600000`, at most `86400000`) |
+| `DASH_TELEGRAM_POLL_MS` | how long one Telegram read waits for a new message, in milliseconds, cut to whole seconds (default `50000`, at most `50000`) |
 | `DASH_STATE_CACHE_MS` | how long, from the start of a build, all clients share that `/api/state` build and its answer, in milliseconds (default `1000`); `0` turns the sharing off. Each request that is not a GET (for example a POST) clears the answer |
 | `DASH_NO_NOTIFY=1` | the server sends no macOS notifications (watcher events and permission asks) |
 | `DASH_COLLECT_REPO` | the repo whose bootstrap templates the [Collect template updates](#collect-template-updates) run changes (default: the claude-config checkout of the dashboard) |

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
-import { loadTelegram, telegramFile, sendTelegram, findChatId, cardHtml, cardPlain, CARD_TEXT_MAX, CARD_LINK_MAX } from './telegram.mjs';
+import { loadTelegram, telegramFile, sendTelegram, findChatId, cardHtml, cardPlain, CARD_TEXT_MAX, CARD_LINK_MAX,
+  botCall, sendTelegramMsg, getUpdates, answerButton, setButtons } from './telegram.mjs';
 
 const TOKEN = '000000:test-token-0000';
 const fakeFetch = (reply) => {
@@ -125,6 +126,86 @@ test('sendTelegram with html posts parse_mode HTML, and posts the plain text onc
     assert.ok(!('parse_mode' in plain.calls[0].body));
   } finally { delete process.env.DASH_TELEGRAM_API; }
 });
+
+const CFG = { token: TOKEN, chatId: 42 };
+const withApi = async (fn) => {
+  process.env.DASH_TELEGRAM_API = 'http://fake.test';
+  try { await fn(); } finally { delete process.env.DASH_TELEGRAM_API; }
+};
+
+test('sendTelegramMsg gives the message id, and posts reply_markup and reply_parameters only when given', () => withApi(async () => {
+  const ok = fakeFetch(() => ({ ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 501 } }) }));
+  assert.deepEqual(await sendTelegramMsg(CFG, 'hello', { fetchFn: ok.fn }), { ok: true, messageId: 501 });
+  assert.ok(!('reply_markup' in ok.calls[0].body));
+  assert.ok(!('reply_parameters' in ok.calls[0].body));
+  const rows = [[{ text: 'Resume', callback_data: 'b:3f9a00000000' }]];
+  await sendTelegramMsg(CFG, 'hello', { fetchFn: ok.fn, buttons: rows, replyTo: 500 });
+  assert.deepEqual(ok.calls[1].body.reply_markup, { inline_keyboard: rows });
+  assert.deepEqual(ok.calls[1].body.reply_parameters, { message_id: 500, allow_sending_without_reply: true });
+  // an empty button list and a reply id that is no number post neither
+  await sendTelegramMsg(CFG, 'hello', { fetchFn: ok.fn, buttons: [], replyTo: null });
+  assert.ok(!('reply_markup' in ok.calls[2].body));
+  assert.ok(!('reply_parameters' in ok.calls[2].body));
+
+  let n = 0;
+  const fallback = fakeFetch(() => (n++ === 0 ? { ok: false, status: 400 } : { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 502 } }) }));
+  assert.deepEqual(await sendTelegramMsg(CFG, 'plain', { fetchFn: fallback.fn, html: '<b>bad', buttons: rows, replyTo: 7 }), { ok: true, messageId: 502 });
+  assert.equal(fallback.calls.length, 2);
+  assert.ok(!('parse_mode' in fallback.calls[1].body));
+  assert.deepEqual(fallback.calls[1].body.reply_markup, { inline_keyboard: rows });
+  assert.equal(fallback.calls[1].body.reply_parameters.message_id, 7);
+
+  const refused = fakeFetch(() => ({ ok: false, status: 403 }));
+  assert.deepEqual(await sendTelegramMsg(CFG, 'hello', { fetchFn: refused.fn }), { ok: false, messageId: null });
+  const none = fakeFetch(() => ({ ok: true }));
+  assert.deepEqual(await sendTelegramMsg({ token: TOKEN, chatId: null }, 'hello', { fetchFn: none.fn }), { ok: false, messageId: null });
+  assert.deepEqual(await sendTelegramMsg(CFG, '', { fetchFn: none.fn }), { ok: false, messageId: null });
+  assert.equal(none.calls.length, 0);
+  // sendTelegram keeps its true and false
+  assert.equal(await sendTelegram(CFG, 'hello', { fetchFn: ok.fn }), true);
+  assert.equal(await sendTelegram(CFG, 'hello', { fetchFn: refused.fn }), false);
+}));
+
+test('botCall: JSON ok false is a failure, an answer with no JSON keeps the HTTP result, a thrown error logs no token', () => withApi(async () => {
+  const no = fakeFetch(() => ({ ok: true, status: 200, json: async () => ({ ok: false, description: 'x' }) }));
+  assert.equal((await botCall(CFG, 'sendMessage', {}, { fetchFn: no.fn })).ok, false);
+  const plain = fakeFetch(() => ({ ok: true, status: 200 }));
+  assert.deepEqual(await botCall(CFG, 'sendMessage', {}, { fetchFn: plain.fn }), { ok: true, status: 200, result: null });
+  const notJson = fakeFetch(() => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad'); } }));
+  assert.deepEqual(await botCall(CFG, 'sendMessage', {}, { fetchFn: notJson.fn }), { ok: true, status: 200, result: null });
+  const lines = [];
+  const log = console.log;
+  console.log = (...a) => lines.push(a.join(' '));
+  try {
+    const thrown = async (url) => { throw Object.assign(new Error('connect to ' + url), { code: 'ECONNREFUSED' }); };
+    assert.equal((await botCall(CFG, 'getUpdates', {}, { fetchFn: thrown })).ok, false);
+    const refused = fakeFetch(() => ({ ok: false, status: 401 }));
+    await botCall(CFG, 'sendMessage', { text: 'secret body' }, { fetchFn: refused.fn });
+  } finally { console.log = log; }
+  assert.deepEqual(lines, ['telegram: getUpdates failed (no answer: ECONNREFUSED)', 'telegram: sendMessage failed with HTTP 401']);
+  for (const l of lines) { assert.ok(!l.includes(TOKEN)); assert.ok(!l.includes('/bot')); assert.ok(!l.includes('secret body')); }
+}));
+
+test('getUpdates posts offset, timeout and allowed_updates; answerButton cuts to 200; setButtons posts the keyboard', () => withApi(async () => {
+  const up = fakeFetch(() => ({ ok: true, status: 200, json: async () => ({ ok: true, result: [{ update_id: 9 }] }) }));
+  assert.deepEqual(await getUpdates(CFG, 12, { waitS: 0, fetchFn: up.fn }), { ok: true, status: 200, updates: [{ update_id: 9 }] });
+  assert.equal(up.calls[0].url, 'http://fake.test/bot' + TOKEN + '/getUpdates');
+  assert.deepEqual(up.calls[0].body, { offset: 12, timeout: 0, allowed_updates: ['message', 'callback_query'] });
+  const empty = fakeFetch(() => ({ ok: true, status: 200, json: async () => ({ ok: true }) }));
+  assert.deepEqual((await getUpdates(CFG, 0, { fetchFn: empty.fn })).updates, []);
+
+  const ans = fakeFetch(() => ({ ok: true, status: 200 }));
+  await answerButton(CFG, 'q1', 'x'.repeat(300), { fetchFn: ans.fn });
+  assert.ok(ans.calls[0].url.endsWith('/answerCallbackQuery'));
+  assert.equal(ans.calls[0].body.callback_query_id, 'q1');
+  assert.equal(ans.calls[0].body.text.length, 200);
+
+  const set = fakeFetch(() => ({ ok: true, status: 200 }));
+  const rows = [[{ text: 'Status', callback_data: 'b:7c0100000000' }]];
+  await setButtons(CFG, 501, rows, { fetchFn: set.fn });
+  assert.ok(set.calls[0].url.endsWith('/editMessageReplyMarkup'));
+  assert.deepEqual(set.calls[0].body, { chat_id: 42, message_id: 501, reply_markup: { inline_keyboard: rows } });
+}));
 
 test('findChatId gives the last private chat of getUpdates, null with none, and throws on a refused token', async () => {
   const updates = { result: [
