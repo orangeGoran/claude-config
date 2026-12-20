@@ -116,6 +116,70 @@ test('a failed auto-start is reported with redacted text and a notification, and
   assert.equal(ofType(await events('web7'), 'auto-launch').length, 1);
 });
 
+test('a failed start whose Waits for lines change is checked again and starts once; a plan with a worktree or a run report keeps its failed start (#395 D1)', async () => {
+  const api = makeRepo('fs1-api', { pipeline: false });
+  setPrs('fs1-api', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
+  // the first call for each plan file prints a preflight SKIP line (a failed start); later calls log their arguments
+  const script = PIPE_SCRIPT.replace('echo "$*"', 'd="$(dirname "$0")"\necho "$*" >> "$d/calls.log"\ns=""\n'
+    + 'for a in "$@"; do case "$a" in *.md) if [ ! -f "$d/skipped-$a" ]; then touch "$d/skipped-$a"; echo "SKIP: preflight failed for $a — test"; s=1; fi ;; esac; done\n'
+    + 'if [ -n "$s" ]; then exit 0; fi\necho "$*"');
+  const web = makeRepo('fs1-web', { plans: { w: planText(['fs1-api PR #1 merged']), g: planText(['fs1-api PR #1 merged']), r: planText(['fs1-api PR #1 merged']) }, script });
+  const calls = (file) => { const f = path.join(web, '.claude', 'scripts', 'calls.log'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter((l) => l.split(' ').includes(file)) : []; };
+  try {
+    register([{ name: 'fs1-api', root: api }, { name: 'fs1-web', root: web }]);
+    await settle(async () => ofType(await events('fs1-web'), 'auto-launch-failed').length === 3, 'three failed starts');
+    const rec = watchJson('fs1-web').launched;
+    assert.deepEqual([rec.w.state, rec.w.waits, rec.g.state, rec.r.state], ['failed', ['fs1-api PR #1 merged'], 'failed', 'failed'], 'the start record keeps the lines');
+    const sha = createHash('sha256').update(readFileSync(path.join(web, '.plans', 'w.md'), 'utf8')).digest('hex').slice(0, 16);
+    assert.equal(rec.w.hash, sha, 'the start record keeps the hash of the plan text');
+    // a failed start whose lines do not change: no second call
+    await ticks(3);
+    await quiet();
+    assert.deepEqual([calls('w.md').length, calls('g.md').length, calls('r.md').length], [1, 1, 1], 'no second launcher call');
+    assert.deepEqual(argsOf(web), []);
+    // g gets a run worktree and r a run report: their records stay when their lines change (D1 guards)
+    mkdirSync(path.join(tmp, 'worktrees', 'fs1-web', 'g'), { recursive: true });
+    report(web, 'r', 'FAILED: implement');
+    writeFileSync(path.join(web, '.plans', 'g.md'), planText(['fs1-api PR #2 merged']));
+    writeFileSync(path.join(web, '.plans', 'r.md'), planText(['fs1-api PR #2 merged']));
+    writeFileSync(path.join(web, '.plans', 'w.md'), planText(['fs1-api PR #2 merged']));
+    assert.deepEqual(await settle(() => argsOf(web).length && argsOf(web), 'the new start of w'), ['--to-pr w.md']);
+    await ticks(3);
+    await quiet();
+    const ev = await events('fs1-web');
+    assert.deepEqual(ofType(ev, 'auto-launch-reset').map((e) => [e.slug, e.was, e.conditions]),
+      [['w', ['fs1-api PR #1 merged'], ['fs1-api PR #2 merged']]], 'one reset, of w only');
+    assert.deepEqual(ofType(ev, 'wait-met').filter((e) => e.slug === 'w').map((e) => e.conditions).slice(-1), [['fs1-api PR #2 merged']]);
+    assert.equal(ofType(ev, 'wait-met').filter((e) => e.slug === 'w' && e.conditions[0] === 'fs1-api PR #2 merged').length, 1, 'one wait-met of the new lines');
+    assert.deepEqual([calls('w.md').length, calls('g.md').length, calls('r.md').length], [2, 1, 1], 'exactly one new call of w, none of g or r');
+    assert.deepEqual(argsOf(web), ['--to-pr w.md']);
+    assert.equal(watchJson('fs1-web').launched.g.state, 'failed', 'the worktree guard keeps the record of g');
+    assert.equal(watchJson('fs1-web').launched.r.state, 'failed', 'the run report guard keeps the record of r');
+  } finally { unregister(['fs1-api', 'fs1-web']); }
+});
+
+test('a failed start of an old record (no waits key) or of a go plan (waits null) resets when the plan has other lines (#395 D1)', async () => {
+  const api = makeRepo('fs2-api', { pipeline: false });
+  setPrs('fs2-api', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
+  const web = makeRepo('fs2-web', { plans: { o: planText(['fs2-api PR #2 merged']), n: planText(['fs2-api PR #2 merged']) } });
+  const at = new Date(Date.now() - 3600 * 1000).toISOString();
+  // o: an old record with no waits key, its lines only in watch.json waits; n: the failed start of a go plan
+  mkdirSync(stateDir('fs2-web'), { recursive: true });
+  writeFileSync(path.join(stateDir('fs2-web'), 'watch.json'), JSON.stringify({
+    launched: { o: { at, mode: 'pr', state: 'failed' }, n: { at, mode: 'pr', state: 'failed', hash: '0000000000000000', waits: null } },
+    waits: { o: [{ text: 'fs2-api PR #1 merged', met: true, error: null }] },
+  }));
+  try {
+    register([{ name: 'fs2-api', root: api }, { name: 'fs2-web', root: web }]);
+    await settle(() => argsOf(web).length === 2, 'the new starts of o and n');
+    await ticks(3);
+    await quiet();
+    const resets = ofType(await events('fs2-web'), 'auto-launch-reset').map((e) => [e.slug, e.was, e.conditions]).sort();
+    assert.deepEqual(resets, [['n', [], ['fs2-api PR #2 merged']], ['o', ['fs2-api PR #1 merged'], ['fs2-api PR #2 merged']]]);
+    assert.deepEqual(argsOf(web).sort(), ['--to-pr n.md', '--to-pr o.md'], 'one new call of each plan');
+  } finally { unregister(['fs2-api', 'fs2-web']); }
+});
+
 // a pipeline repo `name` with a local bare origin and one pushed commit; its plans stay local unless `pushed` names them
 const originRepo = (name, plans, script) => {
   const root = makeRepo(name, { plans, ...(script ? { script } : {}) });

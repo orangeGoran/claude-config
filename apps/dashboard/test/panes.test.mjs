@@ -239,6 +239,32 @@ test('renderDetail into a view without the focus draws its own key and leaves th
   assert.deepEqual(drawn.at(-1), ['empty', other], 'a gone item shows the empty view of that pane');
 });
 
+test('renderDetail shows an escaped held-resume reason under the limit for stopped plans', async () => {
+  const { initPlanDetail, renderDetail } = await import('../features/plans/plan-detail.js');
+  const captured = new Error('markup captured');
+  let html;
+  const root = { set innerHTML(value) { html = value; throw captured; } };
+  const view = { root, key: 'demo/a', id: (name) => name };
+  const p = { key: 'demo/a', project: 'demo', client: 'demo', file: 'a.md', title: 'A', tags: [], hasPipeline: true,
+    run: { limit: 'usage limit', lastEvent: 'stopped' }, resumeHeld: 'held <reason>' };
+  initPlanDetail({
+    view: {}, find: () => p, detailSig: () => '', markDetailProject() {}, mdState: {}, planIssues() {}, prTab: {},
+    localOnly: () => false, outOf: () => 'failed', autoChips: () => '', esc: (s) => String(s).replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+    escA: String, planOpen: new Set(), moreOpen: new Set(), STATUSES: [], TAG_SUGGESTIONS: [], projPill: () => '',
+    inline: String, filesBtn: () => '', mergedLine: () => '', fastLaneSwitch: () => '',
+    panes: { mark() {}, syncChat() {} },
+  });
+  for (const pr of [null, { url: 'https://example.test/pr/1' }]) {
+    p.pr = pr;
+    p.live = false;
+    await assert.rejects(renderDetail(false, view), (err) => err === captured);
+    assert.match(html, /usage limit<\/div>\s*<div class="laststep">auto-resume waits: held &lt;reason&gt;<\/div>/);
+    p.live = true;
+    await assert.rejects(renderDetail(false, view), (err) => err === captured);
+    assert.doesNotMatch(html, /auto-resume waits:/);
+  }
+});
+
 test('tabsInsert puts a tab before or after another tab, or at the end', () => {
   assert.deepEqual(tabsInsert(['a', 'b'], 'x', 'a', false), ['x', 'a', 'b']);
   assert.deepEqual(tabsInsert(['a', 'b'], 'x', 'a', true), ['a', 'x', 'b']);

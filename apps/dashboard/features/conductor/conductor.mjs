@@ -183,6 +183,9 @@ export function eventLine(e) {
     case 'auto-launch-failed': t = p + ' plan ' + val(x.slug) + ' did not start: ' + val(x.output); break;
     case 'run-auto-resume': t = p + ' plan ' + val(x.slug) + ' resumed by itself after the usage limit' + (x.limit ? ' (' + val(x.limit) + ')' : ''); break;
     case 'run-auto-resume-failed': t = p + ' plan ' + val(x.slug) + ' did not resume after the usage limit: ' + val(x.output); break;
+    case 'auto-launch-reset': t = p + ' plan ' + val(x.slug) + ': the failed start was reset '
+      + (x.by === 'conductor' ? '(dash launch), starts at the next check' : '(Waits for changed), checked again'); break;
+    case 'run-auto-resume-held': t = p + ' plan ' + val(x.slug) + ': the resume after the usage limit waits: ' + val(x.reason); break;
     case 'submodule-behind': t = p + ' submodule ' + val(x.path) + sprintPart(x) + ' is behind: pin ' + val(x.pin) + ', upstream tip ' + val(x.tip); break;
     case 'submodule-error': t = p + ' submodule ' + val(x.path) + sprintPart(x) + ': ' + val(x.reason); break;
     case 'po-answer': {

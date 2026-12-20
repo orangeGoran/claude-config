@@ -97,6 +97,37 @@ test('listPlans: the push wait of watch.json pushWaits is the row field pushWait
     assert.deepEqual(await pushOf(), { a: null, b: null });
   } finally { rmSync(pdir, { recursive: true, force: true }); }
 });
+test('listPlans: the held auto-resume of watch.json resumeHolds is the row field resumeHeld (#394)', async () => {
+  const pdir = mkdtempSync(path.join(os.tmpdir(), 'runs-held-'));
+  try {
+    const pproj = { ...proj, root: pdir, plansDir: path.join(pdir, 'plans'), doneDir: path.join(pdir, 'done'),
+      validDir: path.join(pdir, 'valid'), stateDir: path.join(pdir, 'state'), runsFile: path.join(pdir, 'state/runs.json') };
+    mkdirSync(pproj.plansDir, { recursive: true });
+    for (const s of ['a', 'b']) writeFileSync(path.join(pproj.plansDir, s + '.md'), '# Plan: ' + s + '\n');
+    const wfile = path.join(pdir, 'watch.json');
+    const papi = projectRunsRoutes({ ...ctx, watchFile: () => wfile });
+    const heldOf = async () => Object.fromEntries((await papi.listPlans(pproj)).map((r) => [r.slug, r.resumeHeld]));
+    writeFileSync(wfile, JSON.stringify({ resumeHolds: { a: { key: 'session:s1', kinds: ['gate'], kind: 'gate', reason: 'all run slots are in use (run slots 1/1)', at: 1 } } }));
+    assert.deepEqual(await heldOf(), { a: 'all run slots are in use (run slots 1/1)', b: null });
+    // a live row shows no held resume: a run of a works now (this test process is its live pid)
+    papi.saveRuns(pproj, { a: { pid: process.pid, startedAt: '2026-01-01' } });
+    const liveRow = (await papi.listPlans(pproj)).find((r) => r.slug === 'a');
+    assert.equal(liveRow.live, true);
+    assert.equal(liveRow.resumeHeld, null, 'a live row has no resumeHeld');
+    rmSync(pproj.runsFile);
+    assert.deepEqual(await heldOf(), { a: 'all run slots are in use (run slots 1/1)', b: null }, 'the hold shows again once the run is gone');
+    // a pruned record (reason null), a record that is not an object, and a map that is not an object give null
+    writeFileSync(wfile, JSON.stringify({ resumeHolds: { a: { key: 'session:s1', kinds: ['gate'], kind: null, reason: null }, b: 'gate' } }));
+    assert.deepEqual(await heldOf(), { a: null, b: null });
+    writeFileSync(wfile, JSON.stringify({ resumeHolds: 'gate' }));
+    assert.deepEqual(await heldOf(), { a: null, b: null });
+    // an old watch.json with no resumeHolds, and no watch.json
+    writeFileSync(wfile, JSON.stringify({ pushWaits: {} }));
+    assert.deepEqual(await heldOf(), { a: null, b: null });
+    rmSync(wfile);
+    assert.deepEqual(await heldOf(), { a: null, b: null });
+  } finally { rmSync(pdir, { recursive: true, force: true }); }
+});
 test('listPlans: a settled plan file is parsed once until its mtime, size or inode changes; a moved plan drops its entry', async () => {
   const cdir = mkdtempSync(path.join(os.tmpdir(), 'runs-cache-'));
   try {
