@@ -38,7 +38,7 @@ export const ledgerText = (d, { file = true } = {}) => {
     const tk = s.tickets || [];
     const next = (s.checkpoints || []).find((x) => !x.reached);
     out.push('sprint ' + s.name + ': ' + (s.status || 'no good status') + ', priority ' + (s.priority ?? '?') + ', deadline ' + (s.deadlineText || '?')
-      + (s.kind === 'long' ? ', long (sprint/' + s.name + ')' : '')
+      + (s.kind === 'long' ? ', branch sprint/' + s.name : ', on the base branch')
       + (enginesText(s.engines) ? ', engines ' + enginesText(s.engines) : '')
       + ', ' + tk.filter((t) => t.done).length + '/' + tk.length + ' tickets done'
       + (next ? ', next checkpoint ' + next.text : '') + ((s.errors || []).length ? ', ' + s.errors.length + ' errors' : ''));

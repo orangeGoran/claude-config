@@ -3,8 +3,9 @@
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`).
 // Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: ./sprints.mjs
 // The conductor proposes (POST /api/sprint), the owner confirms, discards and ends in the checklist
-// (POST /api/sprint/status, /discard), the conductor moves the deadline (POST /api/sprint/deadline); the watcher checks
-// the checkpoints (sprintTick); the conductor makes the branches of a long sprint (POST /api/sprint/branch, ./sprint-branch.mjs);
+// (POST /api/sprint/status, ./sprint-status.mjs, /discard), the conductor moves the deadline (POST /api/sprint/deadline);
+// the watcher checks the checkpoints (sprintTick); Confirm makes the branches of a sprint, and the conductor repairs a
+// missing one (POST /api/sprint/branch, ./sprint-branch.mjs);
 // the watcher and the conductor merge the base branch into them (POST /api/sprint/merge, ./sprint-merge.mjs);
 // the conductor brings an ended long sprint back to the base branches (POST /api/sprint/merge-back, ./merge-back.mjs).
 // The watcher sprint step also keeps one GitHub issue per sprint current (./issue-sync.mjs), and asks the trusted
@@ -12,11 +13,12 @@
 import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
-  safeSprintName, parseTime, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket, sprintView,
+  safeSprintName, parseTime, parseSprint, sprintText, setSprintHeader, addSprintTicket, sprintView,
   checkpointChanges, sprintOverlaps, sprintRefKey, sprintReport, SPRINT_NOTE_MAX, LIVE_STATUSES, sprintBranchName,
   parseSprintLine, setSprintEngines, ENGINES_TWICE,
 } from './sprints.mjs';
 import { sprintBranch } from './sprint-branch.mjs';
+import { sprintStatusRoute } from './sprint-status.mjs';
 import { sprintIssueSync } from './issue-sync.mjs';
 import { sprintLabelSync } from './label-sync.mjs';
 import { poReviewSync } from './po-review-sync.mjs';
@@ -49,8 +51,9 @@ export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledge
  * - `tick(group, st, cache)`: the watcher sprint step (the PO review requests, the sprint issue and label syncs, then the checkpoints).
  * - `needsState(group, cache)`: tells if the watcher must build the plan state for the group: an active or paused
  *   sprint with no errors, or an ended sprint whose issue still needs its close.
- * - `propose`, `setStatus`, `deadline`, `setEngines`, `addTicket`, `discard`, `note`, `done`, `open`: the handlers of the POST rows; each
+ * - `propose`, `deadline`, `setEngines`, `addTicket`, `discard`, `note`, `done`, `open`: the handlers of the POST rows; each
  *   takes the request body and gives `{ code, body }`.
+ * - `setStatus`: the async handler of POST /api/sprint/status (./sprint-status.mjs); it gives a promise of `{ code, body }`.
  * - `branch`: the async handler of POST /api/sprint/branch (sprintBranch()); it gives a promise of `{ code, body }`.
  * - `merge`: the handler of POST /api/sprint/merge; it takes the request body and gives `{ code, body }`.
  * - `mergeCheck(proj, slug, text, cache)`: the async merge hold reason of a plan (./sprint-merge.mjs fileWait()).
@@ -337,7 +340,7 @@ export function sprintsRoutes(ctx) {
   /**
    * Proposes the sprint of the body `b` of POST /api/sprint (D5, D6): builds the file with sprintText(), checks it with
    * parseSprint(), and writes it as a new file, or over a file whose status is `proposed` (writeIfUnchanged()). A replace
-   * with no `priority`, no `kind` or no `engines` keeps the value of the old proposal. An active or ended sprint is never changed. Returns `{ code, body }`; a good answer is `{ ok, path, priority, replaced, overlaps }`.
+   * with no `priority` or no `engines` keeps the value of the old proposal; `kind` short or base is refused (sprintText()). An active or ended sprint is never changed. Returns `{ code, body }`; a good answer is `{ ok, path, priority, replaced, overlaps }`.
    */
   const sprintPropose = (b) => {
     const no = (code, error) => ({ code, body: { error } });
@@ -371,10 +374,9 @@ export function sprintsRoutes(ctx) {
         priority = ps.length ? Math.min(99, Math.max(...ps) + 1) : 1;
       }
     }
-    // a replace with no kind keeps the kind of the old proposal, as it keeps its priority
-    const kind = b.kind == null && old ? old.kind : b.kind;
     const engines = b.engines == null && old ? old.engines : b.engines;
-    const text = sprintText({ ...b, name, priority, kind, engines });
+    // every sprint runs on its branch: sprintText() writes the Kind branch line and refuses short and base
+    const text = sprintText({ ...b, name, priority, engines });
     if (typeof text !== 'string') return no(400, text.error);
     const parsed = parseSprint(text);
     // an @<project> of no project of the group is an error of the file too (loadSprints()): such a sprint cannot be confirmed
@@ -391,56 +393,8 @@ export function sprintsRoutes(ctx) {
     return { code: 200, body: { ok: true, path: ctx.tilde(f), priority, replaced: !!stamp, overlaps: sprintOverlaps(name, parsed.tickets, live) } };
   };
 
-  /**
-   * Sets the status of a sprint for the owner's Confirm (`active`), Pause (`paused`), Resume (`active`) or End (`ended`)
-   * in the checklist (D7). Confirm needs a proposed sprint with no errors whose deadline and checkpoint times are in the
-   * future. Pause needs an active sprint; Resume needs a paused sprint (its deadline may have passed: the missed
-   * checkpoints then give their events). End needs a proposed, active or paused sprint. Only the Status line changes
-   * (writeIfUnchanged()). The event `sprint-confirmed`, `sprint-paused`, `sprint-resumed` or `sprint-ended` goes to the
-   * group only in the dashboard that holds the watcher lock (D8). Returns `{ code, body }`.
-   * Example: `{ group: 'acme', name: 'demo', status: 'paused' }` on an active sprint gives `{ ok: true, status: 'paused' }`.
-   */
-  const sprintStatus = (b) => {
-    const no = (code, error) => ({ code, body: { error } });
-    const group = String(b.group || '').toLowerCase();
-    if (!ctx.groupChatProj(group)) return no(400, 'bad group');
-    const name = b.name;
-    if (!safeSprintName(name)) return no(400, 'bad name');
-    const to = b.status;
-    if (to !== 'active' && to !== 'paused' && to !== 'ended') return no(400, 'bad status');
-    const s = loadSprints(group).find((x) => x.name === name);
-    if (!s) return no(404, 'sprint not found');
-    const cur = s.sprint.status;
-    let type = to === 'ended' ? 'sprint-ended' : 'sprint-confirmed';
-    if (to === 'paused') {
-      if (cur !== 'active') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only an active sprint can pause');
-      type = 'sprint-paused';
-    } else if (to === 'active' && cur === 'paused') {
-      if (s.sprint.errors.length) return no(409, 'the sprint has errors: ' + s.sprint.errors[0]);
-      type = 'sprint-resumed';
-    } else if (to === 'active') {
-      if (cur !== 'proposed') return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed sprint can be confirmed');
-      if (s.sprint.errors.length) return no(409, 'the sprint has errors: ' + s.sprint.errors[0]);
-      const now = Date.now();
-      if (!(s.sprint.deadline > now)) return no(409, 'the deadline has passed: edit it first');
-      const late = s.sprint.checkpoints.find((c) => c.at != null && c.at <= now);
-      if (late) return no(409, 'checkpoint ' + late.text + ' has passed: edit it first');
-    } else if (!LIVE_STATUSES.includes(cur)) {
-      return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed, active or paused sprint can end');
-    }
-    const text = setSprintStatus(s.text, to);
-    if (text == null || !writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
-    if (ctx.holdsLock()) {
-      try {
-        // a long sprint's confirm event names the kind, so the conductor runs sprint-branch first; its end event names
-        // it too, so the conductor runs merge-back
-        const kind = (type === 'sprint-confirmed' || type === 'sprint-ended') && s.sprint.kind === 'long' ? { kind: 'long' } : {};
-        ctx.addEvents(ctx.groupChatProj(group), [{ type, sprint: name, ...kind }]);
-        ctx.conductorSoon(group);
-      } catch (e) { console.log('sprint ' + group + '/' + name + ': ' + redact(String(e.message || e))); }
-    }
-    return { code: 200, body: { ok: true, status: to } };
-  };
+  /** The async handler of POST /api/sprint/status: Confirm (with the branches), Pause, Resume and End (./sprint-status.mjs). */
+  const sprintStatus = sprintStatusRoute(ctx, { load: loadSprints, writeIfUnchanged });
 
   /**
    * Moves the deadline of a proposed or active sprint (POST /api/sprint/deadline, dash sprint-deadline): the body is
@@ -710,7 +664,7 @@ export function sprintsRoutes(ctx) {
 
   /** Gives the handler of a POST row: it runs `fn` on the request body and sends its `{ code, body }`. */
   const post = (fn) => async ({ res, b }) => {
-    const r = fn(b);
+    const r = await fn(b);
     return ctx.json(res, r.code, r.body);
   };
   /** The handler of POST /api/sprint/branch: the git work of the branches of a long sprint (./sprint-branch.mjs). */
@@ -735,7 +689,7 @@ export function sprintsRoutes(ctx) {
     if (st !== 'active' && st !== 'paused') return no(409, 'sprint ' + name + ' is ' + (st || 'without a good Status line') + ': only an active or paused sprint gets its merges');
     // the errors first: a bad Kind line reads as short, and its error names the real cause
     if (s.sprint.errors.length) return no(409, 'the sprint has errors: ' + s.sprint.errors[0]);
-    if (s.sprint.kind !== 'long') return no(409, 'sprint ' + name + ' is short: only a long sprint has a branch to merge');
+    if (s.sprint.kind !== 'long') return no(409, 'sprint ' + name + ' runs on the base branch: only a sprint with a branch has one to merge');
     if (!ctx.allProjects().some((p) => p.group === group && p.hasPipeline)) return no(409, 'the group has no pipeline repo');
     if (!ctx.holdsLock()) return { code: 200, body: { ok: false, output: 'this dashboard does not run the watcher' } };
     const { started, running } = merge.mergeSprint(group, name, 'command');

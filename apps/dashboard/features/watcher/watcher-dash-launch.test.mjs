@@ -190,7 +190,8 @@ test('dash launch: a plan whose Waits for lines the watcher saw met is accepted 
   const onOrigin = (root, slug) => { try { return git(root, 'rev-parse', 'origin/main:.plans/' + slug + '.md'); } catch { return null; } };
   try {
     writeSprint('mlg', 'mlsp', { status: 'paused' });
-    writeSprint('mlg', 'mlprop', { status: 'proposed' });
+    // Kind base: a proposed sprint with no Kind line reads as a branch sprint, and the Base: main plan propd would wait
+    writeSprint('mlg', 'mlprop', { status: 'proposed', kind: 'base' });
     r.push('pushed', 'edited', 'failed', 'paused', 'notmet', 'based', 'propd');
     r.validate('pushed', 'unpushed', 'edited', 'failed', 'paused', 'notmet', 'based', 'propd');
     e.push('older'); e.validate('older', 'nocopy');

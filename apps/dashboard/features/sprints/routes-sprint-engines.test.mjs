@@ -66,7 +66,7 @@ const writeSprint = (ctx, name, status, edit = (t) => t, tickets = ['#41 Languag
   mkdirSync(path.dirname(fileOf(ctx, name)), { recursive: true });
   writeFileSync(fileOf(ctx, name), edit(text.replace('- **Status**: proposed', '- **Status**: ' + status)));
 };
-const addLines = (...lines) => (t) => t.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n' + lines.map((l) => l + '\n').join(''));
+const addLines = (...lines) => (t) => t.replace('- **Kind**: branch\n', '- **Kind**: branch\n' + lines.map((l) => l + '\n').join(''));
 const plan = (sprint) => ['# Plan: x', '', '- **Base**: main', ...(sprint ? ['- **Sprint**: ' + sprint] : []), '', '## Goal', '', 'Body.'].join('\n');
 
 test('POST /api/sprint/engines: adds the line to an active sprint, then global removes the step and the line', () => {

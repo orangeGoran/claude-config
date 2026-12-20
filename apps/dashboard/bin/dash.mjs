@@ -4,7 +4,7 @@
 // a bootstrap upgrade, writes a Contracts jump plan, sends /merge-parent to a plan chat, posts the questions for the
 // PO of a plan or a stopped run (ask-po), resumes a stopped run after the PO answers (resume), asks the owner, sets the
 // validation rounds, proposes a sprint, reads one, sets the "Waits for" note of a sprint ticket, moves the deadline of
-// a sprint, adds a ticket to a sprint, makes the sprint branches of a long sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and
+// a sprint, adds a ticket to a sprint, makes the sprint branches of a sprint, and reads or sets the group's GitHub Projects board. Guide: docs/plans-dashboard.md, "The conductor" and
 // "Sprints".
 //
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
@@ -23,7 +23,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
 //   node apps/dashboard/dash.mjs [--port <n>] merge-order <group> <project>#<pr>… | --clear
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
-//   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex|claude-lean, …"]
+//   node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--engines "<step> claude|codex|claude-lean, …"]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-engines <group> <name> "<step> claude|codex|claude-lean|global, …"
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
@@ -60,7 +60,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] merge-order <group> <project>#<pr>… | --clear
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
-  node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--kind short|long] [--engines "<step> claude|codex|claude-lean, …"]
+  node apps/dashboard/dash.mjs [--port <n>] propose-sprint <group> <name> --goal <text> --deadline <YYYY-MM-DD HH:MM> --ticket <item>… [--checkpoint <item>…] [--hold <text>…] [--cut <text>] [--priority <1-99>] [--everything-else waits|runs] [--engines "<step> claude|codex|claude-lean, …"]
   node apps/dashboard/dash.mjs [--port <n>] sprint <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] sprint-engines <group> <name> "<step> claude|codex|claude-lean|global, …"
   node apps/dashboard/dash.mjs [--port <n>] sprint-note <group> <name> <ref> <text…> | --clear
@@ -367,7 +367,7 @@ const rounds = async (rest) => {
 };
 
 // the flags of propose-sprint: the repeatable ones keep their order
-const SPRINT_FLAGS = { '--goal': 'goal', '--deadline': 'deadline', '--cut': 'cut', '--priority': 'priority', '--everything-else': 'everythingElse', '--kind': 'kind', '--engines': 'engines' };
+const SPRINT_FLAGS = { '--goal': 'goal', '--deadline': 'deadline', '--cut': 'cut', '--priority': 'priority', '--everything-else': 'everythingElse', '--engines': 'engines' };
 const SPRINT_LISTS = { '--ticket': 'tickets', '--checkpoint': 'checkpoints', '--hold': 'holds' };
 
 /**
@@ -395,7 +395,6 @@ const proposeSprint = async (rest) => {
     if (v === undefined || (!Object.hasOwn(SPRINT_FLAGS, f) && !Object.hasOwn(SPRINT_LISTS, f))) bad();
     if (Object.hasOwn(SPRINT_LISTS, f)) body[SPRINT_LISTS[f]].push(v);
     else if (f === '--priority') { if (!/^\d{1,2}$/.test(v)) bad(); body.priority = +v; }
-    else if (f === '--kind') { if (v !== 'short' && v !== 'long') bad(); body.kind = v; }
     else if (f === '--engines') { body.engines = parseEnginesArg(v, false) || bad(); }
     else body[SPRINT_FLAGS[f]] = v;
   }
@@ -416,9 +415,9 @@ const sprint = async (rest) => {
   if (!group || !name || rest.length > 2) bad();
   const d = await call('/api/sprint?group=' + encodeURIComponent(group) + '&name=' + encodeURIComponent(name));
   const s = d.sprint;
-  // a long sprint names its branch: the conductor reads the kind here before it runs sprint-branch
+  // the branch of the sprint: the conductor reads here where its plans run (Base line) and whether sprint-branch applies
   const out = [s.name + ': ' + (s.status || 'no good status') + ', priority ' + (s.priority ?? '?') + ', deadline ' + (s.deadlineText || '?')
-    + (s.kind === 'long' ? ', long (sprint/' + s.name + ')' : '')
+    + (s.kind === 'long' ? ', branch sprint/' + s.name : ', on the base branch')
     + (enginesText(s.engines) ? ', engines ' + enginesText(s.engines) : ''),
     'goal: ' + (s.goal || '')];
   for (const t of s.tickets || []) {

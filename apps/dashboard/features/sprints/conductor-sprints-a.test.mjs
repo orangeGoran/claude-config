@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { assert, readFileSync, mkdirSync, writeFileSync, existsSync, unlinkSync, renameSync, statSync, path, at, merged, WAIT_MS, freePort, tmp, bin, home, port, envFor, startServer, stop, until, tick, ticks, settle, quiet, newHome, call, groupDir, readJson, relaySocks, killRelay, world, dashAt, dash, two, tomorrow, ago, sprintPlan, sprintFileText, sprintsOf, writeSprint, groupEvents, countId, ledgerSprint, setStatus } from '../conductor/conductor-helpers.mjs';
+import { assert, execFileSync, readFileSync,mkdirSync, writeFileSync, existsSync, unlinkSync, renameSync, statSync, path, at, merged, WAIT_MS, freePort, tmp, bin, home, port, envFor, startServer, stop, until, tick, ticks, settle, quiet, newHome, call, groupDir, readJson, relaySocks, killRelay, world, dashAt, dash, two, tomorrow, ago, sprintPlan, sprintFileText, sprintsOf, writeSprint, groupEvents, countId, ledgerSprint, setStatus } from '../conductor/conductor-helpers.mjs';
 
 test('e2e: sprints: propose, confirm, checkpoint reached once with one notification each, dash, overlap note, end and a new sprint of the same name', async () => {
   const h = newHome('home-sprint');
@@ -9,8 +9,17 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
   writeFileSync(notifier, '#!/bin/sh\necho "$*" >> "$NOTIFY_LOG"\n', { mode: 0o755 });
   const srv = await startServer(envFor(h, p, { DASH_NO_NOTIFY: '', DASH_NOTIFIER: notifier, NOTIFY_LOG: notifyLog }));
   try {
-    const w = await world('cd-sp', { h, p, plans: { 'pr-7': sprintPlan('demo', 41) } });
+    // origin: two pipeline repos with a local bare origin, so Confirm pushes sprint/<name> there
+    const w = await world('cd-sp', { h, p, origin: true, plans: { 'pr-7': sprintPlan('demo', 41, 'sprint/demo') } });
     await w.on(true);
+    const origins = [w.api, w.web].map((name) => path.join(tmp, 'origins', name + '.git'));
+    const onOrigin = (branch) => origins.map((o) => execFileSync('git', ['--git-dir', o, 'ls-remote', '--heads', o, branch], { encoding: 'utf8' }).includes('refs/heads/' + branch));
+    // the Confirm answer: ok, active, and one result per pipeline repo
+    const confirmed = (body, result) => {
+      assert.equal(body.ok, true, JSON.stringify(body));
+      assert.equal(body.status, 'active');
+      assert.deepEqual(body.repos.map((x) => [x.project, x.result]).sort(), [[w.api, result], [w.web, result]], JSON.stringify(body));
+    };
     const cp = tomorrow(14), dl = tomorrow(18);
     const cpId = cp + ' #41', dlId = 'deadline ' + dl;
     const propose = (...more) => dashAt(p, 'propose-sprint', w.g, 'demo', '--goal', 'Demo', '--deadline', dl, '--ticket', '#41 Language', '--checkpoint', cp + ' #41', ...more);
@@ -19,13 +28,17 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     assert.match(r.stdout, /^proposed: \S+demo\.md \(priority 1\)\n$/);
     const f = path.join(sprintsOf(w.g, h), 'demo.md');
     assert.match(readFileSync(f, 'utf8'), /- \*\*Status\*\*: proposed\n/);
+    assert.match(readFileSync(f, 'utf8'), /- \*\*Kind\*\*: branch\n/, 'every proposal is a branch sprint');
     assert.equal((await ledgerSprint(p, w.g, 'demo')).status, 'proposed');
     r = await propose('--hold', 'Keep it small');
     assert.match(r.stdout, /^replaced: \S+demo\.md \(priority 1\)\n$/, r.stderr);
     assert.match(readFileSync(f, 'utf8'), /- Keep it small\n/);
-    // the owner's Confirm
-    assert.deepEqual((await setStatus(p, w.g, 'demo', 'active')).body, { ok: true, status: 'active' });
+    assert.deepEqual(onOrigin('sprint/demo'), [false, false], 'a proposal makes no branch');
+    // the owner's Confirm makes sprint/demo in each repo, then starts the sprint
+    confirmed((await setStatus(p, w.g, 'demo', 'active')).body, 'made');
+    assert.deepEqual(onOrigin('sprint/demo'), [true, true], 'sprint/demo is on both origins');
     assert.match(readFileSync(f, 'utf8'), /- \*\*Status\*\*: active\n/);
+    assert.match(readFileSync(f, 'utf8'), /- \*\*Kind\*\*: branch\n/);
     assert.equal((await groupEvents(p, w.g)).filter((e) => e.type === 'sprint-confirmed' && e.sprint === 'demo' && e.project === 'group:cd-sp').length, 1);
     // the Confirm route adds the event and starts the delivery (conductorSoon()): no tick needed
     await until(() => w.users().some((u) => u.includes('group:cd-sp sprint demo confirmed by the owner')), 'the confirm line in the conductor chat');
@@ -47,7 +60,8 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     assert.equal(ev.filter((e) => e.type === 'sprint-checkpoint-missed').length, 0);
     const state = readJson(path.join(groupDir(w.g, h), 'sprint-state.json'));
     assert.ok(state.demo.reached[cpId] && state.demo.reached[dlId], JSON.stringify(state));
-    const calls = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('sprint demo'));
+    // only the checkpoint notes count: the daily sprint merge of a tick can send its own sprint note
+    const calls = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('sprint demo') && x.includes('Checkpoint'));
     assert.equal(calls.length, 2, calls.join('\n'));
     assert.ok(calls.every((c) => /-title cd-sp · sprint demo -subtitle .* -message Checkpoint reached\. -open \S+\/\?checklist=cd-sp&sprint=demo&cp=/.test(c)), calls.join('\n'));
     // a missed checkpoint gives one notification that names the cut rule
@@ -56,7 +70,7 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     await settle(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint-missed', past + ' #44') === 1, 'the missed event of late', WAIT_MS, p);
     await ticks(2, p);
     await quiet();
-    const missed = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('sprint late'));
+    const missed = readFileSync(notifyLog, 'utf8').trim().split('\n').filter((x) => x.includes('sprint late') && x.includes('Checkpoint'));
     assert.equal(missed.length, 1, missed.join('\n'));
     assert.match(missed[0], /-title cd-sp · sprint late -subtitle by \S+ \S+: #44 -message Checkpoint missed: the conductor applies the cut rule\. -open \S+\/\?checklist=cd-sp&sprint=late&cp=/);
     assert.equal((await setStatus(p, w.g, 'late', 'ended')).body.ok, true);
@@ -76,29 +90,32 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     // dash: one sprint, the ledger line, the group events
     r = await dashAt(p, 'sprint', w.g, 'demo');
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /^demo: active, priority 1, deadline /);
+    assert.match(r.stdout, /^demo: active, priority 1, deadline \S+ \S+, branch sprint\/demo\n/);
     assert.match(r.stdout, /\n {2}#41 Language — done\n/);
     assert.match(r.stdout, /\n {2}\[✓\] by \S+ \S+: #41\n/);
-    assert.match((await dashAt(p, 'ledger', w.g)).stdout, /\nsprint demo: active, priority 1, deadline \S+ \S+, 1\/1 tickets done\n/);
+    assert.match((await dashAt(p, 'ledger', w.g)).stdout, /\nsprint demo: active, priority 1, deadline \S+ \S+, branch sprint\/demo, 1\/1 tickets done\n/);
     assert.match((await dashAt(p, 'events', w.g)).stdout, /group:cd-sp sprint demo confirmed by the owner/);
     r = await dashAt(p, 'propose-sprint', w.g, 'x', '--goal');
     assert.equal(r.code, 2);
-    // a kind that is not short or long is the usage, and no sprint file
-    r = await dashAt(p, 'propose-sprint', w.g, 'odd', '--goal', 'Odd', '--deadline', dl, '--ticket', '#41 Language', '--kind', 'medium');
+    // --kind is gone: it is the usage (with no --kind in it), and no sprint file
+    r = await dashAt(p, 'propose-sprint', w.g, 'odd', '--goal', 'Odd', '--deadline', dl, '--ticket', '#41 Language', '--kind', 'long');
     assert.equal(r.code, 2);
-    assert.match(r.stderr + r.stdout, /--kind short\|long/);
+    assert.match(r.stderr + r.stdout, /propose-sprint <group> <name> --goal/);
+    assert.ok(!(r.stderr + r.stdout).includes('--kind'));
     assert.ok(!existsSync(path.join(sprintsOf(w.g, h), 'odd.md')));
     // a ticket in two sprints is noted, never refused (D18)
-    r = await dashAt(p, 'propose-sprint', w.g, 'next', '--goal', 'Next', '--deadline', dl, '--ticket', '#41 Language', '--ticket', '#43 Export', '--kind', 'long');
+    r = await dashAt(p, 'propose-sprint', w.g, 'next', '--goal', 'Next', '--deadline', dl, '--ticket', '#41 Language', '--ticket', '#43 Export');
     assert.equal(r.code, 0, r.stderr);
     assert.match(r.stdout, /^proposed: \S+next\.md \(priority 2\)\nnote: #41 is also in sprint demo \(active\)\n$/);
     assert.ok(existsSync(path.join(sprintsOf(w.g, h), 'next.md')));
     const next = await ledgerSprint(p, w.g, 'next');
     assert.deepEqual(next.tickets.map((t) => t.alsoIn), [[{ name: 'demo', status: 'active' }], []]);
-    // a long sprint names its branch in dash sprint and dash ledger: the conductor reads the kind there
-    assert.match((await dashAt(p, 'sprint', w.g, 'next')).stdout, /^next: proposed, priority 2, deadline \S+ \S+, long \(sprint\/next\)\n/);
-    assert.match((await dashAt(p, 'ledger', w.g)).stdout, /\nsprint next: proposed, priority 2, deadline \S+ \S+, long \(sprint\/next\), \d\/2 tickets done/);
-    assert.equal((await setStatus(p, w.g, 'next', 'active')).body.ok, true);
+    // a sprint names its branch in dash sprint and dash ledger: the conductor reads it there
+    assert.match(readFileSync(path.join(sprintsOf(w.g, h), 'next.md'), 'utf8'), /- \*\*Kind\*\*: branch\n/);
+    assert.match((await dashAt(p, 'sprint', w.g, 'next')).stdout, /^next: proposed, priority 2, deadline \S+ \S+, branch sprint\/next\n/);
+    assert.match((await dashAt(p, 'ledger', w.g)).stdout, /\nsprint next: proposed, priority 2, deadline \S+ \S+, branch sprint\/next, \d\/2 tickets done/);
+    confirmed((await setStatus(p, w.g, 'next', 'active')).body, 'made');
+    assert.deepEqual(onOrigin('sprint/next'), [true, true]);
     assert.equal((await setStatus(p, w.g, 'next', 'ended')).body.ok, true);
     // End: the state entry of the sprint goes, also with no active sprint left
     assert.deepEqual((await setStatus(p, w.g, 'demo', 'ended')).body, { ok: true, status: 'ended' });
@@ -113,7 +130,8 @@ test('e2e: sprints: propose, confirm, checkpoint reached once with one notificat
     unlinkSync(f);
     r = await propose();
     assert.match(r.stdout, /^proposed: /, r.stderr);
-    assert.equal((await setStatus(p, w.g, 'demo', 'active')).body.ok, true);
+    // the old sprint/demo has no commit of its own: Confirm uses it (exists)
+    confirmed((await setStatus(p, w.g, 'demo', 'active')).body, 'exists');
     await settle(async () => countId(await groupEvents(p, w.g), 'sprint-checkpoint', cpId) === 2, 'a second sprint-checkpoint for the new sprint', WAIT_MS, p);
     for (const s of relaySocks(h, p, w.g)) await killRelay(s);
   } finally { await stop(srv); }

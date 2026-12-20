@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import {
   safeSprintName, parseSprintLine, parseTime, parseRef, parseSprint, sprintText, setSprintStatus, setSprintHeader, addSprintTicket,
   sprintView, checkpointChanges, slotOrder, sprintOverlaps, plansSprintTicket, sprintRefKey, sprintReport, sprintBrief,
-  KINDS, sprintBranchName, sprintBaseProblem, parseEnginesLine, enginesLine, setSprintEngines,
+  KINDS, sprintBranchName, sprintBaseProblem, parseEnginesLine, enginesLine, setSprintEngines, setSprintKind,
   mergeBackOrder, mergeBackPr, mergeBackDone, mergeDue, mergeNoted, mergeEvents, planBaseValues,
 } from './sprints.mjs';
 import { ENGINE_STEPS } from '../../engines.mjs';
@@ -183,40 +183,72 @@ test('sprintText: round trip and bad fields', () => {
   assert.equal(parseSprint(sprintText({ ...EXAMPLE, everythingElse: 'runs' })).everythingElse, 'runs');
 });
 
-test('parseSprint: the Kind line (no line is short, long in any case and with backticks, another value is an error)', () => {
+// the example text with no Kind line and the status `status`: a sprint file of the old code
+const noKind = (status) => exampleText().replace('- **Kind**: branch\n', '').replace('- **Status**: proposed', '- **Status**: ' + status);
+
+test('parseSprint: the Kind line (branch and long give long, base and short give short, another value is an error)', () => {
   assert.deepEqual(KINDS, ['short', 'long']);
   const t = exampleText();
   const s = parseSprint(t);
-  assert.equal(s.kind, 'short');
+  assert.equal(s.kind, 'long');
   assert.deepEqual(s.errors, []);
-  const withKind = (v) => t.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n- **Kind**: ' + v + '\n');
-  assert.equal(parseSprint(withKind('long')).kind, 'long');
-  assert.deepEqual(parseSprint(withKind('long')).errors, []);
-  assert.equal(parseSprint(withKind('`Long`')).kind, 'long');
-  assert.equal(parseSprint(withKind('short')).kind, 'short');
-  const bad = parseSprint(withKind('medium'));
-  assert.equal(bad.kind, 'short');
-  assert.deepEqual(bad.errors, ['the Kind line is not short or long']);
+  const withKind = (v) => t.replace('- **Kind**: branch\n', '- **Kind**: ' + v + '\n');
+  for (const v of ['branch', 'long', '`Long`', 'BRANCH']) {
+    assert.equal(parseSprint(withKind(v)).kind, 'long', v);
+    assert.deepEqual(parseSprint(withKind(v)).errors, [], v);
+  }
+  for (const v of ['base', 'short', '`Base`']) {
+    assert.equal(parseSprint(withKind(v)).kind, 'short', v);
+    assert.deepEqual(parseSprint(withKind(v)).errors, [], v);
+  }
+  for (const v of ['weird', 'constructor']) {
+    assert.deepEqual(parseSprint(withKind(v)).errors, ['the Kind line is not branch or base'], v);
+  }
 });
 
-test('sprintText: kind short or missing keeps the text of today; kind long adds the Kind line after Everything else', () => {
+test('parseSprint: no Kind line is a branch sprint while proposed, and a base sprint for every other status', () => {
+  assert.equal(parseSprint(noKind('proposed')).kind, 'long');
+  for (const st of ['active', 'paused', 'ended']) {
+    const s = parseSprint(noKind(st));
+    assert.equal(s.kind, 'short', st);
+    assert.deepEqual(s.errors, [], st);
+  }
+});
+
+test('sprintText: always writes the Kind branch line; short and base are refused with the branch text; another value is bad', () => {
   const f = { name: 'demo', goal: 'G', deadline: '2030-01-01 10:00', tickets: ['#41 a'], priority: 2 };
-  const today = ['# Sprint: demo', '', '- **Status**: proposed', '- **Priority**: 2', '- **Deadline**: 2030-01-01 10:00',
-    '- **Everything else**: waits', '', '## Goal', '', 'G', '', '## Tickets', '', '1. #41 a', '', '## Checkpoints', '',
+  const want = ['# Sprint: demo', '', '- **Status**: proposed', '- **Priority**: 2', '- **Deadline**: 2030-01-01 10:00',
+    '- **Everything else**: waits', '- **Kind**: branch', '', '## Goal', '', 'G', '', '## Tickets', '', '1. #41 a', '', '## Checkpoints', '',
     '## Holds', '', '## Cut rule', ''].join('\n');
-  assert.equal(sprintText(f), today);
-  assert.equal(sprintText({ ...f, kind: 'short' }), today);
-  assert.equal(sprintText({ ...f, kind: '' }), today);
-  assert.equal(sprintText({ ...f, kind: null }), today);
-  const long = sprintText({ ...f, kind: 'long' });
-  assert.equal(long, today.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n- **Kind**: long\n'));
-  assert.equal(parseSprint(long).kind, 'long');
+  assert.equal(sprintText(f), want);
+  for (const k of ['', null, 'long', 'branch']) assert.equal(sprintText({ ...f, kind: k }), want, String(k));
+  assert.equal(parseSprint(want).kind, 'long');
+  for (const k of ['short', 'base']) {
+    assert.deepEqual(sprintText({ ...f, kind: k }), { error: 'bad kind: every sprint runs on its branch sprint/demo' }, k);
+  }
   assert.deepEqual(sprintText({ ...f, kind: 'x' }), { error: 'bad kind' });
   assert.deepEqual(sprintText({ ...f, kind: 'Long' }), { error: 'bad kind' });
 });
 
+test('setSprintKind: replace, add after the last header line, fences and the body do not count; no Status → null', () => {
+  const t = exampleText();
+  assert.equal(setSprintKind(t, 'base'), t.replace('- **Kind**: branch', '- **Kind**: base'));
+  // no Kind line: added after the last header line (Everything else), and after the Engines line when there is one
+  const bare = noKind('active');
+  assert.equal(setSprintKind(bare, 'branch'), t.replace('- **Status**: proposed', '- **Status**: active'));
+  const eng = bare.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n- **Engines**: test codex\n');
+  assert.ok(setSprintKind(eng, 'branch').includes('- **Engines**: test codex\n- **Kind**: branch\n\n## Goal'));
+  // a Kind line in a fence of the header or after ## Goal stays as it is
+  const fenced = bare.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n```\n- **Kind**: long\n```\n') + '\n- **Kind**: long\n';
+  const r = setSprintKind(fenced, 'base');
+  assert.ok(r.includes('- **Everything else**: waits\n- **Kind**: base\n```\n- **Kind**: long\n```\n'));
+  assert.ok(r.endsWith('\n- **Kind**: long\n'));
+  assert.equal(parseSprint(r).kind, 'short');
+  assert.equal(setSprintKind(t.replace('- **Status**: proposed\n', ''), 'branch'), null);
+});
+
 const ENGINES_ERR = 'the Engines line is not a list of <step> claude or codex (code-review also claude-lean; steps: ' + ENGINE_STEPS.join(', ') + '), each step once';
-const withEngines = (t, ...vals) => t.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n' + vals.map((v) => '- **Engines**: ' + v + '\n').join(''));
+const withEngines = (t, ...vals) => t.replace('- **Kind**: branch\n', '- **Kind**: branch\n' + vals.map((v) => '- **Engines**: ' + v + '\n').join(''));
 
 test('parseSprint: the Engines line (case-insensitive list, no line is {}, bad items are an error with the step list)', () => {
   const t = exampleText();
@@ -258,8 +290,8 @@ test('sprintText: engines writes the Engines line after the Kind place; {} and n
   const plain = sprintText(f);
   assert.equal(sprintText({ ...f, engines: {} }), plain);
   assert.equal(sprintText({ ...f, engines: null }), plain);
-  const withE = sprintText({ ...f, kind: 'long', engines: { 'test-review': 'codex', test: 'codex' } });
-  assert.ok(withE.includes('- **Kind**: long\n- **Engines**: test codex, test-review codex\n\n## Goal'));
+  const withE = sprintText({ ...f, engines: { 'test-review': 'codex', test: 'codex' } });
+  assert.ok(withE.includes('- **Kind**: branch\n- **Engines**: test codex, test-review codex\n\n## Goal'));
   assert.deepEqual(parseSprint(withE).engines, { test: 'codex', 'test-review': 'codex' });
   assert.deepEqual(parseSprint(withE).errors, []);
   for (const e of [{ test: 'gpt' }, { deploy: 'codex' }, ['codex'], 'test codex']) {
@@ -276,9 +308,9 @@ test('setSprintEngines: replace, add after the last header line, remove; fences 
   assert.equal(setSprintEngines(added, {}), t);
   assert.equal(setSprintEngines(t, {}), t);
   // a line inside a fence of the header, and one after ## Goal, stay as they are
-  const fenced = t.replace('- **Everything else**: waits\n', '- **Everything else**: waits\n```\n- **Engines**: test codex\n```\n') + '\n- **Engines**: implement codex\n';
+  const fenced = t.replace('- **Kind**: branch\n', '- **Kind**: branch\n```\n- **Engines**: test codex\n```\n') + '\n- **Engines**: implement codex\n';
   const r = setSprintEngines(fenced, { 'code-review': 'codex' });
-  assert.ok(r.includes('- **Everything else**: waits\n- **Engines**: code-review codex\n```\n- **Engines**: test codex\n```\n'));
+  assert.ok(r.includes('- **Kind**: branch\n- **Engines**: code-review codex\n```\n- **Engines**: test codex\n```\n'));
   assert.ok(r.endsWith('\n- **Engines**: implement codex\n'));
   assert.deepEqual(parseSprint(r).engines, { 'code-review': 'codex' });
   assert.equal(setSprintEngines(t.replace('- **Status**: proposed\n', ''), { test: 'codex' }), null);
@@ -383,6 +415,13 @@ test('sprintBaseProblem: the Sprint and Base lines must agree with the long spri
   // a plan with no long sprint and no sprint base keeps today's behavior, also with two Base lines
   assert.equal(p(head('- **Base**: main', '- **Base**: develop')), null);
   assert.equal(sprintBaseProblem(null, head('- **Sprint**: demo', '- **Base**: main')), null);
+});
+
+test('sprintBaseProblem: a proposed sprint file with no Kind line holds a Base main plan; an old active one does not', () => {
+  const file = (status) => ({ name: 'demo', sprint: parseSprint(noKind(status)) });
+  const plan = ['# Plan: x', '', '- **Sprint**: demo', '- **Base**: main', '', '## Goal', ''].join('\n');
+  assert.equal(sprintBaseProblem([file('proposed')], plan), 'the plan is in the long sprint demo: its Base line must be sprint/demo');
+  assert.equal(sprintBaseProblem([file('active')], plan), null);
 });
 
 test('setSprintStatus: changes only the Status line', () => {

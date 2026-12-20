@@ -426,8 +426,13 @@ const cleanupTest = async () => {
 /**
  * A made-up group `g` with two repos `<g>-api` and `<g>-web` in the HOME `h` of the server on port `p`.
  * `<g>-api` has the open PRs 1 to 30. merge(n, …) merges them in one write and waits for the events.
+ * With `origin`, each repo is a pipeline repo (as mpRepo(): auto-pipeline.sh with BASE_BRANCH="main", one commit on
+ * main) with a local bare origin in the test folder (`<tmp>/origins/<name>.git`, main pushed), so a Confirm can push
+ * sprint/<name>. `origin` and `github` both set the remote origin: together they throw.
+ * Example: await world('acme', { origin: true }).
  */
-const world = async (g, { h = home, p = port, plans = {}, github = false } = {}) => {
+const world = async (g, { h = home, p = port, plans = {}, github = false, origin = false } = {}) => {
+  if (origin && github) throw new Error('world(): origin and github both set the remote origin');
   const api = g + '-api', web = g + '-web';
   const rows = Array.from({ length: 30 }, (_, i) => prRow(i + 1, 'OPEN'));
   for (const name of [api, web]) {
@@ -438,6 +443,20 @@ const world = async (g, { h = home, p = port, plans = {}, github = false } = {})
     if (github) {
       execFileSync('git', ['init', '-q', root]);
       execFileSync('git', ['-C', root, 'remote', 'add', 'origin', 'https://github.com/example/' + name + '.git']);
+    }
+    // origin: a pipeline repo with a local bare origin, so the sprint branches are pushed there and never to GitHub
+    if (origin) {
+      mkdirSync(path.join(root, '.claude', 'scripts'), { recursive: true });
+      writeFileSync(path.join(root, '.claude', 'scripts', 'auto-pipeline.sh'), 'BASE_BRANCH="main"\nexit 0\n');
+      const bare = path.join(tmp, 'origins', name + '.git');
+      mkdirSync(bare, { recursive: true });
+      const git = (...a) => execFileSync('git', a, { env: GIT_ENV, stdio: ['ignore', 'pipe', 'pipe'] });
+      git('init', '-q', '--bare', '-b', 'main', bare);
+      git('-C', root, 'init', '-q', '-b', 'main');
+      git('-C', root, 'commit', '-q', '--allow-empty', '-m', 'start');
+      git('-C', root, 'remote', 'add', 'origin', bare);
+      git('-C', root, 'push', '-q', 'origin', 'main');
+      git('-C', root, 'fetch', '-q', 'origin');
     }
     setPrs(name, name === api ? rows : []);
   }
@@ -581,8 +600,8 @@ const fmt = (d) => d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.g
 const tomorrow = (h) => { const d = new Date(); d.setDate(d.getDate() + 1); d.setHours(h, 0, 0, 0); return fmt(d); };
 /** `min` minutes ago, local time (cut to the minute, so at least `min` minutes ago). */
 const ago = (min) => fmt(new Date(Date.now() - min * 60000));
-/** A plan of the sprint `sprint` with the ticket `#<n>`. */
-const sprintPlan = (sprint, n) => '# Plan: x\n\n- **Base**: main\n- **Tickets**: #' + n + '\n' + (sprint ? '- **Sprint**: ' + sprint + '\n' : '') + '\n## Goal\n\nx\n';
+/** A plan of the sprint `sprint` with the ticket `#<n>` and the Base line `base` (default main; a sprint plan of a world with `origin` passes `sprint/<name>`). */
+const sprintPlan = (sprint, n, base = 'main') => '# Plan: x\n\n- **Base**: ' + base + '\n- **Tickets**: #' + n + '\n' + (sprint ? '- **Sprint**: ' + sprint + '\n' : '') + '\n## Goal\n\nx\n';
 /** The text of a sprint file, written by hand (as the owner does with ✎ Edit). */
 const sprintFileText = ({ status = 'active', priority = 1, deadline = tomorrow(18), ee = 'waits', tickets = ['#41 Language'], checkpoints = [] } = {}) =>
   ['# Sprint', '', '- **Status**: ' + status, '- **Priority**: ' + priority, '- **Deadline**: ' + deadline, '- **Everything else**: ' + ee, '',

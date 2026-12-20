@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { assert, readFileSync, writeFileSync, existsSync, readdirSync, unlinkSync, renameSync, utimesSync, path, at, freePort, tmp, home, port, envFor, startServer, stop, until, tick, ticks, settle, call, groupDir, readJson, world, dash, two, tomorrow, ago, sprintPlan, sprintFileText, sprintsOf, writeSprint, groupEvents, countId, ledgerSprint, setStatus } from '../conductor/conductor-helpers.mjs';
+import { assert, execFileSync, readFileSync, writeFileSync, existsSync, readdirSync, unlinkSync, renameSync, utimesSync, path, at, freePort, tmp, home, port, envFor, startServer, stop, until, tick, ticks, settle, call, groupDir, readJson, world, dash, two, tomorrow, ago, sprintPlan, sprintFileText, sprintsOf, writeSprint, groupEvents, countId, ledgerSprint, setStatus } from '../conductor/conductor-helpers.mjs';
 
 test('e2e: sprints: a missed checkpoint, then reached; a confirm again keeps the state', async () => {
   const w = await world('cd-spm', { plans: { 'pr-8': sprintPlan('demo', 41) } });
@@ -76,7 +76,7 @@ test('e2e: sprints: an interrupted replace, the priorities, 60 ended sprints, an
 });
 
 test('e2e: sprints: the routes, the deadline rules, a sprint with errors, cross-site requests and a second dashboard', async () => {
-  const w = await world('cd-spr');
+  const w = await world('cd-spr', { origin: true });
   const dl = tomorrow(18);
   const body = (over = {}) => ({ group: w.g, name: 'demo', goal: 'G', deadline: dl, tickets: ['#41 x'], ...over });
   const post = (b, r = '/api/sprint') => call(port, r, { method: 'POST', body: b });
@@ -141,13 +141,27 @@ test('e2e: sprints: the routes, the deadline rules, a sprint with errors, cross-
     ['/api/sprint/deadline', { group: w.g, name: 'demo', deadline: dl }], ['/api/sprint/discard', { group: w.g, name: 'demo' }],
     ['/api/sprint/note', { group: w.g, name: 'demo', ref: '#41', text: 'x' }], ['/api/sprint/ticket', { group: w.g, name: 'demo', ticket: '#73 x' }]])
     assert.equal((await call(port, r, { method: 'POST', body: b, headers: evil })).status, 403, r);
-  // a second dashboard confirms, and writes no event (only the watcher's dashboard does)
+  // a second dashboard (not the conductor owner) cannot confirm: Confirm makes branches, only the owner does git work
+  const origins = [w.api, w.web].map((name) => path.join(tmp, 'origins', name + '.git'));
+  const onOrigin = (branch) => origins.map((o) => execFileSync('git', ['--git-dir', o, 'ls-remote', '--heads', o, branch], { encoding: 'utf8' }).includes('refs/heads/' + branch));
+  const demoFile = path.join(sprintsOf(w.g), 'demo.md');
+  const proposedText = readFileSync(demoFile, 'utf8');
   const p2 = await freePort();
   // the watcher is off, so it has no tick hook either
   const second = await startServer(envFor(home, p2, { DASH_WATCH_MS: '0', DASH_TEST_TICK: '' }));
   try {
     const before = (await groupEvents(port, w.g)).length;
-    assert.deepEqual((await setStatus(p2, w.g, 'demo', 'active')).body, { ok: true, status: 'active' });
+    assert.deepEqual(await setStatus(p2, w.g, 'demo', 'active'), { status: 409, body: { error: 'The conductor runs in the dashboard that runs the watcher.' } });
+    assert.equal(readFileSync(demoFile, 'utf8'), proposedText, 'the file stays proposed');
     assert.equal((await groupEvents(port, w.g)).length, before, 'no event from the second dashboard');
+    assert.deepEqual(onOrigin('sprint/demo'), [false, false], 'no branch from the second dashboard');
   } finally { await stop(second); }
+  // the owner's dashboard confirms: sprint/demo on both bare origins
+  const ok = await setStatus(port, w.g, 'demo', 'active');
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.ok, true);
+  assert.equal(ok.body.status, 'active');
+  assert.deepEqual(ok.body.repos.map((x) => [x.project, x.result]).sort(), [[w.api, 'made'], [w.web, 'made']], JSON.stringify(ok.body));
+  assert.deepEqual(onOrigin('sprint/demo'), [true, true]);
+  assert.match(readFileSync(demoFile, 'utf8'), /- \*\*Status\*\*: active\n[^]*- \*\*Kind\*\*: branch\n/);
 });

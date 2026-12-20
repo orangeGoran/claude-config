@@ -11,7 +11,8 @@ for (const [status, first] of [['active', 'zzz'], ['proposed', 'aaa']]) {
       aaa: sprintPlanText(wait, []),
       zzz: sprintPlanText(wait, ['- **Sprint**: s1', '- **Tickets**: #41']),
     } });
-    writeSprint('sp41' + tag, 's1', { status });
+    // a proposed sprint with no Kind line reads as a branch sprint: Kind base keeps the Base: main plan zzz startable
+    writeSprint('sp41' + tag, 's1', { status, kind: status === 'proposed' ? 'base' : '' });
     try {
       register([{ name: 'api41' + tag, root: api }, { name: 'web41' + tag, root: web, group: 'sp41' + tag }]);
       await settle(async () => ofType(await events('web41' + tag), 'wait-met').length === 2, 'two wait-met');
@@ -52,7 +53,7 @@ test('sprints: dash launch refuses a plan whose sprint is not active, and a plan
   try {
     await seen('gos');
     r.push('s9plan', 'nosprint', 'runs', 'late', 'errplan', 'ticketplan'); r.validate('s9plan', 'nosprint', 'runs', 'late', 'errplan', 'ticketplan');
-    writeSprint('gosg', 's9', { status: 'proposed' });
+    writeSprint('gosg', 's9', { status: 'proposed', kind: 'base' });
     assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is proposed" } });
     writeSprint('gosg', 's9', { status: 'paused' });
     assert.deepEqual(await launchGo('gos', 's9plan'), { status: 409, body: { error: "the plan's sprint s9 is paused" } });
@@ -248,13 +249,13 @@ test('sprints: sprint-branch refuses a short sprint and a proposed long sprint w
   try {
     await seen('sbs');
     writeSprint('sbz', 'quick');
-    assert.deepEqual(await branchPost('sbz', 'quick'), { status: 409, body: { error: 'sprint quick is short: only a long sprint gets a branch' } });
+    assert.deepEqual(await branchPost('sbz', 'quick'), { status: 409, body: { error: 'sprint quick runs on the base branch: only a sprint with a branch gets one' } });
     writeSprint('sbz', 'later', { status: 'proposed', kind: 'long' });
     assert.equal((await branchPost('sbz', 'later')).status, 409);
     assert.equal(shaOf(a.origin, 'refs/heads/sprint/quick') + shaOf(a.origin, 'refs/heads/sprint/later'), '');
     const d = dashRun('sprint-branch', 'sbz', 'quick');
     assert.equal(d.code, 1);
-    assert.match(d.stderr, /dash: 409 sprint quick is short/);
+    assert.match(d.stderr, /dash: 409 sprint quick runs on the base branch/);
   } finally { unregister(['sbs']); }
 });
 

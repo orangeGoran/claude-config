@@ -21,7 +21,7 @@ const LINES = [
   'validation rounds: 2',
   'board: none',
   'lead shop-api: working',
-  'sprint export: active, priority 1, deadline 2026-12-31, engines test codex, 1/2 tickets done',
+  'sprint export: active, priority 1, deadline 2026-12-31, on the base branch, engines test codex, 1/2 tickets done',
   'upgrade shop-web: outdated, run running, PR #12',
 ];
 
@@ -34,6 +34,11 @@ test('ledgerText with file: false leaves out the ledger line and the ledger file
   assert.equal(t, LINES.join('\n'));
   assert.doesNotMatch(t, /ledger:/);
   assert.doesNotMatch(t, /note one/);
+});
+
+test('ledgerText names the branch of a sprint with a branch, with no word long', () => {
+  const t = ledgerText({ group: 'shop', sprints: [{ name: 'lang', status: 'proposed', priority: 2, deadlineText: '2026-12-31', kind: 'long', tickets: [] }] }, { file: false });
+  assert.equal(t.split('\n').find((l) => l.startsWith('sprint ')), 'sprint lang: proposed, priority 2, deadline 2026-12-31, branch sprint/lang, 0/0 tickets done');
 });
 
 test('ledgerText says "no file yet" for a missing ledger file, and enginesText gives "" for no engines', () => {

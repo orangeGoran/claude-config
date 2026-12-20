@@ -168,9 +168,9 @@ function checklistHtml(d, ckChat, part = 'all') {
           const errs = (s.errors || []).length;
           return '<div class="ck-yrow ck-sprint-ask"><span class="ck-yt">Sprint <b>' + ctx.esc(s.name) + '</b> waits for your confirm' +
             '<span class="dim">' + (s.deadlineText ? ' · deadline ' + ctx.esc(s.deadlineText) : '') +
-            (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + (s.name || '')) : '') + (also ? ' · also in other sprints: ' + also + ' tickets' : '') + '</span>' +
+            (s.kind === 'long' ? ' · ' + ctx.esc('sprint/' + (s.name || '')) : '') + (also ? ' · also in other sprints: ' + also + ' tickets' : '') + '</span>' +
             (errs ? ' <span class="bad">· ' + errs + (errs > 1 ? ' errors' : ' error') + ': fix the file first</span>' : '') + '</span>' +
-            '<span class="ck-ybtns">' + (!errs ? '<button class="mini primary" data-sprint-act="active" data-sprint="' + ctx.escA(s.name) + '">Confirm</button>' : '') +
+            '<span class="ck-ybtns">' + (!errs ? '<button class="mini primary" data-sprint-act="confirm" data-sprint="' + ctx.escA(s.name) + '">Confirm</button>' : '') +
             '<button class="mini" data-sprint-act="open" data-sprint="' + ctx.escA(s.name) + '">' + icon('edit') + 'Edit</button>' +
             '<button class="mini" data-sprint-act="discard" data-sprint="' + ctx.escA(s.name) + '">Discard…</button></span>' +
             // what Confirm does, as on the Next card (sprintConfirmHtml() of the sprints feature)
