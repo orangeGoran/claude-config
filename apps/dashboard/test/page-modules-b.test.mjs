@@ -184,6 +184,13 @@ test('newStaleUpgrades gives each stale upgrade PR once per templates hash', () 
   assert.deepEqual(again, [{ name: 'acme-api', number: 440, seen: 'acme-api|' + 'c'.repeat(16), chat: '' }]);
 });
 
+test('opensOpen opens only the cards that ask the owner to act', () => {
+  assert.equal(alerts.opensOpen('warn'), true, 'needs you, permission ask, stale upgrade');
+  assert.equal(alerts.opensOpen('bad'), true, 'failed or blocked run');
+  assert.equal(alerts.opensOpen('ok'), false, 'finished run or an answer starts hidden');
+  assert.equal(alerts.opensOpen(undefined), false);
+});
+
 test('pillParts offers Hide all while a card is open, and Clear all always', () => {
   const card = (id, open) => ({ id, open });
   const allOpen = alerts.pillParts([card('a', true), card('b', true)], false);
