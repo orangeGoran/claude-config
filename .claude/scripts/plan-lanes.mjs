@@ -296,8 +296,9 @@ function waitStateOf(slug, conditions) {
     // the watcher skips a plan with a run report (server.mjs watchProject: `p.run`), so it never checks or starts it
     : slug in runStatus ? `run report .plans/auto-runs/${slug}.md exists: the watcher does not check or start it; launch it by hand when the condition is met`
     : !Object.keys(watch).length ? 'no watcher state: start the plans dashboard to check the conditions'
-    // the watcher skips a plan it started before (server.mjs watchProject: `next.launched`), also after a failed start
-    : changed && watch.launched?.[slug] ? 'the Waits for lines changed after the watcher started the plan: it does not check or start it again; launch it by hand when the condition is met'
+    // the watcher skips a plan it started before (watcher.mjs: `next.launched`); after a failed start with no run and no
+    // worktree it checks the changed lines again only when it knows the old lines (the start record or watch.json waits)
+    : changed && watch.launched?.[slug] ? 'the Waits for lines changed after the watcher started the plan: the watcher checks them again only when that start failed and it knows the old lines; else launch it by hand when the condition is met'
     : changed ? "the Waits for lines changed after the watcher's last check: it checks them again on its next tick"
     // checkedAt moves only when the watcher's PR read works (server.mjs watchProject step 1)
     : stale ? `watcher last checked ${checkedAt ? when : 'never'}: start the plans dashboard, or check that its gh can read the PRs`

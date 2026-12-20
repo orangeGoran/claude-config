@@ -38,6 +38,7 @@
 # AUTO_PIPELINE_ENGINE_IMPLEMENT, AUTO_PIPELINE_ENGINE_TEST (set by the plans dashboard): claude (default) or codex: the launcher runs the implement or test step
 # as one codex exec session with full access (no sandbox); a test step with a browser test stays on Claude.
 # AUTO_PIPELINE_ENGINE_NOTE: why the dashboard set a step back to claude.
+# A start saves these engine values in .plans/auto-runs/<slug>-engines.env; a --resume with none of the four step values set reads them from it.
 # AUTO_PIPELINE_BIG_FILE_RULE: unset or any value but 0 = a Read hook (big-file-guard.mjs) refuses a whole read of a file over 800 lines and a range over 200 lines,
 # and logs each read of such a file to ~/.claude/pipeline-dashboard/big-file-reads.jsonl; 0 = off.
 # AUTO_PIPELINE_LEAN_START: unset or 1 (default) = each session starts lean: no claude.ai connectors, no MCP servers,
@@ -138,7 +139,7 @@ deny_args() {
   return 0
 }
 
-usage() { sed -n '2,50p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,51p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 1; }
 
 now() { date '+%Y-%m-%d %H:%M:%S'; }
 
@@ -996,6 +997,67 @@ engine_line() { # $1 = report
   return 0
 }
 
+# Saves the engines of this start in the file $1 (the engines file <slug>-engines.env), so a resume
+# with no engine env uses them again. Only when at least one of the four step variables is set. Writes one
+# NAME=value line for each step whose value is exactly claude or codex (code-review: also claude-lean), and
+# the note line AUTO_PIPELINE_ENGINE_NOTE (only [A-Za-z0-9._ ;:%-] kept, one line, max 160 characters).
+# Example: AUTO_PIPELINE_ENGINE_TEST=codex writes "AUTO_PIPELINE_ENGINE_TEST=codex". Writes $1.tmp, then
+# moves it to $1; on a failed write or move it removes $1.tmp and keeps the old $1. Returns 0.
+engines_save() { # $1 = file
+  local name val note keep='[^A-Za-z0-9._ ;:%-]' any=0 out=''
+  for name in AUTO_PIPELINE_ENGINE_IMPLEMENT AUTO_PIPELINE_ENGINE_TEST AUTO_PIPELINE_ENGINE_CODE_REVIEW AUTO_PIPELINE_ENGINE_TEST_REVIEW; do
+    [ -z "${!name+x}" ] || any=1
+  done
+  [ "$any" = 1 ] || return 0
+  note="${AUTO_PIPELINE_ENGINE_NOTE:-}"
+  note="${note//$keep/}"
+  for name in AUTO_PIPELINE_ENGINE_IMPLEMENT AUTO_PIPELINE_ENGINE_TEST AUTO_PIPELINE_ENGINE_CODE_REVIEW AUTO_PIPELINE_ENGINE_TEST_REVIEW; do
+    val="${!name:-}"
+    case "$val" in
+      claude|codex) out+="$name=$val"$'\n' ;;
+      claude-lean) [ "$name" != AUTO_PIPELINE_ENGINE_CODE_REVIEW ] || out+="$name=$val"$'\n' ;;
+    esac
+  done
+  out+="AUTO_PIPELINE_ENGINE_NOTE=${note:0:160}"$'\n'
+  # one write: its exit code covers the whole file, so a part-written file never replaces the last complete one
+  printf '%s' "$out" > "$1.tmp" 2>/dev/null && mv -f "$1.tmp" "$1" 2>/dev/null || rm -f "$1.tmp" 2>/dev/null || true
+  return 0
+}
+
+# Restores the engines of the last start from the file $1 (see engines_save), only when none of the four
+# step variables is set (the env wins) and $1 is a file. Accepts a step line only for the four names with
+# exactly claude or codex (code-review: also claude-lean), and the note line; skips any other line. Exports
+# each accepted value. When it accepted at least one step value, it then sets the note to its first 120
+# characters plus "; restored from the last start" (only "restored from the last start" for an empty note),
+# unless the note holds that text already; with no accepted step value it does not change the note.
+# Example: a file with "AUTO_PIPELINE_ENGINE_TEST=codex" exports AUTO_PIPELINE_ENGINE_TEST=codex.
+# A missing or unreadable file changes nothing. Returns 0.
+engines_restore() { # $1 = file
+  local name val note='' keep='[^A-Za-z0-9._ ;:%-]' mark='restored from the last start' got=0
+  for name in AUTO_PIPELINE_ENGINE_IMPLEMENT AUTO_PIPELINE_ENGINE_TEST AUTO_PIPELINE_ENGINE_CODE_REVIEW AUTO_PIPELINE_ENGINE_TEST_REVIEW; do
+    [ -z "${!name+x}" ] || return 0
+  done
+  [ -f "$1" ] && [ -r "$1" ] || return 0
+  while IFS='=' read -r name val || [ -n "$name" ]; do
+    case "$name" in
+      AUTO_PIPELINE_ENGINE_IMPLEMENT|AUTO_PIPELINE_ENGINE_TEST|AUTO_PIPELINE_ENGINE_TEST_REVIEW)
+        case "$val" in claude|codex) export "$name=$val"; got=1 ;; esac ;;
+      AUTO_PIPELINE_ENGINE_CODE_REVIEW)
+        case "$val" in claude|codex|claude-lean) export "$name=$val"; got=1 ;; esac ;;
+      AUTO_PIPELINE_ENGINE_NOTE)
+        val="${val//$keep/}"; note="${val:0:160}" ;;
+    esac
+  done < "$1" || true
+  [ "$got" = 1 ] || return 0
+  case "$note" in
+    *"$mark"*) ;;
+    '') note="$mark" ;;
+    *) note="${note:0:120}; $mark" ;;
+  esac
+  export AUTO_PIPELINE_ENGINE_NOTE="$note"
+  return 0
+}
+
 # Prints the compaction window of a session for AUTO_PIPELINE_COMPACT_WINDOW: a whole number from
 # 100000 to 9999999 (unset or empty = 200000), or "off: <reason>". The reasons, the first that
 # matches wins: AUTO_PIPELINE_FRESH_SESSIONS=0, AUTO_PIPELINE_COMPACT_WINDOW=0, not a whole number,
@@ -1535,8 +1597,9 @@ if [ "${1:-}" = "--cleanup" ]; then
   drop_suite_marks "$slug"
   # the ticket bodies are on GitHub; these files hold defect evidence
   rm -f "$RUNS_DIR/$slug-related.json" "$RUNS_DIR/$slug-pr-body-live.md" "$RUNS_DIR/$slug"-ticket-D*.md
-  # the handoff file of the run
+  # the handoff file and the engines file of the run
   rm -f "$RUNS_DIR/$slug-handoff.md"
+  rm -f "$RUNS_DIR/$slug-engines.env"
   # the files of a Codex implement or test step (codex_step)
   rm -f "$RUNS_DIR/$slug-codex-implement.txt" "$RUNS_DIR/$slug-codex-test.txt" "$RUNS_DIR/$slug-codex-implement.out" \
     "$RUNS_DIR/$slug-codex-test.out" "$RUNS_DIR/$slug-codex-mark.json" "$RUNS_DIR/$slug-codex-implement-lint.txt" \
@@ -1660,6 +1723,9 @@ if [ "${1:-}" = "--resume" ]; then
     exit 1
   fi
   echo "- $(now) — resume requested (mode: $STOP_AFTER)" >> "$report"
+  # a resume with no engine env uses the engines of the last start (the engines file)
+  engines_restore "$RUNS_DIR/$slug-engines.env"
+  engines_save "$RUNS_DIR/$slug-engines.env"
   engine_line "$report"
   set_report_line "$report" Mode "$STOP_AFTER ($(mode_label "$STOP_AFTER"))"
   set_report_line "$report" Outcome running
@@ -1854,6 +1920,9 @@ for plan in "${PLANS[@]}"; do
   rm -f "$RUNS_DIR/$slug-codex-implement.txt" "$RUNS_DIR/$slug-codex-test.txt" "$RUNS_DIR/$slug-codex-implement.out" \
     "$RUNS_DIR/$slug-codex-test.out" "$RUNS_DIR/$slug-codex-mark.json" "$RUNS_DIR/$slug-codex-implement-lint.txt" \
     "$RUNS_DIR/$slug-codex-test-lint.txt" "$RUNS_DIR/$slug-codex-gate.out"
+  # the engines of this start, for a resume with no engine env
+  rm -f "$RUNS_DIR/$slug-engines.env"
+  engines_save "$RUNS_DIR/$slug-engines.env"
   fresh_arg="$(fresh_args "$RUNS_DIR/$slug-handoff.md")"
   # the engine per review step of verify, from the plans dashboard setting
   engine_arg="$(engine_args)"
