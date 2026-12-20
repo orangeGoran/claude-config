@@ -23,6 +23,18 @@ const REPLY_MAX = 20000;
 /** A shadow batch id: the send time in ms, then 4 random hex characters (newest last in a sort). */
 const ID_RE = /^\d{13}-[0-9a-f]{4}$/;
 
+/**
+ * Gives the usage of one Codex turn from the session totals `now` and `before` (the total after the last turn of the
+ * same session, or null for a new session): each number field of `now` less the same field of `before`.
+ * Example: now { input_tokens: 900 }, before { input_tokens: 600 } → { input_tokens: 300 }.
+ */
+export function turnUsage(now, before) {
+  if (!now || typeof now !== 'object') return null;
+  const out = {};
+  for (const [k, v] of Object.entries(now)) if (Number.isFinite(v)) out[k] = Math.max(0, v - (Number.isFinite(before?.[k]) ? before[k] : 0));
+  return out;
+}
+
 const hash = (s) => createHash('sha1').update(s).digest('hex').slice(0, 12);
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
 const writeJson = (f, v) => {
@@ -98,11 +110,13 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, log =
     const r = await codexOnce(dir, resume, resume ? said + '\n\n' + SHADOW_REMINDER : intro + '\n\n' + said);
     const reply = r.messages.join('\n\n');
     const actions = shadowActions(reply);
-    // a failed resume starts a new session next time; a good run keeps its thread
-    writeJson(sf, !r.error && r.thread ? { thread: r.thread, intro: hash(intro) } : {});
+    // a failed resume starts a new session next time; a good run keeps its thread and the session total of its usage
+    writeJson(sf, !r.error && r.thread ? { thread: r.thread, intro: hash(intro), usage: r.usage || null } : {});
+    // codex gives the total of the whole session at each turn end: this turn's usage is the growth since the last turn
+    const turn = turnUsage(r.usage, resume && sess.thread === r.thread ? sess.usage : null);
     writeJson(file(group, 'codex', item.id), {
       status: r.error ? 'failed' : 'done', ms: Date.now() - started, reply: reply.slice(0, REPLY_MAX), actions,
-      noBlock: actions === null, commands: r.commands, usage: r.usage, error: r.error, session: r.thread,
+      noBlock: actions === null, commands: r.commands, usage: turn, error: r.error, session: r.thread,
     });
     if (r.error) log('shadow ' + group + ': ' + r.error);
   };
@@ -112,9 +126,10 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, log =
     if (!w || w.busy || !w.items.length) return;
     w.busy = true;
     const item = w.items.shift();
+    w.current = item.id;
     runOne(group, item)
       .catch((e) => { log('shadow ' + group + ': ' + String(e.message || e)); try { writeJson(file(group, 'codex', item.id), { status: 'failed', error: String(e.message || e) }); } catch {} })
-      .finally(() => { w.busy = false; pump(group); });
+      .finally(() => { w.busy = false; w.current = null; pump(group); });
   };
 
   /** Removes the files of the batches of `group` after the newest SHADOW_KEEP. */
@@ -163,13 +178,18 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, log =
     if (ID_RE.test(String(id))) writeJson(file(group, 'claude', id), { status, why: String(why) });
   };
 
+  // a run that this process does not know (the dashboard restarted during it) never ends: show it as lost
+  const live = (group, id) => { const w = waits.get(group); return !!w && (w.current === id || w.items.some((x) => x.id === id)); };
+  const lost = (group, id, codex) => (codex && ['running', 'waiting'].includes(codex.status) && !live(group, id)
+    ? { ...codex, status: 'lost', why: 'the dashboard restarted during the shadow run' } : codex);
+
   /** Gives the records of `group`, newest first, each with its compare when both sides are done, and the score of all. */
   const list = (group) => {
     let ids = [];
     try { ids = readdirSync(sdir(group)).map((n) => /^batch-(.+)\.json$/.exec(n)?.[1]).filter((x) => x && ID_RE.test(x)); } catch {}
     ids.sort().reverse();
     const records = ids.map((id) => {
-      const batch = readJson(file(group, 'batch', id)) || {}, claude = readJson(file(group, 'claude', id)), codex = readJson(file(group, 'codex', id));
+      const batch = readJson(file(group, 'batch', id)) || {}, claude = readJson(file(group, 'claude', id)), codex = lost(group, id, readJson(file(group, 'codex', id)));
       const both = claude?.status === 'done' && codex?.status === 'done' && Array.isArray(codex.actions);
       return { id, at: batch.at, kind: batch.kind || 'batch', text: batch.text || '', claude, codex, pick: readJson(file(group, 'pick', id)), compare: both ? compareActions(claude.actions, codex.actions) : null };
     });
