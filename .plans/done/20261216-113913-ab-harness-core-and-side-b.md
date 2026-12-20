@@ -1,7 +1,7 @@
 # Plan: A/B test harness core and side B (plain Claude session)
 
 - **Base**: main
-- **Parent**: `.plans/20261216-113912-pipeline-ab-test-parent.md`
+- **Parent**: `.plans/done/20261216-113912-pipeline-ab-test-parent.md`
 - **Tickets**: #345
 - **Sprint**: pipeline-ab-test
 - **Lane**: full (off: pipeline.fastLane is not set)
