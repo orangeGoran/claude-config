@@ -662,6 +662,29 @@ test('(t) a tap before the card send answers finds its button; a refused send re
   } finally { await h.close(); }
 });
 
+test('(w) a card whose send ended after the lock moved (msg null) is found by a reply, and a tap gives it its message id', async () => {
+  const h = await harness();
+  try {
+    // the lock holds at the start of sendCard() and is gone after the send: the record keeps msg null
+    h.st.lockSeq = [true, false];
+    h.tg.onEvents(h.projs['shop-api'], [blocked(SLUG)]);
+    await until(() => h.sends().length === 1);
+    await sleep(200);
+    const card = h.sends()[0];
+    assert.equal(h.bot().cards[0].msg, null, 'no record write without the lock');
+    // the reply carries the keyboard of the card it answers
+    const m = h.say('merge it', { to: card.id });
+    m.reply_to_message.reply_markup = card.body.reply_markup;
+    await h.tg.pollOnce();
+    assert.equal(h.chatMsgs.length, 1, 'the reply reaches the conductor');
+    assert.equal(h.chatMsgs[0].b.text, 'About the plan shop-api/' + SLUG + ': merge it');
+    // a tap on the card fills in its message id
+    h.tap(dataOf(card.body, 'Status'), card.id);
+    await h.tg.pollOnce();
+    assert.equal(h.bot().cards[0].msg, card.id);
+  } finally { await h.close(); }
+});
+
 test('(v) the store follows the bot and the chat of telegram.json, and a new setup during a batch stops it', async () => {
   const h = await harness();
   try {

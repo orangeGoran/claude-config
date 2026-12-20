@@ -112,12 +112,31 @@ export const findButton = (bot, token, now) => {
   return null;
 };
 
-/** Gives a new bot store with the button `token` marked `used: true`. */
-export const useButton = (bot, token) => ({
+/**
+ * Gives a new bot store with the button `token` marked `used: true`. A card with no message id yet (`msg: null`: the
+ * watcher lock moved during its send) gets the message id `msg` of the tap, so a later reply to it finds it.
+ */
+export const useButton = (bot, token, msg) => ({
   ...bot,
   cards: bot.cards.map((c) => ((c.buttons || []).some((b) => b.t === token)
-    ? { ...c, buttons: c.buttons.map((b) => (b.t === token ? { ...b, used: true } : b)) } : c)),
+    ? { ...c, ...(c.msg == null && Number.isInteger(msg) ? { msg } : {}), buttons: c.buttons.map((b) => (b.t === token ? { ...b, used: true } : b)) } : c)),
 });
+
+/**
+ * Gives the card that the reply `p` answers: the card with the message id `p.to`, else a card with no message id yet
+ * (`msg: null`) that has one of the button tokens `p.tokens` of the replied message. Gives undefined when none matches.
+ * Example: a card `{ msg: null, buttons: [{ t: '3f9a00000000', a: 'status' }] }` and `{ to: 7, tokens: ['3f9a00000000'] }` → that card.
+ */
+export const cardForReply = (bot, p) => bot.cards.find((x) => x.msg === p.to)
+  ?? bot.cards.find((x) => x.msg == null && (x.buttons || []).some((b) => (p.tokens || []).includes(b.t)));
+
+// the button tokens of the inline keyboard of a message (a reply carries the keyboard of the message it answers)
+const tokensOf = (m) => {
+  const rows = Array.isArray(m?.reply_markup?.inline_keyboard) ? m.reply_markup.inline_keyboard : [];
+  return rows.flatMap((r) => (Array.isArray(r) ? r : []))
+    .map((b) => /^b:([0-9a-f]{12})$/.exec(typeof b?.callback_data === 'string' ? b.callback_data : ''))
+    .filter(Boolean).map((m2) => m2[1]);
+};
 
 /**
  * Gives the update offset to read from: 0 for another bot (`botId`) or when the saved offset is OFFSET_TTL_MS old
@@ -138,8 +157,9 @@ export const withOffset = (bot, botId, offset, now) => (bot.botId === botId || b
  * Gives what the update `update` means, or null when it is not from the chat `chatId` (a button tap needs `from.id`
  * and `message.chat.id` equal to it; a message needs a private chat with that id):
  * `{ kind: 'button', queryId, token, msg }` for button data `b:<12 hex>`, `{ kind: 'other', queryId }` for other data,
- * `{ kind: 'command', msg, name, arg }` for `/name arg` (also as a reply), `{ kind: 'reply', msg, to, text }` for
- * another text that replies to a message, `{ kind: 'text', msg }` for any other message.
+ * `{ kind: 'command', msg, name, arg }` for `/name arg` (also as a reply), `{ kind: 'reply', msg, to, text, tokens }` for
+ * another text that replies to a message (`tokens`: the button tokens of the replied message), `{ kind: 'text', msg }`
+ * for any other message.
  * Example: `{ message: { message_id: 9, chat: { id: 42, type: 'private' }, text: '/status shop' } }` with chat 42 →
  * `{ kind: 'command', msg: 9, name: 'status', arg: 'shop' }`.
  */
@@ -163,7 +183,7 @@ export const parseUpdate = (update, chatId) => {
     const c = COMMAND_RX.exec(text.trim());
     if (c) return { kind: 'command', msg: msg.message_id, name: c[1].toLowerCase(), arg: (c[2] || '').trim() };
     const to = msg.reply_to_message?.message_id;
-    if (Number.isInteger(to)) return { kind: 'reply', msg: msg.message_id, to, text };
+    if (Number.isInteger(to)) return { kind: 'reply', msg: msg.message_id, to, text, tokens: tokensOf(msg.reply_to_message) };
   }
   return { kind: 'text', msg: msg.message_id };
 };

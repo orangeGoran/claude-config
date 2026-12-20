@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readBot, forBot, addCard, cardButtons, findButton, useButton, parseUpdate, startOffset, withOffset, botIdOf, sameConfig,
+import { readBot, forBot, addCard, cardButtons, findButton, useButton, cardForReply, parseUpdate, startOffset, withOffset, botIdOf, sameConfig,
   HELP_TEXT } from './bot.mjs';
 import { telegramBot } from './poll.mjs';
 
@@ -80,6 +80,19 @@ test('findButton gives null for an unknown, a used and an old token; useButton m
   assert.equal(findButton(used, T1, NOW), null);
   assert.equal(findButton(used, T2, NOW).button.a, 'status');
   assert.equal(bot.cards[0].buttons[0].used, undefined, 'useButton gives a new store');
+  assert.equal(useButton(bot, T1, 777).cards[0].msg, 501, 'a card with a message id keeps it');
+  const away = addCard(readBot(null), card({ msg: null }));
+  assert.equal(useButton(away, T1, 777).cards[0].msg, 777, 'a card with msg null takes the message id of the tap');
+  assert.equal(useButton(away, T1).cards[0].msg, null);
+});
+
+test('cardForReply finds a card by its message id, else a card with msg null by a button token of the replied message', () => {
+  const bot = addCard(addCard(readBot(null), card({ msg: 501, buttons: [{ t: 'aaaaaaaaaaaa', a: 'status' }] })), card({ msg: null, kind: 'conductor' }));
+  assert.equal(cardForReply(bot, { to: 501, tokens: [] }).msg, 501);
+  assert.equal(cardForReply(bot, { to: 777, tokens: [T2] }).kind, 'conductor', 'the card on its way is found by its token');
+  assert.equal(cardForReply(bot, { to: 777, tokens: ['aaaaaaaaaaaa'] }), undefined, 'a card that has a message id is found only by it');
+  assert.equal(cardForReply(bot, { to: 777, tokens: [] }), undefined);
+  assert.equal(cardForReply(bot, { to: 777 }), undefined);
 });
 
 const msg = (over = {}) => ({ message: { message_id: 9, chat: { id: 42, type: 'private' }, from: { id: 42 }, text: 'hello', ...over } });
@@ -92,7 +105,10 @@ test('parseUpdate accepts only the saved chat, and reads buttons, replies, comma
   assert.equal(parseUpdate(tap('b:' + T1, 42, 7), 42), null);
   assert.deepEqual(parseUpdate(tap('b:' + T1), '42'), { kind: 'button', queryId: 'q1', token: T1, msg: 501 });
   assert.deepEqual(parseUpdate(tap('b:../x'), 42), { kind: 'other', queryId: 'q1' });
-  assert.deepEqual(parseUpdate(msg({ text: 'resume it', reply_to_message: { message_id: 501 } }), 42), { kind: 'reply', msg: 9, to: 501, text: 'resume it' });
+  assert.deepEqual(parseUpdate(msg({ text: 'resume it', reply_to_message: { message_id: 501 } }), 42), { kind: 'reply', msg: 9, to: 501, text: 'resume it', tokens: [] });
+  const keyboard = { inline_keyboard: [[{ text: 'Resume', callback_data: 'b:' + T1 }, { text: 'Other', callback_data: 'x:1' }], [{ text: 'Status', callback_data: 'b:' + T2 }]] };
+  assert.deepEqual(parseUpdate(msg({ text: 'resume it', reply_to_message: { message_id: 501, reply_markup: keyboard } }), 42).tokens, [T1, T2],
+    'a reply carries the button tokens of the replied message');
   assert.deepEqual(parseUpdate(msg({ text: '/status@shop_bot  shop ' }), 42), { kind: 'command', msg: 9, name: 'status', arg: 'shop' });
   assert.deepEqual(parseUpdate(msg({ text: '/status shop', reply_to_message: { message_id: 501 } }), 42), { kind: 'command', msg: 9, name: 'status', arg: 'shop' });
   assert.deepEqual(parseUpdate(msg({ text: 'hello' }), 42), { kind: 'text', msg: 9 });

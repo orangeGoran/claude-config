@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { envMs } from '../../core/env.mjs';
 import { redactFull } from '../../core/watch.mjs';
 import { getUpdates, answerButton, setButtons } from './telegram.mjs';
-import { HELP_TEXT, THREAD_TTL_MS, botIdOf, cardButtons, findButton, useButton, parseUpdate, startOffset, withOffset, sameConfig as sameCfg } from './bot.mjs';
+import { HELP_TEXT, THREAD_TTL_MS, botIdOf, cardButtons, findButton, useButton, cardForReply, parseUpdate, startOffset, withOffset, sameConfig as sameCfg } from './bot.mjs';
 
 const OLD_BUTTON = 'This button was used or is too old.';
 const LOST_LOCK = 'The dashboard lost the watcher lock.';
@@ -98,7 +98,8 @@ export function telegramBot(ctx, { config, ready, sendCard, loadBot, saveBot }) 
     const now = Date.now();
     const g = findButton(fresh, p.token, now);
     if (!g) return answerButton(c, p.queryId, OLD_BUTTON);
-    const after = useButton(fresh, p.token);
+    // a card with msg null (the lock moved during its send) gets the message id of the tap
+    const after = useButton(fresh, p.token, p.msg);
     saveBot(after);
     const card = after.cards.find((x) => (x.buttons || []).some((y) => y.t === p.token));
     await setButtons(c, p.msg, cardButtons(card, now));
@@ -118,7 +119,8 @@ export function telegramBot(ctx, { config, ready, sendCard, loadBot, saveBot }) 
   };
 
   const onReply = async (c, p) => {
-    const card = loadBot().cards.find((x) => x.msg === p.to);
+    // a card with msg null (the lock moved during its send) is found by the button tokens of the replied message
+    const card = cardForReply(loadBot(), p);
     if (!card || !card.group || card.kind === 'status' || card.kind === 'note' || !p.text.trim()) return note(c, HELP_TEXT, p.msg);
     // a run card of an old held entry has no slug: it names only the project
     const about = card.slug ? 'About the plan ' + card.project + '/' + card.slug : 'About the project ' + card.project;
