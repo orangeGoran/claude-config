@@ -129,36 +129,79 @@ export const cardHtml = ({ text, link } = {}, { short = false } = {}) => {
 };
 
 /**
- * Sends one Telegram message with the settings `cfg`. Gives true when Telegram accepted it. It never throws, and it
- * never logs the address (the address holds the token). `fetchFn` replaces request() in a test.
- * With `html` (see cardHtml()), it sends `html` with parse_mode HTML and `text` as it is; when Telegram refuses the
- * HTML (HTTP 400), it sends `text` once more with no parse_mode and gives that result. With no `html`, it sends `text`
- * cut to 4000 characters.
+ * Calls the Telegram Bot API method `method` with the JSON `body` and the settings `cfg`. Gives `{ ok, status, result }`:
+ * `ok` is false on a refused HTTP status and on a JSON answer with `ok: false`; an answer with no JSON keeps the HTTP
+ * result. `result` is the JSON `result`, or null. It never throws. A log line names only the method and the HTTP
+ * status or the error code, never the address (it holds the token) and never the body.
+ * Example: `botCall(cfg, 'sendMessage', { chat_id: 42, text: 'hi' })` → `{ ok: true, status: 200, result: { message_id: 501 } }`.
  */
-export const sendTelegram = async (cfg, text, { fetchFn = request, timeoutMs = 10000, html } = {}) => {
-  if (!cfg || !cfg.token || cfg.chatId == null || !text) return false;
+export const botCall = async (cfg, method, body, { fetchFn = request, timeoutMs = 10000 } = {}) => {
   try {
-    const post = (fields) => fetchFn(telegramApi() + '/bot' + cfg.token + '/sendMessage', {
-      method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ chat_id: cfg.chatId, ...fields, disable_web_page_preview: true }),
-      timeoutMs,
+    const r = await fetchFn(telegramApi() + '/bot' + cfg.token + '/' + method, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), timeoutMs,
     });
-    let r;
-    if (html) {
-      r = await post({ text: html, parse_mode: 'HTML' });
-      if (r.status === 400) {
-        console.log('telegram: the HTML was refused (HTTP 400); sending the plain text');
-        r = await post({ text });
-      }
-    } else r = await post({ text: text.slice(0, 4000) });
-    if (!r.ok) console.log('telegram: send failed with HTTP ' + r.status);
-    return r.ok;
+    let data = null;
+    try { data = typeof r.json === 'function' ? await r.json() : null; } catch { data = null; }
+    const ok = !!r.ok && !(data && typeof data === 'object' && data.ok === false);
+    if (!ok) console.log('telegram: ' + method + ' failed with HTTP ' + r.status);
+    return { ok, status: r.status, result: data && typeof data === 'object' && 'result' in data ? data.result : null };
   } catch (e) {
     // only the error code: the message of a request error can hold the address, and the address holds the token
-    console.log('telegram: send failed (no answer: ' + (e?.code || e?.cause?.code || e?.name || 'unknown') + ')');
-    return false;
+    console.log('telegram: ' + method + ' failed (no answer: ' + (e?.code || e?.cause?.code || e?.name || 'unknown') + ')');
+    return { ok: false, status: 0, result: null };
   }
 };
+
+/**
+ * Sends one Telegram message with the settings `cfg` and gives `{ ok, messageId }` (`messageId` is the message id of
+ * the accepted send, else null). It never throws, and it never logs the address (the address holds the token).
+ * `fetchFn` replaces request() in a test.
+ * With `html` (see cardHtml()), it sends `html` with parse_mode HTML and `text` as it is; when Telegram refuses the
+ * HTML (HTTP 400), it sends `text` once more with no parse_mode and gives that result. With no `html`, it sends `text`
+ * cut to 4000 characters. `buttons` (rows of `{ text, callback_data }`) become the inline keyboard when a row is
+ * given; `replyTo` (a message id) makes the message a reply. Both go with each send.
+ */
+export const sendTelegramMsg = async (cfg, text, { fetchFn = request, timeoutMs = 10000, html, buttons, replyTo } = {}) => {
+  if (!cfg || !cfg.token || cfg.chatId == null || !text) return { ok: false, messageId: null };
+  const extra = {};
+  if (Array.isArray(buttons) && buttons.length) extra.reply_markup = { inline_keyboard: buttons };
+  if (typeof replyTo === 'number') extra.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
+  const post = (fields) => botCall(cfg, 'sendMessage', { chat_id: cfg.chatId, ...fields, ...extra, disable_web_page_preview: true }, { fetchFn, timeoutMs });
+  let r;
+  if (html) {
+    r = await post({ text: html, parse_mode: 'HTML' });
+    if (r.status === 400) {
+      console.log('telegram: the HTML was refused (HTTP 400); sending the plain text');
+      r = await post({ text });
+    }
+  } else r = await post({ text: String(text).slice(0, 4000) });
+  const id = r.ok && r.result && Number.isInteger(r.result.message_id) ? r.result.message_id : null;
+  return { ok: r.ok, messageId: id };
+};
+
+/**
+ * Sends one Telegram message with the settings `cfg` (see sendTelegramMsg()). Gives true when Telegram accepted it.
+ */
+export const sendTelegram = async (cfg, text, opts = {}) => (await sendTelegramMsg(cfg, text, opts)).ok;
+
+/**
+ * Reads the next bot updates from `offset` (getUpdates, long polling): Telegram waits up to `waitS` seconds for a new
+ * message or button tap. Gives `{ ok, status, updates }` (`updates` is [] when the answer has no list). Only messages
+ * and button taps (callback_query) are asked for.
+ */
+export const getUpdates = async (cfg, offset, { waitS = 50, fetchFn = request } = {}) => {
+  const r = await botCall(cfg, 'getUpdates', { offset, timeout: waitS, allowed_updates: ['message', 'callback_query'] },
+    { fetchFn, timeoutMs: (waitS + 15) * 1000 });
+  return { ok: r.ok, status: r.status, updates: Array.isArray(r.result) ? r.result : [] };
+};
+
+/** Answers the button tap `queryId` (answerCallbackQuery): Telegram shows `text` (at most 200 characters) as a toast. */
+export const answerButton = (cfg, queryId, text, { fetchFn = request } = {}) =>
+  botCall(cfg, 'answerCallbackQuery', { callback_query_id: queryId, text: String(text ?? '').slice(0, 200) }, { fetchFn });
+
+/** Sets the buttons of the sent message `messageId` (editMessageReplyMarkup); an empty list removes them. */
+export const setButtons = (cfg, messageId, buttons, { fetchFn = request } = {}) =>
+  botCall(cfg, 'editMessageReplyMarkup', { chat_id: cfg.chatId, message_id: messageId, reply_markup: { inline_keyboard: buttons } }, { fetchFn });
 
 /**
  * Gives the chat id of the last private chat that sent the bot a message (getUpdates), or null. The setup command

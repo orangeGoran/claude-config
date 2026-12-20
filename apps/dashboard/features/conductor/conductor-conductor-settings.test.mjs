@@ -1,18 +1,28 @@
 import { test } from 'node:test';
 import http from 'node:http';
 import { mkdirSync } from 'node:fs';
-import { assert, readFileSync, writeFileSync, existsSync, path, at, sleep, freePort, tmp, bin, home, envFor, startServer, stop, until, settle, newHome, call, groupDir, readJson, relaySocks, killRelay, world, dashAt, dash, two } from './conductor-helpers.mjs';
+import { assert, readFileSync, writeFileSync, existsSync, path, at, sleep, freePort, tmp, bin, home, envFor, startServer, stop, until, settle, newHome, call, groupDir, readJson, relaySocks, killRelay, world, dashAt, dash, two, tick } from './conductor-helpers.mjs';
 
-/** Starts a fake Telegram API on a free port. `bodies` holds the JSON body of each request. */
+/**
+ * Starts a fake Telegram API on a free port. `bodies` holds the JSON body of each sendMessage request; the message id
+ * of `bodies[i]` is 600 + i. getUpdates gives the items of `updates` from the asked offset.
+ */
 const fakeTelegram = async () => {
-  const bodies = [];
+  const bodies = [], updates = [];
   const srv = http.createServer((req, res) => {
     let b = '';
     req.on('data', (c) => { b += c; });
-    req.on('end', () => { try { bodies.push(JSON.parse(b)); } catch {} res.end('{"ok":true}'); });
+    req.on('end', () => {
+      let body = {};
+      try { body = JSON.parse(b); } catch {}
+      const method = req.url.split('/').pop();
+      if (method === 'getUpdates') { res.end(JSON.stringify({ ok: true, result: updates.filter((u) => u.update_id >= (body.offset || 0)) })); return; }
+      if (method === 'sendMessage') { bodies.push(body); res.end(JSON.stringify({ ok: true, result: { message_id: 600 + bodies.length - 1 } })); return; }
+      res.end('{"ok":true,"result":true}');
+    });
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  return { url: 'http://127.0.0.1:' + srv.address().port, bodies, close: () => new Promise((r) => srv.close(r)) };
+  return { url: 'http://127.0.0.1:' + srv.address().port, bodies, updates, close: () => new Promise((r) => { srv.closeAllConnections?.(); srv.close(r); }) };
 };
 /** Writes a Telegram setup with a fake token into the dashboard folder of the test HOME h. */
 const telegramSetup = (h) => {
@@ -56,7 +66,7 @@ test('e2e: dash ask writes one owner message with one notification; an owner mes
     assert.equal(cards.length, 1, 'one Telegram card for two asks');
     assert.equal(cards[0].parse_mode, 'HTML');
     assert.ok(cards[0].text.startsWith('<b>cd-ask · the conductor asks you</b>'), cards[0].text);
-    assert.match(cards[0].text, /\/\?checklist=cd-ask">Open<\/a>$/);
+    assert.match(cards[0].text, /\/open\?checklist=cd-ask">Open<\/a>$/);
     // a typed \n (the conductor runs one-line commands) is a line break of the message
     r = await dashAt(p, 'ask', w.g, 'All plans done.\\n**Web:**\\n1. #12 merge first');
     assert.equal(r.code, 0, r.stderr);
@@ -76,21 +86,30 @@ test('e2e: dash ask writes one owner message with one notification; an owner mes
   } finally { await stop(srv); await tg.close(); }
 });
 
-test('e2e: DASH_NO_NOTIFY turns off the macOS notification of dash ask, not its Telegram card', async () => {
+test('e2e: DASH_NO_NOTIFY turns off the macOS notification of dash ask, not its Telegram card; a Telegram reply and /status work', async () => {
   const h = newHome('home-ask-tg');
   const p = await freePort();
   const tg = await fakeTelegram();
   telegramSetup(h);
-  // the default env of envFor() has DASH_NO_NOTIFY=1
-  const srv = await startServer(envFor(h, p, { DASH_TELEGRAM_API: tg.url }));
+  // the default env of envFor() has DASH_NO_NOTIFY=1; the bot reads its updates once a second
+  const srv = await startServer(envFor(h, p, { DASH_TELEGRAM_API: tg.url, DASH_TELEGRAM_POLL_MS: '1000' }));
   try {
-    const w = await world('cd-asktg', { h, p });
+    const w = await world('cd-tg', { h, p });
     const r = await dashAt(p, 'ask', w.g, 'Merge #12 first?');
     assert.equal(r.code, 0, r.stderr);
     await until(() => askCards(tg).length >= 1, 'the Telegram card');
     await sleep(1000);
     assert.equal(askCards(tg).length, 1);
-    assert.ok(askCards(tg)[0].text.startsWith('<b>cd-asktg · the conductor asks you</b>'));
+    const card = askCards(tg)[0];
+    assert.ok(card.text.startsWith('<b>cd-tg · the conductor asks you</b>'));
+    // a reply of the owner's chat to the card reaches the conductor chat as an owner message
+    const chat = { id: 42, type: 'private' }, from = { id: 42 };
+    tg.updates.push({ update_id: 1, message: { message_id: 700, chat, from, text: 'please merge', reply_to_message: { message_id: 600 + tg.bodies.indexOf(card) } } });
+    await tick(p);
+    await until(() => w.users().some((u) => u.endsWith('please merge')), 'the Telegram reply in the conductor chat');
+    // /status gives the dash ledger lines of the group
+    tg.updates.push({ update_id: 2, message: { message_id: 701, chat, from, text: '/status cd-tg' } });
+    await until(() => tg.bodies.some((b) => String(b.text).startsWith('<b>cd-tg · status</b>') && b.text.includes('cd-tg-api, cd-tg-web')), 'the status card');
     for (const s of relaySocks(h, p, w.g)) await killRelay(s);
   } finally { await stop(srv); await tg.close(); }
 });
