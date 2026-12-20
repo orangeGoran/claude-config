@@ -121,7 +121,7 @@ test('project scope wiring: each view checks the pick where it draws, and the UR
   // that does not hold the group into the group
   const ck = fn('showChecklist');
   assert.match(ck, /const g = groups\.includes\(group\) \? group : groups\.includes\(own\) \? own : ckPick\(groups\);/);
-  assert.match(ck, /if \(!tab\) \{ renderList\(\); renderChecklist\(true\); return; \}/, 'the dock alone does not change the pick');
+  assert.match(ck, /if \(!tab\) \{ renderList\(\); showDockChat\(\); return; \}/, 'the dock alone does not change the pick');
   assert.match(ck, /if \(projScope && projScope !== 'group:' \+ g && own !== g\) scopeSet\('group:' \+ g\);/);
   // empty area: no checklist there (it is in the dock); a group pick makes its group the dock's group
   const guide = readFileSync(new URL('../features/settings/guide.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
