@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: bootstrap-project
+summary: |
+  The bootstrap-project templates get 1 update that the upgrade runs of the projects found: Say when a run is BLOCKED and when it needs an owner decision.
+internal: |
+  Say when a run is BLOCKED and when it needs an owner decision: Without the rule a run can report a real owner question as BLOCKED, or stop with NEEDS DECISION for a service that is down, and the dashboard then shows the wrong next action. (core/dot-claude/skills/skill-auto-pipeline/SKILL.md)
