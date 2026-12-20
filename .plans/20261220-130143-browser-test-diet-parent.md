@@ -31,8 +31,8 @@ Source: the browser-test subagent transcripts of 110 unique pipeline runs of 202
 
 ## Child plans in order
 
-1. **Lean browser tester** — `.plans/20261220-130144-lean-browser-tester.md`. A `browser-tester` agent (Sonnet, only the tools a test needs, a soft budget of about 60 tool calls), max 2 rounds, a blocked round does not count, a brief with the changed files, the skill and `notes.md` read once, screenshots only for layout checks. Measure on 3 web runs after the bootstrap upgrade.
-2. **Replay round** — not written yet. Round 1 writes a replay list (finding → script and step); a new `replay.mjs` of the browser-usability-test skill reruns the scripts with no AI and prints only pass or fail; an agent runs only for a script that breaks. Round 2, the finish rerun on the merged tree and the PR follow-ups use it. Open: the format of the replay list.
+1. **Lean browser tester** (#433) — `.plans/20261220-130144-lean-browser-tester.md`. A `browser-tester` agent (Sonnet, only the tools a test needs, a soft budget of about 60 tool calls), max 2 rounds, a blocked round does not count, a brief with the changed files, the skill and `notes.md` read once, screenshots only for layout checks. Measure on 3 web runs after the bootstrap upgrade.
+2. **Replay round** (#434) — not written yet. Round 1 writes a replay list (finding → script and step); a new `replay.mjs` of the browser-usability-test skill reruns the scripts with no AI and prints only pass or fail; an agent runs only for a script that breaks. Round 2, the finish rerun on the merged tree and the PR follow-ups use it. Open: the format of the replay list.
 3. **Diff facts for the brief** — not written yet. A script takes the test ids, labels and texts that the diff adds, for the brief. Write it only when the plan 1 runs still show many grep and sed calls of the tester.
 
 ## Open decisions
