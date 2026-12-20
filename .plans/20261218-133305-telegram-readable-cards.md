@@ -2,6 +2,8 @@
 
 - **Base**: main
 - **Parent**: `.plans/20261218-133304-telegram-two-way-parent.md`
+- **Tickets**: #414
+- **Sprint**: telegram-two-way
 - **Lane**: full (R1 size: 11 files, limit 4)
 
 ## Goal
