@@ -1,0 +1,14 @@
+kind: fixed
+audience: internal
+scope: public-repo
+summary: |
+  Old plan files, validation reports and one code comment no longer name a
+  real client. They now use made-up acme names or a `<client>` placeholder.
+internal: |
+  Ticket #355. Eleven committed files under `.plans/` and the doc comment of
+  the `refused` field in `apps/dashboard/features/test-workers/book.mjs` held
+  the client name of the old example registry entry. Repo names became
+  `acme-api` and `acme-web`, the group id became `acme`, prose became "the
+  client project", the two short dashboard tags became `ac-api` and `ac-web`,
+  and lines that discuss the old example value use `<client>`. The name stays
+  in the git history (an open owner decision).

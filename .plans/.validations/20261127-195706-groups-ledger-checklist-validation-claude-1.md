@@ -24,7 +24,7 @@
 - [Logic] `renderChecklist()` does not say what happens when `/api/ledger` fails (server restart, 400 after the group was removed in Settings). `await r.json()` on a 400 gives `{ error }`, and `checklistHtml()` then reads `d.ledger.text` of `undefined`. — Show a one-line error in the drawer and keep `_ck` empty.
 - [Tests] The 403 case covers only `GET /api/ledger`. — Also send `POST /api/ledger/open` with `Origin: https://evil.example` and assert 403 and no file.
 - [Tests] Step 8's `gitRemote()` uses `execFileSync` directly. The file already has `git(cwd, …a)` with `GIT_ENV` (`watcher.test.mjs:78`). — Reuse `git(root, 'init', '-q')` and `git(root, 'remote', 'add', 'origin', …)`.
-- [Public repo] `scripts/pipeline-projects.example.json:5` (the file that step 17 edits) has `"client": "Galileon"`, which may be a real client name, not made-up data. This is an existing line, not part of this plan. — The owner checks it; when it is a real client, the step changes it to a made-up name (for example `Acme`) too.
+- [Public repo] `scripts/pipeline-projects.example.json:5` (the file that step 17 edits) has `"client": "<client>"`, which may be a real client name, not made-up data. This is an existing line, not part of this plan. — The owner checks it; when it is a real client, the step changes it to a made-up name (for example `Acme`) too.
 - [Breaking changes] `state-load.mjs compare` (`apps/dashboard/state-load.mjs:118`) will report a difference when one port runs the old code and one the new code (new `group` and `tickets` fields). The plan says only "two builds of the same code". — Add one line: a compare of an old and a new build shows these two fields as a difference.
 
 ### Edge cases the plan should address
@@ -74,7 +74,7 @@ SHOULD FIX:
 7. Say what renderChecklist() shows when /api/ledger fails or returns 400, and keep _ck empty then.
 8. Add a 403 case for POST /api/ledger/open with Origin: https://evil.example (no file is written).
 9. In gitRemote(), reuse the file's git(cwd, …) helper with GIT_ENV. (evidence: apps/dashboard/test/watcher.test.mjs:78)
-10. Ask the owner whether "Galileon" in the example registry is a real client name; if yes, change it to a made-up name in step 17. (evidence: scripts/pipeline-projects.example.json:5)
+10. Ask the owner whether "<client>" in the example registry is a real client name; if yes, change it to a made-up name in step 17. (evidence: scripts/pipeline-projects.example.json:5)
 11. In Breaking changes, add that state-load.mjs compare of an old and a new build shows the new group and tickets fields as a difference. (evidence: apps/dashboard/state-load.mjs:118)
 
 ADD THESE EDGE CASES:
