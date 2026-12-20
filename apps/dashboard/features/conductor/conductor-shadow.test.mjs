@@ -56,7 +56,7 @@ test('e2e: an owner message goes to the shadow; both sides compare; the next one
   assert.deepEqual(second.claude.actions, []);
   const c2 = calls(w.g)[1];
   assert.deepEqual(c2.args.slice(0, 2), ['exec', 'resume']);
-  assert.match(c2.input, /^The real conductor's last answer, which the owner answers:\nok \d+\n\nMessage from the owner \(the conductor got it too\):\ngo 1/);
+  assert.match(c2.input, /^The real conductor ran in its last turn:\n- dash send sh-x-web --new "plan the frontend of #41"\n\nThe real conductor's last answer, which the owner answers:\nok \d+\n\nMessage from the owner \(the conductor got it too\):\ngo 1/);
   const score = (await shadowOf(w.g)).score;
   assert.equal(score.batches, 2);
   assert.equal(score.byKind.batch, null);
