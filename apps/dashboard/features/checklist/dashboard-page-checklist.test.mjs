@@ -76,7 +76,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
     // the lead tabs go to the tab row of the dock (dock.js); a lead tab click there calls pickLead() of initChecklistPanel()
     const dockLeads = [];
     const setDockLeads = (h, open, group) => dockLeads.push([h, open, group]);
-    const pickLead = ${pick(/pickLead: \(lead\) => \{[^\n]*?renderChecklist\(true\); \}/).replace('pickLead: ', '')};
+    const pickLead = ${pick(/pickLead: \(lead\) => \{[^\n]*?showDockChat\(\); \}/).replace('pickLead: ', '')};
     ${pick(/^function paintCkChats\(K, pick, body\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^function bindCkCond\(bar, pick, body\) \{[\s\S]*?\n\}$/m)}
     const bindJumpCard = () => {};
@@ -108,6 +108,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^function ckTargets\(pick\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
+    ${pick(/^async function showDockChat\(\) \{[\s\S]*?\n\}$/m)}
     return { part: () => lastPart, renderChecklist, calls, synced, posts, dock, dockLeads, pickLead, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };

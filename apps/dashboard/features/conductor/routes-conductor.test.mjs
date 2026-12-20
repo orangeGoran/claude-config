@@ -34,7 +34,7 @@ test('CONDUCTOR_NEEDS covers every context read and reports a missing key', () =
 });
 test('route rows have the expected methods and paths', () => {
   const { routes } = conductorRoutes(fakeCtx());
-  assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), ['GET /api/lead', 'POST /api/conductor', 'POST /api/lead/send', 'POST /api/conductor/launch', 'POST /api/conductor/ask']);
+  assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), ['GET /api/lead', 'POST /api/conductor', 'POST /api/lead/send', 'POST /api/conductor/launch', 'POST /api/conductor/ask', 'GET /api/conductor/shadow', 'POST /api/conductor/shadow/pick']);
   assert.deepEqual(routeProblems(routes), []);
 });
 

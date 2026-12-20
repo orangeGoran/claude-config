@@ -67,7 +67,8 @@ test('a project chat: Ask starts a chat in the repo root, the chat routes work f
     const demo = await pcDemo();
     const entry = demo.chats.find((c) => c.slug === slug);
     assert.deepEqual({ ...entry, chatting: undefined, createdAt: undefined, lastActive: undefined },
-      { slug, type: 'ask', title: 'Where does the invoice PDF get its fonts?', archived: false, chatting: undefined, chatWaits: 0, createdAt: undefined, lastActive: undefined });
+      { slug, type: 'ask', title: 'Where does the invoice PDF get its fonts?', asked: 'Where does the invoice PDF get its fonts?', archived: false, pinned: false, ids: ['ses-probe'],
+        fromLead: false, leadRead: false, chatting: undefined, chatWaits: 0, createdAt: undefined, lastActive: undefined });
     // lastActive is the last write of the session's transcript, so it is not before the start
     assert.ok(Date.parse(entry.lastActive) >= Date.parse(entry.createdAt) - 1000, 'lastActive comes from the transcript');
     assert.deepEqual(demo.plans.map((p) => p.slug), plansBefore, 'a project chat is no plan');
