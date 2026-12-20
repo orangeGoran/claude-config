@@ -504,19 +504,20 @@ test('the page: sprintHistoryHtml folds each ended sprint with its result, its t
   assert.match(src, /querySelectorAll\('\[data-sprint-act\]'\)\.forEach\(\(b\) => b\.addEventListener\('click', async \(e\) => \{\n[^\n]*\n\s*if \(e\) e\.preventDefault\(\);/);
 });
 
-test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, shows an error, and paints the checklist again', async () => {
+test('the page: bindSprintBox posts Confirm and End (after a yes), opens the ✎ Edit dialog, shows an error, and paints the checklist again', async () => {
   const src = readFileSync(new URL('./sprint-share.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const m = src.match(/^function bindSprintBox\(body, group\) \{[\s\S]*?\n\}$/m);
   assert.ok(m, 'main.js has bindSprintBox');
   const posts = [], alerts = [], asked = [];
   let answer = { ok: true }, yes = true, paints = 0;
-  const ckSprintTab = new Map();
-  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'ckSprintTab', m[0] + '\nreturn { bindSprintBox };')(
+  const ckSprintTab = new Map(), opened = [];
+  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'ckSprintTab', 'openSprintEditor', m[0] + '\nreturn { bindSprintBox };')(
     async (url, data) => { posts.push([url, data]); return answer; },
     (q) => { asked.push(q); return yes; },
     (x) => alerts.push(x),
     () => { paints++; },
     ckSprintTab,
+    (g, n) => { opened.push([g, n]); },
   );
   const btn = (act, name) => { const b = { dataset: { sprintAct: act, sprint: name }, on: null, addEventListener: (ev, fn) => { b.on = fn; } }; return b; };
   const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo'), btn('discard', 'idea'), btn('merge', 'lang-demo')];
@@ -535,9 +536,15 @@ test('the page: bindSprintBox posts Confirm, End (after a yes) and ✎ Edit, sho
   yes = true;
   await buttons[1].on();
   assert.deepEqual(posts.pop(), ['/api/sprint/status', { group: 'acme', name: 'lang-demo', status: 'ended' }]);
-  answer = { error: 'sprint changed, try again' };
+  // ✎ Edit opens the edit dialog of the page: no post (no VS Code) and no paint
   await buttons[2].on();
-  assert.deepEqual(posts.pop(), ['/api/sprint/open', { group: 'acme', name: 'lang-demo' }]);
+  assert.deepEqual(opened, [['acme', 'lang-demo']]);
+  assert.equal(posts.length, 0);
+  assert.equal(paints, 2);
+  // an error answer shows in an alert
+  answer = { error: 'sprint changed, try again' };
+  await buttons[0].on();
+  assert.deepEqual(posts.pop(), ['/api/sprint/status', { group: 'acme', name: 'lang-demo', status: 'active' }]);
   assert.deepEqual(alerts, ['⚠️ sprint changed, try again']);
   assert.equal(paints, 3);
   // Discard asks first, then posts to /api/sprint/discard

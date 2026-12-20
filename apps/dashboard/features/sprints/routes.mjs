@@ -22,6 +22,7 @@ import { sprintLabelSync } from './label-sync.mjs';
 import { poReviewSync } from './po-review-sync.mjs';
 import { sprintMerge } from './sprint-merge.mjs';
 import { mergeBack } from './merge-back.mjs';
+import { sprintEdit } from './sprint-edit.mjs';
 import { followUpReader, sprintFollowUps } from './follow-ups.mjs';
 import { ENGINE_STEPS, ENGINE_GLOBAL, engineChoices, isEngineValue } from '../../engines.mjs';
 import { planUsage, runMinutes } from '../../insights.mjs';
@@ -30,7 +31,7 @@ import { noteRecover, writeIfUnchanged } from '../conductor/conductor.mjs';
 import { redact } from '../../core/watch.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'openFolderInVsCode', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow',
+export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow',
   'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive',
   'gh', 'ghProblem', 'questionsState', 'LOST_LOCK', 'prLists', 'questionLists', 'ticketsToRead', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX',
   'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT', 'suiteNow', 'enginesNow'];
@@ -614,18 +615,6 @@ export function sprintsRoutes(ctx) {
     return { code: 200, body: { ok: true } };
   };
 
-  /** Opens the sprint file of the body `{ group, name }` in VS Code. Returns `{ code, body }`. */
-  const sprintOpen = (b) => {
-    const group = String(b.group || '').toLowerCase();
-    if (!ctx.groupChatProj(group)) return { code: 400, body: { error: 'bad group' } };
-    if (!safeSprintName(b.name)) return { code: 400, body: { error: 'bad name' } };
-    const f = sprintFile(group, b.name);
-    noteRecover(ctx.ledgerNow().CONDUCTOR_IO, f);
-    if (ctx.fileState(f) !== 'file') return { code: 404, body: { error: 'sprint not found' } };
-    ctx.openFolderInVsCode(f);
-    return { code: 200, body: { ok: true, path: ctx.tilde(f) } };
-  };
-
   /**
    * The checkpoint part of the watcher's sprint step for `group` (D9): drops the saved state of sprints whose file is
    * gone or ended (also with no active sprint; an ended sprint keeps it while its issue still needs the close,
@@ -726,6 +715,8 @@ export function sprintsRoutes(ctx) {
   };
   /** The handler of POST /api/sprint/branch: the git work of the branches of a long sprint (./sprint-branch.mjs). */
   const branch = sprintBranch(ctx, { load: loadSprints });
+  /** The handler of POST /api/sprint/text: the save of the ✎ Edit dialog (./sprint-edit.mjs). */
+  const sprintSave = sprintEdit(ctx, { load: loadSprints, projectErrors: (g, t) => sprintProjectErrors(t, new Set(ctx.allProjects().filter((p) => p.group === g).map((p) => p.name))) });
   /**
    * Starts the merge of origin/<base> into sprint/<name> in every pipeline repo of the long sprint of the body
    * `{ group, name }` (POST /api/sprint/merge, dash sprint-merge). It answers at once (D10) with
@@ -780,7 +771,7 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint/discard', handler: post(sprintDiscard) },
     { method: 'POST', path: '/api/sprint/note', handler: post(sprintNote) },
     { method: 'POST', path: '/api/sprint/done', handler: post(sprintDone) },
-    { method: 'POST', path: '/api/sprint/open', handler: post(sprintOpen) },
+    { method: 'POST', path: '/api/sprint/text', handler: post(sprintSave) },
     // dash sprint-branch: the conductor makes sprint/<name> in every pipeline repo of the group (long sprint plan, D2)
     { method: 'POST', path: '/api/sprint/branch', handler: async ({ res, b }) => { const r = await branch(b); return ctx.json(res, r.code, r.body); } },
     // dash sprint-merge: the merge of the base branch into sprint/<name> in every pipeline repo (sprint merge plan, D10)
@@ -791,7 +782,7 @@ export function sprintsRoutes(ctx) {
   return {
     routes, load: loadSprints, active: activeSprints, longSprints, sprintGone, state: sprintsState, tick: sprintTick, needsState, enginesFor,
     propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, setEngines: sprintEngines, addTicket: sprintAddTicket,
-    discard: sprintDiscard, note: sprintNote, done: sprintDone, open: sprintOpen, branch,
+    discard: sprintDiscard, note: sprintNote, done: sprintDone, save: sprintSave, branch,
     merge: sprintMergeNow, mergeCheck: merge.fileWait, mergeWait: merge.mergeWait, mergeBack: back,
   };
 }
