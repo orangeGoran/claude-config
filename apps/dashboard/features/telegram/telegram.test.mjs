@@ -53,9 +53,18 @@ test('cardHtml escapes the text, bolds the title, the labels and **x**, shows `x
   assert.equal(html, '<b>shop · run blocked · 0413-export</b>\n<b>Reason:</b> &lt;b&gt;&amp; broke\n<b>Next:</b> run <code>npm test</code>\n'
     + '<b>URGENT:</b> now\nsee http://x:3100 first\n<a href="http://127.0.0.1:4898/?sel=a&amp;b=&quot;c&quot;">Open</a>');
   assert.equal(cardHtml({ text: 'shop · the conductor asks you\n**Blocked run:**\n- `a**b**c` and **x**' }),
-    '<b>shop · the conductor asks you</b>\n<b>Blocked run:</b>\n- <code>a**b**c</code> and <b>x</b>');
+    '<b>shop · the conductor asks you</b>\n\n<b>Blocked run:</b>\n- <code>a**b**c</code> and <b>x</b>');
   // a first line with its own tag stays as it is; a label needs a space or the line end after its colon
-  assert.equal(cardHtml({ text: 'run `x` now\nCan wait:\nhttp://x:3100' }), 'run <code>x</code> now\n<b>Can wait:</b>\nhttp://x:3100');
+  assert.equal(cardHtml({ text: 'run `x` now\nCan wait:\nhttp://x:3100' }), 'run <code>x</code> now\n\n<b>Can wait:</b>\nhttp://x:3100');
+});
+
+test('cards put one empty line before each section head (a bold label, also with text after it, or a bare label), none before a plain label with text or after an empty line', () => {
+  const text = 'shop · the conductor asks you\nOne run waits.\n**Merge:**\n1. web #1\n**Follow-ups, not planned:** none\n\n**Steps:**\n1. [you] Merge web #1.\nReason: x';
+  assert.equal(cardHtml({ text, link: 'http://h.test/' }), '<b>shop · the conductor asks you</b>\nOne run waits.\n\n<b>Merge:</b>\n1. web #1\n\n'
+    + '<b>Follow-ups, not planned:</b> none\n\n<b>Steps:</b>\n1. [you] Merge web #1.\n<b>Reason:</b> x\n<a href="http://h.test/">Open</a>');
+  assert.equal(cardPlain({ text, link: 'http://h.test/' }), 'shop · the conductor asks you\nOne run waits.\n\n**Merge:**\n1. web #1\n\n'
+    + '**Follow-ups, not planned:** none\n\n**Steps:**\n1. [you] Merge web #1.\nReason: x\nhttp://h.test/');
+  assert.equal(cardHtml({ text: '**Merge:**\nx' }), '<b>Merge:</b>\nx', 'the first line gets no empty line');
 });
 
 test('cardPlain gives the text and the link; short mode keeps the first line and the link', () => {
