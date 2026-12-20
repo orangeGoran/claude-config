@@ -10,6 +10,7 @@ import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG
 import { envMs } from '../../core/env.mjs';
 import { SHADOW_ENGINES } from './shadow.mjs';
 import { conductorShadow } from './shadow-run.mjs';
+import { handleRoutine } from './routine.mjs';
 
 /** The server context keys used by these routes. */
 export const CONDUCTOR_NEEDS = ['DASH_REPO', 'ENV', 'usageCodex', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json', 'telegramNow'];
@@ -83,7 +84,7 @@ const conductorDeliverOnce = async (group) => {
     fence();
     moveLines(ledger.CONDUCTOR_IO, sf, qf, Infinity, { front: true });
   }
-  if (a.paused || limitWaits(a) || (ch && ch.carrying) || !readLines(ledger.CONDUCTOR_IO, qf).length || (ch && !chatIdleNow(ch))) return;
+  if (a.paused || limitWaits(a) || (ch && ch.carrying) || (fence(), !handleRoutine(ledger.CONDUCTOR_IO, qf, path.join(ledger.LEDGER_DIR, group))) || (ch && !chatIdleNow(ch))) return;
 
   // the fresh session: measure the context first (the answer is no conversation line, D12)
   const gen = s.gen;

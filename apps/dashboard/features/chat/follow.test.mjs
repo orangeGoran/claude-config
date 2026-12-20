@@ -29,10 +29,12 @@ test('a scroll down from older messages loaded above does not start the follow',
 
 // a fake log element: enough of the DOM for bindFollow
 function fakeLog() {
-  const on = {};
-  const L = { scrollTop: 1500, scrollHeight: 2000, clientHeight: 500, clientWidth: 600,
-    addEventListener: (name, fn) => { on[name] = fn; } };
-  return { L, fire: (name, e = {}) => on[name](e) };
+  const on = {}, onDoc = {};
+  const listen = (map) => (name, fn) => { map[name] = fn; };
+  const doc = { addEventListener: listen(onDoc), removeEventListener: (name) => { delete onDoc[name]; } };
+  const L = { scrollTop: 1500, scrollHeight: 2000, clientHeight: 500, clientWidth: 600, ownerDocument: doc,
+    addEventListener: listen(on) };
+  return { L, fire: (name, e = {}) => on[name](e), fireDoc: (name, e = {}) => onDoc[name] && onDoc[name](e) };
 }
 
 test('a wheel step up stops the follow before the scroll event comes', () => {
@@ -46,7 +48,7 @@ test('a wheel step up stops the follow before the scroll event comes', () => {
 test('a scroll back to the end follows again, and toEnd follows at once', () => {
   const c = {}, { L, fire } = fakeLog();
   bindFollow(c, L);
-  L.scrollTop = 1000; fire('scroll');
+  fire('wheel', { deltaY: -500 }); L.scrollTop = 1000; fire('scroll');
   assert.equal(c.follow, false);
   L.scrollTop = 1500; fire('scroll');
   assert.equal(c.follow, true);
@@ -65,4 +67,33 @@ test('stayPut keeps the place: away from the end the follow stops, at the end it
   c.follow = true; L.scrollTop = 1500;
   stayPut(c, L);
   assert.equal(c.follow, true);
+});
+
+test('a move up with no input of the owner (a WebKit bounce) keeps the follow and goes back to the end', () => {
+  const c = {}, { L, fire } = fakeLog();
+  bindFollow(c, L);
+  fire('wheel', { deltaY: 40 });   // the swipe down that ends in the bounce
+  L.scrollTop = 1460; fire('scroll');
+  assert.equal(c.follow, true, 'the follow stays on');
+  assert.equal(L.scrollTop, 2000, 'the log goes back to the end');
+});
+
+test('WebKit puts back an older place after a paint went to the end: the log goes to the end again', () => {
+  const c = {}, { L, fire } = fakeLog();
+  bindFollow(c, L);
+  L.scrollHeight = 2300; L.scrollTop = 1500; fire('scroll');   // new text came, the swipe kept the old place
+  assert.equal(c.follow, true);
+  assert.equal(L.scrollTop, 2300);
+});
+
+test('a move up while the owner holds a press (a text selection, the pinned message) stops the follow', () => {
+  const c = {}, { L, fire, fireDoc } = fakeLog();
+  bindFollow(c, L);
+  fire('pointerdown', { target: {}, offsetX: 10 });
+  L.scrollTop = 1200; fire('scroll');
+  assert.equal(c.follow, false);
+  fireDoc('pointerup');
+  L.scrollTop = 1100; fire('scroll');
+  assert.equal(c.follow, false, 'a click counts as the owner for a moment after its end (a smooth scroll to the pinned message)');
+  assert.equal(L.scrollTop, 1100, 'no pull back to the end');
 });

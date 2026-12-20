@@ -6,7 +6,7 @@ import { writeFileSync, readFileSync, readdirSync, existsSync, mkdirSync, chmodS
 import path from 'node:path';
 import { testTmpDir } from '../../../../test/test-tmp.mjs';
 import { shellWords, dashCall, isWriteCall, dashActions, shadowActions, actionKey, compareActions, shadowScore, shadowIntro, shadowPrompt } from './shadow.mjs';
-import { shadowRunner, shadowRoutes, SHADOW_KEEP } from './shadow-run.mjs';
+import { shadowRunner, shadowRoutes, SHADOW_KEEP, turnUsage } from './shadow-run.mjs';
 
 const dirs = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -27,6 +27,12 @@ test('dashCall: the dash.mjs path or a leading dash, --port dropped, text quoted
   assert.equal(dashCall('echo dash note'), null);
   assert.equal(dashCall('git status'), null);
   assert.equal(dashCall('node dash.mjs --port 1'), null);
+  // a command that only names the file runs no CLI; a pipe is no verb
+  assert.equal(dashCall('grep -n merge-back apps/dashboard/dash.mjs'), null);
+  assert.equal(dashCall('ls apps/dashboard/dash.mjs features/*/cli*.mjs'), null);
+  assert.equal(dashCall('node apps/dashboard/dash.mjs | head -40'), null);
+  assert.equal(dashCall('/usr/local/bin/node /x/dash.mjs note acme x').verb, 'note');
+  assert.equal(dashCall('apps/dashboard/dash.mjs note acme x').verb, 'note');
 });
 
 test('isWriteCall and dashActions: reads are no actions', () => {
@@ -66,10 +72,11 @@ test('actionKey and compareActions: same target is the same action, also with an
 });
 
 test('shadowScore: match share, picks, medians and the verbs that differ', () => {
-  const cmp = (same, total, rows = []) => ({ same, total, rows });
+  const row = (key, match) => ({ key, match, claude: match === 'codex' ? null : 'c', codex: match === 'claude' ? null : 'x' });
+  const cmp = (rows) => ({ rows });
   const s = shadowScore([
-    { claude: { ms: 40000 }, codex: { ms: 60000 }, compare: cmp(2, 4, [{ key: 'resume a b', match: 'claude' }, { key: 'ask', match: 'codex' }]), pick: { pick: 'claude' } },
-    { claude: { ms: 50000 }, codex: { ms: 70000 }, compare: cmp(0, 0), pick: { pick: 'same' } },
+    { claude: { ms: 40000 }, codex: { ms: 60000 }, compare: cmp([row('send a', 'same'), row('push a p', 'same'), row('resume a b', 'claude'), row('ask', 'codex')]), pick: { pick: 'claude' } },
+    { claude: { ms: 50000 }, codex: { ms: 70000 }, compare: cmp([]), pick: { pick: 'same' } },
     { claude: { ms: 30000 }, codex: null, compare: null },
   ]);
   assert.equal(s.batches, 3);
@@ -79,6 +86,13 @@ test('shadowScore: match share, picks, medians and the verbs that differ', () =>
   assert.deepEqual(s.medianMs, { claude: 40000, codex: 65000 });
   assert.deepEqual(s.diffs.map((d) => d.verb).sort(), ['ask', 'resume']);
   assert.equal(shadowScore([]).matchPct, null);
+  // a note is bookkeeping: it stays out of the share and the diffs, and only counts per side
+  const n = shadowScore([{ compare: cmp([row('send a', 'same'), row('note', 'claude'), row('note', 'claude'), row('note', 'same')]) }]);
+  assert.equal(n.matchPct, 100);
+  assert.deepEqual(n.diffs, []);
+  assert.deepEqual(n.notes, { claude: 3, codex: 1 });
+  // a turn with only notes counts as one match
+  assert.equal(shadowScore([{ compare: cmp([row('note', 'claude')]) }]).matchPct, 100);
 });
 
 test('shadowPrompt: a batch as it is; an owner message after the conductor\'s last answer', () => {
@@ -90,9 +104,9 @@ test('shadowPrompt: a batch as it is; an owner message after the conductor\'s la
 
 test('shadowScore: the match share per kind', () => {
   const s = shadowScore([
-    { kind: 'batch', compare: { same: 1, total: 1, rows: [] } },
-    { kind: 'owner', compare: { same: 1, total: 4, rows: [] } },
-    { compare: { same: 0, total: 0, rows: [] } },
+    { kind: 'batch', compare: { rows: [{ key: 'send a', match: 'same' }] } },
+    { kind: 'owner', compare: { rows: [{ key: 'send a', match: 'same' }, { key: 'ask', match: 'codex' }, { key: 'launch a b', match: 'claude' }, { key: 'push a b', match: 'claude' }] } },
+    { compare: { rows: [] } },
   ]);
   assert.deepEqual(s.byKind, { batch: 100, owner: 25 });
   assert.equal(s.matchPct, 50);
@@ -119,7 +133,9 @@ process.stdin.on('end', () => {
   out({ type: 'thread.started', thread_id: 'thread-1' });
   out({ type: 'item.completed', item: { type: 'command_execution', command: 'node dash.mjs ledger acme' } });
   out({ type: 'item.completed', item: { type: 'agent_message', text: 'I would plan the frontend.\\n\`\`\`dash\\nsend acme-web --new "plan #41"\\nask acme "lang-toggle failed: go 1 = resume"\\n\`\`\`' } });
-  out({ type: 'turn.completed', usage: { input_tokens: 10 } });
+  // the session total grows by 10 per call, as codex reports the total of the whole session
+  const n = fs.readFileSync(${JSON.stringify(path.join(dir, 'calls.jsonl'))}, 'utf8').trim().split('\\n').length;
+  out({ type: 'turn.completed', usage: { input_tokens: 10 * n } });
 });
 `);
   chmodSync(f, 0o755);
@@ -155,6 +171,8 @@ test('shadowRunner: a batch runs codex read-only, then resumes its session; both
   const second = calls()[1];
   assert.deepEqual(second.args.slice(0, 2), ['exec', 'resume']);
   assert.ok(second.args.includes('thread-1'));
+  // the usage of a turn is its own, not the session total: 10 for the new session, then 20 − 10 for the resume
+  assert.deepEqual(r.list('acme').records.map((x) => x.codex.usage), [{ input_tokens: 10 }, { input_tokens: 10 }]);
   assert.doesNotMatch(second.input, /never act/);
   // a changed intro starts a new session
   r.start('acme', r.newId(), 'x', 'NEW RULES');
@@ -203,6 +221,23 @@ test('shadowRunner: an owner message gets the conductor\'s last answer; a busy c
   r.start('acme', x, 'y', 'RULES', 'other');
   assert.equal(r.list('acme').records.find((y) => y.id === x).kind, 'batch');
   await until(() => r.list('acme').records.every((y) => !['waiting', 'running'].includes(y.codex?.status)));
+});
+
+test('turnUsage: the growth of the session total; a new session is its total', () => {
+  assert.deepEqual(turnUsage({ input_tokens: 900, cached_input_tokens: 850, x: 'y' }, { input_tokens: 600, cached_input_tokens: 590 }), { input_tokens: 300, cached_input_tokens: 260 });
+  assert.deepEqual(turnUsage({ input_tokens: 900 }, null), { input_tokens: 900 });
+  assert.equal(turnUsage(null, null), null);
+});
+
+test('shadowRunner: a run that this process does not know shows as lost', () => {
+  const dir = temp(), group = path.join(dir, 'g'), sd = path.join(group, 'shadow');
+  mkdirSync(sd, { recursive: true });
+  writeFileSync(path.join(sd, 'batch-1700000000000-abcd.json'), JSON.stringify({ id: '1700000000000-abcd', at: 1, text: 'x' }));
+  writeFileSync(path.join(sd, 'codex-1700000000000-abcd.json'), JSON.stringify({ status: 'running', startedAt: 1 }));
+  const r = shadowRunner({ dirOf: () => group, dashArgs: [fakeDash(dir)], codexCmd: fakeCodex(dir), env: process.env, usageCodex: () => null });
+  const rec = r.list('acme').records[0];
+  assert.equal(rec.codex.status, 'lost');
+  assert.match(rec.codex.why, /restarted/);
 });
 
 test('shadowRunner: keeps only the newest SHADOW_KEEP batches', () => {

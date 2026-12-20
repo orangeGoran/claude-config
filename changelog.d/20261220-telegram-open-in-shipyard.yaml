@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  The Open link of a Telegram card now opens the Shipyard Mac app when the Mac has it, and the browser when it does not. Build the app again (npm run build-app) and restart the dashboard to use it.
+internal: |
+  Shipyard registers the shipyard:// link type (CFBundleURLTypes in build.mjs infoPlist) and opens shipyard://open/?<query> as <appURL>/?<query> through openFromNotification (pageURL in main.swift; the path is always "/"). New GET /open in apps/dashboard/routes/shipyard.mjs: a Mac browser, when the installed app's Info.plist has the link type (DASH_APP_PATH, else ~/Applications/Shipyard.app), gets a page that sends the shipyard:// link and has a browser fallback link; any other request gets 302 to /?<query>. Telegram plan and conductor cards link to /open.
+customer:
+  en: The Open link in a Telegram message now opens the Shipyard Mac app when you have it.

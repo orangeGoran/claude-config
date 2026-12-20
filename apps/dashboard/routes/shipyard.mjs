@@ -1,7 +1,7 @@
 import { readFileSync, statSync, openSync, fstatSync, readSync, closeSync, mkdirSync, renameSync, linkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
-import { shellHash } from '../../plans-mac/build.mjs';
+import { shellHash, appDest, LINK_SCHEME } from '../../plans-mac/build.mjs';
 
 /** The server context keys used by Shipyard and VS Code routes. */
 export const SHIPYARD_NEEDS = ['canNotify', 'WATCH_MS', 'CENTRAL', 'DASH_REPO', 'ENV', 'pidGone', 'psCommand', 'redact', 'json', 'planPost', 'openFolderInVsCode', 'openInVsCode'];
@@ -164,6 +164,36 @@ export function shipyardRoutes(ctx) {
     return { ok: true };
   };
 
+  // ---------- the /open page: a link that opens Shipyard when this Mac has it ----------
+
+  /** True when the installed Shipyard (DASH_APP_PATH, else ~/Applications/Shipyard.app) registers the shipyard:// link type. */
+  const appTakesLinks = () => {
+    try { return readFileSync(path.join(ENV.DASH_APP_PATH || appDest(), 'Contents', 'Info.plist'), 'utf8').includes('<string>' + LINK_SCHEME + '</string>'); }
+    catch { return false; }
+  };
+
+  /**
+   * Answers GET /open?<query> (the Open link of a Telegram card). A Mac browser, on a Mac where Shipyard takes
+   * shipyard:// links, gets a short page that sends shipyard://open/?<query>, so the app shows the page; that page also
+   * has a link that opens the dashboard page in the browser. Any other browser (a phone, a Mac with no app) goes to
+   * /?<query> at once (302).
+   */
+  const openPage = ({ req, res, url }) => {
+    const page = '/' + url.search;
+    if (!/Macintosh/.test(req.headers['user-agent'] || '') || !appTakesLinks()) {
+      res.writeHead(302, { Location: page, 'Cache-Control': 'no-store' });
+      return res.end();
+    }
+    const link = LINK_SCHEME + '://open/' + url.search;
+    const attr = (s) => s.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+      + '<title>Shipyard</title><body style="font:15px -apple-system,sans-serif;margin:3em;color:#444">'
+      + '<p>Opened in Shipyard. You can close this tab.</p>'
+      + '<p><a href="' + attr(page) + '">Open it here instead</a></p>'
+      + '<script>location.href = ' + JSON.stringify(link).replaceAll('<', '\\u003c') + ';</script>');
+  };
+
   const routes = [
   { method: 'GET', path: '/api/app', handler: async ({ res }) => json(res, 200, appState()) },
   // Build and install in Shipyard's update bar: one build at a time, also across a restart
@@ -179,6 +209,9 @@ export function shipyardRoutes(ctx) {
   } },
 
   { method: 'POST', path: '/api/vscode', handler: planPost(async ({ res, b, proj }) => json(res, 200, { ok: true, target: ctx.openInVsCode(proj, b.slug) })) },
+
+  // the Open link of a Telegram card: Shipyard when this Mac has it, else the dashboard page
+  { method: 'GET', path: '/open', handler: async (args) => openPage(args) },
   ];
   return { routes, BOOT, get RINGS() { return ringsNow(); } };
 }
