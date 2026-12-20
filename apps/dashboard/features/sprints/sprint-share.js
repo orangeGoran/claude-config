@@ -136,6 +136,43 @@ const forceBusy = new Set();
  * Binds the buttons of the sprint cards in `body` for the group `group`: the name copy, Copy image and Copy text,
  * the sprint label button, the sprint actions, Force merge-back… of an ended long sprint, Mark done, the engine selects, the filter pills and the conductor buttons of the Next card.
  */
+/**
+ * Opens the ✎ Edit dialog of the sprint `name` of `group` (#boarddlg, built like the board form of the checklist): a
+ * text box with the sprint file (GET /api/sprint). Save sends the text and the loaded text (POST /api/sprint/text) and
+ * shows a refusal in the dialog; a good save closes it and paints the checklist again. Cancel, Esc and a click on the
+ * backdrop ask first when the text changed. A load error shows in an alert.
+ */
+async function openSprintEditor(group, name) {
+  let d;
+  try { d = await fetch('/api/sprint?group=' + encodeURIComponent(group) + '&name=' + encodeURIComponent(name)).then((x) => x.json()); }
+  catch (e) { d = { error: String((e && e.message) || e) }; }
+  if (!d || d.error || typeof d.text !== 'string') return alert('⚠️ Cannot open the sprint: ' + ((d && d.error) || 'no text'));
+  const base = d.text, D = ctx.byId('boarddlg');
+  D.classList.add('spedit');
+  D.innerHTML = '<form id="speditform" class="grpform"><h3 id="boarddlgt">Edit sprint ' + ctx.esc(name) + '</h3>' +
+    '<p class="dim" id="sprinthint">' + ctx.esc(d.path || '') + '</p>' +
+    '<textarea id="spedittext" spellcheck="false" aria-labelledby="boarddlgt" aria-describedby="sprinthint">' + ctx.esc(base) + '</textarea>' +
+    '<p class="bad" id="spediterr" hidden></p>' +
+    '<div class="grpf-acts"><button type="button" id="speditcancel">Cancel</button><button class="primary" type="submit">Save</button></div></form>';
+  const box = ctx.byId('spedittext'), errEl = ctx.byId('spediterr');
+  const keep = () => box.value !== base && !confirm('Discard your changes to sprint ' + name + '?');
+  ctx.byId('speditcancel').addEventListener('click', () => { if (!keep()) D.close(); });
+  // #boarddlg is shared with the board form: each close takes the class and these handlers away
+  D.oncancel = (e) => { if (keep()) e.preventDefault(); };
+  D.onclick = (e) => { if (e.target === D && !keep()) D.close(); };
+  D.onclose = () => { D.classList.remove('spedit'); D.oncancel = D.onclick = D.onclose = null; };
+  ctx.byId('speditform').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    let r;
+    try { r = await ctx.post('/api/sprint/text', { group, name, text: box.value, base }); }
+    catch (err) { r = { error: 'Cannot save the sprint: ' + String((err && err.message) || err) }; }
+    if (!r || r.error || r.ok === false) { errEl.textContent = (r && (r.error || r.output)) || 'Cannot save the sprint.'; errEl.hidden = false; return; }
+    D.close();
+    ctx.renderChecklist(true);
+  });
+  D.showModal();
+  box.focus({ preventScroll: true });
+}
 function bindSprintBox(body, group) {
   // a click (or Enter or Space) on a sprint name copies the name; a tooltip above the name says the result for 2 s
   body.querySelectorAll('[data-sprint-name]').forEach((el) => {
@@ -175,9 +212,10 @@ function bindSprintBox(body, group) {
       ctx.renderChecklist(true);
       return;
     }
+    // ✎ Edit opens the sprint file in the dialog of the page
+    if (act === 'open') return openSprintEditor(group, name);
     try {
-      const r = act === 'open' ? await ctx.post('/api/sprint/open', { group, name })
-        : act === 'discard' ? await ctx.post('/api/sprint/discard', { group, name })
+      const r = act === 'discard' ? await ctx.post('/api/sprint/discard', { group, name })
         : await ctx.post('/api/sprint/status', { group, name, status: act });
       if (r && r.error) alert('⚠️ ' + r.error);
     } catch (e) { alert('⚠️ Cannot change the sprint: ' + String((e && e.message) || e)); }
@@ -276,4 +314,4 @@ function bindSprintBox(body, group) {
   }));
 }
 
-export { bindSprintBox };
+export { bindSprintBox, openSprintEditor };

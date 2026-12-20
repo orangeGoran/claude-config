@@ -130,7 +130,7 @@ test('routes: the thirteen /api/sprint rows, with no duplicate', () => {
   const { routes } = sprintsRoutes(ctx);
   assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), [
     'GET /api/sprint', 'POST /api/sprint', 'POST /api/sprint/status', 'POST /api/sprint/deadline', 'POST /api/sprint/engines', 'POST /api/sprint/ticket',
-    'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/done', 'POST /api/sprint/open', 'POST /api/sprint/branch',
+    'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/done', 'POST /api/sprint/text', 'POST /api/sprint/branch',
     'POST /api/sprint/merge', 'POST /api/sprint/merge-back',
   ]);
   assert.deepEqual(routeProblems(routes), []);

@@ -1331,7 +1331,7 @@ Example (made-up values):
 
 ### The sprint file
 
-The file is `~/.claude/pipeline-dashboard/groups/<group>/sprints/<name>.md`. The name is 1 to 40 characters of `a-z`, `0-9` and `-`, and starts with a letter or digit. You can edit the file with **Edit**; the dashboard reads it at each request.
+The file is `~/.claude/pipeline-dashboard/groups/<group>/sprints/<name>.md`. The name is 1 to 40 characters of `a-z`, `0-9` and `-`, and starts with a letter or digit. You can edit the file with **Edit**: it opens the file text in a dialog of the page, and **Save** writes it. The dashboard reads the file at each request.
 
 ```markdown
 # Sprint: lang-demo
@@ -1391,7 +1391,7 @@ A plan is in a sprint through its header line `- **Sprint**: <name>`. A plan wit
 - `POST /api/sprint/ticket` (`dash sprint-add`) with `{ group, name, ticket, after }` adds one ticket line (`#73 label @project`) to a proposed or active sprint, after the ticket `after`, or last. Only the Tickets section changes, and the tickets get their numbers again. It gives `{ ok, ref, position }`; a bad ticket gives 400, an ended sprint, a ticket that is already in the sprint, an `after` that is not a ticket of the sprint or an `@project` of no project of the group 409. For an active sprint, the event `sprint-ticket` (with `ref` and `position`) goes to the group only from the dashboard that runs the watcher. The conductor runs it for a new ticket of the sprint goal. Only you remove or reorder tickets, with ✎ Edit.
 - `POST /api/sprint/note` (`dash sprint-note`) with `{ group, name, ref, text }` sets the "Waits for" note of one ticket of a proposed or active sprint; an empty `text` removes it. The text is one line of at most 300 characters. It gives `{ ok, cleared }`; a ref that is not a ticket of the sprint gives 404, a bad ref or text 400. The notes are in `groups/<group>/sprint-notes.json`.
 - `POST /api/sprint/done` (`dash sprint-done`, the **Mark done** and **Undo** buttons of a sprint row) with `{ group, name, ref, done }` marks one ticket of a proposed, active or paused sprint done by hand (`done: true`) or removes the mark (`done: false`). Use it when the work was done with no plan, for example an issue closed by a PR made in a chat. A marked ticket is done, also with no plan, and counts for its checkpoints. It gives `{ ok, done }`; a ref that is not a ticket of the sprint gives 404, a bad ref or a `done` that is not true or false 400. The marks are in `groups/<group>/sprint-done.json`; Discard removes the marks of the sprint. Example: `#1120` was closed by a PR with no plan; **Mark done** moves it from `needs plan` to `✓ done`.
-- `POST /api/sprint/open` with `{ group, name }` opens the file in VS Code. `GET /api/sprint?group=&name=` gives `{ name, path, text, sprint }`.
+- `GET /api/sprint?group=&name=` gives `{ name, path, text, sprint }`. `POST /api/sprint/text` (the **Save** of **Edit**) with `{ group, name, text, base }` writes `text` as the sprint file; `base` is the text that the dialog loaded. It gives `{ ok }`; a bad group, name or text (empty, over 64 KB) gives 400, a missing sprint 404, a file that is not `base` any more 409 `sprint changed, try again`, a changed Status line 409 (Confirm, Pause, Resume and End change it), and a new error 409 `the sprint has errors: …`. An error that the file already had does not block the save. It sends no event.
 
 ### From a GitHub Projects board column
 

@@ -93,14 +93,21 @@ test('e2e: sprints: the routes, the deadline rules, a sprint with errors, cross-
   assert.deepEqual(await post(body({ checkpoints: [late] })), { status: 400, body: { error: 'checkpoint ' + late + ': the time is after the deadline' } });
   assert.deepEqual(await post({ group: w.g, name: 'demo', status: 'done' }, '/api/sprint/status'), { status: 400, body: { error: 'bad status' } });
   assert.deepEqual(await post({ group: w.g, name: 'nope', status: 'active' }, '/api/sprint/status'), { status: 404, body: { error: 'sprint not found' } });
-  assert.deepEqual(await post({ group: w.g, name: 'nope' }, '/api/sprint/open'), { status: 404, body: { error: 'sprint not found' } });
-  assert.deepEqual(await post({ group: 'nobody', name: 'demo' }, '/api/sprint/open'), { status: 400, body: { error: 'bad group' } });
-  assert.equal((await post({ group: w.g, name: 'demo' }, '/api/sprint/open')).body.ok, true);
   assert.equal((await call(port, '/api/sprint?group=nobody&name=demo')).status, 400);
   assert.equal((await call(port, '/api/sprint?group=' + w.g + '&name=nope')).status, 404);
   const one = (await call(port, '/api/sprint?group=' + w.g + '&name=demo')).body;
   assert.equal(one.sprint.status, 'proposed');
   assert.match(one.text, /^# Sprint: demo\n/);
+  // the ✎ Edit dialog saves the text it loaded (POST /api/sprint/text)
+  const edit = (b) => post({ group: w.g, name: 'demo', ...b }, '/api/sprint/text');
+  assert.deepEqual(await post({ group: w.g, name: 'nope', text: one.text, base: one.text }, '/api/sprint/text'), { status: 404, body: { error: 'sprint not found' } });
+  assert.deepEqual(await post({ group: 'nobody', name: 'demo', text: one.text, base: one.text }, '/api/sprint/text'), { status: 400, body: { error: 'bad group' } });
+  const edited = one.text.replace(/\n## Goal\n\n/, '\n## Goal\n\nEdited in the page. ');
+  assert.deepEqual(await edit({ text: edited, base: one.text }), { status: 200, body: { ok: true } });
+  assert.equal(readFileSync(path.join(sprintsOf(w.g), 'demo.md'), 'utf8'), edited);
+  assert.deepEqual(await edit({ text: one.text, base: one.text }), { status: 409, body: { error: 'sprint changed, try again' } });
+  assert.equal((await edit({ text: edited.replace('Status**: proposed', 'Status**: active'), base: edited })).status, 409);
+  assert.deepEqual(await edit({ text: one.text, base: edited }), { status: 200, body: { ok: true } });
   assert.equal((await call(port, '/api/events?group=' + w.g + '&project=' + w.api)).status, 400);
   // a full ref beside a bare #41 of another sprint: "may also be in" (D18)
   const may = await dash('propose-sprint', w.g, 'mayx', '--goal', 'G', '--deadline', dl, '--ticket', 'example/cd-spr-api#41 x');
@@ -130,7 +137,7 @@ test('e2e: sprints: the routes, the deadline rules, a sprint with errors, cross-
   writeSprint(w.g, 'over', sprintFileText({ status: 'ended' }));
   assert.equal((await setStatus(port, w.g, 'over', 'active')).status, 409);
   const evil = { Origin: 'https://evil.example' };
-  for (const [r, b] of [['/api/sprint', body()], ['/api/sprint/status', { group: w.g, name: 'demo', status: 'active' }], ['/api/sprint/open', { group: w.g, name: 'demo' }],
+  for (const [r, b] of [['/api/sprint', body()], ['/api/sprint/status', { group: w.g, name: 'demo', status: 'active' }], ['/api/sprint/text', { group: w.g, name: 'demo', text: 'x', base: 'x' }],
     ['/api/sprint/deadline', { group: w.g, name: 'demo', deadline: dl }], ['/api/sprint/discard', { group: w.g, name: 'demo' }],
     ['/api/sprint/note', { group: w.g, name: 'demo', ref: '#41', text: 'x' }], ['/api/sprint/ticket', { group: w.g, name: 'demo', ticket: '#73 x' }]])
     assert.equal((await call(port, r, { method: 'POST', body: b, headers: evil })).status, 403, r);
