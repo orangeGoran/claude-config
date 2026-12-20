@@ -75,6 +75,16 @@ const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, 
 // 1 to 3 words of letters before a colon that has a space or the line end after it (Reason:, Next:, Can wait:)
 const LABEL_RX = /^(\p{L}+(?: \p{L}+){0,2}:)(?=\s|$)/u;
 
+/**
+ * True when a line starts a section: it starts with a bold label (`**Merge:**`, `**Follow-ups, not planned:** …`), or it
+ * is only a label (`Can wait:`). A plain label with text after it (`Reason: x`) is no section head.
+ */
+const isHead = (line) => /^\*\*[^*]+:\*\*/.test(line.trim()) || LABEL_RX.exec(line)?.[1] === line.trim();
+
+/** Gives the lines of a card text with an empty line before each section head after the first line (see isHead). */
+const spacedLines = (text) => text.split('\n').flatMap((line, i, all) =>
+  (i > 0 && all[i - 1].trim() && isHead(line) ? ['', line] : [line]));
+
 /** Gives the HTML of one line: `x` spans as <code>, **x** as <b> outside code spans. `tags` is true when it made a tag. */
 const lineHtml = (line) => {
   let out = '', tags = false, last = 0;
@@ -89,23 +99,24 @@ const lineHtml = (line) => {
 };
 
 /**
- * Gives the plain text of the card `{ text, link }`: the cut text (see CARD_TEXT_MAX), then a line break and the link
+ * Gives the plain text of the card `{ text, link }`: the cut text (see CARD_TEXT_MAX) with an empty line before each
+ * section head (see isHead), then a line break and the link
  * when the card has a link of at most CARD_LINK_MAX characters. With `short`, the text is only its first line.
  */
 export const cardPlain = ({ text, link } = {}, { short = false } = {}) => {
   const l = cardLink(link);
-  return cardText(text, short) + (l ? '\n' + l : '');
+  return spacedLines(cardText(text, short)).join('\n') + (l ? '\n' + l : '');
 };
 
 /**
  * Gives the Telegram HTML (parse_mode HTML) of the card `{ text, link }`. It cuts the plain text first (as cardPlain()),
  * escapes `&`, `<`, `>` and `"`, shows `x` spans as <code> and **x** outside code spans as <b>, puts the first line in
- * <b> (when that line has no tag of its own), puts the leading label of a later line (`Reason:`, `Next:`) in <b>, and
+ * <b> (when that line has no tag of its own), puts an empty line before each section head, puts the leading label of a later line (`Reason:`, `Next:`) in <b>, and
  * adds an `Open` link when the card has a link. With `short`, the text is only its first line.
  */
 export const cardHtml = ({ text, link } = {}, { short = false } = {}) => {
   const l = cardLink(link);
-  const lines = cardText(text, short).split('\n').map((line, i) => {
+  const lines = spacedLines(cardText(text, short)).map((line, i) => {
     if (i === 0) {
       const { html, tags } = lineHtml(line);
       return tags || !line ? html : '<b>' + html + '</b>';

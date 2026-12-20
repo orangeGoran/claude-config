@@ -187,6 +187,9 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   const usage = () => openLog(p.key, 'run-usage');
   const vsc = () => post('/api/vscode', { project: p.project, slug: p.slug });
   const clean = () => p.hasPipeline ? cleanupRun(p) : clearRun(p);
+  // ■ Stop: ends the run's processes; a pipeline run keeps its worktree and report, so ▶ Resume continues it
+  const stopRun = () => confirm('Stop the run of "' + p.slug + '"?\n\nIts sessions end now. The worktree, the report and the log stay.'
+    + (p.hasPipeline ? ' Resume continues the run later.' : '')) && post('/api/stop-run', { project: p.project, slug: p.slug }, true);
   const launchNow = () => post('/api/launch-generic',
     { project: p.project, slug: p.slug, launcher: +modeOf(p) }, true);
   if (notStarted(p)) btn(ib('warn', 'Why it didn’t start'), () => showLaunchError(p), 'danger');
@@ -215,6 +218,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     if (stt === 'live') {
       // the worktree exists while the run works: its files are open to read in VS Code
       btn(ib('report', 'Report'), rep); btn(ib('log', 'Log'), log); btn(VSC_OPEN, vsc);
+      btn(ib('stop', 'Stop'), stopRun, 'danger');
     } else if (stt === 'review') {
       btn(ib('report', 'Report'), rep); btn(ib('usage', 'Usage'), usage); btn(VSC_OPEN, vsc);
       // a run that stopped on questions continues after the answer (the skill says "the owner answers and resumes")
@@ -240,7 +244,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     }
   } else {
     if (stt === 'live') {
-      btn(ib('log', 'Log'), log); btn(VSC_OPEN, vsc, null, moreWrap);
+      btn(ib('log', 'Log'), log); btn(ib('stop', 'Stop'), stopRun, 'danger'); btn(VSC_OPEN, vsc, null, moreWrap);
     } else if (stt === 'review') {
       btn(ib('log', 'Log'), log); btn(VSC_OPEN, vsc);
       btn(ib('trash', 'Clear run record'), clean, 'danger', moreWrap);

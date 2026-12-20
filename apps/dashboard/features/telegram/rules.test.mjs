@@ -245,7 +245,7 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
     // the rule cards are HTML: a bold title, bold labels and the Open link of the plan
     assert.ok(texts.includes('<b>shop · run failed · 20261215-101010-0413-export</b>\n<b>Reason:</b> tests failed\n'
       + '<b>URGENT:</b> 0415-audit waits for it; its ticket is in the active sprint dec-w3.\n'
-      + '<a href="http://127.0.0.1:4898/?sel=shop-api%2F20261215-101010-0413-export">Open</a>'), texts.join('|'));
+      + '<a href="http://127.0.0.1:4898/open?sel=shop-api%2F20261215-101010-0413-export">Open</a>'), texts.join('|'));
     // the PR card links to its PR and shows no second URL line
     assert.ok(texts.includes('<b>shop · PR #88 opened · Export CSV</b>\n<a href="https://github.test/pr/88">Open</a>'), texts.join('|'));
     assert.ok(texts.some((t) => /^<b>Claude 5-hour usage 85% \(alert at 80%\)/.test(t)));
@@ -267,7 +267,7 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
     tg.onEvents(proj, [{ ...failed, slug: '20261215-101010-0415-audit' }]);
     await new Promise((r) => setTimeout(r, 200));
     assert.equal(sent.at(-1).text, '<b>shop · run failed · 20261215-101010-0415-audit</b>\n'
-      + '<a href="http://127.0.0.1:4898/?sel=shop-api%2F20261215-101010-0415-audit">Open</a>');
+      + '<a href="http://127.0.0.1:4898/open?sel=shop-api%2F20261215-101010-0415-audit">Open</a>');
   } finally {
     delete process.env.DASH_TELEGRAM_API;
     fake.close();
@@ -348,7 +348,7 @@ test('the hold: a run card of a group with a live conductor waits for the conduc
     await tg.onConductorAsk('shop', 'a'.repeat(700) + ' token=sk-test-0000');
     assert.equal(sent.length, 1);
     assert.equal(sent[0].text, '<b>shop · the conductor asks you</b>\n' + 'a'.repeat(700)
-      + ' token=[redacted]\n<a href="http://127.0.0.1:4898/?checklist=shop">Open</a>');
+      + ' token=[redacted]\n<a href="http://127.0.0.1:4898/open?checklist=shop">Open</a>');
 
     // A missing setup leaves the hold untouched. A dependency error resolves instead of rejecting.
     await reset();
@@ -373,7 +373,7 @@ test('the hold: a run card of a group with a live conductor waits for the conduc
     tg.onEvents(shop, [blocked('20261215-101010-0413-export')]);
     await tg.onConductorAsk('shop', 'The full message');
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].text, '<b>shop · the conductor asks you</b>\n<a href="http://127.0.0.1:4898/?checklist=shop">Open</a>');
+    assert.equal(sent[0].text, '<b>shop · the conductor asks you</b>\n<a href="http://127.0.0.1:4898/open?checklist=shop">Open</a>');
     assert.deepEqual(held(), []);
     writeFileSync(setupFile, JSON.stringify({ token: '000000:test-token-0000', chatId: 42 }));
 

@@ -12,6 +12,7 @@ import { gateText } from '../../core/launch-gate.mjs';
 import { failedStartRetry } from '../../core/failed-start.mjs';
 import { SHADOW_ENGINES } from './shadow.mjs';
 import { conductorShadow } from './shadow-run.mjs';
+import { handleRoutine } from './routine.mjs';
 
 /** The server context keys used by these routes. */
 export const CONDUCTOR_NEEDS = ['DASH_REPO', 'ENV', 'usageCodex', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json', 'telegramNow', 'launchNow', 'GATE_FRESH_MS'];
@@ -22,7 +23,7 @@ export function conductorRoutes(ctx) {
   const ledger = ledgerNow(), sprints = sprintsNow();
   // the shadow conductor (shadow-run.mjs): Codex gets each batch and owner message too, read-only, and only advises
   const shadow = conductorShadow({ ledger, dashRepo: DASH_REPO, port: PORT, env: ctx.ENV, usageCodex: () => ctx.usageCodex(), json, holdsLock,
-    intro: (g) => conductorIntro(g), slug: CONDUCTOR_SLUG });
+    intro: (g) => conductorIntro(g), slug: CONDUCTOR_SLUG, loadChat });
 // ---------- conductor: one group chat that gets the watcher events of its group ----------
 // Guide: docs/plans-dashboard.md, "The conductor". Pure helpers: conductor.mjs. The plan's decisions D1–D12
 // are in .plans/done/20261129-172837-conductor-chat-and-events.md.
@@ -85,7 +86,7 @@ const conductorDeliverOnce = async (group) => {
     fence();
     moveLines(ledger.CONDUCTOR_IO, sf, qf, Infinity, { front: true });
   }
-  if (a.paused || limitWaits(a) || (ch && ch.carrying) || !readLines(ledger.CONDUCTOR_IO, qf).length || (ch && !chatIdleNow(ch))) return;
+  if (a.paused || limitWaits(a) || (ch && ch.carrying) || (fence(), !handleRoutine(ledger.CONDUCTOR_IO, qf, path.join(ledger.LEDGER_DIR, group))) || (ch && !chatIdleNow(ch))) return;
 
   // the fresh session: measure the context first (the answer is no conversation line, D12)
   const gen = s.gen;

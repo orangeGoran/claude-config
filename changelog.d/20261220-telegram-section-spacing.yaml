@@ -1,0 +1,9 @@
+kind: changed
+audience: both
+scope: dashboard
+summary: |
+  Telegram cards now have an empty line before each section (Merge:, Steps:, Follow-ups, not planned: and so on), so long conductor messages are easier to read.
+internal: |
+  telegram.mjs spacedLines() adds an empty line before a line that starts with a bold label (**X:**) or is only a label (Can wait:), in cardHtml() and cardPlain(). A plain label with text after it (Reason: x) and the first line stay as they are.
+customer:
+  en: Telegram messages from the dashboard now have space between their sections.

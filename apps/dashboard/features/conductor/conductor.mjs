@@ -224,7 +224,7 @@ export function eventLine(e) {
     case 'stack-moved': case 'stack-parent-closed': t = stackText(p, x); break;
     default: t = p + ' ' + val(x.type);
   }
-  return hhmm(x.at) + ' ' + t;
+  return hhmm(x.at) + ' ' + t + (x.handled ? ' [done by the server: ' + val(x.handled) + ']' : '');
 }
 
 /**
@@ -479,7 +479,7 @@ export function introText({ group, projects, dashCmd }) {
     'A lead report with questions for the PO (## Questions for the PO): push, then ask-po <project> <slug>; never dash launch that plan until its lead reports no questions. Put a refusal of ask-po into your owner message; run ask-po … --forget q<n> only after the owner says so. A po-answer line with send it to a lead chat: send <project> --new "PO answer for .plans/<slug>.md, question Q<n>: <B>. Answer link: <url>. Move it to ## Decisions taken for the owner as - **PO (<url>):** Q<n> <B> — <the text of option <B> in its bullet>, and remove its bullet under ## Questions for the PO."; at its READY report, push and launch. A pushed plan that waits for the PO whose question is answered in ledger ' + group + ' --json (questions.items, id <slug>-blocking-q<n>) gets the same send.',
     'A run-outcome line needs-you with [NEEDS DECISION …]: run dash ask-po <project> <slug>. It prints owner questions: <n>, open PO questions: <n> (ownerQuestions, open). A 409 the plan has no questions for the PO, or ownerQuestions 1: put the stop into your owner message (with open above 0, say that the PO is asked). open: 0 and ownerQuestions 0: dash resume <project> <slug> (it writes the PO answers into the run\'s plan and resumes the run). A po-answer line with answer for the stopped run of <slug>: dash resume <project> <slug>. A 409 no PO answer yet: wait for the next po-answer line. Another refusal: owner message.',
     'Name the plan file in each answer: any lead chat can apply it (when its own is working, send it with --new to a free one). Send the open answers before new work.',
-    'An event line that you saw before is not a new event: a delivery can repeat lines.',
+    'An event line that you saw before is not a new event: a delivery can repeat lines. A line with [done by the server: …] is already done; do not repeat it.',
   ].join('\n');
 }
 

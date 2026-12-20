@@ -9,7 +9,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appUrl, iconsetFiles, infoPlist, installApp, reindexApp, shellHash, siteUrl } from '../build.mjs';
+import { appUrl, iconsetFiles, infoPlist, installApp, LINK_SCHEME, reindexApp, shellHash, siteUrl } from '../build.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, '..', 'build.mjs');
@@ -51,6 +51,16 @@ test('infoPlist writes the bundle keys and an XML-escaped PlansURL', () => {
   assert.doesNotMatch(x, /&b=/);
   // without a hash the key is there and empty
   assert.match(x, /<key>ShellHash<\/key>\s*<string><\/string>/);
+});
+
+test('infoPlist registers the shipyard:// link type, and the app opens such a link as its root page in the window', () => {
+  const x = infoPlist({ url: 'https://shipyard.test', version: '1.0' });
+  assert.match(x, /<key>CFBundleURLTypes<\/key>\s*<array>\s*<dict>[\s\S]*<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>shipyard<\/string>\s*<\/array>/);
+  assert.equal(LINK_SCHEME, 'shipyard');
+  assert.ok(SWIFT.includes(`let linkScheme = "${LINK_SCHEME}"`), 'the Swift scheme is the one in Info.plist');
+  assert.match(SWIFT, /link\.scheme\?\.lowercased\(\) == linkScheme, link\.host\?\.lowercased\(\) == "open"/);
+  assert.match(SWIFT, /out\.path = "\/"\n\s*out\.percentEncodedQuery = parts\.percentEncodedQuery/, 'only the query comes from the link');
+  assert.match(SWIFT, /func application\(_ application: NSApplication, open urls: \[URL\]\) \{\n\s*for url in urls \{ if let page = pageURL\(fromLink: url\) \{ openFromNotification\(page\) \} \}/);
 });
 
 test('infoPlist writes the given source hash as ShellHash', () => {

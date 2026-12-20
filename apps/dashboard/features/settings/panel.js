@@ -71,14 +71,13 @@ export function renderUpgradeDetail(p, loadPr0, v = ctx.view) {
     loadPr(p).then(() => { if (prNow()) { drawBarAction(p, 'plan', v); drawPr(p, v); } }).finally(() => busy(false));
   }
 }
-/** Shows a project chat of the ⌘N sheet: ‹ Back, its kind, when it started, and Archive (or Unarchive). The chat panel under it is the chat. */
+/** Shows a project chat of the ⌘N sheet: ‹ Back, its title (cut, full on hover), Files and Archive (or Unarchive). The chat panel under it is the chat. */
 export function renderProjectChatDetail(p, v = ctx.view) {
-  // one compact row: Back, the title, the kind and Archive. The project pill and the start time are in the chat header below
+  // one compact row: Back, the title and Archive. The project pill and the start time are in the chat header below
   v.root.innerHTML = `
     <div class="dhead pchead">
       <button type="button" data-v="pcBack" class="pcback" title="Close the chat. Its tab stays in the top bar.">‹ Back</button>
-      <h2 class="fname pctitle" title="${escA((p.client ? p.client + ' / ' : '') + (p.project || '') + ' / chat: ' + (p.title || ''))}">${esc(p.title)}</h2>
-      <span class="subtitle dim">${p.type === 'plan' ? 'New plan' : 'Question'} · in the repo root</span>
+      <h2 class="fname pctitle" title="${escA(p.title || '')}">${esc(p.title)}</h2>
       <div class="prtabs" data-v="pcFiles" hidden>${filesBtn(p)}</div>
       <div class="btns" data-v="actions">${p.archived
         ? '<button data-v="pcArch" data-arch="0" title="Show this chat in 💬 Chats again">' + icon('unarchive') + 'Unarchive</button>'

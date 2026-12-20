@@ -29,7 +29,8 @@ export function shScoreHtml(s, t) {
       (s.byKind ? ' · events ' + pct(s.byKind.batch) + ' · your messages ' + pct(s.byKind.owner) : '') + '</span></div>' +
     '<div><b>' + PICKS.map(([k]) => t.esc(String(p[k] || 0))).join(' · ') + '</b><span class="dim">your picks: Claude · Codex · same · both wrong</span></div>' +
     '<div><b>' + t.esc(shSecs(s.medianMs?.claude) || '–') + ' / ' + t.esc(shSecs(s.medianMs?.codex) || '–') + '</b><span class="dim">median turn: Claude / Codex</span></div>' +
-    '<div><b>' + (s.diffs && s.diffs.length ? s.diffs.map((d) => t.esc(d.verb) + ' ' + t.esc(String(d.n)) + '×').join(', ') : '–') + '</b><span class="dim">where they differ most</span></div>' +
+    '<div><b>' + (s.diffs && s.diffs.length ? s.diffs.map((d) => t.esc(d.verb) + ' ' + t.esc(String(d.n)) + '×').join(', ') : '–') + '</b><span class="dim">where they differ most' +
+      (s.notes ? ' · notes (not counted): Claude ' + t.esc(String(s.notes.claude)) + ', Codex ' + t.esc(String(s.notes.codex)) : '') + '</span></div>' +
     '</div>';
 }
 

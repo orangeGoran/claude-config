@@ -14,6 +14,9 @@ export const SHADOW_PICKS = ['claude', 'codex', 'same', 'wrong'];
 /** The dash commands that only read: they are not actions, so a compare skips them. */
 const READ_VERBS = new Set(['ledger', 'events', 'plan', 'lead', 'sprint']);
 
+/** The dash commands that the score does not count: a ledger note is bookkeeping, not a decision. */
+const NOT_SCORED = new Set(['note']);
+
 /** The dash commands whose key has the first two words after the verb (a project and a slug, or a group and a sprint). */
 const KEY_TWO = new Set(['launch', 'push', 'merge-parent', 'ask-po', 'resume', 'jump', 'propose-sprint', 'merge-back', 'sprint-branch', 'sprint-merge']);
 
@@ -54,17 +57,19 @@ const quoteWord = (w) => (/^[A-Za-z0-9_./#@:,=+-]+$/.test(w) ? w : '"' + w.repla
 /**
  * Gives the dash call in the shell line `line`, or null: `{ verb, args, text }`. The line runs `dash.mjs` (any path)
  * or starts with `dash`; a `--port <n>` before the verb is dropped. `text` is `dash <verb> <args>` with the words quoted
- * again. Example: `node /x/apps/dashboard/dash.mjs --port 4899 send acme-web --new "plan #41"` →
+ * again. A word that runs no CLI (`grep -n x apps/dashboard/dash.mjs`) or a verb that is no word (`| head`) gives null.
+ * Example: `node /x/apps/dashboard/dash.mjs --port 4899 send acme-web --new "plan #41"` →
  * `{ verb: 'send', args: ['acme-web', '--new', 'plan #41'], text: 'dash send acme-web --new "plan #41"' }`.
  */
 export function dashCall(line) {
   const w = shellWords(line);
+  // the CLI runs: `dash` first, or `dash.mjs` first or after `node`; a grep or ls that names the file is no call
   let i = w.findIndex((x) => x === 'dash' || /(^|\/)dash\.mjs$/.test(x));
-  if (i < 0 || (w[i] === 'dash' && i !== 0)) return null;
+  if (i < 0 || (w[i] === 'dash' ? i !== 0 : i !== 0 && !/(^|\/)node$/.test(w[i - 1]))) return null;
   i++;
   if (w[i] === '--port') i += 2;
   const verb = w[i];
-  if (!verb || verb.startsWith('-')) return null;
+  if (!verb || !/^[a-z][a-z-]*$/.test(verb)) return null;
   const args = w.slice(i + 1);
   return { verb, args, text: ['dash', verb, ...args].map(quoteWord).join(' ') };
 }
@@ -154,27 +159,34 @@ const median = (xs) => {
 
 /**
  * Gives the score of the shadow records `records` (`[{ kind, claude, codex, compare, pick }]`, shadow-run.mjs): `batches`
- * (all), `compared` (both sides done), `matchPct` (same actions of all actions of the compared batches, an empty pair
- * counts as one match; null with none), `byKind` (the same share per SHADOW_KINDS value), `picks` (a count per SHADOW_PICKS value), `medianMs` of each side, and `diffs`
+ * (all), `compared` (both sides done), `matchPct` (same actions of all actions of the compared batches, without the
+ * `note` rows; a pair with no such action counts as one match; null with none), `notes` (the note calls of each side), `byKind` (the same share per SHADOW_KINDS value), `picks` (a count per SHADOW_PICKS value), `medianMs` of each side, and `diffs`
  * (the verbs of the rows that differ, most first, max 3).
  * Example: one compared batch with 2 same rows of 4 → matchPct 50.
  */
 export function shadowScore(records) {
   const rs = Array.isArray(records) ? records : [];
   const done = rs.filter((r) => r.compare);
-  // the match share of the compared records `xs`: same actions of all actions, an empty pair counts as one match
+  // the rows that count: a note is bookkeeping, not a decision, so it stays out of the share and the diffs
+  const counted = (r) => r.compare.rows.filter((x) => !NOT_SCORED.has(x.key.split(' ')[0]));
+  // the match share of the compared records `xs`: same actions of all counted actions, a pair with none counts as one match
   const share = (xs) => {
     let same = 0, total = 0;
-    for (const r of xs) if (!r.compare.total) { same++; total++; } else { same += r.compare.same; total += r.compare.total; }
+    for (const r of xs) {
+      const rows = counted(r);
+      if (!rows.length) { same++; total++; } else { same += rows.filter((x) => x.match === 'same').length; total += rows.length; }
+    }
     return total ? Math.round((100 * same) / total) : null;
   };
   const diffs = new Map();
   for (const r of done)
-    for (const row of r.compare.rows) if (row.match !== 'same') { const v = row.key.split(' ')[0]; diffs.set(v, (diffs.get(v) || 0) + 1); }
+    for (const row of counted(r)) if (row.match !== 'same') { const v = row.key.split(' ')[0]; diffs.set(v, (diffs.get(v) || 0) + 1); }
+  const notes = (side) => done.reduce((n, r) => n + r.compare.rows.filter((x) => x.key === 'note' && x[side]).length, 0);
   const picks = Object.fromEntries(SHADOW_PICKS.map((p) => [p, rs.filter((r) => r.pick?.pick === p).length]));
   return {
     batches: rs.length, compared: done.length, matchPct: share(done), picks,
     byKind: Object.fromEntries(SHADOW_KINDS.map((k) => [k, share(done.filter((r) => (r.kind || 'batch') === k))])),
+    notes: { claude: notes('claude'), codex: notes('codex') },
     medianMs: { claude: median(rs.map((r) => r.claude?.ms)), codex: median(rs.map((r) => r.codex?.ms)) },
     diffs: [...diffs].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([verb, n]) => ({ verb, n })),
   };
@@ -182,15 +194,17 @@ export function shadowScore(records) {
 
 /**
  * Gives the intro of a new shadow session of `group`: what the shadow is, the files that it reads in place of the dash
- * read commands (`files`: `{ dir, ledger, events }`), the answer form (one fenced `dash` block), then the conductor's
- * own rules `intro`.
+ * read commands (`files`: `{ dir, ledger, events, leads }`), the answer form (one fenced `dash` block), the conductor's
+ * own rules `intro`, then the owner's global rules `rules` (the text of ~/.claude/CLAUDE.md, which the real conductor
+ * reads too; none when empty).
  */
-export function shadowIntro({ group, intro, files }) {
+export function shadowIntro({ group, intro, files, rules = '' }) {
   return [
     'You are the shadow conductor of the project group ' + group + '. You never act: the dashboard runs only the commands of the real conductor. You get the same event batches and the same owner messages as the real conductor, and you say what you would do, so the owner can compare the two. An owner message answers the real conductor, not you: it comes with the real conductor\'s last answer, and a go 1-3 means the steps of that answer.',
     'Your sandbox is read-only and has no network, so no dash command works here. Read these files instead; the dashboard writes them again before each batch:',
     '- ' + files.ledger + ' — the output of dash ledger ' + group + '.',
     '- ' + files.events + ' — the output of dash events ' + group + '.',
+    '- ' + files.leads + ' — the output of dash lead for each lead chat that a batch names (its full last reply); the batch says when this file is new.',
     'You can read the group folder ' + files.dir + ' (ledger.md, sprints/) and the plan files in the project folders with plain shell commands (cat, ls, rg).',
     'End each answer with every dash command that changes something and that you would run now, in one fenced block with the language dash, one command per line, without the node path and --port. An empty block means nothing to do. Write a message to the owner as an ask line. Example:',
     '```dash',
@@ -200,18 +214,48 @@ export function shadowIntro({ group, intro, files }) {
     'The rules of the real conductor follow. Decide as the conductor would; you only list the commands.',
     '',
     String(intro || ''),
+    ...(String(rules || '').trim() ? ['', 'The owner\'s global rules follow (the real conductor has them too, as its CLAUDE.md):', '', String(rules).trim()] : []),
   ].join('\n');
+}
+
+/**
+ * Gives the lead chats that the event batch `text` names in a `lead chat done` or `chat failed` line, each once, in
+ * order, as `[{ project, slot }]` (`slot` is `lead`, `lead-2` or `lead-3`).
+ * Example: '- 14:00 acme-web lead-2 chat done: …' → [{ project: 'acme-web', slot: 'lead-2' }].
+ */
+export function leadsNamed(text) {
+  const out = [], seen = new Set();
+  for (const m of String(text || '').matchAll(/^- \d\d:\d\d (\S+) (lead(?:-[23])?) chat (?:done|failed)/gm)) {
+    const k = m[1] + ' ' + m[2];
+    if (!seen.has(k)) { seen.add(k); out.push({ project: m[1], slot: m[2] }); }
+  }
+  return out;
+}
+
+/**
+ * Gives the line block that tells the shadow what the real conductor ran in its turn before this record: `ran` is the
+ * list of its dash commands that change something (the `text` of dashActions()), [] for a turn that changed nothing,
+ * or null when that turn is not known (then '').
+ * Example: ['dash push acme-web s1'] → 'The real conductor ran in its last turn:\n- dash push acme-web s1'.
+ */
+export function ranText(ran) {
+  if (!Array.isArray(ran)) return '';
+  if (!ran.length) return 'The real conductor ran no dash command that changes something in its last turn.';
+  return 'The real conductor ran in its last turn:\n' + ran.map((c) => '- ' + c).join('\n');
 }
 
 /**
  * Gives the text that the shadow gets for a record of `kind` (SHADOW_KINDS) with the text `text`: an event batch as it
  * is; an owner message with a first line that says so, after the real conductor's last answer `before` (when known),
- * which the owner's message answers.
+ * which the owner's message answers. `ran` (see ranText()) comes first, so the shadow knows what is already done;
+ * `leads` (the path of the lead replies file, or '') adds a last line that names the file.
  * Example: ('owner', 'go 1-3', '1. [conductor] push …') → 'The real conductor\'s last answer, which the owner answers:\n1. [conductor] push …\n\nMessage from the owner (the conductor got it too):\ngo 1-3'.
  */
-export function shadowPrompt(kind, text, before = '') {
-  if (kind !== 'owner') return String(text);
-  return (before ? 'The real conductor\'s last answer, which the owner answers:\n' + before + '\n\n' : '') + 'Message from the owner (the conductor got it too):\n' + text;
+export function shadowPrompt(kind, text, before = '', { ran = null, leads = '' } = {}) {
+  const head = ranText(ran), tail = leads ? '\n\nThe full last replies of the lead chats of this batch are new in ' + leads + '.' : '';
+  const body = kind !== 'owner' ? String(text)
+    : (before ? 'The real conductor\'s last answer, which the owner answers:\n' + before + '\n\n' : '') + 'Message from the owner (the conductor got it too):\n' + text;
+  return (head ? head + '\n\n' : '') + body + tail;
 }
 
 /** The line after each later batch of a shadow session: the answer form again, short. */

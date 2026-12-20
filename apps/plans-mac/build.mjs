@@ -43,6 +43,12 @@ export const APP_NAME = 'Shipyard';
 /** The name of the icon file in Contents/Resources (AppIcon.icns), made from the page icon. */
 export const ICON_NAME = 'AppIcon';
 
+/** The link type that the app registers with macOS: shipyard://open/?<query> opens <dashboard>/?<query> in the window. */
+export const LINK_SCHEME = 'shipyard';
+
+/** Gives the path where the build installs the app: ~/Applications/Shipyard.app. */
+export const appDest = () => path.join(os.homedir(), 'Applications', APP_NAME + '.app');
+
 /** The PNG files of a macOS .iconset: [file name, pixel size] for 16, 32, 128, 256 and 512 pt, each at 1x and 2x. */
 export const iconsetFiles = () => [16, 32, 128, 256, 512].flatMap((pt) => [
   ['icon_' + pt + 'x' + pt + '.png', pt],
@@ -100,7 +106,10 @@ export const shellHash = (dir) => {
   return h.digest('hex');
 };
 
-/** Gives the Info.plist XML of the app, with the dashboard URL as PlansURL and the source hash as ShellHash. Each value is XML-escaped. */
+/**
+ * Gives the Info.plist XML of the app, with the dashboard URL as PlansURL, the source hash as ShellHash and the
+ * shipyard:// link type (CFBundleURLTypes). Each value is XML-escaped.
+ */
 export const infoPlist = ({ url, version, hash }) => {
   const entries = [
     ['CFBundleIdentifier', 'com.plans-dashboard.mac'],
@@ -118,6 +127,10 @@ export const infoPlist = ({ url, version, hash }) => {
     + '<plist version="1.0">\n<dict>\n'
     + entries.map(([k, v]) => '\t<key>' + xml(k) + '</key>\n\t<string>' + xml(v) + '</string>\n').join('')
     + '\t<key>NSHighResolutionCapable</key>\n\t<true/>\n'
+    + '\t<key>CFBundleURLTypes</key>\n\t<array>\n\t\t<dict>\n'
+    + '\t\t\t<key>CFBundleURLName</key>\n\t\t\t<string>com.plans-dashboard.mac</string>\n'
+    + '\t\t\t<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>' + LINK_SCHEME + '</string>\n\t\t\t</array>\n'
+    + '\t\t</dict>\n\t</array>\n'
     + '</dict>\n</plist>\n';
 };
 
@@ -228,7 +241,7 @@ if (IS_MAIN) {
   if (args.includes('--no-install')) {
     console.log('Built ' + APP);
   } else {
-    const dest = path.join(os.homedir(), 'Applications', APP_NAME + '.app');
+    const dest = appDest();
     try { installApp(APP, dest); }
     catch (e) { dropOut(); console.error('Could not install ' + dest + ': ' + e.message); process.exit(1); }
     dropOut();
