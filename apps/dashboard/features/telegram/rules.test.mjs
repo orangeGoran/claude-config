@@ -8,6 +8,15 @@ import { readRules, checkRule, sameRule, nextId, ruleLine, eventTexts, urgencyLi
 import { telegramRoutes, TELEGRAM_NEEDS } from './routes.mjs';
 
 const PROJ = { name: 'shop-api', short: 'shop' };
+// the needs of the two-way bot: holdsLock is false, so no poll runs and no card is recorded in these tests
+const BOT_NEEDS = () => ({
+  holdsLock: () => false, launchNow: () => ({ resumeRun: async () => ({ ok: true }), RESUME_BUSY: {}, quotaHoldNow: () => null }),
+  chatMessage: async () => ({ ok: true }), conductorNow: () => ({ ownsConductors: () => true, NOT_OWNER: 'not the owner' }),
+  projByName: () => null, allProjects: () => [], safeName: () => true, PR_UPDATE_BUSY: { ok: false, output: 'busy' },
+  ledgerText: () => '', CONDUCTOR_SLUG: 'conductor', pipelineRunInfo: () => null, chats: new Map(), parkedWorking: () => null, loadMeta: () => ({}),
+});
+let messageId = 500;
+const okAnswer = () => '{"ok":true,"result":{"message_id":' + (messageId++) + '}}';
 const opened = (n, slug, title = 'Title ' + n) => ({ type: 'pr-opened', number: n, title, url: 'https://github.test/pr/' + n, branch: 'auto/' + slug });
 
 test('readRules gives the default rules for a missing file, and keeps an empty list the owner saved', () => {
@@ -173,7 +182,7 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
   const fake = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
-    req.on('end', () => { sent.push({ url: req.url, ...JSON.parse(body || '{}') }); res.end('{"ok":true}'); });
+    req.on('end', () => { sent.push({ url: req.url, ...JSON.parse(body || '{}') }); res.end(okAnswer()); });
   });
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
   process.env.DASH_TELEGRAM_API = 'http://127.0.0.1:' + fake.address().port;
@@ -193,6 +202,7 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
     sprintsNow: () => ({ active: () => [{ name: 'dec-w3' }] }),
     dashUrl: () => 'http://127.0.0.1:4898', selQuery: (p, s) => '?sel=' + encodeURIComponent(p.name + '/' + s),
     ledgerNow: () => ({ groupChats: () => ({ conductor: { on: true, live: false } }) }),
+    ...BOT_NEEDS(),
   };
   for (const k of TELEGRAM_NEEDS) assert.ok(k in ctx, k);
   const tg = telegramRoutes(ctx);
@@ -254,6 +264,9 @@ test('the routes add and remove rules, send rule texts to Telegram, and send not
     assert.ok(sent.some((s) => s.text === 'free text' && !('parse_mode' in s)));
     assert.ok(!texts.some((t) => t.includes('conductor asks you')));
     assert.equal(texts.length, 4, texts.join(' | '));
+    // without the watcher lock: no buttons (no poll reads their taps) and no bot store
+    assert.ok(sent.every((s) => !s.reply_markup), 'no buttons without the lock');
+    assert.throws(() => readFileSync(path.join(central, 'telegram-bot.json')), /ENOENT/);
     // the done plan-done rule left the file; a second tick sends no quota text again
     assert.deepEqual((await get()).rules.map((r) => r.id), ['r1', 'r2']);
     await tg.onTick([proj]);
@@ -288,7 +301,7 @@ test('the hold: a run card of a group with a live conductor waits for the conduc
       const conductor = String(b.text).startsWith('<b>shop · the conductor asks you');
       if (conductor && gate) await gate.promise;
       if (conductor && refuseConductor) { res.statusCode = 500; res.end('{"ok":false}'); return; }
-      res.end('{"ok":true}');
+      res.end(okAnswer());
     });
   });
   await new Promise((r) => fake.listen(0, '127.0.0.1', r));
@@ -311,6 +324,7 @@ test('the hold: a run card of a group with a live conductor waits for the conduc
     sprintsNow: () => ({ active: () => [] }),
     dashUrl: () => 'http://127.0.0.1:4898', selQuery: (p, s) => '?sel=' + encodeURIComponent(p.name + '/' + s),
     ledgerNow: () => ({ groupChats: (g) => ({ conductor: { on: !off.has(g), live: !!live[g] } }) }),
+    ...BOT_NEEDS(),
   };
   for (const k of TELEGRAM_NEEDS) assert.ok(k in ctx, k);
   const tg = telegramRoutes(ctx);
@@ -335,7 +349,7 @@ test('the hold: a run card of a group with a live conductor waits for the conduc
     await quiet();
     assert.equal(sent.length, 0, '(a) the run card waits');
     assert.equal(held().length, 1);
-    assert.deepEqual(Object.keys(held()[0]).sort(), ['at', 'group', 'id', 'link', 'project', 'text']);
+    assert.deepEqual(Object.keys(held()[0]).sort(), ['at', 'group', 'id', 'link', 'project', 'slug', 'text']);
     await tg.onConductorAsk('shop', '**Blocked run:** 0413-export');
     await quiet();
     assert.equal(sent.length, 1, '(a) one card');
