@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog } from './watcher-helpers.mjs';
+import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, resumeWhenFree, bin, ghDir, home, port, qaPort, server, notifyLog } from './watcher-helpers.mjs';
 
 test('cross-repo tickets: a launch and a resume get the related repos of the group; no group gives an empty value', async () => {
   const slug = '20261128-090000-x';
@@ -23,7 +23,7 @@ test('cross-repo tickets: a launch and a resume get the related repos of the gro
     // the roots of the other projects of the group (also one with no git remote), not of another group
     await until(() => localLog(web).length === 1, 'the launch line of the group roots');
     assert.deepEqual(localLog(web)[0].split('|').sort(), [api, nogit].sort());
-    await post('/api/resume', { project: 'ct-web', slug });
+    await resumeWhenFree('ct-web', slug);
     await until(() => relatedLog(web).length === 2, 'the resume line');
     assert.deepEqual(JSON.parse(relatedLog(web)[1]), want);
     // Clean up run with the artifacts removes the run files of the tickets too
@@ -53,7 +53,7 @@ test('engine per step: a launch and a resume get the engine env; a Codex window 
     await post('/api/launch', { project: 'eng-web', items: [{ slug, mode: 'pr' }] });
     await until(() => engineLog().length === 1, 'the launch line');
     assert.equal(engineLog()[0], 'codex|claude|claude|codex|');
-    await post('/api/resume', { project: 'eng-web', slug });
+    await resumeWhenFree('eng-web', slug);
     await until(() => engineLog().length === 2, 'the resume line');
     assert.equal(engineLog()[1], 'codex|claude|claude|codex|');
     // a Codex session file with the weekly window at 93 %: the next resume falls back to claude, with the reason
@@ -62,7 +62,7 @@ test('engine per step: a launch and a resume get the engine env; a Codex window 
     const resetsAt = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
     writeFileSync(path.join(day, 's.jsonl'), JSON.stringify({ type: 'event_msg', payload: { type: 'token_count', rate_limits: {
       limit_id: 'codex', primary: { used_percent: 93, window_minutes: 10080, resets_at: resetsAt } } } }) + '\n');
-    await post('/api/resume', { project: 'eng-web', slug });
+    await resumeWhenFree('eng-web', slug);
     await until(() => engineLog().length === 3, 'the resume line at 93 %');
     assert.equal(engineLog()[2], 'claude|claude|claude|claude|codex near its limit: seven_day 93%');
   } finally {

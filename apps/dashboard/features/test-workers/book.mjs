@@ -208,7 +208,7 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   holds a worker that polled in the last 10 min, holds a job, or is off (an off name that never polled has `os`,
  *   `budget`, `seenAt` and `speed` null). `speed` is the score of its last poll (`{ ms, at, v }`), or null. `rank` is its place in the owner's order, or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
  *   `refused` is its last refusal `{ reason, project, at }` (project: the registry name or null), or null; it stays while the
- *   book keeps the worker. Example: `mini` refused a part of galileon-web → `{ reason: 'origin not allowed', project: 'galileon-web', at }`.
+ *   book keeps the worker. Example: `mini` refused a part of acme-web → `{ reason: 'origin not allowed', project: 'acme-web', at }`.
  * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since, status }]` of the reserved, waiting,
  *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
  *   reservation time, `status` the kept status of the last beat with its age `ageMs` and no `at`, or null when none

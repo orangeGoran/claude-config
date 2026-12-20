@@ -19,6 +19,9 @@ export const TOKEN = 'sk-test-' + '0'.repeat(56);
 // folder facts (node_modules/marker, x/sub.txt, junk.txt, node_modules/keep.txt, GIT_CONFIG_COUNT); FAKE_WRITE writes
 // junk.txt and node_modules/keep.txt; FAKE_BIG prints 2 MB; FAKE_TESTS prints spec-reporter lines (3 passed, 1 failed,
 // the failing tests list and the totals) before FAKE_SLEEP waits; FAKE_LOG gets one line per start;
+// FAKE_GATE_DIR (after the FAKE_TESTS lines): prints "gate: running" every 50 ms until <dir>/quiet or <dir>/end exists,
+// then prints nothing until <dir>/end exists, then goes on (readProgress() ignores the plain line); each of the two
+// waits ends after FAKE_GATE_MAX_MS (default 30000), so a test that fails before it writes a gate file does not hang;
 // the exit code comes from the file exit-code of the commit.
 export const FAKE_SUITE = `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 if (process.env.FAKE_LOG) appendFileSync(process.env.FAKE_LOG, 'start ' + process.argv[2] + '\\n');
@@ -36,6 +39,16 @@ if (process.env.FAKE_TESTS) {
   console.log('ℹ pass 3');
   console.log('ℹ fail 1');
   console.log('ℹ skipped 0');
+}
+if (process.env.FAKE_GATE_DIR) {
+  const gate = (f) => existsSync(process.env.FAKE_GATE_DIR + '/' + f);
+  const maxMs = Number(process.env.FAKE_GATE_MAX_MS || 30000);
+  const wait = async (stop, each) => {
+    const t0 = Date.now();
+    while (!stop() && Date.now() - t0 < maxMs) { if (each) each(); await new Promise((r) => setTimeout(r, 50)); }
+  };
+  await wait(() => gate('quiet') || gate('end'), () => console.log('gate: running'));
+  await wait(() => gate('end'));
 }
 if (process.env.FAKE_SLEEP) await new Promise((r) => setTimeout(r, Number(process.env.FAKE_SLEEP)));
 process.exitCode = Number(readFileSync('exit-code', 'utf8'));
@@ -138,7 +151,7 @@ export function fixture(prefix = 'test-worker-') {
 
 /**
  * Starts a fake coordinator on 127.0.0.1 and a free port. `beat(n, body)` and `done(n, body)` give the status of the
- * n-th call (0 drops the answer). `next(n)` gives the job of the n-th poll, null (204 after 30 ms), 'redirect' or
+ * n-th call (0 drops the answer); `done` may also give a promise of that status, so a test can hold a done answer. `next(n)` gives the job of the n-th poll, null (204 after 30 ms), 'redirect' or
  * 'hold' (no answer). `patch(n, query)` gives the answer of the n-th patch download: `{ code, bytes }` (no bytes: a
  * JSON body). Gives `{ url, calls, close }`.
  */
@@ -154,7 +167,10 @@ export async function coordinator({ beat = () => 200, done = () => 200, next = (
       try { body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null; } catch { body = null; }
       const answer = (code, obj) => { res.writeHead(code, obj ? { 'content-type': 'application/json' } : {}); res.end(obj ? JSON.stringify(obj) : ''); };
       if (u.pathname === '/worker/beat') { calls.beat.push(body); const c = beat(calls.beat.length, body); return c ? answer(c, {}) : req.socket.destroy(); }
-      if (u.pathname === '/worker/done') { calls.done.push(body); const c = done(calls.done.length, body); return c ? answer(c, {}) : req.socket.destroy(); }
+      if (u.pathname === '/worker/done') {
+        calls.done.push(body);
+        return Promise.resolve(done(calls.done.length, body)).then((c) => (c ? answer(c, {}) : req.socket.destroy()));
+      }
       if (u.pathname === '/worker/next') {
         calls.next.push(Object.fromEntries(u.searchParams));
         const job = next(calls.next.length);

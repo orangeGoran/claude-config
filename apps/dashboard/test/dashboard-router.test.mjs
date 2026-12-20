@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sameNameIn, writeVersioned } from '../../../scripts/page-versions.mjs';
 import { QA_ICON, QA_ICON_URI } from '../../../skills/browser-usability-test/scripts/qa-icon.mjs';
-import { ENGINE_STEPS } from '../engines.mjs';
+import { ENGINE_STEPS, ENGINE_VALUE_LABELS } from '../engines.mjs';
 
 import { SCRIPT, sleep, freePort, tmp, home, repo, plansDir, port, qaPort, server as sharedServer, ghDir, usageApi, FAKE_GH, FAKE_CLAUDE, start, FAKE_BUILD, stop, get, pageText, post, state, onlyPlan, setup, cleanup, pageBlock, TEXT_SRC, raw, rtSend, rtAnswer, PLANS_MAC, appBuildFile, appState, buildPost, buildMode, buildCalls, waitFor, buildEnd, clearBuildFiles } from './dashboard-helpers.mjs';
 import { planStamp, LEAD_SLUG, EVENTS_HEAD, batchText, SCOUT_NEEDS, FLEET_NEEDS, SPRINTS_NEEDS, taskLines, GITHUB_NEEDS, LAUNCH_NEEDS, FAST_LANE_NEEDS, insM, textM, mdM, slotWaiting } from './dashboard-helpers.mjs';
@@ -92,7 +92,8 @@ test('GET and POST /api/engines: defaults, a saved value, and 400 for a bad step
     assert.deepEqual(first.engines, all());
     assert.deepEqual(first.steps, ['implement', 'test', 'code-review', 'test-review']);
     assert.deepEqual(first.values, ['claude', 'codex']);
-    assert.deepEqual(first.valueLabels['code-review'], { claude: 'Both (today)', codex: 'Codex only' });
+    assert.deepEqual(first.valueLabels['code-review'], ENGINE_VALUE_LABELS['code-review']);
+    assert.ok('claude-lean' in first.valueLabels['code-review'], 'the claude-lean label');
     assert.equal(first.nearPct, 90);
     assert.equal(typeof first.codex, 'object');
     assert.ok(first.codex && Array.isArray(first.codex.windows));
