@@ -265,8 +265,14 @@ test('the page: the plan view shows the usage limit note of a run under its last
   const src = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(src, /const limitLine = p\.run && p\.run\.limit \? '<div class="laststep">' \+ icon\('warn'\) \+ esc\(p\.run\.limit\) \+ '<\/div>' : '';/,
     'the limit note of a run is escaped');
-  assert.match(src, /\$\{withPr \? badges \+ lastStep \+ limitLine : ''\}/, 'the limit line follows the last step (with a PR)');
-  assert.match(src, /\$\{withPr \? '' : lastStep \+ limitLine\}/, 'the limit line follows the last step (no PR)');
+  assert.match(src, /\$\{withPr \? badges \+ lastStep \+ limitLine \+ resumeLine : ''\}/, 'the limit line follows the last step (with a PR)');
+  assert.match(src, /\$\{withPr \? '' : lastStep \+ limitLine \+ resumeLine\}/, 'the limit line follows the last step (no PR)');
+});
+
+test('the page: the plan view shows why the auto-resume waits, under the limit line, not for a live run (#394)', () => {
+  const src = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  assert.match(src, /const resumeLine = p\.resumeHeld && !p\.live \? '<div class="laststep">auto-resume waits: ' \+ esc\(p\.resumeHeld\) \+ '<\/div>' : '';/,
+    'the held resume text is escaped');
 });
 
 

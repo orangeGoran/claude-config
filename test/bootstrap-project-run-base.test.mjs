@@ -386,6 +386,28 @@ test('plan-lanes: a sprint run with no local sprint branch compares its branch w
 
 const SPRINT = '20261201-090000-sprint-notes', PLAIN = '20261201-090100-plain-notes';
 
+test('launcher saves review engines on start, restores them on a hand resume, and cleanup removes them', { skip: NO_JQ }, (t) => {
+  const slug = '20261201-091000-engine-notes';
+  const L = launchRepo({ [slug]: plan('engine notes') });
+  cleanup(t, L.dir);
+  const engines = path.join(L.runs, `${slug}-engines.env`);
+  let r = L.run(['--to-pr', '--trust-worktree', `${slug}.md`], {
+    AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude-lean', AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_NOTE: 'sprint demo',
+  });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  L.waitSessions(1);
+  assert.equal(readFileSync(engines, 'utf8'), 'AUTO_PIPELINE_ENGINE_CODE_REVIEW=claude-lean\nAUTO_PIPELINE_ENGINE_TEST_REVIEW=codex\nAUTO_PIPELINE_ENGINE_NOTE=sprint demo\n');
+  assert.match(L.prompts()[0], /--code-review-engine=claude-lean --test-review-engine=codex/);
+  r = L.run(['--resume', slug, '--to-pr']);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  L.waitSessions(2);
+  assert.match(L.prompts()[1], /--code-review-engine=claude-lean --test-review-engine=codex/);
+  assert.match(readFileSync(path.join(L.runs, `${slug}.md`), 'utf8'), /sprint demo; restored from the last start/);
+  r = L.run(['--cleanup', slug]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(existsSync(engines), false);
+});
+
 test('launch: a sprint plan runs from origin/sprint/demo, the next plan of the call from origin/develop; resume keeps the report base', { skip: NO_JQ }, (t) => {
   const L = launchRepo({ [SPRINT]: plan('sprint notes', ['- **Base**: sprint/demo']), [PLAIN]: plan('plain notes') });
   cleanup(t, L.dir);

@@ -326,6 +326,9 @@ const listPlans = async (proj) => {
         sprintMergeWait: proj.group ? sprints.mergeWait(proj.name, slug) : null,
         // a met plan whose file is not on origin/<base> yet: the watcher waits for the push (watch.json pushWaits, #313)
         pushWait: (w && typeof w === 'object' && w.pushWaits && typeof w.pushWaits[slug] === 'string') ? w.pushWaits[slug] : null,
+        // why the auto-resume after a usage limit does not start now (watch.json resumeHolds, #394 D8)
+        resumeHeld: (!live && w && typeof w === 'object' && w.resumeHolds && typeof w.resumeHolds === 'object'
+          && typeof w.resumeHolds[slug]?.reason === 'string') ? w.resumeHolds[slug].reason : null,
         // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
         slotWhy: live || !launch.lastGate() || Date.now() - launch.lastGate().at > GATE_FRESH_MS ? null : gateText(launch.lastGate()),
         tags: meta[slug]?.tags || [],

@@ -92,6 +92,11 @@ test('eventLine: one line per event type', () => {
       '14:00 acme-api plan a-b resumed by itself after the usage limit (stopped by the Claude 5-hour limit)'],
     [{ type: 'run-auto-resume', slug: 'a-b', limit: null }, '14:00 acme-api plan a-b resumed by itself after the usage limit'],
     [{ type: 'run-auto-resume-failed', slug: 'a-b', output: 'no run started' }, '14:00 acme-api plan a-b did not resume after the usage limit: no run started'],
+    [{ type: 'auto-launch-reset', slug: 'a-b', was: ['api PR #1 merged'], conditions: ['api PR #2 merged'] },
+      '14:00 acme-api plan a-b: the failed start was reset (Waits for changed), checked again'],
+    [{ type: 'auto-launch-reset', slug: 'a-b', by: 'conductor' }, '14:00 acme-api plan a-b: the failed start was reset (dash launch), starts at the next check'],
+    [{ type: 'run-auto-resume-held', slug: 'a-b', kind: 'gate', reason: 'all run slots are in use (run slots 1/1)' },
+      '14:00 acme-api plan a-b: the resume after the usage limit waits: all run slots are in use (run slots 1/1)'],
     [{ type: 'submodule-behind', path: 'contracts', pin: 'aaa1111', tip: 'bbb2222' }, '14:00 acme-api submodule contracts is behind: pin aaa1111, upstream tip bbb2222'],
     [{ type: 'submodule-error', path: 'contracts', reason: 'not initialized' }, '14:00 acme-api submodule contracts: not initialized'],
     // a sprint record names its sprint after the path; sprint: null gives the base line

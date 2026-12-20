@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import { assert, mkdirSync, writeFileSync, existsSync, rmSync, utimesSync, path, PIPE_SCRIPT, makeRepo, register, unregister,
   argsOf, report, settle, ticks, tick, until, quiet, events, ofType, watchJson, notes, postTo, resetGate, holdOf, stateDir,
-  tickServer, stop, home, port, setPrs, prRow, planText, chatState, writeSprint, ghDir } from './watcher-helpers.mjs';
+  tickServer, stop, home, port, setPrs, prRow, planText, chatState, writeSprint, ghDir, plan, setCap, setLoad, CALM, HIGH } from './watcher-helpers.mjs';
 
 const central = () => path.join(home, '.claude', 'pipeline-dashboard');
 const usageFile = () => path.join(central(), 'usage-claude.json');
@@ -242,6 +242,11 @@ test('limit resume: a working chat of the plan holds the resume; the stopped cha
     await quiet();
     assert.deepEqual(resumes(root), [], 'the plan with a working chat does not resume');
     assert.equal(recOf('lr-chat'), undefined, 'no key saved');
+    // the held resume of kind busy: one event over the ticks, the record and the row line
+    const busyEv = ofType(await events('lr-chat'), 'run-auto-resume-held').filter((e) => e.slug === 'a');
+    assert.deepEqual(busyEv.map((e) => [e.kind, e.reason]), [['busy', 'the plan\'s start or chat works now']]);
+    assert.equal(watchJson('lr-chat')?.resumeHolds?.a?.kind, 'busy');
+    assert.equal((await plan('lr-chat', 'a')).resumeHeld, 'the plan\'s start or chat works now');
     assert.deepEqual(await postTo(port, '/api/chat/stop', { project: 'lr-chat', slug: 'a' }), { ok: true });
     await until(async () => !(await chatState('lr-chat', 'a')).busy, 'the stopped chat');
     await settle(() => resumes(root).length === 1, 'the resume after the chat stopped');
@@ -425,6 +430,96 @@ test('limit resume: a refused try counts also when the stop key changed (the log
   } finally { unregister(['lr-atkey']); await cleanQuota(); }
 });
 
+// ---- the held resume (#394 D4, D5) ----
+
+const heldEvents = async (name, slug) => ofType(await events(name), 'run-auto-resume-held').filter((e) => !slug || e.slug === slug);
+const holdRec = (name, slug) => watchJson(name)?.resumeHolds?.[slug];
+
+test('limit resume held: a full cap gives one gate event and the row line; the free slot resumes it and the record goes', async () => {
+  const root = makeRepo('lr-held', { plans: plans('a', 'b'), script: RESUME_RUNNING });
+  try {
+    failed(root, 'a'); writeLog(root, 'a');
+    failed(root, 'b'); writeLog(root, 'b', { session: 's9' });
+    await setCap(1);
+    register([{ name: 'lr-held', root }]);
+    await tick();
+    await until(() => resumes(root).length === 1, 'the first resume');
+    const first = resumes(root)[0].split(' ')[1], other = first === 'a' ? 'b' : 'a';
+    const ev = await settle(async () => { const e = await heldEvents('lr-held', other); return e.length && e; }, 'the held event');
+    await ticks(3);
+    await quiet();
+    assert.equal((await heldEvents('lr-held', other)).length, 1, 'one held event per stop and kind');
+    assert.equal(ev[0].kind, 'gate');
+    assert.match(ev[0].reason, /^all run slots are in use \(run slots 1\/1\)$/);
+    assert.deepEqual([holdRec('lr-held', other).kind, holdRec('lr-held', other).kinds], ['gate', ['gate']]);
+    assert.match((await plan('lr-held', other)).resumeHeld, /^all run slots are in use/);
+    assert.equal(resumes(root).length, 1, 'the held plan does not resume');
+    // the first run ends with no limit: the slot is free, the held plan resumes and its record goes
+    writeLog(root, first, { window: null, text: 'tests failed' });
+    failed(root, first);
+    await settle(() => resumes(root).length === 2, 'the resume of the held plan');
+    assert.equal(resumes(root)[1], `--resume ${other} --to-pr`);
+    await settle(() => !holdRec('lr-held', other), 'the held record goes after the resume');
+  } finally { unregister(['lr-held']); await cleanQuota(); }
+});
+
+test('limit resume held: the owner hold gives one hold event with its reason; the release resumes', async () => {
+  const root = makeRepo('lr-heldown', { plans: plans('b') });
+  try {
+    failed(root, 'b'); writeLog(root, 'b');
+    register([{ name: 'lr-heldown', root }]);
+    assert.equal((await holdOf('lr-heldown', 'b', true)).status, 200);
+    const ev = await settle(async () => { const e = await heldEvents('lr-heldown', 'b'); return e.length && e; }, 'the held event');
+    await ticks(3);
+    await quiet();
+    assert.equal((await heldEvents('lr-heldown', 'b')).length, 1, 'one event over the ticks');
+    assert.deepEqual([ev[0].kind, ev[0].reason], ['hold', 'held by you']);
+    assert.equal((await plan('lr-heldown', 'b')).resumeHeld, 'held by you');
+    assert.deepEqual(resumes(root), []);
+    assert.equal((await holdOf('lr-heldown', 'b', false)).status, 200);
+    await settle(() => resumes(root).length === 1, 'the resume after the release');
+  } finally { unregister(['lr-heldown']); await cleanQuota(); }
+});
+
+test('limit resume held: a gate closed from the start holds every due plan in one tick, each with one event', async () => {
+  const root = makeRepo('lr-held3', { plans: plans('a', 'b', 'c') });
+  try {
+    for (const [s, sess] of [['a', 's1'], ['b', 's2'], ['c', 's3']]) { failed(root, s); writeLog(root, s, { session: sess }); }
+    setLoad(HIGH);
+    register([{ name: 'lr-held3', root }]);
+    await tick();
+    await until(() => ['a', 'b', 'c'].every((s) => holdRec('lr-held3', s)?.kind === 'gate'), 'three gate records after one tick');
+    await ticks(2);
+    await quiet();
+    for (const s of ['a', 'b', 'c']) {
+      const ev = await heldEvents('lr-held3', s);
+      assert.equal(ev.length, 1, s);
+      assert.equal(ev[0].kind, 'gate', s);
+    }
+    assert.deepEqual(resumes(root), [], 'no resume while the gate is closed');
+  } finally { setLoad(CALM); unregister(['lr-held3']); await cleanQuota(); }
+});
+
+test('limit resume held: a quota hold after a gate hold clears the row line and sends no new event', async () => {
+  const root = makeRepo('lr-heldq', { plans: plans('b') });
+  try {
+    failed(root, 'b'); writeLog(root, 'b');
+    setLoad(HIGH);
+    register([{ name: 'lr-heldq', root }]);
+    await settle(() => holdRec('lr-heldq', 'b')?.kind === 'gate', 'the gate record');
+    assert.ok((await plan('lr-heldq', 'b')).resumeHeld);
+    writeUsage({ seven_day: win(95) });
+    setLoad(CALM);
+    await settle(() => holdRec('lr-heldq', 'b')?.kind === null, 'the record with no kind');
+    await ticks(2);
+    await quiet();
+    assert.equal((await plan('lr-heldq', 'b')).resumeHeld, null, 'the quota hold is not a held resume line');
+    assert.deepEqual(holdRec('lr-heldq', 'b').kinds, ['gate'], 'the record keeps the kinds it sent');
+    assert.equal((await heldEvents('lr-heldq', 'b')).length, 1, 'no new event');
+    assert.deepEqual(resumes(root), []);
+  } finally { setLoad(CALM); unregister(['lr-heldq']); await cleanQuota(); }
+});
+
 test('limit resume: a start in another server between the gate check and the resume holds it for that tick', async () => {
   const root = makeRepo('lr-gate', { plans: plans('a') });
   failed(root);
@@ -441,6 +536,10 @@ test('limit resume: a start in another server between the gate check and the res
     await quiet();
     assert.deepEqual(resumes(root), [], 'no resume in that tick');
     assert.equal(watchJson('lr-gate', h)?.limitResumes?.a, undefined, 'no record');
+    const held = ofType(await events('lr-gate', p), 'run-auto-resume-held').filter((e) => e.slug === 'a');
+    assert.deepEqual(held.map((e) => [e.kind, e.reason]), [['refused', 'a start in another server came first']]);
+    assert.deepEqual([watchJson('lr-gate', h)?.resumeHolds?.a?.kind, watchJson('lr-gate', h)?.resumeHolds?.a?.reason],
+      ['refused', 'a start in another server came first']);
     await settle(() => resumes(root).length === 1, 'the resume at a later tick', 60000, p);
     assert.equal(existsSync(lastFile), true);
   } finally { await stop(s); }

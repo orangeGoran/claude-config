@@ -338,6 +338,103 @@ test('codex chain: a Codex pass that hangs → the watchdog stops its process gr
   assert.deepEqual(pids.filter(alive), [], 'the fake codex and its child are gone');
 });
 
+// ---- the engines file: engines_save and engines_restore ----
+
+// each case first unsets the five names (a pipeline run passes its own engine env to the test process)
+const ENGINE_NAMES = ['AUTO_PIPELINE_ENGINE_IMPLEMENT', 'AUTO_PIPELINE_ENGINE_TEST', 'AUTO_PIPELINE_ENGINE_CODE_REVIEW',
+  'AUTO_PIPELINE_ENGINE_TEST_REVIEW', 'AUTO_PIPELINE_ENGINE_NOTE'];
+const UNSET = `unset ${ENGINE_NAMES.join(' ')}\n`;
+const FOUR_A = { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'claude', AUTO_PIPELINE_ENGINE_TEST: 'codex', AUTO_PIPELINE_ENGINE_CODE_REVIEW: 'claude',
+  AUTO_PIPELINE_ENGINE_TEST_REVIEW: 'codex', AUTO_PIPELINE_ENGINE_NOTE: 'sprint lang-demo' };
+const exportsOf = (vals) => Object.entries(vals).map(([k, v]) => `export ${k}='${v}'\n`).join('');
+const RESTORED = 'engines requested: implement claude, test codex, code-review claude, test-review codex (sprint lang-demo; restored from the last start)';
+
+test('engines file: save writes the exact values, restore reads them back only with no engine env, odd lines change nothing', (t) => {
+  const c = bootstrapRepo();
+  cleanup(t, c);
+  const file = path.join(c.dir, 'acme-web-engines.env');
+  const report = path.join(c.dir, 'engines-report.md');
+  const run = (body) => {
+    const r = pipelineBash(c.repo, ['now', 'engine_line', 'engines_save', 'engines_restore'], UNSET + body);
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  const line = () => readFileSync(report, 'utf8').trim().split('\n').pop().replace(/^- .* — /, '');
+  const fresh = () => { rmSync(file, { force: true }); writeFileSync(report, ''); };
+  // (a) save with the four step values and the note → five lines
+  fresh();
+  run(`${exportsOf(FOUR_A)}engines_save "${file}"`);
+  assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n'), ['AUTO_PIPELINE_ENGINE_IMPLEMENT=claude', 'AUTO_PIPELINE_ENGINE_TEST=codex',
+    'AUTO_PIPELINE_ENGINE_CODE_REVIEW=claude', 'AUTO_PIPELINE_ENGINE_TEST_REVIEW=codex', 'AUTO_PIPELINE_ENGINE_NOTE=sprint lang-demo']);
+  assert.equal(existsSync(file + '.tmp'), false);
+  // (a2) a failed write of one step line keeps the last complete file and removes the temp file
+  const complete = readFileSync(file, 'utf8');
+  run(`printf() { case "$*" in *'AUTO_PIPELINE_ENGINE_TEST codex'*|*AUTO_PIPELINE_ENGINE_TEST=codex*) return 1 ;; esac; builtin printf "$@"; }\n`
+    + `${exportsOf({ ...FOUR_A, AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex' })}engines_save "${file}"`);
+  assert.equal(readFileSync(file, 'utf8'), complete);
+  assert.equal(existsSync(file + '.tmp'), false);
+  // (b) the four step values unset → no file
+  fresh();
+  run(`export AUTO_PIPELINE_ENGINE_NOTE='sprint lang-demo'\nengines_save "${file}"`);
+  assert.equal(existsSync(file), false);
+  // (c) restore with the four unset, then engine_line
+  fresh();
+  run(`${exportsOf(FOUR_A)}engines_save "${file}"`);
+  run(`engines_restore "${file}"\nengine_line "${report}"`);
+  assert.equal(line(), RESTORED);
+  // (c2) two hand resumes: restore, save, restore again → the mark once; also with a note of 160 characters
+  run(`engines_restore "${file}"\nengines_save "${file}"`);
+  run(`engines_restore "${file}"\nengines_save "${file}"\nengine_line "${report}"`);
+  assert.equal(line(), RESTORED);
+  fresh();
+  const long = 'n'.repeat(160);
+  run(`${exportsOf({ ...FOUR_A, AUTO_PIPELINE_ENGINE_NOTE: long })}engines_save "${file}"`);
+  assert.ok(readFileSync(file, 'utf8').includes('AUTO_PIPELINE_ENGINE_NOTE=' + long + '\n'));
+  for (let i = 0; i < 3; i++) run(`engines_restore "${file}"\nengines_save "${file}"`);
+  run(`engines_restore "${file}"\nengine_line "${report}"`);
+  assert.equal(line().split('restored from the last start').length - 1, 1, line());
+  assert.ok(line().includes('n'.repeat(120) + '; restored from the last start'), line());
+  // (d) a set step value wins: restore changes nothing
+  fresh();
+  run(`${exportsOf(FOUR_A)}engines_save "${file}"`);
+  run(`export AUTO_PIPELINE_ENGINE_TEST=claude\nengines_restore "${file}"\nengine_line "${report}"`);
+  assert.equal(line(), 'engines requested: implement claude, test claude, code-review claude, test-review claude');
+  // (e) an extra PATH line and values that are not exact → PATH stays, neither step becomes codex
+  fresh();
+  writeFileSync(file, 'PATH=/tmp\nAUTO_PIPELINE_ENGINE_TEST=codex;rm -rf x\nAUTO_PIPELINE_ENGINE_TEST_REVIEW=co$dex\n');
+  assert.equal(run(`engines_restore "${file}"\nprintf '%s|%s|%s' "$PATH" "\${AUTO_PIPELINE_ENGINE_TEST:-none}" "\${AUTO_PIPELINE_ENGINE_TEST_REVIEW:-none}"`),
+    `${process.env.PATH}|none|none`);
+  // no step value was accepted, so the note does not say that the engines were restored
+  run(`engines_restore "${file}"\nengine_line "${report}"`);
+  assert.equal(line(), 'engines requested: implement claude, test claude, code-review claude, test-review claude');
+  // (e1) a save of a value that is not exact writes no line for that step
+  fresh();
+  run(`export AUTO_PIPELINE_ENGINE_TEST='co$dex'\nexport AUTO_PIPELINE_ENGINE_TEST_REVIEW=codex\nengines_save "${file}"`);
+  assert.deepEqual(readFileSync(file, 'utf8').trim().split('\n'), ['AUTO_PIPELINE_ENGINE_TEST_REVIEW=codex', 'AUTO_PIPELINE_ENGINE_NOTE=']);
+  // (e2) no file → nothing set, the default line
+  fresh();
+  run(`engines_restore "${file}"\nengine_line "${report}"`);
+  assert.equal(line(), 'engines requested: implement claude, test claude, code-review claude, test-review claude');
+});
+
+test('the rendered launcher: the resume restores then saves the engines file, the launch saves it before the worktree, the cleanup removes it', (t) => {
+  const c = bootstrapRepo();
+  cleanup(t, c);
+  const sh = readF(c.repo, '.claude/scripts/auto-pipeline.sh');
+  const F = '"$RUNS_DIR/$slug-engines.env"';
+  // (f) the resume branch: restore, save, then engine_line
+  const resume = sh.slice(sh.indexOf('resume requested (mode: $STOP_AFTER)'));
+  const [r1, r2, r3] = [`engines_restore ${F}`, `engines_save ${F}`, 'engine_line "$report"'].map((s) => resume.indexOf(s));
+  assert.ok(r1 > 0 && r1 < r2 && r2 < r3, `resume order ${r1} ${r2} ${r3}`);
+  // the launch: rm, then save, before the worktree is made
+  const wtAdd = sh.indexOf('git -C "$REPO" worktree add');
+  const launch = sh.slice(sh.lastIndexOf('rm -f "$RUNS_DIR/$slug-handoff.md"', wtAdd), wtAdd);
+  assert.ok(launch.indexOf(`rm -f ${F}`) >= 0 && launch.indexOf(`rm -f ${F}`) < launch.indexOf(`engines_save ${F}`), launch);
+  // the cleanup and the launch remove it; the resume and the launch save it; the resume restores it
+  assert.equal(sh.split(`rm -f ${F}`).length - 1, 2);
+  assert.equal(sh.split(F).length - 1, 5);
+});
+
 // ---- the rendered launcher, the skills and the phase files ----
 
 test('the rendered launcher: the launch passes implement, the resume guard, the cleanup and no stop by name', (t) => {

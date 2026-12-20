@@ -230,10 +230,12 @@ const launch = async (rest) => {
   if (!project || !slug || slug.startsWith('--') || !(rest.length === 2 || (rest.length === 4 && flag === '--after' && after && !after.startsWith('--')))) bad();
   const d = await call('/api/conductor/launch', { method: 'POST', body: { project, slug, ...(after ? { after } : {}) } });
   const ds = d.decisions || [];
-  console.log([d.waitsForPush
+  console.log([(d.waitsForPush
     ? 'queued: ' + d.slug + ' waits for the push (' + d.why + '): for a refusal that says try again, run push again; else ask the owner to push it. The watcher starts it at the next check after the push, and you get its auto-launch event; the owner does not need to reply'
     : d.after ? 'queued: ' + d.slug + ' starts on the PR branch auto/' + d.after + ' when that PR is open and its run ended, or after that PR merges; you get its auto-launch event'
-    : 'queued: ' + d.slug + ' starts at the next watcher check',
+    : 'queued: ' + d.slug + ' starts at the next watcher check')
+    // a new try of a changed plan whose watcher start failed, and why a start waits for a run slot now
+    + (d.retry ? ' (a new try of the failed watcher start)' : '') + (d.slotWhy ? '; now it waits: ' + d.slotWhy : ''),
     ds.length ? 'Decisions taken for the owner:' : 'Decisions taken for the owner: none', ...ds.map((x) => '- ' + x)].join('\n'));
 };
 
