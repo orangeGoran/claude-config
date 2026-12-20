@@ -254,7 +254,10 @@ function toolOutHtml(out, i, open) {
     '<pre class="out">' + esc(lines.slice(-4).join('\n')) + '</pre>';
 }
 /** Closes each step that opened as the newest step (data-auto) once a newer item came, unless the owner opened it. */
+// While the owner reads higher up (no follow), the old previews stay open: a close in or above the view moves the text
+// the owner reads. They close at the first new item after the owner scrolls back to the end.
 function closeOldSteps(box, c) {
+  if (c.follow === false) return;
   box.querySelectorAll('details.ctool[data-auto][open]').forEach((d) => {
     const i = +d.dataset.i;
     if (i !== c.tail && !c.open.has(i)) { d.open = false; d.removeAttribute('data-auto'); }

@@ -147,3 +147,15 @@ test('a new item closes the step that opened as the newest one, unless the owner
   assert.equal(mine.open, true, 'a step the owner opened stays open');
   assert.equal(newest.open, true, 'the newest step stays open');
 });
+
+test('while the owner reads higher up, the old previews stay open, so the text does not jump; they close at the end', () => {
+  const closeOldSteps = new Function(cut('function closeOldSteps(', 'function chatItemHtml(') + '; return closeOldSteps;')();
+  const step = (i) => ({ dataset: { i: String(i) }, open: true, auto: true, removeAttribute() { this.auto = false; } });
+  const old = step(4), newest = step(7);
+  const box = { querySelectorAll: () => [old, newest] };
+  closeOldSteps(box, { tail: 7, open: new Set(), follow: false });
+  assert.deepEqual([old.open, old.auto], [true, true], 'no close while the owner is scrolled up');
+  closeOldSteps(box, { tail: 7, open: new Set(), follow: true });
+  assert.deepEqual([old.open, old.auto], [false, false], 'back at the end, the old preview closes');
+  assert.equal(newest.open, true);
+});
