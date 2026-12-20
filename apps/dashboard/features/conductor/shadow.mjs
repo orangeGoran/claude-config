@@ -194,15 +194,17 @@ export function shadowScore(records) {
 
 /**
  * Gives the intro of a new shadow session of `group`: what the shadow is, the files that it reads in place of the dash
- * read commands (`files`: `{ dir, ledger, events }`), the answer form (one fenced `dash` block), then the conductor's
- * own rules `intro`.
+ * read commands (`files`: `{ dir, ledger, events, leads }`), the answer form (one fenced `dash` block), the conductor's
+ * own rules `intro`, then the owner's global rules `rules` (the text of ~/.claude/CLAUDE.md, which the real conductor
+ * reads too; none when empty).
  */
-export function shadowIntro({ group, intro, files }) {
+export function shadowIntro({ group, intro, files, rules = '' }) {
   return [
     'You are the shadow conductor of the project group ' + group + '. You never act: the dashboard runs only the commands of the real conductor. You get the same event batches and the same owner messages as the real conductor, and you say what you would do, so the owner can compare the two. An owner message answers the real conductor, not you: it comes with the real conductor\'s last answer, and a go 1-3 means the steps of that answer.',
     'Your sandbox is read-only and has no network, so no dash command works here. Read these files instead; the dashboard writes them again before each batch:',
     '- ' + files.ledger + ' — the output of dash ledger ' + group + '.',
     '- ' + files.events + ' — the output of dash events ' + group + '.',
+    '- ' + files.leads + ' — the output of dash lead for each lead chat that a batch names (its full last reply); the batch says when this file is new.',
     'You can read the group folder ' + files.dir + ' (ledger.md, sprints/) and the plan files in the project folders with plain shell commands (cat, ls, rg).',
     'End each answer with every dash command that changes something and that you would run now, in one fenced block with the language dash, one command per line, without the node path and --port. An empty block means nothing to do. Write a message to the owner as an ask line. Example:',
     '```dash',
@@ -212,18 +214,48 @@ export function shadowIntro({ group, intro, files }) {
     'The rules of the real conductor follow. Decide as the conductor would; you only list the commands.',
     '',
     String(intro || ''),
+    ...(String(rules || '').trim() ? ['', 'The owner\'s global rules follow (the real conductor has them too, as its CLAUDE.md):', '', String(rules).trim()] : []),
   ].join('\n');
+}
+
+/**
+ * Gives the lead chats that the event batch `text` names in a `lead chat done` or `chat failed` line, each once, in
+ * order, as `[{ project, slot }]` (`slot` is `lead`, `lead-2` or `lead-3`).
+ * Example: '- 14:00 acme-web lead-2 chat done: …' → [{ project: 'acme-web', slot: 'lead-2' }].
+ */
+export function leadsNamed(text) {
+  const out = [], seen = new Set();
+  for (const m of String(text || '').matchAll(/^- \d\d:\d\d (\S+) (lead(?:-[23])?) chat (?:done|failed)/gm)) {
+    const k = m[1] + ' ' + m[2];
+    if (!seen.has(k)) { seen.add(k); out.push({ project: m[1], slot: m[2] }); }
+  }
+  return out;
+}
+
+/**
+ * Gives the line block that tells the shadow what the real conductor ran in its turn before this record: `ran` is the
+ * list of its dash commands that change something (the `text` of dashActions()), [] for a turn that changed nothing,
+ * or null when that turn is not known (then '').
+ * Example: ['dash push acme-web s1'] → 'The real conductor ran in its last turn:\n- dash push acme-web s1'.
+ */
+export function ranText(ran) {
+  if (!Array.isArray(ran)) return '';
+  if (!ran.length) return 'The real conductor ran no dash command that changes something in its last turn.';
+  return 'The real conductor ran in its last turn:\n' + ran.map((c) => '- ' + c).join('\n');
 }
 
 /**
  * Gives the text that the shadow gets for a record of `kind` (SHADOW_KINDS) with the text `text`: an event batch as it
  * is; an owner message with a first line that says so, after the real conductor's last answer `before` (when known),
- * which the owner's message answers.
+ * which the owner's message answers. `ran` (see ranText()) comes first, so the shadow knows what is already done;
+ * `leads` (the path of the lead replies file, or '') adds a last line that names the file.
  * Example: ('owner', 'go 1-3', '1. [conductor] push …') → 'The real conductor\'s last answer, which the owner answers:\n1. [conductor] push …\n\nMessage from the owner (the conductor got it too):\ngo 1-3'.
  */
-export function shadowPrompt(kind, text, before = '') {
-  if (kind !== 'owner') return String(text);
-  return (before ? 'The real conductor\'s last answer, which the owner answers:\n' + before + '\n\n' : '') + 'Message from the owner (the conductor got it too):\n' + text;
+export function shadowPrompt(kind, text, before = '', { ran = null, leads = '' } = {}) {
+  const head = ranText(ran), tail = leads ? '\n\nThe full last replies of the lead chats of this batch are new in ' + leads + '.' : '';
+  const body = kind !== 'owner' ? String(text)
+    : (before ? 'The real conductor\'s last answer, which the owner answers:\n' + before + '\n\n' : '') + 'Message from the owner (the conductor got it too):\n' + text;
+  return (head ? head + '\n\n' : '') + body + tail;
 }
 
 /** The line after each later batch of a shadow session: the answer form again, short. */
