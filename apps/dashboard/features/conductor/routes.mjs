@@ -9,7 +9,7 @@ import { hasMasterMarker } from '../../core/plan-tree.mjs';
 import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, poQuestions, validRounds, validBoard, originRefs, heldDue } from './conductor.mjs';
 import { envMs } from '../../core/env.mjs';
 import { SHADOW_ENGINES } from './shadow.mjs';
-import { shadowRunner, shadowRoutes } from './shadow-run.mjs';
+import { conductorShadow } from './shadow-run.mjs';
 
 /** The server context keys used by these routes. */
 export const CONDUCTOR_NEEDS = ['DASH_REPO', 'ENV', 'usageCodex', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json', 'telegramNow'];
@@ -18,12 +18,9 @@ export const CONDUCTOR_NEEDS = ['DASH_REPO', 'ENV', 'usageCodex', 'PORT', 'addEv
 export function conductorRoutes(ctx) {
   const { DASH_REPO, PORT, addEvents, allProjects, applyModeModel, chatContextRefresh, chatEmitState, chatFile, chatMessage, chatRestart, chats, conductorPush, fence, gitCommonDir, gitIn, holdsLock, jumpPlanTrusted, loadChat, loadJson, loadMeta, loadWatch, notifyMac, ownsWatcher, pipelineBase, projByName, safeName, saveChat, savedModeModel, worktreeOf, ledgerNow, sprintsNow, json } = ctx;
   const ledger = ledgerNow(), sprints = sprintsNow();
-  // the shadow conductor (shadow-run.mjs): Codex gets each batch too, in a read-only sandbox, and only advises
-  const shadow = shadowRunner({ dirOf: (g) => path.dirname(ledger.conductorQueueFile(g)), dashArgs: [DASH_REPO + '/apps/dashboard/dash.mjs', '--port', String(PORT)],
-    codexCmd: process.env.DASH_CODEX_BIN || 'codex', env: ctx.ENV, usageCodex: () => ctx.usageCodex(), log: (l) => console.log(l) });
-  /** Records the conductor's turn `j` (a result line) of the batch that `carrying` holds, for its shadow compare. */
-  const shadowClaudeDone = (group, carrying, j) => shadow.claudeDone(group, carrying.shadow,
-    { ok: !j.is_error && j.subtype === 'success', reply: j.result, ms: j.duration_ms, cost: j.total_cost_usd, commands: carrying.cmds });
+  // the shadow conductor (shadow-run.mjs): Codex gets each batch and owner message too, read-only, and only advises
+  const shadow = conductorShadow({ ledger, dashRepo: DASH_REPO, port: PORT, env: ctx.ENV, usageCodex: () => ctx.usageCodex(), json, holdsLock,
+    intro: (g) => conductorIntro(g), slug: CONDUCTOR_SLUG });
 // ---------- conductor: one group chat that gets the watcher events of its group ----------
 // Guide: docs/plans-dashboard.md, "The conductor". Pure helpers: conductor.mjs. The plan's decisions D1–D12
 // are in .plans/done/20261129-172837-conductor-chat-and-events.md.
@@ -140,7 +137,7 @@ const conductorDeliverOnce = async (group) => {
     // a throw before the send (for example the chat start) is one failed delivery, as a refused send is
     r = { ok: false, output: String((e && e.message) || e) };
   }
-  if (r.ok) { conductorSendError.delete(group); if (shadowId) shadow.start(group, shadowId, text, conductorIntro(group)); return; }
+  if (r.ok) { conductorSendError.delete(group); if (shadowId) shadow.started(group, shadowId, text, 'batch', false); return; }
   // no send was made, so nothing carries the batch: it goes back, and the failure counts
   if (conductorSendError.get(group) !== r.output) {
     conductorSendError.set(group, r.output);
@@ -794,7 +791,7 @@ const conductorLaunch = async (b) => {
     const r = conductorAsk(b);
     return json(res, r.code, r.body);
   } },
-  ...shadowRoutes(shadow, { json, validGroup: (g) => !!ledger.groupChatProj(g) }),
+  ...shadow.routes,
   ];
-  return { routes, shadowClaudeDone, groupTickets, ownsConductors, introHash, INTRO_CHANGED, conductorIntro, conductorDeliver, conductorAck, conductorSoon, NOT_OWNER, leadIntro, leadArgs, leadChatsSetMode, askFile, leadPendingAdd, leadFlushOne, leadFlush, leadPlanning, leadSend, leadState, conductorAsk, loadGo, saveGo, dropGo, goBlob, goSame, sprintHold, sprintBaseHold, sprintPaused, goList, hasRoundLog, conductorLaunch };
+  return { routes, shadow, groupTickets, ownsConductors, introHash, INTRO_CHANGED, conductorIntro, conductorDeliver, conductorAck, conductorSoon, NOT_OWNER, leadIntro, leadArgs, leadChatsSetMode, askFile, leadPendingAdd, leadFlushOne, leadFlush, leadPlanning, leadSend, leadState, conductorAsk, loadGo, saveGo, dropGo, goBlob, goSame, sprintHold, sprintBaseHold, sprintPaused, goList, hasRoundLog, conductorLaunch };
 }

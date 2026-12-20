@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, readdirSync, existsSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { testTmpDir } from '../../../../test/test-tmp.mjs';
-import { shellWords, dashCall, isWriteCall, dashActions, shadowActions, actionKey, compareActions, shadowScore, shadowIntro } from './shadow.mjs';
+import { shellWords, dashCall, isWriteCall, dashActions, shadowActions, actionKey, compareActions, shadowScore, shadowIntro, shadowPrompt } from './shadow.mjs';
 import { shadowRunner, shadowRoutes, SHADOW_KEEP } from './shadow-run.mjs';
 
 const dirs = [];
@@ -79,6 +79,23 @@ test('shadowScore: match share, picks, medians and the verbs that differ', () =>
   assert.deepEqual(s.medianMs, { claude: 40000, codex: 65000 });
   assert.deepEqual(s.diffs.map((d) => d.verb).sort(), ['ask', 'resume']);
   assert.equal(shadowScore([]).matchPct, null);
+});
+
+test('shadowPrompt: a batch as it is; an owner message after the conductor\'s last answer', () => {
+  assert.equal(shadowPrompt('batch', 'Events since 14:00:'), 'Events since 14:00:');
+  assert.equal(shadowPrompt('owner', 'go 1-3'), 'Message from the owner (the conductor got it too):\ngo 1-3');
+  assert.equal(shadowPrompt('owner', 'go 1-3', '1. [conductor] push'),
+    "The real conductor's last answer, which the owner answers:\n1. [conductor] push\n\nMessage from the owner (the conductor got it too):\ngo 1-3");
+});
+
+test('shadowScore: the match share per kind', () => {
+  const s = shadowScore([
+    { kind: 'batch', compare: { same: 1, total: 1, rows: [] } },
+    { kind: 'owner', compare: { same: 1, total: 4, rows: [] } },
+    { compare: { same: 0, total: 0, rows: [] } },
+  ]);
+  assert.deepEqual(s.byKind, { batch: 100, owner: 25 });
+  assert.equal(s.matchPct, 50);
 });
 
 test('shadowIntro: names the snapshot files and the dash block, then the conductor rules', () => {
@@ -161,6 +178,31 @@ test('shadowRunner: a Codex window at its limit skips the run; picks are saved a
   assert.equal(r.pick('acme', id, 'gpt'), 'bad pick');
   assert.equal(r.pick('acme', '../x', 'codex'), 'bad id');
   assert.equal(r.pick('acme', '1700000000000-abcd', 'codex'), 'bad id');
+});
+
+test('shadowRunner: an owner message gets the conductor\'s last answer; a busy conductor gives no compare', async () => {
+  const dir = temp(), group = path.join(dir, 'g');
+  mkdirSync(group, { recursive: true });
+  const r = shadowRunner({ dirOf: () => group, dashArgs: [fakeDash(dir)], codexCmd: fakeCodex(dir), env: process.env, usageCodex: () => null });
+  const b = r.newId();
+  r.start('acme', b, 'Events since 14:00:', 'RULES');
+  r.claudeDone('acme', b, { ok: true, reply: '1. [conductor] push acme-api p1', ms: 1000, commands: [] });
+  await until(() => r.list('acme').records[0]?.codex?.status === 'done');
+  await new Promise((res) => setTimeout(res, 5));
+  const o = r.newId();
+  r.start('acme', o, 'go 1', 'RULES', 'owner');
+  r.claudeSkip('acme', o, 'sent while the conductor was working');
+  const rec = await until(() => { const x = r.list('acme').records.find((y) => y.id === o); return x?.codex?.status === 'done' && x; });
+  assert.equal(rec.kind, 'owner');
+  assert.equal(rec.claude.status, 'skipped');
+  assert.equal(rec.compare, null);
+  const last = readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).pop();
+  assert.match(last.input, /^The real conductor's last answer, which the owner answers:\n1\. \[conductor\] push acme-api p1\n\nMessage from the owner/);
+  // a bad kind is a batch
+  const x = r.newId();
+  r.start('acme', x, 'y', 'RULES', 'other');
+  assert.equal(r.list('acme').records.find((y) => y.id === x).kind, 'batch');
+  await until(() => r.list('acme').records.every((y) => !['waiting', 'running'].includes(y.codex?.status)));
 });
 
 test('shadowRunner: keeps only the newest SHADOW_KEEP batches', () => {

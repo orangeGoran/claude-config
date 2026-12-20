@@ -101,6 +101,7 @@ else process.stdout.write('{}');
 //   bg-done        while no turn runs and a background task is open: the file is removed, each open task ends
 //                  (task_notification), and claude starts a turn of its own
 //   bg-quiet       with bg-done: the tasks end, but claude starts no turn of its own
+//   bash.txt       each turn also runs each line of the file as one Bash tool call (only the tool_use, no result)
 // A result says `result: 'ok <n>'` (the text of the turn) and a `uuid` of its own.
 // the fake claude below ends when this test process ends (a cut-off run leaves no relay running)
 process.env.FAKE_OWNER_PID = String(process.pid);
@@ -158,7 +159,9 @@ const startTurn = () => {
 const turnLines = () => {
   out({ type: 'system', subtype: 'init', session_id: sid, permissionMode: mode });
   out({ type: 'stream_event', session_id: sid, parent_tool_use_id: null, event: { type: 'message_start' } });
-  out({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: 'm' + (++seq), role: 'assistant', content: [{ type: 'text', text: 'ok ' + seq }] } });
+  // bash.txt: the turn also runs each line of the file as one Bash tool call (the shadow compare reads them)
+  const bash = has('bash.txt') ? fs.readFileSync(f('bash.txt'), 'utf8').split('\\n').filter(Boolean).map((command, i) => ({ type: 'tool_use', id: 'tu-' + seq + '-' + i, name: 'Bash', input: { command } })) : [];
+  out({ type: 'assistant', session_id: sid, parent_tool_use_id: null, message: { id: 'm' + (++seq), role: 'assistant', content: [{ type: 'text', text: 'ok ' + seq }, ...bash] } });
   if (has('bg-task')) { const id = 'bg-' + seq; bgOpen.push(id); out({ type: 'system', subtype: 'task_started', is_backgrounded: true, task_id: id, session_id: sid }); }
   if (has('ask-tool')) {
     turn.ask = 'ask-' + sid + '-' + seq;

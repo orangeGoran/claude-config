@@ -28,4 +28,11 @@ test('shadow-view: the record and score HTML, escaped', () => {
   const noBlock = shRecordHtml({ id: '1700000000000-abcd', claude: null, codex: { status: 'done', noBlock: true }, compare: null }, T);
   assert.match(noBlock, /no dash block/);
   assert.match(noBlock, /waiting for the turn/);
+  // the kind: an owner message shows in full, an event batch in a fold
+  const own = shRecordHtml({ id: '1700000000000-abcd', kind: 'owner', text: 'go <1>', claude: { status: 'skipped', why: 'sent while the conductor was working' }, codex: null, compare: null }, T);
+  assert.match(own, /Your message/);
+  assert.match(own, /<pre class="shsaid">go &lt;1&gt;<\/pre>/);
+  assert.match(own, /sent while the conductor was working/);
+  assert.match(noBlock, /Event batch/);
+  assert.match(shScoreHtml({ batches: 2, compared: 2, matchPct: 50, byKind: { batch: 100, owner: null }, picks: {}, medianMs: {}, diffs: [] }, T), /events 100 % · your messages –/);
 });

@@ -1,6 +1,6 @@
 // The shadow conductor runs (docs/plans-dashboard.md, "The shadow conductor"): one `codex exec` session per group in a
-// read-only sandbox with no network, which gets each event batch of the conductor and lists the dash commands that it
-// would run. The files of one batch are in `groups/<group>/shadow/`: `batch-<id>.json`, `claude-<id>.json`,
+// read-only sandbox with no network, which gets each event batch and each owner message of the conductor and lists the
+// dash commands that it would run. The files of one batch are in `groups/<group>/shadow/`: `batch-<id>.json`, `claude-<id>.json`,
 // `codex-<id>.json` and `pick-<id>.json`, one writer each, so no write waits for another. Pure helpers: shadow.mjs.
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
@@ -8,7 +8,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, rmSync } from 'node:fs';
 import { codexNearWindow } from '../../engines.mjs';
 import { envMs } from '../../core/env.mjs';
-import { SHADOW_PICKS, shadowActions, dashActions, compareActions, shadowScore, shadowIntro, SHADOW_REMINDER } from './shadow.mjs';
+import { SHADOW_PICKS, SHADOW_KINDS, shadowActions, dashActions, compareActions, shadowScore, shadowIntro, shadowPrompt, SHADOW_REMINDER } from './shadow.mjs';
 
 /** The batches that a group keeps; the files of older batches are removed. */
 export const SHADOW_KEEP = 100;
@@ -94,7 +94,8 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, log =
     const sf = path.join(dir, 'session.json'), sess = readJson(sf) || {};
     // a changed intro starts a new session: the old one follows the old rules
     const resume = sess.thread && sess.intro === hash(intro) ? sess.thread : null;
-    const r = await codexOnce(dir, resume, resume ? item.text + '\n\n' + SHADOW_REMINDER : intro + '\n\n' + item.text);
+    const said = shadowPrompt(item.kind, item.text, item.before);
+    const r = await codexOnce(dir, resume, resume ? said + '\n\n' + SHADOW_REMINDER : intro + '\n\n' + said);
     const reply = r.messages.join('\n\n');
     const actions = shadowActions(reply);
     // a failed resume starts a new session next time; a good run keeps its thread
@@ -125,16 +126,28 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, log =
     for (const n of names) { const id = /^[a-z]+-(.+)\.json$/.exec(n)?.[1]; if (id && old.has(id)) rmSync(path.join(sdir(group), n), { force: true }); }
   };
 
+  /** Gives the reply of the newest conductor turn of `group` before the batch `id` that has a reply, or ''. */
+  const lastClaudeReply = (group, id) => {
+    let ids = [];
+    try { ids = readdirSync(sdir(group)).map((n) => /^claude-(.+)\.json$/.exec(n)?.[1]).filter((x) => x && ID_RE.test(x) && x < id); } catch {}
+    for (const x of ids.sort().reverse()) { const c = readJson(file(group, 'claude', x)); if (c?.reply) return c.reply.slice(0, 8000); }
+    return '';
+  };
+
   /**
-   * Records the batch `id` of `group` (its text `text`, sent to the conductor now) and queues its shadow run; `intro` is
-   * the conductor's intro of now. A full queue records the batch as skipped.
+   * Records the batch `id` of `group` (its text `text`, sent to the conductor now; `kind` is a value of SHADOW_KINDS:
+   * an event batch or an owner message) and queues its shadow run; `intro` is the conductor's intro of now. A full queue
+   * records the batch as skipped.
    */
-  const start = (group, id, text, intro) => {
-    writeJson(file(group, 'batch', id), { id, at: Date.now(), engine: 'codex', text: String(text).slice(0, REPLY_MAX) });
+  const start = (group, id, text, intro, kind = 'batch') => {
+    if (!SHADOW_KINDS.includes(kind)) kind = 'batch';
+    // an owner message answers the conductor's last answer: the shadow gets it too (its own answer can differ)
+    const before = kind === 'owner' ? lastClaudeReply(group, id) : '';
+    writeJson(file(group, 'batch', id), { id, at: Date.now(), engine: 'codex', kind, text: String(text).slice(0, REPLY_MAX), ...(before ? { before } : {}) });
     const w = waits.get(group) || { busy: false, items: [] };
     waits.set(group, w);
     if (w.items.length >= SHADOW_WAIT_MAX) writeJson(file(group, 'codex', id), { status: 'skipped', why: SHADOW_WAIT_MAX + ' batches already wait for the shadow' });
-    else { w.items.push({ id, text, intro }); writeJson(file(group, 'codex', id), { status: 'waiting' }); }
+    else { w.items.push({ id, text, intro, kind, before }); writeJson(file(group, 'codex', id), { status: 'waiting' }); }
     prune(group);
     pump(group);
   };
@@ -145,6 +158,11 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, log =
     writeJson(file(group, 'claude', id), { status: ok ? 'done' : 'failed', ms, cost, reply: String(reply || '').slice(0, REPLY_MAX), actions: dashActions(commands) });
   };
 
+  /** Records that the conductor's side of batch `id` of `group` has no compare, with the reason `why` (`status` skipped or failed). */
+  const claudeSkip = (group, id, why, status = 'skipped') => {
+    if (ID_RE.test(String(id))) writeJson(file(group, 'claude', id), { status, why: String(why) });
+  };
+
   /** Gives the records of `group`, newest first, each with its compare when both sides are done, and the score of all. */
   const list = (group) => {
     let ids = [];
@@ -153,7 +171,7 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, log =
     const records = ids.map((id) => {
       const batch = readJson(file(group, 'batch', id)) || {}, claude = readJson(file(group, 'claude', id)), codex = readJson(file(group, 'codex', id));
       const both = claude?.status === 'done' && codex?.status === 'done' && Array.isArray(codex.actions);
-      return { id, at: batch.at, text: batch.text || '', claude, codex, pick: readJson(file(group, 'pick', id)), compare: both ? compareActions(claude.actions, codex.actions) : null };
+      return { id, at: batch.at, kind: batch.kind || 'batch', text: batch.text || '', claude, codex, pick: readJson(file(group, 'pick', id)), compare: both ? compareActions(claude.actions, codex.actions) : null };
     });
     return { records: records.slice(0, SHADOW_SHOW), score: shadowScore(records) };
   };
@@ -166,7 +184,37 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, log =
     return null;
   };
 
-  return { newId, start, claudeDone, list, pick };
+  return { newId, start, claudeDone, claudeSkip, list, pick };
+}
+
+/**
+ * Makes the shadow of the conductors: the runner of the group folders of `ledger`, the dash CLI of this dashboard
+ * (`dashRepo`, `port`), and the hooks of the delivery and the chat. Only the dashboard that holds the watcher lock
+ * (`holdsLock`) shadows. `intro(group)` gives the conductor intro; `slug` is the conductor's chat slug. Gives
+ * `{ newId, ownerId, started, claudeDone, claudeEnded, routes }`.
+ */
+export function conductorShadow({ ledger, dashRepo, port, env, usageCodex, json, holdsLock, intro, slug }) {
+  const runner = shadowRunner({ dirOf: (g) => path.dirname(ledger.conductorQueueFile(g)), dashArgs: [dashRepo + '/apps/dashboard/dash.mjs', '--port', String(port)],
+    codexCmd: process.env.DASH_CODEX_BIN || 'codex', env, usageCodex, log: (l) => console.log(l) });
+  return {
+    newId: runner.newId,
+    /** Gives a shadow id for an owner message in the chat `chatSlug` of `group`: only the conductor chat, with its shadow on. */
+    ownerId: (group, chatSlug) => (chatSlug === slug && holdsLock() && ledger.loadConductor(group).shadow ? runner.newId() : null),
+    /**
+     * Starts the shadow of the batch or owner message `id` (`kind`) with its text `text`. `claudeBusy`: the conductor
+     * worked when it got the message, so its answer is part of another turn and the record has no compare.
+     */
+    started: (group, id, text, kind, claudeBusy) => {
+      runner.start(group, id, text, intro(group), kind);
+      if (claudeBusy) runner.claudeSkip(group, id, 'sent while the conductor was working: its answer is part of another turn');
+    },
+    /** Records the conductor's side of the shadow turn `turn` (`{ id, cmds }`) from its result line `j`. */
+    claudeDone: (group, turn, j) => runner.claudeDone(group, turn.id,
+      { ok: !j.is_error && j.subtype === 'success', reply: j.result, ms: j.duration_ms, cost: j.total_cost_usd, commands: turn.cmds }),
+    /** Records that the conductor session ended before the shadow turn `turn` had its result. */
+    claudeEnded: (group, turn) => runner.claudeSkip(group, turn.id, 'the conductor session ended before its answer', 'failed'),
+    routes: shadowRoutes(runner, { json, validGroup: (g) => !!ledger.groupChatProj(g) }),
+  };
 }
 
 /**

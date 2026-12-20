@@ -5,6 +5,9 @@
 /** The engines that can shadow the conductor (the `shadow` value of conductor.json). */
 export const SHADOW_ENGINES = ['codex'];
 
+/** The kinds of a shadow record: an event batch of the watcher, or a message that the owner typed to the conductor. */
+export const SHADOW_KINDS = ['batch', 'owner'];
+
 /** The owner's picks of one compared batch: the better side, both the same, or both wrong. */
 export const SHADOW_PICKS = ['claude', 'codex', 'same', 'wrong'];
 
@@ -150,25 +153,28 @@ const median = (xs) => {
 };
 
 /**
- * Gives the score of the shadow records `records` (`[{ claude, codex, compare, pick }]`, shadow-run.mjs): `batches`
+ * Gives the score of the shadow records `records` (`[{ kind, claude, codex, compare, pick }]`, shadow-run.mjs): `batches`
  * (all), `compared` (both sides done), `matchPct` (same actions of all actions of the compared batches, an empty pair
- * counts as one match; null with none), `picks` (a count per SHADOW_PICKS value), `medianMs` of each side, and `diffs`
+ * counts as one match; null with none), `byKind` (the same share per SHADOW_KINDS value), `picks` (a count per SHADOW_PICKS value), `medianMs` of each side, and `diffs`
  * (the verbs of the rows that differ, most first, max 3).
  * Example: one compared batch with 2 same rows of 4 → matchPct 50.
  */
 export function shadowScore(records) {
   const rs = Array.isArray(records) ? records : [];
   const done = rs.filter((r) => r.compare);
-  let same = 0, total = 0;
+  // the match share of the compared records `xs`: same actions of all actions, an empty pair counts as one match
+  const share = (xs) => {
+    let same = 0, total = 0;
+    for (const r of xs) if (!r.compare.total) { same++; total++; } else { same += r.compare.same; total += r.compare.total; }
+    return total ? Math.round((100 * same) / total) : null;
+  };
   const diffs = new Map();
-  for (const r of done) {
-    if (!r.compare.total) { same++; total++; continue; }
-    same += r.compare.same; total += r.compare.total;
+  for (const r of done)
     for (const row of r.compare.rows) if (row.match !== 'same') { const v = row.key.split(' ')[0]; diffs.set(v, (diffs.get(v) || 0) + 1); }
-  }
   const picks = Object.fromEntries(SHADOW_PICKS.map((p) => [p, rs.filter((r) => r.pick?.pick === p).length]));
   return {
-    batches: rs.length, compared: done.length, matchPct: total ? Math.round((100 * same) / total) : null, picks,
+    batches: rs.length, compared: done.length, matchPct: share(done), picks,
+    byKind: Object.fromEntries(SHADOW_KINDS.map((k) => [k, share(done.filter((r) => (r.kind || 'batch') === k))])),
     medianMs: { claude: median(rs.map((r) => r.claude?.ms)), codex: median(rs.map((r) => r.codex?.ms)) },
     diffs: [...diffs].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([verb, n]) => ({ verb, n })),
   };
@@ -181,7 +187,7 @@ export function shadowScore(records) {
  */
 export function shadowIntro({ group, intro, files }) {
   return [
-    'You are the shadow conductor of the project group ' + group + '. You never act: the dashboard runs only the commands of the real conductor. You get the same event batches as the real conductor, and you say what you would do, so the owner can compare the two.',
+    'You are the shadow conductor of the project group ' + group + '. You never act: the dashboard runs only the commands of the real conductor. You get the same event batches and the same owner messages as the real conductor, and you say what you would do, so the owner can compare the two. An owner message answers the real conductor, not you: it comes with the real conductor\'s last answer, and a go 1-3 means the steps of that answer.',
     'Your sandbox is read-only and has no network, so no dash command works here. Read these files instead; the dashboard writes them again before each batch:',
     '- ' + files.ledger + ' — the output of dash ledger ' + group + '.',
     '- ' + files.events + ' — the output of dash events ' + group + '.',
@@ -195,6 +201,17 @@ export function shadowIntro({ group, intro, files }) {
     '',
     String(intro || ''),
   ].join('\n');
+}
+
+/**
+ * Gives the text that the shadow gets for a record of `kind` (SHADOW_KINDS) with the text `text`: an event batch as it
+ * is; an owner message with a first line that says so, after the real conductor's last answer `before` (when known),
+ * which the owner's message answers.
+ * Example: ('owner', 'go 1-3', '1. [conductor] push …') → 'The real conductor\'s last answer, which the owner answers:\n1. [conductor] push …\n\nMessage from the owner (the conductor got it too):\ngo 1-3'.
+ */
+export function shadowPrompt(kind, text, before = '') {
+  if (kind !== 'owner') return String(text);
+  return (before ? 'The real conductor\'s last answer, which the owner answers:\n' + before + '\n\n' : '') + 'Message from the owner (the conductor got it too):\n' + text;
 }
 
 /** The line after each later batch of a shadow session: the answer form again, short. */

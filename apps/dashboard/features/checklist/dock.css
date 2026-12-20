@@ -61,6 +61,8 @@
   .shdlg .sh-same .chip { color:var(--ok); border-color:var(--ok); }
   .shdlg :is(.sh-claude, .sh-codex) .chip { color:var(--warn); border-color:var(--warn); }
   .shdlg .shpick { margin-top:6px; }
+  .shdlg .chip.shown { color:var(--link); border-color:var(--link); }
+  .shdlg .shsaid { border-left:2px solid var(--link); padding-left:8px; color:var(--fg); }
   .shdlg .shpick .shon { border-color:var(--ok); color:var(--ok); }
   .shdlg .shwhyin { flex:1; min-width:160px; background:var(--input); color:var(--fg); border:1px solid transparent; border-radius:6px; padding:3px 8px; font:inherit; }
   .shdlg .shwhyin:focus { border-color:var(--accent); outline:none; }

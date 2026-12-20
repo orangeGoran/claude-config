@@ -5,6 +5,8 @@ import { icon } from '../../page/js/icons.js';
 
 /** The pick buttons of a batch: the stored value (SHADOW_PICKS of conductor/shadow.mjs) and its label. */
 const PICKS = [['claude', 'Claude'], ['codex', 'Codex'], ['same', 'Same'], ['wrong', 'Both wrong']];
+/** The label of each kind of record (SHADOW_KINDS of conductor/shadow.mjs). */
+const KINDS = { batch: 'Event batch', owner: 'Your message' };
 /** The text of each match of a compare row. */
 const MATCH = { same: 'same', claude: 'only Claude', codex: 'only Codex' };
 
@@ -19,10 +21,12 @@ export function shSecs(ms) {
  * times and the verbs that differ most. `t` gives `esc`. All text is escaped.
  */
 export function shScoreHtml(s, t) {
+  const pct = (v) => (v == null ? '–' : t.esc(String(v)) + ' %');
   if (!s || !s.batches) return '<p class="dim">No batch yet. The next event batch of the conductor goes to the shadow too.</p>';
   const p = s.picks || {};
   return '<div class="shscore">' +
-    '<div><b>' + (s.matchPct == null ? '–' : t.esc(String(s.matchPct)) + ' %') + '</b><span class="dim">actions match (' + t.esc(String(s.compared)) + ' of ' + t.esc(String(s.batches)) + ' batches compared)</span></div>' +
+    '<div><b>' + (s.matchPct == null ? '–' : t.esc(String(s.matchPct)) + ' %') + '</b><span class="dim">actions match (' + t.esc(String(s.compared)) + ' of ' + t.esc(String(s.batches)) + ' compared)' +
+      (s.byKind ? ' · events ' + pct(s.byKind.batch) + ' · your messages ' + pct(s.byKind.owner) : '') + '</span></div>' +
     '<div><b>' + PICKS.map(([k]) => t.esc(String(p[k] || 0))).join(' · ') + '</b><span class="dim">your picks: Claude · Codex · same · both wrong</span></div>' +
     '<div><b>' + t.esc(shSecs(s.medianMs?.claude) || '–') + ' / ' + t.esc(shSecs(s.medianMs?.codex) || '–') + '</b><span class="dim">median turn: Claude / Codex</span></div>' +
     '<div><b>' + (s.diffs && s.diffs.length ? s.diffs.map((d) => t.esc(d.verb) + ' ' + t.esc(String(d.n)) + '×').join(', ') : '–') + '</b><span class="dim">where they differ most</span></div>' +
@@ -54,9 +58,11 @@ export function shRecordHtml(r, t) {
     : '<p class="dim">Both did nothing.</p>') : '';
   const when = Number.isFinite(r.at) ? new Date(r.at).toLocaleString() : '';
   const picked = r.pick?.pick;
+  const owner = r.kind === 'owner';
   return '<li class="shrec" data-sh-id="' + t.escA(r.id) + '">' +
-    '<div class="shrec-h"><b>' + t.esc(when) + '</b>' + (c ? '<span class="chip">' + t.esc(String(c.same)) + ' of ' + t.esc(String(c.total)) + ' actions match</span>' : '') + '</div>' +
-    '<details class="shev"><summary>Events</summary><pre>' + t.esc(r.text || '') + '</pre></details>' +
+    '<div class="shrec-h"><span class="chip' + (owner ? ' shown' : '') + '">' + t.esc(KINDS[r.kind] || KINDS.batch) + '</span><b>' + t.esc(when) + '</b>' +
+    (c ? '<span class="chip">' + t.esc(String(c.same)) + ' of ' + t.esc(String(c.total)) + ' actions match</span>' : '') + '</div>' +
+    (owner ? '<pre class="shsaid">' + t.esc(r.text || '') + '</pre>' : '<details class="shev"><summary>Events</summary><pre>' + t.esc(r.text || '') + '</pre></details>') +
     '<div class="shcols"><div>' + sideHtml('Claude', r.claude, t) + '</div><div>' + sideHtml('Codex', r.codex, t) + '</div></div>' + rows +
     '<div class="shpick"><span class="dim">Better:</span>' + PICKS.map(([k, label]) => '<button type="button" class="mini' + (picked === k ? ' shon' : '') + '" data-sh-pick="' + k + '">' + t.esc(label) + '</button>').join('') +
     '<input class="shwhyin" type="text" maxlength="500" placeholder="Why (optional)" aria-label="Why" value="' + t.escA(r.pick?.why || '') + '"></div></li>';
