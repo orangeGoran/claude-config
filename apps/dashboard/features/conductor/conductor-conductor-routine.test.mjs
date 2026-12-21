@@ -9,6 +9,9 @@ test('e2e: an opened PR wakes no conductor turn; the server keeps the merge orde
   await w.on(true);
   await w.send('warm');
   await w.idle();
+  // the conductor starts small: only Bash and Read, no MCP servers of the settings (CONDUCTOR_TRIM_ARGS of chat-session.mjs)
+  const start = w.starts()[0].start;
+  assert.deepEqual(start.slice(start.indexOf('--tools'), start.indexOf('--tools') + 3), ['--tools', 'Bash,Read', '--strict-mcp-config']);
   // real time: the conductor delivers only to a chat with 3 quiet seconds after warm (chatIdleNow())
   await sleep(3500);
   const rows = Array.from({ length: 30 }, (_, i) => prRow(i + 1, 'OPEN'));

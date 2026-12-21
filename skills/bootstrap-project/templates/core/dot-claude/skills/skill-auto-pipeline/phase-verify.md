@@ -28,10 +28,10 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
    - Copy its review order, table, rounds, numbered findings (`F1`, `F2`, …, with file:line and state) and open items (each question exactly as written) under `## Verification` and `## Code review`, plus its **Security: needs validation** block when there is one.
    - Copy each verify finding marked `other repo (<repo>)` as a `D<n>` line under `## Defects in other repos` (see `defects.md`, `## Defects in other repos`). It is not an open item and not a "deferred" item.
 @@IF MOD_DECISION_SHEET@@
-   - Any row still Fail after its fixes → `FAILED: verify`. Open items that need the owner → **Needs decision** (`needs-decision.md`; it applies the policy first, item 1). Otherwise status `VERIFIED`.
+   - Any row still Fail after its fixes → `FAILED: verify`. Open items that need the owner → **Needs decision** (`needs-decision.md`; it applies the policy first, item 1). The `browser test incomplete:` and `browser test not retested:` lines of the Test phase are not such items: they never go to `needs-decision.md`. Otherwise status `VERIFIED`.
 @@END@@
 @@IFNOT MOD_DECISION_SHEET@@
-   - Any row still Fail after its fixes → `FAILED: verify`. Open items that need the owner → **Needs decision** (`needs-decision.md`). Otherwise status `VERIFIED`.
+   - Any row still Fail after its fixes → `FAILED: verify`. Open items that need the owner → **Needs decision** (`needs-decision.md`). The `browser test incomplete:` and `browser test not retested:` lines of the Test phase are not such items: they never go to `needs-decision.md`. Otherwise status `VERIFIED`.
 @@END@@
 
 A failure of this phase gets the **Failure budget** of the core (`SKILL.md`).

@@ -18,6 +18,8 @@ test('e2e: dash send starts the lead chat in the repo root with the lead intro; 
   const [first] = l.starts();
   assert.equal(l.starts().length, 1);
   assert.equal(first.cwd, l.root, 'a lead chat runs in the repo root');
+  // a lead chat keeps its skills and tools: only the conductor gets the small start (CONDUCTOR_TRIM_ARGS)
+  assert.ok(!first.start.includes('--strict-mcp-config') && !first.start.includes('--tools'), 'no conductor flags');
   assert.equal(first.start[first.start.indexOf('--permission-mode') + 1], 'default');
   assert.ok(first.start.indexOf('--allowedTools') >= 0 && first.start.slice(first.start.indexOf('--allowedTools')).includes('Bash(npm test)'),
     'a lead chat gets the allow rules of its repo: ' + JSON.stringify(first.start));

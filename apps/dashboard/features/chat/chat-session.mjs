@@ -1,9 +1,15 @@
 import { readFileSync, writeFileSync, unlinkSync, existsSync } from 'node:fs';
 import { spawn, execFileSync } from 'node:child_process';
 import { chatRules, localRepos, permissionArgs, CHAT_RULES_RE } from '../../core/run-rules.mjs';
-import { changedParents, createdTickets, leadBetween } from '../conductor/conductor.mjs';
+import { changedParents, createdTickets, leadBetween, CONDUCTOR_SLUG } from '../conductor/conductor.mjs';
 import { chatTurnLine, appendChatTurn } from '../../insights.mjs';
 import { redact, turnLimitStop } from '../../core/watch.mjs';
+
+/**
+ * The start flags of the conductor chat: only the Bash and Read tools (with no Skill tool, the skill list is not sent)
+ * and no MCP servers of the settings. Slash commands stay on, so the owner's /compact and /model work.
+ */
+export const CONDUCTOR_TRIM_ARGS = ['--tools', 'Bash,Read', '--strict-mcp-config'];
 
 /** The server context keys used by the live chat session. */
 export const CHAT_SESSION_NEEDS = ['chatNow', 'historyNow', 'conductorNow', 'usageNow', 'chatState', 'noteAsk', 'waitWhat', 'worktreeOf', 'allProjects', 'prOpenNow', 'PROJECT_CHAT', 'ENV', 'DASH_REPO'];
@@ -385,9 +391,12 @@ export function chatSessionRoutes(ctx) {
     // the flags the VS Code extension starts its sessions with; --disallowedTools and
     // --allowedTools take every word after them, so they come last
     const meta = { project: proj.name, slug, session: fork ? null : id, fork, mode, model: model || 'default' };
+    // the conductor acts only through dash: no Skill tool, no MCP servers and only Bash and Read keep its context small
+    // (about 9k in place of 28k tokens on each call); --bare would drop the owner's login, so it is not used
+    const trim = proj.isGroup && slug === CONDUCTOR_SLUG ? CONDUCTOR_TRIM_ARGS : [];
     const { child, metaFile } = ctx.chatNow().chatRelayStart(key, meta, ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--setting-sources', 'user,project,local', '--permission-prompt-tool', 'stdio', '--permission-mode', mode,
-      ...(model ? ['--model', model] : []), ...(id ? ['--resume', id, ...(fork ? ['--fork-session'] : [])] : []), ...addDirs,
+      ...(model ? ['--model', model] : []), ...(id ? ['--resume', id, ...(fork ? ['--fork-session'] : [])] : []), ...addDirs, ...trim,
       ...lead.settings, ...permissionArgs({ allow, deny })], wtPath);
     return chatAttach(proj, slug, child, { ...meta, metaFile, fresh: true });
   };

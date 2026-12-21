@@ -541,13 +541,22 @@ test('follow-up rule: skill-1-plan checks a sibling, live data and old data', ()
   } finally { rmSync(renamed.dir, { recursive: true, force: true }); }
 });
 
-test('a browser-test project: Step 2.5 runs each round in a new Sonnet subagent, reads the flow library and has the fallback', () => {
+// the `- **Browser test:**` bullet of Step 4 (Summary) of skill-3-test: Step 2.5 has the same strings, so read only this line
+const summaryBrowserLine = (t3) => {
+  const summary = t3.slice(t3.indexOf('## Step 4 — Summary'));
+  const line = summary.split('\n').find((l) => l.startsWith('- **Browser test:**'));
+  assert.ok(line, 'the Summary has a Browser test bullet');
+  return line;
+};
+
+test('a browser-test project: Step 2.5 runs each round in a new browser-tester agent, reads the flow library and has the fallbacks', () => {
   const { dir, repo } = bootstrapRepo(webUi);
   try {
     const t3 = skillOf(repo, 'skill-3-test');
     const step = between(t3, '## Step 2.5', '## Step 3');
     for (const want of [
-      '**Run the test in a Sonnet subagent.**',
+      '**Run the test in the browser-tester agent.**',
+      '`subagent_type: "browser-tester"`',
       '`model: "sonnet"`',
       'one per round',
       'browser-usability-test/projects/acme-api/flows/',
@@ -555,9 +564,101 @@ test('a browser-test project: Step 2.5 runs each round in a new Sonnet subagent,
       'When the subagent reports a refused command, run that round yourself',
       'It saves a script that another run can use into `flows/` and updates `flows/INDEX.md`',
       "the next round's subagent retests that screen",
+      'at most 2 rounds',
+      'still failing after 2 rounds',
+      'does not count as a round',
+      'try once more',
+      'the results and findings of round 1 stay',
+      'not retested (<reason>)',
+      'not tested (budget)',
+      'item 4 does not fix it',
+      'incomplete: <k> items not tested',
+      'fixed, not retested',
+      '(in round 2, item 5 decides)',
+      'general-purpose fallback, no budget',
+      'git diff --name-status',
+      'the scope of this call',
+      'only when the compare mode has the old code',
+      'has no item that starts with `not tested (budget):`',
+      'the `not tested (budget):` items of round 1 also go to that line',
+      'write no `not tested (budget):` items',
+      'a round that you run yourself after a refused command',
+      'that such a round 2 did not report as tested stays',
+      'When the browser-tester agent is missing',
     ]) assert.ok(step.includes(want), want);
     assert.ok(!step.includes('and retest that screen'), 'the session no longer retests the screen itself');
+    assert.ok(!step.includes('at most 3 rounds'), 'the cap is 2 rounds');
+    assert.ok(!step.includes("the tester's `notTested` list is empty"), 'only the budget items start a round');
+    const line = summaryBrowserLine(t3);
+    for (const want of ['incomplete: <k> items not tested', 'fixed, not retested']) assert.ok(line.includes(want), `summary (tickets): ${want}`);
+    const phase = readF(repo, '.claude/skills/skill-auto-pipeline/phase-implement-test.md');
+    for (const want of ['after 2 rounds', 'incomplete: <k> items not tested', 'browser test incomplete: <item>',
+      'browser test not retested: <finding> (<reason>)', 'first remove the earlier',
+      'the earlier `incomplete: <k> items not tested` line under `## Browser test`', 'none when this run tested every item',
+      'never stop the run at `NEEDS DECISION`']) assert.ok(phase.includes(want), `phase-implement-test: ${want}`);
+    assert.ok(!phase.includes('after 3 rounds'));
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an incomplete browser test reaches the owner: decision sheet, finish and follow-ups', () => {
+  const tickets = bootstrapRepo(webUi);
+  const noTickets = bootstrapRepo((p) => { p = webUi(p); p.git = { ...p.git, tickets: {} }; delete p.policy.backend.status; return p; });
+  try {
+    for (const { repo } of [tickets, noTickets]) {
+      const sheet = skillOf(repo, 'decision-sheet');
+      for (const want of [
+        "the report's `## Browser test` section has no `incomplete: <k> items not tested` line",
+        'is its own Needs you item, not a second one of this line',
+        'items not tested (an `incomplete` line)',
+        'and the `incomplete: <k> items not tested` line when there is one',
+        'they are the one Needs you item of the Browser test line',
+        // F8: a not-retested Open items line and its browser-test finding give one item, not two
+        'each one is the item of its browser-test finding, so give that finding one item that names the reason, not a second item',
+        'the finish rerun tested those items, so the `incomplete` line no longer counts',
+      ]) assert.ok(sheet.includes(want), `decision-sheet: ${want}`);
+      const finish = skillOf(repo, 'skill-6-finish');
+      for (const want of ['browser test on the merged tree incomplete: <k> items not tested',
+        '- browser: needs you (browser test on the merged tree incomplete:',
+        '- browser: tested on the merged tree (no item not tested)',
+        'it replaces the `- browser:` line of an earlier session',
+        'When the round ran in the browser-tester agent',
+        'write no `- browser:` line and keep the earlier one']) assert.ok(finish.includes(want), `skill-6-finish: ${want}`);
+      assert.ok(readF(repo, '.claude/skills/skill-auto-pipeline/phase-verify.md')
+        .includes('lines of the Test phase are not such items'), 'phase-verify: the browser lines never go to needs-decision.md');
+      assert.ok(bodyBlock(skillOf(repo, 'skill-5-ship')).includes('fixed in <short sha>, not retested:'), 'skill-5-ship: fixed, not retested');
+      // with the sheet, the sheet item names the untested items: no second open line in Findings
+      assert.ok(!bodyBlock(skillOf(repo, 'skill-5-ship')).includes('- Browser test incomplete: <item>'), 'skill-5-ship with the sheet');
+      assert.ok(readF(repo, '.claude/skills/skill-5-ship/follow-ups.md').includes('browser test incomplete: <item>'), 'follow-ups');
+      const fast = readF(repo, '.claude/skills/skill-auto-pipeline/phase-fast.md');
+      for (const want of ['incomplete: <k> items not tested', 'browser test incomplete: <item>',
+        'browser test not retested: <finding> (<reason>)', 'first remove the earlier',
+        'the earlier `incomplete: <k> items not tested` line under `## Browser test`', 'none when this run tested every item',
+        'never stop the run at `NEEDS DECISION`']) assert.ok(fast.includes(want), `phase-fast: ${want}`);
+      assert.doesNotMatch(sheet + finish + fast, /@@/);
+    }
+    const line = summaryBrowserLine(skillOf(noTickets.repo, 'skill-3-test'));
+    assert.ok(!line.includes('before/after pairs'), 'the no-ticket bullet');
+    for (const want of ['incomplete: <k> items not tested', 'fixed, not retested']) assert.ok(line.includes(want), `summary (no tickets): ${want}`);
+  } finally {
+    rmSync(tickets.dir, { recursive: true, force: true });
+    rmSync(noTickets.dir, { recursive: true, force: true });
+  }
+});
+
+test('without the sheet module, the PR body lists the untested browser items as open Findings lines', () => {
+  const noSheet = bootstrapRepo((p) => { p = webUi(p); p.modules['decision-sheet'] = false; return p; });
+  const noBrowser = bootstrapRepo((p) => { p.modules['decision-sheet'] = false; return p; });
+  try {
+    const block = bodyBlock(skillOf(noSheet.repo, 'skill-5-ship'));
+    const findings = block.slice(block.indexOf('## Findings'), block.indexOf('## Architecture'));
+    for (const want of ['- Browser test incomplete: <item>', '- Browser test not retested: <finding>. Why: <reason>',
+      'they never go under `## Needs you`']) assert.ok(findings.includes(want), `Findings: ${want}`);
+    assert.doesNotMatch(block, /@@/);
+    assert.ok(!bodyBlock(skillOf(noBrowser.repo, 'skill-5-ship')).includes('Browser test incomplete'), 'no browser test, no line');
+  } finally {
+    rmSync(noSheet.dir, { recursive: true, force: true });
+    rmSync(noBrowser.dir, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------------------
