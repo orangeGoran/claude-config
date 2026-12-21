@@ -69,7 +69,7 @@ function openFromAlert(key, tab) {
 }
 // A card in the page for each alert. Only a card that asks you to act (opensOpen) opens on the page; it stays
 // open until you hide it with the – button (or Hide all), it never hides by itself. Each other card starts hidden.
-// Hidden cards wait behind the 🔔 pill at the bottom right; a click on the pill shows them again. Only a click on the card (it opens the plan) or × removes it. The list is kept
+// Hidden cards wait behind the 🔔 pill in the header (before the clock); a click on the pill shows them again. Only a click on the card (it opens the plan) or × removes it. The list is kept
 // in the browser, so a reload or a dashboard restart keeps it. A newer card for the same plan and
 // event replaces the older one.
 let alertCards = [], trayOpen = false;
@@ -111,9 +111,10 @@ export function pillParts(cards, tray) {
   const clear = '<span class="clr" data-clear title="Close every alert">Clear all</span>';
   const links = (hideAll ? hideAll + ' ' : '') + clear;
   const html = !hidden.length ? links.replace('class="clr"', 'class="clr solo"')
-    : (tray ? 'Hide ' + hidden.length : icon('bell') + hidden.length + ' hidden alert' + (hidden.length > 1 ? 's' : '')) + ' ' + links;
+    : (tray ? 'Hide ' + hidden.length : icon('bell') + hidden.length) + ' ' + links;
+  const n = hidden.length + ' hidden alert' + (hidden.length > 1 ? 's' : '');
   const title = !hidden.length ? 'Hide or close every alert'
-    : tray ? 'Hide these alerts again' : 'Show the alerts you hid or did not get to';
+    : tray ? 'Hide these alerts again' : n + '. Click to show the alerts you hid or did not get to';
   return { hidden: !hidden.length && cards.length < 2, html, title };
 }
 /**
