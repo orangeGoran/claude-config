@@ -37,7 +37,18 @@
       "properties": {
         "url": { "$ref": "#/definitions/httpUrl" },
         "healthPath": { "$ref": "#/definitions/path" },
-        "openApiPath": { "$ref": "#/definitions/path" }
+        "openApiPath": { "$ref": "#/definitions/path" },
+        "start": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "How sprint-api.mjs starts the backend of a sprint branch in its own worktree. Optional.",
+          "properties": {
+            "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+            "command": { "type": "string" },
+            "setup": { "type": "string" },
+            "copy": { "type": "array", "items": { "type": "string" } }
+          }
+        }
       }
     },
     "services": {

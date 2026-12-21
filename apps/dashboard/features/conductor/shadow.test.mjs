@@ -6,7 +6,7 @@ import { writeFileSync, readFileSync, readdirSync, existsSync, mkdirSync, chmodS
 import path from 'node:path';
 import { testTmpDir } from '../../../../test/test-tmp.mjs';
 import { shellWords, dashCall, isWriteCall, dashActions, shadowActions, actionKey, compareActions, shadowScore, shadowIntro, shadowPrompt, leadsNamed, ranText } from './shadow.mjs';
-import { shadowRunner, shadowRoutes, SHADOW_KEEP, turnUsage, leadsText, conductorShadow } from './shadow-run.mjs';
+import { shadowRunner, shadowRoutes, SHADOW_KEEP, turnUsage, leadsText, conductorShadow, mergeOrderText } from './shadow-run.mjs';
 
 const dirs = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -178,7 +178,7 @@ test('shadowRunner: a batch runs codex read-only, then resumes its session; both
   assert.deepEqual(rec.compare.rows.map((x) => x.match), ['same', 'claude', 'codex']);
   assert.deepEqual(rec.codex.commands, ['node dash.mjs ledger acme']);
   // the snapshot files come from the dash CLI of this dashboard
-  assert.equal(readFileSync(path.join(group, 'shadow', 'ledger.txt'), 'utf8'), 'DASH ledger acme');
+  assert.equal(readFileSync(path.join(group, 'shadow', 'ledger.txt'), 'utf8'), 'DASH ledger acme\n' + 'Merge order saved with dash merge-order (first one first): none\n');
   assert.equal(readFileSync(path.join(group, 'shadow', 'events.txt'), 'utf8'), 'DASH events acme --limit 40');
   const calls = () => readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const first = calls()[0];
@@ -307,4 +307,11 @@ test('conductorShadow: a batch reads the lead reply from the chat file (no read 
     assert.equal(readFileSync(f, 'utf8'), 'lead-2 acme-web:\nlast reply t (done):\nFULL LEAD REPLY\n\nlead other:\n(no reply yet)\n');
     await until(() => { const c = readdirSync(path.join(dir, 'acme', 'shadow')).find((n) => n.startsWith('codex-')); return c && JSON.parse(readFileSync(path.join(dir, 'acme', 'shadow', c), 'utf8')).status === 'failed'; });
   } finally { if (old === undefined) delete process.env.DASH_CODEX_BIN; else process.env.DASH_CODEX_BIN = old; }
+});
+
+test('mergeOrderText: the saved merge order in the snapshot, or none', () => {
+  const dir = temp();
+  assert.equal(mergeOrderText(dir), 'Merge order saved with dash merge-order (first one first): none\n');
+  writeFileSync(path.join(dir, 'merge-order.json'), JSON.stringify({ at: 'x', prs: [{ project: 'acme-api', pr: 7 }, { project: 'acme-web', pr: 9 }] }));
+  assert.equal(mergeOrderText(dir), 'Merge order saved with dash merge-order (first one first): acme-api#7, acme-web#9\n');
 });

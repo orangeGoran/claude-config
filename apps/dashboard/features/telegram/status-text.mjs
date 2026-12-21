@@ -53,9 +53,17 @@ export function statusText(d) {
   const settings = ['- Validation rounds: ' + (c.maxRounds ?? 'ask'), '- Board: ' + (c.board || 'none'),
     '- Conductor: ' + (c.on ? 'on' : 'off')];
 
+  // the earliest PR time of a running plan: the first change the owner will see
+  const soonest = rows.filter((r) => r.run?.startedAt && r.run.eta?.at && r.pr?.state !== 'MERGED')
+    .sort((a, b) => Date.parse(a.run.eta.at) - Date.parse(b.run.eta.at))[0];
+  const eta = soonest
+    ? 'ETA for next first change: ' + hhmm(soonest.run.eta.at) + ' (' + soonest.project + ' ' + shortSlug(soonest.slug) + ')'
+    : 'ETA for next first change: none expected';
+
   const block = (title, lines) => (lines.length ? [title, ...lines, ''] : []);
   return [
     (d.group || '?') + ' · status · ' + hhmm(Date.now()),
+    eta,
     '',
     ...(needs.length ? block('NEEDS YOU (' + needs.length + ')', needs) : ['NEEDS YOU', '- Nothing right now', '']),
     ...block('RUNNING (' + running.length + ')', running.length ? running : ['- Nothing running']),

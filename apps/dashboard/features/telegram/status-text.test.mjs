@@ -71,3 +71,18 @@ test('a long owner question is cut to one line', () => {
   assert.ok(line.length < 240, line);
   assert.ok(line.includes('x… (open since 12:10)'), line);
 });
+
+test('the second line gives the earliest PR time of a running plan', () => {
+  const s = statusText(d);
+  assert.equal(s.split('\n')[1], 'ETA for next first change: 13:16 (shop-api 0413-export)', s);
+  const early = { ...d, chain: { ...d.chain, tickets: [{ ...d.chain.tickets[0], plans: [
+    d.chain.tickets[0].plans[0],
+    { project: 'shop-web', slug: '20261216-090000-0418-cart', step: 'implement', run: { startedAt: RUN_AT, phase: 'Test 2/3', eta: { at: '2026-12-21T12:40:00' } } },
+  ] }] } };
+  assert.equal(statusText(early).split('\n')[1], 'ETA for next first change: 12:40 (shop-web 0418-cart)');
+});
+
+test('the second line says none expected when no running plan has a PR time', () => {
+  const s = statusText({ group: 'blog', chain: { tickets: [], untracked: [] }, conductor: { on: false, queued: 0, maxRounds: null } });
+  assert.equal(s.split('\n')[1], 'ETA for next first change: none expected', s);
+});

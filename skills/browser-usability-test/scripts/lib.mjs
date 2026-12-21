@@ -48,6 +48,13 @@ export const API_URL = assertLocal(
   process.env.QA_API_URL ?? PROJECT.api?.url ?? APP_URL,
   "API URL",
 );
+// The web base of the run (sprint/<name> or develop), set by the caller. A sprint run needs the
+// API of the same sprint branch: sprint-api.mjs starts it and prints QA_API_URL.
+export const WEB_BASE = process.env.QA_WEB_BASE ?? null;
+if (/^sprint\//.test(WEB_BASE ?? "") && !process.env.QA_API_URL)
+  throw new Error(
+    `The run is on ${WEB_BASE}, so the API must be on the same sprint branch. Run: node ${join(SKILL_DIR, "scripts", "sprint-api.mjs")} ${WEB_BASE} and set QA_API_URL to the line it prints.`,
+  );
 
 const ACCOUNT = pickAccount(PROJECT);
 /** Evidence + saved session, one folder per project and account. */

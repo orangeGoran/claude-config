@@ -21,6 +21,8 @@ Reusable scripts of this project: sign in, make test data, close a case through 
 
 - A script imports `lib.mjs` by its absolute path, and starts with a `//` line that says what it does.
 - Run it in place with `run.mjs`, or copy it to the scratchpad to change it. `run.mjs` checks the real path, so copy it first when the store is moved with `QA_HOME` or the script is a symlink to a file outside the store.
+`flows/tree.json` is the screen tree of the project: one node per screen, with `route`, `title`, `reach` (the steps from the login), `needs` (the case state, or null), `selectors`, `script` (or null), `parent` (another node id, or null) and `lastTested` (`date`, `ref`, `result` as `pass` or `fail`). Version 1. Check it with `node scripts/tree.mjs check <file>` and list it with `node scripts/tree.mjs show <file> [id]`. A failed run changes only `lastTested`; a pass sets the path, the selectors and the date. Secret names (`password`, `token`, `secret`, `apiKey`) are refused.
+
 - A run saves a script here only when another run can use it: no plan-specific checks, no secrets, credentials only through `QA_ACCOUNT` / `QA_EMAIL`. It keeps the `INDEX.md` line current.
 
 ## `project.json`
@@ -36,6 +38,7 @@ The schema requires only `repos`; a run also needs `app.url` (`profile.mjs resol
 | `api.url` | Backend URL; defaults to `app.url`. Must be local. `api: null` when the app has no separate API | `apiClient()`, request counting |
 | `api.healthPath` | Path that returns 200 when the API is up | `assertServersUp()` |
 | `api.openApiPath` | Live OpenAPI JSON | `openApiSpec()` |
+| `api.start` | Optional. How `scripts/sprint-api.mjs` starts the backend of a sprint branch in its own worktree: `{ port (default 3101), command (default "pnpm exec nest start"), setup (default "pnpm install --frozen-lockfile"), copy (default [".env"]) }` | `sprint-api.mjs` |
 | `services.docker[]` | Containers that must run | step 0.2 check |
 | `db` | `{ kind: "docker-psql", container, user, database }` or `{ kind: "psql", url }`. Postgres only; always read-only. `null` when tests get no database access | `sql()` |
 | `roles[]` | User roles, as the app names them | account choice, credential questions |

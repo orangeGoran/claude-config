@@ -7,6 +7,7 @@ import { spawn, execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, rmSync } from 'node:fs';
 import { codexNearWindow } from '../../engines.mjs';
+import { MERGE_ORDER_FILE, readMergeOrder } from './merge-order.mjs';
 import { envMs, claudeDir } from '../../core/env.mjs';
 import { SHADOW_PICKS, SHADOW_KINDS, shadowActions, dashActions, compareActions, shadowScore, shadowIntro, shadowPrompt, leadsNamed, SHADOW_REMINDER } from './shadow.mjs';
 
@@ -20,6 +21,16 @@ const SHADOW_RUN_MS = envMs('DASH_SHADOW_RUN_MS', 15 * 60 * 1000, 60 * 60 * 1000
 const SHADOW_WAIT_MAX = 5;
 /** The longest reply text that a record keeps. */
 const REPLY_MAX = 20000;
+/**
+ * Gives the snapshot text of the saved merge order of the group folder `dir` (dash merge-order, MERGE_ORDER_FILE): the
+ * PRs in order, or 'none'. dash ledger does not print it, so the shadow would not see it and would propose it again.
+ */
+export function mergeOrderText(dir) {
+  let order = [];
+  try { order = readMergeOrder(readFileSync(path.join(dir, MERGE_ORDER_FILE), 'utf8')); } catch {}
+  return 'Merge order saved with dash merge-order (first one first): ' + (order.length ? order.map((x) => x.project + '#' + x.pr).join(', ') : 'none') + '\n';
+}
+
 /** The longest text of the owner's global rules that the shadow intro takes. */
 const RULES_MAX = 30000;
 /** A shadow batch id: the send time in ms, then 4 random hex characters (newest last in a sort). */
@@ -113,7 +124,7 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, leadR
     if (near) return writeJson(file(group, 'codex', item.id), { status: 'skipped', why: 'the Codex ' + near.name + ' window is at ' + near.pct + ' %' });
     writeJson(file(group, 'codex', item.id), { status: 'running', startedAt: started });
     const files = { dir: dirOf(group), ledger: path.join(dir, 'ledger.txt'), events: path.join(dir, 'events.txt'), leads: path.join(dir, 'leads.txt') };
-    writeFileSync(files.ledger, await dashOut(['ledger', group]));
+    writeFileSync(files.ledger, (await dashOut(['ledger', group])) + '\n' + mergeOrderText(files.dir));
     writeFileSync(files.events, await dashOut(['events', group, '--limit', '40']));
     // the lead replies as they were when the conductor got the batch (a later reply replaces them in the chat file)
     if (item.leads?.length) writeFileSync(files.leads, leadsText(item.leads));
