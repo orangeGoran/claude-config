@@ -4,6 +4,7 @@ import { ownerStepsHtml, ownerStepsKey, loadOwnerSteps } from './owner-steps.js'
 import { commitOfferHtml, commitOfferKey, commitOfferSent } from './commit-offer.js';
 import { spinnerVerb, VERB_MS } from './spinner-verbs.js';
 import { toEnd, stayPut } from './follow.js';
+import { liveBlocks } from './landing.js';
 let ctx;
 let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel;
 export function initChatStream(operations) {
@@ -61,7 +62,7 @@ async function chatLoadEnd(c, how) {
   const html = (list) => list.map((it) => { c.items[it.i] = it; return chatItemHtml(it, c); }).join('');
   if (how !== 'old') c.tail = r.total - 1;   // the newest item: only it shows its preview open
   if (how === 'init') {
-    c.session = r.session; c.items = {}; c.first = r.first; c.total = r.total;
+    c.session = r.session; c.items = {}; c.first = r.first; c.total = r.total; c.land = [];
     box.innerHTML = html(r.items);
     toEnd(c, L);
   } else if (how === 'old') {
@@ -379,10 +380,12 @@ function paintLive(c) {
     .replace('>', '><div class="ctime">' + (!s.ok ? 'sending…' : s.queued ? 'queued: the agent reads it after this step' : 'sent') + '</div>')).join('');
   // the answer being written comes after a message sent to an idle agent, and before one that waits in the queue
   const cut = c.sent.findLastIndex((s) => !s.queued) + 1;
+  // a finished block stays until the list holds it (landing.js): an event can drop it before the history loads
+  c.land = liveBlocks(c.land, st.landing, c.landed);
   const keep = mdState.issues; mdState.issues = chatIssues(c.p);
   try {
   V.innerHTML = sentHtml(c.sent.slice(0, cut)) +
-    (st.landing || []).filter((l) => l.id > (c.landed || 0)).map((l) => '<div class="amsg agent mdc live tl">' + tdot() + md(l.text) + '</div>').join('') +
+    c.land.map((l) => '<div class="amsg agent mdc live tl">' + tdot() + md(l.text) + '</div>').join('') +
     (st.partial ? '<div class="amsg agent mdc live tl">' + tdot() + mdLive(st.partial) + '</div>' : '') +
     sentHtml(c.sent.slice(cut)) +
     (st.busy && !(st.waits || []).length ? '<div class="aend cwork tl">' + tdot('run') + '<span class="cverb">' + spinnerVerb() + '…</span></div>'
