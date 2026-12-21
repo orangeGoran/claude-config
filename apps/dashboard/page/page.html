@@ -9,6 +9,7 @@
   <div class="hright"><button id="boardExit" class="hdbtn" hidden title="Leave the board">{{ico:x}}Board</button><button id="bpClose" class="hdbtn" hidden title="Close the plan and show the whole board (Esc)">{{ico:x}}Close plan</button>
   <span class="dim hdnote" aria-live="polite">loading…</span>
   <span class="hdwarn" id="connmsg" style="display:none"></span>
+  <button id="toastPill" class="hdtl toastPill" hidden></button>
   <span class="hdclock" id="hdclock"></span>
   <span class="hdusage" id="hdusage"></span>
   <button class="hdtl" id="hdtestline" hidden title="Test line" aria-label="Test line"></button></div></header>
@@ -104,7 +105,7 @@
   <button class="notelight notex" id="notex" title="Hide the note. Its text stays." aria-label="Hide note"><span>×</span></button><button class="notelight notemin" id="notemin" title="Minimize the note to a small button. Click the button to open it again." aria-label="Minimize note"><span>–</span></button><span style="flex:1"></span><span class="notecolors"><button data-color="yellow" aria-label="Yellow"></button><button data-color="green" aria-label="Green"></button><button data-color="blue" aria-label="Blue"></button><button data-color="pink" aria-label="Pink"></button></span></div>
   <div class="notebody"><div id="notemirror" class="notemirror" aria-hidden="true"></div><textarea id="notetext" spellcheck="false" placeholder="Write a note…" aria-label="Note text"></textarea></div><div class="notegrip" id="notegrip" title="Drag to resize" aria-hidden="true"></div></div>
 <button id="notefab" class="notefab" title="Open the sticky note" aria-label="Open the sticky note" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 7h10M5 10.5h10M5 14h6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
-<div id="toasts" role="status" aria-live="polite"><div id="toastList"></div><button id="toastPill" class="toastPill" hidden></button></div>
+<div id="toasts" role="status" aria-live="polite"><div id="toastList"></div></div>
 <div id="tour"><div id="tourblock"></div><div id="tourhole"></div>
   <div id="tourpop" role="dialog" aria-live="polite"></div></div>
 <script type="module" src="/page/js/main.js"></script>

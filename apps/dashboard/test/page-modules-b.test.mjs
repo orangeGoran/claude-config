@@ -197,7 +197,8 @@ test('pillParts offers Hide all while a card is open, and Clear all always', () 
   assert.equal(allOpen.hidden, false);
   assert.match(allOpen.html, /class="clr solo" data-hide[^>]*>Hide all<\/span> <span class="clr" data-clear/);
   const mixed = alerts.pillParts([card('a', true), card('b', false), card('c', false)], false);
-  assert.match(mixed.html, /2 hidden alerts .*data-hide.*data-clear/);
+  assert.match(mixed.html, /<\/svg>2 .*data-hide.*data-clear/);
+  assert.match(mixed.title, /^2 hidden alerts\. /);
   const allHidden = alerts.pillParts([card('a', false), card('b', false)], false);
   assert.doesNotMatch(allHidden.html, /data-hide/, 'nothing open: no Hide all');
   assert.match(allHidden.html, /data-clear/);

@@ -167,6 +167,16 @@ test('the page: the Tokens metric sums input, cache and output tokens in the KPI
   assert.equal(tok['Median tokens per run'].v, '6M', 'the median of 1.1M and 11M');
   assert.equal(tok['Median tokens per run'].s, '2 with token data');
   assert.equal(k(m.insKpis(rs, null, 0)).Spend.v, '$7.00', 'the default metric stays dollars');
+  // the chats join the first tile: the value is runs + chats, the sub line gives both parts
+  const chat = (n, cost = null) => ({ launched: rs[0].launched, kind: 'lead', turns: 1, cost, tokens: tk(n) });
+  const all = k(m.insKpis(rs, [insRun({ tokens: tk(1000000) })], 7, 'tokens', { now: [chat(1000000)], prev: [chat(100000)] }));
+  assert.equal(all.Tokens.v, '23.1M', '12.1M of the runs + 11M of the chat');
+  assert.equal(all.Tokens.s, 'runs 12.1M · chats 11M · +91% vs the 7 days before', '23.1M against 11M + 1.1M');
+  assert.equal(all.Tokens.hint, 'Pipeline runs and dashboard chats together');
+  assert.equal(all['Median tokens per run'].v, '6M', 'the run tiles stay runs only');
+  const noPrev = k(m.insKpis(rs, [insRun({ tokens: tk(1000000) })], 7, 'tokens', { now: [chat(1000000)], prev: null }));
+  assert.equal(noPrev.Tokens.s, 'runs 12.1M · chats 11M · runs +10% vs the 7 days before', 'no chat log for the period before: the runs are compared');
+  assert.equal(k(m.insKpis(rs, null, 0, 'usd', { now: [chat(1, 0.5), chat(1)], prev: null })).Spend.v, '$7.50', 'a chat with no cost counts 0');
   const days = m.insBuckets(rs, 'day', new Date(2026, 10, 24).getTime(), INS_NOW, 'tokens');
   assert.deepEqual(days.map((d) => d.total), [1100000, 11000000, 0]);
   assert.deepEqual(days[1].by, { 'demo-web': 11000000, 'demo-api': 0 });
