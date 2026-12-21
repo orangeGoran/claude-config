@@ -29,7 +29,7 @@ function drawChecklistTab(p, v, focused, byUser) {
 }
 
 export async function renderDetail(loadPlan, v = ctx.view) {
-  const { applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText, ticketUrl } = ctx;
+  const { applyView, routerState, setPage, find, detailSig, scopeOpenSwitch, scopeSet, syncUrl, paintMergedCard, renderEmptyDetail, tabsPreview, tabsOpen, scopeHas, saveTabs, touchTab, drawSessionTabs, markDetailProject, mdState, planIssues, prTab, localOnly, syncChat, drawHdTabs, renderProjectChatDetail, renderPrTab, renderLocalTab, renderWtDetail, renderUpgradeDetail, modeOf, esc, outOf, escA, autoChips, planOpen, byId, projPill, inline, filesBtn, moreOpen, STATUSES, TAG_SUGGESTIONS, mergedLine, fastLaneSwitch, bindPrTabs, saveMetaFor, pickMode, renderBar, renderList, laneSaves, openLauncherSetup, starting, inLine, openLog, post, cleanupRun, clearRun, notStarted, showLaunchError, openRunLink, scoutAct, VSC_OPEN, lineWhy, waitsForAnswer, afterLaunch, startNow, laneSaved, picked, archive, slotWaiting, prData, drawBarAction, drawPr, busy, loadPr, planCache, md, copyText, ticketUrl } = ctx;
   // the focused view draws the open item (ctx.selected) and does the page-wide work; a pane without the focus
   // (shell/panes.js) draws the key of its own view and leaves the URL, the tabs, the pick and the chat of the page alone
   const focused = v === ctx.view, key = focused ? ctx.selected : v.key;
@@ -208,6 +208,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     btn(ib('wait', 'Starting… setting up the worktree'), () => {}).disabled = true;
   } else if (stt === 'inline') {
     btn(ib('queue', 'In line #' + (p.launch.position || '?') + ' — ' + lineWhy(p)), () => {}).disabled = true;
+    if (!p.hold) btn(ib('play', 'Start now'), () => startNow(p));
     btn(ib('x', 'Remove from line'), () => post('/api/unqueue', { project: p.project, slug: p.slug }, true), 'danger');
   } else if (p.archived) {
     btn(ib('back', 'Unarchive plan'), () => post('/api/unarchive', { project: p.project, slug: p.slug }, true));
@@ -239,6 +240,8 @@ export async function renderDetail(loadPlan, v = ctx.view) {
           picked.delete(p.key); renderBar();
           post('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] }).then(afterLaunch);
         }, 'primary');
+        // a plan that waits for a run slot (a conductor go plan, met Waits for lines) can start now, past the gate
+        if (!p.hold && slotWaiting(p)) btn(ib('play', 'Start now'), () => startNow(p));
         btn({ html: ARCHIVE_ICON + 'Archive plan → done/' }, () => archive(p), 'danger', moreWrap);
       }
     }

@@ -60,6 +60,18 @@ byId('launchbtn').addEventListener('click', async () => {
   afterLaunch();
 });
 }
+/**
+ * Starts one pipeline plan now, past the launch gate (quota limit, run slots, the 30 s gap), after the owner confirms.
+ * Example: the weekly quota is at 97 % and the plan waits in line → the owner confirms → the run starts at once.
+ */
+export async function startNow(p) {
+  if (!p || !p.hasPipeline || p.hold) return;
+  if (!confirm('Start ' + p.slug + ' now?\n\nIt skips the launch gate: the quota limit, the run slots and the 30 s gap.')) return;
+  if (!(await laneSaved(p))) return;
+  if (picked.delete(p.key)) renderBar();
+  await post('/api/launch', { project: p.project, force: true, items: [{ slug: p.slug, mode: modeOf(p) }] });
+  afterLaunch();
+}
 // show the launch at once, then check every second while anything is still starting
 export let fastUntil = 0;
 export function afterLaunch() { fastUntil = Date.now() + 15000; refresh(); }
