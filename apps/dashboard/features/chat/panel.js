@@ -322,7 +322,8 @@ async function chatMetaLoad(c) {
   if (!m || !S || !c.live) return;
   S.innerHTML = (m.models.length ? m.models : [{ value: '', name: 'Model: default' }]).map((x) =>
     '<option value="' + escA(x.value === 'default' ? '' : x.value) + '" title="' + escA(x.description || '') + '">' + esc(x.name) + '</option>').join('');
-  const want = c.st && c.st.model ? (c.st.model === 'default' ? '' : c.st.model) : ctx.chatModel;
+  // each chat keeps its own model: a chat with no model of its own shows the default, never another chat's pick
+  const want = c.st && c.st.model && c.st.model !== 'default' ? c.st.model : '';
   S.value = want;
   if (S.value !== want) S.value = '';
   paintContext(c);
@@ -443,10 +444,10 @@ function paintSend(c) {
   const hint = c.st.busy ? 'Queue another message. The agent reads it after this step.' : CHAT_HINT;
   if (inp.placeholder !== hint) inp.placeholder = hint;
 }
-/** Sets the permission mode and the model for the chat `c`, and keeps them as the default of the next chat. */
+/** Sets the permission mode and the model for the chat `c`. The mode is also the start mode of the next chat; the model is only this chat's. */
 function chatSetMode(c, mode, model) {
-  ctx.chatMode = mode; ctx.chatModel = model;
-  try { localStorage.setItem('dash-chat-mode', mode); localStorage.setItem('dash-chat-model', model); } catch {}
+  ctx.chatMode = mode;
+  try { localStorage.setItem('dash-chat-mode', mode); localStorage.removeItem('dash-chat-model'); } catch {}
   if (!c) return;
   c.$('cmode').value = mode;
   post('/api/chat/mode', { ...chatWho(c.p), mode, model: model || 'default' });

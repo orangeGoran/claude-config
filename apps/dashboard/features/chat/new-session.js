@@ -216,7 +216,7 @@ function paintSheetImgs() {
  * With `bg` true, the sheet closes and the page stays where it is: the new chat only shows in the Chats section.
  */
 async function sheetStart(type, bg = false) {
-  const { chatMode, chatModel } = ctx;
+  const { chatMode } = ctx;
   if (sheetBusy) return;
   const D = byId('newdlg'), go = byId('newgo'), errEl = byId('newerr'), gen = sheetGen;
   const project = byId('newproj')?.value, text = byId('newtext').value;
@@ -225,7 +225,7 @@ async function sheetStart(type, bg = false) {
   sheetBusy = true; go.disabled = true; errEl.hidden = true;
   let r;
   try {
-    r = await post('/api/project-chat', { project, type, text, images, mode: chatMode, model: chatModel || 'default' });
+    r = await post('/api/project-chat', { project, type, text, images, mode: chatMode, model: 'default' });
   } catch (e) {
     r = { error: String((e && e.message) || e) };
   } finally { sheetBusy = false; if (document.contains(go)) go.disabled = false; }

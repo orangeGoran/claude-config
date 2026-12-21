@@ -182,7 +182,7 @@ test('the page: the new-session sheet wiring (keys, hook, palette, project chat 
   assert.match(start, /gen = sheetGen;/);
   assert.ok(start.indexOf('if (!same) { refresh(); return; }') >= 0 && start.indexOf('if (!same) { refresh(); return; }') < start.indexOf("D.close(); D.innerHTML = '';"),
     'a stale start returns before it closes and empties the sheet');
-  assert.match(start, /post\('\/api\/project-chat', \{ project, type, text, images, mode: chatMode, model: chatModel \|\| 'default' \}\)/, 'a project chat starts in the mode the page last used');
+  assert.match(start, /post\('\/api\/project-chat', \{ project, type, text, images, mode: chatMode, model: 'default' \}\)/, 'a project chat starts in the mode the page last used and in the default model');
   assert.match(start, /D\.close\(\); D\.innerHTML = '';/);
   assert.ok(start.indexOf('await waitForItem(key, refresh, find,') >= 0 && start.indexOf('await waitForItem(key, refresh, find,') < start.indexOf('openSession(key)'));
   // the textarea has its own key listener: the global one returns while the sheet owns the keys

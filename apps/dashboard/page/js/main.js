@@ -240,11 +240,10 @@ const EVENTS_HEAD = /*@EVENTS_HEAD*/'Events since ';
 // the modes are the server's; only their names on the picker are the page's
 const CHAT_MODE_NAMES = { default: 'Ask before edits', acceptEdits: 'Edit automatically', plan: 'Plan mode', auto: 'Auto' };
 const CHAT_MODES = /*@CHAT_MODES*/[].map((m) => [m, CHAT_MODE_NAMES[m] || m]);
-let chatW = 0, chatMode = 'default', chatModel = '';
+let chatW = 0, chatMode = 'default';
 try {
   chatW = +localStorage.getItem('dash-chat-w') || 0;
   chatMode = localStorage.getItem('dash-chat-mode') || 'default';
-  chatModel = localStorage.getItem('dash-chat-model') || '';
 } catch {}
 let ch = null;        // the chat on screen: { p, key, items, first, total, session, st, es }
 const chatDraft = {}, chatImgs = {}, chatMetas = {};   // plan key -> unsent text, unsent images; project -> commands and models
@@ -380,7 +379,7 @@ initTestLine({ byId, closeLog, setBack, esc, escA, scopeHas, find, renderList, r
   set selected(v) { selected = v; }, set tabPreviewNext(v) { tabPreviewNext = v; } });
 initLanes({ byId, find, escA, esc, inline, projLook, starting, inLine, ago, picked, renderBar, renderList, closeLog, renderDetail, copyText, setBack, drawScopeBtn,
   get projScope() { return projScope; }, set selected(v) { selected = v; }, set tabPreviewNext(v) { tabPreviewNext = v; }, set logKey(v) { logKey = v; } });
-initNewSession({ byId, paletteOpen, closeSearch, find, scopeHas, esc, escA, projPill, chatImgLoad, post, refresh, openSession, keepTab, focusChat, IS_MAC, get state() { return state; }, get projScope() { return projScope; }, get selected() { return selected; }, get chatMode() { return chatMode; }, get chatModel() { return chatModel; } });
+initNewSession({ byId, paletteOpen, closeSearch, find, scopeHas, esc, escA, projPill, chatImgLoad, post, refresh, openSession, keepTab, focusChat, IS_MAC, get state() { return state; }, get projScope() { return projScope; }, get selected() { return selected; }, get chatMode() { return chatMode; } });
 
 // --- ☑ Checklist: one group of repos — what needs you, each ticket with its plans and PRs, the goals and rules
 // (ledger.md) and the questions. It shows in the conductor dock at the right edge (features/checklist/dock.js); the group bar in the sidebar picks its group.
@@ -593,7 +592,6 @@ const chatOperations = {
   get setChatSel() { return setChatSel; },
   get chatW() { return chatW; }, set chatW(v) { chatW = v; },
   get chatMode() { return chatMode; }, set chatMode(v) { chatMode = v; },
-  get chatModel() { return chatModel; }, set chatModel(v) { chatModel = v; },
   get ch() { return ch; }, set ch(v) { ch = v; },
   get chatHist() { return chatHist; }, set chatHist(v) { chatHist = v; },
   get state() { return state; }, set state(v) { state = v; },

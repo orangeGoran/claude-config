@@ -45,7 +45,7 @@ const plans = { 'shop-api/refunds': { key: 'shop-api/refunds', project: 'shop-ap
   'shop-api/checkout': { key: 'shop-api/checkout', project: 'shop-api', slug: 'checkout', file: 'checkout.md', sessions: ['s2'] } };
 const chatDraft = {}, chatImgs = {}, prData = {}, prDiff = {};
 const ctx = {
-  ch: null, selected: null, chatW: 0, chatMode: 'default', chatModel: '', chatHist: {}, state: [], plans: [], wts: [],
+  ch: null, selected: null, chatW: 0, chatMode: 'default', chatHist: {}, state: [], plans: [], wts: [],
   EVENTS_HEAD: '[events]', find: (k) => plans[k], byId, chatAnswered: new Set(), markAnswered() {}, renderList() {}, renderChatSide() {},
   escA, esc, projPill: (p) => esc(p), CHAT_MODES: [['default', 'Ask'], ['acceptEdits', 'Edit']], chatDraft, chatImgs, prData, prDiff,
   chatMetas: {}, chatMetaKey: (p) => p.project, post: async (url, b) => { posts.push({ url, b }); return { ok: true }; },

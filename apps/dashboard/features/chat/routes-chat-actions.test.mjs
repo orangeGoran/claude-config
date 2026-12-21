@@ -63,3 +63,14 @@ test('switch and close-tab answer the exact text for a session that is not a tab
   assert.deepEqual(own.chatCloseTab(proj, 'demo', 'missing'), want);
   assert.ok(actions);
 });
+test('a closed chat reports its own saved model and mode, and the default model when it saved none', () => {
+  const saved = { 'chat-a': { mode: 'plan', model: 'haiku' }, 'chat-b': {} };
+  const chat = { chats: new Map(), parkedOf: () => [], runSessions: (ps) => ps.sessions, defaultSession: () => null, followVscodeCopy: (p, s, a) => a,
+    loadChat: (p, slug) => saved[slug], planSessions: () => ({ sessions: [] }), chatNotes: new Map() };
+  const history = { chatTranscript: () => null, earlierSessions: () => [] };
+  const ctx = base(CHAT_ACTIONS_NEEDS, { chatNow: () => chat, historyNow: () => history, chatSessionNow: () => ({ chatContext: () => null }) });
+  const own = chatActionsRoutes(ctx), proj = { name: 'example-app' };
+  const a = own.chatState(proj, 'chat-a'), b = own.chatState(proj, 'chat-b');
+  assert.deepEqual([a.mode, a.model], ['plan', 'haiku']);
+  assert.deepEqual([b.mode, b.model], [null, 'default'], 'a chat with no saved model shows the default, not the model of another chat');
+});

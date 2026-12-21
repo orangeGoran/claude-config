@@ -442,7 +442,7 @@ export function chatActionsRoutes(ctx) {
       return { ...t, working: !!(c && !c.closing && (c.busy || c.bg.size || c.waits.size)), asks: !!(c && c.waits.size) };
     });
     return {
-      live: !!ch, busy: !!(ch && ch.busy), bg: ch ? ch.bg.size : 0, mode: ch ? ch.mode : null, model: ch ? ch.model : null,
+      live: !!ch, busy: !!(ch && ch.busy), bg: ch ? ch.bg.size : 0, mode: ch ? ch.mode : a.mode || null, model: ch ? ch.model : a.model || 'default',
       session: ch && ch.session ? ch.session : a.current ? a.current.id : latest,
       current: a.current || null, latest, fork: !!a.fork, tabs,
       waits: ch ? [...ch.waits].map(([id, r]) => waitView(id, r)) : [],
