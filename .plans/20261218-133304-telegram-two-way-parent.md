@@ -36,9 +36,8 @@ Example (2026-12-18, group of a client project): one blocked run of a web projec
    Owner decisions: 1B (Resume and Status part), 2A, 3A.
 3. **Launch and Allow / Deny from Telegram** (#437, #415 part 2) — `.plans/20261220-182321-telegram-launch-and-allow.md`
    Scope: the rest of decision 1B, on the bot of plan 2. A Launch button (through the same function as the dashboard's ▶ Launch: the `/api/launch` handler body moves into one function of `features/launch/routes.mjs` that both call, so the hold, the PR update lock and the launch line apply). A Telegram card for a chat permission ask that shows the full command (only an `ASK_BUTTONS` tool whose whole input shows unchanged, as `noteAsk()` of `features/watcher/watcher-notify.mjs` decides today), with Allow / Deny through `chatAnswer()` of `features/chat/chat-actions.mjs` (the function of the dashboard's Allow / Deny).
-   Owner decisions: 1B.
-   Open decisions (in the plan under Questions for the owner, Q1 and Q2): which card carries the Launch button (a go plan of the conductor, a plan that waits for its Launch, or both); whether a permission ask card needs its own Telegram rule (`asks`) or always goes out.
+   Owner decisions: 1B; Q1 A (the Launch button sits on the conductor card, one per plan its text names that waits for its Launch, max 3); Q2 B (no rule kind `asks`: the ask card goes out when Telegram is set up and the project is not muted; chats run with auto permissions, so asks are rare).
 
 ## Open decisions
 
-- Plan 3: the open decisions listed under its item.
+- None.
