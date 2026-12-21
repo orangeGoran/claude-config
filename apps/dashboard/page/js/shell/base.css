@@ -139,6 +139,12 @@
      an open fold turns it down with transform:rotate(90deg) */
   :root { --chev-svg:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 6l6 6-6 6'/%3E%3C/svg%3E"); }
   .hdmenu hr { border:0; border-top:1px solid var(--line); margin:4px 0; width:100%; }
+  /* the account menu of a usage pill (shell/top-menu.js): the tool, who is signed in, and the sign-in button */
+  .acctmenu { max-width:320px; }
+  .acctmenu .acctwho { display:flex; gap:8px; align-items:flex-start; padding:6px 10px; font-size:calc(13px * var(--fs)); overflow-wrap:anywhere; }
+  .acctmenu .acctwho svg { width:1.3em; height:1.3em; flex:none; margin-top:2px; }
+  .acctmenu .acctnote:empty { display:none; }
+  .hdusage [data-acct] { cursor:pointer; }
   .hdmenu .hmfoot { font-size:calc(11px * var(--fs)); padding:4px 10px 2px; font-variant-numeric:tabular-nums; }
   .wrap { flex:1; display:flex; min-height:0; }
   /* the column right of the sidebar: the tab strip on top, then the plan, the board and the chat side by side */

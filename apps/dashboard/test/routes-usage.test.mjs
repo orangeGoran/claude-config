@@ -29,7 +29,7 @@ test('USAGE_NEEDS matches the context destructured by the module', () => {
 
 test('routes contains the usage method and path without duplicates', () => {
   const { routes } = usageRoutes(fakeCtx());
-  assert.deepEqual(routes.map((r) => [r.method, r.path]), [['*', '/api/usage']]);
+  assert.deepEqual(routes.map((r) => [r.method, r.path]), [['*', '/api/usage'], ['POST', '/api/usage/login']]);
   assert.deepEqual(routeProblems(routes), []);
 });
 
@@ -62,7 +62,7 @@ test('usage reads Codex limits from a session file', () => {
 
 test('missing usage files give empty data and the route returns it', async () => {
   const ctx = fakeCtx(), usage = usageRoutes(ctx);
-  const expected = { claude: { windows: [], apiAt: null }, codex: { windows: [] }, hold: null, codexHold: null, quotaPct: null };
+  const expected = { claude: { windows: [], apiAt: null, account: null }, codex: { windows: [], account: null }, hold: null, codexHold: null, quotaPct: null };
   assert.deepEqual(usage.usageState(), expected);
   await usage.usageClaudeRefresh();
   await usage.routes[0].handler({ res: 'response' });
@@ -156,4 +156,41 @@ test('usage: a chat reading merges one window and keeps apiAt', async () => {
     assert.equal(saved.windows.seven_day.pct, 40);
     assert.equal(saved.apiAt, 1000);
   });
+});
+
+test('usage gives the signed-in Claude and Codex accounts, and null when there is none', () => {
+  const ctx = fakeCtx(), usage = usageRoutes(ctx);
+  assert.equal(usage.usageState().claude.account, null);
+  assert.equal(usage.usageState().codex.account, null);
+  writeFileSync(path.join(ctx.HOME, '.claude.json'), JSON.stringify({ oauthAccount: {
+    emailAddress: 'ana@example.test', organizationName: 'Example Org', planDisplayName: 'Max' } }));
+  mkdirSync(path.join(ctx.HOME, '.codex'), { recursive: true });
+  const claims = { email: 'ana@example.test', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } };
+  const idToken = ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'sig'].join('.');
+  writeFileSync(path.join(ctx.HOME, '.codex', 'auth.json'), JSON.stringify({ tokens: { id_token: idToken } }));
+  const state = usage.usageState();
+  assert.deepEqual(state.claude.account, { email: 'ana@example.test', org: 'Example Org', plan: 'Max' });
+  assert.deepEqual(state.codex.account, { email: 'ana@example.test', org: null, plan: 'plus' });
+  // an API key login of Codex has no email
+  writeFileSync(path.join(ctx.HOME, '.codex', 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'sk-test-0000', tokens: null }));
+  assert.deepEqual(usage.usageState().codex.account, { email: null, apiKey: true });
+});
+
+test('POST /api/usage/login gives the sign-in command of the tool and refuses another tool', async () => {
+  const before = process.env.DASH_LOGIN_OPEN;
+  process.env.DASH_LOGIN_OPEN = 'off';
+  try {
+    const ctx = fakeCtx(), { routes } = usageRoutes(ctx);
+    const login = routes.find((r) => r.path === '/api/usage/login').handler;
+    await login({ res: 'r1', b: { tool: 'claude' } });
+    await login({ res: 'r2', b: { tool: 'codex' } });
+    await login({ res: 'r3', b: { tool: 'rm -rf /' } });
+    assert.deepEqual(ctx.calls, [
+      ['r1', 200, { ok: false, command: 'claude auth login' }],
+      ['r2', 200, { ok: false, command: 'codex login' }],
+      ['r3', 400, { error: 'tool must be claude or codex' }],
+    ]);
+  } finally {
+    if (before === undefined) delete process.env.DASH_LOGIN_OPEN; else process.env.DASH_LOGIN_OPEN = before;
+  }
 });

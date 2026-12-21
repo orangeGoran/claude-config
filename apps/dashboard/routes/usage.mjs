@@ -122,13 +122,45 @@ export function usageRoutes(ctx) {
     })().catch(() => {}).finally(() => { usageApiRun = null; });
     return usageApiRun;
   };
+  // The signed-in account of each tool, or null when there is none.
+  // Claude Code keeps it in ~/.claude.json (oauthAccount); an API key login has no oauthAccount.
+  const claudeAccount = () => {
+    try {
+      const o = JSON.parse(readFileSync(path.join(HOME, '.claude.json'), 'utf8')).oauthAccount;
+      if (!o?.emailAddress) return null;
+      return { email: o.emailAddress, org: o.organizationName || null, plan: o.planDisplayName || null };
+    } catch { return null; }
+  };
+  // Codex keeps it in ~/.codex/auth.json: a ChatGPT login has the email in its id_token; an API key login has none.
+  const codexAccount = () => {
+    try {
+      const j = JSON.parse(readFileSync(path.join(HOME, '.codex', 'auth.json'), 'utf8'));
+      const tok = j.tokens?.id_token;
+      if (!tok) return j.OPENAI_API_KEY ? { email: null, apiKey: true } : null;
+      const p = JSON.parse(Buffer.from(tok.split('.')[1], 'base64url').toString('utf8'));
+      return p.email ? { email: p.email, org: null, plan: p['https://api.openai.com/auth']?.chatgpt_plan_type || null } : null;
+    } catch { return null; }
+  };
+  // The command that signs in to each tool. It runs in a Terminal window: the sign-in opens the browser and
+  // writes its progress to the terminal. DASH_LOGIN_OPEN=off (tests, or no macOS) opens nothing and gives the command.
+  const LOGIN_CMD = { claude: 'claude auth login', codex: 'codex login' };
+  const loginOpen = async (tool) => {
+    const command = LOGIN_CMD[tool];
+    if (process.env.DASH_LOGIN_OPEN === 'off' || process.platform !== 'darwin') return { ok: false, command };
+    // a .command file opens in the default terminal app and needs no Automation permission (osascript does)
+    const file = path.join(CENTRAL, 'login-' + tool + '.command');
+    mkdirSync(CENTRAL, { recursive: true });
+    writeFileSync(file, '#!/bin/zsh -l\n' + command + '\n', { mode: 0o755 });
+    const err = await new Promise((ok) => execFile('open', [file], { timeout: 10000 }, ok));
+    return err ? { ok: false, command } : { ok: true, command };
+  };
   // hold / codexHold: the quota holds of the launch feature (null when the feature is missing);
   // the Codex hold gets this Codex reading, so one answer reads the Codex session files once.
   // quotaPct: the saved limit (%) of the launch feature, so the header pills turn red at it (null when the feature is missing)
   const usageState = () => {
-    const codex = usageCodex();
+    const codex = { ...usageCodex(), account: codexAccount() };
     return {
-      claude: usageClaude(), codex,
+      claude: { ...usageClaude(), account: claudeAccount() }, codex,
       hold: launchNow()?.quotaHoldNow?.() ?? null,
       codexHold: launchNow()?.codexHoldNow?.(codex) ?? null,
       quotaPct: launchNow()?.loadQuotaPct?.() ?? null,
@@ -137,6 +169,13 @@ export function usageRoutes(ctx) {
 
   const routes = [
     { method: '*', path: '/api/usage', handler: async ({ res }) => { await usageClaudeRefresh(); return json(res, 200, usageState()); } },
+    // opens a Terminal window that signs in to another account: { tool: 'claude' | 'codex' } → { ok, command }
+    { method: 'POST', path: '/api/usage/login', handler: async ({ res, b }) => {
+      if (!Object.hasOwn(LOGIN_CMD, b?.tool)) return json(res, 400, { error: 'tool must be claude or codex' });
+      // the next /api/usage reads the usage API again, so the new account's numbers come with it
+      usageApiAt = 0;
+      return json(res, 200, await loginOpen(b.tool));
+    } },
   ];
   return { routes, usageClaudeSave, usageClaudeRefresh, usageState, usageCodex, usageClaude };
 }

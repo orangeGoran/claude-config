@@ -337,6 +337,23 @@ test('the header usage: a Claude hold chip before the pills, a Codex hold chip a
   assert.match(codexAt, /<span class="bad" title="Codex/, 'Codex 82 % with the limit at 80 % is red');
 });
 
+test('the header usage: each pill opens its account menu, which names the signed-in account (escaped) and offers the sign-in', async () => {
+  const src = block(read('../page/js/shell/top-menu.js'), 'const USAGE_LONG = ', '/** Wires the shared header') + '\nreturn { usagePeek, acctHtml };';
+  const esc = (v) => String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
+  const el = { innerHTML: '' };
+  const ctx = { byId: (id) => (id === 'hdusage' ? el : null), escA: esc, ago: () => 'now' };
+  const answer = { claude: { windows: [{ name: 'seven_day', pct: 20 }], account: { email: 'ana@example.test', org: '<Example> Org', plan: 'Max' } },
+    codex: { windows: [], account: null }, hold: null, codexHold: null };
+  const { usagePeek, acctHtml } = new Function('ctx', 'fetch', 'icon', src)(ctx, async () => ({ ok: true, json: async () => answer }), icon);
+  await usagePeek();
+  assert.match(el.innerHTML, /^<span class="" title="Claude\n[^"]*Signed in as ana@example\.test[^"]*" aria-label="[^"]*" data-acct="Claude" role="button" tabindex="0"/);
+  assert.match(el.innerHTML, /<span title="Codex: [^"]*Click: sign in" data-acct="Codex" role="button"/);
+  const claude = acctHtml('Claude');
+  assert.match(claude, /Signed in as ana@example\.test<br><span class="dim">&lt;Example&gt; Org · Max<\/span>/);
+  assert.match(claude, /<button data-login="claude"[^>]*>[\s\S]*Sign in with another account<\/button>/);
+  assert.match(acctHtml('Codex'), /Signed in as nobody[\s\S]*<button data-login="codex"[^>]*>[\s\S]*Sign in<\/button>/);
+});
+
 test('the module rules: the narrow row rule, the shared leave, and no save on a narrow window', () => {
   const side = block(MOD, "byId('side').addEventListener('click'", '});');
   assert.match(side, /e\.target\.closest\('\.item\[data-key\]'\)/);
