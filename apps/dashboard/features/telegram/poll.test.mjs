@@ -71,7 +71,7 @@ test('(b, c, g, i) a run card has Resume and Status; Resume acts once; a reply n
     h.tap(dataOf(card.body, 'Status'), card.msg);
     await h.tg.pollOnce();
     assert.equal(h.answers().at(-1), '');
-    assert.match(h.lastSend().body.text, /^<b>shop · status<\/b>/);
+    assert.match(h.lastSend().body.text, /^<b>shop · status · \d\d:\d\d<\/b>/);
     assert.equal(h.lastSend().body.reply_parameters.message_id, card.msg);
   } finally { await h.close(); }
 });
@@ -208,12 +208,12 @@ test('(i) /status gives the ledger lines of a group, the groups, or the group li
     const m = h.say('/status shop');
     await h.tg.pollOnce();
     const s = h.lastSend().body;
-    assert.match(s.text, /^<b>shop · status<\/b>/);
-    assert.ok(s.text.includes('<b>group shop:</b> shop-api'), s.text);
+    assert.match(s.text, /^<b>shop · status · \d\d:\d\d<\/b>/);
+    assert.ok(s.text.includes('NEEDS YOU'), s.text);
+    assert.ok(s.text.includes('SETTINGS'), s.text);
     assert.ok(s.text.includes('http://127.0.0.1:4898/open?checklist=shop'), s.text);
     assert.ok(!s.reply_markup, 'a status card has no buttons');
     assert.equal(s.reply_parameters.message_id, m.message_id);
-    assert.deepEqual(h.st.ledgerOpts, [{ file: false }], 'the status lines have no ledger file');
     h.say('/status nope');
     await h.tg.pollOnce();
     assert.equal(h.lastSend().body.text, html('No group nope. Groups: blog, shop.'));
@@ -230,7 +230,7 @@ test('(i) /status gives the ledger lines of a group, the groups, or the group li
     delete h.projs['blog-api'].group;
     h.say('/status');
     await h.tg.pollOnce();
-    assert.match(h.lastSend().body.text, /^<b>shop · status<\/b>/);
+    assert.match(h.lastSend().body.text, /^<b>shop · status · \d\d:\d\d<\/b>/);
     // no group at all
     delete h.projs['shop-api'].group;
     h.say('/status');
@@ -372,11 +372,12 @@ test('(n) a held run card that onTick() releases carries its buttons; a held ent
 test('(o) the status card, the note and the toast hold no secret', async () => {
   const h = await harness();
   try {
-    h.st.ledgerText = 'group shop: shop-api token=sk-test-0000 https://x.test/a?key=1';
+    h.st.ledgerDoc = { group: 'shop', conductor: { on: true, ask: { at: '2026-12-21T12:10:00Z', text: 'Merge token=sk-test-0000 https://x.test/a?key=1?' } } };
     h.say('/status shop');
     await h.tg.pollOnce();
     const s = h.lastSend().body.text;
     assert.ok(s.includes('token=[redacted]'), s);
+    h.st.ledgerDoc = null;
     assert.doesNotMatch(s, /sk-test-0000|key=1/);
     h.st.resume = { busy: 'stop', output: 'failed: token=sk-test-0000' };
     const card = await h.runCard();

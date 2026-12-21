@@ -7,7 +7,9 @@
 // It reads pipeline.fastLane of <repo root>/.claude/bootstrap.json when it runs. No such answer:
 // "full (off: pipeline.fastLane is not set)". The rules, in this order (the first that fails wins):
 //   R1 size       — more files than maxFiles (default 4); diff mode: also more changed lines than
-//                   maxLines (default 150). Plan mode: no Affected files section, or an item with no path.
+//                   maxLines (default 150). Test files and Markdown files do not count in the size
+//                   (the other rules still check them). Plan mode: no Affected files section, or an
+//                   item with no path.
 //   R2 dependency — a manifest (stack.manifest(s), default package.json) or a lockfile (stack.lockfiles
 //                   plus a fixed list, in every folder), or a submodule (a changed or dirty submodule,
 //                   or an untracked embedded repo).
@@ -57,6 +59,10 @@ const NOT_VERSION_ONLY_RE = /depend|script|engine|peer|overrides|resolutions/i;
 const VERSION_WORD_RE = /\bversion\b/i;
 // the plan header line that /skill-1-plan Step 5.5 writes (`- **Lane**: full (<reason>)`)
 const LANE_LINE_RE = /^\s*[-*+] \*\*Lane\*\*:/;
+// a test file: a test folder, or a test file name (.test., .spec., .selftest., test_x.py, x_test.go)
+export const TEST_PATH_RE = /(^|\/)(__tests__|__mocks__|tests?|specs?|e2e|fixtures?)\/|\.(test|spec|selftest|e2e-spec|e2e)\.[^/]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py)$/;
+// a Markdown file (docs, READMEs; a skill or an agent file stays full only through riskyPaths, R6)
+export const MARKDOWN_RE = /\.(md|mdx)$/i;
 const DEFAULT_MAX_FILES = 4;
 const DEFAULT_MAX_LINES = 150;
 // a file with a NUL byte in this many first bytes is binary (counts 1 line)
@@ -75,6 +81,11 @@ const noSlash = (p) => p.replace(/\/+$/, '');
 /** Returns true for a path whose edits never count (.plans/**, changelog.d/**). */
 export function ignored(p) {
   return p.startsWith('.plans/') || p.startsWith('changelog.d/');
+}
+
+/** Returns true for a path that does not count in the R1 size: a test file or a Markdown file. */
+export function notSized(p) {
+  return TEST_PATH_RE.test(p) || MARKDOWN_RE.test(p);
 }
 
 /** Masks the top-level version of a package.json-like text. Returns null when it cannot do it safely. */
@@ -299,7 +310,8 @@ function versionOnlyItem(text) {
 
 /**
  * Checks the rules R1–R6 on the paths of a plan ({path, text} items) or of a diff (path texts).
- * opts: lines (diff mode: the changed line count), planText (plan mode: the R4 hints), questions
+ * R1 counts only the paths that notSized() does not drop (no test files, no Markdown files).
+ * opts: lines (diff mode: the changed line count of those paths), planText (plan mode: the R4 hints), questions
  * (plan mode: the open owner questions), submodules (the submodule paths), repoFiles (plan mode:
  * the tracked file paths of the repo). Drops the paths that never count first. A plan path with no
  * trailing "/" is also tested as a folder by R3 (globs), R4 and R6. A plan path is also a folder
@@ -328,7 +340,8 @@ export function checkPaths(paths, cfg, { lines, planText, questions, submodules 
     if (typeof x !== 'string' && cfg.versionFile && noSlash(p) === cfg.versionFile && versionOnlyItem(x.text)) continue;
     if (!kept.includes(p)) kept.push(p);
   }
-  if (kept.length > cfg.maxFiles) return `R1 size: ${kept.length} files, limit ${cfg.maxFiles}`;
+  const sized = kept.filter((p) => !notSized(p));
+  if (sized.length > cfg.maxFiles) return `R1 size: ${sized.length} files, limit ${cfg.maxFiles}`;
   if (typeof lines === 'number' && lines > cfg.maxLines) return `R1 size: ${lines} changed lines, limit ${cfg.maxLines}`;
   const subs = submodules.filter((s) => !ignored(s));
   if (subs.length) return `R2 dependency: submodule ${subs[0]}`;
@@ -391,8 +404,8 @@ function versionOnly(root, mb, vf) {
  * Returns the change of the branch against the merge base of HEAD and base: {paths, lines,
  * submodules}. paths = the tracked changes (committed or not; a rename is a delete plus an add)
  * plus the untracked files that git does not ignore, without .plans/**, changelog.d/** and a
- * version-only change of the version file, sorted. lines = the changed lines of those paths (a
- * binary file or a symlink counts 1, a folder 0). submodules = the changed or dirty submodules and
+ * version-only change of the version file, sorted. lines = the changed lines of those paths
+ * without the test and Markdown files (notSized; a binary file or a symlink counts 1, a folder 0). submodules = the changed or dirty submodules and
  * the untracked embedded repos.
  */
 export function diffChange(root, base, versionFile) {
@@ -423,11 +436,11 @@ export function diffChange(root, base, versionFile) {
   const num = git(['diff', '--numstat', ...opts, mb, '--'], root).toString('utf8').split('\0');
   for (const rec of num) {
     const m = rec.match(/^(-|\d+)\t(-|\d+)\t(.*)$/s);
-    if (!m || !keptTracked.has(m[3])) continue;
+    if (!m || !keptTracked.has(m[3]) || notSized(m[3])) continue;
     lines += m[1] === '-' ? 1 : Number(m[1]) + Number(m[2]);
   }
   const keptUntracked = untracked.filter(keep);
-  for (const p of keptUntracked) lines += untrackedLines(path.join(root, p));
+  for (const p of keptUntracked) if (!notSized(p)) lines += untrackedLines(path.join(root, p));
   const paths = [...new Set([...keptTracked, ...keptUntracked])].sort();
   return { paths, lines, submodules: [...submodules].filter((s) => !ignored(s)).sort() };
 }
