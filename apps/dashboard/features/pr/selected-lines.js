@@ -1,6 +1,6 @@
 import { icon } from '../../page/js/icons.js';
 import { setReview } from '../../page/js/shell/view.js';
-import { stacked, setStackTop, loadStackTop, stackDrag, stackKey } from '../../page/js/shell/stack-split.js';
+import { stacked, setStackTop, stackHost, stackDrag, stackKey } from '../../page/js/shell/stack-split.js';
 let ctx;
 let prTabs, byId, escA, esc, chatNoPlan, prFile, setChatWidth, answer, prData, drawHdTabs, paintSync, projPill, inline, VSCODE_SVG, post, prTab, renderDetail, loadLocal, drawFilesView, prDiff, prLocal, bindPrTabs, drawPr, drawFiles, prStateWord, PR_CHIP, prChip, GITHUB_SVG, refresh, prNotes, alertUser, alertBody, prErr;
 
@@ -23,7 +23,6 @@ export function initSelectedLines(operations) {
     });
   });
   bindChatDivider(byId('csplit'));
-  loadStackTop();
   try { setLogWidth(+localStorage.getItem('dash-log-w') || 0); } catch {}
   byId('lsplit').addEventListener('pointerdown', (e) => {
     e.preventDefault();
@@ -340,7 +339,7 @@ function bindChatDivider(el) {
       push?.done?.();
     }, { once: true });
   });
-  el.addEventListener('dblclick', (e) => (stacked(e.currentTarget) ? setStackTop(0, true) : setChatWidth(0, true)));
+  el.addEventListener('dblclick', (e) => (stacked(e.currentTarget) ? setStackTop(0, true, 'plan', stackHost(e.currentTarget)) : setChatWidth(0, true)));
   el.addEventListener('keydown', (e) => {
     if (stacked(e.currentTarget)) { if (stackKey(e.currentTarget, e.key)) e.preventDefault(); return; }
     if (!/^Arrow(Left|Right)$/.test(e.key)) return;

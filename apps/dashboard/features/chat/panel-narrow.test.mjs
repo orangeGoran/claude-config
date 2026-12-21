@@ -61,8 +61,8 @@ test('#detail: the plan can shrink above the chat', () => {
 test('the divider is a horizontal bar, a dragged share sizes the plan, and --chatw is 0px', () => {
   const { text } = phoneBlock();
   assert.ok(text.includes('body:not(.boardview) :is(#csplit, .pcsplit) { width:auto; height:6px; cursor:row-resize; }'));
-  assert.ok(text.includes('body:not(.boardview).stacktop .mainrow > section:is(#detail, .pdetail) { flex:0 0 var(--stack-top); }'));
-  assert.ok(text.includes('body:not(.boardview).stacktop :is(#chat, .pchat) { flex:1 1 0; }'));
+  assert.ok(text.includes('body:not(.boardview) .pane.stacktop .mainrow:has(> :is(#chat, .pchat):not([hidden])) > section:is(#detail, .pdetail) { flex:0 0 var(--stack-top); }'));
+  assert.ok(text.includes('body:not(.boardview) .pane.stacktop :is(#chat, .pchat) { flex:1 1 0; }'));
   assert.ok(text.includes('body:not(.boardview) { --chatw:0px !important; }'));
 });
 

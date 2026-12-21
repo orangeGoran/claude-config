@@ -7,7 +7,7 @@ const props = new Map(), cls = new Set();
 globalThis.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
 globalThis.document = { body: { style: { setProperty: (k, v) => props.set(k, v), removeProperty: (k) => props.delete(k) },
   classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c) } } };
-const { stackShare, setStackTop, loadStackTop, STACK_MIN, STACK_MAX } = await import('../page/js/shell/stack-split.js');
+const { stackShare, setStackTop, loadStackTop, stackHost, STACK_MIN, STACK_MAX } = await import('../page/js/shell/stack-split.js');
 
 test('stackShare: the pointer place as a share of the row, inside the limits', () => {
   assert.equal(stackShare(300, 100, 800), 25, '200 px of 800 px');
@@ -39,4 +39,25 @@ test('the dock stack has its own share, key, property and class', () => {
   assert.equal(props.get('--dock-top'), '60%', 'the saved dock share comes back');
   setStackTop(0, true, 'dock'); setStackTop(0, true);
   assert.deepEqual([cls.has('docktop'), store.has('dash-dock-top'), cls.has('stacktop')], [false, false, false]);
+});
+
+test('each split pane has its own plan share: a drag in the right pane does not move the left pane', () => {
+  const pane = (n) => {
+    const p = new Map(), c = new Set();
+    return { p, c, dataset: { pane: String(n) }, style: { setProperty: (k, v) => p.set(k, v), removeProperty: (k) => p.delete(k) },
+      classList: { add: (x) => c.add(x), remove: (x) => c.delete(x) } };
+  };
+  const left = pane(0), right = pane(1);
+  const bar = { closest: (sel) => (sel === '.pane' ? right : null) };
+  assert.equal(stackHost(bar), right, 'the bar of the right pane sizes the right pane');
+  assert.equal(stackHost(bar, 'dock'), document.body, 'the dock keeps the body');
+  setStackTop(25, true, 'plan', right);
+  assert.deepEqual([right.p.get('--stack-top'), right.c.has('stacktop'), store.get('dash-stack-top-1')], ['25%', true, '25']);
+  assert.deepEqual([left.p.has('--stack-top'), left.c.has('stacktop'), store.has('dash-stack-top'), props.has('--stack-top')], [false, false, false, false]);
+  setStackTop(70, true, 'plan', left);
+  const right2 = pane(1), left2 = pane(0);
+  loadStackTop('plan', right2); loadStackTop('plan', left2);
+  assert.deepEqual([left2.p.get('--stack-top'), right2.p.get('--stack-top')], ['70%', '25%'], 'each pane gets its own saved share back');
+  setStackTop(0, true, 'plan', left); setStackTop(0, true, 'plan', right);
+  assert.deepEqual([store.has('dash-stack-top'), store.has('dash-stack-top-1')], [false, false]);
 });

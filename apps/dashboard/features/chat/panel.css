@@ -15,7 +15,7 @@
   /* the chat divider between them is a horizontal bar in the 6 px gap (shell/stack-split.js); a dragged share sizes the head */
   body.chatmid:not(.boardview) .pane.focus :is(#csplit, .pcsplit), body:not(.boardview) .pane.chatmid:not(.focus) :is(#csplit, .pcsplit) { width:auto; height:6px; cursor:row-resize; }
   body.chatmid:not(.boardview) .pane.focus :is(#chat, .pchat):not([hidden]), body:not(.boardview) .pane.chatmid:not(.focus) :is(#chat, .pchat):not([hidden]) { margin-top:0; }
-  body.stacktop.chatmid:not(.boardview) .pane.focus :is(#detail, .pdetail), body.stacktop:not(.boardview) .pane.chatmid:not(.focus) :is(#detail, .pdetail) { flex:0 0 var(--stack-top); max-height:none; }
+  body.chatmid:not(.boardview) .pane.focus.stacktop .mainrow:has(> :is(#chat, .pchat):not([hidden])) > :is(#detail, .pdetail), body:not(.boardview) .pane.stacktop.chatmid:not(.focus) .mainrow:has(> :is(#chat, .pchat):not([hidden])) > :is(#detail, .pdetail) { flex:0 0 var(--stack-top); max-height:none; }
   /* the head of a project chat keeps the column of the messages (max 1000px, [data-c="citems"]), centred over them */
   body.chatmid:not(.boardview) .pane.focus :is(#detail, .pdetail) > .dhead, body:not(.boardview) .pane.chatmid:not(.focus) :is(#detail, .pdetail) > .dhead { max-width:calc(1000px * var(--fs)); margin-inline:auto; }
   body.chatmid #toasts, body.chatmid #mergedcard { right:16px; }
@@ -52,8 +52,8 @@
     body:not(.boardview) :is(#chat, .pchat) { width:auto !important; min-width:0; max-width:none; flex:0 1 max(55%, min(320px, 100% - 64px)); min-height:0; margin-top:6px; overflow-y:auto; }
     body:not(.boardview) :is(#csplit, .pcsplit) { width:auto; height:6px; cursor:row-resize; }
     body:not(.boardview) :is(#chat, .pchat) { margin-top:0; }
-    body:not(.boardview).stacktop .mainrow > section:is(#detail, .pdetail) { flex:0 0 var(--stack-top); }
-    body:not(.boardview).stacktop :is(#chat, .pchat) { flex:1 1 0; }
+    body:not(.boardview) .pane.stacktop .mainrow:has(> :is(#chat, .pchat):not([hidden])) > section:is(#detail, .pdetail) { flex:0 0 var(--stack-top); }
+    body:not(.boardview) .pane.stacktop :is(#chat, .pchat) { flex:1 1 0; }
     body:not(.boardview):has(:is(#chat, .pchat):not([hidden])) #toasts { bottom:55vh; }
     body:not(.boardview):has(:is(#chat, .pchat):not([hidden])) #toastList { max-height:calc(45vh - 72px); }
   }

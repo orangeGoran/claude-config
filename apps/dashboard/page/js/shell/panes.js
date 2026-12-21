@@ -13,6 +13,7 @@
 import { viewBind } from './view.js';
 import { isCkKey } from './ck-tab.js';
 import { chatMid } from '../pr/tabs.js';
+import { loadStackTop } from './stack-split.js';
 
 let ctx = null;
 const panes = [];   // { el, strip, detail, csplit, chat, view, tabs, sel, preview, ch }; the focused pane's last four are in ctx
@@ -156,7 +157,8 @@ function paint() {
   if (two) { gap ||= makeGap(); if (panes[0].el.nextSibling !== gap) panes[0].el.after(gap); } else if (gap) { gap.remove(); }
   sizes();
   panes.forEach((pn, i) => {
-    pn.el.dataset.pane = String(i);
+    // each pane keeps its own plan/chat height share (stack-split.js), saved by its index
+    if (pn.stackAt !== i) { pn.el.dataset.pane = String(i); pn.stackAt = i; loadStackTop('plan', pn.el); }
     pn.el.classList.toggle('focus', i === F);
     pn.el.querySelector('.psplit').hidden = two;
     pn.el.querySelector('.pclose').hidden = !two;

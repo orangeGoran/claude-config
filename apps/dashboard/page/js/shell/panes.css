@@ -26,8 +26,8 @@
     .pane .mainrow > :is(#chat, .pchat) { width:auto !important; min-width:0; max-width:none; flex:0 1 max(55%, min(320px, 100% - 64px)); min-height:0; margin-top:6px; overflow-y:auto; }
     .pane .mainrow > :is(#csplit, .pcsplit) { width:auto; height:6px; cursor:row-resize; }
     .pane .mainrow > :is(#chat, .pchat) { margin-top:0; }
-    body.stacktop .pane .mainrow > section:is(#detail, .pdetail) { flex:0 0 var(--stack-top); }
-    body.stacktop .pane .mainrow > :is(#chat, .pchat) { flex:1 1 0; }
+    body .pane.stacktop .mainrow:has(> :is(#chat, .pchat):not([hidden])) > section:is(#detail, .pdetail) { flex:0 0 var(--stack-top); }
+    body .pane.stacktop .mainrow > :is(#chat, .pchat) { flex:1 1 0; }
     .panes .pane .mainrow > section:is(#detail, .pdetail) { border-radius:8px; border-right:1px solid var(--line); }
     .panes .pane .mainrow > :is(#chat, .pchat) { border-radius:8px; }
   }
