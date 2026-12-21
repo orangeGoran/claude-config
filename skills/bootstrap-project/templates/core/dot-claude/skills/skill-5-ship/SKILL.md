@@ -307,6 +307,12 @@ Tickets: #<n>, #<m>
 
 ## Findings
 <one line per finding of the review loop, the Codex review and the browser test: `- F<n> fixed in <short sha>: <gist> (<file:line>)` or `- F<n> open: <gist>. Why: <reason>`. A browser-test finding keeps the number of its report page, as `B<n>`, so a later rewrite can match it. Then one line per test-review gap that a person must know (a `POSSIBLE PRODUCTION BUG`, a behavior with no test): `- Test gap: <behavior>. <why it matters>`. Known limits, backend follow-ups and the report's `D<n>` defects of another repo that have no ticket yet are `open` lines. `None` when there is none.>
+@@IF HAS_BROWSER_TEST@@
+<A browser-test finding that the report's `## Browser test` section marks `fixed, not retested` is `- B<n> fixed in <short sha>, not retested: <gist> (<file:line>)`, never a plain `fixed` line.>
+@@IFNOT MOD_DECISION_SHEET@@
+<Each `browser test incomplete: <item>` and `browser test not retested: <finding> (<reason>)` line under the report's `## Open items` is one `open` line here too, as `- Browser test incomplete: <item>` or `- Browser test not retested: <finding>. Why: <reason>`. These lines are not questions: they never go under `## Needs you`.>
+@@END@@
+@@END@@
 
 ## Architecture
 <a short tree from `git diff --name-status origin/<base>...HEAD`, grouped by folder, each file with `(new)`, `(changed)`, `(deleted)` or `(renamed from <old>)`. Leave out the plan file (also its move to `.plans/done/`) and the changelog entry. At most 30 lines: with more files, one line per folder with its counts (`src/invoices/ (3 new, 5 changed)`). Then one line each, only when there is one: new or changed endpoints, new or changed env values (the keys the diff adds to an env example or a config file), breaking changes (the plan's **Breaking changes** section).>
