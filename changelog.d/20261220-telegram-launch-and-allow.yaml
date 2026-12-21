@@ -1,0 +1,21 @@
+kind: added
+audience: both
+scope: telegram
+summary: |
+  You can now start a plan and answer a chat permission ask from Telegram. A conductor card
+  gets a Launch button (at most 3) for each ready plan that it names; a tap starts the plan
+  with the same checks as Launch in the dashboard. A permission ask of a plan or project chat
+  sends an ask card; a Bash ask whose whole command shows unchanged gets Allow and Deny.
+internal: |
+  New `launchPlans(proj, items, { force })` in `features/launch/routes.mjs` holds the body of
+  POST /api/launch; the route and the Telegram Launch tap both call it.
+  The bot (`features/telegram/poll.mjs`) has the card kind `ask`, the actions `launch`, `allow`
+  and `deny`, and `launchBlock()` with the start guards of ▶ Launch plus an origin read
+  (`git show origin/<base>:<plan>`, one fetch on failure). The scan of a conductor card checks at
+  most 5 slugs and stops after `DASH_TELEGRAM_SCAN_MS` (default 20000).
+  `chat-session.mjs` calls `telegramNow()?.onAsk()` after `noteAsk()`; the card is sent once
+  per request id (`tgAsked` in the chat file) and needs no rule. New CTX key `chatAnswer`.
+  Shared test fakes moved to `features/telegram/poll-helpers.mjs`; new tests in
+  `poll-launch.test.mjs`. After the merge, run `npm run restart`.
+customer:
+  en: You can now start a ready plan from a conductor message in Telegram with its Launch button, and answer a chat's permission question with Allow or Deny in Telegram.

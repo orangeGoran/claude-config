@@ -837,7 +837,7 @@ A blocked run (see [Pipeline modes and run reports](#pipeline-modes-and-run-repo
 
 ### Telegram
 
-The server can send you Telegram messages, only for the rules that you set, and you can answer them (two-way). It does not copy the macOS notifications.
+The server can send you Telegram messages, only for the rules that you set (except the ask card of a chat permission ask, below), and you can answer them (two-way). It does not copy the macOS notifications.
 
 Set it up once:
 
@@ -882,8 +882,13 @@ At most 20 run cards wait; a new one sends the oldest at once.
 
 **Answer in Telegram.** The server that runs the watcher reads your messages and button taps (long polling); a second dashboard only sends.
 Only the saved chat id counts: a message from another chat or a group chat does nothing.
-A run card has **Resume** (a pipeline plan) and **Status** (a project of a group); a conductor card has **Status**.
+A run card has **Resume** (a pipeline plan) and **Status** (a project of a group); a conductor card has **Status**, and a **Launch <plan>** button for each plan that it names and that can start now.
 Each button acts once, and does nothing after 7 days.
+**Launch.** A conductor card gets at most 3 Launch buttons, one row each, for the first plan slugs that the card shows (`20261220-101010-0420-refunds`, also as `….md`), when exactly one pipeline project of the group has that plan file. Short mode gives none (the card shows only its title line), and a slug cut off by `…` gives none. A plan gets a button only when ▶ Launch could start it now: validated (or a trusted jump plan), no `Waits for` lines, no questions for the owner or the PO, no run, not on ⏸ Hold, not parked or proposed, no PR update, no working chat of the plan when the launch line is off (the start ends that chat), not in the launch line or starting, no watcher start (a failed one only after the plan changed), no sprint hold, no merge wait, no usage hold, and the plan on `origin/<base>` is the same as your local copy.
+A tap checks all of this again and starts the plan with the project's default mode, as ▶ Launch does: the answer is "Launch: in the launch line" (the launch line is on) or "Launch: started", or the reason it did not start. A note with the result comes as a reply to the card.
+**Ask card.** When a plan chat or a project chat asks for a permission, you also get an ask card (`shop-api · 0420-refunds asks for permission`, the tool and Open). It needs no rule: it goes out when Telegram is set up and the project is not muted, once per ask, from the dashboard that holds the watcher lock and owns the chat; a conductor or lead chat sends none.
+A Bash ask whose whole input shows unchanged gets the input as a code block and **Allow** and **Deny**, as the notification buttons do; another tool, a file tool, or an input that the card cannot show in full (a secret, a long text, a hidden character, a blank line or a long run of spaces, a line of the description or the command that starts like a block line such as `command:`) shows only the tool and Open, so you answer in the dashboard.
+**Allow** allows this one call only. The first tap of Allow or Deny answers the chat and removes both buttons; when the chat no longer waits, the answer says so.
 Resume does what ▶ Resume does, and also refuses a finished run, a plan whose chat works, a plan on ⏸ Hold and a time with the usage hold on; the toast says the result.
 A reply to a conductor card goes to the group's conductor as your message; a reply to a run card too, with the plan name in front (`About the plan <project>/<slug>: `).
 The conductor's next message to you comes as a reply in the same thread (within 24 hours).
