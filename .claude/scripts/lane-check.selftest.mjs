@@ -15,7 +15,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 // explicit imports: a repo whose ESLint config has no Node globals still lints this file
 import process from 'node:process';
-import { globToRegExp, ownerQuestionCount, fastLaneOf, diffChange, checkPaths, planPaths } from './lane-check.mjs';
+import { globToRegExp, ownerQuestionCount, fastLaneOf, diffChange, checkPaths, planPaths, notSized } from './lane-check.mjs';
 
 const SCRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), 'lane-check.mjs');
 const GIT_ID = ['-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
@@ -145,6 +145,24 @@ test('plan: five code files fail R1; maxFiles 5 makes them fast', () => {
   try { expect(plan(r, five), 1, 'full (R1 size: 5 files, limit 4)'); } finally { cleanup(r); }
   const m = repo({ answers: { ...ANSWERS, pipeline: { fastLane: { riskyPaths: ['(^|/)auth/'], maxFiles: 5 } } } });
   try { expect(plan(m, five), 0, 'fast'); } finally { cleanup(m); }
+});
+
+test('plan: test files and Markdown files do not count in R1; a risky Markdown file still fails R6', () => {
+  const r = repo();
+  try {
+    const code = ['src/a.ts', 'src/b.ts', 'src/c.ts', 'src/d.ts'].map((p) => item(p));
+    const free = ['src/a.spec.ts', 'src/__tests__/b.test.tsx', 'test/c.test.mjs', 'docs/guide.md', 'README.md', 'src/AGENTS.md'].map((p) => item(p));
+    expect(plan(r, [...code, ...free]), 0, 'fast');
+    expect(plan(r, [...code, item('src/e.ts'), ...free]), 1, 'full (R1 size: 5 files, limit 4)');
+    expect(plan(r, Array.from({ length: 12 }, (_, i) => item(`docs/page-${i}.md`))), 0, 'fast');
+    expect(plan(r, [item('docs/auth/login.md')]), 1, 'full (R6 risky path: docs/auth/login.md)');
+  } finally { cleanup(r); }
+});
+
+test('notSized: test and Markdown paths of the common stacks; look-alikes count', () => {
+  for (const p of ['src/a.spec.ts', 'src/a.test.tsx', 'x.selftest.mjs', 'apps/web/__tests__/a.ts', 'test/a.mjs', 'tests/a.py', 'e2e/login.ts',
+    'pkg/a_test.go', 'tests/test_a.py', 'src/app.e2e-spec.ts', 'README.md', 'docs/a.mdx', 'AGENTS.md']) assert.equal(notSized(p), true, p);
+  for (const p of ['src/a.ts', 'apps/test-worker/worker.mjs', 'src/latest.ts', 'src/contest/a.ts', 'src/testing.ts', 'src/md.ts']) assert.equal(notSized(p), false, p);
 });
 
 test('plan: no Affected files section, or an item without a path, fails R1', () => {
@@ -341,6 +359,19 @@ test('diff: changed lines over maxLines fail R1 (untracked, committed, uncommitt
     edge.put('scripts/new.js', numbered(151));
     expect(diff(edge), 1, 'full (R1 size: 151 changed lines, limit 150)');
   } finally { cleanup(edge); }
+});
+
+test('diff: test and Markdown lines do not count in R1', () => {
+  const r = repo();
+  try {
+    r.put('src/a.spec.ts', numbered(400));
+    r.put('docs/guide.md', numbered(400));
+    r.put('scripts/tool.js', numbered(10).replace('line 3', 'line three'));
+    assert.equal(diffChange(r.dir, 'main', 'package.json').lines, 2);
+    expect(diff(r), 0, 'fast');
+    r.put('scripts/new.js', numbered(151));
+    expect(diff(r), 1, 'full (R1 size: 153 changed lines, limit 150)');
+  } finally { cleanup(r); }
 });
 
 test('diffChange: exact line counts (edits, no final newline, binary, symlink, empty file)', () => {
