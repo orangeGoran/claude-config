@@ -597,6 +597,66 @@ export function launchRoutes(ctx) {
   };
   const busy = () => queueing || queueAgain || queueNext > 0;
 
+  /**
+   * Launches the plans `items` (`[{ slug, mode }]`) of the project `proj`: the body of ▶ Launch (`/api/launch`), also used
+   * by the Telegram Launch button. It refuses a plan under the PR update lock or held by the owner (⏸ Hold). When the
+   * launch queue is off, the plans start at once; when it is on, they go into the launch line. With `force` (▶ Start now),
+   * they start at once past the launch gate. Gives `{ code, body }`, the HTTP answer of `/api/launch`.
+   * Example: `await launchPlans(proj, [{ slug: '20261220-101010-0420-refunds', mode: 'pr' }])` with the queue on →
+   * `{ code: 200, body: { ok: true } }` and one item in the launch line.
+   */
+  const launchPlans = async (proj, items, { force = false } = {}) => {
+    if (!proj || !proj.hasPipeline) return { code: 400, body: { error: 'not a pipeline project' } };
+    if (!Array.isArray(items) || !items.length || !items.every((i) => ctx.safeName(i.slug)))
+      return { code: 400, body: { error: 'no valid plans' } };
+    if (items.some((i) => ctx.prUpdateHeld(proj, i.slug))) return { code: 409, body: ctx.PR_UPDATE_BUSY };
+    // the owner holds a plan of the batch (⏸ Hold): nothing starts it until ▶ Release
+    const meta = ctx.loadMeta(proj), held = items.find((i) => meta[i.slug]?.hold);
+    if (held) return { code: 409, body: { ok: false, output: 'The plan ' + held.slug + ' is held: click ▶ Release first.' } };
+    // the queue is off: the plans start at once, but count as a start for the watcher's gap (D3)
+    if (!ctx.queueOn()) { noteStart(); launchPipeline(proj, items); return { code: 200, body: { ok: true } }; }
+    // ▶ Start now (`force: true`): the owner starts the plans at once, past the launch gate (quota, run slots, gap).
+    // The plans leave the line first, so the line does not start them a second time; the start counts for the gap.
+    if (force === true) {
+      const busyKey = items.find((i) => launches.get(proj.name + '/' + i.slug)?.state === 'starting');
+      if (busyKey) return { code: 409, body: { ok: false, output: 'The plan ' + busyKey.slug + ' starts now.' } };
+      try {
+        await withStartLock(() => {
+          for (const it of items) {
+            removeItem(proj.name, it.slug);
+            const key = proj.name + '/' + it.slug;
+            if (launches.get(key)?.state === 'failed') launches.delete(key);
+          }
+          noteStart();
+          launchPipeline(proj, items);
+          for (const it of items) ctx.startReadyNow().delete(proj.name + '/' + it.slug);
+        });
+      } catch (e) {
+        console.log('launch: start now failed: ' + redact(e.message || e));
+        return { code: 500, body: { error: 'start now failed' } };
+      }
+      console.log(`launch: started now past the gate: ${items.map((i) => proj.name + '/' + i.slug).join(', ')}`);
+      ctx.invalidateState();
+      return { code: 200, body: { ok: true } };
+    }
+    // the watcher is on: the plans go in line and start when the gate is open (docs/plans-dashboard.md, "Launch queue")
+    try {
+      // each item after the newest one in line and after the one before it: the batch keeps its order (D14)
+      let last = readQueue().reduce((m, q) => Math.max(m, Date.parse(q.at)), 0);
+      for (const it of items) {
+        const key = proj.name + '/' + it.slug;
+        if (launches.get(key)?.state === 'failed') launches.delete(key);   // a re-launch after "didn't start"
+        last = Math.max(last + 1, Date.now());
+        writeItem({ project: proj.name, slug: it.slug, mode: it.mode }, new Date(last).toISOString());
+      }
+    } catch (e) {
+      console.log('launch queue: ' + redact(e.message || e));
+      return { code: 500, body: { error: 'launch queue error' } };
+    }
+    queueTick();
+    return { code: 200, body: { ok: true } };
+  };
+
   const routes = [
     { method: '*', path: '/api/lanes', handler: async ({ res, getProj }) => {
       const proj = getProj();
@@ -650,55 +710,8 @@ export function launchRoutes(ctx) {
       return ctx.text(res, existsSync(f) ? readFileSync(f, 'utf8') : '(no report yet)');
     } },
     { method: 'POST', path: '/api/launch',handler: async ({ res, b, proj }) => {
-      if (!proj || !proj.hasPipeline) return ctx.json(res, 400, { error: 'not a pipeline project' });
-      if (!Array.isArray(b.items) || !b.items.length || !b.items.every((i) => ctx.safeName(i.slug)))
-        return ctx.json(res, 400, { error: 'no valid plans' });
-      if (b.items.some((i) => ctx.prUpdateHeld(proj, i.slug))) return ctx.json(res, 409, ctx.PR_UPDATE_BUSY);
-      // the owner holds a plan of the batch (⏸ Hold): nothing starts it until ▶ Release
-      const meta = ctx.loadMeta(proj), held = b.items.find((i) => meta[i.slug]?.hold);
-      if (held) return ctx.json(res, 409, { ok: false, output: 'The plan ' + held.slug + ' is held: click ▶ Release first.' });
-      // the queue is off: the plans start at once, but count as a start for the watcher's gap (D3)
-      if (!ctx.queueOn()) { noteStart(); launchPipeline(proj, b.items); return ctx.json(res, 200, { ok: true }); }
-      // ▶ Start now (`force: true`): the owner starts the plans at once, past the launch gate (quota, run slots, gap).
-      // The plans leave the line first, so the line does not start them a second time; the start counts for the gap.
-      if (b.force === true) {
-        const busyKey = b.items.find((i) => launches.get(proj.name + '/' + i.slug)?.state === 'starting');
-        if (busyKey) return ctx.json(res, 409, { ok: false, output: 'The plan ' + busyKey.slug + ' starts now.' });
-        try {
-          await withStartLock(() => {
-            for (const it of b.items) {
-              removeItem(proj.name, it.slug);
-              const key = proj.name + '/' + it.slug;
-              if (launches.get(key)?.state === 'failed') launches.delete(key);
-            }
-            noteStart();
-            launchPipeline(proj, b.items);
-            for (const it of b.items) ctx.startReadyNow().delete(proj.name + '/' + it.slug);
-          });
-        } catch (e) {
-          console.log('launch: start now failed: ' + redact(e.message || e));
-          return ctx.json(res, 500, { error: 'start now failed' });
-        }
-        console.log(`launch: started now past the gate: ${b.items.map((i) => proj.name + '/' + i.slug).join(', ')}`);
-        ctx.invalidateState();
-        return ctx.json(res, 200, { ok: true });
-      }
-      // the watcher is on: the plans go in line and start when the gate is open (docs/plans-dashboard.md, "Launch queue")
-      try {
-        // each item after the newest one in line and after the one before it: the batch keeps its order (D14)
-        let last = readQueue().reduce((m, q) => Math.max(m, Date.parse(q.at)), 0);
-        for (const it of b.items) {
-          const key = proj.name + '/' + it.slug;
-          if (launches.get(key)?.state === 'failed') launches.delete(key);   // a re-launch after "didn't start"
-          last = Math.max(last + 1, Date.now());
-          writeItem({ project: proj.name, slug: it.slug, mode: it.mode }, new Date(last).toISOString());
-        }
-      } catch (e) {
-        console.log('launch queue: ' + redact(e.message || e));
-        return ctx.json(res, 500, { error: 'launch queue error' });
-      }
-      queueTick();
-      return ctx.json(res, 200, { ok: true });
+      const r = await launchPlans(proj, b.items, { force: b.force === true });
+      return ctx.json(res, r.code, r.body);
     } },
     { method: 'POST', path: '/api/launch-gate', handler: async ({ res, b }) => {
       const { maxRuns, quotaPct } = b;
@@ -741,7 +754,7 @@ export function launchRoutes(ctx) {
     }) },
   ];
   return {
-    routes, launches, launchPipeline, resumeRun, RESUME_BUSY, noteStart, loadLast, gateNow, lastGate: () => lastGate, testGateDelay, withStartLock,
+    routes, launches, launchPipeline, launchPlans, resumeRun, RESUME_BUSY, noteStart, loadLast, gateNow, lastGate: () => lastGate, testGateDelay, withStartLock,
     itemFile, readQueue, queuedLaunch, queueTick, busy,
     quotaHoldNow: quota.quotaHoldNow, codexHoldNow: quota.codexHoldNow, quotaWatch: quota.quotaWatch, loadQuotaPct: quota.loadQuotaPct,
     QUOTA_EVENT_AGE_MS,
