@@ -2,7 +2,7 @@
 
 - **Base**: main
 - **Tickets**: orangegoran/claude-config#348
-- **Sprint**: none
+- **Sprint**: night-1221
 - **Lane**: fast
 
 ## Goal

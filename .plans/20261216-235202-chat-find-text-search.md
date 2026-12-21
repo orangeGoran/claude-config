@@ -2,6 +2,8 @@
 
 - **Base**: main
 - **Parent**: `.plans/20261216-235201-chat-find-parent.md`
+- **Tickets**: orangegoran/claude-config#448
+- **Sprint**: night-1221
 - **Lane**: full (R1 size: 14 files, limit 4)
 
 ## Goal

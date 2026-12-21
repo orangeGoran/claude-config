@@ -2,6 +2,8 @@
 
 - **Base**: main
 - **Parent**: `.plans/20261221-130724-test-worker-snapshot-parent.md`
+- **Tickets**: orangegoran/claude-config#450
+- **Sprint**: night-1221
 - **Lane**: full (R1 size: 10 files, limit 4)
 
 ## Goal

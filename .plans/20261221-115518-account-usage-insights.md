@@ -2,6 +2,8 @@
 
 - **Base**: main
 - **Parent**: `.plans/20261221-115517-account-usage-parent.md`
+- **Tickets**: orangegoran/claude-config#447
+- **Sprint**: night-1221
 - **Lane**: full (R1 size: 13 files, limit 4)
 
 ## Goal

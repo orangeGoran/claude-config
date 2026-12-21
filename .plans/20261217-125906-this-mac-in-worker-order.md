@@ -2,6 +2,8 @@
 
 - **Base**: main
 - **Parent**: `.plans/20261216-100659-worker-speed-parent.md`
+- **Tickets**: orangegoran/claude-config#449
+- **Sprint**: night-1221
 - **Lane**: full (R1 size: 16 files, limit 4)
 
 ## Goal
