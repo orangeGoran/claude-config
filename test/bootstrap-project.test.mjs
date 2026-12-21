@@ -750,7 +750,7 @@ test('the lean reviewer renders: a read-only agent, review-patch.mjs with its ro
   }
 });
 
-test('the browser tester renders: a Sonnet agent with a lean start, a budget, the not-tested list and no tree edits', () => {
+test('the browser tester renders: a Sonnet agent with a lean start, no tool-call cap, the not-tested list and no tree edits', () => {
   const { dir, repo } = bootstrapRepo();
   try {
     assert.ok(existsSync(path.join(repo, '.claude/agents/browser-tester.md')), 'the agent file is rendered');
@@ -758,12 +758,13 @@ test('the browser tester renders: a Sonnet agent with a lean start, a budget, th
     assert.match(agent, /^name: browser-tester$/m);
     assert.match(agent, /^model: sonnet$/m);
     assert.match(agent, /^tools: Bash, Read, Write, Edit, Glob, Grep$/m);
-    assert.doesNotMatch(agent, /maxTurns/, 'owner decision 1B: a soft budget, no maxTurns');
-    for (const x of ['about 60 tool calls', 'not tested', 'read the skill once and `notes.md` once', 'changed files',
+    assert.doesNotMatch(agent, /maxTurns/, 'owner decision 1B: no hard stop, no maxTurns');
+    assert.doesNotMatch(agent, /about 60 tool calls|not tested \(budget\)/, 'owner decision 2026-12-21: no cap on tool calls');
+    for (const x of ['no cap on tool calls', 'not tested', 'read the skill once and `notes.md` once', 'changed files',
       'never edit a file of the repo tree', "the project's `flows/` folder", 'Run each script in the foreground', '`timeout: 600000`', 'compare mode',
-      'Same in every place', 'A not-tested item is not a finding', '`notTested` list', 'never skipped for the budget',
+      'Same in every place', 'A not-tested item is not a finding', '`notTested` list', 'never skipped',
       'keep the check as it is and report it', 'the After shot only', 'the version files',
-      '`not tested (budget): <route>, <width>, <check>`',
+      'with its reason',
       'test only the findings and the untested items of the brief, and the screens that their fixes changed, at the widths of the finding',
       'remove an item from `notTested` when the round tests it', 'Save `items.json` after each route',
       // the replay set (plan 2 of the browser test diet)

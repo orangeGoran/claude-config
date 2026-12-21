@@ -570,7 +570,6 @@ test('a browser-test project: Step 2.5 runs each round in a new browser-tester a
       'try once more',
       'the results and findings of round 1 stay',
       'not retested (<reason>)',
-      'not tested (budget)',
       'item 4 does not fix it',
       'incomplete: <k> items not tested',
       'fixed, not retested',
@@ -579,11 +578,7 @@ test('a browser-test project: Step 2.5 runs each round in a new browser-tester a
       'git diff --name-status',
       'the scope of this call',
       'only when the compare mode has the old code',
-      'has no item that starts with `not tested (budget):`',
-      'the `not tested (budget):` items of round 1 also go to that line',
-      'write no `not tested (budget):` items',
-      'a round that you run yourself after a refused command',
-      'that such a round 2 did not report as tested stays',
+      'has no item the tester could test',
       'When the browser-tester agent is missing',
       // the replay round (plan 2 of the browser test diet)
       '**Round 2 starts with the replay.**',
@@ -602,7 +597,7 @@ test('a browser-test project: Step 2.5 runs each round in a new browser-tester a
     ]) assert.ok(step.includes(want), want);
     assert.ok(!step.includes('and retest that screen'), 'the session no longer retests the screen itself');
     assert.ok(!step.includes('at most 3 rounds'), 'the cap is 2 rounds');
-    assert.ok(!step.includes("the tester's `notTested` list is empty"), 'only the budget items start a round');
+    assert.ok(!step.includes("the tester's `notTested` list is empty"), 'only the items the tester could test start a round');
     const line = summaryBrowserLine(t3);
     for (const want of ['incomplete: <k> items not tested', 'fixed, not retested', 'the replay line of the last round that packed', '`items: <absolute path of items.json>`']) assert.ok(line.includes(want), `summary (tickets): ${want}`);
     const phase = readF(repo, '.claude/skills/skill-auto-pipeline/phase-implement-test.md');

@@ -27,6 +27,7 @@ Source: the browser-test subagent transcripts of 110 unique pipeline runs of 202
 
 - 2026-12-20: max 2 browser-test rounds; a later round retests only the failed and fixed items.
 - 2026-12-20 (1B): the turn limit of the tester is a soft budget in its brief, with no hard stop (`maxTurns`). Test it first on 3 runs of the waiting line.
+- 2026-12-21: the tool-call cap of the tester is removed (owner). The tester tests every item in the brief and reports its call count. Why: the cap cut 4 items of the fishbone run (#1348 plan 20261130-104546), so the merge step asked the owner about items that were never tested. The browser-test gap (a refused `compare.mjs` command, and the report step) is open and is investigated later.
 - 2026-12-20: web runs are on hold while plan 1 is built.
 
 ## Child plans in order
