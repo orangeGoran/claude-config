@@ -17,8 +17,13 @@ const REF_RE = /^(?:([\w.-]+\/[\w.-]+))?#(\d{1,7})$/;
 const STATUSES = ['proposed', 'active', 'paused', 'ended'];
 /** The statuses of a sprint that still owns its tickets: a paused sprint keeps them until it ends. */
 export const LIVE_STATUSES = ['proposed', 'active', 'paused'];
-/** The kinds of a sprint: `short` runs on the base branch (the default), `long` runs on the branch `sprint/<name>`. */
+/**
+ * The internal kinds of a sprint: `short` runs on the base branch, `long` runs on the branch `sprint/<name>`.
+ * The file words are different (KIND_WORDS): the code writes `- **Kind**: branch`.
+ */
 export const KINDS = ['short', 'long'];
+/** The words of the Kind line and their kind: `branch` and `long` (old files) give `long`; `base` and `short` give `short`. */
+const KIND_WORDS = Object.assign(Object.create(null), { branch: 'long', long: 'long', base: 'short', short: 'short' });
 const MAX_TICKETS = 50, MAX_CHECKPOINTS = 20, MAX_HOLDS = 20;
 const TEXT_MAX = 1000, ITEM_MAX = 300;
 
@@ -243,7 +248,9 @@ export function setSprintEngines(text, map) {
 /**
  * Reads a sprint file (docs/plans-dashboard.md, "Sprints"). Returns
  * `{ status, priority, deadline, deadlineText, everythingElse, kind, engines, goal, tickets: [{ ref, repo, number, label, projects }],
- * checkpoints: [{ id, at, text, refs }], holds, cut, errors }`. `kind` is `short` (no Kind line) or `long` (KINDS).
+ * checkpoints: [{ id, at, text, refs }], holds, cut, errors }`. `kind` is `long` (Kind line `branch` or `long`) or
+ * `short` (Kind line `base` or `short`) (KINDS). With no Kind line, `kind` is `long` while the status is `proposed`
+ * and `short` for every other status (a sprint that started on the base branch finishes there).
  * `engines` holds the steps of the Engines line (parseEnginesLine()); `{}` with no line, a bad line or two Engines lines.
  * The header lines come before the first `## ` line;
  * lines inside ``` fences do not count anywhere. The deadline is one more checkpoint, last, with all tickets.
@@ -287,9 +294,13 @@ export function parseSprint(text) {
     else err('the Everything else line is not waits or runs');
   }
   if ('Kind' in head) {
-    const kind = head.Kind.toLowerCase();
-    if (KINDS.includes(kind)) out.kind = kind;
-    else err('the Kind line is not short or long');
+    const kind = KIND_WORDS[head.Kind.toLowerCase()];
+    if (kind) out.kind = kind;
+    else err('the Kind line is not branch or base');
+  } else {
+    // no Kind line: a proposal runs on its branch once confirmed; a sprint that started before every sprint got a
+    // branch keeps running on the base branch
+    out.kind = out.status === 'proposed' ? 'long' : 'short';
   }
   // two Engines lines: the launch uses the global engines until the owner fixes the file
   if (enginesLines > 1) err(ENGINES_TWICE);
@@ -369,9 +380,11 @@ const lineOk = (v, max) => typeof v === 'string' && v.length <= max && !/[\r\n]/
 
 /**
  * Builds the text of a new sprint file from the fields of `POST /api/sprint` (`name`, `goal`, `deadline`, `tickets`,
- * `checkpoints`, `holds`, `cut`, `priority`, `everythingElse`, `kind`, `engines`), with the status `proposed`. `kind` (KINDS,
- * null or empty = `short`) writes the line `- **Kind**: long` after the Everything else line only for `long`. `engines`
- * (step → engine; null or `{}` = no line) writes `- **Engines**: <enginesLine()>` after the place of the Kind line.
+ * `checkpoints`, `holds`, `cut`, `priority`, `everythingElse`, `kind`, `engines`), with the status `proposed`. Every
+ * sprint runs on its branch: the text always has the line `- **Kind**: branch` after the Everything else line. `kind`
+ * may be null, empty, `long` or `branch`; `short` and `base` give `{ error: 'bad kind: every sprint runs on its branch
+ * sprint/<name>' }`, and any other value gives `{ error: 'bad kind' }`. `engines` (step → engine; null or `{}` = no
+ * line) writes `- **Engines**: <enginesLine()>` after the Kind line.
  * Returns the text, or `{ error: 'bad <field>' }` for a field that is not a string (or a list of strings), is too long,
  * has a line end or a ``` fence, or (goal and cut) starts with `#`.
  */
@@ -389,8 +402,8 @@ export function sprintText(f) {
   if (!Number.isInteger(f.priority) || f.priority < 1 || f.priority > 99) return { error: 'bad priority' };
   const ee = f.everythingElse == null ? 'waits' : f.everythingElse;
   if (ee !== 'waits' && ee !== 'runs') return { error: 'bad everythingElse' };
-  const kind = f.kind == null || f.kind === '' ? 'short' : f.kind;
-  if (!KINDS.includes(kind)) return { error: 'bad kind' };
+  if (f.kind === 'short' || f.kind === 'base') return { error: 'bad kind: every sprint runs on its branch ' + sprintBranchName(f.name) };
+  if (!(f.kind == null || f.kind === '' || f.kind === 'long' || f.kind === 'branch')) return { error: 'bad kind' };
   if (f.engines != null && !goodEngines(f.engines)) return { error: 'bad engines' };
   const eng = enginesLine(f.engines);
   const t = (s) => s.trim();
@@ -399,7 +412,7 @@ export function sprintText(f) {
     '- **Status**: proposed',
     '- **Priority**: ' + f.priority,
     '- **Deadline**: ' + f.deadline,
-    '- **Everything else**: ' + ee, ...(kind === 'long' ? ['- **Kind**: long'] : []),
+    '- **Everything else**: ' + ee, '- **Kind**: branch',
     ...(eng ? ['- **Engines**: ' + eng] : []), '',
     '## Goal', '', t(f.goal), '',
     '## Tickets', '', ...f.tickets.map((x, i) => (i + 1) + '. ' + t(x)), '',
@@ -485,6 +498,32 @@ export function addSprintTicket(text, item, after) {
 /** Gives `text` with its Status line set to `status` (setSprintHeader()); null when it has no Status line. */
 export function setSprintStatus(text, status) {
   return setSprintHeader(text, 'Status', status);
+}
+
+/**
+ * Gives `text` with its Kind header line set to `- **Kind**: <value>`: it replaces the first `- **Kind**:` header line
+ * (before the first `## ` line, outside ``` fences), or adds the line after the last header line (`- **…**:`) when the
+ * header has none. The rest stays byte for byte. Returns null when the header has no Status line.
+ * Example: Confirm writes `setSprintKind(setSprintStatus(text, 'active'), 'branch')`; a header with no Kind line and the
+ * last line `- **Everything else**: waits` gets `- **Kind**: branch` after it.
+ */
+export function setSprintKind(text, value) {
+  const lines = String(text).split('\n');
+  let fence = false, status = false, kind = -1, lastHeader = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (line.startsWith('## ')) break;
+    if (kind < 0 && /^\s*[-*]\s*\*\*Kind\*\*:/.test(line)) kind = i;
+    if (/^\s*[-*]\s*\*\*Status\*\*:/.test(line)) status = true;
+    if (ANY_HEADER_RE.test(line)) lastHeader = i;
+  }
+  if (!status) return null;
+  const newLine = '- **Kind**: ' + value;
+  if (kind >= 0) lines[kind] = newLine;
+  else lines.splice(lastHeader + 1, 0, newLine);
+  return lines.join('\n');
 }
 
 /**

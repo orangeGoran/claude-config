@@ -111,7 +111,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(h.includes('<span class="ck-sp-meta bad">#41 missed</span>'));
   assert.ok(h.includes('data-sprint-act="open"'));
   assert.match(h, /<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint lang-demo"><svg class="ico solo"[^>]*>[\s\S]*?<\/svg><\/summary><div class="ck-menu-pop"><button class="mini ck-danger" data-sprint-act="ended" data-sprint="lang-demo">End sprint…<\/button>/);
-  assert.ok(!h.includes('data-sprint-act="active"'), 'no Confirm on an active sprint');
+  assert.ok(!h.includes('data-sprint-act="confirm"'), 'no Confirm on an active sprint');
   assert.ok(!h.includes('data-sprint-act="discard"'), 'no Discard on an active sprint');
   // a proposed sprint: the ⋯ menu discards it instead of ending it
   const ph = t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now);
@@ -177,15 +177,16 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   t.ckSprintTab.clear();
   // the footer: holds and cut rule, the deadline and "everything else"
   assert.ok(h.includes('<div class="ck-sp-foot"><details><summary>Holds (1) and cut rule</summary>') && h.includes('Do not merge acme-web #41 before acme-api #41'));
-  assert.ok(h.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits</span></div></div>'));
+  assert.ok(h.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits · on the base branch</span></div></div>'), 'a live sprint with no branch says so');
   // Confirm only before the first checkpoint time (the server refuses it later): 10:00, before the 14:00 checkpoint
   const early = +new Date(2026, 11, 1, 10, 0);
   const p = t.sprintBoxHtml([sprintItem({ status: 'proposed' })], early);
-  assert.ok(!t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now).includes('data-sprint-act="active"'), 'no Confirm after a checkpoint time');
-  assert.ok(p.includes('chip warn">proposed') && p.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>'));
-  // a proposed sprint says in one line what Confirm does: its ticket count, and whether other plans wait
-  assert.ok(p.includes('Confirm</button> <button class="mini" data-sprint-act="discard" data-sprint="lang-demo">Discard…</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">' + icon('info', 'solo') + '</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now.</div></div>'), 'Confirm and its info line are in the Next card');
-  assert.equal(p.split('data-sprint-act="active"').length, 2, 'one Confirm button');
+  assert.ok(!t.sprintBoxHtml([sprintItem({ status: 'proposed' })], now).includes('data-sprint-act="confirm"'), 'no Confirm after a checkpoint time');
+  assert.ok(p.includes('chip warn">proposed') && p.includes('<button class="mini primary" data-sprint-act="confirm" data-sprint="lang-demo" title="Start the sprint: makes sprint/lang-demo in each repo of the group, then the conductor begins work.">Confirm</button>'));
+  // a proposed sprint says in one line what Confirm does: its ticket count, whether other plans wait, and the branch
+  assert.ok(p.includes('Confirm</button> <button class="mini" data-sprint-act="discard" data-sprint="lang-demo">Discard…</button></div><div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">' + icon('info', 'solo') + '</span> Confirm starts the sprint: the conductor begins work on these 4 tickets in this order, and their plans start before other plans, which wait until the sprint ends. You push the plans and merge the PRs; each step that needs you shows in Needs you now. The dashboard makes the branch sprint/lang-demo in each repo of the group; the plans run and open PRs there, and the base branch stays clean until the merge-back.</div></div>'), 'Confirm and its info line are in the Next card');
+  assert.equal(p.split('data-sprint-act="confirm"').length, 2, 'one Confirm button');
+  assert.ok(!p.includes('on the base branch'), 'a proposed sprint does not say base branch: Confirm makes its branch');
   assert.ok(!p.includes('Waiting for Confirm'), 'no waiting plans: no such group');
   const runs = t.sprintBoxHtml([sprintItem({ status: 'proposed', everythingElse: 'runs',
     others: [{ project: 'acme-web', slug: 'w1', title: 'Web one' }, { project: 'acme-web', slug: 'w2', title: '' }] })], early);
@@ -199,7 +200,7 @@ test('the page: sprintBoxHtml shows a sprint card: header, pills, progress, time
   assert.ok(!t.sprintBoxHtml([sprintItem()], now).includes('ck-confirm'), 'an active sprint has no Confirm list');
   assert.ok(!p.includes('ck-nx ck-nx-t') && p.includes('<div class="ck-nx">'), 'a proposed sprint marks no ticket as next');
   const e = t.sprintBoxHtml([sprintItem({ status: 'proposed', errors: ['checkpoint #99: <b>x</b>'] })], now);
-  assert.ok(!e.includes('data-sprint-act="active"'), 'no Confirm with errors');
+  assert.ok(!e.includes('data-sprint-act="confirm"'), 'no Confirm with errors');
   assert.ok(e.includes('<div class="bad">checkpoint #99: &lt;b&gt;x&lt;/b&gt;</div>'));
   const bad = '<b>x</b>';
   const x = t.sprintBoxHtml([sprintItem({ name: bad, goal: bad, cut: bad, holds: [bad], tickets: [{ ...sprintItem().tickets[2], label: bad }] })], now);
@@ -401,14 +402,15 @@ test('the page: sprintNextHtml says what happens next and who acts, with at most
   assert.ok(!next(fresh({ tickets: [tk({ ref: '<b>x</b>' })] })).includes('<b>x</b>'));
 });
 
-test('the page: a long sprint card names long and its branch, and its Confirm info says where its plans run; a short one shows neither', () => {
+test('the page: a branch sprint card names its branch, and the Confirm info says where the plans run; a base sprint says on the base branch', () => {
   const t = sprintPage();
   const now = +new Date(2026, 11, 1, 10, 0);
   const fresh = (over = {}) => sprintItem({ checkpoints: sprintItem().checkpoints.map((c) => ({ ...c, missed: false, missedAt: null })), ...over });
-  const longSentence = 'It is a long sprint: the conductor then makes the branch sprint/lang-demo in each repo of the group, and its plans run and open PRs there.';
-  // the footer of the card: the deadline line adds long and the branch
+  const branchSentence = 'The dashboard makes the branch sprint/lang-demo in each repo of the group; the plans run and open PRs there, and the base branch stays clean until the merge-back.';
+  // the footer of the card: the deadline line adds the branch, with no word long
   const lh = t.sprintBoxHtml([fresh({ kind: 'long' })], now);
-  assert.ok(lh.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits · long · sprint/lang-demo</span></div></div>'));
+  assert.ok(lh.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits · sprint/lang-demo</span></div></div>'));
+  assert.ok(!lh.includes('on the base branch'));
   // a long sprint with its sync state: the sync line under the head, with Merge <base> now; a short one has none
   const sync = [{ project: 'acme-web', base: 'develop', behind: 2, checkedAt: null, running: false, result: 'pushed', at: null }];
   const ls = t.sprintBoxHtml([fresh({ kind: 'long', sync })], now);
@@ -416,14 +418,14 @@ test('the page: a long sprint card names long and its branch, and its Confirm in
   assert.ok(ls.includes('sprint/lang-demo lacks 2 commits of develop.'));
   assert.ok(ls.includes('data-sprint-act="merge" data-sprint="lang-demo"'));
   assert.ok(!lh.includes('ck-sp-sync'));
-  // the Confirm info of a proposed long sprint
-  assert.ok(t.sprintNextHtml(fresh({ status: 'proposed', kind: 'long' }), now, { on: true }).includes(longSentence));
-  // a short sprint: neither
-  const sh = t.sprintBoxHtml([fresh({ kind: 'short' })], now);
-  assert.ok(sh.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits</span></div></div>'));
-  assert.ok(!sh.includes('sprint/lang-demo'));
+  // the Confirm info of a proposed sprint names the branch, for every kind (every sprint runs on its branch)
+  assert.ok(t.sprintNextHtml(fresh({ status: 'proposed', kind: 'long' }), now, { on: true }).includes(branchSentence));
   const sn = t.sprintNextHtml(fresh({ status: 'proposed' }), now, { on: true });
-  assert.ok(sn.includes('Confirm starts the sprint') && !sn.includes('long sprint'));
+  assert.ok(sn.includes('Confirm starts the sprint') && sn.includes(branchSentence));
+  // a live sprint that started on the base branch: the footer says so, with no branch
+  const sh = t.sprintBoxHtml([fresh({ kind: 'short' })], now);
+  assert.ok(sh.includes('<span class="ck-sp-dl">deadline 2026-12-01 18:00 · everything else waits · on the base branch</span></div></div>'));
+  assert.ok(!sh.includes('sprint/lang-demo'));
 });
 
 test('the page: ckSpan and ckWhen give short times', () => {
@@ -510,17 +512,18 @@ test('the page: bindSprintBox posts Confirm and End (after a yes), opens the ✎
   assert.ok(m, 'main.js has bindSprintBox');
   const posts = [], alerts = [], asked = [];
   let answer = { ok: true }, yes = true, paints = 0;
-  const ckSprintTab = new Map(), opened = [];
-  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'ckSprintTab', 'openSprintEditor', m[0] + '\nreturn { bindSprintBox };')(
+  const ckSprintTab = new Map(), opened = [], confirms = [];
+  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'ckSprintTab', 'openSprintEditor', 'openSprintConfirm', m[0] + '\nreturn { bindSprintBox };')(
     async (url, data) => { posts.push([url, data]); return answer; },
     (q) => { asked.push(q); return yes; },
     (x) => alerts.push(x),
     () => { paints++; },
     ckSprintTab,
     (g, n) => { opened.push([g, n]); },
+    (g, n, onDone) => { confirms.push([g, n, onDone]); },
   );
   const btn = (act, name) => { const b = { dataset: { sprintAct: act, sprint: name }, on: null, addEventListener: (ev, fn) => { b.on = fn; } }; return b; };
-  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo'), btn('discard', 'idea'), btn('merge', 'lang-demo')];
+  const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo'), btn('discard', 'idea'), btn('merge', 'lang-demo'), btn('confirm', 'lang-demo')];
   const condBtn = { dataset: { ckCondOn: '1' }, on: null, addEventListener: (ev, fn) => { condBtn.on = fn; } };
   const pill = { dataset: { sprintTab: 'plan', sprint: 'lang-demo' }, on: null, addEventListener: (ev, fn) => { pill.on = fn; } };
   const body = { _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-act]' ? buttons : sel === '[data-ck-cond-on]' ? [condBtn] : sel === '[data-sprint-tab]' ? [pill] : []) };
@@ -579,5 +582,174 @@ test('the page: bindSprintBox posts Confirm and End (after a yes), opens the ✎
   await buttons[4].on();
   assert.deepEqual(alerts.pop(), '⚠️ this dashboard does not run the watcher');
   assert.equal(asked.length, askedBefore);
+  // Confirm opens the dialog that makes the branches: no post and no paint until its onDone
+  const paintsBefore = paints, postsBefore = posts.length;
+  body._ck = 'x';
+  await buttons[5].on();
+  assert.equal(confirms.length, 1);
+  assert.deepEqual(confirms[0].slice(0, 2), ['acme', 'lang-demo']);
+  assert.equal(posts.length, postsBefore, 'Confirm posts nothing itself');
+  assert.equal(paints, paintsBefore);
+  assert.equal(body._ck, 'x');
+  confirms[0][2]();
+  assert.equal(body._ck, null, 'onDone clears the checklist cache');
+  assert.equal(paints, paintsBefore + 1, 'onDone paints the checklist again');
+});
+
+/**
+ * Cuts openSprintConfirm() out of sprint-share.js and runs it on a fake #boarddlg built on EventTarget (close() sends a
+ * close event, so the AbortController really removes the listeners). `answer` is a function that gives the post's result.
+ */
+function confirmHarness() {
+  const src = readFileSync(new URL('./sprint-share.js', import.meta.url), 'utf8');
+  const m = src.match(/^function openSprintConfirm\(group, name, onDone\) \{[\s\S]*?\n\}$/m);
+  assert.ok(m, 'sprint-share.js has openSprintConfirm');
+  const el = (extra = {}) => Object.assign(new EventTarget(), { disabled: false, textContent: '', hidden: true, focus() {} }, extra);
+  class Dialog extends EventTarget {
+    constructor() { super(); this.open = false; this.html = ''; this.parts = {}; }
+    set innerHTML(v) {
+      this.html = v;
+      if (this.parts.spconfirmform) this.parts.spconfirmform.isConnected = false;
+      // the fake parses only the ids of the confirm form; the button text is the text in the HTML
+      this.parts = v.includes('id="spconfirmform"') ? { spconfirmform: el({ isConnected: true }), spconfirmerr: el(), spconfirmcancel: el({ textContent: 'Cancel' }),
+        spconfirmgo: el({ textContent: (v.match(/id="spconfirmgo">([^<]*)</) || [])[1] }) } : {};
+    }
+    get innerHTML() { return this.html; }
+    showModal() { this.open = true; }
+    close() { if (!this.open) return; this.open = false; this.dispatchEvent(new Event('close')); }
+  }
+  const D = new Dialog(), posts = [];
+  let answer = () => ({ ok: true });
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const ctx = {
+    byId: (id) => (id === 'boarddlg' ? D : D.parts[id]), esc, escA: esc,
+    state: [{ name: 'acme-api', group: 'acme', hasPipeline: true }, { name: 'acme-docs', group: 'acme', hasPipeline: false },
+      { name: 'acme-web', group: 'acme', hasPipeline: true }, { name: 'shop-api', group: 'shop', hasPipeline: true }],
+    post: async (url, data) => { posts.push([url, data]); return answer(); },
+  };
+  const alerts = [];
+  const open = new Function('ctx', 'alert', m[0] + '\nreturn openSprintConfirm;')(ctx, (x) => alerts.push(x));
+  const flush = () => new Promise((r) => setImmediate(r));
+  const submit = async () => { D.parts.spconfirmform.dispatchEvent(new Event('submit', { cancelable: true })); await flush(); await flush(); };
+  // a cancel event (Esc): gives true when a listener prevented it
+  const esc2 = () => !D.dispatchEvent(new Event('cancel', { cancelable: true }));
+  return { D, posts, alerts, open, submit, flush, esc: esc2, setAnswer: (f) => { answer = f; } };
+}
+
+test('the page: the Confirm dialog names the branch and the repos, Cancel posts nothing, and Make branches and start posts the Confirm', async () => {
+  const h = confirmHarness();
+  let done = 0;
+  h.open('acme', 'lang-demo', () => { done++; });
+  assert.equal(h.D.open, true);
+  assert.ok(h.D.innerHTML.includes('<h3 id="boarddlgt">Start sprint lang-demo</h3>'), 'the accessible name of #boarddlg comes from #boarddlgt');
+  assert.ok(h.D.innerHTML.includes('Confirm makes the branch sprint/lang-demo in each repo of the group: acme-api, acme-web. The plans of this sprint run and open PRs on that branch. The base branch stays clean until the merge-back at the end of the sprint.'));
+  assert.ok(!h.D.innerHTML.includes('acme-docs') && !h.D.innerHTML.includes('shop-api'), 'only the pipeline repos of the group');
+  assert.ok(h.D.innerHTML.includes('<p class="bad" id="spconfirmerr" hidden></p>'));
+  assert.ok(h.D.innerHTML.includes('<button class="primary" type="submit" id="spconfirmgo">Make branches and start</button>'));
+  // Cancel closes it with no post
+  h.D.parts.spconfirmcancel.dispatchEvent(new Event('click'));
+  assert.equal(h.D.open, false);
+  assert.deepEqual(h.posts, []);
+  assert.equal(done, 0);
+  // Make branches and start posts the Confirm; ok closes the dialog and calls onDone
+  h.open('acme', 'lang-demo', () => { done++; });
+  await h.submit();
+  assert.deepEqual(h.posts, [['/api/sprint/status', { group: 'acme', name: 'lang-demo', status: 'active' }]]);
+  assert.equal(h.D.open, false);
+  assert.equal(done, 1);
+  // escaped
+  h.open('acme', '<b>x</b>', () => {});
+  assert.ok(!h.D.innerHTML.includes('<b>x</b>') && h.D.innerHTML.includes('Start sprint &lt;b&gt;x&lt;/b&gt;'));
+});
+
+test('the page: a failed Confirm shows its text in the dialog, which stays open; Esc does nothing while the post runs', async () => {
+  const h = confirmHarness();
+  let done = 0;
+  const onDone = () => { done++; };
+  for (const [answer, text] of [[() => ({ error: 'cannot make the sprint branches: acme-web: the push of sprint/lang-demo was refused. The sprint stays proposed: fix it, then Confirm again.' }), 'cannot make the sprint branches: acme-web: the push of sprint/lang-demo was refused. The sprint stays proposed: fix it, then Confirm again.'],
+    [() => ({ ok: false, output: 'Bad Gateway' }), 'Bad Gateway'], [() => null, 'Cannot start the sprint.'], [() => ({ ok: false }), 'Cannot start the sprint.'],
+    [() => { throw new Error('network down'); }, 'Cannot start the sprint: network down']]) {
+    h.open('acme', 'lang-demo', onDone);
+    h.setAnswer(answer);
+    await h.submit();
+    const p = h.D.parts;
+    assert.equal(h.D.open, true, text + ': the dialog stays open');
+    assert.equal(p.spconfirmerr.hidden, false);
+    assert.equal(p.spconfirmerr.textContent, text);
+    assert.equal(p.spconfirmgo.disabled, false, 'the buttons work again');
+    assert.equal(p.spconfirmcancel.disabled, false);
+    assert.equal(p.spconfirmgo.textContent, 'Make branches and start');
+    h.D.close();
+  }
+  assert.equal(done, 0, 'no failure calls onDone');
+  // while the post runs: the buttons are off, the submit says Making branches…, and Esc is prevented
+  let release;
+  h.setAnswer(() => new Promise((r) => { release = r; }));
+  h.open('acme', 'lang-demo', onDone);
+  const p = h.D.parts;
+  p.spconfirmform.dispatchEvent(new Event('submit', { cancelable: true }));
+  await h.flush();
+  assert.equal(p.spconfirmgo.disabled, true);
+  assert.equal(p.spconfirmcancel.disabled, true);
+  assert.equal(p.spconfirmgo.textContent, 'Making branches…');
+  assert.equal(h.esc(), true, 'Esc is prevented while the post runs');
+  release({ ok: true });
+  await h.flush(); await h.flush();
+  assert.equal(h.D.open, false);
+  assert.equal(done, 1);
+  // after the close the listener is gone: Esc on #boarddlg (now the Board form) is not prevented
+  h.D.innerHTML = '<form id="boardform"></form>';
+  h.D.showModal();
+  assert.equal(h.esc(), false, 'the cancel listener left #boarddlg with the close');
+});
+
+test('the page: a late Confirm answer calls onDone and never closes a Board form that opened in #boarddlg', async () => {
+  const h = confirmHarness();
+  let done = 0, release;
+  h.setAnswer(() => new Promise((r) => { release = r; }));
+  // the dialog closed (a second Esc in Chromium can close it) before the answer came
+  h.open('acme', 'lang-demo', () => { done++; });
+  h.D.parts.spconfirmform.dispatchEvent(new Event('submit', { cancelable: true }));
+  await h.flush();
+  h.D.close();
+  release({ ok: true });
+  await h.flush(); await h.flush();
+  assert.equal(done, 1, 'a late ok still paints the checklist');
+  assert.equal(h.D.open, false);
+  // the Board form opened in #boarddlg before the late answer: the dialog stays open
+  h.open('acme', 'lang-demo', () => { done++; });
+  h.D.parts.spconfirmform.dispatchEvent(new Event('submit', { cancelable: true }));
+  await h.flush();
+  h.D.close();
+  h.D.innerHTML = '<form id="boardform"></form>';
+  h.D.showModal();
+  release({ ok: true });
+  await h.flush(); await h.flush();
+  assert.equal(done, 2);
+  assert.equal(h.D.open, true, 'the Board form stays open');
+  assert.equal(h.D.innerHTML, '<form id="boardform"></form>');
+  assert.deepEqual(h.alerts, [], 'an ok answer shows no alert');
+});
+
+test('the page: a failed Confirm answer after the dialog closed shows nothing further', async () => {
+  const h = confirmHarness();
+  let done = 0, release;
+  h.setAnswer(() => new Promise((r) => { release = r; }));
+  h.open('acme', 'lang-demo', () => { done++; });
+  h.D.parts.spconfirmform.dispatchEvent(new Event('submit', { cancelable: true }));
+  await h.flush();
+  const err = h.D.parts.spconfirmerr;
+  h.D.close();
+  release({ error: 'cannot make the sprint branches: acme-web: the remote refused it.' });
+  await h.flush(); await h.flush();
+  assert.deepEqual(h.alerts, [], 'a late failure shows no alert');
+  assert.equal(err.hidden, true, 'the closed dialog gets no text');
+  assert.equal(done, 0);
+  // the same failure while the dialog is open shows in the dialog, with no alert
+  h.setAnswer(() => ({ error: 'sprint changed, try again' }));
+  h.open('acme', 'lang-demo', () => { done++; });
+  await h.submit();
+  assert.equal(h.D.parts.spconfirmerr.textContent, 'sprint changed, try again');
+  assert.equal(h.alerts.length, 0);
 });
 

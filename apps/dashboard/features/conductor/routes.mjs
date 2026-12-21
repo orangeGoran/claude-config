@@ -617,6 +617,16 @@ const sprintPaused = (group, text) => {
   const sp = parseSprintLine(text);
   return !!sp && sprints.load(group).some((x) => x.name === sp && x.sprint.status === 'paused');
 };
+/**
+ * Tells if the `Sprint:` line of the plan text `text` names a proposed sprint of `group` with a branch. Its branch
+ * `sprint/<name>` comes only at Confirm, so the watcher does not start the plan by its Waits for lines before that.
+ * `list` is the group's loadSprints() list, for a caller that reads many plans (else it is read now).
+ * Example: a plan with `- **Sprint**: lang-demo` while lang-demo is proposed (Kind branch) gives true.
+ */
+const sprintUnconfirmed = (group, text, list) => {
+  const sp = parseSprintLine(text);
+  return !!sp && (list || sprints.load(group)).some((x) => x.name === sp && x.sprint.status === 'proposed' && x.sprint.kind === 'long');
+};
 /** Tells if the go record `r` is the dash launch retry of the failed watcher start `rec` (D2). Example: `{ retry: rec.at }` → true. */
 const goRetry = (rec, r) => rec?.state === 'failed' && typeof r?.retry === 'string' && r.retry === rec.at;
 /**
@@ -710,8 +720,10 @@ const conductorLaunch = async (b) => {
   const pq = poQuestions(text).length;
   if (pq) return no(409, 'the plan waits for the PO: ' + pq + (pq === 1 ? ' question' : ' questions'));
   if (conds) {
-    // a met plan gets the sprint rules of the watcher's Waits-for start: a paused sprint, and the Sprint and Base lines
+    // a met plan gets the sprint rules of the watcher's Waits-for start: a paused sprint, a proposed sprint with a
+    // branch (Confirm makes the branch), and the Sprint and Base lines
     if (sprintPaused(proj.group, text)) return no(409, "the plan's sprint " + parseSprintLine(text) + ' is paused');
+    if (sprintUnconfirmed(proj.group, text)) return no(409, "the plan's sprint " + parseSprintLine(text) + ' is proposed');
     const baseWhy = sprintBaseHold(proj.group, text);
     if (baseWhy) return no(409, baseWhy);
   } else {
@@ -814,5 +826,5 @@ const conductorLaunch = async (b) => {
   } },
   ...shadow.routes,
   ];
-  return { routes, shadow, groupTickets, ownsConductors, introHash, INTRO_CHANGED, conductorIntro, conductorDeliver, conductorAck, conductorSoon, NOT_OWNER, leadIntro, leadArgs, leadChatsSetMode, askFile, leadPendingAdd, leadFlushOne, leadFlush, leadPlanning, leadSend, leadState, conductorAsk, loadGo, saveGo, dropGo, goBlob, goSame, sprintHold, sprintBaseHold, sprintPaused, goList, hasRoundLog, conductorLaunch };
+  return { routes, shadow, groupTickets, ownsConductors, introHash, INTRO_CHANGED, conductorIntro, conductorDeliver, conductorAck, conductorSoon, NOT_OWNER, leadIntro, leadArgs, leadChatsSetMode, askFile, leadPendingAdd, leadFlushOne, leadFlush, leadPlanning, leadSend, leadState, conductorAsk, loadGo, saveGo, dropGo, goBlob, goSame, sprintHold, sprintBaseHold, sprintPaused, sprintUnconfirmed, goList, hasRoundLog, conductorLaunch };
 }

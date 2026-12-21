@@ -1,0 +1,9 @@
+kind: changed
+audience: both
+scope: dashboard
+summary: |
+  Every confirmed sprint now runs on its own branch sprint/<name> in each repo of the group. There is no kind choice any more. Confirm opens a dialog and makes the branches at once; when a repo fails, the sprint stays proposed and the dialog shows why. Sprints that started on the base branch before this change finish there, and the page says "on the base branch" for them.
+internal: |
+  The Kind line is now `branch` or `base` (the old `long` and `short` are still read; no line = branch while proposed, else base; parse error `the Kind line is not branch or base`). sprintText() always writes `- **Kind**: branch` and refuses `short`/`base`; new setSprintKind(). New features/sprints/sprint-status.mjs: POST /api/sprint/status Confirm runs makeSprintBranches(…, { fresh: true }) (an existing branch with own commits is refused, one with none is used and moved forward with a lease push), then checks the times, the conductor owner and the file stamp again, and writes Status active + Kind branch; answer `{ ok, status, repos }`, 409 on a failed repo or a second dashboard, 500 `cannot make the sprint branches: see the server log` on a throw. End of a proposed sprint writes Kind base. The event `sprint-confirmed` gets `kind: 'long'` and `branch`. `dash propose-sprint --kind` is removed; dash sprint and dash ledger say `branch sprint/<name>` or `on the base branch`. New refusal texts in sprint-branch and merge-back. Page: openSprintConfirm() dialog in #boarddlg, Confirm buttons `data-sprint-act="confirm"`, 44 px on touch. Test helper world({ origin: true }) makes local bare origins.
+customer:
+  en: Every sprint now works on its own sprint branch. When you confirm a sprint, a dialog shows the branch and the repos, and Make branches and start creates the branches right away. If a repo fails, the sprint stays proposed and the dialog tells you why.

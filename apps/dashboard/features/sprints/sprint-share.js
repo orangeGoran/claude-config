@@ -173,6 +173,57 @@ async function openSprintEditor(group, name) {
   D.showModal();
   box.focus({ preventScroll: true });
 }
+/**
+ * Opens the Confirm dialog of the proposed sprint `name` of `group` (#boarddlg, built like the board form of the
+ * checklist): it names the branch sprint/<name> and the pipeline repos of the group (ctx.state). **Make branches and
+ * start** posts `/api/sprint/status` `{ group, name, status: 'active' }`; while the post runs, the buttons are off and
+ * Esc does not close the dialog. Only an answer with `ok === true` closes it (when the confirm form is still in it)
+ * and calls `onDone`; every other answer shows its `error` or `output` text in the dialog and turns the buttons on
+ * again (a failed answer after the dialog closed shows nothing more). All text is escaped.
+ * Example: openSprintConfirm('acme', 'lang-demo', () => ctx.renderChecklist(true)).
+ */
+function openSprintConfirm(group, name, onDone) {
+  const D = ctx.byId('boarddlg'), branch = 'sprint/' + name;
+  const repos = (ctx.state || []).filter((s) => s.group === group && s.hasPipeline).map((s) => s.name).join(', ');
+  D.innerHTML = '<form id="spconfirmform" class="grpform"><h3 id="boarddlgt">Start sprint ' + ctx.esc(name) + '</h3>' +
+    '<p>Confirm makes the branch ' + ctx.esc(branch) + ' in each repo of the group: ' + ctx.esc(repos) +
+    '. The plans of this sprint run and open PRs on that branch. The base branch stays clean until the merge-back at the end of the sprint.</p>' +
+    '<p class="bad" id="spconfirmerr" hidden></p>' +
+    '<div class="grpf-acts"><button type="button" id="spconfirmcancel">Cancel</button><button class="primary" type="submit" id="spconfirmgo">Make branches and start</button></div></form>';
+  const form = ctx.byId('spconfirmform'), errEl = ctx.byId('spconfirmerr'), go = ctx.byId('spconfirmgo'), cancel = ctx.byId('spconfirmcancel');
+  let busy = false;
+  // #boarddlg is shared with the Board and PO logins forms: the close takes these listeners away
+  const ac = new AbortController();
+  D.addEventListener('cancel', (e) => { if (busy) e.preventDefault(); }, { signal: ac.signal });
+  D.addEventListener('close', () => ac.abort(), { signal: ac.signal });
+  cancel.addEventListener('click', () => { if (!busy) D.close(); });
+  const fail = (text) => { errEl.textContent = text; errEl.hidden = false; };
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    busy = true;
+    go.disabled = cancel.disabled = true;
+    const label = go.textContent;
+    go.textContent = 'Making branches…';
+    let r;
+    try { r = await ctx.post('/api/sprint/status', { group, name, status: 'active' }); }
+    catch (err) { r = { error: 'Cannot start the sprint: ' + String((err && err.message) || err) }; }
+    busy = false;
+    if (r && r.ok === true) {
+      if (form.isConnected) D.close();
+      onDone();
+      return;
+    }
+    go.disabled = cancel.disabled = false;
+    go.textContent = label;
+    const text = (r && (r.error || r.output)) || 'Cannot start the sprint.';
+    // a browser can close the dialog on a second Esc while the post runs: a late answer shows nothing more (plan step 15)
+    if (!D.open || !form.isConnected) return;
+    fail(text);
+  });
+  D.showModal();
+  go.focus({ preventScroll: true });
+}
 function bindSprintBox(body, group) {
   // a click (or Enter or Space) on a sprint name copies the name; a tooltip above the name says the result for 2 s
   body.querySelectorAll('[data-sprint-name]').forEach((el) => {
@@ -214,6 +265,8 @@ function bindSprintBox(body, group) {
     }
     // ✎ Edit opens the sprint file in the dialog of the page
     if (act === 'open') return openSprintEditor(group, name);
+    // Confirm of a proposed sprint opens the dialog that makes the sprint branches
+    if (act === 'confirm') return openSprintConfirm(group, name, () => { body._ck = null; ctx.renderChecklist(true); });
     try {
       const r = act === 'discard' ? await ctx.post('/api/sprint/discard', { group, name })
         : await ctx.post('/api/sprint/status', { group, name, status: act });
@@ -314,4 +367,4 @@ function bindSprintBox(body, group) {
   }));
 }
 
-export { bindSprintBox, openSprintEditor };
+export { bindSprintBox, openSprintEditor, openSprintConfirm };

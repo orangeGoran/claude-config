@@ -171,12 +171,13 @@ test('introText: names the group, the projects and the commands', () => {
     'push <project> <slug>', 'upgrade <project>', 'jump <project> <path>', 'merge-parent <project> <slug>', 'Act on your own',
     'Write to the owner only for a merge', 'Decide a simple question with low consequences yourself', 'go all', '[conductor]', '[you]',
     'only push is dash push', '(after', 'note acme "go', 'READY', '/skill-auto-validate-plan', 'needs /merge-parent', 'pr-merged event',
-    // the long sprint plan: the kind, the sprint branches and the Base line of a long sprint plan
-    '--kind short|long', 'sprint-branch acme <name>', '- **Base**: sprint/<name>',
-    'At a sprint confirmed event of a long sprint, run sprint-branch first',
+    // every sprint on its branch: Confirm makes the branches, sprint-branch repairs, the Base line of a sprint plan
+    'sprint-branch acme <name>', '- **Base**: sprint/<name>', 'run it only to repair a missing branch',
+    'At a sprint confirmed event, the dashboard has made sprint/<name> in every repo; run sprint-branch only when the event line or a command says so, or a branch is missing.',
+    'In each plan request of a sprint with a branch (dash sprint says branch sprint/<name>)',
     // the sprint branch merge plan: the command, the conflict rule and the push rule
     'sprint-merge acme <name>', '/merge-parent <base>', 'run sprint-merge again', 'A plan that waits for the merge needs nothing from you',
-    'plus dash sprint-branch and dash sprint-merge for the branches of a long sprint',
+    'plus dash sprint-branch and dash sprint-merge for the branches of a sprint.',
     // the ordered merge-back of a long sprint: the command, the rule and the owner still merges
     'merge-back acme <name>', 'When a sprint ended event says long sprint, run merge-back',
     'run it again at each PR merged event from sprint/<name>', 'the owner merges it', 'After a try again line',
@@ -186,7 +187,7 @@ test('introText: names the group, the projects and the commands', () => {
     // the sprint card of a contracts line (.plans/20261212-015328-sprint-contracts-jump.md)
     '[--sprint <name>]', 'a line with (sprint <name>) needs --sprint <name>'])
     assert.ok(t.includes(s), s);
-  for (const s of ['You do not launch', 'never push, merge', 'git add lines']) assert.ok(!t.includes(s), s);
+  for (const s of ['You do not launch', 'never push, merge', 'git add lines', '--kind', 'say the kind in your confirm ask']) assert.ok(!t.includes(s), s);
   const projects = Array.from({ length: 30 }, (_, i) => String(i).padStart(2, '0') + 'p'.repeat(38));
   const longCmd = 'node /' + 'd'.repeat(200) + '/apps/dashboard/dash.mjs --port 4911';
   const big = introText({ group: 'acme', projects, dashCmd: longCmd });
@@ -411,8 +412,11 @@ test('introText: names the sprint commands and the sprint rules', () => {
 test('eventLine: the sprint events', () => {
   const base = { at: at(14, 0), project: 'group:acme', sprint: 'lang-demo' };
   const cases = [
-    [{ type: 'sprint-confirmed' }, '14:00 group:acme sprint lang-demo confirmed by the owner'],
-    [{ type: 'sprint-confirmed', kind: 'long' }, '14:00 group:acme sprint lang-demo confirmed by the owner (long sprint: branch sprint/lang-demo)'],
+    [{ type: 'sprint-confirmed', kind: 'long', branch: 'sprint/lang-demo' }, '14:00 group:acme sprint lang-demo confirmed by the owner (branch sprint/lang-demo made in every repo)'],
+    // queued by the old code before the restart: the conductor still makes the branches
+    [{ type: 'sprint-confirmed', kind: 'long' }, '14:00 group:acme sprint lang-demo confirmed by the owner (long sprint: run sprint-branch for sprint/lang-demo first)'],
+    // a base sprint confirmed by the old code
+    [{ type: 'sprint-confirmed' }, '14:00 group:acme sprint lang-demo confirmed by the owner (runs on the base branch: no sprint branch)'],
     [{ type: 'sprint-ended' }, '14:00 group:acme sprint lang-demo ended by the owner'],
     [{ type: 'sprint-paused' }, '14:00 group:acme sprint lang-demo paused by the owner'],
     [{ type: 'sprint-resumed' }, '14:00 group:acme sprint lang-demo resumed by the owner'],

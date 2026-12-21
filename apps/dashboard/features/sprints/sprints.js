@@ -266,7 +266,7 @@ function sprintNext(s, now, cond) {
     if (late) return you(late + ' has passed, so Confirm is refused. Change the time in the file first.', act('open', icon('edit') + 'Edit') + discard);
     const n = (s.tickets || []).length;
     return you('Check the ' + n + ' ticket' + (n === 1 ? '' : 's') + ' and the deadline' + (s.deadlineText ? ' (' + ctx.esc(s.deadlineText) + ')' : '') + ', then click Confirm.',
-      '<button class="mini primary" data-sprint-act="active" data-sprint="' + ctx.escA(name) + '" title="Start the sprint: the conductor begins work on its tickets in order.">Confirm</button>' + discard, sprintConfirmHtml(s));
+      '<button class="mini primary" data-sprint-act="confirm" data-sprint="' + ctx.escA(name) + '" title="' + ctx.escA('Start the sprint: makes sprint/' + name + ' in each repo of the group, then the conductor begins work.') + '">Confirm</button>' + discard, sprintConfirmHtml(s));
   }
   // a paused sprint starts no plan and gets no new work from the conductor; runs that are already going finish
   if (s.status === 'paused') return you('Paused: its plans do not start and the conductor gives it no new work. Runs that are already going finish. Other plans can run' +
@@ -346,15 +346,15 @@ function sprintNextHtml(s, now, cond) {
 /**
  * Gives the one-line info text of the proposed sprint `s`: what Confirm does (docs/plans-dashboard.md, "Sprints").
  * It names the ticket count, says that other plans wait when the sprint says "everything else waits", and that the owner
- * pushes the plans and merges the PRs (the conductor never does). A long sprint (`kind` long) adds that its plans run on
- * the branch sprint/<name>. All text is escaped.
+ * pushes the plans and merges the PRs (the conductor never does), and that Confirm makes the branch sprint/<name>, where
+ * the plans run, while the base branch stays clean until the merge-back. All text is escaped.
  */
 function sprintConfirmHtml(s) {
   const n = (s.tickets || []).length;
   return '<div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">' + icon('info', 'solo') + '</span> ' + ctx.esc('Confirm starts the sprint: the conductor begins work on these ' + n +
     ' ticket' + (n === 1 ? '' : 's') + ' in this order, and their plans start before ' + (s.everythingElse === 'runs' ? 'any other plans.' : 'other plans, which wait until the sprint ends.') +
     ' You push the plans and merge the PRs; each step that needs you shows in Needs you now.' +
-    (s.kind === 'long' ? ' It is a long sprint: the conductor then makes the branch sprint/' + (s.name || '') + ' in each repo of the group, and its plans run and open PRs there.' : '')) + '</div>';
+    ' The dashboard makes the branch sprint/' + (s.name || '') + ' in each repo of the group; the plans run and open PRs there, and the base branch stays clean until the merge-back.') + '</div>';
 }
 /**
  * Gives the HTML of the filter pills of a card: `items` are [key, label, count]; `cur` is the key shown now; `attr` is the
@@ -635,7 +635,7 @@ function sprintSyncHtml(s, now = Date.now()) {
  * filter pills of its sections (ctx.ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
  * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
  * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
- * in the footer the holds and cut rule, the deadline (with "long · sprint/<name>" for a long sprint) and the engine row (sprintEnginesHtml()); and after the
+ * in the footer the holds and cut rule, the deadline (with "sprint/<name>" for a sprint with a branch, "on the base branch" for a live one with no branch) and the engine row (sprintEnginesHtml()); and after the
  * footer one red line per PO review request with an error (reviewLinesHtml()). Ended sprints are in sprintHistoryHtml(); an ended sprint
  * that a plan still names gets a warning card here, with a closed fold (ckFolds key `sprint:<name>`) that shows its
  * table (sprintDetailHtml(), with no Next card). With `pick` (a sprint name; the sprint pill that is selected), only that
@@ -727,7 +727,7 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         (s.cut ? '<div><b>Cut rule:</b> ' + ctx.esc(s.cut) + '</div>' : '') + '</details>'
       : '<span></span>') +
       '<span class="ck-sp-dl">deadline ' + ctx.esc(String(s.deadlineText || '?')) + ' · everything else ' + (s.everythingElse === 'runs' ? 'runs' : 'waits') +
-        (s.kind === 'long' ? ' · long · ' + ctx.esc('sprint/' + name + sprintSyncNote(s, now)) : '') +
+        (s.kind === 'long' ? ' · ' + ctx.esc('sprint/' + name + sprintSyncNote(s, now)) : s.status !== 'proposed' ? ' · on the base branch' : '') +
         // the sprint issue on GitHub (docs/plans-dashboard.md, "The sprint issue"), and its last error
         (s.issue && s.issue.url ? ' · <a href="' + ctx.escA(s.issue.url) + '" target="_blank" rel="noopener">issue #' + ctx.esc(String(s.issue.number || '')) + '</a>' : '') +
         (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') +

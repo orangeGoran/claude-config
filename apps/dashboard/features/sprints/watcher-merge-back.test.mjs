@@ -97,7 +97,7 @@ test('merge-back: refuses a bad group, a bad name, a missing, a running and a sh
     assert.deepEqual(await backPost('mbr', 'Bad Name!'), { status: 400, body: { error: 'bad name' } });
     assert.deepEqual(await backPost('mbr', 'nope'), { status: 404, body: { error: 'sprint not found' } });
     assert.deepEqual(await backPost('mbr', 'act'), { status: 409, body: { error: 'sprint act is active: only an ended sprint merges back' } });
-    assert.deepEqual(await backPost('mbr', 'short'), { status: 409, body: { error: 'sprint short is short: only a long sprint merges back' } });
+    assert.deepEqual(await backPost('mbr', 'short'), { status: 409, body: { error: 'sprint short runs on the base branch: only a sprint with a branch merges back' } });
     assert.equal(ghCalls('svcmr'), calls, 'no gh call');
     assert.equal(svc.tip(), tip, 'origin did not move');
     assert.throws(() => git(svc.root, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/sprint/demo'), 'no fetch of the sprint branch');

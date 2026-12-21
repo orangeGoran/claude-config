@@ -14,7 +14,7 @@
   .ck-key code { font-weight:400; }
   .ck-row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; padding:3px 0 3px 12px; min-width:0; }
   /* a plain error line (a read that failed, a form error, a failed count) is red; "bad" on other elements is a state with its own rule */
-  .ckv .bad, #grperr, #boarderr, .instable td.bad, #mergedcard pre.bad { color:var(--bad); }
+  .ckv .bad, #grperr, #boarderr, #spconfirmerr, .instable td.bad, #mergedcard pre.bad { color:var(--bad); }
   .ck-row > a { overflow-wrap:anywhere; }
   .ck-row .chip { flex:none; }
   .ck-push { margin:4px 0; white-space:pre-wrap; overflow-wrap:anywhere; font-size:calc(11.5px * var(--fs)); }
@@ -73,6 +73,8 @@
   /* a narrow card: the Confirm, Edit and Discard buttons go under the sprint text */
   @media (max-width: 600px) { .ck-sprint-ask { grid-template-columns:minmax(0, 1fr); } .ck-sprint-ask .ck-ybtns { flex-wrap:wrap; } }
   @media (max-width: 600px) { .ck-yrow.ck-sprint-ask { grid-template-columns:minmax(0, 1fr); } .ck-sprint-ask .ck-ybtns { justify-content:flex-start; } }
+  /* both Confirm buttons (the Needs you row and the Next box of the sprint card) are 44 px high on touch (#270) */
+  @media (pointer: coarse) { [data-sprint-act="confirm"] { min-height:44px; } }
   .ck-pr { text-decoration:none; white-space:nowrap; }
   /* a Merge row: project, PR, tickets, then the title; the rows sit under one line per sprint */
   .ck-yrow.ck-mrow { grid-template-columns:auto auto auto minmax(0, 1fr); }

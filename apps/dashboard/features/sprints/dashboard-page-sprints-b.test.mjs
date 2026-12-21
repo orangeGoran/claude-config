@@ -37,21 +37,25 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   const h = t.checklistHtml(base({ sprints: [future({ status: 'proposed' })] }));
   const you = h.indexOf('Needs you now');
   assert.ok(you >= 0 && h.indexOf('Sprint <b>lang-demo</b> waits for your confirm<span class="dim"> · deadline 2099-01-01 18:00</span>') > you);
-  assert.ok(h.includes('<button class="mini primary" data-sprint-act="active" data-sprint="lang-demo">Confirm</button>'));
+  assert.ok(h.includes('<button class="mini primary" data-sprint-act="confirm" data-sprint="lang-demo">Confirm</button>'));
   assert.ok(!h.includes('also in other sprints'));
   const one = t.checklistHtml(base({ sprints: [future({ status: 'proposed', tickets: [{ ...sprintItem().tickets[2], alsoIn: [{ name: 'a', status: 'active' }] }] })] }));
   assert.ok(one.includes('also in other sprints: 1 tickets'));
   const err = t.checklistHtml(base({ sprints: [future({ status: 'proposed', errors: ['x', 'y'] })] }));
-  assert.ok(err.includes('<span class="bad">· 2 errors: fix the file first</span>') && !err.includes('data-sprint-act="active"'));
-  // a proposed long sprint names its branch in the Confirm row; a short one does not
+  assert.ok(err.includes('<span class="bad">· 2 errors: fix the file first</span>') && !err.includes('data-sprint-act="confirm"'));
+  // a proposed branch sprint names its branch in the Confirm row, with no word long
   const long = t.checklistHtml(base({ sprints: [future({ status: 'proposed', kind: 'long' })] }));
-  assert.ok(long.includes('Sprint <b>lang-demo</b> waits for your confirm<span class="dim"> · deadline 2099-01-01 18:00 · long · sprint/lang-demo</span>'));
-  assert.ok(!h.includes('· long ·'), 'a short sprint row has no long marker');
-  // the Confirm row says what Confirm does, as the Next card does; the long sentence only for a long sprint; none with errors
+  assert.ok(long.includes('Sprint <b>lang-demo</b> waits for your confirm<span class="dim"> · deadline 2099-01-01 18:00 · sprint/lang-demo</span>'));
+  // the card footer of the branch sprint names the branch; a live base sprint says on the base branch
+  const card = (x) => x.slice(x.indexOf('<span class="ck-sp-dl">'), x.indexOf('</span>', x.indexOf('<span class="ck-sp-dl">')));
+  assert.equal(card(long), '<span class="ck-sp-dl">deadline 2099-01-01 18:00 · everything else waits · sprint/lang-demo');
+  assert.equal(card(t.checklistHtml(base({ sprints: [future({ kind: 'short' })] }))), '<span class="ck-sp-dl">deadline 2099-01-01 18:00 · everything else waits · on the base branch');
+  // the Confirm row says what Confirm does, as the Next card does, with the branch sentence for every sprint; none with errors
   const you1 = (x) => x.slice(x.indexOf('Needs you now'), x.indexOf('<div class="ck-view" data-ckv="sprint"'));
   assert.ok(you1(h).includes('<div class="ck-confirm" role="note"><span class="ck-i" aria-hidden="true">' + icon('info', 'solo') + '</span> Confirm starts the sprint: the conductor begins work on these 4 tickets'));
-  assert.ok(!you1(h).includes('It is a long sprint'));
-  assert.ok(you1(long).includes('It is a long sprint: the conductor then makes the branch sprint/lang-demo in each repo of the group'));
+  for (const x of [h, long]) assert.ok(you1(x).includes('The dashboard makes the branch sprint/lang-demo in each repo of the group; the plans run and open PRs there, and the base branch stays clean until the merge-back.'));
+  // both Confirm buttons are 44 px high on touch (#270)
+  assert.match(pageCss(), /@media \(pointer: coarse\) \{ \[data-sprint-act="confirm"\] \{ min-height:44px; \} \}/);
   assert.ok(!you1(err).includes('ck-confirm'), 'a sprint with errors gets no Confirm info');
   assert.match(pageCss(), /\.ck-sprint-ask \.ck-confirm \{ grid-column:1 \/ -1; margin:2px 0 0; \}/);
   // the parts: 'now' (the conductor dock) holds only Needs you now; 'sprint' (the checklist tab) holds the head, the pills and the sprints
@@ -150,8 +154,8 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   assert.ok(stale.includes('<span class="ck-sec-hint">sprint items first · their runs are done</span>'));
   assert.ok(stale.indexOf('data-sopen="acme-web/m9"') < stale.indexOf('data-sopen="acme-web/m3"'));
   // a Merge row: the project, the PR, its ticket numbers (from the chain), then the title; no sprint chip per row
-  // every part opens inside the dashboard: the PR number opens the Files changed tab, the ticket opens its sprint
-  assert.ok(you.includes('<div class="ck-yrow ck-mrow"><span class="ppill">acme-web</span><a class="ck-pr" href="#" data-sopen="acme-web/m9" data-ptab="files" title="Open the changes of PR #9">PR #9</a>' +
+  // every part opens inside the dashboard: the PR number opens the Plan tab, the ticket opens its sprint
+  assert.ok(you.includes('<div class="ck-yrow ck-mrow"><span class="ppill">acme-web</span><a class="ck-pr" href="#" data-sopen="acme-web/m9" data-ptab="plan" title="Open the plan of PR #9">PR #9</a>' +
     '<span class="ck-mtks"><a class="ck-mtk" href="#" data-ck-tk-sprint="lang-demo" title="x/y#41 · open sprint lang-demo">#41</a></span><a class="ck-yt" href="#" data-sopen="acme-web/m9" title="T m9">T m9</a></div>'));
   const mergeSec = you.slice(you.indexOf('ck-ysec-merge'), you.indexOf('ck-ysec-review'));
   assert.ok(!mergeSec.includes('target="_blank"') && !mergeSec.includes('example.test/pull'), 'no GitHub link in the Merge rows');

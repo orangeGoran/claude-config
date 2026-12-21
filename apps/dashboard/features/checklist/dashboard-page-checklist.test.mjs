@@ -476,7 +476,8 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   poQuestions();
   // the error lines of the checklist and its siblings are red; the pill text is mixed with --fg for contrast
   const css = pageCss();
-  assert.match(css, /\.ckv \.bad, #grperr, #boarderr, \.instable td\.bad, #mergedcard pre\.bad \{ color:var\(--bad\); \}/);
+  // the error line of the Start sprint dialog (#spconfirmerr, in #boarddlg outside .ckv) is red too
+  assert.match(css, /\.ckv \.bad, #grperr, #boarderr, #spconfirmerr, \.instable td\.bad, #mergedcard pre\.bad \{ color:var\(--bad\); \}/);
   assert.match(css, /\.ppill \{[^}]*color:color-mix\(in srgb, var\(--pc\) 55%, var\(--fg\)\);/);
   } finally { mdM.mdState.issues = ''; }
 });

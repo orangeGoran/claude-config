@@ -409,6 +409,8 @@ const watchProject = async (proj, projects, cache) => {
       } else if (!nowConds || !sameConditions(nowConds, checked)) return true;
       // a Waits for plan of a paused sprint waits too: the owner paused that work (docs/plans-dashboard.md, "Sprints")
       else if (proj.group && conductor.sprintPaused(proj.group, nowText)) return true;
+      // a Waits for plan of a proposed sprint with a branch waits for Confirm: Confirm makes sprint/<name>
+      else if (proj.group && conductor.sprintUnconfirmed(proj.group, nowText)) return true;
       // a Waits for plan whose Sprint and Base lines do not agree with a long sprint waits too (long sprint plan, D4)
       else if (proj.group && conductor.sprintBaseHold(proj.group, nowText)) return true;
       // a Waits for plan whose file is not on origin/sprint/<x> yet waits for the merge of the base branch (D9)

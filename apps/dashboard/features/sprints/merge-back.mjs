@@ -71,7 +71,7 @@ export function mergeBack(ctx, { load }) {
     // a bad Kind line reads as short: its error names the real cause (as sprintBranch() does)
     if (s.sprint.kind !== 'long') {
       const errs = s.sprint.errors || [];
-      return no(409, errs.length ? 'the sprint has errors: ' + errs[0] : 'sprint ' + name + ' is short: only a long sprint merges back');
+      return no(409, errs.length ? 'the sprint has errors: ' + errs[0] : 'sprint ' + name + ' runs on the base branch: only a sprint with a branch merges back');
     }
     const projects = ctx.allProjects().filter((p) => p.group === group && p.hasPipeline);
     if (!projects.length) return no(409, 'the group has no pipeline repo');
@@ -349,7 +349,7 @@ async function checks(ctx, it, w, rows, open, res, failed) {
   // D7: the PR
   const others = w.order.map((x) => x.project);
   const body = [
-    'Merge-back of the long sprint ' + name + ': step ' + (w.index + 1) + ' of ' + w.order.length + '.',
+    'Merge-back of the sprint ' + name + ': step ' + (w.index + 1) + ' of ' + w.order.length + '.',
     '',
     'Before this repo: ' + (others.slice(0, w.index).join(', ') || 'none') + '.',
     'After this repo: ' + (others.slice(w.index + 1).join(', ') || 'none') + '.',
