@@ -57,8 +57,12 @@ export function renderInsights() {
   const now = Date.now(), days = insState.insF.days, runs = insState.insData.runs, span = insSpan(insState.insF, now);
   const rs = insPick(runs, { span, off: insState.insHidden }), prev = insPrevious(runs, { span, off: insState.insHidden });
   // the chat turns of the period: the projects that are on, and a conductor when a project of its group is on
-  const cs = insChatPick(insState.insData.chats, { span, shown, groupShown: (g) => (insState.insData.projects || []).some((p) => p.group === g && shown.includes(p.name)) });
+  const groupShown = (g) => (insState.insData.projects || []).some((p) => p.group === g && shown.includes(p.name));
+  const cs = insChatPick(insState.insData.chats, { span, shown, groupShown });
   const cFrom = insChatFrom();
+  // the chat turns of the period before (for the first KPI tile), or null when the chat log starts after that period began
+  const prevSpan = span ? { from: span.from - (span.to - span.from), to: span.from } : null;
+  const chatPrev = prevSpan && cFrom <= prevSpan.from ? insChatPick(insState.insData.chats, { span: prevSpan, shown, groupShown }) : null;
   // the plans of the PR panels: only the projects that have a chip (the chips are the projects of the pick). A project that came
   // after the last /api/insights answer has no chip yet, so it shows from the next load, as in every other panel
   const pickPlans = plans.filter((p) => names.includes(p.project));
@@ -87,8 +91,8 @@ export function renderInsights() {
   const tiles = plansView
     ? insPlanKpis(pitems, span ? insPlanItems(projs, { span: { from: span.from - (span.to - span.from), to: span.from }, off: insState.insHidden }) : null,
       flow, prRows.filter((r) => r.state === 'OPEN').length, insSpanDays(span))
-    : insKpis(rs, prev, insSpanDays(span), insState.insMetric);
-  const kpis = tiles.map((t) => '<div class="inskpi"><div class="k">' + esc(t.k) + '</div><div class="v">' +
+    : insKpis(rs, prev, insSpanDays(span), insState.insMetric, { now: cs, prev: chatPrev });
+  const kpis = tiles.map((t) => '<div class="inskpi"' + (t.hint ? ' title="' + escA(t.hint) + '"' : '') + '><div class="k">' + esc(t.k) + '</div><div class="v">' +
     esc(t.v) + '</div><div class="s dim">' + esc(t.s) + '</div></div>').join('');
   const panel = (cls, title, body, extra = '') => '<section class="inspanel ' + cls + '"><div class="insph"><h2>' + esc(title) +
     '</h2>' + extra + '</div>' + body + '</section>';

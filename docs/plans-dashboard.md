@@ -615,14 +615,14 @@ The numbers come from the [Insights run log](#insights-run-log). The server send
 
 | Panel | What it counts |
 |---|---|
-| Spend, Runs | the cost and the number of the runs in the period, compared with the period of the same length before it |
+| Spend (Tokens), Runs | Spend (or Tokens) is the cost of the pipeline runs and the dashboard chats of the period together; its sub line gives the two parts (for example `runs 5.9B · chats 3.8B`). Runs is the number of runs. Both compare with the period of the same length before it; when the chat usage log does not cover that period, Spend compares the runs only and says `runs +4%` |
 | Median cost per run, Median run time | the median of the runs that have a cost or minutes |
 | Draft PRs opened | the runs with a PR |
 | Failed runs | the runs with outcome `failed`; a run whose outcome is still `running` shows as "ended without a result" |
 | Spend per day, week or month | one bar per step, one colour per project; **Table** shows the same numbers as a table. The step follows the length of the period: a day up to 31 days, a week (Monday to Sunday, local time) up to 183 days, else a month. All time counts from the first run |
 | Cost by phase | the cost of each phase (implement, test, verify …) and its share |
 | Chats per day, week or month | the cost or the tokens of the dashboard chats, one colour per chat kind: plan chats (a chat on a plan, also a follow-up on its PR), planning chats (New plan), project chats (Ask), the conductor and the lead chats. It follows the project chips; a conductor shows when a project of its group is on. **Table** shows the same numbers with the turns. The numbers come from the [chat usage log](#chat-usage-log), so they start on the day the log started, or earlier after the backfill (tokens only, no cost) |
-| Chats by kind | the cost or the tokens of each chat kind in the period and its share, then the chats and the pipeline runs side by side, with the share of the chats in all usage. The KPI row and the other panels count only pipeline runs |
+| Chats by kind | the cost or the tokens of each chat kind in the period and its share, then the chats and the pipeline runs side by side, with the share of the chats in all usage. The Spend tile counts the chats too; the other KPI tiles and panels count only pipeline runs |
 | Projects | runs, spend, median cost, PRs and failed runs of each project |
 | Most expensive runs | the 8 runs of the period with the highest cost: plan, project, cost and time; the row tooltip names the launch day, the most expensive phase and the PR. A run with no cost is not listed |
 | Speed | the median time from launch to PR and from PR to merge, then the median minutes of each phase (over the runs where the phase took time) |

@@ -113,27 +113,35 @@ export const insFmt = (metric) => (metric === 'tokens' ? insTok : metric === 'pl
 export const insSum = (rs, metric = 'usd') => rs.reduce((s, r) => s + (insVal(r, metric) || 0), 0);
 /** Gives the share text "<n>% of the runs" of `n` in `d`, or '' when `d` is 0. */
 export const insPct = (n, d) => (d ? Math.round((n / d) * 100) + '% of the runs' : '');
-/** Gives the KPI tiles [{ k, v, s }] of the runs `rs` in the metric 'usd' or 'tokens', with `prev` (the period before, or null) for the Spend and Runs sub lines. */
-export function insKpis(rs, prev, days, metric = 'usd') {
+/**
+ * Gives the KPI tiles [{ k, v, s }] of the runs `rs` in the metric 'usd' or 'tokens', with `prev` (the period before, or null) for the Spend and Runs sub lines.
+ * `chats` ({ now, prev }: the chat entries of the period and of the period before, `prev` null when the chat log does not cover that period)
+ * adds the chats to the first tile: its value is runs + chats and its sub line gives the two parts. Without `chats` the tile counts the runs only.
+ */
+export function insKpis(rs, prev, days, metric = 'usd', chats = null) {
   const fmt = insFmt(metric), tok = metric === 'tokens';
-  const spend = insSum(rs, metric);
+  const runSpend = insSum(rs, metric), chatSpend = chats ? insSum(chats.now || [], metric) : 0;
+  const spend = runSpend + chatSpend;
+  // the comparison takes the chats only when the chat log covers the period before; else it compares the runs and says so
+  const both = !!chats && !!chats.prev;
   let spendSub = 'all time', runsSub = 'all time';
   if (prev) {
     const before = 'the ' + days + ' days before';
-    if (!prev.length) spendSub = runsSub = 'no earlier period';
+    if (!prev.length && !(both && chats.prev.length)) spendSub = runsSub = 'no earlier period';
     else {
-      const p = insSum(prev, metric);
-      spendSub = p ? (spend >= p ? '+' : '-') + Math.abs(Math.round(((spend - p) / p) * 100)) + '% vs ' + before : fmt(0) + ' ' + before;
+      const p = insSum(prev, metric) + (both ? insSum(chats.prev, metric) : 0), cur = both ? spend : runSpend;
+      spendSub = (chats && !both ? 'runs ' : '') + (p ? (cur >= p ? '+' : '-') + Math.abs(Math.round(((cur - p) / p) * 100)) + '% vs ' + before : fmt(0) + ' ' + before);
       runsSub = prev.length + ' ' + before;
     }
   }
+  if (chats) spendSub = 'runs ' + fmt(runSpend) + ' · chats ' + fmt(chatSpend) + ' · ' + spendSub;
   const costs = rs.map((r) => insVal(r, metric)), mins = rs.map((r) => r.minutes);
   const withCost = costs.filter((c) => c != null).length, withMin = mins.filter((m) => m != null).length;
   const mc = insMedian(costs), mm = insMedian(mins);
   const prs = rs.filter((r) => r.pr).length, failed = rs.filter((r) => r.outcome === 'failed').length;
   const open = rs.filter((r) => r.outcome === 'running').length;
   return [
-    { k: tok ? 'Tokens' : 'Spend', v: fmt(spend), s: spendSub },
+    { k: tok ? 'Tokens' : 'Spend', v: fmt(spend), s: spendSub, ...(chats ? { hint: 'Pipeline runs and dashboard chats together' } : {}) },
     { k: 'Runs', v: String(rs.length), s: runsSub },
     { k: tok ? 'Median tokens per run' : 'Median cost per run', v: mc == null ? '–' : fmt(mc), s: withCost + (tok ? ' with token data' : ' with cost data') },
     { k: 'Median run time', v: mm == null ? '–' : insMin(mm), s: withMin + ' with time data' },
