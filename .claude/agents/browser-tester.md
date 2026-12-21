@@ -33,10 +33,10 @@ The caller gives you only these items:
 
 ## Budget
 
-- Use about 60 tool calls per round. At the budget, stop testing, write the report, and list each route, width and check that was not tested under "not tested".
-- A not-tested item is not a finding: there is no known defect to fix. Write it into the `notTested` list of `items.json` as `not tested (budget): <route>, <width>, <check>`.
+- There is no cap on tool calls. Test every route, width and check of the brief. Count the tool calls and write the count in the report, so the cost of a round is visible.
+- A not-tested item is not a finding: there is no known defect to fix. Write one that you could not test (for example a missing account or a service that is down) into the `notTested` list of `items.json` with its reason.
 - In a later round, remove an item from `notTested` when the round tests it. Add a finding only when the test finds a defect.
-- The evidence screenshots that the caller requires are never skipped for the budget.
+- The evidence screenshots that the caller requires are never skipped.
 - Save `items.json` after each route.
 
 ## Replay set
@@ -45,7 +45,7 @@ At the end of the round, write a list of the scripts that you ran against the ne
 
 A repair round: copy each named broken script from the replay folder to the scratchpad, fix only its broken step (a selector, a wait, test data), run it, and pack the whole list again with the scratchpad path of each fixed script. Test the findings with no replay, the routes and widths with no replay entry and the not-tested items of the brief as in item 7, and add their scripts to the list.
 
-The pack call counts in the budget; the replay set is never skipped for the budget (as the evidence screenshots).
+The replay set is never skipped (as the evidence screenshots).
 
 ## Limits
 
