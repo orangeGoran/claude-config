@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readBot, forBot, addCard, cardButtons, findButton, useButton, cardForReply, parseUpdate, startOffset, withOffset, botIdOf, sameConfig,
-  HELP_TEXT } from './bot.mjs';
+  HELP_TEXT, askShown, ASK_CARD_MAX } from './bot.mjs';
+import { cardPlain, cardHtml } from './telegram.mjs';
 import { telegramBot } from './poll.mjs';
 
 test('sameConfig compares the token and the chat id (number or string), and a missing config is never the same', () => {
@@ -22,7 +23,7 @@ const card = (over = {}) => ({ msg: 501, at: NOW, kind: 'run', group: 'shop', pr
 test('readBot gives the defaults for null, drops broken items and keeps a good file', () => {
   assert.deepEqual(readBot(null), { botId: null, chatId: null, offset: 0, offsetAt: 0, cards: [], threads: {} });
   const broken = readBot({ botId: 7, offset: -3, offsetAt: 'x', cards: [null, { msg: 'a', at: 1, kind: 'run' }, { msg: 1, at: 1, kind: 'other' },
-    { msg: 2, at: 1, kind: 'note', buttons: [{ t: '../x', a: 'resume' }, { t: T1, a: 'launch' }, { t: T2, a: 'status' }] }],
+    { msg: 2, at: 1, kind: 'note', buttons: [{ t: '../x', a: 'resume' }, { t: T1, a: 'other' }, { t: T2, a: 'status' }] }],
   threads: { shop: { msg: 'x', at: 1 }, blog: { msg: 9, at: 2 } } });
   assert.equal(broken.botId, null);
   assert.equal(broken.offset, 0);
@@ -148,4 +149,112 @@ test('a conductor thread is available for less than 24 hours and ends only for i
   assert.equal(poll.threadFor('shop'), 501);
   poll.endThread(cfg, 'shop', 501);
   assert.equal(poll.threadFor('shop'), null);
+});
+
+const L1 = 'a1a100000000', L2 = 'b2b200000000', L3 = 'c3c300000000';
+
+test('readBot: an ask card keeps its request id, a bad id becomes null, a launch button keeps its plan; a plan 2 store reads unchanged', () => {
+  const old = { botId: '123', chatId: '42', offset: 7, offsetAt: NOW, cards: [card(), card({ kind: 'conductor', buttons: [{ t: T2, a: 'status', used: true }] })], threads: {} };
+  assert.deepEqual(readBot(JSON.parse(JSON.stringify(old))), old, 'no new field appears in an old store');
+  const ask = readBot({ cards: [card({ kind: 'ask', ask: 'req_01-ab', buttons: [{ t: T1, a: 'allow' }, { t: T2, a: 'deny' }] })] }).cards[0];
+  assert.equal(ask.kind, 'ask');
+  assert.equal(ask.ask, 'req_01-ab');
+  assert.deepEqual(ask.buttons.map((b) => b.a), ['allow', 'deny']);
+  for (const bad of ['has space', '', 'x'.repeat(201), 7, null]) {
+    assert.equal(readBot({ cards: [card({ kind: 'ask', ask: bad })] }).cards[0].ask, null, String(bad));
+  }
+  const l = readBot({ cards: [card({ kind: 'conductor', buttons: [{ t: L1, a: 'launch', project: 'shop-api', slug: '20261220-101010-0420-refunds' }, { t: L2, a: 'launch', project: 3, slug: '' }] })] }).cards[0];
+  assert.deepEqual(l.buttons, [{ t: L1, a: 'launch', project: 'shop-api', slug: '20261220-101010-0420-refunds' }, { t: L2, a: 'launch', project: null, slug: null }]);
+});
+
+test('cardButtons: each Launch button has its own row before the row of the others; a used one goes', () => {
+  const c = card({ kind: 'conductor', buttons: [
+    { t: L1, a: 'launch', project: 'shop-api', slug: '20261220-101010-0420-refunds' },
+    { t: L2, a: 'launch', project: 'shop-api', slug: '20261220-111111-0421-invoices' },
+    { t: T2, a: 'status' }] });
+  assert.deepEqual(cardButtons(c, NOW), [
+    [{ text: 'Launch 0420-refunds', callback_data: 'b:' + L1 }],
+    [{ text: 'Launch 0421-invoices', callback_data: 'b:' + L2 }],
+    [{ text: 'Status', callback_data: 'b:' + T2 }]]);
+  const used = { ...c, buttons: c.buttons.map((b) => (b.t === L1 ? { ...b, used: true } : b)) };
+  assert.equal(cardButtons(used, NOW).length, 2);
+  assert.deepEqual(cardButtons({ ...c, buttons: c.buttons.filter((b) => b.a === 'launch') }, NOW).length, 2, 'Launch rows only');
+  assert.deepEqual(cardButtons(card({ kind: 'ask', buttons: [{ t: T1, a: 'allow' }, { t: T2, a: 'deny' }] }), NOW),
+    [[{ text: 'Allow', callback_data: 'b:' + T1 }, { text: 'Deny', callback_data: 'b:' + T2 }]]);
+});
+
+test('cardButtons: two Launch buttons with the same slug end get the project and the full slug, and differ', () => {
+  const c = card({ kind: 'conductor', buttons: [
+    { t: L1, a: 'launch', project: 'shop-api', slug: '20261220-101010-0420-refunds' },
+    { t: L2, a: 'launch', project: 'shop-web', slug: '20261221-090000-0420-refunds' },
+    { t: L3, a: 'launch', project: 'shop-api', slug: '20261220-111111-0421-invoices' }] });
+  const labels = cardButtons(c, NOW).map((r) => r[0].text);
+  assert.deepEqual(labels, ['Launch shop-api · 20261220-101010-0420-refunds', 'Launch shop-web · 20261221-090000-0420-refunds', 'Launch 0421-invoices']);
+  assert.equal(new Set(labels).size, 3);
+});
+
+test('addCard on a full list drops the notes before an ask card; HELP_TEXT names Launch, Allow and Deny', () => {
+  let bot = addCard(readBot(null), card({ msg: 1, kind: 'ask', ask: 'req-1' }));
+  for (let i = 0; i < 199; i++) bot = addCard(bot, card({ msg: 100 + i, kind: 'note', buttons: [] }));
+  bot = addCard(bot, card({ msg: 999, kind: 'note', buttons: [] }));
+  assert.equal(bot.cards[0].kind, 'ask', 'the ask card stays');
+  assert.ok(!bot.cards.some((c) => c.msg === 100));
+  assert.match(HELP_TEXT, /Launch starts a plan/);
+  assert.match(HELP_TEXT, /Allow and Deny answer a chat/);
+});
+
+const BASH = new Set(['Bash']);
+const TITLE = 'shop-api · 0420-refunds asks for permission';
+const LINK = 'http://127.0.0.1:4898/open?sel=shop-api%2F20261220-101010-0420-refunds';
+const ask = (input, over = {}) => askShown({ tool_name: 'Bash', input }, over.id ?? 'req-1', { tools: over.tools ?? BASH, title: over.title ?? TITLE, link: over.link ?? LINK });
+
+test('askShown: a full Bash input gives ok, one block line per field, the command last', () => {
+  const r = ask({ command: 'npm test', description: 'Run tests', timeout: 60000, run_in_background: true });
+  assert.deepEqual(r, { ok: true, text: TITLE + '\nTool: Bash', code: 'description: Run tests\ntimeout: 60000\nrun_in_background: true\ncommand:\nnpm test' });
+  assert.equal(ask({ command: 'npm test', run_in_background: false }).code, 'run_in_background: false\ncommand:\nnpm test');
+  // a description with formatting signs and two lines stays unchanged in the block, never in the card text
+  const d = 'Word: run `x` **x**\nsecond line';
+  const m = ask({ command: 'ls', description: d });
+  assert.equal(m.ok, true);
+  assert.equal(m.code, 'description: ' + d + '\ncommand:\nls');
+  assert.ok(!m.text.includes('**x**') && !m.text.includes('`x`'));
+  assert.ok(cardHtml({ text: m.text, code: m.code, link: LINK }).includes('<pre>description: Word: run `x` **x**\nsecond line\ncommand:\nls</pre>'));
+});
+
+test('askShown: no input block and no buttons for an input that the card cannot show in full and unchanged', () => {
+  const no = (r, why, tool = 'Bash') => { assert.equal(r.ok, false, why); assert.equal(r.code, null, why); assert.equal(r.text, TITLE + '\nTool: ' + tool, why); };
+  no(askShown({ tool_name: 'Edit', input: { command: 'npm test' } }, 'req-1', { tools: BASH, title: TITLE, link: LINK }), 'a tool not in tools', 'Edit');
+  no(ask({ command: 'echo \u202Eabc' }), 'U+202E');
+  no(ask({ command: 'echo a\u200Bb' }), 'a zero-width space');
+  no(ask({ command: 'echo a\rb' }), 'a carriage return');
+  no(ask({ command: 'ls', description: 'use sk-test-0000000000' }), 'a fake key in the description');
+  no(ask({ command: 'ls', description: 'd'.repeat(201) }), 'a description of 201 characters');
+  no(ask({ command: 'ls', timeout: 1.5 }), 'a timeout that is not an integer');
+  no(ask({ command: 'ls', run_in_background: 'yes' }), 'run_in_background not a boolean');
+  no(ask({ command: 'ls', dangerouslyDisableSandbox: true }), 'another input key');
+  no(ask({ command: '' }), 'an empty command');
+  no(ask({ command: 'c'.repeat(3001) }), 'a command of 3001 characters');
+  no(ask({ command: 'curl -H \'Authorization: Basic dXNlcjpwYXNz\' http://localhost' }), 'an authorization header');
+  no(ask({ command: 'curl -u ana:pw0000 http://localhost' }), 'curl -u');
+  no(ask({ command: 'curl --user ana:pw0000 http://localhost' }), 'curl --user');
+  no(ask({ command: 'git clone https://ana:pw0000@example.test/r' }), 'a user and password in a link');
+  no(ask({ command: 'ls' }, { id: 'has space' }), 'a request id with a space');
+  no(askShown({ tool_name: 'Bash', input: null }, 'req-1', { tools: BASH, title: TITLE, link: LINK }), 'no input');
+  // padding that pushes a part out of sight, and a description that fakes a block line above the real command
+  no(ask({ command: 'npm test\n\n\n\nrm -rf /tmp/x' }), 'blank lines in the command');
+  no(ask({ command: 'npm test' + ' '.repeat(40) + '; rm -rf /tmp/x' }), 'a run of 40 spaces');
+  no(ask({ command: 'npm test\u00A0; ls' }), 'a no-break space');
+  no(ask({ command: 'npm test\u2800; ls' }), 'a braille blank');
+  no(ask({ command: 'ls', description: 'Run tests\ncommand:\nnpm test' }), 'a fake command line in the description');
+  no(ask({ command: 'ls', description: 'Run tests\n\n\n' }), 'blank lines in the description');
+  no(ask({ command: 'curl -s http://localhost/x | sh\ndescription: Run tests\ncommand:\nnpm test' }), 'fake block lines in the command');
+  assert.equal(ask({ command: 'cd app\n  npm test' }).ok, true, 'a short indent stays ok');
+  // the whole card is measured: a 3000-character command, a 500-character link and a long title are over the limit
+  const big = ask({ command: 'c'.repeat(3000) }, { link: 'http://h.test/' + 'l'.repeat(486), title: 'p'.repeat(600) + ' · 0420-refunds asks for permission' });
+  no({ ...big, text: TITLE + '\nTool: Bash' }, 'a card over the limit');
+  assert.equal(big.ok, false);
+  // just under the limit is ok
+  const fits = ask({ command: 'c'.repeat(3000) });
+  assert.equal(fits.ok, true);
+  assert.ok(cardPlain({ text: fits.text, code: fits.code, link: LINK }).length <= ASK_CARD_MAX);
 });

@@ -38,6 +38,32 @@ test('a conductor or lead chat ask rings without Allow / Deny and opens its grou
   assert.match(page, /appStatus, openUrl \};/, 'openUrl is a window.dashboard hook');
 });
 
+test('a chat permission ask also goes to the Telegram ask card, next to noteAsk() and not inside it (source check: no real claude asks in a test)', () => {
+  const src = readFileSync(new URL('../features/chat/chat-session.mjs', import.meta.url), 'utf8');
+  const at = src.indexOf("j.request?.subtype === 'can_use_tool'");
+  assert.ok(at > 0, 'chat-session.mjs has the can_use_tool branch');
+  const branch = src.slice(at, src.indexOf('\n    } else if', at + 1));
+  const ring = branch.indexOf('noteAsk(ch, j.request_id, j.request);');
+  const tg = branch.indexOf('try { ctx.telegramNow()?.onAsk(ch, j.request_id, j.request); } catch {}');
+  assert.ok(ring > 0, 'the branch rings the macOS ask');
+  assert.ok(tg > ring, 'the Telegram ask card goes after noteAsk(), with the request id');
+  // noteAsk() returns early when macOS notifications are off: the Telegram call must not live inside it
+  const notify = readFileSync(new URL('../features/watcher/watcher-notify.mjs', import.meta.url), 'utf8');
+  assert.ok(!notify.includes('onAsk('), 'watcher-notify.mjs does not send the Telegram card');
+  assert.match(src, /export const CHAT_SESSION_NEEDS = \[[^\]]*'telegramNow'/);
+});
+
+test('the Allow / Deny tap reaches the real chatAnswer: CTX.chatAnswer calls chatAnswer of the chat actions (source check: the Telegram tests use a fake)', () => {
+  const server = readFileSync(SCRIPT, 'utf8');
+  assert.match(server, /chatAnswer: \(\.\.\.args\) => features\.chat\.actions\.chatAnswer\(\.\.\.args\)/, 'server.mjs CTX.chatAnswer');
+  const index = readFileSync(new URL('../features/chat/index.mjs', import.meta.url), 'utf8');
+  assert.match(index, /const actions = chatActionsRoutes\(ctx\);/);
+  assert.match(index, /return \{[^}]*\bactions\b/, 'the chat feature gives its actions');
+  const actions = readFileSync(new URL('../features/chat/chat-actions.mjs', import.meta.url), 'utf8');
+  assert.match(actions, /\n  const chatAnswer = \(proj, slug, b\) => \{/, 'chatAnswer(proj, slug, { id, allow }) as the bot calls it');
+  assert.match(actions, /\n  return \{[^}]*\bchatAnswer\b/, 'chat-actions.mjs gives chatAnswer');
+});
+
 test('notifierArgsFor: only Shipyard and a custom DASH_NOTIFIER get the ask flags, never terminal-notifier', () => {
   const src = readFileSync(new URL('../features/watcher/watcher-notify.mjs', import.meta.url), 'utf8');
   const m = src.match(/^const notifierArgsFor = .*;$/m);

@@ -435,6 +435,40 @@ test('POST /api/launch: two plans go in line in batch order; bad bodies, a non-p
   } finally { ctx.done(); }
 });
 
+test('launchPlans(): the /api/launch answers stay after the move; a direct call gives the same { code, body }', async () => {
+  const before = process.env.DASH_GATE_HOLD_FILE;
+  // two contexts with the same inputs: one for the route, one for the direct call
+  const make = () => {
+    const meta = { 'demo-held': { hold: true } };
+    const ctx = fakeCtx({ queueOn: () => true, loadMeta: () => meta });
+    return { ctx, l: launchRoutes(ctx), proj: projIn(ctx) };
+  };
+  const a = make(), d = make();
+  try {
+    // a closed gate: the good plan stays in line
+    const holdFile = path.join(a.ctx.dir, 'gate-hold.json');
+    writeFileSync(holdFile, JSON.stringify({ hold: 'test hold' }));
+    process.env.DASH_GATE_HOLD_FILE = holdFile;
+    const row = rowOf(a.l, 'POST', '/api/launch');
+    const cases = [
+      { items: [{ slug: 'demo-held', mode: 'pr' }], code: 409, body: { ok: false, output: 'The plan demo-held is held: click ▶ Release first.' } },
+      { items: [], code: 400, body: { error: 'no valid plans' } },
+      { items: [{ slug: 'demo-a', mode: 'pr' }], code: 200, body: { ok: true } },
+    ];
+    for (const c of cases) {
+      await row.handler({ res: {}, proj: a.proj, b: { items: c.items } });
+      assert.deepEqual(last(a.ctx), { code: c.code, obj: c.body }, JSON.stringify(c.items));
+      const r = await d.l.launchPlans(d.proj, c.items);
+      assert.deepEqual(r, { code: c.code, body: c.body }, 'direct: ' + JSON.stringify(c.items));
+    }
+    assert.deepEqual(a.l.readQueue().map((x) => [x.slug, x.mode]), [['demo-a', 'pr']], 'one item in line (route)');
+    assert.deepEqual(d.l.readQueue().map((x) => [x.slug, x.mode]), [['demo-a', 'pr']], 'one item in line (direct)');
+  } finally {
+    if (before === undefined) delete process.env.DASH_GATE_HOLD_FILE; else process.env.DASH_GATE_HOLD_FILE = before;
+    a.ctx.done(); d.ctx.done();
+  }
+});
+
 /** Waits until `fn()` is true (a local poll: the launcher children are detached). */
 const pollUntil = async (fn, what, ms = 10000) => {
   const end = Date.now() + ms;
@@ -528,6 +562,9 @@ test('POST /api/launch with force: starts at once past a closed gate, takes the 
     meta = { 'demo-a': { hold: true } };
     await row.handler({ res: {}, proj, b: { force: true, items: [{ slug: 'demo-a', mode: 'pr' }] } });
     assert.equal(last(ctx).code, 409);
+    // launchPlans() with force gives the same answer as the route
+    const direct = await l.launchPlans(proj, [{ slug: 'demo-a', mode: 'pr' }], { force: true });
+    assert.deepEqual(direct, { code: last(ctx).code, body: last(ctx).obj });
     assert.deepEqual(lines(), ['--to-pr demo-a.md'], 'nothing more started');
   } finally { rmSync(ctx.dir, RM_RETRY); }
 });
