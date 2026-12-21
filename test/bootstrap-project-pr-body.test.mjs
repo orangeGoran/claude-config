@@ -585,14 +585,29 @@ test('a browser-test project: Step 2.5 runs each round in a new browser-tester a
       'a round that you run yourself after a refused command',
       'that such a round 2 did not report as tested stays',
       'When the browser-tester agent is missing',
+      // the replay round (plan 2 of the browser test diet)
+      '**Round 2 starts with the replay.**',
+      'scripts/replay.mjs run',
+      '--items <items.json> --retest',
+      'A browser-tester agent runs round 2 only when',
+      'has no replay entry',
+      'run the replay once more with `--retest <the findings of the repaired scripts>`',
+      'The replay and its repair round are one round',
+      'An output with no `replay:` summary line, or exit 2',
+      'gets one more replay',
+      'side effect of the last fix',
+      'run `compare.mjs <items.json>` with `QA_RUN_SLUG=<plan slug>`',
+      '`QA_DIR=<the QA_DIR of round 1>`',
+      'its `broken`, `not decided` and `no replay` lines',
     ]) assert.ok(step.includes(want), want);
     assert.ok(!step.includes('and retest that screen'), 'the session no longer retests the screen itself');
     assert.ok(!step.includes('at most 3 rounds'), 'the cap is 2 rounds');
     assert.ok(!step.includes("the tester's `notTested` list is empty"), 'only the budget items start a round');
     const line = summaryBrowserLine(t3);
-    for (const want of ['incomplete: <k> items not tested', 'fixed, not retested']) assert.ok(line.includes(want), `summary (tickets): ${want}`);
+    for (const want of ['incomplete: <k> items not tested', 'fixed, not retested', 'the replay line of the last round that packed', '`items: <absolute path of items.json>`']) assert.ok(line.includes(want), `summary (tickets): ${want}`);
     const phase = readF(repo, '.claude/skills/skill-auto-pipeline/phase-implement-test.md');
     for (const want of ['after 2 rounds', 'incomplete: <k> items not tested', 'browser test incomplete: <item>',
+      'the replay line and its `items:` line', 'first remove the earlier replay line and its `items:` line',
       'browser test not retested: <finding> (<reason>)', 'first remove the earlier',
       'the earlier `incomplete: <k> items not tested` line under `## Browser test`', 'none when this run tested every item',
       'never stop the run at `NEEDS DECISION`']) assert.ok(phase.includes(want), `phase-implement-test: ${want}`);
@@ -622,7 +637,21 @@ test('an incomplete browser test reaches the owner: decision sheet, finish and f
         '- browser: tested on the merged tree (no item not tested)',
         'it replaces the `- browser:` line of an earlier session',
         'When the round ran in the browser-tester agent',
-        'write no `- browser:` line and keep the earlier one']) assert.ok(finish.includes(want), `skill-6-finish: ${want}`);
+        'write no `- browser:` line and keep the earlier one',
+        // the finish rerun replays first
+        'replay first', '--retest <the findings that the report marks fixed>', '--items <the items: path of that section>',
+        'QA_APP_URL=<URL of the merged tree>', 'Open the after shots of each `look:` line',
+        'Then run `compare.mjs <the items: path of that section>` again with `QA_RUN_SLUG=<plan slug>`',
+        'node /Users/ana/.claude/skills/browser-usability-test/scripts/replay.mjs run <path> --items',
+        '- browser-new: needs you (new findings on the merged tree:', 'also when no agent ran',
+        'set its `result` in that `items.json` as section 8 of the skill says',
+        '`QA_DIR=<the folder two levels above replay.json>`', '`--dir=<qaDir>` for each other `qaDir` of `replay.json`',
+        '- browser-new: no new findings on the merged tree', 'replaces the `- browser-new:` line of an earlier finish',
+        'no `- browser:` line is written (the earlier one stays)',
+        'or the report has an `incomplete: <k> items not tested` line',
+        'stop the server and clean up as Step 2.5 item 6 says']) assert.ok(finish.includes(want), `skill-6-finish: ${want}`);
+      const followUps = readF(repo, '.claude/skills/skill-5-ship/follow-ups.md');
+      for (const want of ['--retest <the fixed findings>', 'no agent runs', 'QA_APP_URL=<URL of this tree>', '--items <the items: path of the run report>', 'node /Users/ana/.claude/skills/browser-usability-test/scripts/replay.mjs run <path> --items', 'set each `result` in that `items.json`', '`QA_DIR=<the folder two levels above replay.json>`']) assert.ok(followUps.includes(want), `follow-ups: ${want}`);
       assert.ok(readF(repo, '.claude/skills/skill-auto-pipeline/phase-verify.md')
         .includes('lines of the Test phase are not such items'), 'phase-verify: the browser lines never go to needs-decision.md');
       assert.ok(bodyBlock(skillOf(repo, 'skill-5-ship')).includes('fixed in <short sha>, not retested:'), 'skill-5-ship: fixed, not retested');
@@ -633,7 +662,8 @@ test('an incomplete browser test reaches the owner: decision sheet, finish and f
       for (const want of ['incomplete: <k> items not tested', 'browser test incomplete: <item>',
         'browser test not retested: <finding> (<reason>)', 'first remove the earlier',
         'the earlier `incomplete: <k> items not tested` line under `## Browser test`', 'none when this run tested every item',
-        'never stop the run at `NEEDS DECISION`']) assert.ok(fast.includes(want), `phase-fast: ${want}`);
+        'never stop the run at `NEEDS DECISION`', 'with the replay line and its `items:` line', 'first remove the earlier replay line and its `items:` line'])
+        assert.ok(fast.includes(want), `phase-fast: ${want}`);
       assert.doesNotMatch(sheet + finish + fast, /@@/);
     }
     const line = summaryBrowserLine(skillOf(noTickets.repo, 'skill-3-test'));

@@ -24,6 +24,8 @@ import {
   settleLog,
   summarizeLog,
 } from "./log-summary.mjs";
+// check(cond, message) throws "check failed: …", so replay.mjs tells a defect from a broken script.
+export { check } from "./replay.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const SKILL_DIR = resolve(HERE, "..");

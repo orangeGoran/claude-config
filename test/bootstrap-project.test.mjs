@@ -765,7 +765,11 @@ test('the browser tester renders: a Sonnet agent with a lean start, a budget, th
       'keep the check as it is and report it', 'the After shot only', 'the version files',
       '`not tested (budget): <route>, <width>, <check>`',
       'test only the findings and the untested items of the brief, and the screens that their fixes changed, at the widths of the finding',
-      'remove an item from `notTested` when the round tests it', 'Save `items.json` after each route']) assert.ok(agent.includes(x), `agent: ${x}`);
+      'remove an item from `notTested` when the round tests it', 'Save `items.json` after each route',
+      // the replay set (plan 2 of the browser test diet)
+      'check(cond, message)', '## Replay set', 'replay.mjs pack', '--to <QA_DIR>/replay/<plan slug>', 'replay: none (<first error>)',
+      'A repair round', 'in a repair round: the replay path', 'Leave out the scripts of the old code',
+      'copy each named broken script from the replay folder to the scratchpad']) assert.ok(agent.includes(x), `agent: ${x}`);
     assert.doesNotMatch(agent, /@@/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
