@@ -1,0 +1,22 @@
+kind: performance
+audience: internal
+scope: auto-pipeline
+summary: |
+  Pipeline runs use fewer tokens. After a compaction in the Implement phase, the
+  session gets the plan header, the next open plan step and a list of the plan
+  sections, so it does not read the whole plan again. Pipeline sessions also hide
+  8 more skills that no run calls. The owner's chats keep every skill.
+internal: |
+  Template `compact-hooks.mjs post`: in the Implement phase (no `## Implementation`
+  and no `handoff: written; ` line in the report) with an open plan step, it prints
+  `PLAN_RULE` in place of `CONTINUE_RULE`, the `## ` section index with line ranges
+  (`Hard rules` first), the plan header and the text of the next open step, all
+  inside the 10,000-character JSON limit (a short form when the room is small, the
+  old text when there is no room). The steps heading comes from
+  `rules.planSections.steps` of `.claude/bootstrap.json` (default `Steps`).
+  `readReport()` returns the new fields `handled` and `implementing`.
+  Template `auto-pipeline.sh`: `LEAN_OFF_SKILLS` adds `init`, `keybindings-help` and
+  `security-review`; the new array `LEAN_OFF_REPO_SKILLS` (plans-parallel,
+  skill-1-plan, skill-auto-validate-plan, skill-validate-plan, staging-review) is
+  set to "off" in `skillOverrides` with no folder check. A project gets both with
+  its next bootstrap upgrade.

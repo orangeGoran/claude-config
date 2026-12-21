@@ -111,8 +111,12 @@ LEAN_OFF_TOOLS=(CronCreate CronDelete CronList EnterWorktree ExitWorktree ListAg
 # Lean start: the built-in skills that no pipeline skill calls. write_run_settings turns them off
 # (skillOverrides), with the user skills and the synced claude.ai skills. code-review stays on.
 LEAN_OFF_SKILLS=(batch claude-api claude-approvals dataviz debug deep-research design-sync doctor eval-builder
-  fewer-permission-prompts loop plugin-authoring run run-skill-generator schedule simplify update-config verify
-  workflow-authoring)
+  fewer-permission-prompts init keybindings-help loop plugin-authoring run run-skill-generator schedule
+  security-review simplify update-config verify workflow-authoring)
+# Lean start: the repo skills that only a person starts. write_run_settings turns them off with no
+# folder check (they are the repo's own skills). Not contracts-jump: the dashboard starts a jump plan
+# as a pipeline run (contracts-jump/SKILL.md).
+LEAN_OFF_REPO_SKILLS=(plans-parallel skill-1-plan skill-auto-validate-plan skill-validate-plan staging-review)
 
 # --add-dir for a browser-test run: run.mjs runs click scripts only from a temp folder, and a
 # headless session writes only in its working directories. /tmp/claude-<uid> holds the
@@ -535,7 +539,8 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
   # instructions, no ~/.claude/CLAUDE.md (claudeMdExcludes: the user settings stay), and these
   # skills off: the user-level skills, the synced claude.ai skills (~/.claude/skills/synced/<id>/<name>)
   # and LEAN_OFF_SKILLS. browser-usability-test and the names that the repo has in .claude/skills/
-  # stay on (the repo's own skill wins over a user skill of that name).
+  # stay on (the repo's own skill wins over a user skill of that name). The repo skills of
+  # LEAN_OFF_REPO_SKILLS (only a person starts them) are off with no folder check.
   local lean=off skills='{}' d name own="${3:-$REPO}" names=()
   if [ "$(lean_start)" = on ]; then
     lean=on
@@ -548,6 +553,7 @@ write_run_settings() { # $1 = output path, $2 = mode (verify|commit|pr), $3 = th
       [ ! -d "$own/.claude/skills/$name" ] || continue
       names+=("$name")
     done
+    names+=(${LEAN_OFF_REPO_SKILLS[@]+"${LEAN_OFF_REPO_SKILLS[@]}"})
     skills="$(jq -n '$ARGS.positional | unique | map({ key: ., value: "off" }) | from_entries' --args ${names[@]+"${names[@]}"})"
   fi
   jq -n --arg repo "$REPO" --argjson pr "$pr_rules" --argjson prdeny "$pr_deny" --arg hooks "$hooks" --arg window "$window" \
@@ -1089,7 +1095,8 @@ compact_window() {
 
 # Prints the lean start state of a session for AUTO_PIPELINE_LEAN_START: "on" (unset, empty or
 # any value but 0), or "off: AUTO_PIPELINE_LEAN_START=0". On: the run settings turn off the
-# claude.ai connectors, the skills that the run does not use, ~/.claude/CLAUDE.md, auto memory and
+# claude.ai connectors, the skills that the run does not use (also the repo skills that only a
+# person starts, LEAN_OFF_REPO_SKILLS), ~/.claude/CLAUDE.md, auto memory and
 # the built-in git instructions (write_run_settings), and both claude -p calls get --strict-mcp-config
 # (no MCP server of the repo or the user) and the tools of LEAN_OFF_TOOLS in --disallowedTools (deny_args). A pure case on the value: it never fails under set -e.
 lean_start() {

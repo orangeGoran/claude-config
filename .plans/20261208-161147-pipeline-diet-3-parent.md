@@ -154,7 +154,7 @@ From the compaction check (**Findings of the compaction check (2026-12-10)**). O
 
 From the token check of acme-api run 1126 (2026-12-14): the implement session read the whole plan 20 times after its 17 compactions, and each session start still carries 25.5k characters of skill list. Owner decisions 2026-12-14: 1A (the restore hook prints the plan parts itself), 2A (hide the unused bundled and repo skills in pipeline sessions only).
 
-16. **The plan parts after a compaction, and a shorter skill list** — `.plans/20261214-122554-compaction-restore-and-skill-list.md`. After a compaction in the Implement phase, the restore hook prints the plan header, the next open step and the section index in place of a whole-plan re-read; lean start hides 8 more skills that no run calls (3 bundled, 5 person-only repo skills; the rest is off since ddc8ff92).
+16. **The plan parts after a compaction, and a shorter skill list** — `.plans/done/20261214-122554-compaction-restore-and-skill-list.md`, built. After a compaction in the Implement phase, the restore hook prints the plan header, the next open step and the section index in place of a whole-plan re-read; lean start hides 8 more skills that no run calls (3 bundled, 5 person-only repo skills; the rest is off since ddc8ff92).
 
 ## Later (not a plan yet)
 

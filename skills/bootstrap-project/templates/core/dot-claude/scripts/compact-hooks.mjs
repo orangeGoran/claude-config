@@ -15,7 +15,10 @@
 //        "compaction inside a step: session <id> (last step: <line or none>)".
 // post — prints one JSON object {"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":…}}
 //        with the plan, the report, the status, the newest Timeline lines, the Step lines (the newest
-//        line per step number) and the handoff file, and the rule to continue the phase. Appends the
+//        line per step number) and the handoff file, and the rule to continue the phase. In the
+//        Implement phase (no "## Implementation" and no "handoff: written; " line in the report) with an
+//        open plan step, it also prints the plan section index, the plan header and the text of the next
+//        open plan step, so the session does not read the whole plan again. Appends the
 //        Timeline line "compaction inside a step: context restored".
 //        With AUTO_PIPELINE_RUN_ENDED=1 (the end-of-run /compact of auto-pipeline.sh) it adds only
 //        the paths and "This run has ended", and writes no Timeline line.
@@ -61,13 +64,20 @@ const STEP_RE = /^Step ([0-9]+)(?:[-–]([0-9]+))?: (done|skipped) — /;
 /** The widest step range that one Step line can name; a wider range counts only its first step. */
 const MAX_RANGE = 60;
 
-export const CONTINUE_RULE = 'This session was compacted inside a phase. The uncommitted work is in the worktree. '
+const RULE_START = 'This session was compacted inside a phase. The uncommitted work is in the worktree. '
   + 'Continue the phase that the status and the Timeline lines show: read git status, the skill of that phase '
-  + '(and `.claude/skills/skill-auto-pipeline/SKILL.md` with the file that its **Where you are** table names, when that section exists) '
-  + 'and the plan again before you continue. '
-  + 'Step lines apply only to the Implement phase: a done step is finished, a skipped step waits for the owner; '
+  + '(and `.claude/skills/skill-auto-pipeline/SKILL.md` with the file that its **Where you are** table names, when that section exists) ';
+const RULE_END = 'Step lines apply only to the Implement phase: a done step is finished, a skipped step waits for the owner; '
   + 'continue at the first plan step whose newest Step line is not `done`, and skip a step whose newest line is `skipped` unless the owner or the policy answered it. '
   + 'The report wins over this summary.';
+export const CONTINUE_RULE = `${RULE_START}and the plan again before you continue. ${RULE_END}`;
+/** The rule of the post hook when it prints the plan parts (Implement phase, an open plan step). */
+export const PLAN_RULE = `${RULE_START}before you continue. `
+  + 'Do not read the whole plan again: the line ranges of the plan sections, the plan header and the next open plan step are below. '
+  + 'Read the `## Hard rules` range now with Read (offset and limit) when the list names it, and read another range only when this step needs it. '
+  + 'After this step, read each next step of the plan (in its steps section) before you do it. '
+  + 'When the **Where you are** table shows that the Implement phase did not start yet (preflight), finish that part first: the step below is the next plan step, not the current task. '
+  + RULE_END;
 export const ENDED_RULE = "This run has ended: do not continue it. Answer the owner's follow-ups from the report.";
 
 /** Returns the text cut to max characters, with a note at the end when it was cut. */
@@ -86,12 +96,17 @@ export function cut(text, max = MAX_CHARS) {
  * leave out the Step lines, which only the Step part shows (so a hook prints each Step line once). steps:
  * the newest "Step <n>: done|skipped — " (or "Step <n>-<m>: …") text per step number, each text once, sorted by number, at most 60;
  * stepsLeft: the count left out; lastStep: the last Step text in file order, or null.
+ * handled: every step number that has a done or skipped Step line, sorted, with no cap (a range line
+ * counts for each number in it, with the same MAX_RANGE rule as steps). implementing: true when the
+ * report has no "## Implementation" line and no "handoff: written; " line (either line means that
+ * the Implement phase is over).
  */
 export function readReport(text) {
   const lines = text.split('\n');
-  let plan = null, status = null, at = -1, end = lines.length;
+  let plan = null, status = null, at = -1, end = lines.length, implementing = true;
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
+    if (/^## Implementation\s*$/.test(l) || l.includes('handoff: written; ')) implementing = false;
     if (plan === null) { const m = /^- \*\*Plan\*\*: *(.*)$/.exec(l); if (m) plan = m[1].trim(); }
     if (status === null && /^## Status:/.test(l)) status = l.replace(/^## Status:\s*/, '').replace(/\s+$/, '');
     if (at < 0 && l.replace(/\s+$/, '') === '## Timeline') at = i;
@@ -120,7 +135,146 @@ export function readReport(text) {
     plan, status,
     inSection: inSection.slice(-GROUP), after: after.slice(-GROUP),
     steps: all.slice(0, MAX_STEPS), stepsLeft: Math.max(0, all.length - MAX_STEPS), lastStep,
+    handled: [...byStep.keys()].sort((a, b) => a - b), implementing,
   };
+}
+
+/**
+ * Returns the heading of the steps section of a plan: rules.planSections.steps of
+ * <root>/.claude/bootstrap.json when it is a text that is not empty, else 'Steps' (the default of
+ * render.mjs). A missing file, bad JSON or another error gives 'Steps': the hook never fails.
+ */
+export function stepsHeading(root) {
+  try {
+    const v = JSON.parse(readFileSync(path.join(root, '.claude/bootstrap.json'), 'utf8'))?.rules?.planSections?.steps;
+    return typeof v === 'string' && v.trim() ? v : 'Steps';
+  } catch { return 'Steps'; }
+}
+
+// a backtick fence has no backtick after it (CommonMark), so "```npm test``` passes" is inline code, not a fence
+const FENCE_OPEN_RE = /^\s*(`{3,}(?=[^`]*$)|~{3,})/;
+const OWNER_MARK = '(owner, by hand';
+// a code span: a run of backticks, then text, then a run of the same length (CommonMark), so ``x`` is one span
+const CODE_SPAN_RE = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
+
+/**
+ * Splits a plan text into its parts. Returns {header, index, steps}. Lines inside a fenced code block
+ * (``` or ~~~, any indent; the block ends only at a line with the same fence character, at least as
+ * many, and nothing else) are never headings or step items. header: the lines before the first
+ * "## " line. index: one {title, from, to} per "## " line (1-based line numbers; to is the line
+ * before the next "## " line, or the last line). steps: one {number, from, to, text, ownerMark} per
+ * line that starts with "<number>. " inside the section whose title is heading; the first line of a
+ * number wins, a later line with the same number stays in the text of the item above it. ownerMark:
+ * the first line holds "(owner, by hand" outside a backtick span. No such section gives steps: [].
+ */
+export function planParts(text, heading) {
+  const lines = String(text).split('\n');
+  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+  const heads = [], items = [];
+  let fence = null;
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (fence) {
+      const t = l.trim();
+      if (t.length >= fence.length && [...t].every((c) => c === fence[0])) fence = null;
+      continue;
+    }
+    const f = FENCE_OPEN_RE.exec(l);
+    if (f) { fence = f[1]; continue; }
+    if (l.startsWith('## ')) heads.push(i);
+    else { const m = /^([0-9]+)\. /.exec(l); if (m) items.push({ i, number: Number(m[1]) }); }
+  }
+  const index = heads.map((h, k) => ({ title: lines[h].slice(3).trim(), from: h + 1, to: k + 1 < heads.length ? heads[k + 1] : lines.length }));
+  const header = lines.slice(0, heads.length ? heads[0] : lines.length).join('\n').replace(/\s+$/, '');
+  const sec = index.find((s) => s.title === String(heading).trim());
+  const steps = [];
+  if (sec) {
+    const seen = new Set();
+    const starts = items.filter((x) => x.i + 1 > sec.from && x.i + 1 <= sec.to && !seen.has(x.number) && seen.add(x.number));
+    starts.forEach((x, k) => {
+      const from = x.i + 1;
+      const to = k + 1 < starts.length ? starts[k + 1].i : sec.to;
+      steps.push({
+        number: x.number, from, to,
+        text: lines.slice(from - 1, to).join('\n').replace(/\s+$/, ''),
+        ownerMark: lines[x.i].replace(CODE_SPAN_RE, '').includes(OWNER_MARK),
+      });
+    });
+  }
+  return { header, index, steps };
+}
+
+/** Returns the step with the smallest number that is not in handled, or null. A step with ownerMark counts too. */
+export function openStep(handled, steps) {
+  const done = new Set(handled || []);
+  let best = null;
+  for (const s of steps || []) if (!done.has(s.number) && (!best || s.number < best.number)) best = s;
+  return best;
+}
+
+/** The JSON-character budgets of the plan index and the plan header in planLines. */
+export const PLAN_BUDGET = { index: 900, header: 600, minStep: 600 };
+/** The line after the step text of a step with ownerMark. */
+export const OWNER_NOTE = 'This step names owner work (owner, by hand). Do its automatic part with the normal loop of /skill-2-implement (code, unit test, scoped run), and write the owner part under Open items. '
+  + 'Then write its Step line: done only after the scoped run of the automatic part passed, or skipped — owner, by hand when the whole step is the owner\'s.';
+
+/** Returns the JSON length of lines joined with line ends. */
+const jsonLines = (xs) => jsonLength(xs.join('\n'));
+
+/**
+ * Returns the index lines: the Hard rules entry first (or "The plan has no ## Hard rules section."),
+ * then the other entries while they fit in budget JSON characters, then a "left out" line.
+ */
+function indexLines(index, budget) {
+  const entry = (s) => `   ${s.title}: ${s.from}-${s.to}`;
+  const hard = index.find((s) => s.title === 'Hard rules');
+  const out = ['Plan sections (title: lines):', hard ? entry(hard) : 'The plan has no ## Hard rules section.'];
+  const rest = index.filter((s) => s !== hard);
+  const noteOf = (n) => `   ${n} sections left out: find the other ## headings with Grep`;
+  for (let k = 0; k < rest.length; k++) {
+    const tail = k + 1 < rest.length ? [noteOf(rest.length - k - 1)] : [];
+    if (jsonLines([...out, entry(rest[k]), ...tail]) > budget) {
+      out.push(noteOf(rest.length - k));
+      return out;
+    }
+    out.push(entry(rest[k]));
+  }
+  return out;
+}
+
+/**
+ * Returns the plan lines of the post hook, at most room JSON characters, or null. Null when the
+ * Implement phase is over (facts.implementing false), when there is no plan, no open step, not
+ * enough room, or on any error (the hook never fails). The lines: the section index (Hard rules
+ * first), the plan header, and the text of the next open plan step (cut to the room that is left).
+ * When the room for the step text is under 600, only the short form: the index and one line that
+ * names the step, its line range and the line range of the plan header.
+ */
+export function planLines(root, facts, room) {
+  try {
+    if (!facts || !facts.implementing || !facts.plan) return null;
+    const parts = planParts(readFileSync(path.resolve(root, facts.plan), 'utf8'), stepsHeading(root));
+    const step = openStep(facts.handled, parts.steps);
+    if (!step) return null;
+    const index = indexLines(parts.index, PLAN_BUDGET.index);
+    const header = ['Plan header:', jsonPrefix(parts.header, PLAN_BUDGET.header, '\n… (cut: read the top of the plan for the rest)')];
+    const label = `Next open plan step (plan lines ${step.from}-${step.to}):`;
+    const tail = step.ownerMark ? [OWNER_NOTE] : [];
+    // the step text gets the room left after the other lines and the line ends around it
+    const stepRoom = room - jsonLines([...index, ...header, label, ...tail]) - jsonLength('\n') * (tail.length ? 2 : 1);
+    if (stepRoom >= PLAN_BUDGET.minStep) {
+      const body = jsonPrefix(step.text, stepRoom, `\n… (cut: read plan lines ${step.from}-${step.to} for the rest)`);
+      return [...index, ...header, label, body, ...tail];
+    }
+    // the short form prints no plan header, so it names the header lines to read
+    const headerTo = parts.index.length ? parts.index[0].from - 1 : 0;
+    const short = `Next open plan step: ${step.number} (plan lines ${step.from}-${step.to}): read it with Read.`
+      + (headerTo > 0 ? ` The plan header is not printed: read plan lines 1-${headerTo} with Read too.` : '');
+    const small = indexLines(parts.index, Math.max(0, room - 200 - jsonLength(`\n${short}`)));
+    // the Hard rules line always stays: when the small index has a "left out" line, it is the last
+    const out = [...small, short];
+    return jsonLines(out) <= room ? out : null;
+  } catch { return null; }
 }
 
 /** The longest report line (Timeline, Step, git status) that a hook prints; a longer one is cut. */
@@ -249,16 +403,33 @@ export function preText({ facts, report, cwd }) {
   return cut(lines.join('\n'));
 }
 
-/** Returns the text that the SessionStart hook adds after the compaction. */
-export function postText({ facts, report, ended }) {
+/**
+ * Returns the text that the SessionStart hook adds after the compaction. root: the top folder of the
+ * checkout; with it, in the Implement phase with an open plan step, the text starts with PLAN_RULE
+ * and holds the plan lines (planLines) after the Step lines. Else the text starts with CONTINUE_RULE.
+ */
+export function postText({ facts, report, ended, root }) {
   const handoff = handoffOf(report);
   if (ended) {
     return cut([ENDED_RULE, `Plan: ${facts?.plan || '(unknown)'}`, `Report: ${report}`, `Handoff file: ${handoff}`].join('\n'));
   }
   let handoffText = null;
   try { if (existsSync(handoff)) handoffText = readFileSync(handoff, 'utf8').slice(0, HANDOFF_CHARS); } catch { /* no handoff text */ }
+  const headOf = (rule, plan) => headText({ facts, report, handoff, handoffText, rule, plan });
+  // the plan lines get the room that the head with PLAN_RULE leaves, less 400 for a short handoff start
+  const plan = root ? planLines(root, facts, MAX_CHARS - ENVELOPE - jsonLength(headOf(PLAN_RULE, [])) - 400) : null;
+  const head = plan ? headOf(PLAN_RULE, plan) : headOf(CONTINUE_RULE, []);
+  if (handoffText === null) return cut(head);
+  // the handoff text gets the space that is left in the JSON of postJson (its escapes counted),
+  // so the facts and the plan lines above are never cut; the line end between them is 2 characters in JSON (\n)
+  const room = MAX_CHARS - jsonLength(head) - ENVELOPE - jsonLength('\n');
+  return `${head}\n${jsonPrefix(handoffText, room)}`;
+}
+
+/** Returns the head of the post text: the rule, the facts, the Step lines, the plan lines and the handoff line. */
+function headText({ facts, report, handoff, handoffText, rule, plan }) {
   const lines = [
-    CONTINUE_RULE,
+    rule,
     '',
     `Plan: ${clip(facts.plan || '(no Plan line in the report)', 600)}`,
     `Report: ${report}`,
@@ -269,14 +440,10 @@ export function postText({ facts, report, ended }) {
     ...indent(timelineLines(facts.after)),
     'Step lines (the newest line per step number):',
     ...indent(stepLines(facts)),
+    ...plan,
     handoffText === null ? `Handoff file: ${handoff} (does not exist)` : `Handoff file: ${handoff} (its first ${HANDOFF_CHARS} characters, or less when the space is used up):`,
   ];
-  const head = lines.join('\n');
-  if (handoffText === null) return cut(head);
-  // the handoff text gets the space that is left in the JSON of postJson (its escapes counted),
-  // so the facts above are never cut; the line end between them is 2 characters in JSON (\n)
-  const room = MAX_CHARS - jsonLength(head) - ENVELOPE - jsonLength('\n');
-  return `${head}\n${jsonPrefix(handoffText, room)}`;
+  return lines.join('\n');
 }
 
 /** The characters of the postJson object around its text (the keys, the quotes and the braces). */
@@ -287,11 +454,11 @@ const jsonLength = (s) => JSON.stringify(s).length - 2;
 
 /**
  * Returns the longest start of the text whose JSON length (with escapes) is at most room
- * characters. When it cuts, the result ends with a note that names the cut. No room for the note gives ''.
+ * characters. When it cuts, the result ends with the note (default: the handoff note) that names
+ * the cut. No room for the note gives ''.
  */
-export function jsonPrefix(text, room) {
+export function jsonPrefix(text, room, note = '\n… (cut: read the handoff file for the rest)') {
   if (jsonLength(text) <= room) return text;
-  const note = '\n… (cut: read the handoff file for the rest)';
   const max = room - jsonLength(note);
   if (max <= 0) return '';
   let used = 0, i = 0;
@@ -450,7 +617,7 @@ export function run(argv, { input = '', env = process.env, cwd = process.cwd(), 
       appendTimeline(file, `compaction inside a step: session ${id} (last step: ${facts.lastStep || 'none'})`, now);
       return { stdout: text, stderr: '' };
     }
-    const text = postText({ facts, report: file, ended });
+    const text = postText({ facts, report: file, ended, root });
     if (!ended) appendTimeline(file, 'compaction inside a step: context restored', now);
     return { stdout: postJson(text), stderr: '' };
   } catch (e) {
