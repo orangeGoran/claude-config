@@ -487,6 +487,60 @@ test('the usage of auto-pipeline.sh prints the AUTO_PIPELINE_COMPACT_WINDOW line
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+/** A made-up plan with the steps 1-3 under the heading; step 2 is on lines 14-15. */
+const stepsPlan = (heading = 'Steps') => ['# Plan: order notes', '', '- **Base**: main', '', '## Hard rules', '', '- No real customer data.', '',
+  `## ${heading}`, '', '1. Add the service.', '', '', '2. Add the controller.', '   With a continuation line.', '3. Add the docs.', '',
+  '## Tests', '', '- Unit tests.', ''].join('\n');
+
+/** Runs post with the rendered hook of repo on a report and a plan; returns the additionalContext. */
+function renderedPost(repo, report, plan) {
+  const put = (f, t) => { mkdirSync(path.dirname(path.join(repo, f)), { recursive: true }); writeFileSync(path.join(repo, f), t); };
+  put(REPORT, report);
+  put(`.plans/${SLUG}.md`, plan);
+  const res = spawnSync(process.execPath, [path.join(repo, '.claude/scripts/compact-hooks.mjs'), 'post', '--report', REPORT], {
+    cwd: repo, encoding: 'utf8', input: JSON.stringify({ session_id: 's-1', trigger: 'auto', cwd: repo }), env: { ...process.env, AUTO_PIPELINE_RUN_ENDED: '' },
+  });
+  assert.equal(res.status, 0, res.stderr);
+  return context(res);
+}
+
+test('post on a rendered repo: the next open plan step in the Implement phase, the old text after it', () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const report = reportText(['- 09:10:00 — Step 1: done — a']);
+    const t = renderedPost(repo, report, stepsPlan());
+    assert.ok(t.includes('Next open plan step (plan lines 14-15):\n2. Add the controller.'), t);
+    assert.ok(t.includes('Do not read the whole plan again'));
+    assert.ok(!t.includes('3. Add the docs.'));
+    assert.match(readF(repo, REPORT), /— compaction inside a step: context restored\n$/);
+    // after the Implement phase: the old text, no plan lines
+    const later = renderedPost(repo, reportText(['- 09:10:00 — Step 1: done — a'], '\n## Implementation\n\nDone.\n'), stepsPlan());
+    assert.ok(later.includes('and the plan again before you continue'));
+    assert.ok(!later.includes('Next open plan step'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('post on a rendered repo with rules.planSections.steps: the step is found under that heading', () => {
+  const { dir, repo } = bootstrapRepo((p) => ({ ...p, rules: { ...p.rules, planSections: { ...p.rules.planSections, steps: 'Implementation steps' } } }));
+  try {
+    const t = renderedPost(repo, reportText(['- 09:10:00 — Step 1: done — a']), stepsPlan('Implementation steps'));
+    assert.ok(t.includes('Next open plan step (plan lines 14-15):\n2. Add the controller.'), t);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the steps heading default of the rendered hook is PLAN_SECTION_DEFAULTS.steps of render.mjs', async () => {
+  const { PLAN_SECTION_DEFAULTS } = await import(path.join(SKILL, 'scripts/render.mjs'));
+  const { dir, repo } = bootstrapRepo();
+  const empty = mkdtempSync(path.join(os.tmpdir(), 'compact-hooks-empty-'));
+  try {
+    const { stepsHeading } = await import(path.join(repo, '.claude/scripts/compact-hooks.mjs'));
+    assert.equal(stepsHeading(empty), PLAN_SECTION_DEFAULTS.steps);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(empty, { recursive: true, force: true });
+  }
+});
+
 test('references/checklist.md names compact-hooks.mjs and the compact-hooks row', () => {
   const text = readFileSync(path.join(SKILL, 'references/checklist.md'), 'utf8');
   assert.ok(text.includes('`.claude/scripts/compact-hooks.mjs`, `compact-hooks.selftest.mjs`'));
