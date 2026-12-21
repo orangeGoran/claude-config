@@ -19,6 +19,7 @@ import {
   classify,
   covered,
   decideFindings,
+  descendants,
   formatLine,
   logCounts,
   logLines,
@@ -519,6 +520,89 @@ test('run stops at the time budget: SIGTERM, then SIGKILL of the process group',
     }
   }
   assert.equal(alive, false, `grandchild ${pid} still runs`);
+});
+
+/** True when the process `pid` still runs after about 2 s of tries. */
+const stillRuns = (pid) => {
+  for (let i = 0; i < 20; i++) {
+    try {
+      process.kill(pid, 0);
+      spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 100)']);
+    } catch {
+      return false;
+    }
+  }
+  return true;
+};
+
+test('descendants() gives the children and grandchildren of a process, not the others', () => {
+  const table = [
+    { pid: 10, ppid: 1, pgid: 10 },
+    { pid: 11, ppid: 10, pgid: 10 },
+    { pid: 12, ppid: 11, pgid: 12 },
+    { pid: 13, ppid: 12, pgid: 12 },
+    { pid: 20, ppid: 1, pgid: 20 },
+  ];
+  assert.deepEqual(descendants(table, 10).map((p) => p.pid), [11, 12, 13]);
+  assert.deepEqual(descendants(table, 12).map((p) => p.pid), [13]);
+  assert.deepEqual(descendants(table, 20), []);
+});
+
+test('run stops at the time budget also a process in a process group of its own and its group (F12)', (t) => {
+  const src = newDir('src');
+  const pidFile = path.join(src, 'own-group.pid');
+  const innerFile = path.join(src, 'inner.pid');
+  const termFile = path.join(src, 'term');
+  // Like Playwright: the script ends on SIGTERM, and its Chromium runs in a process group of its own
+  // and ignores SIGTERM. When the script ended, the leader of that group has no parent that leads to
+  // replay, so only the list taken before the SIGTERM finds it. A second process of that group, whose
+  // own parent ended at once, is found by no parent: only the SIGKILL of the group stops it.
+  const inner = "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)";
+  const mid = [
+    "const { spawn } = require('node:child_process');",
+    "const { writeFileSync } = require('node:fs');",
+    `const c = spawn(process.execPath, ['-e', ${JSON.stringify(inner)}], { stdio: 'ignore' });`,
+    `writeFileSync(${JSON.stringify(innerFile)}, String(c.pid));`,
+    'process.exit(0);',
+  ].join('\n');
+  const outer = [
+    "const { spawn } = require('node:child_process');",
+    "const { existsSync, readFileSync, writeFileSync } = require('node:fs');",
+    "process.on('SIGTERM', () => {});",
+    `spawn(process.execPath, ['-e', ${JSON.stringify(mid)}], { stdio: 'ignore' });`,
+    `const wait = setInterval(() => { if (!existsSync(${JSON.stringify(innerFile)})) return; clearInterval(wait);`,
+    `  writeFileSync(${JSON.stringify(pidFile)}, process.pid + ' ' + readFileSync(${JSON.stringify(innerFile)}, 'utf8')); }, 50);`,
+    'setInterval(() => {}, 1000);',
+  ].join('\n');
+  const script = fakeScript(src, 'own-group.mjs', ['ok   started (1 ms)'], {
+    head: [
+      "import { spawn } from 'node:child_process';",
+      "import { existsSync, writeFileSync } from 'node:fs';",
+      `process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(termFile)}, 'term'); process.exit(0); });`,
+      `spawn(process.execPath, ['-e', ${JSON.stringify(outer)}], { detached: true, stdio: 'ignore' }).unref();`,
+      `while (!existsSync(${JSON.stringify(pidFile)})) await new Promise((r) => setTimeout(r, 50));`,
+    ].join('\n'),
+    tail: 'setInterval(() => {}, 1000);',
+  });
+  const list = packed([entry(script, [{ name: 'started' }, { name: 'never' }])]);
+  t.after(() => {
+    if (!existsSync(pidFile)) return;
+    for (const pid of readFileSync(pidFile, 'utf8').split(' ').map(Number)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        /* gone */
+      }
+    }
+  });
+  const r = replay(['run', list, '--budget-s', '2']);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /^broken own-group\.mjs › never \(stopped by the time budget\)$/m);
+  assert.ok(existsSync(termFile), 'the script got no SIGTERM');
+  const [leader, other] = readFileSync(pidFile, 'utf8').split(' ').map(Number);
+  assert.ok(leader > 0 && other > 0);
+  assert.equal(stillRuns(leader), false, `own-group leader ${leader} still runs`);
+  assert.equal(stillRuns(other), false, `own-group process ${other} still runs`);
 });
 
 test('run --items --retest decides the non-visual findings and leaves the visual ones to the caller', () => {

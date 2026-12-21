@@ -32,7 +32,7 @@
 // Output of `run`: the finding lines, the other lines, `no replay`, `look:`, then always
 // `replay: <a> fixed, <b> still failing, <c> not decided, <d> new failure, <e> broken, <f> log, <g> pass, <h> no replay`.
 // It writes <folder>/result.json. Exit 0: all clear; 1: a line needs work; 2: no replay set or an error.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
@@ -374,6 +374,35 @@ function pack(listPath, to) {
   return 0;
 }
 
+/**
+ * Gives the processes below `root` in a process table, children before grandchildren.
+ * `table` is a list of { pid, ppid, pgid }. Example: descendants([{ pid: 5, ppid: 4, pgid: 5 }], 4)
+ * gives [{ pid: 5, ppid: 4, pgid: 5 }].
+ */
+export function descendants(table, root) {
+  const out = [];
+  const seen = new Set([root]);
+  let parents = [root];
+  while (parents.length) {
+    const next = table.filter((p) => parents.includes(p.ppid) && !seen.has(p.pid));
+    for (const p of next) seen.add(p.pid);
+    out.push(...next);
+    parents = next.map((p) => p.pid);
+  }
+  return out;
+}
+
+/** Reads the process table with `ps` (pid, ppid, pgid); an empty list when `ps` fails. */
+function processTable() {
+  const r = spawnSync("ps", ["-A", "-o", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: 5000 });
+  if (r.status !== 0 || typeof r.stdout !== "string") return [];
+  return r.stdout
+    .split("\n")
+    .map((l) => l.trim().split(/\s+/).map(Number))
+    .filter((f) => f.length === 3 && f.every(Number.isInteger))
+    .map(([pid, ppid, pgid]) => ({ pid, ppid, pgid }));
+}
+
 /** Runs one packed script through run.mjs in its own process group; stops it when `ms` ends. */
 function runOne(folder, entry, ms) {
   const env = { ...process.env };
@@ -416,11 +445,35 @@ function runOne(folder, entry, ms) {
     const maybeFinish = () => {
       if (closed && (!timedOut || killed)) finish();
     };
+    // A process of the script in a process group of its own (Playwright starts Chromium so) does not
+    // get the signal of the group. Find it by its parent before the SIGTERM, when the tree is still
+    // whole, and stop it by its PID (and its own group) with the SIGKILL. Never by name.
+    let below = [];
+    const killBelow = () => {
+      const now = processTable();
+      const same = new Set(below.map((p) => `${p.pid}:${p.pgid}`));
+      const kept = now.filter((p) => same.has(`${p.pid}:${p.pgid}`)); // still alive, same process
+      const roots = [child.pid, ...kept.map((p) => p.pid)];
+      const targets = new Map(kept.map((p) => [p.pid, p]));
+      for (const r of roots) for (const p of descendants(now, r)) targets.set(p.pid, p);
+      for (const p of targets.values()) {
+        if (p.pgid === child.pid || p.pid === process.pid) continue; // the group signal reaches it
+        for (const target of p.pid === p.pgid ? [-p.pgid, p.pid] : [p.pid]) {
+          try {
+            process.kill(target, "SIGKILL");
+          } catch {
+            /* it is gone */
+          }
+        }
+      }
+    };
     const budgetTimer = setTimeout(() => {
       if (exit !== null) return;
       timedOut = true;
+      below = descendants(processTable(), child.pid);
       killGroup("SIGTERM"); // Playwright closes its browser on SIGTERM
       killTimer = setTimeout(() => {
+        killBelow();
         killGroup("SIGKILL");
         killed = true;
         maybeFinish();
