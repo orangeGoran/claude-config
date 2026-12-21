@@ -659,6 +659,30 @@ export function launchRoutes(ctx) {
       if (held) return ctx.json(res, 409, { ok: false, output: 'The plan ' + held.slug + ' is held: click ▶ Release first.' });
       // the queue is off: the plans start at once, but count as a start for the watcher's gap (D3)
       if (!ctx.queueOn()) { noteStart(); launchPipeline(proj, b.items); return ctx.json(res, 200, { ok: true }); }
+      // ▶ Start now (`force: true`): the owner starts the plans at once, past the launch gate (quota, run slots, gap).
+      // The plans leave the line first, so the line does not start them a second time; the start counts for the gap.
+      if (b.force === true) {
+        const busyKey = b.items.find((i) => launches.get(proj.name + '/' + i.slug)?.state === 'starting');
+        if (busyKey) return ctx.json(res, 409, { ok: false, output: 'The plan ' + busyKey.slug + ' starts now.' });
+        try {
+          await withStartLock(() => {
+            for (const it of b.items) {
+              removeItem(proj.name, it.slug);
+              const key = proj.name + '/' + it.slug;
+              if (launches.get(key)?.state === 'failed') launches.delete(key);
+            }
+            noteStart();
+            launchPipeline(proj, b.items);
+            for (const it of b.items) ctx.startReadyNow().delete(proj.name + '/' + it.slug);
+          });
+        } catch (e) {
+          console.log('launch: start now failed: ' + redact(e.message || e));
+          return ctx.json(res, 500, { error: 'start now failed' });
+        }
+        console.log(`launch: started now past the gate: ${b.items.map((i) => proj.name + '/' + i.slug).join(', ')}`);
+        ctx.invalidateState();
+        return ctx.json(res, 200, { ok: true });
+      }
       // the watcher is on: the plans go in line and start when the gate is open (docs/plans-dashboard.md, "Launch queue")
       try {
         // each item after the newest one in line and after the one before it: the batch keeps its order (D14)

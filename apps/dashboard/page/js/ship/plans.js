@@ -216,9 +216,11 @@ export function renderList() {
   const startText = (p) => (ordered && ctx.waitsStart(p) ? (allKeys.indexOf(p.key) + 1) + '. ' : '') + ctx.slotLabel(p);
   // ⏸ Hold on a row that is not held, ▶ Release on a held row (POST /api/hold)
   const holdBtn = (p) => '<button class="mini" data-hold="' + ctx.escA(p.key) + '" data-on="' + (p.hold ? '0' : '1') + '">' + (p.hold ? icon('play') + 'Release' : icon('pause') + 'Hold') + '</button>';
+  // ▶ Start now on a row that is not held: the plan starts at once, past the launch gate (quota, run slots, gap)
+  const startNowBtn = (p) => p.hold || !p.hasPipeline ? '' : '<button class="mini" data-startnow="' + ctx.escA(p.key) + '" title="Start now, past the launch gate">' + icon('play') + 'Start now</button>';
   // a waiting row can be dragged (data-drag-start); the drag code after renderList moves it
   const waitRow = (p) => {
-    const html = stripRow(p, 'warn', startText(p), holdBtn(p));
+    const html = stripRow(p, 'warn', startText(p), holdBtn(p) + startNowBtn(p));
     if (!ctx.waitsStart(p) || sWait.length < 2) return html;
     // the ↑ ↓ buttons go at the end of the row (outside its text column), the row gets the drag attributes
     return html.replace('<div class="rp" ', '<div class="rp" draggable="true" title="Drag to change the start order" data-drag-start="' + ctx.escA(p.key) + '" ')
@@ -276,6 +278,12 @@ export function renderList() {
       }));
     rs.querySelectorAll('[data-why]').forEach((el) =>
       el.addEventListener('click', (e) => { e.stopPropagation(); ctx.showLaunchError(ctx.find(el.dataset.why)); }));
+    rs.querySelectorAll('[data-startnow]').forEach((el) =>
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const p = ctx.find(el.dataset.startnow);
+        if (p) ctx.startNow(p);
+      }));
     rs.querySelectorAll('[data-hold]').forEach((el) =>
       el.addEventListener('click', (e) => {
         e.stopPropagation();

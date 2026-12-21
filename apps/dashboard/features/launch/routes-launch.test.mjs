@@ -496,6 +496,42 @@ test('launchPipeline and POST /api/resume: each plan gets the engine env of its 
   } finally { rmSync(ctx.dir, RM_RETRY); }
 });
 
+test('POST /api/launch with force: starts at once past a closed gate, takes the plan out of the line, refuses a held plan', async () => {
+  // the weekly quota is at 97 %: the gate is closed, so a plain ▶ Launch only puts the plan in line
+  const now = Date.now();
+  const usageNow = () => ({ usageClaudeRefresh: async () => {}, usageClaude: () => ({ windows: [{ name: 'seven_day', pct: 97, resetsAt: now + 86400000, at: now }], apiAt: now }), usageCodex: () => ({ windows: [] }) });
+  let meta = {};
+  const ctx = fakeCtx({ queueOn: () => true, usageNow, loadMeta: () => meta, chatEnd: () => {}, relatedEnv: () => '',
+    pipelineModes: () => [{ id: 'pr', flag: '--to-pr', default: true }], enginesEnv: () => ({}) });
+  const proj = projIn(ctx, { launcherScript: path.join(ctx.dir, 'launcher.sh') });
+  const log = path.join(ctx.dir, 'launcher.log');
+  const l = launchRoutes(ctx);
+  const row = rowOf(l, 'POST', '/api/launch');
+  const lines = () => { try { return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
+  try {
+    mkdirSync(proj.plansDir, { recursive: true });
+    writeFileSync(proj.launcherScript, '#!/bin/bash\necho "$*" >> ' + JSON.stringify(log) + '\n', { mode: 0o755 });
+    writeFileSync(path.join(proj.plansDir, 'demo-a.md'), '# demo-a\n');
+    assert.ok(l.quotaHoldNow(), 'the quota holds the gate');
+    await row.handler({ res: {}, proj, b: { items: [{ slug: 'demo-a', mode: 'pr' }] } });
+    assert.deepEqual(l.readQueue().map((x) => x.slug), ['demo-a']);
+    assert.deepEqual(lines(), [], 'a plain launch does not start the plan');
+    // ▶ Start now
+    await row.handler({ res: {}, proj, b: { force: true, items: [{ slug: 'demo-a', mode: 'pr' }] } });
+    assert.deepEqual(last(ctx), { code: 200, obj: { ok: true } });
+    assert.deepEqual(l.readQueue(), [], 'the plan left the line');
+    assert.ok(Math.abs(l.loadLast() - Date.now()) < 5000, 'the start counts for the gap');
+    await pollUntil(() => lines().length >= 1, 'the launcher line');
+    await pollUntil(() => ![...l.launches.keys()].some((k) => k.startsWith('demo/')), 'the launcher to exit');
+    assert.deepEqual(lines(), ['--to-pr demo-a.md']);
+    // a held plan is refused also with force
+    meta = { 'demo-a': { hold: true } };
+    await row.handler({ res: {}, proj, b: { force: true, items: [{ slug: 'demo-a', mode: 'pr' }] } });
+    assert.equal(last(ctx).code, 409);
+    assert.deepEqual(lines(), ['--to-pr demo-a.md'], 'nothing more started');
+  } finally { rmSync(ctx.dir, RM_RETRY); }
+});
+
 test('POST /api/unqueue: refused while the queue is off; removes a plan in line once', async () => {
   const off = fakeCtx();
   try {
