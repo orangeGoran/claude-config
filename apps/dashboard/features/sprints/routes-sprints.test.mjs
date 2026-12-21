@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { sprintsRoutes, SPRINTS_NEEDS } from './routes.mjs';
 import { contextProblems, routeProblems } from '../../core/router.mjs';
-import { sprintText, parseSprint } from './sprints.mjs';
+import { sprintText, parseSprint, sprintBaseProblem } from './sprints.mjs';
 
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 // sprint-branch.mjs reads the same context (sprintBranch(ctx, …)): the NEEDS scan reads both files
@@ -905,6 +905,51 @@ test('setStatus: Confirm makes sprint/<name> in each repo from its base, writes 
   assert.deepEqual(ctx.calls.events[0].list, [{ type: 'sprint-confirmed', sprint: 'next-demo', kind: 'long', branch: 'sprint/next-demo' }]);
   assert.deepEqual(ctx.calls.soon, ['acme']);
   done(ctx);
+});
+
+test('setStatus: Confirm with base: true makes no branch, writes Kind base and Status active, and sends the event with no kind and no branch', async () => {
+  // with no git fake, any git call throws: the base Confirm must call none
+  const { ctx, calls } = branchCtx({ over: { holdsLock: () => true } });
+  const s = sprintsRoutes(ctx);
+  assert.equal(s.propose(proposeBody('lang-demo')).code, 200);
+  assert.deepEqual(await s.setStatus({ group: 'acme', name: 'lang-demo', status: 'active', base: true }), { code: 200, body: { ok: true, status: 'active' } });
+  assert.deepEqual(calls, [], 'no git call to the repos');
+  const text = readFileSync(fileOf(ctx, 'lang-demo'), 'utf8');
+  assert.match(text, /^- \*\*Status\*\*: active$/m);
+  assert.match(text, /^- \*\*Kind\*\*: base$/m);
+  assert.doesNotMatch(text, /Kind\*\*: branch/);
+  assert.equal(parseSprint(text).kind, 'short');
+  assert.deepEqual(ctx.calls.events.map((e) => e.list), [[{ type: 'sprint-confirmed', sprint: 'lang-demo' }]]);
+  assert.deepEqual(ctx.calls.soon, ['acme']);
+  // its plans: Base main is not held, Base sprint/lang-demo is refused (sprintBaseProblem())
+  const list = [{ name: 'lang-demo', sprint: parseSprint(text) }];
+  const plan = (base) => '# Plan\n\n- **Sprint**: lang-demo\n- **Base**: ' + base + '\n\n## Steps\n';
+  assert.equal(sprintBaseProblem(list, plan('main')), null);
+  assert.equal(sprintBaseProblem(list, plan('develop')), null);
+  assert.ok(sprintBaseProblem(list, plan('sprint/lang-demo')));
+  // its end sends no kind: no merge-back
+  assert.equal((await s.setStatus({ group: 'acme', name: 'lang-demo', status: 'ended' })).code, 200);
+  assert.deepEqual(ctx.calls.events.at(-1).list, [{ type: 'sprint-ended', sprint: 'lang-demo' }]);
+  done(ctx);
+});
+
+test('setStatus: Confirm with base: true keeps the checks (owner, times, errors) and reads base only when it is true', async () => {
+  let t = branchCtx({ owner: false });
+  let s = sprintsRoutes(t.ctx);
+  assert.equal(s.propose(proposeBody('lang-demo')).code, 200);
+  assert.deepEqual(await s.setStatus({ group: 'acme', name: 'lang-demo', status: 'active', base: true }), { code: 409, body: { error: 'not the owner (test)' } });
+  assert.match(readFileSync(fileOf(t.ctx, 'lang-demo'), 'utf8'), /^- \*\*Status\*\*: proposed$/m);
+  writeFileSync(fileOf(t.ctx, 'late'), readFileSync(fileOf(t.ctx, 'lang-demo'), 'utf8').replace('# Sprint: lang-demo', '# Sprint: late').replace(/^- \*\*Deadline\*\*: .*$/m, '- **Deadline**: 2001-01-01 18:00'));
+  assert.equal((await s.setStatus({ group: 'acme', name: 'late', status: 'active', base: true })).code, 409);
+  done(t.ctx);
+  // base 'yes' is not true: the Confirm makes the branches
+  t = branchCtx({ git: goodGit() });
+  s = sprintsRoutes(t.ctx);
+  assert.equal(s.propose(proposeBody('lang-demo')).code, 200);
+  assert.deepEqual(await s.setStatus({ group: 'acme', name: 'lang-demo', status: 'active', base: 'yes' }), { code: 200, body: { ok: true, status: 'active', repos: MADE } });
+  assert.match(readFileSync(fileOf(t.ctx, 'lang-demo'), 'utf8'), /^- \*\*Kind\*\*: branch$/m);
+  assert.ok(t.calls.some((c) => c.args[0] === 'push'));
+  done(t.ctx);
 });
 
 test('setStatus: the events of a branch sprint: Confirm and End name the kind, Pause and Resume do not', async () => {

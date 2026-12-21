@@ -176,7 +176,8 @@ async function openSprintEditor(group, name) {
 /**
  * Opens the Confirm dialog of the proposed sprint `name` of `group` (#boarddlg, built like the board form of the
  * checklist): it names the branch sprint/<name> and the pipeline repos of the group (ctx.state). **Make branches and
- * start** posts `/api/sprint/status` `{ group, name, status: 'active' }`; while the post runs, the buttons are off and
+ * start** posts `/api/sprint/status` `{ group, name, status: 'active' }`. The box **Run on the base branch (no sprint
+ * branch)** (not ticked) changes the text and the button to **Start**, and the post then adds `base: true`; while the post runs, the buttons are off and
  * Esc does not close the dialog. Only an answer with `ok === true` closes it (when the confirm form is still in it)
  * and calls `onDone`; every other answer shows its `error` or `output` text in the dialog and turns the buttons on
  * again (a failed answer after the dialog closed shows nothing more). All text is escaped.
@@ -185,11 +186,16 @@ async function openSprintEditor(group, name) {
 function openSprintConfirm(group, name, onDone) {
   const D = ctx.byId('boarddlg'), branch = 'sprint/' + name;
   const repos = (ctx.state || []).filter((s) => s.group === group && s.hasPipeline).map((s) => s.name).join(', ');
+  const branchText = 'Confirm makes the branch ' + branch + ' in each repo of the group: ' + repos +
+    '. The plans of this sprint run and open PRs on that branch. The base branch stays clean until the merge-back at the end of the sprint.';
+  const baseText = 'Confirm starts the sprint with no sprint branch in each repo of the group: ' + repos +
+    '. The plans of this sprint run and open PRs on the base branch (develop or main). There is no merge-back.';
+  const BRANCH_GO = 'Make branches and start', BASE_GO = 'Start';
   D.innerHTML = '<form id="spconfirmform" class="grpform"><h3 id="boarddlgt">Start sprint ' + ctx.esc(name) + '</h3>' +
-    '<p>Confirm makes the branch ' + ctx.esc(branch) + ' in each repo of the group: ' + ctx.esc(repos) +
-    '. The plans of this sprint run and open PRs on that branch. The base branch stays clean until the merge-back at the end of the sprint.</p>' +
+    '<p id="spconfirmtext">' + ctx.esc(branchText) + '</p>' +
+    '<label class="spconfirm-base"><input type="checkbox" id="spconfirmbase"> Run on the base branch (no sprint branch)</label>' +
     '<p class="bad" id="spconfirmerr" hidden></p>' +
-    '<div class="grpf-acts"><button type="button" id="spconfirmcancel">Cancel</button><button class="primary" type="submit" id="spconfirmgo">Make branches and start</button></div></form>';
+    '<div class="grpf-acts"><button type="button" id="spconfirmcancel">Cancel</button><button class="primary" type="submit" id="spconfirmgo">' + BRANCH_GO + '</button></div></form>';
   const form = ctx.byId('spconfirmform'), errEl = ctx.byId('spconfirmerr'), go = ctx.byId('spconfirmgo'), cancel = ctx.byId('spconfirmcancel');
   let busy = false;
   // #boarddlg is shared with the Board and PO logins forms: the close takes these listeners away
@@ -198,15 +204,22 @@ function openSprintConfirm(group, name, onDone) {
   D.addEventListener('close', () => ac.abort(), { signal: ac.signal });
   cancel.addEventListener('click', () => { if (!busy) D.close(); });
   const fail = (text) => { errEl.textContent = text; errEl.hidden = false; };
+  // the base branch box: the text and the button say what Confirm then does
+  const textEl = ctx.byId('spconfirmtext'), baseBox = ctx.byId('spconfirmbase');
+  baseBox.addEventListener('change', () => {
+    textEl.textContent = baseBox.checked ? baseText : branchText;
+    go.textContent = baseBox.checked ? BASE_GO : BRANCH_GO;
+  });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (busy) return;
     busy = true;
-    go.disabled = cancel.disabled = true;
+    const onBase = baseBox.checked === true;
+    go.disabled = cancel.disabled = baseBox.disabled = true;
     const label = go.textContent;
-    go.textContent = 'Making branches…';
+    go.textContent = onBase ? 'Starting…' : 'Making branches…';
     let r;
-    try { r = await ctx.post('/api/sprint/status', { group, name, status: 'active' }); }
+    try { r = await ctx.post('/api/sprint/status', onBase ? { group, name, status: 'active', base: true } : { group, name, status: 'active' }); }
     catch (err) { r = { error: 'Cannot start the sprint: ' + String((err && err.message) || err) }; }
     busy = false;
     if (r && r.ok === true) {
@@ -214,7 +227,7 @@ function openSprintConfirm(group, name, onDone) {
       onDone();
       return;
     }
-    go.disabled = cancel.disabled = false;
+    go.disabled = cancel.disabled = baseBox.disabled = false;
     go.textContent = label;
     const text = (r && (r.error || r.output)) || 'Cannot start the sprint.';
     // a browser can close the dialog on a second Esc while the post runs: a late answer shows nothing more (plan step 15)

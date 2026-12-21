@@ -1,6 +1,6 @@
 // The status route of a sprint (POST /api/sprint/status): the owner's Confirm, Pause, Resume and End in the checklist.
 // Confirm of a proposed sprint makes the branch sprint/<name> in every pipeline repo of the group first
-// (./sprint-branch.mjs makeSprintBranches()). Guide: docs/plans-dashboard.md, "Sprints".
+// (./sprint-branch.mjs makeSprintBranches()), unless the owner picked the base branch (`base: true`, Kind base). Guide: docs/plans-dashboard.md, "Sprints".
 // The server gives its functions in through the context (features/sprints/routes.mjs, SPRINTS_NEEDS).
 import { safeSprintName, setSprintStatus, setSprintKind, sprintBranchName, LIVE_STATUSES } from './sprints.mjs';
 import { makeSprintBranches } from './sprint-branch.mjs';
@@ -12,11 +12,13 @@ const BRANCH_THROW = 'cannot make the sprint branches: see the server log';
 /**
  * Makes the async handler of POST /api/sprint/status from the server context `ctx`, `load` (loadSprints() of
  * features/sprints/routes.mjs) and `writeIfUnchanged` (of features/conductor/conductor.mjs). The handler takes the body
- * `{ group, name, status }` and gives a promise of `{ code, body }`.
+ * `{ group, name, status, base? }` and gives a promise of `{ code, body }`.
  * - Confirm (`active` on a proposed sprint): needs no errors, a future deadline and future checkpoint times, the dashboard
  *   that owns the conductors and a pipeline repo. It makes sprint/<name> in every pipeline repo (fresh check), checks
  *   the times, the owner and the pipeline repos again, then writes `- **Status**: active` and `- **Kind**: branch`. A failed repo keeps the
  *   sprint proposed: 409 `{ error, repos }`. A good answer is `{ ok: true, status: 'active', repos }`.
+ * - Confirm with `base: true` (read only for Confirm): the same checks, no branch, then `- **Status**: active` and
+ *   `- **Kind**: base`; the event has no kind and no branch, and the answer is `{ ok: true, status: 'active' }`.
  * - Pause needs an active sprint; Resume (`active` on a paused sprint) needs no errors; End needs a proposed, active or
  *   paused sprint. Only the Status line changes, except End of a proposed sprint, which also writes `- **Kind**: base`.
  * The event `sprint-confirmed`, `sprint-paused`, `sprint-resumed` or `sprint-ended` goes to the group only in the
@@ -72,6 +74,18 @@ export function sprintStatusRoute(ctx, { load, writeIfUnchanged }) {
     return { code: 200, body: { ok: true, status: 'active', repos: r.repos } };
   };
 
+  /** The Confirm of the proposed sprint `s` on the base branch (checked: no errors, good times): no branch, Kind base. */
+  const confirmBase = (group, name, s) => {
+    const no = (code, error) => ({ code, body: { error } });
+    const cond = ctx.conductorNow();
+    if (!cond.ownsConductors()) return no(409, cond.NOT_OWNER);
+    const status = setSprintStatus(s.text, 'active');
+    const text = status == null ? null : setSprintKind(status, 'base');
+    if (text == null || !writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, s.file, s.stamp, text)) return no(409, 'sprint changed, try again');
+    send(group, name, { type: 'sprint-confirmed', sprint: name });
+    return { code: 200, body: { ok: true, status: 'active' } };
+  };
+
   return async (b) => {
     const no = (code, error) => ({ code, body: { error } });
     const group = String(b.group || '').toLowerCase();
@@ -95,6 +109,7 @@ export function sprintStatusRoute(ctx, { load, writeIfUnchanged }) {
       if (s.sprint.errors.length) return no(409, 'the sprint has errors: ' + s.sprint.errors[0]);
       const late = timeProblem(s, Date.now());
       if (late) return no(409, late);
+      if (b.base === true) return confirmBase(group, name, s);
       return confirm(group, name, s);
     } else if (!LIVE_STATUSES.includes(cur)) {
       return no(409, 'sprint ' + name + ' is ' + (cur || 'without a good Status line') + ': only a proposed, active or paused sprint can end');

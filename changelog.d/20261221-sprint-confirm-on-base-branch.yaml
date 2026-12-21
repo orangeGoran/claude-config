@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  The sprint Confirm dialog has a new box "Run on the base branch (no sprint branch)". It is not ticked, so Confirm still makes sprint/<name> in each repo by default. When you tick it, the button says Start, no branch is made, and the plans of the sprint run and open PRs on the base branch (develop or main). Such a sprint has no merge-back at its end.
+internal: |
+  POST /api/sprint/status reads `base === true` only for Confirm (`active` on a proposed sprint). With it, features/sprints/sprint-status.mjs runs the same checks (errors, deadline and checkpoint times, ownsConductors), skips makeSprintBranches(), writes Status active + Kind base with writeIfUnchanged(), sends `sprint-confirmed` with no `kind` and no `branch`, and answers `{ ok: true, status: 'active' }`. Without `base` nothing changes. Page: openSprintConfirm() in sprint-share.js has the box `#spconfirmbase` (CSS `.spconfirm-base` in checklist/sidebar.css); ticked, the text changes, the button says Start (busy: Starting…) and the post adds `base: true`. Conductor intro: one sentence that a sprint confirmed on the base branch uses Base = the base branch in its plan requests.
+customer:
+  en: When you confirm a sprint, you can now choose to run it on the base branch with no sprint branch. Tick "Run on the base branch (no sprint branch)" in the dialog, then click Start. By default the dashboard still makes a sprint branch.

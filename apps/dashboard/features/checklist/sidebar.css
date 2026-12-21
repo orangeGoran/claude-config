@@ -35,6 +35,7 @@
   .grpf-name { display:flex; flex-direction:column; gap:4px; font-weight:600; margin-top:10px; }
   .grpf-name input { font:inherit; padding:6px 9px; }
   .grpf-pick { display:flex; align-items:center; gap:8px; padding:4px 0; font-family:ui-monospace, Menlo, monospace; font-weight:600; }
+  .spconfirm-base { display:flex; align-items:center; gap:8px; padding:4px 0; }
   .grpf-acts { display:flex; justify-content:flex-end; gap:8px; margin-top:12px; }
   /* the live sprints of a group under its bar (left-menu.js grpSprintsHtml()): one row per sprint; a click opens it in the checklist tab */
   .grpspr { display:flex; flex-direction:column; gap:1px; margin:0 6px 6px; }

@@ -175,6 +175,8 @@ test('introText: names the group, the projects and the commands', () => {
     'sprint-branch acme <name>', '- **Base**: sprint/<name>', 'run it only to repair a missing branch',
     'At a sprint confirmed event, the dashboard has made sprint/<name> in every repo; run sprint-branch only when the event line or a command says so, or a branch is missing.',
     'In each plan request of a sprint with a branch (dash sprint says branch sprint/<name>)',
+    // a sprint confirmed on the base branch: no sprint branch, Base is the base branch
+    'A sprint confirmed on the base branch has no sprint/<name>: its plan requests use - **Base**: <the base branch>.',
     // the sprint branch merge plan: the command, the conflict rule and the push rule
     'sprint-merge acme <name>', '/merge-parent <base>', 'run sprint-merge again', 'A plan that waits for the merge needs nothing from you',
     'plus dash sprint-branch and dash sprint-merge for the branches of a sprint.',

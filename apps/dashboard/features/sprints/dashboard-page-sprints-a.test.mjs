@@ -612,7 +612,9 @@ function confirmHarness() {
       if (this.parts.spconfirmform) this.parts.spconfirmform.isConnected = false;
       // the fake parses only the ids of the confirm form; the button text is the text in the HTML
       this.parts = v.includes('id="spconfirmform"') ? { spconfirmform: el({ isConnected: true }), spconfirmerr: el(), spconfirmcancel: el({ textContent: 'Cancel' }),
-        spconfirmgo: el({ textContent: (v.match(/id="spconfirmgo">([^<]*)</) || [])[1] }) } : {};
+        spconfirmgo: el({ textContent: (v.match(/id="spconfirmgo">([^<]*)</) || [])[1] }),
+        spconfirmtext: el({ textContent: (v.match(/id="spconfirmtext">([^<]*)</) || [])[1] }),
+        spconfirmbase: el({ checked: /id="spconfirmbase"[^>]* checked/.test(v) }) } : {};
     }
     get innerHTML() { return this.html; }
     showModal() { this.open = true; }
@@ -660,6 +662,50 @@ test('the page: the Confirm dialog names the branch and the repos, Cancel posts 
   // escaped
   h.open('acme', '<b>x</b>', () => {});
   assert.ok(!h.D.innerHTML.includes('<b>x</b>') && h.D.innerHTML.includes('Start sprint &lt;b&gt;x&lt;/b&gt;'));
+});
+
+test('the page: the Confirm dialog has the base branch box, not ticked; ticked, it says Start and posts base: true', async () => {
+  const h = confirmHarness();
+  let done = 0;
+  h.open('acme', 'lang-demo', () => { done++; });
+  assert.ok(h.D.innerHTML.includes('<label class="spconfirm-base"><input type="checkbox" id="spconfirmbase"> Run on the base branch (no sprint branch)</label>'));
+  const p = h.D.parts;
+  assert.equal(p.spconfirmbase.checked, false, 'the box is not ticked');
+  // tick: the text and the button say what Confirm then does
+  p.spconfirmbase.checked = true;
+  p.spconfirmbase.dispatchEvent(new Event('change'));
+  assert.equal(p.spconfirmgo.textContent, 'Start');
+  assert.equal(p.spconfirmtext.textContent, 'Confirm starts the sprint with no sprint branch in each repo of the group: acme-api, acme-web. The plans of this sprint run and open PRs on the base branch (develop or main). There is no merge-back.');
+  // untick: back to the branch text and button
+  p.spconfirmbase.checked = false;
+  p.spconfirmbase.dispatchEvent(new Event('change'));
+  assert.equal(p.spconfirmgo.textContent, 'Make branches and start');
+  assert.ok(p.spconfirmtext.textContent.startsWith('Confirm makes the branch sprint/lang-demo in each repo of the group: acme-api, acme-web.'));
+  // ticked again: the post has base: true; while it runs, the box is off and the button says Starting…
+  p.spconfirmbase.checked = true;
+  p.spconfirmbase.dispatchEvent(new Event('change'));
+  let release;
+  h.setAnswer(() => new Promise((r) => { release = r; }));
+  p.spconfirmform.dispatchEvent(new Event('submit', { cancelable: true }));
+  await h.flush();
+  assert.equal(p.spconfirmbase.disabled, true);
+  assert.equal(p.spconfirmgo.textContent, 'Starting…');
+  assert.equal(h.esc(), true, 'Esc is prevented while the post runs');
+  release({ error: 'sprint changed, try again' });
+  await h.flush(); await h.flush();
+  assert.deepEqual(h.posts, [['/api/sprint/status', { group: 'acme', name: 'lang-demo', status: 'active', base: true }]]);
+  assert.equal(p.spconfirmerr.textContent, 'sprint changed, try again');
+  assert.equal(p.spconfirmgo.textContent, 'Start', 'a failure gives back the Start label');
+  assert.equal(p.spconfirmbase.disabled, false);
+  h.setAnswer(() => ({ ok: true, status: 'active' }));
+  await h.submit();
+  assert.equal(h.D.open, false);
+  assert.equal(done, 1);
+  // a new dialog starts with the box not ticked, and its post is as before
+  h.open('acme', 'lang-demo', () => { done++; });
+  assert.equal(h.D.parts.spconfirmbase.checked, false);
+  await h.submit();
+  assert.deepEqual(h.posts.at(-1), ['/api/sprint/status', { group: 'acme', name: 'lang-demo', status: 'active' }]);
 });
 
 test('the page: a failed Confirm shows its text in the dialog, which stays open; Esc does nothing while the post runs', async () => {
