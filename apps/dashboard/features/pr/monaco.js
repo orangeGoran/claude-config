@@ -1,5 +1,6 @@
 import { dividerAttrs, widthShare } from '../../page/js/shell/divider-value.js';
 import { icon } from '../../page/js/icons.js';
+import { importTarget } from './import-jump.js';
 
 let ctx;
 export function initMonaco(operations) { ctx = operations; }
@@ -109,7 +110,8 @@ const monoLang = (file) => {
   return l ? l.id : 'plaintext';
 };
 // keepLine: the line to show at the top after a width redraw (one and two columns wrap differently, so no pixel top)
-function mountMonaco(cur, keepTop, keepLine, vw) {
+// openFile(path, paths): opens a file of the diff list; Cmd+click on an import calls it
+function mountMonaco(cur, keepTop, keepLine, vw, openFile) {
   const narrow = !!ctx.narrowDiff();   // 600 px or less: one column, no minimap; the saved pick stays
   const rows = (cur.full || cur.hunks).flatMap((h) => h.lines);
   const text = (skip) => rows.filter((l) => l[0] !== skip).map((l) => l[3]).join('\n');
@@ -149,6 +151,18 @@ function mountMonaco(cur, keepTop, keepLine, vw) {
   // lines selected on either side go with the next chat message, as in the VS Code extension
   for (const [e, side] of [[ed.getModifiedEditor(), 'new'], [ed.getOriginalEditor(), 'old']])
     e.onDidChangeCursorSelection((ev) => ctx.chatPickFromEditor(e, side, cur.path, ev.selection));
+  // Cmd+click (Ctrl+click off a Mac) on an import or an imported name opens that file, as in VS Code.
+  // Only files of the diff list open; other clicks keep Monaco's own jump inside the file.
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform || '');
+  for (const e of [ed.getModifiedEditor(), ed.getOriginalEditor()]) {
+    e.onMouseDown((ev) => {
+      if (!(mac ? ev.event.metaKey : ev.event.ctrlKey) || !ev.target.position) return;
+      const model = e.getModel(), to = importTarget(model.getValue(), model.getOffsetAt(ev.target.position), cur.path, openFile.paths);
+      if (!to || to === cur.path) return;
+      ev.event.preventDefault(); ev.event.stopPropagation();
+      setTimeout(() => openFile(to), 0);   // after Monaco's own mouse work: the open disposes this editor
+    });
+  }
   // first diff: a new file opens at its first change, a repaint where it was
   const once = ed.onDidUpdateDiff(() => {
     once.dispose();
@@ -454,7 +468,11 @@ export function drawFilesView(p, vw = ctx.view) {
         ctx.diffHtml(wantFull && cur.full ? { hunks: cur.full } : cur)) + '</div>' +
       (showMono ? '' : '<div class="druler" aria-hidden="true" title="Where the changes are. Click or drag to move there."></div>') + '</div></div></div>';
   if (vw.mono.ed) { vw.mono.ed.dispose(); vw.mono.ed.models.forEach((m) => m.dispose()); vw.mono.ed = null; }
-  if (showMono) { mountMonaco(cur, keepTop, keepLine, vw); diffShown[p.key] = view; }
+  if (showMono) {
+    const openFile = (path) => { ctx.prFile[p.key] = path; drawFilesView(p, vw); };
+    openFile.paths = files.map((f) => f.path);
+    mountMonaco(cur, keepTop, keepLine, vw, openFile); diffShown[p.key] = view;
+  }
   vw.$('ptree').style.width = treeW || (ctx.treeWidth ? ctx.treeWidth + 'px' : '');
   const body = v.querySelector('.pdbody'), tab = body.querySelector('.dtab');
   // size the two sides now: done later by the observer, the rewrap moves the lines after the jump
