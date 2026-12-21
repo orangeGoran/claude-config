@@ -85,7 +85,7 @@ export const autoChips = (p) => {
   // a `Waits for:` plan the watcher has not started yet; a started plan never waits again
   if (p.waits && !p.waits.every((w) => w.met) && !p.run && !p.live && !p.launch)
     c += '<span class="chip warn" title="' + ctx.escA('Starts by itself when: ' + p.waits.map((w) =>
-      w.text + ' ' + (w.met ? '✓' : '✗') + (w.error ? ' (' + w.error + ')' : '')).join('; ')) + '">' + icon('wait') + 'waits</span>';
+      w.text + ' ' + (w.met ? '✓' : '✗') + (w.error ? ' (' + w.error + ')' : '') + (w.stack ? ' (' + w.stack + ')' : '')).join('; ')) + '">' + icon('wait') + 'waits</span>';
   if (p.validations) c += '<span class="chip ok">validated ×' + p.validations + '</span>';
   if (p.worktree) c += '<span class="chip">worktree</span>';
   if (p.archived) c += '<span class="chip">' + ARCHIVE_ICON + 'archived</span>';

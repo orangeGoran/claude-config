@@ -3,7 +3,7 @@ import { sessionPid } from '../../core/blocked.mjs';
 import { limitStopKey, limitResumeDue, limitResumeRecords, resumeHeldNext, pruneHolds } from './limit-resume.mjs';
 import { gateText } from '../../core/launch-gate.mjs';
 import { startRecord, failedStartRetry, dropFailedLaunch } from '../../core/failed-start.mjs';
-import { goAfterCheck } from './go-after.mjs';
+import { goAfterCheck, stackPick } from './go-after.mjs';
 
 export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'headMoves', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'followStacks', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow', 'gh'];
 
@@ -254,6 +254,7 @@ const watchProject = async (proj, projects, cache) => {
   // a go plan with a parent (dash launch --after): the stacked base of its start, or why it waits (watch.json stackWaits)
   const stackOf = new Map();
   next.stackWaits = {};
+  const afterIo = { gh: ctx.gh, gitRaw, once, pipelineLive, rel: (f) => path.relative(proj.root, path.join(proj.plansDir, f)) };
   for (const p of plans) {
     const key = proj.name + '/' + p.slug;
     let text = '';
@@ -269,8 +270,7 @@ const watchProject = async (proj, projects, cache) => {
           await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]));
         const after = go[p.slug].after;
         if (typeof after === 'string' && after) {
-          const v = await goAfterCheck({ gh: ctx.gh, gitRaw, once, pipelineLive, rel: (f) => path.relative(proj.root, path.join(proj.plansDir, f)) },
-            proj, after, p.file, planBase(text) || pipelineBase(proj), ctx.prLists[proj.root], cache);
+          const v = await goAfterCheck(afterIo, proj, after, p.file, planBase(text) || pipelineBase(proj), ctx.prLists[proj.root], cache);
           if (v.wait) { next.stackWaits[p.slug] = v.wait; continue; }
           if (v.start === 'stack') stackOf.set(p.slug, { branch: v.branch, number: v.number });
         }
@@ -308,6 +308,14 @@ const watchProject = async (proj, projects, cache) => {
       next.errors[ek] = { reason: r.error, fix: !!r.fix };
       events.push({ type: 'wait-error', slug: p.slug, text: c.text, reason: r.error });
       if (r.fix) newErrors.push({ slug: p.slug, reason: r.error });
+    }
+    // the last open line waits for a plan of this repo: its open PR counts, and the plan starts stacked on it (as --after)
+    const si = proj.hasPipeline ? stackPick(conds, waits, proj, projects) : -1;
+    if (si >= 0) {
+      const v = await goAfterCheck(afterIo, proj, conds[si].slug, p.file, planBase(text) || pipelineBase(proj), ctx.prLists[proj.root], cache);
+      if (v.start === 'stack') { waits[si] = { ...waits[si], met: true, stackedOn: v.number }; stackOf.set(p.slug, { branch: v.branch, number: v.number }); }
+      // the reason it does not start on that PR yet shows on the plan row, for example `run dash merge-parent api <slug>`
+      else if (v.wait) waits[si] = { ...waits[si], stack: v.wait };
     }
     waitStatus.set(key, waits);
     next.waits[p.slug] = waits;

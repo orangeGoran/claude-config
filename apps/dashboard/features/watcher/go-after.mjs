@@ -1,5 +1,6 @@
-// The stacked start of a go plan with a parent (`dash launch <project> <slug> --after <parent-slug>`).
-// afterVerdict() and launcherStacks() are pure; stackLaunchOf() reads the launcher file; goAfterCheck() asks gh and git.
+// The stacked start of a go plan with a parent (`dash launch <project> <slug> --after <parent-slug>`), and of a plan
+// whose last open `Waits for:` line names a plan of its own repo (stackPick()).
+// afterVerdict(), stackPick() and launcherStacks() are pure; stackLaunchOf() reads the launcher file; goAfterCheck() asks gh and git.
 // Guide: docs/plans-dashboard.md, "The conductor" (Start a plan after another plan).
 import { readFileSync, statSync } from 'node:fs';
 
@@ -53,6 +54,25 @@ export function afterVerdict({ after, pr, base, parentLive, stacks, planOnParent
   if (planOnParent === false) return { wait: 'the plan is not on ' + branch + ': run dash merge-parent ' + project + ' ' + after };
   if (planOnParent !== true) return { wait: 'cannot read the plan on ' + branch };
   return { start: 'stack', branch, number: pr.number };
+}
+
+/**
+ * Finds the `Waits for:` line of a plan that the watcher can start stacked on, as `dash launch --after` does.
+ * `conds` is the parseWaitsFor() result, `waits` the checked lines in the same order (`{ met, error }`), `proj` the
+ * plan's project and `projects` all projects. A line can stack when it is the only line that is not met, has no error,
+ * and is `<project> plan <slug> merged` for the plan's own project (its name, or a short name that only it has).
+ * Gives the index of that line, or -1.
+ * Example: `api plan 20261220-110919-x merged` (not met) in a plan of api, all other lines met → its index.
+ */
+export function stackPick(conds, waits, proj, projects) {
+  const open = (waits || []).flatMap((w, i) => (w.met ? [] : [i]));
+  if (open.length !== 1) return -1;
+  const i = open[0], c = (conds || [])[i];
+  if (!c || c.kind !== 'plan' || waits[i].error) return -1;
+  const own = c.project === proj.name
+    || (!!proj.short && c.project === proj.short && !(projects || []).some((p) => p.name === c.project)
+      && (projects || []).filter((p) => p.short === proj.short).length === 1);
+  return own ? i : -1;
 }
 
 /** The jq filter of the parent PR read: the afterVerdict() `pr` fields. */

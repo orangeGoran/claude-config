@@ -424,6 +424,35 @@ test('dash launch --after: the watcher starts the plan stacked on the open paren
   } finally { unregister(['ga1']); }
 });
 
+test('Waits for a plan of the same repo: the watcher starts the plan stacked on the open PR of that plan, as --after', async () => {
+  const r = goRepo('gs1', 'gs1g', { parent: planText([]), child: planText(['gs1 plan parent merged']) });
+  writeFileSync(path.join(r.root, '.claude', 'scripts', 'auto-pipeline.sh'), PIPE_SCRIPT.replace('esac', '  --stack-on=*) ;;\nesac'));
+  try {
+    await seen('gs1');
+    git(r.root, 'push', '-q', 'origin', 'HEAD:refs/heads/auto/parent');
+    r.push('parent', 'child'); r.validate('child');
+    const waitIs = (stack) => settle(async () => {
+      const w = (await plan('gs1', 'child')).waits;
+      return w?.length === 1 && w[0].met === false && w[0].stack === stack;
+    }, stack);
+    // 1. no PR of auto/parent yet
+    await waitIs('waits for the PR of auto/parent');
+    // 2. the parent PR is open, but the parent branch does not have the plan file
+    setPrs('gs1', [prRow(400, 'OPEN', { headRefName: 'auto/parent' })]);
+    writeFileSync(path.join(ghData('gs1'), 'pr-400.json'), JSON.stringify({ merged_at: null, state: 'open', base: 'main', head: 'auto/parent', headRepo: 'example/gs1', baseRepo: 'example/gs1' }));
+    await waitIs('the plan is not on auto/parent: run dash merge-parent gs1 parent');
+    assert.deepEqual(argsOf(r.root), [], 'no start while the plan is not on the parent branch');
+    // 3. main is merged into the parent branch: the plan starts stacked, with no go record
+    git(r.root, 'push', '-q', 'origin', 'main:refs/heads/auto/parent');
+    assert.deepEqual(await settle(() => argsOf(r.root).length && argsOf(r.root), 'the stacked launch'), ['--to-pr --stack-on=auto/parent child.md']);
+    const ev = await settle(async () => { const e = ofType(await events('gs1'), 'auto-launch'); return e.length && e; }, 'the auto-launch event');
+    assert.deepEqual(ev.map((e) => [e.slug, e.by, e.stackedOn, e.branch]), [['child', undefined, 400, 'auto/parent']]);
+    await ticks(2);
+    await quiet();
+    assert.deepEqual(argsOf(r.root), ['--to-pr --stack-on=auto/parent child.md'], 'started once');
+  } finally { unregister(['gs1']); }
+});
+
 // a launcher that logs each call in calls.log and skips each plan on its first call (`SKIP: preflight failed for <plan> — test`)
 const SKIP_FIRST = PIPE_SCRIPT.replace('echo "$*"', 'd="$(dirname "$0")"\necho "$*" >> "$d/calls.log"\ns=""\n'
   + 'for a in "$@"; do case "$a" in *.md) if [ ! -f "$d/skipped-$a" ]; then touch "$d/skipped-$a"; echo "SKIP: preflight failed for $a — test"; s=1; fi ;; esac; done\n'

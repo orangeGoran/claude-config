@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import os from 'node:os';
-import { afterVerdict, launcherStacks, stackLaunchOf, goAfterCheck, PARENT_PR_JQ } from './go-after.mjs';
+import { afterVerdict, stackPick, launcherStacks, stackLaunchOf, goAfterCheck, PARENT_PR_JQ } from './go-after.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATE = path.join(HERE, '..', '..', '..', '..', 'skills', 'bootstrap-project', 'templates', 'core', 'dot-claude', 'scripts', 'auto-pipeline.sh');
@@ -38,6 +38,24 @@ test('afterVerdict: each reason to wait names itself', () => {
     [{ planOnParent: null }, 'cannot read the plan on auto/a'],
   ];
   for (const [o, wait] of cases) assert.deepEqual(afterVerdict(good(o)), { wait }, JSON.stringify(o));
+});
+
+test('stackPick: only the last open line, with no error, that names a plan of the own repo can stack', () => {
+  const api = { name: 'api', short: 'a' }, web = { name: 'web', short: 'w' };
+  const projects = [api, web];
+  const plan = (project, slug = 'p1') => ({ kind: 'plan', project, slug, text: project + ' plan ' + slug + ' merged' });
+  const pr = { kind: 'pr', project: 'api', number: 7, text: 'api PR #7 merged' };
+  const no = { met: false, error: null }, yes = { met: true, error: null };
+  assert.equal(stackPick([plan('api')], [no], api, projects), 0);
+  assert.equal(stackPick([pr, plan('api')], [yes, no], api, projects), 1, 'the other lines are met');
+  assert.equal(stackPick([plan('a')], [no], api, projects), 0, 'a short name that only this project has');
+  assert.equal(stackPick([plan('api')], [no], web, projects), -1, 'a plan of another repo: no stack (no shared branch)');
+  assert.equal(stackPick([pr], [no], api, projects), -1, 'a PR line: no stack');
+  assert.equal(stackPick([plan('api'), plan('api', 'p2')], [no, no], api, projects), -1, 'two open lines: one branch cannot hold both');
+  assert.equal(stackPick([plan('api'), pr], [no, no], api, projects), -1);
+  assert.equal(stackPick([plan('api')], [{ met: false, error: 'unknown plan' }], api, projects), -1, 'a line with an error');
+  assert.equal(stackPick([plan('api')], [yes], api, projects), -1, 'nothing open');
+  assert.equal(stackPick([plan('a')], [no], api, [api, web, { name: 'api2', short: 'a' }]), -1, 'a short name of two projects');
 });
 
 test('launcherStacks: the launcher template has --stack-on; a launcher with --fast only does not', () => {
