@@ -4,6 +4,7 @@ import { envMs } from '../../core/env.mjs';
 import { redactFull } from '../../core/watch.mjs';
 import { failedStartRetry } from '../../core/failed-start.mjs';
 import { getUpdates, answerButton, setButtons } from './telegram.mjs';
+import { statusText } from './status-text.mjs';
 import { HELP_TEXT, THREAD_TTL_MS, botIdOf, cardButtons, findButton, useButton, cardForReply, parseUpdate, startOffset, withOffset, sameConfig as sameCfg } from './bot.mjs';
 
 const OLD_BUTTON = 'This button was used or is too old.';
@@ -30,7 +31,7 @@ const ORIGIN_READ_MS = 15000;
  *   status card of the card's group). A button acts once and does nothing after 7 days.
  * - A reply to a conductor card or a run card: an owner message to the group's conductor (chatMessage()); a run card
  *   puts `About the plan <project>/<slug>: ` in front. The conductor's next card within 24 hours is a reply in that thread.
- * - `/status <group>`: the lines of `dash ledger <group>` without the ledger file, with an Open link. Other text: the help.
+ * - `/status <group>`: the short status card of statusText() (owner questions, running plans, queue, done, settings), with an Open link. Other text: the help.
  * The update offset is saved before an update is handled, so each update acts at most once. Every action and state
  * change after an await checks the lock and telegram.json again (the same bot and chat); a lost lock or a new setup
  * stops the batch. A reply to the owner's own update (a toast or a note) still goes out after a lost lock: no other
@@ -58,7 +59,7 @@ export function telegramBot(ctx, { config, ready, sendCard, loadBot, saveBot }) 
     if (!d) return note(c, 'No group ' + group + '.', replyTo);
     if (d.failed) return note(c, 'The state cannot be built now. See server.log.', replyTo);
     if (!fence(c)) return;
-    const text = group + ' · status\n' + redactFull(ctx.ledgerText(JSON.parse(JSON.stringify(d)), { file: false }));
+    const text = redactFull(statusText(JSON.parse(JSON.stringify(d))));
     return sendCard(c, { text, link: ctx.dashUrl() + '/open?checklist=' + encodeURIComponent(group), kind: 'status', group }, { replyTo, full: true });
   };
 

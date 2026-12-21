@@ -99,7 +99,7 @@ export async function harness() {
     ledgerNow: () => ({
       groupChats: () => ({ conductor: { on: true, live: st.live } }),
       groupChatProj: (g) => (g === 'shop' || g === 'blog' ? { name: 'group:' + g } : null),
-      ledgerState: async (g) => (st.ledgerFailed ? { failed: true } : g === 'shop' || g === 'blog' ? { group: g } : null),
+      ledgerState: async (g) => (st.ledgerFailed ? { failed: true } : g === 'shop' || g === 'blog' ? (st.ledgerDoc || { group: g }) : null),
     }),
     holdsLock: () => (st.lockSeq.length ? st.lockSeq.shift() : st.lock),
     launchNow: () => ({
