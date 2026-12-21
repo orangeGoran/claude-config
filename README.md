@@ -8,7 +8,8 @@ You give it your repos and your priorities. It writes plans, runs them in the ba
 
 This repo (`claude-config`) holds three things: the Shipyard dashboard (in the browser or as a Mac app), global rules and skills linked into `~/.claude/`, and the pipeline scripts that each project gets.
 
-https://github.com/user-attachments/assets/51867778-8650-4512-a50c-2b0b002580b3
+https://github.com/user-attachments/assets/bb0094ab-ea6c-46b2-bf78-75e14dfaa7d3
+
 
 ## How it works, in one example
 

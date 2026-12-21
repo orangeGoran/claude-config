@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { SKILL, EXAMPLE, node, readF, skillOf, PIPELINE_FILES, pipelineOf, bootstrapRepo, webUi, pipelineBash, NO_JQ, between, renderedFiles, CHAIN_SLUG, SPLIT_FIXTURES, LANE_RULE, chainSetup } from './bootstrap-project-helpers.mjs';
@@ -472,6 +472,7 @@ test('write_run_settings: the lean start keys, off with AUTO_PIPELINE_LEAN_START
     const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
     const builtIn = src.match(/^LEAN_OFF_SKILLS=\(([^)]*)\)/m)[1].trim().split(/\s+/);
     for (const keep of ['code-review', 'browser-usability-test']) assert.ok(!builtIn.includes(keep), keep);
+    const repoOnly = src.match(/^LEAN_OFF_REPO_SKILLS=\(([^)]*)\)/m)[1].trim().split(/\s+/);
     const offMap = (names) => Object.fromEntries(names.map((n) => [n, 'off']));
     const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'compact_window', 'lean_start', 'write_run_settings'];
     const settings = (name, args, env = {}) => {
@@ -484,20 +485,62 @@ test('write_run_settings: the lean start keys, off with AUTO_PIPELINE_LEAN_START
     // the worktree ($3) has .claude/skills/skill-3-test: that user skill stays on
     const on = settings('on.json', `pr "${repo}" ${CHAIN_SLUG}`);
     assert.equal(on.disableClaudeAiConnectors, true);
-    assert.deepEqual(on.skillOverrides, offMap(['merge-parent', 'hand-review', 'pdf', 'docx', ...builtIn.filter((n) => n !== 'verify')]));
+    assert.deepEqual(on.skillOverrides, offMap(['merge-parent', 'hand-review', 'pdf', 'docx', ...builtIn.filter((n) => n !== 'verify'), ...repoOnly]));
     assert.deepEqual(on.claudeMdExcludes, [path.join(home, '.claude/CLAUDE.md')]);
     assert.deepEqual(on.env, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS: '1' });
     assert.ok(on.hooks.PreCompact, 'the compaction hooks stay');
     // no worktree: the main checkout ($REPO, here with no .claude/skills/) decides, so skill-3-test is off too
     const main = settings('main.json', 'pr');
-    assert.deepEqual(main.skillOverrides, offMap(['merge-parent', 'hand-review', 'skill-3-test', 'pdf', 'docx', ...builtIn]));
+    assert.deepEqual(main.skillOverrides, offMap(['merge-parent', 'hand-review', 'skill-3-test', 'pdf', 'docx', ...builtIn, ...repoOnly]));
     const off = settings('off.json', `pr "${repo}" ${CHAIN_SLUG}`, { AUTO_PIPELINE_LEAN_START: '0' });
     for (const k of ['disableClaudeAiConnectors', 'skillOverrides', 'claudeMdExcludes']) assert.ok(!(k in off), k);
     assert.deepEqual(off.env, { CLAUDE_CODE_AUTO_COMPACT_WINDOW: '200000' }, 'the compaction keys as before');
     assert.deepEqual(off.permissions, on.permissions);
     const none = settings('none.json', 'pr', { HOME: path.join(dir, 'no-home') });
-    assert.deepEqual(none.skillOverrides, offMap(builtIn), 'no skills folder: only the built-in skills');
+    assert.deepEqual(none.skillOverrides, offMap([...builtIn, ...repoOnly]), 'no skills folder: the built-in and the repo-only skills');
     assert.equal(none.disableClaudeAiConnectors, true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('write_run_settings: the skills that a pipeline run calls stay on', { skip: NO_JQ }, () => {
+  const { dir, repo } = bootstrapRepo();
+  try {
+    const home = path.join(dir, 'home');
+    for (const s of ['browser-usability-test', 'merge-parent', 'skill-3-test']) {
+      mkdirSync(path.join(home, '.claude/skills', s), { recursive: true });
+      writeFileSync(path.join(home, '.claude/skills', s, 'SKILL.md'), `---\nname: ${s}\n---\n`);
+    }
+    const src = readFileSync(path.join(repo, '.claude/scripts/auto-pipeline.sh'), 'utf8');
+    const repoOnly = src.match(/^LEAN_OFF_REPO_SKILLS=\(([^)]*)\)/m)[1].trim().split(/\s+/);
+    // the template skill folders, and the Skill-tool calls in the files of the skills that a run uses
+    const roots = [path.join(SKILL, 'templates/core/dot-claude/skills'),
+      ...readdirSync(path.join(SKILL, 'templates/modules')).map((m) => path.join(SKILL, 'templates/modules', m, 'dot-claude/skills')).filter((d) => existsSync(d))];
+    const folders = roots.flatMap((r) => readdirSync(r, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => ({ name: e.name, dir: path.join(r, e.name) })));
+    const runSkills = folders.filter((f) => !repoOnly.includes(f.name));
+    const called = new Set();
+    for (const f of runSkills) {
+      for (const file of readdirSync(f.dir, { recursive: true })) {
+        if (!String(file).endsWith('.md')) continue;
+        for (const m of readFileSync(path.join(f.dir, String(file)), 'utf8').matchAll(/skill: "([^"]+)"/g)) called.add(m[1]);
+      }
+    }
+    assert.ok(called.size > 0, 'the search finds the Skill-tool calls of the template skills');
+    const kept = [...new Set([...runSkills.map((f) => f.name), ...called, 'browser-usability-test'])];
+    const fns = ['real_read_rules', 'home_bash_rules', 'local_git_rules', 'browser_port_rules', 'compact_window', 'lean_start', 'write_run_settings'];
+    const settings = (name, env = {}) => {
+      const out = path.join(dir, name);
+      const r = pipelineBash(repo, fns, `REPO="${path.join(dir, 'repo-x')}"; write_run_settings "${out}" pr "${repo}" ${CHAIN_SLUG}`,
+        { HOME: home, DASH_LOCAL_REPOS: '', AUTO_PIPELINE_COMPACT_WINDOW: '', AUTO_PIPELINE_FRESH_SESSIONS: '', AUTO_PIPELINE_LEAN_START: '', ...env });
+      assert.equal(r.status, 0, r.stderr);
+      return JSON.parse(readFileSync(out, 'utf8'));
+    };
+    const on = settings('on.json');
+    for (const k of kept) assert.ok(!(k in on.skillOverrides), `${k} stays on`);
+    for (const k of ['merge-parent', ...repoOnly]) assert.equal(on.skillOverrides[k], 'off', k);
+    // the 8 names of the plan, typed here so a name dropped from an array fails the test
+    const planned = ['init', 'keybindings-help', 'security-review', 'plans-parallel', 'skill-1-plan', 'skill-auto-validate-plan', 'skill-validate-plan', 'staging-review'];
+    for (const k of planned) assert.equal(on.skillOverrides[k], 'off', k);
+    assert.ok(!('skillOverrides' in settings('off.json', { AUTO_PIPELINE_LEAN_START: '0' })));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
