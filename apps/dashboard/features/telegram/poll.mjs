@@ -1,7 +1,8 @@
 import path from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { envMs } from '../../core/env.mjs';
 import { redactFull } from '../../core/watch.mjs';
+import { failedStartRetry } from '../../core/failed-start.mjs';
 import { getUpdates, answerButton, setButtons } from './telegram.mjs';
 import { HELP_TEXT, THREAD_TTL_MS, botIdOf, cardButtons, findButton, useButton, cardForReply, parseUpdate, startOffset, withOffset, sameConfig as sameCfg } from './bot.mjs';
 
@@ -11,12 +12,21 @@ const CHAT_BUSY = 'The plan\'s chat is working: try again later.';
 const HELD = 'Held by you: press ▶ Release first.';
 const SETUP_CHANGED = 'The Telegram setup changed.';
 const RESUME_FAILED ='The resume failed. See server.log.';
+const LAUNCH_FAILED = 'The launch failed. See server.log.';
+const ANSWER_FAILED = 'The answer failed. See server.log.';
+const CHAT_GONE = 'The chat is gone.';
+const FAILED_START = 'The watcher start of this plan failed and the plan did not change since: launch it in the dashboard.';
+const PLAN_GONE = 'The plan is gone.';
+// the time limit of one git read of the origin copy of a plan
+const ORIGIN_READ_MS = 15000;
 
 /**
  * The two-way part of the Telegram bot. Only the dashboard that holds the watcher lock reads the bot's updates
  * (getUpdates, long polling); the poll follows the lock and never takes it. Only the saved chat id counts.
  * - A button tap: Resume (resumeRun() of the launch feature, with the checks of ▶ Resume and of conductorResume():
- *   a finished run, the plan's chat, ⏸ Hold, the usage hold, and a `before()` inside the resume lock) or Status (the
+ *   a finished run, the plan's chat, ⏸ Hold, the usage hold, and a `before()` inside the resume lock), Launch
+ *   (launchPlans() of the launch feature with the project's default mode, after the start guards of launchBlock()),
+ *   Allow or Deny (chatAnswer() of the chat feature, a one-time answer; the first tap uses both buttons) or Status (the
  *   status card of the card's group). A button acts once and does nothing after 7 days.
  * - A reply to a conductor card or a run card: an owner message to the group's conductor (chatMessage()); a run card
  *   puts `About the plan <project>/<slug>: ` in front. The conductor's next card within 24 hours is a reply in that thread.
@@ -27,7 +37,7 @@ const RESUME_FAILED ='The resume failed. See server.log.';
  * dashboard answers it. A note goes only to the chat of today's telegram.json. Every sent text goes through redactFull(); a log line holds a
  * fixed text and a redacted error, never an update text.
  * `deps`: `config()` (telegram.json), `ready(c)`, `sendCard(c, card, { replyTo, full })`, `loadBot()`, `saveBot(bot)`.
- * Gives `{ pollTick, pollOnce, threadFor, endThread }`.
+ * Gives `{ pollTick, pollOnce, threadFor, endThread, launchBlock }`.
  * Example: the owner taps Resume on the card of `shop-api/20261215-101010-0413-export` → resumeRun() starts the run, the
  * toast says `Resume started`, the card keeps only Status, and a note `Resume 0413-export: Resume started` replies to it.
  */
@@ -89,6 +99,131 @@ export function telegramBot(ctx, { config, ready, sendCard, loadBot, saveBot }) 
     await note(c, 'Resume ' + short(card.slug) + ': ' + text, card.msg ?? p.msg);
   };
 
+  /**
+   * Gives `{ text }` (why the plan `slug` of the project `project` must not start from a Telegram Launch tap) or
+   * `{ proj, again }` when it can start. The checks of a new start path of a group plan, in this order: the plan is gone,
+   * a parent plan, no validation log (unless a trusted jump plan), Waits for lines, questions for the owner or the PO, a
+   * run, ⏸ Hold, parked or proposed, a PR update, a working chat of the plan (only when the launch line is off: the
+   * launcher ends the chat), already in the launch line or starting, a failed watcher start of a
+   * plan that did not change since, a watcher start record, the sprint holds, the merge wait and the usage hold. Then one
+   * read of the origin copy (`git show origin/<base>:<path>`, one fetch and a second read when the first fails): a copy
+   * that cannot be read or differs from the local text, or has questions for the PO, refuses. `again()` gives the refusal
+   * text of the synchronous checks, run once more just before the start, or null. `live` (optional) is checked after
+   * each await: when it gives false (the lock or the setup changed, or the caller stopped waiting), the check stops with
+   * `{ text, stale: true }` and starts no more git work.
+   * Example: a plan with `hold: true` in plan-meta.json → `{ text: 'Held by you: press ▶ Release first.' }`.
+   */
+  const launchBlock = async (project, slug, live = () => true) => {
+    const stale = { text: LOST_LOCK, stale: true };
+    const proj = project ? ctx.projByName(project) : null;
+    const file = proj && slug && ctx.safeName(slug) ? path.join(proj.plansDir, slug + '.md') : null;
+    if (!proj || !proj.hasPipeline || !proj.group || !file || !existsSync(file)) return { text: PLAN_GONE };
+    let text;
+    try { text = readFileSync(file, 'utf8'); } catch { return { text: PLAN_GONE }; }
+    if (ctx.hasMasterMarker(text)) return { text: 'A parent plan is never launched: launch its child plans.' };
+    if (!ctx.conductorNow().hasRoundLog(proj, slug) && !ctx.jumpPlanTrusted(proj, slug, text)) return { text: 'Validate the plan first.' };
+    if (ctx.parseWaitsFor(text)) return { text: 'The plan waits for its Waits for lines: the watcher starts it when they are met.' };
+    if (ctx.ownerQuestions(text).length) return { text: 'The plan has questions for the owner.' };
+    if (ctx.poQuestions(text).length) return { text: 'The plan waits for the PO.' };
+    const rel = path.relative(proj.root, file);
+    // the record of a failed watcher start that may go again (the plan changed since): only that record lets it start
+    let retryRec = null;
+    const sync = () => {
+      let now;
+      try { now = readFileSync(file, 'utf8'); } catch { return PLAN_GONE; }
+      if (now !== text) return 'The plan changed: tap Launch on a new card.';
+      if (existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(ctx.worktreeOf(proj, slug))) return 'The plan has a run already.';
+      const meta = ctx.loadMeta(proj)[slug] || {};
+      if (meta.hold) return HELD;
+      if (meta.status === 'parked' || meta.status === 'proposed') return 'The plan is ' + meta.status + '.';
+      if (ctx.prUpdateHeld(proj, slug)) return ctx.PR_UPDATE_BUSY.output;
+      // the launch line off: the start is at once, and the launcher ends the plan's chat (chatEnd()); the line waits for it
+      if (!ctx.queueOn()) {
+        const ch = ctx.chats.get(proj.name + '/' + slug);
+        if ((ch && (ch.busy || ch.waits?.size || ch.bg?.size)) || ctx.parkedWorking(proj.name + '/' + slug)) return CHAT_BUSY;
+      }
+      const l = ctx.launchNow();
+      if (l.launches.get(proj.name + '/' + slug)?.state === 'starting'
+        || l.readQueue().some((q) => q.project === proj.name && q.slug === slug)) return 'The plan is already in the launch line or starting.';
+      const rec = ctx.loadWatch(proj).launched?.[slug];
+      // the failed record that may go again stays allowed only while it is the same record (the same `at`)
+      if (rec && !(retryRec && rec.state === 'failed' && rec.at === retryRec.at)) {
+        return rec.state === 'failed' ? FAILED_START : 'The watcher started this plan already (' + (rec.state || 'unknown') + ').';
+      }
+      const sprintWhy = ctx.conductorNow().sprintHold(proj.group, text, proj.name);
+      if (sprintWhy) return 'Sprint hold: ' + sprintWhy + '.';
+      const mergeWhy = ctx.sprintsNow().mergeWait(proj.name, slug);
+      if (mergeWhy) return 'Merge wait: ' + mergeWhy + '.';
+      const quota = l.quotaHoldNow?.() ?? null;
+      if (quota) return 'The Claude usage hold is on: ' + quota.reason + '.';
+      return null;
+    };
+    // a failed watcher start goes again only when the plan changed since (as conductorLaunch() reads it)
+    const rec = ctx.loadWatch(proj).launched?.[slug];
+    if (rec?.state === 'failed') {
+      const cm = rec.hash == null ? await ctx.gitIn(proj.root, ['log', '-1', '--format=%ct', '--', rel]) : null;
+      if (!live()) return stale;
+      const commitAt = cm?.ok && /^\d+$/.test(String(cm.out || '').trim()) ? Number(String(cm.out).trim()) * 1000 : null;
+      if (!failedStartRetry({ rec, text, commitAt }).content) return { text: FAILED_START };
+      retryRec = rec;
+    }
+    const why = sync();
+    if (why) return { text: why };
+    // the origin copy: the run starts from it, so it must be the text that the owner sees, with no PO question
+    const base = ctx.planBase(text) || ctx.pipelineBase(proj);
+    const show = () => ctx.gitRaw(proj.root, ['show', 'origin/' + base + ':' + rel], ORIGIN_READ_MS);
+    let r = await show();
+    if (!live()) return stale;
+    if (!r.ok) {
+      await ctx.gitRaw(proj.root, ['fetch', '-q', 'origin', base], ORIGIN_READ_MS);
+      if (!live()) return stale;
+      r = await show();
+      if (!live()) return stale;
+    }
+    if (!r.ok) return { text: 'The plan is not readable on origin/' + base + ': push it first, or try again.' };
+    if (r.out !== text) return { text: 'The plan on origin/' + base + ' differs from your local copy: push it first.' };
+    if (ctx.poQuestions(r.out).length) return { text: 'The plan waits for the PO.' };
+    return { proj, again: sync };
+  };
+
+  // the project's default mode (the entry with default: true, else the first), as the page picks it for a plan with no run
+  const defaultMode = (proj) => {
+    const modes = ctx.pipelineModes(proj) || [];
+    return (modes.find((m) => m && m.default) || modes[0] || {}).id;
+  };
+
+  const onLaunch = async (c, p, card, button) => {
+    const b = await launchBlock(button.project, button.slug, () => fence(c));
+    if (b.stale) return;
+    let text;
+    if (b.text) text = b.text;
+    else {
+      if (!fence(c)) return;
+      // no await between the last check and the call
+      const why = b.again();
+      if (why) text = why;
+      else {
+        const r = await ctx.launchNow().launchPlans(b.proj, [{ slug: button.slug, mode: defaultMode(b.proj) }]);
+        text = r.code === 200 ? (ctx.queueOn() ? 'Launch: in the launch line' : 'Launch: started') : (r.body?.output || r.body?.error || LAUNCH_FAILED);
+      }
+    }
+    text = redactFull(String(text));
+    await answerButton(c, p.queryId, text);
+    await note(c, 'Launch ' + short(button.slug) + ': ' + text, card.msg ?? p.msg);
+  };
+
+  const onAnswer = async (c, p, card, allow) => {
+    const proj = card.project && card.slug && card.ask ? ctx.projByName(card.project) : null;
+    let text;
+    if (!proj) text = CHAT_GONE;
+    else {
+      if (!fence(c)) return;
+      const r = await ctx.chatAnswer(proj, card.slug, { id: card.ask, allow });
+      text = r && r.ok ? (allow ? 'Allowed' : 'Denied') : String((r && r.output) || CHAT_GONE);
+    }
+    await answerButton(c, p.queryId, redactFull(text));
+  };
+
   const onButton = async (c, p) => {
     const f = findButton(loadBot(), p.token, Date.now());
     if (!f) return answerButton(c, p.queryId, OLD_BUTTON);
@@ -99,11 +234,32 @@ export function telegramBot(ctx, { config, ready, sendCard, loadBot, saveBot }) 
     const g = findButton(fresh, p.token, now);
     if (!g) return answerButton(c, p.queryId, OLD_BUTTON);
     // a card with msg null (the lock moved during its send) gets the message id of the tap
-    const after = useButton(fresh, p.token, p.msg);
+    let after = useButton(fresh, p.token, p.msg);
+    // Allow and Deny of an ask card act once together: the first tap uses both
+    const answer = g.button.a === 'allow' || g.button.a === 'deny';
+    if (answer) {
+      after = { ...after, cards: after.cards.map((x) => ((x.buttons || []).some((y) => y.t === p.token)
+        ? { ...x, buttons: x.buttons.map((y) => (y.a === 'allow' || y.a === 'deny' ? { ...y, used: true } : y)) } : x)) };
+    }
     saveBot(after);
     const card = after.cards.find((x) => (x.buttons || []).some((y) => y.t === p.token));
     await setButtons(c, p.msg, cardButtons(card, now));
     if (!fence(c)) return;
+    if (g.button.a === 'launch') {
+      // a failed check or launch still answers the tap (the button is used: the dashboard's ▶ Launch stays)
+      try { return await onLaunch(c, p, g.card, g.button); } catch (e) {
+        log('launch failed', e);
+        if (ctx.holdsLock()) await answerButton(c, p.queryId, LAUNCH_FAILED);
+        return;
+      }
+    }
+    if (answer) {
+      try { return await onAnswer(c, p, g.card, g.button.a === 'allow'); } catch (e) {
+        log('answer failed', e);
+        if (ctx.holdsLock()) await answerButton(c, p.queryId, ANSWER_FAILED);
+        return;
+      }
+    }
     if (g.button.a === 'resume') {
       // a failed check or resume still answers the tap (the button is used: the dashboard's ▶ Resume stays)
       try { return await onResume(c, p, g.card); } catch (e) {
@@ -225,5 +381,5 @@ export function telegramBot(ctx, { config, ready, sendCard, loadBot, saveBot }) 
     saveBot({ ...bot, threads });
   };
 
-  return { pollTick, pollOnce, threadFor, endThread };
+  return { pollTick, pollOnce, threadFor, endThread, launchBlock };
 }

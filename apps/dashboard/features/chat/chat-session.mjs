@@ -12,7 +12,7 @@ import { redact, turnLimitStop } from '../../core/watch.mjs';
 export const CONDUCTOR_TRIM_ARGS = ['--tools', 'Bash,Read', '--strict-mcp-config'];
 
 /** The server context keys used by the live chat session. */
-export const CHAT_SESSION_NEEDS = ['chatNow', 'historyNow', 'conductorNow', 'usageNow', 'chatState', 'noteAsk', 'waitWhat', 'worktreeOf', 'allProjects', 'prOpenNow', 'PROJECT_CHAT', 'ENV', 'DASH_REPO'];
+export const CHAT_SESSION_NEEDS = ['chatNow', 'historyNow', 'conductorNow', 'usageNow', 'chatState', 'noteAsk', 'waitWhat', 'worktreeOf', 'allProjects', 'prOpenNow', 'PROJECT_CHAT', 'ENV', 'DASH_REPO', 'telegramNow'];
 
 /** Makes the live chat session helpers from the server context. */
 export function chatSessionRoutes(ctx) {
@@ -256,6 +256,8 @@ export function chatSessionRoutes(ctx) {
     } else if (j.type === 'control_request' && j.request?.subtype === 'can_use_tool') {
       ch.waits.set(j.request_id, j.request);
       noteAsk(ch, j.request_id, j.request);
+      // the Telegram ask card does not depend on the macOS notifier; onAsk() catches its own errors
+      try { ctx.telegramNow()?.onAsk(ch, j.request_id, j.request); } catch {}
       // only the first permission card of a lead turn goes to the conductor (ch.leadAsked, reset at the result), once per
       // request id, also after a replay (D10): the later cards of the turn show in the lead chat and in "Needs you now"
       if (proj.isLead && !ch.leadAsked) {

@@ -14,6 +14,11 @@ const BOT_NEEDS = () => ({
   chatMessage: async () => ({ ok: true }), conductorNow: () => ({ ownsConductors: () => true, NOT_OWNER: 'not the owner' }),
   projByName: () => null, allProjects: () => [], safeName: () => true, PR_UPDATE_BUSY: { ok: false, output: 'busy' },
   ledgerText: () => '', CONDUCTOR_SLUG: 'conductor', pipelineRunInfo: () => null, chats: new Map(), parkedWorking: () => null, loadMeta: () => ({}),
+  // the Launch and ask needs: no project, so no Launch button and no ask card in these tests
+  ASK_BUTTONS: new Set(['Bash']), pipelineModes: () => [], hasMasterMarker: () => false, parseWaitsFor: () => null, ownerQuestions: () => [],
+  poQuestions: () => [], worktreeOf: () => '', prUpdateHeld: () => false, chatNow: () => ({ loadChat: () => ({}), saveChat: () => {} }),
+  queueOn: () => false, loadWatch: () => ({}), gitRaw: async () => ({ ok: false, code: 1, out: '', err: '' }), gitIn: async () => ({ ok: false, out: '' }),
+  jumpPlanTrusted: () => false, planBase: () => null, pipelineBase: () => 'main', chatAnswer: () => ({ ok: false, output: 'gone' }),
 });
 let messageId = 500;
 const okAnswer = () => '{"ok":true,"result":{"message_id":' + (messageId++) + '}}';

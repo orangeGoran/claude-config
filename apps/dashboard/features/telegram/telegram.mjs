@@ -98,24 +98,31 @@ const lineHtml = (line) => {
   return { html: out, tags };
 };
 
+// the code block of a card: a non-empty string shown unchanged (never cut, never formatted), or null; short mode shows none
+const cardCode = (code, short) => (!short && typeof code === 'string' && code ? code : null);
+
 /**
- * Gives the plain text of the card `{ text, link }`: the cut text (see CARD_TEXT_MAX) with an empty line before each
- * section head (see isHead), then a line break and the link
- * when the card has a link of at most CARD_LINK_MAX characters. With `short`, the text is only its first line.
+ * Gives the plain text of the card `{ text, code, link }`: the cut text (see CARD_TEXT_MAX) with an empty line before
+ * each section head (see isHead), then the lines of `code` unchanged (when the card has a code block), then a line break
+ * and the link when the card has a link of at most CARD_LINK_MAX characters. With `short`, the text is only its first
+ * line and the card shows no code block.
  */
-export const cardPlain = ({ text, link } = {}, { short = false } = {}) => {
+export const cardPlain = ({ text, code, link } = {}, { short = false } = {}) => {
   const l = cardLink(link);
-  return spacedLines(cardText(text, short)).join('\n') + (l ? '\n' + l : '');
+  const k = cardCode(code, short);
+  return spacedLines(cardText(text, short)).join('\n') + (k ? '\n' + k : '') + (l ? '\n' + l : '');
 };
 
 /**
- * Gives the Telegram HTML (parse_mode HTML) of the card `{ text, link }`. It cuts the plain text first (as cardPlain()),
+ * Gives the Telegram HTML (parse_mode HTML) of the card `{ text, code, link }`. It cuts the plain text first (as cardPlain()),
  * escapes `&`, `<`, `>` and `"`, shows `x` spans as <code> and **x** outside code spans as <b>, puts the first line in
- * <b> (when that line has no tag of its own), puts an empty line before each section head, puts the leading label of a later line (`Reason:`, `Next:`) in <b>, and
- * adds an `Open` link when the card has a link. With `short`, the text is only its first line.
+ * <b> (when that line has no tag of its own), puts an empty line before each section head, puts the leading label of a later line (`Reason:`, `Next:`) in <b>,
+ * adds `code` after the text lines as one escaped <pre> block (never cut, never formatted), and
+ * adds an `Open` link when the card has a link. With `short`, the text is only its first line and the card shows no code block.
  */
-export const cardHtml = ({ text, link } = {}, { short = false } = {}) => {
+export const cardHtml = ({ text, code, link } = {}, { short = false } = {}) => {
   const l = cardLink(link);
+  const k = cardCode(code, short);
   const lines = spacedLines(cardText(text, short)).map((line, i) => {
     if (i === 0) {
       const { html, tags } = lineHtml(line);
@@ -125,7 +132,7 @@ export const cardHtml = ({ text, link } = {}, { short = false } = {}) => {
     if (m) return '<b>' + esc(m[1]) + '</b>' + lineHtml(line.slice(m[1].length)).html;
     return lineHtml(line).html;
   });
-  return lines.join('\n') + (l ? '\n<a href="' + esc(l) + '">Open</a>' : '');
+  return lines.join('\n') + (k ? '\n<pre>' + esc(k) + '</pre>' : '') + (l ? '\n<a href="' + esc(l) + '">Open</a>' : '');
 };
 
 /**

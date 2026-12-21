@@ -132,6 +132,36 @@ const withApi = async (fn) => {
   process.env.DASH_TELEGRAM_API = 'http://fake.test';
   try { await fn(); } finally { delete process.env.DASH_TELEGRAM_API; }
 };
+const unescape = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+
+test('the code field of a card goes unchanged into one <pre> block and into the plain text that sendTelegramMsg() posts', () => withApi(async () => {
+  const code = 'command:\nWord: run `npm test` **x** <b> & done\nline 3\n' + 'c'.repeat(3000 - 50);
+  assert.ok(code.length > 2900);
+  const card = { text: 'shop-api · 0420-refunds asks for permission\nTool: Bash', code, link: 'http://h.test/open?sel=a' };
+  const html = cardHtml(card), plain = cardPlain(card);
+  const ok = fakeFetch(() => ({ ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 501 } }) }));
+  await sendTelegramMsg(CFG, plain, { fetchFn: ok.fn, html });
+  const sent = ok.calls[0].body.text;
+  const pre = /<pre>([\s\S]*)<\/pre>/.exec(sent);
+  assert.ok(pre, 'one <pre> block');
+  assert.equal((sent.match(/<pre>/g) || []).length, 1);
+  assert.equal(unescape(pre[1]), code, 'the code comes back unchanged after unescape');
+  assert.ok(!pre[1].includes('<b>') && !pre[1].includes('<code>'), 'no formatting inside the block');
+  assert.ok(sent.startsWith('<b>shop-api · 0420-refunds asks for permission</b>\n<b>Tool:</b> Bash\n<pre>'));
+  assert.ok(sent.endsWith('</pre>\n<a href="http://h.test/open?sel=a">Open</a>'));
+  // the plain fallback shows the same block unchanged
+  let n = 0;
+  const fb = fakeFetch(() => (n++ === 0 ? { ok: false, status: 400 } : { ok: true, status: 200 }));
+  await sendTelegramMsg(CFG, plain, { fetchFn: fb.fn, html });
+  assert.equal(fb.calls[1].body.text, 'shop-api · 0420-refunds asks for permission\nTool: Bash\n' + code + '\nhttp://h.test/open?sel=a');
+  // the text cut never touches the code: a long text is cut, the code stays whole
+  const cut = cardPlain({ text: 'x'.repeat(5000), code: 'keep\nall' });
+  assert.ok(cut.endsWith('…\nkeep\nall'));
+  // short mode shows no code block; a card with no code is as before
+  assert.equal(cardPlain({ text: 'title\nmore', code: 'npm test' }, { short: true }), 'title');
+  assert.equal(cardHtml({ text: 'title', code: 'npm test' }, { short: true }), '<b>title</b>');
+  assert.equal(cardHtml({ text: 'title', code: '' }), '<b>title</b>');
+}));
 
 test('sendTelegramMsg gives the message id, and posts reply_markup and reply_parameters only when given', () => withApi(async () => {
   const ok = fakeFetch(() => ({ ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 501 } }) }));

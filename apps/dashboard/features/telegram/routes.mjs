@@ -1,16 +1,25 @@
 import path from 'node:path';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { envMs } from '../../core/env.mjs';
 import { runningCount, redact, redactFull } from '../../core/watch.mjs';
 import { loadTelegram, telegramFile, sendTelegram, sendTelegramMsg, cardHtml, cardPlain } from './telegram.mjs';
 import { readRules, checkRule, sameRule, nextId, ruleLine, eventTexts, urgencyLine, quotaTexts, idleText } from './rules.mjs';
-import { BOT_FILE, readBot, addCard, cardButtons, forBot, botIdOf, sameConfig } from './bot.mjs';
+import { BOT_FILE, readBot, addCard, cardButtons, forBot, botIdOf, sameConfig, askShown } from './bot.mjs';
 import { telegramBot } from './poll.mjs';
 
 export const TELEGRAM_NEEDS = ['CENTRAL', 'json', 'loadJson', 'writeJsonFile', 'mutedNow', 'listPlans', 'STALE_RUN_MS', 'usageNow', 'sprintsNow', 'dashUrl', 'selQuery', 'ledgerNow',
-  'holdsLock', 'launchNow', 'chatMessage', 'conductorNow', 'projByName', 'allProjects', 'safeName', 'PR_UPDATE_BUSY', 'ledgerText', 'CONDUCTOR_SLUG', 'pipelineRunInfo', 'chats', 'parkedWorking', 'loadMeta'];
+  'holdsLock', 'launchNow', 'chatMessage', 'conductorNow', 'projByName', 'allProjects', 'safeName', 'PR_UPDATE_BUSY', 'ledgerText', 'CONDUCTOR_SLUG', 'pipelineRunInfo', 'chats', 'parkedWorking', 'loadMeta',
+  'ASK_BUTTONS', 'pipelineModes', 'hasMasterMarker', 'parseWaitsFor', 'ownerQuestions', 'poQuestions', 'worktreeOf', 'prUpdateHeld', 'chatNow', 'queueOn', 'loadWatch',
+  'gitRaw', 'gitIn', 'jumpPlanTrusted', 'planBase', 'pipelineBase', 'chatAnswer'];
 const TEXT_MAX = 1000;
+// a plan slug in a conductor card text: date, time and a kebab name (a longer file name gives a longer slug)
+const SLUG_RX = /(?<![\w-])\d{8}-\d{6}-[a-z0-9]+(?:-[a-z0-9]+)*/g;
+// the most slugs of a conductor card that are checked, and the most Launch buttons of one card
+const LAUNCH_CHECKED = 5;
+const LAUNCH_MAX = 3;
+// the request ids of a chat whose ask card went out (the last ones only)
+const TG_ASKED_KEPT = 20;
 // the most run cards that wait for a conductor message; a new one sends the oldest at once
 const HELD_MAX = 20;
 // a `sending` mark of a held card this young belongs to a conductor card on its way
@@ -30,7 +39,9 @@ const SENDING_MS = 60000;
  * ends the hold (the conductor card is sent, the run card is not); a refused conductor card sends the run cards at once.
  * onTick() sends a held card after DASH_TELEGRAM_HOLD_MS (default 10 minutes), or when conductor-asks is off or the
  * conductor is not live any more. A muted project sends no run card.
- * Gives `{ routes, onEvents, onTick, onConductorAsk, pollOnce, pollTick }` (pollOnce and pollTick for the tests):
+ * A conductor card gets a Launch button for each plan it names that may start (launchActs(), at most 3), and a chat
+ * permission ask gets its own card (onAsk()) with Allow and Deny when the whole input shows unchanged.
+ * Gives `{ routes, onEvents, onTick, onConductorAsk, onAsk, pollOnce, pollTick }` (pollOnce and pollTick for the tests):
  * - GET /api/notify: `{ ready, chatId, short, rules: [{ …rule, line }] }`; `ready` is true when telegram.json has a token
  *   and a chat id. The token never leaves the server.
  * - POST /api/notify: `{ action: 'add', rule }` (an equal rule gives the one that exists, `existing: true`),
@@ -65,18 +76,26 @@ export function telegramRoutes(ctx) {
    * holds the watcher lock (only it reads the taps). A card with buttons is recorded before the send (`msg: null`), so a
    * fast tap finds its button; after the answer its `msg` is set, or the record is removed when the send failed. A new
    * setup during the send (another bot or chat in telegram.json) writes nothing.
+   * A card with its own `acts` (a list of `{ a, project?, slug? }`: a conductor card with Launch buttons, an ask card
+   * with Allow and Deny) gets exactly those buttons, also only in the lock holder; a button keeps its `project` and `slug`,
+   * an `ask` card record keeps its request id (`ask`).
    * A card with no `kind` is a `note`. Short mode (telegram.json `short`) sends only the first line and the link, unless
    * `full`. `replyTo` makes the card a reply. Gives the `ok` of the send; it never rejects.
    */
   const sendCard = async (c, card, { replyTo, full = false } = {}) => {
     const kind = card.kind || 'note';
     const lock = ctx.holdsLock();
-    const acts = [];
-    if (lock && kind === 'run' && card.slug && ctx.projByName(card.project)?.hasPipeline) acts.push('resume');
-    if (lock && (kind === 'run' || kind === 'conductor') && card.group) acts.push('status');
+    let acts = [];
+    if (lock && Array.isArray(card.acts)) acts = card.acts;
+    else {
+      if (lock && kind === 'run' && card.slug && ctx.projByName(card.project)?.hasPipeline) acts.push({ a: 'resume' });
+      if (lock && (kind === 'run' || kind === 'conductor') && card.group) acts.push({ a: 'status' });
+    }
     const at = Date.now();
     const rec = { msg: null, at, kind, group: card.group || null, project: card.project || null, slug: card.slug || null,
-      buttons: acts.map((a) => ({ t: randomBytes(6).toString('hex'), a })) };
+      ...(kind === 'ask' ? { ask: card.ask || null } : {}),
+      buttons: acts.map((x) => ({ t: randomBytes(6).toString('hex'), a: x.a,
+        ...(x.project != null ? { project: x.project } : {}), ...(x.slug != null ? { slug: x.slug } : {}) })) };
     if (rec.buttons.length) { try { saveBot(addCard(loadBot(), rec)); } catch (e) { recordFailed(e); } }
     const short = !full && c.short;
     const r = await sendTelegramMsg(c, cardPlain(card, { short }), { html: cardHtml(card, { short }), buttons: cardButtons(rec, at), replyTo });
@@ -216,11 +235,80 @@ export function telegramRoutes(ctx) {
     send(c, texts);
   };
 
-  const onConductorAsk = async (group, text, { open = false } = {}) => {
+  /**
+   * Gives the Launch acts of a conductor card of `group` whose text is `cardText`: one `{ a: 'launch', project, slug }`
+   * for each plan slug that the card shows (cardPlain() with the short mode and the text cut of `c`; a slug cut by `…`
+   * does not count), that exactly one pipeline project of the group has as a plan file, and that launchBlock() lets
+   * start. At most LAUNCH_CHECKED slugs are checked, in text order, and at most LAUNCH_MAX acts come back; a check that
+   * throws drops only its slug, and the scan stops after DASH_TELEGRAM_SCAN_MS (default 20 s). Gives [] when this
+   * dashboard does not hold the watcher lock, or the lock or telegram.json changed during the scan.
+   * Example: the text "20261220-101010-0420-refunds is READY. Launch it?" → `[{ a: 'launch', project: 'shop-api', slug: '20261220-101010-0420-refunds' }]`.
+   */
+  const launchActs = async (c, group, cardText) => {
+    if (!ctx.holdsLock()) return [];
+    const shown = cardPlain({ text: cardText }, { short: !!c.short });
+    const projs = ctx.allProjects().filter((p) => p.group === group && p.hasPipeline);
+    const found = [];
+    for (const m of shown.matchAll(SLUG_RX)) {
+      if (found.length >= LAUNCH_CHECKED) break;
+      const slug = m[0];
+      if (shown.startsWith('…', m.index + slug.length) || found.some((x) => x.slug === slug)) continue;
+      const owners = projs.filter((p) => { try { return existsSync(path.join(p.plansDir, slug + '.md')); } catch { return false; } });
+      if (owners.length === 1) found.push({ project: owners[0].name, slug });
+    }
+    if (!found.length) return [];
+    const acts = [];
+    let timer, over = false;
+    // a plain object marks the time limit (a promise resolved with itself would reject, and the loop would go on)
+    const LATE = {};
+    const late = new Promise((res) => { timer = setTimeout(() => res(LATE), envMs('DASH_TELEGRAM_SCAN_MS', 20000, 120000)); });
+    // a check still running after the scan ends (time limit) or after the lock or the setup changed starts no more git work
+    const live = () => !over && ctx.holdsLock() && sameConfig(c, config());
     try {
-      // part 1: claim the held cards of the group (no await between the load and the save)
-      const c = config();
+      for (const x of found) {
+        if (acts.length >= LAUNCH_MAX) break;
+        let b;
+        try { b = await Promise.race([bot.launchBlock(x.project, x.slug, live), late]); } catch { continue; }
+        if (b === LATE || b?.stale) break;
+        if (b && !b.text) acts.push({ a: 'launch', project: x.project, slug: x.slug });
+      }
+    } finally { over = true; clearTimeout(timer); }
+    return ctx.holdsLock() && sameConfig(c, config()) ? acts : [];
+  };
+
+  // the last conductor card of each group that is before its send: a card claims and sends only after the card before
+  // it, so a slow Launch scan does not change the order of the conductor's messages
+  const askTurns = new Map();
+  const onConductorAsk = async (group, text, { open = false } = {}) => {
+    const prev = askTurns.get(group);
+    let turnDone;
+    const turn = new Promise((r) => { turnDone = r; });
+    askTurns.set(group, turn);
+    // a turn ends only after the turn before it (also on an early return), and leaves the map only when it ended, so a
+    // later card always waits for every card before it
+    const endTurn = () => { if (prev) prev.then(turnDone); else turnDone(); };
+    turn.then(() => { if (askTurns.get(group) === turn) askTurns.delete(group); });
+    try {
+      let c = config();
       if (!ready(c)) return;
+      const cardText = group + ' · the conductor asks you\n' + redactFull(String(text));
+      // no scan (git reads) for a card that is not sent: conductor-asks off, or an open message that ends no hold.
+      // Part 1 checks both again after the scan.
+      const pre = load();
+      if (!asksOn(pre.rules)) return;
+      if (open && !heldOf(pre.state).some((e) => e.group === group && !marked(e, Date.now()))) return;
+      // the Launch buttons: checked before part 1, so the claim below has no await between its load and its save
+      let launch = [];
+      try { launch = await launchActs(c, group, cardText); } catch (e) { console.log('telegram: launch scan failed (' + redactFull(String(e?.message || e)) + ')'); }
+      // the card before this one (of the same group) claims and starts its send first
+      if (prev) await prev;
+      // part 1: claim the held cards of the group (no await between the load and the save). The setup can have changed
+      // during the scan: the card and the held cards go to the chat of the current telegram.json (launchActs() then gave []).
+      const scanned = c;
+      c = config();
+      if (!ready(c)) return;
+      // the buttons were found for the text that the scan's setup shows: a new setup or short mode drops them
+      if (!sameConfig(scanned, c) || !!scanned.short !== !!c.short || !ctx.holdsLock()) launch = [];
       const { rules, state } = load();
       // conductor-asks off: nothing is sent, and the held cards go out at the next tick
       if (!asksOn(rules)) return;
@@ -232,8 +320,11 @@ export function telegramRoutes(ctx) {
       if (open && !claimed.size) return;
       // part 2: the conductor card, as a reply in the thread of the owner's last reply to this conductor
       const to = bot.threadFor(group);
-      const ok = await sendCard(c, { text: group + ' · the conductor asks you\n' + redactFull(String(text)),
-        link: ctx.dashUrl() + '/open?checklist=' + encodeURIComponent(group), kind: 'conductor', group }, { replyTo: to ?? undefined });
+      const sending = sendCard(c, { text: cardText, link: ctx.dashUrl() + '/open?checklist=' + encodeURIComponent(group), kind: 'conductor', group,
+        ...(launch.length ? { acts: [...launch, { a: 'status' }] } : {}) }, { replyTo: to ?? undefined });
+      // the send started: the next card of the group may go on
+      endTurn();
+      const ok = await sending;
       // the next card starts a new thread, also after a failed send
       if (to != null) bot.endThread(c, group, to);
       if (!claimed.size) return;
@@ -246,7 +337,35 @@ export function telegramRoutes(ctx) {
       save(cur.rules, { ...cur.state, held: curHeld.filter((e) => !ids.has(e.id)) });
       // a refused conductor card: the run cards go out at once
       if (!ok) send(c, runCards(found));
-    } catch (e) { console.log('telegram: conductor card failed (' + redact(String(e?.message || e)) + ')'); }
+    } catch (e) { console.log('telegram: conductor card failed (' + redact(String(e?.message || e)) + ')'); } finally { endTurn(); }
+  };
+
+  /**
+   * Sends the Telegram card of a chat permission ask (`id`: the request id, `request`: `{ tool_name, input }`), once per
+   * id (the chat file's `tgAsked`, saved before the send). Only the dashboard that holds the watcher lock and owns the
+   * chat sends it, only when Telegram is set up, and not for a conductor chat, a lead chat or a muted project. No rule
+   * is needed. The card shows the title, the tool and the Open link; askShown() adds the whole input as a code block and
+   * the buttons Allow and Deny only for an ASK_BUTTONS tool whose input shows in full and unchanged. It never throws.
+   * Example: shop-api's plan chat asks to run `npm test` → "shop-api · 0420-refunds asks for permission", "Tool: Bash",
+   * the block `command:` / `npm test`, Open, Allow and Deny.
+   */
+  const onAsk = async (ch, id, request) => {
+    try {
+      const c = config();
+      const proj = ch?.proj;
+      if (!ready(c) || !ctx.holdsLock() || !proj || proj.isGroup || proj.isLead || ctx.mutedNow(proj.name) || id == null || id === '') return;
+      const slug = ch.slug;
+      // once per id, also across a restart: saved before the send, with no await between the load and the save
+      const a = ctx.chatNow().loadChat(proj, slug);
+      const asked = Array.isArray(a.tgAsked) ? a.tgAsked : [];
+      if (asked.includes(id)) return;
+      ctx.chatNow().saveChat(proj, slug, { ...a, tgAsked: [...asked, id].slice(-TG_ASKED_KEPT) });
+      const title = proj.name + ' · ' + String(slug).replace(/^\d{8}-\d{6}-/, '') + ' asks for permission';
+      const link = ctx.dashUrl() + '/open' + ctx.selQuery(proj, slug);
+      const s = askShown(request, id, { tools: ctx.ASK_BUTTONS, title, link });
+      await sendCard(c, { text: s.text, ...(s.ok ? { code: s.code } : {}), link, kind: 'ask', project: proj.name, slug,
+        ask: s.ok ? id : null, acts: s.ok ? [{ a: 'allow' }, { a: 'deny' }] : [] }, { full: true });
+    } catch (e) { console.log('telegram: ask card failed (' + redactFull(String(e?.message || e)) + ')'); }
   };
 
   const view = () => {
@@ -318,5 +437,5 @@ export function telegramRoutes(ctx) {
     } },
   ];
 
-  return { routes, onEvents, onTick, onConductorAsk, pollOnce: bot.pollOnce, pollTick: bot.pollTick };
+  return { routes, onEvents, onTick, onConductorAsk, onAsk, pollOnce: bot.pollOnce, pollTick: bot.pollTick };
 }
