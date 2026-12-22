@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync } from 'node:fs';
 import { offerPart } from '../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
-import { coordinator, dirty, spillRun, WROOT } from './check-slot-remote-helpers.mjs';
+import { coordinator, dirty, launch, remoteFile, repo, spillRun, WROOT } from './check-slot-remote-helpers.mjs';
 
 const RESERVED = { state: 'reserved', worker: 'mini', snapshot: true };
 const done = (code) => [200, { state: 'done', worker: 'mini', code, output: `${WROOT}/x1.test.mjs ok\n`, root: WROOT }];
@@ -65,4 +65,20 @@ test('offerPart(): only snapshot true of the answer counts', async () => {
     assert.deepEqual(await offerPart({ url: c.url }, { id: '1-1-1' }), { kind: 'reserved', worker: 'mini', snapshot: true });
     assert.deepEqual(await offerPart({ url: c.url }, { id: '1-1-1' }), { kind: 'reserved', worker: 'mini' });
   } finally { await c.close(); }
+});
+
+test('an ahead offer of a tree with changes and a snapshot reservation: the root in the offer, no upload, the (snapshot) message, no ticket run here', async () => {
+  const r = repo();
+  const c = await coordinator({ offer: () => [200, RESERVED], job: () => done(3) });
+  try {
+    remoteFile(r, c, { ahead: true });
+    dirty(r);
+    const w = launch(r, ['full']);
+    assert.equal(await w.exit, 3);
+    assert.deepEqual(c.calls.offer.map((o) => [o.id, o.ahead, o.patch, o.root]), [[`${w.child.pid}-0-1`, true, true, r.root]]);
+    assert.equal(c.calls.patch.length, 0, 'no upload');
+    assert.deepEqual(c.calls.confirm.map((x) => x.id), [c.calls.offer[0].id]);
+    assert.match(w.err, /\[check-slot\] part 1\/1 sent to worker mini \(snapshot\)/);
+    assert.deepEqual(r.starts(), []);
+  } finally { await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
 });

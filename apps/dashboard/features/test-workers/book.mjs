@@ -22,6 +22,8 @@ export const PATCH_STORE_MAX = 64 * 1024 * 1024;
 export const QUEUE_MS = 60 * 1000;
 /** The time (ms) after its last poll that a worker still counts as known: an offer that no worker can take now is queued. */
 export const SEEN_MS = 60 * 1000;
+/** The time (ms) after a hand in which an ahead offer counts the worker as polling: it asks again at once, while its job runs. */
+export const REPOLL_MS = 5 * 1000;
 /** The time (ms) that a handed job waits for its receipt (the first beat or a done) before it goes back to the queue. */
 export const RECEIPT_MS = 15 * 1000;
 /** The most hands of one job with no receipt; after the last one the job is lost with the reason `not received`. */
@@ -32,6 +34,11 @@ export const READ_MS = 60 * 1000;
 export const DEFAULT_LOCAL_MS = 60 * 1000;
 /** The most parts whose last run time the book keeps; the oldest key goes first. */
 export const RUN_KEYS = 200;
+/**
+ * The name of this computer in the owner's order (`setRank()`). `NAME_RE` of worker-port.mjs refuses `@`, so no
+ * worker can have this name. Example: `new Map([['mini', 1], [HERE_NAME, 2]])` puts `mini` above this computer.
+ */
+export const HERE_NAME = '@here';
 
 /** The age (ms) after which a kept job status is old and `liveJobs()` gives no status: the same as the beat limit. */
 export const STATUS_MAX_MS = 30 * 1000;
@@ -165,6 +172,11 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   (SEEN_MS), and the match runs at once; with no such worker it gives null and stores nothing. The same
  *   id again gives 'reserved' while it holds, 'queued' while it waits (and keeps its entry alive), else
  *   'expired'. `spec.project` (optional) is the registry name of the project; `liveJobs()` gives it.
+ *   An ahead offer (`spec.ahead === true`, a part that did not join the local line yet) is never queued: a new id is
+ *   reserved now for the first free worker above this computer (HERE_NAME) in the owner's order, or the answer is
+ *   null and the book stores nothing. With no place of this computer in the order it is always null. Example: order
+ *   `mini` 1, HERE_NAME 2, `pc` 3 and `mini` full → null, also when `pc` is free. A worker that took a job less than
+ *   REPOLL_MS ago and did not poll again yet counts as polling, so the parts of one run can go to it one after the other.
  * - The match (on each call, and after each call that frees cores or adds a poll) walks the queued
  *   jobs oldest first and reserves each one that a worker can take now: not off, a live poll, free cores
  *   (budget − the cores of its reserved, waiting, handed and running jobs) of at least min(need, budget),
@@ -217,9 +229,10 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   running job keeps its beat and its done.
  * - `setRank(places)`: the owner's order, a Map of worker name → place (a whole number, 1 first). The match reads it
  *   on its next run. Example: `new Map([['mini', 1]])` puts `mini` before every other worker that can take the job.
+ *   The name HERE_NAME is the place of this computer; only an ahead offer reads it (see `offer(spec)`).
  * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>], speed, rank, refused }]`, sorted by name. The list
- *   holds a worker that polled in the last 10 min, holds a job, or is off (an off name that never polled has `os`,
- *   `budget`, `seenAt` and `speed` null). `speed` is the score of its last poll (`{ ms, at, v }`), or null. `rank` is its place in the owner's order, or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
+ *   holds a worker that polled in the last 10 min, holds a job, is off or has a place in the owner's order (an off or
+ *   ranked name that the book does not know has `os`, `budget`, `seenAt` and `speed` null); never HERE_NAME. `speed` is the score of its last poll (`{ ms, at, v }`), or null. `rank` is its place in the owner's order, or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
  *   `refused` is its last refusal `{ reason, project, at }` (project: the registry name or null), or null; it stays while the
  *   book keeps the worker. Example: `mini` refused a part of acme-web → `{ reason: 'origin not allowed', project: 'acme-web', at }`.
  * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since, status }]` of the reserved, waiting,
@@ -242,6 +255,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   let rank = new Map();
   let last = now();
 
+  /** The place of this computer in the owner's order, or null. */
+  const hereRank = () => rank.get(HERE_NAME) ?? null;
   /** The valid speed score (ms) of this computer, or null; an error of `hereSpeed()` gives null. */
   const hereMs = () => {
     try { return speedOf({ speed: hereSpeed() }, benchV); } catch { return null; }
@@ -292,8 +307,13 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     j.patchData = null;
     say(state, { id: j.id, worker: j.worker, reason: j.reason, code: j.code });
   };
-  /** Tells if the worker can take the spec: on, a live poll, min(need, budget) free cores, an OS that fits, and the patch caps for a patch job. */
-  const fits = (w, spec) => !off.has(w.name) && !!w.poll && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec) && capsFit(w, spec);
+  /**
+   * Tells if the worker has a live poll. For an ahead offer a hand less than REPOLL_MS ago counts too: the worker polls
+   * again at once, and confirm() keeps the job for that poll.
+   */
+  const polls = (w, spec) => !!w.poll || (spec.ahead === true && w.handAt !== undefined && now() - w.handAt < REPOLL_MS);
+  /** Tells if the worker can take the spec: on, a live poll (`polls()`), min(need, budget) free cores, an OS that fits, and the patch caps for a patch job. */
+  const fits = (w, spec) => !off.has(w.name) && polls(w, spec) && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec) && capsFit(w, spec);
   const payload = (j) => {
     const { id, origin, sha, suite, part, parts, args } = j.spec;
     const out = { id, origin, sha, suite, part, parts, args, os: j.spec.os ?? 'darwin' };
@@ -319,6 +339,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     if (!poll.alive()) { poll.resolve(null); return false; }
     j.state = 'handed';
     j.handedAt = now();
+    w.handAt = j.handedAt;
     // the run time counts from the first hand only
     j.firstAt ??= now();
     j.hands = (j.hands || 0) + 1;
@@ -361,13 +382,19 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
    * (the lowest place, then the most free cores), then the scored ones (the lowest ms, then the most free cores),
    * then the unscored ones (the most free cores); a stable sort keeps the book order on a full tie. A scored worker
    * that is not in the owner's order and is slower than this computer (`here` ms) is skipped while the job waited
-   * less than slowWait().
+   * less than slowWait(). With `below` (the place of this computer, for an ahead offer) only a worker with a lower
+   * place takes part. `kept` (a Map of worker name → cores) are free cores that older queued jobs get first.
    */
-  const bestFor = (spec, j, here) => {
+  const bestFor = (spec, j, here, below = null, kept = new Map()) => {
     const list = [];
     for (const w of workers.values()) {
       if (!fits(w, spec)) continue;
-      list.push({ w, free: w.budget - heldBy(w.name), ms: speedOf(w, benchV), hold: Math.min(spec.need, w.budget), rank: rank.get(w.name) ?? null });
+      const place = rank.get(w.name) ?? null;
+      if (below !== null && (place === null || place >= below)) continue;
+      const free = w.budget - heldBy(w.name) - (kept.get(w.name) ?? 0);
+      const hold = Math.min(spec.need, w.budget);
+      if (free < hold) continue;
+      list.push({ w, free, ms: speedOf(w, benchV), hold, rank: place });
     }
     list.sort((a, b) => {
       // the owner's order first: the lowest place first, then the most free cores
@@ -387,9 +414,19 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     }
     return null;
   };
+  /** Reserves the job for the worker of `best` (an answer of bestFor()). The confirm window starts here. */
+  const reserve = (j, best) => {
+    j.state = 'reserved';
+    j.worker = best.w.name;
+    j.hold = best.hold;
+    j.at = now();
+    j.since = j.at;
+    // a snapshot job: the worker asks for the files, so the reservation waits for no upload
+    if (j.spec.patch === true && j.spec.snapshot === true && hasCap(best.w, 'snapshot')) { j.snap = true; delete j.patch; }
+  };
   /**
    * Reserves the queued jobs that a worker can take now, oldest first (the insertion order of the job
-   * map). A job that does not fit stays queued, and the walk goes on. The confirm window starts here.
+   * map). A job that does not fit stays queued, and the walk goes on.
    */
   const match = () => {
     // read at most once per run, and only when a job is queued: the score of this computer can come from a file
@@ -398,14 +435,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       if (j.state !== 'queued') continue;
       if (here === undefined) here = hereMs();
       const best = bestFor(j.spec, j, here);
-      if (!best) continue;
-      j.state = 'reserved';
-      j.worker = best.w.name;
-      j.hold = best.hold;
-      j.at = now();
-      j.since = j.at;
-      // a snapshot job: the worker asks for the files, so the reservation waits for no upload
-      if (j.spec.patch === true && j.spec.snapshot === true && hasCap(best.w, 'snapshot')) { j.snap = true; delete j.patch; }
+      if (best) reserve(j, best);
     }
   };
   /** Tells if a worker that is not off and whose OS and caps fit the spec has a poll now or was seen in the last SEEN_MS. */
@@ -504,12 +534,30 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         if (had.state === 'queued') { had.alive = now(); return { state: 'queued' }; }
         return { state: 'expired' };
       }
+      if (spec.ahead === true && hereRank() === null) return null;
       if (!known(spec)) return null;
       // the end of the queue: an older queued job that fits takes the cores first
       // queuedAt: the slow-worker wait counts from the first offer
       const j = { id: spec.id, spec, state: 'queued', alive: now(), queuedAt: now() };
       // a patch job waits for its upload from the reservation on (reserveLimit() counts from j.at)
       if (spec.patch === true) j.patch = 'wait';
+      if (spec.ahead === true) {
+        // never queued: with no free worker above this computer the part starts here, and nothing is stored
+        const here = hereMs();
+        // match() skips a worker that did not poll again yet (REPOLL_MS): the older queued jobs that such a worker can
+        // take at its next poll keep their cores
+        const kept = new Map();
+        for (const q of jobs.values()) {
+          if (q.state !== 'queued') continue;
+          const next = bestFor({ ...q.spec, ahead: true }, q, here, null, kept);
+          if (next) kept.set(next.w.name, (kept.get(next.w.name) ?? 0) + next.hold);
+        }
+        const best = bestFor(spec, j, here, hereRank(), kept);
+        if (!best) return null;
+        reserve(j, best);
+        jobs.set(spec.id, j);
+        return heldOut(j, 'reserved');
+      }
       jobs.set(spec.id, j);
       match();
       return j.state === 'reserved' ? heldOut(j, 'reserved') : { state: 'queued' };
@@ -677,8 +725,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name), speed: w.speed ? { ...w.speed } : null,
         rank: rank.get(w.name) ?? null, refused: w.refused ? { ...w.refused } : null,
       }));
-      for (const name of off) {
-        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: rank.get(name) ?? null, refused: null });
+      // an off or ranked name that the book does not hold (it sleeps): the Settings form needs its switch and its place
+      for (const name of new Set([...off, ...rank.keys()])) {
+        if (name === HERE_NAME || workers.has(name)) continue;
+        list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: off.has(name), jobs: [], speed: null, rank: rank.get(name) ?? null, refused: null });
       }
       return list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     },

@@ -7,7 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -1142,6 +1142,266 @@ test('the queue: a worker refuses a part of the run while another part is queued
     assert.match(w.err, /worker mini refused/);
     assert.deepEqual(r.starts().sort(), ['start --shard=1/3', 'start --shard=2/3', 'start --shard=3/3']);
   } finally { free(); await c.close(); rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+const RESERVED = [200, { state: 'reserved', worker: 'mini' }];
+
+/**
+ * Runs the full suite with remote.json `over` (default: ahead: true) and a free line. `h(r, ctl)` gives the
+ * handlers of the fake; `ctl.w` is the wrapper after its start and `ctl.free()` ends the held ticket (with `held`: the
+ * line is busy, so a later offer of the run could happen). `during(ctl, c)` runs after the start. The caller
+ * removes r.dir.
+ */
+async function aheadRun(h = () => ({}), { shards, held = false, setup, env = {}, over = { ahead: true }, during } = {}) {
+  const r = repo({ shards });
+  const ctl = { w: null, free: held ? hold(r) : () => {} };
+  const c = await coordinator(h(r, ctl));
+  try {
+    remoteFile(r, c, over);
+    setup?.(r);
+    ctl.w = launch(r, ['full'], env);
+    await during?.(ctl, c);
+    const code = await ctl.w.exit;
+    return { r, c, w: ctl.w, code, id: (part) => `${ctl.w.child.pid}-0-${part}`, cancels: c.calls.cancel.map((x) => x.id) };
+  } finally {
+    chmodSync(r.pool, 0o700);
+    ctl.free();
+    await c.close();
+  }
+}
+const removeRun = (x) => rmSync(x.r.dir, { recursive: true, force: true });
+
+test('ahead: a reserved part goes to the worker before the line join: the ahead key, the id <pid>-0-1, a confirm, no ticket, the code of the job', async () => {
+  const seen = [];
+  const x = await aheadRun((r) => {
+    const look = (answer) => () => { seen.push(...ownTickets(r)); return answer; };
+    return {
+      offer: look(RESERVED),
+      confirm: look([200, { state: 'given' }]),
+      job: look([200, { state: 'done', worker: 'mini', code: 3, output: 'remote ok\n', root: WROOT }]),
+    };
+  });
+  try {
+    assert.equal(x.code, 3);
+    assert.equal(x.c.calls.offer.length, 1);
+    assert.equal(x.c.calls.offer[0].ahead, true);
+    assert.equal(x.c.calls.offer[0].id, x.id(1));
+    assert.equal(x.c.calls.offer[0].need, 2);
+    assert.deepEqual(x.c.calls.confirm.map((k) => k.id), [x.id(1)]);
+    assert.match(x.w.err, /\[check-slot\] part 1\/1 sent to worker mini\n/);
+    assert.match(x.w.out, /remote ok/);
+    assert.deepEqual(seen, [], 'no ticket file while the part is with the worker');
+    assert.deepEqual(ownTickets(x.r), []);
+    assert.deepEqual(x.r.starts(), []);
+  } finally { removeRun(x); }
+});
+
+test('ahead: a 204 → one local run at once and no second offer', async () => {
+  const x = await aheadRun(() => ({ offer: () => 204 }));
+  try {
+    assert.equal(x.code, 0);
+    assert.deepEqual(x.c.calls.offer.map((o) => [o.id, o.ahead]), [[x.id(1), true]]);
+    assert.deepEqual(x.r.starts(), ['start full']);
+    assert.deepEqual(x.cancels, []);
+  } finally { removeRun(x); }
+});
+
+test('ahead: a 204, then the part waits in the line → a plain offer with no ahead key (the workers below this computer)', async () => {
+  const x = await aheadRun(() => ({ offer: (b, n) => (n === 1 ? 204 : RESERVED) }), { held: true });
+  try {
+    assert.equal(x.code, 0);
+    assert.deepEqual(x.c.calls.offer.map((o) => o.ahead), [true, undefined]);
+    assert.match(x.c.calls.offer[1].id, new RegExp(`^${x.w.child.pid}-[1-9]\\d*-1$`), 'the id of the ticket');
+    assert.match(x.w.err, /part 1\/1 sent to worker mini/);
+    assert.deepEqual(x.r.starts(), []);
+  } finally { removeRun(x); }
+});
+
+test('no ahead key in remote.json (or a value that is not true) and a free line → no offer, one local run', async () => {
+  for (const over of [{}, { ahead: 'yes' }]) {
+    const x = await aheadRun(() => ({}), { over });
+    try {
+      assert.equal(x.code, 0);
+      assert.deepEqual(x.c.calls.offer, []);
+      assert.deepEqual(x.r.starts(), ['start full']);
+    } finally { removeRun(x); }
+  }
+});
+
+test('ahead: 3 shards, reserved, reserved, 204 → the offers name 3, 2, 1; parts 3 and 2 go to the worker, part 1 runs here', async () => {
+  const x = await aheadRun(() => ({
+    offer: (b, n) => (n <= 2 ? RESERVED : 204),
+    job: (b) => [200, { state: 'done', worker: 'mini', code: 0, output: `remote ${b.id.split('-')[2]} ok\n`, root: WROOT }],
+  }), { shards: 3 });
+  try {
+    assert.equal(x.code, 0);
+    assert.deepEqual(x.c.calls.offer.map((o) => [o.id, o.part, o.parts, o.ahead]), [[x.id(3), 3, 3, true], [x.id(2), 2, 3, true], [x.id(1), 1, 3, true]]);
+    assert.match(x.w.err, /part 3\/3 sent to worker mini/);
+    assert.match(x.w.err, /part 2\/3 sent to worker mini/);
+    assert.deepEqual(x.r.starts(), ['start --shard=1/3']);
+    assert.match(x.w.out, /remote 2 ok[\s\S]*remote 3 ok/);
+  } finally { removeRun(x); }
+});
+
+test('ahead: the job of a sent part is lost → the lost line, a cancel, a ticket in the line and one local run', async () => {
+  const x = await aheadRun(() => ({
+    offer: (b, n) => (n === 1 ? RESERVED : 204),
+    job: () => [200, { state: 'lost', worker: 'mini', reason: 'no beat' }],
+  }));
+  try {
+    assert.equal(x.code, 0);
+    assert.match(x.w.err, /part 1\/1: worker mini lost \(no beat\); in line again/);
+    assert.deepEqual(x.cancels, [x.id(1)]);
+    assert.deepEqual(x.r.starts(), ['start full']);
+    assert.deepEqual(ownTickets(x.r), []);
+  } finally { removeRun(x); }
+});
+
+test('ahead with a dirty tree: patch: true, the upload before the confirm, "(with changes)"', async () => {
+  const x = await aheadRun(() => ({}), { setup: dirty });
+  try {
+    assert.equal(x.code, 0);
+    assert.deepEqual(x.c.calls.offer.map((o) => [o.id, o.ahead, o.patch]), [[x.id(1), true, true]]);
+    assert.deepEqual(x.c.calls.patch.map((p) => p.id), [x.id(1)]);
+    assert.ok(x.c.calls.patch[0].at <= x.c.calls.confirm[0].at, 'the upload comes before the confirm');
+    const clone = applyClone(x.r, x.c.calls.offer[0].sha, x.c.calls.patch[0].data);
+    assert.equal(readFileSync(path.join(clone, 'new.test.mjs'), 'utf8'), 'new file\n');
+    assert.match(x.w.err, /part 1\/1 sent to worker mini \(with changes\)/);
+    assert.deepEqual(x.r.starts(), []);
+  } finally { removeRun(x); }
+});
+
+test('ahead with a dirty tree: an upload answer 413 → too big, a cancel, one local run, no further offer while the part waits', async () => {
+  // the line is busy for 1.5 s after the answer (5 offer gaps): without the stop the run would offer the part again
+  const x = await aheadRun((r, ctl) => ({ patch: () => { setTimeout(ctl.free, 1500); return 413; } }), { held: true, setup: dirty });
+  try {
+    assert.equal(x.code, 0);
+    assert.match(x.w.err, /part 1\/1: changes too big for a worker; runs here/);
+    assert.deepEqual(x.cancels, [x.id(1)]);
+    assert.equal(x.c.calls.offer.length, 1);
+    assert.equal(x.c.calls.confirm.length, 0);
+    assert.deepEqual(x.r.starts(), ['start full']);
+  } finally { removeRun(x); }
+});
+
+test('ahead: no confirm answer for CHECK_SLOT_CONFIRM_MS, or a confirm 410 → a cancel and one local run', async () => {
+  for (const answer of ['drop', 410]) {
+    const x = await aheadRun(() => ({ confirm: () => answer }));
+    try {
+      assert.equal(x.code, 0);
+      assert.deepEqual(x.cancels, [x.id(1)]);
+      if (answer === 'drop') assert.ok(x.c.calls.cancel[0].at - x.c.calls.confirm[0].at >= 400, 'the confirm is tried for the confirm time');
+      else assert.equal(x.c.calls.confirm.length, 1);
+      assert.doesNotMatch(x.w.err, /sent to worker/);
+      assert.deepEqual(x.r.starts(), ['start full']);
+    } finally { removeRun(x); }
+  }
+});
+
+test('ahead: an offer answer that never arrives, or a 202 of an older dashboard → a cancel of that id and one local run', async () => {
+  for (const answer of ['drop', [202, { state: 'queued' }]]) {
+    const x = await aheadRun(() => ({ offer: () => answer }));
+    try {
+      assert.equal(x.code, 0);
+      assert.equal(x.c.calls.offer[0].id, x.id(1));
+      assert.deepEqual(x.cancels, [x.id(1)]);
+      assert.equal(x.c.calls.confirm.length, 0);
+      assert.deepEqual(x.r.starts(), ['start full']);
+    } finally { removeRun(x); }
+  }
+});
+
+test('ahead: a commit between the offer and the reservation check → a cancel, no confirm, one local run, no later offer', async () => {
+  const x = await aheadRun((r, ctl) => ({
+    offer: () => {
+      writeFileSync(path.join(r.root, 'later.txt'), 'later\n');
+      git(r.root, 'add', '-A');
+      git(r.root, 'commit', '-q', '-m', 'later');
+      return RESERVED;
+    },
+    cancel: () => { setTimeout(ctl.free, 1500); return 200; },
+  }), { held: true });
+  try {
+    assert.equal(x.code, 0);
+    assert.deepEqual(x.cancels, [x.id(1)]);
+    assert.equal(x.c.calls.confirm.length, 0);
+    assert.equal(x.c.calls.offer.length, 1);
+    assert.deepEqual(x.r.starts(), ['start full']);
+  } finally { removeRun(x); }
+});
+
+test('ahead: SIGTERM while the other parts wait for the busy line lock of the join → a cancel of the sent job, exit 143', async () => {
+  let lock = null;
+  let x = null;
+  try {
+    x = await aheadRun(() => ({ offer: (b, n) => (n === 1 ? RESERVED : 204), job: () => [200, { state: 'run', worker: 'mini' }] }), {
+      shards: 3,
+      setup: (r) => { lock = tryLineLock(r.pool); assert.ok(lock, 'the test holds the line lock'); },
+      during: async (ctl, c) => {
+        await until(() => c.calls.offer.length === 2, 20000, 'the second offer');
+        await sleep(400);
+        assert.equal(ctl.w.code, null, 'the wrapper waits for the lock');
+        ctl.w.child.kill('SIGTERM');
+      },
+    });
+    assert.equal(x.code, 143);
+    assert.match(x.w.err, /part 3\/3 sent to worker mini/);
+    assert.deepEqual(x.cancels, [x.id(3)]);
+    assert.deepEqual(x.r.starts(), []);
+    assert.deepEqual(ownTickets(x.r), []);
+  } finally { lock?.free?.(); if (x) removeRun(x); }
+});
+
+test('ahead: the job of a sent part is read while the other parts wait for the busy line lock of the join (the dashboard ends a job with no reader)', async () => {
+  let lock = null;
+  let x = null;
+  try {
+    x = await aheadRun(() => ({
+      offer: (b, n) => (n === 1 ? RESERVED : 204),
+      job: () => [200, lock ? { state: 'run', worker: 'mini' } : { state: 'done', worker: 'mini', code: 0, output: 'remote ok\n', root: WROOT }],
+    }), {
+      shards: 3,
+      env: { CHECK_SLOT_HEARTBEAT_MS: '200' },
+      setup: (r) => { lock = tryLineLock(r.pool); assert.ok(lock, 'the test holds the line lock'); },
+      during: async (ctl, c) => {
+        await until(() => c.calls.job.length >= 3, 8000, 'three reads of the sent job');
+        assert.deepEqual([...new Set(c.calls.job.map((k) => k.id))], [`${ctl.w.child.pid}-0-3`]);
+        assert.doesNotMatch(ctl.w.err, /3 parts, need/, 'the run did not join the line yet');
+        lock.free();
+        lock = null;
+      },
+    });
+    assert.equal(x.code, 0);
+    assert.deepEqual(x.cancels, []);
+    assert.equal(x.r.starts().length, 2, 'parts 1 and 2 run here');
+  } finally { lock?.free?.(); if (x) removeRun(x); }
+});
+
+test('ahead: a pool error at the join after a sent part → a cancel of its job, "cannot run", exit 2, no local run', { skip: process.getuid?.() === 0 ? 'root can write a read-only folder' : false }, async () => {
+  const x = await aheadRun((r) => ({
+    offer: (b, n) => { if (n === 1) return RESERVED; chmodSync(r.pool, 0o500); return 204; },
+    job: () => [200, { state: 'run', worker: 'mini' }],
+  }), { shards: 3 });
+  try {
+    assert.equal(x.code, 2);
+    assert.match(x.w.err, /\[check-slot\] cannot run: pool E[A-Z]+/);
+    assert.deepEqual(x.cancels, [x.id(3)]);
+    assert.deepEqual(x.r.starts(), []);
+  } finally { removeRun(x); }
+});
+
+test('ahead: a pool that cannot be written while every part is with the worker → no cancel, the code of the job', { skip: process.getuid?.() === 0 ? 'root can write a read-only folder' : false }, async () => {
+  const x = await aheadRun((r) => ({
+    offer: () => { chmodSync(r.pool, 0o500); return RESERVED; },
+    job: (b, n) => [200, n < 4 ? { state: 'run', worker: 'mini' } : { state: 'done', worker: 'mini', code: 0, output: 'remote ok\n', root: WROOT }],
+  }), { env: { CHECK_SLOT_POOL_ERROR_MS: '500' } });
+  try {
+    assert.equal(x.code, 0, x.w.err);
+    assert.match(x.w.out, /remote ok/);
+    assert.doesNotMatch(x.w.err, /cannot run/);
+    assert.deepEqual(x.cancels, []);
+    assert.deepEqual(x.r.starts(), []);
+  } finally { removeRun(x); }
 });
 
 test('a copy of only check-slot.mjs with no remote.json runs as before', async () => {

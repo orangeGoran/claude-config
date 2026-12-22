@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeBook } from './book.mjs';
+import { HERE_NAME, makeBook } from './book.mjs';
 
 // The snapshot job of the book: a run with changes whose files the worker asks for (no patch upload).
 
@@ -127,4 +127,17 @@ test('a reserved snapshot job is dropped after 10 s with no confirm; a patch job
   tick(1);
   assert.equal(book.job('1-1-1').reason, 'dropped');
   assert.equal(book.job('1-2-1').state, 'reserved');
+});
+
+test('an ahead offer with changes: a snapshot job for a worker with snapshot caps, a patch job for one with only patch caps', () => {
+  for (const [caps, more] of [[['patch', 'snapshot'], { snapshot: true }], [['patch'], {}]]) {
+    const { book } = fake();
+    book.setRank(new Map([['mini', 1], [HERE_NAME, 2]]));
+    poll(book, caps);
+    const held = { state: 'reserved', worker: 'mini', ...more };
+    assert.deepEqual(book.offer(spec('1-0-1', { snapshot: true, ahead: true })), held);
+    assert.deepEqual(book.offer(spec('1-0-1', { snapshot: true, ahead: true })), held, 'the same id again');
+    assert.equal(book.patch('1-0-1', PATCH), more.snapshot ? 'bad' : 'ok');
+    assert.equal(book.confirm('1-0-1'), 'given');
+  }
 });

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { workersCardHtml, workersInnerHtml, switchChanges, saveSwitches, speedOrder, startOrder, moveName, ranksOf, rankChanges, saveRanks } from '../page/js/workers-card.js';
+import { workersCardHtml, workersInnerHtml, switchChanges, saveSwitches, speedOrder, startOrder, moveName, ranksOf, rankChanges, saveRanks, shownName } from '../page/js/workers-card.js';
 
 const PANEL = readFileSync(fileURLToPath(new URL('../features/settings/panel.js', import.meta.url)), 'utf8');
 const W = { port: null, jobs: [], workers: [
@@ -85,7 +85,7 @@ test('saveSwitches: stops at the first refused post with its error, a fixed text
 });
 
 test('panel.js: reads /api/workers, draws the card after the budget card, counts it as dirty, saves before the gate, the project switch', () => {
-  assert.match(PANEL, /import \{ workersCardHtml, workersInnerHtml, switchChanges, saveSwitches, startOrder, moveName, ranksOf, rankChanges, saveRanks \} from '\.\.\/\.\.\/page\/js\/workers-card\.js';/);
+  assert.match(PANEL, /import \{ workersCardHtml, workersInnerHtml, switchChanges, saveSwitches, startOrder, moveName, ranksOf, rankChanges, saveRanks, shownName \} from '\.\.\/\.\.\/page\/js\/workers-card\.js';/);
   assert.match(PANEL, /fetch\('\/api\/workers'\)\.then\(\(r\) => \(r\.ok \? r\.json\(\) : null\)\)\.catch\(\(\) => null\)/);
   const budgetAt = PANEL.indexOf('h += budgetCardHtml(');
   assert.ok(budgetAt > 0 && PANEL.indexOf('h += workersCardHtml(wk, offNow, ord);') > budgetAt, 'the card comes after the budget card');
@@ -143,7 +143,7 @@ test('workersCardHtml: Fastest first numbers the workers by speed with their sco
   assert.match(h, /data-worker="pc" checked> pc <span class="dim">· linux · 0\/8 · 30 s<\/span>/);
   assert.match(h, /data-worker="box"> box <span class="dim">· linux · 0\/4<\/span>/, 'no score: no speed part');
   assert.doesNotMatch(h, /data-wmove/);
-  assert.match(h, /A waiting test part goes to the fastest free worker; a worker slower than this Mac gets it only when it still ends it sooner\./);
+  assert.match(h, /This Mac runs each test part it has room for first\. A waiting part goes to the fastest free worker; a worker slower than this Mac gets it only when it still ends it sooner\./);
 });
 
 test('workersInnerHtml: My order numbers the rows in the order, with move buttons named by worker and place; the ends are disabled', () => {
@@ -154,9 +154,48 @@ test('workersInnerHtml: My order numbers the rows in the order, with move button
   assert.match(h, /<button type="button" class="pbtn" data-wmove="up" data-wname="mini" aria-label="Move mini up \(place 1 of 3\)" title="Move up" disabled>/);
   assert.match(h, /data-wmove="down" data-wname="mini" aria-label="Move mini down \(place 1 of 3\)" title="Move down">/);
   assert.match(h, /data-wmove="down" data-wname="pc" aria-label="Move pc down \(place 3 of 3\)" title="Move down" disabled>/);
-  assert.match(h, /A waiting test part goes to the first free worker of your list, also when it is slower than this Mac\./);
+  assert.match(h, /A test part goes to the first free computer of your list\. A worker above This Mac gets it before it starts here; a worker below This Mac gets it only when it waits here\./);
   // a worker that the order does not name (a new worker) comes last, by speed
   assert.deepEqual(rowNames(workersInnerHtml(S, {}, { mode: 'mine', order: ['box'] })), ['box', 'pc', 'mini']);
+});
+
+// S with this computer (35 s: between pc and mini); `ranks`: name → place
+const withHere = (hereRank, ranks = {}) => ({ ...S, hereName: '@here', hereRank, here: { speed: { ms: 35000, at: 1, v: 1 } },
+  workers: S.workers.map((x) => ({ ...x, rank: ranks[x.name] ?? null })) });
+// the names of the numbered rows, also the row with no box
+const allRows = (h) => [...h.matchAll(/<li><span class="tw-num" aria-hidden="true">\d+\.<\/span>(?:<label><input [^>]*data-worker="([^"]+)"|<span class="tw-here">([^<]+))/g)].map((m) => m[1] ?? m[2]);
+
+test('startOrder with This Mac: its place, place 1 with no place, first on a tie; ranksOf gives its place', () => {
+  assert.deepEqual(startOrder(withHere(2, { pc: 1, mini: 3 })), { mode: 'mine', order: ['pc', '@here', 'mini', 'box'] });
+  assert.deepEqual(startOrder(withHere(2)), { mode: 'mine', order: ['@here', 'pc', 'mini', 'box'] }, 'only This Mac has a place');
+  assert.deepEqual(startOrder(withHere(null)), { mode: 'speed', order: ['@here', 'pc', 'mini', 'box'] });
+  assert.deepEqual(startOrder(withHere(2, { pc: 1, mini: 2 })).order, ['pc', '@here', 'mini', 'box'], 'a worker on the same place is not above This Mac');
+  // an order file with only workers: This Mac takes parts first, as the book does
+  const old = startOrder(withHere(null, { mini: 1 }));
+  assert.deepEqual(old, { mode: 'mine', order: ['@here', 'mini', 'pc', 'box'] });
+  assert.deepEqual({ ...ranksOf(old, ['mini', '@here']) }, { mini: 2, '@here': 1 });
+  assert.deepEqual({ ...ranksOf({ ...old, mode: 'speed' }, ['mini', '@here']) }, { mini: null, '@here': null });
+  assert.deepEqual(startOrder({ ...withHere(2), workers: [] }), { mode: 'speed', order: [] });
+});
+
+test('workersInnerHtml: This Mac is a row with no box: by speed in Fastest first, with move buttons in My order', () => {
+  const w = withHere(null);
+  const speed = workersInnerHtml(w, {}, startOrder(w));
+  assert.deepEqual(allRows(speed), ['pc', 'This Mac', 'mini', 'box']);
+  assert.match(speed, /<span class="tw-here">This Mac<span class="dim"> · 35 s<\/span><\/span><\/li>/);
+  assert.doesNotMatch(speed, /data-wmove|data-worker="@here"/);
+  const mine = workersInnerHtml(w, {}, { mode: 'mine', order: ['mini', '@here', 'pc'] });
+  assert.deepEqual(allRows(mine), ['mini', 'This Mac', 'pc', 'box']);
+  assert.match(mine, /data-wmove="up" data-wname="@here" aria-label="Move This Mac up \(place 2 of 4\)" title="Move up">/);
+  assert.match(mine, /data-wmove="down" data-wname="@here" aria-label="Move This Mac down \(place 2 of 4\)" title="Move down">/);
+  assert.doesNotMatch(mine, /data-worker="@here"/);
+  // a score of another version is no score, and an empty list keeps the start hint
+  assert.match(workersInnerHtml({ ...w, benchV: 2 }, {}, null), /<span class="tw-here">This Mac<span class="dim"><\/span><\/span>/);
+  const none = workersInnerHtml({ ...w, workers: [] }, {}, { mode: 'speed', order: [] });
+  assert.doesNotMatch(none, /tw-here/);
+  assert.match(none, /No worker has polled yet\./);
+  assert.equal(shownName(w, '@here'), 'This Mac');
+  assert.equal(shownName(w, 'mini'), 'mini');
 });
 
 test('saveRanks: posts each change to /api/workers/rank, reports each saved one, stops at the first refusal', async () => {
@@ -176,23 +215,25 @@ test('panel.js: the order state lives outside render(), counts as dirty, a move 
   const renderAt = PANEL.indexOf('const render = () => {');
   const ordAt = PANEL.indexOf('const ord = startOrder(wk);');
   assert.ok(ordAt > 0 && ordAt < renderAt);
-  assert.match(PANEL, /rankChanges\(rankSaved, rankNow\(\)\)\.length > 0;/);
+  assert.match(PANEL, /rankChanges\(rankOpen, rankNow\(\)\)\.length > 0;/);
   assert.match(PANEL, /byId\('twInner'\)\.innerHTML = workersInnerHtml\(wk, offNow, ord\); bindWorkers\(byId\('twInner'\)\);/);
   assert.match(PANEL, /\(same && !same\.disabled \? same : btns\.find\(\(b\) => b\.dataset\.wmove !== dir\)\)\?\.focus\?\.\(\);/);
-  assert.match(PANEL, /byId\('twLive'\)\.textContent = name \+ ' moved to place ' \+/);
+  assert.match(PANEL, /byId\('twLive'\)\.textContent = shownName\(wk, name\) \+ ' moved to place ' \+/);
   const saveAt = PANEL.indexOf("byId('saveReg').addEventListener('click'");
   const switchAt = PANEL.indexOf('await saveSwitches(', saveAt);
   const rankAt = PANEL.indexOf('await saveRanks(', saveAt);
   const gateAt = PANEL.indexOf("post('/api/launch-gate'", saveAt);
   assert.ok(switchAt > saveAt && rankAt > switchAt && gateAt > rankAt, 'the switches, the order, then the gate');
-  assert.match(PANEL, /saved: \(name, rank\) => \{ rankSaved\[name\] = rank; \} \}\)\) return;/);
+  assert.match(PANEL, /saved: \(name, rank\) => \{ rankSaved\[name\] = rankOpen\[name\] = rank; \} \}\)\) return;\s*rankOpen = rankNow\(\);/);
 });
 
 test('test-line.css: the ordered rows, the move buttons (44 px on touch) and the hidden status line', () => {
   const css = readFileSync(fileURLToPath(new URL('../features/test-line/test-line.css', import.meta.url)), 'utf8');
   assert.match(css, /\.pcard \.tw-order \{ flex-direction:column;/);
   assert.match(css, /\.pcard \.tw-move \{ margin-left:auto;/);
-  assert.match(css, /\.pcard \.tw-order label \{ white-space:normal; min-width:0; \}/, "a long label wraps: the move buttons stay in view at 390 px");
+  assert.match(css, /\.pcard \.tw-order label \{ white-space:normal; min-width:0; overflow-wrap:anywhere; \}/, "a long label wraps: the move buttons stay in view at 390 px");
+  assert.match(css, /@media \(pointer: coarse\) \{(?:[^@}]*\})*?[^@}]*\.pcard \.tw-order label:has\(\[data-worker\]\) \{ display:block; box-sizing:border-box; padding:12px 0; \}/, 'on touch the name and the details of an ordered row wrap as one text');
+  assert.match(css, /@media \(max-width: 440px\) \{\s*\.pcard \.tw-order \{ grid-column:1 \/ -1; \}\s*\.pcard \.tw-order li \{ gap:4px; \}/, 'on a phone the ordered rows take the full card width, with small gaps');
   assert.match(css, /\.tw-live \{ position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset\(50%\);/);
   assert.match(css, /@media \(pointer: coarse\) \{(?:[^@}]*\})*?[^@}]*\.pcard \.tw-move \.pbtn \{ min-width:44px; min-height:44px; \}/);
 });
