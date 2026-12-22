@@ -23,6 +23,7 @@ Parent of this work: the **Test workers** parent plan (`.plans/20261213-231135-t
 ## Child plans
 
 1. Snapshot transport for runs with changes: `.plans/20261221-130725-test-worker-snapshot-transport.md` (written). With the switch `snapshot: true` in `workers.json`, a run with changes that spills today goes to a worker with `caps=snapshot` as a snapshot job, in place of the patch: the dashboard lists the run files (path, mode, size, SHA-256, also the files of clean submodules), the worker asks only for the files that its warm snapshot folder does not have, and gets them in gzipped batches of about 8 MB over the worker port with the token; it checks each file against its SHA-256, builds the job folder with no git network call, and runs the part. The switch off, an old worker or an old wrapper keep the git and patch path of today. The spill rule does not change. No limit per run (owner decision 1A); one limit of 128 MB per file for the batch format.
+   Fix of plan 1 (#462): `.plans/20261222-123011-snapshot-root-check-late.md` (written). A late root check no longer turns a snapshot run into a patch, and the log says why a run stayed a patch. It needs no open decision and goes before plan 2.
 2. Leave-out rule: not written yet
    Scope: the files that stay out of the snapshot. Needs open decision 2.
 3. Snapshot-only runs: not written yet
