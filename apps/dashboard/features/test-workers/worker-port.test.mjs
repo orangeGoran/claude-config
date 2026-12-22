@@ -1,16 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import zlib from 'node:zlib';
+import { packRecords, readRecords } from '../../../test-worker/snapshot-format.mjs';
 import { makeBook } from './book.mjs';
+import { makeSnaps } from './snapshot.mjs';
 import { speedOf, startWorkerPort } from './worker-port.mjs';
 
 const TOKEN = 'sk-test-' + '0'.repeat(56);
 
-/** Starts a worker port on 127.0.0.1 and a free port with a short poll; gives the book, a request helper and close. */
-async function start(pollMs = 300) {
-  const book = makeBook();
+/** Starts a worker port on 127.0.0.1 and a free port with a short poll; gives the book, a request helper and close. `book` and `snaps` can be fakes. */
+async function start(pollMs = 300, { book = makeBook(), snaps } = {}) {
   const lines = [];
-  const wp = startWorkerPort({ bind: '127.0.0.1', port: 0, token: TOKEN, book, log: (l) => lines.push(l), pollMs });
+  const wp = startWorkerPort({ bind: '127.0.0.1', port: 0, token: TOKEN, book, snaps, log: (l) => lines.push(l), pollMs });
   await wp.ready;
   const port = wp.server.address().port;
   /** Sends one request; gives `{ code, body, raw, headers }` (`body` parsed only for a JSON answer). `abortAfter` (ms) closes the request early. */
@@ -37,6 +39,15 @@ async function start(pollMs = 300) {
 const spec = (id) => ({ id, origin: 'https://github.com/example/claude-config.git', sha: 'b'.repeat(40), suite: 'full',
   part: 1, parts: 1, args: [], need: 2 });
 const NEXT = '/worker/next?name=mini&budget=6&os=darwin';
+
+/** Waits until the book of `s` holds the poll of a worker (a fixed sleep is too short on a loaded computer). */
+async function polled(s) {
+  const end = Date.now() + 20000;
+  while (!s.book.workers().some((w) => w.polling)) {
+    assert.ok(Date.now() < end, 'no poll reached the book in 20 s');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
 
 test('no token, a wrong token of the same length and of another length → 401', async () => {
   const s = await start();
@@ -69,7 +80,7 @@ test('next while a confirmed job arrives → 200 with the job', async () => {
   const s = await start(2000);
   try {
     const p = s.call('GET', NEXT);
-    await new Promise((r) => setTimeout(r, 100));
+    await polled(s);
     assert.equal(s.book.offer(spec('1-1-1')).state, 'reserved');
     assert.equal(s.book.confirm('1-1-1'), 'given');
     const r = await p;
@@ -83,10 +94,10 @@ test('a second next of the same name ends the first with 204', async () => {
   const s = await start(2000);
   try {
     const first = s.call('GET', NEXT);
-    await new Promise((r) => setTimeout(r, 100));
+    await polled(s);
     const second = s.call('GET', NEXT);
     assert.equal((await first).code, 204);
-    await new Promise((r) => setTimeout(r, 50));
+    await polled(s);
     s.book.offer(spec('1-1-1'));
     s.book.confirm('1-1-1');
     assert.equal((await second).code, 200);
@@ -116,7 +127,7 @@ test('done with a 13 MB body → 413; beat of a lost job → 410; beat of an unk
   const s = await start(2000);
   try {
     const poll = s.call('GET', NEXT);
-    await new Promise((r) => setTimeout(r, 50));
+    await polled(s);
     s.book.offer(spec('1-1-1'));
     s.book.confirm('1-1-1');
     await poll;
@@ -133,7 +144,7 @@ test('a beat with a status → 200 and liveJobs() has it; a beat with a bad stat
   const s = await start(2000);
   try {
     const poll = s.call('GET', NEXT);
-    await new Promise((r) => setTimeout(r, 50));
+    await polled(s);
     s.book.offer(spec('1-1-1'));
     s.book.confirm('1-1-1');
     await poll;
@@ -154,7 +165,7 @@ test('done of a running job → 200, and the job answer is done', async () => {
   const s = await start(2000);
   try {
     const poll = s.call('GET', NEXT);
-    await new Promise((r) => setTimeout(r, 50));
+    await polled(s);
     s.book.offer(spec('1-1-1'));
     s.book.confirm('1-1-1');
     await poll;
@@ -172,7 +183,7 @@ const SHA = 'c'.repeat(64);
 /** Gives a running patch job `1-1-1` of `mini` with the patch bytes `data`. */
 async function patchJob(s, data) {
   const poll = s.call('GET', NEXT_PATCH);
-  await new Promise((r) => setTimeout(r, 50));
+  await polled(s);
   assert.equal(s.book.offer({ ...spec('1-1-1'), patch: true }).state, 'reserved');
   assert.equal(s.book.patch('1-1-1', { sha256: SHA, data }), 'ok');
   assert.equal(s.book.confirm('1-1-1'), 'given');
@@ -246,6 +257,151 @@ test('GET /worker/patch of an empty patch → 200 with Content-Length 0', async 
     assert.equal(r.code, 200);
     assert.equal(r.headers['content-length'], '0');
     assert.equal(r.raw.length, 0);
+  } finally { await s.close(); }
+});
+
+// --- the snapshot routes ---
+
+const LIST = '/worker/manifest?id=1-1-1&name=mini';
+const FILES = '/worker/files?id=1-1-1&name=mini';
+const hex = (n) => n.toString(16).padStart(64, '0');
+
+/** Starts the port with a fake book and fake snaps; a test sets `f.job`, `f.list` and `f.batch`. `f.calls` holds the calls of snaps. */
+async function startSnap() {
+  const f = { job: { root: '/runs/acme-web' }, list: { state: 'building' }, batch: { error: 'unknown' }, calls: [] };
+  const book = { snapshotOf: (name, id) => { f.calls.push(['snapshotOf', name, id]); return f.job; } };
+  const snaps = {
+    manifest: (id, root) => { f.calls.push(['manifest', id, root]); return f.list; },
+    batch: async (id, want) => { f.calls.push(['batch', id, want]); return f.batch; },
+    drop: (id) => { f.calls.push(['drop', id]); },
+  };
+  return { ...(await start(300, { book, snaps })), f, snaps };
+}
+
+test('the snapshot routes: no token → 401; a bad id or name → 400; no call reaches the book', async () => {
+  const s = await startSnap();
+  try {
+    const body = { want: [hex(1)] };
+    assert.equal((await s.call('GET', LIST, { token: null })).code, 401);
+    assert.equal((await s.call('POST', FILES, { token: null, body })).code, 401);
+    for (const q of ['id=abc&name=mini', 'id=1-1-1&name=bad%20name', 'name=mini']) {
+      assert.equal((await s.call('GET', `/worker/manifest?${q}`)).code, 400, q);
+      assert.equal((await s.call('POST', `/worker/files?${q}`, { body })).code, 400, q);
+    }
+    assert.deepEqual(s.f.calls, []);
+  } finally { await s.close(); }
+});
+
+test('GET /worker/manifest: 202, 200, 413, 422; a gone job 410 that keeps the list; an unknown job 404', async () => {
+  const s = await startSnap();
+  const get = async () => { const r = await s.call('GET', LIST); return [r.code, r.body]; };
+  try {
+    assert.deepEqual(await get(), [202, { state: 'building' }]);
+    assert.deepEqual(s.f.calls, [['snapshotOf', 'mini', '1-1-1'], ['manifest', '1-1-1', '/runs/acme-web']]);
+    const list = { bytes: 4, subs: '', files: [['a.txt', '100644', 4, hex(1)]] };
+    s.f.list = { state: 'ready', ...list };
+    assert.deepEqual(await get(), [200, list]);
+    s.f.list = { state: 'too big' };
+    assert.deepEqual(await get(), [413, { state: 'too big' }]);
+    s.f.list = { state: 'failed' };
+    assert.deepEqual(await get(), [422, { state: 'failed' }]);
+    s.f.calls.length = 0;
+    s.f.job = 'unknown';
+    assert.deepEqual(await get(), [404, { state: 'unknown' }]);
+    s.f.job = 'gone';
+    assert.deepEqual(await get(), [410, { state: 'gone' }]);
+    // the book says gone to another worker's name too: the list of the live job stays
+    assert.deepEqual(s.f.calls.filter((c) => c[0] !== 'snapshotOf'), []);
+  } finally { await s.close(); }
+});
+
+test('POST /worker/files: 200 with the gzip of the records; 409, 400 and 404 of the batch; a gone job 410', async () => {
+  const s = await startSnap();
+  const post = async () => { const r = await s.call('POST', FILES, { body: { want: [hex(1), hex(2)] } }); return [r.code, r.body]; };
+  try {
+    const items = [{ sha256: hex(1), bytes: Buffer.from([0, 10, 255]) }, { sha256: hex(2), bytes: Buffer.alloc(0) }];
+    s.f.batch = { gz: zlib.gzipSync(packRecords(items)) };
+    const r = await s.call('POST', FILES, { body: { want: [hex(1), hex(2)] } });
+    assert.equal(r.code, 200);
+    assert.equal(r.headers['content-type'], 'application/gzip');
+    assert.equal(r.headers['content-length'], String(s.f.batch.gz.length));
+    assert.deepEqual(readRecords(zlib.gunzipSync(r.raw)).map((x) => [x.sha256, [...x.bytes]]), [[hex(1), [0, 10, 255]], [hex(2), []]]);
+    assert.deepEqual(s.f.calls.at(-1), ['batch', '1-1-1', [hex(1), hex(2)]]);
+    s.f.batch = { error: 'changed' };
+    assert.deepEqual(await post(), [409, { state: 'changed' }]);
+    s.f.batch = { error: 'bad' };
+    assert.deepEqual(await post(), [400, { state: 'bad' }]);
+    s.f.batch = { error: 'unknown' };
+    assert.deepEqual(await post(), [404, { state: 'unknown' }]);
+    s.f.job = 'unknown';
+    assert.deepEqual(await post(), [404, { state: 'unknown' }]);
+    s.f.job = 'gone';
+    assert.deepEqual(await post(), [410, { state: 'gone' }]);
+    assert.deepEqual(s.f.calls.at(-1), ['snapshotOf', 'mini', '1-1-1']);
+  } finally { await s.close(); }
+});
+
+test('a request of another worker for a live snapshot job → 410, and the list of the job stays', async () => {
+  const book = makeBook();
+  const list = { bytes: 4, subs: '', files: [['a.txt', '100644', 4, hex(1)]] };
+  const snaps = makeSnaps({ gitRaw: null, list: async () => list });
+  const s = await start(5000, { book, snaps });
+  try {
+    book.seen('mini', { budget: 8, os: 'darwin', caps: ['patch', 'snapshot'], speed: null });
+    const poll = book.wait('mini');
+    const spec = { id: '1-1-1', origin: 'https://github.com/example/acme-web.git', sha: 'c'.repeat(40), suite: 'full', part: 1, parts: 1, args: [], need: 1,
+      os: 'any', patch: true, snapshot: true, root: '/runs/acme-web', project: 'acme-web' };
+    assert.equal(book.offer(spec).state, 'reserved');
+    book.confirm('1-1-1');
+    assert.equal((await poll.promise).snapshot, true);
+    assert.equal((await s.call('GET', LIST)).code, 202);
+    await new Promise((r) => setImmediate(r));
+    for (const [method, url] of [['GET', LIST], ['POST', FILES]]) {
+      const r = await s.call(method, url.replace('name=mini', 'name=other'), method === 'POST' ? { body: { want: [hex(1)] } } : {});
+      assert.deepEqual([r.code, r.body], [410, { state: 'gone' }], method);
+    }
+    // batch() knows a list only while the id is kept; manifest() would build it again
+    assert.deepEqual(await snaps.batch('1-1-1', [hex(2)]), { error: 'bad' });
+  } finally { await s.close(); }
+});
+
+test('POST /worker/files with a bad want → 400; 4,096 values pass; a body over 12 MB → 413', async () => {
+  const s = await startSnap();
+  const many = (n) => Array.from({ length: n }, (_, i) => hex(i));
+  try {
+    for (const body of [{ want: [] }, { want: many(4097) }, { want: [hex(1), hex(1)] }, { want: ['abc'] }, { want: [hex(10).toUpperCase()] },
+      { want: [7] }, { want: 'x' }, {}, null, Buffer.from('{')]) {
+      const r = await s.call('POST', FILES, { body });
+      assert.deepEqual([r.code, r.body], [400, { error: 'bad body' }]);
+    }
+    assert.equal((await s.call('POST', FILES, { body: Buffer.alloc(13 * 1024 * 1024, 32) })).code, 413);
+    assert.deepEqual(s.f.calls, []);
+    s.f.batch = { gz: zlib.gzipSync('') };
+    assert.equal((await s.call('POST', FILES, { body: { want: many(4096) } })).code, 200);
+  } finally { await s.close(); }
+});
+
+test('an error inside a snapshot route → 500 with a fixed text, and the next request gets an answer', async () => {
+  const s = await startSnap();
+  const { manifest } = s.snaps;
+  s.snaps.manifest = () => { throw new Error('ENOENT /runs/acme-web/secret'); };
+  s.snaps.batch = async () => { throw new Error('ENOENT /runs/acme-web/secret'); };
+  try {
+    for (const r of [await s.call('GET', LIST), await s.call('POST', FILES, { body: { want: [hex(1)] } })]) {
+      assert.equal(r.code, 500);
+      assert.equal(r.raw.toString(), '{"error":"snapshot error"}');
+    }
+    s.snaps.manifest = manifest;
+    assert.equal((await s.call('GET', LIST)).code, 202);
+  } finally { await s.close(); }
+});
+
+test('with no snaps option both snapshot routes → 404', async () => {
+  const s = await start();
+  try {
+    assert.deepEqual((await s.call('GET', LIST)).body, { error: 'not found' });
+    const r = await s.call('POST', FILES, { body: { want: [hex(1)] } });
+    assert.deepEqual([r.code, r.body], [404, { error: 'not found' }]);
   } finally { await s.close(); }
 });
 

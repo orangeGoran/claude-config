@@ -1,7 +1,7 @@
 // The route module of the test workers: the local endpoints for the check-slot wrapper (offer, confirm, job, cancel,
 // the worker list) on the main port, and the start of the worker port from ~/.claude/pipeline-dashboard/workers.json.
 // Guide: docs/plans-dashboard.md, "Test workers"; the files: skills/bootstrap-project/references/contracts.md, "Test line".
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import os from 'node:os';
@@ -11,8 +11,9 @@ import { redact } from '../../core/watch.mjs';
 import { isAlive } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
 import { argsAllowed, normalizeOrigin } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import { BENCH_V, lineMark } from '../../../test-worker/bench.mjs';
-import { HERE_NAME, makeBook } from './book.mjs';
+import { ENDED, HERE_NAME, makeBook } from './book.mjs';
 import { makeHereSpeed } from './here-speed.mjs';
+import { makeSnaps } from './snapshot.mjs';
 import { NAME_RE, startWorkerPort } from './worker-port.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
@@ -23,6 +24,12 @@ export const WORKER_PORT = 4897;
 /** The log line of a bind address that fails the address rule (fixed text, no address). */
 export const BAD_BIND = 'test workers: bind must be a Tailscale or loopback address of this computer';
 const ORIGIN_KEEP_MS = 5 * 60 * 1000;
+/** How long the result of the root check of an offer is kept (ms). */
+const ROOT_KEEP_MS = 5 * 60 * 1000;
+/** The time (ms) from the start of an offer in which its root check must end: the wrapper waits 2 s for the answer. */
+const ROOT_CHECK_MS = 1000;
+/** The most characters of the `root` of an offer. */
+const ROOT_MAX = 4096;
 const EXPIRE_MS = 5000;
 /** How long the default book keeps the read score of this computer (ms): at most one read of the score file per second. */
 export const HERE_KEEP_MS = 1000;
@@ -191,13 +198,15 @@ export function patchOf(b) {
 }
 
 /**
- * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need, os, patch?, ahead? }` with the normalized origin,
+ * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need, os, patch?, ahead?, root? }` with the normalized origin,
  * or null. The args must pass argsAllowed() (only the known test-runner options and relative paths).
  * `os` is 'darwin' (only a Mac worker can take the part) or 'any'; a missing `os` (a wrapper of plan 1, which
  * does not know the Mac-only mark) is 'darwin'; another value gives null.
  * `patch` is missing (a clean tree) or `true` (the run sends its changes as a patch); another value gives null.
  * `ahead` is missing or `true` (the part did not join the local line yet: only a worker above this computer in the
  * owner's order can take it); another value gives null.
+ * `root` is the run folder (an absolute path of at most ROOT_MAX characters with no NUL); another value is dropped and
+ * the offer stays valid, so a wrapper never stops its offers because of it.
  */
 export function offerOf(b) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
@@ -215,7 +224,8 @@ export function offerOf(b) {
   if (!argsAllowed(args)) return null;
   const o = typeof origin === 'string' ? normalizeOrigin(origin) : null;
   if (!o) return null;
-  return { id, origin: o, sha, suite, part, parts, args, need, os: needOs, ...(b.patch === true ? { patch: true } : {}), ...(b.ahead === true ? { ahead: true } : {}) };
+  const rootOk = typeof b.root === 'string' && b.root.length <= ROOT_MAX && path.isAbsolute(b.root) && !b.root.includes('\0');
+  return { id, origin: o, sha, suite, part, parts, args, need, os: needOs, ...(b.patch === true ? { patch: true } : {}), ...(b.ahead === true ? { ahead: true } : {}), ...(rootOk ? { root: b.root } : {}) };
 }
 
 /**
@@ -228,7 +238,11 @@ export function offerOf(b) {
  *   fits has a poll now or was seen in the last 60 s, or only a worker slower than this computer is free and the
  *   slow-worker wait of the book is not over; the same id again gives 202 and keeps the entry alive), 204
  *   (no such worker, or no project with `testWorkers` has this origin), 400 (a bad body) or 410 (the id is known
- *   and its reservation ended). A new offer with `ahead: true` gives 200 (a worker above this computer in the owner's
+ *   and its reservation ended). With `snapshot: true` in `workers.json`, a patch offer with a good `root` (a work tree of
+ *   a registered project with this origin and `testWorkers`, with every submodule checked out; checked in at most 1 s,
+ *   the result is kept 5 min) can get `{ state: 'reserved', worker, snapshot: true }`: the worker asks this dashboard
+ *   for the files (`makeSnaps()` of snapshot.mjs), and the wrapper uploads no patch. Another root keeps the patch.
+ *   A new offer with `ahead: true` gives 200 (a worker above this computer in the owner's
  *   order is free now) or 204, never 202; the same id again gives 200 while it holds, else 410, as every offer id.
  * - `POST /api/workers/patch` with `{ id, sha256, data }` (data in base64) → 200 `{ ok: true }`, 400, 404, 409, 410,
  *   413 or 503 (patchOf() and the answer of book.patch(); a queued id gives 410).
@@ -258,12 +272,13 @@ export function offerOf(b) {
  * `<CENTRAL>/test-speed.json`, quiet while the test line has no ticket and no live old slot) and starts it; the `here`
  * option replaces the built one (tests). A listen error, or a `remote.json` of another live dashboard (which measures
  * this computer itself), builds and starts nothing.
+ * The `rootCheckMs` option replaces the 1 s limit of the root check (tests).
  * `close()` stops the worker port, the expire timer and the speed check, and deletes `remote.json` (pid rule). Only tests call it.
  * With no `book` option it makes the book with the stall rule (`stallMs` twice the 5 s expire timer), the placement by
- * speed (`benchV` BENCH_V, `hereSpeed` the score of the speed check, null before it starts, kept HERE_KEEP_MS) and writes one
- * `jobLine()` per job event to `log`.
+ * speed (`benchV` BENCH_V, `hereSpeed` the score of the speed check, null before it starts, kept HERE_KEEP_MS), writes one
+ * `jobLine()` per job event to `log`, and drops the file list of a snapshot job when the job ends (`drop()` of makeSnaps()).
  */
-export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = os.networkInterfaces, log = console.log, here } = {}) {
+export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = os.networkInterfaces, log = console.log, here, rootCheckMs = ROOT_CHECK_MS } = {}) {
   // the speed check of this computer: built and started only after the worker port listens
   let live = null;
   // the score of the speed check, kept HERE_KEEP_MS: a queued part reads test-speed.json at most once a second
@@ -274,12 +289,20 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
     if (!hereKept || t - hereKept.at >= HERE_KEEP_MS) hereKept = { speed: live.state()?.speed ?? null, at: t };
     return hereKept.speed;
   };
+  const workersFile = path.join(ctx.CENTRAL, 'workers.json');
+  const conf = readJson(workersFile);
+  // the snapshot switch: null (off) keeps every run with changes on the patch path
+  const snaps = conf?.snapshot === true ? makeSnaps({ gitRaw: ctx.gitRaw }) : null;
   book ??= makeBook({
-    stallMs: 2 * EXPIRE_MS, note: (e, f) => log(jobLine(e, f)),
+    stallMs: 2 * EXPIRE_MS,
+    note: (e, f) => {
+      // a worker that hears of the end by its beat asks for no list again: the end itself stops the list build
+      if (ENDED.has(e)) snaps?.drop(f.id);
+      log(jobLine(e, f));
+    },
     benchV: BENCH_V, hereSpeed,
   });
   const remoteFile = path.join(poolDir(ctx.ENV), 'remote.json');
-  const workersFile = path.join(ctx.CENTRAL, 'workers.json');
   let port = null;
   let wp = null;
   let started = Promise.resolve();
@@ -325,7 +348,6 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
   };
 
   try { dropRemote(remoteFile); } catch { /* a pool that cannot be read: nothing to delete */ }
-  const conf = readJson(workersFile);
   const bind = conf && typeof conf === 'object' ? conf.bind : undefined;
   if (bind !== undefined && bind !== null && bind !== '') {
     if (typeof bind !== 'string' || !bindOk(bind, nets)) {
@@ -341,7 +363,7 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
         }
         chmodSync(workersFile, 0o600);
         port = conf.port ?? WORKER_PORT;
-        wp = start({ bind, port, token, book, log });
+        wp = start({ bind, port, token, book, snaps, log });
         started = wp.ready.then(() => {
           // two dashboards that share a pool: the live file of the other one stays
           // and that one measures this computer: two measures at the same time would slow each other down
@@ -386,6 +408,71 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
     }
     return null;
   };
+  /** Gives the `{ name, root }` of each project with `testWorkers` whose origin is `origin` (two clones give two entries). */
+  const projectEntriesOf = async (origin) => {
+    const out = [];
+    for (const p of ctx.allProjects()) {
+      if (p?.testWorkers === true && p.root && await originOf(p.root) === origin) out.push({ name: p.name, root: p.root });
+    }
+    return out;
+  };
+  // the root check per root and origin, kept 5 min: key → { ok, at }
+  const roots = new Map();
+  /**
+   * Checks the run folder `root` (a real path) of an offer with git: a work tree of a project of projectEntriesOf(origin) (its own top
+   * folder, the same common git folder, all paths real), with every submodule checked out. `left()` is the time (ms)
+   * that the check still has. Gives true or false, or null when the time ended first.
+   */
+  const checkRoot = async (root, origin, left) => {
+    const git = async (dir, args) => {
+      if (left() <= 0) return null;
+      const r = await ctx.gitRaw(dir, args, Math.max(1, left()));
+      return left() <= 0 ? null : r?.ok ? String(r.out || '') : '';
+    };
+    /** The real top folder and common git folder of the work tree `dir`; null when the time ended, [] on an error. */
+    const treeOf = async (dir) => {
+      const out = await git(dir, ['rev-parse', '--show-toplevel', '--git-common-dir']);
+      if (out === null) return null;
+      const [top, common] = out.split('\n');
+      try { return top && common ? [realpathSync(top), realpathSync(path.resolve(dir, common))] : []; } catch { return []; }
+    };
+    const tree = await treeOf(root);
+    if (tree === null) return null;
+    if (tree[0] !== root) return false;
+    let own = false;
+    for (const p of await projectEntriesOf(origin)) {
+      const t = await treeOf(p.root);
+      if (t === null) return null;
+      if (t[1] === tree[1]) { own = true; break; }
+    }
+    if (!own) return left() <= 0 ? null : false;
+    // not git() of above: here an error and an empty text (no submodule) are different answers
+    if (left() <= 0) return null;
+    const subs = await ctx.gitRaw(root, ['submodule', 'status', '--recursive'], Math.max(1, left()));
+    if (left() <= 0) return null;
+    return !!subs?.ok && !/^-/m.test(String(subs.out || ''));
+  };
+  /**
+   * Gives the real path of the run folder when the offer can be a snapshot, else null: checkRoot() with one deadline,
+   * `start` + `rootCheckMs`; no answer in that time gives null. The job reads its files from the real path, so a symlink
+   * that gets another target after the check changes nothing.
+   */
+  const goodRoot = async (given, origin, start) => {
+    let root;
+    try { root = realpathSync(given); } catch { return null; }
+    const key = `${origin}\0${root}`;
+    const t = Date.now();
+    for (const [k, r] of roots) if (t - r.at >= ROOT_KEEP_MS) roots.delete(k);
+    if (roots.has(key)) return roots.get(key).ok ? root : null;
+    const left = () => start + rootCheckMs - Date.now();
+    let timer = null;
+    const late = new Promise((r) => { timer = setTimeout(() => r(null), Math.max(0, left())); });
+    const ok = await Promise.race([checkRoot(root, origin, left).catch(() => false), late]);
+    clearTimeout(timer);
+    // a check that ran out of time says nothing about the root: the next offer checks again
+    if (ok !== null) roots.set(key, { ok, at: Date.now() });
+    return ok === true ? root : null;
+  };
   /**
    * Saves the switch with no await from the read of the off list to the end: the file first (temp file and
    * rename), then the book. Gives the new off list, or throws with the book and the file unchanged.
@@ -417,10 +504,15 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
 
   const routes = [
     { method: 'POST', path: '/api/workers/offer', handler: async ({ res, b }) => {
+      const begin = Date.now();
       const spec = offerOf(b);
       if (!spec) return ctx.json(res, 400, { error: 'bad offer' });
       const project = await projectOf(spec.origin);
       if (project === null) return ctx.json(res, 204, {});
+      if (snaps && spec.patch === true && spec.root) {
+        const root = await goodRoot(spec.root, spec.origin, begin);
+        if (root !== null) Object.assign(spec, { root, snapshot: true });
+      }
       const r = book.offer({ ...spec, project: project || null });
       if (!r) return ctx.json(res, 204, {});
       if (r.state === 'expired') return ctx.json(res, 410, { state: 'expired' });

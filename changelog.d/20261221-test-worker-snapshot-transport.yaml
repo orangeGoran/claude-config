@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: test-workers
+summary: |
+  A test run with uncommitted changes can now go to a test worker as a list of files, not as a patch. The worker gets only the files that it does not have, so a patch that does not apply can no longer stop these runs from using the worker. There is no limit on the size of a run; one file can have at most 128 MB. The feature is off until the owner adds `"snapshot": true` to `workers.json`. Update the dashboard first, then the workers, then turn the switch on. A project whose tests read origin or the git history needs the switch off.
+internal: |
+  New worker port endpoints: `GET /worker/manifest` (path, mode, size and SHA-256 of each file of the run folder; 202 while it is built) and `POST /worker/files` (gzipped batches of about 8 MB). `POST /api/workers/offer` takes the run folder as `root`; the dashboard accepts it only when it is a work tree of a registered project with `testWorkers: true` and the same origin (checked in at most 1 s, else the patch path). A reservation of a snapshot job has `snapshot: true`, and check-slot.mjs then uploads no patch and prints `sent to worker <name> (snapshot)`. The worker polls with `caps=patch,snapshot`, keeps its folders in `<home>/snaps/<repo key>/<n>`, and makes a local git repo with one commit and no origin at each job. New refusals: `snapshot too big`, `snapshot changed`, `snapshot failed`. An old wrapper, dashboard or worker keeps the patch path. Other repos get the check-slot change with a bootstrap upgrade. (#450)

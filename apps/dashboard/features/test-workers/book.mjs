@@ -83,7 +83,8 @@ export function checkStatus(s, at) {
   out.at = at;
   return out;
 }
-const ENDED = new Set(['done', 'lost', 'refused', 'dropped', 'cancelled']);
+/** The states of an ended job; `note` of makeBook() gets each one as its event name. */
+export const ENDED = new Set(['done', 'lost', 'refused', 'dropped', 'cancelled']);
 
 /**
  * Tells if the OS of the worker's last poll fits the spec: an 'any' spec fits every worker; a 'darwin'
@@ -91,8 +92,14 @@ const ENDED = new Set(['done', 'lost', 'refused', 'dropped', 'cancelled']);
  */
 export const osFits = (w, spec) => spec.os === 'any' || w.os === 'darwin';
 
-/** Tells if the worker can take a patch job: only a worker whose last poll named `caps=patch`. A clean spec fits every worker. */
-export const capsFit = (w, spec) => spec.patch !== true || (Array.isArray(w.caps) && w.caps.includes('patch'));
+/** Tells if the last poll of the worker named the cap `word`. */
+const hasCap = (w, word) => Array.isArray(w.caps) && w.caps.includes(word);
+
+/**
+ * Tells if the worker can take the spec: a run with changes (`patch: true`) needs a worker whose last poll named
+ * `patch`, or `snapshot` when the spec has `snapshot: true` too. A clean spec fits every worker.
+ */
+export const capsFit = (w, spec) => spec.patch !== true || hasCap(w, 'patch') || (spec.snapshot === true && hasCap(w, 'snapshot'));
 
 /**
  * Gives the valid speed score (ms) of the worker `w`, or null: valid only when `benchV` is a number, `w.speed` is an
@@ -205,12 +212,18 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   `patch: { sha256, bytes }`. `patchBytes(name, id)` → the Buffer for the worker of a handed or running job (a download is a receipt), 'gone'
  *   or 'unknown'. A job that ends drops its patch at once. A patch job whose worker polls again with no
  *   `patch` caps ends as lost (`no patch caps`).
+ * - A snapshot offer (`spec.patch` and `spec.snapshot` true, with the run folder in `spec.root`) becomes a snapshot job
+ *   when the match reserves it for a worker with `snapshot` caps, else it is a patch job. A snapshot job has no
+ *   upload: its reservation waits 10 s as a clean one, `patch(id)` gives 'bad', the answers of `offer()` and of
+ *   `job()` while it is held have `snapshot: true`, and the job of the poll has `snapshot: true` and no `patch`.
+ *   `snapshotOf(name, id)` → `{ root }` for the worker of a handed or running snapshot job (a call is a receipt),
+ *   'gone' or 'unknown'. A snapshot job whose worker polls again with no `snapshot` caps ends as lost (`no snapshot caps`).
  * - `cancel(id)` → true when the id is known. A held job is gone for its worker (reason `cancelled`); a queued
  *   job leaves the queue (reason `cancelled`); an ended job keeps its state and reason.
  * - `job(id)` → the job answer `{ state, worker, code?, output?, root?, cut?, reason? }` (a dropped or
  *   cancelled job is 'lost'; a queued job is `{ state: 'queued' }`, and the read keeps it alive), or null for
  *   an unknown id. A lost answer has the reason: `no beat`, `not received`, `no poll`, `no reader`, `wrong os`,
- *   `no patch caps`, `cancelled` or `dropped`. A read of a held job marks it as read.
+ *   `no patch caps`, `no snapshot caps`, `cancelled` or `dropped`. A read of a held job marks it as read.
  * - `setOff(names)`: the off workers. `offer()` gives no new job to an off worker, and the match reserves no
  *   queued job for it. A job that was reserved or waiting for it before the switch still goes to it, and a
  *   running job keeps its beat and its done.
@@ -279,7 +292,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   };
   /** The time (ms) that a reservation waits before it is dropped, and the time it counts from. */
   const reserveLimit = (j) => {
-    if (j.spec.patch !== true) return [j.at, RESERVE_MS];
+    if (j.spec.patch !== true || j.snap) return [j.at, RESERVE_MS];
     return j.patch === 'sent' ? [j.patchAt, PATCH_CONFIRM_MS] : [j.at, PATCH_RESERVE_MS];
   };
   const heldBy = (name) => {
@@ -304,7 +317,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   const payload = (j) => {
     const { id, origin, sha, suite, part, parts, args } = j.spec;
     const out = { id, origin, sha, suite, part, parts, args, os: j.spec.os ?? 'darwin' };
-    if (j.spec.patch === true) out.patch = { sha256: j.patchSha, bytes: j.patchBytes };
+    if (j.snap) out.snapshot = true;
+    else if (j.spec.patch === true) out.patch = { sha256: j.patchSha, bytes: j.patchBytes };
     return out;
   };
   /**
@@ -318,7 +332,9 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     const poll = w?.poll;
     if (!poll) return false;
     if (!osFits(w, j.spec)) { j.reason = 'wrong os'; end(j, 'lost'); return false; }
-    if (!capsFit(w, j.spec)) { j.reason = 'no patch caps'; end(j, 'lost'); return false; }
+    // the kind of the job is fixed at its reservation: a snapshot job never becomes a patch job, or the other way
+    const cap = j.snap ? 'snapshot' : j.spec.patch === true ? 'patch' : null;
+    if (cap && !hasCap(w, cap)) { j.reason = `no ${cap} caps`; end(j, 'lost'); return false; }
     w.poll = null;
     if (!poll.alive()) { poll.resolve(null); return false; }
     j.state = 'handed';
@@ -337,6 +353,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     const w = workers.get(name);
     if (w?.poll) { const old = w.poll; w.poll = null; old.resolve(null); }
   };
+  /** The answer of a held job for its wrapper: `snapshot: true` tells it to upload no patch. */
+  const heldOut = (j, state) => ({ state, worker: j.worker, ...(j.snap ? { snapshot: true } : {}) });
   /** Tells if a beat or done of the job's worker is its receipt: a handed job, or a waiting job that was handed before. */
   const receivable = (j) => j.state === 'handed' || (j.state === 'waiting' && (j.hands || 0) >= 1);
   /**
@@ -403,6 +421,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     j.hold = best.hold;
     j.at = now();
     j.since = j.at;
+    // a snapshot job: the worker asks for the files, so the reservation waits for no upload
+    if (j.spec.patch === true && j.spec.snapshot === true && hasCap(best.w, 'snapshot')) { j.snap = true; delete j.patch; }
   };
   /**
    * Reserves the queued jobs that a worker can take now, oldest first (the insertion order of the job
@@ -510,7 +530,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       expire();
       const had = jobs.get(spec.id);
       if (had) {
-        if (HOLDS.has(had.state)) return { state: 'reserved', worker: had.worker };
+        if (HOLDS.has(had.state)) return heldOut(had, 'reserved');
         if (had.state === 'queued') { had.alive = now(); return { state: 'queued' }; }
         return { state: 'expired' };
       }
@@ -536,18 +556,18 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         if (!best) return null;
         reserve(j, best);
         jobs.set(spec.id, j);
-        return { state: 'reserved', worker: j.worker };
+        return heldOut(j, 'reserved');
       }
       jobs.set(spec.id, j);
       match();
-      return j.state === 'reserved' ? { state: 'reserved', worker: j.worker } : { state: 'queued' };
+      return j.state === 'reserved' ? heldOut(j, 'reserved') : { state: 'queued' };
     },
 
     patch(id, { sha256, data }) {
       expire();
       const j = jobs.get(id);
       if (!j) return 'unknown';
-      if (j.spec.patch !== true) return 'bad';
+      if (j.spec.patch !== true || j.snap) return 'bad';
       if (ENDED.has(j.state)) return 'gone';
       if (j.patch === 'sent') return j.patchSha === sha256 ? 'ok' : 'conflict';
       if (j.state !== 'reserved') return 'gone';
@@ -575,6 +595,21 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       }
       if (j.state !== 'run') return 'gone';
       return j.patchData;
+    },
+
+    snapshotOf(name, id) {
+      expire();
+      const j = jobs.get(id);
+      if (!j) return 'unknown';
+      if (j.worker !== name || !j.snap) return 'gone';
+      // a request for the files is a receipt too, as the patch download
+      if (receivable(j)) {
+        j.state = 'run';
+        j.beat = now();
+        say('received', { id: j.id, worker: j.worker });
+      }
+      if (j.state !== 'run') return 'gone';
+      return { root: j.spec.root };
     },
 
     confirm(id) {
@@ -668,7 +703,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       if (!j) return null;
       if (j.state === 'queued') { j.alive = now(); return { state: 'queued' }; }
       const base = { worker: j.worker };
-      if (HOLDS.has(j.state)) { j.read = now(); return { state: j.state, ...base }; }
+      if (HOLDS.has(j.state)) { j.read = now(); return heldOut(j, j.state); }
       if (j.state === 'done') return { state: 'done', ...base, code: j.code, output: j.output, root: j.root, cut: j.cut };
       if (j.state === 'refused') return { state: 'refused', ...base, reason: j.reason };
       return j.reason ? { state: 'lost', ...base, reason: j.reason } : { state: 'lost', ...base };

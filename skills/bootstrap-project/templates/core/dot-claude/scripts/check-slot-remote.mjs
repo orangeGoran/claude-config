@@ -359,11 +359,13 @@ async function call(remote, method, route, data, bodyMs = HTTP_TIMEOUT_MS) {
 
 /**
  * Offers a waiting part to the coordinator (POST /api/workers/offer). Gives `{ kind: 'reserved',
- * worker }` on 200, `{ kind: 'queued' }` on 202 (no worker free now: the part waits in the
+ * worker }` on 200 (with `snapshot: true` when the answer has it: the worker gets the files of the run
+ * folder from the coordinator, so the run sends no patch), `{ kind: 'queued' }` on 202 (no worker free now: the part waits in the
  * coordinator's queue; read it with jobState()), `{ kind: 'none' }` on 204, `{ kind: 'expired' }` on
  * 410, `{ kind: 'bad' }` on 400, `{ kind: 'error' }` on a network error or a timeout (2 s), else
  * `{ kind: 'other' }`.
  * The body has `patch: true` only when `body.patch` is true (a run with changes); else it has no patch key.
+ * Every other key, also `root` (the run folder), goes as it is.
  * `ahead: true` in the body is an offer before the part joins the line, only for the workers above this
  * computer in the owner's order: a new one gives 'reserved' or 'none'. 'queued' comes only from an older
  * dashboard that ignores the key; the wrapper then cancels the entry.
@@ -373,7 +375,9 @@ export async function offerPart(remote, body) {
   const sent = patch === true ? { ...rest, patch: true } : rest;
   let r;
   try { r = await call(remote, 'POST', '/api/workers/offer', sent); } catch { return { kind: 'error' }; }
-  if (r.status === 200 && r.body?.state === 'reserved' && typeof r.body.worker === 'string') return { kind: 'reserved', worker: r.body.worker };
+  if (r.status === 200 && r.body?.state === 'reserved' && typeof r.body.worker === 'string') {
+    return { kind: 'reserved', worker: r.body.worker, ...(r.body.snapshot === true ? { snapshot: true } : {}) };
+  }
   // call() reads a body only on 200: the status alone says queued
   if (r.status === 202) return { kind: 'queued' };
   if (r.status === 204) return { kind: 'none' };
@@ -397,7 +401,7 @@ export async function confirmPart(remote, id) {
 
 /**
  * Reads a job (GET /api/workers/job?id=). Gives the job answer `{ state, worker, code?, output?,
- * root?, reason?, cut? }`, `{ state: 'lost', reason: 'dashboard restarted' }` on 404 (the
+ * root?, reason?, cut?, snapshot? }` (`snapshot: true` with `reserved`: as in offerPart()), `{ state: 'lost', reason: 'dashboard restarted' }` on 404 (the
  * dashboard has no such job: it restarted), or null on a network error, a timeout or another
  * answer. A lost answer of the dashboard has a reason (no beat, not received, no poll, no reader,
  * cancelled) when the dashboard knows it. The headers get 2 s; the body (up to 4 MB of output in a

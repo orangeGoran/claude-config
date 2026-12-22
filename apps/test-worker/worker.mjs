@@ -12,10 +12,12 @@
 // offers only the parts of its projects with test workers on); each --repo limits it to the origins named. The setup output goes to <home>/logs/<repo key>-<n>-setup.log.
 // --gh-login lets every git call of the worker use the gh login for https://github.com (private repos and
 // SSH submodule URLs of github.com). A job with os 'darwin' (a part that runs a test with the Mac-only mark)
-// is refused on another OS with "needs macos". The poll says `caps=patch`: a job of a run with uncommitted
+// is refused on another OS with "needs macos". The poll says `caps=patch,snapshot`: a job of a run with uncommitted
 // changes has `patch: { sha256, bytes }`; the worker downloads the patch (`GET /worker/patch`), checks its
 // SHA-256 and applies it with `git apply` on the base commit before the checks read the tree (a failure is
-// refused with "patch failed"). With --bench on (the default) the worker measures its speed score (bench.mjs) before a
+// refused with "patch failed"). Such a job can have `snapshot: true` in place of the patch: the worker then gets the
+// files of the run from the dashboard and builds a warm snapshot folder (<home>/snaps/<repo key>/<n>) with no clone,
+// no fetch and no submodule update (snapshot.mjs). With --bench on (the default) the worker measures its speed score (bench.mjs) before a
 // poll when it runs no job and its score in <home>/speed.json is missing or a day old, and sends the score with each
 // poll.
 // While a job runs, the worker prints a status line every 30 s (phase, time, CPU, memory, processes, test counts, the
@@ -49,6 +51,7 @@ import {
 } from './job-status.mjs';
 import { makeWorkerBench } from './bench.mjs';
 import { PAGE_PORT, pageBindOk, pageLine, pageUrl, startWorkerPage } from './page.mjs';
+import { dropSnapFolder, giveBackSnap, runSnapshot, snapFolderOf, snapFolders, snapLogOf, takeSnapFolder } from './snapshot.mjs';
 
 /** The most output bytes that one done sends: the last 4 MB. */
 export const OUTPUT_MAX = 4 * 1024 * 1024;
@@ -58,6 +61,7 @@ export const OUTPUT_SMALL = 1024 * 1024;
 export const REFUSED = {
   origin: 'origin not allowed', commit: 'commit not on origin', install: 'install failed', submodules: 'submodules failed',
   wrapper: 'old wrapper', setup: 'setup failed', args: 'options not allowed', os: 'needs macos', patch: 'patch failed',
+  snapTooBig: 'snapshot too big', snapFailed: 'snapshot failed', snapChanged: 'snapshot changed',
 };
 /** The request timeout (ms) of the worker's long poll: the worker port's 50 s poll plus 5 s, so a dead poll shows soon. */
 export const POLL_TIMEOUT_MS = 55000;
@@ -361,7 +365,7 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  * process.platform; only the `needs macos` check reads it: a job whose os is not 'any' needs 'darwin'; the poll always
  * sends process.platform as `os`), `ghPath` (default null: the git calls, the submodule update and the install get
  * gitAuthEnv() of this gh path; the test run never gets it), `folders` (the warm folders of warmFolders(), default
- * `{ free: {}, next: {} }`), `bench` (default false; true: before a poll with no running job, makeWorkerBench() of
+ * `{ free: {}, next: {} }`), `snaps` (the snapshot folders of snapFolders(), the same default), `bench` (default false; true: before a poll with no running job, makeWorkerBench() of
  * bench.mjs measures the speed when `<home>/speed.json` is stale, and each poll sends the score), and the test hooks
  * `benchOpts` (passed to makeWorkerBench(): `measure`, `speedFile`, `now`, `dayMs`), `beatMs` (10000), `doneRetryMs` (5000), `doneMaxMs` (120000), `backoffMs` (BACKOFF_MS), `pollTimeoutMs`
  * (POLL_TIMEOUT_MS), `setupMs` (20 min: the time of one setup step), `setupGraceMs` (30000: SIGTERM to SIGKILL),
@@ -376,7 +380,8 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  * A job takes a free warm folder of its repo (`<home>/trees/<repo key>/<n>`; checkout --force and `git clean -ffdq`,
  * which keeps ignored files such as node_modules) or makes a new one (a number that is never used twice), marks it
  * with `<n>.busy`, and gives it back after a done or a refusal before any setup step. A stopped job, a thrown error or a
- * refusal after a setup step started removes the folder.
+ * refusal after a setup step started removes the folder. A job with `snapshot: true` takes a snapshot folder
+ * (`<home>/snaps/<repo key>/<n>`) by the same rules; its first setup step is the build of the folder (runSnapshot()).
  * Gives `{ loop(), stop(), runJob(job), jobs, request, pageState(name) }`: `loop()` asks for work until `stop()`, then waits until the running
  * jobs cleaned up (so the home lock stays until then); `stop()` stops the job groups and a running measure by PID and
  * sends no done; `pageState(name)` gives the page state `{ name, at, jobs: [{ id, repo, sha, suite, part, parts,
@@ -389,7 +394,7 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  */
 export function makeWorker({
   url, token, repos = [], name, home, env = process.env, resolve = dns.lookup, log = (l) => console.error(l), platform = process.platform,
-  ghPath = null, folders = { free: {}, next: {} },
+  ghPath = null, folders = { free: {}, next: {} }, snaps: snapsAtStart = { free: {}, next: {} },
   beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = BACKOFF_MS, pollTimeoutMs = POLL_TIMEOUT_MS,
   setupMs = SETUP_MS, setupGraceMs = 30000, bench = false, benchOpts = {},
   progress = () => {}, statusMs = STATUS_MS, silentWarnMs = SILENT_WARN_MS, ps = psList, sampleMs = 5000,
@@ -400,6 +405,8 @@ export function makeWorker({
   const free = Object.fromEntries(Object.entries(folders?.free || {}).map(([k, v]) => [k, [...v].sort((a, b) => a - b)]));
   /** The next folder number per repo key (the `next` file can hold a larger one). */
   const nextNo = { ...(folders?.next || {}) };
+  /** The idle snapshot folder numbers and the next number per repo key (takeSnapFolder() and giveBackSnap() change it). */
+  const snaps = { free: { ...(snapsAtStart?.free || {}) }, next: { ...(snapsAtStart?.next || {}) } };
   const base = new URL(url);
   const mod = base.protocol === 'https:' ? https : http;
   const lookup = base.protocol === 'http:' ? checkedLookup(resolve) : undefined;
@@ -590,10 +597,10 @@ export function makeWorker({
    * sha1 of each key file's bytes (`none:<file>` when missing) and `git submodule status --recursive` (subLines() drops
    * the describe part). The same key as `<folder>.install-key` → true. Else the install runs one at a time per repo (a stopped job
    * starts none), with HUSKY=0 and the job environment, 20 min; success writes the key file. `onWait()` is called before
-   * the wait for the install of another job of the repo, `onStep('install')` before the install starts. Gives true on
-   * success.
+   * the wait for the install of another job of the repo, `onStep('install')` before the install starts. `runSubs` (a
+   * snapshot folder) is the submodule status text of the run, used in place of the git call. Gives true on success.
    */
-  const installIn = async (j, key, folder, answers, logFile, onStep, onWait = () => {}) => {
+  const installIn = async (j, key, folder, answers, logFile, onStep, onWait = () => {}, runSubs = null) => {
     const step = installStep(answers);
     const keyFile = `${folder}.install-key`;
     if (!step || !existsSync(path.join(folder, step.manifest))) { rmSync(keyFile, { force: true }); return true; }
@@ -604,8 +611,8 @@ export function makeWorker({
       try { if (statSync(p).isFile()) entry = sha1(readFileSync(p)); } catch { /* missing */ }
       entries.push(entry);
     }
-    let subs = '';
-    if (existsSync(path.join(folder, '.gitmodules'))) {
+    let subs = runSubs ?? '';
+    if (runSubs === null && existsSync(path.join(folder, '.gitmodules'))) {
       // subLines() in installKeyOf() drops the (describe) part: a moved tag does not change the key
       subs = (await git(folder, ['submodule', 'status', '--recursive'], gitEnv)).out;
     }
@@ -813,6 +820,11 @@ export function makeWorker({
     const onWait = () => { if (st.phase !== 'wait') mark('wait'); };
     // the patch file is outside the warm folder, so the checks and the tests never see it
     const patchFile = path.join(home, 'jobs', `${String(job.id).replace(/[^0-9-]/g, '')}.patch`);
+    // a snapshot job: the downloaded files wait here until the build puts them in the folder
+    const isSnap = job.snapshot === true;
+    const stage = path.join(home, 'jobs', `${String(job.id).replace(/[^0-9-]/g, '')}.snap`);
+    /** The submodule status text of the run (a snapshot job); null: ask git. */
+    let runSubs = null;
     const finish = async (body) => {
       if (j.stopped) return;
       // the step lines come before the done or refused line
@@ -839,6 +851,11 @@ export function makeWorker({
       if (job.os !== 'any' && platform !== 'darwin') { await finish({ refused: REFUSED.os }); return; }
       const setup = await serial(key, async () => {
         if (j.stopped) return 'stopped';
+        if (isSnap) {
+          slot = takeSnapFolder(home, snaps, key);
+          folder = snapFolderOf(home, key, slot);
+          return 'ok';
+        }
         mark('fetch');
         mkdirSync(path.join(home, 'repos'), { recursive: true });
         if (!existsSync(clone)) {
@@ -862,14 +879,31 @@ export function makeWorker({
       });
       if (setup === 'stopped' || j.stopped) return;
       if (setup !== 'ok') { await finish({ refused: REFUSED[setup] }); return; }
-      const logFile = setupLogOf(key, slot);
+      if (isSnap) {
+        // outside serial(): a long download does not hold the git work of the other jobs of the repo
+        mark('fetch');
+        const s = await runSnapshot({ request, q, job, folder, stage, env, stopped: () => j.stopped, onBuild: () => onStep('checkout') });
+        rmSync(stage, { recursive: true, force: true });
+        if (j.stopped) return;
+        if (s.result === 'stop') {
+          // the job is still live here, so the coordinator answered 404 or 410: the job is gone there
+          j.lost = true;
+          st.outcome = 'lost';
+          say('lost (the coordinator does not hold the job any more)');
+          stopJob(j);
+          return;
+        }
+        if (s.result !== 'ok') { await finish({ refused: REFUSED[s.result] }); return; }
+        runSubs = s.subs;
+      }
+      const logFile = isSnap ? snapLogOf(home, key, slot) : setupLogOf(key, slot);
       mkdirSync(path.dirname(logFile), { recursive: true });
       closeSync(openSync(logFile, 'w'));
       st.src = logFile;
       st.size = 0;
       // a run with uncommitted changes: put its patch on the base commit before the checks read the tree;
       // the next job's checkout --force and clean take the patch out of the warm folder again
-      if (job.patch) {
+      if (job.patch && !isSnap) {
         if (j.stopped) return;
         mkdirSync(path.dirname(patchFile), { recursive: true });
         mark('patch');
@@ -883,14 +917,15 @@ export function makeWorker({
       // the wrapper check reads only the checked-out folder and starts no child step: a refusal keeps the folder
       if (!existsSync(path.join(folder, '.claude', 'scripts', 'check-slot-remote.mjs'))) { await finish({ refused: REFUSED.wrapper }); return; }
       if (j.stopped) return;
-      if (!(await submodulesIn(j, key, folder, logFile, onStep, onWait))) {
+      // the files of the submodules are in the snapshot
+      if (!isSnap && !(await submodulesIn(j, key, folder, logFile, onStep, onWait))) {
         if (j.stopped) return;
         log(`test worker: submodules failed for a job of ${key}: see ${logFile}`);
         await finish({ refused: REFUSED.submodules });
         return;
       }
       if (j.stopped) return;
-      if (!(await installIn(j, key, folder, answers, logFile, onStep, onWait))) {
+      if (!(await installIn(j, key, folder, answers, logFile, onStep, onWait, runSubs))) {
         if (j.stopped) return;
         log(`test worker: install failed for a job of ${key}: see ${logFile}`);
         await finish({ refused: REFUSED.install });
@@ -948,14 +983,16 @@ export function makeWorker({
       }));
       jobs.delete(job.id);
       rmSync(patchFile, { force: true });
+      if (isSnap) rmSync(stage, { recursive: true, force: true });
       if (slot !== null) {
         // a done or a refusal before any setup step keeps the folder; else children of the group can still write in it
         const keep = !bad && !threw && !j.stopped && (ended === 'done' || (ended === 'refused' && !stepStarted));
-        if (keep) giveBack(key, slot);
+        if (keep && isSnap) giveBackSnap(home, snaps, key, slot);
+        else if (keep) giveBack(key, slot);
         else {
           // a refused setup keeps its log: the install failed line names it
           const keepLog = ended === 'refused' && stepStarted && !j.stopped;
-          await serial(key, () => dropFolder(key, clone, slot, { keepLog }));
+          await serial(key, () => (isSnap ? dropSnapFolder(home, key, slot, { keepLog }) : dropFolder(key, clone, slot, { keepLog })));
         }
       }
     }
@@ -1009,7 +1046,7 @@ export function makeWorker({
       const speed = wb ? wb.query() : '';
       let r;
       try {
-        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}&caps=patch${speed}`, undefined, pollTimeoutMs);
+        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}&caps=patch,snapshot${speed}`, undefined, pollTimeoutMs);
       } catch {
         r = null;
       }
@@ -1239,8 +1276,9 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
     if (o.budget !== null) writeBudget(poolDirOf(env), o.budget);
     await cleanHome(o.home, env);
     const folders = await warmFolders(o.home, env, out);
+    const snaps = snapFolders(o.home, out);
     worker = makeWorker({
-      url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log: out, progress: out, ghPath, folders, bench: o.bench === 'on',
+      url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log: out, progress: out, ghPath, folders, snaps, bench: o.bench === 'on',
     });
     // a signal during the start (worker still null) is a stop request too: the loop then asks for no work
     if (signals > 0) { worker.stop(); return 0; }

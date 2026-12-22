@@ -3,6 +3,7 @@
 // Guide: docs/plans-dashboard.md, "Test workers".
 import http from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
+import { shaOk, SNAP_WANT_MAX } from '../../../test-worker/snapshot-format.mjs';
 
 /** The largest body of POST /worker/beat and /worker/done: 12 MB (4 MB of output after JSON escaping). */
 export const BODY_MAX = 12 * 1024 * 1024;
@@ -78,6 +79,46 @@ const send = (res, code, obj) => {
 /** The HTTP code of a book answer of beat or done. */
 const codeOf = (r) => (r === 'ok' ? 200 : r === 'gone' ? 410 : 404);
 
+/** The HTTP code of a snapshot list that is not ready. */
+const LIST_CODES = { building: 202, 'too big': 413, failed: 422 };
+/** The HTTP code of a files batch with an error. */
+const BATCH_CODES = { changed: 409, bad: 400, unknown: 404 };
+
+/** Tells if `want` is a list of 1 to SNAP_WANT_MAX different SHA-256 values. */
+const wantOk = (want) => Array.isArray(want) && want.length >= 1 && want.length <= SNAP_WANT_MAX
+  && want.every(shaOk) && new Set(want).size === want.length;
+
+/** Answers `GET /worker/manifest` and `POST /worker/files` (see startWorkerPort()). An error gives a 500 with a fixed text. */
+async function snapshotRoute(req, res, url, { book, snaps }) {
+  try {
+    const name = url.searchParams.get('name') || '';
+    const id = url.searchParams.get('id') || '';
+    if (!NAME_RE.test(name) || !ID_RE.test(id)) { req.resume(); return send(res, 400, { error: 'bad query' }); }
+    let want = null;
+    if (req.method === 'POST') {
+      const r = await readJson(req);
+      if (r.tooBig) return send(res, 413, { error: 'too big' });
+      want = r.value?.want;
+      if (r.bad || !wantOk(want)) return send(res, 400, { error: 'bad body' });
+    }
+    const job = book.snapshotOf(name, id);
+    // no drop of the list here: 'gone' is also the answer to another worker's name, and the end of a job drops its list
+    if (typeof job === 'string') return send(res, codeOf(job), { state: job });
+    if (want) {
+      const b = await snaps.batch(id, want);
+      if (!b.gz) return send(res, BATCH_CODES[b.error], { state: b.error });
+      if (res.headersSent || res.destroyed) return undefined;
+      res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': b.gz.length });
+      return res.end(b.gz);
+    }
+    const { state, ...list } = snaps.manifest(id, job.root);
+    return state === 'ready' ? send(res, 200, list) : send(res, LIST_CODES[state], { state });
+  } catch {
+    // no error text: it can hold a path of this computer
+    return send(res, 500, { error: 'snapshot error' });
+  }
+}
+
 /**
  * Starts the worker port on `bind`:`port`. Every request needs `Authorization: Bearer <token>`, else 401.
  * - `GET /worker/next?name=&budget=&os=&caps=` notes the worker (`book.seen()`), then waits on `book.wait()` for up to
@@ -85,6 +126,13 @@ const codeOf = (r) => (r === 'ok' ? 200 : r === 'gone' ? 410 : 404);
  *   `speed`, `speedAt` and `speedV` give the worker's speed score (`speedOf()`); a bad score is null, not a 400.
  * - `GET /worker/patch?id=&name=` gives the patch of a handed or running job of that worker (a download is a receipt): 200 with the bytes
  *   (`application/octet-stream`), 410 (gone), 404 (unknown) or 400 (a bad name or id).
+ * - With `snaps` (`makeSnaps()` of snapshot.mjs; without it these two paths give 404), for a handed or running snapshot
+ *   job of that worker (a call is a receipt), else 410 (gone) or 404 (unknown); 400 for a bad name or id, 500
+ *   `{ error: 'snapshot error' }` for an error inside:
+ *   `GET /worker/manifest?id=&name=` gives the file list: 200 `{ bytes, subs, files }`, 202 while it is built, 413 (a
+ *   file is too big) or 422 (the list failed).
+ *   `POST /worker/files?id=&name=` with `{ want: [<sha256>, …] }` (1 to SNAP_WANT_MAX different values of the list) gives
+ *   200 `application/gzip` with the records of the first files of `want`, 409 (a file changed) or 400 (a bad `want`).
  * - `POST /worker/beat` and `POST /worker/done` with `{ id, … }`: 200, 410 (gone) or 404 (unknown); a body over 12 MB
  *   gives 413, a bad body 400. A beat body may hold the job `status` (`{ id, status }`); the book checks it, and a bad
  *   status never changes the answer.
@@ -92,7 +140,7 @@ const codeOf = (r) => (r === 'ok' ? 200 : r === 'gone' ? 410 : 404);
  * `log` gets one line per listen error. Gives `{ ready, close() }`: `ready` resolves on `listening` and rejects on a
  * listen error; `close()` gives a promise that resolves when the server closed.
  */
-export function startWorkerPort({ bind, port, token, book, log = console.log, pollMs = 50000 }) {
+export function startWorkerPort({ bind, port, token, book, snaps = null, log = console.log, pollMs = 50000 }) {
   const server = http.createServer(async (req, res) => {
     if (!tokenOk(req, token)) { req.resume(); return send(res, 401, { error: 'token' }); }
     const url = new URL(req.url, 'http://worker.invalid');
@@ -122,6 +170,9 @@ export function startWorkerPort({ bind, port, token, book, log = console.log, po
       if (res.headersSent || res.destroyed) return;
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length });
       return res.end(bytes);
+    }
+    if (snaps && ((req.method === 'GET' && url.pathname === '/worker/manifest') || (req.method === 'POST' && url.pathname === '/worker/files'))) {
+      return snapshotRoute(req, res, url, { book, snaps });
     }
     if (req.method === 'POST' && (url.pathname === '/worker/beat' || url.pathname === '/worker/done')) {
       const name = url.searchParams.get('name') || '';

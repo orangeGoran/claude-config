@@ -172,7 +172,7 @@ const sha256 = (b) => createHash('sha256').update(b).digest('hex');
 const serving = (bytes, serve = bytes) => ({ patch: () => ({ code: 200, bytes: serve }) });
 const patchJob = (bytes, over = {}) => job(shas.main, { patch: { sha256: sha256(bytes), bytes: bytes.length }, ...over });
 
-test('a patch job runs the suite on the patched tree (a changed tracked file and a new file) and posts done; the poll sends caps=patch', async () => {
+test('a patch job runs the suite on the patched tree (a changed tracked file and a new file) and posts done; the poll sends caps=patch,snapshot', async () => {
   const bytes = makePatch(shas.main, (d) => {
     writeFileSync(path.join(d, 'fake-suite.mjs'), "console.log('patched-value');\n" + FAKE_SUITE);
     writeFileSync(path.join(d, 'new.test.mjs'), 'export {};\n');
@@ -194,7 +194,7 @@ test('a patch job runs the suite on the patched tree (a changed tracked file and
     while (c.calls.next.length === 0) await new Promise((r) => setTimeout(r, 20));
     p.w.stop();
     await loop;
-    assert.equal(c.calls.next[0].caps, 'patch');
+    assert.equal(c.calls.next[0].caps, 'patch,snapshot');
   } finally { await c.close(); }
 });
 
