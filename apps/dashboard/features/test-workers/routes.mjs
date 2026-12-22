@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { lineNow, machineCores, poolDir } from '../../core/test-line.mjs';
 import { redact } from '../../core/watch.mjs';
 import { isAlive } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
@@ -18,6 +19,11 @@ import { NAME_RE, startWorkerPort } from './worker-port.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const TEST_WORKERS_NEEDS = ['json', 'ENV', 'allProjects', 'gitRaw', 'CENTRAL', 'PORT'];
+
+/** The claude-config checkout that runs this dashboard. */
+const CHECKOUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
+/** The rule of the clone URL in the join answer: the page puts it in a shell command, so only plain URL characters. */
+const CLONE_RE = /^https:\/\/[A-Za-z0-9.:-]+\/[A-Za-z0-9._~\/-]+$/;
 
 /** The default port of the worker port. */
 export const WORKER_PORT = 4897;
@@ -304,6 +310,8 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
   });
   const remoteFile = path.join(poolDir(ctx.ENV), 'remote.json');
   let port = null;
+  // the URL and the token for a new worker; used only while the port is on
+  let join = null;
   let wp = null;
   let started = Promise.resolve();
   const startHere = () => {
@@ -363,6 +371,8 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
         }
         chmodSync(workersFile, 0o600);
         port = conf.port ?? WORKER_PORT;
+        // a loopback address is of no use on another computer
+        if (bind !== '127.0.0.1' && bind !== '::1') join = { url: `http://${bind.includes(':') ? `[${bind}]` : bind}:${port}`, token };
         wp = start({ bind, port, token, book, snaps, log });
         started = wp.ready.then(() => {
           // two dashboards that share a pool: the live file of the other one stays
@@ -550,6 +560,14 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
         port, workers: book.workers(), jobs: book.liveJobs(), here: live ? live.state() : null,
         hereName: HERE_NAME, hereRank: ranks.get(HERE_NAME) ?? null, benchV: BENCH_V,
       });
+    } },
+    // the data of the "Add a test worker" dialog. It holds the token: the server answers only this computer (its
+    // loopback check) and refuses each cross-site request (crossSiteReason() of server.mjs)
+    { method: 'GET', path: '/api/workers/join', handler: async ({ res }) => {
+      if (port === null || !join) return ctx.json(res, 200, { url: null });
+      const repo = await originOf(CHECKOUT);
+      if (!repo || !CLONE_RE.test(repo)) return ctx.json(res, 200, { url: null, error: 'The claude-config checkout of this dashboard has no https or git@ origin to clone.' });
+      return ctx.json(res, 200, { ...join, repo });
     } },
     { method: 'POST', path: '/api/workers/switch', handler: async ({ res, b }) => {
       const sw = switchOf(b);

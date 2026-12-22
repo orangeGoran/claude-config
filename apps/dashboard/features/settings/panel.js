@@ -4,6 +4,7 @@ import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
 import { budgetCardHtml, saveBudget } from '../../page/js/budget-card.js';
 import { workersCardHtml, workersInnerHtml, switchChanges, saveSwitches, startOrder, moveName, ranksOf, rankChanges, saveRanks, shownName } from '../../page/js/workers-card.js';
+import { openAddWorker } from './add-worker.js';
 import { icon, setIconText } from '../../page/js/icons.js';
 let ctx;
 let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, filesBtn, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome;
@@ -262,7 +263,10 @@ export async function openSettings() {
     root.querySelectorAll('input[data-worker]').forEach((el) =>
       el.addEventListener('change', () => { offNow[el.dataset.worker] = !el.checked; }));
     const redraw = () => { byId('twInner').innerHTML = workersInnerHtml(wk, offNow, ord); bindWorkers(byId('twInner')); };
-    byId('twMode').addEventListener('change', (e) => { ord.mode = e.target.value; redraw(); byId('twMode').focus?.(); });
+    // after a new worker connected the form loads again, unless it has edits (openSettings() then keeps it)
+    byId('twAdd').addEventListener('click', () => openAddWorker({ byId, esc }, openSettings));
+    // no worker yet: the card has no order select
+    byId('twMode')?.addEventListener('change', (e) => { ord.mode = e.target.value; redraw(); byId('twMode').focus?.(); });
     root.querySelectorAll('button[data-wmove]').forEach((el) => el.addEventListener('click', () => {
       const name = el.dataset.wname, dir = el.dataset.wmove;
       ord.order = moveName(ord.order, name, dir === 'up' ? -1 : 1);

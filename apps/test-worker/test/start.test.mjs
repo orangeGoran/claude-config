@@ -2,10 +2,10 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import {
-  argvOf, askConfig, checkConfig, commandOf, expandHome, findDashboards, INPUT_ENDED, peersOf, tailscaleBin, lineAsker, loadConfig, parseStartOptions, saveConfig, urlError,
+  argvOf, askConfig, checkConfig, commandOf, expandHome, findDashboards, INPUT_ENDED, peersOf, tailscaleBin, lineAsker, loadConfig, parseStartOptions, saveConfig, saveToken, urlError,
 } from '../start.mjs';
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'start-test-'));
@@ -89,6 +89,37 @@ test('askConfig asks the token file only when it is missing, or with all', async
   assert.deepEqual(d, { ...GOOD, ghLogin: true, bench: 'off' }, 'an old saved repo list is dropped');
 });
 
+test('askConfig with a URL asks only the token, and writes a pasted token to the default file', async () => {
+  const token = 'a1'.repeat(32), wrote = [];
+  const { ask, asked } = answers(['not a token', token]);
+  const c = await askConfig(ask, {}, { ...quiet, url: 'http://100.64.0.10:4897', check: async () => 401, tokenExists: () => false, writeToken: (...a) => wrote.push(a) });
+  assert.equal(asked.length, 2, 'a bad token asks again; no other question');
+  assert.deepEqual(wrote, [['~/.config/claude-test-worker/token', token]]);
+  assert.equal(c.url, 'http://100.64.0.10:4897');
+  assert.equal(c.name, 'host');
+  assert.ok(!JSON.stringify(c).includes(token), 'the settings hold only the file');
+  // a token file that is there: Enter keeps it
+  const keep = answers(['']);
+  const d = await askConfig(keep.ask, GOOD, { ...quiet, url: 'http://100.64.0.11:4897', check: async () => 401, writeToken: () => assert.fail('no write') });
+  assert.deepEqual(d, { ...GOOD, url: 'http://100.64.0.11:4897' });
+});
+
+test('askConfig with a URL that does not answer asks for the URL', async () => {
+  const { ask, asked } = answers(['n', 'http://laptop:4897', '']);
+  const c = await askConfig(ask, {}, { ...quiet, url: 'http://100.64.0.10:4897', check: async (u) => (u.includes('laptop') ? 401 : null) });
+  assert.match(asked[1], /^Dashboard URL/);
+  assert.equal(c.url, 'http://laptop:4897');
+});
+
+test('saveToken: only the user can read the file, also when it was there with another mode', () => {
+  const f = path.join(tmp, 'sub', 'token');
+  saveToken(f, 'x');
+  writeFileSync(path.join(tmp, 'open'), 'old', { mode: 0o644 });
+  saveToken(path.join(tmp, 'open'), 'new');
+  assert.equal(readFileSync(f, 'utf8'), 'x\n');
+  for (const p of [f, path.join(tmp, 'open')]) assert.equal(statSync(p).mode & 0o777, 0o600);
+});
+
 test('askConfig keeps the saved gh login and speed measure when it does not ask them', async () => {
   const { ask } = answers(['', '', '']);
   const c = await askConfig(ask, { ...GOOD, ghLogin: true, bench: 'off' }, quiet);
@@ -124,6 +155,9 @@ test('parseStartOptions', () => {
   assert.equal(parseStartOptions(['--config', 'x.json']).config, path.resolve('x.json'));
   assert.match(parseStartOptions(['--ask', '--yes']).error, /together/);
   assert.match(parseStartOptions(['--nope']).error, /unknown/);
+  assert.equal(parseStartOptions(['--url', 'http://100.64.0.10:4897']).url, 'http://100.64.0.10:4897');
+  assert.match(parseStartOptions(['--url', 'laptop']).error, /--url/);
+  assert.match(parseStartOptions(['--url', 'http://laptop:4897', '--yes']).error, /together/);
 });
 
 test('lineAsker keeps lines that come before the question, and gives null after the end', async () => {

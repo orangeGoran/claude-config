@@ -1,18 +1,20 @@
 // start.mjs — starts the test worker with saved settings (npm run worker; `dev worker` with the dev shell function).
 //
-// Usage: node apps/test-worker/start.mjs [--ask] [--yes] [--config <file>]
+// Usage: node apps/test-worker/start.mjs [--ask] [--yes] [--url <url>] [--config <file>]
 //
 // The first start finds the dashboard on the Tailscale devices (the peer whose worker port answers 401) for the URL
 // default, and asks 3 short questions (dashboard URL, name, cores; the token file only when the default file
 // is missing) and saves the answers to ~/.config/claude-test-worker/start.json. A later start shows the saved settings
 // and asks "Start? [Y/n/e]": Enter starts, e asks all settings again (also token file, gh login, speed measure) with
 // the saved values as defaults, n stops. --ask always asks all, --yes starts with the saved settings and asks nothing.
+// --url (the command of the dashboard's "Add a worker" dialog) takes the URL, the name and the cores with no question
+// and asks only the token; Enter keeps a token file that is there.
 // On macOS the worker runs under `caffeinate -i`, so the computer does not sleep.
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseOptions } from './worker.mjs';
@@ -61,6 +63,17 @@ export function saveConfig(file, c) {
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(c, null, 2)}\n`);
   renameSync(tmp, file);
+}
+
+/** Tells if `v` is a worker token (the form that the dashboard makes). */
+export const isToken = (v) => /^[0-9a-f]{64}$/.test(v);
+
+/** Writes the token to `file` (a leading `~` is the home folder); only this user can read the file. */
+export function saveToken(file, token) {
+  const f = expandHome(file);
+  mkdirSync(path.dirname(f), { recursive: true });
+  writeFileSync(f, token + '\n', { mode: 0o600 });
+  chmodSync(f, 0o600);
 }
 
 /** Gives the settings `c` as readable lines. */
@@ -137,13 +150,15 @@ export async function findDashboards({ bin = tailscaleBin(), port = WORKER_PORT,
  * the saved value, else a built-in default. Each
  * answer is checked at once; a bad or missing answer asks only that question again, with the reason. The first start
  * (`all` false) asks the URL, the name and the budget, and the token file only when `tokenExists(file)` is
- * false; `all` true also asks the token file, the gh login and the speed measure. Gives the settings.
+ * false (a pasted token goes to the default file with `writeToken`); with `url` it asks the URL only when that one does
+ * not answer, takes the defaults of the name and the cores, and always asks the token; `all` true also asks the token file, the gh login and the speed measure. Gives the settings.
  */
 export async function askConfig(ask, saved = {}, {
-  all = false, hostName = os.hostname().split('.')[0], dashboards = [], check = null, tokenExists = (f) => existsSync(expandHome(f)), log = console.log,
+  all = false, url = null, writeToken = saveToken, hostName = os.hostname().split('.')[0], dashboards = [], check = null, tokenExists = (f) => existsSync(expandHome(f)), log = console.log,
 } = {}) {
   /** Asks one question until `check(answer)` gives null. */
-  const q = async (help, label, def, check = () => null) => {
+  const q = async (help, label, def, check = () => null, quick = false) => {
+    if (quick && def && !check(def)) return def;
     if (help) log(`\n${help}`);
     for (;;) {
       const line = await ask(def ? `${label} [${def}]: ` : `${label}: `);
@@ -158,13 +173,15 @@ export async function askConfig(ask, saved = {}, {
   const found = dashboards.length
     ? `Found: ${dashboards.map((d) => `${d.name} (${d.url})`).join(', ')}.`
     : `No dashboard found on your Tailscale devices. On the dashboard computer, check that the dashboard runs and that ~/.claude/pipeline-dashboard/workers.json has "bind" (see docs/plans-dashboard.md "Test workers").`;
-  const urlDef = saved.url || dashboards[0]?.url;
+  const urlDef = url || saved.url || dashboards[0]?.url;
+  let quickUrl = !!url;
   for (;;) {
     c.url = await q([
       'Where is the dashboard? The dashboard computer (your laptop) gives test runs to this worker. The worker asks it',
       `for work at this URL over Tailscale and sends the results back to it. Port ${WORKER_PORT} is its worker port.`,
       found,
-    ].join('\n'), 'Dashboard URL', urlDef, (v) => (v ? urlError(v) : `Type it, for example http://laptop:${WORKER_PORT}.`));
+    ].join('\n'), 'Dashboard URL', urlDef, (v) => (v ? urlError(v) : `Type it, for example http://laptop:${WORKER_PORT}.`), quickUrl);
+    quickUrl = false;
     if (!check) break;
     const code = await check(c.url);
     if (code === 401) { log('  OK: the dashboard answers.'); break; }
@@ -175,14 +192,16 @@ export async function askConfig(ask, saved = {}, {
   // the worker takes every repo that the dashboard sends: a saved repo list of an older start is dropped
   delete c.repos;
   c.name = await q('The name of this worker in the dashboard.', 'Name', saved.name || hostName,
-    (v) => (/^[A-Za-z0-9._-]{1,40}$/.test(v) ? null : 'Use only letters, digits, ".", "_" and "-" (max 40).'));
+    (v) => (/^[A-Za-z0-9._-]{1,40}$/.test(v) ? null : 'Use only letters, digits, ".", "_" and "-" (max 40).'), !!url);
   const b = await q('How many CPU cores may the tests use? "-" lets the worker choose.', 'Cores',
-    saved.budget ? String(saved.budget) : '-', (v) => (v === '-' || (/^\d+$/.test(v) && +v >= 1 && +v <= 64) ? null : 'Type a number from 1 to 64, or "-".'));
+    saved.budget ? String(saved.budget) : '-', (v) => (v === '-' || (/^\d+$/.test(v) && +v >= 1 && +v <= 64) ? null : 'Type a number from 1 to 64, or "-".'), !!url);
   c.budget = b === '-' ? null : Number(b);
   const tokenDef = saved.tokenFile || TOKEN_FILE;
-  if (all || !tokenExists(tokenDef)) {
-    c.tokenFile = await q('The file with the worker token (copied from the dashboard computer, see docs/plans-dashboard.md "Copy the token").',
-      'Token file', tokenDef, (v) => (tokenExists(v) ? null : `${v} does not exist. Create it first, or type another path.`));
+  if (all || url || !tokenExists(tokenDef)) {
+    const t = await q('Paste the worker token (dashboard computer: Settings → Test workers → Add a worker → Copy token), or type the path of its file.',
+      'Token', tokenExists(tokenDef) ? tokenDef : '', (v) => (isToken(v) || (v && tokenExists(v)) ? null : 'This is not a token (64 characters, 0-9 and a-f) and not a file.'));
+    c.tokenFile = isToken(t) ? tokenDef : t;
+    if (isToken(t)) writeToken(tokenDef, t);
   } else c.tokenFile = tokenDef;
   const yn = (v) => (yes(v) || no(v) ? null : 'Type y or n.');
   if (all) {
@@ -202,17 +221,22 @@ export function commandOf(argv, { platform = process.platform, hasCaffeinate = p
   return hasCaffeinate ? ['caffeinate', ['-i', ...node]] : [node[0], node.slice(1)];
 }
 
-/** Parses the start.mjs options. Gives `{ ask, yes, config }` or `{ error }`. */
+/** Parses the start.mjs options. Gives `{ ask, yes, url, config }` or `{ error }`. */
 export function parseStartOptions(argv) {
-  const o = { ask: false, yes: false, config: CONFIG_FILE };
+  const o = { ask: false, yes: false, url: null, config: CONFIG_FILE };
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i];
     if (k === '--ask') o.ask = true;
     else if (k === '--yes') o.yes = true;
-    else if (k === '--config' && argv[i + 1]) o.config = path.resolve(argv[++i]);
+    else if (k === '--url' && argv[i + 1]) {
+      o.url = argv[++i];
+      const err = urlError(o.url);
+      if (err) return { error: `--url: ${err}` };
+    } else if (k === '--config' && argv[i + 1]) o.config = path.resolve(argv[++i]);
     else return { error: `unknown option ${k}` };
   }
   if (o.ask && o.yes) return { error: '--ask and --yes cannot go together' };
+  if (o.url && (o.ask || o.yes)) return { error: '--url cannot go together with --ask or --yes' };
   return o;
 }
 
@@ -248,8 +272,8 @@ export async function main(argv) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     const ask = lineAsker(rl);
     try {
-      let all = o.ask || (!!saved && !!checkConfig(saved));
-      let again = all || !saved;
+      let all = o.ask || (!o.url && !!saved && !!checkConfig(saved));
+      let again = all || !saved || !!o.url;
       if (!again) {
         console.log(`Saved test worker settings (${o.config}):\n${describe(saved)}`);
         const a = ((await ask('Start? [Y/n/e = edit]: ')) ?? 'n').trim().toLowerCase();
@@ -258,10 +282,10 @@ export async function main(argv) {
         again = all = a === 'e' || a === 'edit';
       }
       if (again) {
-        if (!saved) console.log('First start of this test worker: 4 short questions. Enter keeps the value in [brackets].');
-        console.log('Looking for the dashboard on your Tailscale devices...');
-        const dashboards = await findDashboards();
-        c = await askConfig(ask, saved || {}, { all, dashboards, check: probe });
+        if (!saved && !o.url) console.log('First start of this test worker: 4 short questions. Enter keeps the value in [brackets].');
+        if (!o.url) console.log('Looking for the dashboard on your Tailscale devices...');
+        const dashboards = o.url ? [] : await findDashboards();
+        c = await askConfig(ask, saved || {}, { all, url: o.url, dashboards, check: probe });
         const err = checkConfig(c);
         if (err) { console.error(`start: ${err}`); return 2; }
         saveConfig(o.config, c);

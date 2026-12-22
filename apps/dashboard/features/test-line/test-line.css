@@ -29,6 +29,12 @@
   .pcard .tw-list label { white-space:nowrap; }
   /* the worker order: one numbered row per worker, the move buttons at the row end; a long label wraps */
   .tw-inner { display:contents; }
+  .pcard .tw-col { display:flex; flex-direction:column; align-items:flex-start; gap:8px; min-width:0; }
+  .pcard .tw-col .tw-list { align-self:stretch; }
+  /* the "Add a test worker" dialog (features/settings/add-worker.js): the board dialog, wider */
+  #boarddlg.addworker { width:min(560px, calc(100vw - 32px)); }
+  .aw-cmd { margin:4px 0 8px; padding:8px 10px; white-space:pre-wrap; overflow-wrap:anywhere; font:calc(12px * var(--fs)) ui-monospace,monospace;
+            background:var(--bg); border:1px solid var(--line); border-radius:8px; }
   .pcard .tw-order { flex-direction:column; gap:2px; margin:0; padding:0; list-style:none; }
   .pcard .tw-order li { display:flex; align-items:center; gap:8px; min-width:0; }
   .pcard .tw-order label { white-space:normal; min-width:0; overflow-wrap:anywhere; }
@@ -48,7 +54,7 @@
   }
   /* on a phone the ordered rows take the full card width, with small gaps: a label with its details fits next to the move buttons */
   @media (max-width: 440px) {
-    .pcard .tw-order { grid-column:1 / -1; }
+    .pcard .tw-col { grid-column:1 / -1; }
     .pcard .tw-order li { gap:4px; }
     .pcard .tw-order .tw-num { min-width:1.2em; }
     .pcard .tw-order .tw-move { gap:0; }

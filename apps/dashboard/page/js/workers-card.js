@@ -125,14 +125,15 @@ export function workersInnerHtml(w, offNow, ord) {
     '<option value="' + v + '"' + ((mine ? 'mine' : 'speed') === v ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select>';
   // one numbered row per worker in both modes, so the order is easy to read; an empty list keeps the plain list
   const list = rows.length ? '<ol class="tw-list tw-order">' + rows.join('') + '</ol>' : '<div class="tw-list"></div>';
-  const foot = !rows.length ? 'No worker has polled yet. Start one with the command of docs/plans-dashboard.md, "Test workers".'
+  const foot = !rows.length ? 'No worker has polled yet.'
     : (mine ? 'A test part goes to the first free computer of your list. A worker above This Mac gets it before it starts here; a worker below This Mac gets it only when it waits here. '
       : 'This Mac runs each test part it has room for first. A waiting part goes to the fastest free worker; a worker slower than this Mac gets it only when it still ends it sooner. ') +
       'A cleared box turns the worker off: it gets no new test part; a running part ends normally.';
   return '<div class="pcard-body">' +
     // the boxes share the second grid column of .pcard-body: one list, each worker on one line
     (rows.length ? '<span class="flabel">Order</span>' + select : '') +
-    '<span class="flabel">Test workers (all projects)</span>' + list +
+    '<span class="flabel">Test workers (all projects)</span><div class="tw-col">' + list +
+    '<button type="button" class="pbtn" id="twAdd">' + icon('plus') + 'Add a worker</button></div>' +
     '</div><div class="pcard-foot">' + foot + '</div>';
 }
 

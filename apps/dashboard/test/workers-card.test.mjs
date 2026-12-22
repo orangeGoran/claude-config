@@ -16,7 +16,7 @@ test('workersCardHtml: a checked box for an on worker, an unchecked box for an o
   assert.match(h, /<input type="checkbox" data-worker="mini" checked> mini <span class="dim">· darwin · 2\/6<\/span>/);
   assert.match(h, /<input type="checkbox" data-worker="pc"> pc <span class="dim">· – · –<\/span>/);
   // all boxes sit in one numbered list of the second grid column, one row per worker
-  assert.match(h, /<\/span><ol class="tw-list tw-order"><li><span class="tw-num" aria-hidden="true">1\.<\/span><label><input [^>]*data-worker="mini"[^]*<\/label><\/li><li><span class="tw-num" aria-hidden="true">2\.<\/span><label><input [^>]*data-worker="pc"[^]*<\/label><\/li><\/ol><\/div><div class="pcard-foot">/);
+  assert.match(h, /<\/span><div class="tw-col"><ol class="tw-list tw-order"><li><span class="tw-num" aria-hidden="true">1\.<\/span><label><input [^>]*data-worker="mini"[^]*<\/label><\/li><li><span class="tw-num" aria-hidden="true">2\.<\/span><label><input [^>]*data-worker="pc"[^]*<\/label><\/li><\/ol><button [^]*<\/button><\/div><\/div><div class="pcard-foot">/);
   // the form map wins over the saved value, so a redraw keeps an unsaved box
   const flipped = workersCardHtml(W, { mini: true, pc: false });
   assert.match(flipped, /data-worker="mini">/);
@@ -30,10 +30,17 @@ test('workersCardHtml: no card with no answer or an error answer, the start hint
   assert.equal(workersCardHtml(null, {}), '');
   assert.equal(workersCardHtml({ error: 'not found' }, {}), '');
   assert.match(workersCardHtml({ workers: [], jobs: [] }, {}),
-    /No worker has polled yet\. Start one with the command of docs\/plans-dashboard\.md, "Test workers"\./);
+    /No worker has polled yet\./);
   const h = workersCardHtml({ workers: [{ name: '<b>"x', os: 'linux', budget: 2, held: 0, off: false }] }, {});
   assert.ok(!h.includes('<b>'));
   assert.match(h, /data-worker="&lt;b&gt;&quot;x"/);
+});
+
+test('workersCardHtml: the Add a worker button shows with no worker and with workers in both order modes', () => {
+  const tip = /<button type="button" class="pbtn" id="twAdd">[^]*Add a worker<\/button>/;
+  assert.match(workersCardHtml({ workers: [], jobs: [] }, {}), tip);
+  assert.match(workersCardHtml(W, {}, { mode: 'speed', order: [] }), tip);
+  assert.match(workersCardHtml(W, {}, { mode: 'mine', order: ['mini', 'pc'] }), tip);
 });
 
 test('test-line.css: the worker boxes wrap as one list, each on one line; a touch label keeps its spaces and 44 px', () => {
@@ -233,7 +240,7 @@ test('test-line.css: the ordered rows, the move buttons (44 px on touch) and the
   assert.match(css, /\.pcard \.tw-move \{ margin-left:auto;/);
   assert.match(css, /\.pcard \.tw-order label \{ white-space:normal; min-width:0; overflow-wrap:anywhere; \}/, "a long label wraps: the move buttons stay in view at 390 px");
   assert.match(css, /@media \(pointer: coarse\) \{(?:[^@}]*\})*?[^@}]*\.pcard \.tw-order label:has\(\[data-worker\]\) \{ display:block; box-sizing:border-box; padding:12px 0; \}/, 'on touch the name and the details of an ordered row wrap as one text');
-  assert.match(css, /@media \(max-width: 440px\) \{\s*\.pcard \.tw-order \{ grid-column:1 \/ -1; \}\s*\.pcard \.tw-order li \{ gap:4px; \}/, 'on a phone the ordered rows take the full card width, with small gaps');
+  assert.match(css, /@media \(max-width: 440px\) \{\s*\.pcard \.tw-col \{ grid-column:1 \/ -1; \}\s*\.pcard \.tw-order li \{ gap:4px; \}/, 'on a phone the ordered rows take the full card width, with small gaps');
   assert.match(css, /\.tw-live \{ position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset\(50%\);/);
   assert.match(css, /@media \(pointer: coarse\) \{(?:[^@}]*\})*?[^@}]*\.pcard \.tw-move \.pbtn \{ min-width:44px; min-height:44px; \}/);
 });

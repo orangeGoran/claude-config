@@ -751,3 +751,24 @@ test('with no book option, a job handed through the worker port and beaten write
     await made.close();
   } finally { f.done(); }
 });
+
+test('GET /api/workers/join: the URL, the token and the clone URL of a Tailscale bind; no token with no port or a loopback bind', async () => {
+  const nets = () => ({ ts: [{ address: '100.64.0.10' }] });
+  const token = 'ab'.repeat(32);
+  const join = async (workers, opts = {}, origin) => {
+    const f = fake({ workers });
+    if (origin) f.ctx.gitRaw = async () => ({ ok: true, code: 0, out: origin, err: '' });
+    const { made, call } = build(f, { nets, start: fakeStart([], opts) });
+    try { await made.started; return await call('GET', '/api/workers/join'); } finally { await made.close(); f.done(); }
+  };
+  const good = { bind: '100.64.0.10', token };
+  const ssh = 'git@github.com:example/claude-config.git\n';
+  assert.deepEqual(await join(good, {}, ssh), { code: 200, obj: { url: 'http://100.64.0.10:4897', token, repo: ORIGIN } });
+  for (const r of [await join({}, {}, ssh), await join({ bind: '127.0.0.1', token }, {}, ssh), await join(good, { fail: true }, ssh)]) {
+    assert.deepEqual(r, { code: 200, obj: { url: null } });
+  }
+  // an origin with a shell character never reaches the command
+  const bad = await join(good, {}, 'https://github.com/example/a;id.git\n');
+  assert.equal(bad.obj.url, null);
+  assert.ok(!JSON.stringify(bad.obj).includes(token));
+});
