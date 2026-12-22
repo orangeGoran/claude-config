@@ -1,0 +1,20 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  The Stats page now shows the usage of each Claude account. A new Accounts panel
+  gives the cost or the tokens of the pipeline runs and the chats per account, and
+  "Most expensive runs" has an Account column. A run that switched accounts counts
+  an estimated part for each account; usage with no known account shows as Unknown.
+internal: |
+  Run log lines are now `v: 3` with `accounts: [{ account, share, tokenShare }]`
+  (shares in whole ten-thousandths, from the `session-owner` lines of the session
+  transcripts). `syncLedger()` upgrades `v: 1` and `v: 2` lines and keeps their
+  stored usage fields; a transcript read error defers the run for 10 minutes.
+  New files in `~/.claude/pipeline-dashboard/`: `session-accounts.json` (the session
+  cache, read for chat accounts) and `claude-accounts.json` (email, org and plan per
+  account id, saved by the usage route). `GET /api/insights` sends `accountNames`
+  and an `account` per chat entry. A cache save error is a `sessionsWarning`, not a
+  run error. Run `npm run restart` after the merge.
+customer:
+  en: The Stats page now shows how much each Claude account used, for the pipeline runs and the chats together, and which account each of the most expensive runs used.

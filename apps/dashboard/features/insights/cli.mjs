@@ -35,6 +35,7 @@ export const main = async (argv) => {
   for (const k of ['unchanged', 'live', 'changing', 'deferred', 'missing']) console.log(`${k}: ${r[k]}`);
   console.log(`errors: ${r.errors.length}`);
   for (const p of r.errors) console.log(`error: cannot read ${p}`);
+  if (r.sessionsWarning) console.log(`warning: session accounts: ${r.sessionsWarning}`);
   console.log(`ledger: ${LEDGER}${dryRun ? ' (dry run: nothing written)' : ''}`);
   return r.errors.length ? 1 : 0;
 };

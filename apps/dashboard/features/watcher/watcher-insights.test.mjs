@@ -45,3 +45,33 @@ test('insights ledger: the watcher logs a run it cannot read once, also when the
     assert.equal(said(), 1, 'the same error path is logged once');
   } finally { unregister(['ledger-broken']); }
 });
+
+test('insights ledger: the watcher logs a session cache warning once, and again after a good tick', async () => {
+  const pd = path.join(home, '.claude', 'pipeline-dashboard');
+  const cache = path.join(pd, 'session-accounts.json');
+  const txDir = path.join(home, '.claude', 'projects', 'proj-acct-watch');
+  mkdirSync(pd, { recursive: true });
+  mkdirSync(txDir, { recursive: true });
+  writeFileSync(path.join(txDir, 'sess-acct-watch-1.jsonl'),
+    JSON.stringify({ type: 'session-owner', accountUuid: 'acct-demo-1', sessionId: 'sess-acct-watch-1' }) + '\n'
+    + JSON.stringify({ type: 'user', timestamp: '2026-12-21T10:00:00Z' }) + '\n');
+  appendFileSync(path.join(pd, 'insights-chats.jsonl'), JSON.stringify({ v: 1, at: '2026-12-21T10:00:00Z', key: 'k-acct-watch-1', kind: 'project',
+    session: 'sess-acct-watch-1', cost: null, tokens: { input: 1, cacheWrite: 0, cacheRead: 0, output: 1 } }) + '\n');
+  rmSync(cache, { recursive: true, force: true });
+  mkdirSync(cache);   // a folder: the save of the cache fails
+  const said = () => server.out().split('\n').filter((l) => l.includes('watcher: insights: session accounts:')).length;
+  const start = said();
+  try {
+    await settle(() => said() >= start + 1, 'the session cache warning');
+    await ticks(2);
+    assert.equal(said(), start + 1, 'the same warning is logged once');
+    rmSync(cache, { recursive: true, force: true });
+    await settle(() => existsSync(cache) && statSync(cache).isFile(), 'a good save of the session cache');
+    rmSync(cache, { force: true });
+    mkdirSync(cache);
+    await settle(() => said() >= start + 2, 'the warning again after a good tick');
+  } finally {
+    rmSync(cache, { recursive: true, force: true });
+    rmSync(txDir, { recursive: true, force: true });
+  }
+});

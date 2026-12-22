@@ -105,7 +105,7 @@ const opts = (w, extra = {}) => ({ file: w.file, projectsDir: w.projectsDir, isL
 
 test('runRecord: cost, tokens, phases and the report fields of a finished run', () => {
   const r = runRecord({ project: 'demo-api', slug: 'run-a', logText: LOG_TWO, reportText: reportOf(), src: SRC, projectsDir: '/nonexistent' });
-  assert.equal(r.v, 2);
+  assert.equal(r.v, 3);
   assert.equal(r.project, 'demo-api');
   assert.equal(r.slug, 'run-a');
   assert.deepEqual(r.src, SRC);
@@ -640,7 +640,23 @@ test('--migrate: one line per run, the default projects folder, --dry-run, error
     assert.equal(up.status, 0, up.stderr + up.stdout);
     assert.match(up.stdout, /^added: 0$/m);
     assert.match(up.stdout, /^upgraded: 1$/m);
-    assert.equal(readLedger(ledger).get('demo-web/one-run').v, 2);
+    assert.equal(readLedger(ledger).get('demo-web/one-run').v, 3);
+
+    // a session cache that cannot be saved (a folder in its place): a warning line, not a run error
+    const pd = path.join(home, '.claude', 'pipeline-dashboard');
+    const txDir = path.join(home, '.claude', 'projects', 'proj-acct-cli');
+    mkdirSync(txDir, { recursive: true });
+    writeFileSync(path.join(txDir, 'sess-acct-cli-1.jsonl'),
+      JSON.stringify({ type: 'session-owner', accountUuid: 'acct-demo-1' }) + '\n' + JSON.stringify({ type: 'user', timestamp: '2026-12-21T10:00:00Z' }) + '\n');
+    writeFileSync(path.join(pd, 'insights-chats.jsonl'), JSON.stringify({ v: 1, at: '2026-12-21T10:00:00Z', key: 'k-acct-cli-1', kind: 'project',
+      session: 'sess-acct-cli-1', cost: null, tokens: { input: 1, cacheWrite: 0, cacheRead: 0, output: 1 } }) + '\n');
+    rmSync(path.join(pd, 'session-accounts.json'), { recursive: true, force: true });
+    mkdirSync(path.join(pd, 'session-accounts.json'));
+    const warn = cli('--migrate');
+    assert.equal(warn.status, 0, warn.stderr + warn.stdout);
+    assert.match(warn.stdout, /^warning: session accounts: .+$/m);
+    assert.match(warn.stdout, /^errors: 0$/m);
+    rmSync(path.join(pd, 'session-accounts.json'), { recursive: true, force: true });
 
     mkdirSync(path.join(runs(roots[1]), 'broken.log'));
     writeFileSync(path.join(runs(roots[1]), 'broken.md'), reportOf());

@@ -10,7 +10,7 @@ export function insWeekPanel(weeks, shown, look, unit = 'week', noun = 'run') {
   const fmt = insFmt(insState.insMetric);   // the numbers follow the $ / Tokens switch
   const now = Date.now(), name = (t) => insStepName(t, unit, now), Unit = unit[0].toUpperCase() + unit.slice(1);
   if (insState.insTable) {
-    return '<div class="instscroll"><table class="instable"><tr><th>' + Unit + '</th><th>' + (insState.insMetric === 'plans' ? 'Plans' : noun === 'turn' ? 'Turns' : 'Runs') + '</th>' +
+    return '<div class="instscroll" tabindex="0"><table class="instable"><tr><th>' + Unit + '</th><th>' + (insState.insMetric === 'plans' ? 'Plans' : noun === 'turn' ? 'Turns' : 'Runs') + '</th>' +
       shown.map((n) => '<th>' + esc(n) + '</th>').join('') + '<th>Total</th></tr>' +
       weeks.map((w) => '<tr><td>' + esc(name(w.start)) + '</td><td>' + esc(String(w.runs)) + '</td>' +
         shown.map((n) => '<td>' + esc(fmt(w.by[n] || 0)) + '</td>').join('') + '<td><b>' + esc(fmt(w.total)) + '</b></td></tr>').join('') +
