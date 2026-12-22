@@ -97,9 +97,15 @@ const hasCap = (w, word) => Array.isArray(w.caps) && w.caps.includes(word);
 
 /**
  * Tells if the worker can take the spec: a run with changes (`patch: true`) needs a worker whose last poll named
- * `patch`, or `snapshot` when the spec has `snapshot: true` too. A clean spec fits every worker.
+ * `patch`, or `snapshot` when the spec has `snapshot: true` too. A clean spec fits every worker. A spec with
+ * `snapshotOnly: true` (a run with submodule edits, which a patch cannot hold) needs `snapshot: true` beside it and a
+ * worker with `snapshot` caps; with no `snapshot: true` it fits no worker.
  */
-export const capsFit = (w, spec) => spec.patch !== true || hasCap(w, 'patch') || (spec.snapshot === true && hasCap(w, 'snapshot'));
+export const capsFit = (w, spec) => {
+  const snapshot = spec.snapshot === true && hasCap(w, 'snapshot');
+  if (spec.snapshotOnly === true) return snapshot;
+  return spec.patch !== true || hasCap(w, 'patch') || snapshot;
+};
 
 /**
  * Gives the valid speed score (ms) of the worker `w`, or null: valid only when `benchV` is a number, `w.speed` is an
@@ -217,8 +223,11 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   when the match reserves it for a worker with `snapshot` caps, else it is a patch job. A snapshot job has no
  *   upload: its reservation waits 10 s as a clean one, `patch(id)` gives 'bad', the answers of `offer()` and of
  *   `job()` while it is held have `snapshot: true`, and the job of the poll has `snapshot: true` and no `patch`.
- *   `snapshotOf(name, id)` → `{ root }` for the worker of a handed or running snapshot job (a call is a receipt),
- *   'gone' or 'unknown'. A snapshot job whose worker polls again with no `snapshot` caps ends as lost (`no snapshot caps`).
+ *   `snapshotOf(name, id)` → `{ root, only }` for the worker of a handed or running snapshot job (a call is a receipt;
+ *   `only`: the spec has `snapshotOnly: true`), 'gone' or 'unknown'. A snapshot job whose worker polls again with no
+ *   `snapshot` caps ends as lost (`no snapshot caps`).
+ *   `spec.snapshotOnly` (optional, true for a run with submodule edits) needs `spec.snapshot` true too: the offer goes
+ *   only to a worker with `snapshot` caps and never becomes a patch job; with no such worker `offer()` gives null.
  *   `spec.stay` (optional) is a fixed text: why a patch offer cannot be a snapshot. Its reservation gives one `patch`
  *   event with this reason, and a snapshot offer that becomes a patch job gives one with `no snapshot caps`; a patch
  *   offer with neither key gives none. The worker does not get `stay`.
@@ -614,7 +623,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         say('received', { id: j.id, worker: j.worker });
       }
       if (j.state !== 'run') return 'gone';
-      return { root: j.spec.root };
+      return { root: j.spec.root, only: j.spec.snapshotOnly === true };
     },
 
     confirm(id) {

@@ -41,14 +41,15 @@ const project = (name, root) => ({ name, root, testWorkers: true });
  * when the book got none); `gits` holds the args of each git call, `logs` the job lines of the book.
  * An offer waits 60 s for the root check and the check gets 60 s, so a loaded computer cannot make a good root late, or a
  * late check look like a refusal; `null` for `rootCheckMs` or `rootLimitMs` keeps the limit of the server.
+ * `caps` are the caps of the one worker `mini`.
  */
-function build(projects, { conf = { snapshot: true }, gitRaw = realGit, rootCheckMs = 60000, rootLimitMs = 60000 } = {}) {
+function build(projects, { conf = { snapshot: true }, gitRaw = realGit, rootCheckMs = 60000, rootLimitMs = 60000, caps = ['patch', 'snapshot'] } = {}) {
   const central = path.join(tmp, `central-${++n}`);
   mkdirSync(central);
   if (conf) writeFileSync(path.join(central, 'workers.json'), JSON.stringify(conf));
   const logs = [];
   const real = makeBook({ note: (e, f) => logs.push(jobLine(e, f)) });
-  real.seen('mini', { budget: 64, os: 'darwin', caps: ['patch', 'snapshot'], speed: null });
+  real.seen('mini', { budget: 64, os: 'darwin', caps, speed: null });
   real.wait('mini');
   // the last spec of each id: offers that run together do not mix
   const specs = new Map();
@@ -84,13 +85,13 @@ async function until(ok, what) {
     await new Promise((r) => setTimeout(r, 5));
   }
 }
-/** Sends the offer `more` again until the answer is not 204, at most 20 s; gives that answer. */
+/** Sends the offer `more` again until the answer is not 204 and not the `none` of a late check, at most 20 s; gives that answer. */
 async function offerUntil(s, more) {
   const t0 = performance.now();
   for (;;) {
     const r = await s.offer(more);
-    if (r.code !== 204) return r;
-    assert.ok(performance.now() - t0 < 20000, 'the offer still gets 204');
+    if (r.code !== 204 && !(r.obj.state === 'none' && r.obj.reason === 'root check not ready')) return r;
+    assert.ok(performance.now() - t0 < 20000, 'the offer still gets 204 or a late check');
     await new Promise((done) => setTimeout(done, 5));
   }
 }
@@ -598,6 +599,132 @@ test('an ahead offer with a late root check goes on as a patch, because the wrap
     const { code, obj } = await pending;
     assert.deepEqual([code, obj], [200, { state: 'reserved', worker: 'mini' }]);
     assert.deepEqual(stays(s), ['200-0-1 root check not ready']);
+  } finally { held.release(); await s.close(); }
+});
+
+// --- the snapshot-only offer (patch: 'snapshot'): a run with submodule edits ---
+
+const ONLY = { patch: 'snapshot' };
+/** Checks that the offer answer `r` is `none` with `reason`, that the book has no job of the id, and that no line says `stays a patch`. */
+function isNone(s, r, reason) {
+  assert.deepEqual([r.code, r.obj], [200, { state: 'none', reason }]);
+  assert.equal(s.book.job(r.id), null, reason);
+  assert.deepEqual(stays(s), [], reason);
+}
+
+test("offerOf(): patch 'snapshot' gives patch and snapshotOnly; another text gives null", () => {
+  const b = { id: '1-1-1', origin: ORIGIN, sha: 'c'.repeat(40), suite: 'full', part: 1, parts: 1, args: [], need: 1 };
+  assert.deepEqual(offerOf({ ...b, patch: 'snapshot' }), { ...offerOf({ ...b, patch: true }), snapshotOnly: true });
+  assert.equal('snapshotOnly' in offerOf({ ...b, patch: true, snapshotOnly: true }), false, 'the caller cannot set the key');
+  for (const patch of ['other', '', false, null, 1]) assert.equal(offerOf({ ...b, patch }), null, String(patch));
+});
+
+test('a snapshot-only offer with a good root gets the snapshot, also as an ahead offer', async () => {
+  const root = repo();
+  const s = build([project('acme-web', root)]);
+  try {
+    s.book.setRank(new Map([['mini', 1], [HERE_NAME, 2]]));
+    for (const more of [{}, { ahead: true }]) {
+      const { code, obj, spec } = await s.offer({ ...ONLY, root, ...more });
+      assert.deepEqual([code, obj], [200, { state: 'reserved', worker: 'mini', snapshot: true }]);
+      assert.equal(spec.snapshotOnly, true);
+    }
+  } finally { await s.close(); }
+});
+
+test('a snapshot-only offer that no snapshot can serve gets none with its reason, never a patch job', async () => {
+  const root = repo();
+  const subs = repo();
+  git(subs, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', repo(OTHER), 'sub');
+  git(subs, 'commit', '-q', '-m', 'sub');
+  git(subs, 'submodule', 'deinit', '-q', '-f', 'sub');
+  const projects = [project('acme-web', root), project('subs', subs)];
+  const s = build(projects);
+  try {
+    isNone(s, await s.offer({ ...ONLY, root, origin: OTHER }), 'no test worker project');
+    isNone(s, await s.offer({ ...ONLY }), 'no run folder');
+    isNone(s, await s.offer({ ...ONLY, root: path.join(tmp, 'none') }), 'no run folder');
+    isNone(s, await s.offer({ ...ONLY, root: repo() }), 'other origin');
+    isNone(s, await s.offer({ ...ONLY, root: subs }), 'submodule not checked out');
+    isNone(s, await s.offer({ ...ONLY, root: subs, ahead: true }), 'submodule not checked out');
+  } finally { await s.close(); }
+  const off = build(projects, { conf: {} });
+  try {
+    isNone(off, await off.offer({ ...ONLY, root }), 'snapshot switch off');
+    assert.equal(off.gits.length, 0);
+  } finally { await off.close(); }
+  const old = build(projects, { caps: ['patch'] });
+  try {
+    isNone(old, await old.offer({ ...ONLY, root }), 'no snapshot worker');
+    assert.deepEqual((await old.offer({ root })).obj, { state: 'reserved', worker: 'mini' }, 'a normal run stays a patch');
+  } finally { await old.close(); }
+});
+
+test('a snapshot-only ahead offer with a busy worker gets none (no snapshot worker free); a normal one gets 204', async () => {
+  const root = repo();
+  const s = build([project('acme-web', root)]);
+  try {
+    s.book.setRank(new Map([['mini', 1], [HERE_NAME, 2]]));
+    assert.equal((await s.offer({ root, need: 64 })).obj.snapshot, true);
+    isNone(s, await s.offer({ ...ONLY, root, ahead: true }), 'no snapshot worker free');
+    assert.equal((await s.offer({ root, ahead: true })).code, 204);
+    assert.deepEqual([(await s.offer({ ...ONLY, root })).code], [202], 'a part in the line is queued');
+  } finally { await s.close(); }
+});
+
+test('a snapshot-only offer with a late root check gets none, also as an ahead offer; the same id gets the snapshot later', async () => {
+  const root = repo();
+  const held = heldGit();
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw, rootCheckMs: 50 });
+  try {
+    s.book.setRank(new Map([['mini', 1], [HERE_NAME, 2]]));
+    await warm(s);
+    isNone(s, await s.offer({ ...ONLY, id: '200-0-1', root, ahead: true }), 'root check not ready');
+    isNone(s, await s.offer({ ...ONLY, id: '200-1-1', root }), 'root check not ready');
+    held.release();
+    const { obj } = await offerUntil(s, { ...ONLY, id: '200-1-1', root });
+    assert.deepEqual(obj, { state: 'reserved', worker: 'mini', snapshot: true });
+  } finally { held.release(); await s.close(); }
+});
+
+test('a snapshot-only offer with a late project lookup gets none, then the same id gets the snapshot', async () => {
+  const root = repo();
+  const held = heldGit((dir, args) => args[0] === 'remote');
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw, rootCheckMs: 50 });
+  try {
+    isNone(s, await s.offer({ ...ONLY, id: '200-1-1', root }), 'root check not ready');
+    isNone(s, await s.offer({ ...ONLY, id: '200-0-1', root, ahead: true }), 'root check not ready');
+    held.release();
+    const { code, obj } = await offerUntil(s, { ...ONLY, id: '200-1-1', root });
+    assert.deepEqual([code, obj], [200, { state: 'reserved', worker: 'mini', snapshot: true }]);
+    assert.equal(count(s, 'remote', root), 1);
+  } finally { held.release(); await s.close(); }
+});
+
+test('a snapshot-only offer with a root check that times out gets none each time, also ahead, never a patch', async () => {
+  const root = repo();
+  const held = heldGit();
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw, rootCheckMs: 50, rootLimitMs: 300 });
+  try {
+    await warm(s);
+    isNone(s, await offerUntil(s, { ...ONLY, id: '200-1-1', root }), 'root check timeout');
+    isNone(s, await s.offer({ ...ONLY, id: '200-1-1', root }), 'root check timeout');
+    isNone(s, await s.offer({ ...ONLY, id: '200-0-1', root, ahead: true }), 'root check timeout');
+    isNone(s, await s.offer({ ...ONLY, id: '200-0-1', root, ahead: true }), 'root check timeout');
+  } finally { held.release(); await s.close(); }
+});
+
+test('a snapshot-only id that got its job while its own offer waited gives that job, not none', async () => {
+  const root = repo();
+  const held = heldGit();
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw, rootCheckMs: 500 });
+  try {
+    await warm(s);
+    const waiting = s.offer({ ...ONLY, id: '200-1-1', root });
+    const spec = offerOf({ id: '200-1-1', origin: ORIGIN, sha: 'c'.repeat(40), suite: 'full', part: 1, parts: 1, args: [], need: 1, ...ONLY, root });
+    s.book.offer({ ...spec, snapshot: true });
+    const { code, obj } = await waiting;
+    assert.deepEqual([code, obj], [200, { state: 'reserved', worker: 'mini', snapshot: true }]);
   } finally { held.release(); await s.close(); }
 });
 

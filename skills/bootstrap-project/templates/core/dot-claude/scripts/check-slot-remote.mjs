@@ -86,11 +86,45 @@ export const MAC_ONLY_LINES = 10;
 const MAC_ONLY_GREP = '^[[:space:]]*(//|#)[[:space:]]*test-worker:[[:space:]]*macos-only[[:space:]]*$';
 
 /**
- * Finds the files of root that have the Mac-only mark in their first MAC_ONLY_LINES lines, with one
- * `git grep` (tracked files, and untracked files that git does not ignore). Gives a Set of paths
- * relative to root with `/` separators (empty when no file has the mark), or null when git fails.
+ * Gives the paths of the checked-out submodules of root, also nested ones, relative to root with `/`
+ * separators. A root with no `.gitmodules` gives [] with no git call. Gives null when git fails.
+ * Example: `contracts` with the nested submodule `schemas` → ['contracts', 'contracts/schemas'].
  */
-export function markedFiles(root) {
+async function submodulePaths(root) {
+  if (!existsSync(path.join(root, '.gitmodules'))) return [];
+  // the command runs in the shell of git: printf ends each path with a NUL
+  const out = await git(root, ['submodule', 'foreach', '--quiet', '--recursive', 'printf "%s\\0" "$displaypath"']);
+  return out === null ? null : out.split('\0').filter(Boolean);
+}
+
+/**
+ * Finds the files of root that have the Mac-only mark in their first MAC_ONLY_LINES lines, with one
+ * `git grep` in root and one in each checked-out submodule, also nested ones (tracked files, and
+ * untracked files that git does not ignore). Gives a Set of paths relative to root with `/` separators
+ * (empty when no file has the mark), or null when the marks are not known: a git call fails, or a submodule
+ * is not checked out (a worker checks it out, so its marked files would run there).
+ * Example: a marked `mac.test.mjs` in the submodule `contracts` → `contracts/mac.test.mjs`.
+ */
+export async function markedFiles(root) {
+  // git grep --untracked does not look into submodules
+  const subs = await submodulePaths(root);
+  if (subs === null) return null;
+  if (existsSync(path.join(root, '.gitmodules'))) {
+    // a status line that starts with - is a submodule that is not checked out: foreach skips it, but a worker checks it out
+    const status = await git(root, ['submodule', 'status', '--recursive']);
+    if (status === null || /^-/m.test(status)) return null;
+  }
+  const all = new Set();
+  for (const sub of ['', ...subs]) {
+    const found = await grepMarks(path.join(root, sub));
+    if (found === null) return null;
+    for (const f of found) all.add(sub ? `${sub}/${f}` : f);
+  }
+  return all;
+}
+
+/** The marked files of one work tree, relative to it (submodules not included), or null when git fails. */
+function grepMarks(root) {
   return new Promise((resolve) => {
     // grep.column=false: a user setting grep.column=true adds a column field, and the parse below then misses files
     execFile('git', ['-c', 'grep.column=false', 'grep', '-z', '-n', '-I', '--no-color', '--untracked', '-E', MAC_ONLY_GREP],
@@ -120,7 +154,7 @@ export function markedFiles(root) {
  *   (`*`, `?`, `[`); else 'any'.
  *   Option arguments (they start with -) do not count; the value of an option given as its own
  *   argument counts as a path (the safe side).
- * - A git error → 'darwin'.
+ * - A git error, or a submodule that is not checked out → 'darwin'.
  * `marked` (optional) is the answer of markedFiles(root) that the caller has already; a run with several
  * parts reads the marks once and gives them to each call. Without it, the call reads them itself.
  */
@@ -185,16 +219,21 @@ export const SPILL_WHY = Object.freeze({
  * Gives null when the origin is null after normalizeOrigin(), a git call fails, argsAllowed() refuses
  * the arguments, an argument that does not start with - is an absolute path or a path outside the root,
  * also with a test selector (`<path>::<name>`, `<path>:<line>`) (the worker does not have that file),
- * or, for a dirty run, a submodule changed (another commit, changed or untracked files in it: the patch
- * cannot carry them, and the worker checks the submodules out at the commits of the base) or HEAD has no
- * ancestor on origin. A repo with submodules that did not change spills: the worker updates them.
+ * or, for a dirty run, HEAD has no ancestor on origin. A repo with submodules that did not change spills:
+ * the worker updates them.
  * A dirty run gives null also when `opts.patch` is not true: a caller that cannot send a patch (a
  * check-slot.mjs older than the patch rule) would offer the base alone, and the worker would test old code.
+ * A changed submodule (another commit, changed or untracked files in it, also in a nested one, whatever
+ * its `ignore` setting and `status.showUntrackedFiles` say) cannot go in a patch: the worker checks the
+ * submodules out at the commits of the base. With `opts.snapshot` true (the caller offers such a run only
+ * as a snapshot, never with a patch) the answer has `dirty: true` and `snapshotOnly: true`; without it
+ * the answer is null.
  * `opts.why`, when it is a function, gets the reason of a null as one fixed text before the return
  * (SPILL_WHY values). Example: a change in `contracts/` of a repo with the submodule `contracts` →
+ * with `snapshot: true` `{ sha, origin, dirty: true, snapshotOnly: true }`; without it
  * why('changes in a submodule'), null.
  */
-export async function spillable(root, suite, args = [], { patch = false, why } = {}) {
+export async function spillable(root, suite, args = [], { patch = false, snapshot = false, why } = {}) {
   const no = (reason) => { if (typeof why === 'function') why(reason); return null; };
   const outside = (a) => {
     const p = a.replace(/::.*$/, '').replace(/:\d+(?::\d+)?$/, '');
@@ -207,23 +246,36 @@ export async function spillable(root, suite, args = [], { patch = false, why } =
   const origin = normalizeOrigin((await git(root, ['remote', 'get-url', 'origin']))?.trim());
   if (!origin) return no(SPILL_WHY.origin);
   // porcelain v2 marks a submodule entry (`1`, `2` or `u` line) with a field that starts with S; --ignore-submodules=none
-  // also shows a submodule whose .gitmodules entry says ignore = dirty or all
-  const status = await git(root, ['--no-optional-locks', 'status', '--porcelain=v2', '--ignore-submodules=none']);
+  // also shows a submodule whose .gitmodules entry says ignore = dirty or all. `normal` overrules a setting `no` and
+  // gives one line for a new folder, so a folder with very many new files does not pass the output limit of git()
+  const status = await git(root, ['--no-optional-locks', '-c', 'status.showUntrackedFiles=normal', 'status', '--porcelain=v2', '--ignore-submodules=none']);
   if (status === null) return no(SPILL_WHY.git);
+  let subChanged = status.split('\n').some((l) => /^[12u] \S+ S/.test(l));
+  if (!subChanged) {
+    // the status of root does not show each change: a submodule can hide its new files, or a nested one with ignore = all
+    const subs = await submodulePaths(root);
+    if (subs === null) return no(SPILL_WHY.git);
+    for (const sub of subs) {
+      const s = await git(path.join(root, sub), ['--no-optional-locks', '-c', 'status.showUntrackedFiles=normal', 'status', '--porcelain', '--ignore-submodules=none']);
+      if (s === null) return no(SPILL_WHY.git);
+      if (s.trim()) { subChanged = true; break; }
+    }
+  }
   const head = (await git(root, ['rev-parse', 'HEAD']))?.trim();
   if (!head || !/^[0-9a-f]{40}$/.test(head)) return no(SPILL_WHY.git);
   const branches = await git(root, ['branch', '-r', '--contains', head, '--list', 'origin/*']);
   if (branches === null) return no(SPILL_WHY.git);
   const onOrigin = !!branches.trim();
-  if (onOrigin && !status.trim()) return { sha: head, origin, dirty: false };
+  if (onOrigin && !status.trim() && !subChanged) return { sha: head, origin, dirty: false };
   if (patch !== true) return no(SPILL_WHY.patch);
-  if (status.split('\n').some((l) => /^[12u] \S+ S/.test(l))) return no(SPILL_WHY.submodule);
-  if (onOrigin) return { sha: head, origin, dirty: true };
+  if (subChanged && snapshot !== true) return no(SPILL_WHY.submodule);
+  const only = subChanged ? { snapshotOnly: true } : {};
+  if (onOrigin) return { sha: head, origin, dirty: true, ...only };
   const bound = await git(root, ['rev-list', '--boundary', 'HEAD', '--not', '--remotes=origin']);
   if (bound === null) return no(SPILL_WHY.git);
   const base = bound.split('\n').find((l) => l.startsWith('-'))?.slice(1).trim();
   if (!base || !/^[0-9a-f]{40}$/.test(base)) return no(SPILL_WHY.noBase);
-  return { sha: base, origin, dirty: true };
+  return { sha: base, origin, dirty: true, ...only };
 }
 
 /** The time (ms) that one buildPatch() may take in total. */
@@ -364,7 +416,11 @@ async function call(remote, method, route, data, bodyMs = HTTP_TIMEOUT_MS) {
  * coordinator's queue; read it with jobState()), `{ kind: 'none' }` on 204, `{ kind: 'expired' }` on
  * 410, `{ kind: 'bad' }` on 400, `{ kind: 'error' }` on a network error or a timeout (2 s), else
  * `{ kind: 'other' }`.
- * The body has `patch: true` only when `body.patch` is true (a run with changes); else it has no patch key.
+ * A 200 with `state: 'none'` gives `{ kind: 'none', reason }` (`reason` only when it is a string): the
+ * dashboard answers so only an offer with `patch: 'snapshot'`.
+ * The body has `patch: true` when `body.patch` is true (a run with changes) and `patch: 'snapshot'` when it is
+ * 'snapshot' (a run with submodule changes: only a snapshot can carry it; an older dashboard answers 400, so
+ * 'bad'); else it has no patch key.
  * Every other key, also `root` (the run folder), goes as it is.
  * `ahead: true` in the body is an offer before the part joins the line, only for the workers above this
  * computer in the owner's order: a new one gives 'reserved' or 'none'. 'queued' comes only from an older
@@ -372,11 +428,14 @@ async function call(remote, method, route, data, bodyMs = HTTP_TIMEOUT_MS) {
  */
 export async function offerPart(remote, body) {
   const { patch, ...rest } = body;
-  const sent = patch === true ? { ...rest, patch: true } : rest;
+  const sent = patch === true || patch === 'snapshot' ? { ...rest, patch } : rest;
   let r;
   try { r = await call(remote, 'POST', '/api/workers/offer', sent); } catch { return { kind: 'error' }; }
   if (r.status === 200 && r.body?.state === 'reserved' && typeof r.body.worker === 'string') {
     return { kind: 'reserved', worker: r.body.worker, ...(r.body.snapshot === true ? { snapshot: true } : {}) };
+  }
+  if (r.status === 200 && r.body?.state === 'none') {
+    return { kind: 'none', ...(typeof r.body.reason === 'string' ? { reason: r.body.reason } : {}) };
   }
   // call() reads a body only on 200: the status alone says queued
   if (r.status === 202) return { kind: 'queued' };

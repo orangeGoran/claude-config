@@ -110,9 +110,9 @@ test('snapshotOf(): a receipt with the root; another worker → gone; an unknown
   book.confirm('1-1-1');
   assert.equal(book.snapshotOf('laptop', '1-1-1'), 'gone');
   assert.equal(book.job('1-1-1').state, 'handed');
-  assert.deepEqual(book.snapshotOf('mini', '1-1-1'), { root: ROOT });
+  assert.deepEqual(book.snapshotOf('mini', '1-1-1'), { root: ROOT, only: false });
   assert.equal(book.job('1-1-1').state, 'run');
-  assert.deepEqual(book.snapshotOf('mini', '1-1-1'), { root: ROOT });
+  assert.deepEqual(book.snapshotOf('mini', '1-1-1'), { root: ROOT, only: false });
   assert.equal(book.snapshotOf('mini', '9-9-9'), 'unknown');
   book.cancel('1-1-1');
   assert.equal(book.snapshotOf('mini', '1-1-1'), 'gone');
@@ -127,7 +127,7 @@ test('snapshotOf() keeps a running job alive only through its beat', () => {
   tick(20000);
   assert.equal(book.beat('mini', '1-1-1'), 'ok');
   tick(20000);
-  assert.deepEqual(book.snapshotOf('mini', '1-1-1'), { root: ROOT });
+  assert.deepEqual(book.snapshotOf('mini', '1-1-1'), { root: ROOT, only: false });
   tick(10000);
   assert.equal(book.snapshotOf('mini', '1-1-1'), 'gone');
   assert.equal(book.job('1-1-1').reason, 'no beat');
@@ -149,6 +149,46 @@ test('the caps changed after the reservation: the job is lost with the reason of
   poll(patch, ['snapshot']);
   assert.equal(patch.confirm('1-1-1'), null);
   assert.deepEqual(patch.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'no patch caps' });
+});
+
+const ONLY = { snapshot: true, snapshotOnly: true };
+
+test('a snapshot-only spec: null with only a patch worker; queued behind a busy snapshot worker, and only that one takes it', async () => {
+  const { book } = fake();
+  poll(book, ['patch'], 'pc');
+  assert.equal(book.offer(spec('1-1-1', ONLY)), null);
+  assert.equal(book.job('1-1-1'), null, 'nothing is stored');
+  poll(book, ['patch', 'snapshot']).drop();
+  assert.deepEqual(book.offer(spec('1-1-1', ONLY)), { state: 'queued' });
+  poll(book, ['patch'], 'pc');
+  assert.deepEqual(book.job('1-1-1'), { state: 'queued' }, 'the free patch worker does not take it');
+  const p = poll(book, ['patch', 'snapshot']);
+  assert.deepEqual(book.job('1-1-1'), { state: 'reserved', worker: 'mini', snapshot: true });
+  assert.equal(book.confirm('1-1-1'), 'given');
+  const job = await p.promise;
+  assert.equal(job.snapshot, true);
+  assert.equal('snapshotOnly' in job, false);
+  assert.deepEqual(book.snapshotOf('mini', '1-1-1'), { root: ROOT, only: true });
+});
+
+test('a spec with snapshotOnly and no snapshot: true fits no worker', () => {
+  for (const more of [{ snapshotOnly: true }, { snapshotOnly: true, snapshot: false }]) {
+    const { book } = fake();
+    poll(book, ['patch', 'snapshot']);
+    assert.equal(book.offer(spec('1-1-1', more)), null);
+    assert.equal(book.job('1-1-1'), null);
+    assert.deepEqual(book.liveJobs(), []);
+  }
+});
+
+test('a reserved snapshot-only job whose worker polls again with no snapshot caps is lost, never a patch job', () => {
+  const { book } = fake();
+  poll(book, ['patch', 'snapshot']);
+  assert.equal(book.offer(spec('1-1-1', ONLY)).snapshot, true);
+  poll(book, ['patch']);
+  assert.equal(book.patch('1-1-1', PATCH), 'bad');
+  assert.equal(book.confirm('1-1-1'), null);
+  assert.deepEqual(book.job('1-1-1'), { state: 'lost', worker: 'mini', reason: 'no snapshot caps' });
 });
 
 test('a queued snapshot spec that a later poll reserves: job() has snapshot true', () => {

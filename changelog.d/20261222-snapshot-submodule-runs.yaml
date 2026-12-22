@@ -1,0 +1,15 @@
+kind: added
+audience: internal
+scope: test-workers
+summary: |
+  A test run with edited submodule files can now go to a test worker, for example the Mac mini. It goes only as a
+  snapshot of the run folder, so the worker tests the exact files on disk. When no snapshot is possible, the run
+  waits in the local line and prints why. After the merge: restart the dashboard (the worker needs no update), then
+  upgrade the bootstrap of each project, because an older wrapper keeps such a run local.
+internal: |
+  `POST /api/workers/offer` takes `patch: "snapshot"`. With no snapshot it answers 200 `{ state: "none", reason }`,
+  never a patch job; an older dashboard answers 400, and the wrapper stops its offers (`no snapshot support`).
+  `spillable()` has the option `snapshot: true` and the answer key `snapshotOnly`. The file list also has the new
+  files of submodules, and its `subs` text has a hash of all submodule files, so an edit in a submodule installs
+  again (each warm snapshot folder of a repo with submodules installs once more after the update). `markedFiles()`
+  also reads the Mac-only marks in submodules.

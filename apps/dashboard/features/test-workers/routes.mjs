@@ -213,11 +213,12 @@ export function patchOf(b) {
 }
 
 /**
- * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need, os, patch?, ahead?, root? }` with the normalized origin,
- * or null. The args must pass argsAllowed() (only the known test-runner options and relative paths).
+ * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need, os, patch?, snapshotOnly?, ahead?, root? }` with the
+ * normalized origin, or null. The args must pass argsAllowed() (only the known test-runner options and relative paths).
  * `os` is 'darwin' (only a Mac worker can take the part) or 'any'; a missing `os` (a wrapper of plan 1, which
  * does not know the Mac-only mark) is 'darwin'; another value gives null.
- * `patch` is missing (a clean tree) or `true` (the run sends its changes as a patch); another value gives null.
+ * `patch` is missing (a clean tree), `true` (the run sends its changes as a patch) or `'snapshot'` (a run with submodule
+ * edits, which a patch cannot hold: it gives `patch: true, snapshotOnly: true`); another value gives null.
  * `ahead` is missing or `true` (the part did not join the local line yet: only a worker above this computer in the
  * owner's order can take it); another value gives null.
  * `root` is the run folder (an absolute path of at most ROOT_MAX characters with no NUL); another value is dropped and
@@ -228,7 +229,8 @@ export function offerOf(b) {
   const { id, origin, sha, suite, part, parts, args, need } = b;
   const needOs = b.os === undefined ? 'darwin' : b.os;
   if (!OSES.has(needOs)) return null;
-  if (b.patch !== undefined && b.patch !== true) return null;
+  const only = b.patch === 'snapshot';
+  if (b.patch !== undefined && b.patch !== true && !only) return null;
   if (b.ahead !== undefined && b.ahead !== true) return null;
   if (typeof id !== 'string' || !ID_RE.test(id)) return null;
   if (typeof sha !== 'string' || !SHA_RE.test(sha)) return null;
@@ -240,7 +242,7 @@ export function offerOf(b) {
   const o = typeof origin === 'string' ? normalizeOrigin(origin) : null;
   if (!o) return null;
   const rootOk = typeof b.root === 'string' && b.root.length <= ROOT_MAX && path.isAbsolute(b.root) && !b.root.includes('\0');
-  return { id, origin: o, sha, suite, part, parts, args, need, os: needOs, ...(b.patch === true ? { patch: true } : {}), ...(b.ahead === true ? { ahead: true } : {}), ...(rootOk ? { root: b.root } : {}) };
+  return { id, origin: o, sha, suite, part, parts, args, need, os: needOs, ...(b.patch === true || only ? { patch: true } : {}), ...(only ? { snapshotOnly: true } : {}), ...(b.ahead === true ? { ahead: true } : {}), ...(rootOk ? { root: b.root } : {}) };
 }
 
 /**
@@ -263,6 +265,11 @@ export function offerOf(b) {
  *   again; the check goes on for at most 10 s, shared by all offers of the same root and origin. A good result is kept
  *   5 min, another result 30 s; when the new check after that is late too, the offer goes on as a patch with the old
  *   reason. An ahead offer with a late root check goes on as a patch (`root check not ready`): the wrapper sends it once.
+ *   An offer with `patch: 'snapshot'` (a run with submodule edits) is never a patch job, also not as an ahead offer. Where
+ *   another offer gets 204 or stays a patch, it gets 200 `{ state: 'none', reason }` and the book stores nothing. The
+ *   reasons: `snapshot switch off`, `no test worker project`, `root check not ready` (the lookup or the check is late),
+ *   the reasons of the root check (`no run folder`, `other origin`, …), `no snapshot worker` (no known worker with
+ *   `snapshot` caps fits) and, for an ahead offer, `no snapshot worker free`.
  *   A new offer with `ahead: true` gives 200 (a worker above this computer in the owner's
  *   order is free now) or 204, never 202; the same id again gives 200 while it holds, else 410, as every offer id.
  * - `POST /api/workers/patch` with `{ id, sha256, data }` (data in base64) → 200 `{ ok: true }`, 400, 404, 409, 410,
@@ -610,21 +617,33 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
         if (r.state === 'queued') return ctx.json(res, 202, { state: 'queued' });
         return ctx.json(res, 200, r);
       };
+      const only = spec.snapshotOnly === true;
+      /** No worker takes the offer: 204, and for a snapshot-only offer the reason, or the job that the id got meanwhile. */
+      const none = (reason) => {
+        if (!only) return ctx.json(res, 204, {});
+        return book.job(spec.id) === null ? ctx.json(res, 200, { state: 'none', reason }) : answer(book.offer(spec));
+      };
       // the book knows the id: its answer needs no lookup, and a late lookup must not hide a reservation
       if (book.job(spec.id) !== null) return answer(book.offer(spec));
+      if (only && !snaps) return none('snapshot switch off');
       // undefined: the lookup is late; it goes on, so a later offer finds its result
       const project = await inTime(projectOf(spec.origin, begin), begin + rootCheckMs, undefined);
-      if (project === null || project === undefined) return ctx.json(res, 204, {});
+      if (project === undefined) return none('root check not ready');
+      if (project === null) return none('no test worker project');
+      if (only && !spec.root) return none('no run folder');
       if (snaps && spec.patch === true && spec.root) {
         const { root, why } = await rootOf(spec.root, spec.origin, begin);
         if (why === '') Object.assign(spec, { root, snapshot: true });
+        // a patch cannot hold the submodule edits: no `stay`, also not for an ahead offer
+        else if (only) return none(why ?? 'root check not ready');
         else if (why !== null) spec.stay = why;
         // the wrapper sends an ahead offer only once
         else if (spec.ahead === true) spec.stay = 'root check not ready';
         // no await from here to book.offer(): the same id that came again meanwhile keeps its one job
         else if (book.job(spec.id) === null) return ctx.json(res, 204, {});
       }
-      return answer(book.offer({ ...spec, project: project || null }));
+      const r = book.offer({ ...spec, project: project || null });
+      return r ? answer(r) : none(spec.ahead === true ? 'no snapshot worker free' : 'no snapshot worker');
     } },
     { method: 'POST', path: '/api/workers/confirm', handler: async ({ res, b }) => {
       const id = idOf(b);

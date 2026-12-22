@@ -112,17 +112,25 @@ export async function* nulSplit(chunks) {
   if (rest.length) yield Buffer.concat(rest).toString('utf8');
 }
 
-/** Adds each path of one `git ls-files -z` call to `paths`; throws on a git error or an abort. The output has no size limit. */
-async function addPaths(root, args, paths, signal) {
-  const child = spawn('git', ['-C', root, 'ls-files', '-z', ...args], {
+/** Gives each text of one `git ls-files -z` call in the folder `dir`; throws on a git error or an abort. The output has no size limit. */
+async function* lsFiles(dir, args, signal) {
+  const child = spawn('git', ['-C', dir, 'ls-files', '-z', ...args], {
     env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }, stdio: ['ignore', 'pipe', 'ignore'], signal,
   });
   const ended = new Promise((resolve) => {
     child.once('error', () => resolve(null));
     child.once('close', (code) => resolve(code));
   });
-  for await (const p of nulSplit(child.stdout)) paths.add(p);
+  yield* nulSplit(child.stdout);
   if ((await ended) !== 0) throw new Error('git ls-files failed');
+}
+
+/**
+ * Adds each path of one `git ls-files -z` call to `paths`. The call runs in the folder `prefix` of `root` (a submodule,
+ * with a `/` at the end), and each path gets the prefix. Throws on a git error or an abort.
+ */
+async function addPaths(root, args, paths, signal, prefix = '') {
+  for await (const p of lsFiles(path.join(root, prefix), args, signal)) paths.add(prefix + p);
 }
 
 /** Tells if nothing is at the path any more (a deleted tracked file, or its folder is a file now). */
@@ -138,6 +146,45 @@ async function isPlainFolder(file) {
   try { return (await fsp.lstat(file)).isDirectory() && await isGone(path.join(file, '.git')); } catch { return false; }
 }
 
+/**
+ * Gives the paths of the submodules of `root`, relative to `root` with `/` separators, also nested ones. Throws when a
+ * submodule is not a real folder with its own `.git` (a git call there would read the parent repo), and on a git error.
+ * Example: `contracts` with the submodule `inner` → `['contracts', 'contracts/inner']`.
+ */
+async function submodulesOf(root, signal) {
+  const out = [];
+  const walk = async (prefix) => {
+    // an unmerged path comes more than once
+    const subs = new Set();
+    for await (const e of lsFiles(path.join(root, prefix), ['--stage'], signal)) {
+      if (e.startsWith('160000 ')) subs.add(prefix + e.slice(e.indexOf('\t') + 1));
+    }
+    for (const sub of subs) {
+      const dir = path.join(root, sub);
+      if (!(await fsp.lstat(dir)).isDirectory() || await isGone(path.join(dir, '.git'))) throw new Error('submodule not checked out');
+      out.push(sub);
+      await walk(sub + '/');
+    }
+  };
+  await walk('');
+  return out;
+}
+
+/**
+ * Gives the line `files <sha256>` for the list entries of `files` that are below one of the submodule paths `mods`. The
+ * git status text has only the commit of each submodule; this line changes with each edit of a submodule file too.
+ */
+function filesLine(files, mods) {
+  const dirs = new Set(mods);
+  // the parent folders of the path, so the work does not grow with the number of submodules
+  const inSub = (p) => {
+    for (let i = p.indexOf('/'); i > 0; i = p.indexOf('/', i + 1)) if (dirs.has(p.slice(0, i))) return true;
+    return false;
+  };
+  const below = files.filter(([p]) => inSub(p)).map(([p, mode, , sha256]) => [p, mode, sha256]);
+  return `files ${createHash('sha256').update(JSON.stringify(below)).digest('hex')}\n`;
+}
+
 /** Gives the value of `promise`, or null as soon as `signal` aborts. */
 function orAbort(promise, signal) {
   if (!signal) return promise;
@@ -151,9 +198,11 @@ function orAbort(promise, signal) {
 
 /**
  * Lists the files of the run folder `root`: the tracked files as they are now (also in submodules) and the new files
- * that git does not ignore. Gives `{ bytes, subs, files: [[path, mode, size, sha256], …] }` sorted by path and checked
- * with listOk() (`subs` is the `git submodule status --recursive` text), or `{ error }`: `'too big'` (a file over the
- * file limit) or `'failed'` (a git error, a submodule that is not checked out, a file that cannot be read, an abort).
+ * that git does not ignore (also in submodules). Gives `{ bytes, subs, files: [[path, mode, size, sha256], …] }` sorted
+ * by path and checked with listOk(), or `{ error }`: `'too big'` (a file over the file limit) or `'failed'` (a git error,
+ * a submodule that is not checked out, a file that cannot be read, an abort).
+ * `subs` is the `git submodule status --recursive` text and, in a repo with submodules, the line of filesLine(): the
+ * worker uses the text in its install key, so an edit in a submodule runs the install again.
  * There is no limit on the file count, the total size or the time; `signal` stops the build. `gitRaw(root, args)` gives
  * `{ ok, out }`. `limits` (`{ file }`) is a test hook.
  */
@@ -163,11 +212,14 @@ export async function listSnapshot(root, { gitRaw, signal, limits = {} }) {
     // gitRaw takes no signal: an abort leaves its git call (it only reads, and gitRaw ends it), so the next build can start
     const status = await orAbort(gitRaw(root, ['submodule', 'status', '--recursive']), signal);
     if (!status?.ok) return failed;
-    const subs = String(status.out || '');
+    let subs = String(status.out || '');
     if (/^-/m.test(subs)) return failed;
     const paths = new Set();
     await addPaths(root, ['--cached', '--recurse-submodules'], paths, signal);
     await addPaths(root, ['--others', '--exclude-standard'], paths, signal);
+    // the call in the top folder does not look into submodules
+    const mods = await submodulesOf(root, signal);
+    for (const sub of mods) await addPaths(root, ['--others', '--exclude-standard'], paths, signal, sub + '/');
     const files = [];
     let bytes = 0;
     for (const rel of [...paths].sort()) {
@@ -180,6 +232,7 @@ export async function listSnapshot(root, { gitRaw, signal, limits = {} }) {
       files.push([rel, r.mode, r.bytes.length, await sha256Of(r.bytes)]);
       bytes += r.bytes.length;
     }
+    if (mods.length) subs += (subs === '' || subs.endsWith('\n') ? '' : '\n') + filesLine(files, mods);
     return listOk({ bytes, subs, files }, limits) ?? failed;
   } catch {
     return failed;
@@ -224,9 +277,10 @@ export async function packBatch(root, list, want, { limits = {} } = {}) {
 /**
  * Keeps the file lists of the snapshot jobs. The builds run one at a time. The parts of one wrapper run (the same root
  * and the same wrapper pid, the first number of the job id) share one build while it waits or runs, and for `keepMs`
- * after it is ready; another run always gets a new build. Gives:
- * - `manifest(id, root)` → `{ state: 'building' }` (the first call starts the build), `{ state: 'ready', bytes, subs,
- *   files }`, `{ state: 'too big' }` or `{ state: 'failed' }`.
+ * after it is ready; another run always gets a new build. The snapshot-only parts (`only`: the run has submodule edits)
+ * share no build with the other parts of the run, whose list can be older than the submodule edit. Gives:
+ * - `manifest(id, root, only = false)` → `{ state: 'building' }` (the first call starts the build), `{ state: 'ready',
+ *   bytes, subs, files }`, `{ state: 'too big' }` or `{ state: 'failed' }`.
  * - `batch(id, want)` → a promise of the packBatch() answer of the id's ready list, or of `{ error: 'unknown' }`.
  * - `drop(id)` forgets the id. An id with no call for `idleMs` is forgotten too. A build with no id left stops when it
  *   runs, and leaves the queue when it waits.
@@ -236,7 +290,7 @@ export async function packBatch(root, list, want, { limits = {} } = {}) {
 export function makeSnaps({ gitRaw, now = Date.now, keepMs = 60000, idleMs = 600000, limits, list = listSnapshot }) {
   // id → { build, at (the last call) }
   const ids = new Map();
-  // root and wrapper pid → the newest build { key, root, ids, stop, result, readyAt }
+  // wrapper pid, kind and root → the newest build { key, root, ids, stop, result, readyAt }
   const builds = new Map();
   let queue = Promise.resolve();
 
@@ -272,11 +326,11 @@ export function makeSnaps({ gitRaw, now = Date.now, keepMs = 60000, idleMs = 600
   };
 
   return {
-    manifest(id, root) {
+    manifest(id, root, only = false) {
       sweep();
       let e = ids.get(id);
       if (!e) {
-        const key = `${id.split('-')[0]}\0${root}`;
+        const key = `${id.split('-')[0]}\0${only ? 'only' : ''}\0${root}`;
         const build = builds.get(key) ?? start(key, root);
         build.ids.add(id);
         e = { build };
