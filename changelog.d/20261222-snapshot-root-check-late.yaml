@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: test-workers
+summary: |
+  With the snapshot switch on, a test run with changes now goes to a test worker as a snapshot also when this computer is loaded. Before, a check of the run folder that took more than 1 s silently turned the run into a patch. Now the check goes on in the background, and the waiting test part is offered again 5 s later. When a run still goes as a patch, the dashboard log says why. Restart the dashboard after the update.
+internal: |
+  `POST /api/workers/offer` waits at most 1 s for the project lookup and the root check together, then answers 204; the wrapper already offers again after `CHECK_SLOT_OFFER_GAP_MS`, so old wrappers need no change. The offers of one root and origin share one check, which has its own limit of 10 s. A good result is kept 5 min, another result 30 s. An `ahead` offer with a late root check still goes on as a patch, because the wrapper sends it only once. A known id gets the answer of the book with no lookup. New log line at the reservation: `job <id> stays a patch (<reason>)`, with the reasons `root check timeout`, `root check not ready`, `no run folder`, `not a work tree`, `other origin`, `submodule not checked out`, `git error` and `no snapshot caps`. (#462)
