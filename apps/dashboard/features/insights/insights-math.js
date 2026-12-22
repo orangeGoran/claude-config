@@ -211,6 +211,41 @@ export function insChatKinds(cs, metric = 'usd') {
   const total = rows.reduce((s, r) => s + r.value, 0);
   return rows.map((r) => ({ ...r, share: total ? r.value / total : 0 }));
 }
+/**
+ * Gives one row per Claude account [{ account, value, runs, chats, share }] of the runs `rs` and the chat entries `cs`,
+ * in the metric 'usd' or 'tokens'. A run adds its value times `share` ($) or `tokenShare` (tokens) of each entry of its
+ * `accounts` (no `accounts`: all of it to the account null, Unknown); a chat entry adds its value to its `account`.
+ * `runs` and `chats` count the runs and the chat entries of an account. Only rows with a value above 0, largest first
+ * (on a tie, by account id, Unknown last); `share` is the part of the total.
+ */
+export function insAccounts(rs, cs, metric = 'usd') {
+  const rows = new Map();
+  const row = (account) => {
+    const key = account ?? null;
+    if (!rows.has(key)) rows.set(key, { account: key, value: 0, runs: 0, chats: 0 });
+    return rows.get(key);
+  };
+  const part = metric === 'tokens' ? 'tokenShare' : 'share';
+  for (const r of rs || []) {
+    const v = insVal(r, metric) || 0;
+    const parts = Array.isArray(r.accounts) && r.accounts.length ? r.accounts : [{ account: null, share: 1, tokenShare: 1 }];
+    for (const a of parts) {
+      const x = row(a.account);
+      x.value += v * (a[part] ?? 0);
+      x.runs++;
+    }
+  }
+  for (const c of cs || []) {
+    const x = row(c.account);
+    x.value += insVal(c, metric) || 0;
+    x.chats++;
+  }
+  const list = [...rows.values()].filter((x) => x.value > 0);
+  const total = list.reduce((s, x) => s + x.value, 0);
+  return list.sort((a, b) => b.value - a.value || (a.account === null) - (b.account === null)
+    || String(a.account).localeCompare(String(b.account)))
+    .map((x) => ({ ...x, share: total ? x.value / total : 0 }));
+}
 /** Gives the cost per phase [{ name, cost, share }] over the phase names of the runs, largest first; a null cost is left out. */
 export function insPhases(rs) {
   const sum = {};
@@ -381,12 +416,12 @@ export function insDur(ms) {
   const h = Math.round(ms / 3600e3);
   return Math.floor(h / 24) + ' d ' + (h % 24) + ' h';
 }
-/** Gives the `n` runs with the highest cost [{ project, slug, cost, minutes, launched, pr, big }], highest first; a run with no cost is left out. `big` is the phase with the highest cost { name, cost }, or null. */
+/** Gives the `n` runs with the highest cost [{ project, slug, cost, minutes, launched, pr, big, accounts }], highest first; a run with no cost is left out. `big` is the phase with the highest cost { name, cost }, or null; `accounts` is the account split of the run, or null. */
 export function insTop(rs, n = 8) {
   return rs.filter((r) => typeof r.cost === 'number').sort((a, b) => b.cost - a.cost).slice(0, n).map((r) => {
     let big = null;
     for (const [name, p] of Object.entries(r.phases || {})) if (p && typeof p.cost === 'number' && (!big || p.cost > big.cost)) big = { name, cost: p.cost };
-    return { project: r.project, slug: r.slug, cost: r.cost, minutes: r.minutes, launched: r.launched, pr: r.pr, big };
+    return { project: r.project, slug: r.slug, cost: r.cost, minutes: r.minutes, launched: r.launched, pr: r.pr, big, accounts: r.accounts ?? null };
   });
 }
 /** Gives the median minutes per phase [{ name, median, n, max }] over the runs whose `wall` of that phase is above 0, largest median first. */

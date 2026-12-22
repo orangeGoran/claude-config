@@ -1,0 +1,13 @@
+kind: fixed
+audience: internal
+scope: tests
+summary: |
+  The last stale test of #348 passes again, so every test file that #348
+  names is green on main and a red test in a pipeline run means a new defect.
+internal: |
+  The Monaco width test in
+  `apps/dashboard/test/chat-pr-checklist-modules.test.mjs` now expects the
+  mount call of `drawFilesView()` with the `openFile` argument that the
+  Cmd+click file jump added, and the two lines that build it. It still checks
+  that the kept top line and pixel top go to Monaco inside the `showMono`
+  branch.

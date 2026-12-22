@@ -130,6 +130,22 @@ test('feature import scan finds multiline, dynamic, export and side-effect impor
   assert.deepEqual(featureImports("// features/sample/drawer.js\nconst text = 'features/fleet/drawer.js';", file, folder), []);
 });
 
+test('each feature file that a listed page file imports is listed too, or the browser gets a 404', () => {
+  const dir = new URL('../features/', import.meta.url).pathname;
+  const missing = [];
+  for (const { name, page = [] } of FEATURES) {
+    const folder = path.join(dir, name) + path.sep;
+    for (const file of page) {
+      const full = path.join(folder, file);
+      for (const spec of featureImports(readFileSync(full, 'utf8'), full, folder)) {
+        const target = path.relative(folder, path.resolve(path.dirname(full), spec));
+        if (!page.includes(target)) missing.push(`${name}/${file} imports ${target}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
 const KNOWN_USES = {
   // The keyboard and palette use live settings and guide bindings.
   // Page modules and tests still use chat helpers.

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { chatGist, cleanTitle, titlePrompt, makeTitleQueue, TITLE_MAX } from './chat-titles.mjs';
+import { chatGist, recordText, cleanTitle, titlePrompt, makeTitleQueue, TITLE_MAX } from './chat-titles.mjs';
 
 const rec = (type, content, over = {}) => JSON.stringify({ type, message: { role: type, content }, ...over });
 const TRANSCRIPT = [
@@ -30,6 +30,56 @@ test('chatGist: the first question and the answer texts up to the next question;
 test('chatGist: cuts a long question and a long answer', () => {
   const g = chatGist([rec('user', 'q'.repeat(5000)), rec('assistant', [{ type: 'text', text: 'a'.repeat(9000) }])].join('\n'));
   assert.deepEqual([g.ask.length, g.answer.length], [2000, 3000]);
+});
+
+test('recordText: user and assistant texts; meta, tools, thinking and compaction summaries give nothing', () => {
+  const p = (line) => JSON.parse(line);
+  assert.equal(recordText(p(rec('user', '  a question  '))), 'a question');
+  assert.equal(recordText(p(rec('assistant', [{ type: 'thinking', thinking: 'x' }, { type: 'text', text: 'an answer' }]))), 'an answer');
+  assert.equal(recordText(p(rec('user', 'meta', { isMeta: true }))), '');
+  assert.equal(recordText(p(rec('assistant', [{ type: 'tool_use', name: 'Bash' }]))), '');
+  assert.equal(recordText(p(rec('user', [{ type: 'tool_result', content: 'out' }]))), '');
+  assert.equal(recordText(p(rec('assistant', [{ type: 'thinking', thinking: 'hidden' }]))), '');
+  assert.equal(recordText(p(rec('user', 'This session is being continued: every word', { isCompactSummary: true }))), '');
+  assert.equal(recordText({ type: 'queue-operation' }), '');
+  assert.equal(recordText(null), '');
+});
+
+test('recordText: a message sent while the agent worked (queued_command) counts; a queued machine prompt does not', () => {
+  const queued = (prompt, type = 'queued_command') => ({ type: 'attachment', uuid: 'q-1', attachment: { type, prompt } });
+  assert.equal(recordText(queued(' check the zephyr badge too ')), 'check the zephyr badge too');
+  assert.equal(recordText(queued([{ type: 'image' }, { type: 'text', text: 'see this' }])), 'see this');
+  assert.equal(recordText(queued('<task-notification>\n<status>completed</status>')), '');
+  assert.equal(recordText(queued('<agent-message from="a13bf">\n[Subagent hand-back] The report follows:\n  done\n</agent-message>')), '');
+  assert.equal(recordText(queued('a file', 'edited_text_file')), '');
+  assert.equal(recordText({ type: 'attachment' }), '');
+  assert.equal(recordText(queued('again'), new Set(['q-1'])), '', 'a uuid in seen');
+});
+
+test('recordText: a user record from a machine gives nothing; a slash command gives its name and arguments; editor notes are removed', () => {
+  const user = (content, over) => recordText(JSON.parse(rec('user', content, over)));
+  assert.equal(user('<task-notification>\n<status>completed</status>\n</task-notification>'), '');
+  assert.equal(user([{ type: 'text', text: '<task-notification>\n<status>completed</status>' }]), '');
+  assert.equal(user('<local-command-stdout>42k tokens</local-command-stdout>'), '');
+  assert.equal(user('[Request interrupted by user]'), '');
+  assert.equal(user('a side chain', { isSidechain: true }), '');
+  assert.equal(user('<command-message>plan</command-message>\n<command-name>/plan</command-name>\n<command-args>the login page</command-args>'), '/plan the login page');
+  assert.equal(user('<command-name>/compact</command-name>\n<command-args></command-args>'), '/compact');
+  assert.equal(user([{ type: 'text', text: '<ide_selection>The user selected the lines 1 to 2 from a.js:\nlet x;\n</ide_selection>' }, { type: 'text', text: 'why let?' }]), 'why let?');
+  assert.equal(user('what does <task-notification> mean?'), 'what does <task-notification> mean?', 'a typed question that names the tag');
+  assert.equal(recordText(JSON.parse(rec('assistant', [{ type: 'text', text: '<task-notification> is a tag' }]))), '<task-notification> is a tag', 'an answer is never cut');
+});
+
+test('recordText: a uuid in seen gives nothing; records with no uuid both count', () => {
+  const seen = new Set();
+  const r = JSON.parse(rec('assistant', [{ type: 'text', text: 'once' }], { uuid: 'u-1' }));
+  assert.equal(recordText(r, seen), 'once');
+  assert.ok(seen.has('u-1'));
+  assert.equal(recordText(r, seen), '', 'the same uuid again');
+  const n = JSON.parse(rec('user', 'no id'));
+  assert.equal(recordText(n, seen), 'no id');
+  assert.equal(recordText(n, seen), 'no id');
+  assert.equal(seen.size, 1);
 });
 
 test('cleanTitle: the first line with no label, quotes, Markdown marks or full stop, cut at a word', () => {

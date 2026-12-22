@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, mkdirSync, writeFileSync, statSync, openSync
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
+import { rememberAccount } from '../core/accounts.mjs';
 
 /** The server context keys used by the usage module. */
 export const USAGE_NEEDS = ['HOME', 'CENTRAL', 'json', 'launchNow'];
@@ -128,7 +129,7 @@ export function usageRoutes(ctx) {
     try {
       const o = JSON.parse(readFileSync(path.join(HOME, '.claude.json'), 'utf8')).oauthAccount;
       if (!o?.emailAddress) return null;
-      return { email: o.emailAddress, org: o.organizationName || null, plan: o.planDisplayName || null };
+      return { id: o.accountUuid || null, email: o.emailAddress, org: o.organizationName || null, plan: o.planDisplayName || null };
     } catch { return null; }
   };
   // Codex keeps it in ~/.codex/auth.json: a ChatGPT login has the email in its id_token; an API key login has none.
@@ -159,8 +160,11 @@ export function usageRoutes(ctx) {
   // quotaPct: the saved limit (%) of the launch feature, so the header pills turn red at it (null when the feature is missing)
   const usageState = () => {
     const codex = { ...usageCodex(), account: codexAccount() };
+    const account = claudeAccount();
+    // the Insights page names an account by the email it had when the dashboard saw it signed in
+    if (account?.id) try { rememberAccount(path.join(CENTRAL, 'claude-accounts.json'), account); } catch {}
     return {
-      claude: { ...usageClaude(), account: claudeAccount() }, codex,
+      claude: { ...usageClaude(), account }, codex,
       hold: launchNow()?.quotaHoldNow?.() ?? null,
       codexHold: launchNow()?.codexHoldNow?.(codex) ?? null,
       quotaPct: launchNow()?.loadQuotaPct?.() ?? null,
