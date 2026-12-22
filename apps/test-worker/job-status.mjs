@@ -22,6 +22,12 @@ const REST_MAX = 64 * 1024;
 const TEST_FILE_RE = /\.test\.(?:js|mjs|cjs|ts|mts|cts)$/;
 const PART_RE = /^\[check-slot\] shard \d+\/\d+ exit \d+$/;
 const TOTAL_RE = /^(?:ℹ|#) (tests|pass|fail|skipped|cancelled|todo) (\d+)$/;
+/** The final count line of Jest (`Tests: 7 skipped, 20 passed, 27 total`) and of Vitest (`Tests  1 failed | 20 passed (21)`). */
+const RUNNER_TOTAL_RE = /^Tests(?::\s+(\d+ [a-z]+(?:, \d+ [a-z]+)*), \d+ total|\s+(\d+ [a-z]+(?: \| \d+ [a-z]+)*) \(\d+\))$/;
+/** The names of the totals for the count words of Jest and Vitest. */
+const RUNNER_KEYS = Object.freeze({ passed: 'pass', failed: 'fail', skipped: 'skipped', todo: 'todo' });
+/** The terminal colour codes: a runner with colours on puts them in its count line. */
+const COLOR_RE = /\u001b\[[\d;]*m/g;
 const PS_RE = /^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(.*)$/;
 
 /** Gives the counts of one part of a test run (the output of one shard). */
@@ -39,7 +45,8 @@ export function newProgress() {
  * Reads the Buffer `bytes` of a test output into the parser state `p` and gives `p`. A character or a line cut at the
  * end waits for the next call. Per line: `✔` passed, `✖` failed, `﹣` skipped (spec reporter), `ok N` passed (with
  * `# SKIP`: skipped) and `not ok N` failed (tap reporter); `ℹ pass N` or `# pass N` (and fail, skipped, tests,
- * cancelled, todo) is a final total of the part. The line `[check-slot] shard <i>/<n> exit <c>` starts a new part.
+ * cancelled, todo) is a final total of the part, and so is the `Tests` line of Jest and Vitest (RUNNER_TOTAL_RE; the
+ * two print no line per test, so their counts come at the end). The line `[check-slot] shard <i>/<n> exit <c>` starts a new part.
  * The lines after `✖ failing tests:` or `[check-slot] failing in part` (repeat lists) do not count, until the next
  * part start. Example: `✔ a (1ms)\n✖ b (2ms)\n` → part counts pass 1, fail 1.
  */
@@ -52,7 +59,7 @@ export function readProgress(p, bytes) {
   for (const raw of lines) {
     // the end of a dropped long text is no line of its own
     if (p.cut) { p.cut = false; continue; }
-    const line = raw.replace(/\r$/, '').trim();
+    const line = raw.replace(COLOR_RE, '').trim();
     let cur = p.parts[p.parts.length - 1];
     if (PART_RE.test(line)) {
       const used = cur.pass || cur.fail || cur.skip || Object.keys(cur.totals).length;
@@ -63,6 +70,14 @@ export function readProgress(p, bytes) {
     if (line === '✖ failing tests:' || line.startsWith('[check-slot] failing in part')) { p.inSummary = true; continue; }
     const total = TOTAL_RE.exec(line);
     if (total) { cur.totals[total[1]] = (cur.totals[total[1]] || 0) + Number(total[2]); continue; }
+    const runner = RUNNER_TOTAL_RE.exec(line);
+    if (runner) {
+      for (const [, n, word] of (runner[1] || runner[2]).matchAll(/(\d+) ([a-z]+)/g)) {
+        const key = RUNNER_KEYS[word];
+        if (key) cur.totals[key] = (cur.totals[key] || 0) + Number(n);
+      }
+      continue;
+    }
     if (p.inSummary) continue;
     if (line.startsWith('✔ ')) cur.pass++;
     else if (line.startsWith('✖ ')) cur.fail++;
@@ -76,9 +91,11 @@ export function readProgress(p, bytes) {
 
 /**
  * Gives the test counts `{ pass, fail, skip }` of the parser state `p`: per part, the final total when it came, else
- * the counted value (each value on its own), added over all parts.
+ * the counted value (each value on its own), added over all parts. Gives null when the output had no test line and no
+ * total yet, so a Jest or Vitest run shows no `0 passed` while it runs.
  */
 export function countsOf(p) {
+  if (!p.parts.some((x) => x.pass || x.fail || x.skip || Object.keys(x.totals).length)) return null;
   const c = { pass: 0, fail: 0, skip: 0 };
   for (const part of p.parts) {
     c.pass += part.totals.pass ?? part.pass;

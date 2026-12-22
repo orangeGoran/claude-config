@@ -73,6 +73,21 @@ test('countsOf(): no totals → the counted values', () => {
   assert.deepEqual(countsOf(p), { pass: 1, fail: 2, skip: 0 });
 });
 
+test('readProgress(): the Tests line of Jest and Vitest gives the counts, also with colours; the file lines do not count', () => {
+  const read = (text) => countsOf(readProgress(newProgress(), Buffer.from(text)));
+  assert.deepEqual(read('PASS src/a.spec.ts\n\nTest Suites: 1 skipped, 10 passed, 10 of 11 total\nTests:       7 skipped, 225 passed, 232 total\n'),
+    { pass: 225, fail: 0, skip: 7 });
+  assert.deepEqual(read(' Test Files  1 failed | 10 passed (11)\n      Tests  1 failed | 115 passed (116)\n'), { pass: 115, fail: 1, skip: 0 });
+  assert.deepEqual(read('\u001b[1mTests:       \u001b[22m\u001b[1m\u001b[31m2 failed\u001b[39m\u001b[22m, \u001b[1m\u001b[32m3 passed\u001b[39m\u001b[22m, 5 total\n'),
+    { pass: 3, fail: 2, skip: 0 });
+  assert.deepEqual(read('Tests: 1 passed, 1 total\n[check-slot] shard 1/2 exit 0\nTests: 2 passed, 2 total\n'), { pass: 3, fail: 0, skip: 0 });
+});
+
+test('countsOf(): no test line and no total yet → null', () => {
+  assert.equal(countsOf(newProgress()), null);
+  assert.equal(countsOf(readProgress(newProgress(), Buffer.from('PASS src/a.spec.ts\n'))), null);
+});
+
 test('readProgress(): a very long text with no line end is dropped', () => {
   const p = newProgress();
   readProgress(p, B('y'.repeat(70 * 1024)));

@@ -179,13 +179,15 @@ test('a patch job runs the suite on the patched tree (a changed tracked file and
   });
   const c = await coordinator(serving(bytes));
   try {
-    const { w, home } = worker(c);
+    const lines = [];
+    const { w, home } = worker(c, { log: (l) => lines.push(l) });
     const j = patchJob(bytes);
     await w.runJob(j);
     assert.equal(c.calls.done.length, 1);
     assert.equal(c.calls.done[0].refused, undefined);
     assert.equal(c.calls.done[0].code, 0);
     assert.match(c.calls.done[0].output, /patched-value/);
+    assert.match(lines[0], / full \(patch\)$/);
     assert.deepEqual(c.calls.patch, [{ id: j.id, name: 'mini' }]);
     assert.equal(existsSync(path.join(home, 'jobs', `${j.id}.patch`)), false, 'the patch file is gone after done');
     // the poll
@@ -678,12 +680,12 @@ test('a job of an allowed origin logs got job and done exit; a refused origin lo
     const j = job(shas.main);
     await w.runJob(j);
     assert.equal(lines.length, 2, lines.join('\n'));
-    assert.match(lines[0], new RegExp(`^test worker mini: ${STAMP} job ${j.id} got job origin ${shas.main.slice(0, 7)} full$`));
+    assert.match(lines[0], new RegExp(`^test worker mini: ${STAMP} job ${j.id} got job origin ${shas.main.slice(0, 7)} full \\(git\\)$`));
     assert.match(lines[1], new RegExp(`^test worker mini: ${STAMP} job ${j.id} done exit 0 in \\d+ s$`));
 
     const part = job(shas.main, { part: 2, parts: 3 });
     await w.runJob(part);
-    assert.match(lines[2], new RegExp(`job ${part.id} got job origin ${shas.main.slice(0, 7)} full part 2/3$`));
+    assert.match(lines[2], new RegExp(`job ${part.id} got job origin ${shas.main.slice(0, 7)} full part 2/3 \\(git\\)$`));
 
     const other = worker(c, { repos: ['https://github.com/example/other.git'], log: (l) => lines.push(l) });
     const r = job(shas.main);
@@ -956,7 +958,7 @@ test('a running job: the job lines stay the same; step lines before the done lin
     writeFileSync(path.join(gate, 'end'), '');
     await pending;
     assert.equal(said.length, 2, said.join('\n'));
-    assert.match(said[0], new RegExp(`job ${j.id} got job origin ${shas.red.slice(0, 7)} full part 1/3$`));
+    assert.match(said[0], new RegExp(`job ${j.id} got job origin ${shas.red.slice(0, 7)} full part 1/3 \\(git\\)$`));
     assert.match(said[1], new RegExp(`job ${j.id} done exit 1 in \\d+ s$`));
     const at = (re) => all.findIndex((l) => re.test(l));
     const fetch = at(new RegExp(` job ${j.id} step fetch ${S}$`));
@@ -1134,7 +1136,7 @@ test('the command: every line after the lock goes to the terminal and to <home>/
     const logged = text();
     for (const re of [
       /^test worker mini: asks 127\.0\.0\.1:\d+ for work$/m,
-      new RegExp(`^test worker mini: ${STAMP} job ${j.id} got job origin ${shas.main.slice(0, 7)} full$`, 'm'),
+      new RegExp(`^test worker mini: ${STAMP} job ${j.id} got job origin ${shas.main.slice(0, 7)} full \\(git\\)$`, 'm'),
       new RegExp(`job ${j.id} step fetch ${S}$`, 'm'),
       new RegExp(`job ${j.id} step test ${S}$`, 'm'),
       new RegExp(`job ${j.id} done exit 0 in \\d+ s$`, 'm'),

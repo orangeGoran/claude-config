@@ -387,7 +387,7 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  * sends no done; `pageState(name)` gives the page state `{ name, at, jobs: [{ id, repo, sha, suite, part, parts,
  * startedAt, text, warn }], lines: [] }` (`text`: statusTextOf() of the job status, null before the first status) and
  * starts a process sample of each job when the last one is older than `sampleMs` (it does not wait for it).
- * `log` gets one line per job event: `test worker <name>: <stamp> job <id> got job <repo> <sha7> <suite>`,
+ * `log` gets one line per job event: `test worker <name>: <stamp> job <id> got job <repo> <sha7> <suite> (<snapshot|patch|git>)`,
  * `done exit <code> in <s> s`, `refused (<reason>)` (both with `; not sent (<status or no answer>)` when the done
  * rule ended with no 200), `lost (the coordinator answered <404|410>)` (once per job), `stopped`, and
  * `again; already running` for a job id that runs already (the worker starts no second run).
@@ -644,7 +644,9 @@ export function makeWorker({
     const origin = normalizeOrigin(job.origin);
     const repo = origin ? path.posix.basename(origin).replace(/\.git$/, '') : 'unknown';
     const part = Number(job.parts) > 1 ? ` part ${job.part}/${job.parts}` : '';
-    say(`got job ${repo} ${String(job.sha || '').slice(0, 7)} ${job.suite}${part}`);
+    // how the files of the run get here: a snapshot, a git checkout with a patch, or a git checkout
+    const via = job.snapshot === true ? 'snapshot' : job.patch ? 'patch' : 'git';
+    say(`got job ${repo} ${String(job.sha || '').slice(0, 7)} ${job.suite}${part} (${via})`);
     // the fixed facts of the job for the worker page (pageState())
     j.info = { repo, sha: String(job.sha || '').slice(0, 7), suite: job.suite, part: job.part, parts: job.parts, startedAt: started };
     /**
