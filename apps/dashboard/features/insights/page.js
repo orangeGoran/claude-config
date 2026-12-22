@@ -1,5 +1,6 @@
 import { esc } from '../../page/js/text.js';
-import { INS_DAY, insDate, insSpan, insPeriodText, insShift, insSpanDays, insPick, insPrevious, insKpis, insUnit, insBuckets, insPhases, insProjects, insGroupOn, insOff, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insPlanKpis, insPlanProjects, insTop, insPhaseMinutes, insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts, INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum } from './insights-math.js';
+import { INS_DAY, insDate, insSpan, insPeriodText, insShift, insSpanDays, insPick, insPrevious, insKpis, insUnit, insBuckets, insPhases, insProjects, insGroupOn, insOff, insPlanItems, insPrRows, insPrFlow, insPrBuckets, insPlanKpis, insPlanProjects, insTop, insPhaseMinutes, insLaunchToPr, insPrToMerge, insHave, insRounds, insFindings, insReverts, INS_CHAT_KINDS, insChatName, insChatPick, insChatKinds, insSum, insAccounts } from './insights-math.js';
+import { insAccountLooks, insAccountPanel } from './account-panel.js';
 import { insState, insNames, insChipNames, insPrKey, insGroups, insLook } from './filters.js';
 import { insEmpty, insDay, insStepName, insChartName } from './panel-kit.js';
 import { insWeekPanel } from './weeks.js';
@@ -31,8 +32,23 @@ ctx.byId('insights').addEventListener('pointerleave', () => { const tip = ctx.by
 }
 
 /**
+ * Gives a function that puts the keyboard focus and the scroll place back on the scroll table `fa` after a redraw of `el`,
+ * or null when `fa` is no scroll table. The table is found by the place of its panel: a view always draws the same panels.
+ */
+export function insScrollKeep(el, fa) {
+  if (!fa?.classList?.contains('instscroll')) return null;
+  const at = [...el.querySelectorAll('.inspanel')].indexOf(fa.closest('.inspanel')), left = fa.scrollLeft;
+  return () => {
+    const box = el.querySelectorAll('.inspanel')[at]?.querySelector('.instscroll');
+    if (!box) return;
+    box.focus({ preventScroll: true });
+    box.scrollLeft = left;
+  };
+}
+
+/**
  * Draws the Insights page from insState.insData and insState.insF: the period and the chips, the KPI row and the panels. Before the first
- * answer it shows "loading…", or the error of the failed load. A focused period, chip or Table button keeps the focus.
+ * answer it shows "loading…", or the error of the failed load. A focused period, chip, Table button or scroll table keeps the focus.
  */
 export function renderInsights() {
   const { byId, escA, projLook, plans } = ctx;
@@ -48,6 +64,7 @@ export function renderInsights() {
     : fa.dataset.insmetric != null ? '[data-insmetric="' + fa.dataset.insmetric + '"]'
     : fa.dataset.insstep != null ? '[data-insstep="' + fa.dataset.insstep + '"]'
     : fa.id === 'insPerBtn' ? '#insPerBtn' : fa.hasAttribute('data-instable') ? '[data-instable]' : null;
+  const scrollBack = insScrollKeep(el, fa);
   projLook(''); insState.insLookDrawn = ctx.projLookKey; insState.insPrDrawn = insPrKey();
   // the chips are the projects of the header pick; the colours come from the whole list
   const all = insNames(), names = insChipNames();
@@ -98,6 +115,9 @@ export function renderInsights() {
     '</h2>' + extra + '</div>' + body + '</section>';
   // the quality panels: review rounds, findings and revert checks of the runs, each with "<have> of <of> runs have this data"
   const qr = insRounds(rs), qf = insFindings(rs), qv = insReverts(rs);
+  // the Accounts panel and the Account cell of "Most expensive runs" share one colour map (also in the Plans view)
+  const accRows = insAccounts(rs, cs, insState.insMetric === 'tokens' ? 'tokens' : 'usd'), accLooks = insAccountLooks(accRows),
+    acctNames = insState.insData.accountNames || {};
   const sub = (q) => '<span class="dim">' + esc(insHave(q.have, q.of)) + '</span>';
   const tbl = '<button class="insmini" data-instable aria-pressed="' + insState.insTable + '">' + (insState.insTable ? 'Chart' : 'Table') + '</button>';
   // the $ / Tokens / Plans switch (Cost by phase stays in dollars: the run log has no tokens per phase)
@@ -122,12 +142,14 @@ export function renderInsights() {
         panel('w4', 'Chats by kind', insChatKindPanel(insChatKinds(cs, insState.insMetric), insSum(cs, insState.insMetric),
           insSum(rs.filter((r) => insDate(r) >= cFrom), insState.insMetric), Math.max(cFrom, span ? span.from : -Infinity),
           cs.some((c) => c.backfill) && insChatCostFrom())) +
-        panel('w7', 'Projects', insProjPanel(insProjects(rs, shown, insState.insMetric), look))) +
-    panel('w6', 'Most expensive runs', insTopPanel(insTop(rs), look)) +
+        panel('w7', 'Projects', insProjPanel(insProjects(rs, shown, insState.insMetric), look)) +
+        panel('w5', 'Accounts', insAccountPanel(accRows, acctNames, accLooks))) +
+    panel('w6', 'Most expensive runs', insTopPanel(insTop(rs), look, acctNames, accLooks)) +
     panel('w6', 'Speed', insSpeedPanel(insLaunchToPr(rs, plans), insPrToMerge(pickPlans, { span, off: insState.insHidden }), insPhaseMinutes(rs))) +
     panel('w4', 'Review rounds', insRoundPanel(qr), sub(qr)) +
     panel('w4', 'Findings', insFindPanel(qf), sub(qf)) +
     panel('w4', 'Revert checks', insRevertPanel(qv), sub(qv)) +
     '</div><div class="instip" hidden></div>';
   if (focusSel) el.querySelector(focusSel)?.focus({ preventScroll: true });
+  scrollBack?.();
 }

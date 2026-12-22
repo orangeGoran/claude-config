@@ -124,6 +124,22 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     const withChat = await read();
     assert.ok(withChat.build > posted.build);
     assert.deepEqual(withChat.chats.map((c) => [c.kind, c.project, c.turns, c.cost]), [['project', 'insights-demo', 1, 0.5]]);
+    assert.equal(withChat.chats[0].account, null, 'no session cache: Unknown');
+    assert.deepEqual(withChat.accountNames, {});
+
+    // the account of a chat comes from the session cache; the names file gives only email, org and plan
+    const dashDir = path.join(insHome, '.claude', 'pipeline-dashboard');
+    writeFileSync(path.join(dashDir, 'session-accounts.json'), JSON.stringify({ v: 1, missing: {}, sessions: { 'sess-demo': {
+      file: 'demo.jsonl', size: 10, offset: 10, readAt: 1, covered: Date.parse('2026-11-21T11:00:00.000Z'),
+      state: { segs: [{ account: 'acct-demo-1', from: null }] } } } }));
+    const withCache = await read();
+    assert.ok(withCache.build > withChat.build, 'a session cache change makes a new body');
+    assert.equal(withCache.chats[0].account, 'acct-demo-1');
+    writeFileSync(path.join(dashDir, 'claude-accounts.json'), JSON.stringify({ 'acct-demo-1': {
+      email: 'ana@example.test', org: 'Demo Org', plan: 'Max', seen: '2026-11-21T10:00:00.000Z', extra: 'not sent' } }));
+    const withNames = await read();
+    assert.ok(withNames.build > withCache.build, 'a names file change makes a new body');
+    assert.deepEqual(withNames.accountNames, { 'acct-demo-1': { email: 'ana@example.test', org: 'Demo Org', plan: 'Max' } });
 
     // access (13A): the same checks as every other route
     const self = `127.0.0.1:${insPort}`;
@@ -398,6 +414,7 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   const render = fn('renderInsights');
   assert.match(render, /if \(!insData\) \{\n    el\.innerHTML = insErr \? '<div class="insmsg">Cannot load Insights: ' \+ esc\(insErr\) \+ '<\/div>' : '<div class="insmsg dim">loading…<\/div>';/);
   assert.match(render, /if \(focusSel\) el\.querySelector\(focusSel\)\?\.focus\(/, 'a redraw keeps the focus on the period, chip or Table button');
+  assert.match(render, /const scrollBack = insScrollKeep\(el, fa\);[\s\S]*el\.innerHTML = '<div class="insbar">[\s\S]*scrollBack\?\.\(\);/, 'a redraw keeps the focus on a scroll table');
   const load = pageBlock(page, 'async function loadInsights(', '\n}\n');
   assert.match(load, /if \(routerState\.pageNow === 'insights' && !insData\) renderInsights\(\);/, 'a failed reload keeps the numbers that are on the page');
   assert.doesNotMatch(load, /byId\('insights'\)\.innerHTML/);
@@ -488,7 +505,14 @@ test('the page: the run panels of Insights, the project picker on Insights and t
   assert.match(render, /const sub = \(q\) => '<span class="dim">' \+ esc\(insHave\(q\.have, q\.of\)\) \+ '<\/span>';/);
   for (const [t, f, q] of [['Review rounds', 'insRoundPanel', 'qr'], ['Findings', 'insFindPanel', 'qf'], ['Revert checks', 'insRevertPanel', 'qv']])
     assert.ok(render.includes("panel('w4', '" + t + "', " + f + '(' + q + '), sub(' + q + '))'), t);
+  // the Accounts panel and the Account cell of Most expensive runs use one colour map
+  assert.ok(render.includes("panel('w5', 'Accounts', insAccountPanel(accRows, acctNames, accLooks))"), 'the Accounts panel gets accLooks');
+  assert.ok(render.includes('insTopPanel(insTop(rs), look, acctNames, accLooks)'), 'Most expensive runs gets accLooks');
+  assert.ok(render.includes("insAccounts(rs, cs, insMetric === 'tokens' ? 'tokens' : 'usd')"), 'the account sums follow the $ / Tokens switch');
+  assert.match(readFileSync(new URL('../../features/watcher/watcher.mjs', import.meta.url), 'utf8'), /session accounts: \$\{redact\(r\.sessionsWarning\)\}/, 'the session cache warning goes through redact()');
+  assert.ok(render.indexOf("'Projects', insProjPanel(") < render.indexOf("'Accounts'"), 'Accounts after Projects');
   const css = pageCss();
+  assert.match(css, /\.insacct i\.pcx \{[^}]*background:var\(--pc\)/);
   assert.match(css, /\.inshb\.warn \.bar i \{ background:var\(--warn\); \}/);
   assert.match(css, /\.inshb\.bad \.bar i \{ background:var\(--bad\); \}/);
   // the header project picker: the chips are the names of the pick, and every sum leaves out the names outside it

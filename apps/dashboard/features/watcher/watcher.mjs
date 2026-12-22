@@ -19,6 +19,7 @@ const BUTTON_MARK_MS = 60 * 60 * 1000;
 const OWN_REPO_NOTE = "Not pulled: this is the dashboard's own repo. Pull and restart by hand (AGENTS.md).";
 const ledgerFailed = new Map();   // "project/slug" -> { src, at, log } of a run the insights ledger could not read
 const ledgerLogged = new Set();   // the log paths whose ledger error is logged already
+let sessionsLogged = null;   // the session cache warning that is logged already (null after a tick with no warning)
 // the start of the launcher line of .claude/scripts/auto-pipeline.sh (and its template copy) for a plan that is not on
 // origin/<base>: `SKIP: plan not on $BASE_REF: .plans/$plan_base — push it first`. A push fixes it, so the watcher
 // checks the plan again (#313); every other SKIP stays failed
@@ -736,6 +737,8 @@ const watchTick = async () => {
         // a run that is read now leaves `failed`: when it fails again later, the log says so again
         const stillFailing = new Set([...ledgerFailed.values()].map((f) => f.log));
         for (const f of ledgerLogged) if (!stillFailing.has(f)) ledgerLogged.delete(f);
+        if (r.sessionsWarning && r.sessionsWarning !== sessionsLogged) console.log(`watcher: insights: session accounts: ${redact(r.sessionsWarning)}`);
+        sessionsLogged = r.sessionsWarning || null;
       }
     } catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: insights: ${redact(e.message || e)}`); }
     // the sprints: the plan state once per tick, only when a group has an active or paused sprint, or an ended sprint

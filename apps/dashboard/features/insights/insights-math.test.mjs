@@ -316,6 +316,37 @@ test('the page: insTop lists the most expensive runs with their most expensive p
   assert.equal(m.insTop(rs, 2).length, 2);
   // the null-cost run is left out by the cost filter, not only by the cut to 8
   assert.deepEqual(m.insTop([insRun({ slug: 'none', cost: null }), insRun({ slug: 'one', cost: 1 })]).map((t) => t.slug), ['one']);
+  // the account split goes with the run; a run with no split gives null
+  const split = [{ account: 'acct-demo-1', share: 1, tokenShare: 1 }];
+  const withAcc = m.insTop([insRun({ slug: 'a', cost: 2, accounts: split }), insRun({ slug: 'b', cost: 1 })]);
+  assert.deepEqual(withAcc.map((t) => t.accounts), [split, null]);
+});
+
+test('insAccounts: the runs split by their account shares, Unknown, the chats added, the same total', () => {
+  const m = insM;
+  const tok = (n) => ({ input: n, cacheWrite: 0, cacheRead: 0, output: 0 });
+  const rs = [
+    insRun({ slug: 'split', cost: 10, tokens: tok(1000), accounts: [{ account: 'acct-demo-1', share: 0.7, tokenShare: 0.9 }, { account: 'acct-demo-2', share: 0.3, tokenShare: 0.1 }] }),
+    insRun({ slug: 'old', cost: 2, tokens: tok(500), accounts: null }),
+  ];
+  const cs = [{ kind: 'plan', account: 'acct-demo-2', cost: 1, tokens: tok(100), turns: 3 }, { kind: 'lead', account: null, cost: 0.5, tokens: tok(50), turns: 1 }];
+  const usd = m.insAccounts(rs, cs, 'usd');
+  assert.deepEqual(usd.map((r) => [r.account, Math.round(r.value * 100) / 100, r.runs, r.chats]),
+    [['acct-demo-1', 7, 1, 0], ['acct-demo-2', 4, 1, 1], [null, 2.5, 1, 1]]);
+  assert.ok(Math.abs(usd.reduce((s, r) => s + r.share, 0) - 1) < 1e-9);
+  assert.ok(Math.abs(usd.reduce((s, r) => s + r.value, 0) - (m.insSum(rs) + m.insSum(cs))) < 0.01, 'the account values add up to the total');
+  // the Tokens view uses tokenShare
+  const t = m.insAccounts(rs, cs, 'tokens');
+  assert.deepEqual(t.map((r) => [r.account, Math.round(r.value)]), [['acct-demo-1', 900], [null, 550], ['acct-demo-2', 200]]);
+  // three accounts whose stored units add up to 10000: the sum stays the run cost within $0.01
+  const three = [insRun({ cost: 9.99, accounts: [{ account: 'acct-demo-1', share: 0.3334, tokenShare: 0.3334 },
+    { account: 'acct-demo-2', share: 0.3333, tokenShare: 0.3333 }, { account: 'acct-demo-3', share: 0.3333, tokenShare: 0.3333 }] })];
+  const r3 = m.insAccounts(three, [], 'usd');
+  assert.equal(r3.length, 3);
+  assert.ok(Math.abs(r3.reduce((s, r) => s + r.value, 0) - 9.99) < 0.01);
+  // a row with no value is left out; nothing gives []
+  assert.deepEqual(m.insAccounts([insRun({ cost: 0, accounts: null })], [], 'usd'), []);
+  assert.deepEqual(m.insAccounts([], [], 'usd'), []);
 });
 
 test('the page: insPhaseMinutes gives the median wall minutes per phase', async () => {

@@ -3,7 +3,9 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { fastLaunchOf } from '../features/fast-lane/fast-lane.mjs';
 import { groupSummary, buildChain } from '../core/groups.mjs';
-import { LEDGER, CHAT_LEDGER, readLedger, insightsRuns, insightsChats, planCounts, planStamps } from '../insights.mjs';
+import { LEDGER, CHAT_LEDGER, readLedger, insightsRuns, insightsChats, planCounts, planStamps,
+  SESSION_ACCOUNTS, readSessionAccounts, chatAccount } from '../insights.mjs';
+import { ACCOUNTS_FILE, readAccountNames } from '../core/accounts.mjs';
 import { redact } from '../core/watch.mjs';
 
 /** The server context keys used by project state. */
@@ -135,10 +137,13 @@ const INSIGHTS_CACHE_MS = 10000;
 const prFlowFor = (proj) => { const { prsFor, prLists } = ctx; prsFor(proj); return prLists[proj.root]?.flow || []; };
 let insightsBuilds = 0, insightsCache = null;
 /**
- * Gives the JSON text of GET /api/insights: `{ build, runs, projects }`. `runs` comes from the
- * run log (insightsRuns(readLedger())), `projects` holds per registry entry the name, the plan counts,
+ * Gives the JSON text of GET /api/insights: `{ build, runs, chats, accountNames, projects }`. `runs` comes from the
+ * run log (insightsRuns(readLedger())), `chats` from the chat usage log, each entry with its `account`
+ * (chatAccount() of the session cache), `accountNames` holds only `email`, `org` and `plan` per account id,
+ * `projects` holds per registry entry the name, the plan counts,
  * `created` (the time stamps of the plan file names, planStamps()) and `prs` (the state, open and close
- * times of the newest 200 PRs that the PR list holds; [] until the list loads), with no local paths. The body is kept while the run log has the same size and
+ * times of the newest 200 PRs that the PR list holds; [] until the list loads), with no local paths. The body is kept while
+ * the run log, the chat usage log, the session cache and the names file have the same size and
  * change time and the body is less than INSIGHTS_CACHE_MS old. A request that is not a GET clears it.
  * The function is synchronous, so two requests cannot build at the same time.
  */
@@ -146,12 +151,21 @@ const insightsBody = () => {
   const { allProjects } = ctx;
   let key = 'none';
   try { const st = statSync(LEDGER); key = st.size + ':' + st.mtimeMs; } catch {}
-  try { const st = statSync(CHAT_LEDGER); key += '|' + st.size + ':' + st.mtimeMs; } catch {}
+  for (const f of [CHAT_LEDGER, SESSION_ACCOUNTS, ACCOUNTS_FILE]) {
+    key += '|';
+    try { const st = statSync(f); key += st.size + ':' + st.mtimeMs; } catch {}
+  }
   if (insightsCache && insightsCache.key === key && performance.now() - insightsCache.at < INSIGHTS_CACHE_MS) return insightsCache.body;
+  const cache = readSessionAccounts(SESSION_ACCOUNTS);
+  const accountNames = {};
+  for (const [id, n] of Object.entries(readAccountNames(ACCOUNTS_FILE))) {
+    accountNames[id] = { email: n?.email ?? null, org: n?.org ?? null, plan: n?.plan ?? null };
+  }
   const body = JSON.stringify({
     build: ++insightsBuilds,
     runs: insightsRuns(readLedger(LEDGER)),
-    chats: insightsChats(CHAT_LEDGER),
+    chats: insightsChats(CHAT_LEDGER, (line) => chatAccount(cache.sessions[line.session], line)),
+    accountNames,
     projects: allProjects().map((p) => ({ name: p.name, group: p.group || null, plans: planCounts(p), created: planStamps(p), prs: prFlowFor(p) })),
   });
   insightsCache = { key, at: performance.now(), body };

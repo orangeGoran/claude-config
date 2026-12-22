@@ -220,7 +220,7 @@ test('planCounts: a file is read again only when its size or change time changed
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('insightsRuns: v 1 and v 2 lines, the page fields only, newest first by launched or ended', () => {
+test('insightsRuns: v 1, v 2 and v 3 lines, the page fields only, newest first by launched or ended', () => {
   const src = { logSize: 1, logMtimeMs: 1, reportSize: null, reportMtimeMs: null };
   const ledger = new Map([
     ['demo-api/run-a', { v: 1, project: 'demo-api', slug: 'run-a', src, launched: '2026-11-20T10:00:00.000Z', ended: '2026-11-20T11:00:00.000Z',
@@ -229,12 +229,16 @@ test('insightsRuns: v 1 and v 2 lines, the page fields only, newest first by lau
       phases: { implement: { cost: 2, wall: 10, active: 8 } }, minutes: 30 }],
     ['demo-web/run-b', { v: 1, project: 'demo-web', slug: 'run-b', src, launched: null, ended: '2026-11-24T09:00:00.000Z',
       mode: 'verify', outcome: 'failed', status: 'FAILED: test', pr: null, results: 1, cost: 1.25, costSource: 'total', tokens: null, minutes: 5 }],
-    ['demo-web/run-c', { v: 3, project: 'demo-web', slug: 'run-c', src, launched: '2026-11-25T09:00:00.000Z', ended: '2026-11-25T09:00:00.000Z' }],
+    ['demo-web/run-c', { v: 4, project: 'demo-web', slug: 'run-c', src, launched: '2026-11-25T09:00:00.000Z', ended: '2026-11-25T09:00:00.000Z' }],
+    ['demo-web/run-e', { v: 3, project: 'demo-web', slug: 'run-e', src, launched: '2026-11-18T09:00:00.000Z', ended: '2026-11-18T10:00:00.000Z',
+      cost: 1, accounts: [{ account: 'acct-demo-1', share: 0.7, tokenShare: 0.6 }, { account: null, share: 0.3, tokenShare: 0.4 }] }],
     ['demo-web/run-d', { v: 2, project: 'demo-web', slug: 'run-d', src, launched: '2026-11-19T09:00:00.000Z', ended: '2026-11-19T10:00:00.000Z',
       rounds: 2, findings: { fixed: 1, deferred: 1, decided: 0, other: 0 }, revert: { killed: 4, survived: 1, invalid: 0 }, cost: 2 }],
   ]);
   const runs = insightsRuns(ledger);
-  assert.deepEqual(runs.map((r) => r.slug), ['run-b', 'run-a', 'run-d'], 'a v: 3 line is left out');
+  assert.deepEqual(runs.map((r) => r.slug), ['run-b', 'run-a', 'run-d', 'run-e'], 'a v: 4 line is left out');
+  assert.equal(runs[2].accounts, null, 'a v: 2 line has no accounts');
+  assert.deepEqual(runs[3].accounts, [{ account: 'acct-demo-1', share: 0.7, tokenShare: 0.6 }, { account: null, share: 0.3, tokenShare: 0.4 }]);
   for (const r of runs) for (const k of ['src', 'status', 'costSource', 'v']) assert.equal(k in r, false, k + ' is left out');
   assert.deepEqual(runs[1].tokens, { input: 1, cacheWrite: 0, cacheRead: 0, output: 1 }, 'the tokens go to the page ($ / Tokens switch)');
   assert.equal(runs[0].tokens, null);
@@ -242,7 +246,7 @@ test('insightsRuns: v 1 and v 2 lines, the page fields only, newest first by lau
   assert.equal(runs[0].launched, null);
   assert.deepEqual(runs[1].pr, { number: 7, url: 'https://github.test/o/r/pull/7' });
   assert.equal(runs[1].cost, 3.75);
-  assert.deepEqual(Object.keys(runs[1]).sort(), ['cost', 'ended', 'findings', 'launched', 'minutes', 'mode', 'outcome', 'phases', 'pr', 'project',
+  assert.deepEqual(Object.keys(runs[1]).sort(), ['accounts', 'cost', 'ended', 'findings', 'launched', 'minutes', 'mode', 'outcome', 'phases', 'pr', 'project',
     'results', 'revert', 'rounds', 'slug', 'tokens']);
   for (const k of ['rounds', 'findings', 'revert']) assert.equal(runs[1][k], null, 'a v: 1 line has no ' + k);
   assert.equal(runs[2].rounds, 2);
@@ -273,7 +277,7 @@ const FULL_REVIEW = [
 
 test('runRecord quality: all lines', () => {
   assert.deepEqual(rq(qualityReport({ review: FULL_REVIEW, tests: ['Revert checks: 4 killed, 1 survived, 0 invalid.'] })), {
-    v: 2, rounds: 2, findings: { fixed: 1, deferred: 1, decided: 1, other: 2 }, revert: { killed: 4, survived: 1, invalid: 0 },
+    v: 3, rounds: 2, findings: { fixed: 1, deferred: 1, decided: 1, other: 2 }, revert: { killed: 4, survived: 1, invalid: 0 },
   });
   // the same lines under ## Verification count too; **F1.** in bold counts
   const ver = reportOf() + '\n## Verification\n\n- **Round 1**: Claude.\n- **F1.** a.js — gist — fixed\n';
@@ -293,7 +297,7 @@ test('runRecord quality: the lean reviewer round line of skill-4-verify counts a
 test('runRecord quality: only the review sections are read', () => {
   const r = rq(reportOf() + '\n## Browser test\n\n- Round 3 (browser): 2 findings.\n- F1. x — gist — fixed\n' +
     '\n## Implementation\n\nRevert checks: 9 killed, 0 survived, 0 invalid.\n');
-  assert.deepEqual(r, { v: 2, rounds: null, findings: null, revert: null });
+  assert.deepEqual(r, { v: 3, rounds: null, findings: null, revert: null });
   // a ### heading does not end a section; the next ## heading does
   const s = rq(qualityReport({ review: ['- Round 1: x', '### Notes', '- Round 2: y'], extra: '\n## Browser test\n\n- Round 5: z\n' }));
   assert.equal(s.rounds, 2);
@@ -320,10 +324,10 @@ test('runRecord quality: the state rule', () => {
 
 test('runRecord quality: no data versus zero; the Revert line forms', () => {
   assert.deepEqual(rq(qualityReport({ review: ['- Round 1: 0 findings.'] })), {
-    v: 2, rounds: 1, findings: { fixed: 0, deferred: 0, decided: 0, other: 0 }, revert: null,
+    v: 3, rounds: 1, findings: { fixed: 0, deferred: 0, decided: 0, other: 0 }, revert: null,
   });
-  assert.deepEqual(rq(reportOf()), { v: 2, rounds: null, findings: null, revert: null });
-  assert.deepEqual(rq(null), { v: 2, rounds: null, findings: null, revert: null });
+  assert.deepEqual(rq(reportOf()), { v: 3, rounds: null, findings: null, revert: null });
+  assert.deepEqual(rq(null), { v: 3, rounds: null, findings: null, revert: null });
   assert.deepEqual(rq(qualityReport({ tests: ['Revert checks: 2 killed, 0 survived, 1 invalid'] })).revert, { killed: 2, survived: 0, invalid: 1 }, 'no final dot');
   assert.deepEqual(rq(qualityReport({ tests: ['Revert checks: 1 killed, 0 survived, 0 invalid.', 'Revert checks: 5 killed, 2 survived, 0 invalid.'] })).revert,
     { killed: 5, survived: 2, invalid: 0 }, 'the last line counts');
@@ -359,7 +363,7 @@ const oldLine = (proj, slug, extra = {}) => {
 };
 const QREPORT = qualityReport({ review: FULL_REVIEW, tests: ['Revert checks: 4 killed, 1 survived, 0 invalid.'] });
 
-test('syncLedger upgrade: a v 1 line with the same files gets one v 2 line, the log is not read', async () => {
+test('syncLedger upgrade: a v 1 line with the same files gets one v 3 line, with the stored usage fields and accounts', async () => {
   const w = world();
   try {
     const p = project(w, 'demo-api');
@@ -375,11 +379,13 @@ test('syncLedger upgrade: a v 1 line with the same files gets one v 2 line, the 
     assert.equal(r.added, 0);
     assert.equal(lines(w.file).length, 2);
     const last = readLedger(w.file).get('demo-api/run-a');
-    assert.equal(last.v, 2);
+    assert.equal(last.v, 3);
     assert.equal(last.rounds, 2);
     assert.deepEqual(last.findings, { fixed: 1, deferred: 1, decided: 1, other: 2 });
     assert.deepEqual(last.revert, { killed: 4, survived: 1, invalid: 0 });
-    assert.equal(last.cost, 9.99, 'the cost of the old line: the log (cost 1.5) was not parsed');
+    assert.equal(last.cost, 9.99, 'the cost of the old line: the usage fields of the log (cost 1.5) are not used');
+    assert.equal(last.minutes, 1);
+    assert.deepEqual(last.accounts, [{ account: null, share: 1, tokenShare: 1 }], 'no transcript: Unknown');
     const again = await syncLedger(opts(w, { projects: [p] }));
     assert.equal(again.unchanged, 1);
     assert.equal(again.upgraded, 0);
@@ -392,7 +398,7 @@ test('syncLedger upgrade: a v 1 line with the same files gets one v 2 line, the 
     const ch = await syncLedger(opts(w, { projects: [p] }));
     assert.equal(ch.added, 1);
     assert.equal(ch.upgraded, 0);
-    assert.equal(readLedger(w.file).get('demo-api/run-b').v, 2);
+    assert.equal(readLedger(w.file).get('demo-api/run-b').v, 3);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
 
@@ -415,7 +421,7 @@ test('syncLedger: a line of a newer format is never replaced', async () => {
     const p = project(w, 'demo-api');
     putRun(p, 'run-a', { report: QREPORT });
     mkdirSync(path.dirname(w.file), { recursive: true });
-    writeFileSync(w.file, oldLine(p, 'run-a', { v: 3 }) + '\n');
+    writeFileSync(w.file, oldLine(p, 'run-a', { v: 4 }) + '\n');
     assert.equal((await syncLedger(opts(w, { projects: [p] }))).unchanged, 1);
     writeFileSync(path.join(p.autoRunsDir, 'run-a.md'), QREPORT + '\nmore\n');
     assert.equal((await syncLedger(opts(w, { projects: [p] }))).unchanged, 1, 'a changed report');
@@ -424,7 +430,7 @@ test('syncLedger: a line of a newer format is never replaced', async () => {
     assert.equal(r.unchanged, 1, 'a changed log');
     assert.equal(r.added, 0);
     assert.equal(lines(w.file).length, 1);
-    assert.equal(readLedger(w.file).get('demo-api/run-a').v, 3);
+    assert.equal(readLedger(w.file).get('demo-api/run-a').v, 4);
   } finally { rmSync(w.dir, { recursive: true, force: true }); }
 });
 
@@ -678,4 +684,191 @@ test('runEta: the expected end of a running run from the past runs that ran long
   assert.equal(runEta(run, [...bad, ...own.slice(0, ETA_MIN_RUNS - 1)], t0), null);
   // no start time: no ETA
   assert.equal(runEta({ project: 'acme-web', startedAt: null }, own, t0), null);
+});
+
+// ---------- the split per Claude account (made-up accounts acct-demo-1 and acct-demo-2) ----------
+
+const owner = (acc) => JSON.stringify({ type: 'session-owner', accountUuid: acc, organizationUuid: 'org-demo' });
+const txMsg = (id, min) => JSON.stringify({ type: 'assistant', timestamp: T(min), message: { id } });
+// the session transcript of LOG_AGENT(sid): a1 to a3 on acct-demo-1, a4 on acct-demo-2 (each message weighs the same)
+const sessionTx = (projectsDir, sid = SID) => {
+  const dir = path.join(projectsDir, '-demo-folder');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, sid + '.jsonl'), joinLines([owner('acct-demo-1'), txMsg('msg-a1-' + sid, 1), txMsg('msg-a2-' + sid, 2),
+    txMsg('msg-a3-' + sid, 3), owner('acct-demo-2'), txMsg('msg-a4-' + sid, 4)]));
+  return path.join(dir, sid + '.jsonl');
+};
+const SPLIT = [{ account: 'acct-demo-1', share: 0.75, tokenShare: 0.75 }, { account: 'acct-demo-2', share: 0.25, tokenShare: 0.25 }];
+
+test('syncLedger accounts: a new run gets accounts, a cleanup keeps them, a v 2 line gets v 3 with the same usage fields', async () => {
+  const w = world();
+  try {
+    const p = project(w, 'demo-api');
+    putRun(p, 'run-a', { log: LOG_AGENT(), report: QREPORT });
+    const dayAgo = new Date(Date.now() - 86400000);
+    utimesSync(path.join(p.autoRunsDir, 'run-a.log'), dayAgo, dayAgo);
+    transcript(w.projectsDir);
+    sessionTx(w.projectsDir);
+    assert.equal((await syncLedger(opts(w, { projects: [p] }))).added, 1);
+    const first = readLedger(w.file).get('demo-api/run-a');
+    assert.equal(first.v, 3);
+    assert.deepEqual(first.accounts, SPLIT);
+    // a report-only change (a cleanup): the log is not read again, the accounts stay
+    const cleanedReport = path.join(p.autoRunsDir, 'run-a.md');
+    writeFileSync(cleanedReport, reportOf({ outcome: null, status: 'CLEANED — shipped' }));
+    // a day old (the log too, above): a run with no Outcome line whose files were just written counts as a live run
+    utimesSync(cleanedReport, dayAgo, dayAgo);
+    const clean = await syncLedger(opts(w, { projects: [p], readFile: (f, enc) => {
+      if (f.endsWith('.log')) throw new Error('the log must not be read');
+      return readFileSync(f, enc);
+    } }));
+    assert.equal(clean.added, 1);
+    assert.equal(clean.errors.length, 0);
+    const cleaned = readLedger(w.file).get('demo-api/run-a');
+    assert.deepEqual(cleaned.accounts, SPLIT);
+    // the same line as v: 2 (no accounts), and the subagent transcripts are gone: the stored fields stay. The launch time
+    // is the one of another time zone (the computer moved after the line was written): the report is not parsed again
+    const { accounts, ...rest } = cleaned;
+    const v2 = { ...rest, v: 2, launched: new Date(Date.parse(cleaned.launched) - 5 * 3600000).toISOString() };
+    writeFileSync(w.file, JSON.stringify(v2) + '\n');
+    rmSync(path.join(w.projectsDir, '-demo-folder', SID), { recursive: true, force: true });
+    const up = await syncLedger(opts(w, { projects: [p] }));
+    assert.equal(up.upgraded, 1);
+    const last = readLedger(w.file).get('demo-api/run-a');
+    assert.equal(last.v, 3);
+    assert.deepEqual(last, { ...v2, v: 3, accounts: SPLIT }, 'every stored field stays, only accounts is new');
+    assert.deepEqual(last.phases, first.phases,'the phases of the v 2 line, with the subagent cost');
+    assert.equal(last.cost, first.cost);
+    assert.deepEqual(last.tokens, first.tokens);
+    assert.equal(lines(w.file).length, 2);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('syncLedger accounts: a transcript that cannot be read gives no line, deferred, a retry after 10 minutes', async () => {
+  const w = world();
+  try {
+    const p = project(w, 'demo-api');
+    putRun(p, 'run-a', { log: LOG_AGENT() });
+    putRun(p, 'run-b', { log: LOG_AGENT('sess-demo-2') });
+    const txA = sessionTx(w.projectsDir);
+    sessionTx(w.projectsDir, 'sess-demo-2');
+    let broken = true, readsA = 0;
+    const readTranscript = (f, enc) => {
+      if (f === txA) { readsA++; if (broken) { const e = new Error('i/o error'); e.code = 'EIO'; throw e; } }
+      return readFileSync(f, enc);
+    };
+    const failed = new Map(), now = Date.now();
+    const r = await syncLedger(opts(w, { projects: [p], readTranscript, failed, now }));
+    assert.equal(r.added, 1, 'run-b after it is still added');
+    assert.equal(r.deferred, 1);
+    assert.deepEqual(r.errors, []);
+    assert.equal(readLedger(w.file).has('demo-api/run-a'), false);
+    assert.ok(failed.has('demo-api/run-a'));
+    const again = await syncLedger(opts(w, { projects: [p], readTranscript, failed, now: now + 5 * 60000 }));
+    assert.equal(again.added, 0);
+    assert.equal(readsA, 1, 'not read again within 10 minutes');
+    broken = false;
+    const later = await syncLedger(opts(w, { projects: [p], readTranscript, failed, now: now + 11 * 60000 }));
+    assert.equal(later.added, 1);
+    const line = readLedger(w.file).get('demo-api/run-a');
+    assert.equal(line.v, 3);
+    assert.deepEqual(line.accounts, SPLIT);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('syncLedger accounts: a log that changes while the transcripts are read counts as changing', async () => {
+  const w = world();
+  try {
+    const p = project(w, 'demo-api');
+    putRun(p, 'run-a', { log: LOG_AGENT() });
+    sessionTx(w.projectsDir);
+    const logPath = path.join(p.autoRunsDir, 'run-a.log');
+    const readTranscript = (f, enc) => { appendFileSync(logPath, result({ min: 9, cost: 1 }) + '\n'); return readFileSync(f, enc); };
+    const r = await syncLedger(opts(w, { projects: [p], readTranscript }));
+    assert.equal(r.changing, 1);
+    assert.equal(r.added, 0);
+    assert.equal(lines(w.file).length, 0);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('syncLedger accounts: the transcript bytes count against maxBytes', async () => {
+  const w = world();
+  try {
+    const p = project(w, 'demo-api');
+    putRun(p, 'run-a', { log: LOG_AGENT() });
+    putRun(p, 'run-b', { log: LOG_AGENT('sess-demo-2') });
+    sessionTx(w.projectsDir);
+    sessionTx(w.projectsDir, 'sess-demo-2');
+    // more than the first log, less than the first log and its transcript
+    const maxBytes = statSync(path.join(p.autoRunsDir, 'run-a.log')).size + 1;
+    const r = await syncLedger(opts(w, { projects: [p], maxBytes }));
+    assert.equal(r.added, 1);
+    assert.equal(r.deferred, 1);
+    assert.equal(readLedger(w.file).has('demo-api/run-b'), false);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+// a chat usage log with one line of the made-up session sess-chat-1, and its transcript
+const chatWorld = (w) => {
+  const chatFile = path.join(w.dir, 'dash', 'insights-chats.jsonl');
+  mkdirSync(path.dirname(chatFile), { recursive: true });
+  writeFileSync(chatFile, JSON.stringify({ v: 1, at: T(1), key: 'k-chat-1', kind: 'project', session: 'sess-chat-1', cost: null,
+    tokens: { input: 1, cacheWrite: 0, cacheRead: 0, output: 1 } }) + '\n');
+  const dir = path.join(w.projectsDir, '-demo-folder');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'sess-chat-1.jsonl'), joinLines([owner('acct-demo-1'), txMsg('msg-c1', 1)]));
+  return chatFile;
+};
+
+test('syncLedger accounts: a session cache that cannot be saved gives sessionsWarning, not an error', async () => {
+  const w = world();
+  try {
+    const chatFile = chatWorld(w);
+    const cache = path.join(w.dir, 'dash', 'session-accounts.json');
+    mkdirSync(cache);   // a folder: the rename fails
+    const r = await syncLedger(opts(w, { projects: [], sessions: { chatFile, file: cache } }));
+    assert.match(r.sessionsWarning, /\S/);
+    assert.deepEqual(r.errors, []);
+    rmSync(cache, { recursive: true });
+    const ok = await syncLedger(opts(w, { projects: [], sessions: { chatFile, file: cache } }));
+    assert.equal(ok.sessionsWarning, undefined);
+    assert.deepEqual(JSON.parse(readFileSync(cache, 'utf8')).sessions['sess-chat-1'].state.segs, [{ account: 'acct-demo-1', from: null }]);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('syncLedger accounts: a dry run does not write the session cache', async () => {
+  const w = world();
+  try {
+    const sessions = { chatFile: chatWorld(w), file: path.join(w.dir, 'dash', 'session-accounts.json') };
+    await syncLedger(opts(w, { projects: [], sessions, dryRun: true }));
+    assert.equal(existsSync(sessions.file), false);
+    await syncLedger(opts(w, { projects: [], sessions }));
+    assert.equal(existsSync(sessions.file), true, 'the same call without dryRun writes it');
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('syncLedger accounts: a beforeWrite that throws in the session cache save stops the call with that error', async () => {
+  const w = world();
+  try {
+    const chatFile = chatWorld(w);
+    const cache = path.join(w.dir, 'dash', 'session-accounts.json');
+    const lost = new Error('lost lock');
+    await assert.rejects(syncLedger(opts(w, { projects: [], sessions: { chatFile, file: cache }, beforeWrite: () => { throw lost; } })), (e) => e === lost);
+    assert.equal(existsSync(cache), false);
+  } finally { rmSync(w.dir, { recursive: true, force: true }); }
+});
+
+test('insightsChats: an accountOf that switches splits one chat day, with the same sum', () => {
+  const dir = tmpDir();
+  try {
+    const file = path.join(dir, 'chats.jsonl');
+    const line = (min, input) => JSON.stringify({ v: 1, at: T(min), key: 'k' + min, kind: 'plan', project: 'demo-api', slug: 'run-a',
+      session: 'sess-chat-1', cost: 1, tokens: { input, cacheWrite: 0, cacheRead: 0, output: 0 } });
+    writeFileSync(file, [line(1, 10), line(2, 20), line(40, 30)].join('\n') + '\n');
+    assert.deepEqual(insightsChats(file).map((e) => e.account), [null], 'no accountOf: one entry, account null');
+    const switchAt = Date.parse(T(30));
+    const entries = insightsChats(file, (o) => (Date.parse(o.at) < switchAt ? 'acct-demo-1' : 'acct-demo-2'));
+    assert.deepEqual(entries.map((e) => [e.account, e.turns, e.tokens.input, e.cost]), [['acct-demo-2', 1, 30, 1], ['acct-demo-1', 2, 30, 2]]);
+    assert.equal(entries.reduce((a, e) => a + e.tokens.input, 0), insightsChats(file)[0].tokens.input);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

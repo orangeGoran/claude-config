@@ -1,6 +1,7 @@
 // Compatibility entry for the Insights commands and existing imports.
 export * from './features/insights/ledger.mjs';
 export * from './features/insights/backfill.mjs';
+export * from './features/insights/accounts.mjs';
 import { main } from './features/insights/cli.mjs';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
