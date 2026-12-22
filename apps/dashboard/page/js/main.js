@@ -55,6 +55,7 @@ const { initScout = emptyFeature, scoutPeek = emptyFeature, openScout = emptyFea
 const { initFleet = emptyFeature, openFleet = emptyFeature } = FEATURE_PAGES.fleet || {};
 const { initTestLine = emptyFeature } = FEATURE_PAGES['test-line'] || {};
 const { initTelegram = emptyFeature } = FEATURE_PAGES.telegram || {};
+const { initPauseAll = emptyFeature } = FEATURE_PAGES['pause-all'] || {};
 const { fastLaneChip = emptyFeature, fastLaneSwitch = emptyFeature, fastLaneSaves = () => ({ set: async () => true, ready: async () => true }) } = FEATURE_PAGES['fast-lane'] || {};
 if (!FEATURE_PAGES.scout) document.getElementById('scoutBtn').hidden = true;
 if (!FEATURE_PAGES.fleet) document.getElementById('fleetBtn').hidden = true;
@@ -531,6 +532,7 @@ initInsightsPage({ byId, escA, projLook, get projLookKey() { return projLookKey;
 initTour({ byId, esc, setPage, syncUrl, renderList, renderDetail, IS_MAC, get nativeMenu() { return nativeMenu; }, get selected() { return selected; }, set selected(value) { selected = value; }, get plans() { return plans; } });
 initGuide({ panes: panesApi, get view() { return view; }, byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour, get scopeKey() { return scopeKey; }, set scopeKey(value) { scopeKey = value; }, get checkGroup() { return checkGroup; }, set checkGroup(value) { checkGroup = value; }, get projScope() { return projScope; }, get boardOn() { return boardOn; }, get state() { return state; }, get ch() { return ch; } });
 initTopMenu({ byId, post, escA, ago });
+initPauseAll({ byId, post, afterLaunch });
 initChatsSide({ byId, escA, selectionIn, openSession, openNewSession, showChecklist, find, post, closeSession, refresh, chatAnswered, chatUnread, markUnread, markAnswered, unreadChanged: () => renderList(), get openChatKey() { return ch && ch.key; }, get state() { return state; }, get pcs() { return pcs; }, get projScope() { return projScope; }, get selected() { return selected; }, set ckChat(v) { ckChat = v; }, set ckChatGroup(v) { ckChatGroup = v; } });
 initActivityBar({ byId, openSettings, leaveBoard, renderChatSide, get boardOn() { return boardOn; }, get view() { return view; } });
 const chatOperations = {

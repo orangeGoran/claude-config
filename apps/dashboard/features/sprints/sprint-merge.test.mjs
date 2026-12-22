@@ -181,6 +181,9 @@ test('mergeRepo: an open merge, changes or unpushed commits before the run give 
   const dirty = setup({ git: (k, w, args) => (w.startsWith('wt:') && args[0] === 'status' ? { ok: true, code: 0, out: ' M a.ts\n', err: '' } : null) });
   assert.equal((await dirty.m.mergeRepo('acme', 'demo', dirty.projOf('acme-api'), 'command')).reason,
     '~/wt/acme-api/sprint-demo has changes: commit or drop them, then run dash sprint-merge');
+  // edited files inside a submodule are not a change: git leaves them out only with this flag
+  const sub = setup({ git: (k, w, args) => (w.startsWith('wt:') && args[0] === 'status' && !args.includes('--ignore-submodules=dirty') ? { ok: true, code: 0, out: ' M contracts\n', err: '' } : null) });
+  assert.equal((await sub.m.mergeRepo('acme', 'demo', sub.projOf('acme-api'), 'command')).result, 'pushed');
   const ahead = setup({ git: (k, w, args) => (w.startsWith('wt:') && args[0] === 'rev-list' ? { ok: true, code: 0, out: '1\n', err: '' } : null) });
   const a = await ahead.m.mergeRepo('acme', 'demo', ahead.projOf('acme-api'), 'command');
   assert.equal(a.reason, '~/wt/acme-api/sprint-demo has commits that are not on origin/sprint/demo: push them or drop them, then run dash sprint-merge');

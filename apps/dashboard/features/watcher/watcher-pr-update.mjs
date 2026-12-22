@@ -74,6 +74,25 @@ const prUpdateBusy = async (proj, slug, plan, now) => {
     || (ch && (ch.busy || ch.waits.size)) || ctx.chatNow().parkedWorking(key) || localLocks.has(key));
 };
 /**
+ * Counts the changed tracked files of the run worktree `wt`, or gives null when git cannot read them. Two submodule
+ * states are not the owner's work and do not count: edited files inside a submodule (for example an OpenAPI export into
+ * `contracts/`), and a checkout that is behind its pointer (a merge moves the pointer, never the checkout). A checkout
+ * is behind when the history of the branch held its commit as the pointer before; any other moved pointer counts.
+ */
+const changedFiles = async (wt) => {
+  const st = await prUpdateGit(wt, ['status', '--porcelain=v2', '--untracked-files=no', '--ignore-submodules=dirty']);
+  if (!st.ok) return null;
+  let n = 0;
+  for (const line of st.out.split('\n').filter(Boolean)) {
+    // an unstaged change (`.M`) of a submodule whose commit moved (`SC..`); a quoted path counts as a change
+    const sub = (line.match(/^1 \.M SC\S\S 160000 160000 160000 \S+ \S+ ([^"].*)$/) || [])[1];
+    const at = sub ? (await prUpdateGit(path.join(wt, sub), ['rev-parse', 'HEAD'])).out.trim() : '';
+    const old = SHA.test(at) ? await prUpdateGit(wt, ['log', '-1', '-m', '--format=%H', '--find-object=' + at, 'HEAD', '--', ':(literal)' + sub]) : null;
+    if (!old || !old.ok || !old.out.trim()) n++;
+  }
+  return n;
+};
+/**
  * Updates one open auto/ PR (`item` = `{ branch, number, base, head }`): merges origin/<base> into its head in a
  * temporary worktree, sets the next version, commits and pushes with no force, then moves a clean run worktree
  * forward. Returns the event fields `{ result, sha?, version?, worktree?, reason?, kind?, files? }`; `result` is
@@ -104,14 +123,14 @@ const updateOnePr = async (proj, item, plan) => {
   const wt = worktreeOf(proj, slug);
   const wtVerdict = async () => {
     if (!existsSync(wt)) return worktreeVerdict({ exists: false });
-    const [br, st, ah] = await Promise.all([prUpdateGit(wt, ['rev-parse', '--abbrev-ref', 'HEAD']),
-      prUpdateGit(wt, ['status', '--porcelain', '--untracked-files=no']),
+    const [br, dirty, ah] = await Promise.all([prUpdateGit(wt, ['rev-parse', '--abbrev-ref', 'HEAD']),
+      changedFiles(wt),
       prUpdateGit(wt, ['rev-list', '--count', 'origin/' + branch + '..HEAD'])]);
-    if (!br.ok || !st.ok || !ah.ok) return { skip: 'cannot read the run worktree' };
+    if (!br.ok || dirty === null || !ah.ok) return { skip: 'cannot read the run worktree' };
     let isDashRepo = false;
     try { isDashRepo = realpathSync(wt) === realpathSync(DASH_REPO); } catch {}
     return worktreeVerdict({ exists: true, isDashRepo, branch: br.out.trim(), wanted: branch,
-      dirty: st.out.split('\n').filter(Boolean).length, ahead: +ah.out.trim() || 0 });
+      dirty, ahead: +ah.out.trim() || 0 });
   };
   const verdict = await wtVerdict();
   if (verdict.skip) return skip(verdict.skip);

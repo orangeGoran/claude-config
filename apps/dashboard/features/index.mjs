@@ -23,6 +23,7 @@ import { afterMergeRoutes, AFTER_MERGE_NEEDS } from './after-merge/routes.mjs';
 import { testWorkersRoutes, TEST_WORKERS_NEEDS } from './test-workers/routes.mjs';
 import { telegramRoutes, TELEGRAM_NEEDS } from './telegram/routes.mjs';
 import { stopRunRoutes, STOP_RUN_NEEDS } from './stop-run/routes.mjs';
+import { pauseAllRoutes, PAUSE_ALL_NEEDS } from './pause-all/routes.mjs';
 
 import { routes as chatRoutes, NEEDS as CHAT_NEEDS } from './chat/index.mjs';
 import { routes as conductorRoutes, NEEDS as CONDUCTOR_NEEDS } from './conductor/index.mjs';
@@ -43,6 +44,7 @@ export const FEATURES = [
   { name: 'settings', routes: onboardingRoutes, needs: ONBOARDING_NEEDS, css: ['guide.css'], page: ['guide.js', 'tour.js', 'launcher.js', 'panel.js', 'add-worker.js'], oldPage: { 'guide.js': 'setup/guide.js', 'tour.js': 'setup/tour.js', 'launcher.js': 'settings/launcher.js', 'panel.js': 'settings/panel.js' } },
   { name: 'sprints', routes: sprintsRoutes, needs: SPRINTS_NEEDS, css: ['sprints.css'], page: ['sprints.js', 'sprint-share.js'], oldPage: { 'sprints.js': 'checklist/sprints.js', 'sprint-share.js': 'checklist/sprint-share.js' } },
   { name: 'stop-run', routes: stopRunRoutes, needs: STOP_RUN_NEEDS },
+  { name: 'pause-all', routes: (ctx) => pauseAllRoutes(ctx), needs: PAUSE_ALL_NEEDS, css: ['pause-all.css'], page: ['page.js'] },
   { name: 'tabs', css: ['tabs.css'], page: ['session-tabs.js'], oldPage: { 'session-tabs.js': 'shell/session-tabs.js' } },
   { name: 'test-line', routes: testLineRoutes, needs: TEST_LINE_NEEDS, css: ['test-line.css'], page: ['drawer.js', 'workers-view.js'] },
   { name: 'test-workers', routes: testWorkersRoutes, needs: TEST_WORKERS_NEEDS },

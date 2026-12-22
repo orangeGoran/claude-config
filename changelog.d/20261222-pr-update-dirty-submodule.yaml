@@ -1,0 +1,7 @@
+kind: fixed
+audience: internal
+scope: dashboard
+summary: |
+  The automatic PR update no longer skips a run because it left generated files in a submodule such as contracts. A moved submodule pointer or a changed file in the repo still skips it.
+internal: |
+  `changedFiles()` in `features/watcher/watcher-pr-update.mjs` ignores edited files inside a submodule and a submodule checkout that is behind its pointer after an earlier merge. The sprint merge ignores edited submodule files too, as `merge-parent.mjs` does.

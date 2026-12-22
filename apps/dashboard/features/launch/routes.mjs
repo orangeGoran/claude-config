@@ -16,6 +16,7 @@ import { gateCheck, queueOrder, itemAction, dropReason } from '../../core/launch
 import { byOrder, firstBlocker } from '../../core/start-order.mjs';
 import { fastLaunchArg, fastLaunchOf } from '../fast-lane/fast-lane.mjs';
 import { quotaGuard, QUOTA_EVENT_AGE_MS } from './quota-guard.mjs';
+import { pauseStore } from './pause-store.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv', 'usageNow', 'enginesNow', 'addEvents', 'notifyMac'];
@@ -35,6 +36,7 @@ export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loa
  * - `queuedLaunch(queue, key)`: the `launch` field of a plan in line, for /api/state.
  * - `queueTick()`: one check of the launch line; `busy()`: true while a check runs or is scheduled.
  * - `quotaHoldNow()`, `codexHoldNow()`: the Claude and the Codex usage hold now, or null; `loadQuotaPct()`: the limit (%).
+ * - `pause`: the store of ⏸ Pause all (pause-store.mjs): the switch that closes the gate, and the stopped runs.
  * - `quotaWatch(projects)`: the watcher step of the quota events (quota-guard.mjs).
  */
 export function launchRoutes(ctx) {
@@ -43,6 +45,7 @@ export function launchRoutes(ctx) {
   const GATE_FILE = path.join(ctx.CENTRAL, 'launch-gate.json');
   const LAST_FILE = path.join(ctx.CENTRAL, 'launch-last.json');
   const quota = quotaGuard(ctx, GATE_FILE);  // the usage hold of the gate and the quota events (quota-guard.mjs)
+  const pause = pauseStore(ctx);             // ⏸ Pause all: closes the gate, and the runs to resume (pause-store.mjs)
   const DEFAULT_MAX_RUNS = 6;                // runs at the same time on the computer, all projects (⚙ Settings)
   const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
 
@@ -166,6 +169,7 @@ export function launchRoutes(ctx) {
       // a resume starts at once (not in line) but counts as a start: the next start from the line waits the gap (D3)
       noteStart();
       runLauncher(proj, ['--resume', slug, resumeFlag(proj, slug, mode)], [slug], ctx.enginesEnv(proj, resumePlanText(proj, slug)));
+      pause.forget(proj.name, slug);   // it runs again: ▶ Resume all must not resume it a second time
       return { ok: true };
     } finally { resuming.delete(key); }
   };
@@ -427,8 +431,9 @@ export function launchRoutes(ctx) {
     const usageMs = Math.round(performance.now() - tm);
     const maxRuns = loadGate();
     const q = quota.quotaHoldNow();
-    const g = gateCheck({ running, maxRuns, testHold: testHoldNow(), lastStartAt, gapMs: ctx.GAP_MS, now: Date.now(), quota: q });
-    const result = { ...g, running, maxRuns, lastStartAt, quota: q, at: Date.now() };
+    const paused = pause.reason();
+    const g = gateCheck({ paused, running, maxRuns, testHold: testHoldNow(), lastStartAt, gapMs: ctx.GAP_MS, now: Date.now(), quota: q });
+    const result = { ...g, running, maxRuns, lastStartAt, quota: q, paused, at: Date.now() };
     if (seq > lastGateSeq) { lastGate = result; lastGateSeq = seq; }
     const total = Math.round(performance.now() - start);
     if (total >= envMs('DASH_GATE_SLOW_MS', 5000, 600000)) console.log(slowGateLine(total, usageMs, times));
@@ -507,7 +512,7 @@ export function launchRoutes(ctx) {
       // only the gap holds the gate: check again when the gap ends. The gap and the queue timer are both 30 s,
       // so without this a check that comes some ms early would let the next start wait a second interval.
       const now = Date.now(), rest = ctx.GAP_MS - (now - gate.lastStartAt);
-      if (rest > 0 && rest <= ctx.GAP_MS && gateCheck({ ...gate, maxRuns: loadGate(), testHold: testHoldNow(), gapMs: 0, now }).open)
+      if (rest > 0 && rest <= ctx.GAP_MS && gateCheck({ ...gate, paused: pause.reason(), maxRuns: loadGate(), testHold: testHoldNow(), gapMs: 0, now }).open)
         setTimeout(queueTick, rest + 100).unref();
       return null;
     }
@@ -563,6 +568,43 @@ export function launchRoutes(ctx) {
     }
     return null;
   };
+  /**
+   * Resumes at most one run that ⏸ Pause all stopped, when the pause is off and the gate is open. True when one started.
+   * A run that is live again or has no worktree leaves the list; a held plan and a plan whose chat works wait.
+   * Runs inside withStartLock(), before startFromLine(): the stopped runs go before new plans.
+   */
+  const resumePaused = async (projects) => {
+    const { paused, runs } = pause.load();
+    if (paused || !runs.length) return false;
+    let gate = null;
+    for (const { project, slug } of runs) {
+      const key = project + '/' + slug, proj = projects.find((p) => p.name === project);
+      if (!proj?.hasPipeline || !existsSync(ctx.worktreeOf(proj, slug))) { pause.forget(project, slug); continue; }
+      const waits = () => {
+        const ch = ctx.chats.get(key);
+        return !!ctx.loadMeta(proj)[slug]?.hold || !!(ch && (ch.busy || ch.bg.size || ch.waits.size)) || !!ctx.parkedWorking(key);
+      };
+      if (waits()) continue;
+      gate ??= await gateNow(projects);
+      if (!gate.open) {
+        const rest = ctx.GAP_MS - (Date.now() - gate.lastStartAt);
+        if (rest > 0 && rest <= ctx.GAP_MS) setTimeout(queueTick, rest + 100).unref();
+        return false;
+      }
+      const before = () => {
+        ctx.fence();
+        return pause.reason() || (loadLast() !== gate.lastStartAt ? 'another start came first' : waits() ? 'the plan waits' : null);
+      };
+      const r = await resumeRun(proj, slug, undefined, before);
+      if (r.ok) {
+        ctx.invalidateState();
+        if (pause.load().runs.length) setTimeout(queueTick, ctx.GAP_MS + 100).unref();
+        return true;
+      }
+      if (r.busy === 'live') pause.forget(project, slug);
+    }
+    return false;
+  };
   // queueNext: the follow-up checks that are scheduled and not started yet (only their own callback lowers it)
   let queueing = false, queueAgain = false, queueNext = 0;
   /**
@@ -575,7 +617,7 @@ export function launchRoutes(ctx) {
     queueing = true;
     try {
       if (!ctx.holdsLock() && !ctx.takeLock()) return;
-      await withStartLock(() => startFromLine(ctx.allProjects()));
+      await withStartLock(async () => (await resumePaused(ctx.allProjects())) || startFromLine(ctx.allProjects()));
       const delay = ctx.TEST_TICK ? +process.env.DASH_TEST_QUEUE_DELAY_MS : 0;
       if (delay > 0) { console.log('launch queue: test delay'); await new Promise((r) => setTimeout(r, delay)); }
     } catch (e) {
@@ -755,7 +797,7 @@ export function launchRoutes(ctx) {
   ];
   return {
     routes, launches, launchPipeline, launchPlans, resumeRun, RESUME_BUSY, noteStart, loadLast, gateNow, lastGate: () => lastGate, testGateDelay, withStartLock,
-    itemFile, readQueue, queuedLaunch, queueTick, busy,
+    itemFile, readQueue, queuedLaunch, queueTick, busy, pause,
     quotaHoldNow: quota.quotaHoldNow, codexHoldNow: quota.codexHoldNow, quotaWatch: quota.quotaWatch, loadQuotaPct: quota.loadQuotaPct,
     QUOTA_EVENT_AGE_MS,
   };
