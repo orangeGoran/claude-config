@@ -182,6 +182,10 @@ test('card: a folded card stays on screen as its title line, with + to open it a
   assert.equal(afterMergeCards(projects, () => false, new Set())[0].folded, false, 'without a fold the card is open');
 });
 
+test('the after-merge cards show only in the open tray of the 🔔 pill', () => {
+  assert.match(pageCss(), /#toasts:not\(\.tray\) #amList \{ display:none; \}/);
+});
+
 test('card stack: the after-merge cards and the alert cards share one scroll area that fits the window', () => {
   const css = pageCss(), rule = (sel) => (css.match(new RegExp('^ *' + sel + ' \\{([^}]*)\\}', 'm')) || [])[1] || '';
   assert.match(rule('#toasts'), /max-height:calc\(100vh - \d+px\); overflow-y:auto;/);

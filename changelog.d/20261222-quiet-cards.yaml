@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The "PR merged: steps left" cards no longer cover the page. They wait behind the bell in the header, and a click on the bell shows them. At most 3 alert cards are open at the same time, and a "Hide all" button sits above the cards. Restart the dashboard after the update.
+internal: |
+  `#amList` shows only while `#toasts` has the class `tray`; `card.js` gives its card count to `setTodoCards()` of `alerts.js`, and `pillParts()` adds it to the pill. `capOpen()` keeps the newest 3 open alert cards open.

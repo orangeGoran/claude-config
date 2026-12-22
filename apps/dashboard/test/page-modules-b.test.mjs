@@ -205,3 +205,21 @@ test('pillParts offers Hide all while a card is open, and Clear all always', () 
   assert.match(alerts.pillParts([card('a', false)], true).html, /^Hide 1 /, 'the open tray keeps its Hide N');
   assert.equal(alerts.pillParts([card('a', true)], false).hidden, true, 'one open card: no pill');
 });
+
+test('pillParts counts the after-merge cards as hidden cards, and Clear all does not offer to clear them', () => {
+  const only = alerts.pillParts([], false, 6);
+  assert.equal(only.hidden, false, 'after-merge cards alone show the pill');
+  assert.match(only.html, /<\/svg>6$/);
+  assert.match(only.title, /^6 merged PRs with steps left\. /);
+  const both = alerts.pillParts([{ id: 'a', open: false }], false, 1);
+  assert.match(both.html, /<\/svg>2 .*The after-merge steps stay\./);
+  assert.match(both.title, /^1 hidden alert, 1 merged PR with steps left\. /);
+  assert.equal(alerts.pillParts([], true, 6).html, 'Hide 6');
+  assert.equal(alerts.pillParts([], false, 0).hidden, true);
+});
+
+test('capOpen keeps only the newest open cards open and drops no card', () => {
+  const cards = [['a', true], ['b', false], ['c', true], ['d', true], ['e', true]].map(([id, open]) => ({ id, open }));
+  assert.deepEqual(alerts.capOpen(cards).map((c) => c.id + (c.open ? '+' : '-')), ['a-', 'b-', 'c+', 'd+', 'e+']);
+  assert.equal(cards[0].open, true, 'the input stays unchanged');
+});

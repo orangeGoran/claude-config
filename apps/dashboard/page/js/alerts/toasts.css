@@ -5,6 +5,11 @@
             /* one scroll area for the after-merge cards and the alert cards, so a long stack never leaves the window; it stops below the header */
             max-height:calc(100vh - 84px); overflow-y:auto; overscroll-behavior:contain; }
   #toasts > * { flex-shrink:0; }
+  /* the after-merge cards are to-dos: they show only while the tray (the 🔔 pill) is open */
+  #toasts:not(.tray) #amList { display:none; }
+  /* "Hide all" stays in view while a long stack scrolls */
+  #toastHide { position:sticky; top:0; z-index:1; background:var(--panel); }
+  #toastHide[hidden] { display:none; }
   #toastList { display:flex; flex-direction:column; gap:8px; width:100%; }
   #toastList:empty { display:none; }
   /* the 🔔 pill sits in the header row before the clock (a .hdtl pill); "Hide all" and "Clear all" are links inside it */

@@ -1,7 +1,8 @@
 // The after-merge card: one card per merged PR whose body has steps in its "After merge" box. The card stays until
 // each step is ticked; the server keeps the ticks (POST /api/after-merge), so a reload, a restart or another browser
 // shows the same card. The – button folds a card to its title line (+ opens it again); the fold is kept in the browser,
-// and a folded card never leaves the screen while it has open steps. The × button closes it for good, also with open
+// and a folded card stays in the list while it has open steps. The cards are to-dos, so they never open over the page by
+// themselves: they count in the 🔔 pill of the header and show when the owner clicks it. The × button closes it for good, also with open
 // steps. A muted project shows no card.
 // The copy button of a step, and Copy steps, put the text on the clipboard, with the PR link, ready to paste to an agent.
 // Guide: docs/plans-dashboard.md, "After-merge card".
@@ -80,6 +81,7 @@ export function paintAfterMerge() {
   if (html === lastSig) return;
   lastSig = html;
   list.innerHTML = html;
+  ctx.setTodoCards(cards.length);
 }
 
 /** Connects the after-merge cards to the page: a list above the alert cards, and its clicks. */
@@ -89,7 +91,7 @@ export function initAfterMerge(operations) {
   if (!box || ctx.byId('amList')) return;
   const list = document.createElement('div');
   list.id = 'amList';
-  box.insertBefore(list, box.firstChild);
+  box.insertBefore(list, ctx.byId('toastList'));
   list.addEventListener('click', async (ev) => {
     const card = ev.target.closest('.amcard');
     if (!card) return;

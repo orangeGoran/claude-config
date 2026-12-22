@@ -13,7 +13,7 @@ import { initFaviconRing, unseen, setMood, setSelTitle, paintTitle } from './she
 import { initPrTabs, openRunLink, prStateWord, prNumChip, prChip, saveViewed, localOnly, marksKey, isViewed, saveRecheck, isRecheck, marksText, prTabs, filesBtn, drawHdTabs, bindPrTabs, PR_CHIP } from './pr/tabs.js';
 import { initPlans, renderList, modeLabel, ago, visibleWts, wtChips } from './ship/plans.js';
 import { initPlanRows, starting, notStarted, inLine, lineWhy, waitsStart, startRank, shownStartKeys, startKeys, dotClass, chatAnswered, chatUnread, markAnswered, markUnread, chatChip, autoChips, matchesFields, keyOfPrLink, matchesQ, visiblePlans, archivedMatches, doneOnly, setDoneOnly } from './ship/plan-rows.js';
-import { initAlerts, alertBody, alertUser, checkAlerts } from './alerts/alerts.js';
+import { initAlerts, alertBody, alertUser, checkAlerts, setTodoCards } from './alerts/alerts.js';
 import { scopeHas, scopeFor, scopeValid, scopeOpenSwitch, alertMuted } from './shell/scope.js';
 import { initScopeMenu, scopeSet, setProjScope, drawScopeBtn, drawScopeMenu, muteSave, muteLocal, muteBusy } from './shell/scope-menu.js';
 import { initTopMenu } from './shell/top-menu.js';
@@ -347,7 +347,7 @@ initAlerts({ panes: panesApi,
   get ch() { return ch; }, get selected() { return selected; }, set selected(value) { selected = value; },
   set lastPrDraw(value) { view.prDraw = value; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; },
 });
-initAfterMerge({ byId, esc, escA, projLook, alertMuted, post, get state() { return state; } });
+initAfterMerge({ byId, esc, escA, projLook, alertMuted, post, setTodoCards, get state() { return state; } });
 initRouter({ pageFromUrl, byId, loadInsights, closeLog, applyView, renderEmptyDetail, readUrl, revealInSide, drawScopeBtn,
   renderList, renderDetail, renderBoard, scrollToSelected, saveTabViews, saveScope: () => saveScope(), drawSessionTabs, openSettings, openScout, openFleet, get ckGroups() { return ckGroups; }, scopeSet, showChecklist, startTour, openGuide,
   get firstPaint() { return firstPaint; }, get state() { return state; },

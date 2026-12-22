@@ -68,15 +68,34 @@ function openFromAlert(key, tab) {
   ctx.scrollToSelected();
 }
 // A card in the page for each alert. Only a card that asks you to act (opensOpen) opens on the page; it stays
-// open until you hide it with the – button (or Hide all), it never hides by itself. Each other card starts hidden.
+// open until you hide it with the – button (or Hide all), or until MAX_OPEN newer cards are open. Each other card starts hidden.
+// The after-merge cards (features/after-merge) are to-dos, not alerts: they never open by themselves, only with the tray.
 // Hidden cards wait behind the 🔔 pill in the header (before the clock); a click on the pill shows them again. Only a click on the card (it opens the plan) or × removes it. The list is kept
 // in the browser, so a reload or a dashboard restart keeps it. A newer card for the same plan and
 // event replaces the older one.
-let alertCards = [], trayOpen = false;
+const MAX_OPEN = 3;   // more open cards than this cover the page
+let alertCards = [], trayOpen = false, todos = 0;
 try { alertCards = JSON.parse(localStorage.getItem('dash-alert-cards') || '[]'); } catch {}
 function saveCards() {
-  alertCards = alertCards.slice(-30);
+  alertCards = capOpen(alertCards.slice(-30));
   try { localStorage.setItem('dash-alert-cards', JSON.stringify(alertCards)); } catch {}
+}
+/** Gives the alert cards `cards` (oldest first) with only the newest `max` open cards open; the older ones go behind the 🔔 pill. */
+export function capOpen(cards, max = MAX_OPEN) {
+  const keep = new Set(cards.filter((c) => c.open).slice(-max));
+  return cards.map((c) => (c.open && !keep.has(c) ? { ...c, open: false } : c));
+}
+/** Sets the number of after-merge cards that wait behind the 🔔 pill, and paints the pill. */
+export function setTodoCards(n) {
+  if (n === todos) return;
+  todos = n;
+  paintCards();
+}
+/** Hides every card: the open alerts and the tray. They wait behind the 🔔 pill. */
+function hideAllCards() {
+  alertCards = alertCards.map((c) => ({ ...c, open: false }));
+  trayOpen = false;
+  saveCards(); paintCards();
 }
 function setCard(id, change) {
   const c = alertCards.find((x) => x.id === id);
@@ -87,7 +106,7 @@ function setCard(id, change) {
 function paintCards() {
   const list = ctx.byId('toastList'), pill = ctx.byId('toastPill');
   const hidden = alertCards.filter((c) => !c.open);
-  if (!hidden.length) trayOpen = false;
+  if (!hidden.length && !todos) trayOpen = false;
   const shown = alertCards.filter((c) => c.open || trayOpen);
   list.innerHTML = shown.map((c) => {
     const at = new Date(c.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -97,25 +116,29 @@ function paintCards() {
       (c.open ? '<button class="th" title="Hide. It waits behind the 🔔 pill." aria-label="Hide">–</button>' : '') +
       '<button class="tx" title="Close" aria-label="Close">×</button></div>';
   }).join('');
-  const pp = pillParts(alertCards, trayOpen);
+  ctx.byId('toasts').classList.toggle('tray', trayOpen);   // the after-merge cards show only in the open tray
+  ctx.byId('toastHide').hidden = !shown.length && !trayOpen;
+  const pp = pillParts(alertCards, trayOpen, todos);
   pill.hidden = pp.hidden; pill.innerHTML = pp.html; pill.title = pp.title;
+  pill.setAttribute('aria-expanded', String(trayOpen));
 }
 /**
  * Gives the 🔔 pill of the alert cards `cards` as { hidden, html, title }. The pill shows when cards are hidden, or when
  * two or more cards are on screen, so "Clear all" is always in reach; "Hide all" shows when one or more cards are open.
- * `tray` is true while the hidden cards show.
+ * `tray` is true while the hidden cards show. `todo` is the number of after-merge cards: they count as hidden cards, and
+ * "Clear all" does not touch them.
  */
-export function pillParts(cards, tray) {
-  const hidden = cards.filter((c) => !c.open), open = cards.length - hidden.length;
+export function pillParts(cards, tray, todo = 0) {
+  const hidden = cards.filter((c) => !c.open).length, open = cards.length - hidden, waits = hidden + todo;
   const hideAll = open ? '<span class="clr" data-hide title="Hide every open alert. They wait behind this pill.">Hide all</span>' : '';
-  const clear = '<span class="clr" data-clear title="Close every alert">Clear all</span>';
-  const links = (hideAll ? hideAll + ' ' : '') + clear;
-  const html = !hidden.length ? links.replace('class="clr"', 'class="clr solo"')
-    : (tray ? 'Hide ' + hidden.length : icon('bell') + hidden.length) + ' ' + links;
-  const n = hidden.length + ' hidden alert' + (hidden.length > 1 ? 's' : '');
-  const title = !hidden.length ? 'Hide or close every alert'
-    : tray ? 'Hide these alerts again' : n + '. Click to show the alerts you hid or did not get to';
-  return { hidden: !hidden.length && cards.length < 2, html, title };
+  const clear = cards.length ? '<span class="clr" data-clear title="Close every alert' + (todo ? '. The after-merge steps stay.' : '') + '">Clear all</span>' : '';
+  const links = [hideAll, clear].filter(Boolean).join(' ');
+  const html = !waits ? links.replace('class="clr"', 'class="clr solo"')
+    : (tray ? 'Hide ' + waits : icon('bell') + waits) + (links ? ' ' + links : '');
+  const n = [hidden ? hidden + ' hidden alert' + (hidden > 1 ? 's' : '') : '',
+    todo ? todo + ' merged PR' + (todo > 1 ? 's' : '') + ' with steps left' : ''].filter(Boolean).join(', ');
+  const title = !waits ? 'Hide or close every alert' : tray ? 'Hide these cards again' : n + '. Click to show them';
+  return { hidden: !waits && cards.length < 2, html, title };
 }
 /**
  * True when a new alert card of kind `kind` opens on the page: a card that asks the owner to act ('warn': needs you,
@@ -277,18 +300,20 @@ ctx.byId('toastList').addEventListener('click', (e) => {
   openFromAlert(c.key, c.tab);
 });
 ctx.byId('toastPill').addEventListener('click', (e) => {
-  if (e.target.closest('[data-hide]')) { alertCards.forEach((c) => { c.open = false; }); trayOpen = false; saveCards(); }
-  else if (e.target.closest('[data-clear]')) { alertCards = []; saveCards(); }
-  else if (!alertCards.some((c) => !c.open)) return;
+  if (e.target.closest('[data-hide]')) return hideAllCards();
+  if (e.target.closest('[data-clear]')) { alertCards = []; saveCards(); }
+  else if (!todos && !alertCards.some((c) => !c.open)) return;
   else trayOpen = !trayOpen;
   paintCards();
 });
+ctx.byId('toastHide').addEventListener('click', hideAllCards);
 // the list is one list across tabs
 window.addEventListener('storage', (e) => {
   if (e.key !== 'dash-alert-cards') return;
   try { alertCards = JSON.parse(e.newValue || '[]'); } catch { alertCards = []; }
   paintCards();
 });
+alertCards = capOpen(alertCards);
 paintCards();
 ctx.byId('alertBtn').addEventListener('click', async () => {
   alertsOn = !alertsOn;
