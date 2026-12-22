@@ -277,6 +277,39 @@ test('a project chat: Archive waits for the agent (a turn or a background task),
   } finally { for (const s of [...old, noKind]) rmSync(path.join(pcAskDir(), s + '.json'), { force: true }); }
 });
 
+test('GET /api/chat-search: finds a project chat by the text of one answer, in the picked projects only', async () => {
+  // a made-up chat whose title does not hold the words; only its answer does
+  const slug = 'chat-20990102-000000', ses = 'ses-text-search-probe';
+  const chatFile = path.join(pcAskDir(), slug + '.json');
+  const tDir = path.join(home, '.claude', 'projects', repo.replace(/[^a-zA-Z0-9]/g, '-'));
+  const transcript = path.join(tDir, ses + '.jsonl');
+  mkdirSync(pcAskDir(), { recursive: true });
+  mkdirSync(tDir, { recursive: true });
+  writeFileSync(chatFile, JSON.stringify({ root: true, chat: 'ask', title: 'Zephyr question', own: [ses], createdAt: '2099-01-02T00:00:00Z' }));
+  const rec = (type, uuid, text) => JSON.stringify({ type, uuid, message: { role: type, content: [{ type: 'text', text }] } });
+  writeFileSync(transcript, [rec('user', 'u-1', 'Why is the zephyr build red?'), rec('assistant', 'u-2', 'The zephyr build did not start: the runner was offline.')].join('\n') + '\n');
+  const hitsOf = async (qs) => {
+    const res = await get('/api/chat-search' + qs);
+    assert.equal(res.status, 200, qs);
+    return (await res.json()).hits;
+  };
+  const ours = (hits) => hits.filter((h) => h.project === 'demo' && h.slug === slug);
+  try {
+    assert.deepEqual(ours(await hitsOf('?q=did%20not%20start&projects=demo')),
+      [{ project: 'demo', slug, snippet: 'The zephyr build did not start: the runner was offline.' }]);
+    assert.deepEqual(await hitsOf('?q=ab&projects=demo'), [], 'under 3 characters: no hits');
+    assert.deepEqual(await hitsOf('?projects=demo'), [], 'no q: no hits');
+    assert.deepEqual(await hitsOf('?q=did%20not%20start&projects=unknown'), [], 'an unknown project');
+    assert.deepEqual(await hitsOf('?q=did%20not%20start&projects='), [], 'an empty pick');
+    assert.equal(ours(await hitsOf('?q=did%20not%20start')).length, 1, 'no projects parameter: every project');
+    await hitsOf('?q=fix(chat)');
+    assert.equal(await raw('GET', '/api/chat-search?q=did%20not%20start', { Host: `127.0.0.1:${port}`, 'Sec-Fetch-Site': 'cross-site' }), 403, 'another site');
+  } finally {
+    rmSync(chatFile, { force: true });
+    rmSync(transcript, { force: true });
+  }
+});
+
 test('the server: a project chat start that throws answers with the error code only and logs through redact()', async () => {
   const src = readFileSync(new URL('./project-chat.mjs', import.meta.url), 'utf8');
   const fn = src.slice(src.indexOf('const projectChatStart = '), src.indexOf('const projectChatArchive = '));

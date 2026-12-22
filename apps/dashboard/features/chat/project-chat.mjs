@@ -3,9 +3,10 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { planStamp } from '../contracts-jump/contracts-jump.mjs';
 import { makeTitleQueue } from './chat-titles.mjs';
+import { makeChatSearch, isLeadRead } from './chat-search.mjs';
 
 /** The server context keys used by project chats. */
-export const PROJECT_CHAT_NEEDS = ['chatNow', 'chatMessage', 'transcriptDirFor', 'tilde', 'redact', 'json', 'pngBytes', 'copyDir', 'clipboardImageJxa', 'SUMMARY_MODEL', 'ENV', 'NO_SUMMARY'];
+export const PROJECT_CHAT_NEEDS = ['chatNow', 'chatMessage', 'transcriptDirFor', 'tilde', 'redact', 'json', 'pngBytes', 'copyDir', 'clipboardImageJxa', 'SUMMARY_MODEL', 'ENV', 'NO_SUMMARY', 'allProjects'];
 
 /** Makes the project chat functions and routes from the server context. */
 export function projectChatRoutes(ctx) {
@@ -15,6 +16,8 @@ export function projectChatRoutes(ctx) {
   // --- project chats (the ⌘N sheet): a root chat with no plan file, docs/plans-dashboard.md "New session" ---
   /** The slug of a project chat: `chat-` and the stamp of its start. A plan slug starts with a digit, so they never meet. */
   const PROJECT_CHAT = /^chat-\d{8}-\d{6}$/;
+  // the text search of the Chats side view: one object, so its text cache lives as long as the server
+  const chatSearch = makeChatSearch({ chatNow: ctx.chatNow, transcriptDirFor, allProjects: () => ctx.allProjects(), PROJECT_CHAT });
   const NO_PLAN_SKILL = 'This project has no /skill-1-plan. Set it up with /bootstrap-project first.';
   /** Gives true when the project has the project skill /skill-1-plan, which a "New plan" chat sends. */
   const hasPlanSkill = (proj) => existsSync(path.join(proj.root, '.claude', 'skills', 'skill-1-plan', 'SKILL.md'));
@@ -50,7 +53,7 @@ export function projectChatRoutes(ctx) {
       // leadRead: no message was sent in it yet (no session of its own), so it was only read and gets no Chats row
       const ids = [...new Set([...(Array.isArray(a.own) ? a.own : []), id, a.current?.base, a.fromLead?.session].filter((x) => typeof x === 'string' && x))];
       out.push({ slug, type: a.chat, title: a.aiTitle || a.title || slug, asked: a.title || '', createdAt: a.createdAt || null, lastActive, archived: !!a.archived, pinned: pins.has(slug), ids,
-        fromLead: !!(a.fromLead && a.fromLead.session), leadRead: !!(a.fromLead && a.fromLead.session) && !(Array.isArray(a.own) && a.own.length),
+        fromLead: !!(a.fromLead && a.fromLead.session), leadRead: isLeadRead(a),
         chatting, chatWaits: ch?.waits.size || 0 });
     }
     return out.sort((x, y) => (x.slug < y.slug ? 1 : x.slug > y.slug ? -1 : 0));
@@ -155,6 +158,19 @@ export function projectChatRoutes(ctx) {
     try { mkdirSync(ctx.copyDir(), { recursive: true }); writeFileSync(file, png); } catch { return json(res, 500, { error: 'cannot write the image' }); }
     const err = await new Promise((r) => execFile('osascript', ['-l', 'JavaScript', '-e', ctx.clipboardImageJxa(), file], (e) => r(e)));
     return err ? json(res, 500, { error: 'the clipboard refused the image' }) : json(res, 200, { ok: true });
+  } },
+  // the Chats side view search: the chats with every word in one question or answer (docs/plans-dashboard.md, "Chats side view").
+  // projects: a comma list of names; no parameter searches every project, an empty value none
+  { method: 'GET', path: '/api/chat-search', handler: async ({ res, url }) => {
+    const p = url.searchParams;
+    const names = p.has('projects') ? String(p.get('projects') || '').split(',').map((s) => s.trim()).filter(Boolean) : null;
+    try {
+      return json(res, 200, { hits: await chatSearch.search(p.get('q') || '', names) });
+    } catch (e) {
+      // a fixed answer: the error text can hold a path
+      console.log('chat search: ' + redact(String((e && e.message) || e)));
+      return json(res, 500, { error: 'The chat search failed.' });
+    }
   } },
   ];
   return { routes, PROJECT_CHAT, hasPlanSkill, projectChatsOf, projectChatStart, projectChatArchive, projectChatPin };
