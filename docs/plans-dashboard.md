@@ -179,13 +179,27 @@ A pipeline run that is not at a final status gets `## Status: ENDED — stopped 
 
 Example: the run of `a.md` is in Verify. You click ■ Stop and OK. The claude session and its test run end, the plan shows ENDED, and a later ▶ Resume starts again in the same worktree.
 
+## Pause all runs
+
+**Pause all** in the header stops the pipeline runs of all projects and holds new ones, so you can run one plan alone. It asks first. Each live run is stopped as with ■ Stop: its session, its tests and its parts on the test workers end; its worktree and its report stay. A run whose launcher sets up at that moment stops when its session starts.
+
+While the pause is on, the button says **Resume all (n)**, and the launch gate is closed with the reason `all pipeline runs are paused by you`: no plan starts from the line or from its `Waits for:` lines, no run resumes by itself after a usage limit, and `dash resume` is refused. Your own ⟳ Resume and **Start now** on a plan still work: that plan runs alone.
+
+**Resume all** opens the gate. The launch line resumes the stopped runs one after another (run slots, quota and the 30 s gap apply), before it starts new plans. A held plan waits for ▶ Release. A run that you resumed by hand during the pause is not resumed again. With the launch line off, all of them resume at once.
+
+Example: 5 runs run and 12 plans wait. You click **Pause all**: the 5 runs show ENDED. You click ⟳ Resume on `a`, and it runs alone to its PR. You click **Resume all (4)**: the other 4 runs continue, then the line goes on.
+
+- The pause does not stop generic runs, chats, PR updates, branch suites and the bootstrap upgrade runs ([Fleet waves](#fleet-waves)), so you can roll out new templates during a pause.
+- A resumed run continues in its worktree with the skills and scripts of its branch. It gets the changes of `main` only when `main` is merged into the branch.
+- The file is `~/.claude/pipeline-dashboard/pause-all.json` (`{ "paused", "at", "runs": [{ "project", "slug" }] }`), so a restart keeps the pause. `GET /api/pause-all` gives it; `POST /api/pause-all` with `{"paused": <true or false>}` changes it.
+
 Generic run state (pid, exit code, log) lives under `~/.claude/pipeline-dashboard/`. Statuses, tags, ⏸ Hold and the fast-lane pick are written to `~/.claude/pipeline-dashboard/state/<project>/plan-meta.json` for every project, never into the repo.
 
 ## Launch queue
 
 ▶ Launch and "Launch queued" do not start the plans of a pipeline project at once. They put them in one line (the launch queue) for the whole computer. The dashboard starts the next plan in line only when a run slot is free, so a batch of 20 plans does not start at once.
 
-A plan starts only when all three checks pass (the launch gate):
+A plan starts only when [Pause all](#pause-all-runs) is off and all three checks pass (the launch gate):
 
 - the Claude usage is below the quota limit (default 90 %, ⚙ Settings → "Hold at Claude or Codex usage (%)", 50 to 100). The weekly window is checked first, then the 5-hour window. A reading at or above the limit closes the gate with the reason `weekly quota 94% - no new runs; switch subscription or wait until 2026-12-14 21:00` (or `5-hour quota 97% - no new runs; wait until <time> or switch subscription`). A window past its reset time does not hold.
 - fewer runs than the limit run on the computer, all projects together (default 6, ⚙ Settings → "Runs at the same time (all projects)"). A run counts when its process is live, when it is starting, or when its report says it is running and changed in the last minute. So a run that died together with its launcher (for example in a reboot) gives its place to the next plan after 1 minute. A live run of a plan that is in `done/` counts too, and so does a Claude session that works in a plan's worktree from a terminal. The chat panel of the dashboard does not count.

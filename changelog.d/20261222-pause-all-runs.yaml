@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard header has a Pause all button. It stops the pipeline runs of all projects and holds new ones, so one plan can run alone. Resume all continues the stopped runs.
+internal: |
+  New feature folder `apps/dashboard/features/pause-all/` with `GET` and `POST /api/pause-all`. The launch gate reads the switch from `pause-all.json` (`features/launch/pause-store.mjs`), and the launch line resumes the stopped runs before it starts new plans.

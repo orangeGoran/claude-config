@@ -231,6 +231,10 @@ const KNOWN_USES = {
   'test/page-modules-c.test.mjs': ['chat', 'pr', 'launch', 'plans'],
   // The launch queue reads the lane when a plan starts.
   'features/launch/routes.mjs': ['fast-lane'],
+  // Pause all reads the process list as the Stop action does.
+  'features/pause-all/routes.mjs': ['stop-run'],
+  // The Pause all tests use the real launch line and the real Stop action.
+  'features/pause-all/pause-all.test.mjs': ['launch', 'stop-run'],
   // Dashboard tests import the plan tree.
   'test/dashboard-plans.test.mjs': ['plans'],
   // Project run tests build plan state.

@@ -30,6 +30,13 @@ test('gateCheck: the first failed check wins (runs before the test hold before t
   assert.equal(gateCheck({ ...calm, testHold: 'test hold', lastStartAt: NOW }).reason, 'test hold');
 });
 
+test('gateCheck and gateText: the pause of the owner comes first', () => {
+  const g = gateCheck({ ...calm, paused: 'paused by you', running: 6, quota: { reason: 'quota' } });
+  assert.deepEqual(g, { open: false, reason: 'paused by you' });
+  assert.equal(gateCheck({ ...calm, paused: null }).open, true);
+  assert.equal(gateText({ ...g, paused: 'paused by you', quota: { reason: 'quota' }, running: 6, maxRuns: 6 }), 'paused by you (run slots 6/6)');
+});
+
 test('gateCheck: the CPU load and the memory do not hold; only the run slots do', () => {
   assert.deepEqual(gateCheck({ ...calm, running: 7, maxRuns: 8, load: 30, cores: 14, budget: 10, memFree: 5, minFreePct: 20 }), { open: true, reason: null });
   assert.deepEqual(gateCheck({ ...calm, running: 8, maxRuns: 8, load: 0.1 }), { open: false, reason: 'runs 8/8' });

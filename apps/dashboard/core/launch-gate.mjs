@@ -77,13 +77,14 @@ export function quotaNote(hold) {
 /**
  * Tells if the gate lets a plan start now. Returns `{ open, reason }`; `reason` is null when the gate is open.
  * The checks run in this order, and the first one that fails gives the reason:
- * the Claude quota (`quota`, a hold of `quotaHold()`; a null `quota` skips this check), the runs on the computer
+ * the owner's pause (`paused`, a reason text; empty skips this check), the Claude quota (`quota`, a hold of `quotaHold()`; a null `quota` skips this check), the runs on the computer
  * (`running` < `maxRuns`), the test hold (`testHold`, a reason text of the DASH_GATE_HOLD_FILE test hook; empty skips
  * this check), and the gap since the last start (`now - lastStartAt` >= `gapMs`; a `lastStartAt` after `now` counts as 0).
  * The CPU load and the memory are not checked: the test runs wait in the test line and run on the test workers.
  * Example: `{ running: 8, maxRuns: 8, ... }` → `{ open: false, reason: 'runs 8/8' }`.
  */
-export function gateCheck({ quota, running, maxRuns, testHold, lastStartAt, gapMs, now }) {
+export function gateCheck({ paused, quota, running, maxRuns, testHold, lastStartAt, gapMs, now }) {
+  if (paused) return { open: false, reason: paused };
   if (quota) return { open: false, reason: quota.reason };
   if (running >= maxRuns) return { open: false, reason: `runs ${running}/${maxRuns}` };
   if (testHold) return { open: false, reason: String(testHold) };
@@ -94,13 +95,13 @@ export function gateCheck({ quota, running, maxRuns, testHold, lastStartAt, gapM
 
 /**
  * Gives the full text of a closed gate, for the row of a plan that waits for a run slot.
- * Returns null when `g` is null or the gate is open. The lead is `g.quota.reason` when `g.quota` is set (the quota
+ * Returns null when `g` is null or the gate is open. The lead is `g.paused` when it is set, else `g.quota.reason` when `g.quota` is set (the quota
  * check runs first), else "all run slots are in use" when `running >= maxRuns`, else `g.reason`.
  * Example: `{ open: false, reason: 'runs 8/8', running: 8, maxRuns: 8 }` → `all run slots are in use (run slots 8/8)`.
  */
 export function gateText(g) {
   if (!g || g.open) return null;
-  const lead = g.quota ? g.quota.reason : g.running >= g.maxRuns ? 'all run slots are in use' : g.reason;
+  const lead = g.paused ? g.paused : g.quota ? g.quota.reason : g.running >= g.maxRuns ? 'all run slots are in use' : g.reason;
   return `${lead} (run slots ${g.running}/${g.maxRuns})`;
 }
 

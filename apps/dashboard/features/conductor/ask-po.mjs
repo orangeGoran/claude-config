@@ -352,7 +352,7 @@ export function askPoRoutes(ctx) {
   /**
    * Writes the PO answers of the stopped run of the plan `b.slug` of the project `b.project` into the plan in the
    * run's worktree and resumes the run (POST /api/conductor/resume, plan 4c-3 D6–D9). It checks first: the owner,
-   * the project and the plan, the plan's chat, the owner's hold, the Claude usage hold, a report with `NEEDS DECISION`, no question for the
+   * the project and the plan, the plan's chat, the owner's hold, ⏸ Pause all, the Claude usage hold, a report with `NEEDS DECISION`, no question for the
    * owner, PO questions that parse (fewer than BULLETS_MAX), the worktree plan, the start holds of the plan (its own
    * PO questions, sprintBaseHold(), mergeWait()), and an answer in the watcher's question cache for each open
    * question. Then `resumeRun()` of the launch feature writes the lines (in `before`) and starts the launcher.
@@ -377,6 +377,8 @@ export function askPoRoutes(ctx) {
     if (working()) return okNo(CHAT_BUSY);
     if (loadMeta(proj)[slug]?.hold) return no(409, 'held by you');
     // a start outside the launch gate checks the Claude usage hold itself (apps/dashboard/AGENTS.md)
+    const paused = launchNow()?.pause?.reason() ?? null;
+    if (paused) return okNo(paused);
     const quota = launchNow()?.quotaHoldNow?.() ?? null;
     if (quota) return okNo('the Claude usage hold is on: ' + quota.reason);
     const report = runSource(proj, slug);

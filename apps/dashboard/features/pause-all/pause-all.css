@@ -1,0 +1,3 @@
+  /* ⏸ Pause all in the header: .hdtl sets display, so the hidden attribute needs its own rule */
+  #pauseAllBtn[hidden] { display:none; }
+  #pauseAllBtn:disabled { opacity:.6; cursor:default; }
