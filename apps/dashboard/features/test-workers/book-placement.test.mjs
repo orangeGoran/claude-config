@@ -343,6 +343,23 @@ test('the order of the owner:the first place gets the part before a faster worke
   assert.equal(book.workers().find((w) => w.name === 'pc').rank, null);
 });
 
+test('workers(): a ranked worker stays in the list with its place after the book forgets it; This Mac is never in it', () => {
+  const { book, tick } = fake({ benchV: 1 });
+  // seen, with no open poll: the book forgets the worker after 10 min
+  for (const name of ['mini', 'pc']) book.seen(name, { budget: 6, os: 'darwin', caps: [], speed: null });
+  book.setRank(new Map([['pc', 1], [HERE_NAME, 2], ['box', 3]]));
+  assert.deepEqual(book.workers().map((w) => w.name), ['box', 'mini', 'pc']);
+  tick(11 * 60_000);
+  const asleep = (name, rank) => ({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: false, jobs: [], speed: null, rank, refused: null });
+  assert.deepEqual(book.workers(), [asleep('box', 3), asleep('pc', 1)], 'mini has no place: forgotten');
+  // an off and ranked name is listed once
+  book.setOff(['pc']);
+  assert.deepEqual(book.workers(), [asleep('box', 3), { ...asleep('pc', 1), off: true }]);
+  book.setOff([]);
+  book.setRank(new Map());
+  assert.deepEqual(book.workers(), [], 'no place any more: not listed');
+});
+
 test('the order of the owner:the lower place first, a tie goes to more free cores; setRank(new Map()) gives the speed order back', () => {
   const { book } = fake({ benchV: 1, hereSpeed: () => sc(35000) });
   poll(book, 'mini', 4, sc(40000));

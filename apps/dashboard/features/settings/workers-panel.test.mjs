@@ -182,8 +182,20 @@ test('openSettings: an order file with no place for This Mac opens with it first
   });
 });
 
-test('openSettings: a ranked worker that is not in the list: Save with no edit of the order posts no place', async () => {
-  // the order file is mini 1, @here 2, pc 3, and mini did not poll for a long time
+test('openSettings: a move of two workers keeps the place of a sleeping worker and of This Mac', async () => {
+  const awake = (name, rank) => ({ name, os: 'darwin', budget: 6, held: 0, off: false, rank });
+  const pc = { name: 'pc', os: null, budget: null, held: 0, polling: false, seenAt: null, off: false, rank: 2 };
+  const w = { ...W, hereName: '@here', hereRank: 3, workers: [awake('box', 4), awake('lab', 5), awake('mini', 1), pc] };
+  await withForm(w, async ({ byId, moves, ranks }) => {
+    assert.deepEqual(rowNames(byId('logbody').innerHTML), ['mini', 'pc', '@here', 'box', 'lab']);
+    moves['up:lab'].on.click();
+    await byId('saveReg').on.click();
+    assert.deepEqual(ranks(), [{ name: 'box', rank: 5 }, { name: 'lab', rank: 4 }], 'pc stays 2 and This Mac stays 3');
+  });
+});
+
+test('openSettings: a gap in the places of the order file: Save with no edit of the order posts no place', async () => {
+  // the order file is @here 2, pc 3: no name has place 1
   await withForm(withHere(2, { pc: 3 }), async ({ byId, moves, ranks }) => {
     assert.deepEqual(rowNames(byId('logbody').innerHTML), ['@here', 'pc']);
     assert.equal(panel.settingsDirty(), false);

@@ -152,6 +152,18 @@ test('POST /api/workers/rank with @here: the file and GET /api/workers hold its 
   } finally { f.done(); }
 });
 
+test('GET /api/workers lists a ranked worker that does not poll, with its place', async () => {
+  const f = fake();
+  try {
+    writeFileSync(f.file, JSON.stringify({ rank: { mini: 1, box: 2, '@here': 3, pc: 4 } }));
+    const { call, made } = build(f);
+    const w = (await call('GET', '/api/workers')).obj;
+    assert.deepEqual(w.workers.map((x) => [x.name, x.rank, x.off, x.polling]), [['box', 2, false, false], ['mini', 1, false, true], ['pc', 4, false, true]]);
+    assert.equal(w.hereRank, 3);
+    await made.close();
+  } finally { f.done(); }
+});
+
 test('POST /api/workers/offer with ahead: a worker above this Mac → 200; none free → 204, never 202; the same id after its window → 410; a bad ahead → 400', async () => {
   const f = fake();
   try {

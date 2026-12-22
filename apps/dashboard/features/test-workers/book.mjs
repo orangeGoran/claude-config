@@ -218,8 +218,8 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   on its next run. Example: `new Map([['mini', 1]])` puts `mini` before every other worker that can take the job.
  *   The name HERE_NAME is the place of this computer; only an ahead offer reads it (see `offer(spec)`).
  * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>], speed, rank, refused }]`, sorted by name. The list
- *   holds a worker that polled in the last 10 min, holds a job, or is off (an off name that never polled has `os`,
- *   `budget`, `seenAt` and `speed` null). `speed` is the score of its last poll (`{ ms, at, v }`), or null. `rank` is its place in the owner's order, or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
+ *   holds a worker that polled in the last 10 min, holds a job, is off or has a place in the owner's order (an off or
+ *   ranked name that the book does not know has `os`, `budget`, `seenAt` and `speed` null); never HERE_NAME. `speed` is the score of its last poll (`{ ms, at, v }`), or null. `rank` is its place in the owner's order, or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
  *   `refused` is its last refusal `{ reason, project, at }` (project: the registry name or null), or null; it stays while the
  *   book keeps the worker. Example: `mini` refused a part of acme-web → `{ reason: 'origin not allowed', project: 'acme-web', at }`.
  * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since, status }]` of the reserved, waiting,
@@ -690,8 +690,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name), speed: w.speed ? { ...w.speed } : null,
         rank: rank.get(w.name) ?? null, refused: w.refused ? { ...w.refused } : null,
       }));
-      for (const name of off) {
-        if (!workers.has(name)) list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: rank.get(name) ?? null, refused: null });
+      // an off or ranked name that the book does not hold (it sleeps): the Settings form needs its switch and its place
+      for (const name of new Set([...off, ...rank.keys()])) {
+        if (name === HERE_NAME || workers.has(name)) continue;
+        list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: off.has(name), jobs: [], speed: null, rank: rank.get(name) ?? null, refused: null });
       }
       return list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     },

@@ -245,8 +245,8 @@ export async function openSettings() {
   }
   const ord = startOrder(wk);
   const rankNow = () => ranksOf(ord, wkNames);
-  // the places shown when the form opened: an order file with no place for This Mac shows it at place 1, and a ranked
-  // worker that is not in the list leaves a gap that the form closes; both are no edit of the owner. Only a Save after
+  // the places shown when the form opened: an order file with no place for This Mac shows it at place 1, and a gap in
+  // the places of the file is closed by the form; both are no edit of the owner. Only a Save after
   // an edit of the order posts places. It compares with rankSaved, so it then also posts these places
   let rankOpen = rankNow();
   // true while a Save of the order did not end well: the next Save posts the places that are left
