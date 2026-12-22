@@ -86,6 +86,12 @@
   .inshb.warn .bar i { background:var(--warn); }
   .inshb.bad .bar i { background:var(--bad); }
   .inshb .v { font-variant-numeric:tabular-nums; color:var(--dim); white-space:nowrap; }
+  /* the Account cell of Most expensive runs: a split bar, one part per account (--pc is set only on .pcx) */
+  .instable td .insdot + .insdot { margin-left:3px; }
+  .insacct { display:inline-flex; width:56px; height:6px; margin-left:6px; vertical-align:middle; border-radius:3px; overflow:hidden; background:var(--sel); }
+  .insacct i.pcx { display:block; height:100%; background:var(--pc); }
+  /* the Accounts panel: an email with its plan needs a wider label column than a kind or a phase */
+  .insacctp .inshb { grid-template-columns:minmax(70px, 45%) 1fr auto; }
   .instscroll { overflow-x:auto; }
   .instable { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
   .instable th, .instable td { text-align:right; padding:5px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
@@ -118,6 +124,11 @@
   @media (max-width:520px) {
     section#insights { padding:10px 10px 30px; }
     .inskpis { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+    /* a phone: the label and the value on one line, the bar under them, so a label is not cut to a few letters */
+    .inshb, .insacctp .inshb { grid-template-columns:minmax(0, 1fr) auto; row-gap:3px; }
+    .inshb .bar { grid-column:1 / -1; grid-row:2; }
+    /* the split bar of the Account cell goes under the dots, at the right like the dots, so the cell stays narrow */
+    .insacct { display:flex; width:32px; margin:3px 0 0 auto; }
   }
   .bbar input[type=search] { background:var(--input); color:var(--fg); border:1px solid var(--line); border-radius:8px;
           padding:4px 10px; font-size:calc(12px * var(--fs)); width:calc(220px * var(--fs)); }

@@ -1,7 +1,7 @@
 // Unit tests of the usage route with a temporary home and server context.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { usageRoutes, USAGE_NEEDS } from '../routes/usage.mjs';
@@ -169,11 +169,35 @@ test('usage gives the signed-in Claude and Codex accounts, and null when there i
   const idToken = ['e30', Buffer.from(JSON.stringify(claims)).toString('base64url'), 'sig'].join('.');
   writeFileSync(path.join(ctx.HOME, '.codex', 'auth.json'), JSON.stringify({ tokens: { id_token: idToken } }));
   const state = usage.usageState();
-  assert.deepEqual(state.claude.account, { email: 'ana@example.test', org: 'Example Org', plan: 'Max' });
+  assert.deepEqual(state.claude.account, { id: null, email: 'ana@example.test', org: 'Example Org', plan: 'Max' });
+  // an account with no id is not saved in the names file
+  assert.equal(existsSync(path.join(ctx.CENTRAL, 'claude-accounts.json')), false);
   assert.deepEqual(state.codex.account, { email: 'ana@example.test', org: null, plan: 'plus' });
   // an API key login of Codex has no email
   writeFileSync(path.join(ctx.HOME, '.codex', 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'sk-test-0000', tokens: null }));
   assert.deepEqual(usage.usageState().codex.account, { email: null, apiKey: true });
+});
+
+test('usageState gives the Claude account id and saves the account in claude-accounts.json', () => {
+  const ctx = fakeCtx(), usage = usageRoutes(ctx);
+  writeFileSync(path.join(ctx.HOME, '.claude.json'), JSON.stringify({ oauthAccount: {
+    accountUuid: 'acct-demo-1', emailAddress: 'ana@example.test', organizationName: 'Example Org', planDisplayName: 'Max' } }));
+  const state = usage.usageState();
+  assert.deepEqual(state.claude.account, { id: 'acct-demo-1', email: 'ana@example.test', org: 'Example Org', plan: 'Max' });
+  const saved = JSON.parse(readFileSync(path.join(ctx.CENTRAL, 'claude-accounts.json'), 'utf8'));
+  assert.deepEqual(Object.keys(saved), ['acct-demo-1']);
+  const { seen, ...entry } = saved['acct-demo-1'];
+  assert.deepEqual(entry, { email: 'ana@example.test', org: 'Example Org', plan: 'Max' });
+  assert.ok(!Number.isNaN(Date.parse(seen)));
+});
+
+test('usageState still gives the Claude account when the names file cannot be read or saved', () => {
+  const ctx = fakeCtx(), usage = usageRoutes(ctx);
+  const names = path.join(ctx.CENTRAL, 'claude-accounts.json');
+  mkdirSync(names, { recursive: true });   // a folder in place of the file
+  writeFileSync(path.join(ctx.HOME, '.claude.json'), JSON.stringify({ oauthAccount: {
+    accountUuid: 'acct-demo-1', emailAddress: 'ana@example.test', organizationName: 'Example Org', planDisplayName: 'Max' } }));
+  assert.deepEqual(usage.usageState().claude.account, { id: 'acct-demo-1', email: 'ana@example.test', org: 'Example Org', plan: 'Max' });
 });
 
 test('POST /api/usage/login gives the sign-in command of the tool and refuses another tool', async () => {

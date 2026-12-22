@@ -4,10 +4,11 @@
 //
 //   node apps/dashboard/insights.mjs --migrate [--dry-run]
 //
-// Each line holds `v: 2`, the project, the slug, the size and change time of the run's log
+// Each line holds `v: 3`, the project, the slug, the size and change time of the run's log
 // and report (`src`), the launch and end times, the mode, the outcome, the status, the PR, the
-// review rounds, the review findings, the revert checks, the cost, the tokens, and the cost and
-// minutes of each phase. An older `v: 1` line has no quality fields. The last line of a project + slug
+// review rounds, the review findings, the revert checks, the cost, the tokens, the cost and
+// minutes of each phase, and the split per Claude account (`accounts`). An older `v: 2` line has no
+// `accounts`, a `v: 1` line also no quality fields. The last line of a project + slug
 // pair is the valid one. The dashboard's event watcher (server.mjs, "event watcher") adds the
 // line of a new run by itself; the --migrate command adds the lines of all old runs. Both call
 // syncLedger(), which holds insights.jsonl.lock while it reads and appends.
@@ -22,6 +23,7 @@ import { fileURLToPath } from 'node:url';
 import { claudeDir } from '../../core/env.mjs';
 import { execFileSync } from 'node:child_process';
 import { parseLog, loadSubagents, phaseRows, applyCosts, sumModelUsage } from '../../../../.claude/scripts/run-usage.mjs';
+import { sessionIndex, runAccounts, syncSessionAccounts, SESSION_ACCOUNTS } from './accounts.mjs';
 
 /** The path of the ledger file. */
 export const LEDGER = path.join(claudeDir(), 'pipeline-dashboard', 'insights.jsonl');
@@ -82,7 +84,7 @@ function reportFields(reportText) {
 }
 
 /** The format version of the ledger lines that runRecord() writes. A line with a lower `v` is upgraded by syncLedger(). */
-const LINE_V = 2;
+const LINE_V = 3;
 const ROUND_RE = /^\s*[-*]\s+\**Round ([1-9]\d*)\b/;
 const FINDING_RE = /^\s*(?:[-*]\s+)?\**F(\d+)\**(?:\s+\([^)\n]*\))?\.\**(?:\s|$)/;
 const STATE_RE = /^\**(fixed|deferred|decided)\b/i;
@@ -128,9 +130,8 @@ function qualityFields(reportText) {
   return { rounds, findings, revert };
 }
 
-/** Builds the usage fields of a ledger line from the log text (the calls and order of run-usage.mjs main()). */
-function usageFields(logText, projectsDir) {
-  const parsed = parseLog(logText ?? '');
+/** Builds the usage fields of a ledger line from the parseLog() result of the log (the calls and order of run-usage.mjs main()). */
+function usageFields(parsed, projectsDir) {
   if (!parsed.results.length) return { results: 0, cost: null, costSource: null, tokens: null, phases: {}, minutes: null };
   const subagents = loadSubagents(parsed.sessionIds, projectsDir);
   const rows = phaseRows(parsed, subagents);
@@ -164,18 +165,24 @@ function usageFields(logText, projectsDir) {
 }
 
 /**
- * Makes one ledger line (an object, `v: 2`) for one run.
+ * Makes one ledger line (an object, `v: 3`) for one run.
  * When `previous` has the same log size and log change time as `src`, the usage fields
  * (results, cost, costSource, tokens, phases, minutes) come from `previous` and the log is
- * not parsed (`logText` can be null). Else the log is parsed with run-usage.mjs, and the
- * subagent transcripts are read from `projectsDir`. The report fields and the quality fields
- * (rounds, findings, revert) come from `reportText` (null: no report). An outcome, mode, PR,
- * launch time, rounds, findings or revert that is null keeps the value of `previous`.
+ * not parsed (`logText` can be null). Else the log is parsed with run-usage.mjs (or `parsed`, its
+ * parseLog() result, is used), and the subagent transcripts are read from `projectsDir`. The report
+ * fields and the quality fields (rounds, findings, revert) come from `reportText` (null: no report).
+ * An outcome, mode, PR, launch time, rounds, findings or revert that is null keeps the value of
+ * `previous`. `accounts` is the runAccounts() split; `undefined` keeps `previous.accounts` (else null).
+ * A `v: 2` line as `previous` with the same log and report as `src` keeps all its fields and gets only `accounts`.
  */
-export function runRecord({ project, slug, logText, reportText, src, previous = null, projectsDir = defaultProjectsDir() }) {
+export function runRecord({ project, slug, logText, parsed = null, reportText, src, previous = null, projectsDir = defaultProjectsDir(), accounts }) {
+  const split = accounts !== undefined ? accounts : previous?.accounts ?? null;
+  // a report parsed again can give another value (its launch time has no offset), so an upgrade keeps the stored fields
+  if (previous?.v === 2 && sameSrc(previous.src, src)) return { ...previous, v: LINE_V, accounts: split };
   const reuse = previous && previous.src && src
     && previous.src.logSize === src.logSize && previous.src.logMtimeMs === src.logMtimeMs;
-  const usage = reuse ? Object.fromEntries(USAGE_FIELDS.map((k) => [k, previous[k] ?? null])) : usageFields(logText, projectsDir);
+  const usage = reuse ? Object.fromEntries(USAGE_FIELDS.map((k) => [k, previous[k] ?? null]))
+    : usageFields(parsed ?? parseLog(logText ?? ''), projectsDir);
   const rep = { ...reportFields(reportText), ...qualityFields(reportText) };
   for (const k of CARRIED) if (rep[k] == null && previous && previous[k] != null) rep[k] = previous[k];
   return {
@@ -185,6 +192,7 @@ export function runRecord({ project, slug, logText, reportText, src, previous = 
     mode: rep.mode, outcome: rep.outcome, status: rep.status, pr: rep.pr,
     rounds: rep.rounds, findings: rep.findings, revert: rep.revert,
     ...usage,
+    accounts: split,
   };
 }
 
@@ -425,20 +433,20 @@ export function planStamps({ plansDir, doneDir }) {
 }
 
 const RUN_FIELDS = ['project', 'slug', 'launched', 'ended', 'mode', 'outcome', 'pr', 'rounds', 'findings', 'revert',
-  'results', 'cost', 'tokens', 'phases', 'minutes'];
+  'results', 'cost', 'tokens', 'phases', 'minutes', 'accounts'];
 const runTime = (r) => { const t = Date.parse(r.launched || r.ended); return Number.isNaN(t) ? 0 : t; };
 
 /**
  * Makes the run list of GET /api/insights from the Map of readLedger(). Keeps the lines with
- * `v` 1 or 2, copies only the fields project, slug, launched, ended, mode, outcome, pr, rounds,
- * findings, revert, results, cost, tokens, phases and minutes (a missing field gives null, so a
- * `v: 1` line has no quality data; a missing `phases` gives {}), and sorts the runs newest first
- * by `launched`, else `ended`.
+ * `v` 1, 2 or 3, copies only the fields project, slug, launched, ended, mode, outcome, pr, rounds,
+ * findings, revert, results, cost, tokens, phases, minutes and accounts (a missing field gives null, so a
+ * `v: 1` line has no quality data and a `v: 2` line no accounts; a missing `phases` gives {}), and sorts
+ * the runs newest first by `launched`, else `ended`.
  */
 export function insightsRuns(ledger) {
   const out = [];
   for (const line of ledger.values()) {
-    if (!line || (line.v !== 1 && line.v !== LINE_V)) continue;
+    if (!line || ![1, 2, LINE_V].includes(line.v)) continue;
     const r = {};
     for (const k of RUN_FIELDS) r[k] = line[k] ?? null;
     if (!r.phases || typeof r.phases !== 'object') r.phases = {};
@@ -533,9 +541,11 @@ const statSrc = (logPath, reportPath) => {
 
 /**
  * Adds a ledger line for each finished run whose log or report changed since its last line,
- * or whose last line has an older format (`v` below 2). The new line of an older line with the
- * same files counts as `upgraded` (its usage fields come from that line, the log is not read),
- * the others as `added`. A last line of a newer format (`v` above 2) is never replaced.
+ * or whose last line has an older format (`v` below 3). The new line of an older line with the
+ * same files counts as `upgraded` (its usage fields come from that line; the log is read only for
+ * the runAccounts() split, with the transcripts of `projectsDir`, read through `readTranscript`), the
+ * others as `added`. A last line of a newer format (`v` above 3) is never replaced. A run whose
+ * transcript cannot be read writes no line: it goes into `failed` and counts as deferred.
  * `projects` is `[{ name, autoRunsDir }]`. A run is skipped while `isLive(name, slug)` is true,
  * or while its report says `running` (or has no report or no Outcome line) and its newest file
  * change is less than `staleMs` before `now`. At most `limit` lines, and log reads up to
@@ -543,13 +553,17 @@ const statSrc = (logPath, reportPath) => {
  * read counts as changing. A run whose read failed is put in `failed` (`{ src, at, log }`) and
  * tried again when its files change or after 10 minutes. `beforeWrite` runs before
  * each append; its error and an append error go up. With `dryRun`, nothing is written and no lock is taken.
+ * After the runs, with `sessions` (`{ chatFile, file }`; default the chat usage log and the session cache
+ * when `file` is LEDGER), it calls syncSessionAccounts() with the bytes left (at least 8 MB): an error of
+ * `beforeWrite` goes up, any other error gives `sessionsWarning` (its message), not an entry of `errors`.
  * Returns `{ busy: true, reason }` when the lock is not free ('busy' or 'no-ps'), else
- * `{ added, upgraded, unchanged, live, changing, deferred, missing, errors: [log paths] }`.
+ * `{ added, upgraded, unchanged, live, changing, deferred, missing, errors: [log paths], sessionsWarning? }`.
  */
 export async function syncLedger({
   projects, file = LEDGER, projectsDir = defaultProjectsDir(), limit = Infinity, maxBytes = Infinity,
   staleMs = DEFAULT_STALE_MS, now = Date.now(), isLive = (name, slug) => pgrepLive(slug), beforeWrite = () => {},
-  failed = new Map(), dryRun = false, readFile = readFileSync,
+  failed = new Map(), dryRun = false, readFile = readFileSync, readTranscript = readFileSync,
+  sessions = file === LEDGER ? { chatFile: CHAT_LEDGER, file: SESSION_ACCOUNTS } : null,
 }) {
   const lockFile = file + '.lock';
   if (!dryRun) {
@@ -567,7 +581,7 @@ export async function syncLedger({
     let needNl = text.length > 0 && !text.endsWith('\n');
     const out = { added: 0, upgraded: 0, unchanged: 0, live: 0, changing: 0, deferred: 0, missing: 0, errors: [] };
     const seenDirs = new Set();
-    let made = 0, bytes = 0;
+    let made = 0, bytes = 0, index = null;
     for (const proj of projects || []) {
       const dir = path.resolve(proj.autoRunsDir);
       if (seenDirs.has(dir)) continue;
@@ -595,15 +609,22 @@ export async function syncLedger({
           const fresh = now - Math.max(src.logMtimeMs, src.reportMtimeMs ?? 0) < staleMs;
           if ((await isLive(proj.name, slug)) || (fresh && (word === null || word === 'running'))) { out.live++; continue; }
           const reuse = prev && prev.src && prev.src.logSize === src.logSize && prev.src.logMtimeMs === src.logMtimeMs;
-          let logText = null;
-          if (!reuse) {
+          let parsed = null, accounts;
+          // an unchanged log is read again only for the account split of a line that has none
+          if (!reuse || !Array.isArray(prev.accounts)) {
             // the reads and the parse are synchronous: give the event loop (the server's
             // requests) a turn before each log, so one tick does not hold it for all logs
             await new Promise((r) => setImmediate(r));
-            logText = readFile(logPath, 'utf8'); bytes += src.logSize;
+            parsed = parseLog(readFile(logPath, 'utf8') ?? ''); bytes += src.logSize;
+            index ??= sessionIndex(projectsDir);
+            const split = await runAccounts(parsed, index, { readFile: readTranscript });
+            bytes += split.bytes || 0;
+            // a transcript that cannot be read now: no line, the run waits for the retry time
+            if (split.retry) { failed.set(key, { src, at: now, log: logPath }); out.deferred++; continue; }
+            accounts = split.accounts;
           }
           if (!sameSrc(src, statSrc(logPath, reportPath))) { out.changing++; continue; }
-          const line = runRecord({ project: proj.name, slug, logText, reportText, src, previous: prev, projectsDir });
+          const line = runRecord({ project: proj.name, slug, parsed, reportText, src, previous: prev, projectsDir, accounts });
           made++;
           if (!dryRun) {
             try { beforeWrite(); } catch (e) { upErr = e; throw e; }
@@ -622,6 +643,16 @@ export async function syncLedger({
           if (src) failed.set(key, { src, at: now, log: logPath });
           out.errors.push(logPath);
         }
+      }
+    }
+    if (sessions && !dryRun) {
+      let bwErr = null;
+      const bw = () => { try { beforeWrite(); } catch (e) { bwErr = e; throw e; } };
+      try {
+        await syncSessionAccounts({ ...sessions, projectsDir, index, maxBytes: Math.max(0, maxBytes - bytes), now, beforeWrite: bw });
+      } catch (e) {
+        if (bwErr && e === bwErr) throw e;
+        out.sessionsWarning = String(e?.message || e);
       }
     }
     return out;
@@ -725,9 +756,10 @@ export const localDay = (t) => {
  * cost, tokens }` (and `backfill: true` when a line of it came from the backfill, which has no cost), newest first. A line
  * counts its `turns`, else 1. `launched` is the time of the first turn of that day, so the Insights page puts the entry
  * in the bars of its day. The cost is null when no turn of the entry has a cost. Lines that are not valid are skipped;
- * a missing file gives [].
+ * a missing file gives []. `accountOf(line)` gives the Claude account of a line: lines of other accounts make other
+ * entries, and each entry has its `account`.
  */
-export function insightsChats(file = CHAT_LEDGER) {
+export function insightsChats(file = CHAT_LEDGER, accountOf = () => null) {
   let text = '';
   try { text = readFileSync(file, 'utf8'); } catch { return []; }
   const by = new Map();
@@ -736,10 +768,11 @@ export function insightsChats(file = CHAT_LEDGER) {
     try { o = JSON.parse(raw); } catch { continue; }
     const t = o && Date.parse(o.at);
     if (!o || o.v !== 1 || !CHAT_KINDS.includes(o.kind) || Number.isNaN(t) || !o.tokens) continue;
-    const k = [localDay(t), o.project, o.group, o.kind, o.slug].join('\u0000');
+    const account = accountOf(o) ?? null;
+    const k = [localDay(t), o.project, o.group, o.kind, o.slug, account].join('\u0000');
     let e = by.get(k);
     if (!e) {
-      e = { launched: o.at, project: o.project ?? null, group: o.group ?? null, kind: o.kind, slug: o.slug ?? null, turns: 0, cost: null,
+      e = { launched: o.at, project: o.project ?? null, group: o.group ?? null, kind: o.kind, slug: o.slug ?? null, account, turns: 0, cost: null,
         tokens: { input: 0, cacheWrite: 0, cacheRead: 0, output: 0 } };
       by.set(k, e);
     }

@@ -11,6 +11,9 @@ import { insPrPanel } from './pull-requests.js';
 import { insTopPanel } from './top.js';
 import { insSpeedPanel } from './speed.js';
 import { insRoundPanel } from './quality.js';
+import { insAccountLabel, insAccountLooks, insAccountPanel, insAccountCell } from './account-panel.js';
+import { insScrollKeep } from './page.js';
+import { accountLabel } from '../../core/accounts.mjs';
 
 const date = new Date(2026, 10, 16, 12).getTime();
 const look = () => '--ph:205';
@@ -94,6 +97,98 @@ test('top runs render a plan and tooltip, empty data, and escaped text', () => {
   assert.match(html, /plan by Ana Example/); assert.match(html, /demo-api/); assert.match(html, /demo-web/);
   assert.match(html, /Draft PR #12/); escaped(html);
   assert.equal(insTopPanel([], look), insEmpty);
+});
+
+test('accounts: the panel bars and labels, escaped names, the split cell, one colour per account in both', () => {
+  const rows = [{ account: 'acct-demo-1', value: 7, runs: 1, chats: 0, share: 0.7 }, { account: 'acct-demo-2', value: 2, runs: 1, chats: 2, share: 0.2 },
+    { account: null, value: 1, runs: 1, chats: 0, share: 0.1 }];
+  const names = { 'acct-demo-2': { email: 'ana@example.test', org: 'Demo Org', plan: 'Max' } };
+  const looks = insAccountLooks(rows);
+  assert.equal(looks[null], '--pc:var(--dot)', 'Unknown gets the plain dot colour');
+  assert.notEqual(looks['acct-demo-1'], looks['acct-demo-2']);
+  const html = insAccountPanel(rows, names, looks);
+  assert.equal((html.match(/class="inshb"/g) || []).length, 3, 'one bar per row');
+  assert.match(html, /Account acct-dem</);
+  assert.match(html, /ana@example\.test \(Max\)/);
+  assert.match(html, />Unknown</);
+  assert.match(html, /runs 1 · chats 2/);
+  assert.deepEqual([...html.matchAll(/<span class="v">([^<]*)</g)].map((m) => m[1]), ['$7.00 · 70%', '$2.00 · 20%', '$1.00 · 10%']);
+  assert.deepEqual([...html.matchAll(/<i style="width:([^"]*)"/g)].map((m) => m[1]), ['100.0%', '28.6%', '14.3%'], 'the bars follow the largest value');
+  assert.match(html, /Account id acct-dem…/);
+  assert.match(html, /estimated part for each account/);
+  // a long label is cut on the row: the tooltip starts with the full label; the rows sit in the wider-label box
+  assert.match(html, /data-tip="ana@example\.test \(Max\)\nruns 1 · chats 2/);
+  assert.match(html, /data-tip="Unknown\nruns 1 · chats 0"/);
+  assert.match(html, /^<div class="insacctp"><div class="inshb"/);
+  assert.match(insAccountPanel([], names, looks), /No usage/);
+  // a name with markup and a quote is escaped in the label and in the tooltip
+  const evil = { 'acct-demo-1': { email: bad + '"q', plan: null } };
+  const evilPanel = insAccountPanel(rows.slice(0, 1), evil, looks);
+  escaped(evilPanel);
+  // the cell has the label in its title attribute: the quote is escaped there
+  const evilCell = insAccountCell([{ account: 'acct-demo-1', share: 1 }], evil, looks);
+  escaped(evilCell);
+  assert.match(evilCell, /title="&lt;b&gt;x&lt;\/b&gt;&quot;q"/);
+  // the label rule of the page and accountLabel() of the server agree
+  for (const id of [null, 'acct-demo-1', 'acct-demo-2']) assert.equal(insAccountLabel(id, names), accountLabel(id, names), String(id));
+  assert.equal(insAccountLabel('acct-demo-3', { 'acct-demo-3': { email: 'ana@example.test', plan: null } }), 'ana@example.test');
+  // the cell of a split run: two dots and a split bar of .pcx parts, with the colours of the panel
+  const cell = insAccountCell([{ account: 'acct-demo-1', share: 0.75 }, { account: 'acct-demo-2', share: 0.25 }], names, looks);
+  assert.equal((cell.match(/<span class="pcx insdot"/g) || []).length, 2);
+  assert.match(cell, /class="insacct"/);
+  assert.equal((cell.match(/<i class="pcx"/g) || []).length, 2);
+  assert.deepEqual([...cell.matchAll(/;width:([^"]*)"/g)].map((m) => m[1]), ['75.0%', '25.0%'], 'the split bar follows the shares');
+  for (const id of ['acct-demo-1', 'acct-demo-2']) {
+    assert.ok(html.includes('style="' + looks[id] + '"'), id + ' in the panel');
+    assert.ok(cell.includes('style="' + looks[id] + '"'), id + ' in the cell');
+  }
+  assert.equal(insAccountCell([{ account: 'acct-demo-1', share: 1 }], names, looks).includes('insacct'), false, 'one account: no split bar');
+  assert.equal(insAccountCell(null, names, looks), '');
+  // the top runs table: the Account column with the cell, and the two-argument call still draws
+  const top = insTopPanel([{ slug: 'run-a', project: 'demo-api', cost: 4, minutes: 20, accounts: [{ account: 'acct-demo-1', share: 0.75 }, { account: 'acct-demo-2', share: 0.25 }] }], look, names, looks);
+  assert.match(top, /<th>Account<\/th>/);
+  assert.match(top, /class="insacct"/);
+  assert.match(insTopPanel([{ slug: 'run-b', project: 'demo-api', cost: 1, minutes: 5 }], look), /<td><\/td>/);
+});
+
+test('the scroll tables of Insights can take the keyboard focus (axe scrollable-region-focusable)', () => {
+  const rows = [{ name: 'demo-api', runs: 1, spend: 1, median: 1, prs: 0, failed: 0, plans: 1, opened: 0, merged: 0, closed: 0 }];
+  assert.match(insTopPanel([{ slug: 'run-a', project: 'demo-api', cost: 1, minutes: 5 }], look), /^<div class="instscroll" tabindex="0">/);
+  assert.match(insProjPanel(rows, look), /^<div class="instscroll" tabindex="0">/);
+  assert.match(insPlanProjPanel(rows, look), /^<div class="instscroll" tabindex="0">/);
+  insState.insTable = true;
+  assert.match(insWeekPanel([{ start: date, runs: 1, total: 1, by: { 'demo-api': 1 } }], ['demo-api'], look), /^<div class="instscroll" tabindex="0">/);
+});
+
+test('a redraw of Insights keeps the focus and the scroll place of a focused scroll table', () => {
+  // two panels with a scroll table each; each draw() makes new elements, as a redraw does
+  const draw = () => [0, 1].map(() => {
+    const panel = { querySelector: () => panel.box };
+    panel.box = { scrollLeft: 0, focused: null, classList: { contains: (c) => c === 'instscroll' }, closest: () => panel, focus(o) { this.focused = o; } };
+    return panel;
+  });
+  let panels = draw();
+  const el = { querySelectorAll: () => panels };
+  panels[1].box.scrollLeft = 40;
+  const back = insScrollKeep(el, panels[1].box);
+  panels = draw();
+  back();
+  assert.deepEqual(panels[1].box.focused, { preventScroll: true });
+  assert.equal(panels[1].box.scrollLeft, 40);
+  assert.equal(panels[0].box.focused, null, 'the other table does not take the focus');
+  panels[1].querySelector = () => null;
+  assert.doesNotThrow(back, 'the panel has no table after the redraw');
+  assert.equal(insScrollKeep(el, null), null);
+  assert.equal(insScrollKeep(el, { classList: { contains: () => false } }), null, 'a button has its own rule');
+});
+
+test('insights.css: the Accounts label column and the phone layout of the bar rows and the split bar', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('./insights.css', import.meta.url), 'utf8');
+  assert.match(css, /\.insacctp \.inshb \{ grid-template-columns:minmax\(70px, 45%\) 1fr auto; \}/);
+  const phone = css.slice(css.indexOf('@media (max-width:520px)'));
+  assert.match(phone, /\.inshb \.bar \{ grid-column:1 \/ -1; grid-row:2; \}/);
+  assert.match(phone, /\.insacct \{ display:flex; width:32px; margin:3px 0 0 auto; \}/);
 });
 
 test('speed renders durations and phase bars, empty phases, and escaped phase names', () => {
