@@ -11,7 +11,7 @@ import { redact } from '../../core/watch.mjs';
 import { isAlive } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
 import { argsAllowed, normalizeOrigin } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import { BENCH_V, lineMark } from '../../../test-worker/bench.mjs';
-import { makeBook } from './book.mjs';
+import { HERE_NAME, makeBook } from './book.mjs';
 import { makeHereSpeed } from './here-speed.mjs';
 import { NAME_RE, startWorkerPort } from './worker-port.mjs';
 
@@ -40,29 +40,33 @@ export function readOff(file) {
 
 /** The highest place of the owner's worker order (1 is first). */
 export const RANK_TOP = 99;
-/** The file name of the owner's worker order in `ctx.CENTRAL`: `{"rank": {"<name>": <place>, …}}`. */
+/** The file name of the owner's worker order in `ctx.CENTRAL`: `{"rank": {"<name>": <place>, …}}`; the name HERE_NAME is this computer. */
 export const RANK_FILE = 'test-workers-rank.json';
 
 /** Tells if `n` is a place of the owner's order: a whole number from 1 to RANK_TOP. */
 const placeOk = (n) => Number.isInteger(n) && n >= 1 && n <= RANK_TOP;
+/** Tells if `n` is a name of the owner's order: a worker name, or HERE_NAME (this computer). */
+const rankName = (n) => typeof n === 'string' && (n === HERE_NAME || NAME_RE.test(n));
 
 /**
  * Reads the owner's order of the rank file as a Map of name → place; a missing or bad file gives an empty Map, and a
- * bad name or place is dropped. At most OFF_MAX names. Example: `{"rank":{"mini":1,"pc":"x"}}` → Map { mini → 1 }.
+ * bad name or place is dropped. HERE_NAME is a good name and counts in the at most OFF_MAX names.
+ * Example: `{"rank":{"mini":1,"@here":2,"pc":"x"}}` → Map { mini → 1, @here → 2 }.
  */
 export function readRank(file) {
   const j = readJson(file);
   const r = j && typeof j === 'object' && j.rank && typeof j.rank === 'object' && !Array.isArray(j.rank) ? j.rank : {};
-  return new Map(Object.entries(r).filter(([n, p]) => NAME_RE.test(n) && placeOk(p)).slice(0, OFF_MAX));
+  return new Map(Object.entries(r).filter(([n, p]) => rankName(n) && placeOk(p)).slice(0, OFF_MAX));
 }
 
 /**
  * Gives the checked place `{ name, rank }` of a `POST /api/workers/rank` body, or null. `name` must match the worker
- * name rule; `rank` is a whole number from 1 to RANK_TOP, or null (the worker leaves the owner's order).
+ * name rule or be HERE_NAME (this computer); `rank` is a whole number from 1 to RANK_TOP, or null (the name leaves the
+ * owner's order). Example: `{ name: '@here', rank: 2 }` is good; `{ name: '@other', rank: 2 }` → null.
  */
 export function rankOf(b) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
-  if (typeof b.name !== 'string' || !NAME_RE.test(b.name)) return null;
+  if (!rankName(b.name)) return null;
   if (b.rank !== null && !placeOk(b.rank)) return null;
   return { name: b.name, rank: b.rank };
 }
@@ -187,11 +191,13 @@ export function patchOf(b) {
 }
 
 /**
- * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need, os, patch? }` with the normalized origin,
+ * Gives the checked offer `{ id, origin, sha, suite, part, parts, args, need, os, patch?, ahead? }` with the normalized origin,
  * or null. The args must pass argsAllowed() (only the known test-runner options and relative paths).
  * `os` is 'darwin' (only a Mac worker can take the part) or 'any'; a missing `os` (a wrapper of plan 1, which
  * does not know the Mac-only mark) is 'darwin'; another value gives null.
  * `patch` is missing (a clean tree) or `true` (the run sends its changes as a patch); another value gives null.
+ * `ahead` is missing or `true` (the part did not join the local line yet: only a worker above this computer in the
+ * owner's order can take it); another value gives null.
  */
 export function offerOf(b) {
   if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
@@ -199,6 +205,7 @@ export function offerOf(b) {
   const needOs = b.os === undefined ? 'darwin' : b.os;
   if (!OSES.has(needOs)) return null;
   if (b.patch !== undefined && b.patch !== true) return null;
+  if (b.ahead !== undefined && b.ahead !== true) return null;
   if (typeof id !== 'string' || !ID_RE.test(id)) return null;
   if (typeof sha !== 'string' || !SHA_RE.test(sha)) return null;
   if (!SUITES.has(suite)) return null;
@@ -208,7 +215,7 @@ export function offerOf(b) {
   if (!argsAllowed(args)) return null;
   const o = typeof origin === 'string' ? normalizeOrigin(origin) : null;
   if (!o) return null;
-  return { id, origin: o, sha, suite, part, parts, args, need, os: needOs, ...(b.patch === true ? { patch: true } : {}) };
+  return { id, origin: o, sha, suite, part, parts, args, need, os: needOs, ...(b.patch === true ? { patch: true } : {}), ...(b.ahead === true ? { ahead: true } : {}) };
 }
 
 /**
@@ -221,7 +228,8 @@ export function offerOf(b) {
  *   fits has a poll now or was seen in the last 60 s, or only a worker slower than this computer is free and the
  *   slow-worker wait of the book is not over; the same id again gives 202 and keeps the entry alive), 204
  *   (no such worker, or no project with `testWorkers` has this origin), 400 (a bad body) or 410 (the id is known
- *   and its reservation ended).
+ *   and its reservation ended). A new offer with `ahead: true` gives 200 (a worker above this computer in the owner's
+ *   order is free now) or 204, never 202; the same id again gives 200 while it holds, else 410, as every offer id.
  * - `POST /api/workers/patch` with `{ id, sha256, data }` (data in base64) → 200 `{ ok: true }`, 400, 404, 409, 410,
  *   413 or 503 (patchOf() and the answer of book.patch(); a queued id gives 410).
  * - `POST /api/workers/confirm` with `{ id }` → 200 `{ state: 'given' | 'waiting' }`, 409 (a patch offer with no
@@ -229,19 +237,23 @@ export function offerOf(b) {
  * - `GET /api/workers/job?id=` → the job answer of the book (`{ state: 'queued' }` for a queued id; the read
  *   keeps it alive), or 404.
  * - `POST /api/workers/cancel` with `{ id }` → 200 `{ ok }`.
- * - `GET /api/workers` → `{ port, workers, jobs, here, benchV }` (`port` is null with no worker port; `workers`
+ * - `GET /api/workers` → `{ port, workers, jobs, here, hereName, hereRank, benchV }` (`port` is null with no worker port; `workers`
  *   of `book.workers()`, `jobs` of `book.liveJobs()`, each job with the `status` of its last beat and its age `ageMs`,
  *   or null; `here` the `{ speed, measuring }` of this computer, null until the
- *   worker port listens and when another live dashboard measures; `benchV` the workload version BENCH_V).
+ *   worker port listens and when another live dashboard measures; `hereName` HERE_NAME, the name of this
+ *   computer in the owner's order; `hereRank` its place, or null; `benchV` the workload version BENCH_V).
  * - `POST /api/workers/switch` with `{ name, on }` → 200 `{ ok: true, off }` (the new off list, saved in
  *   `<CENTRAL>/test-workers-off.json`), 400 `{ error: 'bad switch' }` (a bad body, or more than 64 off names) or
  *   500 `{ error: 'test workers error' }` (the file could not be written; the book and the file stay as they were).
- * - `POST /api/workers/rank` with `{ name, rank }` (a place 1 to RANK_TOP, or null to leave the order) → 200
+ * - `POST /api/workers/rank` with `{ name, rank }` (a worker name or HERE_NAME; a place 1 to RANK_TOP, or null to leave the order) → 200
  *   `{ ok: true, rank }` (the new order as an object of name → place, saved in `<CENTRAL>/test-workers-rank.json`),
  *   400 `{ error: 'bad rank' }` (a bad body, or more than 64 names) or 500 `{ error: 'test workers error' }` (the
  *   file could not be written; the book and the file stay as they were).
  * At build it reads the off list of `test-workers-off.json` into the book (`book.setOff()`) and the order of
  * `test-workers-rank.json` (`book.setRank()`).
+ * `remote.json` holds `ahead: true` while the order has a worker above this computer (the wrapper then sends ahead
+ * offers). A saved place writes the file again; when that write fails, the save still counts, one log line says it, and
+ * the expire timer and each `GET /api/workers` try again until the file is written or another live dashboard owns it.
  * After `ready` it builds the speed check of this computer (`makeHereSpeed()` of here-speed.mjs, score file
  * `<CENTRAL>/test-speed.json`, quiet while the test line has no ticket and no live old slot) and starts it; the `here`
  * option replaces the built one (tests). A listen error, or a `remote.json` of another live dashboard (which measures
@@ -281,6 +293,37 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
     live.start();
   };
 
+  // the owner's order: the places of <CENTRAL>/test-workers-rank.json (a bad file gives none)
+  const rankFile = path.join(ctx.CENTRAL, RANK_FILE);
+  let ranks = readRank(rankFile);
+  book.setRank(ranks);
+
+  // true after the worker port listens and this process wrote (or tried to write) remote.json
+  let listening = false;
+  // true while remote.json does not hold the saved order, because a write failed
+  let remoteStale = false;
+  /** Tells if the order has a worker above this computer: the wrapper then offers a part before it starts here. */
+  const aheadNow = () => {
+    const mine = ranks.get(HERE_NAME);
+    return mine !== undefined && [...ranks].some(([n, p]) => n !== HERE_NAME && p < mine);
+  };
+  /** Writes remote.json of the pool; an error marks it stale and logs once, until a good write. Never throws. */
+  const writeRemote = () => {
+    try {
+      writeAtomic(remoteFile, JSON.stringify({ url: `http://127.0.0.1:${ctx.PORT}`, pid: process.pid, ...(aheadNow() ? { ahead: true } : {}) }) + '\n');
+      remoteStale = false;
+    } catch {
+      if (!remoteStale) log('test workers: remote.json could not be written');
+      remoteStale = true;
+    }
+  };
+  /** Writes a stale remote.json again, unless another live dashboard owns the file now. */
+  const retryRemote = () => {
+    if (!remoteStale || !listening) return;
+    if (otherLive(remoteFile)) { remoteStale = false; return; }
+    writeRemote();
+  };
+
   try { dropRemote(remoteFile); } catch { /* a pool that cannot be read: nothing to delete */ }
   const conf = readJson(workersFile);
   const bind = conf && typeof conf === 'object' ? conf.bind : undefined;
@@ -303,11 +346,8 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
           // two dashboards that share a pool: the live file of the other one stays
           // and that one measures this computer: two measures at the same time would slow each other down
           if (otherLive(remoteFile)) { log('test workers: remote.json names another live dashboard; not replaced'); return; }
-          try {
-            writeAtomic(remoteFile, JSON.stringify({ url: `http://127.0.0.1:${ctx.PORT}`, pid: process.pid }) + '\n');
-          } catch {
-            log('test workers: remote.json could not be written');
-          }
+          writeRemote();
+          listening = true;
           startHere();
         }, () => {
           log('test workers: no worker port; waiting test parts stay in the local line');
@@ -324,12 +364,8 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
   const offFile = path.join(ctx.CENTRAL, OFF_FILE);
   let offNames = readOff(offFile);
   book.setOff(offNames);
-  // the owner's order: the places of <CENTRAL>/test-workers-rank.json (a bad file gives none)
-  const rankFile = path.join(ctx.CENTRAL, RANK_FILE);
-  let ranks = readRank(rankFile);
-  book.setRank(ranks);
 
-  const timer = setInterval(() => book.expire(), EXPIRE_MS);
+  const timer = setInterval(() => { book.expire(); retryRemote(); }, EXPIRE_MS);
   timer.unref?.();
 
   // origin per project root, kept 5 min: root → { origin, at }
@@ -364,7 +400,8 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
   };
   /**
    * Saves one place with no await from the read of the order to the end: the file first (temp file and rename), then
-   * the book. Gives the new order, null when it would hold more than OFF_MAX names, or throws with both unchanged.
+   * the book, then `remote.json` when it names this process (an error there does not fail the save, see
+   * writeRemote()). Gives the new order, null when it would hold more than OFF_MAX names, or throws with both unchanged.
    */
   const saveRank = ({ name, rank }) => {
     const next = new Map(ranks);
@@ -373,6 +410,7 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
     writeAtomic(rankFile, JSON.stringify({ rank: Object.fromEntries(next) }) + '\n');
     ranks = next;
     book.setRank(next);
+    if (listening && readJson(remoteFile)?.pid === process.pid) writeRemote();
     return next;
   };
   const idOf = (b) => (b && typeof b === 'object' && typeof b.id === 'string' && ID_RE.test(b.id) ? b.id : null);
@@ -414,9 +452,13 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
       if (!id) return ctx.json(res, 400, { error: 'bad id' });
       return ctx.json(res, 200, { ok: book.cancel(id) });
     } },
-    { method: 'GET', path: '/api/workers', handler: async ({ res }) => ctx.json(res, 200, {
-      port, workers: book.workers(), jobs: book.liveJobs(), here: live ? live.state() : null, benchV: BENCH_V,
-    }) },
+    { method: 'GET', path: '/api/workers', handler: async ({ res }) => {
+      retryRemote();
+      return ctx.json(res, 200, {
+        port, workers: book.workers(), jobs: book.liveJobs(), here: live ? live.state() : null,
+        hereName: HERE_NAME, hereRank: ranks.get(HERE_NAME) ?? null, benchV: BENCH_V,
+      });
+    } },
     { method: 'POST', path: '/api/workers/switch', handler: async ({ res, b }) => {
       const sw = switchOf(b);
       if (!sw) return ctx.json(res, 400, { error: 'bad switch' });

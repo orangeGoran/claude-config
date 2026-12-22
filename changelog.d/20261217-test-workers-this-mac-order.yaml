@@ -1,0 +1,21 @@
+kind: changed
+audience: both
+scope: test-workers
+summary: |
+  The owner can now place This Mac in "My order" of the test workers in Settings. A
+  worker above This Mac gets a test part before the part starts on this Mac; a worker
+  below it gets a part only when the part waits here (#449). "Fastest first" and an
+  order with no place for This Mac work as before: this Mac takes each part it has room
+  for first. A project follows the new order only after its bootstrap upgrade.
+internal: |
+  The order file and `POST /api/workers/rank` take the name `@here` (`HERE_NAME` of
+  `book.mjs`); `GET /api/workers` adds `hereName` and `hereRank`. `remote.json` of the
+  pool has `"ahead": true` while a worker is above `@here`; a failed write is tried
+  again. The template `check-slot.mjs` then calls `aheadOffers()` before the line join:
+  offers with `ahead: true` and the id `<pid>-0-<part>`, the highest part first. The
+  coordinator answers a new ahead offer with 200 or 204, never 202. A sent part takes no
+  ticket; the first part that no worker takes joins the line with the parts after it. A
+  pool error at the join cancels the sent parts and exits 2. With no `ahead` key the
+  wrapper works as before. The Settings card draws This Mac as a row with no box.
+customer:
+  en: You can now place this Mac in your own order of the test computers in Settings. A test computer above this Mac gets a test run first, also when this Mac has room for it.

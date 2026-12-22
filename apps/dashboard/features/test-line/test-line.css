@@ -31,7 +31,7 @@
   .tw-inner { display:contents; }
   .pcard .tw-order { flex-direction:column; gap:2px; margin:0; padding:0; list-style:none; }
   .pcard .tw-order li { display:flex; align-items:center; gap:8px; min-width:0; }
-  .pcard .tw-order label { white-space:normal; min-width:0; }
+  .pcard .tw-order label { white-space:normal; min-width:0; overflow-wrap:anywhere; }
   .pcard .tw-num { min-width:1.6em; text-align:right; color:var(--dim); font-variant-numeric:tabular-nums; }
   .pcard .tw-move { margin-left:auto; display:inline-flex; gap:4px; flex-shrink:0; }
   .pcard .tw-move .pbtn:disabled { opacity:.35; cursor:default; }
@@ -43,6 +43,16 @@
     /* a flex label drops the spaces between its parts: the gap puts them back */
     .pcard label:has([data-worker]), .pcard label:has([data-tw]) { display:inline-flex; align-items:center; gap:0.3em; min-height:44px; }
     .pcard .tw-move .pbtn { min-width:44px; min-height:44px; }
+    /* an ordered row: the name and the details are one text, so a long label wraps as a sentence, not as two columns */
+    .pcard .tw-order label:has([data-worker]) { display:block; box-sizing:border-box; padding:12px 0; }
+  }
+  /* on a phone the ordered rows take the full card width, with small gaps: a label with its details fits next to the move buttons */
+  @media (max-width: 440px) {
+    .pcard .tw-order { grid-column:1 / -1; }
+    .pcard .tw-order li { gap:4px; }
+    .pcard .tw-order .tw-num { min-width:1.2em; }
+    .pcard .tw-order .tw-move { gap:0; }
+    .pcard .tw-order input { margin-left:0; }
   }
   /* the settings card "Test cores": on a narrow screen the row wraps; the field and the default button keep their size */
   .pcard .plook:has(#testBudget) { flex-wrap:wrap; }

@@ -3,7 +3,7 @@ import { setReview } from '../../page/js/shell/view.js';
 import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
 import { budgetCardHtml, saveBudget } from '../../page/js/budget-card.js';
-import { workersCardHtml, workersInnerHtml, switchChanges, saveSwitches, startOrder, moveName, ranksOf, rankChanges, saveRanks } from '../../page/js/workers-card.js';
+import { workersCardHtml, workersInnerHtml, switchChanges, saveSwitches, startOrder, moveName, ranksOf, rankChanges, saveRanks, shownName } from '../../page/js/workers-card.js';
 import { icon, setIconText } from '../../page/js/icons.js';
 let ctx;
 let byId, esc, escA, projPill, inline, chatTime, mergedLine, bindPrTabs, filesBtn, md, drawBarAction, drawPr, busy, loadPr, post, closeSession, refresh, setBack, addCopyRow, projAutoHex, projLook, closeLog, openGuide, dropLogForm, goHome;
@@ -238,9 +238,21 @@ export async function openSettings() {
     rankSaved[x.name] = x.rank ?? null;
     wkNames.push(x.name);
   }
+  // This Mac is one more name of the order (no on/off box)
+  if (wkNames.length && typeof wk.hereName === 'string') {
+    wkNames.push(wk.hereName);
+    rankSaved[wk.hereName] = wk.hereRank ?? null;
+  }
   const ord = startOrder(wk);
   const rankNow = () => ranksOf(ord, wkNames);
-  const workersDirty = () => switchChanges(offSaved, offNow).length > 0 || rankChanges(rankSaved, rankNow()).length > 0;
+  // the places shown when the form opened: an order file with no place for This Mac shows it at place 1, and a ranked
+  // worker that is not in the list leaves a gap that the form closes; both are no edit of the owner. Only a Save after
+  // an edit of the order posts places. It compares with rankSaved, so it then also posts these places
+  let rankOpen = rankNow();
+  // true while a Save of the order did not end well: the next Save posts the places that are left
+  let rankPending = false;
+  const rankDirty = () => rankPending || rankChanges(rankOpen, rankNow()).length > 0;
+  const workersDirty = () => switchChanges(offSaved, offNow).length > 0 || rankDirty();
   /**
    * Binds the workers card inside `root` (the form, or #twInner after a move): the boxes, the order select and the
    * move buttons. A change of the select or a move draws #twInner again; #twLive reads out the new place.
@@ -259,7 +271,7 @@ export async function openSettings() {
       const btns = [...byId('twInner').querySelectorAll('button[data-wmove]')].filter((b) => b.dataset.wname === name);
       const same = btns.find((b) => b.dataset.wmove === dir);
       (same && !same.disabled ? same : btns.find((b) => b.dataset.wmove !== dir))?.focus?.();
-      byId('twLive').textContent = name + ' moved to place ' + (ord.order.indexOf(name) + 1) + ' of ' + ord.order.length + '.';
+      byId('twLive').textContent = shownName(wk, name) + ' moved to place ' + (ord.order.indexOf(name) + 1) + ' of ' + ord.order.length + '.';
     }));
   };
   settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved ||
@@ -398,8 +410,11 @@ export async function openSettings() {
       // each switch the server saved updates the saved map at once, so a retry posts only the names still different
       if (!await saveSwitches({ changes: switchChanges(offSaved, offNow), post, alert: (m) => alert(m),
         saved: (name, on) => { offSaved[name] = !on; } })) return;
-      if (!await saveRanks({ changes: rankChanges(rankSaved, rankNow()), post, alert: (m) => alert(m),
-        saved: (name, rank) => { rankSaved[name] = rank; } })) return;
+      rankPending = rankDirty();
+      if (!await saveRanks({ changes: rankPending ? rankChanges(rankSaved, rankNow()) : [], post, alert: (m) => alert(m),
+        saved: (name, rank) => { rankSaved[name] = rankOpen[name] = rank; } })) return;
+      rankOpen = rankNow();
+      rankPending = false;
       if (gi && (gateMax !== gateSaved || gateQuota !== gateQuotaSaved)) {
         // only the keys changed on this form: the server keeps the other key, so a value saved in another window stays
         const gateBody = {};
