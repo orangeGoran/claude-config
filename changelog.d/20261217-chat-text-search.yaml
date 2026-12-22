@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  The search box of the Chats side view now also finds a project chat by the text of one question or answer, not only by its title. All words must be in the same question or answer, and the exact phrase ranks first. A chat found this way shows a third line with that text and the words marked. The search reads the newest 400 000 characters of each chat. After the merge, run npm run restart.
+internal: |
+  New GET /api/chat-search?q=<text>&projects=<names> (last row of features/chat/project-chat.mjs; PROJECT_CHAT_NEEDS adds allProjects) gives { hits: [{ project, slug, snippet }] }, at most 50; a text under 3 characters, an empty or unknown pick gives []; an error gives 500 with a fixed text. New features/chat/chat-search.mjs (makeChatSearch: a per-chat text cache keyed by the size and mtime of each session transcript, shared builds, a uuid map so a fork counts a record once) and features/chat/chat-words.js (the shared word rule: chatWords, chatRecordHit, chatSnippet, markChatSnippet; listed in the chat entry of features/index.mjs). chat-titles.mjs exports textOf and adds recordText. chats-side.js adds textSearch and searchDeps, a 250 ms timer per identity (trimmed text and picked projects), drops stale answers, waits for compositionend, and draws the .cssnip line. New tests: chat-search.test.mjs, chat-words.test.mjs; chat-titles, chats-side, routes-project-chat and dashboard-project-chat tests follow.
+customer:
+  en: The chat search now also finds a chat by the words of a question or an answer inside it, and shows that line under the chat name with the words marked.
