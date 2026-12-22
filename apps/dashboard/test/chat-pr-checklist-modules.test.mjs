@@ -484,7 +484,7 @@ test('Monaco shows one column and no minimap when narrow, and a width redraw kee
   assert.match(src, /const view = cur\.path \+ '\|' \+ ctx\.diffSplit \+ '\|'/);
   // the draw gives the kept place on: the top line to Monaco, the top row to the table (both from a CDN or a layout,
   // so node cannot run them; the browser test measures the place)
-  assert.match(src, /if \(showMono\) \{ mountMonaco\(cur, keepTop, keepLine, vw\);/);
+  assert.match(src, /if \(showMono\) \{\n[^\n]*const openFile = [^\n]*\n[^\n]*openFile\.paths = [^\n]*\n\s*mountMonaco\(cur, keepTop, keepLine, vw, openFile\);/);
   assert.match(src, /const rowBack = keepRow;[^\n]*\n\s*if \(rowBack && toTableRow\(body, rowBack\)\)/);
 });
 
