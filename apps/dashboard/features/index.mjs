@@ -47,7 +47,7 @@ export const FEATURES = [
   { name: 'test-line', routes: testLineRoutes, needs: TEST_LINE_NEEDS, css: ['test-line.css'], page: ['drawer.js', 'workers-view.js'] },
   { name: 'test-workers', routes: testWorkersRoutes, needs: TEST_WORKERS_NEEDS },
   { name: 'telegram', routes: telegramRoutes, needs: TELEGRAM_NEEDS, css: ['telegram.css'], page: ['drawer.js'] },
-  { name: 'chat', routes: chatRoutes, needs: CHAT_NEEDS, css: ['panel.css', 'new-session.css', 'chats-side.css'], page: ['chats-side.js', 'commit-offer.js', 'composer.js', 'earlier.js', 'follow.js', 'landing.js', 'log.js', 'new-session.js', 'owner-steps.js', 'panel.js', 'spinner-verbs.js', 'stream.js'], oldPage: { 'composer.js': 'chat/composer.js', 'log.js': 'chat/log.js', 'new-session.js': 'chat/new-session.js', 'panel.js': 'chat/panel.js', 'stream.js': 'chat/stream.js' } },
+  { name: 'chat', routes: chatRoutes, needs: CHAT_NEEDS, css: ['panel.css', 'new-session.css', 'chats-side.css'], page: ['chats-side.js', 'chat-words.js', 'commit-offer.js', 'composer.js', 'earlier.js', 'follow.js', 'landing.js', 'log.js', 'new-session.js', 'owner-steps.js', 'panel.js', 'spinner-verbs.js', 'stream.js'], oldPage: { 'composer.js': 'chat/composer.js', 'log.js': 'chat/log.js', 'new-session.js': 'chat/new-session.js', 'panel.js': 'chat/panel.js', 'stream.js': 'chat/stream.js' } },
   { name: 'conductor', routes: conductorRoutes, needs: CONDUCTOR_NEEDS },
   { name: 'watcher', routes: watcherRoutes, needs: WATCHER_NEEDS },
   { name: 'scout', routes: scoutRoutes, needs: SCOUT_NEEDS, css: ['scout.css'], page: ['drawer.js'], oldPage: { 'drawer.js': 'drawers/scout.js' } },
