@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeBook, speedOf, slowWait, DEFAULT_LOCAL_MS, RUN_KEYS } from './book.mjs';
+import { makeBook, speedOf, slowWait, DEFAULT_LOCAL_MS, HERE_NAME, REPOLL_MS, RUN_KEYS } from './book.mjs';
 
 // The placement by speed: the order of the free workers, the slow-worker wait and the run-time history.
 // Keep-alive rule of the long cases: a queued or held job is read at least every 30 s of fake time, and a running
@@ -343,6 +343,23 @@ test('the order of the owner:the first place gets the part before a faster worke
   assert.equal(book.workers().find((w) => w.name === 'pc').rank, null);
 });
 
+test('workers(): a ranked worker stays in the list with its place after the book forgets it; This Mac is never in it', () => {
+  const { book, tick } = fake({ benchV: 1 });
+  // seen, with no open poll: the book forgets the worker after 10 min
+  for (const name of ['mini', 'pc']) book.seen(name, { budget: 6, os: 'darwin', caps: [], speed: null });
+  book.setRank(new Map([['pc', 1], [HERE_NAME, 2], ['box', 3]]));
+  assert.deepEqual(book.workers().map((w) => w.name), ['box', 'mini', 'pc']);
+  tick(11 * 60_000);
+  const asleep = (name, rank) => ({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: false, jobs: [], speed: null, rank, refused: null });
+  assert.deepEqual(book.workers(), [asleep('box', 3), asleep('pc', 1)], 'mini has no place: forgotten');
+  // an off and ranked name is listed once
+  book.setOff(['pc']);
+  assert.deepEqual(book.workers(), [asleep('box', 3), { ...asleep('pc', 1), off: true }]);
+  book.setOff([]);
+  book.setRank(new Map());
+  assert.deepEqual(book.workers(), [], 'no place any more: not listed');
+});
+
 test('the order of the owner:the lower place first, a tie goes to more free cores; setRank(new Map()) gives the speed order back', () => {
   const { book } = fake({ benchV: 1, hereSpeed: () => sc(35000) });
   poll(book, 'mini', 4, sc(40000));
@@ -365,4 +382,109 @@ test('the order of the owner:a worker outside the order keeps the slow-worker wa
   book.setRank(new Map([['mini', 1]]));
   assert.deepEqual(book.offer(spec('1-1-1', { need: 4 })), { state: 'reserved', worker: 'mini' });
   assert.deepEqual(book.offer(spec('1-2-1')), { state: 'queued' }, 'only pc is free, slower than this Mac, not in the order');
+});
+
+/** The ahead spec of the part `id` (the wrapper sends it before the part joins the local line). */
+const ahead = (id, opts) => ({ ...spec(id, opts), ahead: true });
+
+test('an ahead offer goes only to a free worker above this Mac; a plain offer still reaches a worker below it', () => {
+  const { book } = fake({ benchV: 1, hereSpeed: () => sc(35000) });
+  poll(book, 'mini', 4, sc(40000));
+  poll(book, 'pc', 8, sc(30000));
+  book.setRank(new Map([['mini', 1], [HERE_NAME, 2], ['pc', 3]]));
+  assert.deepEqual(book.offer(ahead('1-0-1', { need: 4 })), { state: 'reserved', worker: 'mini' });
+  // mini is full: nothing is reserved or queued, and pc (below this Mac) gets nothing
+  assert.equal(book.offer(ahead('2-0-1')), null);
+  assert.equal(book.job('2-0-1'), null, 'the book keeps no entry');
+  assert.deepEqual(book.workers().find((w) => w.name === 'pc').jobs, []);
+  assert.deepEqual(book.offer(spec('2-1-1')), { state: 'reserved', worker: 'pc' }, 'the line spill');
+});
+
+test('ahead offers right after a hand: the worker that did not poll again yet gets the next part, up to its free cores', async () => {
+  const { book, tick } = fake({ benchV: 1 });
+  const first = poll(book, 'mini', 4, sc(40000));
+  book.setRank(new Map([['mini', 1], [HERE_NAME, 2]]));
+  assert.deepEqual(book.offer(ahead('1-0-3')), { state: 'reserved', worker: 'mini' });
+  assert.equal(book.confirm('1-0-3'), 'given');
+  assert.equal((await first.promise).id, '1-0-3');
+  // no new poll of mini yet
+  assert.deepEqual(book.offer(ahead('1-0-2')), { state: 'reserved', worker: 'mini' });
+  assert.equal(book.confirm('1-0-2'), 'waiting');
+  assert.equal(book.offer(ahead('1-0-1')), null, 'mini has no free cores');
+  assert.equal((await poll(book, 'mini', 4, sc(40000)).promise).id, '1-0-2', 'the next poll gets the kept part');
+  assert.equal(book.done('mini', '1-0-2', { code: 0, output: '', root: '/w', cut: 0 }), 'ok');
+  tick(REPOLL_MS);
+  assert.equal(book.offer(ahead('2-0-1')), null, 'no poll since the hand: the worker does not count any more');
+});
+
+test('an ahead offer with no place of this Mac, with this Mac first, or with a tie gives null', () => {
+  const { book } = fake({ benchV: 1 });
+  poll(book, 'mini', 8, sc(40000));
+  for (const places of [[['mini', 1]], [[HERE_NAME, 1], ['mini', 2]], [[HERE_NAME, 2], ['mini', 2]], [[HERE_NAME, 2]]]) {
+    book.setRank(new Map(places));
+    assert.equal(book.offer(ahead('1-0-1')), null, JSON.stringify(places));
+    assert.equal(book.job('1-0-1'), null, JSON.stringify(places));
+  }
+});
+
+test('an ahead offer reserves no off worker and no worker whose OS does not fit', () => {
+  const { book } = fake({ benchV: 1 });
+  poll(book, 'mini', 8, sc(40000));
+  poll(book, 'lx', 8, null, 'linux');
+  book.setRank(new Map([['mini', 1], ['lx', 2], [HERE_NAME, 3]]));
+  book.setOff(['mini']);
+  assert.equal(book.offer(ahead('1-0-1', { os: 'darwin' })), null, 'mini is off, lx is no Mac');
+  assert.deepEqual(book.offer(ahead('2-0-1', { os: 'any' })), { state: 'reserved', worker: 'lx' });
+});
+
+test('the same ahead id again: reserved while it holds, expired after its reservation ended', () => {
+  const { book, tick } = fake({ benchV: 1 });
+  poll(book, 'mini', 8, sc(40000));
+  book.setRank(new Map([['mini', 1], [HERE_NAME, 2]]));
+  assert.deepEqual(book.offer(ahead('1-0-1')), { state: 'reserved', worker: 'mini' });
+  assert.deepEqual(book.offer(ahead('1-0-1')), { state: 'reserved', worker: 'mini' });
+  tick(10_000);
+  assert.deepEqual(book.offer(ahead('1-0-1')), { state: 'expired' });
+});
+
+test('an ahead offer right after a hand leaves the cores of an older queued job', async () => {
+  for (const [budget, want] of [[4, null], [6, { state: 'reserved', worker: 'mini' }]]) {
+    const { book } = fake({ benchV: 1 });
+    const first = poll(book, 'mini', budget, sc(40000));
+    book.setRank(new Map([['mini', 1], [HERE_NAME, 2]]));
+    assert.deepEqual(book.offer(spec('1-1-1')), { state: 'reserved', worker: 'mini' });
+    assert.equal(book.confirm('1-1-1'), 'given');
+    assert.equal((await first.promise).id, '1-1-1');
+    // no new poll of mini yet: the plain job waits for it
+    assert.deepEqual(book.offer(spec('2-1-1')), { state: 'queued' });
+    assert.deepEqual(book.offer(ahead('3-0-1')), want, `budget ${budget}`);
+    poll(book, 'mini', budget, sc(40000));
+    assert.deepEqual(book.job('2-1-1'), { state: 'reserved', worker: 'mini' }, `budget ${budget}`);
+  }
+});
+
+test('an ahead offer goes to the next worker above this Mac when an older queued job keeps the cores of the first one', async () => {
+  const { book } = fake({ benchV: 1 });
+  const first = poll(book, 'mini', 4, sc(40000));
+  poll(book, 'pc', 4, sc(40000), 'linux');
+  book.setRank(new Map([['mini', 1], ['pc', 2], [HERE_NAME, 3]]));
+  assert.deepEqual(book.offer(spec('1-1-1')), { state: 'reserved', worker: 'mini' });
+  assert.equal(book.confirm('1-1-1'), 'given');
+  assert.equal((await first.promise).id, '1-1-1');
+  // the Mac-only job waits for the next poll of mini; pc (Linux) cannot take it
+  assert.deepEqual(book.offer(spec('2-1-1', { os: 'darwin' })), { state: 'queued' });
+  assert.deepEqual(book.offer(ahead('3-0-1', { os: 'any' })), { state: 'reserved', worker: 'pc' });
+  poll(book, 'mini', 4, sc(40000));
+  assert.deepEqual(book.job('2-1-1'), { state: 'reserved', worker: 'mini' });
+});
+
+test('an older queued job gets the free worker before a new ahead offer', () => {
+  // mini is slower than this Mac and not in the order yet, so the plain job waits
+  const { book } = fake({ benchV: 1, hereSpeed: () => sc(35000) });
+  poll(book, 'mini', 2, sc(70000));
+  assert.deepEqual(book.offer(spec('1-1-1')), { state: 'queued' });
+  // the owner puts mini first: the queued job has no slow-worker wait any more
+  book.setRank(new Map([['mini', 1], [HERE_NAME, 2]]));
+  assert.equal(book.offer(ahead('2-0-1')), null);
+  assert.deepEqual(book.job('1-1-1'), { state: 'reserved', worker: 'mini' });
 });

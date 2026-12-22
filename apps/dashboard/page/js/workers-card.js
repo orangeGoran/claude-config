@@ -1,5 +1,5 @@
 // The settings card "Test workers (all projects)": the order of test parts (fastest first, or the owner's order with
-// move buttons) and one on/off box per test worker (docs/plans-dashboard.md, "Test workers"). The data comes from
+// move buttons, which also places This Mac) and one on/off box per test worker (docs/plans-dashboard.md, "Test workers"). The data comes from
 // GET /api/workers; a save posts POST /api/workers/switch and POST /api/workers/rank per changed worker.
 import { esc } from './text.js';
 import { icon } from './icons.js';
@@ -27,15 +27,34 @@ export function speedOrder(workers, benchV) {
 }
 
 /**
- * Gives the start state of the order part from GET /api/workers: `mode` 'mine' when a worker has a place, else
- * 'speed'; `order` the workers with a place (the lowest first), then the others in the speed order.
- * Example: mini rank 2, pc rank 1, box no rank → `{ mode: 'mine', order: ['pc', 'mini', 'box'] }`.
+ * Gives the entry of this computer in the order: `{ name: w.hereName, rank: w.hereRank, speed }`, or null when the
+ * answer has no `hereName` (an older server) or no worker.
+ */
+function hereEntry(w) {
+  if (typeof w?.hereName !== 'string' || !Array.isArray(w.workers) || !w.workers.length) return null;
+  return { name: w.hereName, rank: w.hereRank ?? null, speed: w.here?.speed ?? null };
+}
+
+/** Gives the name that the card shows for a name of the order. Example: `@here` → `This Mac`, `mini` → `mini`. */
+export function shownName(w, name) {
+  return typeof w?.hereName === 'string' && name === w.hereName ? 'This Mac' : String(name);
+}
+
+/**
+ * Gives the start state of the order part from GET /api/workers: `mode` 'mine' when a worker or This Mac has a place,
+ * else 'speed'; `order` the names with a place (the lowest first), then the other workers in the speed order.
+ * This Mac with no place comes first, so it takes each part it has room for until the owner moves it down. On the same
+ * place This Mac comes before the worker: only a worker with a lower place is above it (book.mjs).
+ * Example: mini rank 2, pc rank 1, box no rank, `hereRank` 2 → `{ mode: 'mine', order: ['pc', '@here', 'mini', 'box'] }`.
  */
 export function startOrder(w) {
-  const list = Array.isArray(w?.workers) ? w.workers : [];
-  const ranked = list.filter((x) => Number.isInteger(x.rank)).sort((a, b) => a.rank - b.rank).map((x) => x.name);
-  const rest = speedOrder(list.filter((x) => !Number.isInteger(x.rank)), w?.benchV);
-  return { mode: ranked.length ? 'mine' : 'speed', order: [...ranked, ...rest] };
+  const here = hereEntry(w);
+  const all = [...(here ? [here] : []), ...(Array.isArray(w?.workers) ? w.workers : [])];
+  const placed = (x) => Number.isInteger(x.rank);
+  // the sort is stable: This Mac is the first entry, so it wins a tie
+  const ranked = all.filter(placed).sort((a, b) => a.rank - b.rank).map((x) => x.name);
+  const rest = speedOrder(all.filter((x) => !placed(x) && x !== here), w?.benchV);
+  return { mode: ranked.length ? 'mine' : 'speed', order: [...(here && !placed(here) ? [here.name] : []), ...ranked, ...rest] };
 }
 
 /** Gives a copy of `order` with `name` one place up (`step` -1) or down (+1); at an end it gives the same order. */
@@ -60,11 +79,16 @@ export function ranksOf(ord, names) {
   return out;
 }
 
+/** Gives the speed part of a row (` · 40 s`), or '' with no valid score. */
+function speedText(x, benchV) {
+  const ms = msOf(x, benchV);
+  return ms === null ? '' : ' · ' + Math.round(ms / 1000) + ' s';
+}
+
 /** Gives the line of one worker: its box, name, OS, cores and speed. */
 function workerLabel(x, on, benchV) {
   const cores = x.budget == null ? '–' : (x.held || 0) + '/' + x.budget;
-  const ms = msOf(x, benchV);
-  const speed = ms === null ? '' : ' · ' + Math.round(ms / 1000) + ' s';
+  const speed = speedText(x, benchV);
   return '<label><input type="checkbox" data-worker="' + escAttr(x.name) + '"' + (on ? ' checked' : '') + '> ' +
     esc(String(x.name)) + ' <span class="dim">· ' + esc(String(x.os || '–')) + ' · ' + esc(cores) + esc(speed) + '</span></label>';
 }
@@ -73,23 +97,28 @@ function workerLabel(x, on, benchV) {
  * Gives the inner HTML of the workers card (the body and the foot), from the answer `w` of GET /api/workers, the form
  * map `offNow` (name → true while the box is cleared) and the order state `ord` (`{ mode, order }` of startOrder()).
  * Both modes list the workers numbered, one per row: 'speed' mode in the speed order; 'mine' mode in `ord.order`, each
- * with a move up and a move down button (`data-wmove`, disabled at the ends).
+ * with a move up and a move down button (`data-wmove`, disabled at the ends). This Mac is one more row in both modes,
+ * with its speed and no box. Example: `hereName` '@here' and the order `['mini', '@here']` → "1. mini", "2. This Mac".
  */
 export function workersInnerHtml(w, offNow, ord) {
   const off = offNow || {};
-  const byName = new Map(w.workers.map((x) => [x.name, x]));
+  const here = hereEntry(w);
+  const all = here ? [...w.workers, here] : w.workers;
+  const byName = new Map(all.map((x) => [x.name, x]));
   const mine = ord?.mode === 'mine';
   // the order of the rows: the owner's order, or the speed order; a worker the order does not name comes last
-  const names = mine ? [...ord.order.filter((n) => byName.has(n)), ...speedOrder(w.workers.filter((x) => !ord.order.includes(x.name)), w.benchV)]
-    : speedOrder(w.workers, w.benchV);
+  const names = mine ? [...ord.order.filter((n) => byName.has(n)), ...speedOrder(all.filter((x) => !ord.order.includes(x.name)), w.benchV)]
+    : speedOrder(all, w.benchV);
   const isOn = (x) => !(Object.hasOwn(off, x.name) ? off[x.name] : x.off);
   const rows = names.map((n, i) => {
     const x = byName.get(n);
-    const num = '<li><span class="tw-num" aria-hidden="true">' + (i + 1) + '.</span>' + workerLabel(x, isOn(x), w.benchV);
+    const label = x === here ? '<span class="tw-here">' + esc(shownName(w, n)) + '<span class="dim">' + esc(speedText(x, w.benchV)) + '</span></span>'
+      : workerLabel(x, isOn(x), w.benchV);
+    const num = '<li><span class="tw-num" aria-hidden="true">' + (i + 1) + '.</span>' + label;
     if (!mine) return num + '</li>';
     const at = ' (place ' + (i + 1) + ' of ' + names.length + ')';
     const btn = (dir, ico, word, dis) => '<button type="button" class="pbtn" data-wmove="' + dir + '" data-wname="' + escAttr(n) + '"' +
-      ' aria-label="Move ' + escAttr(n) + ' ' + word + at + '" title="Move ' + word + '"' + (dis ? ' disabled' : '') + '>' + icon(ico, 'solo') + '</button>';
+      ' aria-label="Move ' + escAttr(shownName(w, n)) + ' ' + word + at + '" title="Move ' + word + '"' + (dis ? ' disabled' : '') + '>' + icon(ico, 'solo') + '</button>';
     return num + '<span class="tw-move">' + btn('up', 'arrowUp', 'up', i === 0) + btn('down', 'arrowDown', 'down', i === names.length - 1) + '</span></li>';
   });
   const select = '<select id="twMode" aria-label="Order of test parts">' + ORDER_MODES.map(([v, t]) =>
@@ -97,8 +126,8 @@ export function workersInnerHtml(w, offNow, ord) {
   // one numbered row per worker in both modes, so the order is easy to read; an empty list keeps the plain list
   const list = rows.length ? '<ol class="tw-list tw-order">' + rows.join('') + '</ol>' : '<div class="tw-list"></div>';
   const foot = !rows.length ? 'No worker has polled yet. Start one with the command of docs/plans-dashboard.md, "Test workers".'
-    : (mine ? 'A waiting test part goes to the first free worker of your list, also when it is slower than this Mac. '
-      : 'A waiting test part goes to the fastest free worker; a worker slower than this Mac gets it only when it still ends it sooner. ') +
+    : (mine ? 'A test part goes to the first free computer of your list. A worker above This Mac gets it before it starts here; a worker below This Mac gets it only when it waits here. '
+      : 'This Mac runs each test part it has room for first. A waiting part goes to the fastest free worker; a worker slower than this Mac gets it only when it still ends it sooner. ') +
       'A cleared box turns the worker off: it gets no new test part; a running part ends normally.';
   return '<div class="pcard-body">' +
     // the boxes share the second grid column of .pcard-body: one list, each worker on one line

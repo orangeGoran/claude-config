@@ -364,6 +364,9 @@ async function call(remote, method, route, data, bodyMs = HTTP_TIMEOUT_MS) {
  * 410, `{ kind: 'bad' }` on 400, `{ kind: 'error' }` on a network error or a timeout (2 s), else
  * `{ kind: 'other' }`.
  * The body has `patch: true` only when `body.patch` is true (a run with changes); else it has no patch key.
+ * `ahead: true` in the body is an offer before the part joins the line, only for the workers above this
+ * computer in the owner's order: a new one gives 'reserved' or 'none'. 'queued' comes only from an older
+ * dashboard that ignores the key; the wrapper then cancels the entry.
  */
 export async function offerPart(remote, body) {
   const { patch, ...rest } = body;

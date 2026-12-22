@@ -63,6 +63,12 @@ test('workersHtml: an on worker with a job and an off worker that never polled',
   assert.match(h, /<tr class="tl-off"><td>pc<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td><\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">off<\/td><\/tr>/);
 });
 
+test('workersHtml: an on worker that the book does not hold (it sleeps, but has a place in the order) is not seen', () => {
+  const asleep = worker({ name: 'pc', os: null, budget: null, held: 0, seenAt: null, jobs: [], speed: null, rank: 2 });
+  const h = workersHtml({ workers: [asleep], jobs: [] }, esc, NOW, () => true);
+  assert.match(h, /<tr><td>pc<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td><\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">not seen<\/td><\/tr>/);
+});
+
 test('workersHtml: the short cells (OS, cores, speed, last seen, state) never break inside a word; only Parts wraps', () => {
   const w = { workers: [worker({ os: 'darwin', speed: { ms: 40000, at: NOW - 3 * HOUR, v: 1 } })], jobs: [job({ part: 1, parts: 1 })], benchV: 1 };
   const cells = [...workersHtml(w, esc, NOW, () => true).matchAll(/<td( class="tl-nowrap")?(?: title="[^"]*")?>([^<]*)<\/td>/g)].map((m) => [m[2], !!m[1]]);
