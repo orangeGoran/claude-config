@@ -237,7 +237,8 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
     if (lock.code === 0 && lock.out.trim() && existsSync(path.resolve(wt, lock.out.trim()))) {
       return stopped(tw + ' has a left index.lock (a killed git run): remove it when no git runs there, then run dash sprint-merge');
     }
-    const st = await ctx.gitRaw(wt, ['status', '--porcelain', '--untracked-files=no']);
+    // edited files inside a submodule do not block the merge: the same check as start() of merge-parent.mjs
+    const st = await ctx.gitRaw(wt, ['status', '--porcelain', '--untracked-files=no', '--ignore-submodules=dirty']);
     if (!st.ok) return stopped('cannot read the state of ' + tw);
     if (st.out.trim()) return stopped(tw + ' has changes: commit or drop them, then run dash sprint-merge');
     const ahead = await ctx.gitRaw(wt, ['rev-list', '--count', 'refs/remotes/origin/' + branch + '..HEAD']);
