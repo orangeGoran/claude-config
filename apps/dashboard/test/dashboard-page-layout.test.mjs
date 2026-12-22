@@ -237,7 +237,7 @@ test('the page: the sticky note stays inside the window, and the page has its me
   assert.equal(noteDistrict(1100, 400, 240, 180, ds(), 'list'), null, 'a click in another district: the note stays');
   assert.deepEqual(noteDistrict(980, 400, 240, 180, ds(), 'main'), { x: 1040, y: 400 }, 'mostly in the chat, over the edge of the clicked page: fully into the chat');
   assert.equal(noteDistrict(40, 50, 240, 180, ds().slice(0, 1), 'list'), null, 'no other district: it stays');
-  // the side pane (logs, reports) is a district too: it opens left of the chat and cuts the districts that start left of it
+  // the side pane (logs, reports) is a district too: it cuts the districts that start left of it
   const nb = src.match(/^const noteDistricts = [^\n]*\n[\s\S]*?^function noteDistrictBoxes\(\) \{[\s\S]*?\n\}$/m);
   assert.ok(nb, 'main.js has noteDistricts and noteDistrictBoxes');
   const rects = { '#logpane': [920, 0, 1440, 900], aside: [0, 50, 320, 900], '#detail': [320, 50, 1440, 900] };

@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The side pane (test line, logs, Fleet, Telegram, settings) now stays at the right edge of the window, over the page and the chat. Before, it moved each time the panes changed.
+internal: |
+  `#logpane` uses `right:0`. The `--paner` property, which followed the chat divider of the last pane, is gone.

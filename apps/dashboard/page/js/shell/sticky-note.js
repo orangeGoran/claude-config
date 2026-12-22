@@ -188,14 +188,13 @@ window.addEventListener('resize', () => { if (note.open) paintNote(); });
 // the note runs away from your focus: a click or a mouse-wheel scroll in the district the note is in (side pane, plan list, middle page, chat)
 // sends the note (or its round button) to another district (noteDistrict). A click outside the districts (the header) moves it off
 // the clicked part only (noteDodge); a scroll there does not move it. A click or a scroll on the note itself keeps it in place.
-// The side pane (#logpane: logs, reports) opens left of the chat. It comes first and cuts the districts that start left of it at its left edge;
-// the chat right of it stays a district.
+// The side pane (#logpane: logs, reports) opens at the right edge of the window, over the page and the chat. It comes first and cuts the districts
+// under it at its left edge; a district with less than 40 px left is dropped.
 // In the file view of a PR the file list ([data-v="ptree"]) is a district of its own: it cuts the middle page at its right edge
 // (at its bottom edge when the list sits above the diff, 600 px or less).
 const noteDistricts = [['pane', '#logpane'], ['list', 'aside'], ['tree', '[data-v="ptree"]'], ['main', '#detail'], ['main', '#board'], ['chat', '#chat']];
 const noteClickAt = {};
-/** Returns the visible districts of the page, with the time of the last click in each. An open side pane cuts the districts that start left of it at its left edge;
- * a district that starts at or right of its right edge (the chat) stays as it is.
+/** Returns the visible districts of the page, with the time of the last click in each. An open side pane cuts the districts under it at its left edge.
  * The file list of the file view cuts the middle page at its right edge. */
 function noteDistrictBoxes() {
   let boxes = noteDistricts.map(([id, sel]) => [id, document.querySelector(sel)])

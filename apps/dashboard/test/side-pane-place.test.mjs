@@ -1,4 +1,4 @@
-// Tests of the side pane place (#logpane): it opens left of the chat divider, so the chat and its divider stay usable (#227).
+// Tests of the side pane place (#logpane): it stays at the right edge of the window, over the page and the chat.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -12,36 +12,34 @@ const paneRule = () => {
   return m[1];
 };
 
-test('the chat observer sets --paner on the body', () => {
+test('the chat observer measures the chat of the last pane, and nothing ties the side pane to it', () => {
   const src = panelSrc;
-  // the conductor dock (#dsplit) sits right of the panes: with no pane chat, the side pane ends at the dock
-  assert.ok(src.includes("setProperty('--paner', (paneRight(S, viewW) || dockW) + 'px')"));
+  assert.ok(!src.includes('--paner'), 'no offset for the side pane: it jumped on each change of the panes');
   // the chat at the right edge is the chat of the last pane (shell/panes.js), and S is the divider before it
   assert.ok(src.includes("const C = (document.querySelectorAll ? [...document.querySelectorAll('.pchat')].pop() : null) || byId('chat'), S = C.previousElementSibling || byId('csplit');"));
   assert.ok(src.includes("hdObs.observe(byId('chat'));"), 'the observer follows the chat width');
-  assert.match(src, /const mainCol = document\.querySelector\('\.maincol'\);\s*if \(mainCol\) hdObs\.observe\(mainCol\);/, 'the observer follows the middle column, so a window resize moves the pane with the divider');
+  assert.match(src, /const mainCol = document\.querySelector\('\.maincol'\);\s*if \(mainCol\) hdObs\.observe\(mainCol\);/, 'the observer follows the middle column, so the toasts follow the dock');
 });
 
-test('the pane sits left of the chat', () => {
+test('the pane sits at the right edge of the window, whatever the panes do', () => {
   const rule = paneRule();
-  assert.ok(rule.includes('right:var(--paner, 0px)'), 'right:var(--paner, 0px)');
-  assert.ok(!rule.includes('right:0;'), 'no plain right:0');
+  assert.ok(rule.includes('right:0;'), 'right:0');
+  assert.ok(!rule.includes('--paner'), 'no offset from the chat');
 });
 
 test('the pane never goes past the left edge of the window', () => {
   const rule = paneRule();
-  assert.ok(rule.includes('max-width:calc(100vw - var(--paner, 0px) - 8px)'), 'the max-width cap');
-  assert.ok(rule.includes('min-width:min(400px, calc(100vw - var(--paner, 0px) - 8px))'), 'the min-width cap');
+  assert.ok(rule.includes('max-width:calc(100vw - 8px)'), 'the max-width cap');
+  assert.ok(rule.includes('min-width:min(400px, calc(100vw - 8px))'), 'the min-width cap');
   assert.ok(!rule.includes('min-width:400px'), 'no plain min-width:400px');
 });
 
-test('at a phone width the pane stays at the right edge of the window', () => {
+test('at a phone width the pane can fill the window', () => {
   const m = css.match(/@media \(max-width: 440px\) \{\s*#logpane \{([^}]*)\}/);
   assert.ok(m, 'lanes.css has a 440 px media block with a #logpane rule');
   assert.ok(m.index > css.search(/^\s*#logpane \{/m), 'the media block comes after the base #logpane rule (same specificity: the later rule wins)');
-  assert.ok(m[1].includes('right:0'), 'right:0');
   assert.ok(m[1].includes('max-width:none'), 'max-width:none');
-  assert.ok(m[1].includes('min-width:min(400px, 100vw)'), 'the phone min-width does not use --paner, also without the checklist CSS');
+  assert.ok(m[1].includes('min-width:min(400px, 100vw)'), 'the phone min-width, also without the checklist CSS');
 });
 
 test('a chip of the lanes drawer wraps inside the pane, so a long plan slug is not cut off at 390 px', () => {

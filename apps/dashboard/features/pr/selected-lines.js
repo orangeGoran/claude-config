@@ -95,9 +95,9 @@ function chatPickFromEditor(e, side, file, s) {
   if (s.endColumn === 1 && end > s.startLineNumber) end--;
   setChatSel({ from: 'mono', file, side, start: s.startLineNumber, end, text: e.getModel().getValueInRange(s) }, c);
 }
-// the side pane's width (logs, reports): the pane opens left of the chat, is dragged at its left edge and remembered
+// the side pane's width (logs, reports): the pane opens at the right edge of the window, is dragged at its left edge and remembered
 /** Sets the width of the side pane to px (320 px to 90% of the window); 0 gives the default width. save: true remembers it in this browser.
- * The max-width of #logpane in lanes.css still keeps the pane inside the room left of the chat. */
+ * The max-width of #logpane in lanes.css still keeps the pane inside the window. */
 function setLogWidth(px, save) {
   const L = byId('logpane');
   const w = px ? Math.round(Math.max(320, Math.min(px, window.innerWidth * 0.9))) : 0;

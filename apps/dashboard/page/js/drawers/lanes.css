@@ -46,15 +46,15 @@
   .lanes .lmore li { margin:3px 0; }
   .lanes .lidle { text-align:center; margin:6px 0 0; }
   .dim { color:var(--dim); } .laststep { font-size:calc(12px * var(--fs)); color:var(--dim); margin-top:6px; }
-  /* the side pane opens left of the chat divider, so the chat and its divider stay usable (--paner comes from initChatPanel()) */
-  #logpane { position:fixed; top:0; right:var(--paner, 0px); bottom:0; width:36%;
-             min-width:min(400px, calc(100vw - var(--paner, 0px) - 8px)); max-width:calc(100vw - var(--paner, 0px) - 8px);
+  /* the side pane stays at the right edge of the window, over the page and the chat: its place never depends on the panes */
+  #logpane { position:fixed; top:0; right:0; bottom:0; width:36%;
+             min-width:min(400px, calc(100vw - 8px)); max-width:calc(100vw - 8px);
              background:var(--codebg); border-left:1px solid var(--line);
              box-shadow:-10px 0 34px rgba(0,0,0,.3);
              display:none; flex-direction:column; z-index:10; }
   #logpane.open { display:flex; }
   #logpane > #lsplit { position:absolute; top:0; bottom:0; left:-4px; margin:0; }
-  @media (max-width: 440px) { #logpane { right:0; max-width:none; min-width:min(400px, 100vw); } }
+  @media (max-width: 440px) { #logpane { max-width:none; min-width:min(400px, 100vw); } }
   #logbody .logmd { white-space:normal; font:calc(13.5px * var(--fs))/1.6 -apple-system,system-ui,sans-serif; color:var(--fg); max-width:none; }
   #logbody { flex:1; overflow:auto; padding:16px; white-space:pre-wrap;
              font:calc(12px * var(--fs))/1.5 ui-monospace,monospace; color:var(--logfg); }

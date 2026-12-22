@@ -9,29 +9,28 @@ let EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, 
 export function initChatPanel(operations) {
   ctx = operations;
   ({ EVENTS_HEAD, find, byId, chatAnswered, markAnswered, renderList, escA, esc, projPill, CHAT_MODES, chatDraft, chatMenu, chatKey, chatAddImgs, paintImgs, post, chatSendMsg, prData, chatJump, keyOfPrLink, keepTab, openSession, copyText, chatLoad, jumpToBottom, pinLastAsk, keepReadingPlace, paintSel, chatState, localSoon, paintLive, chatMetas, loadPr, chatImgs } = operations);
-  // the toasts and the side pane stay left of the chat at the right edge: the chat of the last pane (shell/panes.js), and
+  // the toasts stay left of the chat at the right edge: the chat of the last pane (shell/panes.js), and
   // the conductor dock (#dsplit, features/checklist/dock.js) right of the panes
   hdObs = new ResizeObserver(() => {
     const C = (document.querySelectorAll ? [...document.querySelectorAll('.pchat')].pop() : null) || byId('chat'), S = C.previousElementSibling || byId('csplit');
     const viewW = document.documentElement.clientWidth, D = document.getElementById ? document.getElementById('dsplit') : null, dockW = D ? paneRight(D, viewW) : 0;
     document.body.style.setProperty('--chatw', (C.offsetWidth + S.offsetWidth + dockW) + 'px');
-    document.body.style.setProperty('--paner', (paneRight(S, viewW) || dockW) + 'px');
   });
   hdObs.observe(byId('chat'));
-  // the divider can move while the chat keeps its width (a window resize, the plan list shown or hidden), so --paner follows the middle column too
+  // the dock can change its width while the chat keeps its own, so --chatw follows the middle column too
   const mainCol = document.querySelector('.maincol');
   if (mainCol) hdObs.observe(mainCol);
   setInterval(() => boundChats().forEach(paintIdle), 30000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') boundChats().forEach((c) => chatLoad(c, 'new')); });
 }
 let hdObs = null;
-/** Follows the width of the chat element `el` of a new pane for the toasts and the side pane (shell/panes.js). */
+/** Follows the width of the chat element `el` of a new pane for the toasts (shell/panes.js). */
 const watchChat = (el) => { if (hdObs && el) hdObs.observe(el); };
 // the chats that are on the page now: chatBind() adds a chat, chatUnbind() removes it
 const bound = new Set();
 /** Gives the bound chats (the chats on the page now), oldest first. */
 const boundChats = () => [...bound];
-/** Gives the distance in px from the right edge of the window (viewW wide) to the left edge of the chat divider csplit, or 0 when the chat is hidden. The side pane ends there. */
+/** Gives the distance in px from the right edge of the window (viewW wide) to the left edge of the divider csplit, or 0 when the divider is hidden. The toasts use it for the conductor dock. */
 const paneRight = (csplit, viewW) => (csplit.hidden || !csplit.offsetWidth ? 0 : Math.max(0, Math.round(viewW - csplit.getBoundingClientRect().left)));
 const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
 /** Tells if the chat `p` has no plan: a conductor (`p.group`) or a lead chat (`p.lead`). It has no plan file and no worktree. */
