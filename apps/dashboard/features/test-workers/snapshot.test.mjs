@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, unl
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import { installKeyOf } from '../../core/install-step.mjs';
 import { RM_RETRY } from '../../test/teardown.mjs';
 import { testTmpDir } from '../../../../test/test-tmp.mjs';
 import { readRecords } from '../../../test-worker/snapshot-format.mjs';
@@ -87,6 +88,91 @@ test('listSnapshot: a checked-out submodule gives its files and its status line;
   assert.deepEqual(byPath(l)['sub/lib.txt'], ['100644', 3, sha('lib')]);
   assert.match(l.subs, new RegExp(`^ ${git(lib, 'rev-parse', 'HEAD')} sub`));
   git(root, 'submodule', 'deinit', '-q', '-f', 'sub');
+  assert.deepEqual(await list(root), { error: 'failed' });
+});
+
+/** Makes a repo with the submodule `contracts`, which has the submodule `inner`, all checked out; gives its root. */
+function nestedRepo() {
+  const file = ['-c', 'protocol.file.allow=always'];
+  const inner = repo({ 'in.txt': 'in' });
+  const lib = repo({ 'lib.txt': 'lib', 'gone.txt': 'x', '.gitignore': '*.log\n' });
+  git(lib, ...file, 'submodule', 'add', '-q', inner, 'inner');
+  git(lib, 'commit', '-q', '-m', 'inner');
+  const root = repo({ 'a.txt': 'a' });
+  git(root, ...file, 'submodule', 'add', '-q', lib, 'contracts');
+  git(root, ...file, 'submodule', 'update', '-q', '--init', '--recursive');
+  git(root, 'commit', '-q', '-m', 'contracts');
+  return root;
+}
+/** Gives the `files` lines of the subs text of the list of `root`. */
+const filesLines = async (root) => (await list(root)).subs.split('\n').filter((l) => l.startsWith('files '));
+
+test('listSnapshot: the edited, new, staged and deleted files of a submodule and of a nested one, as on the disk', async () => {
+  const root = nestedRepo();
+  const sub = path.join(root, 'contracts');
+  writeFileSync(path.join(sub, 'lib.txt'), 'edited');
+  writeFileSync(path.join(sub, 'new č.txt'), 'new');
+  writeFileSync(path.join(sub, 'staged.txt'), 'staged');
+  git(sub, 'add', 'staged.txt');
+  writeFileSync(path.join(sub, 'run.log'), 'log');
+  unlinkSync(path.join(sub, 'gone.txt'));
+  writeFileSync(path.join(sub, 'inner', 'deep.txt'), 'deep');
+  const got = byPath(await list(root));
+  const want = { 'contracts/lib.txt': 'edited', 'contracts/new č.txt': 'new', 'contracts/staged.txt': 'staged',
+    'contracts/inner/in.txt': 'in', 'contracts/inner/deep.txt': 'deep' };
+  for (const [p, t] of Object.entries(want)) assert.deepEqual(got[p], ['100644', Buffer.byteLength(t), sha(t)], p);
+  assert.deepEqual(Object.keys(got).sort(), ['.gitmodules', 'a.txt', 'contracts/.gitignore', 'contracts/.gitmodules', ...Object.keys(want)].sort());
+});
+
+test('listSnapshot: a submodule on another commit with one more edit gives the files of that commit with the edit', async () => {
+  const root = nestedRepo();
+  const sub = path.join(root, 'contracts');
+  writeFileSync(path.join(sub, 'next.txt'), 'next');
+  git(sub, 'add', 'next.txt');
+  git(sub, 'commit', '-q', '-m', 'next');
+  writeFileSync(path.join(sub, 'lib.txt'), 'edited');
+  const l = await list(root);
+  assert.deepEqual(byPath(l)['contracts/next.txt'], ['100644', 4, sha('next')]);
+  assert.deepEqual(byPath(l)['contracts/lib.txt'], ['100644', 6, sha('edited')]);
+  assert.match(l.subs, new RegExp(`^\\+${git(sub, 'rev-parse', 'HEAD')} contracts`));
+});
+
+test('listSnapshot: the files line of subs changes with each submodule edit only, and so does the install key', async () => {
+  const root = nestedRepo();
+  const first = await list(root);
+  assert.match(first.subs, /\nfiles [0-9a-f]{64}\n$/);
+  const entries = first.files.filter(([p]) => p.startsWith('contracts/')).map(([p, mode, , hash]) => [p, mode, hash]);
+  assert.ok(first.subs.endsWith(`files ${sha(JSON.stringify(entries))}\n`), 'the digest uses the specified entries');
+  const seen = await filesLines(root);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(await filesLines(root), seen, 'the same tree');
+  writeFileSync(path.join(root, 'a.txt'), 'changed');
+  assert.deepEqual(await filesLines(root), seen, 'a change outside the submodule');
+  for (const [p, t] of [['lib.txt', 'edited'], ['new.txt', 'new'], ['inner/in.txt', 'edited']]) {
+    writeFileSync(path.join(root, 'contracts', p), t);
+    const [line] = await filesLines(root);
+    assert.ok(!seen.includes(line), p);
+    seen.push(line);
+  }
+  chmodSync(path.join(root, 'contracts', 'lib.txt'), 0o755);
+  const [modeLine] = await filesLines(root);
+  assert.ok(!seen.includes(modeLine), 'a mode-only change changes the digest');
+  const key = (subs) => installKeyOf('npm ci', ['a1b2c3'], subs);
+  assert.notEqual(key((await list(root)).subs), key(first.subs));
+});
+
+test('listSnapshot: a git repo that is not tracked in the submodule, a submodule that is gone or a symlink → failed', async () => {
+  const root = nestedRepo();
+  const sub = path.join(root, 'contracts');
+  const other = path.join(sub, 'other');
+  renameSync(repo(), other);
+  assert.deepEqual(await list(root), { error: 'failed' });
+  rmSync(other, RM_RETRY);
+  assert.ok((await list(root)).files, 'good again');
+  const moved = path.join(tmp, 'moved-contracts');
+  renameSync(sub, moved);
+  assert.deepEqual(await list(root), { error: 'failed' });
+  symlinkSync(moved, sub);
   assert.deepEqual(await list(root), { error: 'failed' });
 });
 
@@ -267,6 +353,19 @@ test('makeSnaps: two roots build one after the other; a ready build is shared fo
   assert.deepEqual(await h.snaps.batch('1-3-1', []), { error: 'unknown' }, 'no call for 10 min');
   h.move(599999);
   assert.deepEqual(await h.snaps.batch('1-1-1', []), { error: 'unknown' });
+});
+
+test('makeSnaps: a snapshot-only part shares no build with a normal part of the same run; two snapshot-only parts share one', async () => {
+  const h = held();
+  h.snaps.manifest('1-1-1', '/a');
+  await tick();
+  await h.end('/a');
+  assert.equal(h.snaps.manifest('1-2-1', '/a', true).state, 'building', 'the ready list of the normal part can be old');
+  await tick();
+  await h.end('/a');
+  assert.equal(h.snaps.manifest('1-3-1', '/a', true).state, 'ready');
+  assert.equal(h.snaps.manifest('1-4-1', '/a').state, 'ready');
+  assert.deepEqual(h.runs, ['/a', '/a']);
 });
 
 test('makeSnaps: a build whose ids were all dropped is stopped, and a waiting one is skipped', async () => {

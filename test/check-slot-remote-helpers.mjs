@@ -155,6 +155,34 @@ export async function spillRun(setup, h = {}, { freeAfter = 2500, args = ['full'
   } finally { clearTimeout(timer); free(); await c.close(); }
 }
 
+/** Makes a temp source repo `<name>-src` of the repo r with one committed file. Gives its path. */
+const sourceRepo = (r, name, file, text) => {
+  const src = path.join(r.dir, `${name}-src`);
+  git(r.dir, 'init', '-q', '-b', 'main', src);
+  writeFileSync(path.join(src, file), text);
+  git(src, 'add', '-A');
+  git(src, 'commit', '-q', '-m', name);
+  return src;
+};
+
+/**
+ * Adds the submodule `contracts` (a temp repo with one file) to the repo r, commits it and pushes it to origin.
+ * With `nested` true, `contracts` has its own submodule `schemas` with one file, also checked out.
+ * Gives the path of the submodule folder in r.
+ */
+export const withSubmodule = (r, { nested = false } = {}) => {
+  const src = sourceRepo(r, 'contracts', 'api.yaml', 'version: 1\n');
+  if (nested) {
+    git(src, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sourceRepo(r, 'schemas', 'user.json', '{}\n'), 'schemas');
+    git(src, 'commit', '-q', '-m', 'add schemas');
+  }
+  git(r.root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', src, 'contracts');
+  if (nested) git(r.root, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init', '--recursive');
+  git(r.root, 'commit', '-q', '-m', 'add contracts');
+  git(r.root, 'push', '-q', 'origin', 'main');
+  return path.join(r.root, 'contracts');
+};
+
 /** A changed tracked file (x1.test.mjs) and a new untracked file (new.test.mjs). */
 export const dirty = (r) => {
   writeFileSync(path.join(r.root, 'x1.test.mjs'), 'patched x1\n');

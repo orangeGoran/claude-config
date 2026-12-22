@@ -88,7 +88,10 @@ const BATCH_CODES = { changed: 409, bad: 400, unknown: 404 };
 const wantOk = (want) => Array.isArray(want) && want.length >= 1 && want.length <= SNAP_WANT_MAX
   && want.every(shaOk) && new Set(want).size === want.length;
 
-/** Answers `GET /worker/manifest` and `POST /worker/files` (see startWorkerPort()). An error gives a 500 with a fixed text. */
+/**
+ * Answers `GET /worker/manifest` and `POST /worker/files` (see startWorkerPort()). An error gives a 500 with a fixed text.
+ * The list gets the kind of the job (`only`: a run with submodule edits), so the two kinds share no list.
+ */
 async function snapshotRoute(req, res, url, { book, snaps }) {
   try {
     const name = url.searchParams.get('name') || '';
@@ -111,7 +114,7 @@ async function snapshotRoute(req, res, url, { book, snaps }) {
       res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': b.gz.length });
       return res.end(b.gz);
     }
-    const { state, ...list } = snaps.manifest(id, job.root);
+    const { state, ...list } = snaps.manifest(id, job.root, job.only);
     return state === 'ready' ? send(res, 200, list) : send(res, LIST_CODES[state], { state });
   } catch {
     // no error text: it can hold a path of this computer

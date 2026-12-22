@@ -52,8 +52,9 @@ export function entryOk(e, limits = {}) {
 /**
  * Checks a file list `{ bytes, subs, files }` and gives it with only these keys, or null. Each entry is good
  * (entryOk()), no path is there twice (compared as macOS does: NFC and lower case), no file is the parent folder of
- * another file, and `bytes` is the sum of the sizes. `subs` is the `git submodule status` text (at most 1 MB). There
- * is no limit on the count or on the sum. `limits` (`{ file }`) is a test hook.
+ * another file, and `bytes` is the sum of the sizes. `subs` is the `git submodule status` text, with one more
+ * line `files <sha256>` (a hash of all submodule files) in a repo with submodules, together at most 1 MB. There is no
+ * limit on the count or on the sum. `limits` (`{ file }`) is a test hook.
  */
 export function listOk(m, limits = {}) {
   if (!m || typeof m !== 'object' || typeof m.subs !== 'string' || Buffer.byteLength(m.subs) > SUBS_MAX || !Array.isArray(m.files)) return null;
