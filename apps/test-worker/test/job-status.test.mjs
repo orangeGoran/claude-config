@@ -76,11 +76,30 @@ test('countsOf(): no totals → the counted values', () => {
 test('readProgress(): the Tests line of Jest and Vitest gives the counts, also with colours; the file lines do not count', () => {
   const read = (text) => countsOf(readProgress(newProgress(), Buffer.from(text)));
   assert.deepEqual(read('PASS src/a.spec.ts\n\nTest Suites: 1 skipped, 10 passed, 10 of 11 total\nTests:       7 skipped, 225 passed, 232 total\n'),
-    { pass: 225, fail: 0, skip: 7 });
-  assert.deepEqual(read(' Test Files  1 failed | 10 passed (11)\n      Tests  1 failed | 115 passed (116)\n'), { pass: 115, fail: 1, skip: 0 });
+    { pass: 225, fail: 0, skip: 7, total: 232 });
+  assert.deepEqual(read(' Test Files  1 failed | 10 passed (11)\n      Tests  1 failed | 115 passed (116)\n'), { pass: 115, fail: 1, skip: 0, total: 116 });
   assert.deepEqual(read('\u001b[1mTests:       \u001b[22m\u001b[1m\u001b[31m2 failed\u001b[39m\u001b[22m, \u001b[1m\u001b[32m3 passed\u001b[39m\u001b[22m, 5 total\n'),
-    { pass: 3, fail: 2, skip: 0 });
-  assert.deepEqual(read('Tests: 1 passed, 1 total\n[check-slot] shard 1/2 exit 0\nTests: 2 passed, 2 total\n'), { pass: 3, fail: 0, skip: 0 });
+    { pass: 3, fail: 2, skip: 0, total: 5 });
+  assert.deepEqual(read('Tests: 1 passed, 1 total\n[check-slot] shard 1/2 exit 0\nTests: 2 passed, 2 total\n'), { pass: 3, fail: 0, skip: 0, total: 3 });
+});
+
+test('readProgress(): Vitest counts while it runs, per test (verbose) or per file (default); the final line wins and gives the total', () => {
+  const p = newProgress();
+  readProgress(p, B(' ✓ src/a.test.ts > list > shows a row 5ms\n \u001b[31m×\u001b[39m src/a.test.ts > list > fails 7ms\n   → expected 1 to be 2\n ↓ |web| src/b.spec.tsx > later\n ✓ done\n'));
+  assert.deepEqual(countsOf(p), { pass: 1, fail: 1, skip: 1 });
+  readProgress(p, B(' FAIL  src/a.test.ts > list > fails\n Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 1 passed | 1 skipped (3)\n'));
+  assert.deepEqual(countsOf(p), { pass: 1, fail: 1, skip: 1, total: 3 });
+  const q = newProgress();
+  readProgress(q, B(' ✓ src/a.test.ts (12 tests) 34ms\n ❯ src/b.test.ts (5 tests | 1 failed | 2 skipped) 9ms\n   × fails 5ms\n ✓ src/c.test.ts (1 test) 2ms\n'));
+  assert.deepEqual(countsOf(q), { pass: 15, fail: 1, skip: 2 });
+});
+
+test('countsOf(): total comes from the tests line of node:test, and only when every part has one', () => {
+  const p = newProgress();
+  readProgress(p, B('[check-slot] shard 1/2 exit 0\n✔ a\nℹ tests 1\nℹ pass 1\n[check-slot] shard 2/2 exit 0\n✔ b\n'));
+  assert.deepEqual(countsOf(p), { pass: 2, fail: 0, skip: 0 });
+  readProgress(p, B('ℹ tests 1\nℹ pass 1\n'));
+  assert.deepEqual(countsOf(p), { pass: 2, fail: 0, skip: 0, total: 2 });
 });
 
 test('countsOf(): no test line and no total yet → null', () => {
@@ -264,6 +283,8 @@ test('stepText() and summaryText(): the text of the example; no steps part; no t
   const steps = [{ name: 'fetch', ms: 2100 }, { name: 'checkout', ms: 400 }, { name: 'test', ms: 309000 }];
   assert.equal(summaryText({ outcome: 'done exit 1', elapsedMs: 312000, steps, counts: { pass: 410, fail: 1, skip: 3 }, peak: { cpu: 780, rssKb: 3250586 } }),
     'summary done exit 1 in 312 s · steps fetch 2.1 s, checkout 0.4 s, test 309.0 s · tests 410 passed, 1 failed, 3 skipped · peak cpu 780%, mem 3.1 GB');
+  assert.match(summaryText({ outcome: 'done exit 0', elapsedMs: 1000, steps: [], counts: { pass: 225, fail: 0, skip: 7, total: 232 }, peak: null }),
+    / · tests 225 passed, 0 failed, 7 skipped, 232 total$/);
   assert.equal(summaryText({ outcome: 'refused (origin not allowed)', elapsedMs: 400, steps: [], counts: null, peak: { cpu: 0, rssKb: 0 } }),
     'summary refused (origin not allowed) in 0 s');
 });

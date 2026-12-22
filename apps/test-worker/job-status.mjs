@@ -23,9 +23,13 @@ const TEST_FILE_RE = /\.test\.(?:js|mjs|cjs|ts|mts|cts)$/;
 const PART_RE = /^\[check-slot\] shard \d+\/\d+ exit \d+$/;
 const TOTAL_RE = /^(?:ℹ|#) (tests|pass|fail|skipped|cancelled|todo) (\d+)$/;
 /** The final count line of Jest (`Tests: 7 skipped, 20 passed, 27 total`) and of Vitest (`Tests  1 failed | 20 passed (21)`). */
-const RUNNER_TOTAL_RE = /^Tests(?::\s+(\d+ [a-z]+(?:, \d+ [a-z]+)*), \d+ total|\s+(\d+ [a-z]+(?: \| \d+ [a-z]+)*) \(\d+\))$/;
+const RUNNER_TOTAL_RE = /^Tests(?::\s+(\d+ [a-z]+(?:, \d+ [a-z]+)*), (\d+) total|\s+(\d+ [a-z]+(?: \| \d+ [a-z]+)*) \((\d+)\))$/;
 /** The names of the totals for the count words of Jest and Vitest. */
 const RUNNER_KEYS = Object.freeze({ passed: 'pass', failed: 'fail', skipped: 'skipped', todo: 'todo' });
+/** A test line of the Vitest `verbose` reporter (`✓ src/a.test.ts > suite > name 5ms`; a project name can come first). */
+const VITEST_TEST_RE = /^([✓×↓]) (?:\S+ )?\S+\.(?:test|spec)\.[cm]?[jt]sx? > /;
+/** A file line of the Vitest `default` reporter (`❯ src/a.test.ts (12 tests | 1 failed | 2 skipped) 34ms`). */
+const VITEST_FILE_RE = /^[✓❯↓] (?:\S+ )?\S+\.(?:test|spec)\.[cm]?[jt]sx? \((\d+) tests?(?: \| (\d+) failed)?(?: \| (\d+) skipped)?\)/;
 /** The terminal colour codes: a runner with colours on puts them in its count line. */
 const COLOR_RE = /\u001b\[[\d;]*m/g;
 const PS_RE = /^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(.*)$/;
@@ -45,8 +49,9 @@ export function newProgress() {
  * Reads the Buffer `bytes` of a test output into the parser state `p` and gives `p`. A character or a line cut at the
  * end waits for the next call. Per line: `✔` passed, `✖` failed, `﹣` skipped (spec reporter), `ok N` passed (with
  * `# SKIP`: skipped) and `not ok N` failed (tap reporter); `ℹ pass N` or `# pass N` (and fail, skipped, tests,
- * cancelled, todo) is a final total of the part, and so is the `Tests` line of Jest and Vitest (RUNNER_TOTAL_RE; the
- * two print no line per test, so their counts come at the end). The line `[check-slot] shard <i>/<n> exit <c>` starts a new part.
+ * cancelled, todo) is a final total of the part, and so is the `Tests` line of Jest and Vitest (RUNNER_TOTAL_RE).
+ * Vitest counts while it runs: per test (VITEST_TEST_RE) or per file (VITEST_FILE_RE). Jest prints no line per test
+ * when it runs many files, so its counts come at the end. The line `[check-slot] shard <i>/<n> exit <c>` starts a new part.
  * The lines after `✖ failing tests:` or `[check-slot] failing in part` (repeat lists) do not count, until the next
  * part start. Example: `✔ a (1ms)\n✖ b (2ms)\n` → part counts pass 1, fail 1.
  */
@@ -72,13 +77,24 @@ export function readProgress(p, bytes) {
     if (total) { cur.totals[total[1]] = (cur.totals[total[1]] || 0) + Number(total[2]); continue; }
     const runner = RUNNER_TOTAL_RE.exec(line);
     if (runner) {
-      for (const [, n, word] of (runner[1] || runner[2]).matchAll(/(\d+) ([a-z]+)/g)) {
+      for (const [, n, word] of (runner[1] || runner[3]).matchAll(/(\d+) ([a-z]+)/g)) {
         const key = RUNNER_KEYS[word];
         if (key) cur.totals[key] = (cur.totals[key] || 0) + Number(n);
       }
+      cur.totals.tests = (cur.totals.tests || 0) + Number(runner[2] || runner[4]);
       continue;
     }
     if (p.inSummary) continue;
+    const one = VITEST_TEST_RE.exec(line);
+    if (one) { cur[{ '✓': 'pass', '×': 'fail', '↓': 'skip' }[one[1]]]++; continue; }
+    const file = VITEST_FILE_RE.exec(line);
+    if (file) {
+      const [all, fail, skip] = file.slice(1).map((n) => Number(n || 0));
+      cur.pass += all - fail - skip;
+      cur.fail += fail;
+      cur.skip += skip;
+      continue;
+    }
     if (line.startsWith('✔ ')) cur.pass++;
     else if (line.startsWith('✖ ')) cur.fail++;
     else if (line.startsWith('﹣ ')) cur.skip++;
@@ -92,7 +108,8 @@ export function readProgress(p, bytes) {
 /**
  * Gives the test counts `{ pass, fail, skip }` of the parser state `p`: per part, the final total when it came, else
  * the counted value (each value on its own), added over all parts. Gives null when the output had no test line and no
- * total yet, so a Jest or Vitest run shows no `0 passed` while it runs.
+ * total yet, so a Jest run shows no `0 passed` while it runs. `total` (the number of tests) is there only when every
+ * part gave its final total: before that, nobody knows how many tests come.
  */
 export function countsOf(p) {
   if (!p.parts.some((x) => x.pass || x.fail || x.skip || Object.keys(x.totals).length)) return null;
@@ -102,6 +119,7 @@ export function countsOf(p) {
     c.fail += part.totals.fail ?? part.fail;
     c.skip += part.totals.skipped ?? part.skip;
   }
+  if (p.parts.every((x) => x.totals.tests !== undefined)) c.total = p.parts.reduce((n, x) => n + x.totals.tests, 0);
   return c;
 }
 
@@ -296,13 +314,13 @@ export function stepText(name, ms) {
 
 /**
  * Gives the text of the summary line of a job: `summary <outcome> in <s> s`, then `· steps <name> <s.s> s, …` (when
- * steps ran), `· tests <p> passed, <f> failed, <s> skipped` (when a test phase ran: `counts` not null) and
+ * steps ran), `· tests <p> passed, <f> failed, <s> skipped` (when `counts` is not null; then `, <n> total` when known) and
  * `· peak cpu <n>%, mem <size>` (when `peak.rssKb` is more than 0).
  */
 export function summaryText({ outcome, elapsedMs, steps, counts, peak }) {
   const parts = [`summary ${outcome} in ${secs(elapsedMs)} s`];
   if (steps?.length) parts.push(`steps ${steps.map((s) => `${s.name} ${(s.ms / 1000).toFixed(1)} s`).join(', ')}`);
-  if (counts) parts.push(`tests ${counts.pass} passed, ${counts.fail} failed, ${counts.skip} skipped`);
+  if (counts) parts.push(`tests ${counts.pass} passed, ${counts.fail} failed, ${counts.skip} skipped${counts.total === undefined ? '' : `, ${counts.total} total`}`);
   if (peak?.rssKb > 0) parts.push(`peak cpu ${peak.cpu}%, mem ${bytesText(peak.rssKb)}`);
   return parts.join(' · ');
 }

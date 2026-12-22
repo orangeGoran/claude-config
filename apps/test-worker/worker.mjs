@@ -947,7 +947,7 @@ export function makeWorker({
       mark('test');
       st.src = outFile;
       st.size = 0;
-      st.counts = { pass: 0, fail: 0, skip: 0 };
+      st.counts = null;
       let code;
       try {
         code = await new Promise((resolveRun) => {
