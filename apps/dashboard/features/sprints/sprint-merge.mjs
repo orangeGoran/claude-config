@@ -59,10 +59,12 @@ const localDay = (now = new Date()) => {
 /**
  * Makes the sprint merge of one server from the server context `ctx` and `load(group, cache)` (sprintsOnce() of
  * features/sprints/routes.mjs). `run` is the script runner (childRunner() by default; the tests pass a fake).
- * Gives `{ mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf }`:
+ * `held(group, name, project)` tells if a merge session owns the sprint worktree (./sprint-session.mjs): then no merge starts there.
+ * Gives `{ mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf, syncOf }` and, for the merge session, `stateOf`,
+ * `save`, `running`, `worktree` and `prepare`:
  * - `mergeTick(group, cache)`: the watcher step; starts the daily merge of each due repo of each active long sprint,
  *   then the behind count of each repo (at most once in DASH_SPRINT_SYNC_MS, default 5 minutes).
- * - `mergeSprint(group, name, why)`: starts the merge of every pipeline repo of the sprint; gives `{ started, running }` at once.
+ * - `mergeSprint(group, name, why)`: starts the merge of every pipeline repo of the sprint; gives `{ started, running, sessions }` at once.
  * - `mergeRepo(group, name, proj, why, after)`: one repo merge (a running merge of the same repo is reused).
  * - `fileWait(proj, slug, text, cache)`: the merge hold reason of a plan, or null (D9).
  * - `mergeWait(project, slug)`: the saved hold reason of fileWait(), or null.
@@ -72,7 +74,7 @@ const localDay = (now = new Date()) => {
  * script in <worktrees>/sprint-lang-demo, and `sprint-merge.json` gets `{ "lang-demo": { "acme-api": { "day":
  * "2026-12-14", "result": "pushed", … } } }`.
  */
-export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TERMINAL_PROMPT: '0' }) }) {
+export function sprintMerge(ctx, { load, held = () => false, run = childRunner({ ...ctx.ENV, GIT_TERMINAL_PROMPT: '0' }) }) {
   /** The running repo merges: `<group>/<name>/<project>` → promise (checked and set with no await between). */
   const mergeBusy = new Map();
   /** The write chain of `sprint-merge.json` per group (D8). */
@@ -286,6 +288,8 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
     // a merge never starts for an ended sprint (D7): a run that waited in a chain reads the sprint files again
     const s = load(group).find((x) => x.name === name);
     if (!s || s.sprint.kind !== 'long' || !['active', 'paused'].includes(s.sprint.status)) return { ended: true };
+    // a merge session works in the sprint worktree: never merge or abort under it
+    if (held(group, name, proj.name)) return { busy: true };
     const base = ctx.pipelineBase(proj);
     const wt = wtOf(proj, name);
     if (!takeWtLock(wt)) return { busy: true };
@@ -409,17 +413,19 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
 
   /**
    * Starts the merge of every pipeline repo of the sprint `name` of `group`, one after the other in the background.
-   * Gives `{ started, running }` (project names) at once: `running` are the repos whose merge ran already.
+   * Gives `{ started, running, sessions }` (project names) at once: `running` are the repos whose merge ran already,
+   * `sessions` the repos whose worktree a merge session holds (no merge starts there).
    */
   const mergeSprint = (group, name, why) => {
-    const started = [], running = [];
+    const started = [], running = [], sessions = [];
     let prev = null;
     for (const p of pipelineRepos(group)) {
       if (mergeBusy.has(busyKey(group, name, p.name))) { running.push(p.name); continue; }
+      if (held(group, name, p.name)) { sessions.push(p.name); continue; }
       started.push(p.name);
       prev = mergeRepo(group, name, p, why, prev);
     }
-    return { started, running };
+    return { started, running, sessions };
   };
 
   /**
@@ -505,5 +511,16 @@ export function sprintMerge(ctx, { load, run = childRunner({ ...ctx.ENV, GIT_TER
     return s && typeof s === 'object' ? s : {};
   };
 
-  return { mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf, syncOf };
+  /** Changes the entry of the repo `project` in the sprint `name` with `patch`; gives a promise of true when it wrote. */
+  const save = (group, name, project, patch) => updateState(group, (all) => patchRepo(all, name, project, patch));
+  /** Tells if a server merge of the repo `project` runs or waits in the chain. */
+  const running = (group, name, project) => mergeBusy.has(busyKey(group, name, project));
+  /** Makes sure the sprint worktree is there, under its lock. Gives null, `{ busy: true }` or a `stopped` result (ensureWorktree()). */
+  const prepare = async (proj, name) => {
+    const wt = wtOf(proj, name);
+    if (!takeWtLock(wt)) return { busy: true };
+    try { return await ensureWorktree(proj, name, wt); } finally { dropWtLock(wt); }
+  };
+
+  return { mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf, syncOf, stateOf: loadState, save, running, worktree: wtOf, prepare };
 }

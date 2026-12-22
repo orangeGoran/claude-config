@@ -181,12 +181,14 @@ export function makeChatSearch({ chatNow, transcriptDirFor, allProjects, PROJECT
     const hits = [];
     for (const proj of all) {
       if (want && !want.has(proj.name)) continue;
-      const dir = transcriptDirFor(proj.root);
+      const rootDir = transcriptDirFor(proj.root);
       const listed = new Set();
       for (const { slug, a } of chatsToSearch(proj)) {
         const key = proj.name + '/' + slug;
         listed.add(key);
         const ids = sessionsOf(a);
+        // a.dir: a chat with its own folder (the merge session of a sprint worktree)
+        const dir = a.dir ? transcriptDirFor(a.dir) : rootDir;
         const { sig, at } = sigOf(dir, ids);
         const records = await recordsOf(proj, key, dir, ids, sig);
         let best = 0, text = '';

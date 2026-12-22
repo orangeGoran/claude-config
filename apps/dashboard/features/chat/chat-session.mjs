@@ -12,7 +12,7 @@ import { redact, turnLimitStop } from '../../core/watch.mjs';
 export const CONDUCTOR_TRIM_ARGS = ['--tools', 'Bash,Read', '--strict-mcp-config'];
 
 /** The server context keys used by the live chat session. */
-export const CHAT_SESSION_NEEDS = ['chatNow', 'historyNow', 'conductorNow', 'usageNow', 'chatState', 'noteAsk', 'waitWhat', 'worktreeOf', 'allProjects', 'prOpenNow', 'PROJECT_CHAT', 'ENV', 'DASH_REPO', 'telegramNow'];
+export const CHAT_SESSION_NEEDS = ['chatNow', 'historyNow', 'conductorNow', 'usageNow', 'chatState', 'noteAsk', 'waitWhat', 'worktreeOf', 'allProjects', 'prOpenNow', 'PROJECT_CHAT', 'ENV', 'DASH_REPO', 'telegramNow', 'sprintsNow'];
 
 /** Makes the live chat session helpers from the server context. */
 export function chatSessionRoutes(ctx) {
@@ -388,8 +388,10 @@ export function chatSessionRoutes(ctx) {
     // the PR list is read only when there are rules to give: a group or root chat starts no gh call
     const run = chatRules({ slug, inWorktree, prOpen: lines.some(Boolean) && prOpenNow(proj, slug), lines });
     const lead = proj.isLead ? ctx.conductorNow().leadArgs(proj) : { settings: [], allow: [] };
-    const allow = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...ctx.chatNow().repoAllowRules(dirs), ...run, ...lead.allow];
-    const deny = proj.isGroup ? [] : ctx.chatNow().repoAllowRules(dirs, 'deny');
+    // the merge session of a sprint worktree: its rules, and no git push of its own
+    const ms = a.mergeSession ? ctx.sprintsNow().sessionArgs(a.mergeSession) : { args: [], allow: [], deny: [] };
+    const allow = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...ctx.chatNow().repoAllowRules(dirs), ...run, ...lead.allow, ...ms.allow];
+    const deny = proj.isGroup ? [] : [...ctx.chatNow().repoAllowRules(dirs, 'deny'), ...ms.deny];
     // the flags the VS Code extension starts its sessions with; --disallowedTools and
     // --allowedTools take every word after them, so they come last
     const meta = { project: proj.name, slug, session: fork ? null : id, fork, mode, model: model || 'default' };
@@ -399,7 +401,7 @@ export function chatSessionRoutes(ctx) {
     const { child, metaFile } = ctx.chatNow().chatRelayStart(key, meta, ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--setting-sources', 'user,project,local', '--permission-prompt-tool', 'stdio', '--permission-mode', mode,
       ...(model ? ['--model', model] : []), ...(id ? ['--resume', id, ...(fork ? ['--fork-session'] : [])] : []), ...addDirs, ...trim,
-      ...lead.settings, ...permissionArgs({ allow, deny })], wtPath);
+      ...lead.settings, ...ms.args, ...permissionArgs({ allow, deny })], wtPath);
     return chatAttach(proj, slug, child, { ...meta, metaFile, fresh: true });
   };
   // the chat's state around its claude. fresh: claude has just started; otherwise this is a

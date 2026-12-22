@@ -613,6 +613,41 @@ test('sprints: dash sprint-merge with a conflict aborts it, tells the group once
   } finally { unregister(['smc']); }
 });
 
+test('sprints: dash sprint-merge-session starts one Claude session in the sprint worktree, and its end is an event', async () => {
+  const r = sprintWorld('sms', 'smsg');
+  try {
+    writeSprint('smsg', 'demo', { kind: 'long' });
+    const first = await firstMerge('smsg', 'sms');
+    const early = dashRun('sprint-merge-session', 'smsg', 'demo', 'sms');
+    assert.equal(early.code, 1);
+    assert.match(early.stderr, /has no conflict/);
+    r.sprintCommit('conflict.txt', 'sprint\n');
+    r.otherCommit('conflict.txt', 'main\n');
+    dashRun('sprint-merge', 'smsg', 'demo');
+    const e = await nextMerge('smsg', 'sms', first.at);
+    assert.equal(e.result, 'conflicts');
+    const d = dashRun('sprint-merge-session', 'smsg', 'demo', 'sms');
+    assert.equal(d.code, 0, d.stderr);
+    const slug = /^started: \/merge-parent main in sms \(chat (chat-\d{8}-\d{6})\)$/m.exec(d.stdout)?.[1];
+    assert.ok(slug, d.stdout);
+    const call = await until(() => readFileSync(path.join(ghDir, 'claude-calls.log'), 'utf8').split('\n').find((l) => l.includes('sprint/demo')), 'the start of claude');
+    assert.match(call, /--disallowedTools .*Bash\(git push \*\)/);
+    assert.doesNotMatch(call, /lead-guard/);
+    assert.equal(JSON.parse(readFileSync(chatFileOf('sms', slug), 'utf8')).dir, r.wt);
+    // one session per worktree, and no server merge under it
+    const again = dashRun('sprint-merge-session', 'smsg', 'demo', 'sms');
+    assert.equal(again.code, 1);
+    assert.match(again.stderr, /a merge session is open/);
+    assert.match(dashRun('sprint-merge', 'smsg', 'demo').stdout, /a merge session holds the worktree: sms/);
+    const ends = async () => (await groupEvents('smsg')).filter((x) => x.type === 'sprint-merge-session');
+    await ticks(2);
+    assert.deepEqual(await ends(), [], 'it still works');
+    assert.deepEqual(await post('/api/chat/stop', { project: 'sms', slug }), { ok: true });
+    const ev = await settle(async () => { const l = await ends(); return l.length && l; }, 'the end event');
+    assert.deepEqual([ev.length, ev[0].state, ev[0].repo, ev[0].chat], [1, 'stopped', 'sms', slug]);
+  } finally { unregister(['sms']); }
+});
+
 test('sprints: a go plan of the sprint waits for the merge, the merge brings its file, then it starts', async () => {
   const r = sprintWorld('smw', 'smwg');
   const text = '# Plan: go\n\n- **Base**: sprint/demo\n- **Sprint**: demo\n- **Tickets**: #41\n\n## Decisions taken for the owner\n\n- D1 one\n- D2 two\n- D3 three\n\n## Goal\n\nDo it.\n';

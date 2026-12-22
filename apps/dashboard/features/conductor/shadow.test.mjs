@@ -61,6 +61,7 @@ test('actionKey and compareActions: same target is the same action, also with an
   assert.equal(actionKey(c('dash send --lead 2 acme-web "x"')), 'send acme-web');
   assert.equal(actionKey(c('dash launch acme-api s1 --after p')), 'launch acme-api s1');
   assert.equal(actionKey(c('dash sprint-note acme lang #41 "x"')), 'sprint-note acme lang');
+  assert.equal(actionKey(c('dash sprint-merge-session acme lang acme-web')), 'sprint-merge-session acme lang acme-web');
   assert.equal(actionKey(c('dash note acme "x"')), 'note');
   const r = compareActions(
     [c('dash send acme-web --new "plan the frontend"'), c('dash note acme a'), c('dash resume acme-web t')],

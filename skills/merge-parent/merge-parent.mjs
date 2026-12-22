@@ -320,7 +320,8 @@ function start(argParent) {
   syncSubmodules(U);
 
   if (U.length) {
-    const files = U.map((p) => ({ path: p, text: existsSync(p) ? readFileSync(p, 'utf8') : null }));
+    // a conflicted submodule (for example `contracts`) is a folder: it has no text, so it counts as a conflict for the agent
+    const files = U.map((p) => ({ path: p, text: existsSync(p) && statSync(p).isFile() ? readFileSync(p, 'utf8') : null }));
     if (fields.none || classifyConflicts(files, fields) !== 'version') {
       say('Conflicts (' + U.length + '), the merge stays open:');
       for (const f of U) say('  ' + f + (LOCKFILES.includes(path.basename(f)) ? '  (lockfile: take the parent\'s, then install)' : '')

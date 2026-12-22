@@ -366,11 +366,21 @@ test('mergeRepo: with no watcher lock nothing is written and no event goes out',
   assert.deepEqual(s.calls.events, []);
 });
 
+test('a merge session holds its sprint worktree: no server merge starts there, the other repo merges', async () => {
+  const s = setup();
+  const m = sprintMerge(s.ctx, { load: () => s.sprints, held: (g, n, p) => p === 'acme-web', run: async () => { s.calls.run.push(1); return { stdout: 'RESULT: pushed\n', timedOut: false }; } });
+  assert.deepEqual(m.mergeSprint('acme', 'demo', 'command'), { started: ['acme-api'], running: [], sessions: ['acme-web'] });
+  assert.deepEqual(await m.mergeRepo('acme', 'demo', s.projOf('acme-web'), 'daily'), { busy: true });
+  await m.mergeRepo('acme', 'demo', s.projOf('acme-api'), 'command');   // the running merge is reused
+  assert.equal(s.calls.run.length, 1);
+  assert.equal(s.state().demo['acme-web'], undefined, 'the held merge writes no state');
+});
+
 test('mergeSprint: starts each repo once and gives started and running at once', async () => {
   const s = setup();
   const first = s.m.mergeSprint('acme', 'demo', 'command');
-  assert.deepEqual(first, { started: ['acme-api', 'acme-web'], running: [] });
-  assert.deepEqual(s.m.mergeSprint('acme', 'demo', 'command'), { started: [], running: ['acme-api', 'acme-web'] });
+  assert.deepEqual(first, { started: ['acme-api', 'acme-web'], running: [], sessions: [] });
+  assert.deepEqual(s.m.mergeSprint('acme', 'demo', 'command'), { started: [], running: ['acme-api', 'acme-web'], sessions: [] });
   for (let i = 0; i < 100 && !(s.state() && s.state().demo && s.state().demo['acme-web'] && s.state().demo['acme-web'].result); i++) await new Promise((res) => setTimeout(res, 10));
   assert.equal(s.calls.run.length, 2);
   assert.equal(s.m.lastOf('acme', 'demo')['acme-api'].result, 'pushed');

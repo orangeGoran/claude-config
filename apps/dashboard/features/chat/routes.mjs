@@ -257,7 +257,8 @@ export function chatRoutes(ctx) {
         addDirs: up.worktree && existsSync(up.worktree) ? [up.worktree] : [] };
     }
     const root = rootChat(proj, slug, a);
-    const wtPath = proj.hasPipeline && !root ? worktreeOf(proj, slug) : proj.root;
+    // a.dir: a root chat with its own folder (the merge session of a sprint worktree)
+    const wtPath = proj.hasPipeline && !root ? worktreeOf(proj, slug) : a.dir || proj.root;
     const transcriptDir = transcriptDirFor(wtPath);
     const copies = new Set(a.copies || []);
     const only = root ? new Set([...(proj.hasPipeline ? [] : sessionIdsInLog(proj, slug)), ...(a.own || [])])

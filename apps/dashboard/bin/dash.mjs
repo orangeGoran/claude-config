@@ -32,6 +32,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] sprint-merge <group> <name>
+//   node apps/dashboard/dash.mjs [--port <n>] sprint-merge-session <group> <name> <project>
 //   node apps/dashboard/dash.mjs [--port <n>] merge-back [--force] <group> <name>
 //   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
 //
@@ -69,6 +70,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] sprint-add <group> <name> <ref label @project…> [--after <ref>]
   node apps/dashboard/dash.mjs [--port <n>] sprint-branch <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] sprint-merge <group> <name>
+  node apps/dashboard/dash.mjs [--port <n>] sprint-merge-session <group> <name> <project>
   node apps/dashboard/dash.mjs [--port <n>] merge-back [--force] <group> <name>
   node apps/dashboard/dash.mjs [--port <n>] board <group> [<column…>] | --set <owner>/<number>|none
   node apps/dashboard/dash.mjs [--port <n>] notify [--group <group>] list | pause <id> | resume <id> | remove <id> | send <text…>
@@ -515,6 +517,7 @@ const sprintMergeCmd = async (rest) => {
   const out = [];
   if (started.length) out.push('started: ' + started.join(', '));
   if (running.length) out.push('running: ' + running.join(', '));
+  if (d.sessions?.length) out.push('a merge session holds the worktree: ' + d.sessions.join(', '));
   const when = (at) => { const t = new Date(at); return Number.isNaN(t.getTime()) ? '--' : t.toLocaleDateString('sv-SE') + ' ' + hhmm(at); };
   for (const p of [...started, ...running]) {
     const e = last[p];
@@ -524,6 +527,18 @@ const sprintMergeCmd = async (rest) => {
           : 'last ' + e.result + ' at ' + when(e.at)));
   }
   console.log(out.join('\n'));
+};
+
+/**
+ * Starts the Claude session that solves the merge conflict of one repo in its sprint worktree (POST
+ * /api/sprint/merge-session). Example: `sprint-merge-session acme demo acme-web` prints
+ * `started: /merge-parent main in acme-web (chat chat-20261214-090500)`; its end comes as an event.
+ */
+const sprintMergeSessionCmd = async (rest) => {
+  const [group, name, project] = rest;
+  if (!group || !name || !project || rest.length !== 3) bad();
+  const d = refused(await call('/api/sprint/merge-session', { method: 'POST', body: { group, name, project } }));
+  console.log('started: /merge-parent ' + d.base + ' in ' + d.project + ' (chat ' + d.chat + ')');
 };
 
 /**
@@ -596,7 +611,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'merge-back': mergeBackCmd, board, notify };
+const COMMANDS = { ledger, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'sprint-merge-session': sprintMergeSessionCmd, 'merge-back': mergeBackCmd, board, notify };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

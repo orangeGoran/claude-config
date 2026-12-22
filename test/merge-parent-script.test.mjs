@@ -209,6 +209,53 @@ test('a submodule checkout that cannot move: the merge still keeps the branch po
   } finally { t.done(); }
 });
 
+test('a conflicted submodule pointer is listed as a conflict (no EISDIR crash); --finish commits the resolved pointer', () => {
+  const t = setup();
+  try {
+    const sub = path.join(t.dir, 'sub');
+    t.sh(t.dir, 'init', '--quiet', '-b', 'main', sub);
+    writeFileSync(path.join(sub, 'openapi.yml'), 'v: 1\n');
+    t.sh(sub, 'add', '-A');
+    t.sh(sub, 'commit', '--quiet', '-m', 'sub init');
+    // two commits of the submodule that do not contain each other: git cannot merge the pointers by itself
+    const side = (name) => {
+      t.sh(sub, 'checkout', '--quiet', '-b', name, 'main');
+      writeFileSync(path.join(sub, name + '.yml'), 'v: 2\n');
+      t.sh(sub, 'add', '-A');
+      t.sh(sub, 'commit', '--quiet', '-m', name);
+      return t.sh(sub, 'rev-parse', 'HEAD');
+    };
+    const ours = side('ours'), theirs = side('theirs');
+    const pin = (sha, msg) => {
+      t.sh(path.join(t.work, 'contracts'), 'fetch', '--quiet', 'origin');
+      t.sh(path.join(t.work, 'contracts'), 'checkout', '--quiet', sha);
+      t.sh(t.work, 'commit', '--quiet', '-am', msg);
+    };
+    t.sh(t.work, 'checkout', '--quiet', 'main');
+    t.sh(t.work, 'submodule', 'add', '--quiet', sub, 'contracts');
+    t.sh(path.join(t.work, 'contracts'), 'checkout', '--quiet', 'main');
+    t.sh(t.work, 'add', '-A');
+    t.sh(t.work, 'commit', '--quiet', '-m', 'add contracts');
+    t.sh(t.work, 'checkout', '--quiet', '-B', 'sprint/demo');
+    pin(ours, 'pin ours');
+    t.sh(t.work, 'push', '--quiet', '-u', 'origin', 'sprint/demo');
+    t.sh(t.work, 'checkout', '--quiet', 'main');
+    pin(theirs, 'pin theirs');
+    t.sh(t.work, 'push', '--quiet', 'origin', 'main');
+    t.sh(t.work, 'checkout', '--quiet', 'sprint/demo');
+    t.sh(t.work, 'submodule', 'update', '--quiet');
+    const r = t.runScript('main');
+    assert.doesNotMatch(r.out, /EISDIR/);
+    assert.equal(r.code, 2, r.out);
+    assert.match(r.out, /Conflicts \(1\)[\s\S]*contracts/);
+    assert.match(r.out, /RESULT: conflicts/);
+    t.sh(path.join(t.work, 'contracts'), 'checkout', '--quiet', theirs);
+    const f = t.runScript('--finish', '-m', 'chore: merge main, take its contracts');
+    assert.equal(f.code, 0, f.out);
+    assert.equal(t.sh(t.work, 'rev-parse', 'origin/sprint/demo:contracts'), theirs);
+  } finally { t.done(); }
+});
+
 test('already up to date: nothing to merge, the unpushed branch commits are pushed', () => {
   const t = setup();
   try {

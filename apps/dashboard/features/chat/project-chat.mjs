@@ -44,7 +44,7 @@ export function projectChatRoutes(ctx) {
       let lastActive = a.createdAt || null;
       const id = ch?.session || a.current?.id;
       let seen = false;
-      if (id) try { lastActive = statSync(path.join(dir, id + '.jsonl')).mtime.toISOString(); seen = true; } catch {}
+      if (id) try { lastActive = statSync(path.join(a.dir ? transcriptDirFor(a.dir) : dir, id + '.jsonl')).mtime.toISOString(); seen = true; } catch {}
       const chatting = !!(ch?.busy || ch?.bg.size || ctx.chatNow().parkedWorking(proj.name + '/' + slug));
       // the title is made from the first question and its answer: the transcript of the first session of the chat
       const first = (Array.isArray(a.own) && a.own[0]) || a.current?.base || id;
@@ -61,9 +61,10 @@ export function projectChatRoutes(ctx) {
   /**
    * Starts a project chat in the repo root of `proj` with `b = { type: 'ask' | 'plan', text, mode, model }`.
    * The chat starts in `b.mode` (the mode the page last used); a missing or unknown mode gives "Ask before edits" (`default`). A `plan` chat sends
-   * `/skill-1-plan <text>`. Gives `{ ok: true, slug }` or `{ ok: false, output }`; a failed start leaves no chat file.
+   * `/skill-1-plan <text>`. `own` (only from server code, never from a request) holds more fields of the chat file: `title`, and
+   * `dir`, the folder of the chat in place of the repo root (the merge session of a sprint worktree). Gives `{ ok: true, slug }` or `{ ok: false, output }`; a failed start leaves no chat file.
    */
-  const projectChatStart = async (proj, b) => {
+  const projectChatStart = async (proj, b, own = {}) => {
     const type = b.type;
     let text = String(b.text || '').trim();
     // a question can be only a pasted picture; a new plan needs words for /skill-1-plan
@@ -80,7 +81,7 @@ export function projectChatRoutes(ctx) {
     const file = ctx.chatNow().chatFile(proj, slug);
     try {
       mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, JSON.stringify({ root: true, current: null, fork: false, chat: type, title, createdAt: new Date().toISOString() }, null, 2), { flag: 'wx' });
+      writeFileSync(file, JSON.stringify({ root: true, current: null, fork: false, chat: type, title, createdAt: new Date().toISOString(), ...own }, null, 2), { flag: 'wx' });
     } catch (e) {
       if (e && e.code === 'EEXIST') return { ok: false, output: 'A chat with this name exists. Try again in one second.' };
       return { ok: false, output: 'Cannot write ' + tilde(file) + ': ' + ((e && e.code) || 'unknown') };

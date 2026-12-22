@@ -125,7 +125,7 @@ export function shadowActions(reply) {
  * `note acme "x"` → 'note'.
  */
 export function actionKey(a) {
-  const n = KEY_TWO.has(a.verb) || a.verb.startsWith('sprint-') ? 2 : KEY_ONE.has(a.verb) ? 1 : 0;
+  const n = a.verb === 'sprint-merge-session' ? 3 : KEY_TWO.has(a.verb) || a.verb.startsWith('sprint-') ? 2 : KEY_ONE.has(a.verb) ? 1 : 0;
   const pos = [];
   for (let i = 0; i < a.args.length && pos.length < n; i++) {
     if (a.args[i].startsWith('--')) { if (a.args[i] === '--lead' || a.args[i] === '--after') i++; continue; }

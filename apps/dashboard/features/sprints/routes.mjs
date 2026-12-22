@@ -23,6 +23,7 @@ import { sprintIssueSync } from './issue-sync.mjs';
 import { sprintLabelSync } from './label-sync.mjs';
 import { poReviewSync } from './po-review-sync.mjs';
 import { sprintMerge } from './sprint-merge.mjs';
+import { sprintSession, mergeSessionArgs } from './sprint-session.mjs';
 import { mergeBack } from './merge-back.mjs';
 import { sprintEdit } from './sprint-edit.mjs';
 import { followUpReader, sprintFollowUps } from './follow-ups.mjs';
@@ -34,14 +35,14 @@ import { redact } from '../../core/watch.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow',
-  'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive',
+  'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive', 'chats', 'parkedWorking', 'chatEnd', 'pipelineLive', 'projectChatNow', 'CLAUDE_DIR',
   'gh', 'ghProblem', 'questionsState', 'LOST_LOCK', 'prLists', 'questionLists', 'ticketsToRead', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX',
   'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT', 'suiteNow', 'enginesNow'];
 
 /**
  * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).
  * Gives an object with these keys:
- * - `routes`: the thirteen rows of /api/sprint… for `ROUTES`.
+ * - `routes`: the fourteen rows of /api/sprint… for `ROUTES`.
  * - `load(group)`: every sprint file of the group (loadSprints()).
  * - `enginesFor(group, planText)`: the engines of the plan's proposed, active or paused sprint (`{ name, engines }`), or null.
  * - `active(group, cache)`: the active sprints with no errors, read once per watcher tick with `cache`.
@@ -56,6 +57,8 @@ export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledge
  * - `setStatus`: the async handler of POST /api/sprint/status (./sprint-status.mjs); it gives a promise of `{ code, body }`.
  * - `branch`: the async handler of POST /api/sprint/branch (sprintBranch()); it gives a promise of `{ code, body }`.
  * - `merge`: the handler of POST /api/sprint/merge; it takes the request body and gives `{ code, body }`.
+ * - `mergeSession`: the async handler of POST /api/sprint/merge-session (./sprint-session.mjs); `sessionArgs(m)`: the claude
+ *   arguments of a merge session chat (mergeSessionArgs()).
  * - `mergeCheck(proj, slug, text, cache)`: the async merge hold reason of a plan (./sprint-merge.mjs fileWait()).
  * - `mergeWait(project, slug)`: the saved merge hold reason of a plan, or null.
  * - `mergeBack`: the async handler of POST /api/sprint/merge-back (mergeBack()); it gives a promise of `{ code, body }`.
@@ -151,7 +154,9 @@ export function sprintsRoutes(ctx) {
     return ctx.fileState(f) === 'none' && ctx.fileState(f + '.note-old') === 'none';
   };
   /** The merge of the base branch into the branches of the long sprints (./sprint-merge.mjs). */
-  const merge = sprintMerge(ctx, { load: sprintsOnce });
+  const merge = sprintMerge(ctx, { load: sprintsOnce, held: (...args) => session.holds(...args) });
+  /** The Claude sessions that solve a merge conflict in a sprint worktree (./sprint-session.mjs). */
+  const session = sprintSession(ctx, { merge });
   /** Gives the path of the "Waits for" notes of `group`: `{ <sprint>: { <ref key>: { text, at } } }` (sprintRefKey()). */
   const sprintNotesFile = (group) => path.join(ctx.ledgerNow().LEDGER_DIR, group, 'sprint-notes.json');
   /** Gives the saved "Waits for" notes of `group` (an object; a missing or bad file gives {}). */
@@ -630,7 +635,7 @@ export function sprintsRoutes(ctx) {
    */
   const sprintTick = async (group, st, cache) => {
     // the daily merge of the base branch into the sprint branches (it starts in the background)
-    if (ctx.holdsLock()) merge.mergeTick(group, cache);
+    if (ctx.holdsLock()) { await session.tick(group); merge.mergeTick(group, cache); }
     if (st) {
       try {
         await reviews.step(group, st, sprintsOnce(group, cache));
@@ -672,13 +677,11 @@ export function sprintsRoutes(ctx) {
   /** The handler of POST /api/sprint/text: the save of the ✎ Edit dialog (./sprint-edit.mjs). */
   const sprintSave = sprintEdit(ctx, { load: loadSprints, projectErrors: (g, t) => sprintProjectErrors(t, new Set(ctx.allProjects().filter((p) => p.group === g).map((p) => p.name))), write: writeIfUnchanged });
   /**
-   * Starts the merge of origin/<base> into sprint/<name> in every pipeline repo of the long sprint of the body
-   * `{ group, name }` (POST /api/sprint/merge, dash sprint-merge). It answers at once (D10) with
-   * `{ ok: true, sprint, started, running, last }`; `last` is the saved result of each repo. Only the dashboard that
-   * holds the watcher lock merges. Returns `{ code, body }`.
+   * Checks the body `{ group, name }` of a merge of the base branch: an active or paused sprint with a branch, no errors,
+   * a pipeline repo, and the watcher lock. Gives `{ group, name }`, or `{ no: { code, body } }`.
    */
-  const sprintMergeNow = (b) => {
-    const no = (code, error) => ({ code, body: { error } });
+  const mergeTarget = (b) => {
+    const no = (code, error) => ({ no: { code, body: { error } } });
     const group = String((b && b.group) || '').toLowerCase();
     if (!ctx.groupChatProj(group)) return no(400, 'bad group');
     const name = b.name;
@@ -691,14 +694,35 @@ export function sprintsRoutes(ctx) {
     if (s.sprint.errors.length) return no(409, 'the sprint has errors: ' + s.sprint.errors[0]);
     if (s.sprint.kind !== 'long') return no(409, 'sprint ' + name + ' runs on the base branch: only a sprint with a branch has one to merge');
     if (!ctx.allProjects().some((p) => p.group === group && p.hasPipeline)) return no(409, 'the group has no pipeline repo');
-    if (!ctx.holdsLock()) return { code: 200, body: { ok: false, output: 'this dashboard does not run the watcher' } };
-    const { started, running } = merge.mergeSprint(group, name, 'command');
+    if (!ctx.holdsLock()) return { no: { code: 200, body: { ok: false, output: 'this dashboard does not run the watcher' } } };
+    return { group, name };
+  };
+  /**
+   * Starts the merge of origin/<base> into sprint/<name> in every pipeline repo of the long sprint of the body
+   * `{ group, name }` (POST /api/sprint/merge, dash sprint-merge). It answers at once (D10) with
+   * `{ ok: true, sprint, started, running, last }`; `last` is the saved result of each repo. Only the dashboard that
+   * holds the watcher lock merges. Returns `{ code, body }`.
+   */
+  const sprintMergeNow = (b) => {
+    const { no, group, name } = mergeTarget(b);
+    if (no) return no;
+    const { started, running, sessions } = merge.mergeSprint(group, name, 'command');
     const last = {};
     for (const [project, e] of Object.entries(merge.lastOf(group, name))) {
       if (!e || typeof e !== 'object' || !e.result) continue;
       last[project] = { result: e.result, at: e.at, ...(e.files ? { files: e.files } : {}), ...(e.reason ? { reason: e.reason } : {}) };
     }
-    return { code: 200, body: { ok: true, sprint: name, started, running, last } };
+    return { code: 200, body: { ok: true, sprint: name, started, running, last, ...(sessions.length ? { sessions } : {}) } };
+  };
+  /**
+   * Starts the Claude session that solves the merge conflict of one repo: the body is `{ group, name, project }` (POST
+   * /api/sprint/merge-session, dash sprint-merge-session). It has the refusals of sprintMergeNow(). Gives a promise of `{ code, body }`.
+   */
+  const sprintMergeSession = async (b) => {
+    const { no, group, name } = mergeTarget(b);
+    if (no) return no;
+    const proj = ctx.allProjects().find((p) => p.name === b.project && p.group === group && p.hasPipeline);
+    return proj ? session.start(group, name, proj) : { code: 400, body: { error: 'bad project' } };
   };
   /** The handler of POST /api/sprint/merge-back: the ordered merge-back of an ended long sprint (./merge-back.mjs). */
   const back = mergeBack(ctx, { load: loadSprints });
@@ -730,6 +754,8 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint/branch', handler: async ({ res, b }) => { const r = await branch(b); return ctx.json(res, r.code, r.body); } },
     // dash sprint-merge: the merge of the base branch into sprint/<name> in every pipeline repo (sprint merge plan, D10)
     { method: 'POST', path: '/api/sprint/merge', handler: post(sprintMergeNow) },
+    // dash sprint-merge-session: a Claude session solves the merge conflict of one repo in the sprint worktree
+    { method: 'POST', path: '/api/sprint/merge-session', handler: post(sprintMergeSession) },
     // dash merge-back: the conductor brings an ended long sprint back to the base branches, one PR at a time (3d-4)
     { method: 'POST', path: '/api/sprint/merge-back', handler: async ({ res, b }) => { const r = await back(b); return ctx.json(res, r.code, r.body); } },
   ];
@@ -737,6 +763,7 @@ export function sprintsRoutes(ctx) {
     routes, load: loadSprints, active: activeSprints, longSprints, sprintGone, state: sprintsState, tick: sprintTick, needsState, enginesFor,
     propose: sprintPropose, setStatus: sprintStatus, deadline: sprintDeadline, setEngines: sprintEngines, addTicket: sprintAddTicket,
     discard: sprintDiscard, note: sprintNote, done: sprintDone, save: sprintSave, branch,
+    mergeSession: sprintMergeSession, sessionArgs: (m) => mergeSessionArgs(m, path.join(ctx.CLAUDE_DIR, 'skills')),
     merge: sprintMergeNow, mergeCheck: merge.fileWait, mergeWait: merge.mergeWait, mergeBack: back,
   };
 }

@@ -178,7 +178,7 @@ test('introText: names the group, the projects and the commands', () => {
     // a sprint confirmed on the base branch: no sprint branch, Base is the base branch
     'A sprint confirmed on the base branch has no sprint/<name>: its plan requests use - **Base**: <the base branch>.',
     // the sprint branch merge plan: the command, the conflict rule and the push rule
-    'sprint-merge acme <name>', '/merge-parent <base>', 'run sprint-merge again', 'A plan that waits for the merge needs nothing from you',
+    'sprint-merge acme <name>', 'sprint-merge-session acme <name> <project>', '/merge-parent <base>', 'At a sprint merge conflict event, run sprint-merge-session', 'A plan that waits for the merge needs nothing from you',
     'plus dash sprint-branch and dash sprint-merge for the branches of a sprint.',
     // the ordered merge-back of a long sprint: the command, the rule and the owner still merges
     'merge-back acme <name>', 'When a sprint ended event says long sprint, run merge-back',
@@ -431,6 +431,12 @@ test('eventLine: the sprint events', () => {
       '14:00 group:acme sprint lang-demo: the merge of origin/main into sprint/lang-demo has a conflict in acme-web: src/i18n.ts, README.md (worktree ~/wt/acme-web/sprint-lang-demo)'],
     [{ type: 'sprint-merge-stopped', repo: 'acme-api', base: 'main', reason: 'origin/sprint/lang-demo is missing: run dash sprint-branch' },
       '14:00 group:acme sprint lang-demo: the merge of origin/main into sprint/lang-demo stopped in acme-api: origin/sprint/lang-demo is missing: run dash sprint-branch'],
+    [{ type: 'sprint-merge-session', repo: 'acme-web', base: 'main', state: 'merged', chat: 'chat-1' },
+      '14:00 group:acme sprint lang-demo: the merge session of acme-web (chat chat-1) merged origin/main into sprint/lang-demo'],
+    [{ type: 'sprint-merge-session', repo: 'acme-web', base: 'main', state: 'asks', chat: 'chat-1' },
+      '14:00 group:acme sprint lang-demo: the merge session of acme-web (chat chat-1) waits for the owner: the merge is open'],
+    [{ type: 'sprint-merge-session', repo: 'acme-web', base: 'main', state: 'stopped', chat: 'chat-1' },
+      '14:00 group:acme sprint lang-demo: the merge session of acme-web (chat chat-1) ended with no merge'],
     [{ type: 'sprint-po-review', pull: 'example/acme-api#7', error: 'no PO is set' },
       '14:00 group:acme sprint lang-demo: PO review of example/acme-api#7: no PO is set'],
   ];

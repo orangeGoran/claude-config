@@ -21,6 +21,8 @@ const BRANCH_SRC = readFileSync(new URL('./sprint-branch.mjs', import.meta.url),
 const ISSUE_SRC = readFileSync(new URL('./issue-sync.mjs', import.meta.url), 'utf8');
 // sprint-merge.mjs reads it too (sprintMerge(ctx, …))
 const MERGE_SRC = readFileSync(new URL('./sprint-merge.mjs', import.meta.url), 'utf8');
+// sprint-session.mjs too (sprintSession(ctx, …))
+const SESSION_SRC = readFileSync(new URL('./sprint-session.mjs', import.meta.url), 'utf8');
 // merge-back.mjs too (mergeBack(ctx, …))
 const BACK_SRC = readFileSync(new URL('./merge-back.mjs', import.meta.url), 'utf8');
 // po-review-sync.mjs too (poReviewSync(ctx, …))
@@ -113,7 +115,7 @@ test('SPRINTS_NEEDS: the fake context has every key, and a missing key is named'
 });
 
 test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does not name', () => {
-  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC + '\n' + MERGE_SRC + '\n' + BACK_SRC + '\n' + REVIEW_SRC + '\n' + STATUS_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
+  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC + '\n' + MERGE_SRC + '\n' + SESSION_SRC + '\n' + BACK_SRC + '\n' + REVIEW_SRC + '\n' + STATUS_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
   assert.ok(read.size > 0);
   for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT'])
     assert.ok(read.has(k), k);
@@ -127,13 +129,13 @@ test('features/sprints/routes.mjs imports only Node built-ins and repo files (AG
   assert.deepEqual(from.filter((f) => !f.startsWith('node:') && !f.startsWith('.')), []);
 });
 
-test('routes: the thirteen /api/sprint rows, with no duplicate', () => {
+test('routes: the fourteen /api/sprint rows, with no duplicate', () => {
   const ctx = fakeCtx();
   const { routes } = sprintsRoutes(ctx);
   assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), [
     'GET /api/sprint', 'POST /api/sprint', 'POST /api/sprint/status', 'POST /api/sprint/deadline', 'POST /api/sprint/engines', 'POST /api/sprint/ticket',
     'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/done', 'POST /api/sprint/text', 'POST /api/sprint/branch',
-    'POST /api/sprint/merge', 'POST /api/sprint/merge-back',
+    'POST /api/sprint/merge', 'POST /api/sprint/merge-session', 'POST /api/sprint/merge-back',
   ]);
   assert.deepEqual(routeProblems(routes), []);
   done(ctx);

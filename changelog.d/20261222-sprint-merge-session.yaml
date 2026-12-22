@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: sprints
+summary: |
+  When the merge of the base branch into a sprint branch stops on a conflict, the conductor can now start a normal Claude session in the sprint worktree that solves it. The owner only answers when the session asks about a product decision. A conflict in a submodule such as contracts no longer crashes the merge script. Restart the dashboard after the update.
+internal: |
+  New command `dash sprint-merge-session <group> <name> <project>` (`POST /api/sprint/merge-session`). It starts a project chat whose folder is the sprint worktree (`dir` in the chat file) with `/merge-parent <base>`. One session per sprint worktree; the server merge does not run there while the session is open. `git push` is denied to the session: only `merge-parent.mjs` pushes. The end comes as a `sprint-merge-session` event with the state `merged`, `asks` or `stopped`. `merge-parent.mjs` read each conflicted path as a file and failed with EISDIR on a submodule folder; it now lists the submodule as a conflict.
