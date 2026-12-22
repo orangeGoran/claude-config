@@ -7,7 +7,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -17,7 +17,7 @@ import {
 import {
   DONE_LINE_RE, startHead, stillWaits, tryLineLock, withLineLock,
 } from '../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
-import { coordinator, dirty, git, hold, launch, MARK, remoteFile, repo, SCRIPT, SCRIPTS, spillRun, until, WROOT } from './check-slot-remote-helpers.mjs';
+import { coordinator, dirty, git, hold, launch, MARK, remoteFile, repo, SCRIPT, SCRIPTS, spillRun, until, withSubmodule, WROOT } from './check-slot-remote-helpers.mjs';
 
 /** The wrapper's own ticket files (not the held one). */
 const ownTickets = (r) => readdirSync(r.pool).filter((f) => /^ticket-\d{12}\.lock$/.test(f) && f !== 'ticket-000000000001.lock');
@@ -466,22 +466,6 @@ function applyClone(r, base, data, name = 'clone') {
   return dest;
 }
 
-/**
- * Adds the submodule `contracts` (a temp repo with one file) to the repo r, commits it and pushes it to origin.
- * Gives the path of the submodule folder in r.
- */
-const withSubmodule = (r) => {
-  const src = path.join(r.dir, 'contracts-src');
-  git(r.dir, 'init', '-q', '-b', 'main', src);
-  writeFileSync(path.join(src, 'api.yaml'), 'version: 1\n');
-  git(src, 'add', '-A');
-  git(src, 'commit', '-q', '-m', 'contracts');
-  git(r.root, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', src, 'contracts');
-  git(r.root, 'commit', '-q', '-m', 'add contracts');
-  git(r.root, 'push', '-q', 'origin', 'main');
-  return path.join(r.root, 'contracts');
-};
-
 test('a dirty tree: a patch offer at HEAD, the upload before the confirm, the patch applies in a clean clone, no ignored file, the real and the other index stay', async () => {
   const run = await spillRun((r) => {
     // a tracked file that matches an ignore rule, and an ignored untracked file with a fake key
@@ -522,7 +506,7 @@ test('a dirty tree: a patch offer at HEAD, the upload before the confirm, the pa
   } finally { rmSync(r.dir, { recursive: true, force: true }); }
 });
 
-test('the base: a local commit (also on a second remote) → the origin commit; a commit and its revert → an empty patch; an unchanged submodule → a patch offer; no origin ancestor or a changed submodule → no offer', async () => {
+test('the base: a local commit (also on a second remote) → the origin commit; a commit and its revert → an empty patch; an unchanged submodule → a patch offer; a changed submodule → a snapshot-only offer, never a patch; no origin ancestor → no offer', async () => {
   const cases = {
     localCommit: [(r) => {
       const other = path.join(r.dir, 'other.git');
@@ -542,13 +526,15 @@ test('the base: a local commit (also on a second remote) → the origin commit; 
       git(r.root, 'checkout', '-q', '--orphan', 'alone');
       git(r.root, 'commit', '-q', '-m', 'alone');
     }, 2500],
-    submodules: [(r) => { const sub = withSubmodule(r); dirty(r); writeFileSync(path.join(sub, 'api.yaml'), 'version: 2\n'); }, 2500],
+    submodules: [(r) => { const sub = withSubmodule(r); dirty(r); writeFileSync(path.join(sub, 'api.yaml'), 'version: 2\n'); }, 20000,
+      // the held ticket ends at the cancel, so the part runs here right after it
+      (free) => ({ cancel: () => { free(); return 200; } })],
     subSame: [(r) => { withSubmodule(r); dirty(r); }, 20000],
   };
   const runs = {};
   try {
-    await Promise.all(Object.entries(cases).map(async ([name, [setup, freeAfter]]) => {
-      runs[name] = await spillRun(setup, {}, { freeAfter });
+    await Promise.all(Object.entries(cases).map(async ([name, [setup, freeAfter, h = {}]]) => {
+      runs[name] = await spillRun(setup, h, { freeAfter });
     }));
     for (const [name, x] of Object.entries(runs)) assert.equal(x.code, 0, name);
     const base = (x) => git(x.r.root, 'rev-parse', 'origin/main');
@@ -563,13 +549,18 @@ test('the base: a local commit (also on a second remote) → the origin commit; 
     assert.equal(rv.c.calls.patch[0].data, '', 'an empty patch');
     assert.equal(rv.c.calls.patch[0].sha256, createHash('sha256').digest('hex'));
     assert.match(rv.w.err, /sent to worker mini \(with changes\)/);
-    for (const name of ['noAncestor', 'submodules']) {
-      assert.equal(runs[name].c.calls.offer.length, 0, name);
-      assert.deepEqual(runs[name].r.starts(), ['start full'], name);
-    }
-    // the reason of a run with no offer, once
+    assert.equal(runs.noAncestor.c.calls.offer.length, 0);
+    assert.deepEqual(runs.noAncestor.r.starts(), ['start full']);
+    // the fake reserves with no snapshot, as an older dashboard would
+    const sc = runs.submodules.c.calls;
+    assert.deepEqual(sc.offer.map((o) => [o.patch, o.sha]), [['snapshot', git(runs.submodules.r.root, 'rev-parse', 'HEAD')]]);
+    assert.deepEqual(sc.cancel.map((x) => x.id), [sc.offer[0].id]);
+    assert.equal(sc.patch.length, 0, 'no upload');
+    assert.equal(sc.confirm.length, 0, 'no confirm');
+    assert.deepEqual(runs.submodules.r.starts(), ['start full']);
+    // the reason of a run that no worker gets, once
     const said = (x, reason) => x.w.err.split('\n').filter((l) => l === `[check-slot] not offered to test workers (${reason}); waits in the line here`).length;
-    assert.equal(said(runs.submodules, SPILL_WHY.submodule), 1, 'the submodule reason, once');
+    assert.equal(said(runs.submodules, `${SPILL_WHY.submodule}, no snapshot support`), 1, 'the submodule reason, once');
     assert.equal(said(runs.noAncestor, SPILL_WHY.noBase), 1, 'the no-base reason, once');
     const ss = runs.subSame;
     assert.equal(ss.c.calls.offer[0].patch, true, 'a repo with an unchanged submodule sends a patch');
@@ -1507,17 +1498,26 @@ test('spillable: a dirty tree gives a base only with patch: true (an old check-s
   } finally { rmSync(r.dir, { recursive: true, force: true }); }
 });
 
-test('spillable with submodules: a change only outside the submodule spills; another commit, a changed or an untracked file in it, also with ignore = all, gives null and the reason', async () => {
+test('spillable with submodules: a change only outside the submodule spills; another commit, a changed or an untracked file in it, also with ignore = all, gives null and the reason, and with snapshot: true the base and snapshotOnly', async () => {
   const r = repo();
   try {
     const sub = withSubmodule(r);
     const head = git(r.root, 'rev-parse', 'HEAD');
     const reasons = [];
     const opts = { patch: true, why: (x) => reasons.push(x) };
+    const snap = { ...opts, snapshot: true };
+    const only = async (name) => {
+      reasons.length = 0;
+      const s = await spillable(r.root, 'full', [], snap);
+      assert.deepEqual({ sha: s?.sha, dirty: s?.dirty, snapshotOnly: s?.snapshotOnly }, { sha: head, dirty: true, snapshotOnly: true }, `${name}, with snapshot: true`);
+      assert.deepEqual(reasons, [], name);
+    };
     assert.deepEqual((await spillable(r.root, 'full', [], opts))?.dirty, false, 'a clean tree with a submodule');
+    assert.equal('snapshotOnly' in await spillable(r.root, 'full', [], snap), false, 'a clean tree has no snapshotOnly');
     dirty(r);
     const s = await spillable(r.root, 'full', [], opts);
     assert.deepEqual({ sha: s?.sha, dirty: s?.dirty }, { sha: head, dirty: true }, 'a change outside the submodule');
+    assert.equal('snapshotOnly' in await spillable(r.root, 'full', [], snap), false, 'a clean submodule gives no snapshotOnly');
     assert.deepEqual(reasons, []);
     const cases = {
       changed: () => writeFileSync(path.join(sub, 'api.yaml'), 'version: 2\n'),
@@ -1529,6 +1529,7 @@ test('spillable with submodules: a change only outside the submodule spills; ano
       reasons.length = 0;
       assert.equal(await spillable(r.root, 'full', [], opts), null, name);
       assert.deepEqual(reasons, [SPILL_WHY.submodule], name);
+      await only(name);
       git(r.root, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--force', '--checkout');
       git(sub, 'clean', '-fdq');
     }
@@ -1538,6 +1539,7 @@ test('spillable with submodules: a change only outside the submodule spills; ano
     reasons.length = 0;
     assert.equal(await spillable(r.root, 'full', [], opts), null, 'ignore = all');
     assert.deepEqual(reasons, [SPILL_WHY.submodule]);
+    await only('ignore = all');
     // the other reasons
     reasons.length = 0;
     assert.equal(await spillable(r.root, 'full', [], { why: (x) => reasons.push(x) }), null);
@@ -1545,6 +1547,58 @@ test('spillable with submodules: a change only outside the submodule spills; ano
     assert.equal(await spillable(r.root, 'one', ['/etc/x.test.mjs'], opts), null);
     assert.deepEqual(reasons, [SPILL_WHY.patch, SPILL_WHY.args, SPILL_WHY.args]);
     assert.equal(await spillable(r.root, 'full', [], { patch: true, why: 'not a function' }), null, 'a why that is not a function is not called');
+    // a commit that has no ancestor on origin has no base for a snapshot offer either
+    git(r.root, 'checkout', '-q', '--orphan', 'alone');
+    git(r.root, 'commit', '-q', '-m', 'alone');
+    reasons.length = 0;
+    assert.equal(await spillable(r.root, 'full', [], snap), null);
+    assert.deepEqual(reasons, [SPILL_WHY.noBase]);
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('spillable: a submodule change that the status of the root hides still counts: a new file with status.showUntrackedFiles = no, an edit in a nested submodule with ignore = all', async () => {
+  const r = repo();
+  try {
+    const sub = withSubmodule(r, { nested: true });
+    const sha = git(r.root, 'rev-parse', 'HEAD');
+    const check = async (name) => {
+      const reasons = [];
+      const opts = { patch: true, why: (x) => reasons.push(x) };
+      assert.equal(await spillable(r.root, 'full', [], opts), null, name);
+      assert.deepEqual(reasons, [SPILL_WHY.submodule], name);
+      const s = await spillable(r.root, 'full', [], { ...opts, snapshot: true });
+      assert.deepEqual([s?.sha, s?.dirty, s?.snapshotOnly], [sha, true, true], name);
+    };
+    for (const dir of [r.root, sub]) git(dir, 'config', 'status.showUntrackedFiles', 'no');
+    assert.equal((await spillable(r.root, 'full', [], { patch: true, snapshot: true }))?.dirty, false, 'no change yet');
+    writeFileSync(path.join(sub, 'new.yaml'), 'x\n');
+    await check('a hidden new file');
+    rmSync(path.join(sub, 'new.yaml'));
+    git(sub, 'config', 'submodule.schemas.ignore', 'all');
+    writeFileSync(path.join(sub, 'schemas', 'user.json'), '{"a":1}\n');
+    await check('a hidden edit in the nested submodule');
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('spillable: a new folder whose file paths have more than 4 MB together still spills, in the root and in a submodule', async () => {
+  const r = repo();
+  try {
+    const sub = withSubmodule(r);
+    // long folder names: more than the 4 MB output limit of git() with few files
+    const below = path.join('out', 'a'.repeat(200), 'b'.repeat(200), 'c'.repeat(200));
+    const count = 7200;
+    assert.ok(count * below.length > 4 * 1024 * 1024);
+    mkdirSync(path.join(r.root, below), { recursive: true });
+    for (let i = 0; i < count; i++) writeFileSync(path.join(r.root, below, String(i)), '');
+    const rule = async () => {
+      const reasons = [];
+      const s = await spillable(r.root, 'full', [], { patch: true, snapshot: true, why: (x) => reasons.push(x) });
+      return [s?.dirty, s?.snapshotOnly, reasons];
+    };
+    assert.deepEqual(await rule(), [true, undefined, []], 'in the root');
+    renameSync(path.join(r.root, 'out'), path.join(sub, 'out'));
+    for (const dir of [r.root, sub]) git(dir, 'config', 'status.showUntrackedFiles', 'no');
+    assert.deepEqual(await rule(), [true, true, []], 'in the submodule');
   } finally { rmSync(r.dir, { recursive: true, force: true }); }
 });
 
@@ -1688,6 +1742,49 @@ test('macOnlyOf and markedFiles: no mark → any; the suite rule; the one rule (
   } finally {
     for (const d of [plain, root, notRepo]) rmSync(d, { recursive: true, force: true });
   }
+});
+
+test('macOnlyOf and markedFiles with submodules: a tracked and a new marked file in a submodule and in a nested one → darwin; another file → any; a failed git submodule foreach → darwin', async () => {
+  const r = repo();
+  try {
+    const sub = withSubmodule(r, { nested: true });
+    assert.deepEqual([...await markedFiles(r.root)], []);
+    assert.equal(await macOnlyOf(r.root, 'full'), 'any');
+    // a tracked file (in the index) and a new file
+    const marked = ['contracts/mac.test.mjs', 'contracts/new/mac.test.mjs', 'contracts/schemas/mac.test.mjs', 'contracts/schemas/new/mac.test.mjs'];
+    for (const f of marked) {
+      mkdirSync(path.dirname(path.join(r.root, f)), { recursive: true });
+      writeFileSync(path.join(r.root, f), MARK);
+    }
+    git(sub, 'add', 'mac.test.mjs');
+    git(path.join(sub, 'schemas'), 'add', 'mac.test.mjs');
+    assert.deepEqual([...await markedFiles(r.root)].sort(), [...marked].sort());
+    for (const suite of ['full', 'e2e']) assert.equal(await macOnlyOf(r.root, suite), 'darwin', suite);
+    for (const f of marked) {
+      assert.equal(await macOnlyOf(r.root, 'one', [f]), 'darwin', f);
+      assert.equal(await macOnlyOf(r.root, 'one', [path.dirname(f)]), 'darwin', `the folder of ${f}`);
+    }
+    assert.equal(await macOnlyOf(r.root, 'one', ['x2.test.mjs']), 'any');
+    // foreach --recursive fails in a submodule with a broken .gitmodules
+    for (const f of marked) rmSync(path.join(r.root, f));
+    writeFileSync(path.join(sub, '.gitmodules'), '[broken\n');
+    assert.equal(await markedFiles(r.root), null);
+    assert.equal(await macOnlyOf(r.root, 'one', ['x2.test.mjs']), 'darwin');
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
+});
+
+test('macOnlyOf and markedFiles: a submodule or a nested one that is not checked out → darwin (the worker checks it out, its marks are not known here), also for a clean run that spills', async () => {
+  const r = repo();
+  try {
+    const sub = withSubmodule(r, { nested: true });
+    assert.equal(await macOnlyOf(r.root, 'full'), 'any', 'all checked out, no mark');
+    for (const [name, dir, mod] of [['the nested submodule', sub, 'schemas'], ['the submodule', r.root, 'contracts']]) {
+      git(dir, 'submodule', '--quiet', 'deinit', '-f', mod);
+      assert.equal((await spillable(r.root, 'full', []))?.dirty, false, `${name}: the run is clean and spills`);
+      assert.equal(await markedFiles(r.root), null, name);
+      assert.equal(await macOnlyOf(r.root, 'full'), 'darwin', name);
+    }
+  } finally { rmSync(r.dir, { recursive: true, force: true }); }
 });
 
 test('the repo\'s own marks: exactly the 5 tracked Mac-only test files have a mark line', async () => {

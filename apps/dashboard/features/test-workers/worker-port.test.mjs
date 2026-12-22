@@ -268,10 +268,10 @@ const hex = (n) => n.toString(16).padStart(64, '0');
 
 /** Starts the port with a fake book and fake snaps; a test sets `f.job`, `f.list` and `f.batch`. `f.calls` holds the calls of snaps. */
 async function startSnap() {
-  const f = { job: { root: '/runs/acme-web' }, list: { state: 'building' }, batch: { error: 'unknown' }, calls: [] };
+  const f = { job: { root: '/runs/acme-web', only: false }, list: { state: 'building' }, batch: { error: 'unknown' }, calls: [] };
   const book = { snapshotOf: (name, id) => { f.calls.push(['snapshotOf', name, id]); return f.job; } };
   const snaps = {
-    manifest: (id, root) => { f.calls.push(['manifest', id, root]); return f.list; },
+    manifest: (id, root, only) => { f.calls.push(['manifest', id, root, only]); return f.list; },
     batch: async (id, want) => { f.calls.push(['batch', id, want]); return f.batch; },
     drop: (id) => { f.calls.push(['drop', id]); },
   };
@@ -297,7 +297,10 @@ test('GET /worker/manifest: 202, 200, 413, 422; a gone job 410 that keeps the li
   const get = async () => { const r = await s.call('GET', LIST); return [r.code, r.body]; };
   try {
     assert.deepEqual(await get(), [202, { state: 'building' }]);
-    assert.deepEqual(s.f.calls, [['snapshotOf', 'mini', '1-1-1'], ['manifest', '1-1-1', '/runs/acme-web']]);
+    assert.deepEqual(s.f.calls, [['snapshotOf', 'mini', '1-1-1'], ['manifest', '1-1-1', '/runs/acme-web', false]]);
+    s.f.job = { root: '/runs/acme-web', only: true };
+    await get();
+    assert.deepEqual(s.f.calls.at(-1), ['manifest', '1-1-1', '/runs/acme-web', true], 'a snapshot-only job');
     const list = { bytes: 4, subs: '', files: [['a.txt', '100644', 4, hex(1)]] };
     s.f.list = { state: 'ready', ...list };
     assert.deepEqual(await get(), [200, list]);

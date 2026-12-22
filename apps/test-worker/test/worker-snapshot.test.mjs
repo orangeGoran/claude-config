@@ -232,6 +232,66 @@ test('a worker start removes a busy snapshot folder and keeps an idle one', T, a
   });
 });
 
+test('the real worker port, job book and snapshot module: a run with submodule edits → the contents on disk; an edit with no commit → the newest content and one more install; no change → no install', T, async () => {
+  const log = path.join(tmp, 'install-sub.log');
+  const starts = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('start')).length : 0);
+  const src = path.join(tmp, 'contracts-src');
+  git(tmp, 'init', '-q', src);
+  writeFileSync(path.join(src, 'sub.txt'), 'committed\n');
+  git(src, 'add', '-A');
+  git(src, 'commit', '-q', '-m', 'contracts');
+  const r = fx.repo('acme-sub');
+  r.commit('work', { answers: answersOf({ install: 'node install.mjs' }), files: {
+    '.gitignore': 'node_modules/\n', 'install.mjs': FAKE_INSTALL, 'package.json': '{"name":"acme-api"}\n',
+    'fake-suite.mjs': "import { readFileSync as read } from 'node:fs';\nconsole.log('new=' + read('x/new.txt', 'utf8').trim() + ' moved=' + read('x/moved.txt', 'utf8').trim());\n" + FAKE_SUITE,
+  } });
+  git(r.seed, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', src, 'x');
+  git(r.seed, 'commit', '-q', '-m', 'add x');
+  git(r.seed, 'push', '-q', 'origin', 'work');
+  const sha = git(r.seed, 'rev-parse', 'HEAD');
+  // the submodule is on another commit than HEAD names, with an edited file and a new file that is not staged
+  const sub = path.join(r.seed, 'x');
+  writeFileSync(path.join(sub, 'moved.txt'), 'local-commit\n');
+  git(sub, 'add', '-A');
+  git(sub, 'commit', '-q', '-m', 'a local commit');
+  writeFileSync(path.join(sub, 'sub.txt'), 'edit-one\n');
+  writeFileSync(path.join(sub, 'new.txt'), 'new-file\n');
+  const gitRaw = (root, args) => new Promise((resolve) => {
+    execFile('git', ['-C', root, ...args], { env: { ...process.env, ...fx.gitEnv } }, (err, out) => resolve({ ok: !err, out: String(out || '') }));
+  });
+  const book = makeBook();
+  const port = startWorkerPort({ bind: '127.0.0.1', port: 0, token: TOKEN, book, snaps: makeSnaps({ gitRaw }), log: () => {}, pollMs: 1000 });
+  await port.ready;
+  const w = startWorker(`http://127.0.0.1:${port.server.address().port}`, { env: { FAKE_INSTALL_LOG: log } });
+  // each job has its own wrapper pid: the parts of one pid share a list for 60 s
+  const run = async (pid) => {
+    const id = `${pid}-1-1`;
+    const spec = { id, origin: r.norm, sha, suite: 'full', part: 1, parts: 1, args: [], need: 1, os: 'any', patch: true, snapshot: true, snapshotOnly: true, root: r.seed, project: 'acme-api' };
+    let got = null;
+    await until(() => { got = book.offer(spec); return got?.state === 'reserved'; }, 'reservation');
+    assert.equal(got.snapshot, true);
+    assert.equal(book.confirm(id), 'given');
+    await until(() => ['done', 'refused', 'lost'].includes(book.job(id).state), 'end of the job');
+    await w.idle();
+    const j = book.job(id);
+    assert.equal(j.state, 'done', JSON.stringify(j));
+    assert.equal(j.code, 0, j.output);
+    assert.equal(j.root, path.join(w.home, 'snaps', r.key, '1'), 'the same warm folder');
+    assert.match(j.output, /new=new-file moved=local-commit/);
+    assert.match(j.output, /marker=yes/);
+    return j.output;
+  };
+  try {
+    assert.match(await run(5001), /sub=edit-one /);
+    assert.equal(starts(), 1);
+    writeFileSync(path.join(sub, 'sub.txt'), 'edit-two\n');
+    assert.match(await run(5002), /sub=edit-two /);
+    assert.equal(starts(), 2, 'an edit in the submodule installs again');
+    assert.match(await run(5003), /sub=edit-two /);
+    assert.equal(starts(), 2, 'no change, no install');
+  } finally { await w.stop(); await port.close(); }
+});
+
 test('the real worker port, job book and snapshot module: a run with changes goes through, exit 0', T, async () => {
   const r = fx.repo('acme-real');
   const sha = r.commit('work', { answers: answersOf() });
