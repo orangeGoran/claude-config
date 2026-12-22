@@ -2,13 +2,38 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { chatGroups, chatsModel, chatsCount, initChatsSide, renderChatSide, drawChatsBtn, openChatRow, revealChatRow, shortAge } from './chats-side.js';
+import { chatGroups, chatsModel, chatsCount, initChatsSide, renderChatSide, drawChatsBtn, openChatRow, revealChatRow, shortAge, textSearch, searchDeps } from './chats-side.js';
 import { sideState, viewKey, revealKey } from '../../page/js/shell/activity-bar.js';
 import { pageCss } from '../../page/styles.mjs';
 import { icon } from '../../page/js/icons.js';
 import { initPrTabs, chatMid } from '../../page/js/pr/tabs.js';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+
+// the text search gets fake timers and a fake fetch before any test types in #chatq: a timer is recorded, never run by
+// itself; a request is recorded with a promise that the test resolves
+const net = { timers: [], cleared: [], urls: [], answers: [] };
+searchDeps.setTimeout = (f, ms) => { net.timers.push({ f, ms }); return net.timers.length; };
+searchDeps.clearTimeout = (id) => { net.cleared.push(id); };
+searchDeps.fetch = (url) => { net.urls.push(url); return new Promise((res) => net.answers.push(res)); };
+/** Resets the shared text search state and the fake records (shared page state: each test resets it first). */
+const resetSearch = () => {
+  Object.assign(textSearch, { id: '', seq: 0, timer: null, hits: new Map(), shown: '', composing: false });
+  for (const k of Object.keys(net)) net[k].length = 0;
+};
+/** Runs the waiting timer of the text search (the newest one that is not cleared). */
+const fireTimer = () => {
+  const id = textSearch.timer;
+  assert.ok(id !== null, 'a timer waits');
+  net.timers[id - 1].f();
+};
+/** Answers request i with the hits (or an HTTP status), then lets the promise chain run. */
+const answer = async (i, hits, status = 200) => {
+  net.answers[i]({ ok: status === 200, status, json: async () => ({ hits }) });
+  await new Promise((r) => setImmediate(r));
+};
+const flush = () => new Promise((r) => setImmediate(r));
+resetSearch();
 
 // made-up group: acme and northwind in the group demo-group, solo with no group
 const info = (over = {}) => ({
@@ -539,4 +564,166 @@ test('chatMid: a project chat fills the middle, except in its Files view, where 
   assert.equal(chatMid(chat), true, '‹ Chat: back in the middle');
   assert.equal(chatMid({ kind: 'plan', key: 'example-app/demo' }), false);
   assert.equal(chatMid(null), false);
+});
+
+test('chatsModel: textHits makes a row of a chat that fails the title search; a title hit keeps its row; the pick still filters', () => {
+  const st = projects();
+  const pcs = [pc('q1', 'solo'), pc('q2', 'solo', { title: 'Deploy notes' }), pc('q3', 'solo', { archived: true }), pc('q4', 'acme')];
+  const textHits = new Map([['solo/q1', 'we deploy on Friday'], ['solo/q2', 'not shown'], ['solo/q3', 'old deploy'], ['acme/q4', 'acme deploy']]);
+  const m = chatsModel([], pcs, { projects: st, q: 'deploy', textHits });
+  const q1 = m.chats.find((r) => r.key === 'solo/q1');
+  assert.deepEqual([q1.textHit, q1.snippet, q1.name], [true, 'we deploy on Friday', 'Chat q1'], 'a row found by its text');
+  const q2 = m.chats.find((r) => r.key === 'solo/q2');
+  assert.deepEqual([q2.textHit, q2.snippet], [undefined, undefined], 'a title hit keeps its normal row');
+  assert.deepEqual(m.archived.map((r) => [r.key, r.snippet]), [['solo/q3', 'old deploy']], 'an archived text hit goes to Archived');
+  const solo = chatsModel([], pcs, { projects: st, scope: 'solo', q: 'deploy', textHits });
+  assert.ok(!solo.chats.some((r) => r.key === 'acme/q4'), 'the pick still filters a text hit');
+  assert.deepEqual(chatsModel([], pcs, { projects: st, q: '', textHits }).chats.filter((r) => r.textHit), [], 'no search: no text-hit row');
+});
+
+// a page with two projects (solo, acme) and three chats whose titles do not hold the word "deploy"
+const searchPage = () => {
+  resetSearch();
+  sideState.view = 'chats';
+  const st = [{ name: 'solo' }, { name: 'acme' }];
+  const p = fakeSide({ state: st, pcs: [pc('q1', 'solo'), pc('q2', 'solo', { archived: true }), pc('a1', 'acme')] });
+  p.st = st;
+  p.type = (v) => { p.els.chatq.value = v; p.handlers['chatq.input'](); };
+  p.els.chatlist.querySelectorAll = () => [...p.els.chatlist.innerHTML.matchAll(/data-chat-row [^>]*?data-key="([^"]*)"/g)]
+    .map((m) => ({ dataset: { key: m[1] }, scrollIntoView: () => {} }));
+  return p;
+};
+
+test('text search: the timer starts only for 3+ trimmed characters; the URL holds the text and the picked names; the row shows the snippet with marks', async () => {
+  const p = searchPage();
+  p.type('ab');
+  p.type('  ab  ');
+  assert.equal(net.timers.length, 0, 'under 3 trimmed characters: no timer');
+  p.type('fix(chat) deploy');
+  assert.deepEqual(net.timers.map((t) => t.ms), [250], 'one timer of 250 ms');
+  assert.equal(net.urls.length, 0, 'no request before the timer runs');
+  fireTimer();
+  await flush();
+  assert.deepEqual(net.urls, ['/api/chat-search?q=' + encodeURIComponent('fix(chat) deploy') + '&projects=' + encodeURIComponent('solo,acme')]);
+  p.type('deploy');
+  fireTimer();
+  await flush();
+  await answer(1, [{ project: 'solo', slug: 'q1', snippet: 'we <b>deploy</b> on Friday' }]);
+  const h = p.els.chatlist.innerHTML;
+  assert.match(h, /data-key="solo\/q1"/, 'the row shows by its text only');
+  assert.ok(h.includes('<span class="cssnip">we &lt;b&gt;<mark class="qhit">deploy</mark>&lt;/b&gt; on Friday</span>'), 'the snippet line is escaped and marked');
+  // the snippet line is dim, so its marks take the normal text color (contrast 4.5:1); the rule comes after mark.qhit
+  const css = pageCss();
+  const snipMark = css.indexOf('.csrow .cssnip mark.qhit { color:var(--fg); background:color-mix(in srgb, var(--warn) 30%, transparent); }');
+  assert.ok(snipMark > css.indexOf('mark.qhit {'), 'the snippet mark rule follows the page-wide mark.qhit rule');
+  assert.doesNotMatch(h, /data-key="acme\/a1"/);
+  // a change to 2 characters clears the hits at once, with no wait
+  p.type('de');
+  assert.equal(textSearch.hits.size, 0);
+  assert.equal(textSearch.timer, null);
+  assert.doesNotMatch(p.els.chatlist.innerHTML, /cssnip/);
+  sideState.view = 'plans';
+});
+
+test('text search: an older answer changes nothing; a newer text drops the running request', async () => {
+  const p = searchPage();
+  p.type('deploy');
+  fireTimer();
+  await flush();
+  p.type('deployed');
+  fireTimer();
+  await flush();
+  assert.equal(net.urls.length, 2);
+  await answer(0, [{ project: 'solo', slug: 'q1', snippet: 'old deploy' }]);
+  assert.equal(textSearch.hits.size, 0, 'the older answer is dropped');
+  assert.doesNotMatch(p.els.chatlist.innerHTML, /cssnip/);
+  await answer(1, [{ project: 'solo', slug: 'q1', snippet: 'deployed now' }]);
+  assert.match(p.els.chatlist.innerHTML, /<mark class="qhit">deployed<\/mark> now/);
+  sideState.view = 'plans';
+});
+
+test('text search: a pick change with the same text starts a new search, also while a request runs; the old answer is dropped', async () => {
+  const p = searchPage();
+  p.type('deploy');
+  fireTimer();
+  await flush();
+  p.st.splice(1, 1); // the pick is now solo only
+  renderChatSide();
+  assert.ok(textSearch.timer !== null, 'the same text with another pick starts a new timer');
+  fireTimer();
+  await flush();
+  assert.equal(net.urls[1], '/api/chat-search?q=deploy&projects=solo');
+  await answer(0, [{ project: 'acme', slug: 'a1', snippet: 'acme deploy' }]);
+  assert.equal(textSearch.hits.size, 0, 'the answer of the old pick is dropped');
+  await answer(1, [{ project: 'solo', slug: 'q1', snippet: 'solo deploy' }]);
+  assert.deepEqual([...textSearch.hits.keys()], ['solo/q1']);
+  sideState.view = 'plans';
+});
+
+test('text search: a clear, a change to 2 characters or an empty pick while a request runs: its late answer changes nothing', async () => {
+  for (const after of [(p) => p.type(''), (p) => p.type('de'), (p) => { p.st.length = 0; renderChatSide(); }]) {
+    const p = searchPage();
+    p.type('deploy');
+    fireTimer();
+    await flush();
+    after(p);
+    await answer(0, [{ project: 'solo', slug: 'q1', snippet: 'we deploy' }]);
+    assert.equal(textSearch.hits.size, 0);
+    assert.doesNotMatch(p.els.chatlist.innerHTML, /cssnip/);
+  }
+  sideState.view = 'plans';
+});
+
+test('text search: an empty pick sends no request', () => {
+  resetSearch();
+  sideState.view = 'chats';
+  const p = fakeSide({ state: [], pcs: [] });
+  p.els.chatq.value = 'deploy';
+  p.handlers['chatq.input']();
+  assert.deepEqual([net.timers.length, net.urls.length], [0, 0]);
+  sideState.view = 'plans';
+});
+
+test('text search: no timer while an input method builds a word; compositionend paints and starts it', () => {
+  const p = searchPage();
+  p.type('dep');
+  assert.equal(net.timers.length, 1);
+  p.handlers['chatq.compositionstart']();
+  assert.equal(textSearch.timer, null, 'compositionstart stops the waiting timer');
+  p.type('deplo');
+  assert.equal(net.timers.length, 1, 'no timer while composing');
+  p.els.chatq.value = 'deploy';
+  p.handlers['chatq.compositionend']();
+  assert.equal(net.timers.length, 2, 'compositionend starts the timer');
+  assert.equal(textSearch.id, 'deploy\nsolo,acme');
+  sideState.view = 'plans';
+});
+
+test('text search: typing that leaves the title rows the same still starts the search; an error answer does not ask again', async () => {
+  const p = searchPage();
+  p.type('zzz');
+  const before = p.els.chatlist.innerHTML;
+  p.type('zzzz');
+  assert.equal(p.els.chatlist.innerHTML, before, 'the same rows');
+  assert.equal(net.timers.length, 2, 'a new timer for the new text');
+  assert.deepEqual(net.cleared, [1], 'the old timer is cleared');
+  fireTimer();
+  await flush();
+  await answer(0, [], 500);
+  renderChatSide();
+  assert.equal(net.timers.length, 2, 'an error answer: no new timer on the next paint');
+  sideState.view = 'plans';
+});
+
+test('revealChatRow (⇧⌘E) keeps a search that shows the row only by its text', async () => {
+  const p = searchPage();
+  p.type('deploy');
+  fireTimer();
+  await flush();
+  await answer(0, [{ project: 'solo', slug: 'q1', snippet: 'we deploy' }]);
+  revealChatRow('solo/q1');
+  assert.equal(p.els.chatq.value, 'deploy', 'the search stays');
+  revealChatRow('acme/a1');
+  assert.equal(p.els.chatq.value, '', 'a search that hides the row is cleared');
+  sideState.view = 'plans';
 });

@@ -34,6 +34,10 @@
   .csmain { flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; }
   .csname { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:calc(13px * var(--fs)); }
   .csrow .sub { color:var(--dim); font-size:calc(11px * var(--fs)); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* the snippet line of a row that the chat text search found (its hits are mark.qhit of plan-list.css) */
+  .csrow .cssnip { display:block; color:var(--dim); font-size:calc(11px * var(--fs)); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* a hit on the dim line takes the normal text color on a lighter mark, so it keeps a 4.5:1 contrast in both themes */
+  .csrow .cssnip mark.qhit { color:var(--fg); background:color-mix(in srgb, var(--warn) 30%, transparent); }
   .csrow[data-state="asks"] { background:color-mix(in srgb, var(--bad) 12%, transparent); }
   .csrow[data-state="asks"]:hover { background:color-mix(in srgb, var(--bad) 18%, transparent); }
   .csrow[data-state="asks"] .csname, .csrow[data-state="answered"] .csname { font-weight:600; }

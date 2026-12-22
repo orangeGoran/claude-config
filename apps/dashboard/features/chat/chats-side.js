@@ -3,6 +3,7 @@ import { esc } from '../../page/js/text.js';
 import { sideState, viewKey, revealKey } from '../../page/js/shell/activity-bar.js';
 import { setChatArchived, setChatPinned } from '../../page/js/chat-archive.js';
 import { icon } from '../../page/js/icons.js';
+import { markChatSnippet } from './chat-words.js';
 
 // --- 💬 Chats side view: the second view of the side bar, in the place of the plan list. It lists the conductors,
 // the project chats, the lead chats that ask you, and a folded Archived.
@@ -59,8 +60,10 @@ export function shortAge(at, now = Date.now()) {
  * asking lead chats by project and slot; a state change never moves a row (an idle
  * project chat shows only its project on the small line). Archived is newest created first too. A search matches the title, the
  * first line of the first message (asked), the project and the group; for a project chat also its slug and its session ids (ids).
+ * textHits: the Map of the project chat keys that the text search found to their snippet; a project chat that fails the
+ * title search but has a text hit is a row with textHit: true and snippet (the line of the message with the hit).
  */
-export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', answered = new Set(), unread = new Map() } = {}) {
+export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', answered = new Set(), unread = new Map(), textHits = new Map() } = {}) {
   const needle = String(q || '').trim().toLowerCase();
   const inPick = (project) => scopeHas(scope, project, projects);
   const groupIn = (g) => projects.some((p) => p.group === g && inPick(p.name));
@@ -96,7 +99,12 @@ export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', ans
     const asked = c.asked && c.asked !== c.title ? c.asked : '';
     const row = { key: c.key, kind: 'chat', archived: !!c.archived, pinned: !!c.pinned && !c.archived, fromLead: !!c.fromLead, name: c.title || c.slug || c.key, asked, project: c.project, group: groupOf(c.project), state, sub: c.project + (state === 'idle' || state === 'answered' ? '' : ' · ' + STATE_WORD[state]), at: lastMs(c), created: createdMs(c),
       unread: answered.has(c.key) ? Math.max(1, unread.get(c.key) || 1) : 0 };
-    if (!hit(needle, row.name, row.asked, row.project, row.group, c.slug, ...(c.ids || []))) continue;
+    if (!hit(needle, row.name, row.asked, row.project, row.group, c.slug, ...(c.ids || []))) {
+      // the text search: the words of one question or answer (a title hit keeps its normal row)
+      if (!needle || !textHits.has(c.key)) continue;
+      row.textHit = true;
+      row.snippet = String(textHits.get(c.key) || '');
+    }
     (c.archived ? archived : chats).push(row);
   }
   // a fixed order: a chat keeps its place when it works, answers or asks (the tint, the dot and the 💬 count show the state)
@@ -150,8 +158,83 @@ function noteConductorMessages() {
 let archOpen = false;
 let lastHtml = '';
 
+/** The shortest trimmed search text that asks the server for a text search. */
+const TEXT_MIN = 3;
+/** How long the text search waits after the last key (ms). */
+const TEXT_WAIT_MS = 250;
+/**
+ * The text search of the Chats view (shared page state; a test resets its fields first). id: the identity (the trimmed
+ * search text and the picked project names) of the waiting timer or the running request, '' when none; seq: the number of
+ * the newest request (an answer with another number is dropped); timer: the waiting timer; hits: the Map of chat key to
+ * snippet; shown: the identity of hits; composing: true while an input method builds a word.
+ */
+export const textSearch = { id: '', seq: 0, timer: null, hits: new Map(), shown: '', composing: false };
+/** The functions the text search uses: the page's own by default; tests replace them. */
+export const searchDeps = {
+  fetch: (...a) => fetch(...a),
+  setTimeout: (...a) => setTimeout(...a),
+  clearTimeout: (...a) => clearTimeout(...a),
+};
+
+/** Gives the names of the projects in the pick, in the order of the state. */
+const pickNames = () => (ctx.state || []).filter((p) => p && p.name && scopeHas(ctx.projScope, p.name, ctx.state)).map((p) => p.name);
+/** Gives the identity of a text search for the search text q, or '' when q is too short or the pick is empty. */
+const identityOf = (q) => {
+  const t = String(q || '').trim(), names = pickNames();
+  return t.length < TEXT_MIN || !names.length ? '' : t + '\n' + names.join(',');
+};
+/** Stops the waiting timer, and drops the answer of a running request. */
+const stopTextSearch = () => {
+  if (textSearch.timer !== null) searchDeps.clearTimeout(textSearch.timer);
+  textSearch.timer = null;
+  if (textSearch.id) textSearch.seq++;
+  textSearch.id = '';
+};
+/** Gives the text hits of the search text q: only the hits of its own identity, else an empty Map. */
+const textHitsOf = (q) => {
+  const id = identityOf(q);
+  return id && id === textSearch.shown ? textSearch.hits : new Map();
+};
+
+/** Asks the server for the text hits of the identity id (the trimmed text t, the project names), then paints. */
+function runTextSearch(id, t, names) {
+  textSearch.timer = null;
+  const n = ++textSearch.seq;
+  const done = (hits) => {
+    if (n !== textSearch.seq) return;
+    textSearch.id = '';
+    textSearch.shown = id;
+    textSearch.hits = new Map(hits.map((h) => [h.project + '/' + h.slug, String(h.snippet || '')]));
+    renderChatSide();
+  };
+  Promise.resolve()
+    .then(() => searchDeps.fetch('/api/chat-search?q=' + encodeURIComponent(t) + '&projects=' + encodeURIComponent(names.join(','))))
+    .then((r) => (r && r.ok ? r.json() : Promise.reject(new Error('chat search ' + (r && r.status)))))
+    .then((b) => done(Array.isArray(b && b.hits) ? b.hits.filter((h) => h && typeof h.project === 'string' && typeof h.slug === 'string') : []),
+      // an error shows the title hits only, and does not ask again until the search or the pick changes
+      () => done([]));
+}
+
+/**
+ * Starts, keeps or stops the text search for the search text q (from renderChatSide()). A text under 3 characters or an
+ * empty pick stops the timer and clears the hits at once; an identity that the shown hits or the waiting timer or request
+ * already have changes nothing; else the timer starts again (250 ms after the last key). No timer while an input method
+ * builds a word.
+ */
+function syncTextSearch(q) {
+  const id = identityOf(q);
+  if (!id) { stopTextSearch(); textSearch.shown = ''; textSearch.hits = new Map(); return; }
+  if (id === textSearch.shown) { stopTextSearch(); return; }
+  if (id === textSearch.id) return;
+  stopTextSearch();
+  if (textSearch.composing) return;
+  const t = String(q).trim(), names = pickNames();
+  textSearch.id = id;
+  textSearch.timer = searchDeps.setTimeout(() => runTextSearch(id, t, names), TEXT_WAIT_MS);
+}
+
 /** Gives the model of the page now: the pick, the state and the project chats; q is the search text. */
-const modelNow = (q) => chatsModel(chatGroups(ctx.state), ctx.pcs, { scope: ctx.projScope, projects: ctx.state, q, answered: ctx.chatAnswered, unread: ctx.chatUnread || new Map() });
+const modelNow = (q) => chatsModel(chatGroups(ctx.state), ctx.pcs, { scope: ctx.projScope, projects: ctx.state, q, answered: ctx.chatAnswered, unread: ctx.chatUnread || new Map(), textHits: textHitsOf(q) });
 
 /**
  * Draws the count on the 💬 icon from the pick: the rows that need you, that is the rows that ask you and the chats with
@@ -195,8 +278,9 @@ const unreadWord = (n) => n + (n === 1 ? ' unread answer' : ' unread answers');
 /**
  * Gives the HTML of one row: icon, name and small line, then the age (project chats) above the unread count or the state
  * dot. A project chat row also gets a hover button that marks it unread or read (beside the row button, not inside it).
+ * A row found by the chat text gets a third line: its snippet, with the hits of the search text q marked.
  */
-function rowHtml(r) {
+function rowHtml(r, q) {
   const { escA } = ctx;
   const cur = r.key === ctx.selected ? ' aria-current="true"' : '';
   const age = r.kind === 'chat' ? shortAge(r.at) : '';
@@ -218,6 +302,7 @@ function rowHtml(r) {
     '" data-group="' + escA(r.group || '') + '" data-project="' + escA(r.project || '') + '" data-lead="' + escA(r.lead || '') + '"' + cur +
     ' data-state="' + r.state + '"><span class="csic" aria-hidden="true">' + (r.fromLead ? ICON.lead : ICON[r.kind]) +
     '</span><span class="csmain"><span class="csname"' + (r.asked ? ' title="' + escA(r.asked) + '"' : '') + '>' + esc(r.name) + '</span><span class="sub">' + esc(r.sub) + '</span>' +
+    (r.snippet ? '<span class="cssnip">' + markChatSnippet(r.snippet, q || '') + '</span>' : '') +
     '</span><span class="csmeta">' + (age ? '<span class="csage">' + age + '</span>' : '') + mark + '</span></button>' + pin + toggle + arch + '</div>';
 }
 /** Gives the HTML of a section head with its row count. */
@@ -226,14 +311,14 @@ const headHtml = (title, n) => '<div role="listitem" class="csgrp">' + title + '
 /** Gives the HTML of the three groups of the side view for the model m and the search text q. */
 function listHtml(m, q) {
   let h = '';
-  if (m.conductors.length) h += headHtml('Conductors', m.conductors.length) + m.conductors.map((r) => rowHtml(r)).join('');
+  if (m.conductors.length) h += headHtml('Conductors', m.conductors.length) + m.conductors.map((r) => rowHtml(r, q)).join('');
   const pinned = m.chats.filter((r) => r.pinned), rest = m.chats.filter((r) => !r.pinned);
-  if (pinned.length) h += headHtml(PIN_ICON + 'Pinned', pinned.length) + pinned.map((r) => rowHtml(r)).join('');
-  if (rest.length) h += headHtml('Chats', rest.length) + rest.map((r) => rowHtml(r)).join('');
+  if (pinned.length) h += headHtml(PIN_ICON + 'Pinned', pinned.length) + pinned.map((r) => rowHtml(r, q)).join('');
+  if (rest.length) h += headHtml('Chats', rest.length) + rest.map((r) => rowHtml(r, q)).join('');
   if (m.archived.length) {
     const open = archOpen || !!q;
     h += '<div role="listitem"><button type="button" class="csgrp csfold" data-arch-fold aria-expanded="' + open + '"><span class="cschev" aria-hidden="true">' + icon(open ? 'chevDown' : 'chevRight', 'solo') +
-      '</span>' + ARCH_ICON + 'Archived <span class="cscnt">' + m.archived.length + '</span></button></div>' + (open ? m.archived.map((r) => rowHtml(r)).join('') : '');
+      '</span>' + ARCH_ICON + 'Archived <span class="cscnt">' + m.archived.length + '</span></button></div>' + (open ? m.archived.map((r) => rowHtml(r, q)).join('') : '');
   }
   if (!h) h = '<div role="listitem" class="dim csnone">' + (q ? 'No chat matches.' : 'No chats yet.') + '</div>';
   return h;
@@ -250,6 +335,8 @@ export function renderChatSide() {
   const list = ctx.byId('chatlist');
   if (!list) return;
   const q = (ctx.byId('chatq') || {}).value || '';
+  // before the "HTML did not change" return: typing that keeps the title rows the same still starts the text search
+  syncTextSearch(q);
   const html = listHtml(modelNow(q), q.trim());
   if (html === lastHtml || ctx.selectionIn(list)) return;
   lastHtml = html;
@@ -321,6 +408,12 @@ export function initChatsSide(operations) {
   const { byId } = ctx;
   byId('chatNew').addEventListener('click', () => ctx.openNewSession());
   byId('chatq').addEventListener('input', () => renderChatSide());
+  // an input method builds a word: no text search timer until compositionend, which paints (and starts it)
+  byId('chatq').addEventListener('compositionstart', () => {
+    textSearch.composing = true;
+    if (textSearch.timer !== null) stopTextSearch();
+  });
+  byId('chatq').addEventListener('compositionend', () => { textSearch.composing = false; renderChatSide(); });
   byId('chatRead')?.addEventListener('click', () => {
     const m = modelNow('');
     for (const r of [...m.conductors, ...m.chats]) if (r.unread > 0) ctx.markUnread(r.key, false);
