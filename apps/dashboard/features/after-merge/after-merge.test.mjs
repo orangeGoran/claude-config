@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterMergeSteps, loadAfterMerge, saveAfterMerge, addEntry, tickEntry, dropEntry, afterMergeFile, AFTER_MERGE_MAX } from './after-merge.mjs';
 import { afterMergeRoutes } from './routes.mjs';
+import { pageCss } from '../../page/styles.mjs';
 import { afterMergeCards, afterMergeCardHtml, afterMergeCopyText } from './card.js';
 
 const BOX = ['## After merge', '> [!IMPORTANT]', '> Do these steps by hand after you merge:'];
@@ -179,4 +180,13 @@ test('card: a folded card stays on screen as its title line, with + to open it a
   assert.ok(!html.includes('data-amstep') && !html.includes('Restart.'), 'no steps while folded');
   assert.ok(html.includes('aria-expanded="false"') && html.includes('>+</button>') && html.includes('data-amclose'));
   assert.equal(afterMergeCards(projects, () => false, new Set())[0].folded, false, 'without a fold the card is open');
+});
+
+test('card stack: the after-merge cards and the alert cards share one scroll area that fits the window', () => {
+  const css = pageCss(), rule = (sel) => (css.match(new RegExp('^ *' + sel + ' \\{([^}]*)\\}', 'm')) || [])[1] || '';
+  assert.match(rule('#toasts'), /max-height:calc\(100vh - \d+px\); overflow-y:auto;/);
+  for (const list of ['#toastList', '#amList']) {
+    assert.ok(rule(list), list + ' has a rule');
+    assert.doesNotMatch(rule(list), /max-height|overflow/, list + ' does not scroll on its own');
+  }
 });

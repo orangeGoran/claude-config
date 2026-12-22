@@ -1,9 +1,11 @@
   /* in-page alerts: one card per event, bottom right, left of the chat panel so they never cover its input; a click opens the plan.
      A hidden card waits behind the 🔔 pill of the header until you open it or close it. */
   #toasts { position:fixed; right:calc(var(--chatw, 0px) + 16px); bottom:16px; z-index:40; display:flex; flex-direction:column;
-            align-items:flex-end; gap:8px; width:min(360px, calc(100vw - 32px)); pointer-events:none; }
-  #toasts > * { pointer-events:auto; }
-  #toastList { display:flex; flex-direction:column; gap:8px; width:100%; max-height:min(70vh, 640px); overflow-y:auto; }
+            align-items:flex-end; gap:8px; width:min(360px, calc(100vw - 32px));
+            /* one scroll area for the after-merge cards and the alert cards, so a long stack never leaves the window; it stops below the header */
+            max-height:calc(100vh - 84px); overflow-y:auto; overscroll-behavior:contain; }
+  #toasts > * { flex-shrink:0; }
+  #toastList { display:flex; flex-direction:column; gap:8px; width:100%; }
   #toastList:empty { display:none; }
   /* the 🔔 pill sits in the header row before the clock (a .hdtl pill); "Hide all" and "Clear all" are links inside it */
   .toastPill[hidden] { display:none; }   /* .hdtl sets display, so the hidden attribute needs its own rule */

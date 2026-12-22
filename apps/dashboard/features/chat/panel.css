@@ -54,8 +54,7 @@
     body:not(.boardview) :is(#chat, .pchat) { margin-top:0; }
     body:not(.boardview) .pane.stacktop .mainrow:has(> :is(#chat, .pchat):not([hidden])) > section:is(#detail, .pdetail) { flex:0 0 var(--stack-top); }
     body:not(.boardview) .pane.stacktop :is(#chat, .pchat) { flex:1 1 0; }
-    body:not(.boardview):has(:is(#chat, .pchat):not([hidden])) #toasts { bottom:55vh; }
-    body:not(.boardview):has(:is(#chat, .pchat):not([hidden])) #toastList { max-height:calc(45vh - 72px); }
+    body:not(.boardview):has(:is(#chat, .pchat):not([hidden])) #toasts { bottom:55vh; max-height:calc(45vh - 72px); }
   }
   .chead { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; padding:7px max(12px, calc((100% - 1000px * var(--fs)) / 2)); border-bottom:1px solid var(--line); flex-shrink:0; }
   .chead .ppill { flex-shrink:0; margin:0; }

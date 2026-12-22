@@ -68,8 +68,7 @@ test('the divider is a horizontal bar, a dragged share sizes the plan, and --cha
 
 test('the toasts go up over the plan only while a chat is open, never over the chat box', () => {
   const { text } = phoneBlock();
-  assert.ok(text.includes('body:not(.boardview):has(:is(#chat, .pchat):not([hidden])) #toasts { bottom:55vh; }'));
-  assert.ok(text.includes('body:not(.boardview):has(:is(#chat, .pchat):not([hidden])) #toastList { max-height:calc(45vh - 72px); }'));
+  assert.ok(text.includes('body:not(.boardview):has(:is(#chat, .pchat):not([hidden])) #toasts { bottom:55vh; max-height:calc(45vh - 72px); }'));
   // with the chat hidden the toasts keep their bottom place, so they do not cover the plan
   assert.ok(!/body:not\(\.boardview\) #toasts\b/.test(text), 'no toast lift without an open chat');
 });
