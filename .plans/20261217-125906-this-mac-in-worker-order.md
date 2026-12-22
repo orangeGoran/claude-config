@@ -59,7 +59,7 @@ This serves the parent plan "the speed of each test worker, and placement by spe
 ## Reference implementation
 
 - Closest existing pattern: the owner's order (commits 83bef667 and 93c30363: `rank` in `book.mjs`, `readRank()`, `rankOf()`, `saveRank()` and `POST /api/workers/rank` in `routes.mjs`, the Order select and the move buttons in `workers-card.js` and `panel.js`), and the offer path of the template `check-slot.mjs` (`spillStep()`, `takeReserved()`, `patchStep()`, `confirmStep()`).
-- Files read end to end: `apps/dashboard/page/js/workers-card.js`; `apps/dashboard/features/test-workers/here-speed.mjs`; the routes part of `apps/dashboard/features/test-workers/routes.mjs` (`readRank()` to the end); `bestFor()`, `match()`, `offer()`, `setRank()` and `workers()` of `book.mjs` and its header comment; `main()` of the template `check-slot.mjs` from the line join to the end, `enqueue()`, `startHead()`, `withdraw()`, `stillWaits()`, `remoteOf()`; `offerPart()`, `confirmPart()`, `jobState()`, `cancelJob()` of the template `check-slot-remote.mjs`; the helpers of `test/check-slot-remote.test.mjs` (`repo()`, `hold()`, `remoteFile()`, `launch()`, `coordinator()`) and its first test.
+- Files read end to end: `apps/dashboard/page/js/workers-card.js`; `apps/dashboard/features/test-workers/here-speed.mjs`; the routes part of `apps/dashboard/features/test-workers/routes.mjs` (`readRank()` to the end); `bestFor()`, `match()`, `offer()`, `setRank()` and `workers()` of `book.mjs` and its header comment; `main()` of the template `check-slot.mjs` from the line join to the end, `enqueue()`, `startHead()`, `withdraw()`, `stillWaits()`, `remoteOf()`; `offerPart()`, `confirmPart()`, `jobState()`, `cancelJob()` of the template `check-slot-remote.mjs`; the helpers of `test/check-slot-remote-helpers.mjs` (`repo()`, `hold()`, `remoteFile()`, `launch()`, `coordinator()`) and the first test of `test/check-slot-remote.test.mjs`.
 - Mirror:
   - `readRank()` / `rankOf()` name check → the same check, plus the name `HERE_NAME`.
   - `bestFor(spec, j, here)` → `bestFor(spec, j, here, below)`: with `below` (the place of This Mac) only the workers with a place lower than `below` take part in the list.
@@ -166,7 +166,7 @@ No new wiring — no model, module, route, queue or cross-module provider. `HERE
 
 ### Harness constraints
 
-- The wrapper tests use the fake coordinator of `test/check-slot-remote.test.mjs`, not the real book: the real book and the wrapper meet only through the route tests (offer route with `ahead`). The book's answer to an ahead offer is proved in `book-placement.test.mjs`.
+- The wrapper tests use the fake coordinator of `test/check-slot-remote-helpers.mjs`, not the real book: the real book and the wrapper meet only through the route tests (offer route with `ahead`). The book's answer to an ahead offer is proved in `book-placement.test.mjs`.
 - The Settings card is tested through its pure functions and the panel harness of `workers-panel.test.mjs`; a real worker poll is not needed.
 
 ### AI output
