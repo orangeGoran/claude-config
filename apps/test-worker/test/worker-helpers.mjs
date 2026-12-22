@@ -153,10 +153,14 @@ export function fixture(prefix = 'test-worker-') {
  * Starts a fake coordinator on 127.0.0.1 and a free port. `beat(n, body)` and `done(n, body)` give the status of the
  * n-th call (0 drops the answer); `done` may also give a promise of that status, so a test can hold a done answer. `next(n)` gives the job of the n-th poll, null (204 after 30 ms), 'redirect' or
  * 'hold' (no answer). `patch(n, query)` gives the answer of the n-th patch download: `{ code, bytes }` (no bytes: a
- * JSON body). Gives `{ url, calls, close }`.
+ * JSON body). `manifest(n, query)` gives the answer of the n-th list request of a snapshot job: `{ code, body }` (a JSON
+ * body); `files(n, want)` gives the answer of the n-th files request: `{ code, bytes }` (no bytes: a JSON body). `calls.files`
+ * holds the `want` list of each files request. Gives `{ url, calls, close }`.
  */
-export async function coordinator({ beat = () => 200, done = () => 200, next = () => null, patch = () => ({ code: 404 }) } = {}) {
-  const calls = { beat: [], done: [], next: [], other: [], auth: [], patch: [] };
+export async function coordinator({
+  beat = () => 200, done = () => 200, next = () => null, patch = () => ({ code: 404 }), manifest = () => ({ code: 404 }), files = () => ({ code: 404 }),
+} = {}) {
+  const calls = { beat: [], done: [], next: [], other: [], auth: [], patch: [], manifest: [], files: [] };
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
@@ -185,6 +189,18 @@ export async function coordinator({ beat = () => 200, done = () => 200, next = (
         if (!p.bytes) return answer(p.code, {});
         res.writeHead(p.code, { 'content-type': 'application/octet-stream', 'content-length': p.bytes.length });
         return res.end(p.bytes);
+      }
+      if (req.method === 'GET' && u.pathname === '/worker/manifest') {
+        calls.manifest.push(Object.fromEntries(u.searchParams));
+        const m = manifest(calls.manifest.length, Object.fromEntries(u.searchParams));
+        return answer(m.code, m.body ?? {});
+      }
+      if (req.method === 'POST' && u.pathname === '/worker/files') {
+        calls.files.push(body?.want);
+        const f = files(calls.files.length, body?.want);
+        if (!f.bytes) return answer(f.code, {});
+        res.writeHead(f.code, { 'content-type': 'application/gzip', 'content-length': f.bytes.length });
+        return res.end(f.bytes);
       }
       calls.other.push(u.pathname);
       return answer(404, {});

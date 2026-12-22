@@ -90,6 +90,9 @@
 //   offer answer, or the read of a queued part) the part is "patching": the patch (local commits, changed tracked files, new files that git does not
 //   ignore; at most CHECK_SLOT_PATCH_MAX bytes) is built and sent in the background, then the run
 //   withdraws and confirms as above and says "part <i>/<n> sent to worker <name> (with changes)".
+//   Each offer also has the root of the run. A reservation with snapshot: true needs no patch: the worker gets the
+//   files of the root from the coordinator, and the run withdraws and confirms at once and says "part <i>/<n> sent to
+//   worker <name> (snapshot)".
 //   A patch that cannot go says "part <i>/<n>: changes too big for a worker; runs here" or "part
 //   <i>/<n>: changes not sent (<no coordinator support | patch build failed | upload refused | too
 //   slow>); runs here" and makes no more offers ("too slow": the build and the upload passed
@@ -1375,7 +1378,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       if (c === 'given' || c === 'waiting') {
         p.state = 'remote';
         p.nullSince = null;
-        say(`part ${p.i}/${n} sent to worker ${p.worker}${p.withPatch ? ' (with changes)' : ''}`);
+        say(`part ${p.i}/${n} sent to worker ${p.worker}${p.snapshot ? ' (snapshot)' : p.withPatch ? ' (with changes)' : ''}`);
         return;
       }
       if (c === 'dropped' || Date.now() - p.confirmSince >= confirmMs) {
@@ -1418,9 +1421,10 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
      * sends its patch in the background, and patchStep() withdraws and confirms after the upload. The
      * patch window counts from `from`: the offer time, or for a queued part the start of the last read
      * that still gave `queued` (the dashboard reserved it after that, and its patch wait counts from
-     * the reservation).
+     * the reservation). With `snapshot` true (the worker gets the files of the run folder from the
+     * coordinator) a tree with changes sends no patch and goes on as a clean part.
      */
-    const takeReserved = async (p, id, worker, confirmNow = true, from = Date.now()) => {
+    const takeReserved = async (p, id, worker, confirmNow = true, from = Date.now(), snapshot = false) => {
       // the tree or HEAD can change while the part waits: the worker would test an old commit, so check again
       const nowSpill = await spillNow();
       if (!nowSpill || nowSpill.sha !== spill.sha || nowSpill.origin !== spill.origin || nowSpill.dirty !== spill.dirty) {
@@ -1430,7 +1434,8 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
         p.job = null;
         return;
       }
-      if (spill.dirty === true) {
+      p.snapshot = snapshot;
+      if (spill.dirty === true && !snapshot) {
         // build and send the patch in the background: the poll goes on, so the other parts still start here;
         // a build that cannot start (an old check-slot-remote.mjs) is a build failure
         p.state = 'patching';
@@ -1510,7 +1515,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
         // the reservation comes after this read: a patch window of a later reservation counts from here
         if (j?.state === 'queued') { p.queuedAt = askedAt; continue; }
         // the confirm loop below sends its one confirm in this step
-        if (j?.state === 'reserved' && typeof j.worker === 'string') { await takeReserved(p, p.job, j.worker, false, p.queuedAt); continue; }
+        if (j?.state === 'reserved' && typeof j.worker === 'string') { await takeReserved(p, p.job, j.worker, false, p.queuedAt, j.snapshot === true); continue; }
         // lost (also a 404: the dashboard restarted), another state, or no answer for lostMs
         await unqueue(p, true);
       }
@@ -1543,7 +1548,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       const offeredAt = Date.now();
       const r = await client.offerPart(remote, {
         id, origin: spill.origin, sha: spill.sha, suite: a.suite, part: one ? p.i : p.shard, parts: one ? n : p.shards,
-        args: p.args, need: p.ticket.need, os: p.os ?? 'darwin', ...(withPatch ? { patch: true } : {}),
+        args: p.args, need: p.ticket.need, os: p.os ?? 'darwin', root, ...(withPatch ? { patch: true } : {}),
       });
       p.state = 'wait';
       // no answer: the dashboard can hold an entry of this id (the same id goes again after the gap)
@@ -1553,7 +1558,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       // one offer per part: the part waits in the dashboard's queue, and the next polls read its entry
       if (r.kind === 'queued') { p.state = 'queued'; p.job = id; p.nullSince = null; p.queuedAt = offeredAt; return; }
       if (r.kind !== 'reserved') { nextOffer = Date.now() + gapMs; return; }
-      await takeReserved(p, id, r.worker, true, offeredAt);
+      await takeReserved(p, id, r.worker, true, offeredAt, r.snapshot === true);
     };
     /**
      * Cancels the jobs of the parts that are with a worker or in the dashboard's queue (a signal, a
