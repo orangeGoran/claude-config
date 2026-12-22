@@ -30,10 +30,17 @@ export const WORKER_PORT = 4897;
 /** The log line of a bind address that fails the address rule (fixed text, no address). */
 export const BAD_BIND = 'test workers: bind must be a Tailscale or loopback address of this computer';
 const ORIGIN_KEEP_MS = 5 * 60 * 1000;
-/** How long the result of the root check of an offer is kept (ms). */
+/** How long a good result of the root check of an offer is kept (ms). */
 const ROOT_KEEP_MS = 5 * 60 * 1000;
-/** The time (ms) from the start of an offer in which its root check must end: the wrapper waits 2 s for the answer. */
+/** How long a result that is not good (a failed or late root check, a project with no origin) is kept (ms). */
+const ROOT_BAD_KEEP_MS = 30 * 1000;
+/**
+ * The time (ms) from the start of an offer that the offer waits for its project lookup and its root check together:
+ * the wrapper waits 2 s for the answer. The lookup and the check go on after it.
+ */
 const ROOT_CHECK_MS = 1000;
+/** The time (ms) that one root check, or one origin lookup, can take. */
+const ROOT_LIMIT_MS = 10 * 1000;
 /** The most characters of the `root` of an offer. */
 const ROOT_MAX = 4096;
 const EXPIRE_MS = 5000;
@@ -120,7 +127,8 @@ const two = (n) => String(n).padStart(2, '0');
 /**
  * Gives the dashboard log line of one job event of the book (`note` of makeBook()), with the local time `at`:
  * `test workers: <YYYY-MM-DD HH:MM:SS> job <id> <text>`. A reason that does not match `^[a-z ]{1,40}$` (the refusal
- * text comes from the worker) prints as `unknown`.
+ * text comes from the worker) prints as `unknown`. The event `patch` says why a run with changes is no snapshot job:
+ * `job <id> stays a patch (<reason>)`.
  * Example: `jobLine('lost', { id: '1-2-1', reason: 'no beat' })` → `test workers: 2026-12-15 14:18:02 job 1-2-1 lost (no beat)`.
  */
 export function jobLine(event, fields = {}, at = new Date()) {
@@ -133,6 +141,7 @@ export function jobLine(event, fields = {}, at = new Date()) {
     lost: () => `lost (${reason})`,
     done: () => `done exit ${fields.code}`,
     refused: () => `refused (${reason})`,
+    patch: () => `stays a patch (${reason})`,
     cancelled: () => 'cancelled',
     dropped: () => 'dropped',
   };
@@ -243,11 +252,17 @@ export function offerOf(b) {
  *   reserved), 202 `{ state: 'queued' }` (no worker free now, but a worker whose OS (and for a patch offer, caps)
  *   fits has a poll now or was seen in the last 60 s, or only a worker slower than this computer is free and the
  *   slow-worker wait of the book is not over; the same id again gives 202 and keeps the entry alive), 204
- *   (no such worker, or no project with `testWorkers` has this origin), 400 (a bad body) or 410 (the id is known
- *   and its reservation ended). With `snapshot: true` in `workers.json`, a patch offer with a good `root` (a work tree of
- *   a registered project with this origin and `testWorkers`, with every submodule checked out; checked in at most 1 s,
- *   the result is kept 5 min) can get `{ state: 'reserved', worker, snapshot: true }`: the worker asks this dashboard
- *   for the files (`makeSnaps()` of snapshot.mjs), and the wrapper uploads no patch. Another root keeps the patch.
+ *   (no such worker, no project with `testWorkers` has this origin, or the project lookup or the root check of the
+ *   offer is not ready yet), 400 (a bad body) or 410 (the id is known and its reservation ended). A known id gets the
+ *   answer of the book at once, with no lookup. With `snapshot: true` in `workers.json`, a patch offer with a good
+ *   `root` (a work tree of a registered project with this origin and `testWorkers`, with every submodule checked out)
+ *   can get `{ state: 'reserved', worker, snapshot: true }`: the worker asks this dashboard for the files (`makeSnaps()`
+ *   of snapshot.mjs), and the wrapper uploads no patch. Another root keeps the patch, and the log line
+ *   `stays a patch (<reason>)` says why when the job is reserved.
+ *   An offer waits at most 1 s for its project lookup and its root check together. Late → 204, and the wrapper offers
+ *   again; the check goes on for at most 10 s, shared by all offers of the same root and origin. A good result is kept
+ *   5 min, another result 30 s; when the new check after that is late too, the offer goes on as a patch with the old
+ *   reason. An ahead offer with a late root check goes on as a patch (`root check not ready`): the wrapper sends it once.
  *   A new offer with `ahead: true` gives 200 (a worker above this computer in the owner's
  *   order is free now) or 204, never 202; the same id again gives 200 while it holds, else 410, as every offer id.
  * - `POST /api/workers/patch` with `{ id, sha256, data }` (data in base64) → 200 `{ ok: true }`, 400, 404, 409, 410,
@@ -278,13 +293,14 @@ export function offerOf(b) {
  * `<CENTRAL>/test-speed.json`, quiet while the test line has no ticket and no live old slot) and starts it; the `here`
  * option replaces the built one (tests). A listen error, or a `remote.json` of another live dashboard (which measures
  * this computer itself), builds and starts nothing.
- * The `rootCheckMs` option replaces the 1 s limit of the root check (tests).
+ * The `rootCheckMs` option replaces the 1 s that an offer waits for its lookup and root check, and `rootLimitMs` the
+ * 10 s limit of one root check or origin lookup (tests).
  * `close()` stops the worker port, the expire timer and the speed check, and deletes `remote.json` (pid rule). Only tests call it.
  * With no `book` option it makes the book with the stall rule (`stallMs` twice the 5 s expire timer), the placement by
  * speed (`benchV` BENCH_V, `hereSpeed` the score of the speed check, null before it starts, kept HERE_KEEP_MS), writes one
  * `jobLine()` per job event to `log`, and drops the file list of a snapshot job when the job ends (`drop()` of makeSnaps()).
  */
-export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = os.networkInterfaces, log = console.log, here, rootCheckMs = ROOT_CHECK_MS } = {}) {
+export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = os.networkInterfaces, log = console.log, here, rootCheckMs = ROOT_CHECK_MS, rootLimitMs = ROOT_LIMIT_MS } = {}) {
   // the speed check of this computer: built and started only after the worker port listens
   let live = null;
   // the score of the speed check, kept HERE_KEEP_MS: a queued part reads test-speed.json at most once a second
@@ -400,38 +416,87 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
   const timer = setInterval(() => { book.expire(); retryRemote(); }, EXPIRE_MS);
   timer.unref?.();
 
-  // origin per project root, kept 5 min: root → { origin, at }
+  // origin per project root, kept 5 min (no origin: ROOT_BAD_KEEP_MS): root → { origin, at }
   const origins = new Map();
-  const originOf = async (root) => {
+  // the running lookup per project root: root → promise of the origin
+  const originRuns = new Map();
+  /**
+   * Gives the normalized origin of the project folder `root`, or null. Calls that come together share one git call. A git
+   * that does not end in `rootLimitMs`, also when its kill does not work (a dead network folder), counts as no origin.
+   */
+  const originOf = (root) => {
     const kept = origins.get(root);
-    if (kept && Date.now() - kept.at < ORIGIN_KEEP_MS) return kept.origin;
-    const r = await ctx.gitRaw(root, ['remote', 'get-url', 'origin']);
-    const origin = r?.ok ? normalizeOrigin(String(r.out || '').trim()) : null;
-    origins.set(root, { origin, at: Date.now() });
-    return origin;
+    if (kept && Date.now() - kept.at < (kept.origin === null ? ROOT_BAD_KEEP_MS : ORIGIN_KEEP_MS)) return Promise.resolve(kept.origin);
+    const running = originRuns.get(root);
+    if (running) return running;
+    const run = (async () => {
+      // the entry is in the map before the git call starts, so the finally never comes first
+      await null;
+      let timer = null;
+      const limit = new Promise((r) => { timer = setTimeout(() => r(null), rootLimitMs); });
+      timer.unref?.();
+      try {
+        const r = await Promise.race([ctx.gitRaw(root, ['remote', 'get-url', 'origin'], rootLimitMs), limit]);
+        const origin = r?.ok ? normalizeOrigin(String(r.out || '').trim()) : null;
+        origins.set(root, { origin, at: Date.now() });
+        return origin;
+      } finally { clearTimeout(timer); originRuns.delete(root); }
+    })();
+    originRuns.set(root, run);
+    return run;
   };
-  /** Gives the registry name of the first project with `testWorkers` whose origin is `origin`, or null. */
-  const projectOf = async (origin) => {
+  /**
+   * Gives the registry name of the first project with `testWorkers` whose origin is `origin`, or null. A project whose
+   * last lookup gave no origin holds the offer that began at `start` for at most half of `rootCheckMs`, then counts as no
+   * origin again; its new lookup goes on. So projects whose git hangs cannot hide a good project after them for ever.
+   */
+  const projectOf = async (origin, start) => {
     for (const p of ctx.allProjects()) {
       if (p?.testWorkers !== true || !p.root) continue;
-      if (await originOf(p.root) === origin) return typeof p.name === 'string' ? p.name : '';
+      const failed = origins.get(p.root)?.origin === null;
+      const run = originOf(p.root);
+      if (await (failed ? inTime(run, start + rootCheckMs / 2, null) : run) === origin) return typeof p.name === 'string' ? p.name : '';
     }
     return null;
   };
-  /** Gives the `{ name, root }` of each project with `testWorkers` whose origin is `origin` (two clones give two entries). */
-  const projectEntriesOf = async (origin) => {
-    const out = [];
+  /**
+   * Gives `{ found, late }`: `found` has the `{ name, root }` of each project with `testWorkers` whose origin is `origin`
+   * (two clones give two entries). Starts no more lookups when `left()` (ms) is 0 or less: the list is then not complete.
+   * A project whose last lookup gave no origin holds the root check for at most half of `rootLimitMs`, as in
+   * projectOf(); when its new lookup still runs then, it is in `late` as `{ name, root, run }` (`run` gives its origin).
+   */
+  const projectEntriesOf = async (origin, left) => {
+    const found = [];
+    const late = [];
     for (const p of ctx.allProjects()) {
-      if (p?.testWorkers === true && p.root && await originOf(p.root) === origin) out.push({ name: p.name, root: p.root });
+      if (left() <= 0) break;
+      if (p?.testWorkers !== true || !p.root) continue;
+      const failed = origins.get(p.root)?.origin === null;
+      const run = originOf(p.root);
+      const got = await (failed ? inTime(run, Date.now() + left() - rootLimitMs / 2, undefined) : run);
+      if (got === origin) found.push({ name: p.name, root: p.root });
+      else if (got === undefined) late.push({ name: p.name, root: p.root, run });
     }
-    return out;
+    return { found, late };
   };
-  // the root check per root and origin, kept 5 min: key → { ok, at }
+  /**
+   * Waits for the promise `run` at most until the time `until` (ms), then gives `late`; `run` goes on. The timer is not
+   * unref()ed: an offer waits for it.
+   */
+  const inTime = async (run, until, late) => {
+    let timer = null;
+    const end = new Promise((r) => { timer = setTimeout(() => r(late), Math.max(0, until - Date.now())); });
+    try { return await Promise.race([run, end]); } finally { clearTimeout(timer); }
+  };
+  const ROOT_TIMEOUT = 'root check timeout';
+  // the ended root check per root and origin: key → { why, at } (`why` '' for a good root, else the reason)
   const roots = new Map();
+  // the running root check per root and origin: key → promise of `why`
+  const rootRuns = new Map();
   /**
    * Checks the run folder `root` (a real path) of an offer with git: a work tree of a project of projectEntriesOf(origin) (its own top
    * folder, the same common git folder, all paths real), with every submodule checked out. `left()` is the time (ms)
-   * that the check still has. Gives true or false, or null when the time ended first.
+   * that the check still has. Gives '' for a good root, else a fixed reason text for the log line (REASON_RE).
    */
   const checkRoot = async (root, origin, left) => {
     const git = async (dir, args) => {
@@ -447,41 +512,63 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
       try { return top && common ? [realpathSync(top), realpathSync(path.resolve(dir, common))] : []; } catch { return []; }
     };
     const tree = await treeOf(root);
-    if (tree === null) return null;
-    if (tree[0] !== root) return false;
+    if (tree === null) return ROOT_TIMEOUT;
+    if (tree[0] !== root) return 'not a work tree';
     let own = false;
-    for (const p of await projectEntriesOf(origin)) {
+    const { found, late } = await projectEntriesOf(origin, left);
+    // the late lookups come last: a project that hangs cannot hide a good clone, and a late clone is not `other origin`
+    for (const p of [...found, ...late]) {
+      if (p.run && await p.run !== origin) continue;
       const t = await treeOf(p.root);
-      if (t === null) return null;
+      if (t === null) return ROOT_TIMEOUT;
       if (t[1] === tree[1]) { own = true; break; }
     }
-    if (!own) return left() <= 0 ? null : false;
+    if (left() <= 0) return ROOT_TIMEOUT;
+    if (!own) return 'other origin';
     // not git() of above: here an error and an empty text (no submodule) are different answers
-    if (left() <= 0) return null;
     const subs = await ctx.gitRaw(root, ['submodule', 'status', '--recursive'], Math.max(1, left()));
-    if (left() <= 0) return null;
-    return !!subs?.ok && !/^-/m.test(String(subs.out || ''));
+    if (left() <= 0) return ROOT_TIMEOUT;
+    if (!subs?.ok) return 'git error';
+    return /^-/m.test(String(subs.out || '')) ? 'submodule not checked out' : '';
   };
   /**
-   * Gives the real path of the run folder when the offer can be a snapshot, else null: checkRoot() with one deadline,
-   * `start` + `rootCheckMs`; no answer in that time gives null. The job reads its files from the real path, so a symlink
-   * that gets another target after the check changes nothing.
+   * Gives the running root check of `key`, or starts one: checkRoot() with its own limit `rootLimitMs`, also when the
+   * offer that started it is answered already. Its end keeps the result in `roots`. Never rejects.
    */
-  const goodRoot = async (given, origin, start) => {
+  const rootRun = (key, root, origin) => {
+    const running = rootRuns.get(key);
+    if (running) return running;
+    const end = Date.now() + rootLimitMs;
+    let timer = null;
+    const limit = new Promise((r) => { timer = setTimeout(() => r(ROOT_TIMEOUT), rootLimitMs); });
+    // no offer waits for this timer, so it does not keep the process alive
+    timer.unref?.();
+    const run = Promise.race([checkRoot(root, origin, () => end - Date.now()).catch(() => 'git error'), limit]).then((why) => {
+      clearTimeout(timer);
+      roots.set(key, { why, at: Date.now() });
+      rootRuns.delete(key);
+      return why;
+    });
+    rootRuns.set(key, run);
+    return run;
+  };
+  /**
+   * Tells if an offer can be a snapshot: `{ root, why }` with the real path of the run folder and `why` '' for a good
+   * root, else `root` null and `why` the reason, or null while the check still runs at `start` + `rootCheckMs`. A late
+   * new check after a result that was not good gives the old reason, so a git that hangs holds no run back for ever.
+   * The job reads its files from the real path, so a symlink that gets another target after the check changes nothing.
+   */
+  const rootOf = async (given, origin, start) => {
     let root;
-    try { root = realpathSync(given); } catch { return null; }
+    try { root = realpathSync(given); } catch { return { root: null, why: 'no run folder' }; }
     const key = `${origin}\0${root}`;
     const t = Date.now();
     for (const [k, r] of roots) if (t - r.at >= ROOT_KEEP_MS) roots.delete(k);
-    if (roots.has(key)) return roots.get(key).ok ? root : null;
-    const left = () => start + rootCheckMs - Date.now();
-    let timer = null;
-    const late = new Promise((r) => { timer = setTimeout(() => r(null), Math.max(0, left())); });
-    const ok = await Promise.race([checkRoot(root, origin, left).catch(() => false), late]);
-    clearTimeout(timer);
-    // a check that ran out of time says nothing about the root: the next offer checks again
-    if (ok !== null) roots.set(key, { ok, at: Date.now() });
-    return ok === true ? root : null;
+    const kept = roots.get(key);
+    const why = kept && (kept.why === '' || t - kept.at <= ROOT_BAD_KEEP_MS)
+      ? kept.why
+      : await inTime(rootRun(key, root, origin), start + rootCheckMs, kept?.why ?? null);
+    return { root: why === '' ? root : null, why };
   };
   /**
    * Saves the switch with no await from the read of the off list to the end: the file first (temp file and
@@ -517,17 +604,27 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
       const begin = Date.now();
       const spec = offerOf(b);
       if (!spec) return ctx.json(res, 400, { error: 'bad offer' });
-      const project = await projectOf(spec.origin);
-      if (project === null) return ctx.json(res, 204, {});
+      const answer = (r) => {
+        if (!r) return ctx.json(res, 204, {});
+        if (r.state === 'expired') return ctx.json(res, 410, { state: 'expired' });
+        if (r.state === 'queued') return ctx.json(res, 202, { state: 'queued' });
+        return ctx.json(res, 200, r);
+      };
+      // the book knows the id: its answer needs no lookup, and a late lookup must not hide a reservation
+      if (book.job(spec.id) !== null) return answer(book.offer(spec));
+      // undefined: the lookup is late; it goes on, so a later offer finds its result
+      const project = await inTime(projectOf(spec.origin, begin), begin + rootCheckMs, undefined);
+      if (project === null || project === undefined) return ctx.json(res, 204, {});
       if (snaps && spec.patch === true && spec.root) {
-        const root = await goodRoot(spec.root, spec.origin, begin);
-        if (root !== null) Object.assign(spec, { root, snapshot: true });
+        const { root, why } = await rootOf(spec.root, spec.origin, begin);
+        if (why === '') Object.assign(spec, { root, snapshot: true });
+        else if (why !== null) spec.stay = why;
+        // the wrapper sends an ahead offer only once
+        else if (spec.ahead === true) spec.stay = 'root check not ready';
+        // no await from here to book.offer(): the same id that came again meanwhile keeps its one job
+        else if (book.job(spec.id) === null) return ctx.json(res, 204, {});
       }
-      const r = book.offer({ ...spec, project: project || null });
-      if (!r) return ctx.json(res, 204, {});
-      if (r.state === 'expired') return ctx.json(res, 410, { state: 'expired' });
-      if (r.state === 'queued') return ctx.json(res, 202, { state: 'queued' });
-      return ctx.json(res, 200, r);
+      return answer(book.offer({ ...spec, project: project || null }));
     } },
     { method: 'POST', path: '/api/workers/confirm', handler: async ({ res, b }) => {
       const id = idOf(b);

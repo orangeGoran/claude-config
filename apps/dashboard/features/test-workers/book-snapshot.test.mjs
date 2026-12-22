@@ -58,6 +58,50 @@ test('a worker with only snapshot caps takes a snapshot spec, not a patch spec',
   assert.deepEqual(book.offer(spec('1-2-1')), { state: 'reserved', worker: 'mini', snapshot: true });
 });
 
+/** Makes a book that keeps its `patch` events in `events`. */
+function noted() {
+  const events = [];
+  const book = makeBook({ now: () => 1_000_000, note: (e, f) => { if (e === 'patch') events.push(f); } });
+  return { book, events };
+}
+
+test('the patch event: a snapshot spec on a worker with only patch caps gives one; with snapshot caps none', () => {
+  const old = noted();
+  poll(old.book, ['patch']);
+  old.book.offer(spec('1-1-1'));
+  assert.deepEqual(old.events, [{ id: '1-1-1', worker: 'mini', reason: 'no snapshot caps' }]);
+  const good = noted();
+  poll(good.book, ['patch', 'snapshot']);
+  assert.equal(good.book.offer(spec('1-1-1')).snapshot, true);
+  assert.deepEqual(good.events, []);
+});
+
+test('the patch event of a queued spec with stay: one at the reservation, none at the offer, at the same id again or at a cancel', async () => {
+  const { book, events } = noted();
+  poll(book, ['patch', 'snapshot']).drop();
+  const stay = { stay: 'other origin' };
+  assert.deepEqual(book.offer(spec('1-1-1', stay)), { state: 'queued' });
+  book.offer(spec('1-2-1', stay));
+  book.cancel('1-2-1');
+  assert.deepEqual(events, []);
+  const p = poll(book, ['patch', 'snapshot']);
+  assert.deepEqual(book.offer(spec('1-1-1', stay)), { state: 'reserved', worker: 'mini' });
+  assert.deepEqual(events, [{ id: '1-1-1', worker: 'mini', reason: 'other origin' }]);
+  assert.deepEqual(book.offer(spec('1-1-1', stay)), { state: 'reserved', worker: 'mini' });
+  assert.equal(events.length, 1, 'the same reserved id gives no second event');
+  book.patch('1-1-1', PATCH);
+  assert.equal(book.confirm('1-1-1'), 'given');
+  assert.equal('stay' in await p.promise, false, 'the worker does not get the reason');
+  assert.equal(events.length, 1);
+});
+
+test('no patch event for a patch spec with no stay and no snapshot', () => {
+  const { book, events } = noted();
+  poll(book, ['patch', 'snapshot']);
+  assert.deepEqual(book.offer(spec('1-1-1', {})), { state: 'reserved', worker: 'mini' });
+  assert.deepEqual(events, []);
+});
+
 test('snapshotOf(): a receipt with the root; another worker → gone; an unknown id → unknown; an ended job → gone', () => {
   const { book } = fake();
   poll(book, ['patch', 'snapshot']);

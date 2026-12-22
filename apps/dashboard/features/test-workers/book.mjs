@@ -146,7 +146,8 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   stalled), the book adds that gap to the clocks of the jobs it holds before it judges them, so a stall is not
  *   a dead worker.
  * - `note(event, fields)` (default no-op): gets one call per job event: `handed` `{ id, worker, hands }`,
- *   `received` and `again` `{ id, worker }`, and `lost`, `done`, `refused`, `cancelled`, `dropped`
+ *   `received` and `again` `{ id, worker }`, `patch` `{ id, worker, reason }` (a run with changes was reserved as a patch
+ *   job and not as a snapshot job, see `spec.stay`), and `lost`, `done`, `refused`, `cancelled`, `dropped`
  *   `{ id, worker, reason, code }`. An error of `note` never changes a job.
  * - `benchV` (default null) is the workload version of the speed score (BENCH_V); a score is valid only with this
  *   `v`. With null no score is valid, and the match uses only the free cores.
@@ -218,6 +219,9 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  *   `job()` while it is held have `snapshot: true`, and the job of the poll has `snapshot: true` and no `patch`.
  *   `snapshotOf(name, id)` → `{ root }` for the worker of a handed or running snapshot job (a call is a receipt),
  *   'gone' or 'unknown'. A snapshot job whose worker polls again with no `snapshot` caps ends as lost (`no snapshot caps`).
+ *   `spec.stay` (optional) is a fixed text: why a patch offer cannot be a snapshot. Its reservation gives one `patch`
+ *   event with this reason, and a snapshot offer that becomes a patch job gives one with `no snapshot caps`; a patch
+ *   offer with neither key gives none. The worker does not get `stay`.
  * - `cancel(id)` → true when the id is known. A held job is gone for its worker (reason `cancelled`); a queued
  *   job leaves the queue (reason `cancelled`); an ended job keeps its state and reason.
  * - `job(id)` → the job answer `{ state, worker, code?, output?, root?, cut?, reason? }` (a dropped or
@@ -423,6 +427,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     j.since = j.at;
     // a snapshot job: the worker asks for the files, so the reservation waits for no upload
     if (j.spec.patch === true && j.spec.snapshot === true && hasCap(best.w, 'snapshot')) { j.snap = true; delete j.patch; }
+    else if (j.spec.patch === true && (j.spec.snapshot === true || j.spec.stay)) say('patch', { id: j.id, worker: j.worker, reason: j.spec.stay ?? 'no snapshot caps' });
   };
   /**
    * Reserves the queued jobs that a worker can take now, oldest first (the insertion order of the job

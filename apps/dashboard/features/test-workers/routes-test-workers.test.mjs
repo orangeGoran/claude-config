@@ -700,6 +700,7 @@ test('jobLine: one timestamped line per job event; a reason outside [a-z ] print
   assert.equal(jobLine('again', { id: '1-2-1', worker: 'mini' }, at), pre + 'back in the queue (not received)');
   assert.equal(jobLine('done', { id: '1-2-1', worker: 'mini', code: 0 }, at), pre + 'done exit 0');
   assert.equal(jobLine('refused', { id: '1-2-1', worker: 'mini', reason: 'origin not allowed' }, at), pre + 'refused (origin not allowed)');
+  assert.equal(jobLine('patch', { id: '1-2-1', worker: 'mini', reason: 'other origin' }, at), pre + 'stays a patch (other origin)');
   assert.equal(jobLine('cancelled', { id: '1-2-1', worker: 'mini', reason: 'cancelled' }, at), pre + 'cancelled');
   assert.equal(jobLine('dropped', { id: '1-2-1', worker: 'mini', reason: 'dropped' }, at), pre + 'dropped');
   for (const reason of ['no\nbeat', 'sk-test-0000', 'a'.repeat(200), undefined]) {

@@ -5,8 +5,8 @@ import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'nod
 import path from 'node:path';
 import { RM_RETRY } from '../../test/teardown.mjs';
 import { testTmpDir } from '../../../../test/test-tmp.mjs';
-import { makeBook } from './book.mjs';
-import { offerOf, testWorkersRoutes } from './routes.mjs';
+import { HERE_NAME, makeBook } from './book.mjs';
+import { jobLine, offerOf, testWorkersRoutes } from './routes.mjs';
 
 // The snapshot switch of workers.json and the root check of POST /api/workers/offer.
 
@@ -37,39 +37,86 @@ const project = (name, root) => ({ name, root, testWorkers: true });
 
 /**
  * Builds the routes with the `projects`, a real git (or `gitRaw`) and `workers.json` of `conf`. `offer(more)` sends an
- * offer with changes and gives `{ code, obj, spec }` (`spec` as the book got it); `gits` holds the args of each git call.
- * The root check gets 60 s, so a loaded computer cannot make a good root late, or a late check look like a refusal;
- * `rootCheckMs: null` keeps the 1 s limit of the server.
+ * offer with changes (a new id, or the `id` of `more`) and gives `{ id, code, obj, spec }` (`spec` as the book got it, null
+ * when the book got none); `gits` holds the args of each git call, `logs` the job lines of the book.
+ * An offer waits 60 s for the root check and the check gets 60 s, so a loaded computer cannot make a good root late, or a
+ * late check look like a refusal; `null` for `rootCheckMs` or `rootLimitMs` keeps the limit of the server.
  */
-function build(projects, { conf = { snapshot: true }, gitRaw = realGit, rootCheckMs = 60000 } = {}) {
+function build(projects, { conf = { snapshot: true }, gitRaw = realGit, rootCheckMs = 60000, rootLimitMs = 60000 } = {}) {
   const central = path.join(tmp, `central-${++n}`);
   mkdirSync(central);
   if (conf) writeFileSync(path.join(central, 'workers.json'), JSON.stringify(conf));
-  const real = makeBook();
+  const logs = [];
+  const real = makeBook({ note: (e, f) => logs.push(jobLine(e, f)) });
   real.seen('mini', { budget: 64, os: 'darwin', caps: ['patch', 'snapshot'], speed: null });
   real.wait('mini');
-  let spec = null;
-  const book = { ...real, offer: (s) => { spec = s; return real.offer(s); } };
+  // the last spec of each id: offers that run together do not mix
+  const specs = new Map();
+  const book = { ...real, offer: (s) => { specs.set(s.id, s); return real.offer(s); } };
   const gits = [];
-  let answer = null;
   const ctx = {
-    json: (res, code, obj) => { answer = { code, obj }; },
+    json: (res, code, obj) => { res.answer = { code, obj }; },
     ENV: { CHECK_SLOT_DIR: path.join(central, 'pool') },
     allProjects: () => projects,
     gitRaw: (root, args, timeout) => { gits.push({ root, args, timeout }); return gitRaw(root, args, timeout); },
     CENTRAL: central,
     PORT: 4898,
   };
-  const made = testWorkersRoutes(ctx, { book, log: () => {}, here: { start() {}, stop() {}, state: () => null }, rootCheckMs: rootCheckMs ?? undefined });
+  const made = testWorkersRoutes(ctx, { book, log: () => {}, here: { start() {}, stop() {}, state: () => null },
+    rootCheckMs: rootCheckMs ?? undefined, rootLimitMs: rootLimitMs ?? undefined });
   const { handler } = made.routes.find((r) => r.path === '/api/workers/offer');
-  let id = 0;
+  let last = 0;
   const offer = async (more) => {
-    spec = null;
-    await handler({ res: {}, b: { id: `100-${++id}-1`, origin: ORIGIN, sha: 'c'.repeat(40), suite: 'full', part: 1, parts: 1, args: [], need: 1, patch: true, ...more } });
-    return { ...answer, spec };
+    const res = {};
+    const b = { id: `100-${++last}-1`, origin: ORIGIN, sha: 'c'.repeat(40), suite: 'full', part: 1, parts: 1, args: [], need: 1, patch: true, ...more };
+    specs.delete(b.id);
+    await handler({ res, b });
+    return { id: b.id, ...res.answer, spec: specs.get(b.id) ?? null };
   };
-  return { offer, gits, close: () => made.close() };
+  return { offer, gits, logs, book, close: () => made.close() };
 }
+
+/** Waits until `ok()` is true, at most 20 s. */
+async function until(ok, what) {
+  const t0 = performance.now();
+  while (!ok()) {
+    assert.ok(performance.now() - t0 < 20000, what);
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}
+/** Sends the offer `more` again until the answer is not 204, at most 20 s; gives that answer. */
+async function offerUntil(s, more) {
+  const t0 = performance.now();
+  for (;;) {
+    const r = await s.offer(more);
+    if (r.code !== 204) return r;
+    assert.ok(performance.now() - t0 < 20000, 'the offer still gets 204');
+    await new Promise((done) => setTimeout(done, 5));
+  }
+}
+/** Offers a clean run until it is taken, so the origin of the project is kept before the tested offer. */
+const warm = (s) => offerUntil(s, { patch: undefined });
+
+/**
+ * A real git whose calls that match `pick(root, args)` wait for `release()` (default: the calls of the root check).
+ * `ended` holds the args of the held calls that ended.
+ */
+function heldGit(pick = (root, args) => args[0] === 'rev-parse' || args[0] === 'submodule') {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const ended = [];
+  const gitRaw = async (root, args) => {
+    if (!pick(root, args)) return realGit(root, args);
+    await gate;
+    const r = await realGit(root, args);
+    ended.push(args);
+    return r;
+  };
+  return { gitRaw, release, ended };
+}
+const count = (s, word, root) => s.gits.filter((g) => g.args[0] === word && (root === undefined || g.root === root)).length;
+/** The `stays a patch` lines, without the time: `<id> <reason>`. */
+const stays = (s) => s.logs.map((l) => /^test workers: \S+ \S+ job (\S+) stays a patch \((.*)\)$/.exec(l)).filter(Boolean).map((m) => `${m[1]} ${m[2]}`);
 
 test('offerOf(): an absolute root stays; a relative, NUL, too long or non-text root is dropped, the offer stays valid', () => {
   const b = { id: '1-1-1', origin: ORIGIN, sha: 'c'.repeat(40), suite: 'full', part: 1, parts: 1, args: [], need: 1, patch: true };
@@ -202,7 +249,7 @@ test('a cancelled job drops its file list, with no new question of the worker; t
   }, {
     // the port is not opened: the test uses the book and the lists that the port would get
     start: (o) => { opts = o; return { ready: Promise.resolve(), close: async () => {} }; },
-    log: () => {}, here: { start() {}, stop() {}, state: () => null }, rootCheckMs: 60000,
+    log: () => {}, here: { start() {}, stop() {}, state: () => null }, rootCheckMs: 60000, rootLimitMs: 60000,
   });
   const post = async (name, b) => { await made.routes.find((r) => r.path === `/api/workers/${name}`).handler({ res: {}, b }); return answer; };
   try {
@@ -226,27 +273,401 @@ test('a cancelled job drops its file list, with no new question of the worker; t
   } finally { await made.close(); }
 });
 
-test('a slow git: the offer answers in less than 1.5 s with no snapshot, and a later offer checks again', async () => {
-  const [a, b] = [repo(), repo()];
-  let slow = true;
-  const gitRaw = async (root, args) => {
-    // the origin of the first project is fast, so only the root check is slow
-    if (slow && !(root === a && args[0] === 'remote')) await new Promise((r) => setTimeout(r, 2000));
-    return realGit(root, args);
-  };
-  const s = build([project('acme-web', a), project('acme-web-2', b)], { gitRaw, rootCheckMs: null });
+test('a late root check: 204 and no job, the check goes on, and the same id offered again gets the snapshot', async () => {
+  const root = repo();
+  const held = heldGit();
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw, rootCheckMs: 50 });
   try {
-    const t0 = Date.now();
-    const { code, spec } = await s.offer({ root: b });
-    assert.ok(Date.now() - t0 < 1500, `${Date.now() - t0} ms`);
-    assert.equal(code, 200);
-    assert.equal('snapshot' in spec, false);
+    await warm(s);
+    const pending = s.offer({ id: '200-1-1', root });
+    await until(() => count(s, 'rev-parse') === 1, 'the root check did not start');
+    const first = await pending;
+    assert.equal(first.code, 204);
+    assert.equal(first.spec, null, 'the book got no offer');
+    held.release();
+    const { obj, spec } = await offerUntil(s, { id: '200-1-1', root });
+    assert.deepEqual(obj, { state: 'reserved', worker: 'mini', snapshot: true });
+    assert.equal(spec.root, root);
+    assert.equal(count(s, 'submodule'), 1, 'one check for all offers');
+    assert.deepEqual(stays(s), []);
+  } finally { held.release(); await s.close(); }
+});
+
+test('the limits of the server: a held check gives 204 after 1 s, and the check itself has 10 s', async (t) => {
+  const root = repo();
+  const held = heldGit();
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw, rootCheckMs: null, rootLimitMs: null });
+  try {
+    await warm(s);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const t0 = performance.now();
+    const pending = s.offer({ root });
+    await until(() => count(s, 'rev-parse') === 1, 'the root check did not start');
+    const { code } = await pending;
+    const ms = performance.now() - t0;
+    assert.equal(code, 204);
+    assert.ok(ms >= 900 && ms < 1500, `${ms} ms`);
     const check = s.gits.find((g) => g.args[0] === 'rev-parse');
-    assert.ok(check.timeout >= 1 && check.timeout <= 1000, String(check.timeout));
-    slow = false;
-    // the real git can be late too on a loaded computer, so ask again; a kept refusal would never change
-    let good = false;
-    for (let i = 0; i < 30 && !good; i++) good = (await s.offer({ root: b })).spec.snapshot === true;
-    assert.equal(good, true, 'the late check is not kept as a refusal');
+    assert.equal(check.timeout, 10000);
+  } finally { held.release(); await s.close(); }
+});
+
+test('a late project lookup: 204, the lookup goes on, and a later offer gets the snapshot with one lookup per project', async () => {
+  const [a, b] = [repo(), repo(OTHER)];
+  const held = heldGit((root, args) => args[0] === 'remote');
+  const s = build([project('acme-web', a), project('acme-api', b)], { gitRaw: held.gitRaw, rootCheckMs: 50 });
+  try {
+    for (let i = 0; i < 2; i++) {
+      const r = await s.offer({ id: '200-1-1', root: a });
+      assert.equal(r.code, 204);
+      assert.equal(r.spec, null);
+    }
+    held.release();
+    assert.equal((await offerUntil(s, { id: '200-1-1', root: a })).obj.snapshot, true);
+    assert.deepEqual([count(s, 'remote', a), count(s, 'remote', b)], [1, 1]);
+  } finally { held.release(); await s.close(); }
+});
+
+test('projects whose lookup failed and now hangs do not hide a good project after them', async (t) => {
+  const bad = [repo(OTHER), repo(OTHER), repo(OTHER)];
+  const good = repo();
+  let hang = false;
+  const held = heldGit((root) => hang && bad.includes(root));
+  const gitRaw = (root, args) => (!hang && bad.includes(root) ? Promise.resolve({ ok: false, code: 1, out: '', err: '' }) : held.gitRaw(root, args));
+  const s = build([...bad.map((root, i) => project(`acme-api-${i}`, root)), project('acme-web', good)], { gitRaw, rootCheckMs: 2000 });
+  try {
+    // the first lookups ran 31 s ago, past ROOT_BAD_KEEP_MS (30 s); after the reset the clock is the real one
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() - 31_000 });
+    await warm(s);
+    t.mock.timers.reset();
+    hang = true;
+    const { code, spec } = await s.offer({ patch: undefined });
+    assert.equal(code, 200);
+    assert.equal(spec.project, 'acme-web');
+    assert.deepEqual(bad.map((root) => count(s, 'remote', root)), [2, 2, 2], 'each failed lookup runs again');
+  } finally { held.release(); await s.close(); }
+});
+
+/** A git that answers at once with no process, for the tests of a short limit; a call that matches `hang(root, args)` never ends. */
+const instantGit = (hang) => (root, args) => {
+  if (hang(root, args)) return new Promise(() => {});
+  const out = { remote: `${ORIGIN}\n`, 'rev-parse': `${root}\n.git\n`, submodule: '' }[args[0]];
+  return Promise.resolve({ ok: true, code: 0, out, err: '' });
+};
+
+/** Lets the promise work that needs no timer end: for a test whose `setTimeout` is mocked, with instantGit(). */
+const flush = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)); };
+/** Notes when the offer `run` has its answer: `{ answer }`, null until then. */
+const watch = (run) => { const w = { answer: null }; run.then((r) => { w.answer = r; }); return w; };
+
+test('the project lookup and the root check share the one second of an offer', async (t) => {
+  const root = repo();
+  let found;
+  const lookup = new Promise((r) => { found = r; });
+  const hang = instantGit((dir, args) => args[0] === 'rev-parse');
+  const s = build([project('acme-web', root)], { gitRaw: (dir, args) => (args[0] === 'remote' ? lookup : hang(dir, args)), rootCheckMs: null, rootLimitMs: null });
+  try {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+    const w = watch(s.offer({ root }));
+    await flush();
+    t.mock.timers.tick(600);
+    found({ ok: true, code: 0, out: `${ORIGIN}\n`, err: '' });
+    await flush();
+    assert.equal(count(s, 'rev-parse'), 1, 'the root check runs');
+    t.mock.timers.tick(399);
+    await flush();
+    assert.equal(w.answer, null, 'the offer still waits at 999 ms');
+    t.mock.timers.tick(1);
+    await flush();
+    assert.equal(w.answer?.code, 204);
+  } finally { t.mock.timers.reset(); await s.close(); }
+});
+
+test('the root check of the server ends after 10 s, also when git ignores its time limit', async (t) => {
+  const root = repo();
+  const s = build([project('acme-web', root)], { gitRaw: instantGit((dir, args) => args[0] === 'rev-parse'), rootCheckMs: null, rootLimitMs: null });
+  try {
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+    const first = watch(s.offer({ id: '200-1-1', root }));
+    await flush();
+    assert.equal(count(s, 'rev-parse'), 1, 'the root check runs');
+    t.mock.timers.tick(9500);
+    await flush();
+    assert.equal(first.answer?.code, 204);
+    const second = watch(s.offer({ id: '200-1-1', root }));
+    await flush();
+    t.mock.timers.tick(499);
+    await flush();
+    assert.equal(second.answer, null, 'the check still runs at 9999 ms');
+    t.mock.timers.tick(1);
+    await flush();
+    assert.deepEqual([second.answer?.code, second.answer?.obj], [200, { state: 'reserved', worker: 'mini' }]);
+    assert.deepEqual(stays(s), ['200-1-1 root check timeout']);
+    assert.equal(count(s, 'rev-parse'), 1);
+  } finally { t.mock.timers.reset(); await s.close(); }
+});
+
+test('a good root check is kept 5 min, then a new check runs', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  const root = repo();
+  const s = build([project('acme-web', root)], { gitRaw: instantGit(() => false) });
+  try {
+    assert.equal((await s.offer({ root })).spec.snapshot, true);
+    assert.equal(count(s, 'submodule'), 1);
+    t.mock.timers.tick(5 * 60_000 - 1);
+    assert.equal((await s.offer({ root })).spec.snapshot, true);
+    assert.equal(count(s, 'submodule'), 1, 'kept');
+    t.mock.timers.tick(1);
+    assert.equal((await s.offer({ root })).spec.snapshot, true);
+    assert.equal(count(s, 'submodule'), 2, 'a new check');
   } finally { await s.close(); }
+});
+
+test('a failed project lookup is kept 30 s, then it runs again', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  const [bad, good] = [repo(OTHER), repo()];
+  const gitRaw = (root, args) => (root === bad ? Promise.resolve({ ok: false, code: 1, out: '', err: '' }) : instantGit(() => false)(root, args));
+  const s = build([project('acme-api', bad), project('acme-web', good)], { gitRaw });
+  try {
+    for (const [ms, lookups] of [[0, 1], [29_999, 1], [1, 2]]) {
+      t.mock.timers.tick(ms);
+      assert.equal((await s.offer({ patch: undefined })).spec.project, 'acme-web');
+      assert.equal(count(s, 'remote', bad), lookups, `after ${ms} ms more`);
+    }
+  } finally { await s.close(); }
+});
+
+test('an ahead offer with a late project lookup: 204 and no job, because there is no project', async () => {
+  const root = repo();
+  const s = build([project('acme-web', root)], { gitRaw: instantGit((dir, args) => args[0] === 'remote'), rootCheckMs: 50 });
+  try {
+    s.book.setRank(new Map([['mini', 1], [HERE_NAME, 2]]));
+    const { code, spec } = await s.offer({ root, ahead: true });
+    assert.equal(code, 204);
+    assert.equal(spec, null);
+    assert.deepEqual(stays(s), []);
+  } finally { await s.close(); }
+});
+
+test('a git call of the root check that throws: the offer goes on as a patch with the reason git error', async () => {
+  const root = repo();
+  const gitRaw = (dir, args) => (args[0] === 'rev-parse' ? Promise.reject(new Error('spawn failed')) : instantGit(() => false)(dir, args));
+  const s = build([project('acme-web', root)], { gitRaw });
+  try {
+    const { id, code, obj } = await s.offer({ root });
+    assert.deepEqual([code, obj], [200, { state: 'reserved', worker: 'mini' }]);
+    assert.deepEqual(stays(s), [`${id} git error`]);
+  } finally { await s.close(); }
+});
+
+test('a project lookup that never ends, also after its time limit, does not hide the good project after it', async () => {
+  const [bad, good] = [repo(OTHER), repo()];
+  const s = build([project('acme-api', bad), project('acme-web', good)], { gitRaw: instantGit((root) => root === bad), rootCheckMs: 50, rootLimitMs: 100 });
+  try {
+    const { code, spec } = await offerUntil(s, { patch: undefined });
+    assert.equal(code, 200);
+    assert.equal(spec.project, 'acme-web');
+  } finally { await s.close(); }
+});
+
+test('a project whose lookup hangs again does not end the root check of a good project: a later offer gets the snapshot', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  const [good, bad] = [repo(), repo(OTHER)];
+  const s = build([project('acme-web', good), project('acme-api', bad)], { gitRaw: instantGit((root) => root === bad), rootCheckMs: 50, rootLimitMs: 1000 });
+  try {
+    await offerUntil(s, { id: '200-1-1', root: good });
+    assert.deepEqual(stays(s), ['200-1-1 root check timeout']);
+    // the limit of the lookup ends a moment after the limit of the check that started it
+    await new Promise((r) => setTimeout(r, 200));
+    // the clock stands still, so the first check still has time and goes on after its limit: count from here
+    const before = count(s, 'submodule');
+    // past ROOT_BAD_KEEP_MS (30 s): the lookup and the root check run again
+    t.mock.timers.tick(30_001);
+    await s.offer({ id: '200-2-1', root: good });
+    await until(() => count(s, 'submodule') > before, 'the root check did not get past the project that hangs');
+    const { obj } = await s.offer({ id: '200-3-1', root: good });
+    assert.deepEqual(obj, { state: 'reserved', worker: 'mini', snapshot: true });
+    assert.equal(count(s, 'remote', bad), 2);
+  } finally { await s.close(); }
+});
+
+test('a clone whose lookup failed before and is slow now still counts: the root check waits for it before it says no', async (t) => {
+  const [first, second] = [repo(), repo()];
+  let calls = 0;
+  const gitRaw = (root, args) => {
+    if (root !== second || args[0] !== 'remote') return instantGit(() => false)(root, args);
+    if (++calls === 1) return Promise.resolve({ ok: false, code: 1, out: '', err: '' });
+    // later than half of rootLimitMs, before its end
+    return new Promise((r) => setTimeout(() => r({ ok: true, code: 0, out: `${ORIGIN}\n`, err: '' }), 2000));
+  };
+  const s = build([project('acme-web', first), project('acme-web-2', second)], { gitRaw, rootLimitMs: 3000 });
+  try {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() - 31_000 });
+    assert.equal('snapshot' in (await s.offer({ root: second })).spec, false);
+    t.mock.timers.reset();
+    const { obj } = await s.offer({ root: second });
+    assert.deepEqual(obj, { state: 'reserved', worker: 'mini', snapshot: true });
+    assert.equal(calls, 2);
+  } finally { await s.close(); }
+});
+
+test('ten offers at once share one root check and one lookup per project; each id has its own snapshot answer', async () => {
+  const [a, b] = [repo(), repo(OTHER)];
+  const s = build([project('acme-web', a), project('acme-api', b)]);
+  try {
+    const all = await Promise.all(Array.from({ length: 10 }, (_, i) => s.offer({ id: `200-${i + 1}-1`, root: a })));
+    for (const [i, r] of all.entries()) {
+      assert.equal(r.id, `200-${i + 1}-1`);
+      assert.equal(r.spec.id, r.id);
+      assert.equal(r.spec.snapshot, true, r.id);
+      assert.ok(r.code === 202 || r.obj.snapshot === true, r.id);
+    }
+    assert.equal(count(s, 'submodule'), 1);
+    assert.deepEqual([count(s, 'remote', a), count(s, 'remote', b)], [1, 1]);
+  } finally { await s.close(); }
+});
+
+test('a root check that never ends: the offer goes on as a patch with one log line, and a late end of git changes nothing', async () => {
+  const root = repo();
+  const held = heldGit();
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw, rootCheckMs: 50, rootLimitMs: 300 });
+  try {
+    await warm(s);
+    const pending = s.offer({ id: '200-1-1', root });
+    await until(() => count(s, 'rev-parse') === 1, 'the root check did not start');
+    assert.equal((await pending).code, 204);
+    const { code, obj } = await offerUntil(s, { id: '200-1-1', root });
+    assert.deepEqual([code, obj], [200, { state: 'reserved', worker: 'mini' }]);
+    assert.deepEqual(stays(s), ['200-1-1 root check timeout']);
+    const before = s.gits.length;
+    held.release();
+    await until(() => held.ended.length === 1, 'the held call did not end');
+    await new Promise((r) => setTimeout(r, 20));
+    const later = await s.offer({ id: '200-2-1', root });
+    assert.deepEqual(later.obj, { state: 'reserved', worker: 'mini' });
+    assert.deepEqual(stays(s), ['200-1-1 root check timeout', '200-2-1 root check timeout']);
+    assert.equal(s.gits.length, before, 'the stopped check starts no more git calls');
+  } finally { held.release(); await s.close(); }
+});
+
+test('a late retry after a kept timeout: a new check starts, and the offer goes on as a patch, not with one more 204', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  const root = repo();
+  const held = heldGit();
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw, rootCheckMs: 50, rootLimitMs: 300 });
+  try {
+    await warm(s);
+    await offerUntil(s, { id: '200-1-1', root });
+    assert.equal(count(s, 'rev-parse'), 1);
+    // past ROOT_BAD_KEEP_MS (30 s)
+    t.mock.timers.tick(30_001);
+    const { code, obj } = await s.offer({ id: '200-2-1', root });
+    assert.equal(count(s, 'rev-parse'), 2, 'a new check');
+    assert.deepEqual([code, obj], [200, { state: 'reserved', worker: 'mini' }]);
+    assert.deepEqual(stays(s), ['200-1-1 root check timeout', '200-2-1 root check timeout']);
+  } finally { held.release(); await s.close(); }
+});
+
+test('the limit of the root check stops the walk over the projects: no lookup of the next project after it', async () => {
+  const [a, b, c] = [repo(), repo(), repo()];
+  const held = heldGit((root, args) => args[0] === 'remote' && root === b);
+  const s = build([project('acme-web', a), project('acme-web-2', b), project('acme-web-3', c)], { gitRaw: held.gitRaw, rootCheckMs: 50, rootLimitMs: 3000 });
+  try {
+    await warm(s);
+    assert.equal(count(s, 'remote', b), 0, 'the project lookup ends at the first project');
+    await s.offer({ id: '200-1-1', root: b });
+    await until(() => count(s, 'remote', b) === 1, 'the lookup of the second project did not start');
+    await offerUntil(s, { id: '200-1-1', root: b });
+    assert.deepEqual(stays(s), ['200-1-1 root check timeout']);
+    held.release();
+    await until(() => held.ended.length === 1, 'the held lookup did not end');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(count(s, 'remote', c), 0);
+  } finally { held.release(); await s.close(); }
+});
+
+test('an ahead offer with a late root check goes on as a patch, because the wrapper sends it only once', async () => {
+  const root = repo();
+  const held = heldGit();
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw, rootCheckMs: 50 });
+  try {
+    s.book.setRank(new Map([['mini', 1], [HERE_NAME, 2]]));
+    await warm(s);
+    const pending = s.offer({ id: '200-0-1', root, ahead: true });
+    await until(() => count(s, 'rev-parse') === 1, 'the root check did not start');
+    const { code, obj } = await pending;
+    assert.deepEqual([code, obj], [200, { state: 'reserved', worker: 'mini' }]);
+    assert.deepEqual(stays(s), ['200-0-1 root check not ready']);
+  } finally { held.release(); await s.close(); }
+});
+
+test('a known id gets the answer of the book: no git call, no line, also with a root that is not checked yet', async () => {
+  const root = repo();
+  const wt = path.join(tmp, 'wt-known');
+  git(root, 'worktree', 'add', '-q', wt);
+  const held = heldGit((dir) => dir === wt);
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw });
+  try {
+    const answer = { state: 'reserved', worker: 'mini', snapshot: true };
+    assert.deepEqual((await s.offer({ id: '200-1-1', root })).obj, answer);
+    const before = s.gits.length;
+    for (const r of [root, wt]) assert.deepEqual((await s.offer({ id: '200-1-1', root: r })).obj, answer, r);
+    assert.equal(s.gits.length, before);
+    assert.deepEqual(stays(s), []);
+  } finally { held.release(); await s.close(); }
+});
+
+test('an id that got its job while its own offer waited for the root check: the offer gives that job, not 204', async () => {
+  const root = repo();
+  const held = heldGit();
+  const s = build([project('acme-web', root)], { gitRaw: held.gitRaw, rootCheckMs: 500 });
+  try {
+    await warm(s);
+    const waiting = s.offer({ id: '200-1-1', root });
+    const spec = offerOf({ id: '200-1-1', origin: ORIGIN, sha: 'c'.repeat(40), suite: 'full', part: 1, parts: 1, args: [], need: 1, patch: true, root });
+    // the offer waits now: its handler already asked the book for the id
+    s.book.offer({ ...spec, snapshot: true });
+    const { code, obj } = await waiting;
+    assert.deepEqual([code, obj], [200, { state: 'reserved', worker: 'mini', snapshot: true }]);
+  } finally { held.release(); await s.close(); }
+});
+
+test('the log says why a run with changes stays a patch: one line with the job id and a fixed reason, no path', async () => {
+  const root = repo();
+  const lib = repo(OTHER);
+  const subs = repo();
+  git(subs, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'sub');
+  git(subs, 'commit', '-q', '-m', 'sub');
+  git(subs, 'submodule', 'deinit', '-q', '-f', 'sub');
+  const broken = repo();
+  const gitRaw = async (dir, args) => (dir === broken && args[0] === 'submodule' ? { ok: false, code: 1, out: '', err: 'fatal' } : realGit(dir, args));
+  const projects = [project('acme-web', root), project('subs', subs), project('broken', broken)];
+  const s = build(projects, { gitRaw });
+  try {
+    const want = [
+      [repo(), 'other origin'],
+      [path.join(root, 'src'), 'not a work tree'],
+      [path.join(tmp, 'none'), 'no run folder'],
+      [subs, 'submodule not checked out'],
+      [broken, 'git error'],
+    ];
+    const lines = [];
+    for (const [r, reason] of want) {
+      const { id, obj } = await s.offer({ root: r });
+      assert.deepEqual(obj, { state: 'reserved', worker: 'mini' }, reason);
+      lines.push(`${id} ${reason}`);
+    }
+    assert.deepEqual(stays(s), lines);
+    assert.equal(s.logs.some((l) => l.includes(tmp)), false);
+    // a good root, a clean offer and an offer with no root
+    assert.equal((await s.offer({ root })).obj.snapshot, true);
+    await s.offer({ root, patch: undefined });
+    await s.offer({});
+    assert.deepEqual(stays(s), lines);
+  } finally { await s.close(); }
+  const off = build(projects, { conf: {}, gitRaw });
+  try {
+    assert.equal((await off.offer({ root: path.join(root, 'src') })).code, 200);
+    assert.deepEqual(off.logs, []);
+  } finally { await off.close(); }
 });
