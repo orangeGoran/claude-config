@@ -83,10 +83,15 @@
 //   in its first 10 lines; a full or e2e part when the repo has such a file), else 'any'. A signal
 //   cancels the jobs on workers. With no remote.json the run does no HTTP call and no git call.
 //   The git checks run again before each offer. When they refuse the run, it says once per reason "not offered to
-//   test workers (<reason>); waits in the line here" (for example "changes in a submodule": a submodule has another
-//   commit or changed files; a repo whose submodules did not change spills, and the worker updates them). A run whose tree has changes, or whose HEAD is not on
+//   test workers (<reason>); waits in the line here" (for example "no commit on origin"). A repo whose submodules did not
+//   change spills, and the worker updates them. A run whose tree has changes, or whose HEAD is not on
 //   an origin branch, offers with patch: true and the base commit (HEAD when origin has it, else the
-//   newest ancestor that origin has), when no submodule changed. After the reservation (the
+//   newest ancestor that origin has). A run with a changed submodule (another commit, or changed or new files in it)
+//   offers with patch: "snapshot": only a snapshot of the run folder can carry these files, so it never builds a patch.
+//   When it gets no snapshot, it says once per reason "not offered to test workers (changes in a submodule, <reason>);
+//   waits in the line here": the reason of the dashboard (for example "no snapshot worker"), "no answer", "run folder
+//   changed" (each offers again after the gap), or "no snapshot support" (an older dashboard: no more offers).
+//   When a submodule changes after a patch offer, the run cancels that job and offers again. After the reservation (the
 //   offer answer, or the read of a queued part) the part is "patching": the patch (local commits, changed tracked files, new files that git does not
 //   ignore; at most CHECK_SLOT_PATCH_MAX bytes) is built and sent in the background, then the run
 //   withdraws and confirms as above and says "part <i>/<n> sent to worker <name> (with changes)".
@@ -923,11 +928,16 @@ export function remoteOf(dir) {
  * first, one offer at a time, with `ahead: true` and the id <pid>-0-<part> (ticket numbers start at 1, so
  * no line offer has this id). A reserved part is confirmed here; a run with changes first builds its patch
  * (once per walk) and uploads it, unless the reservation has `snapshot: true` (the worker gets the files of the run
- * folder from the coordinator). The first part that no worker takes ends the walk: it and the parts
+ * folder from the coordinator). A run with a changed submodule (`snapshotOnly` of spillable()) offers with
+ * `patch: 'snapshot'` and never builds a patch; when it gets no snapshot, whySnap() prints the reason, also here,
+ * because a part that finds a free line starts at once and never comes to the offer of the line. After an upload
+ * the spill rule runs once more: a submodule edit since the reservation is not in the patch, so the job is cancelled.
+ * The first part that no worker takes ends the walk: it and the parts
  * after it join the line. Each failure exit cancels the open job, so a part never runs at two places.
  * It never throws: an error gives the parts that were sent before it.
  * - client: the module check-slot-remote.mjs; remote: the answer of remoteOf(); parts: the parts of main()
  *   (it sets their os); n: the count of the parts; need(p): the cores of a part; say: prints one line;
+ *   whySnap(reason): prints why a run with a changed submodule gets no worker;
  *   signal(): the signal that stops the run, or null; confirmMs, patchMax, patchWindowMs: as in main();
  *   onSent(job): called with the id of each confirmed job, so main() can keep it alive.
  * Gives { sent: [{ i, job, worker, withPatch }], spill, stop }: spill is the answer of spillable() (null: the
@@ -935,7 +945,7 @@ export function remoteOf(dir) {
  * Example: 3 shards, the answers reserved (mini), reserved (mini), 204 → parts 3 and 2 are in sent, and
  * part 1 joins the line.
  */
-async function aheadOffers({ client, remote, root, suite, extra, parts, n, need, say, signal, confirmMs, patchMax, patchWindowMs, onSent }) {
+async function aheadOffers({ client, remote, root, suite, extra, parts, n, need, say, whySnap, signal, confirmMs, patchMax, patchWindowMs, onSent }) {
   const sent = [];
   let spill = null;
   let stop = false;
@@ -947,14 +957,20 @@ async function aheadOffers({ client, remote, root, suite, extra, parts, n, need,
     if (id) await client.cancelJob(remote, id);
     return { sent, spill, stop };
   };
+  const rule = () => client.spillable(root, suite, extra, { patch: true, snapshot: true });
   try {
-    spill = await client.spillable(root, suite, extra, { patch: true });
+    spill = await rule();
     if (!spill || signal()) return await end();
+    // a submodule changed: only a snapshot can carry the run
+    const snapOnly = spill.snapshotOnly === true;
     const one = suite === 'one';
     const marks = await client.markedFiles(root);
     if (one) for (const p of parts) p.os = await client.macOnlyOf(root, suite, p.args, marks);
     else { const runOs = await client.macOnlyOf(root, suite, extra, marks); for (const p of parts) p.os = runOs; }
     const withPatch = spill.dirty === true;
+    // a file can get the Mac-only mark after the offer: the offer of the line then asks for macOS
+    const macNow = async (p) => withPatch && p.os === 'any'
+      && (await client.macOnlyOf(root, suite, one ? p.args : extra, await client.markedFiles(root))) !== 'any';
     let patch = null;
     for (const p of [...parts].sort((x, y) => y.i - x.i)) {
       if (signal()) return await end();
@@ -969,19 +985,29 @@ async function aheadOffers({ client, remote, root, suite, extra, parts, n, need,
       open = id;
       const r = await client.offerPart(remote, {
         id, origin: spill.origin, sha: spill.sha, suite, part: one ? p.i : p.shard, parts: one ? n : p.shards,
-        args: p.args, need: need(p), os: p.os, root, ahead: true, ...(withPatch ? { patch: true } : {}),
+        args: p.args, need: need(p), os: p.os, root, ahead: true, ...(withPatch ? { patch: snapOnly ? 'snapshot' : true } : {}),
       });
       if (r.kind === 'none' || r.kind === 'expired' || r.kind === 'bad') {
         open = null;
         if (r.kind === 'bad') stop = true;
+        if (snapOnly && r.kind === 'none') whySnap(r.reason);
+        // an older dashboard refuses patch: 'snapshot'
+        if (snapOnly && r.kind === 'bad') whySnap('no snapshot support');
         return await end();
       }
+      if (snapOnly && (r.kind === 'error' || r.kind === 'other')) whySnap('no answer');
       // queued (an older dashboard that ignores ahead), other, error: the dashboard can hold this id
       if (r.kind !== 'reserved' || signal()) return await end();
       // the tree or HEAD can change while the offer is open: the worker would test an old commit
-      const now = await client.spillable(root, suite, extra, { patch: true });
-      if (!now || now.sha !== spill.sha || now.origin !== spill.origin || now.dirty !== spill.dirty) return await refuse(null);
+      const now = await rule();
+      if (!now || now.sha !== spill.sha || now.origin !== spill.origin || now.dirty !== spill.dirty || (now.snapshotOnly === true) !== snapOnly) {
+        // submodule edits: the offer of the line has the right kind, so the run does not stop its offers
+        if (snapOnly || now?.snapshotOnly === true) { whySnap('run folder changed'); return await end(); }
+        return await refuse(null);
+      }
       const snapshot = withPatch && r.snapshot === true;
+      if (snapOnly && !snapshot) { whySnap('no snapshot support'); return await refuse(null); }
+      if (await macNow(p)) return await end();
       if (withPatch && !snapshot) {
         const left = () => offeredAt + (patchWindowMs ?? client.PATCH_WINDOW_MS) - Date.now();
         patch ??= await client.buildPatch(root, spill.sha, { max: patchMax ?? client.PATCH_MAX, ms: Math.min(client.PATCH_BUILD_MS, left()) });
@@ -996,6 +1022,9 @@ async function aheadOffers({ client, remote, root, suite, extra, parts, n, need,
         if (up === 'bad') return await refuse('changes not sent (upload refused)');
         // full, gone, error: the same tree can go in a later offer of the line
         if (up !== 'ok') return await end();
+        // a submodule edit during the build or the upload is not in the patch
+        const after = await rule();
+        if (!after || after.snapshotOnly === true || await macNow(p)) return await end();
       }
       const since = Date.now();
       for (;;) {
@@ -1296,6 +1325,19 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
     let osRead = false;
     let noSpill = false;
     let nextOffer = 0;
+    // the reasons of a run that no worker gets, each printed once (a run that waits with no offer says why)
+    const whySaid = new Set();
+    const reasonOk = (r) => typeof r === 'string' && /^[a-z ]{1,40}$/.test(r);
+    /**
+     * Prints why a run with a changed submodule gets no snapshot, once per reason and run. Example:
+     * 'no snapshot worker' → "not offered to test workers (changes in a submodule, no snapshot worker); waits in the line here".
+     */
+    const whySnap = (r) => {
+      const text = `changes in a submodule, ${reasonOk(r) ? r : 'unknown'}`;
+      if (whySaid.has(text)) return;
+      whySaid.add(text);
+      say(`not offered to test workers (${text}); waits in the line here`);
+    };
 
     let reason = noLineReason(env);
     if (!reason && env.CHECK_SLOT_NO_REMOTE !== '1') {
@@ -1322,7 +1364,7 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
           keepRead = setInterval(() => { for (const id of jobs) client.jobState(remote, id); }, heartbeatMs);
           keepRead.unref();
           const r = await aheadOffers({
-            client, remote, root, suite: a.suite, extra: a.extra, parts, n, need, say, signal: () => ctl.signal, confirmMs, patchMax, patchWindowMs,
+            client, remote, root, suite: a.suite, extra: a.extra, parts, n, need, say, whySnap, signal: () => ctl.signal, confirmMs, patchMax, patchWindowMs,
             onSent: (id) => jobs.push(id),
           });
           for (const x of r.sent) {
@@ -1435,18 +1477,23 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
     let errSince = null;
     let poolFail = null;
 
-    // the reasons of a run that offers nothing, each printed once (a run that waits with no offer says why)
-    const whySaid = new Set();
     /** Prints the reason of a spill rule that gave null, once per reason and run. */
     const why = (reason) => {
-      if (typeof reason !== 'string' || !/^[a-z ]{1,40}$/.test(reason) || whySaid.has(reason)) return;
+      if (!reasonOk(reason) || whySaid.has(reason)) return;
       whySaid.add(reason);
       say(`not offered to test workers (${reason}); waits in the line here`);
     };
-    /** The spill rule now: { sha, origin, dirty } or null (a git error is null). */
-    const spillNow = async () => { try { return await client.spillable(root, a.suite, a.extra, { patch: true, why }); } catch { return null; } };
+    /** The spill rule now: { sha, origin, dirty, snapshotOnly? } or null (a git error is null). */
+    const spillNow = async () => { try { return await client.spillable(root, a.suite, a.extra, { patch: true, snapshot: true, why }); } catch { return null; } };
     /** The OS that a part with these arguments needs ('darwin' or 'any'; an error is 'darwin'). */
     const osNow = async (args, marks) => { try { return await client.macOnlyOf(root, a.suite, args, marks); } catch { return 'darwin'; } };
+    /** True when a part of a tree with changes was offered for any OS, and a file of it has the Mac-only mark now. */
+    const macNow = async (p) => {
+      if (spill.dirty !== true || p.os !== 'any') return false;
+      let marks;
+      try { marks = await client.markedFiles(root); } catch { marks = null; }
+      return (await osNow(a.suite === 'one' ? p.args : a.extra, marks)) !== 'any';
+    };
     for (const p of parts) p.try = 1;
     // queued: the part waits in the dashboard's queue (p.job), and its ticket still waits in the line;
     // patching: a reserved patch offer whose patch is built and sent in the background (p.patchJob)
@@ -1482,6 +1529,11 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       if (r.upload === 'bad') return patchBack(p, { text: 'changes not sent (upload refused)', stop: true });
       // full, gone, error: the same tree can go in a later offer
       if (r.upload !== 'ok') return patchBack(p, {});
+      // a submodule edit during the build or the upload is not in the patch: offer again with the right kind
+      const after = await spillNow();
+      if (!after || after.snapshotOnly === true) return patchBack(p, {});
+      // a file that got the Mac-only mark can be in the patch
+      if (await macNow(p)) return patchBack(p, {});
       p.patchJob = null;
       p.patchResult = null;
       // take the ticket out of the line only while it still waits; else the part runs here
@@ -1498,7 +1550,6 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       p.confirmSince = Date.now();
       await confirmStep(p);
     };
-    const reasonOk = (r) => typeof r === 'string' && /^[a-z ]{1,40}$/.test(r);
     const reasonText = (r) => (reasonOk(r) ? r : 'unknown');
     const endRemote = async (p, j) => {
       const code = Number.isInteger(j.code) && j.code >= 0 && j.code <= 255 ? j.code : 1;
@@ -1567,15 +1618,43 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
      * that still gave `queued` (the dashboard reserved it after that, and its patch wait counts from
      * the reservation). With `snapshot` true (the worker gets the files of the run folder from the
      * coordinator) a tree with changes sends no patch and goes on as a clean part.
+     * When the run has a changed submodule now, or had one at the offer (`snapshotOnly`), a changed tree does not
+     * stop the offers: the next try after the gap has the right kind. Such a run never goes to `patching`: a
+     * reservation with no snapshot (an older dashboard) is cancelled and stops the offers.
+     * When a file of a tree with changes got the Mac-only mark after the offer, the reservation is cancelled
+     * too, and the next try after the gap asks for macOS.
      */
     const takeReserved = async (p, id, worker, confirmNow = true, from = Date.now(), snapshot = false) => {
       // the tree or HEAD can change while the part waits: the worker would test an old commit, so check again
       const nowSpill = await spillNow();
-      if (!nowSpill || nowSpill.sha !== spill.sha || nowSpill.origin !== spill.origin || nowSpill.dirty !== spill.dirty) {
+      const snapOnly = spill.snapshotOnly === true;
+      const nowOnly = nowSpill?.snapshotOnly === true;
+      if (!nowSpill || nowSpill.sha !== spill.sha || nowSpill.origin !== spill.origin || nowSpill.dirty !== spill.dirty || nowOnly !== snapOnly) {
+        await client.cancelJob(remote, id);
+        p.state = 'wait';
+        p.job = null;
+        if (snapOnly || nowOnly) {
+          whySnap('run folder changed');
+          p.try++;
+          nextOffer = Date.now() + gapMs;
+        } else noSpill = true;
+        return;
+      }
+      if (snapOnly && !snapshot) {
         noSpill = true;
         await client.cancelJob(remote, id);
         p.state = 'wait';
         p.job = null;
+        whySnap('no snapshot support');
+        return;
+      }
+      // a file got the Mac-only mark after the offer: the reserved worker can have another OS
+      if (await macNow(p)) {
+        await client.cancelJob(remote, id);
+        p.state = 'wait';
+        p.job = null;
+        p.try++;
+        nextOffer = Date.now() + gapMs;
         return;
       }
       p.snapshot = snapshot;
@@ -1683,6 +1762,9 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
         if (a.suite === 'one') for (const q of parts) q.os = await osNow(q.args, marks);
         else { const runOs = await osNow(a.extra, marks); for (const q of parts) q.os = runOs; }
       }
+      const snapOnly = spill.snapshotOnly === true;
+      // an offer of the other kind got no answer: the dashboard can hold its job, and the same id would give that job
+      if (p.unsure && p.unsureOnly !== snapOnly) { await dropUnsure(p); p.try++; }
       if (ctl.signal || p.state !== 'wait') return;
       const id = idOf(p);
       const one = a.suite === 'one';
@@ -1692,11 +1774,18 @@ export async function main(argv, env = process.env, cwd = process.cwd()) {
       const offeredAt = Date.now();
       const r = await client.offerPart(remote, {
         id, origin: spill.origin, sha: spill.sha, suite: a.suite, part: one ? p.i : p.shard, parts: one ? n : p.shards,
-        args: p.args, need: p.ticket.need, os: p.os ?? 'darwin', root, ...(withPatch ? { patch: true } : {}),
+        args: p.args, need: p.ticket.need, os: p.os ?? 'darwin', root, ...(withPatch ? { patch: snapOnly ? 'snapshot' : true } : {}),
       });
       p.state = 'wait';
       // no answer: the dashboard can hold an entry of this id (the same id goes again after the gap)
       p.unsure = r.kind === 'error' ? id : null;
+      p.unsureOnly = snapOnly;
+      if (snapOnly) {
+        // an older dashboard refuses patch: 'snapshot'
+        if (r.kind === 'bad') whySnap('no snapshot support');
+        else if (r.kind === 'none') whySnap(r.reason);
+        else if (r.kind === 'error' || r.kind === 'other') whySnap('no answer');
+      }
       if (r.kind === 'bad') { noSpill = true; return; }
       if (r.kind === 'expired') { p.try++; return; }
       // one offer per part: the part waits in the dashboard's queue, and the next polls read its entry
