@@ -113,7 +113,9 @@ test('codex chain: implement and test on Codex, both done → one Claude session
   assert.equal(a[a.indexOf('--sandbox') + 1], 'danger-full-access');
   assert.ok(!a.some((x) => x.includes('network_access')), a.join(' '));
   assert.equal(a[a.indexOf('-o') + 1], codexFile(s, 'implement.txt'));
-  assert.match(a.find((x) => x.startsWith('Use the pipeline-implement')), /\.codex\/skills\/pipeline-implement\/SKILL\.md.*Plan: \.plans\/20261210-090000-order-notes\.md\. Base: develop\./);
+  const implementArg = a.find((x) => x.startsWith('Use the pipeline-implement'));
+  assert.ok(implementArg?.includes('.codex/skills/pipeline-implement/SKILL.md'), implementArg);
+  assert.ok(implementArg.includes(`Plan: .plans/${PLAN}. Base: develop.`), implementArg);
   assert.ok(a.some((x) => x.includes('.codex/skills/pipeline-test/SKILL.md')));
   const parents = r.codex.filter((l) => l.startsWith('PARENT '));
   assert.ok(parents[0].includes(`${TAG} implement`), parents[0]);

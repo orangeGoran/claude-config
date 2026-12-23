@@ -113,7 +113,9 @@ test('dash resume: writes the PO answer into the worktree plan and resumes once;
 
 test('dash resume: the owner and the conductor at once start one launcher; the refusals change no plan and start nothing', async () => {
   const name = 'rr2', group = 'rr2g';
-  const slugs = ['two', 'opn', 'bad', 'liv', 'run', 'own', 'ownc', 'prose', 'na', 'nopo', 'nowt', 'hld', 'cht', 'fenc', 'ppo', 'many', 'fown', 'qst', 'spr'];
+  // the plan that runs live, with the pid: the live check reads the processes of the whole computer
+  const LIV = 'liv-' + process.pid;
+  const slugs = ['two', 'opn', 'bad', LIV, 'run', 'own', 'ownc', 'prose', 'na', 'nopo', 'nowt', 'hld', 'cht', 'fenc', 'ppo', 'many', 'fown', 'qst', 'spr'];
   const root = resumeRepo(name, slugs);
   // spr: the plan of the main checkout names the long sprint demo but keeps Base main (the sprint base hold)
   writeFileSync(path.join(root, '.plans', 'spr.md'), runPlan('spr').replace('- **Base**: main', '- **Sprint**: demo\n- **Base**: main'));
@@ -123,7 +125,7 @@ test('dash resume: the owner and the conductor at once start one launcher; the r
   writeFileSync(path.join(root, '.plans', 'ppo.md'), runPlan('ppo') + '\n## Questions for the PO\n\n' + Q10 + '\n');
   // many: 50 PO bullets reach the reader's limit: a later one would be lost
   runReport(root, 'many', { qs: Array.from({ length: 50 }, (_, i) => '- **Q' + (i + 1) + ':** Which one ' + (i + 1) + ' | A (recommended): x | B: y') });
-  const subs = { two: runSub(name, 50, 'two'), opn: runSub(name, 51, 'opn'), bad: runSub(name, 52, 'bad'), liv: runSub(name, 53, 'liv') };
+  const subs = { two: runSub(name, 50, 'two'), opn: runSub(name, 51, 'opn'), bad: runSub(name, 52, 'bad'), [LIV]: runSub(name, 53, LIV) };
   setSubs(name, 31, Object.values(subs));
   runReport(root, 'run', { status: 'RUNNING' });
   runReport(root, 'own', { owner: '### Question 1: Which tax rate?\n\n- **A (recommended):** 20 %' });
@@ -142,9 +144,9 @@ test('dash resume: the owner and the conductor at once start one launcher; the r
   let live = null;
   try {
     await baseline(name, ['example/' + name + '#31']);
-    for (const s of ['two', 'bad', 'liv']) reply(name, subs[s], s === 'bad' ? '1C' : '1A');
-    setSubs(name, 31, [...['two', 'bad', 'liv'].map((s) => ({ ...subs[s], comments: 1, updatedAt: cAt() })), subs.opn]);
-    for (const s of ['two', 'liv']) await answered(group, s + '-run-q1', 'A');
+    for (const s of ['two', 'bad', LIV]) reply(name, subs[s], s === 'bad' ? '1C' : '1A');
+    setSubs(name, 31, [...['two', 'bad', LIV].map((s) => ({ ...subs[s], comments: 1, updatedAt: cAt() })), subs.opn]);
+    for (const s of ['two', LIV]) await answered(group, s + '-run-q1', 'A');
 
     // the owner's ▶ Resume and dash resume at the same time: one launcher
     const both = await Promise.all([call('/api/resume', { project: name, slug: 'two' }), resume(name, 'two')]);
@@ -168,15 +170,15 @@ test('dash resume: the owner and the conductor at once start one launcher; the r
     mkdirSync(path.dirname(usageFile), { recursive: true });
     writeFileSync(usageFile, JSON.stringify({ windows: { five_hour: { pct: 99, resetsAt: Date.now() + 3 * 24 * 3600 * 1000, at: Date.now() } } }));
     try {
-      const held = await resume(name, 'liv');
+      const held = await resume(name, LIV);
       assert.equal(held.status, 200);
       assert.equal(held.body.ok, false);
       assert.match(held.body.output, /^the Claude usage hold is on: /);
     } finally { rmSync(usageFile, { force: true }); }
     // the run is live: a process with the run's mark in its command line
-    live = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline liv.md'], { stdio: 'ignore' });
+    live = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline ' + LIV + '.md'], { stdio: 'ignore' });
     await new Promise((resolve) => live.once('spawn', resolve));
-    assert.deepEqual(await resume(name, 'liv'), { status: 200, body: { ok: false, output: 'the run is live' } });
+    assert.deepEqual(await resume(name, LIV), { status: 200, body: { ok: false, output: 'the run is live' } });
     live.kill();
     live = null;
     // the refusals before the answers
@@ -199,14 +201,14 @@ test('dash resume: the owner and the conductor at once start one launcher; the r
       assert.deepEqual(await resume(name, 'spr'), { status: 409, body: { error: 'the plan is in the long sprint demo: its Base line must be sprint/demo' } });
     } finally { rmSync(path.join(home, '.claude', 'pipeline-dashboard', 'groups', group, 'sprints', 'demo.md'), { force: true }); }
     assert.deepEqual(await resume('nobody', 'two'), { status: 400, body: { error: 'bad project' } });
-    assert.equal((await resume(name, 'liv', { Origin: 'https://evil.example' })).status, 403);
+    assert.equal((await resume(name, LIV, { Origin: 'https://evil.example' })).status, 403);
     // the owner's hold
     assert.equal((await holdOf(name, 'hld', true)).status, 200);
     assert.deepEqual(await resume(name, 'hld'), { status: 409, body: { error: 'held by you' } });
     // a failed ticket read after a good one: old rows and an error never start a run
     writeFileSync(path.join(ghData(name), 'fail-subs-31'), 'HTTP 502: Bad Gateway');
     await settle(async () => ((await ledgerQ(group))?.errors || []).length > 0, 'the read error');
-    const failed = await resume(name, 'liv');
+    const failed = await resume(name, LIV);
     assert.equal(failed.status, 409);
     assert.match(failed.body.error, /^the PO answers cannot be read now: HTTP 502/);
     // the plan's chat works: the launcher would end it. A root chat with no session starts only while the run has no

@@ -1,0 +1,13 @@
+kind: fixed
+audience: internal
+scope: tests
+summary: |
+  Some dashboard tests failed on a busy computer because two test runs used the same made-up plan name, and
+  each one saw the helper process of the other as a live run. Each such plan name now has the process number
+  in it, so two test runs cannot meet. One A/B test check also had a time limit that was too short for a busy
+  computer; only the check that must time out keeps that limit.
+internal: |
+  `pipelineLive()` reads the processes of the whole computer, so a test that starts a process with the run mark
+  `skill-auto-pipeline <slug>.md` puts `process.pid` in the slug (`CHAIN_SLUG` and the watcher, conductor and PR
+  tests). `test/run-mark.test.mjs` fails when a test file has `spawn(` and a fixed run mark on one line. The
+  `runChecks()` timeout case is a test of its own; the other cases use the default limit. No runtime file changes.
