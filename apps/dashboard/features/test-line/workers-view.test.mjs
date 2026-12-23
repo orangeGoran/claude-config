@@ -245,10 +245,17 @@ test('refusedLine: a refusal of the last 24 h with and with no project; an older
   assert.equal(refusedLine(worker({}), NOW), '', 'an older dashboard answer with no refused key');
 });
 
-test('workersHtml and workerPill: a refused worker gets a warn line outside the fold, a refused count and a title part', () => {
+test('workersHtml and workerPill: a refused worker gets its own fold in the warn colour with the details, a refused count and a title part', () => {
   const x = worker({ jobs: [], held: 0, polling: true, refused: { reason: 'origin <not> allowed', project: 'acme-web', at: NOW - 180_000 } });
   const html = workersHtml({ workers: [x], jobs: [] }, esc, NOW, fold);
-  assert.match(html, /<div class="tl-warn tl-note">mini: last refusal 3 min 0 s ago: origin &lt;not&gt; allowed \(acme-web\); the part ran here<\/div><details/);
+  assert.match(html, /<summary class="tl-warn">mini: last refusal 3 min 0 s ago: origin &lt;not&gt; allowed \(acme-web\); the part ran here<\/summary>.*older code.*<\/details><details/);
+  const full = worker({ refused: { reason: 'setup failed', project: 'acme-web', at: NOW, suite: 'full', part: 2, parts: 3, sha: 'abcdef1234567',
+    detail: { step: 'fetch', code: 128, timedOut: false, text: 'fatal: <no> route' } } });
+  const f = workersHtml({ workers: [full], jobs: [] }, esc, NOW, fold);
+  assert.match(f, /<div>Git could not get the commit on the worker[^<]*<\/div><div>test run: full 2\/3 at abcdef1 · failed step: fetch · exit 128<\/div><pre class="tl-log">fatal: &lt;no&gt; route<\/pre>/);
+  assert.doesNotMatch(f, /older code/);
+  full.refused.detail = { step: 'install', code: 143, timedOut: true, text: '' };
+  assert.match(workersHtml({ workers: [full], jobs: [] }, esc, NOW, fold), /failed step: install · stopped: too slow<\/div><\/div>/);
   const pill = workerPill({ workers: [x], jobs: [] }, NOW);
   assert.equal(pill.refused, 1);
   assert.match(pill.lines[0], /, last refusal 3 min 0 s ago: origin <not> allowed \(acme-web\); the part ran here$/);

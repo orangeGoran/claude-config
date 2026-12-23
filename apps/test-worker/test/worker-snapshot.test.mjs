@@ -1,3 +1,4 @@
+// test-worker: macos-only
 // The snapshot jobs of the test worker, end to end: the real worker process against a fake coordinator, and once against
 // the real worker port, job book and snapshot module of the dashboard.
 import { test, after } from 'node:test';

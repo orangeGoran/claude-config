@@ -177,6 +177,40 @@ export function refusedLine(x, now) {
   return 'last refusal ' + seenText(Math.max(0, now - r.at)) + ' ago: ' + r.reason + (r.project ? ' (' + r.project + ')' : '') + '; the part ran here';
 }
 
+/** What each refusal means and what to do, by its reason (REFUSED of apps/test-worker/worker.mjs). */
+const REFUSED_HELP = {
+  'origin not allowed': 'The worker started with --repo and this repo is not in that list. Add the repo to its command, or start it with no --repo.',
+  'commit not on origin': 'No branch on origin has the commit. Push the branch, then run again.',
+  'install failed': 'The install command of the project failed on the worker, or took more than 20 min.',
+  'submodules failed': 'The worker could not update the submodules. Check that it can read each submodule repo.',
+  'old wrapper': 'The commit has no .claude/scripts/check-slot-remote.mjs. Run /bootstrap-project --upgrade in the project.',
+  'setup failed': 'Git could not get the commit on the worker (clone, fetch or checkout), or the worker had an error of its own, for example a full disk.',
+  'options not allowed': 'The run used a test option that a worker does not accept.',
+  'needs macos': 'The test needs macOS and this worker has another OS.',
+  'patch failed': 'The uncommitted changes of the run could not be put on the commit.',
+  'snapshot too big': 'A file of the run is over 128 MB.',
+  'snapshot failed': 'The files of the run could not be sent to the worker or built there.',
+  'snapshot changed': 'A file of the run changed while the files went to the worker, for example an edit or a build. The next run can work with no change.',
+};
+
+/**
+ * Gives the HTML of the refusal of the worker `x` at the time `now`, or '' with no refusedLine(): one fold in the warn
+ * colour whose summary is that line; inside are what the reason means, the job and the failed step, and the error text.
+ * A refusal with no `detail` comes from a worker with older code: a line says how to update it.
+ */
+function refusedHtml(x, esc, now, fold) {
+  const line = refusedLine(x, now);
+  if (!line) return '';
+  const r = x.refused, d = r.detail;
+  const step = d && d.step && d.step !== 'wait' ? 'failed step: ' + d.step : '';
+  const how = d && d.timedOut ? 'stopped: too slow' : d && d.code != null ? 'exit ' + d.code : '';
+  const job = r.suite ? 'test run: ' + r.suite + (r.parts > 1 ? ' ' + r.part + '/' + r.parts : '') + (r.sha ? ' at ' + String(r.sha).slice(0, 7) : '') : '';
+  const facts = [job, step, how].filter(Boolean).join(' · ');
+  const rows = [REFUSED_HELP[r.reason] || '', facts, d ? '' : 'This worker sends no details: it runs older code. Update claude-config on that computer and start the worker again.'];
+  return '<details' + fold('refused ' + x.name) + '><summary class="tl-warn">' + esc(x.name + ': ' + line) + '</summary><div class="tl-more">' +
+    rows.filter(Boolean).map((t) => '<div>' + esc(t) + '</div>').join('') + (d && d.text ? '<pre class="tl-log">' + esc(d.text) + '</pre>' : '') + '</div></details>';
+}
+
 /** Gives the state of the worker `x`: `on`, `off`, or `not seen` for an on worker with no poll for over 60 s. */
 function workerState(x, now) {
   return x.off ? 'off' : !x.polling && (x.seenAt == null || now - x.seenAt > 60000) ? 'not seen' : 'on';
@@ -216,7 +250,7 @@ export function workerPills(w, esc, now, pick) {
  * is one fold: its summary counts the workers per state and the cores of the workers that are on, for example
  * "2 on · 10/16 cores"; inside is one row per worker: Worker · OS · Cores (`held/budget`) · Speed (with the age as its
  * title) · Last seen · State, and the This Mac speed line when `w.here` is an object. The parts of a worker are not here:
- * the run list names them. A refusedLine() stands outside the fold, in the warn colour, so a closed fold hides no problem.
+ * the run list names them. A refusedHtml() fold stands before it, in the warn colour, so a closed fold hides no problem.
  * An empty list → only the This Mac line while this Mac has a score or measures, else ''.
  */
 export function workersHtml(w, esc, now, fold) {
@@ -230,10 +264,7 @@ export function workersHtml(w, esc, now, fold) {
   const on = by('on'), lost = by('not seen').length, off = by('off').length;
   const sum = (key) => on.reduce((n, x) => n + (x[key] || 0), 0);
   let h = '<div class="tl-sec">';
-  for (const x of w.workers) {
-    const refused = refusedLine(x, now);
-    if (refused) h += '<div class="tl-warn tl-note">' + t(x.name + ': ' + refused) + '</div>';
-  }
+  for (const x of w.workers) h += refusedHtml(x, esc, now, fold);
   h += '<details' + fold('workers') + '><summary><b>Test workers</b> <span class="dim">' + on.length + ' on' +
     (on.length ? ' · ' + sum('held') + '/' + sum('budget') + ' cores' : '') + (off ? ' · ' + off + ' off' : '') + '</span>' +
     (lost ? '<span class="tl-warn"> · ' + lost + ' not seen</span>' : '') + '</summary>' +

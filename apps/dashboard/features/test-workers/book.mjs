@@ -2,6 +2,8 @@
 // Pure: no I/O, the time comes from `now`, so a test drives it with a fake clock.
 // Guide: docs/plans-dashboard.md, "Test workers".
 
+import { redactFull } from '../../core/watch.mjs';
+
 /** The time (ms) that a reservation waits for its confirm before it is dropped. */
 export const RESERVE_MS = 10 * 1000;
 /** The time (ms) that a running job can go without a beat before it is lost. */
@@ -144,6 +146,23 @@ export function lastBytes(text, max = OUTPUT_MAX) {
   return { text: buf.subarray(start).toString('utf8'), cut: start };
 }
 
+/** The most characters of the error text of a refusal that the book keeps. */
+const DETAIL_MAX = 2000;
+
+/**
+ * Checks the `detail` of a refused done (it comes from the worker): `{ step, code, timedOut, text }` with `step` one of
+ * STATUS_PHASES or null, `code` a whole number or null, and `text` the end of the error text with no secrets
+ * (redactFull()), no colour codes and no control characters. No object (a worker with older code) → null.
+ * Example: `{ step: 'fetch', code: 128, text: 'fatal: no route' }` → `{ step: 'fetch', code: 128, timedOut: false, text: 'fatal: no route' }`.
+ */
+export function refusalDetail(d) {
+  if (!d || typeof d !== 'object') return null;
+  const plain = (typeof d.text === 'string' ? d.text : '').slice(-2 * DETAIL_MAX).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+    .replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '');
+  return { step: STATUS_PHASES.includes(d.step) ? d.step : null, code: Number.isInteger(d.code) ? d.code : null,
+    timedOut: d.timedOut === true, text: redactFull(plain).trim().slice(-DETAIL_MAX) };
+}
+
 /**
  * Makes an empty job book. Options:
  * - `now` (default Date.now) gives the time in ms.
@@ -246,7 +265,7 @@ export function lastBytes(text, max = OUTPUT_MAX) {
  * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>], speed, rank, refused }]`, sorted by name. The list
  *   holds a worker that polled in the last 10 min, holds a job, is off or has a place in the owner's order (an off or
  *   ranked name that the book does not know has `os`, `budget`, `seenAt` and `speed` null); never HERE_NAME. `speed` is the score of its last poll (`{ ms, at, v }`), or null. `rank` is its place in the owner's order, or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
- *   `refused` is its last refusal `{ reason, project, at }` (project: the registry name or null), or null; it stays while the
+ *   `refused` is its last refusal `{ reason, project, at, suite, part, parts, sha, detail }` (project: the registry name or null; detail: refusalDetail()), or null; it stays while the
  *   book keeps the worker. Example: `mini` refused a part of acme-web → `{ reason: 'origin not allowed', project: 'acme-web', at }`.
  * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since, status }]` of the reserved, waiting,
  *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
@@ -318,7 +337,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     j.state = state;
     j.endedAt = now();
     j.patchData = null;
-    say(state, { id: j.id, worker: j.worker, reason: j.reason, code: j.code });
+    say(state, { id: j.id, worker: j.worker, reason: j.reason, code: j.code, ...(j.detail ? { step: j.detail.step, exit: j.detail.code } : {}) });
   };
   /**
    * Tells if the worker has a live poll. For an ahead offer a hand less than REPOLL_MS ago counts too: the worker polls
@@ -675,10 +694,12 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       if (j.state !== 'run' && !receivable(j)) return 'gone';
       if (typeof body?.refused === 'string') {
         j.reason = body.refused;
+        j.detail = refusalDetail(body.detail);
         // the last refusal of the worker stays on its row: a refusal of its setup (for example a repo it may not test)
         // repeats for each run, and the run only says it in its own output
         const w = workers.get(name);
-        if (w) w.refused = { reason: body.refused.slice(0, 80), project: j.spec.project ?? null, at: now() };
+        if (w) w.refused = { reason: body.refused.slice(0, 80), project: j.spec.project ?? null, at: now(),
+          suite: j.spec.suite, part: j.spec.part, parts: j.spec.parts, sha: j.spec.sha, detail: j.detail };
         end(j, 'refused');
         match();
         return 'ok';

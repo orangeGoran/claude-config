@@ -12,7 +12,7 @@ import { redact } from '../../core/watch.mjs';
 import { isAlive } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
 import { argsAllowed, normalizeOrigin } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import { BENCH_V, lineMark } from '../../../test-worker/bench.mjs';
-import { ENDED, HERE_NAME, makeBook } from './book.mjs';
+import { ENDED, HERE_NAME, STATUS_PHASES, makeBook } from './book.mjs';
 import { makeHereSpeed } from './here-speed.mjs';
 import { makeSnaps } from './snapshot.mjs';
 import { NAME_RE, startWorkerPort } from './worker-port.mjs';
@@ -128,7 +128,7 @@ const two = (n) => String(n).padStart(2, '0');
  * Gives the dashboard log line of one job event of the book (`note` of makeBook()), with the local time `at`:
  * `test workers: <YYYY-MM-DD HH:MM:SS> job <id> <text>`. A reason that does not match `^[a-z ]{1,40}$` (the refusal
  * text comes from the worker) prints as `unknown`. The event `patch` says why a run with changes is no snapshot job:
- * `job <id> stays a patch (<reason>)`.
+ * `job <id> stays a patch (<reason>)`. A refusal adds its step and exit code: `refused (setup failed) at fetch, exit 128`.
  * Example: `jobLine('lost', { id: '1-2-1', reason: 'no beat' })` → `test workers: 2026-12-15 14:18:02 job 1-2-1 lost (no beat)`.
  */
 export function jobLine(event, fields = {}, at = new Date()) {
@@ -140,7 +140,7 @@ export function jobLine(event, fields = {}, at = new Date()) {
     again: () => 'back in the queue (not received)',
     lost: () => `lost (${reason})`,
     done: () => `done exit ${fields.code}`,
-    refused: () => `refused (${reason})`,
+    refused: () => `refused (${reason})` + (STATUS_PHASES.includes(fields.step) ? ` at ${fields.step}` : '') + (Number.isInteger(fields.exit) ? `, exit ${fields.exit}` : ''),
     patch: () => `stays a patch (${reason})`,
     cancelled: () => 'cancelled',
     dropped: () => 'dropped',

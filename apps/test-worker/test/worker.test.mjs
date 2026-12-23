@@ -1,3 +1,4 @@
+// test-worker: macos-only
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -151,6 +152,21 @@ test('an old wrapper is refused', async () => {
     const { w } = worker(c);
     await w.runJob(job(shas.oldWrapper));
     assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.wrapper]);
+  } finally { await c.close(); }
+});
+
+test('a fetch that fails → setup failed with the step, the exit code and the error text of git', async () => {
+  const c = await coordinator();
+  try {
+    const { w, home } = worker(c);
+    await w.runJob(job(shas.oldWrapper));
+    const repos = path.join(home, 'repos');
+    git(path.join(repos, readdirSync(repos)[0]), 'remote', 'set-url', 'origin', path.join(tmp, 'gone.git'));
+    await w.runJob(job(shas.oldWrapper));
+    const d = c.calls.done[1];
+    assert.equal(d.refused, REFUSED.setup);
+    assert.deepEqual([d.detail.step, d.detail.code, d.detail.timedOut], ['fetch', 128, false]);
+    assert.match(d.detail.text, /gone\.git/);
   } finally { await c.close(); }
 });
 

@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  In the Test line drawer, a click on a worker's refusal shows why it refused: what the reason means, the failed step, the exit code and the error text. Restart the dashboard, then update and restart each test worker.
+internal: |
+  The worker sends `detail: { step, code, timedOut, text }` with a refused done; `refusalDetail()` in `features/test-workers/book.mjs` checks and redacts it, and `refusedHtml()` in `features/test-line/workers-view.js` draws it.

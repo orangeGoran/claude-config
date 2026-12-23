@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeBook, lastBytes, OUTPUT_MAX, RECEIPT_MS, WAITING_MS } from './book.mjs';
+import { makeBook, lastBytes, refusalDetail, OUTPUT_MAX, RECEIPT_MS, WAITING_MS } from './book.mjs';
 import { POLL_TIMEOUT_MS, BACKOFF_MS } from '../../../test-worker/worker.mjs';
 
 /** Makes a book with a fake clock; `tick(ms)` moves the clock. `opts` go to makeBook(); `notes` gets each note. */
@@ -170,6 +170,19 @@ test('a refusal stays on the worker row (workers().refused) after the job ended'
   assert.equal(typeof r.at, 'number');
   r.reason = 'changed';
   assert.equal(book.workers()[0].refused.reason, 'origin not allowed', 'workers() gives a copy');
+});
+
+test('the detail of a refusal: checked, with no secrets, on the worker row; an old worker gives null', async () => {
+  const { book } = await running();
+  book.done('mini', '1-1-1', { refused: 'setup failed', detail: { step: 'fetch', code: 128, text: '\x1b[31mfatal:\x1b[0m https://ana:sk-test-0000@git.example.test/x\n' } });
+  const r = book.workers()[0].refused;
+  assert.deepEqual(r.detail, { step: 'fetch', code: 128, timedOut: false, text: 'fatal: https://[redacted]@git.example.test/x' });
+  assert.equal(typeof r.suite, 'string');
+  assert.equal(typeof r.sha, 'string');
+  assert.equal(refusalDetail(undefined), null);
+  assert.deepEqual(refusalDetail({ step: 'x\ny', code: '1', timedOut: 1, text: 5 }), { step: null, code: null, timedOut: false, text: '' });
+  assert.equal(refusalDetail({ text: 'a'.repeat(9000) + 'end' }).text.length, 2000);
+  assert.match(refusalDetail({ text: 'a'.repeat(9000) + 'end' }).text, /end$/);
 });
 
 test('cancel makes the job gone for the worker; the job answer is lost', async () => {

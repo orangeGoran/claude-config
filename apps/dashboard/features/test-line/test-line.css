@@ -3,6 +3,7 @@
   .tl-pills { display:flex; flex-wrap:wrap; gap:6px; }
   .tl-pills .chip { font-size:calc(12px * var(--fs)); padding:2px 10px; font-variant-numeric:tabular-nums; }
   .tl-pills .chip[aria-pressed="true"] { border-color:var(--accent); color:var(--fg); background:color-mix(in srgb, var(--accent) 16%, var(--panel)); }
+  .tl-pills .chip:not([aria-pressed="true"]):not(:hover) { background:none; }
   .tl-pills .tl-busy b { color:var(--ok); }
   .tl-pills .tl-warn { color:var(--warn); border-color:var(--warn); }
   .tl-sec { margin-top:16px; }

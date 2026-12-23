@@ -259,10 +259,24 @@ export function tailOf(file, max) {
   }
 }
 
-/** Runs git with async execFile. Gives `{ ok, out }`; never throws. */
+/** The most bytes of the error text that a refusal sends to the dashboard: the last 2000. */
+const WHY_MAX = 2000;
+/** Gives the end of an error text (WHY_MAX). A cut first line goes away: a half secret in it is not found and removed later. */
+const whyText = (text, { text: end, cut } = lastBytes(String(text).trim(), WHY_MAX)) => (cut ? end.replace(/^[^\n]*\n/, '') : end);
+
+/**
+ * Gives the cause of a failed child from its execFile error `e` and its stderr: `{ code, timedOut, text }`, the
+ * `detail` of a refusal. Example: a fetch with no network → `{ code: 128, timedOut: false, text: 'fatal: unable to access …' }`.
+ */
+const whyOf = (e, err) => ({
+  code: Number.isInteger(e.code) ? e.code : null, timedOut: e.killed === true,
+  text: whyText(String(err || '').trim() || (typeof e.code === 'string' ? e.code : '')),
+});
+
+/** Runs git with async execFile. Gives `{ ok, out, why }` (`why`: whyOf() of a failed call, else null); never throws. */
 const git = (cwd, args, env) => new Promise((resolve) => {
   execFile('git', args, { cwd, timeout: GIT_TIMEOUT_MS, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, env: { ...env, GIT_TERMINAL_PROMPT: '0' } },
-    (e, out) => resolve({ ok: !e, out: String(out || '') }));
+    (e, out, err) => resolve({ ok: !e, out: String(out || ''), why: e ? whyOf(e, err) : null }));
 });
 
 /**
@@ -507,12 +521,14 @@ export function makeWorker({
 
   /** Gives the path of warm folder `n` of the repo `key`, and of its setup log. */
   const folderOf = (key, n) => path.join(home, 'trees', key, String(n));
+  /** Gives the end of a setup log for the `detail` of a refusal, or '' when it cannot be read. */
+  const logEnd = (file) => { try { return whyText(tailOf(file, 2 * WHY_MAX).text); } catch { return ''; } };
   const setupLogOf = (key, n) => path.join(home, 'logs', `${key}-${n}-setup.log`);
 
   /**
    * Makes a new warm folder of `key` at `sha` (call inside serial(key)): takes the counter (the larger of the kept
    * number and the `next` file), writes `next` + 1 and `<n>.busy`, deletes a left `<n>.install-key`, then runs
-   * `git worktree add`. Gives `{ n, ok }`; with ok false the busy folder must be dropped.
+   * `git worktree add`. Gives `{ n, ok, why }`; with ok false the busy folder must be dropped.
    */
   const newFolder = async (key, clone, sha) => {
     const dir = path.join(home, 'trees', key);
@@ -526,7 +542,7 @@ export function makeWorker({
     writeFileSync(`${f}.busy`, '');
     rmSync(`${f}.install-key`, { force: true });
     const w = await git(clone, ['worktree', 'add', '-q', '--detach', f, sha], gitEnv);
-    return { n, ok: w.ok };
+    return { n, ok: w.ok, why: w.why };
   };
 
   /**
@@ -585,7 +601,7 @@ export function makeWorker({
         if (j.stopped) return false;
         onStep('submodules');
         const r = await runStep(j, 'git', args, folder, gitEnv, logFile, setupMs, stepTime);
-        if (r.code !== 0 || r.timedOut) return false;
+        if (r.code !== 0 || r.timedOut) { j.why = { ...r, text: logEnd(logFile) }; return false; }
       }
       return true;
     });
@@ -629,7 +645,7 @@ export function makeWorker({
       if (j.stopped) return false;
       onStep('install');
       const r = await runStep(j, step.cmd, step.args, folder, childEnv, logFile, setupMs, stepTime);
-      if (r.code !== 0 || r.timedOut) return false;
+      if (r.code !== 0 || r.timedOut) { j.why = { ...r, text: logEnd(logFile) }; return false; }
       writeFileSync(keyFile, k + '\n');
       return true;
     });
@@ -637,7 +653,8 @@ export function makeWorker({
 
   /** Runs one job: beat, clone or fetch, checks, the warm folder, submodules, install, the run, done, cleanup. */
   const runJob = async (job) => {
-    const j = { id: job.id, stopped: false, lost: false, child: null };
+    // why: the cause of a failed step ({ code, timedOut, text }), sent with the refusal
+    const j = { id: job.id, stopped: false, lost: false, child: null, why: null };
     jobs.set(job.id, j);
     const started = Date.now();
     const say = (text) => log(jobText(job.id, text));
@@ -829,6 +846,8 @@ export function makeWorker({
     let runSubs = null;
     const finish = async (body) => {
       if (j.stopped) return;
+      // the dashboard shows why: the step that ran, and the exit code and error text of its command
+      if (typeof body.refused === 'string') body = { ...body, detail: { step: st.phase, ...(j.why || {}) } };
       // the step lines come before the done or refused line
       mark('done');
       ended = typeof body.refused === 'string' ? 'refused' : 'done';
@@ -862,21 +881,21 @@ export function makeWorker({
         mkdirSync(path.join(home, 'repos'), { recursive: true });
         if (!existsSync(clone)) {
           const c = await git(home, ['clone', '-q', '--no-checkout', origin, clone], gitEnv);
-          if (!c.ok) { rmSync(clone, { recursive: true, force: true }); return 'setup'; }
+          if (!c.ok) { j.why = c.why; rmSync(clone, { recursive: true, force: true }); return 'setup'; }
         } else {
           const f = await git(clone, ['fetch', '-q', '--prune', 'origin'], gitEnv);
-          if (!f.ok) return 'setup';
+          if (!f.ok) { j.why = f.why; return 'setup'; }
         }
         if (j.stopped) return 'stopped';
         const b = await git(clone, ['branch', '-r', '--contains', job.sha, '--list', 'origin/*'], gitEnv);
-        if (!b.ok || !b.out.trim()) return 'commit';
+        if (!b.ok || !b.out.trim()) { j.why = b.why; return 'commit'; }
         if (j.stopped) return 'stopped';
         // a free folder whose checkout or clean fails is dropped, and one new folder is made in its place
         mark('checkout');
         const t = await takeFolder(key, clone, job.sha);
         slot = t.n;
         folder = folderOf(key, t.n);
-        if (!t.ok) { bad = true; return 'setup'; }
+        if (!t.ok) { j.why = t.why; bad = true; return 'setup'; }
         return 'ok';
       });
       if (setup === 'stopped' || j.stopped) return;
@@ -895,7 +914,7 @@ export function makeWorker({
           stopJob(j);
           return;
         }
-        if (s.result !== 'ok') { await finish({ refused: REFUSED[s.result] }); return; }
+        if (s.result !== 'ok') { j.why = s.why ? { text: whyText(s.why) } : null; await finish({ refused: REFUSED[s.result] }); return; }
         runSubs = s.subs;
       }
       const logFile = isSnap ? snapLogOf(home, key, slot) : setupLogOf(key, slot);
@@ -909,7 +928,7 @@ export function makeWorker({
         if (j.stopped) return;
         mkdirSync(path.dirname(patchFile), { recursive: true });
         mark('patch');
-        const applied = await applyPatch(job, folder, patchFile);
+        const applied = await applyPatch(j, job, folder, patchFile);
         if (applied === 'stop') { stopJob(j); return; }
         if (applied !== 'ok') { await finish({ refused: REFUSED.patch }); return; }
         if (j.stopped) return;
@@ -970,8 +989,10 @@ export function makeWorker({
       const clean = raw.text.split('\n').filter((l) => !DONE_LINE_RE.test(l.replace(/\r$/, ''))).join('\n');
       const { text, cut } = lastBytes(clean, OUTPUT_MAX);
       await finish({ code, output: text, root: realpathSync(folder), cut: raw.cut + cut });
-    } catch {
+    } catch (e) {
       threw = true;
+      // for example a full disk (ENOSPC)
+      j.why = { text: whyText(e?.message || e) };
       await finish({ refused: REFUSED.setup });
     } finally {
       st.ended = true;
@@ -1005,7 +1026,7 @@ export function makeWorker({
    * has bytes, writes it to `file` and runs `git apply --binary --whitespace=nowarn` in `folder` (60 s).
    * Gives 'ok', 'stop' (the coordinator answered 410 or 404: the job is gone) or 'failed'.
    */
-  const applyPatch = async (job, folder, file) => {
+  const applyPatch = async (j, job, folder, file) => {
     const want = job.patch;
     if (!want || typeof want.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(want.sha256)) return 'failed';
     if (!Number.isInteger(want.bytes) || want.bytes < 0) return 'failed';
@@ -1023,7 +1044,7 @@ export function makeWorker({
     try { writeFileSync(file, r.raw); } catch { return 'failed'; }
     const ok = await new Promise((done) => {
       execFile('git', ['apply', '--binary', '--whitespace=nowarn', file],
-        { cwd: folder, timeout: PATCH_APPLY_MS, env: { ...env, GIT_TERMINAL_PROMPT: '0' } }, (e) => done(!e));
+        { cwd: folder, timeout: PATCH_APPLY_MS, env: { ...env, GIT_TERMINAL_PROMPT: '0' } }, (e, _out, err) => { if (e) j.why = whyOf(e, err); done(!e); });
     });
     return ok ? 'ok' : 'failed';
   };
