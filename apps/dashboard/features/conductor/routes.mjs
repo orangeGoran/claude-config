@@ -23,7 +23,7 @@ export function conductorRoutes(ctx) {
   const ledger = ledgerNow(), sprints = sprintsNow();
   // the shadow conductor (shadow-run.mjs): Codex gets each batch and owner message too, read-only, and only advises
   const shadow = conductorShadow({ ledger, dashRepo: DASH_REPO, port: PORT, env: ctx.ENV, usageCodex: () => ctx.usageCodex(), json, holdsLock,
-    intro: (g) => conductorIntro(g), slug: CONDUCTOR_SLUG, loadChat });
+    intro: (g) => conductorIntro(g), slug: CONDUCTOR_SLUG, loadChat, claudeHeld: () => !!ctx.launchNow()?.quotaHoldNow?.() });
 // ---------- conductor: one group chat that gets the watcher events of its group ----------
 // Guide: docs/plans-dashboard.md, "The conductor". Pure helpers: conductor.mjs. The plan's decisions D1–D12
 // are in .plans/done/20261129-172837-conductor-chat-and-events.md.

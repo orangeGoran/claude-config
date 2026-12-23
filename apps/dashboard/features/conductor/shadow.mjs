@@ -157,38 +157,36 @@ const median = (xs) => {
   return s.length % 2 ? s[(s.length - 1) / 2] : Math.round((s[s.length / 2 - 1] + s[s.length / 2]) / 2);
 };
 
+/** Gives the calls of `actions` that are decisions: a ledger note is bookkeeping, so it does not count. */
+export const scoredActions = (actions) => (Array.isArray(actions) ? actions : []).filter((a) => !NOT_SCORED.has(a.verb));
+
 /**
- * Gives the score of the shadow records `records` (`[{ kind, claude, codex, compare, pick }]`, shadow-run.mjs): `batches`
- * (all), `compared` (both sides done), `matchPct` (same actions of all actions of the compared batches, without the
- * `note` rows; a pair with no such action counts as one match; null with none), `notes` (the note calls of each side), `byKind` (the same share per SHADOW_KINDS value), `picks` (a count per SHADOW_PICKS value), `medianMs` of each side, and `diffs`
- * (the verbs of the rows that differ, most first, max 3).
- * Example: one compared batch with 2 same rows of 4 → matchPct 50.
+ * Gives the state of the shadow record `r` for the judge: `open` (a side is not done, or the shadow's actions are not
+ * known), `live` (the shadow read live files, so it could see the conductor's work), `idle` (no side acted, so there is
+ * nothing to judge), else `ready`.
+ */
+export function judgeState(r) {
+  if (r?.claude?.status !== 'done' || r?.codex?.status !== 'done' || !Array.isArray(r.codex.actions)) return 'open';
+  if (r.codex.readLive) return 'live';
+  return scoredActions(r.claude.actions).length || scoredActions(r.codex.actions).length ? 'ready' : 'idle';
+}
+
+/**
+ * Gives the score of the shadow records `records` of one round (`[{ claude, codex, verdict, pick }]`, shadow-run.mjs):
+ * `batches` (all), `idle` and `live` (the records of these judgeState() values), `judged`, `waiting` (ready, with no
+ * verdict yet), `better` and `outcome` (the counts of the verdict values), `picks` (a count per SHADOW_PICKS value) and
+ * `medianMs` of each side. A turn where no side acted is no match: it only counts in `idle`.
  */
 export function shadowScore(records) {
   const rs = Array.isArray(records) ? records : [];
-  const done = rs.filter((r) => r.compare);
-  // the rows that count: a note is bookkeeping, not a decision, so it stays out of the share and the diffs
-  const counted = (r) => r.compare.rows.filter((x) => !NOT_SCORED.has(x.key.split(' ')[0]));
-  // the match share of the compared records `xs`: same actions of all counted actions, a pair with none counts as one match
-  const share = (xs) => {
-    let same = 0, total = 0;
-    for (const r of xs) {
-      const rows = counted(r);
-      if (!rows.length) { same++; total++; } else { same += rows.filter((x) => x.match === 'same').length; total += rows.length; }
-    }
-    return total ? Math.round((100 * same) / total) : null;
-  };
-  const diffs = new Map();
-  for (const r of done)
-    for (const row of counted(r)) if (row.match !== 'same') { const v = row.key.split(' ')[0]; diffs.set(v, (diffs.get(v) || 0) + 1); }
-  const notes = (side) => done.reduce((n, r) => n + r.compare.rows.filter((x) => x.key === 'note' && x[side]).length, 0);
-  const picks = Object.fromEntries(SHADOW_PICKS.map((p) => [p, rs.filter((r) => r.pick?.pick === p).length]));
+  const state = (s) => rs.filter((r) => judgeState(r) === s);
+  const ready = state('ready'), judged = ready.filter((r) => r.verdict);
+  const count = (keys, of) => Object.fromEntries(keys.map((k) => [k, judged.filter((r) => r.verdict[of] === k).length]));
   return {
-    batches: rs.length, compared: done.length, matchPct: share(done), picks,
-    byKind: Object.fromEntries(SHADOW_KINDS.map((k) => [k, share(done.filter((r) => (r.kind || 'batch') === k))])),
-    notes: { claude: notes('claude'), codex: notes('codex') },
+    batches: rs.length, idle: state('idle').length, live: state('live').length, judged: judged.length, waiting: ready.length - judged.length,
+    better: count(['claude', 'codex', 'tie'], 'better'), outcome: count(['same', 'partial', 'different'], 'outcome'),
+    picks: Object.fromEntries(SHADOW_PICKS.map((p) => [p, rs.filter((r) => r.pick?.pick === p).length])),
     medianMs: { claude: median(rs.map((r) => r.claude?.ms)), codex: median(rs.map((r) => r.codex?.ms)) },
-    diffs: [...diffs].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([verb, n]) => ({ verb, n })),
   };
 }
 
@@ -201,16 +199,18 @@ export function shadowScore(records) {
 export function shadowIntro({ group, intro, files, rules = '' }) {
   return [
     'You are the shadow conductor of the project group ' + group + '. You never act: the dashboard runs only the commands of the real conductor. You get the same event batches and the same owner messages as the real conductor, and you say what you would do, so the owner can compare the two. An owner message answers the real conductor, not you: it comes with the real conductor\'s last answer, and a go 1-3 means the steps of that answer.',
-    'Your sandbox is read-only and has no network, so no dash command works here. Read these files instead; the dashboard writes them again before each batch:',
+    'Your sandbox is read-only and has no network, so no dash command works here. Read these files instead; they show the state at the moment of each batch, and the dashboard writes them again for the next one:',
     '- ' + files.ledger + ' — the output of dash ledger ' + group + '.',
     '- ' + files.events + ' — the output of dash events ' + group + '.',
     '- ' + files.leads + ' — the output of dash lead for each lead chat that a batch names (its full last reply); the batch says when this file is new.',
-    'You can read the group folder ' + files.dir + ' (ledger.md, sprints/) and the plan files in the project folders with plain shell commands (cat, ls, rg).',
-    'End each answer with every dash command that changes something and that you would run now, in one fenced block with the language dash, one command per line, without the node path and --port. An empty block means nothing to do. Write a message to the owner as an ask line. Example:',
+    'The folder ' + files.dir + ' also holds the copies of ledger.md, owner-ask.json and sprints/ of that moment. You can read them and the plan files in the project folders with plain shell commands (cat, ls, rg). Read no other file of the dashboard (no ../, nothing else below pipeline-dashboard) and no Claude session file: they change while the real conductor works and show its answer, and your answer then does not count.',
+    'End each answer with every dash command that changes something and that you would run now, in one fenced block with the language dash, one command per line, without the node path and --port. An empty block means nothing to do. Example:',
     '```dash',
     'send acme-web --new "Run /skill-1-plan for: #41 --max-rounds 2"',
     'note ' + group + ' "pr merged (14:02): #41 api"',
+    'ask ' + group + ' "acme-web PR #7 is ready: 1. merge it"',
     '```',
+    'Only the commands in the block count as done. After an event batch, the owner does not read your text: what the owner must know, decide or do (a PR that can merge now, a new merge order, a stop) is an ask line. After an owner message, your text is the answer, and the work that it asks for is still a command. Do not only describe work that a command can start: for example, a PR that conflicts with its base is a merge-parent line, unless the files show that it already runs.',
     'The rules of the real conductor follow. Decide as the conductor would; you only list the commands.',
     '',
     String(intro || ''),
@@ -259,4 +259,4 @@ export function shadowPrompt(kind, text, before = '', { ran = null, leads = '' }
 }
 
 /** The line after each later batch of a shadow session: the answer form again, short. */
-export const SHADOW_REMINDER = 'The ledger and events files are new. End with your dash block (an empty block for nothing to do).';
+export const SHADOW_REMINDER = 'The files show the state of this moment. What the owner must know after an event batch is an ask line, and work is a command, not only text. End with your dash block (an empty block for nothing to do).';
