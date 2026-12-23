@@ -249,9 +249,10 @@ export const testReport = (slug, base, mode = 'pr (to PR)', extraLines = []) => 
 /**
  * Makes a rendered repo committed on develop, a local bare origin with develop, and a fake claude on PATH that
  * records its prompt (one line per session). With `gh` set, it also writes `bin/gh` with that script text.
+ * With `codex: true`, it also writes the fake codex to `bin/codex`; `codexRec` is the file with its calls.
  * run() calls the launcher with HOME = the temp folder. Returns the repo, its helpers and the run folder.
  */
-export function launchRepo(plans, { gh } = {}) {
+export function launchRepo(plans, { gh, codex = false } = {}) {
   const git = runGit;
   const c = bootstrapRepo((p) => { p.stack.installCmd = ''; p.registry.browserTest = false; return p; });
   const { dir, repo } = c;
@@ -267,6 +268,8 @@ export function launchRepo(plans, { gh } = {}) {
   mkdirSync(bin);
   writeFileSync(path.join(bin, 'claude'), `#!/usr/bin/env bash\nprintf '%s\\n' "$2" >> "${rec}"\nexit 0\n`, { mode: 0o755 });
   if (gh !== undefined) writeFileSync(path.join(bin, 'gh'), gh, { mode: 0o755 });
+  const codexRec = path.join(dir, 'codex-rec');
+  if (codex) writeFileSync(path.join(bin, 'codex'), fakeCodex(codexRec), { mode: 0o755 });
   const runs = path.join(repo, '.plans/auto-runs');
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('AUTO_PIPELINE_') && k !== 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'));
   const run = (args, more = {}) => spawnSync('bash', ['.claude/scripts/auto-pipeline.sh', ...args], { cwd: repo, encoding: 'utf8',
@@ -305,7 +308,7 @@ export function launchRepo(plans, { gh } = {}) {
     git(repo, [...GIT_ID, 'commit', '-q', '-m', 'more plans']);
     git(repo, ['push', '-q', 'origin', 'develop']);
   };
-  return { ...c, run, prompts, waitSessions, wtOf, settings, noRun, pushSprint, commitPlans, runs };
+  return { ...c, run, prompts, waitSessions, wtOf, settings, noRun, pushSprint, commitPlans, runs, codexRec };
 }
 
 // The main checkout and worktree of chainSetup({ git: true }): <dir>/main is a git repo with one commit
@@ -386,11 +389,13 @@ export function chainSetup({ git = false } = {}) {
   writeFileSync(path.join(wt, '.claude/scripts/check-slot.mjs'), fakeCheckSlot(suiteRec));
   writeFileSync(path.join(wt, '.claude/scripts/suite-mark.mjs'), fakeSuiteMark(suiteRec));
   const base = `/skill-auto-pipeline ${CHAIN_SLUG}.md --report=${report} --stop-after=pr --base=main --fresh-sessions`;
-  // pre: bash text that runs before start_session (for example a stub of next_fresh_phase)
-  const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0, pre = '', codexFirst = '' } = {}) => {
+  // pre: bash text that runs before start_session (for example a stub of next_fresh_phase);
+  // logText and handoffText: the log and the handoff file of an earlier session (a resume)
+  const run = ({ mode = 'pr', timeline = [], env = {}, prompt = base, chain = base, compact = 0, pre = '', codexFirst = '', logText = '', handoffText = null } = {}) => {
     writeFileSync(report, chainReport(mode, 'RUNNING', timeline));
-    writeFileSync(log, '');
+    writeFileSync(log, logText);
     for (const f of [rec, handoff, suiteRec, codexRec]) rmSync(f, { force: true });
+    if (handoffText !== null) writeFileSync(handoff, handoffText);
     // the prompts and the report path go in through the environment, not the bash -c text: no
     // ancestor command line of a child process may hold "skill-auto-pipeline <slug>.md"
     const chainArg = chain === null ? (codexFirst ? ' ""' : '') : ' "$CHAIN_CHAIN"';

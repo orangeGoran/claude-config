@@ -54,6 +54,12 @@ test('lastDenial: a denial of an earlier session is not used for a later session
   assert.equal(lastDenial(t), null);
 });
 
+test('lastDenial: a denial of a session before a Codex step does not count', () => {
+  const lines = [init('s1'), result([bash('git status')])];
+  assert.equal(lastDenial(tail(...lines)), 'Bash: git');
+  assert.equal(lastDenial(tail(...lines, '2026-12-23 10:00:00 codex test: started (output: x)')), null);
+});
+
 test('lastDenial: no denial, a bad line after a good one, and an empty tail', () => {
   assert.equal(lastDenial(tail(init('s1'), result([]), result([]))), null);
   assert.equal(lastDenial(tail(init('s1'), result([bash('git status')]), '{not json')), 'Bash: git');

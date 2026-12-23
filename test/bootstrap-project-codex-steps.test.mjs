@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
-import { readF, bootstrapRepo, pipelineBash, NO_JQ, between, chainSetup, sleepMs, CHAIN_SLUG } from './bootstrap-project-helpers.mjs';
+import { readF, bootstrapRepo, pipelineBash, NO_JQ, between, chainSetup, chainReport, sleepMs, CHAIN_SLUG } from './bootstrap-project-helpers.mjs';
 
 const IMPL_DONE = ['## Result: done', '## Summary', '- notes.txt changed', '## Steps', '- Step 1: done — change the notes',
   '- Step 2: done — add the notes test', '## Open questions', 'none', '## Lint', 'not available yet'].join('\n');
@@ -79,6 +79,184 @@ test('codex_phase_for: codex only for the exact value with fresh sessions all an
   assert.deepEqual(call('test', { AUTO_PIPELINE_ENGINE_TEST: 'codex' }, bare), { out: 'codex', line: '' });
   writeFileSync(path.join(s.repo, '.claude/scripts/codex-step.mjs'), "throw new Error('codex-step crashed');\n");
   assert.equal(reason(call('test', { AUTO_PIPELINE_ENGINE_TEST: 'codex' }, bare)), 'test engine: claude (stays check failed)');
+});
+
+// ---- resume_codex_phase and the resumed chain ----
+
+const CUT = (phase) => `- 10:00:00 — handoff: written; ${phase} starts in a new session`;
+const FELL_BACK = (why, step = 'test') => `- 2026-12-23 10:30:00 — ${step} engine: codex → claude (${why})`;
+const STARTED = '- 2026-12-23 09:00:00 — pipeline session started (pid 4242)';
+const EARLIER = 'An earlier session of this step stopped: the worktree can hold its uncommitted work.';
+// calls resume_codex_phase on the report text; gives its output and the reason lines that it added
+const resumePhase = (s, text, env = {}) => {
+  const report = path.join(s.dir, 'resume-report.md');
+  writeFileSync(report, text);
+  const r = pipelineBash(s.repo, ['now', 'cut_lines', 'report_status', 'fresh_flag', 'codex_phase_for', 'resume_codex_phase'],
+    `REPO="${s.repo}"\nresume_codex_phase "${report}" "${s.handoff}" "${s.wt}" "${PLAN}"`,
+    { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex', AUTO_PIPELINE_ENGINE_TEST: 'codex', AUTO_PIPELINE_FRESH_SESSIONS: '', ...env });
+  assert.equal(r.status, 0, r.stderr);
+  const after = readFileSync(report, 'utf8');
+  assert.ok(after.startsWith(text), 'the function only adds lines');
+  return { out: r.stdout, line: after.slice(text.length).trim().replace(/^- .*? — /, '') };
+};
+
+test('resume_codex_phase: the step comes from the cut lines, and only the exact engine value starts Codex', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  writeFileSync(s.handoff, '# Handoff\n');
+  const at = (timeline, env, status = 'RUNNING') => resumePhase(s, chainReport('pr', status, timeline), env);
+  const none = { out: '', line: '' };
+  assert.deepEqual(at([]), { out: 'implement', line: '' });
+  assert.deepEqual(at([CUT('Test')]), { out: 'test', line: '' });
+  for (const p of ['Verify', 'Document', 'Finish']) assert.deepEqual(at([CUT('Test'), CUT(p)]), none, p);
+  assert.deepEqual(at([CUT('Test'), 'PR: https://github.com/acme/acme-api/pull/7']), none, 'a PR line');
+  assert.deepEqual(at([], { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'claude' }), none);
+  assert.deepEqual(at([], { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'Codex' }), none);
+  assert.deepEqual(at([CUT('Test')], { AUTO_PIPELINE_ENGINE_TEST: '' }), none);
+  assert.deepEqual(at([CUT('Test')], { AUTO_PIPELINE_ENGINE_IMPLEMENT: 'claude' }), { out: 'test', line: '' }, 'only the engine of the step counts');
+  assert.deepEqual(at([], {}, 'ENDED — session exited'), { out: 'implement', line: '' });
+});
+
+test('resume_codex_phase: each reason keeps Claude with its line; the first one that matches counts', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  writeFileSync(s.handoff, '# Handoff\n');
+  const at = (timeline, status = 'RUNNING', tail = '', env = {}) => resumePhase(s, chainReport('pr', status, timeline) + tail, env);
+  const keeps = (r, step, reason) => assert.deepEqual(r, { out: '', line: `${step} engine: claude (${reason})` });
+  const starts = (r, step, why) => assert.deepEqual(r, { out: step, line: '' }, why);
+  // the stop states
+  keeps(at([STARTED], 'NEEDS DECISION — 2 questions'), 'implement', 'resume after NEEDS DECISION');
+  keeps(at([STARTED, CUT('Test')], 'FAILED: test'), 'test', 'resume after FAILED');
+  keeps(at([STARTED], 'BLOCKED: submodule libs/notes is not initialized'), 'implement', 'resume after BLOCKED');
+  starts(at([], 'BLOCKED: preflight — see Diagnosis'), 'implement', 'no session ran yet');
+  keeps(at([STARTED, '- 10:00:00 — FAILED: implement'], 'BLOCKED: preflight — see Diagnosis'), 'implement', 'resume after BLOCKED');
+  // a failed preflight of a resume hides a failed launch: no session ran, and a resume does not install again
+  for (const line of ['install failed; fix the cause and Resume', 'submodule checkout failed (access to the submodule remote?); fix the cause and Resume']) {
+    assert.ok(readF(s.repo, '.claude/scripts/auto-pipeline.sh').includes(`— ${line}"`), 'the launcher writes this line');
+    keeps(at([`- 2026-12-23 09:00:00 — ${line}`], 'BLOCKED: preflight — see Diagnosis'), 'implement', 'resume after BLOCKED');
+  }
+  // the report of the step
+  keeps(at(['- 10:00:00 — lane: fast → full (guard: 9 files)']), 'implement', 'run left the fast lane');
+  keeps(at([], 'RUNNING', '\n## Implementation\n\n- x\n'), 'implement', 'implement section is in the report');
+  keeps(at([CUT('Test')], 'RUNNING', '\n## Tests\n\n- x\n'), 'test', 'test section is in the report');
+  starts(at([CUT('Test')], 'RUNNING', '\n## Implementation\n\n### Tests\n\n- x\n'), 'test', 'another section, or a deeper heading');
+  // the hook checks and the lint of an earlier Codex step
+  keeps(at(['- 10:00:00 — codex hook checks: failed (commit made)']), 'implement', 'codex hook checks failed before');
+  keeps(at(['- 10:00:00 — codex hook checks: not run (exit 2)']), 'implement', 'codex hook checks failed before');
+  const LINT = '- 10:00:00 — codex hook checks: lint errors in 1 files (lint.txt)', FIXED = '- 10:10:00 — codex lint fixed: 1 files';
+  keeps(at([LINT, CUT('Test')]), 'test', 'lint errors of codex are open');
+  const LATER = LINT.replace('10:00:00', '2026-12-23 10:20:00');
+  keeps(at([LINT, FIXED, LATER, CUT('Test')]), 'test', 'lint errors of codex are open');
+  keeps(at([LINT, FIXED, FIXED, LATER, CUT('Test')]), 'test', 'lint errors of codex are open');
+  starts(at([LINT, FIXED, CUT('Test')]), 'test', 'the lint errors are fixed');
+  // the real layout: the launcher adds its line after the last section, a session adds its line in the Timeline
+  const implemented = (lintLine) => `\n## Implementation\n\n- x\n${lintLine}\n`;
+  starts(at([FIXED, CUT('Test')], 'RUNNING', implemented(LINT.replace('10:00:00', '2026-12-23 10:00:00'))), 'test', 'fixed after the lint line');
+  keeps(at([FIXED, CUT('Test')], 'RUNNING', implemented(LATER)), 'test', 'lint errors of codex are open');
+  keeps(at([FIXED.replace('10:10:00', '00:10:00'), CUT('Test')], 'RUNNING', implemented(LINT.replace('10:00:00', '2026-12-23 23:50:00'))), 'test',
+    'lint errors of codex are open');
+  // an earlier fallback of the same step
+  for (const why of ['quota or rate limit', 'codex not available', 'mark failed']) starts(at([CUT('Test'), FELL_BACK(why)]), 'test', why);
+  keeps(at([CUT('Test'), FELL_BACK('tests failed: test/a.test.mjs')]), 'test', 'codex fell back before: tests failed: test/a.test.mjs');
+  keeps(at([CUT('Test'), FELL_BACK('quota or rate limit'), FELL_BACK('timeout')]), 'test', 'codex fell back before: timeout');
+  starts(at([CUT('Test'), FELL_BACK('timeout'), FELL_BACK('quota or rate limit')]), 'test', 'the last fallback line counts');
+  starts(at([FELL_BACK('timeout', 'implement'), CUT('Test')]), 'test', 'a fallback of the other step');
+  // the first reason wins, and there is one line
+  keeps(at([CUT('Test'), FELL_BACK('timeout')], 'FAILED: test', '\n## Tests\n'), 'test', 'resume after FAILED');
+  // no reason of its own: codex_phase_for writes the line
+  keeps(at([], 'RUNNING', '', { AUTO_PIPELINE_FRESH_SESSIONS: '3' }), 'implement', 'fresh sessions 3');
+  // the worktree: an empty or missing submodule folder
+  const modules = path.join(s.wt, '.gitmodules');
+  // git names a submodule by its path: the name has a space too
+  writeFileSync(modules, '[submodule "libs/order notes"]\n\tpath = libs/order notes\n\turl = https://example.test/notes.git\n');
+  keeps(at([]), 'implement', 'submodule libs/order notes is not checked out');
+  mkdirSync(path.join(s.wt, 'libs/order notes'), { recursive: true });
+  keeps(at([]), 'implement', 'submodule libs/order notes is not checked out');
+  writeFileSync(path.join(s.wt, 'libs/order notes/a.txt'), 'x\n');
+  starts(at([]), 'implement', 'the submodule is checked out');
+  rmSync(modules);
+  // the handoff file counts for test only
+  rmSync(s.handoff);
+  keeps(at([CUT('Test')]), 'test', 'no handoff file');
+  starts(at([]), 'implement', 'implement needs no handoff file');
+  // a browser test in the plan: the line of codex_phase_for
+  writeFileSync(s.handoff, '# Handoff\n');
+  writeFileSync(path.join(s.wt, '.plans', PLAN), '# Plan: order notes\n\n## Browser test\n\n- Routes: `/orders`.\n');
+  keeps(at([CUT('Test')]), 'test', 'browser test in the plan');
+});
+
+const resumePrompt = (s) => `${s.base} --resume — RESUME MODE: made-up`;
+const codexPrompts = (r) => args(r).filter((x) => x.startsWith('Use the pipeline-'));
+
+test('resumed chain: the test step starts on Codex with the text about the earlier session, then Claude verifies', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const r = s.run({ mode: 'verify', codexFirst: 'test', prompt: resumePrompt(s), timeline: [CUT('Test')], handoffText: '# Handoff\n',
+    env: { ...CODEX_ENV, FAKE_CODEX_EDIT: 'notes.txt', FAKE_CODEX_TEST: TEST_DONE } });
+  assert.equal(execs(r), 1, r.codex.join('\n'));
+  const [p] = codexPrompts(r);
+  assert.ok(p.startsWith('Use the pipeline-test skill'), p);
+  assert.ok(p.includes(`${EARLIER} Read git status and git diff first, keep the work that matches the plan, and do the rest. `
+    + `Read the run report ${s.report} and the handoff file ${s.handoff} for the state and the decisions of the run; never write them. Your final message`), p);
+  assert.deepEqual(r.prompts, [`${s.base} --start-at=verify --handoff=${s.handoff}`]);
+  assert.match(r.out, /test engine: codex$/m);
+  // lastSession() of apps/dashboard/core/watch.mjs reads this log line: a new form of it breaks the limit stop there
+  assert.match(r.log, /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d codex test: started/m);
+});
+
+test('resumed chain: only the first Codex step gets the text about the earlier session; a launch chain never', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const env = { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE, FAKE_CODEX_EDIT: 'notes.txt', FAKE_CODEX_TEST: TEST_DONE };
+  let p = codexPrompts(s.run({ mode: 'verify', codexFirst: 'implement', prompt: resumePrompt(s), env }));
+  assert.equal(p.length, 2, p.join('\n'));
+  // no handoff file yet: the text names only the report
+  assert.ok(p[0].includes(EARLIER) && p[0].includes(`Read the run report ${s.report} for the state`), p[0]);
+  assert.ok(!p[1].includes('An earlier session'), p[1]);
+  rmSync(path.join(s.wt, 'notes.txt'));
+  p = codexPrompts(s.run({ mode: 'verify', codexFirst: 'implement', env }));
+  assert.equal(p.length, 2, p.join('\n'));
+  for (const x of p) assert.ok(!x.includes('An earlier session'), x);
+});
+
+test('resumed chain: a Codex step that falls back gives Claude the test start or the resume prompt as it is', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const prompt = resumePrompt(s);
+  let r = s.run({ codexFirst: 'test', prompt, timeline: [CUT('Test')], handoffText: '# Handoff\n', env: { ...CODEX_ENV, FAKE_CODEX_TEST: '## Result: failed — no plan' } });
+  assert.deepEqual(r.prompts, [`${s.base} --start-at=test --handoff=${s.handoff}`]);
+  // no changed file (the work was complete already)
+  r = s.run({ codexFirst: 'implement', prompt, env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: IMPL_DONE } });
+  assert.match(r.out, /implement engine: codex → claude \(no change\)/);
+  assert.deepEqual(r.prompts, [prompt]);
+  // a changed file: --resume is in the prompt one time
+  r = s.run({ codexFirst: 'implement', prompt, env: { ...CODEX_ENV, FAKE_CODEX_IMPLEMENT: '## Result: failed — no plan', FAKE_CODEX_EDIT: 'notes.txt' } });
+  assert.match(r.out, /implement engine: codex → claude \(no plan\)/);
+  assert.deepEqual(r.prompts, [prompt]);
+});
+
+test('resumed chain: a Codex usage limit keeps the changed file, and the next resume starts the test step on Codex again', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  const r = s.run({ codexFirst: 'test', prompt: resumePrompt(s), timeline: [CUT('Test')], handoffText: '# Handoff\n',
+    env: { ...CODEX_ENV, FAKE_CODEX_EDIT: 'notes.txt', FAKE_CODEX_SAY: 'error: usage limit reached', FAKE_CODEX_EXIT: '1' } });
+  assert.match(r.out, /test engine: codex → claude \(quota or rate limit\)/);
+  assert.equal(readFileSync(path.join(s.wt, 'notes.txt'), 'utf8'), 'changed by codex\n');
+  assert.deepEqual(resumePhase(s, r.out), { out: 'test', line: '' });
+});
+
+test('resumed chain: a chain that runs only Codex never compacts an old session of the log', { skip: NO_JQ }, (t) => {
+  const s = chainSetup({ git: true });
+  cleanup(t, s);
+  mkdirSync(s.tdir, { recursive: true });
+  writeFileSync(path.join(s.tdir, 'sess-old.jsonl'), ['{"type":"user","entrypoint":"sdk-cli","message":{"content":"/skill-auto-pipeline old"}}',
+    '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":10,"cache_read_input_tokens":500000,"cache_creation_input_tokens":0}}}', ''].join('\n'));
+  const r = s.run({ codexFirst: 'test', prompt: resumePrompt(s), timeline: [CUT('Test')], handoffText: '# Handoff\n', compact: 1000,
+    logText: '{"type":"system","subtype":"init","session_id":"sess-old"}\n', env: { ...CODEX_ENV, FAKE_CODEX_TEST: TEST_DONE, FAKE_CODEX_COMMIT: '1' } });
+  assert.match(r.out, /^## Status: FAILED: test$/m);
+  assert.deepEqual(r.prompts, []);
+  assert.deepEqual(r.compacts, []);
+  assert.match(r.out, /compaction skipped: no session id/);
 });
 
 // F13: a CODEX_STEP_TIMEOUT that is not a whole number becomes 5400, so the watchdog still fires
@@ -450,12 +628,14 @@ test('the rendered launcher: the launch passes implement, the resume guard, the 
   // fresh sessions 3 also never reach a test cut: only a chain with --fresh-sessions=all skips the launch line
   assert.match(launch, /\{ \[ -n "\$chain" \] && \[ "\$\(fresh_flag\)" = " --fresh-sessions=all" \]; \} \\\n\s+\|\| codex_phase_for test /);
   assert.match(launch, /"\$report" "\$log" "\$run_settings" "\$chain" "\$codex_first"/);
-  // the resume block passes no seventh argument and refuses a live Codex step
+  // the resume block refuses a live Codex step, and passes its first Codex step, read after the engines are restored
   const resume = between(sh, 'pgrep -f "claude -p /skill-auto-pipeline $plan_base"', 'engine_line "$report"\n  # the first step');
   assert.ok(resume.includes('pgrep -f "auto-pipeline codex: /skill-auto-pipeline $plan_base"'));
   assert.ok(resume.includes('A Codex step of $slug is still running.'));
   const resumeCall = sh.slice(sh.indexOf('start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$fresh_arg$engine_arg$fast_arg --resume'));
-  assert.match(resumeCall.split('\n')[1], /"\$report" "\$log" "\$run_settings" "\$chain"$/);
+  assert.match(resumeCall.split('\n')[1], /"\$report" "\$log" "\$run_settings" "\$chain" "\$codex_first"$/);
+  const first = sh.indexOf('[ -z "$chain" ] || codex_first="$(resume_codex_phase "$report" "$RUNS_DIR/$slug-handoff.md" "$wt" "$plan_base")"');
+  assert.ok(first > sh.indexOf('engines_restore "$RUNS_DIR/$slug-engines.env"') && first < sh.indexOf(resumeCall), 'after the restore, before the call');
   // the cleanup and the launch remove the eight Codex files
   for (const f of ['codex-implement.txt', 'codex-test.txt', 'codex-implement.out', 'codex-test.out', 'codex-mark.json', 'codex-implement-lint.txt',
     'codex-test-lint.txt', 'codex-gate.out']) {
@@ -506,6 +686,7 @@ test('rendering: the codex module adds the two pipeline skills; without it neith
   // the header comment names the switch; the code that runs codex is gone
   assert.doesNotMatch(sh, /"\$cli" exec|codex_step\(\)|codex-step\.mjs/);
   assert.match(sh, /^codex_phase_for\(\) \{ return 0; \}$/m);
+  assert.match(sh, /^resume_codex_phase\(\) \{ return 0; \}$/m);
   assert.equal(bashN(path.join(off.repo, '.claude/scripts/auto-pipeline.sh')), 0);
 });
 

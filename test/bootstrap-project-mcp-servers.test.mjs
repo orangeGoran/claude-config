@@ -1,5 +1,6 @@
-// Tests for skills/bootstrap-project: the MCP servers a project enables (rules.enabledMcpServers in the answers,
-// enabledMcpjsonServers in .claude/settings.json). A render never drops the list: a missing field takes the repo list.
+// Tests for skills/bootstrap-project: the MCP settings of a project (rules.enabledMcpServers, disabledMcpServers and
+// enableAllMcpServers in the answers; enabledMcpjsonServers, disabledMcpjsonServers and enableAllProjectMcpServers in
+// .claude/settings.json). A render never drops a key: a missing field takes the value of the repo.
 // Made-up repos (acme-api) and server names (playwright, acme-docs) under os.tmpdir().
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -33,6 +34,8 @@ const setRepoList = (repo, value) => {
   else s.enabledMcpjsonServers = value;
   writeJson(repo, SETTINGS, s);
 };
+// sets keys of the repo's settings.json
+const setRepoKeys = (repo, keys) => writeJson(repo, SETTINGS, { ...readJson(repo, SETTINGS), ...keys });
 // runs render.mjs --upgrade --json into a new stage: the parsed output and the stage settings.json
 const upgrade = (c) => {
   const stage = path.join(c.dir, `stage-up-${Math.random().toString(36).slice(2)}`);
@@ -201,19 +204,36 @@ test('a settings.json whose top level is not an object stops the render', () => 
   }
 });
 
-test('mcpServersFromRepo: no file, no key, a list, a value that is not a list', () => {
+test('mcpSettingsFromRepo: no file, no key, each key, a value of the wrong kind', () => {
   const repo = tmpDir('mcp-read-');
-  assert.equal(render.mcpServersFromRepo(repo), null);
+  assert.deepEqual(render.mcpSettingsFromRepo(repo), {});
   mkdirSync(path.join(repo, '.claude'));
   writeJson(repo, SETTINGS, { permissions: {} });
-  assert.equal(render.mcpServersFromRepo(repo), null);
-  writeJson(repo, SETTINGS, { enabledMcpjsonServers: ['playwright', 'acme-docs'] });
-  assert.deepEqual(render.mcpServersFromRepo(repo), ['playwright', 'acme-docs']);
-  writeJson(repo, SETTINGS, { enabledMcpjsonServers: 'playwright' });
-  assert.throws(() => render.mcpServersFromRepo(repo), /^Error: \.claude\/settings\.json: enabledMcpjsonServers must be a list of server names$/);
+  assert.deepEqual(render.mcpSettingsFromRepo(repo), {});
+  const cases = [
+    ['enabledMcpServers', 'enabledMcpjsonServers', ['playwright', 'acme-docs'], 'playwright', 'a list of server names'],
+    ['disabledMcpServers', 'disabledMcpjsonServers', ['acme-docs'], { playwright: true }, 'a list of server names'],
+    ['enableAllMcpServers', 'enableAllProjectMcpServers', false, 'yes', 'true or false'],
+  ];
+  for (const [field, key, good, bad, kind] of cases) {
+    writeJson(repo, SETTINGS, { [key]: good });
+    assert.deepEqual(render.mcpSettingsFromRepo(repo), { [field]: good });
+    writeJson(repo, SETTINGS, { [key]: bad });
+    assert.throws(() => render.mcpSettingsFromRepo(repo), { message: `.claude/settings.json: ${key} must be ${kind}` });
+    // a key whose field is answered is not checked
+    assert.deepEqual(render.mcpSettingsFromRepo(repo, { [field]: good }), {});
+  }
 });
 
-test('mcpServersFromRepo: a file it cannot read throws with the error code only',
+test('mcpSettingsFromRepo: with all three fields it does not read the file', () => {
+  const repo = tmpDir('mcp-all-');
+  mkdirSync(path.join(repo, '.claude'));
+  writeFileSync(path.join(repo, SETTINGS), 'not json');
+  assert.deepEqual(render.mcpSettingsFromRepo(repo, { enabledMcpServers: [], disabledMcpServers: [], enableAllMcpServers: false }), {});
+  assert.throws(() => render.mcpSettingsFromRepo(repo, { enabledMcpServers: [], disabledMcpServers: [] }), /it is not valid JSON/);
+});
+
+test('mcpSettingsFromRepo: a file it cannot read throws with the error code only',
   { skip: process.getuid?.() === 0 ? 'root reads a file with mode 000' : false }, () => {
     const repo = tmpDir('mcp-perm-');
     mkdirSync(path.join(repo, '.claude'));
@@ -221,7 +241,7 @@ test('mcpServersFromRepo: a file it cannot read throws with the error code only'
     writeJson(repo, SETTINGS, { enabledMcpjsonServers: ['playwright'] });
     chmodSync(file, 0o000);
     try {
-      assert.throws(() => render.mcpServersFromRepo(repo), /^Error: cannot read \.claude\/settings\.json: EACCES$/);
+      assert.throws(() => render.mcpSettingsFromRepo(repo), /^Error: cannot read \.claude\/settings\.json: EACCES$/);
     } finally { chmodSync(file, 0o644); }
   });
 
@@ -267,6 +287,94 @@ test('the suggest modes save the field: --take and --decline', () => {
   const again = node('render.mjs', ['.', '--decline', 'pipeline.shards.full'], c.repo);
   assert.equal(again.status, 0, again.stderr);
   assert.deepEqual(readJson(c.repo, ANSWERS).rules.enabledMcpServers, ['playwright']);
+});
+
+test('upgrade keeps disabledMcpjsonServers and enableAllProjectMcpServers, true and false (the bug of #371)', () => {
+  for (const all of [true, false]) {
+    const c = repoOf();
+    setRepoKeys(c.repo, { disabledMcpjsonServers: ['acme-docs'], enableAllProjectMcpServers: all });
+    const first = upgrade(c);
+    assert.deepEqual(first.settings.disabledMcpjsonServers, ['acme-docs']);
+    assert.equal(first.settings.enableAllProjectMcpServers, all);
+    // the first apply writes the keys at the place of the template and saves the fields
+    const r = node('render.mjs', ['.', '--upgrade', '--stage', path.join(c.dir, 'stage-apply'), '--apply', SETTINGS], c.repo);
+    assert.equal(r.status, 0, r.stderr);
+    const { rules } = readJson(c.repo, ANSWERS);
+    assert.deepEqual(rules.disabledMcpServers, ['acme-docs']);
+    assert.equal(rules.enableAllMcpServers, all);
+    assert.ok(!Object.hasOwn(rules, 'enabledMcpServers'), 'a key that the repo does not have gives no field');
+    const next = upgrade(c);
+    assert.equal(next.row.status, 'same');
+    assert.equal(readJson(c.repo, SETTINGS).enableAllProjectMcpServers, all);
+  }
+});
+
+test('answers with only rules.enabledMcpServers still take the other two keys from the repo', () => {
+  const c = repoOf(withMcp(['playwright']));
+  setRepoKeys(c.repo, { disabledMcpjsonServers: ['acme-docs'], enableAllProjectMcpServers: true });
+  const { settings } = upgrade(c);
+  assert.deepEqual(settings.enabledMcpjsonServers, ['playwright']);
+  assert.deepEqual(settings.disabledMcpjsonServers, ['acme-docs']);
+  assert.equal(settings.enableAllProjectMcpServers, true);
+});
+
+test('--rehash saves the two fields; an empty disabled list is saved as [] and renders no key', () => {
+  const c = repoOf();
+  setRepoKeys(c.repo, { disabledMcpjsonServers: [], enableAllProjectMcpServers: true });
+  const r = node('render.mjs', ['.', '--rehash'], c.repo);
+  assert.equal(r.status, 0, r.stderr);
+  const { rules } = readJson(c.repo, ANSWERS);
+  assert.deepEqual(rules.disabledMcpServers, []);
+  assert.equal(rules.enableAllMcpServers, true);
+  const { settings } = upgrade(c);
+  assert.ok(!Object.hasOwn(settings, 'disabledMcpjsonServers'));
+  assert.equal(settings.enableAllProjectMcpServers, true);
+});
+
+test('the answers win over the two repo keys', () => {
+  const c = repoOf((p) => { p.rules.enableAllMcpServers = false; p.rules.disabledMcpServers = ['playwright']; return p; });
+  setRepoKeys(c.repo, { disabledMcpjsonServers: ['acme-docs'], enableAllProjectMcpServers: true });
+  const { settings } = upgrade(c);
+  assert.equal(settings.enableAllProjectMcpServers, false);
+  assert.deepEqual(settings.disabledMcpjsonServers, ['playwright']);
+});
+
+test('a repo with none of the keys renders none of them', () => {
+  const { repo } = repoOf();
+  const text = readFileSync(path.join(repo, SETTINGS), 'utf8');
+  for (const key of ['enabledMcpjsonServers', 'disabledMcpjsonServers', 'enableAllProjectMcpServers']) assert.ok(!text.includes(key), key);
+  assert.ok(!/\n[ \t]*\n/.test(text), 'no empty line');
+  assert.ok(!text.includes('@@'), 'no marker');
+});
+
+test('a bad value of the two repo keys stops the render and names the key', () => {
+  const cases = [
+    [{ enableAllProjectMcpServers: 'yes' }, /enableAllProjectMcpServers must be true or false/],
+    [{ disabledMcpjsonServers: 'playwright' }, /disabledMcpjsonServers must be a list/],
+    [{ disabledMcpjsonServers: ['bad name'] }, /disabledMcpjsonServers has a name that is not an MCP server name.*rules\.disabledMcpServers/],
+  ];
+  for (const [keys, message] of cases) {
+    const c = repoOf();
+    setRepoKeys(c.repo, keys);
+    const r = node('render.mjs', ['.', '--upgrade'], c.repo);
+    assert.equal(r.status, 1, JSON.stringify(keys));
+    assert.match(r.stderr, message);
+    assert.ok(!r.stderr.includes('the answers file has problems'), r.stderr);
+  }
+});
+
+test('checkParams: rules.disabledMcpServers is a list of names, rules.enableAllMcpServers a boolean', () => {
+  const errors = (field, value) => {
+    const p = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+    p.rules[field] = value;
+    return render.checkParams(p).filter((e) => e.startsWith(`rules.${field} `));
+  };
+  for (const ok of [undefined, [], ['playwright', 'a.b_c-1']]) assert.deepEqual(errors('disabledMcpServers', ok), [], JSON.stringify(ok));
+  for (const bad of ['playwright', null, [1], ['bad name'], ['x'.repeat(65)], ['']]) {
+    assert.match(errors('disabledMcpServers', bad).join(), /must be a list of MCP server names/, JSON.stringify(bad));
+  }
+  for (const ok of [undefined, true, false]) assert.deepEqual(errors('enableAllMcpServers', ok), [], String(ok));
+  for (const bad of ['true', 1, null]) assert.deepEqual(errors('enableAllMcpServers', bad), ['rules.enableAllMcpServers must be true or false']);
 });
 
 test('a matching hash keeps the list with no write (the known limit): nothing is dropped', () => {
