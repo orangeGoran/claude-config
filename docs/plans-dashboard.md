@@ -1331,6 +1331,7 @@ The `dash` command talks to the dashboard over HTTP (port `--port`, else `DASH_P
 | Command | What it does |
 | --- | --- |
 | `node apps/dashboard/dash.mjs ledger <group> [--json]` | The projects, each ticket with its plans and PRs, the plans with no ticket, the conductor line, the validation rounds, the board (`board: <owner>/<number>` or `board: none`), the open owner message, the lead chats, the go plans, one line per sprint (a sprint with a branch adds `, branch sprint/<name>`, a sprint that runs on the base branch adds `, on the base branch`, a sprint with an Engines line adds `engines <step> <engine>, …`), `upgrade <project>: outdated[, run <state>][, PR #n]` (the PR number ends with `closed` or `merged` when that PR is gone; or `: error (by hand)`) for a project whose scaffolding needs an upgrade, one `contracts <project> <path>: <state> (pin …, tip …, PRs #n)` line per Contracts jump card, and `ledger.md`. `GET /api/ledger` `projects[]` has `bootstrap` (`''`, `outdated`, `missing` or `error`) and `upgradeRun` (`{ state, pr, prState }` or null) |
+| `node apps/dashboard/dash.mjs epics [<group>] [--no-epic] [--json]` | The epics of all groups, or of one group, with the state of each ticket (`GET /api/epics`, see [Epics](#epics)); `--no-epic` lists the open tickets with no epic instead |
 | `node apps/dashboard/dash.mjs events <group> [--limit n]` | The last events of the group's projects and of the group itself (the sprint events) (default 50, at most 1000), one line each |
 | `node apps/dashboard/dash.mjs plan <project> <slug>` | The text of one plan |
 | `node apps/dashboard/dash.mjs note <group> <text>` | Adds `- <YYYY-MM-DD HH:MM> <text>` under `## Notes` of the group's `ledger.md` |
@@ -1380,6 +1381,40 @@ Example: the conductor of `acme` is on, with **Codex shadow** on in ⚙. You mer
 - **Usage and lost runs**: Codex reports the token total of its whole session at each turn end; `codex-<id>.json` keeps the growth since the last turn of the same session, so `usage` is the cost of that turn. A run that the dashboard does not know any more (it restarted during the run) shows as `lost`.
 - **Files**: `groups/<group>/shadow/batch-<id>.json` (the text, its `kind`: `batch` or `owner`, for an owner message the conductor's last answer `before`, and `ran`: the conductor's commands of the turn before, or null), `claude-<id>.json`, `codex-<id>.json`, `judge-<id>.json` (the verdict) and `pick-<id>.json`, one writer each. The group keeps the newest 100 batches.
 - **Routes**: `GET /api/conductor/shadow?group=` gives `{ records, score, round }`: the newest 30 batches (each with `claude`, `codex`, `verdict`, `pick`, `state` and `compare`: `{ rows: [{ key, claude, codex, match }], same, total }` when both sides are done), the score of this round (`batches`, `judged`, `waiting`, `idle`, `live`, `better`, `outcome`, `picks`, `medianMs`) and the round (`setup`, `model`, `judgeAt`). `POST /api/conductor/shadow/pick` with `{ "group", "id", "pick", "why" }` saves the pick (`claude`, `codex`, `same` or `wrong`); a bad value gives 400.
+
+## Epics
+
+An epic is an open GitHub issue with at least one sub-issue that is a ticket. `dash epics` shows the epics of all project groups: each ticket with its state, the reason why it waits, and the last movement of the epic. It reads GitHub and writes nothing there.
+
+Example: the group `acme` has the repos `example/acme-web` and `example/acme-api`. The issue `example/acme-web#100` "Invoice export" has 5 tickets, one of them in `example/acme-api`. `node apps/dashboard/dash.mjs epics` prints:
+
+```text
+1 epic, read 4 min ago
+example/acme-web#100 Invoice export [acme]: 2 of 5 done, 1 running, 1 waits for you, 1 no plan yet
+  last movement 2026-12-22 14:10: PR #7 merged (example/acme-web#102)
+  done              example/acme-web#101 Export button
+  done              example/acme-web#102 File format (still open on GitHub)
+  running           example/acme-api#60 Export endpoint
+  waits for you     example/acme-web#103 Export history: PR #9 waits for your merge
+  no plan yet       example/acme-web#105 Export by mail
+12 open tickets have no epic (--no-epic lists them)
+```
+
+- **What is no ticket**: a PO question (its `po-q` marker or its title `PO question <id>-q<n>:`) and the tracking issue of a sprint. They are also no epics.
+- **Groups**: an epic shows one time, with the groups of its own repo and of the repos of its tickets. `dash epics <group>` prints each epic of the group whole, also its tickets of other groups.
+- **States of a ticket**:
+  - `done`: the issue is closed, or all its plans are merged. An issue that is still open gets the note `still open on GitHub`.
+  - `waits for you`: a plan needs you, for example `PR #9 waits for your merge`. This wins over a plan that runs.
+  - `running`: a plan runs or starts now.
+  - `planned, waits`: the ticket has a plan that does not run. The reason is always there, for example `waits for the PO`, `the run failed: <reason>` or `not started`.
+  - `no plan yet`: no plan names the ticket.
+  - `closed, not done`: the issue was closed as not planned or as a duplicate. It does not count in "of 5".
+- **Last movement**: the newest of a new plan, a started run, an opened PR, a merged PR and a closed ticket. Comments and edits are no movement. The PR list holds the newest 200 PRs of a repo.
+- **Refresh**: the dashboard that holds the watcher lock reads GitHub every 10 minutes (`DASH_EPICS_MS`) and saves `~/.claude/pipeline-dashboard/epics.json`, so a restart reads nothing again. A refresh makes one call per 100 open issues and PRs of each group repo, and one call per parent issue that is new, changed or was last read 6 hours ago. Example: 6 repos with 40 parent issues take 51 calls at the first refresh and about 11 at each later one; GitHub allows 5,000 calls in an hour. A rate limit stops the refresh until the next one.
+- **Failed reads**: the old facts stay, and the text shows the error and the time of the last good read. An epic that was closed can show for one more refresh.
+- **Parents that are not known**: a parent issue is not an epic yet when no ticket of it is known and its sub-issues were never read, cannot all be read, or failed at the last read. The text says `<n> parent issues are not read yet or not readable`, so a short list never looks complete. A parent with at least one known ticket is an epic; when GitHub does not give all its sub-issues, the text says `<n> tickets cannot be read`.
+- **A dashboard without the watcher lock** shows the same saved reads, but it does not know the PO questions. There, a plan that waits for the PO can show as `waits for you` or with its normal wait reason. The lock holder knows them some minutes after a restart.
+- **Route**: `GET /api/epics` gives `{ at, everyMs, unread, repos, prErrors, groups, epics, loose }` (`loose` = the open tickets with no epic); `dash epics --json` prints it. It reads no issues from GitHub; after a restart it waits for the first PR list of each project.
 
 ## Sprints
 
@@ -1757,6 +1792,7 @@ The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Mark
 | `DASH_BRANCH_SUITE` | `0` stops the automatic [branch suites](#test-line) (▶ Run now still starts one); `1` turns them on also in a test server with `DASH_TEST_TICK=1` (default on). Only `0` turns off the full suite hold of a merge-back |
 | `DASH_SUITE_MS` | the time from the start of a branch suite run to the next run of the same branch, in milliseconds (default `3600000`, at most 7 days) |
 | `DASH_SUITE_LOOK_MS` | how often a watcher tick reads the branch tips on origin for the branch suites, in milliseconds (default `300000`, at most 1 day); a failed read is tried again on the next tick |
+| `DASH_EPICS_MS` | how often the [epics](#epics) are read from GitHub, in milliseconds (default `600000`, at most 1 day); `0` turns it off, and the saved epics still show. It is also off when the watcher is off |
 | `DASH_QUEUE_MS` | how often the [launch queue](#launch-queue) starts the next plan in line, in milliseconds (default `30000`); `0` turns the queue off, and ▶ Launch starts the plans at once. The queue is also off when the watcher is off |
 | `DASH_LAUNCH_GAP_MS` | the least time between two starts, in milliseconds (default `30000`) |
 | `DASH_GATE_FRESH_MS` | how long the last gate check is the reason of a plan under 🚦 Ready, waiting for a run slot, in milliseconds (default two times the longer of `DASH_WATCH_MS` and `DASH_QUEUE_MS`); after that time the row shows no full gate text: a plan in line shows the short reason of the last closed check, any other plan the fallback text |

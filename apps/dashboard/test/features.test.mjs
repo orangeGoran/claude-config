@@ -175,7 +175,12 @@ const KNOWN_USES = {
   // The dashboard and CLI use conductor constants and pure helpers.
   // The dashboard starts QA and reads sprint helpers.
   'server.mjs': ['sprints', 'qa', 'watcher', 'conductor', 'checklist'],
-  'bin/dash.mjs': ['conductor'],
+  // dash epics prints the text of the epics.
+  'bin/dash.mjs': ['conductor', 'epics'],
+  // The epics read the PO marker, the owner questions of a run report and the end mark of a sprint issue.
+  'features/epics/epics.mjs': ['checklist', 'conductor', 'sprints'],
+  // The title test imports the function that makes the title of a PO question.
+  'features/epics/epics.test.mjs': ['conductor'],
   // Server routes and feature builders use conductor helpers.
   // Plan reports read the lane.
   'features/plans/project-plans.mjs': ['fast-lane', 'conductor'],
