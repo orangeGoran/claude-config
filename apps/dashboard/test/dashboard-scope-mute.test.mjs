@@ -75,7 +75,8 @@ test('project scope: the pick holds projects and groups, follows the URL and swi
   let r = [];
   for (const v of ['demo', 'group:acme-product', '', 'demo', 'acme-web', 'acme-api', 'group:acme-product']) r = s.scopeRecentAdd(r, v);
   assert.deepEqual(r, ['group:acme-product', 'acme-api', 'acme-web', 'demo']);
-  // the chips: not the current pick, not a gone project or group, at most 2; the first is the Ctrl+` target
+  // the chips: not the current pick, not a gone project or group, at most 3; the first is the Ctrl+` target
+  assert.deepEqual(s.scopeRecentShown(['demo', 'acme-web', 'acme-api', 'group:acme-product'], '', projects), ['demo', 'acme-web', 'acme-api']);
   assert.deepEqual(s.scopeRecentShown(['group:acme-product', 'gone', 'demo', 'acme-web'], 'group:acme-product', projects), ['demo', 'acme-web']);
   assert.deepEqual(s.scopeRecentShown(['demo', 'group:acme-product'], 'group:acme-product', projects, 1), ['demo'], 'swap back to the previous pick');
   assert.deepEqual(s.scopeRecentShown(['demo'], '', projects), ['demo'], 'from all projects, the last pick');
