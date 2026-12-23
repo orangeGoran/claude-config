@@ -354,6 +354,20 @@ test('the header usage: each pill opens its account menu, which names the signed
   assert.match(acctHtml('Codex'), /Signed in as nobody[\s\S]*<button data-login="codex"[^>]*>[\s\S]*Sign in<\/button>/);
 });
 
+test('the account menu shows the used percent and the time until the reset of each window, the 5-hour one first', async () => {
+  const src = block(read('../page/js/shell/top-menu.js'), 'const USAGE_LONG = ', '/** Wires the shared header') + '\nreturn { usagePeek, acctHtml };';
+  const now = Date.parse('2026-12-23T10:00:00Z'), min = 60000;
+  const FakeDate = class extends Date { static now() { return now; } };
+  const answer = { claude: { windows: [{ name: 'seven_day', pct: 20, resetsAt: now + (3 * 1440 + 4 * 60 + 5) * min }, { name: 'five_hour', pct: 26, resetsAt: now + 130 * min }], account: null },
+    codex: { windows: [{ name: 'five_hour', pct: 0, resetsAt: now - min, reset: true }, { name: 'seven_day', pct: 68, resetsAt: now + 20000 }], account: null } };
+  const ctx = { byId: () => ({ innerHTML: '' }), escA: String, ago: () => 'now' };
+  const { usagePeek, acctHtml } = new Function('ctx', 'fetch', 'icon', 'Date', src)(ctx, async () => ({ ok: true, json: async () => answer }), icon, FakeDate);
+  assert.match(acctHtml('Claude'), /No usage reading yet/);
+  await usagePeek();
+  assert.match(acctHtml('Claude'), /<b>5-hour<\/b>: 26% used<br><span class="dim">resets in 2h 10m \([^)]+\)<\/span>[\s\S]*<b>Weekly<\/b>: 20% used<br><span class="dim">resets in 3d 4h \(/);
+  assert.match(acctHtml('Codex'), /<b>5-hour<\/b>: 0% used<br><span class="dim">reset since the last reading<\/span>[\s\S]*<b>Weekly<\/b>: 68% used<br><span class="dim">resets in 1m \(/);
+});
+
 test('the module rules: the narrow row rule, the shared leave, and no save on a narrow window', () => {
   const side = block(MOD, "byId('side').addEventListener('click'", '});');
   assert.match(side, /e\.target\.closest\('\.item\[data-key\]'\)/);
