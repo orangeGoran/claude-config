@@ -2,6 +2,10 @@
   .tl { font:calc(13px * var(--fs))/1.5 -apple-system,system-ui,sans-serif; color:var(--fg); white-space:normal; overflow-wrap:anywhere; }
   .tl-bar { height:4px; margin-top:6px; border-radius:2px; background:var(--line); overflow:hidden; }
   .tl-bar i { display:block; height:100%; background:var(--ok); }
+  .tl-pills { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .tl-pills .chip { font-size:calc(12px * var(--fs)); padding:2px 10px; font-variant-numeric:tabular-nums; }
+  .tl-pills .tl-busy b { color:var(--ok); }
+  .tl-pills .tl-warn { color:var(--warn); border-color:var(--warn); }
   .tl-sec { margin-top:16px; }
   .tl-sec-head { margin-bottom:2px; }
   .tl-list { list-style:none; margin:0; padding:0; }

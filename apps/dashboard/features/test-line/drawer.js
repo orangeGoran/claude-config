@@ -1,6 +1,6 @@
 import { scopeMuted } from '../../page/js/shell/scope.js';
 import { icon, setIconText } from '../../page/js/icons.js';
-import { liveLogHtml, remoteText, runProgress, statusLine, withRemote, workerPill, workersHtml } from './workers-view.js';
+import { liveLogHtml, remoteText, runProgress, statusLine, withRemote, workerPill, workerPills, workersHtml } from './workers-view.js';
 let ctx;
 let byId, closeLog, setBack, esc, scopeHas;
 /** Sets the page operations, binds the Test line drawer button and starts the read of the branch suites (the red mark). */
@@ -318,7 +318,7 @@ const waitHtml = (r) => '<li class="tl-item"><div class="tl-main">' + whoText(r)
   (r.inLineMs != null ? ' · in line ' + esc(waitText(r.inLineMs)) : '') + '</div></div>' + sideHtml(r, null) + '</li>';
 /**
  * Gives the HTML of the line part of the drawer from the GET /api/test-line answer `l`, the GET /api/workers answer `w` and
- * the GET /api/test-line/live answer `v`: the cores in use with a bar, the "Running" list, and the "Waiting" list in line
+ * the GET /api/test-line/live answer `v`: the cores in use with a bar, the worker pills, the "Running" list, and the "Waiting" list in line
  * order. The parts on test workers join their run (withRemote), and a run whose parts all run on workers gets its own row.
  */
 function lineHtml(l, w, v) {
@@ -327,7 +327,7 @@ function lineHtml(l, w, v) {
   const full = l.budget > 0 ? Math.min(100, Math.round(l.used / l.budget * 100)) : 0;
   let h = '<div class="tl-head" title="' + attr('budget ' + l.budget + ' of ' + l.cores + ' cores') + '"><div><b>' + esc(String(l.used)) + '/' + esc(String(l.budget)) + '</b> cores in use on this Mac' +
     (l.oldSlots ? ' · ' + plural(l.oldSlots, 'old slot file', 'old slot files') + ' (projects not upgraded)' : '') + '</div>' +
-    '<div class="tl-bar" aria-hidden="true"><i style="width:' + full + '%"></i></div></div>';
+    '<div class="tl-bar" aria-hidden="true"><i style="width:' + full + '%"></i></div>' + workerPills(w, esc, Date.now()) + '</div>';
   // a GET /api/workers answer without a worker list counts as no answer: no remote part
   const jobs = w && Array.isArray(w.workers) && Array.isArray(w.jobs) ? w.jobs : [];
   const runs = withRemote(l.runs, jobs);

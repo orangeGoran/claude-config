@@ -427,6 +427,7 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   const at = (s) => h.indexOf(s);
   assert.ok(at('<b>Running</b>') < at('<b>Branch suites</b>') && at('<b>Branch suites</b>') < at('<b>Test workers</b>'),
     'the runs, then the branch suites, then the workers');
+  assert.ok(at('<span class="chip tl-busy">mini <b>6/6</b></span>') > 0 && at('class="tl-pills"') < at('<b>Running</b>'), 'the worker pills are at the top');
   assert.match(h, /<summary>runs 1 of 2 parts \(2 cores\), 1 of 2 parts on mini<\/summary>/);
   assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td>/);
   await d.render();
