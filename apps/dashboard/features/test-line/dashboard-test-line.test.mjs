@@ -49,7 +49,7 @@ test('GET /api/test-line and POST /api/test-budget through the server: save, def
 // the drawer code of the served page, run with a made-up page: the side pane shows the drawer; fetch answers by URL
 const DRAWER_CODE = TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' +
   readFileSync(new URL('../../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
-  readFileSync(new URL('./workers-view.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
+  readFileSync(new URL('./workers-view.js', import.meta.url), 'utf8').replaceAll(/^export /gm, '') +
   readFileSync(new URL('./drawer.js', import.meta.url), 'utf8').split("const LINE_TITLE = '")[1].replace(/^/, "const LINE_TITLE = '")
     .replace('export function openTestLine', 'function openTestLine') + 'return { renderTestLine, paintSuiteMark, pollSuite, pollPill };';
 const STATE = [{ name: 'acme-web' }, { name: 'demo-api' }];
@@ -71,6 +71,11 @@ const drawer = (answer, projScope, o = {}) => {
       body.folds = [...body.innerHTML.matchAll(/<details data-tlfold="([^"]*)"( open)?>/g)]
         .map((m) => { const f = { dataset: { tlfold: m[1] }, open: !!m[2] }; f.addEventListener = (e, fn) => { f[e] = fn; }; return f; });
       return body.folds;
+    }
+    if (sel === 'button[data-tlpill]') {
+      body.pills = [...body.innerHTML.matchAll(/<button type="button" class="chip[^"]*" data-tlpill="([^"]*)" aria-pressed="(true|false)"/g)]
+        .map((m) => { const p = { dataset: { tlpill: m[1] }, on: m[2] === 'true' }; p.addEventListener = (e, fn) => { p[e] = fn; }; return p; });
+      return body.pills;
     }
     if (sel === '[data-open]') {
       body.links = [...body.innerHTML.matchAll(/<span class="plink"[^>]* data-open="([^"]*)"/g)]
@@ -120,7 +125,7 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
   const d = drawer(line, 'acme-web');
   await d.render();
   const h = d.body.innerHTML;
-  assert.match(h, /<div class="tl-pills"><span class="chip tl-busy" title="cores in use · budget 10 of 14 cores">This Mac <b>10\/10<\/b><\/span><\/div>/);
+  assert.match(h, /<div class="tl-pills"><button type="button" class="chip tl-busy" data-tlpill="" aria-pressed="false" title="cores in use · budget 10 of 14 cores">This Mac <b>10\/10<\/b><\/button><\/div>/);
   assert.equal((h.match(/<li/g) || []).length, 2, 'acme-web and the run with no project');
   assert.match(h, /runs 4 of 12 parts \(8 cores\), 8 wait/);
   assert.match(h, /<b>Running<\/b> <span class="dim">1<\/span>.*acme-web.*<b>Waiting<\/b> <span class="dim">1<\/span>.*waits, needs 1 core · in line 1 min 12 s</s);
@@ -147,7 +152,7 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
   const empty = drawer({ ...line, used: 0, tickets: [], runs: [], waitingRuns: 0 }, '');
   await empty.render();
   assert.match(empty.body.innerHTML, /The line is empty\./);
-  assert.match(empty.body.innerHTML, /<span class="chip" title="[^"]*">This Mac <b>0\/10<\/b>/, 'an idle Mac is not marked busy');
+  assert.match(empty.body.innerHTML, /<button type="button" class="chip" [^>]*>This Mac <b>0\/10<\/b>/, 'an idle Mac is not marked busy');
   const onlyOld = drawer({ ...line, used: 5, oldSlots: 1, tickets: [], runs: [], waitingRuns: 0 }, '');
   await onlyOld.render();
   assert.match(onlyOld.body.innerHTML, /No ticket in the line: only old slot files hold cores\./);
@@ -428,7 +433,7 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   const at = (s) => h.indexOf(s);
   assert.ok(at('<b>Running</b>') < at('<b>Branch suites</b>') && at('<b>Branch suites</b>') < at('<b>Test workers</b>'),
     'the runs, then the branch suites, then the workers');
-  assert.ok(at('<span class="chip tl-busy">mini <b>6/6</b></span>') > 0 && at('class="tl-pills"') < at('<b>Running</b>'), 'the worker pills are at the top');
+  assert.ok(at('<button type="button" class="chip tl-busy" data-tlpill="mini" aria-pressed="false">mini <b>6/6</b></button>') > 0 && at('class="tl-pills"') < at('<b>Running</b>'), 'the worker pills are at the top');
   assert.ok(at('>This Mac <b>') < at('>mini <b>'), 'this Mac is the first pill');
   assert.match(h, /<summary>runs 1 of 2 parts \(2 cores\), 1 of 2 parts on mini<\/summary>/);
   assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td>/);
@@ -458,6 +463,40 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   const none = drawer(wLine([wRun({})]), '', { workers: { port: null, workers: [], jobs: [] } });
   await none.render();
   assert.doesNotMatch(none.body.innerHTML, /Test workers/);
+});
+
+test('the Test line drawer: a click on a pill shows only that computer, a second click shows all, and the filter stays over a reload', async () => {
+  const pc = { name: 'pc', jobs: [], held: 0, refused: { reason: 'setup failed', project: 'acme-web', at: Date.now() - 1000 } };
+  const workers = { workers: [wWorker({}), wWorker(pc)], jobs: [wJob({}), wJob({ id: '9-1-1', pid: 9, project: 'far-app', part: 1, parts: 1 })] };
+  const d = drawer(wLine([wRun({}), wRun({ place: 2, project: 'demo-api', pid: 5, parts: 1 })]), '',
+    { workers, suite: { branches: [branchRow({})] }, live: { jobs: [], log: [{ at: 1, project: 'acme-web', text: 'line' }] } });
+  const click = (name) => d.body.pills.find((p) => p.dataset.tlpill === name).click();
+  const shows = () => [...d.body.innerHTML.matchAll(/<li class="tl-item tl-run"><div class="tl-main"><b>([^<]*)</g)].map((m) => m[1]);
+  const on = () => d.body.pills.filter((p) => p.on).map((p) => p.dataset.tlpill);
+  const has = (s) => d.body.innerHTML.includes(s);
+  await d.render();
+  assert.deepEqual([shows(), on()], [['acme-web', 'demo-api', 'far-app'], []]);
+  const reads = d.reads.length;
+  click('mini');
+  assert.equal(d.reads.length, reads, 'the click draws at once, with no new read');
+  assert.deepEqual([shows(), on()], [['acme-web', 'far-app'], ['mini']], 'a run on two computers shows under both');
+  assert.ok(!has('Branch suites') && !has('This Mac log') && !has('setup failed') && has('<td>mini</td>') && !has('<td>pc</td>'));
+  await d.render();
+  assert.deepEqual([shows(), on()], [['acme-web', 'far-app'], ['mini']], 'the reload keeps the filter');
+  click('');
+  assert.deepEqual([shows(), on()], [['acme-web', 'demo-api'], ['']]);
+  assert.ok(has('This Mac log') && !has('<b>Test workers</b>') && !has('Branch suites'));
+  click('pc');
+  assert.deepEqual([shows(), on()], [[], ['pc']]);
+  assert.ok(has('No test run on pc.') && has('setup failed'));
+  // the worker leaves the list: no pill is left to press, so the drawer shows all
+  workers.workers.pop();
+  await d.render();
+  assert.deepEqual([shows(), on()], [['acme-web', 'demo-api', 'far-app'], []]);
+  click('mini');
+  click('mini');
+  assert.deepEqual([shows(), on()], [['acme-web', 'demo-api', 'far-app'], []]);
+  assert.ok(has('Branch suites') && has('<b>Test workers</b>'));
 });
 
 test('the Test line drawer: the progress of a run with its status line in the fold, the log at the end, the picker filter and escaped text', async () => {

@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  In the Test line drawer, a click on a computer pill makes it active and shows only the runs and details of that computer. A second click shows all again. Restart the dashboard after the update.
+internal: |
+  `drawTestLine()` in `features/test-line/drawer.js` draws the last answers with the filter `linePick`; `pillHtml()` in `workers-view.js` draws each pill as a button with `aria-pressed`.

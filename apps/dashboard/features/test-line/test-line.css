@@ -2,6 +2,7 @@
   .tl { font:calc(13px * var(--fs))/1.5 -apple-system,system-ui,sans-serif; color:var(--fg); white-space:normal; overflow-wrap:anywhere; }
   .tl-pills { display:flex; flex-wrap:wrap; gap:6px; }
   .tl-pills .chip { font-size:calc(12px * var(--fs)); padding:2px 10px; font-variant-numeric:tabular-nums; }
+  .tl-pills .chip[aria-pressed="true"] { border-color:var(--accent); color:var(--fg); background:color-mix(in srgb, var(--accent) 16%, var(--panel)); }
   .tl-pills .tl-busy b { color:var(--ok); }
   .tl-pills .tl-warn { color:var(--warn); border-color:var(--warn); }
   .tl-sec { margin-top:16px; }
@@ -57,7 +58,7 @@
   #twCard { position:relative; }
   .tw-live { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
   @media (pointer: coarse) {
-    .tl-runnow { min-height:44px; }
+    .tl-runnow, .tl-pills .chip { min-height:44px; }
     .tl summary { min-height:44px; box-sizing:border-box; padding:12px 0; }
     /* a flex label drops the spaces between its parts: the gap puts them back */
     .pcard label:has([data-worker]), .pcard label:has([data-tw]) { display:inline-flex; align-items:center; gap:0.3em; min-height:44px; }

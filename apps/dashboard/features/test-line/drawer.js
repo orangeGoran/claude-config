@@ -1,6 +1,6 @@
 import { scopeMuted } from '../../page/js/shell/scope.js';
 import { icon, setIconText } from '../../page/js/icons.js';
-import { liveLogHtml, remoteText, runProgress, statusLine, withRemote, workerPill, workerPills, workersHtml } from './workers-view.js';
+import { liveLogHtml, remoteText, runProgress, statusLine, withRemote, workerPill, workerPills, workersHtml, HERE_PICK, pillHtml } from './workers-view.js';
 let ctx;
 let byId, closeLog, setBack, esc, scopeHas;
 /** Sets the page operations, binds the Test line drawer button and starts the read of the branch suites (the red mark). */
@@ -16,6 +16,8 @@ export function initTestLine(operations) {
 // wait, the branch suites with a problem, and folds for the rest. Data: GET /api/test-line (the server groups the tickets into runs). Guide: docs/plans-dashboard.md, "Test line".
 const LINE_TITLE = 'test line';
 let lineTimer = null;   // the one reload timer of the drawer
+let linePick = null;   // the pressed pill, the filter of the drawer: null (no filter), HERE_PICK, or the name of a test worker
+let lineAnswers = null;   // the answers of the last read: a click on a pill draws them again at once
 const openFolds = new Set();   // the keys of the open folds: the 5 s redraw keeps them open
 /** Gives the attributes of the `<details>` with the key `key`: its key, and `open` while the viewer has it open. */
 const foldAttrs = (key) => ' data-tlfold="' + attr(key) + '"' + (openFolds.has(key) ? ' open' : '');
@@ -211,7 +213,7 @@ function localState(r) {
  * Draws the Test line drawer: the line (lineHtml: GET /api/test-line, the parts on test workers of GET /api/workers and
  * the live status of GET /api/test-line/live), the Branch suites (suiteHtml: GET /api/suite, which also paints the red
  * mark), the Test workers (workersHtml) and the This Mac log (liveLogHtml). A failed read stops only its own part.
- * While the drawer is open, it draws again every 5 s with one timer (lineTimer); the open folds and the focus stay.
+ * While the drawer is open, it draws again every 5 s with one timer (lineTimer); the open folds, the filter and the focus stay.
  */
 async function renderTestLine() {
   clearTimeout(lineTimer); lineTimer = null;
@@ -222,20 +224,45 @@ async function renderTestLine() {
   lineTimer = setTimeout(renderTestLine, 5000);
   if (s && Array.isArray(s.branches)) paintSuiteMark(s.branches);
   paintPill(l, w);
+  lineAnswers = { l, s, w, v };
+  drawTestLine();
+}
+/**
+ * Gives the filter of this draw: the pressed pill (linePick), or null when its pill is not on the drawer (the line or the
+ * workers did not answer, or the worker is gone), so a filter never stays on with no pill to turn it off.
+ */
+function pickNow(l, w) {
+  if (linePick === null || !Array.isArray(l?.runs)) return null;
+  return linePick === HERE_PICK || (Array.isArray(w?.workers) && w.workers.some((x) => x.name === linePick)) ? linePick : null;
+}
+/**
+ * Draws the drawer from the last answers (lineAnswers). With a pressed pill it shows only that computer: its runs, its
+ * worker row and refusal, or the This Mac log. The branch suites belong to no computer, so they show only with no filter.
+ */
+function drawTestLine() {
+  const { l, s, w, v } = lineAnswers;
+  const pick = pickNow(l, w), here = pick === null || pick === HERE_PICK;
   const body = byId('logbody');
   const shown = (p) => scopeHas(ctx.projScope, p, ctx.state);
   const focus = focusKey(body.ownerDocument?.activeElement);
-  body.innerHTML = '<div class="tl">' + lineHtml(l, w, v) + suiteHtml(s) + workersHtml(w, esc, Date.now(), foldAttrs) + liveLogHtml(v, esc, shown, foldAttrs) + '</div>';
+  body.innerHTML = '<div class="tl">' + lineHtml(l, w, v, pick) + (pick === null ? suiteHtml(s) : '') +
+    (pick === HERE_PICK ? '' : workersHtml(pick === null ? w : { ...w, here: null, workers: w.workers.filter((x) => x.name === pick) }, esc, Date.now(), foldAttrs)) +
+    (here ? liveLogHtml(v, esc, shown, foldAttrs) : '') + '</div>';
+  for (const el of body.querySelectorAll('button[data-tlpill]')) {
+    // a click on the pressed pill shows all again
+    el.addEventListener('click', () => { linePick = pick === el.dataset.tlpill ? null : el.dataset.tlpill; drawTestLine(); });
+  }
   bindSuite(body);
   bindOpen(body);
   for (const el of body.querySelectorAll('details[data-tlfold]')) {
     el.addEventListener('toggle', () => { if (el.open) openFolds.add(el.dataset.tlfold); else openFolds.delete(el.dataset.tlfold); });
   }
-  if (focus) [...body.querySelectorAll('summary, [data-open], button.tl-runnow')].find((el) => focusKey(el) === focus)?.focus({ preventScroll: true });
+  if (focus) [...body.querySelectorAll('summary, [data-open], button.tl-runnow, button[data-tlpill]')].find((el) => focusKey(el) === focus)?.focus({ preventScroll: true });
 }
-/** Gives the key of a fold summary, a link or a ▶ Run now button of the drawer, to find it again after a redraw; else ''. */
+/** Gives the key of a pill, a fold summary, a link or a ▶ Run now button of the drawer, to find it again after a redraw; else ''. */
 function focusKey(el) {
   if (!el?.dataset) return '';
+  if (el.dataset.tlpill != null) return 'pill ' + el.dataset.tlpill;
   if (el.dataset.open) return 'open ' + el.dataset.open;
   if (el.dataset.branch) return 'run ' + el.dataset.project + ' ' + el.dataset.branch;
   return el.parentElement?.dataset.tlfold ? 'fold ' + el.parentElement.dataset.tlfold : '';
@@ -320,16 +347,19 @@ const waitHtml = (r) => '<li class="tl-item"><div class="tl-main">' + whoText(r)
  * Gives the HTML of the line part of the drawer from the GET /api/test-line answer `l`, the GET /api/workers answer `w` and
  * the GET /api/test-line/live answer `v`: the pills with the cores in use of this Mac and of each worker, the "Running" list, and the "Waiting" list in line
  * order. The parts on test workers join their run (withRemote), and a run whose parts all run on workers gets its own row.
+ * `pick` (pickNow) keeps only the runs with a part on that computer; a run on two computers shows under both.
  */
-function lineHtml(l, w, v) {
+function lineHtml(l, w, v, pick) {
   // an error answer (for example HTTP 500 with { error }) has no run list: the same message as no answer
   if (!l || !Array.isArray(l.runs)) return '<div class="tl-sec">The dashboard did not answer. It tries again in 5 s.</div>';
-  let h = '<div class="tl-pills"><span class="chip' + (l.used ? ' tl-busy' : '') + '" title="' + attr('cores in use · budget ' + l.budget + ' of ' + l.cores + ' cores') + '">This Mac <b>' +
-    esc(l.used + '/' + l.budget) + '</b></span>' + workerPills(w, esc, Date.now()) + '</div>' +
-    (l.oldSlots ? '<div class="dim tl-note">' + plural(l.oldSlots, 'old slot file', 'old slot files') + ' (projects not upgraded)</div>' : '');
+  let h = '<div class="tl-pills">' + pillHtml(HERE_PICK, pick, l.used ? ' tl-busy' : '', 'This Mac', l.used + '/' + l.budget, esc, 'cores in use · budget ' + l.budget + ' of ' + l.cores + ' cores') +
+    workerPills(w, esc, Date.now(), pick) + '</div>' +
+    (l.oldSlots && (pick === null || pick === HERE_PICK) ? '<div class="dim tl-note">' + plural(l.oldSlots, 'old slot file', 'old slot files') + ' (projects not upgraded)</div>' : '');
   // a GET /api/workers answer without a worker list counts as no answer: no remote part
   const jobs = w && Array.isArray(w.workers) && Array.isArray(w.jobs) ? w.jobs : [];
-  const runs = withRemote(l.runs, jobs);
+  const all = withRemote(l.runs, jobs);
+  const runs = pick === null ? all : all.filter((r) => (pick === HERE_PICK ? r.running || r.waiting || !r.remote?.length : r.remote?.some((x) => x.worker === pick)));
+  if (pick !== null && !runs.length) return h + '<div class="tl-sec dim">No test run on ' + (pick === HERE_PICK ? 'this Mac' : esc(pick)) + '.</div>';
   if (!l.tickets?.length && !runs.length) {
     // old slot files hold cores with no ticket: the head line counts them, so do not call the line empty
     return h + '<div class="tl-sec dim">' + (l.oldSlots ? 'No ticket in the line: only old slot files hold cores.' : 'The line is empty.') + '</div>';

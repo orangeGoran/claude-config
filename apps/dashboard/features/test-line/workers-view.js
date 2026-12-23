@@ -182,18 +182,31 @@ function workerState(x, now) {
   return x.off ? 'off' : !x.polling && (x.seenAt == null || now - x.seenAt > 60000) ? 'not seen' : 'on';
 }
 
+/** The filter value of the This Mac pill. A worker name is never empty, so it cannot be the same. */
+export const HERE_PICK = '';
+
+/**
+ * Gives one pill of the drawer: a button that filters the drawer by the computer `key`, pressed while `pick` is that key.
+ * `cls` is its state class, `use` the text after the name, `title` its tooltip. Example: "mini 6/8".
+ */
+export function pillHtml(key, pick, cls, name, use, esc, title) {
+  const attrText = (s) => esc(String(s)).replaceAll('"', '&quot;');
+  return '<button type="button" class="chip' + cls + '" data-tlpill="' + attrText(key) + '" aria-pressed="' + (pick === key) + '"' +
+    (title ? ' title="' + attrText(title) + '"' : '') + '>' + esc(String(name)) + ' <b>' + esc(use) + '</b></button>';
+}
+
 /**
  * Gives the worker pills at the top of the drawer (after the This Mac pill) from the GET /api/workers answer `w`: one pill per worker with its name
  * and its cores in use of its budget, for example "mini 6/8"; an `off` or `not seen` worker shows that state in place of
- * the cores, unless it still holds cores. No answer or no worker → ''.
+ * the cores, unless it still holds cores. `pick` is the key of the pressed pill (pillHtml). No answer or no worker → ''.
  */
-export function workerPills(w, esc, now) {
+export function workerPills(w, esc, now, pick) {
   if (!workersAnswer(w) || !w.workers.length) return '';
   return w.workers.map((x) => {
     const state = workerState(x, now), held = x.held || 0;
     const use = [held || state === 'on' ? held + '/' + (x.budget ?? '–') : '', state === 'on' ? '' : state].filter(Boolean).join(' · ');
     const cls = state === 'not seen' ? ' tl-warn' : held ? ' tl-busy' : '';
-    return '<span class="chip' + cls + '">' + esc(String(x.name)) + ' <b>' + esc(use) + '</b></span>';
+    return pillHtml(x.name, pick, cls, x.name, use, esc);
   }).join('');
 }
 

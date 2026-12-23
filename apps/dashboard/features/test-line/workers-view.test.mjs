@@ -201,7 +201,7 @@ test('workerPills: one pill per worker with its cores; off and not seen in words
   const idle = { held: 0, jobs: [] };
   const h = workerPills({ workers: [worker({ budget: 8 }), worker({ name: '<b>pc', ...idle }), worker({ name: 'old', off: true, ...idle }),
     worker({ name: 'ends', off: true, held: 2 }), worker({ name: 'lost', seenAt: NOW - 90_000, ...idle })] }, esc, NOW);
-  assert.deepEqual([...h.matchAll(/<span class="([^"]*)">(.*?) <b>(.*?)<\/b><\/span>/g)].map((m) => m.slice(1)), [['chip tl-busy', 'mini', '6/8'],
+  assert.deepEqual([...h.matchAll(/<button type="button" class="([^"]*)"[^>]*>(.*?) <b>(.*?)<\/b><\/button>/g)].map((m) => m.slice(1)), [['chip tl-busy', 'mini', '6/8'],
     ['chip', '&lt;b&gt;pc', '0/6'], ['chip', 'old', 'off'], ['chip tl-busy', 'ends', '2/6 · off'], ['chip tl-warn', 'lost', 'not seen']]);
 });
 
