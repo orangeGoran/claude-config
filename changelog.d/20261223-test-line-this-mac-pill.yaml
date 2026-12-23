@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  In the Test line drawer, this Mac is now the first pill, before the test workers, in place of the line and the bar with the cores in use. Restart the dashboard after the update.
+internal: |
+  `lineHtml()` in `features/test-line/drawer.js` draws the This Mac pill; its budget title no longer shows on the worker pills.

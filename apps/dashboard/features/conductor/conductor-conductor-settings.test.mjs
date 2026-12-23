@@ -107,9 +107,10 @@ test('e2e: DASH_NO_NOTIFY turns off the macOS notification of dash ask, not its 
     tg.updates.push({ update_id: 1, message: { message_id: 700, chat, from, text: 'please merge', reply_to_message: { message_id: 600 + tg.bodies.indexOf(card) } } });
     await tick(p);
     await until(() => w.users().some((u) => u.endsWith('please merge')), 'the Telegram reply in the conductor chat');
-    // /status gives the dash ledger lines of the group
+    // /status gives the short status card of the group; the reply closed the owner question
     tg.updates.push({ update_id: 2, message: { message_id: 701, chat, from, text: '/status cd-tg' } });
-    await until(() => tg.bodies.some((b) => String(b.text).startsWith('<b>cd-tg · status</b>') && b.text.includes('cd-tg-api, cd-tg-web')), 'the status card');
+    await until(() => tg.bodies.some((b) => String(b.text).startsWith('<b>cd-tg · status · ') && b.text.includes('NEEDS YOU\n- Nothing right now')
+      && b.text.includes('/open?checklist=cd-tg">Open</a>')), 'the status card');
     for (const s of relaySocks(h, p, w.g)) await killRelay(s);
   } finally { await stop(srv); await tg.close(); }
 });

@@ -50,6 +50,7 @@ import {
   stepText, summaryText, treeOf,
 } from './job-status.mjs';
 import { makeWorkerBench } from './bench.mjs';
+import { workerId } from './worker-id.mjs';
 import { PAGE_PORT, pageBindOk, pageLine, pageUrl, startWorkerPage } from './page.mjs';
 import { dropSnapFolder, giveBackSnap, runSnapshot, snapFolderOf, snapFolders, snapLogOf, takeSnapFolder } from './snapshot.mjs';
 
@@ -360,8 +361,9 @@ export function runStep(j, cmd, args, cwd, env, logFile, timeoutMs, { graceMs = 
 const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
 
 /**
- * Makes a worker. Options: `url`, `token`, `repos` (normalized origins; empty: every origin of the dashboard), `name`, `home`, `env` (the environment of
- * the jobs; also gives the pool folder), `resolve` (the DNS lookup of `checkedLookup`), `log`, `platform` (default
+ * Makes a worker. Options: `url`, `token`, `repos` (normalized origins; empty: every origin of the dashboard), `name`, `id`
+ * (default null; the id of workerId(), sent as `worker=<id>` with each poll: a 409 answer means that another worker uses
+ * the name, and `log` gets one line for it until the next 200 or 204), `home`, `env` (the environment of the jobs; also gives the pool folder), `resolve` (the DNS lookup of `checkedLookup`), `log`, `platform` (default
  * process.platform; only the `needs macos` check reads it: a job whose os is not 'any' needs 'darwin'; the poll always
  * sends process.platform as `os`), `ghPath` (default null: the git calls, the submodule update and the install get
  * gitAuthEnv() of this gh path; the test run never gets it), `folders` (the warm folders of warmFolders(), default
@@ -393,7 +395,7 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  * `again; already running` for a job id that runs already (the worker starts no second run).
  */
 export function makeWorker({
-  url, token, repos = [], name, home, env = process.env, resolve = dns.lookup, log = (l) => console.error(l), platform = process.platform,
+  url, token, repos = [], name, id = null, home, env = process.env, resolve = dns.lookup, log = (l) => console.error(l), platform = process.platform,
   ghPath = null, folders = { free: {}, next: {} }, snaps: snapsAtStart = { free: {}, next: {} },
   beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = BACKOFF_MS, pollTimeoutMs = POLL_TIMEOUT_MS,
   setupMs = SETUP_MS, setupGraceMs = 30000, bench = false, benchOpts = {},
@@ -593,17 +595,19 @@ export function makeWorker({
 
   /**
    * Runs the install step of `answers` in `folder` when its key changed. No install step (installStep() null) or no
-   * manifest → deletes `<folder>.install-key` and gives true. The key is installKeyOf() of the trimmed command line, the
+   * manifest → deletes `<folder>.install-key` and gives 'ok'. The key is installKeyOf() of the trimmed command line, the
    * sha1 of each key file's bytes (`none:<file>` when missing) and `git submodule status --recursive` (subLines() drops
-   * the describe part). The same key as `<folder>.install-key` → true. Else the install runs one at a time per repo (a stopped job
+   * the describe part). The same key as `<folder>.install-key` → 'ok'. Else the install runs one at a time per repo (a stopped job
    * starts none), with HUSKY=0 and the job environment, 20 min; success writes the key file. `onWait()` is called before
    * the wait for the install of another job of the repo, `onStep('install')` before the install starts. `runSubs` (a
-   * snapshot folder) is the submodule status text of the run, used in place of the git call. Gives true on success.
+   * snapshot folder) is the submodule status text of the run, used in place of the git call. Gives 'ok' on success,
+   * 'install' when the install failed or was stopped, and 'submodules' when git cannot read the submodule status: then
+   * no install runs, the key file is deleted and `logFile` gets one line. The two are keys of REFUSED.
    */
   const installIn = async (j, key, folder, answers, logFile, onStep, onWait = () => {}, runSubs = null) => {
     const step = installStep(answers);
     const keyFile = `${folder}.install-key`;
-    if (!step || !existsSync(path.join(folder, step.manifest))) { rmSync(keyFile, { force: true }); return true; }
+    if (!step || !existsSync(path.join(folder, step.manifest))) { rmSync(keyFile, { force: true }); return 'ok'; }
     const entries = [];
     for (const f of step.files) {
       const p = path.join(folder, f);
@@ -614,24 +618,31 @@ export function makeWorker({
     let subs = runSubs ?? '';
     if (runSubs === null && existsSync(path.join(folder, '.gitmodules'))) {
       // subLines() in installKeyOf() drops the (describe) part: a moved tag does not change the key
-      subs = (await git(folder, ['submodule', 'status', '--recursive'], gitEnv)).out;
+      const s = await git(folder, ['submodule', 'status', '--recursive'], gitEnv);
+      if (!s.ok) {
+        // an empty submodule part would give the same key for other submodule commits, and a later job would skip its install
+        rmSync(keyFile, { force: true });
+        appendFileSync(logFile, 'git submodule status --recursive failed\n');
+        return 'submodules';
+      }
+      subs = s.out;
     }
     const k = installKeyOf(step.line, entries, subs);
     let old = null;
     try { old = readFileSync(keyFile, 'utf8').trim(); } catch { /* no install yet */ }
-    if (old === k) return true;
+    if (old === k) return 'ok';
     rmSync(keyFile, { force: true });
     const childEnv = { ...gitEnv, HUSKY: '0', CHECK_SLOT_NO_REMOTE: '1' };
     delete childEnv.CHECK_SLOT_HELD;
     delete childEnv.CI;
     onWait();
     return serial('install:' + key, async () => {
-      if (j.stopped) return false;
+      if (j.stopped) return 'install';
       onStep('install');
       const r = await runStep(j, step.cmd, step.args, folder, childEnv, logFile, setupMs, stepTime);
-      if (r.code !== 0 || r.timedOut) return false;
+      if (r.code !== 0 || r.timedOut) return 'install';
       writeFileSync(keyFile, k + '\n');
-      return true;
+      return 'ok';
     });
   };
 
@@ -927,10 +938,11 @@ export function makeWorker({
         return;
       }
       if (j.stopped) return;
-      if (!(await installIn(j, key, folder, answers, logFile, onStep, onWait, runSubs))) {
+      const inst = await installIn(j, key, folder, answers, logFile, onStep, onWait, runSubs);
+      if (inst !== 'ok') {
         if (j.stopped) return;
-        log(`test worker: install failed for a job of ${key}: see ${logFile}`);
-        await finish({ refused: REFUSED.install });
+        log(`test worker: ${inst} failed for a job of ${key}: see ${logFile}`);
+        await finish({ refused: REFUSED[inst] });
         return;
       }
       if (j.stopped) return;
@@ -1039,6 +1051,9 @@ export function makeWorker({
   };
   const ask = async (running) => {
     let wait = backoffMs[0];
+    const me = id ? `&worker=${id}` : '';
+    // the state can last for hours: one line per row of 409 answers, and only a 200 or a 204 ends the row
+    let taken = false;
     while (!stopping) {
       if (wb && wb.due(jobs.size)) {
         await wb.run(benchStop.signal);
@@ -1048,13 +1063,14 @@ export function makeWorker({
       const speed = wb ? wb.query() : '';
       let r;
       try {
-        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}&caps=patch,snapshot${speed}`, undefined, pollTimeoutMs);
+        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}&caps=patch,snapshot${speed}${me}`, undefined, pollTimeoutMs);
       } catch {
         r = null;
       }
       if (stopping) break;
       if (r && (r.status === 200 || r.status === 204)) {
         wait = backoffMs[0];
+        taken = false;
         if (r.status === 200 && r.body && typeof r.body.id === 'string' && jobs.has(r.body.id)) {
           // the coordinator handed the job again (it saw no receipt): the first copy runs already
           log(jobText(r.body.id, 'again; already running'));
@@ -1067,7 +1083,16 @@ export function makeWorker({
         continue;
       }
       if (r?.status === 401) log('test worker: the coordinator refused the token');
-      await nap(wait);
+      if (r?.status === 409 && !taken) {
+        taken = true;
+        log(`test worker ${name}: another worker uses the name ${name}; stop it, or start this one with another --name`);
+      }
+      // stop() ends the wait: a refused worker that the owner stops must not hold its home for up to 30 s
+      await new Promise((done) => {
+        const end = () => { clearTimeout(timer); benchStop.signal.removeEventListener('abort', end); done(); };
+        const timer = setTimeout(end, wait);
+        benchStop.signal.addEventListener('abort', end);
+      });
       wait = Math.min(wait * 2, backoffMs[1]);
     }
   };
@@ -1280,7 +1305,7 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
     const folders = await warmFolders(o.home, env, out);
     const snaps = snapFolders(o.home, out);
     worker = makeWorker({
-      url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log: out, progress: out, ghPath, folders, snaps, bench: o.bench === 'on',
+      url: o.url, token, repos: o.repos, name: o.name, id: workerId(o.home), home: o.home, env, resolve, log: out, progress: out, ghPath, folders, snaps, bench: o.bench === 'on',
     });
     // a signal during the start (worker still null) is a stop request too: the loop then asks for no work
     if (signals > 0) { worker.stop(); return 0; }
