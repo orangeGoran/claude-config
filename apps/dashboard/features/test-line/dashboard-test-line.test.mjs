@@ -120,7 +120,7 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
   const d = drawer(line, 'acme-web');
   await d.render();
   const h = d.body.innerHTML;
-  assert.match(h, /title="budget 10 of 14 cores"><div><b>10\/10<\/b> cores in use on this Mac<\/div>/);
+  assert.match(h, /<div class="tl-pills"><span class="chip tl-busy" title="cores in use · budget 10 of 14 cores">This Mac <b>10\/10<\/b><\/span><\/div>/);
   assert.equal((h.match(/<li/g) || []).length, 2, 'acme-web and the run with no project');
   assert.match(h, /runs 4 of 12 parts \(8 cores\), 8 wait/);
   assert.match(h, /<b>Running<\/b> <span class="dim">1<\/span>.*acme-web.*<b>Waiting<\/b> <span class="dim">1<\/span>.*waits, needs 1 core · in line 1 min 12 s</s);
@@ -147,6 +147,7 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
   const empty = drawer({ ...line, used: 0, tickets: [], runs: [], waitingRuns: 0 }, '');
   await empty.render();
   assert.match(empty.body.innerHTML, /The line is empty\./);
+  assert.match(empty.body.innerHTML, /<span class="chip" title="[^"]*">This Mac <b>0\/10<\/b>/, 'an idle Mac is not marked busy');
   const onlyOld = drawer({ ...line, used: 5, oldSlots: 1, tickets: [], runs: [], waitingRuns: 0 }, '');
   await onlyOld.render();
   assert.match(onlyOld.body.innerHTML, /No ticket in the line: only old slot files hold cores\./);
@@ -156,7 +157,7 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
   assert.match(e.body.innerHTML, /did not answer/);
   const old = drawer({ ...line, oldSlots: 2 }, '');
   await old.render();
-  assert.match(old.body.innerHTML, / · 2 old slot files \(projects not upgraded\)/);
+  assert.match(old.body.innerHTML, />2 old slot files \(projects not upgraded\)</);
   // the ways in: the ⋯ menu button, the palette entry, and the hidden button when the feature is missing
   assert.match(pageBlock(page, '<div id="hdmenu"', '</div>'), /id="testLineBtn"[^>]*><svg class="ico"[^>]*>[\s\S]*?<\/svg>Test line</);
   assert.match(readFileSync(new URL('../palette/palette.js', import.meta.url), 'utf8'),
@@ -427,6 +428,8 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   const at = (s) => h.indexOf(s);
   assert.ok(at('<b>Running</b>') < at('<b>Branch suites</b>') && at('<b>Branch suites</b>') < at('<b>Test workers</b>'),
     'the runs, then the branch suites, then the workers');
+  assert.ok(at('<span class="chip tl-busy">mini <b>6/6</b></span>') > 0 && at('class="tl-pills"') < at('<b>Running</b>'), 'the worker pills are at the top');
+  assert.ok(at('>This Mac <b>') < at('>mini <b>'), 'this Mac is the first pill');
   assert.match(h, /<summary>runs 1 of 2 parts \(2 cores\), 1 of 2 parts on mini<\/summary>/);
   assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td>/);
   await d.render();

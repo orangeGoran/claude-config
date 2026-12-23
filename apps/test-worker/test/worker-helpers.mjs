@@ -151,8 +151,8 @@ export function fixture(prefix = 'test-worker-') {
 
 /**
  * Starts a fake coordinator on 127.0.0.1 and a free port. `beat(n, body)` and `done(n, body)` give the status of the
- * n-th call (0 drops the answer); `done` may also give a promise of that status, so a test can hold a done answer. `next(n)` gives the job of the n-th poll, null (204 after 30 ms), 'redirect' or
- * 'hold' (no answer). `patch(n, query)` gives the answer of the n-th patch download: `{ code, bytes }` (no bytes: a
+ * n-th call (0 drops the answer); `done` may also give a promise of that status, so a test can hold a done answer. `next(n)` gives the job of the n-th poll, null (204 after 30 ms), 'redirect',
+ * 'taken' (409 `{ error: 'name in use' }`) or 'hold' (no answer). `patch(n, query)` gives the answer of the n-th patch download: `{ code, bytes }` (no bytes: a
  * JSON body). `manifest(n, query)` gives the answer of the n-th list request of a snapshot job: `{ code, body }` (a JSON
  * body); `files(n, want)` gives the answer of the n-th files request: `{ code, bytes }` (no bytes: a JSON body). `calls.files`
  * holds the `want` list of each files request. Gives `{ url, calls, close }`.
@@ -179,6 +179,7 @@ export async function coordinator({
         calls.next.push(Object.fromEntries(u.searchParams));
         const job = next(calls.next.length);
         if (job === 'redirect') { res.writeHead(302, { location: 'http://127.0.0.1:9/x' }); return res.end(); }
+        if (job === 'taken') return answer(409, { error: 'name in use' });
         // 'hold': the poll gets no answer (a poll that the coordinator does not end)
         if (job === 'hold') return undefined;
         return job ? answer(200, job) : setTimeout(() => answer(204), 30);

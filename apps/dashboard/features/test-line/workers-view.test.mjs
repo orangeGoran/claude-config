@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { refusedLine, remoteText, runProgress, speedText, statusLine, withRemote, workerPill, workersHtml } from './workers-view.js';
+import { refusedLine, remoteText, runProgress, speedText, statusLine, withRemote, workerPill, workerPills, workersHtml } from './workers-view.js';
 
 const esc = (x) => (x || '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const NOW = 100_000_000;
@@ -193,6 +193,16 @@ test('statusLine: the mem text equals bytesText() of the worker for 204800, 1048
   for (const kb of [204800, 1048575, 1887436]) {
     assert.ok(lines(status({ rssKb: kb }))[0].text.includes(`· mem ${bytesText(kb)} ·`), String(kb));
   }
+});
+
+test('workerPills: one pill per worker with its cores; off and not seen in words; no worker gives nothing', () => {
+  assert.equal(workerPills(null, esc, NOW), '');
+  assert.equal(workerPills({ workers: [] }, esc, NOW), '');
+  const idle = { held: 0, jobs: [] };
+  const h = workerPills({ workers: [worker({ budget: 8 }), worker({ name: '<b>pc', ...idle }), worker({ name: 'old', off: true, ...idle }),
+    worker({ name: 'ends', off: true, held: 2 }), worker({ name: 'lost', seenAt: NOW - 90_000, ...idle })] }, esc, NOW);
+  assert.deepEqual([...h.matchAll(/<span class="([^"]*)">(.*?) <b>(.*?)<\/b><\/span>/g)].map((m) => m.slice(1)), [['chip tl-busy', 'mini', '6/8'],
+    ['chip', '&lt;b&gt;pc', '0/6'], ['chip', 'old', 'off'], ['chip tl-busy', 'ends', '2/6 · off'], ['chip tl-warn', 'lost', 'not seen']]);
 });
 
 test('workerPill: no answer, no worker, only an old worker, only an off worker with no job → null', () => {
