@@ -234,6 +234,7 @@ The run strip lists every plan that can start but has not started under **Ready,
 - A plan whose `Waits for:` lines are met and whose `Sprint:` line names a proposed sprint with a branch says `sprint <name> waits for Confirm`: the watcher does not start it, because Confirm makes `sprint/<name>`. A plan of `dash launch` in such a sprint says `the plan's sprint <name> is proposed`.
 - **Hold** on a row (or in the plan view) holds the plan: the watcher does not start it (`Waits for:` and conductor starts), the line does not start it, and ▶ Launch refuses it with `The plan <slug> is held: click ▶ Release first.` The row then says `⏸ held by you`, the plan row shows the `⏸ held` chip, and the button is **Release**.
 - A held plan in line keeps its place, and the plans after it can start. After **Release**, the line checks again at once.
+- The line checks a plan again just before its start. A hold that came after ▶ Launch keeps the plan in line, and the plans after it can start: a sprint hold (for example a paused sprint), a question for the PO in the local file (`waits for the PO`) or only on origin (`the plan on origin/<base> has a question for the PO: push or pull it`), and a failed fetch (`cannot fetch origin/<base>: tried again at the next check`). A sprint hold or a question that was there at ▶ Launch does not stop the plan: you launched it with that hold. The merge wait of a sprint with a branch always stops it. The row shows the reason; when the gate closes for longer than `DASH_GATE_FRESH_MS`, it shows the gate reason again. **Start now** passes these holds. Example: `orders` is in line and you pause its sprint `demo`: the row says `in line #1 — the plan's sprint demo is paused`, and the plan starts after you resume the sprint.
 - A hold does not stop a start that is already under way (the line marked the plan as started). When that start fails, the plan goes back in line and the hold keeps it there.
 - A hold stays with the plan: it is the `hold` key of the plan in `plan-meta.json`. A status or tag edit keeps it, and ↩ Unarchive brings it back. ⟳ Resume of a run is not held.
 
@@ -574,7 +575,7 @@ You set which waiting plan starts first. When two or more plans wait in **Ready,
 - The **✕** of the caption tag clears your order: the plans start in the line order and the conductor order again. It stops and removes no plan.
 - With a project pick or a search, a move changes only the places of the rows on the screen, among the places they had; the hidden rows keep their places. Example: the order is 1 to 4, a pick shows 2 and 4, and you drag 4 above 2: they swap, and 1 and 3 stay.
 - The order is one list for the computer, in `~/.claude/pipeline-dashboard/start-order.json`. It wins over the launch order of the line and over the sprint order.
-- A plan waits while a plan before it in the order can start: a plan in line whose chat does not work, or a go of the conductor with no hold reason. The row then says `waits for <plan> (start order)`. A held plan (for example "has Waits for lines") does not hold the plans after it.
+- A plan waits while a plan before it in the order can start: a plan in line whose chat does not work, or a go of the conductor with no hold reason. A go whose fetch of origin failed does not hold the plans after it for two checks. The row then says `waits for <plan> (start order)`. A held plan (for example "has Waits for lines") does not hold the plans after it.
 - Example: #77, #73 and #515 wait. You drag #73 onto the upper half of #77. At the next check that finds the gate open, #73 starts; #77 and #515 say "waits for 20261207-093511-unit-suite-reruns (start order)" until then.
 - A plan that you did not order (a new go, a new launch) starts after the ordered plans.
 - A plan that starts, or leaves the line or its go, leaves the order at the next watcher check.
@@ -675,7 +676,7 @@ A narrow bar of icons is at the left edge of the page, in every view. The icons 
 When the side bar is hidden, the plan and the chat use the full width. The browser keeps this choice (`localStorage` key `dash-side-hide`), also after a reload.
 Stats, the Board and Files changed hide the side bar by themselves. In these views, **Plans** or ⌘B leaves the view and shows the side bar: Stats opens the Dashboard, the Board closes, and Files changed goes back to the plan.
 **Chats** shows the [Chats side view](#chats-side-view) in the side bar, in the place of the plan list; its count shows the chats of the project pick that ask you (red), or else the chats that work. **Ship** opens the Dashboard, **Stats** opens [Insights](#insights), and **Settings** opens Settings.
-On a narrow screen (600 px or less), the side bar starts hidden. **Plans** shows it beside the plan, and a click on a plan row opens the plan and hides the side bar again. A narrow screen does not save the choice.
+On a narrow screen (600 px or less), the side bar starts hidden. **Plans** shows it in the place of the plan, over the full width, and each way to open a plan or a chat (a row, the search, an alert) hides the side bar again. A narrow screen does not save the choice.
 Example: you read a plan in a wide Shipyard window. You press ⌘B: the plan list goes away, and the plan uses the full width. You press ⌘B again: the list comes back. You reload the page: the list stays as you left it. In a window of 600 px or less, the list starts hidden after a reload.
 
 ## Chats side view
@@ -1108,7 +1109,7 @@ The dashboard does not start a plan by itself when:
 - you hold it (⏸ Hold, see [Launch queue](#launch-queue)). It starts after ▶ Release.
 - it has a run, a run report or a worktree already.
 - you launched it by hand and that launch failed (the plan shows "didn’t start"). The dashboard keeps that state until it restarts; launch the plan again from the page.
-- its file is not on `origin/<base>` yet: it shows `waits for the push to origin/<base>`. After the push (from any clone), the watcher sees it at its next check and starts it under the rules of this list (the gate, the start order, a hold).
+- its file is not on `origin/<base>` yet: it shows `waits for the push to origin/<base>`. After the push (from any clone), the watcher sees it at its next check and starts it under the rules of this list (the gate, the start order, a hold). When the file on origin has other content than your local file, it shows `the plan on origin/<base> differs from the local file: push or pull it`, and it starts after the two are the same. When the dashboard cannot fetch origin just before the start, it shows `cannot fetch origin/<base>: tried again at the next check`.
 
 A plan with no `Waits for:` line that the conductor starts with `dash launch` (see [The conductor](#the-conductor)): the watcher starts it at its next check as a met plan, with the same rules as above. Its `auto-launch` event has `by: "conductor"`, and its notification says "Started for the conductor".
 
@@ -1739,6 +1740,7 @@ The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Mark
 | `DASH_LAUNCH_GAP_MS` | the least time between two starts, in milliseconds (default `30000`) |
 | `DASH_GATE_FRESH_MS` | how long the last gate check is the reason of a plan under 🚦 Ready, waiting for a run slot, in milliseconds (default two times the longer of `DASH_WATCH_MS` and `DASH_QUEUE_MS`); after that time the row shows no full gate text: a plan in line shows the short reason of the last closed check, any other plan the fallback text |
 | `DASH_GATE_SLOW_MS` | a gate check that takes this many milliseconds or more writes the `launch gate: slow check` line in the server log (default `5000`, at most `600000`); `0` logs every check |
+| `DASH_ORIGIN_FETCH_MS` | the time limit of the `git fetch` of `origin/<base>` just before a plan starts, in milliseconds (default `15000`; `0` also gives the default) |
 | `CHECK_SLOT_DIR` | the pool folder of the [test line](#test-line) that the dashboard reads and writes (default `~/.cache/claude-check-slots`) |
 | `DASH_GATE_HOLD_FILE` | test hook: a JSON file `{ "hold": "test hold" }`; a `hold` text closes the launch gate with that reason |
 | `DASH_TEST_TICK` | test hook: `1` keeps the watcher on with no tick timer and no queue timer (▶ Launch, ▶ Release, a check during a check and the gap retry still check the line); `POST /api/test/tick` runs one watcher tick and one launch-queue check after the ones that run, and answers `{ "tick": n, "ran": true }`, or `"ran": false` when another dashboard of the same HOME holds the watcher lock |

@@ -104,6 +104,15 @@ test('slotReason: in line — start order, chat, last check, launch.reason, fall
   assert.equal(slotReason(row({ launch: queued() })), 'starts at the next check');
 });
 
+test('slotReason: in line — the hold of the last check comes after held by you and before every other reason (#441)', () => {
+  const held = "the plan's sprint demo is paused";
+  const p = { launch: queued({ held, reason: 'runs 3/3' }), startAfter: 'hold-web/first-plan', chatting: true, slotWhy: GATE };
+  assert.equal(slotReason(row(p)), held);
+  assert.equal(slotReason(row({ ...p, hold: HOLD })), 'held by you');
+  assert.equal(slotLabel(row(p)), "in line #1 — the plan's sprint demo is paused");
+  assert.equal(slotReason(row({ launch: queued({ held: null, reason: 'runs 3/3' }) })), 'runs 3/3');
+});
+
 test('slotReason: go plan — go.held, start order, chat, last check, fallback', () => {
   const go = (held) => ({ at: HOLD, held });
   assert.equal(slotReason(row({ go: go('parked'), slotWhy: GATE, chatting: true })), 'parked');

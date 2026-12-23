@@ -4,8 +4,9 @@ import { limitStopKey, limitResumeDue, limitResumeRecords, resumeHeldNext, prune
 import { gateText } from '../../core/launch-gate.mjs';
 import { startRecord, failedStartRetry, dropFailedLaunch } from '../../core/failed-start.mjs';
 import { goAfterCheck, stackPick } from './go-after.mjs';
+import { fetchOrigin, pushHold, readOriginPlan } from '../../core/origin-plan.mjs';
 
-export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'headMoves', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'followStacks', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow', 'gh'];
+export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'headMoves', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'followStacks', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow', 'gh', 'GATE_FRESH_MS'];
 
 export function watcherRoutes(ctx) {
 const QUESTION_TTL = 5 * ctx.WATCH_MS;                     // a ticket's comments are read again after 5 watcher ticks
@@ -343,25 +344,16 @@ const watchProject = async (proj, projects, cache) => {
       goSeen.set(p.slug, rec && (await conductor.goSame(proj, path.join(proj.plansDir, p.file), rec.blob)) ? rec.blob : null);
     };
     // the origin copy of a plan has questions for the PO: a run starts from origin, so it holds too (plan 4c-2 D6a);
-    // a path that is not on origin, and a project with no origin remote (no git repo, or no remote named origin: there
-    // is no origin copy), count as no questions; any other failed read (a timeout, a missing ref, a blob that git cannot
-    // read) holds the plan for this tick
+    // no origin copy counts as no questions; a copy that git cannot read (a missing ref) is fetched once per tick and
+    // read again, and holds the plan for this tick when git still cannot read it
     const poOrigin = new Map();
     const poCheck = async (p) => {
       let text;
       try { text = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { poOrigin.set(p.slug, true); return; }
-      const b = planBase(text) || pipelineBase(proj);
-      const rel = path.relative(proj.root, path.join(proj.plansDir, p.file));
-      const r = await gitRaw(proj.root, ['show', 'origin/' + b + ':' + rel]);
-      if (r.ok) { poOrigin.set(p.slug, poQuestions(r.out).length > 0); return; }
-      // a timeout (git killed: no exit code) holds the plan for this tick, whatever the ref says (D6a)
-      if (typeof r.code !== 'number') { poOrigin.set(p.slug, true); return; }
-      // exit codes and lists only, never git's message text: git translates its messages in another locale;
-      // the ref is there and lists no such path → the path is not on origin; it lists the path → the blob read failed: hold
-      const ls = await gitRaw(proj.root, ['ls-tree', '--name-only', 'origin/' + b, '--', rel]);
-      if (ls.ok) { poOrigin.set(p.slug, ls.out.trim() !== ''); return; }
-      const remote = await gitRaw(proj.root, ['remote']);
-      poOrigin.set(p.slug, remote.ok ? remote.out.split('\n').map((s) => s.trim()).includes('origin') : existsSync(path.join(proj.root, '.git')));
+      const at = { root: proj.root, base: planBase(text) || pipelineBase(proj), rel: path.relative(proj.root, path.join(proj.plansDir, p.file)) };
+      let copy = await readOriginPlan({ gitRaw, existsSync }, at);
+      if (copy.state === 'unreadable' && await once(cache, 'po-fetch ' + at.root + ' ' + at.base, () => fetchOrigin({ gitRaw, existsSync }, at)) === 'ok') copy = await readOriginPlan({ gitRaw, existsSync }, at);
+      poOrigin.set(p.slug, copy.state === 'text' ? poQuestions(copy.text).length > 0 : copy.state === 'unreadable');
     };
     // a plan of a long sprint whose file is not on its sprint branch yet: the merge hold reason, checked before notNow() (3d-3a, D9)
     const mergeSeen = new Map();
@@ -371,20 +363,20 @@ const watchProject = async (proj, projects, cache) => {
       try { text = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { mergeSeen.delete(p.slug); return; }
       mergeSeen.set(p.slug, await sprints.mergeCheck(proj, p.slug, text, cache));
     };
-    // a met Waits for plan whose file is not on origin/<base> yet: the push hold reason, checked before notNow() (#313).
-    // The launcher's own check (`git cat-file -e "$BASE_REF:.plans/$plan_base"`, a path from the repo top); exit codes
-    // only. No origin ref, a go plan or a plans folder that is not <root>/.plans: no hold. One fetch per tick, only
-    // while the path is missing, so a push from any clone counts
+    // a met Waits for plan whose file is not on origin/<base> yet, or differs from the copy there: the push hold reason,
+    // checked before notNow() (#313, #315, #426). No origin ref, a go plan or a plans folder that is not <root>/.plans:
+    // no hold. One fetch per tick, only while there is a reason, so a push from any clone counts
     const pushSeen = new Map();
     const pushCheck = async (p) => {
       let reason = null;
       if (!isGo(p.slug) && path.resolve(proj.plansDir) === path.resolve(proj.root, '.plans')) {
         const base = pipelineBase(proj);
-        const missing = async () => (await gitRaw(proj.root, ['rev-parse', '--verify', '--quiet', 'origin/' + base])).ok
-          && !(await gitRaw(proj.root, ['cat-file', '-e', 'origin/' + base + ':.plans/' + p.file])).ok;
-        if (await missing()) {
+        const file = path.join(proj.plansDir, p.file), rel = path.relative(proj.root, file);
+        const same = async () => { const blob = await conductor.goBlob(proj, rel); return !!blob && conductor.goSame(proj, file, blob); };
+        const why = () => pushHold({ gitRaw, same }, { root: proj.root, base, rel });
+        if (await why()) {
           await once(cache, 'fetch ' + proj.root + ' ' + base, () => gitIn(proj.root, ['fetch', '-q', 'origin', base]));
-          if (await missing()) reason = 'waits for the push to origin/' + base;
+          reason = await why();
         }
       }
       pushSeen.set(p.slug, reason);
@@ -424,7 +416,7 @@ const watchProject = async (proj, projects, cache) => {
       else if (proj.group && conductor.sprintBaseHold(proj.group, nowText)) return true;
       // a Waits for plan whose file is not on origin/sprint/<x> yet waits for the merge of the base branch (D9)
       else if (mergeSeen.get(p.slug)) return true;
-      // a met plan whose file is not on origin/<base> waits for the push: the launcher would skip it (#313)
+      // a met plan whose file is not on origin/<base>, or differs there, waits for the push (#313, #315)
       else if (pushSeen.get(p.slug)) return true;
       // the owner may also have held the plan (⏸ Hold) during the awaits
       const m = loadMeta(proj)[p.slug];
@@ -549,6 +541,16 @@ const watchProject = async (proj, projects, cache) => {
         if (!gate.open) { cache.set('launch-gate-closed', gate); return 'stop'; }
         await launch.testGateDelay();
         if (await pipelineLive(proj, p.slug)) return 'skip';
+        // the checks below read the newest origin copy; its own cache key: the fetch of pushCheck() can be older than the
+        // wait for the start lock. After a failed fetch the launcher could bring a copy that no check saw
+        const base = pipelineBase(proj);
+        const got = await once(cache, 'start-fetch ' + proj.root + ' ' + base, () => fetchOrigin({ gitRaw, existsSync }, { root: proj.root, base }));
+        if (got === 'failed') {
+          if (isGo(p.slug)) { goUnfetched.set(proj.name + '/' + p.slug, Date.now()); ctx.startReady.delete(proj.name + '/' + p.slug); }
+          else next.pushWaits[p.slug] = 'cannot fetch origin/' + base + ': tried again at the next check';
+          return 'skip';
+        }
+        goUnfetched.delete(proj.name + '/' + p.slug);
         await goCheck(p);
         await poCheck(p);
         await mergeCheck(p);
@@ -556,6 +558,8 @@ const watchProject = async (proj, projects, cache) => {
         // from here to the launch no await: no request handler can start the plan in between
         fence();
         if (notNow(p)) return 'skip';
+        // the owner paused, or the usage limit closed the gate, during the git work
+        if (launch.pause.reason() || launch.quotaHoldNow()) return 'stop';
         // the record keeps the lines and the hash of this start: a failed start starts again only after a change (#395)
         let nowText;
         try { nowText = readFileSync(path.join(proj.plansDir, p.file), 'utf8'); } catch { return 'skip'; }
@@ -647,13 +651,15 @@ const refreshOrder = async (projects) => {
       // a plan that the owner holds (⏸ Hold) cannot start: it does not hold the plans after it
       const qp = projects.find((p) => p.name === q.project);
       if (qp && loadMeta(qp)[q.slug]?.hold) continue;
+      // nor does a plan that the last check of the line held (a sprint, the PO, the merge, origin)
+      if (launch.lineHeld(q)) continue;
       if (!(ch && (ch.busy || ch.bg.size || ch.waits.size)) && !chat.parkedWorking(key)) ready.add(key);
     }
     for (const proj of projects) {
       if (!proj.group || !proj.hasPipeline) continue;
       for (const g of await conductor.goList(proj)) {
         waiting.add(proj.name + '/' + g.slug);
-        if (!g.held) ready.add(proj.name + '/' + g.slug);
+        if (!g.held && !(Date.now() - goUnfetched.get(proj.name + '/' + g.slug) <= ctx.GATE_FRESH_MS)) ready.add(proj.name + '/' + g.slug);
       }
     }
   } catch { return order; }
@@ -663,6 +669,7 @@ const refreshOrder = async (projects) => {
   ctx.startReady = new Set(kept.filter((k) => ready.has(k)));
   return kept;
 };
+const goUnfetched = new Map();   // <project>/<slug> of a go plan → when its start fetch failed: it holds no later plan for GATE_FRESH_MS
 let watching = false, lockNoted = false;
 /** One watcher tick over every project. Only the server that holds watcher.lock does the work. */
 const watchTick = async () => {
@@ -784,12 +791,10 @@ const startWatcher = () => {
  */
 const ownsWatcher = () => {
   const { holdsLock, lockState } = ctx;
-
   if (holdsLock()) return true;
   const s = lockState();
   return !!(s.gone || s.stale);
 };
-
 
 return { routes: [], refreshOrder, watchTick, startWatcher, ownsWatcher, get watching() { return watching; } };
 }

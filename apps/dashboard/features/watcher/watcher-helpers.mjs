@@ -84,6 +84,8 @@ const envFor = (h, p, q, extra = {}) => ({
   DASH_STATE_CACHE_MS: '0',
   // the launch gate reads a test hold file (open unless a test closes it), with no gap and a check per tick
   DASH_GATE_HOLD_FILE: path.join(tmp, 'gate-hold.json'), DASH_LAUNCH_GAP_MS: '0', DASH_QUEUE_MS: String(TICK),
+  // the fetch before a start: on a loaded machine a real git fetch can pass the default limit
+  DASH_ORIGIN_FETCH_MS: '60000',
   // the test line budget of the gate: a throwaway pool, not a CHECK_SLOT_DIR of the parent shell
   CHECK_SLOT_DIR: path.join(tmp, 'check-slots'), DASH_BRANCH_SUITE: '0', ...extra,
 });

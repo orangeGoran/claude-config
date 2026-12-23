@@ -65,7 +65,7 @@ const VIEW_KEY = 'dash-side-view';
 export const sideState = { hidden: false, view: 'plans' };
 
 let ctx;
-const narrow = () => matchMedia('(max-width:600px)').matches;
+const narrow = () => !!(globalThis.matchMedia && globalThis.matchMedia('(max-width:600px)').matches);
 /** Gives the view that hides the plan list now, or ''. */
 function blockedNow() {
   if (routerState.pageNow === 'insights') return 'insights';
@@ -121,6 +121,16 @@ export function showSideBar() {
   leaveBlocking();
   sideState.hidden = false;
   sideState.view = 'plans';
+  applySide();
+}
+
+/**
+ * Hides the side bar at 600 px or less, where it covers the plan view, and saves nothing. renderDetail() calls it for
+ * each item that the owner opens (a run strip row, the palette, a new chat, an alert), so the item is on screen.
+ */
+export function hideSideNarrow() {
+  if (sideState.hidden || !narrow()) return;
+  sideState.hidden = true;
   applySide();
 }
 
@@ -183,15 +193,11 @@ export function initActivityBar(operations) {
   });
   // a phone: a plan row opens the plan and the list hides again (a tick of the queue box keeps it); nothing is saved
   byId('side').addEventListener('click', (e) => {
-    if (!narrow()) return;
     if (!e.target.closest('.item[data-key]') || e.target.dataset.check) return;
-    sideState.hidden = true;
-    applySide();
+    hideSideNarrow();
   });
   // the same for a chat row of the Chats view
   byId('chatlist')?.addEventListener('click', (e) => {
-    if (!narrow() || !e.target.closest('[data-chat-row]')) return;
-    sideState.hidden = true;
-    applySide();
+    if (e.target.closest('[data-chat-row]')) hideSideNarrow();
   });
 }
