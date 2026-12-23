@@ -29,7 +29,7 @@ All groups also share one computer. Today the run slots go to the plan that asks
 - **Q1 A — lent slots come back at the next free slots.** A group gets its lent slots back when runs end. No run is stopped.
 - **Q2 — use all slots.** The limit for the whole computer does not change. The shares divide the limit that is set, and they still work when it changes. A share counts only when runs of other groups wait. Free slots are always lent, and one group alone can use all slots.
 - **Q3 B — the global conductor chat gets built too.** It does not wait for a test of the page.
-- **Q4 A, with a setting per sprint — the owner merges by default.** The owner can set for one sprint that the dashboard merges its PRs, for example for a throwaway project.
+- **Q4 A, with a setting per sprint — the owner merges by default.** The owner can set for one sprint that the dashboard merges its PRs, for example for a throwaway project. The setting stays, it is off by default, and only the owner sets it (owner answer of 2026-12-23, 4A with a setting per sprint).
 - **The purpose of the chat is the bigger picture.** The owner asks the global conductor chat for the status over all groups and follows the work on the level of epics, not only sprints and plans. To pass on messages is its second function.
 - **An epic is a GitHub parent issue.** Its tickets are the sub-issues, also from other repos.
 - **The owner keeps the check before each merge** and accepts that wait. The merge list only shows what blocks the most other work.
@@ -40,6 +40,10 @@ All groups also share one computer. Today the run slots go to the plan that asks
 - **(b) The order of the plans** is the list below. The epic data is its own plan 2a before the page (lead, 2026-12-23, from the code check below). Plan 2a needs no other plan and can run at the same time as plan 1. Plan 2b shows the epics of 2a and the shares of plan 1, plan 3 reads the facts of 2a and 2b, and plan 4 needs none of them.
 - **(c) The limits of plan 4.** The dashboard merges only into `sprint/<name>`, never into the base branch, and only with green checks, no conflict and no open question. The PR from the sprint branch to the base branch stays with the owner. Only the owner changes the setting, not a conductor.
 - **(d) The epic view.** The page shows each epic with its tickets as done, running, waits for the owner, and no plan yet. The chat gives the reason with each answer. It proposes a missing link between a ticket and an epic, and GitHub changes only after the owner approves it.
+- **(e) A fifth state (Q1 A).** A ticket that has a plan but fits none of the four states shows as "planned, waits", with the reason: its plan waits for a slot, its run failed, or it waits for the PO. "Waits for the owner" then shows only what the owner must do.
+- **(f) When a ticket is done (Q2 A).** A ticket is done when all its plans are merged, or when its issue is closed as done. While the issue is open, it gets the note "still open on GitHub".
+- **(g) Movement of an epic (Q3 A).** A new plan, a started run, an opened or merged PR, or a closed ticket. Comments and edits do not count.
+- **(h) The PR from the sprint branch to the base branch (Q5 A).** It stays with the owner, also in a sprint with the merge setting. This confirms (c), and the owner was told.
 
 ## What the dashboard reads today (code check, 2026-12-23)
 
@@ -53,7 +57,7 @@ All groups also share one computer. Today the run slots go to the plan that asks
 
 1. **Group order and slot shares in the launch queue** — `.plans/20261223-143555-group-slot-shares.md`. One group order with a weight per group in Settings, one share check for every automatic start (the launch line, the watcher starts, the resumes after Pause all and after a usage limit), and the reason on each waiting row.
 2. **The epics and the page for all groups.** Two plans, because the page has nothing to show without the data:
-   - **2a — The epic data** — not written yet. The watcher reads the open parent issues of the repos of all groups and their sub-issues, and gives each epic with its tickets and their states as facts for the page and the chat.
+   - **2a — The epic data** — `.plans/20261223-150046-epic-data.md`. The dashboard that holds the watcher lock reads the open parent issues of the repos of all groups and their sub-issues, and gives each epic with its tickets and their states as facts for the page and the chat.
      - What counts: a parent issue with at least one sub-issue that is not a PO question. A sub-issue with the `po-q` marker, or with the title that `ask-po` and the finish step write (`PO question <id>: …`), is no ticket. An issue with the `shipyard-sprint` marker is no epic and no ticket.
      - The counts come from the filtered list, never from `sub_issues_summary`.
      - The state of a ticket comes from its plans in all groups (`planRows()` and `planStep()` in `core/groups.mjs`) and from its GitHub state. An issue that was closed as not planned is not done work.
@@ -72,10 +76,4 @@ All groups also share one computer. Today the run slots go to the plan that asks
 
 ## Open decisions
 
-For the owner. None of them stops plan 1.
-
-- **Before plan 2a: how does a ticket show that has a plan but fits none of the four states?** Example: the plan of `#104` is ready but waits for a slot, its run failed, or it waits for the PO. A (recommended): a fifth state "planned, waits" with the reason. The other four then stay exact, and "waits for the owner" shows only what the owner must do. B: only four states; such a ticket shows as "running", with the reason beside it.
-- **Before plan 2a: when is a ticket done?** Example: the PR of `#102` is merged into `sprint/demo`, but the issue is still open on GitHub. A (recommended): done when the issue is closed or all its plans are merged, as on the sprint card; an open issue gets the note "still open on GitHub". B: done only when the issue is closed.
-- **Before plan 2a: what counts as movement of an epic?** A (recommended): a new plan, a started run, an opened or merged PR, or a closed ticket. B: also each comment or edit on GitHub. With B, an epic with much talk and no work never shows as "did not move".
-- **Before plan 4: does the merge setting per sprint stay?** Q4 lets the dashboard merge the PRs of a sprint that the owner sets. The newer answer says that the owner checks before each merge. A (recommended): both stay; the check is the rule, and a sprint that the owner sets is the exception. B: plan 4 goes away.
-- **Before plan 4, only when it stays: does the setting also cover the PR from the sprint branch to the base branch?** The conductor decision (c) says no. A throwaway project can want a wider meaning. A (recommended): no, the owner merges that PR. B: yes, for a sprint where the owner sets it separately.
+None now.
