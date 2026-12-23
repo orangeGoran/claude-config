@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The Test line drawer is easier to read. It shows first the runs that run, the runs that wait and the branch suites with a problem. The details of a run, the healthy branches, the test workers and the log are in folds that stay open while the drawer reloads. Restart the dashboard after the update.
+internal: |
+  `features/test-line/drawer.js` draws lists in place of tables, and each run shows once: a part on a test worker is in the Running list, not also under its worker. `runProgress()` in `workers-view.js` sums the live status of the parts. The open folds are in `openFolds`, and the focus goes back to the same control after each 5 s redraw. No endpoint changes.
