@@ -12,6 +12,7 @@ import { insightsRoutes, INSIGHTS_NEEDS } from './insights/routes.mjs';
 import { ledgerRoutes, LEDGER_NEEDS } from './checklist/routes.mjs';
 import { plansRoutes, PLANS_NEEDS } from './plans/routes.mjs';
 import { contractsJumpRoutes, CONTRACTS_JUMP_NEEDS } from './contracts-jump/routes.mjs';
+import { epicsRoutes, EPICS_NEEDS } from './epics/routes.mjs';
 import { launchRoutes, LAUNCH_NEEDS } from './launch/routes.mjs';
 import { githubRoutes, GITHUB_NEEDS } from './pr/routes.mjs';
 import { fastLaneRoutes, FAST_LANE_NEEDS } from './fast-lane/routes.mjs';
@@ -33,6 +34,7 @@ export const FEATURES = [
   { name: 'after-merge', routes: afterMergeRoutes, needs: AFTER_MERGE_NEEDS, css: ['after-merge.css'], page: ['card.js'] },
   { name: 'checklist', routes: ledgerRoutes, needs: LEDGER_NEEDS, css: ['sidebar.css', 'cards.css', 'peek.css', 'dock.css'], page: ['panel.js', 'view.js', 'peek.js', 'dock.js', 'lead-history.js', 'shadow-view.js'], oldPage: { 'panel.js': 'checklist/panel.js', 'view.js': 'checklist/view.js' } },
   { name: 'contracts-jump', routes: contractsJumpRoutes, needs: CONTRACTS_JUMP_NEEDS, css: ['jump-card.css'], page: ['jump-card.js'], oldPage: { 'jump-card.js': 'checklist/jump-card.js' } },
+  { name: 'epics', routes: epicsRoutes, needs: EPICS_NEEDS },
   { name: 'fast-lane', routes: fastLaneRoutes, needs: FAST_LANE_NEEDS, page: ['page.js'], oldPage: { 'page.js': 'fast-lane.js' } },
   { name: 'fleet', routes: fleetRoutes, needs: FLEET_NEEDS, css: ['fleet.css'], page: ['drawer.js'], oldPage: { 'drawer.js': 'drawers/fleet.js' } },
   { name: 'insights', routes: insightsRoutes, needs: INSIGHTS_NEEDS, css: ['insights.css'], page: ['weeks.js', 'speed.js', 'top.js', 'page.js', 'pull-requests.js', 'quality.js', 'projects.js', 'filters.js', 'insights-math.js', 'phases.js', 'panel-kit.js', 'chat-kinds.js', 'run-usage-view.js', 'account-panel.js'], oldPage: { 'weeks.js': 'stats/weeks.js', 'speed.js': 'stats/speed.js', 'top.js': 'stats/top.js', 'page.js': 'stats/page.js', 'pull-requests.js': 'stats/pull-requests.js', 'quality.js': 'stats/quality.js', 'projects.js': 'stats/projects.js', 'filters.js': 'stats/filters.js', 'insights-math.js': 'insights-math.js', 'phases.js': 'stats/phases.js', 'panel-kit.js': 'stats/panel-kit.js', 'chat-kinds.js': 'stats/chat-kinds.js' } },

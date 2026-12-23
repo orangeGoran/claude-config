@@ -100,7 +100,7 @@ const NO_OWNER_LINE_RE = /^([-*+]\s*)?(none|n\/a|-+)\.?$/i;
  * nor ends such a section. No such section → false.
  * Example: `## Questions:` with `### Question 1: Which tax rate?` → true; `## Questions` with `- None` → false.
  */
-function hasOwnerQuestions(report) {
+export function hasOwnerQuestions(report) {
   const lines = String(report).split('\n');
   let fence = false, inside = false;
   for (const l of lines) {

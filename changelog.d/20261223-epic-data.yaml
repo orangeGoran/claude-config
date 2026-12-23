@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard can now list the epics of all project groups. An epic is an open GitHub issue with sub-issues that are tickets. The new command shows each ticket with its state, the reason why it waits, and the last movement of the epic. It only reads GitHub, every 10 minutes, and there is no page for it yet.
+internal: |
+  New feature folder `apps/dashboard/features/epics/` with `GET /api/epics` and the command `dash epics [<group>] [--no-epic] [--json]`. The dashboard that holds the watcher lock refreshes `epics.json` in its data folder every `DASH_EPICS_MS` (default 600000, `0` turns it off). A failed read keeps the old facts and shows the error. The shared sub-issue read (`SUB_JQ` in `routes/gh-lists.mjs`) now also gives `title`, `closedAt` and `stateReason`.

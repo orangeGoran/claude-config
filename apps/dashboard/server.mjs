@@ -111,6 +111,7 @@ Environment
                       the same branch, in ms (default 3600000)
   DASH_SUITE_LOOK_MS=<n>
                       how often the branch tips on origin are read, in ms (default 300000)
+  DASH_EPICS_MS=<n>   how often the epics are read from GitHub, in ms (default 600000; 0 = off)
   DASH_QUEUE_MS=<n>   how often the launch queue starts the next plan in line, in ms
                       (default 30000; 0 turns the queue off: plans start at once).
                       The queue is off when the watcher is off

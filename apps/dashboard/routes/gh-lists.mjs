@@ -193,8 +193,8 @@ const listQuestions = async (proj, t) => {
   rows.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || (+a.id || 0) - (+b.id || 0));
   return { ok: true, rows };
 };
-/** The jq filter of the sub-issue read: one JSON line per sub-issue, the whole body (never cut), its repo from `repository_url`. */
-const SUB_JQ = '.[] | {number, repo: (.repository_url | split("/repos/") | .[1]), body: (.body // ""), user: .user.login, association: .author_association, createdAt: .created_at, updatedAt: .updated_at, state, comments, url: .html_url}';
+/** The jq filter of the sub-issue read: one JSON line per sub-issue, the whole body (never cut), its repo from `repository_url`, its title, and when and why it was closed (`closedAt`, `stateReason`). */
+const SUB_JQ = '.[] | {number, repo: (.repository_url | split("/repos/") | .[1]), body: (.body // ""), user: .user.login, association: .author_association, createdAt: .created_at, updatedAt: .updated_at, state, comments, url: .html_url, title, closedAt: .closed_at, stateReason: .state_reason}';
 const isStr = (v) => typeof v === 'string';
 /** Tells if `v` is a good row of the sub-issue list (the SUB_JQ shape). */
 const goodSub = (v) => !!v && typeof v === 'object' && isStr(v.body) && Number.isInteger(v.number) && v.number > 0
