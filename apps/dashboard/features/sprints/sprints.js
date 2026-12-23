@@ -1,4 +1,6 @@
 import { icon } from '../../page/js/icons.js';
+import { sprintMergingNext } from './sprint-merging.js';
+import { sprintSyncProblems } from './sprint-problems.js';
 let ctx;
 export function initSprints(operations) { ctx = operations; }
 
@@ -131,10 +133,10 @@ function sprintPeekKeys(s) {
 }
 /**
  * Gives the number of tickets that match the search text `q` (sprintTicketHit()) in the sprints of `list` that are
- * active, paused, proposed or ended: the sprints that the search view shows.
+ * active, paused, merging, proposed or ended: the sprints that the search view shows.
  */
 function ckMatchCount(list, q) {
-  return (Array.isArray(list) ? list : []).filter((s) => ['active', 'paused', 'proposed', 'ended'].includes(s.status))
+  return (Array.isArray(list) ? list : []).filter((s) => ['active', 'paused', 'merging', 'proposed', 'ended'].includes(s.status))
     .reduce((n, s) => n + (s.tickets || []).filter((t) => sprintTicketHit(t, q)).length, 0);
 }
 /**
@@ -271,6 +273,8 @@ function sprintNext(s, now, cond) {
   // a paused sprint starts no plan and gets no new work from the conductor; runs that are already going finish
   if (s.status === 'paused') return you('Paused: its plans do not start and the conductor gives it no new work. Runs that are already going finish. Other plans can run' +
     (s.everythingElse === 'runs' ? '.' : ', also while the sprint says everything else waits.'), act('active', icon('play') + 'Resume'));
+  // an ended sprint with a branch: its merge-back PRs come next
+  if (s.status === 'merging') return sprintMergingNext(s, ctx.esc, ctx.escA);
   if (s.status !== 'active') return null;
   if ((s.errors || []).length) return you('Fix the errors in the file: until then the sprint holds nothing and its plans cannot start.', act('open', icon('edit') + 'Edit'));
   const f = sprintFacts(s, now);
@@ -574,8 +578,7 @@ function sprintSyncParts(s) {
   const running = repos.filter((r) => r.running);
   const behind = repos.filter((r) => r.behind > 0);
   const unknown = repos.filter((r) => r.behind == null);
-  // a conflict or stop counts only while the repo is still behind: a later merge by hand makes it old news
-  const problems = repos.filter((r) => r.behind !== 0 && !r.running && (r.result === 'conflicts' || r.result === 'stopped'));
+  const problems = sprintSyncProblems(repos);
   return { repos, baseText: bases.join(' / ') || 'the base branch', running, behind, unknown, problems,
     calm: !running.length && !behind.length && !problems.length };
 }
@@ -629,7 +632,7 @@ function sprintSyncHtml(s, now = Date.now()) {
 /**
  * Gives the HTML of the "Sprints" box for the `sprints` items of GET /api/ledger (docs/plans-dashboard.md, "Sprints")
  * at `now` (ms), or '' when no sprint is active or proposed and no plan names a sprint that is not active. The cards are
- * grouped by state (active, paused, proposed, then the warning cards); with more than one card, the heading counts them
+ * grouped by state (active, paused, merging: an ended sprint whose merge-back is not done, proposed, then the warning cards); with more than one card, the heading counts them
  * and each group has its own heading. Each active, paused or proposed sprint is one open card (no fold): its head holds
  * its name (a click copies it, data-sprint-name), status, priority, time left, ✎ Edit and ⋯ (End); its goal; the
  * filter pills of its sections (ctx.ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
@@ -648,7 +651,7 @@ function sprintSyncHtml(s, now = Date.now()) {
 function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null, q = '') {
   const search = !!String(q || '').trim();
   // a plan that names a missing or ended sprint is a warning too, also with no active or proposed sprint
-  const card = (s) => s.status === 'active' || s.status === 'paused' || s.status === 'proposed';
+  const card = (s) => s.status === 'active' || s.status === 'paused' || s.status === 'merging' || s.status === 'proposed';
   if (!Array.isArray(list) || !list.some((s) => card(s) || (s.others || []).length)) return '';
   const btn = (act, name, label, cls = 'mini') => '<button class="' + cls + '" data-sprint-act="' + act + '" data-sprint="' + ctx.escA(name) + '">' + label + '</button>';
   // the name of a card with its state dot; a click copies the name (bindSprintBox())
@@ -667,7 +670,7 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
           : 'names the ' + (s.status || 'inactive') + ' sprint ' + (s.name || '') + ': the plan gets no sprint priority. Move it to an active sprint or remove its Sprint line.') + '</span>') + '</div>').join('');
   };
   // the cards by state, in this order; each group keeps the order of `list` (priority, then name)
-  const groups = { active: [], paused: [], proposed: [], fix: [] };
+  const groups = { active: [], paused: [], merging: [], proposed: [], fix: [] };
   for (const s of list) {
     const name = String(s.name || '');
     let h = '';
@@ -684,17 +687,17 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
     }
     // a selected pill shows only its own sprint; a search shows each sprint with a matching ticket
     if (search ? !(s.tickets || []).some((t) => sprintTicketHit(t, q)) : pick != null && name !== pick) continue;
-    const f = sprintFacts(s, now);
+    const f = sprintFacts(s, now), merging = s.status === 'merging';
     const errs = s.errors || [];
-    const left =!Number.isFinite(s.deadline) ? '' : s.deadline > now ? ckSpan(s.deadline - now) + ' left' : 'deadline passed';
+    const left = merging || !Number.isFinite(s.deadline) ? '' : s.deadline > now ? ckSpan(s.deadline - now) + ' left' : 'deadline passed';
     // the Next of the sprint: the Next card on top of the table
-    const nx = s.status === 'active' || s.status === 'paused' ? sprintNext(s, now, cond) : null;
+    const nx = s.status === 'active' || s.status === 'paused' || merging ? sprintNext(s, now, cond) : null;
     // one card per sprint, always open; a click on the name copies it
     h += '<div class="ck-box ck-sprint ck-spf"><div class="ck-sp-top">' +
       '<div class="ck-sp-head">' + nameHtml(name, s.status === 'active' ? 'ok' : 'warn') +
       '<span class="' + (s.status === 'active' ? 'chip ok' : 'chip warn') + '">' + ctx.esc(s.status) + '</span>' +
       '<span class="ck-sp-meta">priority ' + ctx.esc(String(s.priority ?? '?')) + (left ? ' · ' + ctx.esc(left) : '') + '</span>' +
-      (f.missed.length ? '<span class="ck-sp-meta bad">' + ctx.esc(f.missed.map((c) => cpName(c)).join(', ')) + ' missed</span>'
+      (merging ? '' : f.missed.length ? '<span class="ck-sp-meta bad">' + ctx.esc(f.missed.map((c) => cpName(c)).join(', ')) + ' missed</span>'
         : f.soon ? '<span class="ck-sp-meta ck-soon">' + ctx.esc(cpName(f.next)) + ' due in ' + ctx.esc(ckSpan(f.next.at - now)) + '</span>' : '') +
       '<span class="ck-sp"></span>' +
       // Pause holds the sprint's plans and the conductor's work on it; Resume makes it active again (POST /api/sprint/status)
@@ -702,6 +705,8 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
       btn('open', name, icon('edit') + 'Edit') +
       '<details class="ck-menu"><summary class="mini" title="More actions" aria-label="More actions for sprint ' + ctx.escA(name) + '">' + icon('more', 'solo') + '</summary>' +
       '<div class="ck-menu-pop">' + (s.status === 'proposed' ? btn('discard', name, 'Discard proposal…', 'mini ck-danger')
+        : merging ? '<button class="mini" data-sprint-force="' + ctx.escA(name) + '" title="Open the next merge-back PR even when the full suite of sprint/' +
+          ctx.escA(name) + ' is red or has not run.">' + icon('warn') + 'Force merge-back…</button>'
         : btn('ended', name, 'End sprint…', 'mini ck-danger')) + '</div></details></div></div>';
     // the Next card on top; its ticket's row is marked in the table, one row per ticket in the sprint's order
     if (search) {
@@ -731,12 +736,12 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         // the sprint issue on GitHub (docs/plans-dashboard.md, "The sprint issue"), and its last error
         (s.issue && s.issue.url ? ' · <a href="' + ctx.escA(s.issue.url) + '" target="_blank" rel="noopener">issue #' + ctx.esc(String(s.issue.number || '')) + '</a>' : '') +
         (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') +
-        (s.label && s.label.error ? ' · <span class="bad">label: ' + ctx.esc(s.label.error) + '</span>' : '') + '</span>' + sprintEnginesHtml(s) + '</div>' +
+        (s.label && s.label.error ? ' · <span class="bad">label: ' + ctx.esc(s.label.error) + '</span>' : '') + '</span>' + (merging ? '' : sprintEnginesHtml(s)) + '</div>' +
       // the PO review requests that failed or are not confirmed (docs/plans-dashboard.md, "PO review handoff")
       reviewLinesHtml(s.reviews) + '</div>';
     groups[s.status].push(h);
   }
-  const heads = [['active', 'Active'], ['paused', 'Paused'], ['proposed', 'Proposed'], ['fix', 'Plans that name no live sprint']].filter(([k]) => groups[k].length);
+  const heads = [['active', 'Active'], ['paused', 'Paused'], ['merging', 'Merging back'], ['proposed', 'Proposed'], ['fix', 'Plans that name no live sprint']].filter(([k]) => groups[k].length);
   if (search && !heads.length) return '';
   const many = (search || pick == null) && heads.reduce((n, [k]) => n + groups[k].length, 0) > 1;
   // with more than one card: one count line on top, and a heading over each state

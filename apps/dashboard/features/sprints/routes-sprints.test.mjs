@@ -26,6 +26,7 @@ const SESSION_SRC = readFileSync(new URL('./sprint-session.mjs', import.meta.url
 // merge-back.mjs too (mergeBack(ctx, …))
 const BACK_SRC = readFileSync(new URL('./merge-back.mjs', import.meta.url), 'utf8');
 // po-review-sync.mjs too (poReviewSync(ctx, …))
+const BACK_STATE_SRC = readFileSync(new URL('./merge-back-state.mjs', import.meta.url), 'utf8');
 const REVIEW_SRC = readFileSync(new URL('./po-review-sync.mjs', import.meta.url), 'utf8');
 // sprint-status.mjs too (sprintStatusRoute(ctx, …))
 const STATUS_SRC = readFileSync(new URL('./sprint-status.mjs', import.meta.url), 'utf8');
@@ -115,7 +116,7 @@ test('SPRINTS_NEEDS: the fake context has every key, and a missing key is named'
 });
 
 test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does not name', () => {
-  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC + '\n' + MERGE_SRC + '\n' + SESSION_SRC + '\n' + BACK_SRC + '\n' + REVIEW_SRC + '\n' + STATUS_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
+  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC + '\n' + MERGE_SRC + '\n' + SESSION_SRC + '\n' + BACK_SRC + '\n' + BACK_STATE_SRC + '\n' + REVIEW_SRC + '\n' + STATUS_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
   assert.ok(read.size > 0);
   for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT'])
     assert.ok(read.has(k), k);

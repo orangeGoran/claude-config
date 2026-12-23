@@ -40,7 +40,10 @@ const resolveSubUrl = (url, origin) => {
 };
 
 /**
- * Makes the handler of POST /api/sprint/merge-back from the server context `ctx` and `load` (loadSprints() of
+ * Gives `{ run, look }`. `look(group, name)` is the read-only walk of the watcher (./merge-back-state.mjs): it opens no PR
+ * and starts no suite (a repo whose PR can open gives `no PR yet`), and gives a promise of `{ done, repos }`, or null when
+ * a walk of the group runs. `run` waits for a running look, so a look never refuses a merge-back.
+ * `run` is the handler of POST /api/sprint/merge-back, made from the server context `ctx` and `load` (loadSprints() of
  * features/sprints/routes.mjs). The handler takes the body `{ group, name, force? }` and gives a promise of
  * `{ code, body }`. `force: true` opens the next PR past the full suite hold (only that hold); another value that is
  * not `false` gives 400 `bad force`.
@@ -56,7 +59,16 @@ const resolveSubUrl = (url, origin) => {
 export function mergeBack(ctx, { load }) {
   /** The groups whose merge-back walk runs now (D8): checked and added with no await between. */
   const mergeBackBusy = new Set();
-  return async (b) => {
+  /** The running read-only look of each group (a promise that never rejects). */
+  const looking = new Map();
+  const look = (group, name) => {
+    if (mergeBackBusy.has(group) || looking.has(group)) return Promise.resolve(null);
+    const projects = ctx.allProjects().filter((p) => p.group === group && p.hasPipeline);
+    const job = walk(ctx, projects, name, sprintBranchName(name), false, true).then((repos) => ({ done: mergeBackDone(repos), repos }));
+    looking.set(group, job.catch(() => {}).then(() => { looking.delete(group); }));
+    return job;
+  };
+  const run = async (b) => {
     const no = (code, error) => ({ code, body: { error } });
     const group = String((b && b.group) || '').toLowerCase();
     if (!ctx.groupChatProj(group)) return no(400, 'bad group');
@@ -77,6 +89,7 @@ export function mergeBack(ctx, { load }) {
     if (!projects.length) return no(409, 'the group has no pipeline repo');
     const conductor = ctx.conductorNow();
     if (!conductor.ownsConductors()) return { code: 200, body: { ok: false, output: conductor.NOT_OWNER } };
+    if (looking.has(group)) await looking.get(group);
     if (mergeBackBusy.has(group)) return { code: 200, body: { ok: false, output: 'a merge-back of ' + group + ' runs: try again' } };
     mergeBackBusy.add(group);
     try {
@@ -94,6 +107,7 @@ export function mergeBack(ctx, { load }) {
       mergeBackBusy.delete(group);
     }
   };
+  return { run, look };
 }
 
 /** The answer of underLock() when the root lock is held. */
@@ -110,9 +124,9 @@ const underLock = async (push, root, fn) => {
 };
 
 /**
- * Builds the repo list of the walk (D2) and walks it (D3). Gives one result per project, in the merge-back order.
+ * Builds the repo list of the walk (D2) and walks it (D3); with `look`, it opens no PR and starts no suite. Gives one result per project, in the merge-back order.
  */
-async function walk(ctx, projects, name, branch, force) {
+async function walk(ctx, projects, name, branch, force, look = false) {
   const push = ctx.dashPushNow();
   const items = [];
   // a .claude/bootstrap.json that cannot be read counts as no role (rank 1, plan D2)
@@ -147,7 +161,7 @@ async function walk(ctx, projects, name, branch, force) {
   for (let i = 0; i < order.length; i++) {
     const it = order[i];
     if (stop) { out.push({ project: it.project, base: it.base, result: 'waits for', cause: stop }); continue; }
-    const r = await oneRepo(ctx, push, it, { name, branch, order, index: i, force });
+    const r = await oneRepo(ctx, push, it, { name, branch, order, index: i, force, look });
     out.push(r);
     if (!mergeBackDone([r])) stop = it.project;
   }
@@ -190,7 +204,7 @@ async function subUrls(ctx, push, it) {
 
 /**
  * Gives the merge-back result of one repo (D3–D7, D9): `it` is an item of the walk, `w` is
- * `{ name, branch, order, index, force }`. The git checks run under the root lock of the repo. After the lock, the
+ * `{ name, branch, order, index, force, look }`. The git checks run under the root lock of the repo. After the lock, the
  * full suite of the sprint tip must be green (`mergeBackRun()` of the branch suites, through `ctx.suiteNow()`): else
  * the repo is held with the suite text, and the suite starts when it has no result of the tip. With `force`, the repo
  * opens its PR past the suite hold (no suite start), with the line `Forced by the owner: <text>.` in the PR body, and an
@@ -228,7 +242,8 @@ async function oneRepo(ctx, push, it, w) {
   if (!r.post) return r;
   // the full suite of the tip is the last check, after the root lock (the suite job takes the same lock)
   const suite = ctx.suiteNow();
-  const v = suite.mergeBackRun(it.project, branch, r.post.tip, { sprint: w.name, peek: w.force });
+  const v = suite.mergeBackRun(it.project, branch, r.post.tip, { sprint: w.name, peek: w.force || w.look });
+  if (w.look && (v.off || v.pass)) return res('no PR yet', { plans: r.post.plans });
   if (v.off || v.pass) return openPr(ctx, it, w, readPrs, res, failed, r.post);
   const text = suite.holdText(branch, v);
   if (!w.force) return res('held', { cause: text, plans: r.post.plans });

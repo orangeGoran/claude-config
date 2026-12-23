@@ -263,7 +263,7 @@ function bindSprintBox(body, group) {
     // a button in a fold's summary (✎ Edit of a history row) does not open or close the fold
     if (e) e.preventDefault();
     const act = b.dataset.sprintAct, name = b.dataset.sprint;
-    if (act === 'ended' && !confirm('End sprint ' + name + '?')) return;
+    if (act === 'ended' && !confirm('End sprint ' + name + '?\nA sprint with its own branch stays in the list until its merge-back PRs are merged.')) return;
     if (act === 'discard' && !confirm('Discard the proposed sprint ' + name + '? Its file is removed; the conductor can propose it again.')) return;
     if (act === 'merge') {
       // "Merge <base> now" of a long sprint: the merges run in the background; the sync line shows them (POST /api/sprint/merge)
@@ -289,20 +289,21 @@ function bindSprintBox(body, group) {
     ctx.renderChecklist(true);
   }));
   // Force merge-back… of an ended long sprint: the next PR opens past the full suite hold (POST /api/sprint/merge-back, force)
-  body.querySelectorAll('[data-sprint-force]').forEach((b) => {
-    const name = b.dataset.sprintForce, key = group + '\n' + name;
+  // the Next card of a merging sprint has the same walk with no force (data-sprint-back)
+  body.querySelectorAll('[data-sprint-force], [data-sprint-back]').forEach((b) => {
+    const force = b.dataset.sprintForce != null, name = force ? b.dataset.sprintForce : b.dataset.sprintBack, key = group + '\n' + name;
     // a state tick draws the button again while its walk runs: the new button stays disabled too
     if (forceBusy.has(key)) b.disabled = true;
     b.addEventListener('click', async (e) => {
       // the button is in a fold's summary: it does not open or close the fold
       if (e) e.preventDefault();
       if (forceBusy.has(key)) return;
-      if (!confirm('Force the merge-back of sprint ' + name + '? The next PR opens even when the full suite of sprint/' + name + ' is red or has not run.')) return;
+      if (force && !confirm('Force the merge-back of sprint ' + name + '? The next PR opens even when the full suite of sprint/' + name + ' is red or has not run.')) return;
       // the walk can take a while (git, gh): a second click does not start a second merge-back
       b.disabled = true;
       forceBusy.add(key);
       try {
-        const r = await ctx.post('/api/sprint/merge-back', { group, name, force: true });
+        const r = await ctx.post('/api/sprint/merge-back', { group, name, ...(force ? { force: true } : {}) });
         alert(mergeBackText(r));
       } catch (e) { alert('⚠️ Cannot run the merge-back: ' + String((e && e.message) || e)); }
       finally { forceBusy.delete(key); }

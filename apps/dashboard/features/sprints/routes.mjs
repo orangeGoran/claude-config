@@ -25,6 +25,7 @@ import { poReviewSync } from './po-review-sync.mjs';
 import { sprintMerge } from './sprint-merge.mjs';
 import { sprintSession, mergeSessionArgs } from './sprint-session.mjs';
 import { mergeBack } from './merge-back.mjs';
+import { mergeBackState, MERGING } from './merge-back-state.mjs';
 import { sprintEdit } from './sprint-edit.mjs';
 import { followUpReader, sprintFollowUps } from './follow-ups.mjs';
 import { ENGINE_STEPS, ENGINE_GLOBAL, engineChoices, isEngineValue } from '../../engines.mjs';
@@ -265,6 +266,16 @@ export function sprintsRoutes(ctx) {
     }
     return m;
   };
+  /** The ordered merge-back of an ended long sprint (./merge-back.mjs), and its saved state (./merge-back-state.mjs). */
+  const backWalk = mergeBack(ctx, { load: loadSprints });
+  const backState = mergeBackState(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g), look: backWalk.look });
+  /** The handler of POST /api/sprint/merge-back: it saves the answer of the walk. */
+  const back = async (b) => {
+    const r = await backWalk.run(b);
+    try { if (r.code === 200) backState.save(String(b.group).toLowerCase(), b.name, r.body); }
+    catch (e) { console.log('merge-back state ' + b.group + '/' + b.name + ': ' + redact(String((e && e.message) || e))); }
+    return r;
+  };
   /** The PO review part (./po-review-sync.mjs): the record file, the step of the watcher and the `reviews` field. */
   const reviews = poReviewSync(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g) });
   /** The sprint issue part (./issue-sync.mjs): the record file, the sync of the watcher step and the `issue` field. */
@@ -286,7 +297,9 @@ export function sprintsRoutes(ctx) {
    * its work created, sprintFollowUps() of ./follow-ups.mjs; a `missing` entry gives []; none with `liveOnly`), and, for an active or paused long sprint, `sync` (syncOf() of ./sprint-merge.mjs: per pipeline repo the count of base commits that sprint/<name> lacks, the running merge and the last merge result).
    * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active and then paused by
    * priority and name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
-   * With `liveOnly`, only the sprints with a status of LIVE_STATUSES (proposed, active, paused): no ended sprint, no
+   * An ended sprint with a branch has the status `merging` and `mergeBack` (`{ repos }`, the last walk) until its
+   * merge-back is done (./merge-back-state.mjs); it has no report yet and is never cut.
+   * With `liveOnly`, only the sprints with a status of LIVE_STATUSES (proposed, active, paused) or `merging`: no other ended sprint, no
    * `missing` entry, and no read of the sprint event log (sprintTimes()) and no report (sprintReport()). The Chats side view
    * of GET /api/state uses it.
    */
@@ -294,14 +307,16 @@ export function sprintsRoutes(ctx) {
     const now = Date.now();
     const rows = planRows(ctx.groupProjects(group, st), now, ctx.STALE_RUN_MS);
     const saved = loadSprintState(group), notes = loadSprintNotes(group), marks = loadSprintDone(group);
-    const files = liveOnly ? loadSprints(group).filter((s) => LIVE_STATUSES.includes(s.sprint.status)) : loadSprints(group);
+    // an ended sprint with a branch keeps its place in the list until its merge-back is done
+    const backs = backState.load(group), isMerging = (s) => backState.isMerging(group, s, backs);
+    const files = liveOnly ? loadSprints(group).filter((s) => LIVE_STATUSES.includes(s.sprint.status) || isMerging(s)) : loadSprints(group);
     const live = files.filter((s) => LIVE_STATUSES.includes(s.sprint.status))
       .map((s) => ({ name: s.name, status: s.sprint.status, tickets: s.sprint.tickets }));
     // a done plan of an ended sprint is history, not a warning: only the plans that can still run count; a parent plan
     // never runs (its step never becomes done), so it never counts
     const open = (r) => !r.archived && !r.parent && r.step !== 'done';
     const othersOf = (name) => rows.filter((r) => r.sprint === name && open(r)).map((r) => ({ project: r.project, slug: r.slug, title: r.title }));
-    const times = files.some((s) => s.sprint.status === 'ended') ? sprintTimes(group) : new Map();
+    const times = files.some((s) => s.sprint.status === 'ended' && !isMerging(s)) ? sprintTimes(group) : new Map();
     const recs = issues.loadIssues(group);
     const lrecs = labels.loadLabels(group);
     const rv = reviews.load(group);
@@ -310,16 +325,18 @@ export function sprintsRoutes(ctx) {
     const fu = liveOnly ? null : followUps.items(ctx.allProjects().filter((p) => p.group === group).map((p) => ctx.eventsFile(p)));
     const list = files.map((s) => {
       const v = sprintView(s.name, s.sprint, rows, saved[s.name], now, marks[s.name]);
-      const report = s.sprint.status === 'ended' ? sprintReport(v, rows, { usage: planUsage, minutes: runMinutes, times: times.get(s.name) }) : null;
+      const merging = isMerging(s);
+      const report = s.sprint.status === 'ended' && !merging ? sprintReport(v, rows, { usage: planUsage, minutes: runMinutes, times: times.get(s.name) }) : null;
       const overlaps = new Map(sprintOverlaps(s.name, s.sprint.tickets, live).map((o) => [o.ref, o.sprints]));
       return {
-        ...v, name: s.name, path: s.path, status: s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
+        ...v, name: s.name, path: s.path, status: merging ? MERGING : s.sprint.status, mtime: s.stamp ? s.stamp.mtimeMs : 0,
         engines: s.sprint.engines || {}, engineChoices: choices,
         tickets: v.tickets.map((t) => ({ ...t, alsoIn: overlaps.get(t.ref) || [], note: (notes[s.name] || {})[sprintRefKey(t.ref)] || null })),
         others: s.sprint.status === 'active' || s.sprint.status === 'paused' ? [] : othersOf(s.name),
         // End changes only the Status line, so the file time of an ended sprint is the time it ended (or was last edited)
         endedAt: s.sprint.status === 'ended' ? (report && report.endedAt) || (s.stamp ? new Date(s.stamp.mtimeMs).toISOString() : null) : null,
         ...(report ? { report } : {}),
+        ...(merging ? { mergeBack: { repos: (backs[s.name] || {}).repos || [] } } : {}),
         issue: issues.issueOf(group, s.name, s.sprint.status, recs),
         label: labels.labelOf(group, s.name, lrecs),
         reviews: reviews.reviewsOf(group, s.name, rv),
@@ -332,7 +349,7 @@ export function sprintsRoutes(ctx) {
     if (!liveOnly) for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
       list.push({ name, path: null, status: 'missing', priority: null, deadline: null, deadlineText: null, everythingElse: null,
         goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name), issue: null, reviews: [], followUps: [] });
-    const RANK = { active: 0, paused: 1, proposed: 2, ended: 4 };
+    const RANK = { active: 0, paused: 1, [MERGING]: 1.5, proposed: 2, ended: 4 };
     const rank = (s) => RANK[s.status] ?? 3;
     const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     list.sort((a, b) => rank(a) - rank(b) || (rank(a) === 4 ? b.mtime - a.mtime : 0)
@@ -635,7 +652,7 @@ export function sprintsRoutes(ctx) {
    */
   const sprintTick = async (group, st, cache) => {
     // the daily merge of the base branch into the sprint branches (it starts in the background)
-    if (ctx.holdsLock()) { await session.tick(group); merge.mergeTick(group, cache); }
+    if (ctx.holdsLock()) { await session.tick(group); merge.mergeTick(group, cache); backState.tick(group, sprintsOnce(group, cache)); }
     if (st) {
       try {
         await reviews.step(group, st, sprintsOnce(group, cache));
@@ -724,8 +741,6 @@ export function sprintsRoutes(ctx) {
     const proj = ctx.allProjects().find((p) => p.name === b.project && p.group === group && p.hasPipeline);
     return proj ? session.start(group, name, proj) : { code: 400, body: { error: 'bad project' } };
   };
-  /** The handler of POST /api/sprint/merge-back: the ordered merge-back of an ended long sprint (./merge-back.mjs). */
-  const back = mergeBack(ctx, { load: loadSprints });
   const routes = [
     // one sprint with its text and its view (dash sprint)
     { method: 'GET', path: '/api/sprint', handler: async ({ res, url }) => {

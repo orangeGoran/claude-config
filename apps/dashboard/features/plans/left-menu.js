@@ -100,10 +100,10 @@ export function groupBarHtml(group, info, on, fold = 'open', repos = 0) {
 }
 
 /** The order of the sprint rows in a group box: as the sprint pills of the checklist tab. */
-const SPRINT_ORDER = ['active', 'paused', 'proposed'];
+const SPRINT_ORDER = ['active', 'paused', 'merging', 'proposed'];
 /**
  * Gives the HTML of the sprint rows of `group` in its sidebar box: one button per live sprint of `sprints` (the
- * `chatsInfo.sprints` of /api/state), active first, then paused, then proposed. A row holds the state dot, the name, a
+ * `chatsInfo.sprints` of /api/state), active first, then paused, merging, then proposed. A row holds the state dot, the name, a
  * state chip when the sprint is not active, a small progress line and the done count. The row of `cur` (the sprint that
  * the open checklist tab shows; null: no checklist tab of the group is open) is marked; a `cur` that is no live sprint
  * marks the first row, as the checklist tab then shows the first sprint. A click (`data-grpspr`) opens that sprint in the checklist tab. Gives '' with no

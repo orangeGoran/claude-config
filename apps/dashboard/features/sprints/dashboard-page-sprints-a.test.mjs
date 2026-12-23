@@ -534,7 +534,7 @@ test('the page: bindSprintBox posts Confirm and End (after a yes), opens the ✎
   assert.equal(paints, 1);
   yes = false;
   await buttons[1].on();
-  assert.deepEqual(asked, ['End sprint lang-demo?']);
+  assert.deepEqual(asked, ['End sprint lang-demo?\nA sprint with its own branch stays in the list until its merge-back PRs are merged.']);
   assert.equal(posts.length, 0, 'End without a yes posts nothing');
   yes = true;
   await buttons[1].on();
