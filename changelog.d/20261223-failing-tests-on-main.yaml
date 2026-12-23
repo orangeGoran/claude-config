@@ -1,0 +1,18 @@
+kind: fixed
+audience: internal
+scope: tests
+summary: |
+  The tests that still failed on main now match the current dashboard, so a red
+  test means a new defect again. One chat test no longer reads an old answer on
+  a busy computer, and the ship self-test no longer depends on how the
+  computer's Node version removes a broken link. Only tests and one line of the
+  docs change.
+internal: |
+  `page-modules-b.test.mjs` checks the escaped chat title and the Archive and
+  Unarchive buttons, not the removed client name and subtitle. The Telegram e2e
+  test of `conductor-conductor-settings.test.mjs` waits for the short card of
+  `statusText()`. `dashboard-chat.test.mjs` waits for an empty `landing` before
+  it sends the late answer. The `ship.selftest.mjs` template removes a symlink
+  with `unlinkSync()`, because `rmSync()` left a dangling link on the Linux test
+  worker. The repo copy `.claude/scripts/ship.selftest.mjs` must be copied from
+  the template by hand.
