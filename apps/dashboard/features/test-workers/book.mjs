@@ -742,6 +742,9 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         runs.set(key, ((now() - j.firstAt) * here) / workerMs);
         if (runs.size > RUN_KEYS) runs.delete(runs.keys().next().value);
       }
+      // the last good run per project: it ends the alarm of an older refusal (health.mjs)
+      const by = workers.get(name);
+      if (by) by.okAt = { ...by.okAt, [j.spec.project ?? '']: now() };
       end(j, 'done');
       match();
       return 'ok';
@@ -792,7 +795,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         name: w.name, os: w.os, budget: w.budget, held: heldBy(w.name), polling: !!w.poll,
         seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name), speed: w.speed ? { ...w.speed } : null,
         rank: rank.get(w.name) ?? null, refused: w.refused ? { ...w.refused } : null,
-        version: w.version ?? null, canUpdate: hasCap(w, 'update'), updating: !!w.update, updateError: w.updateError ?? null,
+        version: w.version ?? null, canUpdate: hasCap(w, 'update'), updating: !!w.update, updateError: w.updateError ?? null, okAt: { ...w.okAt },
       }));
       // an off or ranked name that the book does not hold (it sleeps): the Settings form needs its switch and its place
       for (const name of new Set([...off, ...rank.keys()])) {

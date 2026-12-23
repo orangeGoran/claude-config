@@ -50,6 +50,7 @@ test('GET /api/test-line and POST /api/test-budget through the server: save, def
 const DRAWER_CODE = TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' +
   readFileSync(new URL('../../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
   readFileSync(new URL('./workers-view.js', import.meta.url), 'utf8').replaceAll(/^export /gm, '') +
+  readFileSync(new URL('./worker-alarm.js', import.meta.url), 'utf8').replaceAll(/^export /gm, '') +
   readFileSync(new URL('./drawer.js', import.meta.url), 'utf8').split("const LINE_TITLE = '")[1].replace(/^/, "const LINE_TITLE = '")
     .replace('export function openTestLine', 'function openTestLine') + 'return { renderTestLine, paintSuiteMark, pollSuite, pollPill };';
 const STATE = [{ name: 'acme-web' }, { name: 'demo-api' }];
@@ -82,6 +83,7 @@ const drawer = (answer, projScope, o = {}) => {
         .map((m) => { const b = { dataset: { tlupdate: m[1] } }; b.addEventListener = (e, fn) => { b[e] = fn; }; return b; });
       return body.updates;
     }
+    if (sel === 'button[data-tlforget]') return [];
     if (sel === '[data-open]') {
       body.links = [...body.innerHTML.matchAll(/<span class="plink"[^>]* data-open="([^"]*)"/g)]
         .map((m) => { const a = { dataset: { open: m[1] } }; a.addEventListener = (e, fn) => { a[e] = fn; }; return a; });
@@ -604,4 +606,22 @@ test('the drawer: a click on Update posts the worker name; a refused answer show
   o.update = { ok: true };
   await d.body.updates[0].click();
   assert.doesNotMatch(d.body.innerHTML, /tl-suite-msg/);
+});
+
+test('a test worker that needs the owner: red words in the header pill, also with no live worker, and its line on top of the drawer', async () => {
+  const line = { cores: 14, budget: 10, used: 0, oldSlots: 0, waitingRuns: 0, tickets: [], runs: [] };
+  const problem = { name: 'mini', kind: 'lost', since: 5, title: 'Test worker mini is not running', text: 'No contact.' };
+  const pillEl = () => { const p = fakeBtn(''); p.classList.toggle = (c, on) => (on ? p.set.add(c) : p.set.delete(c)); p.setAttribute = () => {}; return p; };
+  const bad = pillEl();
+  const d = drawer(line, null, { pill: bad, workers: { workers: [], jobs: [], problems: [problem] } });
+  await d.pollPill();
+  assert.match(bad.innerHTML, /0\/10 · 1 worker needs you$/);
+  assert.equal(bad.set.has('tl-down'), true);
+  assert.match(bad.title, /Test worker mini is not running\. No contact\./);
+  await d.render();
+  assert.match(d.body.innerHTML, /^<div class="tl"><div class="tl-update"><span class="tl-bad"><b>Test worker mini is not running/);
+  const good = pillEl();
+  await drawer(line, null, { pill: good, workers: { workers: [], jobs: [], problems: [] } }).pollPill();
+  assert.doesNotMatch(good.innerHTML, /needs you/);
+  assert.equal(good.set.has('tl-down'), false);
 });

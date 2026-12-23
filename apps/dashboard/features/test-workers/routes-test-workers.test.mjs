@@ -50,6 +50,8 @@ function fake({ workers, remote } = {}) {
     },
     CENTRAL: central,
     PORT: 4898,
+    // the worker alarms (health.mjs): no saved file, no lock, so nothing rings
+    loadJson: (_file, fallback) => fallback, writeJsonFile: () => {}, holdsLock: () => false, notifyMac: () => {}, telegramNow: () => null,
   };
   return { tmp, pool, central, ctx, calls, gitCalls, done: () => rmSync(tmp, { recursive: true, force: true }) };
 }
@@ -817,4 +819,28 @@ test('WORKER_CODE holds each file that worker.mjs imports', () => {
   const files = [...seen].map((x) => path.relative(root, x));
   assert.ok(files.length > 5);
   assert.deepEqual(files.filter((x) => !WORKER_CODE.some((c) => x === c || x.startsWith(c + '/'))), []);
+});
+
+test('POST /api/workers/forget: a connected worker is refused, a lost one leaves the list, the order and the alarms', async () => {
+  const port = await freePort();
+  const f = fake({ workers: { bind: '127.0.0.1', port } });
+  // a dashboard that ran before: pc is lost since then, and its alarm rang
+  f.ctx.loadJson = (file, fallback) => (path.basename(file) === 'test-workers-health.json'
+    ? { workers: { pc: { kind: 'lost', since: 5, ringAt: 6, rung: true } } } : fallback);
+  let t = Date.now();
+  const book = makeBook({ now: () => t });
+  const { call, made } = build(f, { book, here: fakeHere(null) });
+  try {
+    await made.started;
+    book.seen('mini', { budget: 6, os: 'darwin', caps: [] });
+    assert.equal((await call('POST', '/api/workers/rank', { name: 'pc', rank: 1 })).code, 200);
+    const before = (await call('GET', '/api/workers')).obj;
+    assert.deepEqual(before.workers.map((w) => w.name), ['mini', 'pc']);
+    assert.deepEqual(before.problems.map((p) => [p.name, p.kind, p.title]), [['pc', 'lost', 'Test worker pc is not running']]);
+    assert.equal((await call('POST', '/api/workers/forget', { name: 'mini' })).code, 409);
+    assert.equal((await call('POST', '/api/workers/forget', { name: '../x' })).code, 400);
+    assert.deepEqual(await call('POST', '/api/workers/forget', { name: 'pc' }), { code: 200, obj: { ok: true } });
+    const after = (await call('GET', '/api/workers')).obj;
+    assert.deepEqual([after.workers.map((w) => w.name), after.problems], [['mini'], []]);
+  } finally { await made.close(); f.done(); }
 });

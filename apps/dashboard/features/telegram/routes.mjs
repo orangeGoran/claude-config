@@ -41,7 +41,7 @@ const SENDING_MS = 60000;
  * conductor is not live any more. A muted project sends no run card.
  * A conductor card gets a Launch button for each plan it names that may start (launchActs(), at most 3), and a chat
  * permission ask gets its own card (onAsk()) with Allow and Deny when the whole input shows unchanged.
- * Gives `{ routes, onEvents, onTick, onConductorAsk, onAsk, pollOnce, pollTick }` (pollOnce and pollTick for the tests):
+ * Gives `{ routes, onEvents, onTick, onConductorAsk, onAsk, onWorker, pollOnce, pollTick }` (pollOnce and pollTick for the tests):
  * - GET /api/notify: `{ ready, chatId, short, rules: [{ …rule, line }] }`; `ready` is true when telegram.json has a token
  *   and a chat id. The token never leaves the server.
  * - POST /api/notify: `{ action: 'add', rule }` (an equal rule gives the one that exists, `existing: true`),
@@ -368,6 +368,17 @@ export function telegramRoutes(ctx) {
     } catch (e) { console.log('telegram: ask card failed (' + redactFull(String(e?.message || e)) + ')'); }
   };
 
+  /**
+   * Sends the card `text` about a test worker that needs the owner, or that is OK again (features/test-workers/health.mjs,
+   * which calls it once per problem). No rule is needed. It never throws.
+   */
+  const onWorker = async (text) => {
+    try {
+      const c = config();
+      if (ready(c)) await sendCard(c, { text: redactFull(String(text)) }, { full: true });
+    } catch (e) { console.log('telegram: worker card failed (' + redactFull(String(e?.message || e)) + ')'); }
+  };
+
   const view = () => {
     const { rules } = load();
     const c = config();
@@ -437,5 +448,5 @@ export function telegramRoutes(ctx) {
     } },
   ];
 
-  return { routes, onEvents, onTick, onConductorAsk, onAsk, pollOnce: bot.pollOnce, pollTick: bot.pollTick };
+  return { routes, onEvents, onTick, onConductorAsk, onAsk, onWorker, pollOnce: bot.pollOnce, pollTick: bot.pollTick };
 }

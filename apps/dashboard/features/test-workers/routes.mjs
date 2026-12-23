@@ -13,12 +13,13 @@ import { isAlive } from '../../../../skills/bootstrap-project/templates/core/dot
 import { argsAllowed, normalizeOrigin } from '../../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import { BENCH_V, lineMark } from '../../../test-worker/bench.mjs';
 import { ENDED, HERE_NAME, STATUS_PHASES, makeBook } from './book.mjs';
+import { contact, makeHealth } from './health.mjs';
 import { makeHereSpeed } from './here-speed.mjs';
 import { makeSnaps } from './snapshot.mjs';
 import { NAME_RE, startWorkerPort } from './worker-port.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const TEST_WORKERS_NEEDS = ['json', 'ENV', 'allProjects', 'gitRaw', 'CENTRAL', 'PORT'];
+export const TEST_WORKERS_NEEDS = ['json', 'ENV', 'allProjects', 'gitRaw', 'CENTRAL', 'PORT', 'loadJson', 'writeJsonFile', 'holdsLock', 'notifyMac', 'telegramNow'];
 
 /** The claude-config checkout that runs this dashboard. */
 const CHECKOUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -289,13 +290,16 @@ export function offerOf(b) {
  * - `GET /api/workers/job?id=` → the job answer of the book (`{ state: 'queued' }` for a queued id; the read
  *   keeps it alive), or 404.
  * - `POST /api/workers/cancel` with `{ id }` → 200 `{ ok }`.
- * - `GET /api/workers` → `{ port, workers, jobs, here, hereName, hereRank, benchV }` (`port` is null with no worker port; `workers`
+ * - `GET /api/workers` → `{ port, workers, problems, jobs, here, hereName, hereRank, benchV }` (`port` is null with no worker port; `workers`
  *   of `book.workers()`, `jobs` of `book.liveJobs()`, each job with the `status` of its last beat and its age `ageMs`,
  *   or null; `here` the `{ speed, measuring }` of this computer, null until the
  *   worker port listens and when another live dashboard measures; `hereName` HERE_NAME, the name of this
  *   computer in the owner's order; `hereRank` its place, or null; `benchV` the workload version BENCH_V).
  *   Each worker also has `behind`: the count of commits on origin/main that change WORKER_CODE and that it does not run
- *   (0: up to date), or null when its commit is unknown here.
+ *   (0: up to date), or null when its commit is unknown here. `problems` has the workers that need the owner
+ *   (`problems()` of makeHealth(), health.mjs).
+ * - `POST /api/workers/forget` with `{ name }` → 200 `{ ok: true }` (a worker with no contact leaves the list, the order
+ *   and the off list, so it gives no alarm), 400 `{ error: 'bad name' }`, 409 (the worker has contact) or 500.
  * - `POST /api/workers/update` with `{ name }` → 200 `{ ok: true }` (the worker pulls origin/main and starts again after
  *   its running jobs; `updating` of GET /api/workers shows it), 400 `{ error: 'bad name' }` or 409 with the reason (the
  *   worker is not known, or its code is too old to update itself).
@@ -371,6 +375,8 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
   let listening = false;
   // true while remote.json does not hold the saved order, because a write failed
   let remoteStale = false;
+  // the alarms of the workers (health.mjs): only the dashboard that owns remote.json checks them
+  let health = null;
   /** Tells if the order has a worker above this computer: the wrapper then offers a part before it starts here. */
   const aheadNow = () => {
     const mine = ranks.get(HERE_NAME);
@@ -417,6 +423,7 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
           // and that one measures this computer: two measures at the same time would slow each other down
           if (otherLive(remoteFile)) { log('test workers: remote.json names another live dashboard; not replaced'); return; }
           writeRemote();
+          health = makeHealth(ctx, book, { log });
           listening = true;
           startHere();
         }, () => {
@@ -435,7 +442,7 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
   let offNames = readOff(offFile);
   book.setOff(offNames);
 
-  const timer = setInterval(() => { book.expire(); retryRemote(); }, EXPIRE_MS);
+  const timer = setInterval(() => { book.expire(); retryRemote(); health?.tick(); }, EXPIRE_MS);
   timer.unref?.();
 
   // origin per project root, kept 5 min (no origin: ROOT_BAD_KEEP_MS): root → { origin, at }
@@ -636,6 +643,11 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
   /** Gives the workers of the book, each with `behind`. */
   const workersNow = async () => {
     const list = book.workers();
+    // a lost worker stays in the list until the owner removes it
+    for (const name of health?.missing(list) ?? []) {
+      list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: false, jobs: [], speed: null, rank: null, refused: null,
+        version: null, canUpdate: false, updating: false, updateError: null });
+    }
     if (!list.some((w) => w.version)) return list.map((w) => ({ ...w, behind: null }));
     const r = await ctx.gitRaw(CHECKOUT, ['rev-parse', '--verify', '-q', WORKER_REF], ROOT_LIMIT_MS);
     const tip = r?.ok && SHA_RE.test(String(r.out).trim()) ? String(r.out).trim() : null;
@@ -710,7 +722,7 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
     { method: 'GET', path: '/api/workers', handler: async ({ res }) => {
       retryRemote();
       return ctx.json(res, 200, {
-        port, workers: await workersNow(), jobs: book.liveJobs(), here: live ? live.state() : null,
+        port, workers: await workersNow(), problems: health?.problems() ?? [], jobs: book.liveJobs(), here: live ? live.state() : null,
         hereName: HERE_NAME, hereRank: ranks.get(HERE_NAME) ?? null, benchV: BENCH_V,
       });
     } },
@@ -727,6 +739,20 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
       if (!name) return ctx.json(res, 400, { error: 'bad name' });
       if (book.update(name)) return ctx.json(res, 200, { ok: true });
       return ctx.json(res, 409, { error: name + ' cannot update itself: it is not connected, or it runs older code. Run git pull and start the worker again on that computer.' });
+    } },
+    { method: 'POST', path: '/api/workers/forget', handler: async ({ res, b }) => {
+      const name = b && typeof b === 'object' && typeof b.name === 'string' && NAME_RE.test(b.name) ? b.name : null;
+      if (!name) return ctx.json(res, 400, { error: 'bad name' });
+      if (contact(book.workers().find((w) => w.name === name), Date.now())) return ctx.json(res, 409, { error: name + ' is connected. Stop the worker on that computer first.' });
+      try {
+        saveSwitch({ name, on: true });
+        saveRank({ name, rank: null });
+      } catch (e) {
+        log('test workers: the worker could not be removed: ' + redact(e?.code || 'error'));
+        return ctx.json(res, 500, { error: 'test workers error' });
+      }
+      health?.forget(name);
+      return ctx.json(res, 200, { ok: true });
     } },
     { method: 'POST', path: '/api/workers/switch', handler: async ({ res, b }) => {
       const sw = switchOf(b);

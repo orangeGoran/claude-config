@@ -23,6 +23,8 @@ function fake() {
     gitRaw: async () => ({ ok: true, code: 0, out: ORIGIN + '\n', err: '' }),
     CENTRAL: central,
     PORT: 4898,
+    // the worker alarms (health.mjs): no saved file, no lock, so nothing rings
+    loadJson: (_file, fallback) => fallback, writeJsonFile: () => {}, holdsLock: () => false, notifyMac: () => {}, telegramNow: () => null,
   };
   return { tmp, central, ctx, calls, file: path.join(central, RANK_FILE), done: () => rmSync(tmp, { recursive: true, force: true }) };
 }

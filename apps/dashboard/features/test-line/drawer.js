@@ -1,5 +1,6 @@
 import { scopeMuted } from '../../page/js/shell/scope.js';
 import { icon, setIconText } from '../../page/js/icons.js';
+import { paintWorkerAlarms, problemLines, workerProblems } from './worker-alarm.js';
 import { leftText, liveLogHtml, remoteText, runEstimate, runProgress, statusLine, withRemote, workerPill, workerPills, workersHtml, HERE_PICK, pillHtml } from './workers-view.js';
 let ctx;
 let byId, closeLog, setBack, esc, scopeHas;
@@ -150,6 +151,19 @@ function bindSuite(body) {
 let updateMsg = null;   // { text, at }: the error of the last Update of a worker, shown for 15 s
 /** Binds the Update buttons of the test workers in `body`: POST /api/workers/update, keep the error text, draw again. */
 function bindUpdate(body) {
+  for (const btn of body.querySelectorAll('button[data-tlforget]')) {
+    btn.addEventListener('click', async () => {
+      if (!window.confirm('Remove the test worker ' + btn.dataset.tlforget + ' from the list? It comes back when it connects again.')) return;
+      btn.disabled = true;
+      let j = null;
+      try {
+        const r = await fetch('/api/workers/forget', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: btn.dataset.tlforget }) });
+        j = await r.json();
+      } catch { j = null; }
+      updateMsg = j?.ok ? null : { text: j?.error || 'the dashboard did not answer', at: Date.now() };
+      await renderTestLine();
+    });
+  }
   for (const btn of body.querySelectorAll('button[data-tlupdate]')) {
     btn.addEventListener('click', async () => {
       btn.disabled = true;
@@ -261,7 +275,7 @@ function drawTestLine() {
   const body = byId('logbody');
   const shown = (p) => scopeHas(ctx.projScope, p, ctx.state);
   const focus = focusKey(body.ownerDocument?.activeElement);
-  body.innerHTML = '<div class="tl">' + lineHtml(l, w, v, pick) + (pick === null ? suiteHtml(s) : '') +
+  body.innerHTML = '<div class="tl">' + problemLines(workerProblems(w).filter((p) => pick === null || p.name === pick), esc) + lineHtml(l, w, v, pick) + (pick === null ? suiteHtml(s) : '') +
     (updateMsg && Date.now() - updateMsg.at < 15000 ? '<div class="tl-suite-msg">' + esc(updateMsg.text) + '</div>' : '') +
     (pick === HERE_PICK ? '' : workersHtml(pick === null ? w : { ...w, here: null, workers: w.workers.filter((x) => x.name === pick) }, esc, Date.now(), foldAttrs)) +
     (here ? liveLogHtml(v, esc, shown, foldAttrs) : '') + '</div>';
@@ -275,13 +289,14 @@ function drawTestLine() {
   for (const el of body.querySelectorAll('details[data-tlfold]')) {
     el.addEventListener('toggle', () => { if (el.open) openFolds.add(el.dataset.tlfold); else openFolds.delete(el.dataset.tlfold); });
   }
-  if (focus) [...body.querySelectorAll('summary, [data-open], button.tl-runnow, button[data-tlpill], button[data-tlupdate]')].find((el) => focusKey(el) === focus)?.focus({ preventScroll: true });
+  if (focus) [...body.querySelectorAll('summary, [data-open], button.tl-runnow, button[data-tlpill], button[data-tlupdate], button[data-tlforget]')].find((el) => focusKey(el) === focus)?.focus({ preventScroll: true });
 }
 /** Gives the key of a pill, a fold summary, a link or a ▶ Run now button of the drawer, to find it again after a redraw; else ''. */
 function focusKey(el) {
   if (!el?.dataset) return '';
   if (el.dataset.tlpill != null) return 'pill ' + el.dataset.tlpill;
   if (el.dataset.tlupdate) return 'update ' + el.dataset.tlupdate;
+  if (el.dataset.tlforget) return 'forget ' + el.dataset.tlforget;
   if (el.dataset.open) return 'open ' + el.dataset.open;
   if (el.dataset.branch) return 'run ' + el.dataset.project + ' ' + el.dataset.branch;
   return el.parentElement?.dataset.tlfold ? 'fold ' + el.parentElement.dataset.tlfold : '';
@@ -308,21 +323,26 @@ let pillTimer = null;   // the one timer of the header pill read
  * the budget and each run of the machine. An answer with no run list keeps the pill as it is. While a test worker of
  * the GET /api/workers answer `w` is live (workerPill), the pill adds " · workers 6/6" (and " (1 off)", and " · 1 refused"
  * with the class `warn` while a worker refused a part in the last 24 h) and the title one line per live worker; with no live worker or a failed read, the pill shows the line part only.
+ * A worker that needs the owner (`problems` of `w`) adds " · 1 worker needs you" in red (`tl-down`) and its card on the page.
  */
 function paintPill(l, w) {
+  paintWorkerAlarms(w, { byId, esc, open: openTestLine });
   const el = byId('hdtestline');
   if (!el || !l || !Array.isArray(l.runs)) return;
   const wait = l.waitingRuns || 0;
   const wp = workerPill(w, Date.now());
+  const down = workerProblems(w);
   el.innerHTML = icon('test') + esc(String(l.used)) + '/' + esc(String(l.budget)) + (wait ? ' · ' + esc(String(wait)) + ' wait' : '') +
-    (wp ? ' · ' + esc(wp.text) + (wp.off ? ' (' + wp.off + ' off)' : '') + (wp.refused ? ' · ' + esc(String(wp.refused)) + ' refused' : '') : '');
+    (wp ? ' · ' + esc(wp.text) + (wp.off ? ' (' + wp.off + ' off)' : '') + (wp.refused ? ' · ' + esc(String(wp.refused)) + ' refused' : '') : '') +
+    (down.length ? ' · ' + plural(down.length, 'worker needs you', 'workers need you') : '');
+  el.classList.toggle('tl-down', down.length > 0);
   el.classList.toggle('warn', wait > 0 || !!wp?.refused);
   const who = (r) => r.project ? r.project + (r.slug ? ' ' + r.slug : '') : r.folder || 'pid ' + r.pid;
   // the parts on test workers join their run, as in the drawer: a part on a worker is no empty line
   const runs = withRemote(l.runs, w && Array.isArray(w.workers) ? w.jobs : null);
   const tip = 'Test line: ' + l.used + '/' + l.budget + ' cores in use · budget ' + l.budget + ' of ' + l.cores + ' cores' +
     (runs.length ? '\n' + runs.map((r) => (r.remoteOnly ? 'remote' : r.place + '.') + ' ' + who(r) + (r.suite ? ' · ' + r.suite : '') + ' · ' + stateText(r)).join('\n')
-      : '\nThe line is empty.') + (wp ? '\nTest workers:\n' + wp.lines.join('\n') : '') + '\nClick: open the test line';
+      : '\nThe line is empty.') + (wp ? '\nTest workers:\n' + wp.lines.join('\n') : '') + down.map((p) => '\n' + p.title + '. ' + p.text).join('') + '\nClick: open the test line';
   el.title = tip;
   el.setAttribute('aria-label', tip);
   el.hidden = false;
