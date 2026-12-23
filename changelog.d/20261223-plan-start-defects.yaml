@@ -1,0 +1,9 @@
+kind: fixed
+audience: both
+scope: dashboard-watcher
+summary: |
+  Three fixes for plans that start by themselves. A plan whose Waits for lines are met no longer starts from an old copy: when the plan on origin differs from the local file, it waits and the row says "push or pull it" (also after its Waits for lines changed). A plan in the launch line now stays there when its sprint is paused, or when a question for the PO comes, after ▶ Launch; the plans after it can start. A plan that you launch while its sprint is already paused still starts. After the merge, run npm run restart.
+internal: |
+  New core/origin-plan.mjs (fetchOrigin, readOriginPlan), used by poCheck(), pushCheck() and the launch line. pushCheck() compares the local file with the copy on origin/<base>, and the watcher fetches origin/<base> just before a start (limit DASH_ORIGIN_FETCH_MS, default 15000 ms); a failed fetch holds the plan until the next check. New features/launch/line-holds.mjs (lineHolds): the queue file keeps `holds` (`sprint`, `po`) of ▶ Launch, startFromLine() runs check() and reasonNow() before each start and runs gateCheck() again after them, and the row field `launch.held` has the reason. The merge wait of a sprint with a branch always holds a plan in line. refreshOrder() skips a plan that the line holds. Start now (`force`) passes these holds.
+customer:
+  en: Before a plan starts by itself, the dashboard compares your local plan with the copy on GitHub. When they differ, the plan waits and tells you to push or pull. A plan in the launch line also waits when you pause its sprint or when it gets a question for the PO.

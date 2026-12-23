@@ -180,6 +180,61 @@ test('hold: a released go plan first in the start order still starts before a pl
   } finally { unregister(['go-rel']); await post('/api/start-order', { order: [] }); await resetGate(); }
 });
 
+test('a go plan first in the start order whose origin cannot be fetched does not hold the plan in line after it', async () => {
+  const r = goRepo('go-net', 'go-netg', { gp: goPlan() });
+  const other = makeRepo('go-net2', { plans: queuePlans('lp') });
+  const origin = path.join(tmp, 'go-net-origin.git');
+  try {
+    register([{ name: 'go-net2', root: other }]);
+    await seen('go-net');
+    r.push('gp'); r.validate('gp');
+    setLoad(HIGH);
+    assert.equal((await launchGo('go-net', 'gp')).status, 200);
+    assert.deepEqual(await launchIn('go-net2', ['lp']), { ok: true });
+    await inLineWith('go-net2', 'lp', (l) => l.position === 1);
+    assert.equal((await post('/api/start-order', { order: ['go-net/gp', 'go-net2/lp'] })).ok, true);
+    await tick();
+    assert.equal((await plan('go-net2', 'lp')).startAfter, 'go-net/gp', 'the go plan can start, so it goes first');
+    renameSync(origin, origin + '.away');
+    try {
+      setLoad(CALM);
+      await settle(() => argsOf(other).length, 'the start of the plan in line');
+      await ticks(2);
+      await quiet();
+      assert.deepEqual(argsOf(other), ['--to-pr lp.md']);
+      assert.deepEqual(argsOf(r.root), [], 'the go plan does not start with no fetch');
+    } finally { renameSync(origin + '.away', origin); }
+    await settle(() => argsOf(r.root).length, 'the start of the go plan after the fetch works');
+    assert.deepEqual(argsOf(r.root), ['--to-pr gp.md']);
+  } finally { unregister(['go-net', 'go-net2']); await post('/api/start-order', { order: [] }); await resetGate(); }
+});
+
+test('a go plan whose fetch failed goes first again after a time, also when the gate is closed since then', async () => {
+  const r = goRepo('go-old', 'go-oldg', { gp: goPlan() });
+  const other = makeRepo('go-old2', { plans: queuePlans('lp') });
+  const origin = path.join(tmp, 'go-old-origin.git');
+  try {
+    register([{ name: 'go-old2', root: other }]);
+    await seen('go-old');
+    r.push('gp'); r.validate('gp');
+    setLoad(HIGH);
+    assert.equal((await launchGo('go-old', 'gp')).status, 200);
+    renameSync(origin, origin + '.away');
+    try {
+      setLoad(CALM);
+      await ticks(3);
+      await quiet();
+      assert.deepEqual(argsOf(r.root), [], 'the go plan does not start with no fetch');
+      setLoad(HIGH);
+    } finally { renameSync(origin + '.away', origin); }
+    assert.deepEqual(await launchIn('go-old2', ['lp']), { ok: true });
+    assert.equal((await post('/api/start-order', { order: ['go-old/gp', 'go-old2/lp'] })).ok, true);
+    // the closed gate stops each start fetch, so only the age of the failed fetch can put the go plan first again
+    await settle(async () => (await plan('go-old2', 'lp')).startAfter === 'go-old/gp', 'the go plan first again');
+    assert.deepEqual(argsOf(other), []);
+  } finally { unregister(['go-old', 'go-old2']); await post('/api/start-order', { order: [] }); await resetGate(); }
+});
+
 test('hold: slotWhy names a fresh closed gate and drops an old one', async () => {
   const h = path.join(tmp, 'home-slot');
   mkdirSync(path.join(h, '.claude'), { recursive: true });
@@ -250,6 +305,45 @@ test('hold: a Hold between the gate check and the start of the watcher holds the
     await ticks(2, p);
     await quiet();
     assert.deepEqual(argsOf(w.web), [], 'the hold made during the awaits holds the plan');
+  } finally { await stop(s); }
+});
+
+// ⏸ Pause all of the same server waits for the start lock; a second dashboard on the same HOME writes the shared file at once
+test('⏸ Pause all of another dashboard between the gate check and the start of the watcher stops the start; Resume all starts the plan', async () => {
+  const w = metWorld('pa-w');
+  const { s, p, h } = await tickServer('pa-w', w.entries, { DASH_TEST_GATE_DELAY_MS: '3000' });
+  const delays = () => s.out().split('launch gate: test delay').length - 1;
+  try {
+    const t = (async () => { for (let i = 0; i < 50 && !delays(); i++) await tick(p); })();
+    await until(() => delays() === 1, 'the gate delay of the auto-start');
+    writeFileSync(path.join(h, '.claude', 'pipeline-dashboard', 'pause-all.json'), JSON.stringify({ paused: true, at: Date.now(), runs: [] }));
+    await t;
+    await ticks(2, p);
+    await quiet();
+    assert.deepEqual(argsOf(w.web), [], 'the pause made during the awaits stops the start');
+    assert.equal((await postTo(p, '/api/pause-all', { paused: false })).ok, true);
+    await settle(() => argsOf(w.web).length, 'the start after Resume all', WAIT_MS, p);
+    assert.deepEqual(argsOf(w.web), ['--to-pr met.md']);
+  } finally { await stop(s); }
+});
+
+test('a usage hold that comes between the gate check and the start of the watcher stops the start; a low reading starts the plan', async () => {
+  const w = metWorld('uh-w');
+  const { s, p, h } = await tickServer('uh-w', w.entries, { DASH_TEST_GATE_DELAY_MS: '3000' });
+  const delays = () => s.out().split('launch gate: test delay').length - 1;
+  const usage = (pct) => writeFileSync(path.join(h, '.claude', 'pipeline-dashboard', 'usage-claude.json'),
+    JSON.stringify({ windows: { seven_day: { pct, resetsAt: Date.now() + 3 * 24 * 3600 * 1000, at: Date.now() } } }));
+  try {
+    const t = (async () => { for (let i = 0; i < 50 && !delays(); i++) await tick(p); })();
+    await until(() => delays() === 1, 'the gate delay of the auto-start');
+    usage(94);
+    await t;
+    await ticks(2, p);
+    await quiet();
+    assert.deepEqual(argsOf(w.web), [], 'the usage hold made during the awaits stops the start');
+    usage(12);
+    await settle(() => argsOf(w.web).length, 'the start after the low reading', WAIT_MS, p);
+    assert.deepEqual(argsOf(w.web), ['--to-pr met.md']);
   } finally { await stop(s); }
 });
 

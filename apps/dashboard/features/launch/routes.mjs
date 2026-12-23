@@ -17,9 +17,10 @@ import { byOrder, firstBlocker } from '../../core/start-order.mjs';
 import { fastLaunchArg, fastLaunchOf } from '../fast-lane/fast-lane.mjs';
 import { quotaGuard, QUOTA_EVENT_AGE_MS } from './quota-guard.mjs';
 import { pauseStore } from './pause-store.mjs';
+import { lineHolds } from './line-holds.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv', 'usageNow', 'enginesNow', 'addEvents', 'notifyMac'];
+export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv', 'usageNow', 'enginesNow', 'addEvents', 'notifyMac', 'poQuestions', 'pipelineBase', 'gitRaw', 'conductorNow', 'sprintsNow', 'GATE_FRESH_MS'];
 
 /**
  * Makes the launch area of one server from the server context `ctx` (the keys of LAUNCH_NEEDS). The module keeps the
@@ -34,6 +35,7 @@ export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loa
  * - `testGateDelay()`: the test wait after an open gate (DASH_TEST_TICK only).
  * - `itemFile(project, slug)`, `readQueue()`: the queue file of a plan, and every plan in line in start order.
  * - `queuedLaunch(queue, key)`: the `launch` field of a plan in line, for /api/state.
+ * - `lineHeld(item)`: why the last check held a plan in line (line-holds.mjs), or null.
  * - `queueTick()`: one check of the launch line; `busy()`: true while a check runs or is scheduled.
  * - `quotaHoldNow()`, `codexHoldNow()`: the Claude and the Codex usage hold now, or null; `loadQuotaPct()`: the limit (%).
  * - `pause`: the store of ⏸ Pause all (pause-store.mjs): the switch that closes the gate, and the stopped runs.
@@ -46,6 +48,7 @@ export function launchRoutes(ctx) {
   const LAST_FILE = path.join(ctx.CENTRAL, 'launch-last.json');
   const quota = quotaGuard(ctx, GATE_FILE);  // the usage hold of the gate and the quota events (quota-guard.mjs)
   const pause = pauseStore(ctx);             // ⏸ Pause all: closes the gate, and the runs to resume (pause-store.mjs)
+  const holds = lineHolds(ctx);              // the holds that can come after ▶ Launch (line-holds.mjs)
   const DEFAULT_MAX_RUNS = 6;                // runs at the same time on the computer, all projects (⚙ Settings)
   const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
 
@@ -280,7 +283,8 @@ export function launchRoutes(ctx) {
   // ▶ Launch puts plans in one line for the whole computer; the server that holds watcher.lock starts the
   // next one only when the gate is open (launch-gate.mjs). Guide: docs/plans-dashboard.md, "Launch queue".
   // Files (each server writes them without the lock, so none is read-modify-write, except launch-gate.json):
-  //   launch-queue/<project>/<slug>.json  { id, project, slug, mode, at, startedAt? }, one per plan in line
+  //   launch-queue/<project>/<slug>.json  { id, project, slug, mode, at, startedAt?, holds? }, one per plan in line;
+  //                                       holds: { sprint, po }, the holds that were there at ▶ Launch
   //   launch-gate.json                    { maxRuns, quotaPct }, written only by POST /api/launch-gate; a POST with one key
   //                                       reads the other key first (two saves at the same time: the last one wins)
   //   quota-guard.json                    { claude, codex }, the held windows, written by the watcher lock holder
@@ -304,13 +308,14 @@ export function launchRoutes(ctx) {
   };
   const QUEUE_MODE = /^[A-Za-z0-9._-]+$/;
   /**
-   * Puts one plan in line. A plan already in line keeps its id, place (`at`) and mark (`startedAt`) and takes the new mode.
+   * Puts one plan in line. A plan already in line keeps its id, place (`at`) and mark (`startedAt`) and takes the new mode
+   * and the new `holds` (a new ▶ Launch is a new decision of the owner).
    * A mode that is not a string of at most 40 letters, digits, `.`, `_` or `-` is stored as null (the default mode).
    */
-  const writeItem = ({ project, slug, mode }, at) => {
+  const writeItem = ({ project, slug, mode, holds }, at) => {
     const m = typeof mode === 'string' && mode.length <= 40 && QUEUE_MODE.test(mode) ? mode : null;
     const cur = readItem(project, slug);
-    const o = cur ? { ...cur, mode: m } : { id: randomBytes(8).toString('hex'), project, slug, mode: m, at };
+    const o = cur ? { ...cur, mode: m, holds } : { id: randomBytes(8).toString('hex'), project, slug, mode: m, at, holds };
     ctx.writeJsonFile(itemFile(project, slug), o);
     return o;
   };
@@ -469,6 +474,7 @@ export function launchRoutes(ctx) {
     execFile('pgrep', ['-f', `[a]uto-pipeline\\.sh .*${slug.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\.md`], (err) => resolve(!err)));
   const queueDrop = (item, reason, trace) => {
     if (!removeItem(item.project, item.slug, item.id)) return;
+    holds.note(item, null);
     console.log(`launch queue: removed ${item.project}/${item.slug}: ${reason}`);
     // a marked item that has a run or a worktree now did start: no "didn't start" for it (D9)
     // a launch that is starting now (a resume) keeps its own state
@@ -492,7 +498,12 @@ export function launchRoutes(ctx) {
     const q = [];
     for (const item of readQueue()) {
       const gone = lineGone(projects, item);
-      if (gone) queueDrop(item, gone, false); else q.push(item);
+      if (gone) { queueDrop(item, gone, false); continue; }
+      q.push(item);
+      // a sprint hold of ▶ Launch that ended: the same hold counts when it comes back
+      const left = holds.gone(projects.find((p) => p.name === item.project), item);
+      const cur = left && readItem(item.project, item.slug);
+      if (cur && cur.id === item.id) ctx.writeJsonFile(itemFile(item.project, item.slug), { ...cur, holds: left });
     }
     if (!q.length) return null;
     // only held items that are not marked: none can start, so no gate check (one listPlans() per project) runs
@@ -523,6 +534,7 @@ export function launchRoutes(ctx) {
         alive.set(it.slug, await launcherAlive(it.slug));
     }
     const order = ctx.loadOrder();
+    const cache = new Map();   // one fetch per repo and base in this check
     for (const item of q) {
       const key = item.project + '/' + item.slug;
       // a plan before it in the start order can start (also a go plan of the watcher): that plan goes first
@@ -541,6 +553,7 @@ export function launchRoutes(ctx) {
         if (cur && cur.id === item.id) { const { startedAt, ...rest } = cur; ctx.writeJsonFile(itemFile(item.project, item.slug), rest); }
         continue;
       }
+      const seen = await holds.check(proj, item, cache);
       // 'start': from here to the launch no await, so no request and no other check can start the plan in between
       ctx.fence();
       const cur = readItem(item.project, item.slug);
@@ -550,6 +563,12 @@ export function launchRoutes(ctx) {
       if (ctx.prUpdateHeld(proj, item.slug)) continue;                             // a PR update holds the plan: it waits its place
       if (ctx.loadMeta(proj)[item.slug]?.hold) continue;                           // the owner holds the plan: it keeps its place
       if (!existsSync(path.join(proj.plansDir, item.slug + '.md'))) return null;
+      // a hold that came after ▶ Launch: the plan keeps its place, and the plans after it can start
+      const why = holds.reasonNow(proj, cur, seen);
+      holds.note(cur, why);
+      if (why) { ctx.startReadyNow().delete(key); ctx.invalidateState(); continue; }
+      // the gate again with the values of now: ⏸ Pause all or a usage hold can come during the git work
+      if (!gateCheck({ ...gate, paused: pause.reason(), maxRuns: loadGate(), testHold: testHoldNow(), quota: quota.quotaHoldNow(), gapMs: ctx.GAP_MS, now: Date.now() }).open) return null;
       const c2 = ctx.chats.get(key);
       if (existsSync(ctx.worktreeOf(proj, item.slug)) || ctx.loadMeta(proj)[item.slug]?.status === 'proposed'
         || (c2 && (c2.busy || c2.bg.size || c2.waits.size)) || ctx.parkedWorking(key)) return null;      // the next check drops or waits for it
@@ -562,6 +581,7 @@ export function launchRoutes(ctx) {
         return null;
       }
       removeItem(item.project, item.slug, cur.id);
+      holds.note(item, null);
       ctx.startReadyNow().delete(key);
       ctx.invalidateState();
       return key;
@@ -635,7 +655,7 @@ export function launchRoutes(ctx) {
     const ch = ctx.chats.get(key);
     const reason = (ch && (ch.busy || ch.bg.size || ch.waits.size)) || ctx.parkedWorking(key) ? 'waits for its chat'
       : lastGate && !lastGate.open ? lastGate.reason : null;
-    return { state: 'queued', at: queue[i].at, position: i + 1, reason };
+    return { state: 'queued', at: queue[i].at, position: i + 1, reason, held: holds.reasonOf(queue[i]) };
   };
   const busy = () => queueing || queueAgain || queueNext > 0;
 
@@ -689,7 +709,7 @@ export function launchRoutes(ctx) {
         const key = proj.name + '/' + it.slug;
         if (launches.get(key)?.state === 'failed') launches.delete(key);   // a re-launch after "didn't start"
         last = Math.max(last + 1, Date.now());
-        writeItem({ project: proj.name, slug: it.slug, mode: it.mode }, new Date(last).toISOString());
+        writeItem({ project: proj.name, slug: it.slug, mode: it.mode, holds: holds.atLaunch(proj, it.slug) }, new Date(last).toISOString());
       }
     } catch (e) {
       console.log('launch queue: ' + redact(e.message || e));
@@ -797,7 +817,7 @@ export function launchRoutes(ctx) {
   ];
   return {
     routes, launches, launchPipeline, launchPlans, resumeRun, RESUME_BUSY, noteStart, loadLast, gateNow, lastGate: () => lastGate, testGateDelay, withStartLock,
-    itemFile, readQueue, queuedLaunch, queueTick, busy, pause,
+    itemFile, readQueue, queuedLaunch, lineHeld: holds.reasonOf, queueTick, busy, pause,
     quotaHoldNow: quota.quotaHoldNow, codexHoldNow: quota.codexHoldNow, quotaWatch: quota.quotaWatch, loadQuotaPct: quota.loadQuotaPct,
     QUOTA_EVENT_AGE_MS,
   };

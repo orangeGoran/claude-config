@@ -125,6 +125,10 @@ Environment
                       a gate check that takes this long or more, in ms, writes a
                       launch gate: slow check line in the log (default 5000, at
                       most 600000; 0: every check)
+  DASH_ORIGIN_FETCH_MS=<n>
+                      the limit of the git fetch of origin/<base> before a plan
+                      starts from the line or by its Waits for lines, in ms
+                      (default 15000, also for 0; at most 120000)
   DASH_GATE_HOLD_FILE=<f>
                       test hook: a JSON file { hold: "<reason>" }; a hold text
                       closes the launch gate with that reason
