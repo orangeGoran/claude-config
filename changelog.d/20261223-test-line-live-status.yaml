@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The Test line drawer now shows a live status line for each test run on this computer: time, CPU, memory, processes, test counts and the last output. A short log at the end of the drawer lists when runs started and ended. Restart the dashboard after the update.
+internal: |
+  `GET /api/test-line/live` (`features/test-line/live-runs.mjs`) reads one `ps` list and the output files of the running parts, only while the drawer is open. It reuses the parser and the status object of `apps/test-worker/job-status.mjs`; `check-slot.mjs` does not change.

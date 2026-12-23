@@ -83,6 +83,20 @@ function hereLine(here, benchV, now) {
   return 'This Mac: ' + s.text + ', ' + s.title;
 }
 
+/**
+ * Gives the "This Mac log" section from the GET /api/test-line/live answer `v`: the start and end lines of the shown
+ * projects (a line with no project always shows), newest first; '' with no line or no answer.
+ * Example: "14:50:12 acme-web full 1/1 done exit 0 in 48 s · tests 37 passed, 0 failed".
+ */
+export function liveLogHtml(v, esc, shown) {
+  const lines = (Array.isArray(v?.log) ? v.log : []).filter((l) => !l.project || shown(l.project));
+  if (!lines.length) return '';
+  const two = (n) => String(n).padStart(2, '0');
+  const time = (at) => { const d = new Date(at); return two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds()); };
+  return '<div class="tl-suite"><div class="tl-suite-head"><b>This Mac log</b></div><pre class="tl-log">' +
+    lines.map((l) => esc(time(l.at) + ' ' + l.text)).reverse().join('\n') + '</pre></div>';
+}
+
 /** Gives a time in ms as whole seconds. Example: 125400 → 125. */
 function wvSecs(ms) {
   return Math.round(ms / 1000);
@@ -105,7 +119,7 @@ function wvBytes(kb) {
  * up at each redraw. A null field draws as `-` (`cpu -`, `mem -`, `<phase> - s`, `last output -`) or leaves its part
  * out (procs, tests). Example: elapsedMs 125000, ageMs 5000 → `test 130 s`.
  */
-function statusLine(j) {
+export function statusLine(j) {
   const s = j && j.status;
   if (!s || typeof s !== 'object') return null;
   const n = (v) => typeof v === 'number' && Number.isFinite(v);

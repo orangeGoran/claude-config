@@ -7,6 +7,7 @@ import { lineNow, machineCores, saveBudget } from '../../core/test-line.mjs';
 import { redact } from '../../core/watch.mjs';
 import { chatOf, lineRuns, parentsOf, whoOf } from './line-rows.mjs';
 import { branchSuite } from './branch-suite.mjs';
+import { liveRuns } from './live-runs.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const TEST_LINE_NEEDS = ['json', 'ENV', 'allProjects', 'tilde', 'holdsLock', 'fence', 'pipelineBase', 'worktreeOf', 'gitIn',
@@ -27,6 +28,8 @@ const realOf = (p) => { try { return realpathSync(p); } catch { return p; } };
  *   ticket gets `project`, `slug` (whoOf) and `folder` (the root with ~, null with no root). Each run gets `chat`: the
  *   key of the open dashboard chat whose claude started it (chatOf over `parents()`, read only while a run and a chat
  *   exist), else null. An error gives 500.
+ * - `GET /api/test-line/live` → `{ jobs, log }` of liveRuns(): the live status of each running part of this computer and
+ *   the start and end log. Only the open drawer reads it (it runs `ps`). An error gives 500.
  * - `POST /api/test-budget` with `{"cores": n}` (a whole number from 1 to the cores) writes budget.json; `{"cores": null}`
  *   deletes it. Any other body gives 400; a write error gives 500.
  * - `GET /api/suite` → `{ branches }` (the rows of the branch suites, `suite.view()`; `mergeBack: true` on the row of
@@ -37,7 +40,7 @@ const realOf = (p) => { try { return realpathSync(p); } catch { return p; } };
  * so the watcher reaches it through `ctx.suiteNow()`. The branch suites read the test workers through `ctx.workersNow()`
  * (the worker book of the test-workers feature, or null), for the spill start of a project with test workers.
  */
-export function testLineRoutes(ctx, { suite = branchSuite(ctx, {}), parents = psParents } = {}) {
+export function testLineRoutes(ctx, { suite = branchSuite(ctx, {}), parents = psParents, live = liveRuns(ctx.ENV) } = {}) {
   const fail = (res, e) => {
     console.log('test line: ' + redact(e?.message || String(e)));
     return ctx.json(res, 500, { error: 'test line error' });
@@ -51,20 +54,32 @@ export function testLineRoutes(ctx, { suite = branchSuite(ctx, {}), parents = ps
     return runs.map((r) => ({ ...r, chat: chatOf(r.pid, tree, chatPids) }));
   };
 
+  /** Gives `tickets` with `project`, `slug` and `folder` set on each ticket. */
+  const withWho = (tickets) => {
+    const projects = ctx.allProjects();
+    // one realpath per path and request: whoOf compares each ticket with every project
+    const reals = new Map();
+    const real = (p) => { if (!reals.has(p)) reals.set(p, realOf(p)); return reals.get(p); };
+    return tickets.map((t) => {
+      const who = t.root ? whoOf(t.root, projects, real) : null;
+      return { ...t, project: who?.project ?? null, slug: who?.slug ?? null, folder: t.root ? ctx.tilde(t.root) : null };
+    });
+  };
+
   const routes = [
     { method: 'GET', path: '/api/test-line', handler: async ({ res }) => {
       try {
         const line = lineNow(ctx.ENV, machineCores());
-        const projects = ctx.allProjects();
-        // one realpath per path and request: whoOf compares each ticket with every project
-        const reals = new Map();
-        const real = (p) => { if (!reals.has(p)) reals.set(p, realOf(p)); return reals.get(p); };
-        const tickets = line.tickets.map((t) => {
-          const who = t.root ? whoOf(t.root, projects, real) : null;
-          return { ...t, project: who?.project ?? null, slug: who?.slug ?? null, folder: t.root ? ctx.tilde(t.root) : null };
-        });
+        const tickets = withWho(line.tickets);
         const runs = await withChats(lineRuns(tickets, Date.now()));
         return ctx.json(res, 200, { ...line, tickets, runs, waitingRuns: runs.filter((r) => r.waiting > 0).length });
+      } catch (e) {
+        return fail(res, e);
+      }
+    } },
+    { method: 'GET', path: '/api/test-line/live', handler: async ({ res }) => {
+      try {
+        return ctx.json(res, 200, await live(withWho(lineNow(ctx.ENV, machineCores()).tickets)));
       } catch (e) {
         return fail(res, e);
       }

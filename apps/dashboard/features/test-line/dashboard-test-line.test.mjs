@@ -84,6 +84,7 @@ const drawer = (answer, projScope, o = {}) => {
   const fetchFake = async (url, init) => {
     reads.push(url);
     if (url === '/api/test-line') return reply(answer);
+    if (url === '/api/test-line/live' && o.live) return reply(o.live);
     if (url === '/api/suite') return reply(o.suite ?? { branches: [] });
     if (url === '/api/suite/run') { posts.push(JSON.parse(init.body)); return reply(o.run ?? { ok: true, started: true }); }
     if (url === '/api/workers' && 'workers' in o) return reply(o.workers);
@@ -409,6 +410,25 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   const none = drawer(wLine([wRun({})]), '', { workers: { port: null, workers: [], jobs: [] } });
   await none.render();
   assert.doesNotMatch(none.body.innerHTML, /Test workers/);
+});
+
+test('the Test line drawer: a status line under the run of its part, the log at the end, the picker filter and escaped text', async () => {
+  const st = { phase: 'test', elapsedMs: 95000, cpu: 180, rssKb: 2048, procs: 5, pass: 37, fail: 0, skip: 0, files: [], fileCount: 0, silentMs: 4000, warn: false, ageMs: 0 };
+  const r = wRun({});
+  const j = { number: 1, pid: r.pid, project: r.project, suite: 'full', part: 1, parts: 2, status: st };
+  const live = { jobs: [j, { ...j, pid: r.pid + 1, suite: 'other' }], log: [{ at: 1000, project: 'acme-web', text: 'first <b>' }, { at: 2000, project: 'acme-web', text: 'second' },
+    { at: 3000, project: 'demo-api', text: 'hidden one' }] };
+  const d = drawer(wLine([r]), 'acme-web', { live });
+  await d.render();
+  const h = d.body.innerHTML;
+  assert.match(h, /<\/td><\/tr><tr class="tl-wstatus"><td colspan="5">acme-web full 1\/2 · test 95 s · cpu 180% · mem 2 MB · 5 procs · tests 37 passed, 0 failed · last output 4 s ago<\/td><\/tr>/);
+  assert.equal((h.match(/tl-wstatus/g) || []).length, 1, 'a part of another run is not drawn here');
+  assert.match(h, /<b>This Mac log<\/b>.*<pre class="tl-log">[\d:]{8} second\n[\d:]{8} first &lt;b&gt;<\/pre><\/div>$/s);
+  assert.doesNotMatch(h, /hidden one/);
+  const warn = drawer(wLine([r]), '', { live: { jobs: [{ ...j, status: { ...st, warn: true } }], log: [] } });
+  await warn.render();
+  assert.match(warn.body.innerHTML, /<tr class="tl-wstatus tl-warn"><td colspan="5">/);
+  assert.doesNotMatch(warn.body.innerHTML, /This Mac log/);
 });
 
 test('the Test line header pill with test workers: the worker cores, the off count, the title line and one timer', async () => {

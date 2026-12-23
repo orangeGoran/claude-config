@@ -39,14 +39,16 @@ function fake() {
     view(list) { suiteCalls.push({ view: list.map((p) => p.name) }); if (this.rows instanceof Error) throw this.rows; return this.rows; },
     async runNow(project, branch) { suiteCalls.push({ runNow: [project, branch] }); return this.answer; },
   };
-  const made = testLineRoutes(ctx, { suite, parents: async () => { proc.reads++; return proc.tree; } });
+  const live = async (tickets) => { if (proc.liveError) throw proc.liveError; return { jobs: tickets, log: [] }; };
+  const made = testLineRoutes(ctx, { suite, live, parents: async () => { proc.reads++; return proc.tree; } });
   const { routes } = made;
   const route = (method, p) => routes.find((r) => r.method === method && r.path === p).handler;
   const get = async () => { await route('GET', '/api/test-line')({ res: {} }); return calls.at(-1); };
+  const getLive = async () => { await route('GET', '/api/test-line/live')({ res: {} }); return calls.at(-1); };
   const post = async (b) => { await route('POST', '/api/test-budget')({ res: {}, b }); return calls.at(-1); };
   const getSuite = async () => { await route('GET', '/api/suite')({ res: {} }); return calls.at(-1); };
   const runSuite = async (b) => { await route('POST', '/api/suite/run')({ res: {}, b }); return calls.at(-1); };
-  return { tmp, pool, projects, ctx, proc, get, post, getSuite, runSuite, suite, suiteCalls, made,
+  return { tmp, pool, projects, ctx, proc, get, getLive, post, getSuite, runSuite, suite, suiteCalls, made,
     done: () => rmSync(tmp, { recursive: true, force: true }) };
 }
 
@@ -243,6 +245,18 @@ test('POST /api/test-budget: a pool path that is a file gives 500 test line erro
   try {
     writeFileSync(f.pool, 'not a folder');
     const { code, obj } = await f.post({ cores: 1 });
+    assert.deepEqual([code, obj], [500, { error: 'test line error' }]);
+  } finally { f.done(); }
+});
+
+test('GET /api/test-line/live: the reader gets the tickets with their project; an error gives 500', async () => {
+  const f = fake();
+  try {
+    ticket(f.pool, 1, { pid: process.pid, need: 1, part: 1, parts: 1, state: 'run', cores: 1, suite: 'one', root: f.projects[0].root, at: Date.now() });
+    let { code, obj } = await f.getLive();
+    assert.deepEqual([code, obj.jobs.length, obj.jobs[0].project, obj.log], [200, 1, 'acme-web', []]);
+    f.proc.liveError = new Error('ps failed');
+    ({ code, obj } = await f.getLive());
     assert.deepEqual([code, obj], [500, { error: 'test line error' }]);
   } finally { f.done(); }
 });

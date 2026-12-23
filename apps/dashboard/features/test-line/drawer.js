@@ -1,6 +1,6 @@
 import { scopeMuted } from '../../page/js/shell/scope.js';
 import { icon, setIconText } from '../../page/js/icons.js';
-import { remoteText, withRemote, workerPill, workersHtml } from './workers-view.js';
+import { liveLogHtml, remoteText, statusLine, withRemote, workerPill, workersHtml } from './workers-view.js';
 let ctx;
 let byId, closeLog, setBack, esc, scopeHas;
 /** Sets the page operations, binds the Test line drawer button and starts the read of the branch suites (the red mark). */
@@ -180,21 +180,23 @@ function localState(r) {
  * Draws the Test line drawer from GET /api/test-line: the head line (cores in use, budget, old slot files), one row per
  * run of the projects that the picker holds (a run with no project always shows), and one line for the hidden runs.
  * The parts that run on a test worker (GET /api/workers) join their run, and the Test workers section (workersHtml) comes
- * after the line; a failed workers read stops neither part. Every answer ends with the Branch suites section of GET
- * /api/suite (suiteHtml), which also paints the red mark.
+ * after the line; a failed workers read stops neither part. Then comes the Branch suites section of GET /api/suite
+ * (suiteHtml), which also paints the red mark. GET /api/test-line/live gives the status lines of the local parts and the
+ * This Mac log at the end (liveLogHtml); when it fails, only those are missing.
  * While the drawer is open, it draws again every 5 s with one timer (lineTimer).
  */
 async function renderTestLine() {
   clearTimeout(lineTimer); lineTimer = null;
   if (!lineShowing()) return;
-  const [l, s, w] = await Promise.all([getJson('/api/test-line'), getJson('/api/suite'), getJson('/api/workers')]);
+  const [l, s, w, v] = await Promise.all([getJson('/api/test-line'), getJson('/api/suite'), getJson('/api/workers'), getJson('/api/test-line/live')]);
   if (!lineShowing()) return;
   clearTimeout(lineTimer);
   lineTimer = setTimeout(renderTestLine, 5000);
   if (s && Array.isArray(s.branches)) paintSuiteMark(s.branches);
   paintPill(l, w);
   const body = byId('logbody');
-  body.innerHTML = lineHtml(l, w) + workersHtml(w, esc, Date.now(), (p) => scopeHas(ctx.projScope, p, ctx.state)) + suiteHtml(s);
+  const shown = (p) => scopeHas(ctx.projScope, p, ctx.state);
+  body.innerHTML = lineHtml(l, w, v) + workersHtml(w, esc, Date.now(), shown) + suiteHtml(s) + liveLogHtml(v, esc, shown);
   bindSuite(body);
   bindOpen(body);
 }
@@ -250,8 +252,9 @@ async function pollPill() {
 /**
  * Gives the HTML of the line part of the drawer from the GET /api/test-line answer `l` and the GET /api/workers answer `w`:
  * the parts on test workers join their run (withRemote), and a run whose parts all run on workers gets its own row.
+ * Under a run, each local part of the GET /api/test-line/live answer `v` gets one status line, as under a worker row.
  */
-function lineHtml(l, w) {
+function lineHtml(l, w, v) {
   // an error answer (for example HTTP 500 with { error }) has no run list: the same message as no answer
   if (!l || !Array.isArray(l.runs)) return '<div class="setup">The dashboard did not answer. It tries again in 5 s.</div>';
   let h = '<div class="tl-head"><div><b>' + esc(String(l.used)) + '/' + esc(String(l.budget)) + '</b> cores in use · budget ' +
@@ -272,6 +275,10 @@ function lineHtml(l, w) {
       esc(r.suite || '') + '</td><td>' + esc(stateText(r)) + '</td><td>' +
       (r.inLineMs != null ? 'in line ' + esc(waitText(r.inLineMs)) : '') +
       '</td></tr>';
+    for (const j of !r.remoteOnly && Array.isArray(v?.jobs) ? v.jobs : []) {
+      const text = j.pid === r.pid && j.project === r.project && statusLine(j);
+      if (text) h += '<tr class="tl-wstatus' + (j.status.warn ? ' tl-warn' : '') + '"><td colspan="5">' + esc(text) + '</td></tr>';
+    }
   }
   if (shown.length) h += '</tbody></table>';
   const hidden = runs.filter((r) => !shown.includes(r));
