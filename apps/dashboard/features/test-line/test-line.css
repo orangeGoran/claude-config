@@ -1,30 +1,39 @@
-  /* 🧪 test line drawer: the head line and one table row per run; it wraps, no side scroll */
-  .tl-head { padding:10px 12px; display:flex; flex-direction:column; gap:4px; overflow-wrap:anywhere; }
+  /* 🧪 test line drawer: the cores, then short lists (one row per run or branch); the details are in folds */
+  .tl { font:calc(13px * var(--fs))/1.5 -apple-system,system-ui,sans-serif; color:var(--fg); white-space:normal; overflow-wrap:anywhere; }
+  .tl-bar { height:4px; margin-top:6px; border-radius:2px; background:var(--line); overflow:hidden; }
+  .tl-bar i { display:block; height:100%; background:var(--ok); }
+  .tl-sec { margin-top:16px; }
+  .tl-sec-head { margin-bottom:2px; }
+  .tl-list { list-style:none; margin:0; padding:0; }
+  .tl-item { display:flex; flex-wrap:wrap; align-items:flex-start; gap:2px 12px; padding:8px 0; border-top:1px solid var(--line); }
+  .tl-main { flex:1 1 110px; min-width:0; }
+  .tl-why { flex-basis:100%; }
+  .tl-side { flex-shrink:0; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .tl-run { border-left:3px solid var(--ok); padding-left:10px; }
+  .tl summary { cursor:pointer; padding:2px 0; }
+  .tl summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .tl-run summary { color:var(--dim); }
+  .tl-more { padding:4px 0 2px 14px; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .tl-more > div + div { margin-top:4px; }
+  .tl-note { padding:4px 0; }
+  .tl-hidden { margin-top:10px; }
+  .tl-chat { margin-top:2px; }
+  .tl-suite-msg, .tl-bad { color:var(--bad); }
+  .tl-warn, .tl-flaky { color:var(--warn); }
+  .tl-green { color:var(--ok); }
+  .tl-redrow { color:var(--bad); font-weight:600; }
+  .tl-stopped, .tl-skipped { color:var(--dim); }
+  .tl-runnow { white-space:nowrap; flex-shrink:0; padding:2px 10px; font-size:calc(12px * var(--fs)); }
+  /* the table of the Test workers fold: a short cell stays on one line, and the table scrolls on a narrow pane */
+  .tl-scroll { overflow-x:auto; }
   .tl-table { width:100%; border-collapse:collapse; font-size:calc(12.5px * var(--fs)); }
-  .tl-table th { text-align:left; font-weight:600; color:var(--dim); padding:4px 6px; font-size:calc(11.5px * var(--fs)); }
-  .tl-table td { padding:5px 6px; border-top:1px solid var(--line); vertical-align:top; overflow-wrap:anywhere; }
-  .tl-table tr.tl-run td:first-child { color:var(--ok); font-weight:600; }
-  .tl-hidden { padding:6px 12px; }
-  .tl-table .tl-chat { margin-top:2px; }
-  /* Branch suites: the last result of each base and sprint branch, below the line; a red branch marks the ⋯ and 🧪 buttons */
-  .tl-suite { padding:10px 0 4px; border-top:1px solid var(--line); margin-top:8px; overflow-x:auto; }
-  .tl-suite > div { padding:0 12px 6px; overflow-wrap:anywhere; }
-  .tl-suite-msg { color:var(--bad); }
-  .tl-table td.tl-green { color:var(--ok); }
-  .tl-table td.tl-flaky { color:var(--warn); }
-  .tl-table td.tl-redrow { color:var(--bad); font-weight:600; }
-  .tl-table td.tl-stopped, .tl-table td.tl-skipped { color:var(--dim); }
-  .tl-runnow { white-space:nowrap; }
-  /* the tip and the time ago stay on one line; the table scrolls inside .tl-suite on a narrow pane */
+  .tl-table th { text-align:left; font-weight:600; color:var(--dim); padding:4px 6px 4px 0; white-space:nowrap; }
+  .tl-table td { padding:5px 6px 5px 0; border-top:1px solid var(--line); vertical-align:top; }
   .tl-table td.tl-nowrap { white-space:nowrap; overflow-wrap:normal; }
-  .tl-red { box-shadow:0 0 0 2px var(--bad); }
-  /* Test workers: one row per worker below the line, the same look as Branch suites; an off worker is dim */
-  .tl-workers { padding:10px 0 4px; border-top:1px solid var(--line); margin-top:8px; overflow-x:auto; }
-  .tl-workers > div { padding:0 12px 6px; overflow-wrap:anywhere; }
   .tl-table tr.tl-off td { color:var(--dim); }
-  .tl-table tr.tl-wstatus td { color:var(--dim); font-size:12px; }
-  .tl-table tr.tl-wstatus.tl-warn td { color:var(--warn); }
-  .tl-log { margin:0; padding:0 12px 6px; color:var(--dim); font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .tl-log { margin:0; padding:4px 0; color:var(--dim); font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
+  /* a red branch marks the ⋯ and 🧪 buttons */
+  .tl-red { box-shadow:0 0 0 2px var(--bad); }
   /* the Settings card "Test workers": the boxes wrap as a list in the second column, each worker stays on one line */
   .pcard .tw-list { display:flex; flex-wrap:wrap; gap:4px 16px; min-width:0; }
   .pcard .tw-list label { white-space:nowrap; }
@@ -47,6 +56,7 @@
   .tw-live { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
   @media (pointer: coarse) {
     .tl-runnow { min-height:44px; }
+    .tl summary { min-height:44px; box-sizing:border-box; padding:12px 0; }
     /* a flex label drops the spaces between its parts: the gap puts them back */
     .pcard label:has([data-worker]), .pcard label:has([data-tw]) { display:inline-flex; align-items:center; gap:0.3em; min-height:44px; }
     .pcard .tw-move .pbtn { min-width:44px; min-height:44px; }
