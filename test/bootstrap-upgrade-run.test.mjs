@@ -767,6 +767,24 @@ test('a keep of every file with bootstrap.json in another layout runs the checks
   } finally { done(t); }
 });
 
+test('a keep of every file with an old renderHash and no MCP key in settings.json runs the checks before the apply too', () => {
+  const t = setup({ change: false });
+  try {
+    appendFileSync(path.join(t.repo, SKILL_FILE), '\n' + PROJECT_LINE + '\n');
+    // the layout stays (2 spaces) and no MCP field is missing from the answers: only the hash makes the apply write
+    const pf = path.join(t.repo, '.claude', 'bootstrap.json');
+    writeFileSync(pf, JSON.stringify({ ...JSON.parse(read(pf)), renderHash: '0000000000000000' }, null, 2) + '\n');
+    const settings = JSON.parse(read(path.join(t.repo, '.claude', 'settings.json')));
+    for (const key of ['enabledMcpjsonServers', 'disabledMcpjsonServers', 'enableAllProjectMcpServers']) assert.ok(!(key in settings), key);
+    commitPush(t, 'acme: a project line, an old hash');
+    touch(t, 'lint-mode', 'always');
+    const r = up(t, ['--no-push'], { FAKE_MODE: 'keep-all' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(status(t).state, 'committed');
+    assert.deepEqual(checkCalls(t), ['lint:check', 'typecheck', 'lint:check', 'typecheck'], 'the checks run before and after the apply');
+  } finally { done(t); }
+});
+
 test('a keep of every file with no rules.enabledMcpServers but a list in settings.json runs the checks before the apply that saves the field', () => {
   const t = setup({ change: false, edit: (p) => { p.git.base = 'main'; p.rules.enabledMcpServers = ['playwright']; return p; } });
   try {
@@ -787,6 +805,26 @@ test('a keep of every file with no rules.enabledMcpServers but a list in setting
     assert.ok(!read(n.body).includes('## ❌'), 'a check that failed before is not new');
     const saved = JSON.parse(t.g(t.repo, 'show', `${n.branch}:.claude/bootstrap.json`));
     assert.deepEqual(saved.rules.enabledMcpServers, ['playwright']);
+  } finally { done(t); }
+});
+
+test('a keep of every file with rules.enabledMcpServers saved but no rules.enableAllMcpServers runs the checks before the apply that saves the field', () => {
+  const t = setup({ change: false, edit: (p) => { p.git.base = 'main'; p.rules.enabledMcpServers = ['playwright']; p.rules.enableAllMcpServers = true; return p; } });
+  try {
+    appendFileSync(path.join(t.repo, SKILL_FILE), '\n' + PROJECT_LINE + '\n');
+    const pf = path.join(t.repo, '.claude', 'bootstrap.json');
+    const p = JSON.parse(read(pf));
+    delete p.rules.enableAllMcpServers;
+    writeFileSync(pf, JSON.stringify(p, null, 2) + '\n');
+    commitPush(t, 'acme: a project line, no enable-all field');
+    touch(t, 'lint-mode', 'always');
+    const n = names(t);
+    assert.equal(n.hash, p.renderHash, 'the hash matches the saved one: only the field save makes the apply write');
+    const r = up(t, ['--no-push'], { FAKE_MODE: 'keep-all' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(checkCalls(t), ['lint:check', 'typecheck', 'lint:check', 'typecheck'], 'the checks run before and after the apply');
+    const saved = JSON.parse(t.g(t.repo, 'show', `${n.branch}:.claude/bootstrap.json`));
+    assert.equal(saved.rules.enableAllMcpServers, true);
   } finally { done(t); }
 });
 

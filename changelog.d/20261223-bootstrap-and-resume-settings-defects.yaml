@@ -1,0 +1,19 @@
+kind: fixed
+audience: internal
+scope: bootstrap-project
+summary: |
+  An upgrade of a project now keeps two more MCP settings of the project: "turn on
+  all servers" and the list of servers that are turned off. Before, the upgrade
+  removed them. A resumed run now starts its implement or test step on Codex when
+  that step is set to Codex; before, it always started on Claude. Some stopped runs
+  still continue on Claude, and the run report gives the reason. After the merge,
+  run `npm run restart` and `/bootstrap-project --upgrade`.
+internal: |
+  #371: `render.mjs` reads `enableAllProjectMcpServers` and `disabledMcpjsonServers`
+  from the repo's `.claude/settings.json` when `rules.enableAllMcpServers` or
+  `rules.disabledMcpServers` is missing in `bootstrap.json`, saves them there and
+  renders them. `false` is kept; a missing key stays missing.
+  #427: `resume_codex_phase()` in the `auto-pipeline.sh` template finds the step that
+  a resume continues and passes it to the session chain. `lastSession()` in
+  `apps/dashboard/core/watch.mjs` no longer shows the limit stop of a Claude session
+  when a Codex step started after it.

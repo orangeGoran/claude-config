@@ -328,6 +328,27 @@ test('runLimitStop: the /compact session of the launcher gives the same answer a
   assert.equal(runLimitStop({ logTail: hidden, outcome: 'failed' }), null);
 });
 
+test('runLimit and runLimitStop: a Codex step that started after the limit-stopped Claude session ends that stop', () => {
+  const report = reportOf('- 21:00 — Implement starts');
+  const CODEX = '2026-12-23 10:00:00 codex test: started (output: x)';
+  const MARK = '-> compacting session s-1 (210000 tokens)';
+  const stopped = [INIT, rlAt('rejected', 'five_hour', 1797392400), res(true, 'x')];
+  const both = (...lines) => {
+    const logTail = logOf(...lines);
+    return [runLimit({ report, logTail, outcome: 'failed' }), runLimitStop({ logTail, outcome: 'failed' })];
+  };
+  const stopOf = (sessionId) => ['stopped by the Claude 5-hour limit', { window: 'five_hour', resetsAt: 1797392400000, sessionId }];
+  assert.deepEqual(both(...stopped), stopOf('s-1'), 'with no Codex line the stop counts');
+  assert.deepEqual(both(...stopped, CODEX), [null, null]);
+  assert.deepEqual(both(...stopped, CODEX.replace('test', 'implement')), [null, null], 'an implement step');
+  assert.deepEqual(both(...stopped, CODEX, INIT2, rlAt('rejected', 'five_hour', 1797392400), res(true, 'x')), stopOf('s-2'),
+    'a new Claude session after the Codex step');
+  assert.deepEqual(both(...stopped, MARK, INIT, res(false, 'compacted'), CODEX), [null, null], 'after a compaction with an init line');
+  assert.deepEqual(both(...stopped, MARK, 'compact error', CODEX), [null, null], 'after a compaction with only an error text');
+  assert.deepEqual(both(CODEX, ...stopped, MARK, 'compact error'), stopOf('s-1'), 'an old Codex line');
+  assert.deepEqual(both(...stopped, JSON.stringify({ type: 'assistant', text: CODEX })), stopOf('s-1'), 'the text inside a JSON line');
+});
+
 test('runningCount: counts live, starting and fresh running reports only', () => {
   const now = 1_000_000_000, stale = 30 * 60 * 1000;
   const run = (outcome, status) => ({ outcome, status });

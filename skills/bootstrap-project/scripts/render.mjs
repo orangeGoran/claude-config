@@ -18,8 +18,8 @@
 //               new | same | changed | config | merge (.gitignore) | orphan.
 //               Writes nothing in <repo>, except that the first render records
 //               "firstPlanTs" in bootstrap.json, so the preview and --apply give the
-//               same first-plan file name (that write also saves rules.enabledMcpServers
-//               when main() took it from .claude/settings.json).
+//               same first-plan file name (that write also saves the MCP fields of the
+//               rules (MCP_FIELDS) that main() took from .claude/settings.json).
 //   config      only the CONFIG block differs: the repo keeps its block, and the
 //               differing lines are printed. --reset-config --apply <path> takes the new block.
 //   orphan      a file of a module that is now off. Shown only; never deleted. Or a file
@@ -139,6 +139,13 @@ const stamp = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDat
 /** Returns true when the value is an MCP server name: 1 to 64 letters, digits, ".", "_" or "-". */
 const isMcpName = (x) => typeof x === 'string' && /^[\w.-]{1,64}$/.test(x);
 
+/** The MCP settings that the owner decides: the answers field (`rules.<field>`), its key in .claude/settings.json and its kind. */
+const MCP_FIELDS = [
+  { field: 'enabledMcpServers', key: 'enabledMcpjsonServers', kind: 'list' },
+  { field: 'disabledMcpServers', key: 'disabledMcpjsonServers', kind: 'list' },
+  { field: 'enableAllMcpServers', key: 'enableAllProjectMcpServers', kind: 'boolean' },
+];
+
 /** Checks the answers and returns a list of problems (empty when valid). */
 export function checkParams(p) {
   const errs = [];
@@ -166,9 +173,11 @@ export function checkParams(p) {
     if (!strList(h.tests)) errs.push(`rules.hard[${i}].tests must be a list of texts`);
   });
   if (!strList(r.validatorLimits)) errs.push('rules.validatorLimits must be a list of texts');
-  const mcp = r.enabledMcpServers;
-  if (mcp !== undefined && !(Array.isArray(mcp) && mcp.every(isMcpName))) {
-    errs.push('rules.enabledMcpServers must be a list of MCP server names (letters, digits, ".", "_", "-")');
+  for (const { field, kind } of MCP_FIELDS) {
+    const v = r[field];
+    if (v === undefined) continue;
+    if (kind === 'boolean') { if (typeof v !== 'boolean') errs.push(`rules.${field} must be true or false`); }
+    else if (!(Array.isArray(v) && v.every(isMcpName))) errs.push(`rules.${field} must be a list of MCP server names (letters, digits, ".", "_", "-")`);
   }
   if (r.planSections !== undefined) {
     const ps = r.planSections;
@@ -967,8 +976,9 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     const ciInstall = { pnpm: 'pnpm install --frozen-lockfile', npm: 'npm ci', yarn: 'yarn install --frozen-lockfile' }[pm];
     if (ciInstall) clCiSetup.push(`      - run: ${ciInstall}`);
   }
-  // the MCP servers of .mcp.json that the project enables: the key renders only for a list that is not empty
+  // the MCP servers of .mcp.json that the project enables or disables: a key renders only for a list that is not empty
   const mcp = arr(r.enabledMcpServers).map((x) => str(x)).filter(Boolean);
+  const mcpOff = arr(r.disabledMcpServers).map((x) => str(x)).filter(Boolean);
 
   const vars = {
     PROJECT_NAME: pr.name,
@@ -1041,6 +1051,11 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
     SETTINGS_HOOKS: JSON.stringify(hooks, null, 2).replace(/\n/g, '\n  '),
     HAS_ENABLED_MCP_SERVERS: mcp.length > 0,
     ENABLED_MCP_SERVERS: JSON.stringify(mcp, null, 2).replace(/\n/g, '\n  '),
+    HAS_DISABLED_MCP_SERVERS: mcpOff.length > 0,
+    DISABLED_MCP_SERVERS: JSON.stringify(mcpOff, null, 2).replace(/\n/g, '\n  '),
+    // false is a choice of the owner too: only a missing field renders no key
+    HAS_ENABLE_ALL_MCP: typeof r.enableAllMcpServers === 'boolean',
+    ENABLE_ALL_MCP: String(r.enableAllMcpServers === true),
     LINT_FIX_FILE_CMD: str(pel.fix),
     SECRETS_IN_RULES: secretsInRules,
     FORMAT_FILE_CMD: formatFileCmd,
@@ -1316,26 +1331,35 @@ export function submodulePaths(repo) {
 }
 
 /**
- * Reads the enabledMcpjsonServers list of the repo's .claude/settings.json, so a render keeps the MCP servers
- * when the answers have no rules.enabledMcpServers field. Returns null when the file is missing or has no such key,
- * and the list as it is otherwise. Throws a fixed text that never quotes the file when the file cannot be read,
- * is not JSON, is not a JSON object, or has a key that is not a list.
+ * Reads the MCP keys (MCP_FIELDS) of the repo's .claude/settings.json whose field is missing in `rules`, so a
+ * render keeps the choices of the owner. Returns the answers fields with the values as they are; `{}` when the
+ * file is missing, has none of the keys, or `rules` has all the fields (then it does not read the file). Throws a
+ * fixed text that never quotes the file when the file cannot be read, is not JSON, is not a JSON object, or has a
+ * value of the wrong kind. Example: `rules` has only enabledMcpServers and the file has
+ * `"enableAllProjectMcpServers": true` → `{ enableAllMcpServers: true }`.
  */
-export function mcpServersFromRepo(repo) {
+export function mcpSettingsFromRepo(repo, rules = {}) {
+  const missing = MCP_FIELDS.filter((f) => rules[f.field] === undefined);
+  if (!missing.length) return {};
   const prefix = 'cannot read .claude/settings.json';
   let text;
   try { text = readFileSync(path.join(repo, '.claude', 'settings.json'), 'utf8'); } catch (e) {
-    if (e?.code === 'ENOENT') return null;
+    if (e?.code === 'ENOENT') return {};
     throw new Error(`${prefix}: ${e?.code || 'read error'}`);
   }
   let data;
   // the parser message can quote file text: give a fixed text only
   try { data = JSON.parse(text); } catch { throw new Error(`${prefix}: it is not valid JSON`); }
   if (!isAnswers(data)) throw new Error(`${prefix}: it is not a JSON object`);
-  if (!Object.hasOwn(data, 'enabledMcpjsonServers')) return null;
-  const list = data.enabledMcpjsonServers;
-  if (!Array.isArray(list)) throw new Error('.claude/settings.json: enabledMcpjsonServers must be a list of server names');
-  return list;
+  const out = {};
+  for (const { field, key, kind } of missing) {
+    if (!Object.hasOwn(data, key)) continue;
+    const v = data[key];
+    if (kind === 'list' && !Array.isArray(v)) throw new Error(`.claude/settings.json: ${key} must be a list of server names`);
+    if (kind === 'boolean' && typeof v !== 'boolean') throw new Error(`.claude/settings.json: ${key} must be true or false`);
+    out[field] = v;
+  }
+  return out;
 }
 
 /** Returns true when the repo has a Makefile (any folder), so .editorconfig gets its tab block. */
@@ -1500,8 +1524,8 @@ export function plan(repo, files, { resetConfig = false } = {}) {
  * A fingerprint of what the templates make from these answers, before the repo's own files
  * are mixed in (no kept CONFIG blocks, no .gitignore merge), so a file the owner edited on
  * purpose does not change it. A fixed date keeps it the same from day to day. One exception: while the
- * answers have no rules.enabledMcpServers field, main() takes the list from the repo's settings.json, so
- * a change of that list changes the hash until an answers write saves the field.
+ * answers miss an MCP field of the rules (MCP_FIELDS), main() takes its value from the repo's settings.json, so
+ * a change of that value changes the hash until an answers write saves the field.
  */
 export function renderHash(params, repo) {
   const h = createHash('sha256');
@@ -1701,7 +1725,7 @@ function takeValues(repo, paramsFile, answers, keys, { decline = false, mustWrit
   const linked = inside ? symlinkedPath(repo, [relParams.split(path.sep).join('/')]) : (lstatSync(paramsFile).isSymbolicLink() ? paramsFile : null);
   if (linked) die(`${linked} is a symlink or lies under one: ${mode} does not write through a symlink`);
   // a decline of keys that are all declined already: nothing to write, unless main() took
-  // rules.enabledMcpServers from .claude/settings.json (mustWrite): the write saves that field
+  // an MCP field of the rules (MCP_FIELDS) from .claude/settings.json (mustWrite): the write saves that field
   if (mustWrite || JSON.stringify(next) !== JSON.stringify(answers)) writeFileSync(paramsFile, JSON.stringify(next, null, 2) + '\n');
   console.log(JSON.stringify(out, null, 2));
 }
@@ -1757,17 +1781,20 @@ function main(argv) {
   // setup render with a part off when its owner value is missing (partsOff()); the file never changes for it
   let answers;
   try { answers = JSON.parse(readFileSync(paramsFile, 'utf8')); } catch (e) { die(`${paramsFile}: ${e.message}`); }
-  // a missing rules.enabledMcpServers is "not answered": take the repo's current list, so no render drops it;
+  // a missing MCP field of the rules is "not answered": take the repo's current value, so no render drops it;
   // the next write of the answers saves it
   let mcpTaken = false;
-  if (isAnswers(answers) && isAnswers(answers.rules) && answers.rules.enabledMcpServers === undefined) {
-    let list;
-    try { list = mcpServersFromRepo(repo); } catch (e) { die(e.message); }
+  if (isAnswers(answers) && isAnswers(answers.rules)) {
+    let taken;
+    try { taken = mcpSettingsFromRepo(repo, answers.rules); } catch (e) { die(e.message); }
     // a bad name came from settings.json, not from the answers file: name that file
-    if (list && !list.every(isMcpName)) {
-      die('.claude/settings.json: enabledMcpjsonServers has a name that is not an MCP server name (letters, digits, ".", "_", "-"); rules.enabledMcpServers takes the list from there while bootstrap.json has no such field');
+    for (const { field, key, kind } of MCP_FIELDS) {
+      if (kind === 'list' && taken[field] && !taken[field].every(isMcpName)) {
+        die(`.claude/settings.json: ${key} has a name that is not an MCP server name (letters, digits, ".", "_", "-"); rules.${field} takes the list from there while bootstrap.json has no such field`);
+      }
     }
-    if (list) { answers.rules.enabledMcpServers = list; mcpTaken = true; }
+    Object.assign(answers.rules, taken);
+    mcpTaken = Object.keys(taken).length > 0;
   }
   const lenient = opt.upgrade || opt.status || opt.rehash || opt.set.length > 0 || suggestModes > 0;
   const params = lenient ? partsOff(answers) : answers;
