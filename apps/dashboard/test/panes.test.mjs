@@ -265,6 +265,35 @@ test('renderDetail shows an escaped held-resume reason under the limit for stopp
   }
 });
 
+test('renderDetail says why a ready plan does not start, escaped; a running plan and a plan in line get no such line', async () => {
+  const { initPlanDetail, renderDetail } = await import('../features/plans/plan-detail.js');
+  const { slotWaiting, slotReason } = await import('../page/js/slot-wait.js');
+  const captured = new Error('markup captured');
+  let html, p;
+  const root = { set innerHTML(value) { html = value; throw captured; } };
+  const view = { root, key: 'demo/a', id: (name) => name };
+  const base = { key: 'demo/a', project: 'demo', client: 'demo', file: 'a.md', title: 'A', tags: [], hasPipeline: true };
+  initPlanDetail({
+    view: {}, find: () => p, detailSig: () => '', markDetailProject() {}, mdState: {}, planIssues() {}, prTab: {},
+    localOnly: () => false, outOf: () => '', modeOf: () => 'pr', autoChips: () => '', esc: (s) => String(s).replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
+    escA: String, planOpen: new Set(), moreOpen: new Set(), STATUSES: [], TAG_SUGGESTIONS: [], projPill: () => '',
+    inline: String, filesBtn: () => '', mergedLine: () => '', fastLaneSwitch: () => '', slotWaiting, lineWhy: slotReason,
+    panes: { mark() {}, syncChat() {} },
+  });
+  const draw = async (over) => {
+    p = { ...base, ...over };
+    await assert.rejects(renderDetail(false, view), (err) => err === captured);
+    return html;
+  };
+  const waits = [{ met: true }];
+  assert.match(await draw({ waits, pushWait: 'waits for the <push> of a.md' }), /<div class="laststep">not started: waits for the &lt;push&gt; of a\.md<\/div>/);
+  assert.match(await draw({ waits, hold: '2026-01-01T00:00:00Z' }), /not started: held by you</);
+  assert.match(await draw({ go: { held: 'waits for the PO' } }), /not started: waits for the PO</);
+  assert.doesNotMatch(await draw({ waits: [{ met: false }] }), /not started:/, 'its waits are not met');
+  assert.doesNotMatch(await draw({ waits, run: { lastEvent: 'x' } }), /not started:/, 'it has a run');
+  assert.doesNotMatch(await draw({ waits, launch: { state: 'queued', position: 1 } }), /not started:/, 'the In line button has the reason');
+});
+
 test('tabsInsert puts a tab before or after another tab, or at the end', () => {
   assert.deepEqual(tabsInsert(['a', 'b'], 'x', 'a', false), ['x', 'a', 'b']);
   assert.deepEqual(tabsInsert(['a', 'b'], 'x', 'a', true), ['a', 'x', 'b']);

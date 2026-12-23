@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sideStartHidden, sideStep, sidePressed, sideClick, sideState, initActivityBar, toggleSideBar, showSideBar, showChats, revealSide, actTitles, viewKey, revealKey } from '../page/js/shell/activity-bar.js';
+import { sideStartHidden, sideStep, sidePressed, sideClick, sideState, initActivityBar, toggleSideBar, hideSideNarrow, showSideBar, showChats, revealSide, actTitles, viewKey, revealKey } from '../page/js/shell/activity-bar.js';
 import { initKeys as initPageKeys, VIEW_KEYS } from '../page/js/shell/keys.js';
 import { routerState, initRouter } from '../page/js/shell/router.js';
 import { CSS_FILES, pageCss } from '../page/styles.mjs';
@@ -52,7 +52,7 @@ function fakePage({ narrow = false, saved = null, view = null } = {}) {
     addEventListener: (t, f) => { handlers[id + '.' + t] = f; }, click: () => handlers[id + '.click']?.() });
   const els = Object.fromEntries(['actPlans', 'chatsBtn', 'chatlist', 'actSettings', 'pageDash', 'pageIns', 'side', 'rback', 'insights'].map((id) => [id, el(id)]));
   globalThis.document = { body: { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)), contains: (c) => classes.has(c), add: (c) => classes.add(c), remove: (c) => classes.delete(c) } }, querySelector: () => null };
-  globalThis.matchMedia = () => ({ matches: narrow });
+  globalThis.matchMedia = (q) => ({ matches: narrow && q === '(max-width:600px)' });
   globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
   const page = { classes, attrs, handlers, store, els, boardOn: false, leaves: 0, observer: null };
   // the observer keeps its callback, so a test can play a body class change
@@ -167,6 +167,31 @@ test('a saved hidden list starts hidden; a narrow window starts hidden and saves
   p.handlers['side.click']({ target: row });
   assert.equal(p.classes.has('sidehide'), true, 'a plan row hides the list');
   assert.equal(p.store.has('dash-side-hide'), false);
+});
+
+// the calls of hideSideNarrow() from the plan view: features/plans/plan-detail-phone.test.mjs
+test('hideSideNarrow: hides the side bar at 600 px or less and saves nothing; a wide window keeps it', () => {
+  const p = fakePage({ narrow: true, saved: '1' });
+  toggleSideBar();
+  assert.equal(p.classes.has('sidehide'), false);
+  hideSideNarrow();
+  assert.equal(p.classes.has('sidehide'), true);
+  assert.equal(p.store.get('dash-side-hide'), '1', 'the desktop choice stays');
+  const fresh = fakePage({ narrow: true });
+  toggleSideBar();
+  hideSideNarrow();
+  assert.equal(fresh.classes.has('sidehide'), true);
+  assert.equal(fresh.store.has('dash-side-hide'), false, 'nothing is saved');
+  const wide = fakePage();
+  hideSideNarrow();
+  assert.equal(wide.classes.has('sidehide'), false, 'a wide window shows both');
+  assert.equal(wide.store.has('dash-side-hide'), false);
+});
+
+test('at 600 px or less the open side bar takes the whole width and the plan column hides', () => {
+  const phone = block(read('../page/js/shell/activity-bar.css'), '@media (max-width:600px) {', '\n  }');
+  assert.match(phone, /\n\s+aside \{ flex:1; width:auto; max-width:none; \}/);
+  assert.match(phone, /body:not\(\.sidehide\):not\(\.boardview\):not\(\.insightsview\):not\(\.review\) \.maincol \{ display:none; \}/, 'not in a view that hides the list itself');
 });
 
 test('a narrow window keeps the saved desktop choice: two presses neither remove nor write dash-side-hide (D2)', () => {
@@ -374,6 +399,10 @@ test('the divider drag measures from the list edge; the tour shows the list', ()
   // the first step is the icon bar; with the Shipyard menu, the menu step points at the header group (#home is gone)
   const steps = block(tour, 'const TOUR = [', '\n];');
   assert.match(steps, /^const TOUR = \[\n  \{ el: \(\) => byId\('actbar'\), title: 'The icon bar',/);
+  // on a phone only one of the two shows, so each step shows its own part
+  assert.match(steps, /showSideBar\(\); return document\.querySelector\('aside'\);/);
+  assert.match(steps, /hideSideNarrow\(\); return byId\('detail'\);/);
+  assert.match(steps, /showSideBar\(\); return document\.querySelector\('\.launchbar'\);/);
   assert.match(steps, /ctx\.nativeMenu \? document\.querySelector\('\.mainhd \.hdl'\) : byId\('hdmenuBtn'\)/);
   assert.doesNotMatch(steps, /'home'/);
 });

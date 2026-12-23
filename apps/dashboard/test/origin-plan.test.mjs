@@ -3,7 +3,7 @@
 //   node --test apps/dashboard/test/origin-plan.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchOrigin, pushHold, readOriginPlan } from '../core/origin-plan.mjs';
+import { fetchLine, fetchOrigin, pushHold, readOriginPlan } from '../core/origin-plan.mjs';
 
 const OK = (out = '') => ({ ok: true, code: 0, out });
 const FAIL = { ok: false, code: 128, out: '' };
@@ -65,6 +65,58 @@ for (const [name, answers, opts, want] of [
   ['a good fetch gives ok', { remote: OK('origin\n'), fetch: OK() }, {}, 'ok'],
 ]) test('fetchOrigin: ' + name, async () => {
   assert.equal(await fetchOrigin(io(answers, opts), REPO), want);
+});
+
+/** Lets all promise callbacks that are ready run. */
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+test('fetchLine: the work of one root runs one after the other, also after a throw; another root does not wait', async () => {
+  const log = [];
+  let end;
+  const first = fetchLine('/work/demo', async () => { log.push('first'); await new Promise((r) => { end = r; }); throw new Error('no'); });
+  const second = fetchLine('/work/demo', async () => { log.push('second'); return 2; });
+  const other = fetchLine('/work/shop', async () => { log.push('other'); return 3; });
+  assert.equal(await other, 3);
+  await turn();
+  assert.deepEqual(log, ['first', 'other'], 'the second work waits');
+  end();
+  await assert.rejects(first, /no/);
+  assert.equal(await second, 2);
+  assert.deepEqual(log, ['first', 'other', 'second']);
+});
+
+test('fetchLine: a third work waits for the second, also when it comes after the first ended', async () => {
+  const log = [], end = {};
+  // its own root: when this test fails, its open work does not block the line of the next tests
+  const work = (name) => fetchLine('/work/three', () => { log.push(name); return new Promise((r) => { end[name] = r; }); });
+  const first = work('first'), second = work('second');
+  await turn();
+  end.first();
+  await first;
+  await turn();
+  assert.deepEqual(log, ['first', 'second']);
+  const third = work('third');
+  await turn();
+  assert.deepEqual(log, ['first', 'second'], 'the third work waits for the second');
+  end.second();
+  await second;
+  await turn();
+  assert.deepEqual(log, ['first', 'second', 'third']);
+  end.third();
+  await third;
+});
+
+test('fetchOrigin: the fetch waits for the earlier git work of the same root', async () => {
+  let end;
+  const push = fetchLine('/work/demo', () => new Promise((r) => { end = r; }));
+  const x = io({ remote: OK('origin\n'), fetch: OK() });
+  const got = fetchOrigin(x, REPO);
+  await turn();
+  assert.deepEqual(x.calls.map((c) => c.args[0]), ['remote'], 'no fetch while the other work runs');
+  end();
+  await push;
+  assert.equal(await got, 'ok');
+  assert.deepEqual(x.calls.map((c) => c.args[0]), ['remote', 'fetch']);
 });
 
 test('fetchOrigin: writes the remote ref of the base, with the limit of DASH_ORIGIN_FETCH_MS (15000 when not set or 0)', async () => {

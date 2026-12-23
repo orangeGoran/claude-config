@@ -8,6 +8,22 @@ import { envMs } from './env.mjs';
 
 const FETCH_MS = 15000;
 
+/** The newest work of fetchLine() of each root: root → promise. */
+const fetchLines = new Map();
+
+/**
+ * Runs `work()` after the earlier work of the same `root` ended, and gives its result. Two git calls that write the
+ * same `refs/remotes/origin/<base>` at one time can fail on the ref lock; here the second one waits. A work that throws
+ * does not stop the next one, and other roots do not wait.
+ * Example: `dash push` during the fetch of a watcher start waits for that fetch, then does its own.
+ */
+export function fetchLine(root, work) {
+  const run = (fetchLines.get(root) || Promise.resolve()).then(work);
+  const done = run.catch(() => {}).then(() => { if (fetchLines.get(root) === done) fetchLines.delete(root); });
+  fetchLines.set(root, done);
+  return run;
+}
+
 /** Tells if the repo at `root` has a remote named origin: `'yes'`, `'no'` (also: no git repo), or `'unknown'` (git failed). */
 const originRemote = async ({ gitRaw, existsSync }, root) => {
   const remote = await gitRaw(root, ['remote']);
@@ -25,7 +41,7 @@ export async function fetchOrigin({ gitRaw, existsSync }, { root, base }) {
   const remote = await originRemote({ gitRaw, existsSync }, root);
   if (remote !== 'yes') return remote === 'no' ? 'none' : 'failed';
   const limit = envMs('DASH_ORIGIN_FETCH_MS', FETCH_MS, 120000) || FETCH_MS;
-  const r = await gitRaw(root, ['fetch', '-q', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], limit);
+  const r = await fetchLine(root, () => gitRaw(root, ['fetch', '-q', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`], limit));
   return r.ok ? 'ok' : 'failed';
 }
 

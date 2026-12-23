@@ -675,7 +675,7 @@ A narrow bar of icons is at the left edge of the page, in every view. The icons 
 When the side bar is hidden, the plan and the chat use the full width. The browser keeps this choice (`localStorage` key `dash-side-hide`), also after a reload.
 Stats, the Board and Files changed hide the side bar by themselves. In these views, **Plans** or ⌘B leaves the view and shows the side bar: Stats opens the Dashboard, the Board closes, and Files changed goes back to the plan.
 **Chats** shows the [Chats side view](#chats-side-view) in the side bar, in the place of the plan list; its count shows the chats of the project pick that ask you (red), or else the chats that work. **Ship** opens the Dashboard, **Stats** opens [Insights](#insights), and **Settings** opens Settings.
-On a narrow screen (600 px or less), the side bar starts hidden. **Plans** shows it beside the plan, and a click on a plan row opens the plan and hides the side bar again. A narrow screen does not save the choice.
+On a narrow screen (600 px or less), the side bar starts hidden. **Plans** shows it in the place of the plan, over the full width, and each way to open a plan or a chat (a row, the search, an alert) hides the side bar again. A narrow screen does not save the choice.
 Example: you read a plan in a wide Shipyard window. You press ⌘B: the plan list goes away, and the plan uses the full width. You press ⌘B again: the list comes back. You reload the page: the list stays as you left it. In a window of 600 px or less, the list starts hidden after a reload.
 
 ## Chats side view

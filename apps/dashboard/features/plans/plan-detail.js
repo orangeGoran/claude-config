@@ -1,6 +1,7 @@
 import { ARCHIVE_ICON } from '../../page/js/chat-archive.js';
 import { setReview } from '../../page/js/shell/view.js';
 import { icon } from '../../page/js/icons.js';
+import { hideSideNarrow } from '../../page/js/shell/activity-bar.js';
 let ctx;
 export function initPlanDetail(operations) { ctx = operations; }
 
@@ -33,6 +34,8 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   // the focused view draws the open item (ctx.selected) and does the page-wide work; a pane without the focus
   // (shell/panes.js) draws the key of its own view and leaves the URL, the tabs, the pick and the chat of the page alone
   const focused = v === ctx.view, key = focused ? ctx.selected : v.key;
+  // the owner opened an item (not a state tick): on a phone the open side bar covers it
+  if (focused && loadPlan && key) hideSideNarrow();
   // 4A: a tab lives in one pane. A key that is a tab of the other pane opens there; this pane keeps its open item
   const owner = focused && ctx.panes?.owner(key);
   if (owner) return ctx.panes.open(owner, key, loadPlan, v.key ?? null);
@@ -110,6 +113,8 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   const limitLine = p.run && p.run.limit ? '<div class="laststep">' + icon('warn') + esc(p.run.limit) + '</div>' : '';
   // why the auto-resume after that limit does not start now (the row field resumeHeld, #394)
   const resumeLine = p.resumeHeld && !p.live ? '<div class="laststep">auto-resume waits: ' + esc(p.resumeHeld) + '</div>' : '';
+  // why a plan that is ready does not start now (a plan in line says it on its In line button)
+  const waitLine = !p.run && !p.launch && slotWaiting(p) ? '<div class="laststep">not started: ' + esc(lineWhy(p)) + '</div>' : '';
   // the tickets of the plan (its Tickets line) at the top: a click opens the ticket on GitHub (the run strip chips are plain)
   const tickets = (p.tickets || []).map((t) => ({ t, url: ticketUrl(t, p.issuesUrl) }));
   const ticketChips = tickets.map(({ t, url }) => '<span class="chip tkt"' + (url ? ' data-tkt="' + escA(url) + '"' : '') +
@@ -141,7 +146,7 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     ${mergedLine(p)}
     ${p.summary ? '<div class="summary">' + icon('idea') + esc(p.summary) + '</div>'
       : p.summarizing ? '<div class="summary dim">' + icon('spark') + 'plain-language summary is being generated…</div>' : ''}
-    ${withPr ? '' : lastStep + limitLine + resumeLine}
+    ${withPr ? '' : lastStep + limitLine + resumeLine}${waitLine}
     ${p.live ? '' : launcherModes}${pipelineModes}${fastLaneSwitch(p)}
     ${!p.pr && p.prError ? '<div class="ghhint">PRs are not shown: ' + esc(p.prError) + '. Run <code>' +
       (/not installed/.test(p.prError) ? 'brew install gh &amp;&amp; gh auth login' : 'gh auth login') + '</code> in a terminal.</div>' : ''}

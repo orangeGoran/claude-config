@@ -16,6 +16,11 @@
   .chip.fl-fast { color:var(--ok); border-color:var(--ok); }
   .chip.warn { color:var(--warn); border-color:var(--warn); }
   .chip.bad { color:var(--bad); border-color:var(--bad); }
+  /* on a selected row (--sel) these text colors are below 4.5:1, so they are mixed with --fg, as in .ppill */
+  :is(.item, .rp, .bcard).sel .chip.st { color:color-mix(in srgb, var(--stfg) 70%, var(--fg)); }
+  :is(.item, .rp, .bcard).sel .chip.live { color:color-mix(in srgb, var(--run) 70%, var(--fg)); }
+  :is(.item, .rp, .bcard).sel .chip.warn { color:color-mix(in srgb, var(--warn) 70%, var(--fg)); }
+  :is(.item, .rp, .bcard).sel .chip.bad { color:color-mix(in srgb, var(--bad) 70%, var(--fg)); }
   .chip.merged { background:var(--merge); border-color:var(--merge); color:var(--mergefg); font-weight:600; }
   .mergedline { display:flex; align-items:center; gap:8px; margin:10px 0 0; padding:8px 12px; border-radius:10px;
                 border:1px solid var(--merge); background:color-mix(in srgb, var(--merge) 14%, transparent); }

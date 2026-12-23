@@ -3,6 +3,7 @@ import path from 'node:path';
 import { readdirSync, statSync, existsSync } from 'node:fs';
 import { ownerQuestions } from './conductor.mjs';
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
+import { fetchLine } from '../../core/origin-plan.mjs';
 
 /** The server context keys used by dash push. */
 export const DASH_PUSH_NEEDS = ['json', 'safeName', 'projByName', 'pipelineBase', 'tilde', 'gitIn', 'gitRaw', 'jumpPlanTrusted', 'conductorNow', 'refreshPrList', 'prOpenNow', 'prLists', 'worktreeOf', 'chats', 'parkedWorking', 'pipelineLive', 'chatMessage', 'savedModeModel', 'loadChat'];
@@ -88,7 +89,9 @@ const conductorPush = async (b) => {
     if (!br.ok || br.out !== base) return no(409, tilde(root) + ' is on ' + (br.ok ? br.out : 'no branch') + ', not ' + base + ': push the plans by hand');
     // an explicit refspec: the fetch must update origin/<base>, else a stale ref lets a commit through that cannot be pushed
     const fetchRef = ['fetch', '-q', 'origin', '+refs/heads/' + base + ':refs/remotes/origin/' + base];
-    if (!(await gitIn(root, fetchRef)).ok) { log('fetch', 'git fetch failed'); return no(409, 'cannot fetch origin/' + base + ': push the plans by hand'); }
+    // the start of a plan fetches the same ref (fetchOrigin()): each call here that writes it waits for the earlier one
+    const refGit = (args) => fetchLine(root, () => gitIn(root, args));
+    if (!(await refGit(fetchRef)).ok) { log('fetch', 'git fetch failed'); return no(409, 'cannot fetch origin/' + base + ': push the plans by hand'); }
     const originRef = 'refs/remotes/origin/' + base;
     const [head, origin] = await Promise.all([gitIn(root, ['rev-parse', 'HEAD']), gitIn(root, ['rev-parse', originRef])]);
     if (head.ok && origin.ok && head.out !== origin.out && (await gitIn(root, ['merge-base', '--is-ancestor', 'HEAD', originRef])).ok) {
@@ -166,10 +169,10 @@ const conductorPush = async (b) => {
         return refuse('a file changed during the push: not pushed. The commit ' + sha + ' stays on local ' + base + '.');
       }
     }
-    const push = await gitIn(root, ['push', 'origin', sha + ':refs/heads/' + base]);
+    const push = await refGit(['push', 'origin', sha + ':refs/heads/' + base]);
     if (!push.ok) {
       // the push can have gone through (for example a lost answer): fetch again and compare
-      const again = (await gitIn(root, fetchRef)).ok ? await gitIn(root, ['rev-parse', originRef]) : null;
+      const again = (await refGit(fetchRef)).ok ? await gitIn(root, ['rev-parse', originRef]) : null;
       if (!again || !again.ok || again.out !== sha) {
         const cause = pushCause(push.err, base);
         log('push', cause);
