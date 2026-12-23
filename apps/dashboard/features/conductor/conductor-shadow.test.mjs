@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { assert, readFileSync, writeFileSync, existsSync, path, bin, port, call, world, until, settle, groupDir, WAIT_MS } from './conductor-helpers.mjs';
 
 // a fake codex on the PATH of the test server: it logs its arguments and stdin to calls.jsonl in its folder (the
-// group's shadow folder) and answers with one send in a dash block
+// group's shadow-view folder) and answers with one send in a dash block
 const FAKE_CODEX = `#!/usr/bin/env node
 const fs = require('fs');
 let input = '';
@@ -21,7 +21,7 @@ process.stdin.on('end', () => {
 const codex = () => { if (!existsSync(path.join(bin, 'codex'))) writeFileSync(path.join(bin, 'codex'), FAKE_CODEX, { mode: 0o755 }); };
 const shadowOf = async (g) => (await call(port, '/api/conductor/shadow?group=' + g)).body;
 const calls = (g) => {
-  const f = path.join(groupDir(g), 'shadow', 'calls.jsonl');
+  const f = path.join(groupDir(g), 'shadow-view', 'calls.jsonl');
   return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
 };
 // a record whose both sides are not waiting or running any more
@@ -59,7 +59,8 @@ test('e2e: an owner message goes to the shadow; both sides compare; the next one
   assert.match(c2.input, /^The real conductor ran in its last turn:\n- dash send sh-x-web --new "plan the frontend of #41"\n\nThe real conductor's last answer, which the owner answers:\nok \d+\n\nMessage from the owner \(the conductor got it too\):\ngo 1/);
   const score = (await shadowOf(w.g)).score;
   assert.equal(score.batches, 2);
-  assert.equal(score.byKind.batch, null);
+  assert.equal(score.waiting, 2, 'both turns wait for the judge');
+  assert.equal(score.judged, 0);
 });
 
 test('e2e: an owner message during a conductor turn goes to the shadow with no compare; a batch gets a record', async () => {

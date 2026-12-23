@@ -1,6 +1,6 @@
 // shadow-view.js — the Shadow dialog of the conductor bar (docs/plans-dashboard.md, "The shadow conductor"): per event
 // batch, the dash actions that the conductor ran next to the actions that the shadow (Codex) would run, the match of
-// each action, and the owner's pick of the better side; the score of all kept batches at the top.
+// each action, the judge's verdict on the result, and the owner's pick of the better side; the score of this round at the top.
 import { icon } from '../../page/js/icons.js';
 
 /** The pick buttons of a batch: the stored value (SHADOW_PICKS of conductor/shadow.mjs) and its label. */
@@ -16,21 +16,26 @@ export function shSecs(ms) {
   return ms < 120000 ? Math.round(ms / 1000) + ' s' : (ms / 60000).toFixed(1) + ' min';
 }
 
+/** The text of each verdict value (JUDGE_BETTER and JUDGE_OUTCOMES of conductor/shadow-judge.mjs). */
+const BETTER = { claude: 'Claude better', codex: 'Codex better', tie: 'Tie' };
+const OUTCOME = { same: 'same result', partial: 'partly the same result', different: 'different result' };
+/** The text of a record with no verdict, per judge state (judgeState() of conductor/shadow.mjs); '' says nothing. */
+const STATE = { idle: 'no side acted', live: 'not judged: Codex read live files', ready: 'waits for the judge', open: '' };
+
 /**
- * Gives the HTML of the score `s` (GET /api/conductor/shadow `score`): the match share, the owner's picks, the median
- * times and the verbs that differ most. `t` gives `esc`. All text is escaped.
+ * Gives the HTML of the score `s` and the round `round` (GET /api/conductor/shadow): the judge's verdicts by result, the
+ * records with no verdict, the owner's picks and the median times. `t` gives `esc`. All text is escaped.
  */
-export function shScoreHtml(s, t) {
-  const pct = (v) => (v == null ? '–' : t.esc(String(v)) + ' %');
-  if (!s || !s.batches) return '<p class="dim">No batch yet. The next event batch of the conductor goes to the shadow too.</p>';
-  const p = s.picks || {};
-  return '<div class="shscore">' +
-    '<div><b>' + (s.matchPct == null ? '–' : t.esc(String(s.matchPct)) + ' %') + '</b><span class="dim">actions match (' + t.esc(String(s.compared)) + ' of ' + t.esc(String(s.batches)) + ' compared)' +
-      (s.byKind ? ' · events ' + pct(s.byKind.batch) + ' · your messages ' + pct(s.byKind.owner) : '') + '</span></div>' +
-    '<div><b>' + PICKS.map(([k]) => t.esc(String(p[k] || 0))).join(' · ') + '</b><span class="dim">your picks: Claude · Codex · same · both wrong</span></div>' +
-    '<div><b>' + t.esc(shSecs(s.medianMs?.claude) || '–') + ' / ' + t.esc(shSecs(s.medianMs?.codex) || '–') + '</b><span class="dim">median turn: Claude / Codex</span></div>' +
-    '<div><b>' + (s.diffs && s.diffs.length ? s.diffs.map((d) => t.esc(d.verb) + ' ' + t.esc(String(d.n)) + '×').join(', ') : '–') + '</b><span class="dim">where they differ most' +
-      (s.notes ? ' · notes (not counted): Claude ' + t.esc(String(s.notes.claude)) + ', Codex ' + t.esc(String(s.notes.codex)) : '') + '</span></div>' +
+export function shScoreHtml(s, t, round) {
+  const n = (v) => t.esc(String(v || 0));
+  const head = round ? '<p class="dim shhint">This round: Codex model ' + t.esc(round.model) + '. A new model or a new setup starts a new round; older cards stay below and do not count. The judge checks ' + n(round.judgeAt) + ' turns at a time.</p>' : '';
+  if (!s || !s.batches) return head + '<p class="dim">No batch yet in this round. The next event batch of the conductor goes to the shadow too.</p>';
+  const p = s.picks || {}, b = s.better || {}, o = s.outcome || {};
+  return head + '<div class="shscore">' +
+    '<div><b>' + (s.judged ? n(b.claude) + ' · ' + n(b.codex) + ' · ' + n(b.tie) : '–') + '</b><span class="dim">better result: Claude · Codex · tie (' + n(s.judged) + ' judged, ' + n(s.waiting) + ' wait)</span></div>' +
+    '<div><b>' + (s.judged ? n(o.same) + ' · ' + n(o.partial) + ' · ' + n(o.different) : '–') + '</b><span class="dim">result: same · partly · different</span></div>' +
+    '<div><b>' + PICKS.map(([k]) => n(p[k])).join(' · ') + '</b><span class="dim">your picks: Claude · Codex · same · both wrong</span></div>' +
+    '<div><b>' + t.esc(shSecs(s.medianMs?.claude) || '–') + ' / ' + t.esc(shSecs(s.medianMs?.codex) || '–') + '</b><span class="dim">median turn: Claude / Codex · ' + n(s.batches) + ' turns, no side acted in ' + n(s.idle) + ', live files read in ' + n(s.live) + '</span></div>' +
     '</div>';
 }
 
@@ -49,10 +54,10 @@ const sideHtml = (who, side, t) => {
 
 /**
  * Gives the HTML of one batch record `r` (GET /api/conductor/shadow `records`): the events, both sides, the compare rows
- * (each action with its match) and the pick buttons with the saved pick. `t` gives `esc` and `escA`. All text is escaped.
+ * (each action with its match), the judge's verdict and the pick buttons with the saved pick. `t` gives `esc` and `escA`. All text is escaped.
  */
 export function shRecordHtml(r, t) {
-  const c = r.compare;
+  const c = r.compare, v = r.verdict;
   const rows = c ? (c.rows.length ? '<div class="shrows">' + c.rows.map((x) => '<div class="shrow sh-' + t.escA(x.match) + '"><span class="chip">' + t.esc(MATCH[x.match] || x.match) + '</span>' +
     '<div>' + (x.claude ? '<code>' + t.esc(x.claude) + '</code>' : '<span class="dim">–</span>') + '</div>' +
     '<div>' + (x.codex ? '<code>' + t.esc(x.codex) + '</code>' : '<span class="dim">–</span>') + '</div></div>').join('') + '</div>'
@@ -62,7 +67,9 @@ export function shRecordHtml(r, t) {
   const owner = r.kind === 'owner';
   return '<li class="shrec" data-sh-id="' + t.escA(r.id) + '">' +
     '<div class="shrec-h"><span class="chip' + (owner ? ' shown' : '') + '">' + t.esc(KINDS[r.kind] || KINDS.batch) + '</span><b>' + t.esc(when) + '</b>' +
-    (c ? '<span class="chip">' + t.esc(String(c.same)) + ' of ' + t.esc(String(c.total)) + ' actions match</span>' : '') + '</div>' +
+    (v ? '<span class="chip">' + t.esc(BETTER[v.better] || v.better) + '</span><span class="chip">' + t.esc(OUTCOME[v.outcome] || v.outcome) + '</span>'
+      : STATE[r.state] ? '<span class="dim">' + t.esc(STATE[r.state]) + '</span>' : '') + '</div>' +
+    (v && v.why ? '<p class="dim shwhy">Judge: ' + t.esc(v.why) + '</p>' : '') +
     (owner ? '<pre class="shsaid">' + t.esc(r.text || '') + '</pre>' : '<details class="shev"><summary>Events</summary><pre>' + t.esc(r.text || '') + '</pre></details>') +
     '<div class="shcols"><div>' + sideHtml('Claude', r.claude, t) + '</div><div>' + sideHtml('Codex', r.codex, t) + '</div></div>' + rows +
     '<div class="shpick"><span class="dim">Better:</span>' + PICKS.map(([k, label]) => '<button type="button" class="mini' + (picked === k ? ' shon' : '') + '" data-sh-pick="' + k + '">' + t.esc(label) + '</button>').join('') +
@@ -85,7 +92,7 @@ async function load() {
   sh.sig = sig;
   // the open folds stay open over a repaint
   const open = new Set([...sh.el.querySelectorAll('details[open]')].map((d) => d.closest('[data-sh-id]')?.dataset.shId + ':' + d.className));
-  sh.el.querySelector('.shtop').innerHTML = shScoreHtml(r.score, ctx);
+  sh.el.querySelector('.shtop').innerHTML = shScoreHtml(r.score, ctx, r.round);
   sh.el.querySelector('.shl').innerHTML = (r.records || []).map((x) => shRecordHtml(x, ctx)).join('');
   for (const d of sh.el.querySelectorAll('details')) if (open.has(d.closest('[data-sh-id]')?.dataset.shId + ':' + d.className)) d.open = true;
 }

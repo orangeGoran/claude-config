@@ -1,18 +1,25 @@
 // The shadow conductor runs (docs/plans-dashboard.md, "The shadow conductor"): one `codex exec` session per group in a
 // read-only sandbox with no network, which gets each event batch and each owner message of the conductor and lists the
 // dash commands that it would run. The files of one batch are in `groups/<group>/shadow/`: `batch-<id>.json`, `claude-<id>.json`,
-// `codex-<id>.json` and `pick-<id>.json`, one writer each, so no write waits for another. Pure helpers: shadow.mjs.
+// `codex-<id>.json`, `judge-<id>.json` and `pick-<id>.json`, one writer each, so no write waits for another. Pure helpers:
+// shadow.mjs; the files that Codex reads: shadow-snapshot.mjs; the verdicts: shadow-judge.mjs.
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, renameSync, readdirSync, rmSync } from 'node:fs';
 import { codexNearWindow } from '../../engines.mjs';
-import { MERGE_ORDER_FILE, readMergeOrder } from './merge-order.mjs';
 import { envMs, claudeDir } from '../../core/env.mjs';
-import { SHADOW_PICKS, SHADOW_KINDS, shadowActions, dashActions, compareActions, shadowScore, shadowIntro, shadowPrompt, leadsNamed, SHADOW_REMINDER } from './shadow.mjs';
+import { SHADOW_PICKS, SHADOW_KINDS, shadowActions, dashActions, compareActions, shadowScore, shadowIntro, shadowPrompt, leadsNamed, judgeState, SHADOW_REMINDER } from './shadow.mjs';
+import { SHADOW_VIEW, takeSnapshot, writeSnapshot, readsLive } from './shadow-snapshot.mjs';
+import { JUDGE_BATCH, judgePrompt, parseVerdicts, askJudge } from './shadow-judge.mjs';
 
 /** The batches that a group keeps; the files of older batches are removed. */
 export const SHADOW_KEEP = 100;
+/** The version of what the shadow gets (its intro and files). Raise it when that changes: the score then starts a new round. */
+const SHADOW_SETUP = 2;
+/** The wait after a failed judge call (ms). */
+const JUDGE_RETRY_MS = 30 * 60 * 1000;
 /** The batches that the GET answer gives, newest first. */
 const SHADOW_SHOW = 30;
 /** The longest shadow run (ms); a longer run is stopped and counts as failed. */
@@ -21,16 +28,6 @@ const SHADOW_RUN_MS = envMs('DASH_SHADOW_RUN_MS', 15 * 60 * 1000, 60 * 60 * 1000
 const SHADOW_WAIT_MAX = 5;
 /** The longest reply text that a record keeps. */
 const REPLY_MAX = 20000;
-/**
- * Gives the snapshot text of the saved merge order of the group folder `dir` (dash merge-order, MERGE_ORDER_FILE): the
- * PRs in order, or 'none'. dash ledger does not print it, so the shadow would not see it and would propose it again.
- */
-export function mergeOrderText(dir) {
-  let order = [];
-  try { order = readMergeOrder(readFileSync(path.join(dir, MERGE_ORDER_FILE), 'utf8')); } catch {}
-  return 'Merge order saved with dash merge-order (first one first): ' + (order.length ? order.map((x) => x.project + '#' + x.pr).join(', ') : 'none') + '\n';
-}
-
 /** The longest text of the owner's global rules that the shadow intro takes. */
 const RULES_MAX = 30000;
 /** A shadow batch id: the send time in ms, then 4 random hex characters (newest last in a sort). */
@@ -58,23 +55,29 @@ const writeJson = (f, v) => {
 };
 
 /**
- * Gives the lead replies file text of the lead chats `leads` (`[{ project, slot, reply }]`, `reply` the lastReply of the
- * chat file or null), in the form of dash lead: a head line, the reply line and the full text, a blank line between two.
+ * Gives the Codex model of the shadow: DASH_SHADOW_MODEL, else the `model` of the Codex settings (config.toml), else
+ * 'default'. The records keep it, because the score counts only the records of one model.
  */
-export function leadsText(leads) {
-  return leads.map(({ project, slot, reply: r }) => [slot + ' ' + project + ':',
-    ...(r ? ['last reply ' + (r.at || '?') + ' (' + (r.ok ? 'done' : 'failed: ' + (r.subtype || '?')) + '):', String(r.text || '')] : ['(no reply yet)'])].join('\n')).join('\n\n') + '\n';
+export function shadowModel(env = process.env) {
+  if (env.DASH_SHADOW_MODEL) return env.DASH_SHADOW_MODEL;
+  try {
+    const top = readFileSync(path.join(env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'config.toml'), 'utf8').split(/^\s*\[/m)[0];
+    return /^\s*model\s*=\s*"([^"]+)"/m.exec(top)?.[1] || 'default';
+  } catch { return 'default'; }
 }
 
 /**
  * Makes the shadow runner. `dirOf(group)` gives the group folder; `dashArgs` gives the node arguments of the dash CLI of
  * this dashboard (before the command); `codexCmd` and `env` start Codex; `usageCodex()` gives the Codex usage reading
  * (a window at its limit skips the run); `leadReply(project, slot)` gives the last reply of a lead chat without marking
- * it as read (or null); `rulesFile` is the owner's global rules file (null: none); `log` writes one server log line.
- * Gives `{ newId, start, claudeDone, claudeSkip, list, pick }`.
+ * it as read (or null); `rulesFile` is the owner's global rules file (null: none); `judge(prompt)` gives a promise of the
+ * judge's answer (null: no judge) and `claudeHeld()` tells if the Claude usage hold stops it; `log` writes one server log line. Gives
+ * `{ newId, start, claudeDone, claudeSkip, list, pick }`.
  */
-export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, leadReply = () => null, rulesFile = null, log = () => {} }) {
-  const waits = new Map(); // group -> { busy, items: [{ id, text, intro }] }
+export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, leadReply = () => null, rulesFile = null, judge = null, claudeHeld = () => false, log = () => {} }) {
+  const waits = new Map(); // group -> { busy, items: [{ id, text, intro, snap }] }
+  const judging = new Set(), judgeAfter = new Map(); // the groups with a judge call now; group -> the time of the next try
+  const roundNow = () => SHADOW_SETUP + ' ' + shadowModel(env);
   const sdir = (group) => path.join(dirOf(group), 'shadow');
   const file = (group, kind, id) => path.join(sdir(group), kind + '-' + id + '.json');
 
@@ -88,10 +91,10 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, leadR
   });
 
   /** Runs `codex exec` once with `prompt` on stdin (a resume of `thread` when given) in `cwd`; gives what it said and ran. */
-  const codexOnce = (cwd, thread, prompt) => new Promise((resolve) => {
-    const opts = ['--json', '--skip-git-repo-check', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"'];
+  const codexOnce = (cwd, thread, prompt, model) => new Promise((resolve) => {
+    const opts = ['--json', '--skip-git-repo-check', '-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"', ...(model === 'default' ? [] : ['-c', 'model=' + JSON.stringify(model)])];
     const args = thread ? ['exec', 'resume', ...opts, thread, '-'] : ['exec', ...opts, '-'];
-    const out = { thread: thread || null, messages: [], commands: [], usage: null, error: null };
+    const out = { thread: thread || null, messages: [], commands: [], readLive: false, usage: null, error: null };
     let child;
     try { child = spawn(codexCmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { out.error = String(e.message || e); return resolve(out); }
     let buf = '', err = '';
@@ -100,7 +103,10 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, leadR
       let j; try { j = JSON.parse(l); } catch { return; }
       if (j.type === 'thread.started' && j.thread_id) out.thread = j.thread_id;
       else if (j.type === 'item.completed' && j.item?.type === 'agent_message' && j.item.text) out.messages.push(j.item.text);
-      else if (j.type === 'item.completed' && j.item?.type === 'command_execution' && out.commands.length < 30) out.commands.push(String(j.item.command || '').slice(0, 300));
+      else if (j.type === 'item.completed' && j.item?.type === 'command_execution') {
+        if (readsLive(j.item.command, { central: path.dirname(path.dirname(path.dirname(cwd))), view: cwd })) out.readLive = true;
+        if (out.commands.length < 30) out.commands.push(String(j.item.command || '').slice(0, 300));
+      }
       else if (j.type === 'turn.completed') out.usage = j.usage || null;
       else if (j.type === 'turn.failed' || j.type === 'error') out.error = String(j.error?.message || j.message || 'codex error').slice(0, 500);
     };
@@ -123,29 +129,28 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, leadR
     const near = codexNearWindow(usageCodex());
     if (near) return writeJson(file(group, 'codex', item.id), { status: 'skipped', why: 'the Codex ' + near.name + ' window is at ' + near.pct + ' %' });
     writeJson(file(group, 'codex', item.id), { status: 'running', startedAt: started });
-    const files = { dir: dirOf(group), ledger: path.join(dir, 'ledger.txt'), events: path.join(dir, 'events.txt'), leads: path.join(dir, 'leads.txt') };
-    writeFileSync(files.ledger, (await dashOut(['ledger', group])) + '\n' + mergeOrderText(files.dir));
-    writeFileSync(files.events, await dashOut(['events', group, '--limit', '40']));
-    // the lead replies as they were when the conductor got the batch (a later reply replaces them in the chat file)
-    if (item.leads?.length) writeFileSync(files.leads, leadsText(item.leads));
+    const view = path.join(dirOf(group), SHADOW_VIEW), model = shadowModel(env);
+    const files = { dir: view, ledger: path.join(view, 'ledger.txt'), events: path.join(view, 'events.txt'), leads: path.join(view, 'leads.txt') };
+    writeSnapshot(view, await item.snap);
     let rules = '';
     if (rulesFile) try { rules = readFileSync(rulesFile, 'utf8').slice(0, RULES_MAX); } catch {}
-    const intro = shadowIntro({ group, intro: item.intro, files, rules });
+    const intro = shadowIntro({ group, intro: String(item.intro || '').split(dirOf(group) + path.sep).join(view + path.sep), files, rules }), key = hash(model + '\n' + intro);
     const sf = path.join(dir, 'session.json'), sess = readJson(sf) || {};
-    // a changed intro starts a new session: the old one follows the old rules
-    const resume = sess.thread && sess.intro === hash(intro) ? sess.thread : null;
+    // a changed intro or model starts a new session: the old one follows the old rules
+    const resume = sess.thread && sess.intro === key ? sess.thread : null;
     const said = shadowPrompt(item.kind, item.text, item.before, { ran: item.ran ?? null, leads: item.leads?.length ? files.leads : '' });
-    const r = await codexOnce(dir, resume, resume ? said + '\n\n' + SHADOW_REMINDER : intro + '\n\n' + said);
+    const r = await codexOnce(view, resume, resume ? said + '\n\n' + SHADOW_REMINDER : intro + '\n\n' + said, model);
     const reply = r.messages.join('\n\n');
     const actions = shadowActions(reply);
     // a failed resume starts a new session next time; a good run keeps its thread and the session total of its usage
-    writeJson(sf, !r.error && r.thread ? { thread: r.thread, intro: hash(intro), usage: r.usage || null } : {});
+    writeJson(sf, !r.error && r.thread ? { thread: r.thread, intro: key, usage: r.usage || null } : {});
     // codex gives the total of the whole session at each turn end: this turn's usage is the growth since the last turn
     const turn = turnUsage(r.usage, resume && sess.thread === r.thread ? sess.usage : null);
     writeJson(file(group, 'codex', item.id), {
       status: r.error ? 'failed' : 'done', ms: Date.now() - started, reply: reply.slice(0, REPLY_MAX), actions,
-      noBlock: actions === null, commands: r.commands, usage: turn, error: r.error, session: r.thread,
+      noBlock: actions === null, commands: r.commands, readLive: r.readLive, model, usage: turn, error: r.error, session: r.thread,
     });
+    judgeSoon(group);
     if (r.error) log('shadow ' + group + ': ' + r.error);
   };
 
@@ -201,11 +206,17 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, leadR
     // what the conductor already did, and the full replies of the lead chats that the batch names (dash lead)
     const ran = lastClaudeRan(group, id);
     const leads = kind === 'batch' ? leadsNamed(text).map((l) => ({ ...l, reply: leadReply(l.project, l.slot) })) : [];
-    writeJson(file(group, 'batch', id), { id, at: Date.now(), engine: 'codex', kind, text: String(text).slice(0, REPLY_MAX), ...(before ? { before } : {}), ran });
+    writeJson(file(group, 'batch', id), { id, at: Date.now(), engine: 'codex', kind, text: String(text).slice(0, REPLY_MAX), ...(before ? { before } : {}), ran, round: roundNow() });
     const w = waits.get(group) || { busy: false, items: [] };
     waits.set(group, w);
     if (w.items.length >= SHADOW_WAIT_MAX) writeJson(file(group, 'codex', id), { status: 'skipped', why: SHADOW_WAIT_MAX + ' batches already wait for the shadow' });
-    else { w.items.push({ id, text, intro, kind, before, ran, leads }); writeJson(file(group, 'codex', id), { status: 'waiting' }); }
+    // the state of now, before the conductor's own work changes it; also for a record that waits for the shadow
+    else {
+      const snap = takeSnapshot({ dir: dirOf(group), group, dashOut, leads });
+      snap.catch(() => {}); // runOne() reports it; without this, a failure in the queue ends the server
+      w.items.push({ id, text, intro, kind, before, ran, leads, snap });
+      writeJson(file(group, 'codex', id), { status: 'waiting' });
+    }
     prune(group);
     pump(group);
   };
@@ -214,6 +225,7 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, leadR
   const claudeDone = (group, id, { ok, reply, ms, cost, commands }) => {
     if (!ID_RE.test(String(id))) return;
     writeJson(file(group, 'claude', id), { status: ok ? 'done' : 'failed', ms, cost, reply: String(reply || '').slice(0, REPLY_MAX), actions: dashActions(commands) });
+    judgeSoon(group);
   };
 
   /** Records that the conductor's side of batch `id` of `group` has no compare, with the reason `why` (`status` skipped or failed). */
@@ -226,17 +238,46 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, leadR
   const lost = (group, id, codex) => (codex && ['running', 'waiting'].includes(codex.status) && !live(group, id)
     ? { ...codex, status: 'lost', why: 'the dashboard restarted during the shadow run' } : codex);
 
-  /** Gives the records of `group`, newest first, each with its compare when both sides are done, and the score of all. */
-  const list = (group) => {
+  /** Gives all kept records of `group`, newest first, with both sides, the verdict and the pick. */
+  const readAll = (group) => {
     let ids = [];
     try { ids = readdirSync(sdir(group)).map((n) => /^batch-(.+)\.json$/.exec(n)?.[1]).filter((x) => x && ID_RE.test(x)); } catch {}
-    ids.sort().reverse();
-    const records = ids.map((id) => {
-      const batch = readJson(file(group, 'batch', id)) || {}, claude = readJson(file(group, 'claude', id)), codex = lost(group, id, readJson(file(group, 'codex', id)));
-      const both = claude?.status === 'done' && codex?.status === 'done' && Array.isArray(codex.actions);
-      return { id, at: batch.at, kind: batch.kind || 'batch', text: batch.text || '', claude, codex, pick: readJson(file(group, 'pick', id)), compare: both ? compareActions(claude.actions, codex.actions) : null };
+    return ids.sort().reverse().map((id) => {
+      const b = readJson(file(group, 'batch', id)) || {};
+      return { id, at: b.at, kind: b.kind || 'batch', text: b.text || '', before: b.before, ran: b.ran, round: b.round || null, claude: readJson(file(group, 'claude', id)),
+        codex: lost(group, id, readJson(file(group, 'codex', id))), verdict: readJson(file(group, 'judge', id)), pick: readJson(file(group, 'pick', id)) };
     });
-    return { records: records.slice(0, SHADOW_SHOW), score: shadowScore(records) };
+  };
+
+  /**
+   * Starts one judge call for `group` when JUDGE_BATCH records of this round are ready and have no verdict: the oldest
+   * ones first. It does nothing while a call runs, during the Claude usage hold, or for JUDGE_RETRY_MS after a failed call.
+   */
+  const judgeSoon = (group) => {
+    if (!judge || judging.has(group) || Date.now() < (judgeAfter.get(group) || 0) || claudeHeld()) return;
+    const round = roundNow();
+    const rs = readAll(group).filter((r) => r.round === round && !r.verdict && judgeState(r) === 'ready').reverse().slice(0, JUDGE_BATCH);
+    if (rs.length < JUDGE_BATCH) return;
+    judging.add(group);
+    Promise.resolve().then(() => judge(judgePrompt(rs))).then((text) => {
+      const got = parseVerdicts(text, rs);
+      for (const [id, v] of got) writeJson(file(group, 'judge', id), { ...v, at: Date.now() });
+      if (!got.size) throw new Error('the judge gave no verdict');
+    }).catch((e) => { judgeAfter.set(group, Date.now() + JUDGE_RETRY_MS); log('shadow ' + group + ': ' + String(e.message || e)); })
+      .finally(() => judging.delete(group));
+  };
+
+  /**
+   * Gives the newest records of `group`, each with its judge state and the compare of its commands when both sides are
+   * done, and the score of the records of this round (the same setup and Codex model): `{ records, score, round }`.
+   */
+  const list = (group) => {
+    const all = readAll(group), round = roundNow();
+    const records = all.slice(0, SHADOW_SHOW).map(({ before, ran, ...r }) => {
+      const both = r.claude?.status === 'done' && r.codex?.status === 'done' && Array.isArray(r.codex.actions);
+      return { ...r, state: judgeState(r), compare: both ? compareActions(r.claude.actions, r.codex.actions) : null };
+    });
+    return { records, score: shadowScore(all.filter((r) => r.round === round)), round: { setup: SHADOW_SETUP, model: shadowModel(env), judgeAt: JUDGE_BATCH } };
   };
 
   /** Saves the owner's pick of batch `id` of `group`. Gives an error text, or null. */
@@ -253,10 +294,11 @@ export function shadowRunner({ dirOf, dashArgs, codexCmd, env, usageCodex, leadR
 /**
  * Makes the shadow of the conductors: the runner of the group folders of `ledger`, the dash CLI of this dashboard
  * (`dashRepo`, `port`), and the hooks of the delivery and the chat. Only the dashboard that holds the watcher lock
- * (`holdsLock`) shadows. `intro(group)` gives the conductor intro; `slug` is the conductor's chat slug. Gives
+ * (`holdsLock`) shadows. `claudeHeld()` tells if the Claude usage hold is on (no judge call then). `intro(group)` gives the
+ * conductor intro; `slug` is the conductor's chat slug. Gives
  * `{ newId, ownerId, started, claudeDone, claudeEnded, routes }`.
  */
-export function conductorShadow({ ledger, dashRepo, port, env, usageCodex, json, holdsLock, intro, slug, loadChat }) {
+export function conductorShadow({ ledger, dashRepo, port, env, usageCodex, json, holdsLock, intro, slug, loadChat, claudeHeld }) {
   // the last reply of a lead chat, read from its chat file: GET /api/lead would mark it as read (apps/dashboard/AGENTS.md)
   const leadReply = (project, slot) => {
     const lp = ledger.leadChatProj(project);
@@ -264,7 +306,8 @@ export function conductorShadow({ ledger, dashRepo, port, env, usageCodex, json,
     return r && typeof r === 'object' ? r : null;
   };
   const runner = shadowRunner({ dirOf: (g) => path.dirname(ledger.conductorQueueFile(g)), dashArgs: [dashRepo + '/apps/dashboard/dash.mjs', '--port', String(port)],
-    codexCmd: process.env.DASH_CODEX_BIN || 'codex', env, usageCodex, leadReply, rulesFile: path.join(claudeDir(), 'CLAUDE.md'), log: (l) => console.log(l) });
+    codexCmd: process.env.DASH_CODEX_BIN || 'codex', env, usageCodex, leadReply, rulesFile: path.join(claudeDir(), 'CLAUDE.md'),
+    judge: (prompt) => askJudge(prompt, { env, cwd: os.tmpdir() }), claudeHeld, log: (l) => console.log(l) });
   return {
     newId: runner.newId,
     /** Gives a shadow id for an owner message in the chat `chatSlug` of `group`: only the conductor chat, with its shadow on. */
@@ -287,7 +330,7 @@ export function conductorShadow({ ledger, dashRepo, port, env, usageCodex, json,
 }
 
 /**
- * Gives the shadow routes of the conductor: GET /api/conductor/shadow?group= (the records and the score) and
+ * Gives the shadow routes of the conductor: GET /api/conductor/shadow?group= (the records, the score and the round) and
  * POST /api/conductor/shadow/pick `{ group, id, pick, why }`. `validGroup(group)` tells if the group has a conductor.
  */
 export function shadowRoutes(runner, { json, validGroup }) {

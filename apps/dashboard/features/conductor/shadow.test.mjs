@@ -5,8 +5,10 @@ import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, readdirSync, existsSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { testTmpDir } from '../../../../test/test-tmp.mjs';
-import { shellWords, dashCall, isWriteCall, dashActions, shadowActions, actionKey, compareActions, shadowScore, shadowIntro, shadowPrompt, leadsNamed, ranText } from './shadow.mjs';
-import { shadowRunner, shadowRoutes, SHADOW_KEEP, turnUsage, leadsText, conductorShadow, mergeOrderText } from './shadow-run.mjs';
+import { shellWords, dashCall, isWriteCall, dashActions, shadowActions, actionKey, compareActions, shadowScore, judgeState, shadowIntro, shadowPrompt, leadsNamed, ranText, SHADOW_REMINDER } from './shadow.mjs';
+import { shadowRunner, shadowRoutes, shadowModel, SHADOW_KEEP, turnUsage, conductorShadow } from './shadow-run.mjs';
+import { takeSnapshot, writeSnapshot, readsLive, leadsText, mergeOrderText } from './shadow-snapshot.mjs';
+import { JUDGE_BATCH, codexIsA, judgePrompt, parseVerdicts } from './shadow-judge.mjs';
 
 const dirs = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -72,28 +74,122 @@ test('actionKey and compareActions: same target is the same action, also with an
   assert.equal(r.rows[3].codex, 'dash ask acme go?'.replace('go?', '"go?"'));
 });
 
-test('shadowScore: match share, picks, medians and the verbs that differ', () => {
-  const row = (key, match) => ({ key, match, claude: match === 'codex' ? null : 'c', codex: match === 'claude' ? null : 'x' });
-  const cmp = (rows) => ({ rows });
+const act = (verb) => ({ verb, args: [], text: 'dash ' + verb });
+const both = (claude, codex, more = {}) => ({ claude: { status: 'done', ms: 40000, actions: claude.map(act) }, codex: { status: 'done', ms: 60000, actions: codex.map(act) }, ...more });
+
+test('judgeState: only a turn with a decision, both sides done and no live read goes to the judge', () => {
+  assert.equal(judgeState(both(['send'], [])), 'ready');
+  assert.equal(judgeState(both([], ['ask'])), 'ready');
+  assert.equal(judgeState(both(['note'], [])), 'idle', 'a note is bookkeeping');
+  const live = both(['send'], ['send']);
+  live.codex.readLive = true;
+  assert.equal(judgeState(live), 'live');
+  assert.equal(judgeState({ claude: { status: 'skipped' }, codex: { status: 'done', actions: [] } }), 'open');
+  assert.equal(judgeState({ claude: { status: 'done', actions: [act('send')] }, codex: { status: 'done', actions: null } }), 'open');
+});
+
+test('shadowScore: the verdicts, and an idle turn is no match', () => {
   const s = shadowScore([
-    { claude: { ms: 40000 }, codex: { ms: 60000 }, compare: cmp([row('send a', 'same'), row('push a p', 'same'), row('resume a b', 'claude'), row('ask', 'codex')]), pick: { pick: 'claude' } },
-    { claude: { ms: 50000 }, codex: { ms: 70000 }, compare: cmp([]), pick: { pick: 'same' } },
-    { claude: { ms: 30000 }, codex: null, compare: null },
+    both(['send'], ['ask'], { verdict: { outcome: 'different', better: 'claude' }, pick: { pick: 'claude' } }),
+    both(['send'], ['send'], { verdict: { outcome: 'same', better: 'tie' } }),
+    both(['send'], ['send']),
+    both([], []),
+    { claude: { status: 'done', ms: 40000, actions: [] }, codex: null },
   ]);
-  assert.equal(s.batches, 3);
-  assert.equal(s.compared, 2);
-  assert.equal(s.matchPct, 60);
-  assert.deepEqual(s.picks, { claude: 1, codex: 0, same: 1, wrong: 0 });
-  assert.deepEqual(s.medianMs, { claude: 40000, codex: 65000 });
-  assert.deepEqual(s.diffs.map((d) => d.verb).sort(), ['ask', 'resume']);
-  assert.equal(shadowScore([]).matchPct, null);
-  // a note is bookkeeping: it stays out of the share and the diffs, and only counts per side
-  const n = shadowScore([{ compare: cmp([row('send a', 'same'), row('note', 'claude'), row('note', 'claude'), row('note', 'same')]) }]);
-  assert.equal(n.matchPct, 100);
-  assert.deepEqual(n.diffs, []);
-  assert.deepEqual(n.notes, { claude: 3, codex: 1 });
-  // a turn with only notes counts as one match
-  assert.equal(shadowScore([{ compare: cmp([row('note', 'claude')]) }]).matchPct, 100);
+  assert.deepEqual([s.batches, s.judged, s.waiting, s.idle, s.live], [5, 2, 1, 1, 0]);
+  assert.deepEqual(s.better, { claude: 1, codex: 0, tie: 1 });
+  assert.deepEqual(s.outcome, { same: 1, partial: 0, different: 1 });
+  assert.deepEqual(s.picks, { claude: 1, codex: 0, same: 0, wrong: 0 });
+  assert.deepEqual(s.medianMs, { claude: 40000, codex: 60000 });
+  assert.equal(shadowScore([]).judged, 0);
+});
+
+test('judgePrompt and parseVerdicts: blind sides, turned back to claude and codex', () => {
+  const rs = ['1700000000000-aaa1', '1700000000001-aaa2'].map((id) => ({ id, kind: 'batch', text: 'EVENT', ran: ['dash push acme-web s1'], ...both(['send'], ['ask']) }));
+  const p = judgePrompt(rs);
+  assert.deepEqual(rs.map((r) => codexIsA(r.id)), [true, false]);
+  const [, one, two] = p.split('### Case ');
+  assert.match(one, /A COMMANDS:\n- dash ask[\s\S]*B COMMANDS:\n- dash send/);
+  assert.match(two, /A COMMANDS:\n- dash send[\s\S]*B COMMANDS:\n- dash ask/);
+  assert.match(one, /ALREADY DONE:\n- dash push acme-web s1/);
+  assert.doesNotMatch(p, /codex|claude/i, 'the judge does not see which side is which');
+  const v = parseVerdicts('Here:\n[{"n":1,"outcome":"partial","better":"A","why":"A asks, B does not"},{"n":2,"outcome":"different","better":"A","why":"x"},{"n":3,"outcome":"same","better":"tie"}]', rs);
+  assert.deepEqual(v.get(rs[0].id), { outcome: 'partial', better: 'codex', why: 'Codex asks, Claude does not' });
+  assert.equal(v.get(rs[1].id).better, 'claude');
+  assert.equal(v.size, 2);
+  assert.equal(parseVerdicts('no list', rs).size, 0);
+  assert.equal(parseVerdicts('[{"n":1,"outcome":"good","better":"A"}]', rs).size, 0);
+});
+
+test('readsLive: the copy and the project files are fine, the live files are not', () => {
+  const at = { central: '/h/.claude/pipeline-dashboard', view: '/h/.claude/pipeline-dashboard/groups/acme/shadow-view' };
+  assert.equal(readsLive('cat ' + at.view + '/ledger.md', at), false);
+  assert.equal(readsLive('cat ledger.txt && ls sprints', at), false);
+  assert.equal(readsLive('git -C /w/acme-web log main..dev', at), false);
+  assert.equal(readsLive('cat ' + at.central + '/groups/acme/ledger.md', at), true);
+  assert.equal(readsLive('cat ../ledger.md', at), true);
+  assert.equal(readsLive('ls ..', at), true);
+  assert.equal(readsLive('rg x ~/.claude/projects', at), true);
+});
+
+test('takeSnapshot and writeSnapshot: the files of that moment; a file that went away leaves the copy', async () => {
+  const dir = temp(), view = path.join(dir, 'shadow-view');
+  mkdirSync(path.join(dir, 'sprints'));
+  writeFileSync(path.join(dir, 'ledger.md'), 'BEFORE');
+  writeFileSync(path.join(dir, 'sprints', 'one.md'), 'S1');
+  writeFileSync(path.join(dir, 'conductor.json'), '{}');
+  const p = takeSnapshot({ dir, group: 'acme', dashOut: async (a) => a.join(' ') });
+  writeFileSync(path.join(dir, 'ledger.md'), 'AFTER THE CONDUCTOR');
+  writeSnapshot(view, await p);
+  assert.equal(readFileSync(path.join(view, 'ledger.md'), 'utf8'), 'BEFORE');
+  assert.equal(readFileSync(path.join(view, 'sprints', 'one.md'), 'utf8'), 'S1');
+  assert.equal(existsSync(path.join(view, 'conductor.json')), false);
+  rmSync(path.join(dir, 'sprints', 'one.md'));
+  writeSnapshot(view, await takeSnapshot({ dir, group: 'acme', dashOut: async () => '' }));
+  assert.equal(existsSync(path.join(view, 'sprints', 'one.md')), false);
+  assert.equal(readFileSync(path.join(view, 'ledger.md'), 'utf8'), 'AFTER THE CONDUCTOR');
+});
+
+test('shadowModel: the variable, else the top part of config.toml, else default', () => {
+  const dir = temp();
+  assert.equal(shadowModel({ CODEX_HOME: dir }), 'default');
+  writeFileSync(path.join(dir, 'config.toml'), 'model = "gpt-test-1"\n[profiles.x]\nmodel = "gpt-test-2"\n');
+  assert.equal(shadowModel({ CODEX_HOME: dir }), 'gpt-test-1');
+  assert.equal(shadowModel({ CODEX_HOME: dir, DASH_SHADOW_MODEL: 'gpt-test-3' }), 'gpt-test-3');
+  writeFileSync(path.join(dir, 'config.toml'), '[profiles.x]\nmodel = "gpt-test-2"\n');
+  assert.equal(shadowModel({ CODEX_HOME: dir }), 'default');
+});
+
+test('shadowRunner: the judge gets the turns of this round in one call, and its verdicts reach the score', async () => {
+  const dir = temp(), group = path.join(dir, 'g'), sd = path.join(group, 'shadow'), prompts = [];
+  mkdirSync(sd, { recursive: true });
+  const env = { ...process.env, DASH_SHADOW_MODEL: 'gpt-test-1' };
+  let held = true;
+  const judge = async (p) => { prompts.push(p); return JSON.stringify(Array.from({ length: JUDGE_BATCH }, (_, i) => ({ n: i + 1, outcome: 'same', better: 'tie', why: 'w' }))); };
+  const r = shadowRunner({ dirOf: () => group, dashArgs: [fakeDash(dir)], codexCmd: fakeCodex(dir), env, usageCodex: () => null, judge, claudeHeld: () => held });
+  const round = r.list('acme').round.setup + ' gpt-test-1';
+  const put = (id, rd) => {
+    writeFileSync(path.join(sd, 'batch-' + id + '.json'), JSON.stringify({ id, at: 1, text: 'x', round: rd }));
+    const b = both(['send'], ['send']);
+    writeFileSync(path.join(sd, 'claude-' + id + '.json'), JSON.stringify(b.claude));
+    writeFileSync(path.join(sd, 'codex-' + id + '.json'), JSON.stringify(b.codex));
+  };
+  put('1600000000000-0000', '1 old');
+  for (let i = 0; i < JUDGE_BATCH - 1; i++) put(1700000000000 + i + '-0000', round);
+  const last = 1700000000000 + JUDGE_BATCH + '-0000';
+  put(last, round);
+  const done = () => r.claudeDone('acme', last, { ok: true, reply: 'r', ms: 1, commands: ['dash send acme-web x'] });
+  done();
+  await new Promise((res) => setTimeout(res, 20));
+  assert.equal(prompts.length, 0, 'the usage hold stops the judge');
+  held = false;
+  done();
+  await until(() => r.list('acme').score.judged === JUDGE_BATCH);
+  assert.equal(prompts.length, 1);
+  const l = r.list('acme');
+  assert.equal(l.score.batches, JUDGE_BATCH, 'the older round does not count');
+  assert.equal(l.records.length, JUDGE_BATCH + 1);
+  assert.equal(l.records.at(-1).verdict, null);
 });
 
 test('shadowPrompt: a batch as it is; an owner message after the conductor\'s last answer', () => {
@@ -120,21 +216,13 @@ test('leadsNamed and leadsText: the lead chats of a batch, once each, and their 
     'lead acme-web:\nlast reply 2026-11-29T14:00:00Z (done):\nFULL REPLY\n\nlead-2 acme-api:\n(no reply yet)\n');
 });
 
-test('shadowScore: the match share per kind', () => {
-  const s = shadowScore([
-    { kind: 'batch', compare: { rows: [{ key: 'send a', match: 'same' }] } },
-    { kind: 'owner', compare: { rows: [{ key: 'send a', match: 'same' }, { key: 'ask', match: 'codex' }, { key: 'launch a b', match: 'claude' }, { key: 'push a b', match: 'claude' }] } },
-    { compare: { rows: [] } },
-  ]);
-  assert.deepEqual(s.byKind, { batch: 100, owner: 25 });
-  assert.equal(s.matchPct, 50);
-});
-
 test('shadowIntro: names the snapshot files and the dash block, then the conductor rules', () => {
   const t = shadowIntro({ group: 'acme', intro: 'RULES OF THE CONDUCTOR', files: { dir: '/g', ledger: '/g/shadow/ledger.txt', events: '/g/shadow/events.txt' } });
   assert.match(t, /never act/);
   assert.match(t, /\/g\/shadow\/ledger\.txt/);
   assert.match(t, /```dash/);
+  assert.match(t, /is an ask line/);
+  assert.match(t, /is a merge-parent line/);
   assert.ok(t.endsWith('RULES OF THE CONDUCTOR'));
   const g = shadowIntro({ group: 'acme', intro: 'RULES OF THE CONDUCTOR', rules: 'GLOBAL RULES\n', files: { dir: '/g', ledger: '/g/l', events: '/g/e', leads: '/g/shadow/leads.txt' } });
   assert.match(g, /\/g\/shadow\/leads\.txt — the output of dash lead/);
@@ -179,15 +267,15 @@ test('shadowRunner: a batch runs codex read-only, then resumes its session; both
   assert.deepEqual(rec.compare.rows.map((x) => x.match), ['same', 'claude', 'codex']);
   assert.deepEqual(rec.codex.commands, ['node dash.mjs ledger acme']);
   // the snapshot files come from the dash CLI of this dashboard
-  assert.equal(readFileSync(path.join(group, 'shadow', 'ledger.txt'), 'utf8'), 'DASH ledger acme\n' + 'Merge order saved with dash merge-order (first one first): none\n');
-  assert.equal(readFileSync(path.join(group, 'shadow', 'events.txt'), 'utf8'), 'DASH events acme --limit 40');
+  assert.equal(readFileSync(path.join(group, 'shadow-view', 'ledger.txt'), 'utf8'), 'DASH ledger acme\n' + 'Merge order saved with dash merge-order (first one first): none\n');
+  assert.equal(readFileSync(path.join(group, 'shadow-view', 'events.txt'), 'utf8'), 'DASH events acme --limit 40');
   const calls = () => readFileSync(path.join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   const first = calls()[0];
   assert.deepEqual(first.args.slice(0, 1), ['exec']);
   assert.ok(first.args.includes('sandbox_mode="read-only"'));
   assert.match(first.input, /never act/);
   assert.match(first.input, /RULES\n\nThe owner's global rules follow[^\n]*\n\nOWNER RULES\n\npr-merged acme-api #7$/);
-  assert.equal(existsSync(path.join(group, 'shadow', 'leads.txt')), false, 'no lead in the batch, no lead file');
+  assert.equal(existsSync(path.join(group, 'shadow-view', 'leads.txt')), false, 'no lead in the batch, no lead file');
   // the next batch with the same intro resumes the session, without the intro
   const id2 = r.newId();
   r.start('acme', id2, 'Events since 14:00:\n- 14:00 acme-web lead chat done: plan rea', 'RULES');
@@ -195,8 +283,8 @@ test('shadowRunner: a batch runs codex read-only, then resumes its session; both
   const second = calls()[1];
   // the conductor's commands of the turn before, and the full lead reply of the batch
   assert.equal(second.input, 'The real conductor ran in its last turn:\n- dash send acme-web --new "plan the frontend"\n- dash resume acme-web t\n\nEvents since 14:00:\n- 14:00 acme-web lead chat done: plan rea\n\nThe full last replies of the lead chats of this batch are new in '
-    + path.join(group, 'shadow', 'leads.txt') + '.\n\nThe ledger and events files are new. End with your dash block (an empty block for nothing to do).');
-  assert.equal(readFileSync(path.join(group, 'shadow', 'leads.txt'), 'utf8'), 'lead acme-web:\nlast reply t (done):\nTHE WHOLE LEAD REPLY\n');
+    + path.join(group, 'shadow-view', 'leads.txt') + '.\n\n' + SHADOW_REMINDER);
+  assert.equal(readFileSync(path.join(group, 'shadow-view', 'leads.txt'), 'utf8'), 'lead acme-web:\nlast reply t (done):\nTHE WHOLE LEAD REPLY\n');
   assert.deepEqual(second.args.slice(0, 2), ['exec', 'resume']);
   assert.ok(second.args.includes('thread-1'));
   // the usage of a turn is its own, not the session total: 10 for the new session, then 20 − 10 for the resume
@@ -303,7 +391,7 @@ test('conductorShadow: a batch reads the lead reply from the chat file (no read 
     const sh = conductorShadow({ ledger, dashRepo: dir, port: 1, env: process.env, usageCodex: () => null, json: () => {}, holdsLock: () => true, intro: () => 'RULES', slug: 'conductor', loadChat });
     sh.started('acme', sh.newId(), 'Events since 14:00:\n- 14:00 acme-web lead-2 chat done: plan rea\n- 14:01 other lead chat done: x', 'batch', false);
     assert.deepEqual(seen, ['acme-web-lead lead-2']);
-    const f = path.join(dir, 'acme', 'shadow', 'leads.txt');
+    const f = path.join(dir, 'acme', 'shadow-view', 'leads.txt');
     await until(() => existsSync(f));
     assert.equal(readFileSync(f, 'utf8'), 'lead-2 acme-web:\nlast reply t (done):\nFULL LEAD REPLY\n\nlead other:\n(no reply yet)\n');
     await until(() => { const c = readdirSync(path.join(dir, 'acme', 'shadow')).find((n) => n.startsWith('codex-')); return c && JSON.parse(readFileSync(path.join(dir, 'acme', 'shadow', c), 'utf8')).status === 'failed'; });

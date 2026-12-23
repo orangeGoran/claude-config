@@ -10,15 +10,19 @@ test('shadow-view: the record and score HTML, escaped', () => {
   assert.equal(shSecs(41000), '41 s');
   assert.equal(shSecs(192000), '3.2 min');
   assert.match(shScoreHtml({ batches: 0 }, T), /No batch yet/);
-  const score = shScoreHtml({ batches: 3, compared: 2, matchPct: 60, picks: { claude: 1, same: 1 }, medianMs: { claude: 40000, codex: 65000 }, diffs: [{ verb: 'resume', n: 2 }] }, T);
-  assert.match(score, /60 %/);
+  const score = shScoreHtml({ batches: 9, judged: 6, waiting: 2, idle: 1, live: 0, better: { claude: 3, codex: 2, tie: 1 }, outcome: { same: 4, partial: 0, different: 2 }, picks: { claude: 1, same: 1 }, medianMs: { claude: 40000, codex: 65000 } }, T, { model: 'gpt-<x>', judgeAt: 10 });
+  assert.match(score, /3 · 2 · 1/);
+  assert.match(score, /4 · 0 · 2/);
+  assert.match(score, /6 judged, 2 wait/);
+  assert.match(score, /gpt-&lt;x&gt;/);
   assert.match(score, /1 · 0 · 1 · 0/);
-  assert.match(score, /resume 2×/);
   const html = shRecordHtml({ id: '1700000000000-abcd', at: 1700000000000, text: '<b>pr-merged</b>',
     claude: { status: 'done', ms: 4000, reply: 'ok' }, codex: { status: 'done', ms: 9000, reply: 'r', commands: ['node dash.mjs ledger acme'] },
     compare: { same: 1, total: 2, rows: [{ key: 'send a', claude: 'dash send a "x"', codex: 'dash send a "y"', match: 'same' }, { key: 'ask', claude: null, codex: 'dash ask acme "<go>"', match: 'codex' }] },
+    state: 'ready', verdict: { outcome: 'different', better: 'codex', why: 'Codex <asks>' },
     pick: { pick: 'codex', why: 'asks "first"' } }, T);
-  assert.match(html, /1 of 2 actions match/);
+  assert.match(html, /Codex better<\/span>.*different result/);
+  assert.match(html, /Judge: Codex &lt;asks&gt;/);
   assert.match(html, /&lt;b&gt;pr-merged/);
   assert.match(html, /&lt;go&gt;/);
   assert.match(html, /only Codex/);
@@ -34,5 +38,5 @@ test('shadow-view: the record and score HTML, escaped', () => {
   assert.match(own, /<pre class="shsaid">go &lt;1&gt;<\/pre>/);
   assert.match(own, /sent while the conductor was working/);
   assert.match(noBlock, /Event batch/);
-  assert.match(shScoreHtml({ batches: 2, compared: 2, matchPct: 50, byKind: { batch: 100, owner: null }, picks: {}, medianMs: {}, diffs: [] }, T), /events 100 % · your messages –/);
+  assert.match(shRecordHtml({ id: '1700000000000-abcd', state: 'idle', claude: null, codex: null, compare: null }, T), /no side acted/);
 });
