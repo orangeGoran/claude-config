@@ -11,6 +11,8 @@ export const BODY_MAX = 12 * 1024 * 1024;
 export const NAME_RE = /^[A-Za-z0-9._-]{1,40}$/;
 const ID_RE = /^[0-9]+-[0-9]+-[0-9]+$/;
 const CAP_RE = /^[a-z]{1,20}$/;
+/** The `worker` query of a poll: the random id of a worker home (a lower-case UUID, workerId() of apps/test-worker/worker-id.mjs). */
+const WORKER_ID_RE = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 /** Reads the `caps` query: a comma list of at most 8 words of `^[a-z]{1,20}$`. Gives the list ([] when missing), or null when bad. */
 export function capsOf(raw) {
@@ -127,6 +129,8 @@ async function snapshotRoute(req, res, url, { book, snaps }) {
  * - `GET /worker/next?name=&budget=&os=&caps=` notes the worker (`book.seen()`), then waits on `book.wait()` for up to
  *   `pollMs`: 200 with the job, or 204. A closed request socket drops the poll. A bad query gives 400. The optional
  *   `speed`, `speedAt` and `speedV` give the worker's speed score (`speedOf()`); a bad score is null, not a 400.
+ *   The optional `worker` is the id of the worker (a lower-case UUID, else 400): while another worker with an id has the
+ *   name, the answer is 409 `{ error: 'name in use' }` and the poll of the other worker stays. No `worker`: an old worker.
  * - `GET /worker/patch?id=&name=` gives the patch of a handed or running job of that worker (a download is a receipt): 200 with the bytes
  *   (`application/octet-stream`), 410 (gone), 404 (unknown) or 400 (a bad name or id).
  * - With `snaps` (`makeSnaps()` of snapshot.mjs; without it these two paths give 404), for a handed or running snapshot
@@ -152,8 +156,9 @@ export function startWorkerPort({ bind, port, token, book, snaps = null, log = c
       const budget = Number(url.searchParams.get('budget'));
       const os = (url.searchParams.get('os') || '').slice(0, 40);
       const caps = capsOf(url.searchParams.get('caps'));
-      if (!NAME_RE.test(name) || !Number.isInteger(budget) || budget < 1 || budget > 64 || !caps) return send(res, 400, { error: 'bad query' });
-      book.seen(name, { budget, os, caps, speed: speedOf(url.searchParams) });
+      const id = url.searchParams.get('worker');
+      if (!NAME_RE.test(name) || !Number.isInteger(budget) || budget < 1 || budget > 64 || !caps || (id !== null && !WORKER_ID_RE.test(id))) return send(res, 400, { error: 'bad query' });
+      if (book.seen(name, { budget, os, caps, speed: speedOf(url.searchParams), id }) === false) return send(res, 409, { error: 'name in use' });
       const alive = () => !req.socket.destroyed && !res.destroyed && !res.writableEnded;
       const poll = book.wait(name, alive);
       const timer = setTimeout(() => poll.drop(), pollMs);

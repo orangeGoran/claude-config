@@ -462,6 +462,52 @@ test('the poll sends the budget of budget.json, and a changed budget.json at the
   } finally { await c.close(); }
 });
 
+test('the poll sends worker=<id> when the worker has an id, and no worker key when it has none', async () => {
+  for (const id of ['11111111-1111-4111-8111-111111111111', undefined]) {
+    let w;
+    const c = await coordinator({ next: () => { setTimeout(() => w.stop(), 0); return null; } });
+    try {
+      w = worker(c, { id }).w;
+      await w.loop();
+      assert.equal(c.calls.next[0].worker, id);
+      assert.equal('worker' in c.calls.next[0], id !== undefined);
+    } finally { await c.close(); }
+  }
+});
+
+test('409 (the name is in use): the worker asks again after each one and logs one line per row; only a 200 or 204 ends the row', async () => {
+  const answers = ['taken', 'taken', 'taken', 'redirect', 'taken', null, 'taken'];
+  const said = [];
+  let w;
+  const c = await coordinator({
+    next: (i) => {
+      if (i <= answers.length) return answers[i - 1];
+      setTimeout(() => w.stop(), 0);
+      return null;
+    },
+  });
+  try {
+    w = worker(c, { id: '11111111-1111-4111-8111-111111111111', log: (l) => said.push(l) }).w;
+    await w.loop();
+    assert.ok(c.calls.next.length > answers.length, 'the worker polled again after each answer');
+    const line = 'test worker mini: another worker uses the name mini; stop it, or start this one with another --name';
+    assert.deepEqual(said, [line, line]);
+  } finally { await c.close(); }
+});
+
+test('a stop during the wait after a 409 ends the loop at once', async () => {
+  const c = await coordinator({ next: () => 'taken' });
+  try {
+    let w;
+    // the 409 line comes just before the wait
+    w = worker(c, { backoffMs: [20000, 20000], log: () => setTimeout(() => w.stop(), 50) }).w;
+    const t0 = Date.now();
+    await w.loop();
+    assert.ok(Date.now() - t0 < 10000, 'the loop did not wait the 20 s');
+    assert.equal(c.calls.next.length, 1);
+  } finally { await c.close(); }
+});
+
 test('a coordinator that answers with a redirect → the request fails and the target gets no request', async () => {
   const target = await coordinator();
   const c = await coordinator({ next: () => 'redirect' });
@@ -585,6 +631,7 @@ test('the command: --budget 6 writes {"cores": 6} into the pool budget.json; SIG
     for (let i = 0; i < 100 && !c.calls.next.length; i++) await new Promise((r) => setTimeout(r, 100));
     assert.deepEqual(JSON.parse(readFileSync(path.join(pool, 'budget.json'), 'utf8')), { cores: 6 });
     assert.ok(c.calls.next.length >= 1);
+    assert.equal(c.calls.next[0].worker, readFileSync(path.join(home, 'worker-id'), 'utf8').trim(), 'the poll sends the id of the home');
     const ended = new Promise((r) => child.on('exit', r));
     process.kill(child.pid, 'SIGTERM');
     await ended;
