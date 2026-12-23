@@ -66,13 +66,18 @@ const fakeBtn = (title, classes = []) => {
  */
 const drawer = (answer, projScope, o = {}) => {
   const state = o.state || STATE;
-  const body = { innerHTML: '', buttons: [], links: [], querySelectorAll(sel) {
+  const body = { innerHTML: '', buttons: [], links: [], folds: [], querySelectorAll(sel) {
+    if (sel === 'details[data-tlfold]') {
+      body.folds = [...body.innerHTML.matchAll(/<details data-tlfold="([^"]*)"( open)?>/g)]
+        .map((m) => { const f = { dataset: { tlfold: m[1] }, open: !!m[2] }; f.addEventListener = (e, fn) => { f[e] = fn; }; return f; });
+      return body.folds;
+    }
     if (sel === '[data-open]') {
       body.links = [...body.innerHTML.matchAll(/<span class="plink"[^>]* data-open="([^"]*)"/g)]
         .map((m) => { const a = { dataset: { open: m[1] } }; a.addEventListener = (e, fn) => { a[e] = fn; }; return a; });
       return body.links;
     }
-    body.buttons = [...body.innerHTML.matchAll(/<button class="tl-runnow" data-project="([^"]*)" data-branch="([^"]*)">/g)]
+    body.buttons = [...body.innerHTML.matchAll(/<button class="tl-runnow" data-project="([^"]*)" data-branch="([^"]*)"[^>]*>/g)]
       .map((m) => { const b = { dataset: { project: m[1], branch: m[2] } }; b.addEventListener = (e, fn) => { b[e] = fn; }; return b; });
     return body.buttons;
   } };
@@ -115,17 +120,16 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
   const d = drawer(line, 'acme-web');
   await d.render();
   const h = d.body.innerHTML;
-  assert.match(h, /<b>10\/10<\/b> cores in use · budget 10 of 14 cores/);
-  assert.equal((h.match(/<tr/g) || []).length, 3, 'the head row, acme-web and the run with no project');
+  assert.match(h, /title="budget 10 of 14 cores"><div><b>10\/10<\/b> cores in use on this Mac<\/div>/);
+  assert.equal((h.match(/<li/g) || []).length, 2, 'acme-web and the run with no project');
   assert.match(h, /runs 4 of 12 parts \(8 cores\), 8 wait/);
-  assert.match(h, /waits, needs 1 core/);
-  assert.match(h, /in line 1 min 12 s/);
+  assert.match(h, /<b>Running<\/b> <span class="dim">1<\/span>.*acme-web.*<b>Waiting<\/b> <span class="dim">1<\/span>.*waits, needs 1 core · in line 1 min 12 s</s);
   assert.match(h, /1 run of projects the picker hides \(demo-api\): 2 cores</);
   // every run hidden: no empty table, and the line names the projects and the waiting runs
   const none = drawer({ ...line, runs: line.runs.filter((r) => r.project) }, 'other-app');
   await none.render();
   const nh = none.body.innerHTML;
-  assert.doesNotMatch(nh, /<table/, 'no empty table head');
+  assert.doesNotMatch(nh, /<b>(Running|Waiting)<\/b>/, 'no empty list');
   assert.match(nh, /2 runs of projects the picker hides \(acme-web, demo-api\): 10 cores</);
   const wait = drawer({ ...line, runs: [...line.runs, run({ place: 4, project: 'demo-api', pid: 400 })] }, 'acme-web');
   await wait.render();
@@ -172,8 +176,8 @@ test('the Test line drawer: a run of a known plan links to it and opens its view
   const d = drawer(line, '', { ctx });
   await d.render();
   const h = d.body.innerHTML;
-  assert.match(h, /acme-web <span class="plink" role="button" tabindex="0" data-open="acme-web\/20261212-000000-demo"[^>]*>20261212-000000-demo<\/span>/);
-  assert.match(h, /acme-web <span class="dim">sprint-x<\/span>/, 'a worktree with no plan row stays plain text');
+  assert.match(h, /<b>acme-web<\/b> <span class="plink" role="button" tabindex="0" data-open="acme-web\/20261212-000000-demo" title="open the plan 20261212-000000-demo">demo<\/span>/);
+  assert.match(h, /<b>acme-web<\/b> <span class="dim" title="sprint-x">sprint-x<\/span>/, 'a worktree with no plan row stays plain text');
   assert.equal(d.body.links.length, 1);
   d.body.links[0].click();
   assert.equal(d.ctx.selected, 'acme-web/20261212-000000-demo');
@@ -202,7 +206,7 @@ test('the Test line drawer: a worktree row and the chat that started the run are
   const d = drawer(line, '', { ctx: { find: (k) => rows[k], renderList() {}, renderDetail() {} } });
   await d.render();
   const h = d.body.innerHTML;
-  assert.match(h, /acme-web <span class="plink"[^>]* data-open="acme-web\/wt\.sprint-x" title="open the worktree">sprint-x<\/span>/, 'the worktree row');
+  assert.match(h, /<b>acme-web<\/b> <span class="plink"[^>]* data-open="acme-web\/wt\.sprint-x" title="open the worktree sprint-x">sprint-x<\/span>/, 'the worktree row');
   assert.match(h, /<div class="tl-chat"><span class="plink"[^>]* data-open="acme-web\/chat-1" title="open the chat: I need[^"]*&lt;b&gt;left/);
   assert.match(h, /data-open="acme-web\/chat-1"[^>]*><svg[\s\S]*?<\/svg>I need a window manager like the one in the editor, with ta…<\/span>/, 'cut at 60');
   assert.match(h, /data-open="acme-web\/chat-2"[^>]*><svg[\s\S]*?<\/svg>Short chat<\/span>/, 'a chat of a run in the main checkout');
@@ -224,23 +228,23 @@ test('the Test line drawer: the Branch suites section on every path, ▶ Run now
     await d.render();
     const h = d.body.innerHTML;
     assert.match(h, /<b>Branch suites<\/b>/, name);
-    assert.match(h, /<td class="tl-redrow">red<\/td><td class="tl-nowrap"><code>abcdef1<\/code><\/td><td class="tl-nowrap">/,
-      name + ': the red row, the 7-character tip and the time ago, each on one line');
-    assert.match(h, /<td><span class="tl-file" title="test\/a\.test\.mjs:12">a\.test\.mjs:12<\/span> · 1 fail: test\/a\.test\.mjs:12<\/td>/,
-      name + ': the failed file in its own cell, its name shown and its full path in the title');
+    assert.match(h, /<li class="tl-item"><div class="tl-main"><span title="tip abcdef1">acme-web <b>sprint\/lang-demo<\/b><\/span><\/div><div class="tl-side"><span class="tl-redrow">red<\/span><\/div><button.*?<\/button><div class="tl-why dim"><span class="tl-file" title="test\/a\.test\.mjs:12">a\.test\.mjs:12<\/span> · 1 fail: test\/a\.test\.mjs:12<\/div><\/li>/,
+      name + ': the red row, the tip in the title, the failed file by its name with the full path in the title');
+    assert.ok(h.indexOf('sprint/lang-demo') < h.indexOf('data-tlfold="suites"'), name + ': the red branch stands above the fold');
+    assert.match(h, /<details data-tlfold="suites"><summary>2 other branches <span class="dim">1 green · 1 running<\/span><\/summary>/, name + ': the others are in a closed fold');
     assert.doesNotMatch(h, /demo-api/, name + ': the picker hides demo-api');
-    assert.match(h, /<code>sprint\/old-demo<\/code>/, name + ': the row of the merge-back run shows');
-    assert.deepEqual(d.body.buttons.map((b) => b.dataset), [{ project: 'acme-web', branch: 'main' },
-      { project: 'acme-web', branch: 'sprint/lang-demo' }], name + ': one ▶ Run now per shown row, none on the merge-back row');
+    assert.match(h, /<b>sprint\/old-demo<\/b>/, name + ': the row of the merge-back run shows');
+    assert.deepEqual(d.body.buttons.map((b) => b.dataset), [{ project: 'acme-web', branch: 'sprint/lang-demo' },
+      { project: 'acme-web', branch: 'main' }], name + ': one ▶ Run now per shown row, none on the merge-back row');
   }
   // all projects: the running branch of demo-api shows
   const all = drawer(emptyLine, '', { suite });
   await all.render();
-  assert.match(all.body.innerHTML, /<td class="">running<\/td>/);
+  assert.match(all.body.innerHTML, /<span class="dim">running<\/span>/);
   // a click posts the project and the branch, and draws again
   const ok = drawer(emptyLine, 'acme-web', { suite });
   await ok.render();
-  await ok.body.buttons[1].click();
+  await ok.body.buttons[0].click();
   assert.deepEqual(ok.posts, [{ project: 'acme-web', branch: 'sprint/lang-demo' }]);
   assert.doesNotMatch(ok.body.innerHTML, /tl-suite-msg/);
   assert.equal(ok.body.buttons.length, 2, 'drawn again with its buttons');
@@ -264,12 +268,54 @@ test('the Test line drawer: the Branch suites section on every path, ▶ Run now
     failed: [{ file: 'apps/dashboard/features/test-line/branch-suite.test.mjs', line: 120 }, { file: 'test/<b>.test.mjs', line: null }],
     flaky: ['apps/dashboard/test/features.test.mjs'] })] } });
   await long.render();
-  assert.match(long.body.innerHTML, new RegExp('<td><span class="tl-file" title="apps/dashboard/features/test-line/branch-suite\\.test\\.mjs:120">' +
+  assert.match(long.body.innerHTML, new RegExp('<div class="tl-why dim"><span class="tl-file" title="apps/dashboard/features/test-line/branch-suite\\.test\\.mjs:120">' +
     'branch-suite\\.test\\.mjs:120</span>, <span class="tl-file" title="test/&lt;b&gt;\\.test\\.mjs">&lt;b&gt;\\.test\\.mjs</span> · ' +
-    'flaky: <span class="tl-file" title="apps/dashboard/test/features\\.test\\.mjs">features\\.test\\.mjs</span></td>'));
-  // the tip and the time ago do not break inside their value (td of .tl-table wraps anywhere)
-  const css = readFileSync(new URL('./test-line.css', import.meta.url), 'utf8');
-  assert.match(css, /\.tl-table td\.tl-nowrap \{ white-space:nowrap; overflow-wrap:normal; \}/);});
+    'flaky: <span class="tl-file" title="apps/dashboard/test/features\\.test\\.mjs">features\\.test\\.mjs</span></div>'));
+});
+
+test('the Test line drawer: the branches with a problem stand above the fold, red first; no problem and one branch', async () => {
+  const emptyLine = { cores: 14, budget: 10, used: 0, oldSlots: 0, tickets: [], runs: [] };
+  const html = async (branches) => { const d = drawer(emptyLine, '', { suite: { branches } }); await d.render(); return d.body.innerHTML; };
+  const ended = Date.now() - 76 * 60000;
+  const h = await html([branchRow({ branch: 'a', result: 'stopped' }), branchRow({ branch: 'b', result: 'flaky' }), branchRow({ branch: 'c', result: 'red', running: true, endedAt: ended }),
+    branchRow({ branch: 'd', result: 'skipped' }), branchRow({ branch: 'e', result: null, queued: true }), branchRow({ branch: 'f', result: null })]);
+  const [above, below] = h.split('data-tlfold="suites"');
+  const names = (s) => [...s.matchAll(/acme-web <b>(.)<\/b>/g)].map((m) => m[1]);
+  assert.match(above, /<b>Branch suites<\/b> <span class="dim">3 to look at<\/span>/);
+  assert.deepEqual(names(above), ['c', 'b', 'a']);
+  assert.match(above, /<span class="tl-redrow">red, running<\/span> <span class="dim">1 h ago<\/span>/);
+  assert.match(below, /3 other branches <span class="dim">1 skipped · 1 queued · 1 no run yet</);
+  assert.deepEqual(names(below), ['d', 'e', 'f']);
+  const good = await html([branchRow({})]);
+  assert.match(good, /<span class="dim">no problem<\/span>/);
+  assert.match(good, /<summary>1 branch <span class="dim">1 green</);
+});
+
+test('the Test line drawer: an open fold stays open over the 5 s redraw, and a closed one stays closed', async () => {
+  const d = drawer({ cores: 14, budget: 10, used: 0, oldSlots: 0, tickets: [], runs: [] }, '', { suite: { branches: [branchRow({})] } });
+  await d.render();
+  const fold = () => d.body.folds.find((f) => f.dataset.tlfold === 'suites');
+  assert.equal(fold().open, false);
+  fold().open = true; fold().toggle();
+  await d.render();
+  assert.equal(fold().open, true, 'the redraw keeps it open');
+  fold().open = false; fold().toggle();
+  await d.render();
+  assert.equal(fold().open, false);
+});
+
+test('the Test line drawer: the focus goes back to the same control after a redraw', async () => {
+  const d = drawer({ cores: 14, budget: 10, used: 0, oldSlots: 0, tickets: [], runs: [] }, '', { suite: { branches: [branchRow({})] } });
+  const focused = [];
+  const el = (key) => ({ dataset: {}, parentElement: { dataset: { tlfold: key } }, focus: () => focused.push(key) });
+  const query = d.body.querySelectorAll;
+  d.body.querySelectorAll = (sel) => (sel.startsWith('summary') ? [el('workers'), el('suites')] : query(sel));
+  await d.render();
+  assert.deepEqual(focused, [], 'no focus in the drawer: nothing takes it');
+  d.body.ownerDocument = { activeElement: el('suites') };
+  await d.render();
+  assert.deepEqual(focused, ['suites']);
+});
 
 test('the Test line red mark: set and cleared with the old titles, muted projects, and the Scout flag', async () => {
   const hdmenu = fakeBtn('More', ['flag']), testLine = fakeBtn('Test line');
@@ -379,10 +425,10 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   await d.render();
   const h = d.body.innerHTML;
   const at = (s) => h.indexOf(s);
-  assert.ok(at('</table>') < at('<b>Test workers</b>') && at('<b>Test workers</b>') < at('<b>Branch suites</b>'),
-    'the section is between the line table and Branch suites');
-  assert.match(h, /<td>runs 1 of 2 parts \(2 cores\), 1 of 2 parts on mini<\/td>/);
-  assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td>acme-web full 2\/2<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td>/);
+  assert.ok(at('<b>Running</b>') < at('<b>Branch suites</b>') && at('<b>Branch suites</b>') < at('<b>Test workers</b>'),
+    'the runs, then the branch suites, then the workers');
+  assert.match(h, /<summary>runs 1 of 2 parts \(2 cores\), 1 of 2 parts on mini<\/summary>/);
+  assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td>/);
   await d.render();
   assert.equal(d.live.size, 1, 'one timer');
   // no local ticket: the remote-only row, no "The line is empty."
@@ -390,19 +436,18 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   await only.render();
   const oh = only.body.innerHTML;
   assert.doesNotMatch(oh, /The line is empty\./);
-  assert.match(oh, /<tr class="tl-run"><td class="tl-nowrap">remote<\/td><td>acme-web<\/td><td>full<\/td><td>1 of 1 part on mini<\/td>/);
+  assert.match(oh, /<li class="tl-item tl-run"><div class="tl-main"><b>acme-web<\/b><details data-tlfold="run 4242 acme-web"><summary>on mini<\/summary>.*<div class="tl-side">full<\/div>/);
   assert.doesNotMatch(oh, /waits, needs/);
   // a remote-only run of a hidden project: counted in the hidden runs line, not as waiting, not drawn
   const hid = drawer(wLine([]), 'demo-api', { workers: { ...workers, jobs: [wJob({ part: 1, parts: 1 })] } });
   await hid.render();
   assert.match(hid.body.innerHTML, /1 run of projects the picker hides \(acme-web\): 0 cores</);
-  assert.doesNotMatch(hid.body.innerHTML, />remote<\/td>/);
-  assert.match(hid.body.innerHTML, /<td>\+1 hidden<\/td>/);
+  assert.doesNotMatch(hid.body.innerHTML, /<b>Running<\/b>/);
   // a failed read and a 404 answer: the line and the suites still draw, the section is one line
   for (const answer of [new Error('down'), { error: 'not found' }]) {
     const f = drawer(wLine([wRun({})]), '', { workers: answer, suite: { branches: [branchRow({})] } });
     await f.render();
-    assert.match(f.body.innerHTML, /<td>runs 1 of 2 parts \(2 cores\)<\/td>/);
+    assert.match(f.body.innerHTML, /<summary>runs 1 of 2 parts \(2 cores\)<\/summary>/);
     assert.match(f.body.innerHTML, /Test workers: the dashboard did not answer\./);
     assert.match(f.body.innerHTML, /<b>Branch suites<\/b>/);
   }
@@ -412,7 +457,7 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   assert.doesNotMatch(none.body.innerHTML, /Test workers/);
 });
 
-test('the Test line drawer: a status line under the run of its part, the log at the end, the picker filter and escaped text', async () => {
+test('the Test line drawer: the progress of a run with its status line in the fold, the log at the end, the picker filter and escaped text', async () => {
   const st = { phase: 'test', elapsedMs: 95000, cpu: 180, rssKb: 2048, procs: 5, pass: 37, fail: 0, skip: 0, files: [], fileCount: 0, silentMs: 4000, warn: false, ageMs: 0 };
   const r = wRun({});
   const j = { number: 1, pid: r.pid, project: r.project, suite: 'full', part: 1, parts: 2, status: st };
@@ -421,14 +466,23 @@ test('the Test line drawer: a status line under the run of its part, the log at 
   const d = drawer(wLine([r]), 'acme-web', { live });
   await d.render();
   const h = d.body.innerHTML;
-  assert.match(h, /<\/td><\/tr><tr class="tl-wstatus"><td colspan="5">acme-web full 1\/2 · test 95 s · cpu 180% · mem 2 MB · 5 procs · tests 37 passed, 0 failed · last output 4 s ago<\/td><\/tr>/);
-  assert.equal((h.match(/tl-wstatus/g) || []).length, 1, 'a part of another run is not drawn here');
-  assert.match(h, /<b>This Mac log<\/b>.*<pre class="tl-log">[\d:]{8} second\n[\d:]{8} first &lt;b&gt;<\/pre><\/div>$/s);
+  assert.match(h, /<summary>37 passed · runs 1 of 2 parts \(2 cores\)<\/summary><div class="tl-more"><div>runs 1 of 2 parts \(2 cores\)<\/div><div>acme-web full 1\/2 · test 95 s · cpu 180% · mem 2 MB · 5 procs · tests 37 passed, 0 failed · last output 4 s ago<\/div><\/div>/);
+  assert.equal((h.match(/cpu 180%/g) || []).length, 1, 'a part of another run is not drawn here');
+  assert.match(h, /<div class="tl-side">full <span class="dim">1 min 35 s<\/span><\/div>/);
+  assert.match(h, /<details data-tlfold="log"><summary><b>This Mac log<\/b> <span class="dim">2 lines<\/span><\/summary><pre class="tl-log">[\d:]{8} second\n[\d:]{8} first &lt;b&gt;<\/pre><\/details><\/div><\/div>$/s);
   assert.doesNotMatch(h, /hidden one/);
-  const warn = drawer(wLine([r]), '', { live: { jobs: [{ ...j, status: { ...st, warn: true } }], log: [] } });
+  const warn = drawer(wLine([r]), '', { live: { jobs: [{ ...j, status: { ...st, fail: 2, silentMs: 135000, warn: true } }], log: [] } });
   await warn.render();
-  assert.match(warn.body.innerHTML, /<tr class="tl-wstatus tl-warn"><td colspan="5">/);
+  assert.match(warn.body.innerHTML, /<summary><span class="tl-bad">2 failed<\/span> · 37 passed · .* · <span class="tl-warn">no output for 2 min 15 s<\/span><\/summary>/);
   assert.doesNotMatch(warn.body.innerHTML, /This Mac log/);
+  // a run on a worker shows the same progress, once: the workers section does not name it again
+  const far = drawer(wLine([]), '', { workers: { workers: [wWorker({})], jobs: [wJob({ part: 1, parts: 1, status: st })] } });
+  await far.render();
+  assert.match(far.body.innerHTML, /<summary>37 passed · on mini<\/summary>/);
+  assert.equal((far.body.innerHTML.match(/cpu 180%/g) || []).length, 1);
+  const early = drawer(wLine([]), '', { workers: { workers: [wWorker({})], jobs: [wJob({ part: 1, parts: 1, status: { ...st, phase: 'wait', pass: null, fail: null } })] } });
+  await early.render();
+  assert.match(early.body.innerHTML, /<summary>starting · on mini<\/summary>/);
 });
 
 test('the Test line header pill with test workers: the worker cores, the off count, the title line and one timer', async () => {

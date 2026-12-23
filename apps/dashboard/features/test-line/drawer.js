@@ -1,6 +1,6 @@
 import { scopeMuted } from '../../page/js/shell/scope.js';
 import { icon, setIconText } from '../../page/js/icons.js';
-import { liveLogHtml, remoteText, statusLine, withRemote, workerPill, workersHtml } from './workers-view.js';
+import { liveLogHtml, remoteText, runProgress, statusLine, withRemote, workerPill, workersHtml } from './workers-view.js';
 let ctx;
 let byId, closeLog, setBack, esc, scopeHas;
 /** Sets the page operations, binds the Test line drawer button and starts the read of the branch suites (the red mark). */
@@ -12,10 +12,13 @@ export function initTestLine(operations) {
   pollSuite();
   pollPill();
 }
-// --- 🧪 Test line drawer: the machine-wide line of test runs — the cores in use, the budget, and one row per run in
-// line order. Data: GET /api/test-line (the server groups the tickets into runs). Guide: docs/plans-dashboard.md, "Test line".
+// --- 🧪 Test line drawer: the machine-wide line of test runs — the cores in use, the runs that run, the runs that
+// wait, the branch suites with a problem, and folds for the rest. Data: GET /api/test-line (the server groups the tickets into runs). Guide: docs/plans-dashboard.md, "Test line".
 const LINE_TITLE = 'test line';
 let lineTimer = null;   // the one reload timer of the drawer
+const openFolds = new Set();   // the keys of the open folds: the 5 s redraw keeps them open
+/** Gives the attributes of the `<details>` with the key `key`: its key, and `open` while the viewer has it open. */
+const foldAttrs = (key) => ' data-tlfold="' + attr(key) + '"' + (openFolds.has(key) ? ' open' : '');
 const MARK_IDS = ['hdmenuBtn', 'testLineBtn'];
 const markTitles = new Map();   // id → the title of the button before the red mark
 /**
@@ -79,27 +82,52 @@ function failHtml(b) {
   if (b.reason) parts.push(esc(b.reason));
   return parts.join(' · ');
 }
+/** The results that show above the fold, the worst first. */
+const PROBLEMS = ['red', 'flaky', 'stopped'];
+/** Gives an age in one unit. Example: 4560000 → "1 h ago"; 20000 → "just now". */
+function agoText(ms) {
+  const m = Math.floor(Math.max(0, ms) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return m + ' min ago';
+  return m < 48 * 60 ? Math.floor(m / 60) + ' h ago' : Math.floor(m / 1440) + ' d ago';
+}
 /**
- * Gives the "Branch suites" section from the GET /api/suite answer `s`: one row per branch of the projects that the
- * picker holds, with ▶ Run now (not on the row of a merge-back run, `mergeBack`: POST /api/suite/run refuses that
- * branch); a failed answer gives one line.
+ * Gives the row of the branch `b`: the project and the branch (the tip in the title), the failed files or the reason, the
+ * result with its age, and ▶ Run now (not on the row of a merge-back run: POST /api/suite/run refuses that branch).
+ */
+function branchHtml(b) {
+  const why = failHtml(b);
+  return '<li class="tl-item"><div class="tl-main"><span' + (b.tip ? ' title="tip ' + attr(b.tip.slice(0, 7)) + '"' : '') + '>' + esc(b.project) + ' <b>' + esc(b.branch) + '</b></span>' +
+    '</div><div class="tl-side"><span class="' + (RESULT_CLASS[b.result] || 'dim') + '">' + esc(resultText(b)) + '</span>' +
+    (b.endedAt ? ' <span class="dim">' + esc(agoText(Date.now() - b.endedAt)) + '</span>' : '') + '</div>' +
+    (b.mergeBack ? '' : '<button class="tl-runnow" data-project="' + attr(b.project) + '" data-branch="' + attr(b.branch) + '" aria-label="Run now: ' +
+      attr(b.project + ' ' + b.branch) + '">' + icon('play') + 'Run now</button>') + (why ? '<div class="tl-why dim">' + why + '</div>' : '') + '</li>';
+}
+/**
+ * Gives the "Branch suites" section from the GET /api/suite answer `s`, for the projects that the picker holds: the
+ * branches with a problem (PROBLEMS, red first), then one fold with the others and their counts, for example
+ * "8 other branches  5 green · 1 running · 2 skipped"; a failed answer gives one line.
  */
 function suiteHtml(s) {
-  if (!s || !Array.isArray(s.branches)) return '<div class="tl-suite dim">Branch suites: the dashboard did not answer.</div>';
+  if (!s || !Array.isArray(s.branches)) return '<div class="tl-sec dim">Branch suites: the dashboard did not answer.</div>';
   const shown = s.branches.filter((b) => scopeHas(ctx.projScope, b.project, ctx.state));
-  let h = '<div class="tl-suite"><div class="tl-suite-head"><b>Branch suites</b></div>';
+  const bad = PROBLEMS.flatMap((result) => shown.filter((b) => b.result === result));
+  const rest = shown.filter((b) => !bad.includes(b));
+  let h = '<div class="tl-sec"><div class="tl-sec-head"><b>Branch suites</b>' +
+    (shown.length ? ' <span class="dim">' + (bad.length ? bad.length + ' to look at' : 'no problem') + '</span>' : '') + '</div>';
   if (suiteMsg && Date.now() - suiteMsg.at < 15000) h += '<div class="tl-suite-msg">' + esc(suiteMsg.text) + '</div>';
   if (!shown.length) return h + '<div class="dim">No suite branch in the projects of the picker.</div></div>';
-  h += '<table class="tl-table"><thead><tr><th>Project</th><th>Branch</th><th>Result</th><th>Tip</th><th>When</th>' +
-    '<th>Failed or reason</th><th></th></tr></thead><tbody>';
-  for (const b of shown) {
-    const when = b.endedAt ? waitText(Math.max(0, Date.now() - b.endedAt)) + ' ago' : '';
-    h += '<tr><td>' + esc(b.project) + '</td><td><code>' + esc(b.branch) + '</code></td><td class="' +
-      (RESULT_CLASS[b.result] || '') + '">' + esc(resultText(b)) + '</td><td class="tl-nowrap"><code>' + esc((b.tip || '').slice(0, 7)) +
-      '</code></td><td class="tl-nowrap">' + esc(when) + '</td><td>' + failHtml(b) + '</td><td>' + (b.mergeBack ? '' : '<button class="tl-runnow" data-project="' +
-      attr(b.project) + '" data-branch="' + attr(b.branch) + '">' + icon('play') + 'Run now</button>') + '</td></tr>';
+  if (bad.length) h += '<ul class="tl-list">' + bad.map(branchHtml).join('') + '</ul>';
+  if (rest.length) {
+    const counts = new Map();
+    for (const b of rest) {
+      const k = b.running ? 'running' : b.queued ? 'queued' : b.result || 'no run yet';
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    h += '<details' + foldAttrs('suites') + '><summary>' + rest.length + (bad.length ? ' other' : '') + (rest.length === 1 ? ' branch' : ' branches') + ' <span class="dim">' +
+      esc([...counts].map(([k, n]) => n + ' ' + k).join(' · ')) + '</span></summary><ul class="tl-list">' + rest.map(branchHtml).join('') + '</ul></details>';
   }
-  return h + '</tbody></table></div>';
+  return h + '</div>';
 }
 /** Binds the ▶ Run now buttons of `body`: POST /api/suite/run, keep the error text of a refused answer, draw again. */
 function bindSuite(body) {
@@ -142,14 +170,17 @@ const openLink = (key, html, title) =>
  * Gives the cell text of who runs: the project and its worktree, else the folder, else the PID. A worktree that is a
  * plan row (`<project>/<slug>`) or a worktree row (`<project>/wt.<slug>`) of the page is a link that opens it. A run
  * that a dashboard chat started (`r.chat`, a chat row of the page) gets a second line: a link to that chat.
- * Example: a chat's run in the worktree `split-panes-chat-object` → "claude-config split-panes-chat-object" (opens the
+ * The link text leaves out the time stamp of a plan
+ * slug (`20261212-000000-demo` → `demo`, the full slug in the title). Example: a chat's run in the worktree `split-panes-chat-object` → "claude-config split-panes-chat-object" (opens the
  * worktree) and "💬 I need window manager…" (opens the chat). A chat title over 60 characters is cut, with the full title on hover.
  */
 function whoText(r) {
   let h;
   if (r.project) {
     const key = r.slug && [r.project + '/' + r.slug, r.project + '/wt.' + r.slug].find((k) => ctx.find?.(k));
-    h = esc(r.project) + (!r.slug ? '' : ' ' + (key ? openLink(key, esc(r.slug), key.includes('/wt.') ? 'open the worktree' : 'open the plan') : '<span class="dim">' + esc(r.slug) + '</span>'));
+    const short = esc((r.slug || '').replace(/^\d{8}-\d{6}-(?=.)/, ''));
+    h = '<b>' + esc(r.project) + '</b>' + (!r.slug ? '' : ' ' + (key ? openLink(key, short, (key.includes('/wt.') ? 'open the worktree ' : 'open the plan ') + r.slug)
+      : '<span class="dim" title="' + attr(r.slug) + '">' + short + '</span>'));
   } else h = r.folder ? '<code>' + esc(r.folder) + '</code>' : 'pid ' + esc(String(r.pid));
   const chat = r.chat && ctx.find?.(r.chat);
   // a plan chat has the plan's own key: the worktree link above already opens it
@@ -177,13 +208,10 @@ function localState(r) {
   return 'waits, needs ' + plural(r.need ?? 1, 'core', 'cores');
 }
 /**
- * Draws the Test line drawer from GET /api/test-line: the head line (cores in use, budget, old slot files), one row per
- * run of the projects that the picker holds (a run with no project always shows), and one line for the hidden runs.
- * The parts that run on a test worker (GET /api/workers) join their run, and the Test workers section (workersHtml) comes
- * after the line; a failed workers read stops neither part. Then comes the Branch suites section of GET /api/suite
- * (suiteHtml), which also paints the red mark. GET /api/test-line/live gives the status lines of the local parts and the
- * This Mac log at the end (liveLogHtml); when it fails, only those are missing.
- * While the drawer is open, it draws again every 5 s with one timer (lineTimer).
+ * Draws the Test line drawer: the line (lineHtml: GET /api/test-line, the parts on test workers of GET /api/workers and
+ * the live status of GET /api/test-line/live), the Branch suites (suiteHtml: GET /api/suite, which also paints the red
+ * mark), the Test workers (workersHtml) and the This Mac log (liveLogHtml). A failed read stops only its own part.
+ * While the drawer is open, it draws again every 5 s with one timer (lineTimer); the open folds and the focus stay.
  */
 async function renderTestLine() {
   clearTimeout(lineTimer); lineTimer = null;
@@ -196,9 +224,21 @@ async function renderTestLine() {
   paintPill(l, w);
   const body = byId('logbody');
   const shown = (p) => scopeHas(ctx.projScope, p, ctx.state);
-  body.innerHTML = lineHtml(l, w, v) + workersHtml(w, esc, Date.now(), shown) + suiteHtml(s) + liveLogHtml(v, esc, shown);
+  const focus = focusKey(body.ownerDocument?.activeElement);
+  body.innerHTML = '<div class="tl">' + lineHtml(l, w, v) + suiteHtml(s) + workersHtml(w, esc, Date.now(), foldAttrs) + liveLogHtml(v, esc, shown, foldAttrs) + '</div>';
   bindSuite(body);
   bindOpen(body);
+  for (const el of body.querySelectorAll('details[data-tlfold]')) {
+    el.addEventListener('toggle', () => { if (el.open) openFolds.add(el.dataset.tlfold); else openFolds.delete(el.dataset.tlfold); });
+  }
+  if (focus) [...body.querySelectorAll('summary, [data-open], button.tl-runnow')].find((el) => focusKey(el) === focus)?.focus({ preventScroll: true });
+}
+/** Gives the key of a fold summary, a link or a ▶ Run now button of the drawer, to find it again after a redraw; else ''. */
+function focusKey(el) {
+  if (!el?.dataset) return '';
+  if (el.dataset.open) return 'open ' + el.dataset.open;
+  if (el.dataset.branch) return 'run ' + el.dataset.project + ' ' + el.dataset.branch;
+  return el.parentElement?.dataset.tlfold ? 'fold ' + el.parentElement.dataset.tlfold : '';
 }
 /**
  * Binds the worktree links of `body` (click, Enter or Space): selects that plan and draws its view; the drawer stays
@@ -249,38 +289,61 @@ async function pollPill() {
   clearTimeout(pillTimer);
   pillTimer = setTimeout(pollPill, 10000);
 }
+/** Gives where a run runs: the test worker or this Mac for a run of one part, else the parts and their places. */
+function whereText(r) {
+  if (r.parts > 1) return stateText(r);
+  return 'on ' + (r.remote?.length && !r.running ? [...new Set(r.remote.map((x) => x.worker))].join(', ') : 'this Mac');
+}
 /**
- * Gives the HTML of the line part of the drawer from the GET /api/test-line answer `l` and the GET /api/workers answer `w`:
- * the parts on test workers join their run (withRemote), and a run whose parts all run on workers gets its own row.
- * Under a run, each local part of the GET /api/test-line/live answer `v` gets one status line, as under a worker row.
+ * Gives the row of a run that runs. `jobs` are its running parts, here and on the test workers. It shows who runs, the
+ * suite, the time, the test counts and the place; failed tests and a silent part stand out. A click on that line opens
+ * the details: the parts and cores, and the full status line of each part.
+ */
+function runHtml(r, jobs) {
+  const p = runProgress(jobs);
+  const line = [];
+  if (p?.fail) line.push('<span class="tl-bad">' + esc(p.fail + ' failed') + '</span>');
+  if (p?.pass != null) line.push(esc(p.pass + ' passed'));
+  if (p?.phase) line.push(esc(p.phase === 'wait' ? 'starting' : p.phase));   // wait: the worker still does the git or install step of another job
+  line.push(esc(whereText(r)));
+  if (p?.silentMs != null) line.push('<span class="tl-warn">' + esc('no output for ' + waitText(p.silentMs)) + '</span>');
+  const more = [stateText(r), ...jobs.map(statusLine).filter(Boolean)];
+  return '<li class="tl-item tl-run"><div class="tl-main">' + whoText(r) + '<details' + foldAttrs('run ' + r.pid + ' ' + (r.project || '')) + '><summary>' + line.join(' · ') +
+    '</summary><div class="tl-more">' + more.map((x) => '<div>' + esc(x) + '</div>').join('') + '</div></details></div>' + sideHtml(r, p?.ms) + '</li>';
+}
+/** Gives the right side of a run row: the suite and a time `ms` (none when null). */
+const sideHtml = (r, ms) => '<div class="tl-side">' + esc(r.suite || '') + (ms != null ? ' <span class="dim">' + esc(waitText(ms)) + '</span>' : '') + '</div>';
+/** Gives the row of a run that waits: who waits, the cores that it needs, the suite and the time in line. */
+const waitHtml = (r) => '<li class="tl-item"><div class="tl-main">' + whoText(r) + '<div class="dim">' + esc(stateText(r)) +
+  (r.inLineMs != null ? ' · in line ' + esc(waitText(r.inLineMs)) : '') + '</div></div>' + sideHtml(r, null) + '</li>';
+/**
+ * Gives the HTML of the line part of the drawer from the GET /api/test-line answer `l`, the GET /api/workers answer `w` and
+ * the GET /api/test-line/live answer `v`: the cores in use with a bar, the "Running" list, and the "Waiting" list in line
+ * order. The parts on test workers join their run (withRemote), and a run whose parts all run on workers gets its own row.
  */
 function lineHtml(l, w, v) {
   // an error answer (for example HTTP 500 with { error }) has no run list: the same message as no answer
-  if (!l || !Array.isArray(l.runs)) return '<div class="setup">The dashboard did not answer. It tries again in 5 s.</div>';
-  let h = '<div class="tl-head"><div><b>' + esc(String(l.used)) + '/' + esc(String(l.budget)) + '</b> cores in use · budget ' +
-    esc(String(l.budget)) + ' of ' + esc(String(l.cores)) + ' cores' +
-    (l.oldSlots ? ' · ' + plural(l.oldSlots, 'old slot file', 'old slot files') + ' (projects not upgraded)' : '') + '</div></div>';
+  if (!l || !Array.isArray(l.runs)) return '<div class="tl-sec">The dashboard did not answer. It tries again in 5 s.</div>';
+  const full = l.budget > 0 ? Math.min(100, Math.round(l.used / l.budget * 100)) : 0;
+  let h = '<div class="tl-head" title="' + attr('budget ' + l.budget + ' of ' + l.cores + ' cores') + '"><div><b>' + esc(String(l.used)) + '/' + esc(String(l.budget)) + '</b> cores in use on this Mac' +
+    (l.oldSlots ? ' · ' + plural(l.oldSlots, 'old slot file', 'old slot files') + ' (projects not upgraded)' : '') + '</div>' +
+    '<div class="tl-bar" aria-hidden="true"><i style="width:' + full + '%"></i></div></div>';
   // a GET /api/workers answer without a worker list counts as no answer: no remote part
-  const runs = withRemote(l.runs, w && Array.isArray(w.workers) ? w.jobs : null);
+  const jobs = w && Array.isArray(w.workers) && Array.isArray(w.jobs) ? w.jobs : [];
+  const runs = withRemote(l.runs, jobs);
   if (!l.tickets?.length && !runs.length) {
     // old slot files hold cores with no ticket: the head line counts them, so do not call the line empty
-    return h + '<div class="setup">' + (l.oldSlots ? 'No ticket in the line: only old slot files hold cores.' : 'The line is empty.') + '</div>';
+    return h + '<div class="tl-sec dim">' + (l.oldSlots ? 'No ticket in the line: only old slot files hold cores.' : 'The line is empty.') + '</div>';
   }
   const shown = runs.filter((r) => !r.project || scopeHas(ctx.projScope, r.project, ctx.state));
-  // all runs hidden: no empty table head, only the hidden runs line
-  if (shown.length) h += '<table class="tl-table"><thead><tr><th>#</th><th>Who</th><th>Suite</th><th>State</th><th>In line</th></tr></thead><tbody>';
-  for (const r of shown) {
-    const on = r.running || r.remote?.some((x) => x.state === 'run');
-    h += '<tr' + (on ? ' class="tl-run"' : '') + '><td class="tl-nowrap">' + esc(r.remoteOnly ? 'remote' : String(r.place)) + '</td><td>' + whoText(r) + '</td><td>' +
-      esc(r.suite || '') + '</td><td>' + esc(stateText(r)) + '</td><td>' +
-      (r.inLineMs != null ? 'in line ' + esc(waitText(r.inLineMs)) : '') +
-      '</td></tr>';
-    for (const j of !r.remoteOnly && Array.isArray(v?.jobs) ? v.jobs : []) {
-      const text = j.pid === r.pid && j.project === r.project && statusLine(j);
-      if (text) h += '<tr class="tl-wstatus' + (j.status.warn ? ' tl-warn' : '') + '"><td colspan="5">' + esc(text) + '</td></tr>';
-    }
-  }
-  if (shown.length) h += '</tbody></table>';
+  const on = shown.filter((r) => r.running || r.remote?.some((x) => x.state === 'run'));
+  const wait = shown.filter((r) => !on.includes(r));
+  // the same match as withRemote: a missing project matches each project
+  const partsOf = (r) => [...(!r.remoteOnly && Array.isArray(v?.jobs) ? v.jobs : []), ...jobs]
+    .filter((j) => j.pid === r.pid && (j.project == null || r.project == null || j.project === r.project));
+  const list = (name, rows) => (rows.length ? '<div class="tl-sec"><div class="tl-sec-head"><b>' + name + '</b> <span class="dim">' + rows.length + '</span></div><ul class="tl-list">' +
+    rows.join('') + '</ul></div>' : '');
+  h += list('Running', on.map((r) => runHtml(r, partsOf(r)))) + list('Waiting', wait.map(waitHtml));
   const hidden = runs.filter((r) => !shown.includes(r));
   if (hidden.length) {
     // name the hidden projects and the runs that only wait, so "12/12 in use" over an empty table is clear;
