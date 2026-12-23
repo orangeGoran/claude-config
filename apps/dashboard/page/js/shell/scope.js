@@ -15,7 +15,7 @@ export function scopeFor(scope, project, projects) {
  * Gives the list of recent picks `list` with the pick `v` first, without doubles, at most `max` long.
  * '' (all projects) is not a recent pick: it gives `list` unchanged.
  */
-export function scopeRecentAdd(list, v, max = 4) {
+export function scopeRecentAdd(list, v, max = 5) {
   if (!v) return list;
   return [v, ...list.filter((x) => x !== v)].slice(0, max);
 }
@@ -23,7 +23,7 @@ export function scopeRecentAdd(list, v, max = 4) {
  * Gives the recent picks of `list` that the header shows as one-click chips: picks that are still in `projects`,
  * not the current pick `cur`, at most `n`. The first one is the pick that Ctrl+` goes back to.
  */
-export function scopeRecentShown(list, cur, projects, n = 3) {
+export function scopeRecentShown(list, cur, projects, n = 4) {
   return list.filter((v) => v && v !== cur && scopeValid(v, projects) === v).slice(0, n);
 }
 /** Gives `scope` when its project or group is in `projects`, else '' (all projects). */

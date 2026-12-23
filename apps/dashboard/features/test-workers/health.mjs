@@ -130,7 +130,8 @@ export function makeHealth(ctx, book, { now = Date.now, log = console.log } = {}
       for (const name of r.ring) {
         const p = problemText(name, known.get(name));
         telegram(p.title + '\n' + p.text);
-        try { ctx.notifyMac({ name: 'test-workers' }, { title: p.title, subtitle: 'needs you', message: p.text }, '', { group: 'plans-worker-' + name }); }
+        const proj = { name: 'test-workers' };   // a worker belongs to no project, so no mute applies
+        try { ctx.notifyMac(proj, { title: p.title, subtitle: 'needs you', message: p.text }, '', { group: 'plans-worker-' + name }); }
         catch (e) { log('test workers: notification: ' + redactFull(String(e?.message || e))); }
       }
       for (const name of r.back) telegram(`Test worker ${name} is OK again\nYou do not need to do anything.`);
