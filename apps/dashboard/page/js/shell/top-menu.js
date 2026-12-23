@@ -73,11 +73,14 @@ const acctUsage = (u) => {
       : w.resetsAt ? '<br><span class="dim">resets in ' + usageLeft(w.resetsAt - Date.now()) + ' (' + ctx.escA(usageWhen(w.resetsAt)) + ')</span>' : '')
     + '</div>').join('') + '</div>';
 };
-// the other signed-in Claude accounts, one button each: "Use ana@example.test", then the organization and the last usage
+// the other signed-in Claude accounts, one button each: "Use ana@example.test", the organization, then one line per window:
+// "Weekly: 40% used, resets in 2d 7h"
 const acctOthers = (u) => (u && u.accounts || []).filter((o) => !o.active).map((o) => {
-  const more = [o.org, ...usageSorted(o).map((w) => (USAGE_LONG[w.name] || w.name) + ' ' + w.pct + '%')].filter(Boolean).join(' · ');
+  const use = usageSorted(o).map((w) => (USAGE_LONG[w.name] || w.name) + ': ' + w.pct + '% used'
+    + (!w.reset && w.resetsAt ? ', resets in ' + usageLeft(w.resetsAt - Date.now()) : ''));
+  const more = [o.org, ...(use.length ? use : ['No usage reading yet'])].filter(Boolean).map(ctx.escA).join('<br>');
   return '<button data-use="' + ctx.escA(o.key) + '" title="New runs and chats use this account. A run that works now keeps its account.">' + icon('swap') + 'Use ' + ctx.escA(o.email)
-    + (more ? '<br><span class="dim">' + ctx.escA(more) + '</span>' : '') + '</button>';
+    + '<br><span class="dim">' + more + '</span></button>';
 }).join('');
 // the account menu of one tool; the account is `account` of /api/usage (null: not signed in)
 const acctHtml = (label) => {

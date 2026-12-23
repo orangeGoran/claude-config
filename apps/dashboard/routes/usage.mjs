@@ -93,6 +93,9 @@ export function usageRoutes(ctx) {
   const USAGE_API = process.env.DASH_USAGE_URL || 'https://api.anthropic.com/api/oauth/usage';
   const USAGE_API_MS = process.env.DASH_USAGE_API_MS != null ? +process.env.DASH_USAGE_API_MS : 50 * 1000;
   let usageApiAt = 0, usageApiRun = null;
+  // an account that is not in use is read 6 times less often (5 minutes): the usage API answers 429 to many reads
+  const OTHERS_EVERY = 6;
+  const usageOtherAt = new Map();   // account key -> the time of its last try
   // The login token of the account in use: its .credentials.json (Linux), else the macOS Keychain. The Keychain
   // belongs to the real user, so a server with another HOME (a test) never reads it.
   const claudeLoginToken = async (key) => {
@@ -108,28 +111,38 @@ export function usageRoutes(ctx) {
       return o?.accessToken && !(o.expiresAt && o.expiresAt < Date.now()) ? o.accessToken : null;
     } catch { return null; }
   };
-  // Reads the usage API at most once per USAGE_API_MS and saves its windows to USAGE_FILE.
+  // Reads the usage API at most once per USAGE_API_MS for each account and saves the windows.
   // A failure keeps the last reading (from the API or from a chat).
   const usageClaudeRefresh = () => {
     if (USAGE_API === 'off' || Date.now() - usageApiAt < USAGE_API_MS) return usageApiRun || Promise.resolve();
     usageApiAt = Date.now();
-    usageApiRun = (async () => {
-      const account = accounts.active(), token = await claudeLoginToken(account);
-      if (!token) return;
-      const r = await fetch(USAGE_API, { headers: { Authorization: 'Bearer ' + token, 'anthropic-beta': 'oauth-2025-04-20' },
-        signal: AbortSignal.timeout(5000) });
-      if (!r.ok) return;
-      const j = await r.json(), wins = {};
-      for (const name of ['five_hour', 'seven_day']) {
-        const w = j[name];
-        // the API gives utilization in percent (46.0); usageClaudeSave takes a fraction (0.46)
-        if (typeof w?.utilization === 'number')
-          wins[name] = { utilization: w.utilization / 100, resetsAt: w.resets_at ? Date.parse(w.resets_at) / 1000 : 0 };
-      }
-      // an OK answer with neither window changes nothing
-      if (Object.keys(wins).length) usageClaudeSave({ unifiedWindows: wins }, { replace: true, account });
-    })().catch(() => {}).finally(() => { usageApiRun = null; });
+    // every signed-in account, so the account menu shows how much each one has left; one failure stops no other.
+    // The sign-in of an account that is not in use can end (Claude Code renews it on use): its last reading stays.
+    const due = (key) => {
+      if (usageClaude(key).windows.length && Date.now() - (usageOtherAt.get(key) || 0) < USAGE_API_MS * OTHERS_EVERY) return false;
+      usageOtherAt.set(key, Date.now());
+      return true;
+    };
+    const keys = [accounts.active(), ...accounts.list().filter((a) => !a.active && due(a.key)).map((a) => a.key)];
+    usageApiRun = Promise.all(keys.map((account) => usageClaudeRead(account).catch(() => {}))).finally(() => { usageApiRun = null; });
     return usageApiRun;
+  };
+  // Reads the usage API with the sign-in of one account and saves its windows.
+  const usageClaudeRead = async (account) => {
+    const token = await claudeLoginToken(account);
+    if (!token) return;
+    const r = await fetch(USAGE_API, { headers: { Authorization: 'Bearer ' + token, 'anthropic-beta': 'oauth-2025-04-20' },
+      signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return;
+    const j = await r.json(), wins = {};
+    for (const name of ['five_hour', 'seven_day']) {
+      const w = j[name];
+      // the API gives utilization in percent (46.0); usageClaudeSave takes a fraction (0.46)
+      if (typeof w?.utilization === 'number')
+        wins[name] = { utilization: w.utilization / 100, resetsAt: w.resets_at ? Date.parse(w.resets_at) / 1000 : 0 };
+    }
+    // an OK answer with neither window changes nothing
+    if (Object.keys(wins).length) usageClaudeSave({ unifiedWindows: wins }, { replace: true, account });
   };
   // The signed-in account of each tool, or null when there is none.
   // Claude Code keeps it in ~/.claude.json, or in the .claude.json of the account's folder (oauthAccount);

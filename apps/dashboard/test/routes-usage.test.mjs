@@ -258,3 +258,52 @@ test('POST /api/usage/account switches the account; each account keeps its own u
     if (before === undefined) delete process.env.DASH_LOGIN_OPEN; else process.env.DASH_LOGIN_OPEN = before;
   }
 });
+
+test('usage API: each signed-in account is read with its own sign-in; a failure of one keeps its last reading', async () => {
+  const http = await import('node:http');
+  const pct = { 'Bearer sk-test-main': 20, 'Bearer sk-test-a2': 40 };
+  const server = http.createServer((req, res) => {
+    const p = pct[req.headers.authorization];
+    res.writeHead(p === undefined ? 401 : 200);
+    res.end(JSON.stringify(p === undefined ? {} : { seven_day: { utilization: p } }));
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  const old = { url: process.env.DASH_USAGE_URL, ms: process.env.DASH_USAGE_API_MS };
+  process.env.DASH_USAGE_URL = `http://127.0.0.1:${server.address().port}/usage`;
+  process.env.DASH_USAGE_API_MS = '0';
+  try {
+    const ctx = fakeCtx(), dir = path.join(ctx.HOME, '.claude-accounts', 'a2');
+    const token = (folder, t) => { mkdirSync(folder, { recursive: true }); writeFileSync(path.join(folder, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: t } })); };
+    token(path.join(ctx.HOME, '.claude'), 'sk-test-main');
+    token(dir, 'sk-test-a2');
+    signIn(path.join(ctx.HOME, '.claude.json'), 'ana@example.test');
+    signIn(path.join(dir, '.claude.json'), 'ben@example.test');
+    const usage = usageRoutes(ctx), read = () => usage.usageState().claude.accounts.map((a) => a.windows.map((w) => w.pct));
+    await usage.usageClaudeRefresh();
+    assert.deepEqual(read(), [[20], [40]]);
+    delete pct['Bearer sk-test-a2'];
+    pct['Bearer sk-test-main'] = 25;
+    await usage.usageClaudeRefresh();
+    assert.deepEqual(read(), [[25], [40]]);
+    // with a real wait between reads, the account that is not in use waits longer than the one in use
+    pct['Bearer sk-test-a2'] = 60;
+    process.env.DASH_USAGE_API_MS = '300';
+    const slow = usageRoutes(ctx), others = () => slow.usageState().claude.accounts[1].windows[0].pct;
+    await slow.usageClaudeRefresh();
+    assert.equal(others(), 60);
+    pct['Bearer sk-test-a2'] = 70;
+    pct['Bearer sk-test-main'] = 30;
+    process.env.DASH_USAGE_API_MS = '0';
+    await new Promise((ok) => setTimeout(ok, 320));
+    await slow.usageClaudeRefresh();
+    assert.equal(slow.usageState().claude.windows[0].pct, 30);
+    assert.equal(others(), 60, 'not due yet');
+    await new Promise((ok) => setTimeout(ok, 1500));
+    await slow.usageClaudeRefresh();
+    assert.equal(others(), 70);
+  } finally {
+    if (old.url == null) delete process.env.DASH_USAGE_URL; else process.env.DASH_USAGE_URL = old.url;
+    if (old.ms == null) delete process.env.DASH_USAGE_API_MS; else process.env.DASH_USAGE_API_MS = old.ms;
+    await new Promise((ok) => server.close(ok));
+  }
+});
