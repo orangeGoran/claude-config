@@ -318,16 +318,15 @@ const waitHtml = (r) => '<li class="tl-item"><div class="tl-main">' + whoText(r)
   (r.inLineMs != null ? ' · in line ' + esc(waitText(r.inLineMs)) : '') + '</div></div>' + sideHtml(r, null) + '</li>';
 /**
  * Gives the HTML of the line part of the drawer from the GET /api/test-line answer `l`, the GET /api/workers answer `w` and
- * the GET /api/test-line/live answer `v`: the cores in use with a bar, the worker pills, the "Running" list, and the "Waiting" list in line
+ * the GET /api/test-line/live answer `v`: the pills with the cores in use of this Mac and of each worker, the "Running" list, and the "Waiting" list in line
  * order. The parts on test workers join their run (withRemote), and a run whose parts all run on workers gets its own row.
  */
 function lineHtml(l, w, v) {
   // an error answer (for example HTTP 500 with { error }) has no run list: the same message as no answer
   if (!l || !Array.isArray(l.runs)) return '<div class="tl-sec">The dashboard did not answer. It tries again in 5 s.</div>';
-  const full = l.budget > 0 ? Math.min(100, Math.round(l.used / l.budget * 100)) : 0;
-  let h = '<div class="tl-head" title="' + attr('budget ' + l.budget + ' of ' + l.cores + ' cores') + '"><div><b>' + esc(String(l.used)) + '/' + esc(String(l.budget)) + '</b> cores in use on this Mac' +
-    (l.oldSlots ? ' · ' + plural(l.oldSlots, 'old slot file', 'old slot files') + ' (projects not upgraded)' : '') + '</div>' +
-    '<div class="tl-bar" aria-hidden="true"><i style="width:' + full + '%"></i></div>' + workerPills(w, esc, Date.now()) + '</div>';
+  let h = '<div class="tl-pills"><span class="chip' + (l.used ? ' tl-busy' : '') + '" title="' + attr('cores in use · budget ' + l.budget + ' of ' + l.cores + ' cores') + '">This Mac <b>' +
+    esc(l.used + '/' + l.budget) + '</b></span>' + workerPills(w, esc, Date.now()) + '</div>' +
+    (l.oldSlots ? '<div class="dim tl-note">' + plural(l.oldSlots, 'old slot file', 'old slot files') + ' (projects not upgraded)</div>' : '');
   // a GET /api/workers answer without a worker list counts as no answer: no remote part
   const jobs = w && Array.isArray(w.workers) && Array.isArray(w.jobs) ? w.jobs : [];
   const runs = withRemote(l.runs, jobs);

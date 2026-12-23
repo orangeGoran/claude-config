@@ -183,18 +183,18 @@ function workerState(x, now) {
 }
 
 /**
- * Gives the worker pills at the top of the drawer from the GET /api/workers answer `w`: one pill per worker with its name
+ * Gives the worker pills at the top of the drawer (after the This Mac pill) from the GET /api/workers answer `w`: one pill per worker with its name
  * and its cores in use of its budget, for example "mini 6/8"; an `off` or `not seen` worker shows that state in place of
  * the cores, unless it still holds cores. No answer or no worker → ''.
  */
 export function workerPills(w, esc, now) {
   if (!workersAnswer(w) || !w.workers.length) return '';
-  return '<div class="tl-pills">' + w.workers.map((x) => {
+  return w.workers.map((x) => {
     const state = workerState(x, now), held = x.held || 0;
     const use = [held || state === 'on' ? held + '/' + (x.budget ?? '–') : '', state === 'on' ? '' : state].filter(Boolean).join(' · ');
     const cls = state === 'not seen' ? ' tl-warn' : held ? ' tl-busy' : '';
     return '<span class="chip' + cls + '">' + esc(String(x.name)) + ' <b>' + esc(use) + '</b></span>';
-  }).join('') + '</div>';
+  }).join('');
 }
 
 /**
