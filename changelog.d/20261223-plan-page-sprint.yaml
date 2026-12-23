@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The page of a plan now shows its sprint, its parent branch and its tickets in a clear row under the title. A click on the sprint opens it in the checklist. The title of the plan is now the biggest text, and the file name is small below it.
+internal: |
+  New page module `features/plans/plan-head.js` (`planFactsHtml()`, `planSprintInfo()`). The state poll adds `sprintInfo` to each plan row, so a changed sprint count draws the open plan again. Each plan row of `/api/state` has `baseBranch` (the `Base:` line, else the base of the project's runs). The Files bar shows the sprint as a chip.

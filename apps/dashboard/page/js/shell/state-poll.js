@@ -66,6 +66,9 @@ export async function refreshOnce() {
       ...p, pr: p.pr || knownPr[proj.name + '/' + p.slug] || null, project: proj.name, client: proj.client,
       hasPipeline: proj.hasPipeline, fastLaunch: !!proj.fastLaunch, modes: proj.modes, launchers: proj.launchers, issuesUrl: proj.issuesUrl,
       prError: proj.prError,
+      // no `group` here: a row with a group is a conductor chat (chatNoPlan() of features/chat/panel.js)
+      // a part of the row, so a changed count or state of the sprint draws an open plan again (detailSig())
+      sprintInfo: ctx.planSprintInfo(p, (proj.chatsInfo || {}).sprints),
     })));
     // a worktree item looks like a plan to the PR tabs: key, slug ("wt.<name>"), file, title, pr
     ctx.wts = ctx.state.flatMap((proj) => (proj.worktrees || []).map((w) => {
