@@ -25,6 +25,16 @@ const CHECKOUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 /** The rule of the clone URL in the join answer: the page puts it in a shell command, so only plain URL characters. */
 const CLONE_RE = /^https:\/\/[A-Za-z0-9.:-]+\/[A-Za-z0-9._~\/-]+$/;
 
+/**
+ * The files that a running worker loads, as git paths: only a change of these makes a worker old. The test
+ * "WORKER_CODE holds each file that worker.mjs imports" checks the list.
+ */
+export const WORKER_CODE = ['apps/test-worker', ':(exclude)apps/test-worker/test', 'apps/dashboard/core/install-step.mjs',
+  'skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs',
+  'skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs'];
+/** The branch that the workers update from (pullCode() of apps/test-worker/update.mjs), as this checkout last saw it. */
+const WORKER_REF = 'refs/remotes/origin/main';
+
 /** The default port of the worker port. */
 export const WORKER_PORT = 4897;
 /** The log line of a bind address that fails the address rule (fixed text, no address). */
@@ -284,6 +294,11 @@ export function offerOf(b) {
  *   or null; `here` the `{ speed, measuring }` of this computer, null until the
  *   worker port listens and when another live dashboard measures; `hereName` HERE_NAME, the name of this
  *   computer in the owner's order; `hereRank` its place, or null; `benchV` the workload version BENCH_V).
+ *   Each worker also has `behind`: the count of commits on origin/main that change WORKER_CODE and that it does not run
+ *   (0: up to date), or null when its commit is unknown here.
+ * - `POST /api/workers/update` with `{ name }` → 200 `{ ok: true }` (the worker pulls origin/main and starts again after
+ *   its running jobs; `updating` of GET /api/workers shows it), 400 `{ error: 'bad name' }` or 409 with the reason (the
+ *   worker is not known, or its code is too old to update itself).
  * - `POST /api/workers/switch` with `{ name, on }` → 200 `{ ok: true, off }` (the new off list, saved in
  *   `<CENTRAL>/test-workers-off.json`), 400 `{ error: 'bad switch' }` (a bad body, or more than 64 off names) or
  *   500 `{ error: 'test workers error' }` (the file could not be written; the book and the file stay as they were).
@@ -604,6 +619,28 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
     if (listening && readJson(remoteFile)?.pid === process.pid) writeRemote();
     return next;
   };
+  // the count per worker commit and origin/main commit; the answer of a pair never changes
+  const behinds = new Map();
+  /** Gives how many commits of origin/main that change WORKER_CODE the commit `version` does not have, or null (unknown). */
+  const behindOf = async (version, tip) => {
+    if (!version || !tip) return null;
+    const key = `${version} ${tip}`;
+    if (behinds.has(key)) return behinds.get(key);
+    const r = await ctx.gitRaw(CHECKOUT, ['rev-list', '--count', `${version}..${tip}`, '--', ...WORKER_CODE], ROOT_LIMIT_MS);
+    const n = r?.ok && /^\d+$/.test(String(r.out).trim()) ? Number(r.out) : null;
+    if (behinds.size >= 200) behinds.clear();
+    // a commit that is not here yet can come with the next fetch
+    if (n !== null) behinds.set(key, n);
+    return n;
+  };
+  /** Gives the workers of the book, each with `behind`. */
+  const workersNow = async () => {
+    const list = book.workers();
+    if (!list.some((w) => w.version)) return list.map((w) => ({ ...w, behind: null }));
+    const r = await ctx.gitRaw(CHECKOUT, ['rev-parse', '--verify', '-q', WORKER_REF], ROOT_LIMIT_MS);
+    const tip = r?.ok && SHA_RE.test(String(r.out).trim()) ? String(r.out).trim() : null;
+    return Promise.all(list.map(async (w) => ({ ...w, behind: await behindOf(w.version, tip) })));
+  };
   const idOf = (b) => (b && typeof b === 'object' && typeof b.id === 'string' && ID_RE.test(b.id) ? b.id : null);
 
   const routes = [
@@ -673,7 +710,7 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
     { method: 'GET', path: '/api/workers', handler: async ({ res }) => {
       retryRemote();
       return ctx.json(res, 200, {
-        port, workers: book.workers(), jobs: book.liveJobs(), here: live ? live.state() : null,
+        port, workers: await workersNow(), jobs: book.liveJobs(), here: live ? live.state() : null,
         hereName: HERE_NAME, hereRank: ranks.get(HERE_NAME) ?? null, benchV: BENCH_V,
       });
     } },
@@ -684,6 +721,12 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
       const repo = await originOf(CHECKOUT);
       if (!repo || !CLONE_RE.test(repo)) return ctx.json(res, 200, { url: null, error: 'The claude-config checkout of this dashboard has no https or git@ origin to clone.' });
       return ctx.json(res, 200, { ...join, repo });
+    } },
+    { method: 'POST', path: '/api/workers/update', handler: async ({ res, b }) => {
+      const name = b && typeof b === 'object' && typeof b.name === 'string' && NAME_RE.test(b.name) ? b.name : null;
+      if (!name) return ctx.json(res, 400, { error: 'bad name' });
+      if (book.update(name)) return ctx.json(res, 200, { ok: true });
+      return ctx.json(res, 409, { error: name + ' cannot update itself: it is not connected, or it runs older code. Run git pull and start the worker again on that computer.' });
     } },
     { method: 'POST', path: '/api/workers/switch', handler: async ({ res, b }) => {
       const sw = switchOf(b);

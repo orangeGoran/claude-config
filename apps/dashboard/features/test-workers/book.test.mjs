@@ -563,7 +563,8 @@ test('the 10-min list rule: a worker with no poll and no job leaves, an off work
 test('an off name that never polled is listed with null os, budget and seenAt', () => {
   const { book } = fake();
   book.setOff(['mini']);
-  assert.deepEqual(book.workers(), [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: null, refused: null }]);
+  assert.deepEqual(book.workers(), [{ name: 'mini', os: null, budget: null, held: 0, polling: false, seenAt: null, off: true, jobs: [], speed: null, rank: null, refused: null,
+    version: null, canUpdate: false, updating: false, updateError: null }]);
 });
 
 test('workers() gives the speed of the last poll: a score, then null after a poll with no score', () => {
@@ -1065,4 +1066,45 @@ test('seen() ends the old poll before a job at its receipt timeout is handed aga
   assert.equal(await old.promise, null);
   assert.equal(book.job('1-1-1').state, 'waiting');
   assert.equal((await book.wait('mini').promise).id, '1-1-1');
+});
+
+test('update(): a new job goes nowhere, the poll gets the update when each held job runs, and the next poll ends it', async () => {
+  const { book } = fake();
+  const w = { budget: 6, os: 'darwin', caps: ['update'], version: 'a'.repeat(40) };
+  book.seen('mini', w);
+  let poll = book.wait('mini');
+  book.offer(spec('1-1-1'));
+  assert.equal(book.update('mini'), true);
+  assert.equal(await settled(poll.promise), 'pending', 'the reserved job goes first');
+  assert.equal(book.workers()[0].updating, true);
+  book.confirm('1-1-1');
+  assert.equal((await poll.promise).id, '1-1-1');
+  book.seen('mini', w);
+  poll = book.wait('mini');
+  assert.equal(book.workers()[0].updating, true, 'a poll before the update message does not end the update');
+  assert.equal(await settled(poll.promise), 'pending', 'the handed job has no receipt yet');
+  assert.deepEqual(book.offer(spec('1-2-1')), { state: 'queued' }, 'no new job for a worker that updates');
+  book.beat('mini', '1-1-1');
+  book.expire();
+  assert.deepEqual(await poll.promise, { update: true });
+  assert.equal(book.done('mini', '1-1-1', { code: 0, output: '' }), 'ok', 'the running job ends normally');
+  book.seen('mini', { ...w, version: 'b'.repeat(40) });
+  book.wait('mini');
+  const now = book.workers()[0];
+  assert.deepEqual([now.updating, now.version, now.updateError], [false, 'b'.repeat(40), null]);
+  assert.equal(book.job('1-2-1').state, 'reserved', 'it takes work again');
+});
+
+test('update(): false for an unknown worker and for one with older code; a failed update keeps its step', async () => {
+  const { book } = fake();
+  book.seen('pc', { budget: 6, os: 'linux', caps: ['patch'] });
+  assert.equal(book.update('pc'), false);
+  assert.equal(book.update('nobody'), false);
+  book.seen('mini', { budget: 6, os: 'darwin', caps: ['update'] });
+  const poll = book.wait('mini');
+  book.update('mini');
+  assert.deepEqual(await poll.promise, { update: true }, 'an idle worker gets it at once');
+  book.seen('mini', { budget: 6, os: 'darwin', caps: ['update'], updateError: 'merge' });
+  const m = book.workers().find((x) => x.name === 'mini');
+  assert.deepEqual([m.updating, m.updateError], [false, 'merge']);
 });

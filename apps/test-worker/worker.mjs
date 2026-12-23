@@ -27,6 +27,8 @@
 // read-only page of its running jobs and its last 100 lines on http://<--page-bind>:<--page-port>/ (127.0.0.1:4896 by
 // default; page.mjs); a port in use prints one "page not started" line and the worker goes on. --open on opens that page
 // in the default browser once it serves (start.mjs passes it; the default is off).
+// The poll also sends the commit of the worker code (`ver`) and the cap `update`. The answer `{ update: true }` pulls origin/main
+// into this checkout, lets the running jobs end and starts the worker again with the new code (update.mjs).
 // Guide: docs/plans-dashboard.md, "Test workers".
 import http from 'node:http';
 import https from 'node:https';
@@ -52,6 +54,7 @@ import {
 import { makeWorkerBench } from './bench.mjs';
 import { PAGE_PORT, pageBindOk, pageLine, pageUrl, startWorkerPage } from './page.mjs';
 import { dropSnapFolder, giveBackSnap, runSnapshot, snapFolderOf, snapFolders, snapLogOf, takeSnapFolder } from './snapshot.mjs';
+import { pullCode, RESTART_CODE, supervise, SUPERVISED, versionOf } from './update.mjs';
 
 /** The most output bytes that one done sends: the last 4 MB. */
 export const OUTPUT_MAX = 4 * 1024 * 1024;
@@ -401,6 +404,9 @@ const FOLDER_RE = /^(\d+)(\.busy|\.install-key)?$/;
  * sends no done; `pageState(name)` gives the page state `{ name, at, jobs: [{ id, repo, sha, suite, part, parts,
  * startedAt, text, warn }], lines: [] }` (`text`: statusTextOf() of the job status, null before the first status) and
  * starts a process sample of each job when the last one is older than `sampleMs` (it does not wait for it).
+ * `version` (default null) is the commit of the worker code: with it the poll adds `ver` and the cap `update`, and the
+ * answer `{ update: true }` calls `pull()` (pullCode(): null, or the failed step, which the next polls send as
+ * `updateError`). After a good pull the loop asks for no more work, waits for the running jobs and gives `'restart'`.
  * `log` gets one line per job event: `test worker <name>: <stamp> job <id> got job <repo> <sha7> <suite> (<snapshot|patch|git>)`,
  * `done exit <code> in <s> s`, `refused (<reason>)` (both with `; not sent (<status or no answer>)` when the done
  * rule ended with no 200), `lost (the coordinator answered <404|410>)` (once per job), `stopped`, and
@@ -412,6 +418,7 @@ export function makeWorker({
   beatMs = 10000, doneRetryMs = 5000, doneMaxMs = 120000, backoffMs = BACKOFF_MS, pollTimeoutMs = POLL_TIMEOUT_MS,
   setupMs = SETUP_MS, setupGraceMs = 30000, bench = false, benchOpts = {},
   progress = () => {}, statusMs = STATUS_MS, silentWarnMs = SILENT_WARN_MS, ps = psList, sampleMs = 5000,
+  version = null, pull = () => pullCode(undefined, { env: gitAuthEnv(env, { ghPath }), log }),
 }) {
   const stepTime = { graceMs: setupGraceMs };
   const gitEnv = gitAuthEnv(env, { ghPath });
@@ -1049,7 +1056,7 @@ export function makeWorker({
     return ok ? 'ok' : 'failed';
   };
 
-  /** Asks for work until `stop()`, then waits until the running jobs cleaned up. A failed request waits 5 s, then up to 30 s. */
+  /** Asks for work until `stop()` or a good update (it then gives 'restart'), then waits until the running jobs cleaned up. A failed request waits 5 s, then up to 30 s. */
   const loop = async () => {
     const running = new Set();
     try {
@@ -1057,7 +1064,10 @@ export function makeWorker({
     } finally {
       await Promise.allSettled(running);
     }
+    return updated && !stopping ? 'restart' : undefined;
   };
+  let updated = false;
+  let updateError = null;
   const ask = async (running) => {
     let wait = backoffMs[0];
     while (!stopping) {
@@ -1069,13 +1079,21 @@ export function makeWorker({
       const speed = wb ? wb.query() : '';
       let r;
       try {
-        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}&caps=patch,snapshot${speed}`, undefined, pollTimeoutMs);
+        r = await request('GET', `/worker/next?${q}&budget=${budget}&os=${encodeURIComponent(process.platform)}&caps=patch,snapshot${version ? `,update&ver=${version}${updateError ? `&updateError=${updateError}` : ''}` : ''}${speed}`, undefined, pollTimeoutMs);
       } catch {
         r = null;
       }
       if (stopping) break;
       if (r && (r.status === 200 || r.status === 204)) {
         wait = backoffMs[0];
+        if (version && r.status === 200 && r.body?.update === true) {
+          log(`test worker ${name}: update asked; it pulls the new code`);
+          updateError = await pull();
+          if (updateError) continue;
+          updated = true;
+          log(`test worker ${name}: the new code is here; it starts again after ${running.size} running job(s)`);
+          return;
+        }
         if (r.status === 200 && r.body && typeof r.body.id === 'string' && jobs.has(r.body.id)) {
           // the coordinator handed the job again (it saw no receipt): the first copy runs already
           log(jobText(r.body.id, 'again; already running'));
@@ -1256,8 +1274,10 @@ export function openInBrowser(url, { platform = process.platform, run = spawn } 
   } catch { return false; }
 }
 
-/** Runs the worker command. Gives the exit code (2 on a bad option, a bad URL, a failed --gh-login check or a busy home). */
-export async function main(argv, env = process.env, { resolve = dns.lookup, log = (l) => console.error(l), openUrl = openInBrowser } = {}) {
+/** Runs the worker command. Gives the exit code (RESTART_CODE after an update; 2 on a bad option, a bad URL, a failed --gh-login check or a busy home). */
+export async function main(argv, fullEnv = process.env, { resolve = dns.lookup, log = (l) => console.error(l), openUrl = openInBrowser } = {}) {
+  // the mark is for this process only: a test run of this repo on the worker starts its own workers
+  const { [SUPERVISED]: supervised, ...env } = fullEnv;
   const o = parseOptions(argv);
   if (o.error) { log(`test worker: ${o.error}`); return 2; }
   if (!(await urlOk(o.url, resolve))) {
@@ -1297,11 +1317,13 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
     try { token = readFileSync(o.tokenFile, 'utf8').trim(); } catch { out('test worker: cannot read the token file'); return 2; }
     if (!token) { out('test worker: the token file is empty'); return 2; }
     if (o.budget !== null) writeBudget(poolDirOf(env), o.budget);
+    // read before the start work: a pull by hand while the worker runs does not change the code that runs
+    const version = await versionOf(undefined, env);
     await cleanHome(o.home, env);
     const folders = await warmFolders(o.home, env, out);
     const snaps = snapFolders(o.home, out);
     worker = makeWorker({
-      url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log: out, progress: out, ghPath, folders, snaps, bench: o.bench === 'on',
+      url: o.url, token, repos: o.repos, name: o.name, home: o.home, env, resolve, log: out, progress: out, ghPath, folders, snaps, bench: o.bench === 'on', version,
     });
     // a signal during the start (worker still null) is a stop request too: the loop then asks for no work
     if (signals > 0) { worker.stop(); return 0; }
@@ -1317,15 +1339,15 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
         await page.ready;
         const url = pageUrl(o.pageBind, page.port());
         out(`test worker ${o.name}: page on ${url}`);
-        if (o.open === 'on') openUrl(url);
+        // after an update the page is open already
+        if (o.open === 'on' && !supervised) openUrl(url);
       } catch (e) {
         out(`test worker ${o.name}: page not started (${e?.code || 'error'})`);
         page = null;
       }
     }
     out(`test worker ${o.name}: asks ${new URL(o.url).host} for work`);
-    await worker.loop();
-    return 0;
+    return (await worker.loop()) === 'restart' ? RESTART_CODE : 0;
   } finally {
     process.off('SIGINT', onSignal);
     process.off('SIGTERM', onSignal);
@@ -1335,5 +1357,7 @@ export async function main(argv, env = process.env, { resolve = dns.lookup, log 
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  process.exitCode = await main(process.argv.slice(2));
+  const code = await main(process.argv.slice(2));
+  // the first process stays as the parent of each updated worker; an updated worker only ends, and its parent starts it again
+  process.exitCode = code === RESTART_CODE && !process.env[SUPERVISED] ? await supervise(process.argv[1], process.argv.slice(2)) : code;
 }

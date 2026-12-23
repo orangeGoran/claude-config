@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The Test line drawer shows the code version of each test worker. A worker with old code gets an Update button: it finishes its running tests, pulls main and starts again by itself. Each worker needs one last update by hand to get this feature.
+internal: |
+  A poll sends `ver`, `updateError` and the cap `update`; `POST /api/workers/update` makes `book.update()` answer the next poll with `{ update: true }`. `apps/test-worker/update.mjs` pulls (fast-forward only), checks that the new code loads, and restarts under `supervise()`. `behind` of `GET /api/workers` counts only commits that change `WORKER_CODE`.

@@ -350,7 +350,8 @@ test('workers(): a ranked worker stays in the list with its place after the book
   book.setRank(new Map([['pc', 1], [HERE_NAME, 2], ['box', 3]]));
   assert.deepEqual(book.workers().map((w) => w.name), ['box', 'mini', 'pc']);
   tick(11 * 60_000);
-  const asleep = (name, rank) => ({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: false, jobs: [], speed: null, rank, refused: null });
+  const asleep = (name, rank) => ({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: false, jobs: [], speed: null, rank, refused: null,
+    version: null, canUpdate: false, updating: false, updateError: null });
   assert.deepEqual(book.workers(), [asleep('box', 3), asleep('pc', 1)], 'mini has no place: forgotten');
   // an off and ranked name is listed once
   book.setOff(['pc']);
