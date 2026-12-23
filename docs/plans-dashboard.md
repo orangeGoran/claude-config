@@ -833,10 +833,12 @@ The app opens the domain of the installed dashboard (from `~/.claude/pipeline-da
 | ⇧⌘A | Open the next item that asks you (View → Next Ask) |
 | ⌘, | Open Settings (an open Settings form with unsaved edits stays as it is) |
 | ⌘+ (or ⌘=) / ⌘− | Make the page bigger / smaller (the app keeps the size after a quit) |
-| ⌘0 | Show the page at its normal size |
+| ⌘0 | Show the page at its normal size (also ends a pinch zoom) |
 | ⌘R | Reload the page |
 | ⇧⌘W | Hide the window |
 | ⌘Q | Quit the app |
+
+Pinch with two fingers on the trackpad to magnify a part of the page, as in a browser. The app does not keep the pinch zoom after a quit.
 
 The page's header row is the window's title bar: the window buttons sit at its left end. Drag an empty part of the header to move the window, and double-click it to zoom the window (as set in System Settings → Desktop & Dock). The waiting page keeps the normal title bar.
 

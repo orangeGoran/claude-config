@@ -265,6 +265,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     web.navigationDelegate = self
     web.uiDelegate = self
     web.pageZoom = savedZoom()
+    // a two-finger pinch magnifies the view as in a browser (WebKit has it off by default); it is not kept across a quit
+    web.allowsMagnification = true
     web.translatesAutoresizingMaskIntoConstraints = false
     makeBar()
     content.addSubview(web)
@@ -621,12 +623,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNa
     return z >= Double(zoomSteps.first!) && z <= Double(zoomSteps.last!) ? CGFloat(z) : 1
   }
 
-  /// Sets the page zoom, keeps it, and moves the window buttons and the header room with it.
+  /// Sets the page zoom, keeps it, and moves the window buttons and the header room with it. The normal size also ends a pinch zoom.
   func setZoom(_ z: CGFloat) {
     web.pageZoom = z
     UserDefaults.standard.set(Double(z), forKey: "PageZoom")
     placeWindowButtons()
     tellPageInset()
+    if z == 1 { web.magnification = 1 }
   }
 
   @objc func zoomIn(_ sender: Any?) { setZoom(nextZoom(web.pageZoom, 1)) }
