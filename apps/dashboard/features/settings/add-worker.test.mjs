@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addWorkerHtml, joinCommand, joinedWorker, openAddWorker } from './add-worker.js';
+import { addWorkerHtml, checkCommand, joinCommand, joinedWorker, openAddWorker, SETUP_COMMANDS } from './add-worker.js';
 
 const esc = (v) => String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;');
 const J = { url: 'http://100.64.0.10:4897', repo: 'https://github.com/example/claude-config.git', token: 'ab'.repeat(32) };
@@ -10,6 +10,18 @@ test('the command has the clone and the URL; the token is not in the command or 
   const h = addWorkerHtml(J, esc);
   assert.match(h, /Copy command[^]*Copy token[^]*Waiting for the worker/);
   assert.ok(!h.includes(J.token));
+});
+
+test('the dialog lists the setup steps in order: Tailscale, its address, the access rule, the check, the tools, the start, the token', () => {
+  const h = addWorkerHtml(J, esc);
+  assert.match(h, /1\. Install Tailscale[^]*2\. Find its Tailscale address[^]*3\. Let it reach[^]*4\. Check the connection[^]*5\. Install git[^]*6\. Get claude-config[^]*7\. It asks for the token/);
+  assert.match(h, /Destination: <b>100\.64\.0\.10<\/b>[^]*tcp:4897/, 'the rule names this dashboard and its worker port');
+  assert.ok(h.includes(esc(checkCommand(J.url))));
+  for (const cmd of Object.values(SETUP_COMMANDS)) assert.ok(h.includes(esc(cmd)), cmd);
+});
+
+test('checkCommand asks the worker port with a 5 s limit and prints only the status code', () => {
+  assert.equal(checkCommand('http://100.64.0.10:4897/'), "curl -s -o /dev/null -w '%{http_code}\\n' --max-time 5 http://100.64.0.10:4897/worker/next");
 });
 
 test('with no worker port the dialog names the guide and has no command', () => {
