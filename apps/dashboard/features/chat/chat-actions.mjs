@@ -27,14 +27,18 @@ export function chatActionsRoutes(ctx) {
     if (proj.isGroup) mkdirSync(proj.root, { recursive: true });
     const { wtPath } = ctx.chatNow().planSessions(proj, slug);
     let ch = ctx.chatNow().chats.get(key);
-    if (ch && ch.closing) {
-      // it is being closed (idle, a run starting, Stop): let it go, then open the session again
+    // it is being closed (idle, a run starting, Stop, an account switch): let it go, then open the session again
+    const letGo = async () => {
+      if (!ch || !ch.closing) return;
       await new Promise((r) => { ch.child.once('exit', r); setTimeout(r, 5000); });
       if (ctx.chatNow().chats.get(key) === ch) ctx.chatNow().chats.delete(key);
       ch = ctx.chatNow().chats.get(key);
-    }
+    };
+    await letGo();
     // the open tab's claude may still run as a tab that is not open: it takes the message
     if (!ch) { chatTakeParked(proj, slug); ch = ctx.chatNow().chats.get(key); }
+    // an idle claude of the account before a switch closes, and the session goes on with the account in use
+    if (ch) { await ctx.chatSessionNow().chatAccountCheck(ch); await letGo(); }
     if (!ch) {
       if (!existsSync(wtPath)) return { ok: false, output: 'The folder ' + tilde(wtPath) + ' is gone, so the session cannot run there.' };
       if (existsSync(path.join(proj.plansDir, slug + '.md'))

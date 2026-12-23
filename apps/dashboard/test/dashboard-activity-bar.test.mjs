@@ -350,7 +350,14 @@ test('the header usage: each pill opens its account menu, which names the signed
   assert.match(el.innerHTML, /<span title="Codex: [^"]*Click: sign in" data-acct="Codex" role="button"/);
   const claude = acctHtml('Claude');
   assert.match(claude, /Signed in as ana@example\.test<br><span class="dim">&lt;Example&gt; Org · Max<\/span>/);
-  assert.match(claude, /<button data-login="claude"[^>]*>[\s\S]*Sign in with another account<\/button>/);
+  assert.match(claude, /<button data-login="claude" data-add="1"[^>]*>[\s\S]*Add an account<\/button><button data-login="claude" title[^>]*>[\s\S]*Sign in again<\/button>/);
+  assert.doesNotMatch(claude, /data-use=/, 'one account: nothing to switch to');
+  answer.claude.accounts = [{ key: 'main', email: 'ana@example.test', active: true, windows: [] },
+    { key: 'a2', email: 'ben@example.test', org: '<Ben> Org', active: false, windows: [{ name: 'seven_day', pct: 40 }, { name: 'five_hour', pct: 5 }] }];
+  await usagePeek();
+  const two = acctHtml('Claude');
+  assert.match(two, /<button data-use="a2"[^>]*>[\s\S]*Use ben@example\.test<br><span class="dim">&lt;Ben&gt; Org · 5-hour 5% · Weekly 40%<\/span><\/button>/);
+  assert.equal(two.split('data-use=').length, 2, 'the account in use has no button');
   assert.match(acctHtml('Codex'), /Signed in as nobody[\s\S]*<button data-login="codex"[^>]*>[\s\S]*Sign in<\/button>/);
 });
 

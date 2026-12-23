@@ -465,6 +465,41 @@ test('the header usage reads the Claude limits from the usage API with the login
   }
 });
 
+test('an account switch: an idle chat goes on in the same session with the new account at its next message', async () => {
+  const who = { project: 'demo', slug: 'demo-plan' }, log = path.join(ghDir, 'claude-calls.log');
+  const main = path.join(home, '.claude.json'), dir = path.join(home, '.claude-accounts', 'a2');
+  const person = (email) => JSON.stringify({ oauthAccount: { accountUuid: 'id-' + email, emailAddress: email } });
+  const calls = () => readFileSync(log, 'utf8').split('\n').filter((l) => l.startsWith('-p ') && l.includes('--resume') || l.startsWith('account '));
+  const chat = async () => (await get('/api/chat?project=demo&slug=demo-plan')).json();
+  const idle = () => waitFor(async () => !(await chat()).busy);
+  writeFileSync(main, person('ana@example.test'));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, '.claude.json'), person('ben@example.test'));
+  try {
+    assert.deepEqual(await post('/api/chat/send', { ...who, text: 'first account' }), { ok: true });
+    await idle();
+    const session = (await chat()).session, before = calls().length;
+    assert.deepEqual(await post('/api/chat/send', { ...who, text: 'same account' }), { ok: true });
+    await idle();
+    assert.equal(calls().length, before, 'no switch: the same claude takes the message');
+    assert.deepEqual(await post('/api/usage/account', { key: 'a2' }), { ok: true });
+    assert.deepEqual(await post('/api/chat/send', { ...who, text: 'second account' }), { ok: true });
+    await waitFor(() => calls().length === before + 2);
+    await idle();
+    const [start, account] = calls().slice(before);
+    assert.match(start, new RegExp('--resume ' + session + '( |$)'));
+    assert.equal(account, 'account a2');
+    const u = (await (await get('/api/usage')).json()).claude;
+    assert.equal(u.account.email, 'ben@example.test');
+    assert.deepEqual(u.windows.map((w) => w.pct), [42]);
+  } finally {
+    await post('/api/usage/account', { key: 'main' });
+    await post('/api/chat/new', who);
+    rmSync(main, { force: true });
+    rmSync(path.join(home, '.claude-accounts'), { recursive: true, force: true });
+  }
+});
+
 test('a chat outlives a server restart: the new server shows its question and the same claude answers', async () => {
   const q = 'project=demo&slug=demo-plan', who = { project: 'demo', slug: 'demo-plan' };
   const chat = async () => (await get('/api/chat?' + q)).json();

@@ -90,6 +90,7 @@ const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2);
 const note = (l) => fs.appendFileSync(path.join(process.env.FAKE_GH_DIR, 'claude-calls.log'), l + '\\n');
 note(a.join(' '));
+if (process.env.CLAUDE_CONFIG_DIR) note('account ' + path.basename(process.env.CLAUDE_CONFIG_DIR));
 const r = a.indexOf('--resume');
 const id = r < 0 ? 'ses-probe' : a.includes('--fork-session') ? 'ses-copy' : a[r + 1];
 const dir = path.join(process.env.HOME, '.claude', 'projects', process.cwd().replace(/[^a-zA-Z0-9]/g, '-'));

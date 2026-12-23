@@ -73,6 +73,12 @@ const acctUsage = (u) => {
       : w.resetsAt ? '<br><span class="dim">resets in ' + usageLeft(w.resetsAt - Date.now()) + ' (' + ctx.escA(usageWhen(w.resetsAt)) + ')</span>' : '')
     + '</div>').join('') + '</div>';
 };
+// the other signed-in Claude accounts, one button each: "Use ana@example.test", then the organization and the last usage
+const acctOthers = (u) => (u && u.accounts || []).filter((o) => !o.active).map((o) => {
+  const more = [o.org, ...usageSorted(o).map((w) => (USAGE_LONG[w.name] || w.name) + ' ' + w.pct + '%')].filter(Boolean).join(' · ');
+  return '<button data-use="' + ctx.escA(o.key) + '" title="New runs and chats use this account. A run that works now keeps its account.">' + icon('swap') + 'Use ' + ctx.escA(o.email)
+    + (more ? '<br><span class="dim">' + ctx.escA(more) + '</span>' : '') + '</button>';
+}).join('');
 // the account menu of one tool; the account is `account` of /api/usage (null: not signed in)
 const acctHtml = (label) => {
   const u = lastUsage && lastUsage[label.toLowerCase()], a = u && u.account;
@@ -81,8 +87,10 @@ const acctHtml = (label) => {
   return '<div class="acctwho">' + USAGE_ICON[label] + '<span><b>' + ctx.escA(label) + '</b><br>Signed in as ' + ctx.escA(who)
     + (more ? '<br><span class="dim">' + ctx.escA(more) + '</span>' : '') + '</span></div>'
     + acctUsage(u)
+    + acctOthers(u)
+    + (label === 'Claude' && a ? '<button data-login="claude" data-add="1" title="Opens a Terminal window that signs in; the accounts that are signed in stay signed in">' + icon('external') + 'Add an account</button>' : '')
     + '<button data-login="' + label.toLowerCase() + '" title="Opens a Terminal window that signs in; the browser asks for the account">'
-    + icon('external') + (a ? 'Sign in with another account' : 'Sign in') + '</button>'
+    + icon('external') + (!a ? 'Sign in' : label === 'Claude' ? 'Sign in again' : 'Sign in with another account') + '</button>'
     + '<div class="hmfoot dim acctnote" aria-live="polite"></div>';
 };
 const openAcct = (pill) => {
@@ -97,10 +105,20 @@ const acctLogin = async (btn) => {
   const note = ctx.byId('acctmenu').querySelector('.acctnote');
   btn.disabled = true;
   let r = {};
-  try { r = await ctx.post('/api/usage/login', { tool: btn.dataset.login }); } catch {}
+  try { r = await ctx.post('/api/usage/login', { tool: btn.dataset.login, add: btn.dataset.add === '1' }); } catch {}
   btn.disabled = false;
-  note.textContent = r.ok ? 'A Terminal window opened. Finish the sign-in in the browser; the header shows the new account in about a minute.'
+  note.textContent = r.ok ? btn.dataset.add ? 'A Terminal window opened. Finish the sign-in in the browser. In about a minute this menu shows a Use button for the new account.'
+    : 'A Terminal window opened. Finish the sign-in in the browser; the header shows the new account in about a minute.'
     : 'Run this in a terminal: ' + (r.command || (btn.dataset.login === 'codex' ? 'codex login' : 'claude auth login'));
+};
+const acctUse = async (btn) => {
+  btn.disabled = true;
+  let r = {};
+  try { r = await ctx.post('/api/usage/account', { key: btn.dataset.use }); } catch {}
+  if (r.ok) { await usagePeek(); ctx.byId('acctmenu').innerHTML = acctHtml('Claude'); }
+  btn.disabled = false;
+  ctx.byId('acctmenu').querySelector('.acctnote').textContent = r.ok ? 'New runs and chats use this account. Work that runs now ends on its old account.'
+    : r.error || 'The switch did not work. Try again.';
 };
 // a pill turns red at the saved limit (`quotaPct` of /api/usage, the launch gate's limit); with no launch feature, at 90 %
 const usagePill = (label, u, none, limit) => {
@@ -157,7 +175,7 @@ export function initTopMenu(operations) {
   const pillOpen = (e) => { const pill = e.target.closest('[data-acct]'); if (pill) { e.preventDefault(); openAcct(pill); } };
   byId('hdusage').addEventListener('click', pillOpen);
   byId('hdusage').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') pillOpen(e); });
-  byId('acctmenu').addEventListener('click', (e) => { const b = e.target.closest('[data-login]'); if (b) acctLogin(b); });
+  byId('acctmenu').addEventListener('click', (e) => { const b = e.target.closest('[data-login]'), use = e.target.closest('[data-use]'); if (b) acctLogin(b); if (use) acctUse(use); });
   // the ⋯ menu opens under its button, and a pick in it closes it
   byId('hdmenu').addEventListener('toggle', (e) => {
     if (e.newState !== 'open') return;

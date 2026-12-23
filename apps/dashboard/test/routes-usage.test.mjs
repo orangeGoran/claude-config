@@ -14,7 +14,7 @@ const fakeCtx = () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'routes-usage-'));
   dirs.push(dir);
   const calls = [];
-  return { HOME: dir, CENTRAL: path.join(dir, 'central'), calls, json: (...args) => calls.push(args),
+  return { HOME: dir, CENTRAL: path.join(dir, 'central'), ENV: {}, calls, json: (...args) => calls.push(args),
     launchNow: () => ({ quotaHoldNow: () => null }) };
 };
 
@@ -29,7 +29,7 @@ test('USAGE_NEEDS matches the context destructured by the module', () => {
 
 test('routes contains the usage method and path without duplicates', () => {
   const { routes } = usageRoutes(fakeCtx());
-  assert.deepEqual(routes.map((r) => [r.method, r.path]), [['*', '/api/usage'], ['POST', '/api/usage/login']]);
+  assert.deepEqual(routes.map((r) => [r.method, r.path]), [['*', '/api/usage'], ['POST', '/api/usage/login'], ['POST', '/api/usage/account']]);
   assert.deepEqual(routeProblems(routes), []);
 });
 
@@ -62,7 +62,7 @@ test('usage reads Codex limits from a session file', () => {
 
 test('missing usage files give empty data and the route returns it', async () => {
   const ctx = fakeCtx(), usage = usageRoutes(ctx);
-  const expected = { claude: { windows: [], apiAt: null, account: null }, codex: { windows: [], account: null }, hold: null, codexHold: null, quotaPct: null };
+  const expected = { claude: { windows: [], apiAt: null, account: null, accounts: [] }, codex: { windows: [], account: null }, hold: null, codexHold: null, quotaPct: null };
   assert.deepEqual(usage.usageState(), expected);
   await usage.usageClaudeRefresh();
   await usage.routes[0].handler({ res: 'response' });
@@ -214,6 +214,46 @@ test('POST /api/usage/login gives the sign-in command of the tool and refuses an
       ['r2', 200, { ok: false, command: 'codex login' }],
       ['r3', 400, { error: 'tool must be claude or codex' }],
     ]);
+  } finally {
+    if (before === undefined) delete process.env.DASH_LOGIN_OPEN; else process.env.DASH_LOGIN_OPEN = before;
+  }
+});
+
+const signIn = (file, email) => writeFileSync(file, JSON.stringify({ oauthAccount: { accountUuid: 'acct-' + email, emailAddress: email, organizationName: 'Example Org', planDisplayName: 'Max' } }));
+
+test('POST /api/usage/account switches the account; each account keeps its own usage reading', async () => {
+  const before = process.env.DASH_LOGIN_OPEN;
+  process.env.DASH_LOGIN_OPEN = 'off';
+  try {
+    const ctx = fakeCtx(), usage = usageRoutes(ctx);
+    const at = (p) => usage.routes.find((r) => r.path === p).handler, last = () => ctx.calls.at(-1);
+    signIn(path.join(ctx.HOME, '.claude.json'), 'ana@example.test');
+    const dir = path.join(ctx.HOME, '.claude-accounts', 'a2');
+    await at('/api/usage/login')({ res: 'r', b: { tool: 'claude', add: true } });
+    assert.deepEqual(last(), ['r', 200, { ok: false, command: `CLAUDE_CONFIG_DIR='${dir}' claude auth login` }]);
+    await at('/api/usage/account')({ res: 'r', b: { key: 'a2' } });
+    assert.equal(last()[1], 400, 'an account that did not finish its sign-in');
+    await at('/api/usage/account')({ res: 'r', b: { key: '../x' } });
+    assert.equal(last()[1], 400);
+    signIn(path.join(dir, '.claude.json'), 'ben@example.test');
+
+    usage.usageClaudeSave({ rateLimitType: 'seven_day', utilization: 0.94, resetsAt: 0 });
+    await at('/api/usage/account')({ res: 'r', b: { key: 'a2' } });
+    assert.deepEqual(last(), ['r', 200, { ok: true }]);
+    assert.equal(ctx.ENV.CLAUDE_CONFIG_DIR, dir);
+    assert.deepEqual(usage.usageClaude().windows, [], 'the 94 % of the old account does not hold the new one');
+    // a chat that still runs on the old account changes only the reading of that account
+    usage.usageClaudeSave({ rateLimitType: 'seven_day', utilization: 0.95, resetsAt: 0 }, { account: 'main' });
+    usage.usageClaudeSave({ rateLimitType: 'seven_day', utilization: 0.1, resetsAt: 0 }, { account: 'a2' });
+    const c = usage.usageState().claude;
+    assert.equal(c.account.email, 'ben@example.test');
+    assert.deepEqual(c.windows.map((w) => w.pct), [10]);
+    assert.deepEqual(c.accounts.map((a) => [a.key, a.email, a.active, a.windows.map((w) => w.pct)]),
+      [['main', 'ana@example.test', false, [95]], ['a2', 'ben@example.test', true, [10]]]);
+
+    await at('/api/usage/account')({ res: 'r', b: { key: 'main' } });
+    assert.equal('CLAUDE_CONFIG_DIR' in ctx.ENV, false);
+    assert.deepEqual(usage.usageClaude().windows.map((w) => w.pct), [95]);
   } finally {
     if (before === undefined) delete process.env.DASH_LOGIN_OPEN; else process.env.DASH_LOGIN_OPEN = before;
   }
