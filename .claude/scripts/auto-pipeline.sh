@@ -38,7 +38,7 @@
 # AUTO_PIPELINE_ENGINE_IMPLEMENT, AUTO_PIPELINE_ENGINE_TEST (set by the plans dashboard): claude (default) or codex: the launcher runs the implement or test step
 # as one codex exec session with full access (no sandbox); a test step with a browser test stays on Claude.
 # AUTO_PIPELINE_ENGINE_NOTE: why the dashboard set a step back to claude.
-# A start saves these engine values in .plans/auto-runs/<slug>-engines.env; a --resume with none of the four step values set reads them from it.
+# A start saves these engine values in .plans/auto-runs/<slug>-engines.env; a --resume with none of the four step values set reads them from it, and starts the implement or test step that it resumes on the engine of that step.
 # AUTO_PIPELINE_BIG_FILE_RULE: unset or any value but 0 = a Read hook (big-file-guard.mjs) refuses a whole read of a file over 800 lines and a range over 200 lines,
 # and logs each read of such a file to ~/.claude/pipeline-dashboard/big-file-reads.jsonl; 0 = off.
 # AUTO_PIPELINE_LEAN_START: unset or 1 (default) = each session starts lean: no claude.ai connectors, no MCP servers,
@@ -1208,6 +1208,80 @@ codex_phase_for() { # $1 = implement or test, $2 = report, $3 = worktree, $4 = p
   return 0
 }
 
+# Prints the step that a resume starts as a Codex step (implement or test), or nothing for a Claude
+# first session. The step comes from the cut lines of the report: "Test starts" gives test, no cut
+# line gives implement, a later cut line or a PR line gives nothing. Codex starts only when the report
+# is clear: a stop state, a section of the step, open lint errors, a failed hook check, an earlier
+# fallback that left open work, a missing handoff file or an empty submodule folder keeps Claude, with
+# the line "<step> engine: claude (<reason>)" in the report. Then codex_phase_for decides, as at a launch.
+# Every command is guarded for `set -euo pipefail`. Returns 0.
+# Example: the last cut line says "Test starts", AUTO_PIPELINE_ENGINE_TEST=codex, and the earlier
+# fallback was "test engine: codex → claude (quota or rate limit)" → prints "test".
+resume_codex_phase() { # $1 = report, $2 = handoff file, $3 = worktree, $4 = plan base
+  local step=implement section="## Implementation" engine="${AUTO_PIPELINE_ENGINE_IMPLEMENT:-}"
+  local cuts status reason="" lint fixed lint_at fixed_at why sub
+  ! grep -q '^PR: ' "$1" 2>/dev/null || return 0
+  cuts="$(cut_lines "$1")"
+  case "$cuts" in
+    *"Verify starts"*|*"Document starts"*|*"Finish starts"*) return 0 ;;
+    *"Test starts"*) step=test; section="## Tests"; engine="${AUTO_PIPELINE_ENGINE_TEST:-}" ;;
+  esac
+  [ "$engine" = codex ] || return 0
+  status="$(report_status "$1" 2>/dev/null || true)"
+  case "$status" in
+    "NEEDS DECISION"*) reason="resume after NEEDS DECISION" ;;
+    FAILED*) reason="resume after FAILED" ;;
+    "BLOCKED: preflight"*)
+      # with no session yet there is no work to read; a later failed preflight hides an earlier stop state:
+      # a stop of a session, or FAILED: install and FAILED: submodules of the launch (their Timeline lines)
+      ! grep -qE -- 'pipeline session started|— (install|submodule checkout) failed' "$1" || reason="resume after BLOCKED" ;;
+    BLOCKED*) reason="resume after BLOCKED" ;;
+  esac
+  if [ -z "$reason" ] && grep -qF -- 'lane: fast → full' "$1"; then reason="run left the fast lane"; fi
+  if [ -z "$reason" ] && grep -q "^$section *\$" "$1"; then reason="$step section is in the report"; fi
+  if [ -z "$reason" ] && grep -qE -- 'codex hook checks: (failed|not run)' "$1"; then
+    reason="codex hook checks failed before"
+  fi
+  if [ -z "$reason" ]; then
+    lint="$(grep -cF -- 'codex hook checks: lint errors' "$1" || true)"
+    fixed="$(grep -cF -- 'codex lint fixed' "$1" || true)"
+    # the times of the last line of each kind: the launcher adds its lines at the end of the file, a
+    # session adds its lines inside ## Timeline, so the order in the file is not the order of the events
+    lint_at="$(grep -oE -- '[0-9]{2}:[0-9]{2}:[0-9]{2} — codex hook checks: lint errors' "$1" | tail -n 1 || true)"
+    fixed_at="$(grep -oE -- '[0-9]{2}:[0-9]{2}:[0-9]{2} — codex lint fixed' "$1" | tail -n 1 || true)"
+    # a new Codex step would delete the lint file that the line names; a lint line with no later fixed
+    # line is open, also when an earlier lint line has two fixed lines. A session line has no date, so
+    # a fix after midnight looks older than its lint line: Claude goes on, the safe side
+    if [ "${lint:-0}" -gt "${fixed:-0}" ] ||
+      { [ -n "$lint_at" ] && ! [[ "${lint_at%% *}" < "${fixed_at%% *}" ]]; }; then
+      reason="lint errors of codex are open"
+    fi
+  fi
+  if [ -z "$reason" ]; then
+    why="$(sed -n "s/^- .* — $step engine: codex → claude (\(.*\)) *\$/\1/p" "$1" | tail -n 1 || true)"
+    case "$why" in
+      ""|"quota or rate limit"|"codex not available"|"mark failed") ;;
+      *) reason="codex fell back before: $why" ;;
+    esac
+  fi
+  if [ -z "$reason" ] && [ "$step" = test ] && [ ! -f "$2" ]; then reason="no handoff file"; fi
+  if [ -z "$reason" ] && [ -f "$3/.gitmodules" ]; then
+    # -z gives "<key>\n<path>" per entry: the key holds the submodule name, which can have a space
+    while IFS= read -r -d '' sub; do
+      sub="${sub#*$'\n'}"
+      { [ -n "$sub" ] && [ -z "$(ls -A "$3/$sub" 2>/dev/null || true)" ]; } || continue
+      reason="submodule $sub is not checked out"
+      break
+    done < <(git config -z -f "$3/.gitmodules" --get-regexp '^submodule\..*\.path$' 2>/dev/null || true)
+  fi
+  if [ -n "$reason" ]; then
+    echo "- $(now) — $step engine: claude ($reason)" >> "$1" || true
+    return 0
+  fi
+  if [ "$(codex_phase_for "$step" "$1" "$3" "$4" "$2" "")" = codex ]; then printf '%s' "$step"; fi
+  return 0
+}
+
 # Runs one Codex step of the chain: the tree mark, one codex exec session with the pipeline-<phase>
 # skill, for a test step that ended with exit 0 the scoped gate (codex-step.mjs gate: the scope, the
 # scoped run and the sort, written into the result block, within CODEX_GATE_TIMEOUT seconds), the hook
@@ -1219,13 +1293,15 @@ codex_phase_for() { # $1 = implement or test, $2 = report, $3 = worktree, $4 = p
 # "auto-pipeline codex: /skill-auto-pipeline <plan> <phase>", so the dashboard and --resume see the
 # run as live. Codex runs in its own process group; the watchdog stops that group by its PID after
 # CODEX_STEP_TIMEOUT seconds. Every command is guarded: it runs inside the `set -euo pipefail` block.
+# With $7 set (the first step of a resume), the prompt also says that the worktree can hold the work of an
+# earlier session, and names the run report and the handoff file.
 # Returns 0.
-codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan base, $6 = handoff file
+codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan base, $6 = handoff file, $7 = "yes" for a resumed step (optional)
   # one lint file per phase: a Codex test step right after a Codex implement step must not remove
   # the implement lint file that its Timeline line names (nobody fixed it yet)
   local last="${3%.md}-codex-$1.txt" out="${3%.md}-codex-$1.out" mark="${3%.md}-codex-mark.json" lint="${3%.md}-codex-$1-lint.txt"
   local tag="auto-pipeline codex: /skill-auto-pipeline $5 $1" step_js="$REPO/.claude/scripts/codex-step.mjs"
-  local cli="" prompt rc=0 crc=0 frc=0 grc=0 glog="" cpid wpid changed="" checks=0 linted f lrc err n=0 line
+  local cli="" prompt again="" files rc=0 crc=0 frc=0 grc=0 glog="" cpid wpid changed="" checks=0 linted f lrc err n=0 line
   CODEX_RESULT=fallback; CODEX_REASON=""; CODEX_CHANGED=""
   rm -f "$last" "$out" "$lint" || true
   cli="$(command -v codex 2>/dev/null || true)"
@@ -1242,7 +1318,12 @@ codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan
   sed_i 's|^## Status: .*|## Status: RUNNING|' "$3" || true
   echo "- $(now) — codex $1: started" >> "$3" || true
   echo "$(now) codex $1: started (output: $out)" >> "$4" || true
-  prompt="Use the pipeline-$1 skill from this repository (.codex/skills/pipeline-$1/SKILL.md) and follow it exactly. Plan: .plans/$5. Base: ${RUN_BASE:-$BASE_BRANCH}. Read the skill file first. Your final message must be only the result block of the skill."
+  if [ -n "${7:-}" ]; then
+    files="the run report $3"
+    [ ! -f "$6" ] || files="$files and the handoff file $6"
+    again=" An earlier session of this step stopped: the worktree can hold its uncommitted work. Read git status and git diff first, keep the work that matches the plan, and do the rest. Read $files for the state and the decisions of the run; never write them."
+  fi
+  prompt="Use the pipeline-$1 skill from this repository (.codex/skills/pipeline-$1/SKILL.md) and follow it exactly. Plan: .plans/$5. Base: ${RUN_BASE:-$BASE_BRANCH}. Read the skill file first.$again Your final message must be only the result block of the skill."
   rc=0
   (
     # its own process group, so the watchdog stops Codex and every command that it started
@@ -1358,7 +1439,8 @@ codex_step() { # $1 = phase, $2 = worktree, $3 = report, $4 = run log, $5 = plan
 
 # runs the headless session in the background; $1 = worktree, $2 = prompt, $3 = report,
 # $4 = log, $5 = run settings, $6 = the chain prompt (optional; empty = no chain),
-# $7 = the first Codex phase (optional: implement, or empty for a Claude first session).
+# $7 = the first Codex phase (implement or test; optional, empty for a Claude first session).
+# A prompt with " --resume — RESUME MODE" is a resume: its first Codex step gets the resume text of codex_step.
 # A Codex pass runs codex_step instead of claude -p: a cut goes on as after a Claude session,
 # a fallback runs the Claude session of the same phase, a failed check ends the chain.
 # With a chain prompt, a session that ends at a cut (next_fresh_phase) is followed at once by
@@ -1397,8 +1479,14 @@ start_session() {
     { trap '' HUP
       local chain="${6:-}" prompt="$2" handoff="${3%.md}-handoff.md"
       local started="" phase="" pass=0 rc=0
-      # where the last session starts in the shared log, for compact_session
-      local log_offset="" start_mark="" cuts_before=""
+      # where the last session starts in the shared log, for compact_session; set before the first
+      # session, so a chain that runs only Codex never compacts an old session of the log
+      local log_offset start_mark cuts_before=""
+      log_offset="$(wc -c < "$4" | tr -d ' ')"
+      start_mark="$(mktemp)"
+      # yes = a resume: only the first pass can be a Codex step that an earlier session started
+      local resumed=""
+      case "$2" in *" --resume — RESUME MODE"*) resumed=yes ;; esac
       # keep the Mac awake during the run (macOS only)
       local awake=()
       command -v caffeinate >/dev/null && awake=(caffeinate -i)
@@ -1418,19 +1506,25 @@ start_session() {
         cuts_before="$(mktemp)"
         cut_lines "$3" > "$cuts_before"
         if [ -n "$codex_phase" ]; then
-          # a Codex pass: no claude -p; log_offset and start_mark stay on the last Claude session
+          # a Codex pass: no claude -p; log_offset and start_mark stay on the last Claude session of
+          # this chain, or on the chain start when none ran yet
           codex_done="$codex_phase"
           codex_phase=""
-          codex_step "$codex_done" "$1" "$3" "$4" "$plan_base" "$handoff"
+          if [ "$pass" -eq 1 ]; then
+            codex_step "$codex_done" "$1" "$3" "$4" "$plan_base" "$handoff" "$resumed"
+          else
+            codex_step "$codex_done" "$1" "$3" "$4" "$plan_base" "$handoff"
+          fi
           case "$CODEX_RESULT" in
             failed) break ;;
             fallback)
               echo "- $(now) — $codex_done engine: codex → claude ($CODEX_REASON)" >> "$3"
               if [ "$codex_done" = test ]; then
                 prompt="$chain --start-at=test --handoff=$handoff"
-              elif [ -n "$CODEX_CHANGED" ]; then
+              elif [ -n "$CODEX_CHANGED" ] && [ -z "$resumed" ]; then
                 prompt="$2 --resume — RESUME MODE: Codex started the Implement phase and stopped (see the Timeline). Skip the clean-tree preflight. Read the report, git status and git diff, then run the Implement phase; keep the work in the tree that matches the plan."
               else
+                # no changed file, or a resume: its prompt says already that a session stopped partway
                 prompt="$2"
               fi
               [ "$pass" -lt 12 ] || break
@@ -1747,8 +1841,12 @@ if [ "${1:-}" = "--resume" ]; then
   fi
   chain=""
   [ -z "$fresh_arg" ] || chain="/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$(fresh_flag)$engine_arg"
+  # the step that the resume continues starts on Codex when its engine is codex and the report is clear;
+  # a fast run and a run with fresh sessions off have no chain: they stay on Claude
+  codex_first=""
+  [ -z "$chain" ] || codex_first="$(resume_codex_phase "$report" "$RUNS_DIR/$slug-handoff.md" "$wt" "$plan_base")"
   start_session "$wt" "/skill-auto-pipeline $plan_base --report=$report --stop-after=$STOP_AFTER --base=$run_base$related_arg$fresh_arg$engine_arg$fast_arg --resume — RESUME MODE: a prior session stopped partway (see the report's Status/Timeline). Skip the clean-tree preflight. Read the report, git log and git status, then continue from the first incomplete phase; do not redo completed phases. Do not trust prior claims that a command was permission-blocked: re-run it once before declaring it blocked." \
-    "$report" "$log" "$run_settings" "$chain"
+    "$report" "$log" "$run_settings" "$chain" "$codex_first"
   echo "Resumed $slug."
   echo "   report: .plans/auto-runs/$slug.md"
   echo "   watch:  tail -f .plans/auto-runs/$slug.log"
