@@ -17,8 +17,8 @@ import {
   lineTickets, liveOldSlots, DEFAULT_STALE_MS,
 } from '../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot.mjs';
 
-/** The version of the workload. A score of another version is stale. */
-export const BENCH_V = 1;
+/** The version of the workload. A score of another version is stale. v2: the SHA-256 part hashes 20× less, so a CPU with no SHA hardware is not slow by that part alone. */
+export const BENCH_V = 2;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 /** The absolute paths of the workload files. */
 export const BENCH_FILES = ['cpu', 'json', 'files', 'spawn'].map((n) => path.join(HERE, 'bench', `${n}.bench.mjs`));

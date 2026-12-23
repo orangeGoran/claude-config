@@ -9,7 +9,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import {
   BACKOFF_MS, checkedLookup, cleanHome, main, openCommand, openInBrowser, parseOptions, POLL_TIMEOUT_MS, REFUSED, stamp, tailOf, takeLock, urlOk,
 } from '../worker.mjs';
-import { writeScore } from '../bench.mjs';
+import { BENCH_V, writeScore } from '../bench.mjs';
 import { normalizeOrigin } from '../../../skills/bootstrap-project/templates/core/dot-claude/scripts/check-slot-remote.mjs';
 import { coordinator, FAKE_INSTALL, FAKE_SUITE, fixture, TOKEN, WORKER } from './worker-helpers.mjs';
 
@@ -782,7 +782,7 @@ test('a poll that the coordinator never answers ends after pollTimeoutMs, and th
 
 const HOUR = 60 * 60 * 1000;
 /** A made-up good score measured at `at`. */
-const scoreAt = (at) => ({ v: 1, ms: 40000, runs: [40000, 40000, 40000], at });
+const scoreAt = (at) => ({ v: BENCH_V, ms: 40000, runs: [40000, 40000, 40000], at });
 
 test('bench on, no speed.json: one measure before the first poll, speed.json holds the score, and the poll sends it', async () => {
   let w;
@@ -799,7 +799,7 @@ test('bench on, no speed.json: one measure before the first poll, speed.json hol
     assert.deepEqual(JSON.parse(readFileSync(path.join(home, 'speed.json'), 'utf8')), scoreAt(at));
     assert.equal(c.calls.next[0].speed, '40000');
     assert.equal(c.calls.next[0].speedAt, String(at));
-    assert.equal(c.calls.next[0].speedV, '1');
+    assert.equal(c.calls.next[0].speedV, String(BENCH_V));
     assert.ok(lines.includes('test worker mini: measures its speed'), lines.join('\n'));
     assert.ok(lines.includes('test worker mini: speed 40 s (3 runs)'), lines.join('\n'));
   } finally { await c.close(); }

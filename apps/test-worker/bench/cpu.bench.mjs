@@ -34,7 +34,7 @@ function sortRecords(seed, n) {
 
 for (const [i, fill] of [0x61, 0x62, 0x63].entries()) {
   test(`sha-256 chain ${i + 1}`, () => {
-    const a = chain(1024 * 1024, 6000, fill);
+    const a = chain(1024 * 1024, 300, fill);
     assert.equal(a.length, 64);
     assert.equal(chain(1024, 10, fill), chain(1024, 10, fill));
   });
