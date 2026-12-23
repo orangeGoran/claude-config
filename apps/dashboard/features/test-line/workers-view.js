@@ -84,17 +84,18 @@ function hereLine(here, benchV, now) {
 }
 
 /**
- * Gives the "This Mac log" section from the GET /api/test-line/live answer `v`: the start and end lines of the shown
- * projects (a line with no project always shows), newest first; '' with no line or no answer.
+ * Gives the "This Mac log" fold from the GET /api/test-line/live answer `v`: the start and end lines of the shown
+ * projects (a line with no project always shows), newest first; '' with no line or no answer. `fold(key)` gives the
+ * attributes of a fold that stays open over a redraw.
  * Example: "14:50:12 acme-web full 1/1 done exit 0 in 48 s · tests 37 passed, 0 failed".
  */
-export function liveLogHtml(v, esc, shown) {
+export function liveLogHtml(v, esc, shown, fold) {
   const lines = (Array.isArray(v?.log) ? v.log : []).filter((l) => !l.project || shown(l.project));
   if (!lines.length) return '';
   const two = (n) => String(n).padStart(2, '0');
   const time = (at) => { const d = new Date(at); return two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds()); };
-  return '<div class="tl-suite"><div class="tl-suite-head"><b>This Mac log</b></div><pre class="tl-log">' +
-    lines.map((l) => esc(time(l.at) + ' ' + l.text)).reverse().join('\n') + '</pre></div>';
+  return '<div class="tl-sec"><details' + fold('log') + '><summary><b>This Mac log</b> <span class="dim">' + wvCount(lines.length, 'line', 'lines') +
+    '</span></summary><pre class="tl-log">' + lines.map((l) => esc(time(l.at) + ' ' + l.text)).reverse().join('\n') + '</pre></details></div>';
 }
 
 /** Gives a time in ms as whole seconds. Example: 125400 → 125. */
@@ -145,14 +146,23 @@ export function statusLine(j) {
 }
 
 /**
- * Gives the "Test workers" section of the drawer from the GET /api/workers answer `w`. `esc` escapes text, `now` is the
- * time in ms, `shown(project)` tells if the project picker holds the project. No answer → one line. The head has the
- * This Mac line when `w.here` is an object. An empty list → the section with only that line while this Mac has a score
- * or measures, else ''. Else one row per worker: Worker · OS · Cores (`held/budget`) · Speed (with the age as its title)
- * · Parts (the jobs of shown projects, `+<n> hidden` for the others) · Last seen · State (`on`, `off`, or `not seen` for
- * an on worker with no poll for over 60 s). Under the row of a worker, its refusedLine() (in the warn colour), then each visible job with a status gets one line
- * (`tr.tl-wstatus`, with `tl-warn` when the status warns) that holds statusLine(); a job of a hidden project gets none.
+ * Gives the short progress of the running parts `jobs` of one run (each with the `status` of statusLine()), or null when
+ * no part has a status: `ms` is the time of the longest part, `pass` and `fail` are the sums (null with no count yet),
+ * `phase` is the phase when no part tests yet, and `silentMs` is the longest silence of a part that warns, else null.
+ * Example: two parts with 30 and 45 passed tests, 12 s and 14 s old → `{ ms: 14000, pass: 75, fail: 0, phase: null, silentMs: null }`.
  */
+export function runProgress(jobs) {
+  const list = jobs.map((j) => j.status).filter((s) => s && typeof s === 'object');
+  if (!list.length) return null;
+  const nums = (get) => list.map(get).filter((n) => typeof n === 'number' && Number.isFinite(n));
+  const sum = (a) => (a.length ? a.reduce((x, y) => x + y, 0) : null);
+  const max = (a) => (a.length ? Math.max(...a) : null);
+  const age = (s, ms) => (typeof ms === 'number' ? ms + (s.ageMs || 0) : null);
+  return { ms: max(nums((s) => age(s, s.elapsedMs))), pass: sum(nums((s) => s.pass)), fail: sum(nums((s) => s.fail)),
+    phase: list.some((s) => s.phase === 'test') ? null : list[0].phase || null,
+    silentMs: list.some((s) => s.warn === true) ? max(nums((s) => (s.warn === true ? age(s, s.silentMs) : null))) ?? 0 : null };
+}
+
 /** How long (ms) the last refusal of a worker shows in the drawer and on the 🧪 pill: 24 h. */
 const REFUSED_SHOW_MS = 24 * 60 * 60 * 1000;
 
@@ -167,38 +177,47 @@ export function refusedLine(x, now) {
   return 'last refusal ' + seenText(Math.max(0, now - r.at)) + ' ago: ' + r.reason + (r.project ? ' (' + r.project + ')' : '') + '; the part ran here';
 }
 
-export function workersHtml(w, esc, now, shown) {
-  if (!workersAnswer(w)) return '<div class="tl-workers dim">Test workers: the dashboard did not answer.</div>';
+/** Gives the state of the worker `x`: `on`, `off`, or `not seen` for an on worker with no poll for over 60 s. */
+function workerState(x, now) {
+  return x.off ? 'off' : !x.polling && (x.seenAt == null || now - x.seenAt > 60000) ? 'not seen' : 'on';
+}
+
+/**
+ * Gives the "Test workers" section of the drawer from the GET /api/workers answer `w`. `esc` escapes text, `now` is the
+ * time in ms, `fold(key)` gives the attributes of a fold that stays open over a redraw. No answer → one line. The section
+ * is one fold: its summary counts the workers per state and the cores of the workers that are on, for example
+ * "2 on · 10/16 cores"; inside is one row per worker: Worker · OS · Cores (`held/budget`) · Speed (with the age as its
+ * title) · Last seen · State, and the This Mac speed line when `w.here` is an object. The parts of a worker are not here:
+ * the run list names them. A refusedLine() stands outside the fold, in the warn colour, so a closed fold hides no problem.
+ * An empty list → only the This Mac line while this Mac has a score or measures, else ''.
+ */
+export function workersHtml(w, esc, now, fold) {
+  if (!workersAnswer(w)) return '<div class="tl-sec dim">Test workers: the dashboard did not answer.</div>';
   const here = hereLine(w.here, w.benchV, now);
-  // the box of the table scrolls sideways on a narrow screen, so it takes the focus (a keyboard can scroll it)
-  const headOf = (table) => '<div class="tl-workers"' + (table ? ' tabindex="0" aria-label="Test workers"' : '') +
-    '><div class="tl-suite-head"><b>Test workers</b>' + (here ? ' <span class="dim">' + esc(here) + '</span>' : '') + '</div>';
-  if (!w.workers.length) return here && (hasSpeed(w.here.speed) || w.here.measuring) ? headOf(false) + '</div>' : '';
-  const jobs = new Map((Array.isArray(w.jobs) ? w.jobs : []).map((j) => [j.id, j]));
   const t = (x) => esc(String(x));
-  let h = headOf(true) +
-    '<table class="tl-table"><thead><tr><th>Worker</th><th>OS</th><th>Cores</th><th>Speed</th><th>Parts</th><th>Last seen</th><th>State</th></tr></thead><tbody>';
-  for (const x of w.workers) {
-    const own = (Array.isArray(x.jobs) ? x.jobs : []).map((id) => jobs.get(id)).filter(Boolean);
-    const vis = own.filter((j) => j.project == null || shown(j.project));
-    const parts = vis.map((j) => (j.project ? j.project + ' ' : '') + j.suite + ' ' + j.part + '/' + j.parts);
-    if (own.length > vis.length) parts.push('+' + (own.length - vis.length) + ' hidden');
-    const cores = x.budget == null ? '–' : (x.held || 0) + '/' + x.budget;
-    const seen = x.seenAt == null ? '–' : seenText(now - x.seenAt) + ' ago';
-    const state = x.off ? 'off' : !x.polling && (x.seenAt == null || now - x.seenAt > 60000) ? 'not seen' : 'on';
-    const speed = speedText(x.speed, w.benchV, now);
-    // short cells stay on one line (.tl-table td breaks anywhere); only the Parts cell wraps
-    h += '<tr' + (x.off ? ' class="tl-off"' : '') + '><td>' + t(x.name) + '</td><td class="tl-nowrap">' + t(x.os || '–') + '</td><td class="tl-nowrap">' +
-      t(cores) + '</td><td class="tl-nowrap" title="' + t(speed.title) + '">' + t(speed.text) + '</td><td>' + t(parts.join(', ')) + '</td><td class="tl-nowrap">' + t(seen) + '</td><td class="tl-nowrap">' + t(state) + '</td></tr>';
-    // the last refusal of the worker, in the warn colour: a refusal of its setup repeats for each run
-    const refused = refusedLine(x, now);
-    if (refused) h += '<tr class="tl-wstatus tl-warn"><td colspan="7">' + t(refused) + '</td></tr>';
-    for (const j of vis) {
-      const line = statusLine(j);
-      if (line) h += '<tr class="tl-wstatus' + (j.status.warn === true ? ' tl-warn' : '') + '"><td colspan="7">' + t(line) + '</td></tr>';
-    }
+  if (!w.workers.length) {
+    return here && (hasSpeed(w.here.speed) || w.here.measuring) ? '<div class="tl-sec"><b>Test workers</b> <span class="dim">' + t(here) + '</span></div>' : '';
   }
-  return h + '</tbody></table></div>';
+  const by = (state) => w.workers.filter((x) => workerState(x, now) === state);
+  const on = by('on'), lost = by('not seen').length, off = by('off').length;
+  const sum = (key) => on.reduce((n, x) => n + (x[key] || 0), 0);
+  let h = '<div class="tl-sec">';
+  for (const x of w.workers) {
+    const refused = refusedLine(x, now);
+    if (refused) h += '<div class="tl-warn tl-note">' + t(x.name + ': ' + refused) + '</div>';
+  }
+  h += '<details' + fold('workers') + '><summary><b>Test workers</b> <span class="dim">' + on.length + ' on' +
+    (on.length ? ' · ' + sum('held') + '/' + sum('budget') + ' cores' : '') + (off ? ' · ' + off + ' off' : '') + '</span>' +
+    (lost ? '<span class="tl-warn"> · ' + lost + ' not seen</span>' : '') + '</summary>' +
+    // the box of the table scrolls sideways on a narrow screen, so it takes the focus (a keyboard can scroll it)
+    '<div class="tl-scroll" tabindex="0" role="region" aria-label="Test workers"><table class="tl-table"><thead><tr><th>Worker</th><th>OS</th><th>Cores</th><th>Speed</th><th>Last seen</th><th>State</th></tr></thead><tbody>';
+  for (const x of w.workers) {
+    const speed = speedText(x.speed, w.benchV, now);
+    const cells = [x.os || '–', x.budget == null ? '–' : (x.held || 0) + '/' + x.budget, null, x.seenAt == null ? '–' : seenText(now - x.seenAt) + ' ago', workerState(x, now)];
+    h += '<tr' + (x.off ? ' class="tl-off"' : '') + '><td>' + t(x.name) + '</td>' + cells.map((c) => c === null
+      ? '<td class="tl-nowrap" title="' + t(speed.title) + '">' + t(speed.text) + '</td>' : '<td class="tl-nowrap">' + t(c) + '</td>').join('') + '</tr>';
+  }
+  return h + '</tbody></table></div>' + (here ? '<div class="dim tl-note">' + t(here) + '</div>' : '') + '</details></div>';
 }
 
 /**
