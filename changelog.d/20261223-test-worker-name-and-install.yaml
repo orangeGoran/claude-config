@@ -1,0 +1,13 @@
+kind: fixed
+audience: internal
+scope: test-workers
+summary: |
+  Two test workers with the same name no longer take each other's jobs: the second one gets no work and prints a
+  line that asks for another name (#333). A test worker also refuses a job when git cannot read the submodule
+  status, so a later job does not skip its install and test with old packages (#356). After the merge, restart
+  the dashboard, and update and restart each test worker.
+internal: |
+  `GET /worker/next` takes an optional `worker=<id>` (a lower-case UUID, else 400), the random id in the file
+  `worker-id` of the worker home. While another worker with an id has the name (a live poll, or a poll that
+  ended in the last 60 s), the answer is 409 `{ error: 'name in use' }`. A worker with no id keeps the old rule. A failed
+  `git submodule status --recursive` refuses the job with `submodules failed` and writes no install key.

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import * as alerts from '../page/js/alerts/alerts.js';
 import * as guide from '../features/settings/guide.js';
 import * as panel from '../features/settings/panel.js';
+import { esc as escText } from '../page/js/text.js';
 
 const esc = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const nodes = new Map();
@@ -131,17 +132,22 @@ test('Settings Save: a changed quota field posts only { quotaPct: 80 } and keeps
   }
 });
 
-test('project chat detail escapes names and distinguishes archived chats', () => {
-  panel.initSettings({ byId, view, esc, escA: esc, projPill: () => '', chatTime: (x) => x, filesBtn: () => '', bindPrTabs() {}, drawHdTabs() {}, loadLocal: async () => false, prLocal: {} });
+test('project chat detail escapes the title and distinguishes archived chats', () => {
+  // the real esc() keeps quotes, so an esc() in the title attribute fails the hover text check
+  panel.initSettings({ byId, view, esc: escText, escA: esc, projPill: () => '', chatTime: (x) => x, filesBtn: () => '', bindPrTabs() {}, drawHdTabs() {}, loadLocal: async () => false, prLocal: {} });
   const oldDocument = globalThis.document;
   globalThis.document = { body: { classList: { remove() {} } } };
   try {
-    panel.renderProjectChatDetail({ client: '<b>Ana</b>', project: 'example.test', title: 'Hello', createdAt: 'today', type: 'plan' });
-    assert.match(byId('detail').innerHTML, /&lt;b&gt;Ana&lt;\/b&gt;/);
-    assert.match(byId('detail').innerHTML, /New plan/);
+    panel.renderProjectChatDetail({ project: 'example.test', title: '<b>"Ana"</b>', createdAt: 'today', type: 'plan' });
+    const open = byId('detail').innerHTML;
+    assert.ok(open.includes('title="&lt;b&gt;&quot;Ana&quot;&lt;/b&gt;"'), 'the hover text is escaped');
+    assert.ok(open.includes('>&lt;b&gt;"Ana"&lt;/b&gt;</h2>'), 'the heading is escaped');
+    assert.doesNotMatch(open, /<b>/);
+    assert.match(open, /data-arch="1"[^>]*>.*Archive chat<\/button>/);
     panel.renderProjectChatDetail({ project: 'example.test', archived: true });
-    assert.match(byId('detail').innerHTML, /Unarchive/);
-    assert.match(byId('detail').innerHTML, /Question/);
+    const archived = byId('detail').innerHTML;
+    assert.match(archived, /data-arch="0"[^>]*>.*Unarchive<\/button>/);
+    assert.doesNotMatch(archived, /Archive chat/);
   } finally { globalThis.document = oldDocument; }
 });
 

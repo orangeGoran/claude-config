@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The top of the Test line drawer now shows one pill for each test worker with its cores in use, for example `mini 6/8`. Restart the dashboard after the update.
+internal: |
+  `workerPills()` in `features/test-line/workers-view.js` draws the pills from `GET /api/workers`. No endpoint changes.
