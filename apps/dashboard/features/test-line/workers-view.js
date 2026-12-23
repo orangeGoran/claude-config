@@ -163,6 +163,33 @@ export function runProgress(jobs) {
     silentMs: list.some((s) => s.warn === true) ? max(nums((s) => (s.warn === true ? age(s, s.silentMs) : null))) ?? 0 : null };
 }
 
+/**
+ * Gives the estimate of the running parts `jobs` of one run, each with the `estimate` of the server (null with no earlier
+ * run): `{ done, total, usualMs, leftMs }`. `done` and `total` are sums (null when a part has none), and the part with
+ * the most time left gives the two times. Gives null when a part has no earlier run, and undefined when nothing can be
+ * said: no part, a part that does not test yet, or an answer with no estimates.
+ * Example: parts with 30 of 40 and 45 of 60 tests, 5 s and 20 s left → `{ done: 75, total: 100, usualMs, leftMs: 20000 }`.
+ */
+export function runEstimate(jobs) {
+  if (!jobs.length || jobs.some((j) => j.status?.phase !== 'test' || j.estimate === undefined)) return undefined;
+  if (jobs.some((j) => !j.estimate)) return null;
+  const sum = (list) => (list.some((n) => typeof n !== 'number') ? null : list.reduce((a, b) => a + b, 0));
+  const slow = jobs.map((j) => j.estimate).reduce((a, b) => (b.leftMs > a.leftMs ? b : a));
+  return { done: sum(jobs.map((j) => (j.status.pass == null ? null : j.status.pass + (j.status.fail || 0) + (j.status.skip || 0)))),
+    total: sum(jobs.map((j) => j.estimate.total)), usualMs: slow.usualMs, leftMs: slow.leftMs };
+}
+
+/**
+ * Gives the time text of a runEstimate() `e`: `~3 min 30 s left`, `almost done` up to 10 % over the usual time, then
+ * `2 min 0 s over the usual time`; null → `no estimate yet`; undefined → ''.
+ */
+export function leftText(e) {
+  if (e === undefined) return '';
+  if (e === null) return 'no estimate yet';
+  if (e.leftMs > 0) return '~' + seenText(e.leftMs) + ' left';
+  return -e.leftMs <= e.usualMs / 10 ? 'almost done' : seenText(-e.leftMs) + ' over the usual time';
+}
+
 /** How long (ms) the last refusal of a worker shows in the drawer and on the 🧪 pill: 24 h. */
 const REFUSED_SHOW_MS = 24 * 60 * 60 * 1000;
 
@@ -211,8 +238,34 @@ function refusedHtml(x, esc, now, fold) {
     rows.filter(Boolean).map((t) => '<div>' + esc(t) + '</div>').join('') + (d && d.text ? '<pre class="tl-log">' + esc(d.text) + '</pre>' : '') + '</div></details>';
 }
 
-/** Gives the state of the worker `x`: `on`, `off`, or `not seen` for an on worker with no poll for over 60 s. */
+/** What stopped an update of a worker, by the failed step (UPDATE_STEPS of features/test-workers/worker-port.mjs). */
+const UPDATE_HELP = {
+  branch: 'its claude-config checkout is not on main',
+  fetch: 'it could not read origin',
+  merge: 'its claude-config checkout has local commits or changes',
+  check: 'the new code does not start, so the old code runs on',
+};
+
+/**
+ * Gives the update line of the worker `x`, or '' when its code is up to date: the text and an Update button. While it
+ * updates it has no button. A worker whose code cannot update itself gets the text how to do it by hand.
+ * Example: `mini runs old code (a1b2c3d, 2 changes behind)` and the button.
+ */
+function updateHtml(x, esc, now) {
+  const line = (text, button) => '<div class="tl-update"><span class="tl-warn">' + esc(x.name + ' ' + text) + '</span>' + button + '</div>';
+  if (workerState(x, now) === 'not seen' || x.seenAt == null) return '';
+  if (x.updating) return line('updates' + (x.held ? ': it starts again after its running tests' : '…'), '');
+  if (x.version === null) return line('runs code that cannot update itself. Once by hand on that computer: git pull in claude-config, then start the worker again.', '');
+  if (!x.behind || !x.canUpdate) return '';
+  const why = x.updateError ? '. The last update failed: ' + (UPDATE_HELP[x.updateError] || x.updateError) : '';
+  return line('runs old code (' + x.version.slice(0, 7) + ', ' + wvCount(x.behind, 'change', 'changes') + ' behind)' + why,
+    '<button type="button" class="tl-doupdate" data-tlupdate="' + esc(x.name).replaceAll('"', '&quot;') + '" title="Finish the running tests, pull main and start again">Update</button>');
+}
+
+/** Gives the state of the worker `x`: `on`, `off`, `updating`, or `not seen` for an on worker with no poll for over 60 s. */
 function workerState(x, now) {
+  // a worker that updates sends no poll while its last tests run; 3 min with no poll and no test is a lost one
+  if (x.updating && !x.off && ((x.held || 0) > 0 || now - x.seenAt < 180000)) return 'updating';
   return x.off ? 'off' : !x.polling && (x.seenAt == null || now - x.seenAt > 60000) ? 'not seen' : 'on';
 }
 
@@ -249,8 +302,8 @@ export function workerPills(w, esc, now, pick) {
  * time in ms, `fold(key)` gives the attributes of a fold that stays open over a redraw. No answer → one line. The section
  * is one fold: its summary counts the workers per state and the cores of the workers that are on, for example
  * "2 on · 10/16 cores"; inside is one row per worker: Worker · OS · Cores (`held/budget`) · Speed (with the age as its
- * title) · Last seen · State, and the This Mac speed line when `w.here` is an object. The parts of a worker are not here:
- * the run list names them. A refusedHtml() fold stands before it, in the warn colour, so a closed fold hides no problem.
+ * title) · Last seen · State · Version (the commit of its code), and the This Mac speed line when `w.here` is an object. The parts of a worker are not here:
+ * the run list names them. A refusedHtml() fold and an updateHtml() line stand before it, in the warn colour, so a closed fold hides no problem.
  * An empty list → only the This Mac line while this Mac has a score or measures, else ''.
  */
 export function workersHtml(w, esc, now, fold) {
@@ -261,18 +314,18 @@ export function workersHtml(w, esc, now, fold) {
     return here && (hasSpeed(w.here.speed) || w.here.measuring) ? '<div class="tl-sec"><b>Test workers</b> <span class="dim">' + t(here) + '</span></div>' : '';
   }
   const by = (state) => w.workers.filter((x) => workerState(x, now) === state);
-  const on = by('on'), lost = by('not seen').length, off = by('off').length;
+  const on = by('on'), lost = by('not seen').length, off = by('off').length, updating = by('updating').length;
   const sum = (key) => on.reduce((n, x) => n + (x[key] || 0), 0);
   let h = '<div class="tl-sec">';
-  for (const x of w.workers) h += refusedHtml(x, esc, now, fold);
+  for (const x of w.workers) h += refusedHtml(x, esc, now, fold) + updateHtml(x, esc, now);
   h += '<details' + fold('workers') + '><summary><b>Test workers</b> <span class="dim">' + on.length + ' on' +
-    (on.length ? ' · ' + sum('held') + '/' + sum('budget') + ' cores' : '') + (off ? ' · ' + off + ' off' : '') + '</span>' +
+    (on.length ? ' · ' + sum('held') + '/' + sum('budget') + ' cores' : '') + (off ? ' · ' + off + ' off' : '') + (updating ? ' · ' + updating + ' updating' : '') + '</span>' +
     (lost ? '<span class="tl-warn"> · ' + lost + ' not seen</span>' : '') + '</summary>' +
     // the box of the table scrolls sideways on a narrow screen, so it takes the focus (a keyboard can scroll it)
-    '<div class="tl-scroll" tabindex="0" role="region" aria-label="Test workers"><table class="tl-table"><thead><tr><th>Worker</th><th>OS</th><th>Cores</th><th>Speed</th><th>Last seen</th><th>State</th></tr></thead><tbody>';
+    '<div class="tl-scroll" tabindex="0" role="region" aria-label="Test workers"><table class="tl-table"><thead><tr><th>Worker</th><th>OS</th><th>Cores</th><th>Speed</th><th>Last seen</th><th>State</th><th>Version</th></tr></thead><tbody>';
   for (const x of w.workers) {
     const speed = speedText(x.speed, w.benchV, now);
-    const cells = [x.os || '–', x.budget == null ? '–' : (x.held || 0) + '/' + x.budget, null, x.seenAt == null ? '–' : seenText(now - x.seenAt) + ' ago', workerState(x, now)];
+    const cells = [x.os || '–', x.budget == null ? '–' : (x.held || 0) + '/' + x.budget, null, x.seenAt == null ? '–' : seenText(now - x.seenAt) + ' ago', workerState(x, now), x.version ? x.version.slice(0, 7) : '–'];
     h += '<tr' + (x.off ? ' class="tl-off"' : '') + '><td>' + t(x.name) + '</td>' + cells.map((c) => c === null
       ? '<td class="tl-nowrap" title="' + t(speed.title) + '">' + t(speed.text) + '</td>' : '<td class="tl-nowrap">' + t(c) + '</td>').join('') + '</tr>';
   }

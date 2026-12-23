@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { appendFileSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { LOG_LINES, liveRuns, SAMPLE_MS, stdoutFiles } from './live-runs.mjs';
+import { argsOf, LOG_LINES, liveRuns, SAMPLE_MS, stdoutFiles } from './live-runs.mjs';
 
 const START = 1_800_000_000_000;
 
 /** Makes a temp pool with a made-up clock, `ps` and `lsof`; `out` is the output file of the group 900. */
-function fake() {
+function fake(history) {
   const tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'live-runs-')));
   const out = path.join(tmp, 'a.output');
   const f = { tmp, out, now: START + 10000, ps: 0, lsof: [], files: { 900: out },
@@ -23,7 +23,7 @@ function fake() {
   f.read = liveRuns({ CHECK_SLOT_DIR: tmp }, {
     ps: async () => { f.ps++; return f.psText; },
     lsof: async (pids) => { f.lsof.push(pids); return pids.map((p) => `p${p}\nf1\nn${f.files[p] ?? '->0x81'}\n`).join(''); },
-    clock: () => f.now,
+    clock: () => f.now, history,
   });
   f.done = () => rmSync(tmp, { recursive: true, force: true });
   return f;
@@ -114,5 +114,38 @@ test('the log keeps the newest LOG_LINES lines', async () => {
     const { log } = await f.read(many);
     assert.equal(log.length, LOG_LINES);
     assert.equal(log.at(-1).at, START + LOG_LINES + 5);
+  } finally { f.done(); }
+});
+
+test('argsOf(): the test arguments of the shell of a part', () => {
+  const ps = '  900 800 0.0 1 /bin/sh -c x "$@" sh /p/ticket-000000000007.groups src/a src/b \n901 900 0.0 1 sh /p/ticket-000000000008.groups\n902 900 0.0 1 node x\n';
+  assert.deepEqual([argsOf(ps, 900), argsOf(ps, 901), argsOf(ps, 902), argsOf(ps, 9)], ['src/a src/b', '', null, null]);
+});
+
+test('with a history: the estimate of a running part; a part that ran all its tests goes in, a stopped one does not', async () => {
+  const notes = [];
+  const f = fake({ note: (p, r) => notes.push([p, r]), expect: (p) => (p.args === 'src/a' ? { ms: 30000, tests: 9 } : null) });
+  f.psText = '900 800 1.0 1024 /bin/sh -c x sh /p/ticket-000000000007.groups src/a\n';
+  try {
+    f.group(7, 900);
+    f.write('✔ a (1ms)\n', START + 6000);
+    assert.equal(f.read.watching(), false);
+    const r = await f.read([ticket({})]);
+    assert.deepEqual(r.jobs[0].estimate, { total: 9, usualMs: 30000, leftMs: 20000 });
+    assert.equal(f.read.watching(), true);
+    f.write('ℹ tests 1\n[check-slot] done: exit 0\n', START + 20000);
+    f.now += 15000;
+    await f.read([]);
+    assert.deepEqual(notes, [[{ project: 'acme-web', suite: 'one', part: 1, parts: 1, args: 'src/a', place: '' }, { ms: 20000, tests: 1 }]]);
+    assert.equal(f.read.watching(), false);
+    // a run that a signal stopped, in the same output file
+    f.group(8, 900, START + 30000);
+    f.write('[check-slot] one: 1 ticket, 2 workers\n✔ a (1ms)\n', START + 31000);
+    f.now = START + 32000;
+    await f.read([ticket({ number: 8 })]);
+    f.write('[check-slot] done: exit 143\n', START + 33000);
+    f.now += 5000;
+    await f.read([]);
+    assert.equal(notes.length, 1);
   } finally { f.done(); }
 });

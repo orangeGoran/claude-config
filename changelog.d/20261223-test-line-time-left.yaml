@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  In the Test line drawer, a running test shows how many of its tests are done and about how long it still takes, from its earlier runs. Restart the dashboard; the first run of each test has no estimate yet.
+internal: |
+  `features/test-line/run-history.mjs` keeps the last 5 times per part and computer in `test-times.json`; `keepTimes()` in `routes.mjs` fills it every 10 s from `liveRuns()` and `book.testRuns()`.

@@ -77,6 +77,11 @@ const drawer = (answer, projScope, o = {}) => {
         .map((m) => { const p = { dataset: { tlpill: m[1] }, on: m[2] === 'true' }; p.addEventListener = (e, fn) => { p[e] = fn; }; return p; });
       return body.pills;
     }
+    if (sel === 'button[data-tlupdate]') {
+      body.updates = [...body.innerHTML.matchAll(/<button type="button" class="tl-doupdate" data-tlupdate="([^"]*)"/g)]
+        .map((m) => { const b = { dataset: { tlupdate: m[1] } }; b.addEventListener = (e, fn) => { b[e] = fn; }; return b; });
+      return body.updates;
+    }
     if (sel === '[data-open]') {
       body.links = [...body.innerHTML.matchAll(/<span class="plink"[^>]* data-open="([^"]*)"/g)]
         .map((m) => { const a = { dataset: { open: m[1] } }; a.addEventListener = (e, fn) => { a[e] = fn; }; return a; });
@@ -97,6 +102,7 @@ const drawer = (answer, projScope, o = {}) => {
     if (url === '/api/test-line/live' && o.live) return reply(o.live);
     if (url === '/api/suite') return reply(o.suite ?? { branches: [] });
     if (url === '/api/suite/run') { posts.push(JSON.parse(init.body)); return reply(o.run ?? { ok: true, started: true }); }
+    if (url === '/api/workers/update') { posts.push(JSON.parse(init.body)); return reply(o.update ?? { ok: true }); }
     if (url === '/api/workers' && 'workers' in o) return reply(o.workers);
     throw new Error('unknown url ' + url);
   };
@@ -522,6 +528,20 @@ test('the Test line drawer: the progress of a run with its status line in the fo
   await far.render();
   assert.match(far.body.innerHTML, /<summary>37 passed · on mini<\/summary>/);
   assert.equal((far.body.innerHTML.match(/cpu 180%/g) || []).length, 1);
+  // the estimate: of a local run from its job, of a worker run by the job id; a run with a waiting part has none
+  const estimate = { total: 90, usualMs: 300000, leftMs: 205000 };
+  const est = async (run, jobs, more = {}) => {
+    const e = drawer(wLine(run ? [run] : []), '', { live: { jobs, log: [], ...more }, ...(run ? {} : { workers: { workers: [wWorker({})], jobs: [wJob({ part: 1, parts: 1, status: st })] } }) });
+    await e.render();
+    return /<summary>(.*?)<\/summary>/.exec(e.body.innerHTML)[1];
+  };
+  const alone = wRun({ parts: 1, running: 1, waiting: 0 });
+  assert.equal(await est(alone, [{ ...j, parts: 1, estimate }]), '37 of ~90 tests · ~3 min 25 s left · on this Mac');
+  assert.equal(await est(alone, [{ ...j, parts: 1, estimate: { ...estimate, total: 20 } }]), '37 passed · ~3 min 25 s left · on this Mac');
+  assert.equal(await est(alone, [{ ...j, parts: 1, estimate, status: { ...st, pass: null, fail: null, skip: null } }]), '~90 tests · ~3 min 25 s left · on this Mac');
+  assert.equal(await est(alone, [{ ...j, parts: 1, estimate: null }]), '37 passed · no estimate yet · on this Mac');
+  assert.doesNotMatch(await est(wRun({ running: 1, waiting: 1 }), [{ ...j, estimate }]), /left|~/);
+  assert.equal(await est(null, [], { remote: { [wJob({}).id]: estimate } }), '37 of ~90 tests · ~3 min 25 s left · on mini');
   const early = drawer(wLine([]), '', { workers: { workers: [wWorker({})], jobs: [wJob({ part: 1, parts: 1, status: { ...st, phase: 'wait', pass: null, fail: null } })] } });
   await early.render();
   assert.match(early.body.innerHTML, /<summary>starting · on mini<\/summary>/);
@@ -568,4 +588,20 @@ test('POST /api/workers/switch from another site is refused and writes no switch
   assert.equal(await raw('POST', '/api/workers/switch', { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example',
     'Content-Type': 'text/plain' }, JSON.stringify({ name: 'mini', on: false })), 403);
   assert.equal(existsSync(file), false);
+});
+
+test('the drawer: a click on Update posts the worker name; a refused answer shows its text', async () => {
+  const line = { cores: 14, budget: 10, defaultBudget: 10, saved: null, used: 0, oldSlots: 0, waitingRuns: 0, tickets: [], runs: [] };
+  const mini = { name: 'mini', os: 'darwin', budget: 6, held: 0, polling: true, seenAt: Date.now(), off: false, jobs: [], speed: null,
+    refused: null, version: 'a'.repeat(40), canUpdate: true, updating: false, updateError: null, behind: 1 };
+  const o = { workers: { workers: [mini], jobs: [] }, update: { error: 'mini cannot update itself' } };
+  const d = drawer(line, '', o);
+  await d.render();
+  assert.match(d.body.innerHTML, /mini runs old code \(aaaaaaa, 1 change behind\)/);
+  await d.body.updates[0].click();
+  assert.deepEqual(d.posts, [{ name: 'mini' }]);
+  assert.match(d.body.innerHTML, /<div class="tl-suite-msg">mini cannot update itself<\/div>/);
+  o.update = { ok: true };
+  await d.body.updates[0].click();
+  assert.doesNotMatch(d.body.innerHTML, /tl-suite-msg/);
 });

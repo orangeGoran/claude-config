@@ -256,6 +256,9 @@ export function refusalDetail(d) {
  *   cancelled job is 'lost'; a queued job is `{ state: 'queued' }`, and the read keeps it alive), or null for
  *   an unknown id. A lost answer has the reason: `no beat`, `not received`, `no poll`, `no reader`, `wrong os`,
  *   `no patch caps`, `no snapshot caps`, `cancelled` or `dropped`. A read of a held job marks it as read.
+ * - `update(name)` → true when the worker can update itself (its last poll named the cap `update`), else false. From then
+ *   the match gives it no new job; when each job it holds runs, its poll gets `{ update: true }`. Its next poll (the new
+ *   code, or `seen()` with `updateError`) ends the update.
  * - `setOff(names)`: the off workers. `offer()` gives no new job to an off worker, and the match reserves no
  *   queued job for it. A job that was reserved or waiting for it before the switch still goes to it, and a
  *   running job keeps its beat and its done.
@@ -265,12 +268,17 @@ export function refusalDetail(d) {
  * - `workers()` → `[{ name, os, budget, held, polling, seenAt, off, jobs: [<job id>], speed, rank, refused }]`, sorted by name. The list
  *   holds a worker that polled in the last 10 min, holds a job, is off or has a place in the owner's order (an off or
  *   ranked name that the book does not know has `os`, `budget`, `seenAt` and `speed` null); never HERE_NAME. `speed` is the score of its last poll (`{ ms, at, v }`), or null. `rank` is its place in the owner's order, or null. `jobs` are the ids of its reserved, waiting, handed and running jobs.
+ *   `version` is the commit of its code or null, `canUpdate` its cap `update`, `updating` true from update() to its next
+ *   poll, and `updateError` the failed step of its last update or null.
  *   `refused` is its last refusal `{ reason, project, at, suite, part, parts, sha, detail }` (project: the registry name or null; detail: refusalDetail()), or null; it stays while the
  *   book keeps the worker. Example: `mini` refused a part of acme-web → `{ reason: 'origin not allowed', project: 'acme-web', at }`.
  * - `liveJobs()` → `[{ id, pid, worker, project, suite, part, parts, state, since, status }]` of the reserved, waiting,
  *   handed and running jobs (`pid` is the first number of the id, `project` the spec's project or null, `since` the
  *   reservation time, `status` the kept status of the last beat with its age `ageMs` and no `at`, or null when none
  *   is kept or it is older than STATUS_MAX_MS). With `workers()` it gives the answer of `GET /api/workers`.
+ * - `testRuns()` → `[{ id, worker, project, suite, part, parts, args, ms, code, output }]` of the jobs whose tests run or are
+ *   done: `ms` is the time since the first beat with the phase `test` (up to the end of a done job), `code` and `output`
+ *   are null while it runs. A job that ended before such a beat is not in it. The test line makes its time estimates from it.
  * - `expire()`: drops reservations with no confirm for 10 s (a patch offer: 30 s with no upload, 20 s after
  *   the upload) and queued jobs with no offer or read for 60 s,
  *   sends a handed job with no receipt for 15 s back to the queue (lost after 2 hands), loses waiting jobs after
@@ -345,7 +353,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
    */
   const polls = (w, spec) => !!w.poll || (spec.ahead === true && w.handAt !== undefined && now() - w.handAt < REPOLL_MS);
   /** Tells if the worker can take the spec: on, a live poll (`polls()`), min(need, budget) free cores, an OS that fits, and the patch caps for a patch job. */
-  const fits = (w, spec) => !off.has(w.name) && polls(w, spec) && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec) && capsFit(w, spec);
+  const fits = (w, spec) => !off.has(w.name) && !w.update && polls(w, spec) && w.budget - heldBy(w.name) >= Math.min(spec.need, w.budget) && osFits(w, spec) && capsFit(w, spec);
   const payload = (j) => {
     const { id, origin, sha, suite, part, parts, args } = j.spec;
     const out = { id, origin, sha, suite, part, parts, args, os: j.spec.os ?? 'darwin' };
@@ -398,7 +406,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     if (status === undefined) return;
     const c = checkStatus(status, now());
     if (c === null) { j.status = null; return; }
-    if (c.seq > (j.statusSeq ?? -1)) { j.status = c; j.statusSeq = c.seq; }
+    if (c.seq > (j.statusSeq ?? -1)) {
+      j.status = c; j.statusSeq = c.seq;
+      if (c.phase === 'test') j.testAt ??= c.at;
+    }
   };
   /** Gives the kept status of `j` with its age `ageMs` and no `at`, or null (no status, or older than STATUS_MAX_MS). */
   const statusOut = (j) => {
@@ -462,6 +473,15 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
    * map). A job that does not fit stays queued, and the walk goes on.
    */
   const match = () => {
+    // an update waits for the reserved, waiting and handed jobs: the worker asks for no work after it
+    for (const w of workers.values()) {
+      if (w.update !== 'asked' || !w.poll || [...jobs.values()].some((j) => j.worker === w.name && HOLDS.has(j.state) && j.state !== 'run')) continue;
+      const poll = w.poll;
+      w.poll = null;
+      if (!poll.alive()) { poll.resolve(null); continue; }
+      w.update = 'sent';
+      poll.resolve({ update: true });
+    }
     // read at most once per run, and only when a job is queued: the score of this computer can come from a file
     let here;
     for (const j of jobs.values()) {
@@ -529,10 +549,14 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   };
 
   return {
-    seen(name, { budget, os, caps, speed }) {
+    seen(name, { budget, os, caps, speed, version, updateError }) {
       endPoll(name);
       expire();
       const w = workerOf(name);
+      // a poll after the update message: the worker runs the new code, or its update failed
+      if (w.update === 'sent') w.update = null;
+      w.version = version ?? null;
+      w.updateError = updateError ?? null;
       w.budget = budget;
       w.os = os;
       w.caps = Array.isArray(caps) ? caps : [];
@@ -744,6 +768,15 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       return j.reason ? { state: 'lost', ...base, reason: j.reason } : { state: 'lost', ...base };
     },
 
+    update(name) {
+      expire();
+      const w = workers.get(name);
+      if (!w || !hasCap(w, 'update')) return false;
+      w.update ??= 'asked';
+      match();
+      return true;
+    },
+
     setOff(names) {
       off = new Set(Array.isArray(names) ? names : []);
     },
@@ -759,11 +792,13 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         name: w.name, os: w.os, budget: w.budget, held: heldBy(w.name), polling: !!w.poll,
         seenAt: w.seen, off: off.has(w.name), jobs: idsOf(w.name), speed: w.speed ? { ...w.speed } : null,
         rank: rank.get(w.name) ?? null, refused: w.refused ? { ...w.refused } : null,
+        version: w.version ?? null, canUpdate: hasCap(w, 'update'), updating: !!w.update, updateError: w.updateError ?? null,
       }));
       // an off or ranked name that the book does not hold (it sleeps): the Settings form needs its switch and its place
       for (const name of new Set([...off, ...rank.keys()])) {
         if (name === HERE_NAME || workers.has(name)) continue;
-        list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: off.has(name), jobs: [], speed: null, rank: rank.get(name) ?? null, refused: null });
+        list.push({ name, os: null, budget: null, held: 0, polling: false, seenAt: null, off: off.has(name), jobs: [], speed: null, rank: rank.get(name) ?? null, refused: null,
+          version: null, canUpdate: false, updating: false, updateError: null });
       }
       return list.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
     },
@@ -774,6 +809,14 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         id: j.id, pid: Number(j.id.split('-')[0]), worker: j.worker, project: j.spec.project ?? null,
         suite: j.spec.suite, part: j.spec.part, parts: j.spec.parts, state: j.state, since: j.since,
         status: statusOut(j),
+      }));
+    },
+
+    testRuns() {
+      expire();
+      return [...jobs.values()].filter((j) => j.testAt !== undefined && (j.state === 'run' || j.state === 'done')).map((j) => ({
+        id: j.id, worker: j.worker, project: j.spec.project ?? null, suite: j.spec.suite, part: j.spec.part, parts: j.spec.parts, args: j.spec.args,
+        ms: (j.state === 'done' ? j.endedAt : now()) - j.testAt, code: j.state === 'done' ? j.code : null, output: j.state === 'done' ? j.output : null,
       }));
     },
 

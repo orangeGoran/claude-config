@@ -1,6 +1,6 @@
 import { scopeMuted } from '../../page/js/shell/scope.js';
 import { icon, setIconText } from '../../page/js/icons.js';
-import { liveLogHtml, remoteText, runProgress, statusLine, withRemote, workerPill, workerPills, workersHtml, HERE_PICK, pillHtml } from './workers-view.js';
+import { leftText, liveLogHtml, remoteText, runEstimate, runProgress, statusLine, withRemote, workerPill, workerPills, workersHtml, HERE_PICK, pillHtml } from './workers-view.js';
 let ctx;
 let byId, closeLog, setBack, esc, scopeHas;
 /** Sets the page operations, binds the Test line drawer button and starts the read of the branch suites (the red mark). */
@@ -147,6 +147,22 @@ function bindSuite(body) {
     });
   }
 }
+let updateMsg = null;   // { text, at }: the error of the last Update of a worker, shown for 15 s
+/** Binds the Update buttons of the test workers in `body`: POST /api/workers/update, keep the error text, draw again. */
+function bindUpdate(body) {
+  for (const btn of body.querySelectorAll('button[data-tlupdate]')) {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      let j = null;
+      try {
+        const r = await fetch('/api/workers/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: btn.dataset.tlupdate }) });
+        j = await r.json();
+      } catch { j = null; }
+      updateMsg = j?.ok ? null : { text: j?.error || 'the dashboard did not answer', at: Date.now() };
+      await renderTestLine();
+    });
+  }
+}
 const lineShowing = () => byId('logpane').classList.contains('open') && byId('logtitle').textContent === LINE_TITLE;
 /** Opens the 🧪 Test line drawer in the side pane and draws it. */
 export function openTestLine() {
@@ -246,6 +262,7 @@ function drawTestLine() {
   const shown = (p) => scopeHas(ctx.projScope, p, ctx.state);
   const focus = focusKey(body.ownerDocument?.activeElement);
   body.innerHTML = '<div class="tl">' + lineHtml(l, w, v, pick) + (pick === null ? suiteHtml(s) : '') +
+    (updateMsg && Date.now() - updateMsg.at < 15000 ? '<div class="tl-suite-msg">' + esc(updateMsg.text) + '</div>' : '') +
     (pick === HERE_PICK ? '' : workersHtml(pick === null ? w : { ...w, here: null, workers: w.workers.filter((x) => x.name === pick) }, esc, Date.now(), foldAttrs)) +
     (here ? liveLogHtml(v, esc, shown, foldAttrs) : '') + '</div>';
   for (const el of body.querySelectorAll('button[data-tlpill]')) {
@@ -253,16 +270,18 @@ function drawTestLine() {
     el.addEventListener('click', () => { linePick = pick === el.dataset.tlpill ? null : el.dataset.tlpill; drawTestLine(); });
   }
   bindSuite(body);
+  bindUpdate(body);
   bindOpen(body);
   for (const el of body.querySelectorAll('details[data-tlfold]')) {
     el.addEventListener('toggle', () => { if (el.open) openFolds.add(el.dataset.tlfold); else openFolds.delete(el.dataset.tlfold); });
   }
-  if (focus) [...body.querySelectorAll('summary, [data-open], button.tl-runnow, button[data-tlpill]')].find((el) => focusKey(el) === focus)?.focus({ preventScroll: true });
+  if (focus) [...body.querySelectorAll('summary, [data-open], button.tl-runnow, button[data-tlpill], button[data-tlupdate]')].find((el) => focusKey(el) === focus)?.focus({ preventScroll: true });
 }
 /** Gives the key of a pill, a fold summary, a link or a ▶ Run now button of the drawer, to find it again after a redraw; else ''. */
 function focusKey(el) {
   if (!el?.dataset) return '';
   if (el.dataset.tlpill != null) return 'pill ' + el.dataset.tlpill;
+  if (el.dataset.tlupdate) return 'update ' + el.dataset.tlupdate;
   if (el.dataset.open) return 'open ' + el.dataset.open;
   if (el.dataset.branch) return 'run ' + el.dataset.project + ' ' + el.dataset.branch;
   return el.parentElement?.dataset.tlfold ? 'fold ' + el.parentElement.dataset.tlfold : '';
@@ -323,14 +342,18 @@ function whereText(r) {
 }
 /**
  * Gives the row of a run that runs. `jobs` are its running parts, here and on the test workers. It shows who runs, the
- * suite, the time, the test counts and the place; failed tests and a silent part stand out. A click on that line opens
+ * suite, the time, the test counts, the time left (from earlier runs; not while a part waits) and the place; failed tests and a silent part stand out. A click on that line opens
  * the details: the parts and cores, and the full status line of each part.
  */
 function runHtml(r, jobs) {
   const p = runProgress(jobs);
   const line = [];
   if (p?.fail) line.push('<span class="tl-bad">' + esc(p.fail + ' failed') + '</span>');
-  if (p?.pass != null) line.push(esc(p.pass + ' passed'));
+  const est = r.waiting ? undefined : runEstimate(jobs);
+  // more tests than in the last run: the old total is wrong, so only the count shows
+  if (est?.total && (est.done ?? 0) <= est.total) line.push(esc((est.done === null ? '' : est.done + ' of ') + '~' + est.total + ' tests'));
+  else if (p?.pass != null) line.push(esc(p.pass + ' passed'));
+  if (est !== undefined) line.push(esc(leftText(est)));
   if (p?.phase) line.push(esc(p.phase === 'wait' ? 'starting' : p.phase));   // wait: the worker still does the git or install step of another job
   line.push(esc(whereText(r)));
   if (p?.silentMs != null) line.push('<span class="tl-warn">' + esc('no output for ' + waitText(p.silentMs)) + '</span>');
@@ -369,7 +392,8 @@ function lineHtml(l, w, v, pick) {
   const wait = shown.filter((r) => !on.includes(r));
   // the same match as withRemote: a missing project matches each project
   const partsOf = (r) => [...(!r.remoteOnly && Array.isArray(v?.jobs) ? v.jobs : []), ...jobs]
-    .filter((j) => j.pid === r.pid && (j.project == null || r.project == null || j.project === r.project));
+    .filter((j) => j.pid === r.pid && (j.project == null || r.project == null || j.project === r.project))
+    .map((j) => (j.id && v?.remote && j.id in v.remote ? { ...j, estimate: v.remote[j.id] } : j));
   const list = (name, rows) => (rows.length ? '<div class="tl-sec"><div class="tl-sec-head"><b>' + name + '</b> <span class="dim">' + rows.length + '</span></div><ul class="tl-list">' +
     rows.join('') + '</ul></div>' : '');
   h += list('Running', on.map((r) => runHtml(r, partsOf(r)))) + list('Waiting', wait.map(waitHtml));
