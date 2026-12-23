@@ -8,6 +8,12 @@
 @@IF HAS_ENABLED_MCP_SERVERS@@
   "enabledMcpjsonServers": @@ENABLED_MCP_SERVERS@@,
 @@END@@
+@@IF HAS_DISABLED_MCP_SERVERS@@
+  "disabledMcpjsonServers": @@DISABLED_MCP_SERVERS@@,
+@@END@@
+@@IF HAS_ENABLE_ALL_MCP@@
+  "enableAllProjectMcpServers": @@ENABLE_ALL_MCP@@,
+@@END@@
   "attribution": {
     "commit": "",
     "pr": ""

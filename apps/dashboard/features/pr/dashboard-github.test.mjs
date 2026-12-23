@@ -244,7 +244,9 @@ test('close and merge keep the branch on GitHub while an open PR uses it as its 
   const since = () => { const n = readFileSync(log, 'utf8').length; return () => readFileSync(log, 'utf8').slice(n); };
   const STACKED = 'Kept the branch on GitHub: PR #8 uses it as its base.';
   const UNREAD = 'Kept the branch on GitHub: cannot read the PRs that use it as their base.';
-  const stacked = { number: 8, headRefName: 'auto/demo-next', headRefOid: 'def', baseRefName: 'auto/demo-plan', isDraft: true,
+  // the plan that runs live, with the pid: the live check reads the processes of the whole computer
+  const NEXT = 'demo-next-' + process.pid;
+  const stacked = { number: 8, headRefName: 'auto/' + NEXT, headRefOid: 'def', baseRefName: 'auto/demo-plan', isDraft: true,
     state: 'OPEN', title: 'Stacked', url: 'https://github.com/o/r/pull/8' };
   try {
     writeFileSync(listFile, JSON.stringify([...JSON.parse(list), stacked]));
@@ -265,20 +267,20 @@ test('close and merge keep the branch on GitHub while an open PR uses it as its 
     assert.match(c(), /^pr close 7 --delete-branch$/m);
     writeFileSync(listFile, list);
     // a live stacked run with no PR yet (its report Base is the branch) keeps it; after the run ends it can go
-    const runs = path.join(plansDir, 'auto-runs'), report = path.join(runs, 'demo-next.md');
+    const runs = path.join(plansDir, 'auto-runs'), report = path.join(runs, NEXT + '.md');
     mkdirSync(runs, { recursive: true });
-    writeFileSync(report, '# Auto-pipeline run: demo-next\n\n- **Base**: `auto/demo-plan`\n- **Final base**: `main`\n');
-    const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline demo-next.md'], { stdio: 'ignore' });
+    writeFileSync(report, '# Auto-pipeline run: ' + NEXT + '\n\n- **Base**: `auto/demo-plan`\n- **Final base**: `main`\n');
+    const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline ' + NEXT + '.md'], { stdio: 'ignore' });
     try {
       c = since();
       assert.deepEqual(await act({ action: 'close', deleteBranch: true }),
-        { ok: true, notes: ['Kept the branch on GitHub: the live run of plan demo-next uses it as its base.'] });
+        { ok: true, notes: ['Kept the branch on GitHub: the live run of plan ' + NEXT + ' uses it as its base.'] });
       assert.match(c(), /^pr close 7$/m);
       assert.doesNotMatch(c(), /--delete-branch/);
       c = since();
       const ml = await act({ action: 'merge', method: 'squash', deleteBranch: true, head });
       assert.equal(ml.ok, true, JSON.stringify(ml));
-      assert.equal(ml.notes[0], 'Kept the branch on GitHub: the live run of plan demo-next uses it as its base.');
+      assert.equal(ml.notes[0], 'Kept the branch on GitHub: the live run of plan ' + NEXT + ' uses it as its base.');
       assert.doesNotMatch(c(), /^api -X DELETE/m, 'no branch delete while a live run uses the branch as its base');
     } finally { helper.kill(); }
     await new Promise((r) => helper.once('exit', r));
@@ -320,7 +322,7 @@ test('close and merge keep the branch on GitHub while an open PR uses it as its 
     rmSync(path.join(ghDir, 'fail-open-list'), { force: true });
     rmSync(path.join(ghDir, 'fail-pr'), { force: true });
     rmSync(path.join(ghDir, 'fail-pr-after-merge'), { force: true });
-    rmSync(path.join(plansDir, 'auto-runs', 'demo-next.md'), { force: true });
+    rmSync(path.join(plansDir, 'auto-runs', NEXT + '.md'), { force: true });
     writeFileSync(listFile, list);
     await act({ action: 'ready' });
   }

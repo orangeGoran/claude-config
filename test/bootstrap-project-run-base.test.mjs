@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, renameSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, readdirSync, renameSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { readF, skillOf, bootstrapRepo, pipelineBash, NO_JQ, chainSetup, runLanes, writePlans, sleepMs, GIT_ID, CHAIN_SLUG,
   runGit, commitTo, launchRepo, testPlan, testReport } from './bootstrap-project-helpers.mjs';
@@ -407,6 +407,70 @@ test('launcher saves review engines on start, restores them on a hand resume, an
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.equal(existsSync(engines), false);
 });
+
+// #427: a run that stopped before its test step; the resume has no engine environment
+for (const [why, onCodex] of [['quota or rate limit', true], ['tests failed: test/a.test.mjs', false]]) {
+  test(`launcher: a hand resume after "${why}" starts the test step on ${onCodex ? 'Codex' : 'Claude'}`, { skip: NO_JQ }, (t) => {
+    const slug = '20261201-091100-resume-notes';
+    const L = launchRepo({ [slug]: plan('resume notes') }, { codex: true });
+    cleanup(t, L.dir);
+    const report = path.join(L.runs, `${slug}.md`), handoff = path.join(L.runs, `${slug}-handoff.md`);
+    let r = L.run(['--to-pr', '--trust-worktree', `${slug}.md`], { AUTO_PIPELINE_FRESH_SESSIONS: '1', AUTO_PIPELINE_ENGINE_TEST: 'codex' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    L.waitSessions(1);
+    assert.equal(existsSync(L.codexRec), false, 'the launch starts implement on Claude');
+    writeFileSync(report, readFileSync(report, 'utf8') + '- 10:00:00 — handoff: written; Test starts in a new session\n'
+      + `- 10:30:00 — test engine: codex → claude (${why})\n`);
+    writeFileSync(handoff, '# Handoff\n');
+    r = L.run(['--resume', slug, '--to-pr'], { AUTO_PIPELINE_FRESH_SESSIONS: '1' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    L.waitSessions(2);
+    const out = readFileSync(report, 'utf8');
+    const resumed = out.slice(out.indexOf('resume requested'));
+    assert.match(resumed, /restored from the last start/);
+    const calls = existsSync(L.codexRec) ? readFileSync(L.codexRec, 'utf8').split('\n') : [];
+    assert.equal(calls.filter((l) => l === 'CODEX').length, onCodex ? 1 : 0, calls.join('\n'));
+    if (onCodex) {
+      assert.ok(calls.some((l) => l.startsWith('ARG Use the pipeline-test skill') && l.includes('An earlier session of this step stopped')), calls.join('\n'));
+      assert.ok(resumed.indexOf('restored from the last start') < resumed.indexOf('codex test: started'), resumed);
+      // the fake codex writes no result block: the step falls back to a Claude test session.
+      // The launcher prints the real path of the repo (macOS: /private/var for /var)
+      assert.ok(L.prompts()[1].includes(` --start-at=test --handoff=${realpathSync(handoff)}`), L.prompts()[1]);
+    } else {
+      assert.ok(resumed.includes(`test engine: claude (codex fell back before: ${why})`), resumed);
+      assert.ok(L.prompts()[1].includes(' --resume — RESUME MODE'), L.prompts()[1]);
+    }
+  });
+}
+
+// a run with no chain (the fast lane, or fresh sessions off) stays on Claude and gets no engine line; the first case is
+// the same resume with a chain, so the other two cannot pass for another reason
+for (const [name, fast, fresh, onCodex] of [['fresh sessions', false, '1', true], ['the fast lane', true, '1', false], ['fresh sessions off', false, '0', false]]) {
+  test(`launcher: a hand resume of the implement step with ${name} runs on ${onCodex ? 'Codex' : 'Claude'}`, { skip: NO_JQ }, (t) => {
+    const slug = '20261201-091200-lane-notes';
+    const L = launchRepo({ [slug]: plan('lane notes') }, { codex: true });
+    cleanup(t, L.dir);
+    const report = path.join(L.runs, `${slug}.md`);
+    let r = L.run(['--to-pr', '--trust-worktree', `${slug}.md`], { AUTO_PIPELINE_FRESH_SESSIONS: fresh });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    L.waitSessions(1);
+    if (fast) {
+      const text = readFileSync(report, 'utf8');
+      assert.match(text, /^- \*\*Lane\*\*: .*$/m);
+      writeFileSync(report, text.replace(/^- \*\*Lane\*\*: .*$/m, '- **Lane**: fast'));
+    }
+    r = L.run(['--resume', slug, '--to-pr'], { AUTO_PIPELINE_FRESH_SESSIONS: fresh, AUTO_PIPELINE_ENGINE_IMPLEMENT: 'codex' });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    L.waitSessions(2);
+    const out = readFileSync(report, 'utf8');
+    const calls = existsSync(L.codexRec) ? readFileSync(L.codexRec, 'utf8').split('\n') : [];
+    assert.equal(calls.filter((l) => l === 'CODEX').length, onCodex ? 1 : 0, calls.join('\n') + out);
+    if (!onCodex) {
+      assert.ok(!out.includes('engine: claude ('), out);
+      assert.ok(L.prompts()[1].includes(`${fast ? ' --fast' : ''} --resume — RESUME MODE`), L.prompts()[1]);
+    }
+  });
+}
 
 test('launch: a sprint plan runs from origin/sprint/demo, the next plan of the call from origin/develop; resume keeps the report base', { skip: NO_JQ }, (t) => {
   const L = launchRepo({ [SPRINT]: plan('sprint notes', ['- **Base**: sprint/demo']), [PLAIN]: plan('plain notes') });

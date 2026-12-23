@@ -196,11 +196,18 @@ export function turnLimitStop(rejected, result) {
 /**
  * Gives `{ objs, sessionId }` of a run log tail: the parsed JSON objects of the last Claude session, and that session's
  * id (null with no init line). The launcher's `/compact` session after the last session does not count.
+ * A Codex step that started after the last Claude session gives `{ objs: [], sessionId: null }`: the run went on past it.
  * Example: a tail with the init lines of sessions `s1` and then `s2` → the objects after the first `s2` init line, `'s2'`.
+ * Example: session `s1`, then the line `2026-12-23 10:00:00 codex test: started (output: x)` → `{ objs: [], sessionId: null }`.
  */
 export function lastSession(logTail) {
   let lines = String(logTail || '').split('\n');
   const isInit = (l) => l.includes('{"type":"system","subtype":"init"');
+  // the line that codex_step of auto-pipeline.sh writes; read before the cut below, which can remove it
+  const codex = lines.findLastIndex((l) => /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d codex (implement|test): started/.test(l));
+  if (codex >= 0 && codex > lines.findLastIndex((l) => isInit(l) || l.startsWith('-> compacting session'))) {
+    return { objs: [], sessionId: null };
+  }
   // the /compact session that the launcher runs after the last session (compact_session of auto-pipeline.sh) is not a
   // session of the run: it resumes the session that `-> compacting session <id>` names, so its init lines carry that id.
   // The lines from the marker up to the first init line of another session id (a later launch) do not count.

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog } from './watcher-helpers.mjs';
 
+// the plan of the tests with a live run, with the pid: the live check reads the processes of the whole computer
+const LIVE = 'pr-live-' + process.pid;
+
 test("PR update: the owner's chain — B and C get 1.6.0, then B gets 1.7.0 after a clean merge", async () => {
   const w = prWorld('pu-chain');
   try {
@@ -262,21 +265,21 @@ test('PR update: a nested auto/ branch is skipped and the queue goes on', async 
 
 test('PR update: the version file is read from the base that is merged', async () => {
   const w = prWorld('pu-movedbase');
-  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline pr-b.md'], { stdio: 'ignore' });
+  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline ' + LIVE + '.md'], { stdio: 'ignore' });
   try {
     const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
-    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
-    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    const b = prBranch(w, 'auto/' + LIVE, { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/' + LIVE, b)]);
     register([w.entry]);
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
-    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
-    await settle(() => watchJson(w.name)?.prUpdates?.['auto/pr-b']?.lastReason === 'busy', 'the busy PR', 30000);
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/' + LIVE, b)]);
+    await settle(() => watchJson(w.name)?.prUpdates?.['auto/' + LIVE]?.lastReason === 'busy', 'the busy PR', 30000);
     commitOnMain(w, VALIDATE, CV('pyproject.toml'));
     const [ev] = await waitPrUpdates(w.name, 1);
     assert.equal(ev.result, 'stopped');
     assert.equal(ev.kind, 'version');
-    assert.equal(headOf(w, 'auto/pr-b'), b);
+    assert.equal(headOf(w, 'auto/' + LIVE), b);
   } finally { helper.kill(); unregister([w.name]); }
 });
 
@@ -737,20 +740,20 @@ test('PR update: only open auto/ PRs on the same base', async () => {
 
 test('PR update: a live run waits, and is updated when it stops', async () => {
   const w = prWorld('pu-live');
-  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline pr-b.md'], { stdio: 'ignore' });
+  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline ' + LIVE + '.md'], { stdio: 'ignore' });
   try {
     const a = prBranch(w, 'auto/pr-a', { version: '1.5.0' });
-    const b = prBranch(w, 'auto/pr-b', { version: '1.5.0' });
-    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
+    const b = prBranch(w, 'auto/' + LIVE, { version: '1.5.0' });
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/' + LIVE, b)]);
     register([w.entry]);
     await seen(w.name);
     mergeOnOrigin(w, 'auto/pr-a');
-    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);
-    await settle(() => watchJson(w.name)?.prUpdates?.['auto/pr-b'], 'the queued PR', 30000);
+    setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/' + LIVE, b)]);
+    await settle(() => watchJson(w.name)?.prUpdates?.['auto/' + LIVE], 'the queued PR', 30000);
     await ticks(3);
     assert.equal((await prUpdateEvents(w.name)).length, 0);
-    assert.equal(watchJson(w.name).prUpdates['auto/pr-b'].lastReason, 'busy');
-    assert.equal(headOf(w, 'auto/pr-b'), b);
+    assert.equal(watchJson(w.name).prUpdates['auto/' + LIVE].lastReason, 'busy');
+    assert.equal(headOf(w, 'auto/' + LIVE), b);
     helper.kill();
     const [ev] = await waitPrUpdates(w.name, 1);
     assert.equal(ev.result, 'updated');

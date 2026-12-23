@@ -54,7 +54,7 @@ test('cross-repo tickets: a launch and a resume get the related repos of the gro
 });
 
 test('engine per step: a launch and a resume get the engine env; a Codex window at 93 % turns codex into claude with a note', async () => {
-  const slug = '20261210-090000-order-notes';
+  const slug = '20261210-090000-engine-steps';
   const ENGINE_SCRIPT = PIPE_SCRIPT + `printf '%s\\n' "$AUTO_PIPELINE_ENGINE_IMPLEMENT|$AUTO_PIPELINE_ENGINE_TEST|$AUTO_PIPELINE_ENGINE_CODE_REVIEW|$AUTO_PIPELINE_ENGINE_TEST_REVIEW|$AUTO_PIPELINE_ENGINE_NOTE" >> "$(dirname "$0")/engine.log"\n`;
   const root = makeRepo('eng-web', { plans: { [slug]: planText([]) }, script: ENGINE_SCRIPT });
   const engineLog = () => { const f = path.join(root, '.claude', 'scripts', 'engine.log'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').slice(0, -1) : []; };

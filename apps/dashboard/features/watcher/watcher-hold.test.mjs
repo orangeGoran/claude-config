@@ -103,19 +103,21 @@ test('hold: a line with only held items still drops a held item that became prop
 });
 
 test('hold: a line with only held items still drops a held item whose plan runs live', async () => {
-  const root = makeRepo('hold-lv', { plans: queuePlans('holdlive') });
+  // with the pid: the live check reads the processes of the whole computer
+  const slug = 'holdlive-' + process.pid;
+  const root = makeRepo('hold-lv', { plans: queuePlans(slug) });
   // a process with the run's mark in its command line: the plan runs live, with no worktree and no report yet
   let helper = null;
   try {
     register([{ name: 'hold-lv', root }]);
     setLoad(HIGH);
-    assert.deepEqual(await launchIn('hold-lv', ['holdlive']), { ok: true });
-    await inLineWith('hold-lv', 'holdlive', (l) => l.position === 1);
-    assert.equal((await holdOf('hold-lv', 'holdlive', true)).status, 200);
-    helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline holdlive.md'], { stdio: 'ignore' });
+    assert.deepEqual(await launchIn('hold-lv', [slug]), { ok: true });
+    await inLineWith('hold-lv', slug, (l) => l.position === 1);
+    assert.equal((await holdOf('hold-lv', slug, true)).status, 200);
+    helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline ' + slug + '.md'], { stdio: 'ignore' });
     setLoad(CALM);
     await settle(async () => !(await gateInfo()).items.some((i) => i.project === 'hold-lv'), 'the drop of the live item');
-    assert.equal(existsSync(itemPath('hold-lv', 'holdlive')), false);
+    assert.equal(existsSync(itemPath('hold-lv', slug)), false);
     assert.deepEqual(argsOf(root), [], 'nothing starts');
   } finally { helper?.kill(); unregister(['hold-lv']); await resetGate(); }
 });
