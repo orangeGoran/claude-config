@@ -22,6 +22,7 @@
   /* 💬: the Chats view (#chatside, features/chat/chats-side.css) takes the place of the plan list parts */
   body.sidechats aside > .filters, body.sidechats aside > .sidescroll, body.sidechats aside > .launchbar { display:none; }
   @media (max-width:600px) {
-    /* the base.css limit does not count the icon bar */
-    aside { max-width:calc(100vw - 80px - 48px * var(--fs)); }
+    /* no room for the list beside the plan: the open list takes the whole width; the views that hide the list keep their own column */
+    aside { flex:1; width:auto; max-width:none; }
+    #asplit, body:not(.sidehide):not(.boardview):not(.insightsview):not(.review) .maincol { display:none; }
   }

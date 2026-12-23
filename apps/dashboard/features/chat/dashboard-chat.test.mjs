@@ -136,6 +136,8 @@ test("the chat continues the plan's session live: history, permission prompts, s
   const stream = (await get('/api/chat/events?' + q)).body.getReader();
   (async () => { for (;;) { const { value, done } = await stream.read(); if (done) return;
     for (const m of new TextDecoder().decode(value).matchAll(/^event: (\w+)\ndata: (.*)$/gm)) events.push([m[1], JSON.parse(m[2]), Date.now()]); } })().catch(() => {});
+  // the live area drops a landed block at its next look, so under load the first answer can still be there (issue #387)
+  await until(async () => !(await chat()).landing.length, 'the first answer to leave the live area');
   assert.deepEqual(await send({ text: 'late answer' }), { ok: true });
   const waiting = await until(async () => { const s = await chat(); return s.landing.length && s; }, 'the finished answer');
   const sentAt = Date.now(), lateItem = (r) => r.items.find((i) => i.text === 'answer: late answer');

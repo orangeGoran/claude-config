@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-const NEEDED = ['--bg', '--panel', '--card', '--sel', '--merge', '--link'];
+const NEEDED = ['--bg', '--panel', '--card', '--sel', '--merge', '--link', '--warn', '--fg', '--bad', '--run', '--stfg', '--ok', '--dim'];
 const MIN = 4.5;
 
 /** Gives the body of the first CSS block that starts with `head {` and holds `must`, or throws. */
@@ -121,6 +121,33 @@ test('--link on the merged line has 4.5:1 over each page background, in both the
       const ratio = contrast(t[theme]['--link'], back);
       assert.ok(ratio >= MIN, `${theme}: --link ${t[theme]['--link']} on the merged line over ${bg} (${back}) is ${ratio.toFixed(2)}:1, below ${MIN}:1`);
     }
+  }
+});
+
+/** Reads the token and its percent in the mix with --fg of the chip class `cls` on a selected row, or throws. */
+function selChip(css, cls) {
+  const m = css.match(new RegExp(`^\\s*:is\\(\\.item, \\.rp, \\.bcard\\)\\.sel \\.chip\\.${cls} \\{ color:color-mix\\(in srgb, var\\((--[a-z]+)\\) (\\d+)%, var\\(--fg\\)\\); \\}`, 'm'));
+  if (!m) throw new Error(`no selected-row color of .chip.${cls}`);
+  return { token: m[1], p: Number(m[2]) };
+}
+
+/** Reads the token of the text color of the rule that starts with `head {`, or throws. */
+function chipToken(css, head) {
+  const at = css.indexOf('\n  ' + head + ' {');
+  const m = at >= 0 && css.slice(at, css.indexOf('}', at)).match(/[\s;{]color:var\((--[a-z]+)\)/);
+  if (!m) throw new Error(`no color token of ${head}`);
+  return m[1];
+}
+
+test('the status chips on a selected row (--sel) have 4.5:1, in both themes', () => {
+  const t = themeTokens(BASE);
+  const mixed = ['st', 'live', 'warn', 'bad'].map((cls) => [cls, selChip(TREE, cls)]);
+  // the plain chip and the ok chip keep their token on a selected row
+  const chips = [...mixed, ['plain', { token: chipToken(TREE, '.chip'), p: 100 }], ['ok', { token: chipToken(TREE, '.chip.ok'), p: 100 }]];
+  for (const theme of ['dark', 'light']) for (const [cls, { token, p }] of chips) {
+    const text = mix(t[theme][token], t[theme]['--fg'], p);
+    const ratio = contrast(text, t[theme]['--sel']);
+    assert.ok(ratio >= MIN, `${theme}: the ${cls} chip (${text}) on --sel ${t[theme]['--sel']} is ${ratio.toFixed(2)}:1, below ${MIN}:1`);
   }
 });
 

@@ -1,17 +1,31 @@
 import { test } from 'node:test';
 import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, resumeWhenFree, bin, ghDir, home, port, qaPort, server, notifyLog } from './watcher-helpers.mjs';
 
+/**
+ * As gitRemote(), for a repo whose plans start from the launch line, which fetches origin: the origin is a local bare repo
+ * with `main` pushed, and its path ends in `github.com/example/<name>.git`, so the server reads it as a GitHub repo.
+ */
+const localRemote = (root, name) => {
+  const origin = path.join(tmp, 'github.com', 'example', name + '.git');
+  mkdirSync(path.dirname(origin), { recursive: true });
+  git(tmp, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(root, 'init', '-q', '-b', 'main');
+  git(root, 'commit', '-q', '--allow-empty', '-m', 'start');
+  git(root, 'remote', 'add', 'origin', origin);
+  git(root, 'push', '-q', '-u', 'origin', 'main');
+};
+
 test('cross-repo tickets: a launch and a resume get the related repos of the group; no group gives an empty value', async () => {
   const slug = '20261128-090000-x';
   const web = makeRepo('ct-web', { plans: { [slug]: planText([]) }, script: RELATED_SCRIPT });
-  gitRemote(web, 'ct-web');
+  localRemote(web, 'ct-web');
   const api = makeRepo('ct-api', { pipeline: false });
   gitRemote(api, 'ct-api');
   const nogit = makeRepo('ct-nogit', { pipeline: false });
   const other = makeRepo('ct-other', { pipeline: false });
   gitRemote(other, 'ct-other');
   const lone = makeRepo('ct-lone', { plans: { [slug]: planText([]) }, script: RELATED_SCRIPT });
-  gitRemote(lone, 'ct-lone');
+  localRemote(lone, 'ct-lone');
   const want = { group: 'ct-group', self: 'example/ct-web', related: [{ repo: 'example/ct-api', project: 'ct-api', short: '' }] };
   try {
     register([{ name: 'ct-web', root: web, group: 'ct-group' }, { name: 'ct-api', root: api, group: 'ct-group' },
@@ -40,7 +54,7 @@ test('cross-repo tickets: a launch and a resume get the related repos of the gro
 });
 
 test('engine per step: a launch and a resume get the engine env; a Codex window at 93 % turns codex into claude with a note', async () => {
-  const slug = '20261210-090000-order-notes';
+  const slug = '20261210-090000-engine-steps';
   const ENGINE_SCRIPT = PIPE_SCRIPT + `printf '%s\\n' "$AUTO_PIPELINE_ENGINE_IMPLEMENT|$AUTO_PIPELINE_ENGINE_TEST|$AUTO_PIPELINE_ENGINE_CODE_REVIEW|$AUTO_PIPELINE_ENGINE_TEST_REVIEW|$AUTO_PIPELINE_ENGINE_NOTE" >> "$(dirname "$0")/engine.log"\n`;
   const root = makeRepo('eng-web', { plans: { [slug]: planText([]) }, script: ENGINE_SCRIPT });
   const engineLog = () => { const f = path.join(root, '.claude', 'scripts', 'engine.log'); return existsSync(f) ? readFileSync(f, 'utf8').split('\n').slice(0, -1) : []; };

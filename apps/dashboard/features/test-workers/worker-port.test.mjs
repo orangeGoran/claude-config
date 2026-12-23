@@ -104,6 +104,39 @@ test('a second next of the same name ends the first with 204', async () => {
   } finally { await s.close(); }
 });
 
+const ID_A = '11111111-1111-4111-8111-111111111111';
+const ID_B = 'abcdef22-2222-4222-8222-222222222222';
+
+test('two polls of one name with two ids: the second gets 409 name in use, the first stays open and gets the job', async () => {
+  const s = await start(5000);
+  try {
+    const first = s.call('GET', `${NEXT}&worker=${ID_A}`);
+    await polled(s);
+    const second = await s.call('GET', `${NEXT}&worker=${ID_B}`);
+    assert.equal(second.code, 409);
+    assert.deepEqual(second.body, { error: 'name in use' });
+    assert.equal(s.book.workers()[0].polling, true);
+    assert.equal(s.book.offer(spec('1-1-1')).state, 'reserved');
+    assert.equal(s.book.confirm('1-1-1'), 'given');
+    const r = await first;
+    assert.equal(r.code, 200);
+    assert.equal(r.body.id, '1-1-1');
+  } finally { await s.close(); }
+});
+
+test('a bad worker id → 400 and no worker in the book; a good id with no token → 401', async () => {
+  const s = await start();
+  try {
+    for (const bad of ['x', '', ID_B.toUpperCase()]) {
+      const r = await s.call('GET', `${NEXT}&worker=${bad}`);
+      assert.equal(r.code, 400, bad);
+      assert.deepEqual(r.body, { error: 'bad query' });
+    }
+    assert.equal((await s.call('GET', `${NEXT}&worker=${ID_A}`, { token: null })).code, 401);
+    assert.deepEqual(s.book.workers(), []);
+  } finally { await s.close(); }
+});
+
 test('a client that closes its poll gets no job; the job stays for the next poll', async () => {
   const s = await start(2000);
   try {

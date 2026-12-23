@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, symlinkSync, renameSync, chmodSync }  from 'node:fs';
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync, mkdirSync, readFileSync, symlinkSync, renameSync, chmodSync }  from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -155,7 +155,7 @@ repoTest('case hashes symlink text and changes when its target changes', ({ root
   file('src/target', 'target contents'); symlinkSync('target', path.join(root, 'src/link')); const before = mark();
   const tree = readFileSync(path.join(root, `.plans/auto-runs/${slug}-tree.txt`), 'utf8');
   const linkHash = execFileSync('git', ['hash-object', '--stdin'], { cwd: root, input: 'target', encoding: 'utf8' }).trim();
-  assert.match(tree, new RegExp(`"src/link" - ${linkHash}`)); assert.notEqual(linkHash, git('hash-object', 'src/target')); rmSync(path.join(root, 'src/link')); symlinkSync('other', path.join(root, 'src/link')); assert.notEqual(mark(), before);
+  assert.match(tree, new RegExp(`"src/link" - ${linkHash}`)); assert.notEqual(linkHash, git('hash-object', 'src/target')); unlinkSync(path.join(root, 'src/link')); symlinkSync('other', path.join(root, 'src/link')); assert.notEqual(mark(), before);
 });
 repoTest('case changes mark when a submodule HEAD moves', ({ dir, root, git, file, run, mark }) => {
   const sub = path.join(dir, 'sub'); run(dir, 'git', ['init', '-q', '-b', 'main', sub]);
@@ -243,7 +243,7 @@ repoTest('commit records an unstaged plan rename', ({ root, git, slug, mark, com
 });
 repoTest('commit records a changed symlink target', ({ root, git, mark, commit }) => {
   symlinkSync('old', path.join(root, 'src/link')); git('add', 'src/link'); git('commit', '-qm', 'add link');
-  rmSync(path.join(root, 'src/link')); symlinkSync('new', path.join(root, 'src/link'));
+  unlinkSync(path.join(root, 'src/link')); symlinkSync('new', path.join(root, 'src/link'));
   assert.equal(commit(mark()).status, 0); assert.equal(git('show', 'HEAD:src/link'), 'new');
 });
 repoTest('commit records a moved submodule HEAD', ({ dir, root, git, run, mark, commit }) => {

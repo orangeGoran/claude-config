@@ -3,7 +3,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { cleanHome, ghLogin, gitAuthEnv, main, REFUSED, runStep, warmFolders } from '../worker.mjs';
 import { answersOf, coordinator, fixture, FAKE_INSTALL, TOKEN, WORKER } from './worker-helpers.mjs';
 
@@ -500,6 +500,59 @@ test('two jobs with a submodule at the same time both pass, and their submodule 
       assert.match(steps[i], /^start (sync|update|foreach)$/, steps.join('\n'));
       assert.equal(steps[i + 1], steps[i].replace('start', 'end'), steps.join('\n'));
     }
+  } finally { await c.close(); }
+});
+
+/** Starts a worker whose `git submodule status` gives exit 1 while the file `flag` exists. Gives also its logs and `said`. */
+function brokenStatus(c, name) {
+  const flag = path.join(tmp, `status-fails-${name}-${++n}`);
+  writeFileSync(flag, '');
+  const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+  const bin = binWith(`bin-${name}`, {
+    gitText: `#!/bin/sh\nif [ "$1" = submodule ] && [ "$2" = status ] && [ -e '${flag}' ]; then exit 1; fi\nexec '${realGit}' "$@"\n`,
+  });
+  const log = logPath(name);
+  const suiteLog = path.join(tmp, `suite-${name}-${++n}.log`);
+  const said = [];
+  const { w, home } = fx.worker(c, {
+    repos: [r.norm],
+    env: { ...FILE_ENV, FAKE_INSTALL_LOG: log, FAKE_LOG: suiteLog, PATH: [bin, process.env.PATH].join(path.delimiter) },
+    log: (l) => said.push(l),
+  });
+  return { w, home, flag, log, suiteLog, said };
+}
+
+test('a submodule status that git cannot read → submodules failed: no install, no test, no key, and the folder is gone', async () => {
+  const c = await coordinator();
+  try {
+    const { w, home, log, suiteLog, said } = brokenStatus(c, 'status');
+    await w.runJob(job(shas.subA));
+    assert.equal(c.calls.done[0].refused, REFUSED.submodules);
+    assert.equal(c.calls.done[0].detail.code, 1, 'the refusal carries the exit code of git');
+    assert.equal(starts(log).length, 0);
+    assert.equal(lines(suiteLog).length, 0, 'no test start');
+    assert.deepEqual(readdirSync(treeOf(home)).filter((f) => f.endsWith('.install-key')), []);
+    assert.deepEqual(warm(home), []);
+    const line = said.find((l) => l.startsWith('test worker: submodules failed for a job of '));
+    assert.ok(line, said.join('\n'));
+    assert.ok(lines(line.split(': see ')[1]).includes('git submodule status --recursive failed'));
+  } finally { await c.close(); }
+});
+
+test('two jobs with other submodule commits and a failed status read: both refused; the next good read installs', async () => {
+  const c = await coordinator();
+  try {
+    const { w, flag, log, suiteLog } = brokenStatus(c, 'status-twice');
+    await w.runJob(job(shas.subA));
+    await w.runJob(job(shas.subB));
+    assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.submodules, REFUSED.submodules]);
+    assert.equal(starts(log).length, 0);
+    assert.equal(lines(suiteLog).length, 0, 'no test start');
+    rmSync(flag);
+    await w.runJob(job(shas.subB));
+    assert.equal(c.calls.done[2].code, 0);
+    assert.match(c.calls.done[2].output, /sub=two /);
+    assert.equal(starts(log).length, 1);
   } finally { await c.close(); }
 });
 

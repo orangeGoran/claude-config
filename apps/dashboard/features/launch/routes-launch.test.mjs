@@ -14,6 +14,7 @@ import { RM_RETRY } from '../../test/teardown.mjs';
 
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 const QUOTA_SRC = readFileSync(new URL('./quota-guard.mjs', import.meta.url), 'utf8');
+const HOLDS_SRC = readFileSync(new URL('./line-holds.mjs', import.meta.url), 'utf8');
 
 /** writeJsonFile() of server.mjs. */
 const writeJsonFile = (f, o) => {
@@ -79,6 +80,13 @@ const fakeCtx = (over = {}) => {
     enginesNow: () => ({ load: () => ({ implement: 'claude', test: 'claude', 'code-review': 'claude', 'test-review': 'claude' }) }),
     addEvents: (proj, list) => { calls.addEvents.push({ proj, list }); },
     notifyMac: (proj, parts, query, opts) => { calls.notifyMac.push({ proj, parts, query, opts }); },
+    // no hold of the line: no question, no sprint reason, no merge wait, and no remote named origin
+    GATE_FRESH_MS: 60000,
+    poQuestions: () => [],
+    pipelineBase: () => 'main',
+    gitRaw: async (root, args) => (args[0] === 'remote' ? { ok: true, code: 0, out: '' } : { ok: false, code: 128, out: '' }),
+    conductorNow: () => ({ sprintHold: () => null, sprintPaused: () => false }),
+    sprintsNow: () => ({ mergeCheck: async () => null }),
     ...over,
   };
   return ctx;
@@ -98,7 +106,7 @@ test('routes/launch.mjs imports only Node built-ins and repo files (AGENTS.md: n
 });
 
 test('LAUNCH_NEEDS: every ctx.<name> of the module, and no other; a missing key is named', () => {
-  const used = new Set([...(SRC + QUOTA_SRC).matchAll(/\bctx\.([A-Za-z_]\w*)/g)].map((m) => m[1]));
+  const used = new Set([...(SRC + QUOTA_SRC + HOLDS_SRC).matchAll(/\bctx\.([A-Za-z_]\w*)/g)].map((m) => m[1]));
   assert.deepEqual([...used].filter((n) => !LAUNCH_NEEDS.includes(n)), []);
   assert.deepEqual(LAUNCH_NEEDS.filter((n) => !used.has(n)), []);
   const ctx = fakeCtx();
@@ -567,6 +575,171 @@ test('POST /api/launch with force: starts at once past a closed gate, takes the 
     assert.deepEqual(direct, { code: last(ctx).code, body: last(ctx).obj });
     assert.deepEqual(lines(), ['--to-pr demo-a.md'], 'nothing more started');
   } finally { rmSync(ctx.dir, RM_RETRY); }
+});
+
+/**
+ * Runs `fn(w)` with the queue on, the watcher lock held, no gap, and the plans `slugs` of the project `demo` (group `shop`)
+ * with a launcher that logs its arguments. `w.sprint` is the sprint reason and `w.merge(cache)` the merge wait now. With
+ * `w.block` true, the next `git remote` waits until `w.release()`; `w.blocked()` tells that it waits.
+ */
+const withLine = async (slugs, fn) => {
+  const w = { sprint: null, merge: () => null, usage: 0, block: false, lock: true };
+  let go = null;
+  w.blocked = () => !!go;
+  w.release = () => { w.block = false; const f = go; go = null; f?.(); };
+  const usageNow = () => ({ usageClaudeRefresh: async () => {}, usageCodex: () => ({ windows: [] }),
+    usageClaude: () => ({ windows: [{ name: 'seven_day', pct: w.usage, resetsAt: Date.now() + 86400000, at: Date.now() }], apiAt: Date.now() }) });
+  const ctx = fakeCtx({ queueOn: () => true, holdsLock: () => w.lock, takeLock: () => w.lock, GAP_MS: 0, usageNow,
+    chatEnd: () => {}, relatedEnv: () => '', enginesEnv: () => ({}), pipelineLive: async () => false,
+    pipelineModes: () => [{ id: 'pr', flag: '--to-pr', default: true }],
+    listPlans: async () => slugs.map((slug) => ({ slug, archived: false, live: false, worktree: false, run: null })),
+    gitRaw: async (root, args) => {
+      if (args[0] !== 'remote') return { ok: false, code: 128, out: '' };
+      if (w.block) await new Promise((r) => { go = r; });
+      return { ok: true, code: 0, out: '' };
+    },
+    conductorNow: () => ({ sprintHold: () => w.sprint, sprintPaused: () => false }),
+    sprintsNow: () => ({ mergeCheck: async (proj, slug, text, cache) => w.merge(cache, slug) }) });
+  const log = path.join(ctx.dir, 'launcher.log');
+  w.proj = projIn(ctx, { group: 'shop', launcherScript: path.join(ctx.dir, 'launcher.sh') });
+  ctx.allProjects = () => [w.proj];
+  w.ctx = ctx;
+  w.l = launchRoutes(ctx);
+  w.lines = () => { try { return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
+  w.launch = (...names) => w.l.launchPlans(w.proj, names.map((slug) => ({ slug, mode: 'pr' })));
+  w.item = (slug) => w.l.readQueue().find((q) => q.slug === slug) || null;
+  w.idle = () => pollUntil(() => !w.l.busy(), 'the end of the queue check');
+  /** Runs one queue check to its end. */
+  w.tick = async () => { await w.idle(); await w.l.queueTick(); await w.idle(); };
+  try {
+    mkdirSync(w.proj.plansDir, { recursive: true });
+    writeFileSync(w.proj.launcherScript, '#!/bin/bash\necho "$*" >> ' + JSON.stringify(log) + '\n', { mode: 0o755 });
+    for (const s of slugs) writeFileSync(path.join(w.proj.plansDir, s + '.md'), '# ' + s + '\n');
+    await fn(w);
+  } finally {
+    w.release();
+    await w.idle();
+    await pollUntil(() => ![...w.l.launches.values()].some((x) => x.state === 'starting'), 'the launcher children to exit');
+    rmSync(ctx.dir, RM_RETRY);
+  }
+};
+const SPRINT_WHY = "the plan's sprint demo is paused";
+
+test('launchPlans: the queue file keeps the holds of ▶ Launch; a second launch keeps id and at, and takes the new holds (#441)', async () => {
+  await withLine(['demo-a'], async (w) => {
+    w.lock = false;
+    await w.launch('demo-a');
+    const first = w.item('demo-a');
+    assert.deepEqual(first.holds, { sprint: [], po: [] });
+    w.sprint = SPRINT_WHY;
+    await w.launch('demo-a');
+    const second = w.item('demo-a');
+    assert.deepEqual([second.id, second.at], [first.id, first.at]);
+    assert.deepEqual(second.holds, { sprint: [SPRINT_WHY], po: [] });
+    assert.equal(w.l.queuedLaunch(w.l.readQueue(), 'demo/demo-a').held, null, 'no hold for a plan that was not checked');
+  });
+});
+
+test('the line: a sprint hold that came after ▶ Launch keeps the plan in line and lets the next one start (#441)', async () => {
+  await withLine(['demo-a', 'demo-b'], async (w) => {
+    w.lock = false;
+    await w.launch('demo-a');
+    w.sprint = SPRINT_WHY;
+    await w.launch('demo-b');   // launched by hand in the paused sprint: it stays free of the pause
+    await w.idle();
+    w.lock = true;
+    await w.tick();
+    await pollUntil(() => w.lines().length === 1, 'the start of demo-b');
+    assert.deepEqual(w.lines(), ['--to-pr demo-b.md']);
+    assert.equal(w.l.lineHeld(w.item('demo-a')), SPRINT_WHY);
+    assert.equal(w.l.queuedLaunch(w.l.readQueue(), 'demo/demo-a').held, SPRINT_WHY);
+    w.sprint = null;
+    await w.tick();
+    await pollUntil(() => w.lines().length === 2, 'the start of demo-a');
+    assert.equal(w.item('demo-a'), null);
+  });
+});
+
+test('the line: a sprint hold of ▶ Launch that ended leaves the queue file, also while the gate is closed (#441)', async () => {
+  await withLine(['demo-a'], async (w) => {
+    w.usage = 97;
+    w.sprint = SPRINT_WHY;
+    await w.launch('demo-a');
+    await w.tick();
+    assert.deepEqual(w.item('demo-a').holds.sprint, [SPRINT_WHY]);
+    w.sprint = null;
+    await w.tick();
+    assert.deepEqual(w.item('demo-a').holds, { sprint: [], po: [] });
+    w.sprint = SPRINT_WHY;
+    w.usage = 0;
+    await w.tick();
+    assert.deepEqual(w.lines(), []);
+    assert.equal(w.l.lineHeld(w.item('demo-a')), SPRINT_WHY, 'the second pause holds');
+  });
+});
+
+test('the line: a second ▶ Launch during the check is judged by its new holds (#441)', async () => {
+  await withLine(['demo-a'], async (w) => {
+    w.lock = false;
+    await w.launch('demo-a');
+    await w.idle();
+    w.sprint = SPRINT_WHY;
+    w.lock = true; w.block = true;
+    const check = w.l.queueTick();
+    await pollUntil(w.blocked, 'the check to wait in git');
+    await w.launch('demo-a');
+    w.release();
+    await check;
+    await pollUntil(() => w.lines().length === 1, 'the start');
+    await w.idle();
+    assert.equal(w.item('demo-a'), null);
+  });
+});
+
+for (const [name, stop, start] of [
+  ['⏸ Pause all', (w) => w.l.pause.set(true), (w) => w.l.pause.set(false)],
+  ['a usage hold', (w) => { w.usage = 97; }, (w) => { w.usage = 0; }],
+]) test('the line: ' + name + ' that comes while the check waits stops the start (#441)', async () => {
+  await withLine(['demo-a'], async (w) => {
+    w.block = true;
+    await w.launch('demo-a');
+    await pollUntil(w.blocked, 'the check to wait in git');
+    await stop(w);
+    w.release();
+    await w.idle();
+    assert.equal(w.l.launches.size, 0, 'no start');
+    assert.ok(w.item('demo-a'), 'the plan keeps its place');
+    assert.equal(w.item('demo-a').startedAt, undefined);
+    await start(w);
+    await w.tick();
+    await pollUntil(() => w.lines().length === 1, 'the start after it ended');
+  });
+});
+
+test('the line: a sprint that becomes active during the check of the first plan gives the second plan its merge wait (#441)', async () => {
+  await withLine(['demo-a', 'demo-b'], async (w) => {
+    const MERGE = 'waits for the merge of origin/main into sprint/demo';
+    let status = 'proposed';
+    // as sprintsOnce(): the sprint status stays in the Map that the caller gives
+    w.merge = (cache, slug) => {
+      if (!cache.has('sprints')) cache.set('sprints', status);
+      const now = cache.get('sprints');
+      if (slug === 'demo-a') { status = 'active'; w.sprint = null; }
+      return now === 'active' ? MERGE : null;
+    };
+    w.lock = false;
+    w.sprint = "the plan's sprint demo is proposed";
+    await w.launch('demo-a', 'demo-b');
+    await w.idle();
+    w.lock = true;
+    await w.tick();
+    assert.deepEqual([...w.l.launches.keys()], [], 'none starts');
+    assert.equal(w.l.lineHeld(w.item('demo-a')), 'the sprint changed: checked again at the next check');
+    assert.equal(w.l.lineHeld(w.item('demo-b')), MERGE);
+    await w.tick();
+    assert.equal(w.l.lineHeld(w.item('demo-a')), MERGE);
+    assert.deepEqual(w.lines(), []);
+  });
 });
 
 test('POST /api/unqueue: refused while the queue is off; removes a plan in line once', async () => {

@@ -377,6 +377,176 @@ test('a plan removed and added again gets 3 new retries after a not-on-origin sk
   } finally { unregister(['ps7-api', 'ps7-web']); }
 });
 
+const DIFFERS = 'the plan on origin/main differs from the local file: push or pull it';
+// commits the plan `slug` of the checkout `root` with `text` and pushes it to its origin
+const pushPlan = (root, slug, text) => {
+  writeFileSync(path.join(root, '.plans', slug + '.md'), text);
+  git(root, 'add', '.plans/' + slug + '.md'); git(root, 'commit', '-qm', 'plan ' + slug); git(root, 'push', '-q', 'origin', 'main');
+};
+const pushWaitOf = async (name, slug) => (await plan(name, slug)).pushWait;
+
+test('a met plan whose local edit is not pushed waits for the push, then starts once (#315)', async () => {
+  const api = makeRepo('pd1-api', { pipeline: false });
+  setPrs('pd1-api', [prRow(1, 'OPEN')]);
+  const web = originRepo('pd1-web', {});
+  pushPlan(web.root, 'edit', planText(['pd1-api PR #1 merged']));
+  setPrs('pd1-web', []);
+  try {
+    register([{ name: 'pd1-api', root: api }, { name: 'pd1-web', root: web.root }]);
+    await seen('pd1-api');
+    await seen('pd1-web');
+    const text = planText(['pd1-api PR #1 merged'], 'Do the new thing.');
+    writeFileSync(path.join(web.root, '.plans', 'edit.md'), text);
+    setPrs('pd1-api', [prRow(1, 'MERGED')]);
+    assert.equal(await settle(() => pushWaitOf('pd1-web', 'edit'), 'the push wait'), DIFFERS);
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), [], 'the old copy on origin does not start');
+    assert.equal(await pushWaitOf('pd1-web', 'edit'), DIFFERS);
+    pushPlan(web.root, 'edit', text);
+    assert.deepEqual(await settle(() => argsOf(web.root).length && argsOf(web.root), 'the start after the push'), ['--to-pr edit.md']);
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), ['--to-pr edit.md'], 'started once');
+    assert.equal(await pushWaitOf('pd1-web', 'edit'), null);
+  } finally { unregister(['pd1-api', 'pd1-web']); }
+});
+
+test('a failed start whose new Waits for lines are not pushed resets, and starts only after the push (#426)', async () => {
+  const api = makeRepo('pd2-api', { pipeline: false });
+  setPrs('pd2-api', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
+  // the first call prints a preflight SKIP line (a failed start); each call is in calls.log
+  const script = PIPE_SCRIPT.replace('echo "$*"', 'd="$(dirname "$0")"\necho "$*" >> "$d/calls.log"\n'
+    + 'if [ ! -f "$d/skipped" ]; then touch "$d/skipped"; echo "SKIP: preflight failed for w.md — test"; exit 0; fi\necho "$*"');
+  const web = originRepo('pd2-web', {}, script);
+  pushPlan(web.root, 'w', planText(['pd2-api PR #1 merged']));
+  setPrs('pd2-web', []);
+  const calls = () => { const f = path.join(web.root, '.claude', 'scripts', 'calls.log'); return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').length : 0; };
+  try {
+    register([{ name: 'pd2-api', root: api }, { name: 'pd2-web', root: web.root }]);
+    await settle(async () => ofType(await events('pd2-web'), 'auto-launch-failed').length === 1, 'the failed start');
+    const text = planText(['pd2-api PR #2 merged']);
+    writeFileSync(path.join(web.root, '.plans', 'w.md'), text);
+    await settle(async () => ofType(await events('pd2-web'), 'auto-launch-reset').length === 1, 'the reset');
+    assert.equal(await settle(() => pushWaitOf('pd2-web', 'w'), 'the push wait'), DIFFERS);
+    await ticks(3);
+    await quiet();
+    assert.equal(calls(), 1, 'no second launcher call before the push');
+    pushPlan(web.root, 'w', text);
+    await settle(() => calls() === 2, 'the second start');
+    await ticks(3);
+    await quiet();
+    assert.equal(calls(), 2, 'one second call');
+    assert.deepEqual(argsOf(web.root), ['--to-pr w.md']);
+  } finally { unregister(['pd2-api', 'pd2-web']); }
+});
+
+test('a met plan behind a closed gate whose new Waits for lines are not pushed starts only after the push (#426)', async () => {
+  const api = makeRepo('pd3-api', { pipeline: false });
+  setPrs('pd3-api', [prRow(1, 'MERGED'), prRow(2, 'MERGED')]);
+  const web = originRepo('pd3-web', {});
+  pushPlan(web.root, 'met', planText(['pd3-api PR #1 merged']));
+  setPrs('pd3-web', []);
+  try {
+    setLoad(HIGH);
+    register([{ name: 'pd3-api', root: api }, { name: 'pd3-web', root: web.root }]);
+    await settle(async () => ofType(await events('pd3-web'), 'wait-met').length === 1, 'the met wait');
+    const text = planText(['pd3-api PR #2 merged']);
+    writeFileSync(path.join(web.root, '.plans', 'met.md'), text);
+    await settle(async () => ofType(await events('pd3-web'), 'wait-reset').length === 1, 'the wait reset');
+    await resetGate();
+    assert.equal(await settle(() => pushWaitOf('pd3-web', 'met'), 'the push wait'), DIFFERS);
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), [], 'no start of the old copy after the gate opens');
+    pushPlan(web.root, 'met', text);
+    await settle(() => argsOf(web.root).length, 'the start after the push');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), ['--to-pr met.md'], 'started once');
+  } finally { await resetGate(); unregister(['pd3-api', 'pd3-web']); }
+});
+
+test('a met plan whose newer text is only on origin waits for the pull, also when nothing fetched it (#315)', async () => {
+  const api = makeRepo('pd4-api', { pipeline: false });
+  setPrs('pd4-api', [prRow(1, 'OPEN')]);
+  const web = originRepo('pd4-web', {});
+  pushPlan(web.root, 'old', planText(['pd4-api PR #1 merged']));
+  setPrs('pd4-web', []);
+  try {
+    register([{ name: 'pd4-api', root: api }, { name: 'pd4-web', root: web.root }]);
+    await seen('pd4-api');
+    await seen('pd4-web');
+    const other = path.join(tmp, 'pd4-web-other');
+    git(tmp, 'clone', '-q', web.origin, other);
+    pushPlan(other, 'old', planText(['pd4-api PR #1 merged'], 'Do the newer thing.'));
+    assert.notEqual(git(web.root, 'rev-parse', 'origin/main'), git(other, 'rev-parse', 'HEAD'), 'the checkout did not fetch');
+    setPrs('pd4-api', [prRow(1, 'MERGED')]);
+    assert.equal(await settle(() => pushWaitOf('pd4-web', 'old'), 'the push wait'), DIFFERS);
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), [], 'no start of a text that the checkout does not have');
+    git(web.root, 'pull', '-q', '--ff-only', 'origin', 'main');
+    await settle(() => argsOf(web.root).length, 'the start after the pull');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), ['--to-pr old.md'], 'started once');
+  } finally { unregister(['pd4-api', 'pd4-web']); }
+});
+
+test('a met plan does not start after a failed fetch, and starts when origin answers again (#315)', async () => {
+  const api = makeRepo('pd5-api', { pipeline: false });
+  setPrs('pd5-api', [prRow(1, 'OPEN')]);
+  const web = originRepo('pd5-web', {});
+  pushPlan(web.root, 'net', planText(['pd5-api PR #1 merged']));
+  setPrs('pd5-web', []);
+  try {
+    register([{ name: 'pd5-api', root: api }, { name: 'pd5-web', root: web.root }]);
+    await seen('pd5-api');
+    await seen('pd5-web');
+    renameSync(web.origin, web.origin + '.away');
+    setPrs('pd5-api', [prRow(1, 'MERGED')]);
+    const why = 'cannot fetch origin/main: tried again at the next check';
+    assert.equal(await settle(() => pushWaitOf('pd5-web', 'net'), 'the fetch hold'), why);
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), [], 'no start after a failed fetch');
+    assert.equal(await pushWaitOf('pd5-web', 'net'), why);
+    renameSync(web.origin + '.away', web.origin);
+    await settle(() => argsOf(web.root).length, 'the start after the fetch works');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), ['--to-pr net.md'], 'started once');
+    assert.equal(await pushWaitOf('pd5-web', 'net'), null);
+  } finally { unregister(['pd5-api', 'pd5-web']); }
+});
+
+test('a met plan whose checkout lost its origin ref stays held while origin is away, then the check fetches it and the plan starts (#315)', async () => {
+  const api = makeRepo('pd6-api', { pipeline: false });
+  setPrs('pd6-api', [prRow(1, 'OPEN')]);
+  const web = originRepo('pd6-web', {});
+  pushPlan(web.root, 'ref', planText(['pd6-api PR #1 merged']));
+  setPrs('pd6-web', []);
+  try {
+    register([{ name: 'pd6-api', root: api }, { name: 'pd6-web', root: web.root }]);
+    await seen('pd6-api');
+    await seen('pd6-web');
+    renameSync(web.origin, web.origin + '.away');
+    git(web.root, 'update-ref', '-d', 'refs/remotes/origin/main');
+    setPrs('pd6-api', [prRow(1, 'MERGED')]);
+    await settle(async () => ofType(await events('pd6-web'), 'wait-met').length === 1, 'the met wait');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), [], 'no start while git cannot read the origin copy');
+    renameSync(web.origin + '.away', web.origin);
+    await settle(() => argsOf(web.root).length, 'the start after the ref is back');
+    await ticks(3);
+    await quiet();
+    assert.deepEqual(argsOf(web.root), ['--to-pr ref.md'], 'started once');
+    assert.equal(git(web.root, 'rev-parse', 'origin/main'), git(web.root, 'rev-parse', 'HEAD'), 'the check made the ref again');
+  } finally { unregister(['pd6-api', 'pd6-web']); }
+});
+
 test('a parked plan never starts by itself', async () => {
   const api = makeRepo('api8', { pipeline: false });
   setPrs('api8', [prRow(1, 'MERGED')]);

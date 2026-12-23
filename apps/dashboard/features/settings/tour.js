@@ -1,4 +1,4 @@
-import { showSideBar } from '../../page/js/shell/activity-bar.js';
+import { hideSideNarrow, showSideBar } from '../../page/js/shell/activity-bar.js';
 
 let ctx;
 let byId, esc, setPage, syncUrl, renderList, renderDetail;
@@ -13,13 +13,14 @@ export function initTour(operations) {
 const TOUR = [
   { el: () => byId('actbar'), title: 'The icon bar',
     get body() { return 'From the top: Plans shows or hides the plan list (' + (ctx.IS_MAC ? '⌘B' : 'Ctrl+B') + '), Chats lists the chats, Ship shows the plans, Stats shows the run log. Settings is at the bottom.'; } },
-  { el: () => document.querySelector('aside'), title: 'Your plans',
+  // on a phone the side bar and the plan view do not show together: each step shows the part that it points at
+  { el: () => { showSideBar(); return document.querySelector('aside'); }, title: 'Your plans',
     body: 'Every .md file in each repo’s plans folder, grouped by client and project. Click one to open it. ' +
       'Plans that are running, or finished and waiting for your review, pin to the top of this list.' },
-  { el: () => byId('detail'), title: 'The open plan',
+  { el: () => { hideSideNarrow(); return byId('detail'); }, title: 'The open plan',
     body: 'A plain-language summary, its status and tags, the controls to launch it, and the full plan text. ' +
       'A launched plan runs in the background; you can close the tab.' },
-  { el: () => document.querySelector('.launchbar'), title: 'Run several at once',
+  { el: () => { showSideBar(); return document.querySelector('.launchbar'); }, title: 'Run several at once',
     body: 'Tick plans in the list (or double-click them) and they queue down here. One press starts them all.' },
   { el: () => ctx.nativeMenu ? document.querySelector('.mainhd .hdl') : byId('hdmenuBtn'), get title() { return ctx.nativeMenu ? 'The menu bar' : 'The ⋯ menu'; },
     get body() {

@@ -1787,12 +1787,13 @@ test('macOnlyOf and markedFiles: a submodule or a nested one that is not checked
   } finally { rmSync(r.dir, { recursive: true, force: true }); }
 });
 
-test('the repo\'s own marks: exactly the 5 tracked Mac-only test files have a mark line', async () => {
+test('the repo\'s own marks: exactly the 7 tracked Mac-only test files have a mark line', async () => {
   const repoRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
   // markedFiles also reads untracked files by design; a stray file of a local checkout must not fail this test
   const tracked = new Set(execFileSync('git', ['ls-files', '-z'], { cwd: repoRoot, encoding: 'utf8' }).split('\0'));
   assert.deepEqual([...await markedFiles(repoRoot)].filter((f) => tracked.has(f)).sort(), [
-    'apps/ab-test/test/sampler.test.mjs', 'apps/dashboard/test/restart.test.mjs', 'apps/plans-mac/test/build.test.mjs', 'apps/scout/test/scout.test.mjs', 'test/setup-paths.test.mjs',
+    'apps/ab-test/test/sampler.test.mjs', 'apps/dashboard/test/restart.test.mjs', 'apps/plans-mac/test/build.test.mjs', 'apps/scout/test/scout.test.mjs',
+    'apps/test-worker/test/worker-snapshot.test.mjs', 'apps/test-worker/test/worker.test.mjs', 'test/setup-paths.test.mjs',
   ]);
 });
 

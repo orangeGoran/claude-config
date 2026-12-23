@@ -124,7 +124,7 @@ test('a snapshot job runs in its own folder with a local git repo; the next job 
     const d1 = await run(one);
     assert.equal(d1.code, 0, JSON.stringify(d1));
     assert.match(w.text(), / got job \S+ [0-9a-f]{7} full \(snapshot\)$/m);
-    assert.equal(c.calls.next[0].caps, 'patch,snapshot');
+    assert.equal(c.calls.next[0].caps, 'patch,snapshot,update');
     assert.equal(c.calls.manifest[0].name, 'mini');
     assert.equal(c.calls.files.length, 1);
     assert.deepEqual([...c.calls.files[0]].sort(), [...one.bytes.keys()].sort());

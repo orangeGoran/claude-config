@@ -184,9 +184,13 @@ export function refusalDetail(d) {
  * `waiting` (and to a live poll of its worker at once), at most 2 hands; a late receipt of a `waiting` job that was
  * handed before counts.
  * Gives:
- * - `seen(name, { budget, os, caps, speed })`: notes a worker that asks for work (`caps`: the words of its poll, for
- *   example `['patch']`; `speed`: its speed score `{ ms, at, v }` of the poll, or null). Its old poll ends with null
- *   (a new request of the worker means it does not read the old one). The match reads the speed (see the match).
+ * - `seen(name, { budget, os, caps, speed, id })` → true or false: notes a worker that asks for work (`caps`: the words
+ *   of its poll, for example `['patch']`; `speed`: its speed score `{ ms, at, v }` of the poll, or null; `id`: the random
+ *   id of the worker, default null for an old worker). Its old poll ends with null (a new request of the worker means it
+ *   does not read the old one). The match reads the speed (see the match). One worker per name: false, and nothing
+ *   changes, while a worker with another id has the name, which is while its poll is live or for 60 s (SEEN_MS) after
+ *   the end of its last poll. A worker with no id does not hold its name. Example: `mini` with id A polls → true; `mini`
+ *   with id B → false; 60 s after the last poll of A ended, id B → true. Call `wait()` only after true.
  * - `wait(name, alive)` → `{ promise, drop() }`: the long poll of a worker. The promise gives a job
  *   (`{ id, origin, sha, suite, part, parts, args, os }`) or null. A second wait of the same name ends the
  *   first with null before any job is handed. `drop()` ends it with null; a job that is not handed stays for the
@@ -311,7 +315,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
 
   const workerOf = (name) => {
     let w = workers.get(name);
-    if (!w) { w = { name, budget: 1, os: '', caps: [], speed: null, seen: now(), poll: null }; workers.set(name, w); }
+    if (!w) { w = { name, budget: 1, os: '', caps: [], speed: null, id: null, seen: now(), nameAt: now(), poll: null }; workers.set(name, w); }
     return w;
   };
   /** The kept patch data of the sha256, or null. Jobs with the same sha256 (the parts of one run) share one Buffer. */
@@ -380,6 +384,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     j.state = 'handed';
     j.handedAt = now();
     w.handAt = j.handedAt;
+    w.nameAt = j.handedAt;
     // the run time counts from the first hand only
     j.firstAt ??= now();
     j.hands = (j.hands || 0) + 1;
@@ -480,6 +485,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       w.poll = null;
       if (!poll.alive()) { poll.resolve(null); continue; }
       w.update = 'sent';
+      // the update ends the poll: the name time counts from here, as in hand() and drop()
+      w.nameAt = now();
       poll.resolve({ update: true });
     }
     // read at most once per run, and only when a job is queued: the score of this computer can come from a file
@@ -549,7 +556,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   };
 
   return {
-    seen(name, { budget, os, caps, speed, version, updateError }) {
+    seen(name, { budget, os, caps, speed, version, updateError, id = null }) {
+      // one worker per name: another live worker keeps its poll, its time and its caps
+      const had = workers.get(name);
+      if (had?.id && had.id !== id && (had.poll?.alive() || now() - had.nameAt < SEEN_MS)) return false;
       endPoll(name);
       expire();
       const w = workerOf(name);
@@ -561,7 +571,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       w.os = os;
       w.caps = Array.isArray(caps) ? caps : [];
       w.speed = speed && typeof speed === 'object' ? { ms: speed.ms, at: speed.at, v: speed.v } : null;
+      w.id = id;
       w.seen = now();
+      w.nameAt = w.seen;
+      return true;
     },
 
     wait(name, alive = () => true) {
@@ -579,7 +592,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       const waiting = [...jobs.values()].filter((j) => j.worker === name && j.state === 'waiting').sort((x, y) => x.at - y.at);
       for (const j of waiting) if (w.poll !== poll || hand(j)) break;
       match();
-      const drop = () => { if (w.poll === poll) { w.poll = null; resolve(null); } };
+      // the name time counts from the end of the poll: an idle poll is open for 50 s, and its start would leave only 10 s
+      const drop = () => { if (w.poll === poll) { w.poll = null; w.nameAt = now(); resolve(null); } };
       return { promise, drop };
     },
 

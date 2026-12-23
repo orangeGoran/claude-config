@@ -329,7 +329,8 @@ const listPlans = async (proj) => {
         sprintBaseHold: proj.group && sprintList ? conductor.sprintBaseHold(proj.group, content, sprintList) : null,
         // the plan file is not on origin/sprint/<x> yet: the watcher waits for the merge of the base branch (sprint-merge.mjs, D9)
         sprintMergeWait: proj.group ? sprints.mergeWait(proj.name, slug) : null,
-        // a met plan whose file is not on origin/<base> yet: the watcher waits for the push (watch.json pushWaits, #313)
+        // why the watcher holds a met plan: its file is not on origin/<base> yet or differs there, or the fetch before
+        // the start failed (watch.json pushWaits, #313, #315)
         pushWait: (w && typeof w === 'object' && w.pushWaits && typeof w.pushWaits[slug] === 'string') ? w.pushWaits[slug] : null,
         // why the auto-resume after a usage limit does not start now (watch.json resumeHolds, #394 D8)
         resumeHeld: (!live && w && typeof w === 'object' && w.resumeHolds && typeof w.resumeHolds === 'object'
