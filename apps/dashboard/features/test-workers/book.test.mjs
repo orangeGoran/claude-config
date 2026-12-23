@@ -102,6 +102,88 @@ test('a second wait of the same name ends the first with null', async () => {
   assert.equal(book.workers()[0].polling, true);
 });
 
+// --- one worker per name ---
+
+const ID_A = '11111111-1111-4111-8111-111111111111';
+const ID_B = '22222222-2222-4222-8222-222222222222';
+/** A poll of `mini` with the id `id` (null: an old worker). */
+const ask = (book, id, budget = 6) => book.seen('mini', { budget, os: 'darwin', caps: [], speed: null, ...(id ? { id } : {}) });
+
+test('one worker per name: a second live worker gets false, and the poll, the budget and the job of the first stay', async () => {
+  const { book } = fake();
+  assert.equal(ask(book, ID_A), true);
+  const poll = book.wait('mini');
+  assert.equal(ask(book, ID_B, 2), false);
+  assert.equal(await settled(poll.promise), 'pending', 'the poll of A is still open');
+  assert.equal(book.workers()[0].budget, 6);
+  assert.equal(book.workers()[0].polling, true);
+  assert.equal(book.offer(spec('1-1-1')).state, 'reserved');
+  assert.equal(book.confirm('1-1-1'), 'given');
+  assert.equal((await poll.promise).id, '1-1-1');
+});
+
+test('one worker per name: the same id polls again (a reconnect) → true, and its old poll ends with null', async () => {
+  const { book } = fake();
+  ask(book, ID_A);
+  const old = book.wait('mini');
+  assert.equal(ask(book, ID_A), true);
+  assert.equal(await old.promise, null);
+});
+
+test('one worker per name: the name is free 60 s after the last poll, and then the first worker is refused', () => {
+  const { book, tick } = fake();
+  ask(book, ID_A);
+  book.wait('mini').drop();
+  tick(59_000);
+  assert.equal(ask(book, ID_B), false);
+  tick(1_000);
+  assert.equal(ask(book, ID_B), true, 'the refused poll at 59 s did not make the wait longer');
+  assert.equal(ask(book, ID_A), false);
+});
+
+test('one worker per name: the 60 s count from the end of a 50 s poll, also of a poll that got a job', () => {
+  for (const withJob of [false, true]) {
+    const { book, tick } = fake();
+    ask(book, ID_A);
+    const poll = book.wait('mini');
+    tick(50_000);
+    if (withJob) {
+      book.offer(spec('1-1-1'));
+      assert.equal(book.confirm('1-1-1'), 'given');
+    } else poll.drop();
+    tick(59_000);
+    assert.equal(ask(book, ID_B), false, '59 s after the end, 109 s after the start');
+    tick(1_000);
+    assert.equal(ask(book, ID_B), true);
+  }
+});
+
+test('one worker per name: an open poll holds the name after 60 s; a poll with a closed socket does not', async () => {
+  const live = fake();
+  ask(live.book, ID_A);
+  live.book.wait('mini');
+  live.tick(60_000);
+  assert.equal(ask(live.book, ID_B), false);
+
+  const dead = fake();
+  ask(dead.book, ID_A);
+  const poll = dead.book.wait('mini', () => false);
+  dead.tick(60_000);
+  assert.equal(ask(dead.book, ID_B), true);
+  assert.equal(await poll.promise, null);
+});
+
+test('one worker per name: a worker with no id does not hold the name, and cannot take it from a worker with an id', async () => {
+  const { book } = fake();
+  assert.equal(ask(book, null), true);
+  const first = book.wait('mini');
+  assert.equal(ask(book, null), true, 'two old workers: the rule of the old workers');
+  assert.equal(await first.promise, null);
+  book.wait('mini');
+  assert.equal(ask(book, ID_B), true, 'a worker with an id takes the name');
+  assert.equal(ask(book, null), false);
+});
+
 /** Gives a book with one running job `1-1-1` on `mini` (handed, then its first beat). `opts` go to makeBook(). */
 async function running(opts) {
   const f = fake(opts);
