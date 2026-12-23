@@ -915,7 +915,7 @@ A Bash ask whose whole input shows unchanged gets the input as a code block and 
 Resume does what ▶ Resume does, and also refuses a finished run, a plan whose chat works, a plan on ⏸ Hold and a time with the usage hold on; the toast says the result.
 A reply to a conductor card goes to the group's conductor as your message; a reply to a run card too, with the plan name in front (`About the plan <project>/<slug>: `).
 The conductor's next message to you comes as a reply in the same thread (within 24 hours).
-`/status <group>` (or `/status` with one group) gives the lines of `dash ledger <group>` without the ledger file, with Open. Other text gives the help.
+`/status <group>` (or `/status` with one group) gives a short status card with Open: when the next first change is expected, what needs you, the running plans, the queue, what is done and the settings. Other text gives the help.
 A message or tap that reaches the server just before a crash, or while the watcher moves to another dashboard, can be lost (each update acts at most once): send it again.
 The sent cards and their buttons are in `~/.claude/pipeline-dashboard/telegram-bot.json`.
 
