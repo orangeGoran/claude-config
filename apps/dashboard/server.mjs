@@ -126,6 +126,10 @@ Environment
                       a gate check that takes this long or more, in ms, writes a
                       launch gate: slow check line in the log (default 5000, at
                       most 600000; 0: every check)
+  DASH_SHARE_HOLD_MS=<n>
+                      how long the other groups wait for a group that has the turn
+                      (slot shares) but starts no plan, in ms (default 300000, at
+                      most 1 day)
   DASH_ORIGIN_FETCH_MS=<n>
                       the limit of the git fetch of origin/<base> before a plan
                       starts from the line or by its Waits for lines, in ms

@@ -153,6 +153,8 @@ const KNOWN_USES = {
   // Palette actions use the settings and guide.
   // Palette commands and labels use the tab module at load time.
   'features/palette/palette.js': ['settings', 'tabs', 'chat'],
+  // The settings form shows the card of the slot shares below the run limit.
+  'features/settings/panel.js': ['launch'],
   // The shared page module tests cover settings and guide.
   'test/page-modules-b.test.mjs': ['settings'],
   // The legacy CLI forwards to Insights.

@@ -139,6 +139,64 @@ test('Resume all: a held plan waits, and a run that is live or has no worktree l
   } finally { w.done(); }
 });
 
+/**
+ * A world with `demo` in the group acme and `other` in the group beta, and the run limit 4 (3 slots and 1 slot).
+ * `w.rows[<project>]` are the plan rows, `w.reads` counts the listPlans() calls.
+ */
+const groupWorld = (over = {}) => {
+  let w;
+  const rows = { demo: [], other: [] };
+  const allProjects = () => [{ ...w.proj, group: 'acme' }, { ...w.proj, name: 'other', group: 'beta' }];
+  w = world({ allProjects, listPlans: async (p) => { w.reads += 1; return rows[p.name]; }, ...over });
+  Object.assign(w, { rows, reads: 0 });
+  writeFileSync(path.join(w.dir, 'launch-gate.json'), JSON.stringify({ maxRuns: 4 }));
+  return w;
+};
+const rowOf = (project, slug, over = {}) => ({ key: project + '/' + slug, slug, archived: false, live: false, worktree: false, run: null, ...over });
+
+test('Resume all: a stopped run of a group at its share waits for a group below its share; one check reads the plans one time', async () => {
+  const w = groupWorld(), [a, b, c] = [S('stopped'), S('ready'), S('line')];
+  try {
+    mkdirSync(path.join(w.dir, 'wt', a), { recursive: true });
+    w.launch.pause.add('demo', a);
+    w.rows.demo = [1, 2, 3].map((n) => rowOf('demo', 'live' + n, { live: true }));
+    w.rows.demo.push(rowOf('demo', a, { worktree: true }), rowOf('demo', c, { launch: { state: 'queued' } }));
+    w.rows.other = [rowOf('other', b, { go: { held: null } })];
+    writeFileSync(path.join(w.proj.plansDir, c + '.md'), '# Plan\n');
+    w.ctx.writeJsonFile(w.launch.itemFile('demo', c), { id: 'c', project: 'demo', slug: c, mode: 'pr', at: new Date().toISOString() });
+    await w.launch.queueTick();
+    assert.deepEqual([keys(w), w.args()], [[a], []]);
+    assert.equal(w.reads, 2, 'one read per project');
+    w.rows.other = [];
+    await w.launch.queueTick();
+    await until(() => w.args().length === 1, 'the stopped run resumes');
+    assert.deepEqual([keys(w), w.args()], [[], ['--resume ' + a + ' --to-pr']]);
+  } finally { w.done(); }
+});
+
+test('Resume all: a stopped run whose plan is in done/ makes its group ready, a held one does not', async () => {
+  const meta = {}, w = groupWorld({ loadMeta: () => meta }), a = S('done');
+  try {
+    w.launch.pause.add('other', a);
+    w.rows.other = [rowOf('other', a, { archived: true, worktree: true })];
+    assert.deepEqual((await w.launch.gateNow(w.ctx.allProjects())).share.ready.beta, ['other/' + a]);
+    meta[a] = { hold: true };
+    assert.deepEqual((await w.launch.gateNow(w.ctx.allProjects())).share.ready.beta, []);
+  } finally { w.done(); }
+});
+
+test('Resume all with the launch line off: the runs of both groups resume at once', async () => {
+  const w = groupWorld({ queueOn: () => false }), [a, b] = [S('acme'), S('beta')];
+  try {
+    w.launch.pause.add('demo', a);
+    w.launch.pause.add('other', b);
+    w.rows.demo = [1, 2, 3].map((n) => rowOf('demo', 'live' + n, { live: true }));
+    await w.resumeAll();
+    await until(() => w.args().length === 2, 'both runs resume');
+    assert.deepEqual(w.args().sort(), ['--resume ' + a + ' --to-pr', '--resume ' + b + ' --to-pr'].sort());
+  } finally { w.done(); }
+});
+
 test('a run whose launcher sets up during Pause all is stopped when its session started', async () => {
   const w = world(), a = S('starting'), key = 'demo/' + a;
   try {

@@ -128,6 +128,43 @@ test('listPlans: the held auto-resume of watch.json resumeHolds is the row field
     assert.deepEqual(await heldOf(), { a: null, b: null });
   } finally { rmSync(pdir, { recursive: true, force: true }); }
 });
+test('listPlans: shareWait of a fresh gate check, resumeHeld of a run that Pause all stopped, and autoStarted', async () => {
+  const pdir = mkdtempSync(path.join(os.tmpdir(), 'runs-share-'));
+  try {
+    const pproj = { ...proj, group: 'acme', root: pdir, plansDir: path.join(pdir, 'plans'), doneDir: path.join(pdir, 'done'),
+      validDir: path.join(pdir, 'valid'), stateDir: path.join(pdir, 'state'), runsFile: path.join(pdir, 'state/runs.json') };
+    mkdirSync(pproj.plansDir, { recursive: true });
+    for (const s of ['a', 'b']) writeFileSync(path.join(pproj.plansDir, s + '.md'), '# Plan: ' + s + '\n');
+    const wfile = path.join(pdir, 'watch.json');
+    const TEXT = 'waits for beta: 0 of its 2 slots are in use (slot shares)';
+    const order = ['example/z'], asked = [];
+    let gate = null;
+    const papi = projectRunsRoutes({ ...ctx, GATE_FRESH_MS: 60000, watchFile: () => wfile, loadOrder: () => order, startReadyNow: () => new Set(),
+      sprintsNow: () => ({ load: () => [], mergeWait: () => null }), conductorNow: () => ({ sprintBaseHold: () => null }),
+      launchNow: () => ({ launches: new Map(), queuedLaunch: () => null, lastGate: () => gate,
+        shareWait: (g, group, key, o) => { asked.push([g === gate, group, key, o]); return key === 'example/a' ? TEXT : null; } }) });
+    const fields = async () => Object.fromEntries((await papi.listPlans(pproj)).map((r) => [r.slug, [r.shareWait, r.resumeHeld]]));
+    assert.deepEqual(await fields(), { a: [null, null], b: [null, null] }, 'no gate check yet');
+    // a fresh check: the text of the gate module, asked with the group, the plan key and the order that was read already
+    gate = { open: true, reason: null, at: Date.now(), share: { paused: new Set() } };
+    assert.deepEqual(await fields(), { a: [TEXT, null], b: [null, null] });
+    assert.deepEqual(asked.find((x) => x[2] === 'example/a'), [true, 'acme', 'example/a', order]);
+    // a run that Pause all stopped shows the share text also as its held resume; the saved hold of the watcher wins
+    gate.share.paused.add('example/a').add('example/b');
+    assert.deepEqual(await fields(), { a: [TEXT, TEXT], b: [null, null] });
+    writeFileSync(wfile, JSON.stringify({ launched: { b: { at: 1 } }, resumeHolds: { a: { reason: 'the plan is on hold' } } }));
+    assert.deepEqual(await fields(), { a: [TEXT, 'the plan is on hold'], b: [null, null] });
+    assert.deepEqual(Object.fromEntries((await papi.listPlans(pproj)).map((r) => [r.slug, r.autoStarted])), { a: false, b: true });
+    rmSync(wfile);
+    // an old check gives no text
+    gate.at = Date.now() - 61000;
+    assert.deepEqual(await fields(), { a: [null, null], b: [null, null] });
+    // a live row waits for nothing
+    gate.at = Date.now();
+    papi.saveRuns(pproj, { a: { pid: process.pid, startedAt: '2026-01-01' } });
+    assert.deepEqual(await fields(), { a: [null, null], b: [null, null] });
+  } finally { rmSync(pdir, { recursive: true, force: true }); }
+});
 test('listPlans: a settled plan file is parsed once until its mtime, size or inode changes; a moved plan drops its entry', async () => {
   const cdir = mkdtempSync(path.join(os.tmpdir(), 'runs-cache-'));
   try {
