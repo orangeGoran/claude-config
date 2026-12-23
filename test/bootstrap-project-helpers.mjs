@@ -99,7 +99,9 @@ export const renderedFiles = (repo, rel = '') => readdirSync(path.join(repo, rel
   .flatMap((d) => (d.isDirectory() ? renderedFiles(repo, path.join(rel, d.name)) : [path.join(rel, d.name)]));
 
 export const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-export const CHAIN_SLUG = '20261210-090000-order-notes';
+// with the pid: the fake claude has this slug in its command line, and the dashboard's live check (pipelineLive()) reads
+// the processes of the whole computer
+export const CHAIN_SLUG = `20261210-090000-order-notes-p${process.pid}`;
 export const chainReport = (mode = 'pr', status = 'RUNNING', timeline = []) => [`# Auto-pipeline run: ${CHAIN_SLUG}`, '',
   `- **Plan**: .plans/${CHAIN_SLUG}.md`, `- **Mode**: ${mode} (made-up label)`, '- **Outcome**: running', '',
   `## Status: ${status}`, '', '## Timeline', '', '- 09:00:00 — preflight passed', ...timeline, ''].join('\n');

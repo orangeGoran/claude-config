@@ -3,8 +3,11 @@ import { chmodSync } from 'node:fs';
 import { assert, spawn, writeFileSync, readFileSync, unlinkSync, rmSync, server, path, git, ticks, settle, quiet, register, unregister, ghData, ago, setPrs, stateDir, watchJson, seen, events, ofType, prWorld, prBranch, stackedBranch, parentPr, mergeOnOrigin, pkgAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, ghCalls } from './watcher-helpers.mjs';
 
 // The stack step (docs/plans-dashboard.md, "Waits for and the event watcher"): a stacked PR follows its parent PR.
-// A is #40 on auto/st-a (base main), B is #41 on auto/st-b (base auto/st-a). The fake gh runs no jq, so parentPr()
-// writes each single-PR answer again after each setPrs().
+// A is #40 on auto/st-a (base main), B is #41 on B_BRANCH (base auto/st-a). The fake gh runs no jq, so parentPr()
+// writes each single-PR answer again after each setPrs(). The slug of B has the pid: some tests start a process with its
+// run mark, and the live check reads the processes of the whole computer.
+const ST_B = 'st-b-' + process.pid;
+const B_BRANCH = 'auto/' + ST_B;
 
 const runReport = (w, slug, { base = 'auto/st-a', final = 'main', stacked = '#40' } = {}) =>
   writeFileSync(path.join(w.root, '.plans', 'auto-runs', slug + '.md'), '# Auto-pipeline run: ' + slug + '\n\n- **Plan**: .plans/' + slug + '.md\n'
@@ -30,9 +33,9 @@ const MOVE_KEYS = ['number', 'from', 'to', 'result', 'report', 'update'];
 const stackWorld = async (name, { entry, report = {} } = {}) => {
   const w = prWorld(name, { entry });
   const a = prBranch(w, 'auto/st-a', { version: '1.5.0' });
-  const b = stackedBranch(w, 'auto/st-b', 'auto/st-a', { version: '1.6.0' });
-  setPrs(w.name, [prow(w, 40, 'auto/st-a', a), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'auto/st-a' })]);
-  if (report) runReport(w, 'st-b', report);
+  const b = stackedBranch(w, B_BRANCH, 'auto/st-a', { version: '1.6.0' });
+  setPrs(w.name, [prow(w, 40, 'auto/st-a', a), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'auto/st-a' })]);
+  if (report) runReport(w, ST_B, report);
   register([w.entry]);
   await seen(w.name);
   return { w, a, b };
@@ -40,14 +43,14 @@ const stackWorld = async (name, { entry, report = {} } = {}) => {
 /** A merges into main on origin (a squash); the rows and the single-PR answers say so. `bRow` changes B's row. */
 const mergeA = (w, a, b, { bRow = {}, more = [], parent = {}, stackedPr = {} } = {}) => {
   mergeOnOrigin(w, 'auto/st-a', { squash: true });
-  setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'auto/st-a', ...bRow }), ...more]);
+  setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'auto/st-a', ...bRow }), ...more]);
   parentPr(w, 40, 'auto/st-a', { merged: true, base: 'main', ...parent });
-  parentPr(w, 41, 'auto/st-b', { base: bRow.baseRefName || 'auto/st-a', state: 'open', ...stackedPr });
+  parentPr(w, 41, B_BRANCH, { base: bRow.baseRefName || 'auto/st-a', state: 'open', ...stackedPr });
 };
 const stacksOf = (name) => watchJson(name).stacks;
 /** Waits for the open-PR list lag wait of B's report, then dates the entry 3 minutes back (again after a tick that saved over it) until it goes. */
 const lagThenGone = async (name) => {
-  await settle(() => /^no open PR of auto\/st-b on main yet$/.test(stacksOf(name)?.['auto/st-a']?.lastReason || ''), 'the lag wait');
+  await settle(() => stacksOf(name)?.['auto/st-a']?.lastReason === 'no open PR of ' + B_BRANCH + ' on main yet', 'the lag wait');
   await settle(() => {
     if (!stacksOf(name)?.['auto/st-a']) return true;
     editWatch(name, (j) => { if (j.stacks?.['auto/st-a']) j.stacks['auto/st-a'].at = new Date(Date.now() - 3 * 60 * 1000).toISOString(); });
@@ -59,12 +62,12 @@ test('stack: a new head of the parent PR is merged into the stacked PR, once', a
   const { w, b } = await stackWorld('st-head');
   try {
     const a2 = stackedBranch(w, 'auto/st-a', 'auto/st-a');
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a2), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'auto/st-a' })]);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a2), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'auto/st-a' })]);
     const [ev] = await waitPrUpdates(w.name, 1);
     assert.deepEqual(fields(ev, ['number', 'base', 'result', 'after']), { number: 41, base: 'auto/st-a', result: 'updated', after: 40 }, JSON.stringify(ev));
-    assert.equal(git(w.origin, 'rev-parse', 'auto/st-b^2'), a2, "the second parent of B's new head is A's new head");
-    assert.equal(pkgAt(w, 'auto/st-b').version, '1.6.0');
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a2), prow(w, 41, 'auto/st-b', headOf(w, 'auto/st-b'), 'OPEN', { baseRefName: 'auto/st-a' })]);
+    assert.equal(git(w.origin, 'rev-parse', B_BRANCH + '^2'), a2, "the second parent of B's new head is A's new head");
+    assert.equal(pkgAt(w, B_BRANCH).version, '1.6.0');
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a2), prow(w, 41, B_BRANCH, headOf(w, B_BRANCH), 'OPEN', { baseRefName: 'auto/st-a' })]);
     await ticks(2);
     assert.equal((await prUpdateEvents(w.name)).length, 1, 'no new head, no new update');
     assert.deepEqual(await moved(w.name), []);
@@ -99,12 +102,12 @@ test('stack: a saved PR with no head (old data) gives no update, the next new he
   try {
     editWatch(w.name, (j) => { for (const k of Object.keys(j.prs)) delete j.prs[k].head; });
     const a2 = stackedBranch(w, 'auto/st-a', 'auto/st-a');
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a2), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'auto/st-a' })]);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a2), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'auto/st-a' })]);
     await settle(() => Object.values(watchJson(w.name).prs || {}).some((p) => p.head === a2), 'the head is saved');
     await ticks(1);
     assert.equal((await prUpdateEvents(w.name)).length, 0);
     const a3 = stackedBranch(w, 'auto/st-a', 'auto/st-a');
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a3), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'auto/st-a' })]);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a3), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'auto/st-a' })]);
     const [ev] = await waitPrUpdates(w.name, 1);
     assert.equal(ev.number, 41);
   } finally { unregister([w.name]); }
@@ -120,13 +123,13 @@ test('stack: a merged parent moves the stacked PR, rewrites its report and queue
     const read = log.findIndex((l) => l.startsWith('api repos/{owner}/{repo}/pulls/41 '));
     const patch = log.indexOf('api -X PATCH repos/{owner}/{repo}/pulls/41 -f base=main');
     assert.ok(read >= 0 && patch > read, 'the fresh read comes before the PATCH');
-    const text = reportOf(w, 'st-b');
+    const text = reportOf(w, ST_B);
     assert.match(text, /^- \*\*Base\*\*: `main`$/m);
     assert.match(text, /^- \*\*Final base\*\*: `main`$/m);
     assert.match(text, /^- \*\*Stacked on\*\*: #40$/m, 'the Stacked on line stays for the Merge guard');
     const [up] = await waitPrUpdates(w.name, 1);
     assert.deepEqual(fields(up, ['number', 'base', 'result', 'version']), { number: 41, base: 'main', result: 'updated', version: '1.6.0' }, JSON.stringify(up));
-    assert.equal(git(w.origin, 'rev-parse', 'auto/st-b^2'), headOf(w, 'main'));
+    assert.equal(git(w.origin, 'rev-parse', B_BRANCH + '^2'), headOf(w, 'main'));
     await settle(() => !Object.keys(stacksOf(w.name)).length, 'the stacks entry goes');
     await ticks(2);
     assert.equal((await moved(w.name)).length, 1, 'one move');
@@ -137,12 +140,12 @@ test('stack: a merged parent moves the stacked PR, rewrites its report and queue
 test('stack: a report Base of another branch is left as it is; autoUpdatePrs off queues no update', async () => {
   const { w, a, b } = await stackWorld('st-off', { entry: { autoUpdatePrs: false }, report: { base: 'auto/st-z' } });
   try {
-    const before = reportOf(w, 'st-b');
+    const before = reportOf(w, ST_B);
     mergeA(w, a, b);
     const [ev] = await waitMoved(w.name, 1);
     assert.deepEqual(fields(ev, MOVE_KEYS), { number: 41, from: 'auto/st-a', to: 'main', result: 'moved', report: 'none', update: 'off' });
     assert.equal(patches(w.name).length, 1);
-    assert.equal(reportOf(w, 'st-b'), before);
+    assert.equal(reportOf(w, ST_B), before);
     await ticks(2);
     assert.equal((await prUpdateEvents(w.name)).length, 0);
   } finally { unregister([w.name]); }
@@ -155,7 +158,7 @@ test('stack: a PR that GitHub moved already gets its report rewritten with no PA
     const [ev] = await waitMoved(w.name, 1);
     assert.deepEqual(fields(ev, MOVE_KEYS), { number: 41, from: 'auto/st-a', to: 'main', result: 'already-moved', report: 'rewritten', update: 'queued' });
     assert.equal(patches(w.name).length, 0);
-    assert.match(reportOf(w, 'st-b'), /^- \*\*Base\*\*: `main`$/m);
+    assert.match(reportOf(w, ST_B), /^- \*\*Base\*\*: `main`$/m);
     const [up] = await waitPrUpdates(w.name, 1);
     assert.deepEqual([up.number, up.base], [41, 'main']);
     await ticks(2);
@@ -166,19 +169,19 @@ test('stack: a PR that GitHub moved already gets its report rewritten with no PA
 test('stack: a PR that GitHub moved but its open-PR list does not show yet gets its report rewritten once the list shows it', async () => {
   const { w, a, b } = await stackWorld('st-lag');
   try {
-    const before = reportOf(w, 'st-b');
+    const before = reportOf(w, ST_B);
     // B is on neither list: not on auto/st-a any more, and the list on main lags behind GitHub's move
     mergeA(w, a, b, { bRow: { baseRefName: 'auto/st-lag' } });
-    await settle(() => /^no open PR of auto\/st-b on main yet$/.test(stacksOf(w.name)?.['auto/st-a']?.lastReason || ''), 'the lag wait');
-    assert.equal(stacksOf(w.name)['auto/st-a'].done['report:st-b'], undefined, 'the report key stays open');
-    assert.equal(reportOf(w, 'st-b'), before);
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'main' })]);
+    await settle(() => stacksOf(w.name)?.['auto/st-a']?.lastReason === 'no open PR of ' + B_BRANCH + ' on main yet', 'the lag wait');
+    assert.equal(stacksOf(w.name)['auto/st-a'].done['report:' + ST_B], undefined, 'the report key stays open');
+    assert.equal(reportOf(w, ST_B), before);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'main' })]);
     parentPr(w, 40, 'auto/st-a', { merged: true, base: 'main' });
-    parentPr(w, 41, 'auto/st-b', { base: 'main', state: 'open' });
+    parentPr(w, 41, B_BRANCH, { base: 'main', state: 'open' });
     const [ev] = await waitMoved(w.name, 1);
     assert.deepEqual(fields(ev, MOVE_KEYS), { number: 41, from: 'auto/st-a', to: 'main', result: 'already-moved', report: 'rewritten', update: 'queued' });
     assert.equal(patches(w.name).length, 0);
-    assert.match(reportOf(w, 'st-b'), /^- \*\*Base\*\*: `main`$/m);
+    assert.match(reportOf(w, ST_B), /^- \*\*Base\*\*: `main`$/m);
     await settle(() => !Object.keys(stacksOf(w.name)).length, 'the stacks entry goes');
   } finally { unregister([w.name]); }
 });
@@ -228,13 +231,13 @@ test('stack: a report that cannot be written keeps the entry, and a later tick w
     mergeA(w, a, b);
     const [ev] = await waitMoved(w.name, 1);
     assert.deepEqual(fields(ev, MOVE_KEYS), { number: 41, from: 'auto/st-a', to: 'main', result: 'moved', report: 'none', update: 'queued' });
-    assert.match(reportOf(w, 'st-b'), /^- \*\*Base\*\*: `auto\/st-a`$/m);
+    assert.match(reportOf(w, ST_B), /^- \*\*Base\*\*: `auto\/st-a`$/m);
     await ticks(1);
     const entry = stacksOf(w.name)['auto/st-a'];
-    assert.ok(entry && entry.done['#41'] === 'moved' && entry.done['report:st-b'] === 'retry', JSON.stringify(entry));
+    assert.ok(entry && entry.done['#41'] === 'moved' && entry.done['report:' + ST_B] === 'retry', JSON.stringify(entry));
     assert.match(entry.lastReason, /cannot write the run report/);
     chmodSync(dir, 0o755);
-    await settle(() => /^- \*\*Base\*\*: `main`$/m.test(reportOf(w, 'st-b')), 'the report gets the new base');
+    await settle(() => /^- \*\*Base\*\*: `main`$/m.test(reportOf(w, ST_B)), 'the report gets the new base');
     await settle(() => !Object.keys(stacksOf(w.name)).length, 'the stacks entry goes');
     assert.equal(patches(w.name).length, 1, 'one PATCH');
     await ticks(1);
@@ -248,29 +251,29 @@ test('stack: a report that cannot be written keeps the entry, and a later tick w
 
 test('stack: after a crash after the queue save, a moved PR gets its report rewritten once its run ends, queued once', async () => {
   const { w, a, b } = await stackWorld('st-crash');
-  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline st-b.md'], { stdio: 'ignore' });
+  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline ' + ST_B + '.md'], { stdio: 'ignore' });
   try {
-    const before = reportOf(w, 'st-b');
+    const before = reportOf(w, ST_B);
     mergeA(w, a, b);
     await settle(() => stacksOf(w.name)['auto/st-a']?.lastReason === 'busy', 'the busy wait');
     // the state a crash leaves after the PATCH and the queue save: #41 done and queued, the report not rewritten
     editWatch(w.name, (j) => {
       j.stacks['auto/st-a'].done = { '#41': 'moved' };
-      j.prUpdates = { 'auto/st-b': { number: 41, base: 'main', after: 40, at: new Date().toISOString(), head: b } };
+      j.prUpdates = { [B_BRANCH]: { number: 41, base: 'main', after: 40, at: new Date().toISOString(), head: b } };
     });
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'main' })]);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'main' })]);
     parentPr(w, 40, 'auto/st-a', { merged: true, base: 'main' });
-    parentPr(w, 41, 'auto/st-b', { base: 'main', state: 'open' });
+    parentPr(w, 41, B_BRANCH, { base: 'main', state: 'open' });
     await ticks(2);
     // already moved while busy: no rewrite and no event while the run is live
-    assert.equal(reportOf(w, 'st-b'), before);
+    assert.equal(reportOf(w, ST_B), before);
     assert.deepEqual(await moved(w.name), []);
     assert.equal(stacksOf(w.name)['auto/st-a']?.lastReason, 'busy');
     helper.kill();
     const [ev] = await waitMoved(w.name, 1);
     assert.deepEqual(fields(ev, MOVE_KEYS), { number: 41, from: 'auto/st-a', to: 'main', result: 'already-moved', report: 'rewritten', update: 'queued' });
     assert.equal(patches(w.name).length, 0, 'no PATCH: #41 is done');
-    assert.match(reportOf(w, 'st-b'), /^- \*\*Base\*\*: `main`$/m);
+    assert.match(reportOf(w, ST_B), /^- \*\*Base\*\*: `main`$/m);
     const [up] = await waitPrUpdates(w.name, 1);
     assert.deepEqual([up.number, up.base], [41, 'main']);
     await settle(() => !Object.keys(stacksOf(w.name)).length, 'the stacks entry goes');
@@ -283,12 +286,12 @@ test('stack: after a crash after the queue save, a moved PR gets its report rewr
 test('stack: a stacked PR merged into its parent first is not moved when the parent merges', async () => {
   const { w, a, b } = await stackWorld('st-first');
   try {
-    const before = reportOf(w, 'st-b');
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a), prow(w, 41, 'auto/st-b', b, 'MERGED', { baseRefName: 'auto/st-a' })]);
+    const before = reportOf(w, ST_B);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a), prow(w, 41, B_BRANCH, b, 'MERGED', { baseRefName: 'auto/st-a' })]);
     await settle(() => watchJson(w.name).prs?.['41']?.state === 'MERGED' || Object.values(watchJson(w.name).prs || {}).some((p) => p.state === 'MERGED'), 'B merged is seen');
     await ticks(1);
     mergeOnOrigin(w, 'auto/st-a', { squash: true });
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, 'auto/st-b', b, 'MERGED', { baseRefName: 'auto/st-a' })]);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, B_BRANCH, b, 'MERGED', { baseRefName: 'auto/st-a' })]);
     parentPr(w, 40, 'auto/st-a', { merged: true, base: 'main' });
     await settle(() => calls(w.name).some((l) => l.includes('pulls?state=open&base=' + encodeURIComponent('auto/st-a') + '&')), 'the open-PR list on auto/st-a');
     // the report key stays open while the open-PR list can still lag; after that time the entry goes
@@ -296,21 +299,21 @@ test('stack: a stacked PR merged into its parent first is not moved when the par
     await ticks(1);
     assert.equal(patches(w.name).length, 0);
     assert.deepEqual(await moved(w.name), []);
-    assert.equal(reportOf(w, 'st-b'), before);
+    assert.equal(reportOf(w, ST_B), before);
   } finally { unregister([w.name]); }
 });
 
 test('stack: a Final base that is not the parent base and a nested branch fail with no PATCH', async () => {
   const { w, a, b } = await stackWorld('st-final', { report: { final: 'sprint/demo' } });
   try {
-    const before = reportOf(w, 'st-b');
+    const before = reportOf(w, ST_B);
     mergeA(w, a, b, { more: [prow(w, 42, 'auto/team/x', 'c'.repeat(40), 'OPEN', { baseRefName: 'auto/st-a' })] });
     const evs = await waitMoved(w.name, 2);
     const by = Object.fromEntries(evs.map((e) => [e.number, e]));
     assert.deepEqual([by[41].result, by[41].reason], ['failed', 'final base sprint/demo is not main']);
     assert.deepEqual([by[42].result, by[42].reason], ['failed', 'not a plan branch']);
     assert.equal(patches(w.name).length, 0);
-    assert.equal(reportOf(w, 'st-b'), before);
+    assert.equal(reportOf(w, ST_B), before);
     await settle(() => prNotes(w.name).filter((l) => l.includes('PR not moved')).length, 'the notification');
     await ticks(2);
     await quiet();
@@ -333,7 +336,7 @@ test('stack: a stacked PR that the owner closed before the move gets no PATCH an
 
 test('stack: a live run waits, a failed PATCH keeps the entry, then the move happens once', async () => {
   const { w, a, b } = await stackWorld('st-live');
-  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline st-b.md'], { stdio: 'ignore' });
+  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline ' + ST_B + '.md'], { stdio: 'ignore' });
   try {
     mergeA(w, a, b);
     await settle(() => stacksOf(w.name)['auto/st-a']?.lastReason === 'busy', 'the busy wait');
@@ -363,7 +366,7 @@ test('stack: a fork parent or a PR that is open again does nothing', async () =>
   } finally { unregister([w.name]); }
   const r = await stackWorld('st-reopen');
   try {
-    setPrs(r.w.name, [prow(r.w, 40, 'auto/st-a', r.a, 'CLOSED'), prow(r.w, 41, 'auto/st-b', r.b, 'OPEN', { baseRefName: 'auto/st-a' })]);
+    setPrs(r.w.name, [prow(r.w, 40, 'auto/st-a', r.a, 'CLOSED'), prow(r.w, 41, B_BRANCH, r.b, 'OPEN', { baseRefName: 'auto/st-a' })]);
     parentPr(r.w, 40, 'auto/st-a', { state: 'open' });
     await settle(() => calls(r.w.name).some((l) => l.startsWith('api repos/{owner}/{repo}/pulls/40 ')), 'the parent read');
     await settle(() => !Object.keys(stacksOf(r.w.name)).length, 'the stacks entry goes');
@@ -375,15 +378,15 @@ test('stack: a fork parent or a PR that is open again does nothing', async () =>
 test('stack: a closed fork PR with the parent branch name does not replace a pending entry', async () => {
   const { w, a, b } = await stackWorld('st-forkname');
   const fork = (state) => prow(w, 50, 'auto/st-a', a, state, { headRepo: 'other/fork' });
-  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline st-b.md'], { stdio: 'ignore' });
+  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)', 'skill-auto-pipeline ' + ST_B + '.md'], { stdio: 'ignore' });
   try {
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'auto/st-a' }), fork('OPEN')]);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'auto/st-a' }), fork('OPEN')]);
     await settle(() => watchJson(w.name).prs?.[50], 'the fork PR is saved');
     mergeA(w, a, b, { more: [fork('OPEN')] });
     await settle(() => stacksOf(w.name)['auto/st-a']?.lastReason === 'busy', 'the busy wait');
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'auto/st-a' }), fork('CLOSED')]);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'auto/st-a' }), fork('CLOSED')]);
     parentPr(w, 40, 'auto/st-a', { merged: true, base: 'main' });
-    parentPr(w, 41, 'auto/st-b', { base: 'auto/st-a', state: 'open' });
+    parentPr(w, 41, B_BRANCH, { base: 'auto/st-a', state: 'open' });
     await settle(() => watchJson(w.name).prs?.[50]?.state === 'CLOSED', 'the fork close is seen');
     const entry = stacksOf(w.name)['auto/st-a'];
     assert.ok(entry && entry.number === 40 && entry.kind === 'merged', JSON.stringify(entry));
@@ -399,8 +402,8 @@ test('stack: a closed parent gives each stacked PR one comment, one event and on
   try {
     const c = stackedBranch(w, 'auto/st-c', 'auto/st-a', { version: '1.6.0' });
     writeFileSync(path.join(ghData(w.name), 'fail-comment-41'), 'HTTP 502: test');
-    const reports = reportOf(w, 'st-b');
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'CLOSED'), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'auto/st-a' }),
+    const reports = reportOf(w, ST_B);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'CLOSED'), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'auto/st-a' }),
       prow(w, 42, 'auto/st-c', c, 'OPEN', { baseRefName: 'auto/st-a' })]);
     parentPr(w, 40, 'auto/st-a', { state: 'closed' });
     const evs = await settle(async () => { const l = await closedEv(w.name); return l.length >= 2 && l; }, 'two stack-parent-closed events');
@@ -417,7 +420,7 @@ test('stack: a closed parent gives each stacked PR one comment, one event and on
     assert.deepEqual([comments(w.name, 41).length, comments(w.name, 42).length], [1, 1], 'no second try');
     assert.equal(prNotes(w.name).filter((l) => l.includes('parent PR closed')).length, 2);
     assert.equal(patches(w.name).length, 0);
-    assert.equal(reportOf(w, 'st-b'), reports);
+    assert.equal(reportOf(w, ST_B), reports);
     assert.deepEqual(stacksOf(w.name), {});
   } finally { unregister([w.name]); }
 });
@@ -426,7 +429,7 @@ test('stack: an entry older than 24 hours goes with one failed event, and with n
   const { w, b } = await stackWorld('st-expiry');
   try {
     const c = stackedBranch(w, 'auto/st-c', 'auto/st-a', { version: '1.6.0' });
-    setPrs(w.name, [prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'auto/st-a' }), prow(w, 42, 'auto/st-c', c, 'OPEN', { baseRefName: 'auto/st-x' })]);
+    setPrs(w.name, [prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'auto/st-a' }), prow(w, 42, 'auto/st-c', c, 'OPEN', { baseRefName: 'auto/st-x' })]);
     editWatch(w.name, (j) => {
       j.stacks = { 'auto/st-a': { kind: 'merged', number: 40, base: 'main', at: ago(25 * 3600000), done: {} },
         'auto/st-x': { kind: 'closed', number: 39, base: 'main', at: ago(25 * 3600000), done: {} } };
@@ -445,23 +448,23 @@ test('stack: an entry older than 24 hours goes with one failed event, and with n
   } finally { unregister([w.name]); }
 });
 
-test('stack: a chain moves B to main, then the PR update of B is merged into C, which stays on auto/st-b', async () => {
+test('stack: a chain moves B to main, then the PR update of B is merged into C, which stays on the branch of B', async () => {
   const { w, a, b } = await stackWorld('st-chain');
   try {
-    const c = stackedBranch(w, 'auto/st-c', 'auto/st-b', { version: '1.7.0' });
-    const cRow = prow(w, 42, 'auto/st-c', c, 'OPEN', { baseRefName: 'auto/st-b' });
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a), prow(w, 41, 'auto/st-b', b, 'OPEN', { baseRefName: 'auto/st-a' }), cRow]);
+    const c = stackedBranch(w, 'auto/st-c', B_BRANCH, { version: '1.7.0' });
+    const cRow = prow(w, 42, 'auto/st-c', c, 'OPEN', { baseRefName: B_BRANCH });
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a), prow(w, 41, B_BRANCH, b, 'OPEN', { baseRefName: 'auto/st-a' }), cRow]);
     await ticks(1);
     mergeA(w, a, b, { more: [cRow] });
-    parentPr(w, 42, 'auto/st-c', { base: 'auto/st-b', state: 'open' });
+    parentPr(w, 42, 'auto/st-c', { base: B_BRANCH, state: 'open' });
     const [ev] = await waitMoved(w.name, 1);
     assert.deepEqual([ev.number, ev.to], [41, 'main']);
     const [up] = await waitPrUpdates(w.name, 1);
     assert.deepEqual([up.number, up.base], [41, 'main']);
-    const b2 = headOf(w, 'auto/st-b');
-    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, 'auto/st-b', b2, 'OPEN', { baseRefName: 'main' }), cRow]);
+    const b2 = headOf(w, B_BRANCH);
+    setPrs(w.name, [prow(w, 40, 'auto/st-a', a, 'MERGED'), prow(w, 41, B_BRANCH, b2, 'OPEN', { baseRefName: 'main' }), cRow]);
     const ups = await waitPrUpdates(w.name, 2);
-    assert.deepEqual([ups[1].number, ups[1].base, ups[1].result], [42, 'auto/st-b', 'updated'], JSON.stringify(ups[1]));
+    assert.deepEqual([ups[1].number, ups[1].base, ups[1].result], [42, B_BRANCH, 'updated'], JSON.stringify(ups[1]));
     assert.equal(git(w.origin, 'rev-parse', 'auto/st-c^2'), b2, "the second parent of C's new head is B's new head");
     assert.equal(patches(w.name).length, 1, 'only B moved');
   } finally { unregister([w.name]); }

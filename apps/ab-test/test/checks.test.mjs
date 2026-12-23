@@ -38,25 +38,31 @@ test('runChecks runs each check in the copy, keeps exit, errors and first line, 
   assert.match(readFileSync(path.join(outDir, '1-types.log'), 'utf8'), /^\$ .* -e .*\n[\s\S]*Found 1 error\./);
 });
 
-test('runChecks: a check that cannot start, times out or whose needs fail is not run, and a paths check with no matching change is skipped', (t) => {
+test('runChecks: a check that cannot start or whose needs fail is not run, and a paths check with no matching change is skipped', (t) => {
   const copy = folder(t, 'ab-copy-');
   const outDir = path.join(copy, '..', `${path.basename(copy)}-out`);
   const checks = [
     { label: 'missing', command: ['ab-no-such-command-9001'], paths: [], needs: null },
-    nodeCheck('slow', 'setTimeout(() => {}, 5000)'),
     nodeCheck('db', 'process.exit(0)', { needs: [process.execPath, '-e', 'process.exit(3)'] }),
     nodeCheck('migrations', 'process.exit(1)', { paths: ['\\.entity\\.ts$', '^src/migrations/'] }),
     nodeCheck('entities', 'process.exit(1)', { paths: ['\\.entity\\.ts$'] }),
   ];
-  const res = runChecks({ copy, checks, changed: ['src/a.ts', 'src/migrations/1-add.ts'], env: process.env, outDir, minutes: 0.005 });
+  const res = runChecks({ copy, checks, changed: ['src/a.ts', 'src/migrations/1-add.ts'], env: process.env, outDir });
   const none = { exit: null, errors: null, firstLine: null };
   assert.deepEqual(res, [
     { label: 'missing', ...none, notRun: 'cannot start: ENOENT' },
-    { label: 'slow', ...none, notRun: 'stopped after 0.005 min' },
     { label: 'db', ...none, notRun: `needs ${process.execPath} -e process.exit(3): exit 3` },
     { label: 'migrations', exit: 1, errors: 0, firstLine: '' },
     { label: 'entities', ...none, skipped: 'no changed file matches' },
   ]);
+});
+
+// alone: the short limit holds for each check of a call, and a check that must end by itself can need longer on a busy computer
+test('runChecks: a check that runs longer than the limit is stopped and is not run', (t) => {
+  const copy = folder(t, 'ab-copy-');
+  const outDir = path.join(copy, '..', `${path.basename(copy)}-out`);
+  const res = runChecks({ copy, checks: [nodeCheck('slow', 'setTimeout(() => {}, 5000)')], env: process.env, outDir, minutes: 0.005 });
+  assert.deepEqual(res, [{ label: 'slow', exit: null, errors: null, firstLine: null, notRun: 'stopped after 0.005 min' }]);
 });
 
 test('failedCheckLines lists only the failed checks with their command, and checksLine and checkText name each state', () => {
