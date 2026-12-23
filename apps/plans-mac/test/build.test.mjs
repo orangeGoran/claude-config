@@ -181,6 +181,11 @@ test('⌘0, ⌘+ (also ⌘=) and ⌘− set the page zoom in Safari\'s steps, an
   assert.match(SWIFT, /web\.pageZoom = savedZoom\(\)/);
 });
 
+test('a two-finger pinch magnifies the page, and ⌘0 ends the pinch zoom', () => {
+  assert.match(SWIFT, /^\s*web\.allowsMagnification = true$/m);
+  assert.match(SWIFT, /func setZoom\(_ z: CGFloat\) \{[^}]*if z == 1 \{ web\.magnification = 1 \}/);
+});
+
 test('the page header is the title bar: the window buttons sit in it, and its empty part drags and zooms the window', () => {
   // on only after the page script found the header; the waiting page keeps the normal title bar
   assert.match(SWIFT, /if on \{ window\.styleMask\.insert\(\.fullSizeContentView\) \} else \{ window\.styleMask\.remove\(\.fullSizeContentView\) \}/);

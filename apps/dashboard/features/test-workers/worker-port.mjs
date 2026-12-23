@@ -22,6 +22,9 @@ export function capsOf(raw) {
   return words;
 }
 
+/** The failed update steps that a worker can send (pullCode() of apps/test-worker/update.mjs). */
+export const UPDATE_STEPS = Object.freeze(['branch', 'fetch', 'merge', 'check']);
+
 /** Reads one whole number of `params` in `min`–`max`; gives null when it is missing or bad. */
 const wholeIn = (params, key, min, max) => {
   const raw = params.get(key);
@@ -127,8 +130,10 @@ async function snapshotRoute(req, res, url, { book, snaps }) {
 /**
  * Starts the worker port on `bind`:`port`. Every request needs `Authorization: Bearer <token>`, else 401.
  * - `GET /worker/next?name=&budget=&os=&caps=` notes the worker (`book.seen()`), then waits on `book.wait()` for up to
- *   `pollMs`: 200 with the job, or 204. A closed request socket drops the poll. A bad query gives 400. The optional
- *   `speed`, `speedAt` and `speedV` give the worker's speed score (`speedOf()`); a bad score is null, not a 400.
+ *   `pollMs`: 200 with the job, or 204. A closed request socket drops the poll. A bad query gives 400.
+ *   `ver` (40 hex) is the commit of the worker code and `updateError` the failed step of its last update (UPDATE_STEPS); a
+ *   bad one is null. A 200 can also be `{ update: true }`: the worker pulls its code and starts again.
+ *   The optional `speed`, `speedAt` and `speedV` give the worker's speed score (`speedOf()`); a bad score is null, not a 400.
  *   The optional `worker` is the id of the worker (a lower-case UUID, else 400): while another worker with an id has the
  *   name, the answer is 409 `{ error: 'name in use' }` and the poll of the other worker stays. No `worker`: an old worker.
  * - `GET /worker/patch?id=&name=` gives the patch of a handed or running job of that worker (a download is a receipt): 200 with the bytes
@@ -158,7 +163,9 @@ export function startWorkerPort({ bind, port, token, book, snaps = null, log = c
       const caps = capsOf(url.searchParams.get('caps'));
       const id = url.searchParams.get('worker');
       if (!NAME_RE.test(name) || !Number.isInteger(budget) || budget < 1 || budget > 64 || !caps || (id !== null && !WORKER_ID_RE.test(id))) return send(res, 400, { error: 'bad query' });
-      if (book.seen(name, { budget, os, caps, speed: speedOf(url.searchParams), id }) === false) return send(res, 409, { error: 'name in use' });
+      if (book.seen(name, { budget, os, caps, speed: speedOf(url.searchParams),
+        version: /^[0-9a-f]{40}$/.test(url.searchParams.get('ver') || '') ? url.searchParams.get('ver') : null,
+        updateError: UPDATE_STEPS.find((s) => s === url.searchParams.get('updateError')) ?? null, id }) === false) return send(res, 409, { error: 'name in use' });
       const alive = () => !req.socket.destroyed && !res.destroyed && !res.writableEnded;
       const poll = book.wait(name, alive);
       const timer = setTimeout(() => poll.drop(), pollMs);

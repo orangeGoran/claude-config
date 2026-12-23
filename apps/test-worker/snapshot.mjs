@@ -334,7 +334,8 @@ async function build({ folder, stage, list, kept, inPlace, env }) {
  * downloaded files on the same disk; the caller deletes it), `env`, `stopped()` (true: end now), `onBuild()` (called
  * once before the first change of the folder), and the test hooks `sleep` and `limits` (`{ file, batch }`).
  * Gives `{ result: 'ok', subs }` (`subs`: the submodule status text of the run), `{ result: 'stop' }` (the job is gone or
- * stopped) or `{ result: <key> }` with a key of REFUSED: 'snapTooBig', 'snapFailed', 'snapChanged'. Never throws.
+ * stopped) or `{ result: <key> }` with a key of REFUSED: 'snapTooBig', 'snapFailed', 'snapChanged'
+ * (with `why`, the error text, when an error ended it). Never throws.
  * Example: the last list had `a.js`, the new one has the same content as `b.js` → no download, `b.js` written, `a.js` gone.
  */
 export async function runSnapshot({
@@ -357,6 +358,6 @@ export async function runSnapshot({
     return { result: 'ok', subs: list.subs };
   } catch (e) {
     if (stopped()) return { result: 'stop' };
-    return { result: e instanceof SnapEnd ? e.result : 'snapFailed' };
+    return e instanceof SnapEnd ? { result: e.result } : { result: 'snapFailed', why: String(e?.message || e) };
   }
 }

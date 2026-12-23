@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  In the Shipyard app, pinch with two fingers on the trackpad to magnify a part of the page, as in a browser. ⌘0 goes back to the normal size. Build and install the app again to get it.
+internal: |
+  `web.allowsMagnification = true` in `apps/plans-mac/src/main.swift`; `setZoom(1)` also sets `web.magnification` to 1.

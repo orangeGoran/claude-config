@@ -127,3 +127,18 @@ test('a beat of a foreign worker gives gone and keeps no status; a done job is n
   assert.equal(book.beat('mini', '4242-7-1', good({ seq: 99 })), 'ok');
   assert.deepEqual(book.liveJobs(), []);
 });
+
+test('testRuns(): the time from the first test beat to the end; a job with no test beat is not in it', async () => {
+  const { book, tick } = await handed();
+  book.beat('mini', '4242-7-1', good({ seq: 1, phase: 'install' }));
+  assert.deepEqual(book.testRuns(), []);
+  tick(5000);
+  book.beat('mini', '4242-7-1', good({ seq: 2 }));
+  tick(8000);
+  book.beat('mini', '4242-7-1', good({ seq: 3 }));
+  const run = { id: '4242-7-1', worker: 'mini', project: 'demo-web', suite: 'full', part: 1, parts: 3, args: [], ms: 8000, code: null, output: null };
+  assert.deepEqual(book.testRuns(), [run]);
+  book.done('mini', '4242-7-1', { code: 1, output: 'x', root: '', cut: 0 });
+  tick(9000);
+  assert.deepEqual(book.testRuns(), [{ ...run, code: 1, output: 'x' }]);
+});

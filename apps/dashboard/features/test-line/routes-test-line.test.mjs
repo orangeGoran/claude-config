@@ -260,3 +260,22 @@ test('GET /api/test-line/live: the reader gets the tickets with their project; a
     assert.deepEqual([code, obj], [500, { error: 'test line error' }]);
   } finally { f.done(); }
 });
+
+test('the history: keepTimes() keeps an ended worker run once, and the live answer has the estimate of the next one', async () => {
+  const f = fake();
+  try {
+    const run = { id: '42-1-1', worker: 'mini', project: 'acme-web', suite: 'one', part: 1, parts: 1, args: ['src/a', 'src/b'], ms: 60000, code: 0, output: 'ℹ tests 12\nℹ pass 12' };
+    let runs = [run, { ...run, id: '42-2-1', args: ['src/c'], code: 143, output: '✔ a (1ms)' }];
+    f.ctx.workersNow = () => ({ testRuns: () => runs });
+    f.ctx.holdsLock = () => false;
+    const file = path.join(f.tmp, 'central', 'test-times.json');
+    await f.made.keepTimes();
+    assert.equal(existsSync(file), false, 'a dashboard without the watcher lock writes nothing');
+    f.ctx.holdsLock = () => true;
+    await f.made.keepTimes();
+    await f.made.keepTimes();
+    assert.deepEqual(Object.values(JSON.parse(readFileSync(file, 'utf8')).parts), [[{ place: 'mini', ms: 60000, tests: 12 }]]);
+    runs = [run, { ...run, id: '43-1-1', ms: 20000, code: null, output: null }, { ...run, id: '43-2-1', args: ['src/c'], code: null, output: null }];
+    assert.deepEqual((await f.getLive()).obj.remote, { '43-1-1': { total: 12, usualMs: 60000, leftMs: 40000 }, '43-2-1': null });
+  } finally { f.done(); }
+});

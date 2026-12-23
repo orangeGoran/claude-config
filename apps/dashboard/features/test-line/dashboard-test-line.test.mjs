@@ -49,7 +49,8 @@ test('GET /api/test-line and POST /api/test-budget through the server: save, def
 // the drawer code of the served page, run with a made-up page: the side pane shows the drawer; fetch answers by URL
 const DRAWER_CODE = TEXT_SRC.esc + '\n' + TEXT_SRC.icon + '\n' +
   readFileSync(new URL('../../page/js/shell/scope.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
-  readFileSync(new URL('./workers-view.js', import.meta.url), 'utf8').replaceAll('export function ', 'function ') +
+  readFileSync(new URL('./workers-view.js', import.meta.url), 'utf8').replaceAll(/^export /gm, '') +
+  readFileSync(new URL('./worker-alarm.js', import.meta.url), 'utf8').replaceAll(/^export /gm, '') +
   readFileSync(new URL('./drawer.js', import.meta.url), 'utf8').split("const LINE_TITLE = '")[1].replace(/^/, "const LINE_TITLE = '")
     .replace('export function openTestLine', 'function openTestLine') + 'return { renderTestLine, paintSuiteMark, pollSuite, pollPill };';
 const STATE = [{ name: 'acme-web' }, { name: 'demo-api' }];
@@ -72,6 +73,17 @@ const drawer = (answer, projScope, o = {}) => {
         .map((m) => { const f = { dataset: { tlfold: m[1] }, open: !!m[2] }; f.addEventListener = (e, fn) => { f[e] = fn; }; return f; });
       return body.folds;
     }
+    if (sel === 'button[data-tlpill]') {
+      body.pills = [...body.innerHTML.matchAll(/<button type="button" class="chip[^"]*" data-tlpill="([^"]*)" aria-pressed="(true|false)"/g)]
+        .map((m) => { const p = { dataset: { tlpill: m[1] }, on: m[2] === 'true' }; p.addEventListener = (e, fn) => { p[e] = fn; }; return p; });
+      return body.pills;
+    }
+    if (sel === 'button[data-tlupdate]') {
+      body.updates = [...body.innerHTML.matchAll(/<button type="button" class="tl-doupdate" data-tlupdate="([^"]*)"/g)]
+        .map((m) => { const b = { dataset: { tlupdate: m[1] } }; b.addEventListener = (e, fn) => { b[e] = fn; }; return b; });
+      return body.updates;
+    }
+    if (sel === 'button[data-tlforget]') return [];
     if (sel === '[data-open]') {
       body.links = [...body.innerHTML.matchAll(/<span class="plink"[^>]* data-open="([^"]*)"/g)]
         .map((m) => { const a = { dataset: { open: m[1] } }; a.addEventListener = (e, fn) => { a[e] = fn; }; return a; });
@@ -92,6 +104,7 @@ const drawer = (answer, projScope, o = {}) => {
     if (url === '/api/test-line/live' && o.live) return reply(o.live);
     if (url === '/api/suite') return reply(o.suite ?? { branches: [] });
     if (url === '/api/suite/run') { posts.push(JSON.parse(init.body)); return reply(o.run ?? { ok: true, started: true }); }
+    if (url === '/api/workers/update') { posts.push(JSON.parse(init.body)); return reply(o.update ?? { ok: true }); }
     if (url === '/api/workers' && 'workers' in o) return reply(o.workers);
     throw new Error('unknown url ' + url);
   };
@@ -120,7 +133,7 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
   const d = drawer(line, 'acme-web');
   await d.render();
   const h = d.body.innerHTML;
-  assert.match(h, /<div class="tl-pills"><span class="chip tl-busy" title="cores in use · budget 10 of 14 cores">This Mac <b>10\/10<\/b><\/span><\/div>/);
+  assert.match(h, /<div class="tl-pills"><button type="button" class="chip tl-busy" data-tlpill="" aria-pressed="false" title="cores in use · budget 10 of 14 cores">This Mac <b>10\/10<\/b><\/button><\/div>/);
   assert.equal((h.match(/<li/g) || []).length, 2, 'acme-web and the run with no project');
   assert.match(h, /runs 4 of 12 parts \(8 cores\), 8 wait/);
   assert.match(h, /<b>Running<\/b> <span class="dim">1<\/span>.*acme-web.*<b>Waiting<\/b> <span class="dim">1<\/span>.*waits, needs 1 core · in line 1 min 12 s</s);
@@ -147,7 +160,7 @@ test('the Test line drawer: the picker filter, the hidden runs line, escaped tex
   const empty = drawer({ ...line, used: 0, tickets: [], runs: [], waitingRuns: 0 }, '');
   await empty.render();
   assert.match(empty.body.innerHTML, /The line is empty\./);
-  assert.match(empty.body.innerHTML, /<span class="chip" title="[^"]*">This Mac <b>0\/10<\/b>/, 'an idle Mac is not marked busy');
+  assert.match(empty.body.innerHTML, /<button type="button" class="chip" [^>]*>This Mac <b>0\/10<\/b>/, 'an idle Mac is not marked busy');
   const onlyOld = drawer({ ...line, used: 5, oldSlots: 1, tickets: [], runs: [], waitingRuns: 0 }, '');
   await onlyOld.render();
   assert.match(onlyOld.body.innerHTML, /No ticket in the line: only old slot files hold cores\./);
@@ -428,7 +441,7 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   const at = (s) => h.indexOf(s);
   assert.ok(at('<b>Running</b>') < at('<b>Branch suites</b>') && at('<b>Branch suites</b>') < at('<b>Test workers</b>'),
     'the runs, then the branch suites, then the workers');
-  assert.ok(at('<span class="chip tl-busy">mini <b>6/6</b></span>') > 0 && at('class="tl-pills"') < at('<b>Running</b>'), 'the worker pills are at the top');
+  assert.ok(at('<button type="button" class="chip tl-busy" data-tlpill="mini" aria-pressed="false">mini <b>6/6</b></button>') > 0 && at('class="tl-pills"') < at('<b>Running</b>'), 'the worker pills are at the top');
   assert.ok(at('>This Mac <b>') < at('>mini <b>'), 'this Mac is the first pill');
   assert.match(h, /<summary>runs 1 of 2 parts \(2 cores\), 1 of 2 parts on mini<\/summary>/);
   assert.match(h, /<td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td>/);
@@ -460,6 +473,40 @@ test('the Test line drawer with test workers: the section, remote parts, remote-
   assert.doesNotMatch(none.body.innerHTML, /Test workers/);
 });
 
+test('the Test line drawer: a click on a pill shows only that computer, a second click shows all, and the filter stays over a reload', async () => {
+  const pc = { name: 'pc', jobs: [], held: 0, refused: { reason: 'setup failed', project: 'acme-web', at: Date.now() - 1000 } };
+  const workers = { workers: [wWorker({}), wWorker(pc)], jobs: [wJob({}), wJob({ id: '9-1-1', pid: 9, project: 'far-app', part: 1, parts: 1 })] };
+  const d = drawer(wLine([wRun({}), wRun({ place: 2, project: 'demo-api', pid: 5, parts: 1 })]), '',
+    { workers, suite: { branches: [branchRow({})] }, live: { jobs: [], log: [{ at: 1, project: 'acme-web', text: 'line' }] } });
+  const click = (name) => d.body.pills.find((p) => p.dataset.tlpill === name).click();
+  const shows = () => [...d.body.innerHTML.matchAll(/<li class="tl-item tl-run"><div class="tl-main"><b>([^<]*)</g)].map((m) => m[1]);
+  const on = () => d.body.pills.filter((p) => p.on).map((p) => p.dataset.tlpill);
+  const has = (s) => d.body.innerHTML.includes(s);
+  await d.render();
+  assert.deepEqual([shows(), on()], [['acme-web', 'demo-api', 'far-app'], []]);
+  const reads = d.reads.length;
+  click('mini');
+  assert.equal(d.reads.length, reads, 'the click draws at once, with no new read');
+  assert.deepEqual([shows(), on()], [['acme-web', 'far-app'], ['mini']], 'a run on two computers shows under both');
+  assert.ok(!has('Branch suites') && !has('This Mac log') && !has('setup failed') && has('<td>mini</td>') && !has('<td>pc</td>'));
+  await d.render();
+  assert.deepEqual([shows(), on()], [['acme-web', 'far-app'], ['mini']], 'the reload keeps the filter');
+  click('');
+  assert.deepEqual([shows(), on()], [['acme-web', 'demo-api'], ['']]);
+  assert.ok(has('This Mac log') && !has('<b>Test workers</b>') && !has('Branch suites'));
+  click('pc');
+  assert.deepEqual([shows(), on()], [[], ['pc']]);
+  assert.ok(has('No test run on pc.') && has('setup failed'));
+  // the worker leaves the list: no pill is left to press, so the drawer shows all
+  workers.workers.pop();
+  await d.render();
+  assert.deepEqual([shows(), on()], [['acme-web', 'demo-api', 'far-app'], []]);
+  click('mini');
+  click('mini');
+  assert.deepEqual([shows(), on()], [['acme-web', 'demo-api', 'far-app'], []]);
+  assert.ok(has('Branch suites') && has('<b>Test workers</b>'));
+});
+
 test('the Test line drawer: the progress of a run with its status line in the fold, the log at the end, the picker filter and escaped text', async () => {
   const st = { phase: 'test', elapsedMs: 95000, cpu: 180, rssKb: 2048, procs: 5, pass: 37, fail: 0, skip: 0, files: [], fileCount: 0, silentMs: 4000, warn: false, ageMs: 0 };
   const r = wRun({});
@@ -483,6 +530,20 @@ test('the Test line drawer: the progress of a run with its status line in the fo
   await far.render();
   assert.match(far.body.innerHTML, /<summary>37 passed · on mini<\/summary>/);
   assert.equal((far.body.innerHTML.match(/cpu 180%/g) || []).length, 1);
+  // the estimate: of a local run from its job, of a worker run by the job id; a run with a waiting part has none
+  const estimate = { total: 90, usualMs: 300000, leftMs: 205000 };
+  const est = async (run, jobs, more = {}) => {
+    const e = drawer(wLine(run ? [run] : []), '', { live: { jobs, log: [], ...more }, ...(run ? {} : { workers: { workers: [wWorker({})], jobs: [wJob({ part: 1, parts: 1, status: st })] } }) });
+    await e.render();
+    return /<summary>(.*?)<\/summary>/.exec(e.body.innerHTML)[1];
+  };
+  const alone = wRun({ parts: 1, running: 1, waiting: 0 });
+  assert.equal(await est(alone, [{ ...j, parts: 1, estimate }]), '37 of ~90 tests · ~3 min 25 s left · on this Mac');
+  assert.equal(await est(alone, [{ ...j, parts: 1, estimate: { ...estimate, total: 20 } }]), '37 passed · ~3 min 25 s left · on this Mac');
+  assert.equal(await est(alone, [{ ...j, parts: 1, estimate, status: { ...st, pass: null, fail: null, skip: null } }]), '~90 tests · ~3 min 25 s left · on this Mac');
+  assert.equal(await est(alone, [{ ...j, parts: 1, estimate: null }]), '37 passed · no estimate yet · on this Mac');
+  assert.doesNotMatch(await est(wRun({ running: 1, waiting: 1 }), [{ ...j, estimate }]), /left|~/);
+  assert.equal(await est(null, [], { remote: { [wJob({}).id]: estimate } }), '37 of ~90 tests · ~3 min 25 s left · on mini');
   const early = drawer(wLine([]), '', { workers: { workers: [wWorker({})], jobs: [wJob({ part: 1, parts: 1, status: { ...st, phase: 'wait', pass: null, fail: null } })] } });
   await early.render();
   assert.match(early.body.innerHTML, /<summary>starting · on mini<\/summary>/);
@@ -529,4 +590,38 @@ test('POST /api/workers/switch from another site is refused and writes no switch
   assert.equal(await raw('POST', '/api/workers/switch', { Host: `127.0.0.1:${port}`, Origin: 'https://evil.example',
     'Content-Type': 'text/plain' }, JSON.stringify({ name: 'mini', on: false })), 403);
   assert.equal(existsSync(file), false);
+});
+
+test('the drawer: a click on Update posts the worker name; a refused answer shows its text', async () => {
+  const line = { cores: 14, budget: 10, defaultBudget: 10, saved: null, used: 0, oldSlots: 0, waitingRuns: 0, tickets: [], runs: [] };
+  const mini = { name: 'mini', os: 'darwin', budget: 6, held: 0, polling: true, seenAt: Date.now(), off: false, jobs: [], speed: null,
+    refused: null, version: 'a'.repeat(40), canUpdate: true, updating: false, updateError: null, behind: 1 };
+  const o = { workers: { workers: [mini], jobs: [] }, update: { error: 'mini cannot update itself' } };
+  const d = drawer(line, '', o);
+  await d.render();
+  assert.match(d.body.innerHTML, /mini runs old code \(aaaaaaa, 1 change behind\)/);
+  await d.body.updates[0].click();
+  assert.deepEqual(d.posts, [{ name: 'mini' }]);
+  assert.match(d.body.innerHTML, /<div class="tl-suite-msg">mini cannot update itself<\/div>/);
+  o.update = { ok: true };
+  await d.body.updates[0].click();
+  assert.doesNotMatch(d.body.innerHTML, /tl-suite-msg/);
+});
+
+test('a test worker that needs the owner: red words in the header pill, also with no live worker, and its line on top of the drawer', async () => {
+  const line = { cores: 14, budget: 10, used: 0, oldSlots: 0, waitingRuns: 0, tickets: [], runs: [] };
+  const problem = { name: 'mini', kind: 'lost', since: 5, title: 'Test worker mini is not running', text: 'No contact.' };
+  const pillEl = () => { const p = fakeBtn(''); p.classList.toggle = (c, on) => (on ? p.set.add(c) : p.set.delete(c)); p.setAttribute = () => {}; return p; };
+  const bad = pillEl();
+  const d = drawer(line, null, { pill: bad, workers: { workers: [], jobs: [], problems: [problem] } });
+  await d.pollPill();
+  assert.match(bad.innerHTML, /0\/10 · 1 worker needs you$/);
+  assert.equal(bad.set.has('tl-down'), true);
+  assert.match(bad.title, /Test worker mini is not running\. No contact\./);
+  await d.render();
+  assert.match(d.body.innerHTML, /^<div class="tl"><div class="tl-update"><span class="tl-bad"><b>Test worker mini is not running/);
+  const good = pillEl();
+  await drawer(line, null, { pill: good, workers: { workers: [], jobs: [], problems: [] } }).pollPill();
+  assert.doesNotMatch(good.innerHTML, /needs you/);
+  assert.equal(good.set.has('tl-down'), false);
 });

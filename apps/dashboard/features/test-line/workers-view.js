@@ -163,6 +163,33 @@ export function runProgress(jobs) {
     silentMs: list.some((s) => s.warn === true) ? max(nums((s) => (s.warn === true ? age(s, s.silentMs) : null))) ?? 0 : null };
 }
 
+/**
+ * Gives the estimate of the running parts `jobs` of one run, each with the `estimate` of the server (null with no earlier
+ * run): `{ done, total, usualMs, leftMs }`. `done` and `total` are sums (null when a part has none), and the part with
+ * the most time left gives the two times. Gives null when a part has no earlier run, and undefined when nothing can be
+ * said: no part, a part that does not test yet, or an answer with no estimates.
+ * Example: parts with 30 of 40 and 45 of 60 tests, 5 s and 20 s left → `{ done: 75, total: 100, usualMs, leftMs: 20000 }`.
+ */
+export function runEstimate(jobs) {
+  if (!jobs.length || jobs.some((j) => j.status?.phase !== 'test' || j.estimate === undefined)) return undefined;
+  if (jobs.some((j) => !j.estimate)) return null;
+  const sum = (list) => (list.some((n) => typeof n !== 'number') ? null : list.reduce((a, b) => a + b, 0));
+  const slow = jobs.map((j) => j.estimate).reduce((a, b) => (b.leftMs > a.leftMs ? b : a));
+  return { done: sum(jobs.map((j) => (j.status.pass == null ? null : j.status.pass + (j.status.fail || 0) + (j.status.skip || 0)))),
+    total: sum(jobs.map((j) => j.estimate.total)), usualMs: slow.usualMs, leftMs: slow.leftMs };
+}
+
+/**
+ * Gives the time text of a runEstimate() `e`: `~3 min 30 s left`, `almost done` up to 10 % over the usual time, then
+ * `2 min 0 s over the usual time`; null → `no estimate yet`; undefined → ''.
+ */
+export function leftText(e) {
+  if (e === undefined) return '';
+  if (e === null) return 'no estimate yet';
+  if (e.leftMs > 0) return '~' + seenText(e.leftMs) + ' left';
+  return -e.leftMs <= e.usualMs / 10 ? 'almost done' : seenText(-e.leftMs) + ' over the usual time';
+}
+
 /** How long (ms) the last refusal of a worker shows in the drawer and on the 🧪 pill: 24 h. */
 const REFUSED_SHOW_MS = 24 * 60 * 60 * 1000;
 
@@ -177,23 +204,96 @@ export function refusedLine(x, now) {
   return 'last refusal ' + seenText(Math.max(0, now - r.at)) + ' ago: ' + r.reason + (r.project ? ' (' + r.project + ')' : '') + '; the part ran here';
 }
 
-/** Gives the state of the worker `x`: `on`, `off`, or `not seen` for an on worker with no poll for over 60 s. */
+/** What each refusal means and what to do, by its reason (REFUSED of apps/test-worker/worker.mjs). */
+const REFUSED_HELP = {
+  'origin not allowed': 'The worker started with --repo and this repo is not in that list. Add the repo to its command, or start it with no --repo.',
+  'commit not on origin': 'No branch on origin has the commit. Push the branch, then run again.',
+  'install failed': 'The install command of the project failed on the worker, or took more than 20 min.',
+  'submodules failed': 'The worker could not update the submodules. Check that it can read each submodule repo.',
+  'old wrapper': 'The commit has no .claude/scripts/check-slot-remote.mjs. Run /bootstrap-project --upgrade in the project.',
+  'setup failed': 'Git could not get the commit on the worker (clone, fetch or checkout), or the worker had an error of its own, for example a full disk.',
+  'options not allowed': 'The run used a test option that a worker does not accept.',
+  'needs macos': 'The test needs macOS and this worker has another OS.',
+  'patch failed': 'The uncommitted changes of the run could not be put on the commit.',
+  'snapshot too big': 'A file of the run is over 128 MB.',
+  'snapshot failed': 'The files of the run could not be sent to the worker or built there.',
+  'snapshot changed': 'A file of the run changed while the files went to the worker, for example an edit or a build. The next run can work with no change.',
+};
+
+/**
+ * Gives the HTML of the refusal of the worker `x` at the time `now`, or '' with no refusedLine(): one fold in the warn
+ * colour whose summary is that line; inside are what the reason means, the job and the failed step, and the error text.
+ * A refusal with no `detail` comes from a worker with older code: a line says how to update it.
+ */
+function refusedHtml(x, esc, now, fold) {
+  const line = refusedLine(x, now);
+  if (!line) return '';
+  const r = x.refused, d = r.detail;
+  const step = d && d.step && d.step !== 'wait' ? 'failed step: ' + d.step : '';
+  const how = d && d.timedOut ? 'stopped: too slow' : d && d.code != null ? 'exit ' + d.code : '';
+  const job = r.suite ? 'test run: ' + r.suite + (r.parts > 1 ? ' ' + r.part + '/' + r.parts : '') + (r.sha ? ' at ' + String(r.sha).slice(0, 7) : '') : '';
+  const facts = [job, step, how].filter(Boolean).join(' · ');
+  const rows = [REFUSED_HELP[r.reason] || '', facts, d ? '' : 'This worker sends no details: it runs older code. Update claude-config on that computer and start the worker again.'];
+  return '<details' + fold('refused ' + x.name) + '><summary class="tl-warn">' + esc(x.name + ': ' + line) + '</summary><div class="tl-more">' +
+    rows.filter(Boolean).map((t) => '<div>' + esc(t) + '</div>').join('') + (d && d.text ? '<pre class="tl-log">' + esc(d.text) + '</pre>' : '') + '</div></details>';
+}
+
+/** What stopped an update of a worker, by the failed step (UPDATE_STEPS of features/test-workers/worker-port.mjs). */
+const UPDATE_HELP = {
+  branch: 'its claude-config checkout is not on main',
+  fetch: 'it could not read origin',
+  merge: 'its claude-config checkout has local commits or changes',
+  check: 'the new code does not start, so the old code runs on',
+};
+
+/**
+ * Gives the update line of the worker `x`, or '' when its code is up to date: the text and an Update button. While it
+ * updates it has no button. A worker whose code cannot update itself gets the text how to do it by hand.
+ * Example: `mini runs old code (a1b2c3d, 2 changes behind)` and the button.
+ */
+function updateHtml(x, esc, now) {
+  const line = (text, button) => '<div class="tl-update"><span class="tl-warn">' + esc(x.name + ' ' + text) + '</span>' + button + '</div>';
+  if (workerState(x, now) === 'not seen' || x.seenAt == null) return '';
+  if (x.updating) return line('updates' + (x.held ? ': it starts again after its running tests' : '…'), '');
+  if (x.version === null) return line('runs code that cannot update itself. Once by hand on that computer: git pull in claude-config, then start the worker again.', '');
+  if (!x.behind || !x.canUpdate) return '';
+  const why = x.updateError ? '. The last update failed: ' + (UPDATE_HELP[x.updateError] || x.updateError) : '';
+  return line('runs old code (' + x.version.slice(0, 7) + ', ' + wvCount(x.behind, 'change', 'changes') + ' behind)' + why,
+    '<button type="button" class="tl-doupdate" data-tlupdate="' + esc(x.name).replaceAll('"', '&quot;') + '" title="Finish the running tests, pull main and start again">Update</button>');
+}
+
+/** Gives the state of the worker `x`: `on`, `off`, `updating`, or `not seen` for an on worker with no poll for over 60 s. */
 function workerState(x, now) {
+  // a worker that updates sends no poll while its last tests run; 3 min with no poll and no test is a lost one
+  if (x.updating && !x.off && ((x.held || 0) > 0 || now - x.seenAt < 180000)) return 'updating';
   return x.off ? 'off' : !x.polling && (x.seenAt == null || now - x.seenAt > 60000) ? 'not seen' : 'on';
+}
+
+/** The filter value of the This Mac pill. A worker name is never empty, so it cannot be the same. */
+export const HERE_PICK = '';
+
+/**
+ * Gives one pill of the drawer: a button that filters the drawer by the computer `key`, pressed while `pick` is that key.
+ * `cls` is its state class, `use` the text after the name, `title` its tooltip. Example: "mini 6/8".
+ */
+export function pillHtml(key, pick, cls, name, use, esc, title) {
+  const attrText = (s) => esc(String(s)).replaceAll('"', '&quot;');
+  return '<button type="button" class="chip' + cls + '" data-tlpill="' + attrText(key) + '" aria-pressed="' + (pick === key) + '"' +
+    (title ? ' title="' + attrText(title) + '"' : '') + '>' + esc(String(name)) + ' <b>' + esc(use) + '</b></button>';
 }
 
 /**
  * Gives the worker pills at the top of the drawer (after the This Mac pill) from the GET /api/workers answer `w`: one pill per worker with its name
  * and its cores in use of its budget, for example "mini 6/8"; an `off` or `not seen` worker shows that state in place of
- * the cores, unless it still holds cores. No answer or no worker → ''.
+ * the cores, unless it still holds cores. `pick` is the key of the pressed pill (pillHtml). No answer or no worker → ''.
  */
-export function workerPills(w, esc, now) {
+export function workerPills(w, esc, now, pick) {
   if (!workersAnswer(w) || !w.workers.length) return '';
   return w.workers.map((x) => {
     const state = workerState(x, now), held = x.held || 0;
     const use = [held || state === 'on' ? held + '/' + (x.budget ?? '–') : '', state === 'on' ? '' : state].filter(Boolean).join(' · ');
     const cls = state === 'not seen' ? ' tl-warn' : held ? ' tl-busy' : '';
-    return '<span class="chip' + cls + '">' + esc(String(x.name)) + ' <b>' + esc(use) + '</b></span>';
+    return pillHtml(x.name, pick, cls, x.name, use, esc);
   }).join('');
 }
 
@@ -202,8 +302,8 @@ export function workerPills(w, esc, now) {
  * time in ms, `fold(key)` gives the attributes of a fold that stays open over a redraw. No answer → one line. The section
  * is one fold: its summary counts the workers per state and the cores of the workers that are on, for example
  * "2 on · 10/16 cores"; inside is one row per worker: Worker · OS · Cores (`held/budget`) · Speed (with the age as its
- * title) · Last seen · State, and the This Mac speed line when `w.here` is an object. The parts of a worker are not here:
- * the run list names them. A refusedLine() stands outside the fold, in the warn colour, so a closed fold hides no problem.
+ * title) · Last seen · State · Version (the commit of its code), and the This Mac speed line when `w.here` is an object. The parts of a worker are not here:
+ * the run list names them. A refusedHtml() fold and an updateHtml() line stand before it, in the warn colour, so a closed fold hides no problem.
  * An empty list → only the This Mac line while this Mac has a score or measures, else ''.
  */
 export function workersHtml(w, esc, now, fold) {
@@ -214,21 +314,18 @@ export function workersHtml(w, esc, now, fold) {
     return here && (hasSpeed(w.here.speed) || w.here.measuring) ? '<div class="tl-sec"><b>Test workers</b> <span class="dim">' + t(here) + '</span></div>' : '';
   }
   const by = (state) => w.workers.filter((x) => workerState(x, now) === state);
-  const on = by('on'), lost = by('not seen').length, off = by('off').length;
+  const on = by('on'), lost = by('not seen').length, off = by('off').length, updating = by('updating').length;
   const sum = (key) => on.reduce((n, x) => n + (x[key] || 0), 0);
   let h = '<div class="tl-sec">';
-  for (const x of w.workers) {
-    const refused = refusedLine(x, now);
-    if (refused) h += '<div class="tl-warn tl-note">' + t(x.name + ': ' + refused) + '</div>';
-  }
+  for (const x of w.workers) h += refusedHtml(x, esc, now, fold) + updateHtml(x, esc, now);
   h += '<details' + fold('workers') + '><summary><b>Test workers</b> <span class="dim">' + on.length + ' on' +
-    (on.length ? ' · ' + sum('held') + '/' + sum('budget') + ' cores' : '') + (off ? ' · ' + off + ' off' : '') + '</span>' +
+    (on.length ? ' · ' + sum('held') + '/' + sum('budget') + ' cores' : '') + (off ? ' · ' + off + ' off' : '') + (updating ? ' · ' + updating + ' updating' : '') + '</span>' +
     (lost ? '<span class="tl-warn"> · ' + lost + ' not seen</span>' : '') + '</summary>' +
     // the box of the table scrolls sideways on a narrow screen, so it takes the focus (a keyboard can scroll it)
-    '<div class="tl-scroll" tabindex="0" role="region" aria-label="Test workers"><table class="tl-table"><thead><tr><th>Worker</th><th>OS</th><th>Cores</th><th>Speed</th><th>Last seen</th><th>State</th></tr></thead><tbody>';
+    '<div class="tl-scroll" tabindex="0" role="region" aria-label="Test workers"><table class="tl-table"><thead><tr><th>Worker</th><th>OS</th><th>Cores</th><th>Speed</th><th>Last seen</th><th>State</th><th>Version</th></tr></thead><tbody>';
   for (const x of w.workers) {
     const speed = speedText(x.speed, w.benchV, now);
-    const cells = [x.os || '–', x.budget == null ? '–' : (x.held || 0) + '/' + x.budget, null, x.seenAt == null ? '–' : seenText(now - x.seenAt) + ' ago', workerState(x, now)];
+    const cells = [x.os || '–', x.budget == null ? '–' : (x.held || 0) + '/' + x.budget, null, x.seenAt == null ? '–' : seenText(now - x.seenAt) + ' ago', workerState(x, now), x.version ? x.version.slice(0, 7) : '–'];
     h += '<tr' + (x.off ? ' class="tl-off"' : '') + '><td>' + t(x.name) + '</td>' + cells.map((c) => c === null
       ? '<td class="tl-nowrap" title="' + t(speed.title) + '">' + t(speed.text) + '</td>' : '<td class="tl-nowrap">' + t(c) + '</td>').join('') + '</tr>';
   }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { refusedLine, remoteText, runProgress, speedText, statusLine, withRemote, workerPill, workerPills, workersHtml } from './workers-view.js';
+import { leftText, refusedLine, remoteText, runEstimate, runProgress, speedText, statusLine, withRemote, workerPill, workerPills, workersHtml } from './workers-view.js';
 
 const esc = (x) => (x || '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
 const NOW = 100_000_000;
@@ -60,20 +60,20 @@ test('workersHtml: an on worker with a job and an off worker that never polled',
     jobs: [job({ part: 1, parts: 1 })] };
   const h = workersHtml(w, esc, NOW, fold);
   assert.match(h, /<b>Test workers<\/b>/);
-  assert.match(h, /<tr><td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td><\/tr>/);
-  assert.match(h, /<tr class="tl-off"><td>pc<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">off<\/td><\/tr>/);
+  assert.match(h, /<tr><td>mini<\/td><td class="tl-nowrap">darwin<\/td><td class="tl-nowrap">6\/6<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">3 s ago<\/td><td class="tl-nowrap">on<\/td><td class="tl-nowrap">–<\/td><\/tr>/);
+  assert.match(h, /<tr class="tl-off"><td>pc<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">off<\/td><td class="tl-nowrap">–<\/td><\/tr>/);
 });
 
 test('workersHtml: an on worker that the book does not hold (it sleeps, but has a place in the order) is not seen', () => {
   const asleep = worker({ name: 'pc', os: null, budget: null, held: 0, seenAt: null, jobs: [], speed: null, rank: 2 });
   const h = workersHtml({ workers: [asleep], jobs: [] }, esc, NOW, fold);
-  assert.match(h, /<tr><td>pc<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">not seen<\/td><\/tr>/);
+  assert.match(h, /<tr><td>pc<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap" title="not measured yet">–<\/td><td class="tl-nowrap">–<\/td><td class="tl-nowrap">not seen<\/td><td class="tl-nowrap">–<\/td><\/tr>/);
 });
 
 test('workersHtml: the short cells (OS, cores, speed, last seen, state) never break inside a word', () => {
   const w = { workers: [worker({ os: 'darwin', speed: { ms: 40000, at: NOW - 3 * HOUR, v: 1 } })], jobs: [job({ part: 1, parts: 1 })], benchV: 1 };
   const cells = [...workersHtml(w, esc, NOW, fold).matchAll(/<td( class="tl-nowrap")?(?: title="[^"]*")?>([^<]*)<\/td>/g)].map((m) => [m[2], !!m[1]]);
-  assert.deepEqual(cells, [['mini', false], ['darwin', true], ['6/6', true], ['40 s', true], ['3 s ago', true], ['on', true]]);
+  assert.deepEqual(cells, [['mini', false], ['darwin', true], ['6/6', true], ['40 s', true], ['3 s ago', true], ['on', true], ['–', true]]);
 });
 
 test('workersHtml: the Speed column gives the score, its age as the title, (old) for another workload version, – with no score', () => {
@@ -124,6 +124,23 @@ test('workersHtml: names are escaped; an old poll is not seen', () => {
   assert.match(old, /<td class="tl-nowrap">1 min 30 s ago<\/td><td class="tl-nowrap">not seen<\/td>/);
   const polling = workersHtml({ workers: [worker({ jobs: [], held: 0, seenAt: NOW - 90_000, polling: true })], jobs: [] }, esc, NOW, fold);
   assert.match(polling, /<td class="tl-nowrap">on<\/td>/, 'a live long poll is on');
+});
+
+test('workersHtml: a worker with old code gets an Update button; up to date none; updating, a failed update and code that cannot update say so', () => {
+  const v = 'a1b2c3d' + '0'.repeat(33);
+  const html = (o) => workersHtml({ workers: [worker({ version: v, canUpdate: true, updating: false, updateError: null, behind: 2, refused: null, ...o })], jobs: [] }, esc, NOW, fold);
+  assert.match(html({}), /mini runs old code \(a1b2c3d, 2 changes behind\)<\/span><button type="button" class="tl-doupdate" data-tlupdate="mini"/);
+  assert.match(html({}), /<td class="tl-nowrap">a1b2c3d<\/td><\/tr>/);
+  for (const behind of [0, null]) assert.doesNotMatch(html({ behind }), /tl-update/);
+  const busy = html({ updating: true, seenAt: NOW - 10 * 60000 });
+  assert.match(busy, /mini updates: it starts again after its running tests/);
+  assert.match(busy, /1 updating/);
+  assert.doesNotMatch(busy, /data-tlupdate|not seen/);
+  assert.match(html({ updating: true, held: 0, seenAt: NOW - 10 * 60000 }), /1 not seen/, 'a worker that never came back');
+  assert.match(html({ updateError: 'merge' }), /The last update failed: its claude-config checkout has local commits or changes<\/span><button/);
+  const old = html({ version: null, canUpdate: false, behind: null });
+  assert.match(old, /cannot update itself\. Once by hand/);
+  assert.doesNotMatch(old, /data-tlupdate/);
 });
 
 // --- the status line of a running job (#344) ---
@@ -201,7 +218,7 @@ test('workerPills: one pill per worker with its cores; off and not seen in words
   const idle = { held: 0, jobs: [] };
   const h = workerPills({ workers: [worker({ budget: 8 }), worker({ name: '<b>pc', ...idle }), worker({ name: 'old', off: true, ...idle }),
     worker({ name: 'ends', off: true, held: 2 }), worker({ name: 'lost', seenAt: NOW - 90_000, ...idle })] }, esc, NOW);
-  assert.deepEqual([...h.matchAll(/<span class="([^"]*)">(.*?) <b>(.*?)<\/b><\/span>/g)].map((m) => m.slice(1)), [['chip tl-busy', 'mini', '6/8'],
+  assert.deepEqual([...h.matchAll(/<button type="button" class="([^"]*)"[^>]*>(.*?) <b>(.*?)<\/b><\/button>/g)].map((m) => m.slice(1)), [['chip tl-busy', 'mini', '6/8'],
     ['chip', '&lt;b&gt;pc', '0/6'], ['chip', 'old', 'off'], ['chip tl-busy', 'ends', '2/6 · off'], ['chip tl-warn', 'lost', 'not seen']]);
 });
 
@@ -245,14 +262,36 @@ test('refusedLine: a refusal of the last 24 h with and with no project; an older
   assert.equal(refusedLine(worker({}), NOW), '', 'an older dashboard answer with no refused key');
 });
 
-test('workersHtml and workerPill: a refused worker gets a warn line outside the fold, a refused count and a title part', () => {
+test('workersHtml and workerPill: a refused worker gets its own fold in the warn colour with the details, a refused count and a title part', () => {
   const x = worker({ jobs: [], held: 0, polling: true, refused: { reason: 'origin <not> allowed', project: 'acme-web', at: NOW - 180_000 } });
   const html = workersHtml({ workers: [x], jobs: [] }, esc, NOW, fold);
-  assert.match(html, /<div class="tl-warn tl-note">mini: last refusal 3 min 0 s ago: origin &lt;not&gt; allowed \(acme-web\); the part ran here<\/div><details/);
+  assert.match(html, /<summary class="tl-warn">mini: last refusal 3 min 0 s ago: origin &lt;not&gt; allowed \(acme-web\); the part ran here<\/summary>.*older code.*<\/details><details/);
+  const full = worker({ refused: { reason: 'setup failed', project: 'acme-web', at: NOW, suite: 'full', part: 2, parts: 3, sha: 'abcdef1234567',
+    detail: { step: 'fetch', code: 128, timedOut: false, text: 'fatal: <no> route' } } });
+  const f = workersHtml({ workers: [full], jobs: [] }, esc, NOW, fold);
+  assert.match(f, /<div>Git could not get the commit on the worker[^<]*<\/div><div>test run: full 2\/3 at abcdef1 · failed step: fetch · exit 128<\/div><pre class="tl-log">fatal: &lt;no&gt; route<\/pre>/);
+  assert.doesNotMatch(f, /older code/);
+  full.refused.detail = { step: 'install', code: 143, timedOut: true, text: '' };
+  assert.match(workersHtml({ workers: [full], jobs: [] }, esc, NOW, fold), /failed step: install · stopped: too slow<\/div><\/div>/);
   const pill = workerPill({ workers: [x], jobs: [] }, NOW);
   assert.equal(pill.refused, 1);
   assert.match(pill.lines[0], /, last refusal 3 min 0 s ago: origin <not> allowed \(acme-web\); the part ran here$/);
   const old = worker({ jobs: [], held: 0, polling: true, refused: { reason: 'origin not allowed', project: null, at: NOW - REFUSED_SHOW_MS - 1 } });
   assert.doesNotMatch(workersHtml({ workers: [old], jobs: [] }, esc, NOW, fold), /last refusal/);
   assert.equal(workerPill({ workers: [old], jobs: [] }, NOW).refused, 0);
+});
+
+test('runEstimate: the sums and the longest time left; null with no earlier run, undefined when nothing can be said', () => {
+  const j = (est, st) => ({ status: status({ pass: 30, fail: 1, skip: 1, ...st }), estimate: est });
+  const a = { total: 40, usualMs: 60000, leftMs: 5000 }, b = { total: 60, usualMs: 90000, leftMs: 20000 };
+  assert.deepEqual(runEstimate([j(a), j(b)]), { done: 64, total: 100, usualMs: 90000, leftMs: 20000 });
+  assert.deepEqual(runEstimate([j({ ...a, total: null }, { pass: null })]), { done: null, total: null, usualMs: 60000, leftMs: 5000 });
+  assert.equal(runEstimate([j(a), j(null)]), null);
+  for (const jobs of [[], [j(undefined)], [j(a, { phase: 'fetch' })], [j(a), { estimate: null }]]) assert.equal(runEstimate(jobs), undefined);
+});
+
+test('leftText: the time left, almost done, over the usual time, no estimate', () => {
+  const at = (leftMs) => leftText({ usualMs: 600000, leftMs });
+  assert.deepEqual([at(210000), at(0), at(-60000), at(-120000), leftText(null), leftText(undefined)],
+    ['~3 min 30 s left', 'almost done', 'almost done', '2 min 0 s over the usual time', 'no estimate yet', '']);
 });

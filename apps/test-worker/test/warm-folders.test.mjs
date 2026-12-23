@@ -136,6 +136,7 @@ test('a failed install → refused install failed, no test run, no key file, the
     const { w, home } = fx.worker(c, { repos: [r.norm], env: { FAKE_INSTALL_LOG: log, FAKE_LOG: suiteLog }, log: (l) => said.push(l) });
     await w.runJob(job(shas.failing));
     assert.deepEqual(c.calls.done.map((d) => d.refused), [REFUSED.install]);
+    assert.deepEqual([c.calls.done[0].detail.step, c.calls.done[0].detail.code, c.calls.done[0].detail.timedOut], ['install', 3, false]);
     assert.equal(existsSync(suiteLog), false, 'the suite never started');
     assert.equal(existsSync(path.join(treeOf(home), '1.install-key')), false);
     const line = said.find((l) => l.startsWith('test worker: install failed for a job of '));
@@ -527,6 +528,7 @@ test('a submodule status that git cannot read → submodules failed: no install,
     const { w, home, log, suiteLog, said } = brokenStatus(c, 'status');
     await w.runJob(job(shas.subA));
     assert.equal(c.calls.done[0].refused, REFUSED.submodules);
+    assert.equal(c.calls.done[0].detail.code, 1, 'the refusal carries the exit code of git');
     assert.equal(starts(log).length, 0);
     assert.equal(lines(suiteLog).length, 0, 'no test start');
     assert.deepEqual(readdirSync(treeOf(home)).filter((f) => f.endsWith('.install-key')), []);

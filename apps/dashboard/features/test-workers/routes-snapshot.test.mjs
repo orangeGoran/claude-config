@@ -1,7 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { RM_RETRY } from '../../test/teardown.mjs';
 import { testTmpDir } from '../../../../test/test-tmp.mjs';
@@ -62,6 +62,8 @@ function build(projects, { conf = { snapshot: true }, gitRaw = realGit, rootChec
     gitRaw: (root, args, timeout) => { gits.push({ root, args, timeout }); return gitRaw(root, args, timeout); },
     CENTRAL: central,
     PORT: 4898,
+    // the worker alarms (health.mjs): no saved file, no lock, so nothing rings
+    loadJson: (_file, fallback) => fallback, writeJsonFile: () => {}, holdsLock: () => false, notifyMac: () => {}, telegramNow: () => null,
   };
   const made = testWorkersRoutes(ctx, { book, log: () => {}, here: { start() {}, stop() {}, state: () => null },
     rootCheckMs: rootCheckMs ?? undefined, rootLimitMs: rootLimitMs ?? undefined });
@@ -157,7 +159,8 @@ test('a symlink that gets another target after its check: the job keeps the chec
   try {
     const first = await s.offer({ root: link });
     assert.equal(first.spec.snapshot, true);
-    rmSync(link);
+    // not rmSync(): on Linux it can refuse a link to a folder
+    unlinkSync(link);
     symlinkSync(other, link);
     assert.equal(first.spec.root, root);
     assert.equal('snapshot' in (await s.offer({ root: link })).spec, false, 'the kept result is of the first target');
@@ -247,6 +250,8 @@ test('a cancelled job drops its file list, with no new question of the worker; t
     gitRaw: realGit,
     CENTRAL: central,
     PORT: 4898,
+    // the worker alarms (health.mjs): no saved file, no lock, so nothing rings
+    loadJson: (_file, fallback) => fallback, writeJsonFile: () => {}, holdsLock: () => false, notifyMac: () => {}, telegramNow: () => null,
   }, {
     // the port is not opened: the test uses the book and the lists that the port would get
     start: (o) => { opts = o; return { ready: Promise.resolve(), close: async () => {} }; },

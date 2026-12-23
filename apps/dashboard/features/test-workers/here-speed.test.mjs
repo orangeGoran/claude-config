@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { makeHereSpeed } from './here-speed.mjs';
-import { readScore, writeScore } from '../../../test-worker/bench.mjs';
+import { BENCH_V, readScore, writeScore } from '../../../test-worker/bench.mjs';
 
 const tmp = mkdtempSync(path.join(os.tmpdir(), 'here-speed-'));
 after(() => rmSync(tmp, { recursive: true, force: true }));
@@ -12,7 +12,7 @@ after(() => rmSync(tmp, { recursive: true, force: true }));
 const HOUR = 60 * 60 * 1000;
 let n = 0;
 /** A made-up good score measured at `at`. */
-const scoreAt = (at, v = 1) => ({ v, ms: 35000, runs: [35000, 35000, 35000], at });
+const scoreAt = (at, v = BENCH_V) => ({ v, ms: 35000, runs: [35000, 35000, 35000], at });
 
 /**
  * Makes a speed check with a fake clock (`tick(ms)` moves it), a temp file and a fake measure that gives `result`
@@ -54,10 +54,10 @@ test('a fresh file → no measure; a file of another v → one measure', async (
   await fresh.h.check();
   assert.equal(fresh.calls.length, 0);
   const old = fake();
-  writeScore(old.file, scoreAt(old.now() - HOUR, 2));
+  writeScore(old.file, scoreAt(old.now() - HOUR, BENCH_V + 1));
   await old.h.check();
   assert.equal(old.calls.length, 1);
-  assert.equal(readScore(old.file, old.now()).v, 1);
+  assert.equal(readScore(old.file, old.now()).v, BENCH_V);
 });
 
 test('quiet() false → no measure and no log line; quiet() that throws → no measure, no throw', async () => {

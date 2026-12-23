@@ -46,7 +46,7 @@ export const FEATURES = [
   { name: 'stop-run', routes: stopRunRoutes, needs: STOP_RUN_NEEDS },
   { name: 'pause-all', routes: (ctx) => pauseAllRoutes(ctx), needs: PAUSE_ALL_NEEDS, css: ['pause-all.css'], page: ['page.js'] },
   { name: 'tabs', css: ['tabs.css'], page: ['session-tabs.js'], oldPage: { 'session-tabs.js': 'shell/session-tabs.js' } },
-  { name: 'test-line', routes: testLineRoutes, needs: TEST_LINE_NEEDS, css: ['test-line.css'], page: ['drawer.js', 'workers-view.js'] },
+  { name: 'test-line', routes: testLineRoutes, needs: TEST_LINE_NEEDS, css: ['test-line.css'], page: ['drawer.js', 'workers-view.js', 'worker-alarm.js'] },
   { name: 'test-workers', routes: testWorkersRoutes, needs: TEST_WORKERS_NEEDS },
   { name: 'telegram', routes: telegramRoutes, needs: TELEGRAM_NEEDS, css: ['telegram.css'], page: ['drawer.js'] },
   { name: 'chat', routes: chatRoutes, needs: CHAT_NEEDS, css: ['panel.css', 'new-session.css', 'chats-side.css'], page: ['chats-side.js', 'chat-words.js', 'commit-offer.js', 'composer.js', 'earlier.js', 'follow.js', 'landing.js', 'log.js', 'new-session.js', 'owner-steps.js', 'panel.js', 'spinner-verbs.js', 'stream.js'], oldPage: { 'composer.js': 'chat/composer.js', 'log.js': 'chat/log.js', 'new-session.js': 'chat/new-session.js', 'panel.js': 'chat/panel.js', 'stream.js': 'chat/stream.js' } },

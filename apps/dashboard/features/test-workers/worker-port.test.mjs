@@ -455,3 +455,21 @@ test('a listen error rejects ready and logs one line', async () => {
     assert.match(lines[0], /^test workers: the worker port did not start/);
   } finally { other.close(); await s.close(); }
 });
+
+test('next notes ver and updateError, a bad one is null; an asked update answers 200 { update: true }', async () => {
+  const s = await start(3000);
+  try {
+    const sha = 'a'.repeat(40);
+    const poll = s.call('GET', `${NEXT}&caps=patch,snapshot,update&ver=${sha}&updateError=merge`);
+    await polled(s);
+    const w = s.book.workers()[0];
+    assert.deepEqual([w.version, w.updateError, w.canUpdate], [sha, 'merge', true]);
+    assert.equal(s.book.update('mini'), true);
+    const r = await poll;
+    assert.deepEqual([r.code, r.body], [200, { update: true }]);
+    const bad = s.call('GET', `${NEXT}&ver=HEAD&updateError=%3Cb%3E`);
+    await polled(s);
+    assert.deepEqual([s.book.workers()[0].version, s.book.workers()[0].updateError], [null, null]);
+    await bad;
+  } finally { await s.close(); }
+});
