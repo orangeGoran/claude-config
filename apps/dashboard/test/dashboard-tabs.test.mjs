@@ -249,13 +249,13 @@ test('the page: the big PR number starts the palette, sidebar, run-strip and wor
   assert.equal(sprintChip({ sprint: 'lang-demo' }), '<span class="chip spr" title="Sprint lang-demo">lang-demo</span>');
   assert.equal(sprintChip({ sprint: null }), '');
   assert.match(stripSrc, /const stripName = .*ticketChips\(p\) \+ sprintChip\(p\)/, 'run strip: the sprint chip after the tickets');
-  // the run strip ticket chips are plain (a click opens the plan); the plan preview links them in its top line
+  // the run strip ticket chips are plain (a click opens the plan); the plan preview links them under its title
   const ticketChips = new Function('ctx', 'return ' + stripSrc.match(/const ticketChips = (\(p\) => [\s\S]*?\}\)\.join\(''\));$/m)[1])({ esc: (s) => s, escA: (s) => s });
   assert.equal(ticketChips({ tickets: [{ repo: 'example/demo', number: 342 }], issuesUrl: 'https://github.com/example/demo/issues/' }),
     '<span class="chip tkt" title="Ticket example/demo#342">demo#342</span>', 'run strip: no link on the ticket chip');
   const detailSrc = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8');
-  assert.match(detailSrc, /<div class="crumb">.*\$\{ticketChips\}<\/div>/, 'plan preview: the ticket chips in the top line');
-  assert.match(detailSrc, /querySelectorAll\('\.crumb \[data-tkt\]'\)\.forEach\(\(el\) => el\.addEventListener\('click', \(\) => openRunLink\(p, el\.dataset\.tkt\)\)\)/, 'plan preview: a ticket chip click opens the ticket');
+  assert.match(detailSrc, /\$\{planFactsHtml\(p, tickets, esc, escA\)\}/, 'plan preview: the sprint and the tickets under the title');
+  assert.match(detailSrc, /querySelectorAll\('\.dfacts \[data-tkt\]'\)\.forEach\(\(el\) => el\.addEventListener\('click', \(e\) => \{ e\.preventDefault\(\); openRunLink\(p, el\.dataset\.tkt\); \}\)\)/, 'plan preview: a ticket chip click opens the ticket');
   // the run strip names the tickets of a plan and the time a finished run took
   const helpers = new Function(pick(/^function minutesText\(m\) \{[\s\S]*?\n\}$/m) + '\n' + pick(/^function ticketUrl\(t, issuesUrl\) \{[\s\S]*?\n\}$/m) +
     '\nreturn { minutesText, ticketUrl };')();

@@ -598,9 +598,9 @@ test('the page: Force merge-back… drawn again by a state tick while its walk r
   const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'mergeBackText', 'forceBusy', m[0] + '\nreturn { bindSprintBox };')(
     (url, data) => { posts.push([url, data]); return new Promise((r, j) => { answer = r; fail = j; }); },
     () => true, (x) => alerts.push(x), () => { paints++; }, mergeBackText, forceBusy);
-  const draw = (name = 'lang-demo', group = 'acme') => {
-    const b = { dataset: { sprintForce: name }, disabled: false, on: null, addEventListener: (ev, fn) => { b.on = fn; } };
-    t.bindSprintBox({ _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-force]' ? [b] : []) }, group);
+  const draw = (name = 'lang-demo', group = 'acme', dataset = { sprintForce: name }) => {
+    const b = { dataset, disabled: false, on: null, addEventListener: (ev, fn) => { b.on = fn; } };
+    t.bindSprintBox({ _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-force], [data-sprint-back]' ? [b] : []) }, group);
     return b;
   };
   const first = draw();
@@ -627,6 +627,11 @@ test('the page: Force merge-back… drawn again by a state tick while its walk r
   await failed;
   assert.equal(alerts.pop(), '⚠️ Cannot run the merge-back: network down');
   assert.equal(draw().disabled, false, 'after a failed POST the button is enabled again');
+  // the button of a merging sprint's Next card: the same walk with no force
+  const back = draw('lang-demo', 'acme', { sprintBack: 'lang-demo' }).on({ preventDefault() {} });
+  assert.deepEqual(posts.at(-1), ['/api/sprint/merge-back', { group: 'acme', name: 'lang-demo' }]);
+  answer({ ok: true, done: true, repos: [] });
+  await back;
 });
 
 test('the page: the search shows every live sprint with a match, only the matching rows, open and not saved', () => {

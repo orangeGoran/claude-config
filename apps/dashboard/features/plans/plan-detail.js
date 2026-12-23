@@ -1,6 +1,7 @@
 import { ARCHIVE_ICON } from '../../page/js/chat-archive.js';
 import { setReview } from '../../page/js/shell/view.js';
 import { icon } from '../../page/js/icons.js';
+import { planFactsHtml } from './plan-head.js';
 import { hideSideNarrow } from '../../page/js/shell/activity-bar.js';
 let ctx;
 export function initPlanDetail(operations) { ctx = operations; }
@@ -115,18 +116,17 @@ export async function renderDetail(loadPlan, v = ctx.view) {
   const resumeLine = p.resumeHeld && !p.live ? '<div class="laststep">auto-resume waits: ' + esc(p.resumeHeld) + '</div>' : '';
   // why a plan that is ready does not start now (a plan in line says it on its In line button)
   const waitLine = !p.run && !p.launch && slotWaiting(p) ? '<div class="laststep">not started: ' + esc(lineWhy(p)) + '</div>' : '';
-  // the tickets of the plan (its Tickets line) at the top: a click opens the ticket on GitHub (the run strip chips are plain)
+  // the sprint and the tickets of the plan (its Sprint and Tickets lines) under the title (planFactsHtml() of ./plan-head.js)
   const tickets = (p.tickets || []).map((t) => ({ t, url: ticketUrl(t, p.issuesUrl) }));
-  const ticketChips = tickets.map(({ t, url }) => '<span class="chip tkt"' + (url ? ' data-tkt="' + escA(url) + '"' : '') +
-    ' title="' + escA('Open ticket ' + (t.repo || '') + '#' + t.number + ' on GitHub') + '">' + esc((t.repo ? t.repo.split('/')[1] : '') + '#' + t.number) + '</span>').join('');
   const planFold = '<details class="planfold" data-v="planfold" ' + (planOpen.has(p.key) ? 'open' : '') + '><summary>Show the full plan</summary>' +
     '<div class="planview"><div class="mdc" data-v="planmd">loading plan…</div></div></details>';
   v.root.innerHTML = `
     <div class="dhead"><div class="dtitle">
-      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)}${ticketChips}</div>
-      <h2 class="fname">${p.file}</h2>
-      <div class="subtitle">${inline(p.title)}</div></div>
+      <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)}</div>
+      <div class="dname">${inline(p.title)}</div>
+      <h2 class="fname dfile">${p.file}</h2></div>
       <div class="btns" data-v="actions"></div></div>
+    ${planFactsHtml(p, tickets, esc, escA)}
     ${withPr ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div><span class="btns" data-v="ract"></span></div>'
     : (localOnly(p) ? '<div class="prtabsrow"><div class="prtabs">' + filesBtn(p) + '</div></div>' : '') + badges}
     <div data-v="morebox" ${moreOpen.has(p.key) ? '' : 'hidden'}>
@@ -153,7 +153,8 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     ${withPr ? '<div data-v="prview" class="pvpr"></div>' : planFold}`;
   setReview(v, false);
   bindPrTabs(p, v);
-  v.root.querySelectorAll('.crumb [data-tkt]').forEach((el) => el.addEventListener('click', () => openRunLink(p, el.dataset.tkt)));
+  v.root.querySelectorAll('.dfacts [data-tkt]').forEach((el) => el.addEventListener('click', (e) => { e.preventDefault(); openRunLink(p, el.dataset.tkt); }));
+  v.root.querySelectorAll('[data-dspr]').forEach((el) => el.addEventListener('click', () => ctx.showSprint((ctx.state.find((s) => s.name === p.project) || {}).group, el.dataset.dspr)));
   v.$('planfold').addEventListener('toggle', () =>
     v.$('planfold').open ? planOpen.add(p.key) : planOpen.delete(p.key));
   v.$('stSel').addEventListener('change', () => saveMetaFor(p, v.$('stSel').value || null, p.tags));

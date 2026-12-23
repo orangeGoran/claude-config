@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  When you end a sprint that has its own branch, it now stays in the sprint list as "merging" until its merge-back pull requests are merged. The sprint buttons on top of the checklist also show the errors of a sprint in red, for example a merge conflict.
+internal: |
+  New `features/sprints/merge-back-state.mjs` saves the last merge-back walk in `groups/<group>/merge-back.json`; the watcher refreshes it with a read-only walk (`look` of `merge-back.mjs`). `sprintsState()` gives such a sprint the status `merging` and `mergeBack`. New page modules `sprint-merging.js` (the Next card) and `sprint-problems.js` (the errors of a pill).

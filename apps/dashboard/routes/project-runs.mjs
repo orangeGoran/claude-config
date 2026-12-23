@@ -12,7 +12,7 @@ import { planUsage, liveRunUsage } from '../insights.mjs';
 import { sessionPid, blockedOf, LOST_GRACE_MS, LOST_OLD_MS } from '../core/blocked.mjs';
 import { redact } from '../core/watch.mjs';
 
-export const PROJECT_RUNS_NEEDS = ['chatNow', 'loadJson', 'parseReport', 'outcomeOf', 'HOME', 'loadSummaries', 'loadMeta', 'prsFor', 'prLists', 'ownBranch', 'watchFile', 'queueOn', 'loadWatch', 'prUpdateHeld', 'loadOrder', 'planFiles', 'planBranch', 'pipelineRunInfo', 'planWaits', 'planTitle', 'validationRounds', 'doneFiles', 'GATE_FRESH_MS', 'projectPlansNow', 'launchNow', 'conductorNow', 'sprintsNow', 'summarizingNow', 'summaryQueue', 'startReadyNow'];
+export const PROJECT_RUNS_NEEDS = ['chatNow', 'loadJson', 'parseReport', 'outcomeOf', 'HOME', 'loadSummaries', 'loadMeta', 'prsFor', 'prLists', 'ownBranch', 'watchFile', 'queueOn', 'loadWatch', 'prUpdateHeld', 'loadOrder', 'planFiles', 'planBranch', 'planBase', 'pipelineBase', 'pipelineRunInfo', 'planWaits', 'planTitle', 'validationRounds', 'doneFiles', 'GATE_FRESH_MS', 'projectPlansNow', 'launchNow', 'conductorNow', 'sprintsNow', 'summarizingNow', 'summaryQueue', 'startReadyNow'];
 
 export function projectRunsRoutes(ctx) {
 // An interactive claude chat (VS Code, terminal) can continue a run inside the
@@ -186,14 +186,14 @@ const planCache = new Map();
  * Example: planFacts('/repo/.plans/done/a.md', false) gives { text: null, facts: { title: 'A', tickets: [], ... } }.
  */
 const planFacts = (file, keepText) => {
-  const { planTitle, planBranch } = ctx;
+  const { planTitle, planBranch, planBase } = ctx;
   const st = statSync(file, { throwIfNoEntry: false });
   if (!st) { planCache.delete(file); return null; }
   const key = st.mtimeMs + ':' + st.size + ':' + st.ino;
   const hit = planCache.get(file);
   if (hit && hit.key === key && (!keepText || hit.text != null)) return hit;
   const text = readFileSync(file, 'utf8');
-  const facts = { title: planTitle(text), branch: planBranch(text), tickets: parseTickets(text), parent: planParent(text),
+  const facts = { title: planTitle(text), branch: planBranch(text), base: planBase(text), tickets: parseTickets(text), parent: planParent(text),
     todo: planTodo(text), sprint: parseSprintLine(text), lane: planLane(text), master: hasMasterMarker(text) };
   const entry = { key, text: keepText ? text : null, facts };
   if (settled(st.mtimeMs)) planCache.set(file, entry);
@@ -279,6 +279,8 @@ const listPlans = async (proj) => {
   } catch {}
   // the owner's start order: the place of a waiting plan, and the plan above it that it waits for
   const order = loadOrder();
+  // the parent branch of a plan with no Base line: the base of the project's runs (a project with no pipeline has none)
+  const runBase = proj.hasPipeline ? ctx.pipelineBase(proj) : null;
   // the plan files read in this pass: planCache drops the entries of the other files of these folders
   const seenFiles = new Set();
   const active = await Promise.all(
@@ -306,7 +308,7 @@ const listPlans = async (proj) => {
       const shareWait = gate && Date.now() - gate.at <= GATE_FRESH_MS ? launch.shareWait(gate, proj.group, key, order) : null;
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
-        tickets: ticketsOf(facts), parent: facts.parent, todo: facts.todo, sprint: facts.sprint,
+        tickets: ticketsOf(facts), parent: facts.parent, todo: facts.todo, sprint: facts.sprint, baseBranch: facts.base || runBase,
         // the plan's lane line and the owner's "full" pick of the fast-lane switch (features/fast-lane/fast-lane.mjs)
         planLane: facts.lane, fastLanePick: meta[slug]?.lane === 'full' ? 'full' : null,
         master: facts.master,
@@ -372,6 +374,7 @@ const listPlans = async (proj) => {
       let sprint = null;
       let master = false;
       let lane = null;
+      let baseBranch = runBase;
       try {
         const file = path.join(proj.doneDir, slug + '.md');
         seenFiles.add(file);
@@ -379,13 +382,14 @@ const listPlans = async (proj) => {
         if (facts) {
           ({ master, lane, parent, todo, sprint } = facts);
           title = facts.title || slug;
+          baseBranch = facts.base || runBase;
           tickets = ticketsOf(facts);
           branches[slug] = facts.branch;
         }
       } catch {}
       const key = proj.name + '/' + slug;
       return {
-        slug, file: slug + '.md', key, title, tickets, parent, todo, sprint, master, planLane: lane, fastLanePick: null,
+        slug, file: slug + '.md', key, title, tickets, parent, todo, sprint, baseBranch, master, planLane: lane, fastLanePick: null,
         summary: summaries[slug] || null, summarizing: false,
         validations: validationRounds(proj, slug),
         run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,

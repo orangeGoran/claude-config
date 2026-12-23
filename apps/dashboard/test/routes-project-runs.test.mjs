@@ -16,7 +16,7 @@ const proj = { name: 'example', root: dir, plansDir: path.join(dir, 'plans'), do
 const chat = { chats: new Map(), parked: new Map(), planSessions: () => ({}), chatFile: () => path.join(dir, 'absent'), parkedWorking: () => false };
 const ctx = { ...plans, HOME: dir, loadJson, chatNow: () => chat, loadSummaries: () => ({}), loadMeta: () => ({}),
   prsFor: () => ({}), prLists: {}, watchFile: () => path.join(dir, 'absent'), queueOn: () => false,
-  loadOrder: () => [], planWaits: () => null, projectPlansNow: () => plans,
+  pipelineBase: () => 'develop', loadOrder: () => [], planWaits: () => null, projectPlansNow: () => plans,
   launchNow: () => ({ launches: new Map(), queuedLaunch: () => null, lastGate: () => null }),
   conductorNow: () => ({}), sprintsNow: () => ({}), summarizingNow: () => null, summaryQueue: [], startReadyNow: () => [] };
 const api = projectRunsRoutes(ctx);
@@ -45,6 +45,20 @@ test('listPlans reads a temporary plan and handles an empty folder', async () =>
   assert.equal(rows[0].title, 'Ana Example');
   assert.equal(rows[0].slug, 'two');
   assert.equal(rows[0].run, null);
+});
+test('listPlans: baseBranch is the Base line, else the base of the runs of a pipeline project; an archived plan has it too', async () => {
+  const bdir = mkdtempSync(path.join(os.tmpdir(), 'runs-base-'));
+  try {
+    const bproj = { ...proj, root: bdir, plansDir: path.join(bdir, 'plans'), doneDir: path.join(bdir, 'done'), autoRunsDir: path.join(bdir, 'plans', 'auto-runs'),
+      validDir: path.join(bdir, 'valid'), stateDir: path.join(bdir, 'state'), runsFile: path.join(bdir, 'state/runs.json'), worktrees: path.join(bdir, 'trees') };
+    for (const d of [bproj.plansDir, bproj.doneDir]) mkdirSync(d, { recursive: true });
+    writeFileSync(path.join(bproj.plansDir, 'line.md'), '# Plan: Line\n\n- **Base**: sprint/demo\n');
+    writeFileSync(path.join(bproj.plansDir, 'none.md'), '# Plan: None\n');
+    writeFileSync(path.join(bproj.doneDir, 'old.md'), '# Plan: Old\n\n- **Base**: sprint/old\n');
+    const of = async (hasPipeline) => Object.fromEntries((await api.listPlans({ ...bproj, hasPipeline })).map((r) => [r.slug, r.baseBranch]));
+    assert.deepEqual(await of(true), { line: 'sprint/demo', none: 'develop', old: 'sprint/old' });
+    assert.deepEqual(await of(false), { line: 'sprint/demo', none: null, old: 'sprint/old' });
+  } finally { rmSync(bdir, { recursive: true, force: true }); }
 });
 test('listPlans: a plan of a long sprint with the wrong Base line gets sprintBaseHold; a plan with no sprint gets null', async () => {
   const gdir = mkdtempSync(path.join(os.tmpdir(), 'runs-group-'));

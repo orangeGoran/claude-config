@@ -117,6 +117,8 @@ async function loadPr(p) {
   if (ctx.selected === p.key) drawHdTabs(p);   // the Files button of the plan view shows the file count
   paintSync();
 }
+/** Gives the sprint chip of the Files bar for the plan `p` (its Sprint line), or '' with no sprint. */
+const sprintTag = (p) => p.sprint ? '<span class="chip spr" title="' + escA('Sprint ' + p.sprint) + '">' + icon('flag') + esc(p.sprint) + '</span>' : '';
 // Files of a run with no PR yet: the review layout of Files changed, filled only from the worktree
 // (its commits and edits against the base). Read only: Push and Discard need a PR.
 async function renderLocalTab(p, v = ctx.view) {
@@ -128,7 +130,7 @@ async function renderLocalTab(p, v = ctx.view) {
   const chat = p.kind === 'chat';   // a project chat: the files it changed in the repo root
   v.root.innerHTML = `
     <div class="rbar">
-      <div class="rleft"><button data-v="rback" title="Back to the ${chat ? 'chat' : 'plan'} (Esc)">‹ ${chat ? 'Chat' : 'Plan'}</button>${projPill(p.project)}</div>
+      <div class="rleft"><button data-v="rback" title="Back to the ${chat ? 'chat' : 'plan'} (Esc)">‹ ${chat ? 'Chat' : 'Plan'}</button>${projPill(p.project)}${sprintTag(p)}</div>
       <span class="rname" title="${escA((p.title || p.slug) + '\n' + p.client + ' / ' + p.project + ' / ' + p.file)}">${inline(p.title || p.slug)}</span>
       <div class="rright"><span class="seen" data-v="rseen"></span><span class="btns" data-v="ract"></span></div></div>
     <div data-v="prview" class="dim" style="padding:16px 24px" data-of="${escA(sig)}">reading the ${chat ? 'repo root' : 'worktree'}…</div>`;
@@ -170,7 +172,7 @@ async function renderPrTab(p, tab, force, v = ctx.view) {
   setReview(v, review);
   if (!again) v.root.innerHTML = (review ? `
     <div class="rbar">
-      <div class="rleft"><button data-v="rback" title="Back to the plan (Esc)">‹ Plan</button>${projPill(p.project)}</div>
+      <div class="rleft"><button data-v="rback" title="Back to the plan (Esc)">‹ Plan</button>${projPill(p.project)}${sprintTag(p)}</div>
       <span class="rname" title="${escA((p.title || p.slug) + '\n' + p.client + ' / ' + p.project + ' / ' + p.file)}">${inline(p.title || p.slug)}</span>
       <div class="rright"><span class="seen" data-v="rseen"></span><span class="btns" data-v="ract"></span></div></div>` : `
     <div class="crumb">${esc(p.client)} / ${projPill(p.project)}${esc(p.project)}</div>
