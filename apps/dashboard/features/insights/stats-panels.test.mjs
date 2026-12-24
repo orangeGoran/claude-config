@@ -1,7 +1,7 @@
 // Unit tests for the Insights panel modules, with made-up data.
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { insState } from './filters.js';
+import { insState, initInsightsFilters } from './filters.js';
 import { insEmpty, insDay, insStepName, insChartName } from './panel-kit.js';
 import { insWeekPanel } from './weeks.js';
 import { insChatFrom, insChatCostFrom, insChatLook, insChatKindPanel } from './chat-kinds.js';
@@ -12,7 +12,7 @@ import { insTopPanel } from './top.js';
 import { insSpeedPanel } from './speed.js';
 import { insRoundPanel } from './quality.js';
 import { insAccountLabel, insAccountLooks, insAccountPanel, insAccountCell } from './account-panel.js';
-import { insScrollKeep } from './page.js';
+import { insScrollKeep, initInsightsPage, renderInsights } from './page.js';
 import { accountLabel } from '../../core/accounts.mjs';
 
 const date = new Date(2026, 10, 16, 12).getTime();
@@ -62,6 +62,30 @@ test('chat kinds renders totals and escapes names; empty chats have their own me
   insState.insData = { chats: [{ ended: new Date(date).toISOString(), cost: 1 }] };
   assert.equal(insChatFrom(), new Date(2026, 10, 16).getTime());
   assert.equal(insChatCostFrom(), new Date(2026, 10, 16).getTime());
+});
+
+test('the Chats title says since when the chat log runs, and names no day while the log is empty', (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: date });
+  const saved = { document: globalThis.document, insF: insState.insF };
+  t.after(() => { globalThis.document = saved.document; insState.insF = saved.insF; });
+  globalThis.document = { activeElement: null };
+  const el = { innerHTML: '', addEventListener() {}, contains: () => false };
+  const ctx = { byId: () => el, escA: (x) => String(x), projLook: () => ({ style: '--ph:205' }), projLookKey: '', projScope: '', ckGroups: () => [],
+    state: [{ name: 'demo-api', group: '' }], plans: [] };
+  initInsightsFilters(ctx); initInsightsPage(ctx);
+  const title = (days, chats) => {
+    insState.insF = { days, off: [] };
+    insState.insData = { projects: [{ name: 'demo-api', group: '' }], runs: [], chats };
+    renderInsights();
+    assert.doesNotMatch(el.innerHTML, /Invalid Date|NaN/);
+    return /<h2>(Chats: [^<]*)<\/h2>/.exec(el.innerHTML)[1];
+  };
+  const chat = (ended) => ({ ended: new Date(ended).toISOString(), kind: 'plan', project: 'demo-api', cost: 1 });
+  for (const days of [30, 0]) {   // 0 is all time
+    assert.doesNotMatch(title(days, []), /since/, String(days));
+    assert.match(title(days, [chat(date)]), / \(since 16 Nov\)$/, String(days));
+  }
+  assert.doesNotMatch(title(30, [chat(date - 60 * 864e5), chat(date)]), /since/, 'the log covers the whole period');
 });
 
 test('phases renders cost and share, empty data, and escaped names', () => {

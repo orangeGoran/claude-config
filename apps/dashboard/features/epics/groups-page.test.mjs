@@ -72,6 +72,24 @@ test('a project pick hides the other groups, PRs and runs, and keeps the row num
   assert.doesNotMatch(web, /Export API|Blocked:|Beta login|PR #40|of 10 slots/);
 });
 
+test('a pick of each project of a shared repo shows the PR, with the project that has its plan', () => {
+  const issues = (repo) => 'https://github.com/' + repo + '/issues/';
+  const projects = [{ name: 'acme-copy', group: 'acme', issuesUrl: issues('Example/Acme-Web') }, { name: 'acme-web', group: 'acme', issuesUrl: issues('example/acme-web') },
+    { name: 'beta-app', group: 'beta', issuesUrl: issues('example/beta-app') }, { name: 'notes', group: '', issuesUrl: '' },
+    { name: 'gamma-web', group: 'gamma', issuesUrl: issues('example/acme-web') }];
+  const list = (scope, d = answer()) => { const t = text(html(d, { projects, scope })); return t.slice(t.indexOf('Merge list')); };
+  for (const scope of ['acme-copy', 'acme-web']) {
+    assert.match(list(scope), /1\.acme-web PR #9/, scope);
+    assert.doesNotMatch(list(scope), /PR #40/, scope);
+  }
+  assert.doesNotMatch(list('beta-app'), /PR #9 /);
+  assert.match(list('group:gamma'), /1\.acme-web PR #9/, 'the pick of a group with a project of the repo');
+  assert.match(list('notes'), /No PR waits for you\./, 'a project with no repo has no PR');
+  const d = answer();
+  d.merge[0].pr.url = '';
+  assert.match(list('notes', d), /No PR waits for you\./, 'a PR with no URL is not a PR of a project with no repo');
+});
+
 test('with no epics the page says why, and an empty merge list has its own text', () => {
   const none = (everyMs) => { const d = answer({ merge: [] }); d.epics = { ...d.epics, everyMs, epics: [], repos: [{ repo: 'example/acme-web', at: null, error: '' }] }; return text(html(d)); };
   assert.match(none(900000), /Epics not read yet/);

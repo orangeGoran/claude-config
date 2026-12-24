@@ -18,6 +18,8 @@ const dot = (parts) => parts.filter(Boolean).join(' <span class="dim">·</span> 
 const badLine = (text) => '<div class="bad">' + esc(text) + '</div>';
 /** Gives a plan name without its time stamp: `20261223-101500-export-mail` → `export-mail`. */
 const shortSlug = (slug) => slug.replace(/^\d{8}-\d{6}-/, '');
+/** Gives the repo part of a GitHub issues or PR URL in lower case, or '': `https://github.com/Example/Web/pull/9` → `https://github.com/example/web`. */
+const repoUrl = (url) => (/^https:\/\/[^/]+\/[^/]+\/[^/]+(?=\/)/.exec(url || '') || [''])[0].toLowerCase();
 /** Gives a link that opens the item `project`/`slug` in the dashboard. `k` is its focus key; `html` is escaped by the caller. */
 const openLink = (project, slug, k, html, title = '') => {
   const key = project + '/' + slug;
@@ -104,7 +106,9 @@ export function groupsHtml(d, { scope = '', projects = [], now = Date.now(), pro
   const groupIn = (group) => !scope || projects.some((p) => (p.group || '') === group && inPick(p.name));
   const o = { scope, now, openFolds, projPill, inPick, groupIn };
   const used = d.groups.reduce((n, g) => n + g.used, 0);
-  const merge = d.merge.map((m, i) => ({ m, n: i + 1 })).filter(({ m }) => inPick(m.project));
+  // a PR shows one time, with one project; a pick of another project with the same repo shows it too
+  const ofRepo = (url) => { const r = repoUrl(url); return !!r && projects.some((p) => repoUrl(p.issuesUrl) === r && inPick(p.name)); };
+  const merge = d.merge.map((m, i) => ({ m, n: i + 1 })).filter(({ m }) => inPick(m.project) || ofRepo(m.pr.url));
   return epicsHtml(d.epics, o)
     + '<div class="gp-sec"><h2>Groups' + (scope ? '' : ' <span class="dim">' + esc(used + ' of ' + d.maxRuns + ' slots') + '</span>') + '</h2>'
     + d.groups.filter((g) => groupIn(g.group)).map((g) => groupBox(g, o)).join('') + '</div>'

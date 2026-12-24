@@ -135,7 +135,7 @@ export function renderInsights() {
         panel('w7', 'Projects', insPlanProjPanel(insPlanProjects(shown, pitems, prRows, span), look))
       : panel('w8', insChartName() + ' per ' + unit, insWeekPanel(rs.length ? insBuckets(rs, unit, span ? span.from : null, end, insState.insMetric) : [], shown, look, unit), tbl) +
         panel('w4', 'Cost by phase', insPhasePanel(insPhases(rs))) +
-        panel('w8', 'Chats: ' + insChartName().toLowerCase() + ' per ' + unit + (cFrom > (span ? span.from : -Infinity) ? ' (since ' + insDay(cFrom) + ')' : ''), cs.length
+        panel('w8', 'Chats: ' + insChartName().toLowerCase() + ' per ' + unit + (Number.isFinite(cFrom) && cFrom > (span ? span.from : -Infinity) ? ' (since ' + insDay(cFrom) + ')' : ''), cs.length
           ? insWeekPanel(insBuckets(cs.map((c) => ({ ...c, project: insChatName(c.kind) })), unit, Math.max(cFrom, span ? span.from : -Infinity), end, insState.insMetric),
             INS_CHAT_KINDS.map(([, n]) => n), insChatLook, unit, 'turn')
           : '<p class="dim insnone">No chat turns in this period. The dashboard counts the chats from ' + esc(Number.isFinite(cFrom) ? insDay(cFrom) : 'now on') + '.</p>', tbl) +
