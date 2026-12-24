@@ -56,12 +56,12 @@ async function muteSave(names, on) {
 export { muteSave, muteLocal, muteBusy };
 /**
  * Sets the pick, saves it, and draws the picker, the sidebar, the tabs and the Board again. It opens and closes nothing.
- * On Insights, the pick also goes into the waiting Dashboard query (routerState.dashSearch), so Ship does not bring back the old pick;
+ * On Insights and Groups, the pick also goes into the waiting Dashboard query (routerState.dashSearch), so Ship does not bring back the old pick;
  * a waiting plan outside the pick leaves that query, as an open plan outside the pick closes.
  */
 export function scopeSet(v) {
   ctx.projScope = v; ctx.saveScope();
-  if (routerState.pageNow === 'insights') {
+  if (routerState.pageNow !== 'dashboard') {
     const q = new URLSearchParams(routerState.dashSearch), wp = q.get('sel') && ctx.find(q.get('sel'));
     q.set('proj', scopeToUrl(v));
     if (wp && !scopeHas(v, wp.project, ctx.state)) for (const k of ['sel', 'tab', 'file']) q.delete(k);
@@ -69,6 +69,7 @@ export function scopeSet(v) {
   }
   drawScopeBtn(); ctx.renderList(); ctx.drawSessionTabs(); ctx.renderBoard(); ctx.renderBar(); ctx.renderChatSide();
   if (routerState.pageNow === 'insights' && ctx.insData) ctx.renderInsights();   // the chips and every panel but Quota follow the pick
+  if (routerState.pageNow === 'groups') ctx.renderGroups();
 }
 /**
  * Sets the pick that the owner made (a picker row, ✕, "+N other"). An open plan outside the pick closes: the first tab

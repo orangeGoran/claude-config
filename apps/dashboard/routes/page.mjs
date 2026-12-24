@@ -160,7 +160,7 @@ const sendJs = (res, text) => {
   res.end(text);
 };
 
-// the page: one handler for its three paths (it does not read the path)
+// the page: one handler for its four paths (it does not read the path)
 const pageRoute = async ({ res }) => {
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
   return res.end(PAGE);

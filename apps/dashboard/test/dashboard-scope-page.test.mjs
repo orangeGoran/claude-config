@@ -29,9 +29,10 @@ test('project scope on the page: Stats keeps a pick, a hidden preview tab stays,
   const scout = readFileSync(new URL('../features/scout/drawer.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const detail = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const fn = (name) => pageBlock(name === 'renderDetail' ? detail : name === 'revealInSide' ? page : name === 'boardWithTag' ? scout : ['scopeSet', 'setProjScope', 'drawScopeBtn', 'drawScopeMenu'].includes(name) ? menu : page, 'function ' + name + '(', '\n}\n');
-  // a pick made on Stats goes into the Dashboard query that Ship opens again, and drops a waiting plan outside the pick
+  // a pick made on Stats or Groups goes into the Dashboard query that Ship opens again, and drops a waiting plan outside the pick
   const set = fn('scopeSet');
-  assert.match(set, /if \(routerState\.pageNow === 'insights'\) \{[\s\S]*q\.set\('proj', scopeToUrl\(v\)\);[\s\S]*q\.delete\(k\);[\s\S]*routerState\.dashSearch = '\?' \+ q;/);
+  assert.match(set, /if \(routerState\.pageNow === 'groups'\) renderGroups\(\);/, 'the Groups page follows the pick');
+  assert.match(set, /if \(routerState\.pageNow !== 'dashboard'\) \{[\s\S]*q\.set\('proj', scopeToUrl\(v\)\);[\s\S]*q\.delete\(k\);[\s\S]*routerState\.dashSearch = '\?' \+ q;/);
   assert.match(fn('setProjScope'), /if \(v\.startsWith\('group:'\)\) showChecklist\(v\.slice\(6\), false\);\n\s*if \(selected\) renderDetail/, 'a group pick picks the dock group and keeps the page');
   assert.match(fn('renderDetail'), /if \(look && pv && !scopeHas\(projScope, pv\.project, state\)\) previewTab = null;\n\s*\/\/ a checklist tab is pinned[^\n]*\n\s*if \(look && p\.kind !== 'ck'\) \(\{ tabs: sessionTabs, preview: previewTab \} = tabsPreview/, 'a hidden preview tab is kept, not replaced, and a checklist tab is never a preview tab');
   // a state load that leaves the open plan outside the pick (its project left the group) switches the pick to the plan

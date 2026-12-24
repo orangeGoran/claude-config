@@ -287,6 +287,12 @@ export function runTicketEvents(events, opened, seen) {
 }
 
 /**
+ * The `staleMs` of runningCount() for the used slots (the launch gate, the Groups page): a `running` report with no
+ * process stops counting this long after its last write.
+ */
+export const CRASH_FREE_MS = 60 * 1000;
+
+/**
  * Counts the plans of a project that run now: live, starting, or with a fresh `running` report.
  * A report counts only when it is newer than `staleMs` and its status does not start with CLEANED or unknown.
  */

@@ -34,6 +34,7 @@ export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loa
  * - `gateNow(projects)`: checks the gate now; `lastGate()`: the result of the last gate check, or null.
  * - `shareWait(gate, group, key, order)`: why a plan waits for another group (slot shares), or null. Every automatic start asks it.
  * - `groupRanks(projects)`: a Map of group -> its place in the group order; empty with the launch line off.
+ * - `groupShares()`: the slot shares now, as GET /api/group-shares gives them (share-store.mjs).
  * - `noteDue(key, due)`: the watcher tells that the auto-resume of a plan is due, or not due any more.
  * - `noteOriginHeld(key, held)`: the watcher tells that the origin copy of a plan holds its start, or not any more;
  *   `isOriginHeld(key)`: true while the plan has that mark.
@@ -718,7 +719,7 @@ export function launchRoutes(ctx) {
   ];
   return {
     routes, launches, launchPipeline, launchPlans, resumeRun, RESUME_BUSY, noteStart, loadLast, gateNow, lastGate, testGateDelay, withStartLock,
-    shareWait, groupRanks, noteDue, noteOriginHeld, isOriginHeld, itemFile, readQueue, queuedLaunch, lineHeld: holds.reasonOf, queueTick, busy, pause,
+    shareWait, groupRanks, groupShares: shares.answer, noteDue, noteOriginHeld, isOriginHeld, itemFile, readQueue, queuedLaunch, lineHeld: holds.reasonOf, queueTick, busy, pause,
     quotaHoldNow: quota.quotaHoldNow, codexHoldNow: quota.codexHoldNow, quotaWatch: quota.quotaWatch, loadQuotaPct: quota.loadQuotaPct,
     QUOTA_EVENT_AGE_MS,
   };
