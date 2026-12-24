@@ -26,6 +26,7 @@ import { ckSprintParts, sprintItem, sprintPage } from '../../test/dashboard-page
 import { engineChoices, ENGINE_STEPS } from '../../engines.mjs';
 import { icon } from '../../page/js/icons.js';
 import { mergeBackText } from './sprint-share.js';
+import { autoMergeHtml, bindAutoMerge } from './sprint-auto-merge.js';
 
 test('the page: checklistHtml shows the status row, a proposed sprint in Needs you now, the sprint chip, the Sprints box and the history', () => {
   const t = sprintPage();
@@ -595,9 +596,9 @@ test('the page: Force merge-back… drawn again by a state tick while its walk r
   assert.ok(m, 'sprint-share.js has bindSprintBox');
   const forceBusy = new Set(), posts = [], alerts = [];
   let paints = 0, answer, fail;
-  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'mergeBackText', 'forceBusy', m[0] + '\nreturn { bindSprintBox };')(
+  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'mergeBackText', 'forceBusy', 'bindAutoMerge', 'ctx', m[0] + '\nreturn { bindSprintBox };')(
     (url, data) => { posts.push([url, data]); return new Promise((r, j) => { answer = r; fail = j; }); },
-    () => true, (x) => alerts.push(x), () => { paints++; }, mergeBackText, forceBusy);
+    () => true, (x) => alerts.push(x), () => { paints++; }, mergeBackText, forceBusy, () => {}, {});
   const draw = (name = 'lang-demo', group = 'acme', dataset = { sprintForce: name }) => {
     const b = { dataset, disabled: false, on: null, addEventListener: (ev, fn) => { b.on = fn; } };
     t.bindSprintBox({ _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-force], [data-sprint-back]' ? [b] : []) }, group);
@@ -707,4 +708,84 @@ test('the page: a live sprint card has one engine select per step, the sprint va
   assert.equal(selects(t.sprintBoxHtml([sprintItem()], now)).length, 0, 'an item with no engineChoices');
   // a name with a quote stays one attribute
   assert.ok(t.sprintBoxHtml([live({ name: 'a"b' })], now).includes('data-sprint="a&quot;b"'));
+});
+
+test('the page: a live sprint with a branch has the merge setting box, off or on, with one escaped line per PR that waits', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const card = (autoMerge, over = {}) => t.sprintBoxHtml([sprintItem({ kind: 'long', autoMerge, ...over })], now);
+  const off = { on: false, able: true, waiting: [], error: null }, on = { ...off, on: true };
+  const boxOff = '<input type="checkbox" data-sprint-auto="lang-demo">', boxOn = '<input type="checkbox" data-sprint-auto="lang-demo" checked>';
+  for (const status of ['active', 'paused']) {
+    const h = card(off, { status });
+    assert.ok(h.includes(boxOff + '<span>Merge ready PRs into sprint/lang-demo</span>'), status);
+    assert.ok(h.indexOf('ck-sp-foot') < h.indexOf(boxOff), 'the box is in the footer');
+    assert.ok(card(on, { status }).includes(boxOn), status);
+  }
+  const url = 'https://github.com/example/acme-api/pull/13';
+  const w = card({ ...on, waiting: [{ pull: 'example/acme-api#13', url: url + '?a="b"', reason: 'the check <lint> is red' }] });
+  assert.ok(w.includes('<a href="' + url + '?a=&quot;b&quot;" target="_blank" rel="noopener" title="example/acme-api#13">#13</a> waits for you: the check &lt;lint&gt; is red</div>'), w);
+  const done = card({ ...on, waiting: [{ pull: 'example/acme-api#13', url, reason: 'marked ready, checked again before the merge', done: true }] });
+  assert.ok(done.includes('>#13</a>: marked ready, checked again before the merge</div>'), done);
+  assert.ok(card({ ...on, error: 'the record <file> is broken' }).includes('Automatic merge: the record &lt;file&gt; is broken'));
+  assert.ok(!t.sprintBoxHtml([sprintItem({ kind: 'long', autoMerge: on })], now, [], null, null, 'picker').includes('data-sprint-auto'), 'a search result');
+});
+
+test('the page: the merge setting shows no box where it cannot work: base branch, file errors (only while on), proposed, merging, no data', () => {
+  const t = sprintPage();
+  const now = +new Date(2026, 11, 1, 12, 0);
+  const card = (on, over = {}) => t.sprintBoxHtml([sprintItem({ kind: 'long', autoMerge: { on, able: false, waiting: [], error: null }, ...over })], now);
+  const base = card(false, { kind: 'normal' });
+  assert.ok(base.includes('<span class="dim">Automatic merge: not possible, this sprint works on the base branch</span>'));
+  assert.ok(!base.includes('data-sprint-auto'));
+  const stopped = 'Automatic merge: stopped, the sprint file has errors';
+  const errOff = card(false, { errors: ['Bad line 4'] }), errOn = card(true, { errors: ['Bad line 4'] });
+  assert.ok(errOff.includes(stopped) && !errOff.includes('data-sprint-auto'), 'off: the owner cannot switch it on');
+  assert.ok(errOn.includes(stopped) && errOn.includes('data-sprint-auto="lang-demo" checked'), 'on: the owner can switch it off');
+  for (const status of ['proposed', 'merging']) {
+    const h = card(true, { status });
+    assert.ok(h.includes('ck-sp-foot') && !h.includes('ck-sp-am'), status);
+  }
+  // the box draws no card for an ended sprint, so this one asks the function itself
+  const same = (x) => String(x), endedItem = sprintItem({ kind: 'long', status: 'ended', autoMerge: { on: true, able: false, waiting: [], error: null } });
+  assert.equal(autoMergeHtml(endedItem, { esc: same, escA: same }), '', 'an ended sprint');
+  assert.ok(!t.sprintBoxHtml([sprintItem({ kind: 'long', autoMerge: null })], now).includes('ck-sp-am'), 'no data');
+});
+
+test('the page: bindAutoMerge asks before it switches on, a cancel sends no POST, switching off asks nothing, an error shows', async () => {
+  const old = { confirm: globalThis.confirm, alert: globalThis.alert, document: globalThis.document };
+  const posts = [], asked = [], alerts = [], page = {};
+  globalThis.document = { body: page, activeElement: page };
+  let yes = false, paints = 0, answer = async () => ({ ok: true });
+  globalThis.confirm = (q) => { asked.push(q); return yes; };
+  globalThis.alert = (x) => { alerts.push(x); };
+  try {
+    const box = { dataset: { sprintAuto: 'lang-demo' }, checked: false, disabled: false, focused: 0, focus() { this.focused++; }, addEventListener(ev, fn) { this[ev] = fn; } };
+    const body = { _ck: 'x', querySelectorAll: (sel) => (sel === '[data-sprint-auto]' ? [box] : []) };
+    bindAutoMerge(body, 'acme', { post: (url, data) => { posts.push([url, data]); return answer(); }, renderChecklist: async () => { paints++; } });
+    const click = (on) => { box.checked = on; return box.change(); };
+    await click(true);
+    assert.deepEqual(asked, ['Let the dashboard merge the PRs of sprint lang-demo into sprint/lang-demo? It merges only with green checks, no conflict and no open question. The PR to the base branch stays with you.']);
+    assert.equal(box.checked, false, 'the cancel puts the box back');
+    assert.deepEqual([posts.length, paints, body._ck], [0, 0, 'x']);
+    yes = true;
+    await click(true);
+    assert.deepEqual(posts.pop(), ['/api/sprint/auto-merge', { group: 'acme', name: 'lang-demo', on: true }]);
+    assert.deepEqual([paints, body._ck, box.focused], [1, null, 1]);
+    asked.length = 0;
+    await click(false);
+    assert.deepEqual(posts.pop(), ['/api/sprint/auto-merge', { group: 'acme', name: 'lang-demo', on: false }]);
+    assert.deepEqual([asked, alerts], [[], []]);
+    answer = async () => ({ error: 'sprint not found' });
+    await click(true);
+    answer = async () => { throw new Error('network down'); };
+    await click(true);
+    assert.deepEqual(alerts, ['⚠️ sprint not found', '⚠️ Cannot save the merge setting: network down']);
+    assert.equal(paints, 4, 'an error paints the saved setting again');
+    // the owner clicked into another control while the POST ran: the box does not take the focus back
+    const before = box.focused;
+    answer = async () => { globalThis.document.activeElement = {}; return { ok: true }; };
+    await click(true);
+    assert.deepEqual([paints, box.focused], [5, before]);
+  } finally { Object.assign(globalThis, old); }
 });

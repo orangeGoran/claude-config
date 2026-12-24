@@ -612,6 +612,31 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   t.document.activeElement = null;
   delete t.clickables['#ckq'];
 
+  // the focus stays on the same control of a sprint card footer over a paint: the merge setting box of the same sprint, and
+  // the engine select of the same step and sprint; a control outside the painted body gets no focus back
+  const FOOT = 'select[data-sprint-engine], input[data-sprint-auto]';
+  const foot = (dataset) => ({ dataset, matches: (s) => s === FOOT, focus(o) { focused.push([dataset, o]); } });
+  const hasBefore = t.els.detail.contains;
+  const paintWith = async (active, inBody, next, n) => {
+    focused.length = 0;
+    t.document.activeElement = active;
+    t.els.detail.contains = () => inBody;
+    t.clickables[FOOT] = next;
+    const p = t.renderChecklist(true);
+    t.calls[t.calls.length - 1].answer(n); await p;
+    return focused.map(([d]) => d);
+  };
+  const autoA = { sprintAuto: 'try-out' }, autoB = { sprintAuto: 'lang-demo' };
+  const engA = { sprintEngine: 'test', sprint: 'try-out' }, engB = { sprintEngine: 'verify', sprint: 'try-out' };
+  const next = () => [engA, engB, autoB, autoA].map((d) => foot({ ...d }));
+  assert.deepEqual(await paintWith(foot(autoA), true, next(), 20), [autoA], 'the merge setting box keeps the focus');
+  assert.deepEqual(focused[0][1], { preventScroll: true });
+  assert.deepEqual(await paintWith(foot(engB), true, next(), 21), [engB], 'the engine select keeps the focus');
+  assert.deepEqual(await paintWith(foot(autoA), false, next(), 22), [], 'a control outside the body');
+  t.document.activeElement = null;
+  t.els.detail.contains = hasBefore;
+  delete t.clickables[FOOT];
+
   // a sprint pill click while a query is set clears it; while an input method still builds a word, the word ends with
   // the query, so the box does not keep the text of a query that is gone
   const mk = (dataset) => ({ dataset, on: {}, addEventListener(type, fn) { this.on[type] = fn; } });

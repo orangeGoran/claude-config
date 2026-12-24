@@ -44,7 +44,7 @@ export const FEATURES = [
   { name: 'plans', routes: plansRoutes, needs: PLANS_NEEDS, css: ['plan-tree.css'], page: ['plan-detail.js', 'left-menu.js', 'plan-tree.js', 'plan-head.js'], oldPage: { 'plan-detail.js': 'ship/plan-detail.js', 'left-menu.js': 'ship/left-menu.js', 'plan-tree.js': 'ship/plan-tree.js' } },
   { name: 'qa' },
   { name: 'settings', routes: onboardingRoutes, needs: ONBOARDING_NEEDS, css: ['guide.css'], page: ['guide.js', 'tour.js', 'launcher.js', 'panel.js', 'add-worker.js'], oldPage: { 'guide.js': 'setup/guide.js', 'tour.js': 'setup/tour.js', 'launcher.js': 'settings/launcher.js', 'panel.js': 'settings/panel.js' } },
-  { name: 'sprints', routes: sprintsRoutes, needs: SPRINTS_NEEDS, css: ['sprints.css'], page: ['sprints.js', 'sprint-share.js', 'sprint-merging.js', 'sprint-problems.js'], oldPage: { 'sprints.js': 'checklist/sprints.js', 'sprint-share.js': 'checklist/sprint-share.js' } },
+  { name: 'sprints', routes: sprintsRoutes, needs: SPRINTS_NEEDS, css: ['sprints.css'], page: ['sprints.js', 'sprint-share.js', 'sprint-merging.js', 'sprint-problems.js', 'sprint-auto-merge.js'], oldPage: { 'sprints.js': 'checklist/sprints.js', 'sprint-share.js': 'checklist/sprint-share.js' } },
   { name: 'stop-run', routes: stopRunRoutes, needs: STOP_RUN_NEEDS },
   { name: 'pause-all', routes: (ctx) => pauseAllRoutes(ctx), needs: PAUSE_ALL_NEEDS, css: ['pause-all.css'], page: ['page.js'] },
   { name: 'tabs', css: ['tabs.css'], page: ['session-tabs.js'], oldPage: { 'session-tabs.js': 'shell/session-tabs.js' } },

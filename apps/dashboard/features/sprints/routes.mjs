@@ -1,4 +1,4 @@
-// The route module of the sprints of a group: the sprint files, the "Waits for" notes, the checkpoint state, the thirteen
+// The route module of the sprints of a group: the sprint files, the "Waits for" notes, the checkpoint state, the fifteen
 // /api/sprint… rows, the engines of a sprint plan (enginesFor()) and the watcher sprint step.
 // The server gives its functions and paths in through the context (`server.mjs`, `CTX`).
 // Guide: docs/plans-dashboard.md, "Sprints". Pure helpers: ./sprints.mjs
@@ -9,7 +9,7 @@
 // the watcher and the conductor merge the base branch into them (POST /api/sprint/merge, ./sprint-merge.mjs);
 // the conductor brings an ended long sprint back to the base branches (POST /api/sprint/merge-back, ./merge-back.mjs).
 // The watcher sprint step also keeps one GitHub issue per sprint current (./issue-sync.mjs), and asks the trusted
-// PO logins for a review of each finished sprint PR (./po-review-sync.mjs).
+// PO logins for a review of each finished sprint PR (./po-review-sync.mjs), and merges its ready PRs (./auto-merge-sync.mjs).
 import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync, unlinkSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
@@ -22,6 +22,7 @@ import { sprintStatusRoute } from './sprint-status.mjs';
 import { sprintIssueSync } from './issue-sync.mjs';
 import { sprintLabelSync } from './label-sync.mjs';
 import { poReviewSync } from './po-review-sync.mjs';
+import { autoMergeSync, SAVE_FAILED } from './auto-merge-sync.mjs';
 import { sprintMerge } from './sprint-merge.mjs';
 import { sprintSession, mergeSessionArgs } from './sprint-session.mjs';
 import { mergeBack } from './merge-back.mjs';
@@ -33,17 +34,19 @@ import { planUsage, runMinutes } from '../../insights.mjs';
 import { safeGroup, planRows } from '../../core/groups.mjs';
 import { noteRecover, writeIfUnchanged } from '../conductor/conductor.mjs';
 import { redact } from '../../core/watch.mjs';
+import { envMs } from '../../core/env.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
 export const SPRINTS_NEEDS = ['json', 'allProjects', 'loadJson', 'tilde', 'ledgerNow', 'groupChatProj', 'groupProjects', 'groupState', 'STALE_RUN_MS', 'holdsLock', 'fence', 'addEvents', 'conductorSoon', 'fileState', 'canNotify', 'mutedNow', 'notifyMac', 'eventsFile', 'gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow',
   'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive', 'chats', 'parkedWorking', 'chatEnd', 'pipelineLive', 'projectChatNow', 'CLAUDE_DIR',
   'gh', 'ghProblem', 'questionsState', 'LOST_LOCK', 'prLists', 'questionLists', 'ticketsToRead', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX',
-  'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT', 'suiteNow', 'enginesNow'];
+  'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT', 'suiteNow', 'enginesNow',
+  'prNow', 'prUpdateNow', 'launchNow', 'ownerQuestions', 'poQuestions', 'refreshQuestions'];
 
 /**
  * Makes the sprints area of one server from the server context `ctx` (the keys of SPRINTS_NEEDS).
  * Gives an object with these keys:
- * - `routes`: the fourteen rows of /api/sprint… for `ROUTES`.
+ * - `routes`: the fifteen rows of /api/sprint… for `ROUTES`.
  * - `load(group)`: every sprint file of the group (loadSprints()).
  * - `enginesFor(group, planText)`: the engines of the plan's proposed, active or paused sprint (`{ name, engines }`), or null.
  * - `active(group, cache)`: the active sprints with no errors, read once per watcher tick with `cache`.
@@ -278,6 +281,8 @@ export function sprintsRoutes(ctx) {
   };
   /** The PO review part (./po-review-sync.mjs): the record file, the step of the watcher and the `reviews` field. */
   const reviews = poReviewSync(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g) });
+  /** The merge setting (./auto-merge-sync.mjs): its files, its POST handler, the merge step and the `autoMerge` field. */
+  const autoMerge = autoMergeSync(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g), load: loadSprints, gone: sprintGone, recheckMs: envMs('DASH_AUTO_MERGE_RECHECK_MS', 60000) });
   /** The sprint issue part (./issue-sync.mjs): the record file, the sync of the watcher step and the `issue` field. */
   const issues = sprintIssueSync(ctx, { dir: (g) => path.join(ctx.ledgerNow().LEDGER_DIR, g), savedOf: loadSprintState, marksOf: loadSprintDone, timesOf: sprintTimes,
     recordsOf: (g, n) => reviews.recordsOf(g, n) });
@@ -293,8 +298,8 @@ export function sprintsRoutes(ctx) {
    * plans that are not archived, not done and not parent plans, and whose Sprint line names it while it is not active: `{ project, slug, title }`) and, per ticket, `alsoIn` (sprintOverlaps())
    * and `note` (its "Waits for" note `{ text, at }`, sprintNote(), or null), and `issue` (its GitHub issue `{ repo, number,
    * url, closed, error }` of ./issue-sync.mjs, or null), and `reviews` (the PO review requests of its PRs `{ pull, url,
-   * requested, unconfirmed, error }` of ./po-review-sync.mjs; a `missing` entry gives []), and `followUps` (the tickets that
-   * its work created, sprintFollowUps() of ./follow-ups.mjs; a `missing` entry gives []; none with `liveOnly`), and, for an active or paused long sprint, `sync` (syncOf() of ./sprint-merge.mjs: per pipeline repo the count of base commits that sprint/<name> lacks, the running merge and the last merge result).
+   * requested, unconfirmed, error }` of ./po-review-sync.mjs; a `missing` entry gives []), and `autoMerge` (the merge setting, viewOf()
+   * of ./auto-merge-sync.mjs; a `missing` entry gives null), and `followUps` (the tickets that its work created, sprintFollowUps() of ./follow-ups.mjs; a `missing` entry gives []; none with `liveOnly`), and, for an active or paused long sprint, `sync` (syncOf() of ./sprint-merge.mjs: per pipeline repo the count of base commits that sprint/<name> lacks, the running merge and the last merge result).
    * A Sprint line of an active plan with no file gives one `status: 'missing'` entry. Sorted: active and then paused by
    * priority and name, proposed, the others (missing, no good status), then the ended ones (only the 5 newest, unless `all`).
    * An ended sprint with a branch has the status `merging` and `mergeBack` (`{ repos }`, the last walk) until its
@@ -340,6 +345,7 @@ export function sprintsRoutes(ctx) {
         issue: issues.issueOf(group, s.name, s.sprint.status, recs),
         label: labels.labelOf(group, s.name, lrecs),
         reviews: reviews.reviewsOf(group, s.name, rv),
+        autoMerge: autoMerge.viewOf(group, s),
         // a live long sprint: how far each repo's sprint branch is behind its base, and the running or last merge
         ...(s.sprint.kind === 'long' && (s.sprint.status === 'active' || s.sprint.status === 'paused') ? { sync: merge.syncOf(group, s.name) } : {}),
         ...(fu ? { followUps: sprintFollowUps(s.name, s.sprint, fu, rows) } : {}),
@@ -348,7 +354,7 @@ export function sprintsRoutes(ctx) {
     const have = new Set(files.map((s) => s.name));
     if (!liveOnly) for (const name of new Set(rows.filter((r) => r.sprint && open(r) && !have.has(r.sprint)).map((r) => r.sprint)))
       list.push({ name, path: null, status: 'missing', priority: null, deadline: null, deadlineText: null, everythingElse: null,
-        goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name), issue: null, reviews: [], followUps: [] });
+        goal: '', tickets: [], checkpoints: [], holds: [], cut: '', errors: [], done: false, mtime: 0, endedAt: null, others: othersOf(name), issue: null, reviews: [], autoMerge: null, followUps: [] });
     const RANK = { active: 0, paused: 1, [MERGING]: 1.5, proposed: 2, ended: 4 };
     const rank = (s) => RANK[s.status] ?? 3;
     const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
@@ -404,6 +410,9 @@ export function sprintsRoutes(ctx) {
     // an @<project> of no project of the group is an error of the file too (loadSprints()): such a sprint cannot be confirmed
     parsed.errors.push(...sprintProjectErrors(parsed.tickets, new Set(ctx.allProjects().filter((p) => p.group === group).map((p) => p.name))));
     if (parsed.errors.length) return no(400, parsed.errors[0]);
+    // a new sprint never gets the merge setting of an old sprint with the same name
+    try { autoMerge.drop(group, name); }
+    catch (e) { console.log('auto merge setting ' + group + '/' + name + ': ' + redact(String((e && e.message) || e))); return no(500, SAVE_FAILED); }
     if (stamp) {
       if (!writeIfUnchanged(ctx.ledgerNow().CONDUCTOR_IO, f, stamp, text)) return no(409, 'sprint changed, try again');
     } else {
@@ -646,7 +655,7 @@ export function sprintsRoutes(ctx) {
    * The watcher's sprint step for `group`: first the daily merge of the base branch into the sprint branches (it starts
    * in the background, only with the watcher lock); when `st` is set, the PO review step (reviews.step()) and then the
    * sprint issue sync (issues.sync()) and the sprint label sync (labels.sync()); a failure of any of them other than a lost watcher lock gives one log line, again only
-   * when its text changes or after a run with no failure; then checkpointStep(). The PO review step runs before the sync,
+   * when its text changes or after a run with no failure; then the merge step (autoMerge.tick()) and checkpointStep(). The PO review step runs before the sync,
    * so the issue body of this tick shows its new requests. The sync runs before checkpointStep(), so a closed issue of
    * this tick lets checkpointStep() drop the ended sprint's state in the same tick.
    */
@@ -676,6 +685,8 @@ export function sprintsRoutes(ctx) {
         if (syncErrors.get('label:' + group) !== line) { syncErrors.set('label:' + group, line); console.log(line); }
       }
     }
+    // also with no state: a sprint that is over loses its merge setting
+    await autoMerge.tick(group, st, sprintsOnce(group, cache));
     await checkpointStep(group, st, cache);
   };
   /** Tells if the watcher must build the plan state for `group`: an active or paused sprint with no errors, or an issue to close. */
@@ -773,6 +784,8 @@ export function sprintsRoutes(ctx) {
     { method: 'POST', path: '/api/sprint/merge-session', handler: post(sprintMergeSession) },
     // dash merge-back: the conductor brings an ended long sprint back to the base branches, one PR at a time (3d-4)
     { method: 'POST', path: '/api/sprint/merge-back', handler: async ({ res, b }) => { const r = await back(b); return ctx.json(res, r.code, r.body); } },
+    // the owner's merge setting of a sprint; the handler needs the request: it refuses one with no Origin header
+    { method: 'POST', path: '/api/sprint/auto-merge', handler: async ({ req, res, b }) => { const r = autoMerge.set(req, b); return ctx.json(res, r.code, r.body); } },
   ];
   return {
     routes, load: loadSprints, active: activeSprints, longSprints, sprintGone, state: sprintsState, tick: sprintTick, needsState, enginesFor,

@@ -191,6 +191,10 @@ const KNOWN_USES = {
   'features/chat/chat-actions.mjs': ['conductor'],
   'features/watcher/watcher-notify.mjs': ['conductor'],
   'features/sprints/routes.mjs': ['conductor'],
+  // The merge step of a sprint reads the PR boxes, the merge order and the owner questions, and the lane of a run.
+  'features/sprints/auto-merge-sync.mjs': ['pr', 'conductor', 'fast-lane'],
+  // Its rule tests use the real box reader and the real question readers.
+  'features/sprints/auto-merge.test.mjs': ['pr', 'conductor'],
   // Sprint server tests share the conductor harness.
   'features/sprints/conductor-sprints-a.test.mjs': ['conductor'],
   'features/sprints/conductor-sprints-b.test.mjs': ['conductor'],
@@ -200,6 +204,7 @@ const KNOWN_USES = {
   'features/sprints/watcher-sprints.test.mjs': ['watcher'],
   'features/sprints/watcher-merge-back.test.mjs': ['watcher'],
   'features/sprints/watcher-po-review.test.mjs': ['watcher'],
+  'features/sprints/watcher-auto-merge.test.mjs': ['watcher'],
   'test/watcher-chat.test.mjs': ['watcher'],
   'features/conductor/watcher-dash-push.test.mjs': ['watcher'],
   'features/test-line/watcher-branch-suite.test.mjs': ['watcher'],

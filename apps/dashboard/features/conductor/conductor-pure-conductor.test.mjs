@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { readdirSync } from 'node:fs';
 import { originRefs, leadBetween, heldDue } from './conductor.mjs';
 import { assert, readFileSync, path, CONDUCTOR_SLUG, FRESH_AT_DEFAULT, MESSAGE_MAX, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, leadSlug, conductorSettings, validBoard, needsFresh, eventLine, poAnswerNote, batchText, introText, runTimesText, leadIntroText, createdTickets, openedTickets, openedText, changedParents, TICKETS_LINE, PARENT_LINE, conductorSkips, upgradeLine, contractsLine, poQuestions, parsePoQuestion, PO_BULLET_MAX, at, merged, port, call, dash, two } from './conductor-helpers.mjs';
 
@@ -439,8 +440,25 @@ test('eventLine: the sprint events', () => {
       '14:00 group:acme sprint lang-demo: the merge session of acme-web (chat chat-1) ended with no merge'],
     [{ type: 'sprint-po-review', pull: 'example/acme-api#7', error: 'no PO is set' },
       '14:00 group:acme sprint lang-demo: PO review of example/acme-api#7: no PO is set'],
+    [{ type: 'sprint-auto-merge', result: 'on' },
+      '14:00 group:acme sprint lang-demo: the owner switched the automatic merge on: the dashboard merges its ready PRs into sprint/lang-demo'],
+    [{ type: 'sprint-auto-merge', result: 'off' }, '14:00 group:acme sprint lang-demo: the automatic merge is off: the owner merges its PRs'],
+    [{ type: 'sprint-auto-merge', result: 'merged', pull: 'example/acme-api#7' },
+      '14:00 group:acme sprint lang-demo: the dashboard merged example/acme-api#7 into sprint/lang-demo'],
+    [{ type: 'sprint-auto-merge', result: 'failed', pull: 'example/acme-api#7', reason: 'GitHub refused\nthe merge' },
+      '14:00 group:acme sprint lang-demo: the automatic merge of example/acme-api#7 failed: GitHub refused the merge'],
   ];
   for (const [e, want] of cases) assert.equal(eventLine({ ...base, ...e }), want, e.type);
+});
+
+test('the merge setting of a sprint is only for the owner: the intro says so, and no command and no intro names its endpoint', () => {
+  const t = introText({ group: 'acme', projects: ['acme-api'], dashCmd: 'node dash.mjs' });
+  assert.ok(t.includes('The owner can let the dashboard merge a sprint\'s PRs into the sprint branch: you cannot change that setting, and never ask a lead or a run to.'));
+  assert.ok(!t.includes('/api/sprint/auto-merge'));
+  const bin = new URL('../../bin/', import.meta.url);
+  const files = readdirSync(bin, { recursive: true, withFileTypes: true }).filter((f) => f.isFile());
+  assert.ok(files.some((f) => f.name === 'dash.mjs'));
+  for (const f of files) assert.ok(!readFileSync(path.join(f.parentPath ?? f.path, f.name), 'utf8').includes('/api/sprint/auto-merge'), f.name);
 });
 
 test('eventLine: the quota events of Claude and Codex, and the limit of a run outcome', () => {

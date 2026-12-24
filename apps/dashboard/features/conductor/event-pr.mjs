@@ -1,4 +1,5 @@
-// The PR event texts of the conductor's event lines (eventLine() of conductor.mjs): the PR update and the stack steps.
+// The PR event texts of the conductor's event lines (eventLine() of conductor.mjs): the PR update, the stack
+// steps and the automatic merge of a sprint.
 // No imports and no side effects: conductor.mjs imports this file, and both stay pure helpers.
 // Guide: docs/plans-dashboard.md, "Waits for and the event watcher".
 
@@ -53,4 +54,19 @@ export const stackText = (p, x) => {
   if (x.result === 'failed') return pr + ' not moved to ' + val(x.to) + ': ' + val(x.reason) + '; move it by hand';
   return pr + ' moved from ' + val(x.from) + ' to ' + val(x.to) + ' after #' + val(x.parent) + ' merged'
     + (x.update === 'off' ? '; click /merge-parent' : '; PR update queued');
+};
+
+/**
+ * Gives the text of a `sprint-auto-merge` event after the prefix `p` (the merge setting of a sprint).
+ * - `on`: `<p> sprint lang-demo: the owner switched the automatic merge on: the dashboard merges its ready PRs into sprint/lang-demo`.
+ * - `off`: `<p> sprint lang-demo: the automatic merge is off: the owner merges its PRs`.
+ * - `merged`: `<p> sprint lang-demo: the dashboard merged example/acme-api#7 into sprint/lang-demo`.
+ * - `failed`: `<p> sprint lang-demo: the automatic merge of example/acme-api#7 failed: <reason>`.
+ */
+export const autoMergeText = (p, x) => {
+  const s = val(x.sprint), pre = p + ' sprint ' + s + ': ';
+  if (x.result === 'on') return pre + 'the owner switched the automatic merge on: the dashboard merges its ready PRs into sprint/' + s;
+  if (x.result === 'off') return pre + 'the automatic merge is off: the owner merges its PRs';
+  if (x.result === 'merged') return pre + 'the dashboard merged ' + val(x.pull) + ' into sprint/' + s;
+  return pre + 'the automatic merge of ' + val(x.pull) + ' failed' + (x.reason ? ': ' + val(x.reason) : '');
 };

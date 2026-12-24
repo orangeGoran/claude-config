@@ -101,8 +101,8 @@ function ckTargets(pick) {
  * checklist tab of the focused pane, or the whole checklist in the drawer on a narrow screen. One GET /api/ledger serves all.
  * `byUser` is true for a call the owner caused (a group bar click, an edit): it always paints a new answer.
  * A refresh tick paints only a changed answer, never over a text selection or a focused engine select of a sprint card.
- * A paint keeps the focus on the same engine select of a sprint card (the blur of one select calls it with `byUser`,
- * so Tab to the next engine select shows a waiting answer at once).
+ * A paint keeps the focus on the same engine select or merge setting box of a sprint card (the blur of one select calls
+ * it with `byUser`, so Tab to the next control shows a waiting answer at once).
  */
 async function renderChecklist(byUser) {
   // a word whose box left the page (a redraw by another view) can get no compositionend: it ends here, else no paint comes again
@@ -139,17 +139,19 @@ async function renderChecklist(byUser) {
     // the cursor stays in the search box at the same place over a paint
     const box = document.activeElement && document.activeElement.id === 'ckq' ? document.activeElement : null;
     const sel = box ? [box.selectionStart, box.selectionEnd] : null;
-    // the focus stays on the same engine select of a sprint card over a paint (the step and the sprint name it)
-    const eng = document.activeElement && document.activeElement.matches && document.activeElement.matches('select[data-sprint-engine]')
+    // the focus stays on the same engine select of a sprint card over a paint (the step and the sprint name it), and on
+    // the same merge setting box (the sprint names it): Tab from the last select goes to that box
+    const FOOT = 'select[data-sprint-engine], input[data-sprint-auto]';
+    const footKey = (el) => [el.dataset.sprintEngine, el.dataset.sprint, el.dataset.sprintAuto].join('|');
+    const foot = document.activeElement && document.activeElement.matches && document.activeElement.matches(FOOT)
       && body.contains(document.activeElement) ? document.activeElement : null;
-    const engAt = eng ? [eng.dataset.sprintEngine, eng.dataset.sprint] : null;
+    const footAt = foot ? footKey(foot) : null;
     body.innerHTML = '<div class="ckmain">' + h + '</div>';
     body.scrollTop = top;
     const nb = sel && body.querySelector('#ckq');
     // preventScroll: a box scrolled out of view keeps the place the owner scrolled to
     if (nb) { nb.focus({ preventScroll: true }); try { nb.setSelectionRange(sel[0], sel[1]); } catch {} }
-    const ne = engAt && [...body.querySelectorAll('select[data-sprint-engine]')]
-      .find((s) => s.dataset.sprintEngine === engAt[0] && s.dataset.sprint === engAt[1]);
+    const ne = footAt && [...body.querySelectorAll(FOOT)].find((el) => footKey(el) === footAt);
     if (ne && !ne.disabled) ne.focus({ preventScroll: true });
   };
   let text = '', err = '';
