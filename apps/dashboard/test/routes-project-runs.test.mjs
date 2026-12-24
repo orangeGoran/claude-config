@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { projectRunsRoutes } from '../routes/project-runs.mjs';
 import { projectPlansRoutes } from '../features/plans/project-plans.mjs';
+import { RM_RETRY } from './teardown.mjs';
+import { testTmpDir } from '../../../test/test-tmp.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'runs-unit-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -251,6 +253,47 @@ test('listPlans: a lost run that a busy chat works on stays running with the hid
     assert.equal(lost.blocked?.kind, 'lost');
     assert.equal(lost.lostChat, undefined);
   } finally { rmSync(ldir, { recursive: true, force: true }); }
+});
+/**
+ * Runs `fn({ live, calls, setFails })` with a fake `ps` and `lsof` first in PATH. The first `fails` calls of `ps` exit 1,
+ * the later ones print the run mark of the plan `a`; `calls()` counts them and `setFails(n)` changes the limit.
+ */
+const withFakePs = async (fails, fn) => {
+  const fdir = testTmpDir('runs-ps-');
+  const bin = path.join(fdir, 'bin'), count = path.join(fdir, 'calls'), limit = path.join(fdir, 'fails');
+  const setFails = (n) => writeFileSync(limit, n + '\n');
+  mkdirSync(bin);
+  writeFileSync(count, '');
+  setFails(fails);
+  writeFileSync(path.join(bin, 'ps'), `#!/bin/sh\necho x >> '${count}'\nn=$(wc -l < '${count}')\nread f < '${limit}'\n`
+    + `[ "$n" -le "$f" ] && exit 1\necho 'skill-auto-pipeline a.md'\n`, { mode: 0o755 });
+  writeFileSync(path.join(bin, 'lsof'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + oldPath;
+  const papi = projectRunsRoutes(ctx);
+  try { await fn({ live: () => papi.pipelineLive(proj, 'a'), calls: () => readFileSync(count, 'utf8').split('\n').length - 1, setFails }); }
+  finally { process.env.PATH = oldPath; rmSync(fdir, RM_RETRY); }
+};
+test('pipelineLive: a failed process read is tried again once', async () => {
+  await withFakePs(1, async ({ live, calls }) => {
+    assert.equal(await live(), true);
+    assert.equal(calls(), 2);
+  });
+});
+test('pipelineLive: calls that start together share the second try', async () => {
+  await withFakePs(1, async ({ live, calls }) => {
+    assert.deepEqual(await Promise.all([1, 2, 3, 4, 5].map(live)), [true, true, true, true, true]);
+    assert.equal(calls(), 2);
+  });
+});
+test('pipelineLive: two failed reads give false, and the next call reads again', async () => {
+  await withFakePs(1000, async ({ live, calls, setFails }) => {
+    assert.equal(await live(), false);
+    assert.equal(calls(), 2);
+    setFails(0);
+    assert.equal(await live(), true);
+    assert.equal(calls(), 3);
+  });
 });
 test('sessionsIn: a missing folder gives []; the folder is read again only when its mtime changes; sizes are new on each call', () => {
   const sdir = mkdtempSync(path.join(os.tmpdir(), 'runs-sessions-'));
