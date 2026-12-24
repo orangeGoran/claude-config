@@ -189,17 +189,18 @@ export function insBuckets(rs, unit, from, end, metric = 'usd') {
 }
 /** The chat kinds of the chat usage log, in the order of the Chats panels: [kind, name, hue]. */
 export const INS_CHAT_KINDS = [['plan', 'Plan chats', 210], ['planning', 'Planning chats', 280], ['project', 'Project chats', 150],
-  ['conductor', 'Conductor', 30], ['lead', 'Lead chats', 340]];
+  ['conductor', 'Conductor', 30], ['lead', 'Lead chats', 340], ['global', 'All groups chat', 60]];
 /** Gives the name of a chat kind ('Plan chats' for 'plan'), or the kind itself when it is not known. */
 export const insChatName = (kind) => (INS_CHAT_KINDS.find(([k]) => k === kind) || [kind, kind])[1];
 /**
  * Gives the chat entries of the period `span` (null: all time) whose project is in `shown`; a conductor entry (no project)
- * shows when `groupShown(group)` is true.
+ * shows when `groupShown(group)` is true; an entry of the chat for all groups (no project, no group) shows when a project is shown.
  */
 export function insChatPick(chats, { span, shown, groupShown }) {
   return (chats || []).filter((c) => {
     const t = insDate(c);
     if (span && !(t > span.from && t <= span.to)) return false;
+    if (c.kind === 'global') return shown.length > 0;
     return c.project ? shown.includes(c.project) : !!c.group && groupShown(c.group);
   });
 }

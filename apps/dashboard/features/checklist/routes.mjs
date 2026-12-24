@@ -11,7 +11,7 @@ import { redact } from '../../core/watch.mjs';
 import { makeLeadHistory } from './lead-history.mjs';
 
 /** The server context keys used by the ledger. */
-export const LEDGER_NEEDS = ['transcriptDirFor', 'PROJECT_CHAT', 'json', 'CENTRAL', 'loadJson', 'allProjects', 'groupState', 'triageFor', 'tilde', 'STALE_RUN_MS', 'questionsState', 'jumpCards', 'sprintsState', 'chats', 'loadChat', 'chatContext', 'askFile', 'chatFile', 'waitView', 'waitWhat', 'ASK_BUTTONS', 'goList', 'openFolderInVsCode', 'safeName', 'projByName'];
+export const LEDGER_NEEDS = ['transcriptDirFor', 'PROJECT_CHAT', 'json', 'CENTRAL', 'loadJson', 'allProjects', 'groupState', 'triageFor', 'tilde', 'STALE_RUN_MS', 'questionsState', 'jumpCards', 'sprintsState', 'chats', 'loadChat', 'chatContext', 'askFile', 'chatFile', 'waitView', 'waitWhat', 'ASK_BUTTONS', 'goList', 'openFolderInVsCode', 'safeName', 'projByName', 'globalChatNow'];
 
 /** Gives the ledger routes and shared group helpers. */
 export function ledgerRoutes(ctx) {
@@ -231,7 +231,8 @@ const ASK_TEXT_MAX = 300;
 /**
  * Gives the chat states of `group` for the Chats side view (the `chatsInfo` field of GET /api/state):
  * `{ conductor: { on, live, busy, asks, ask }, leads: [{ project, lead, live, busy, asks }] }`.
- * `ask` is the open owner message with its text cut to 300 characters, or null.
+ * `ask` is the open owner message with its text cut to 300 characters, or null. `all` is the state of the chat for all
+ * groups (`{ live, busy, asks }`), the same in each group; it is missing when that feature is missing.
  * It reads no transcript, no go list and no queue: the 5 s refresh stays small.
  */
 const groupChats = (group) => {
@@ -243,6 +244,7 @@ const groupChats = (group) => {
     conductor: { on: !!loadConductor(group).on, live: !!ch, busy: chatBusy(ch), asks: !!(ch && ch.waits.size > 0),
       ask: ask ? { at: ask.at, text: ask.text.slice(0, ASK_TEXT_MAX) } : null },
     leads,
+    all: ctx.globalChatNow()?.state(),
   };
 };
 
@@ -365,15 +367,19 @@ const leadChatProj = (name) => {
 };
 
 /**
- * Gives the chat of a request `q` that names a group chat (`group`, slug `conductor`) or a lead chat (`lead`, a slug of
- * LEAD_SLUGS: `lead`, `lead-2`, `lead-3`): `{ proj, slug }`. Gives `{ bad: true }` when the chat does not exist, the
- * slug is not one of these or both keys are given, and null when neither key is given (a plan chat). A key counts when
- * it is not null or undefined.
+ * Gives the chat of a request `q` that names a group chat (`group`, slug `conductor`), a lead chat (`lead`, a slug of
+ * LEAD_SLUGS: `lead`, `lead-2`, `lead-3`) or the chat for all groups (`all` = 1, slug `global`): `{ proj, slug }`. Gives
+ * `{ bad: true }` when the chat does not exist, the slug is not one of these or more than one key is given, and null
+ * when no key is given (a plan chat). A key counts when it is not null or undefined.
  */
 const chatKind = (q) => {
-  const g = q.group, l = q.lead;
-  if (g == null && l == null) return null;
-  if (g != null && l != null) return { bad: true };
+  const g = q.group, l = q.lead, given = [g, l, q.all].filter((x) => x != null).length;
+  if (!given) return null;
+  if (given > 1) return { bad: true };
+  if (q.all != null) {
+    const all = ctx.globalChatNow(), proj = (q.all === 1 || q.all === '1') && all && q.slug === all.slug ? all.proj() : null;
+    return proj ? { proj, slug: q.slug } : { bad: true };
+  }
   const proj = g != null ? groupChatProj(String(g).toLowerCase()) : leadChatProj(String(l));
   const ok = g != null ? q.slug === CONDUCTOR_SLUG : LEAD_SLUGS.includes(q.slug);
   return proj && ok ? { proj, slug: q.slug } : { bad: true };

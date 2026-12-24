@@ -7,7 +7,7 @@ import { spawn, execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 /** The server context keys used by the chat module. */
-export const CHAT_NEEDS = ['CENTRAL', 'PORT', 'ENV', 'projByName', 'upgradeSession', 'transcriptDirFor', 'worktreeOf', 'sessionsIn', 'sessionIdsInLog', 'redact', 'chatAttach', 'chatEmit', 'chatEmitState', 'ledgerNow', 'historyNow'];
+export const CHAT_NEEDS = ['CENTRAL', 'PORT', 'ENV', 'projByName', 'upgradeSession', 'transcriptDirFor', 'worktreeOf', 'sessionsIn', 'sessionIdsInLog', 'redact', 'chatAttach', 'chatEmit', 'chatEmitState', 'ledgerNow', 'historyNow', 'globalChatNow'];
 
 /**
  * Tells if `pgrep -lfP <claude pid>` output `out` shows a shell that a tool call started (a Bash
@@ -136,12 +136,13 @@ export function chatRoutes(ctx) {
       if (!m || !m.sock || !existsSync(m.sock)) { try { unlinkSync(metaFile); } catch {} continue; }
       // a conductor's meta file names its group as `group:<group>`; a reattached chat carries no batch (D5)
       // a lead chat's meta file names its project as `lead:<project>` (plan 3b D6)
-      const mp = String(m.project);
-      const proj = mp.startsWith('group:') ? ctx.ledgerNow().groupChatProj(mp.slice(6)) : mp.startsWith('lead:') ? ctx.ledgerNow().leadChatProj(mp.slice(5)) : projByName(m.project);
+      // the chat for all groups has the name of its chat project; with no group left it has none, so its claude ends below
+      const mp = String(m.project), all = ctx.globalChatNow()?.proj();
+      const proj = all && mp === all.name ? all : mp.startsWith('group:') ? ctx.ledgerNow().groupChatProj(mp.slice(6)) : mp.startsWith('lead:') ? ctx.ledgerNow().leadChatProj(mp.slice(5)) : projByName(m.project);
       const key = proj && proj.name + '/' + m.slug;
       // a plan chat's claude of a tab that is not open comes back as a tab that is not open
       let away = false;
-      if (proj && !proj.isGroup && !proj.isLead && m.session && !m.fork) {
+      if (proj && !proj.isGroup && !proj.isLead && !proj.isAll && m.session && !m.fork) {
         const a = loadChat(proj, m.slug);
         away = m.session !== (a.current ? a.current.id : defaultSession(planSessions(proj, m.slug)));
       }

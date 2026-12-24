@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The conductor dock has a new first tab, All groups. It opens one chat that answers questions about all project groups, for example "Where are we with the invoice export?". It answers from the facts of the dashboard, gives the reason, the links and the age of the facts, and says when it does not know. The chat only reads: it cannot launch, push, merge or write to a conductor, and it names the group whose conductor can.
+internal: |
+  New feature folder `features/global-chat/`: the chat project `all:groups` (slug `global`, folder `~/.claude/pipeline-dashboard/all-groups`), its intro and the `PreToolUse` hook `guard.mjs`. The hook accepts only `dash` with `groups`, `epics`, `ledger`, `events`, `plan` and `sprint`, and it blocks when it cannot start. The `/api/chat*` requests take `all=1&slug=global`, `chatsInfo` in `/api/state` has the field `all`, and the chat usage log has the kind `global`. New command `dash groups [--json]` prints `GET /api/all-groups`. `lead-guard.mjs` now also runs from a path with a space. Restart the dashboard after the merge.

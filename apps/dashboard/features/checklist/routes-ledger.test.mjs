@@ -50,6 +50,33 @@ test('ledger paths, settings and file state use the temporary group folder', () 
   assert.equal(l.fileState(dir), 'none');
   assert.deepEqual(l.groupProjects('sample', [{ group: 'sample' }, { group: 'other' }]), [{ group: 'sample' }]);
 });
+test('chatKind: the chat for all groups, and a conductor and a lead chat as before', () => {
+  const ctx = fakeCtx(), all = { name: 'all:groups', isAll: true };
+  let has = true;
+  Object.assign(ctx, { globalChatNow: () => ({ slug: 'global', proj: () => (has ? all : null), state: () => ({ live: true, busy: false, asks: false }) }),
+    safeName: () => true, projByName: (n) => (n === 'demo' ? { name: 'demo', group: 'sample', root: '/x', stateDir: '/s', logsDir: '/l' } : null) });
+  const l = ledgerRoutes(ctx), bad = { bad: true };
+  assert.deepEqual(l.chatKind({ all: '1', slug: 'global' }), { proj: all, slug: 'global' });
+  assert.deepEqual(l.chatKind({ all: 1, slug: 'global', group: null }), { proj: all, slug: 'global' });
+  for (const q of [{ all: '1', slug: 'x' }, { all: '0', slug: 'global' }, { all: true, slug: 'global' }, { all: '', slug: 'global' },
+    { all: '1', group: 'sample', slug: 'global' }, { all: '1', lead: 'demo', slug: 'global' }, { group: 'sample', lead: 'demo', slug: 'conductor' }])
+    assert.deepEqual(l.chatKind(q), bad, JSON.stringify(q));
+  assert.equal(l.chatKind({ slug: 'some-plan' }), null);
+  assert.equal(l.chatKind({ group: 'Sample', slug: 'conductor' }).proj.name, 'group:sample');
+  assert.equal(l.chatKind({ lead: 'demo', slug: 'lead-2' }).proj.name, 'lead:demo');
+  has = false;
+  assert.deepEqual(l.chatKind({ all: '1', slug: 'global' }), bad, 'no group in the registry');
+  ctx.globalChatNow = () => undefined;
+  assert.deepEqual(l.chatKind({ all: '1', slug: 'global' }), bad, 'the feature is missing');
+});
+test('groupChats: the state of the chat for all groups, and none without the feature', () => {
+  const ctx = fakeCtx(), st = { live: true, busy: false, asks: false };
+  Object.assign(ctx, { chats: new Map(), chatFile: () => '', askFile: () => '', safeName: () => false, globalChatNow: () => ({ state: () => st }) });
+  const l = ledgerRoutes(ctx);
+  assert.deepEqual(l.groupChats('sample').all, st);
+  ctx.globalChatNow = () => undefined;
+  assert.equal('all' in JSON.parse(JSON.stringify(l.groupChats('sample'))), false);
+});
 test('GET ledger reads the file and rejects an unknown group', async () => {
   const ctx = fakeCtx();
   Object.assign(ctx, { safeName: () => false, groupState: async () => [{ name: 'demo', group: 'sample', plans: [] }], triageFor: () => ({ items: [] }), questionsState: () => [], jumpCards: () => [], sprintsState: () => [], chats: new Map(), loadChat: () => ({}), chatContext: () => null, askFile: () => '', chatFile: () => '', goList: () => [] });

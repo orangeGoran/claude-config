@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -48,6 +48,16 @@ test('lead-guard.mjs as a hook: prints a deny decision for a refused edit, and n
   assert.equal(JSON.parse(run('not json')).hookSpecificOutput.permissionDecision, 'deny', 'an input that cannot be read is refused');
 });
 
+test('lead-guard.mjs as a hook: in a folder with a space it refuses a write outside .plans/', () => {
+  const root = repo(), dir = path.join(root, 'My Code');
+  mkdirSync(dir);
+  const guard = path.join(dir, 'lead-guard.mjs');
+  copyFileSync(GUARD, guard);
+  const out = execFileSync(process.execPath, [guard, root], { encoding: 'utf8',
+    input: JSON.stringify({ tool_name: 'Write', tool_input: { file_path: path.join(root, 'x.txt') }, cwd: root }) });
+  assert.notEqual(out, '', 'the hook must return a denial');
+  assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny');
+});
 
 test('lead-guard.mjs as a hook: end-to-end output for stdin written late in two parts', async () => {
   const root = repo();

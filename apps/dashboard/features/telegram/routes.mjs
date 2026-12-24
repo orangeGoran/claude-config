@@ -343,7 +343,7 @@ export function telegramRoutes(ctx) {
   /**
    * Sends the Telegram card of a chat permission ask (`id`: the request id, `request`: `{ tool_name, input }`), once per
    * id (the chat file's `tgAsked`, saved before the send). Only the dashboard that holds the watcher lock and owns the
-   * chat sends it, only when Telegram is set up, and not for a conductor chat, a lead chat or a muted project. No rule
+   * chat sends it, only when Telegram is set up, and not for a conductor chat, a lead chat, the chat for all groups or a muted project. No rule
    * is needed. The card shows the title, the tool and the Open link; askShown() adds the whole input as a code block and
    * the buttons Allow and Deny only for an ASK_BUTTONS tool whose input shows in full and unchanged. It never throws.
    * Example: shop-api's plan chat asks to run `npm test` → "shop-api · 0420-refunds asks for permission", "Tool: Bash",
@@ -353,7 +353,7 @@ export function telegramRoutes(ctx) {
     try {
       const c = config();
       const proj = ch?.proj;
-      if (!ready(c) || !ctx.holdsLock() || !proj || proj.isGroup || proj.isLead || ctx.mutedNow(proj.name) || id == null || id === '') return;
+      if (!ready(c) || !ctx.holdsLock() || !proj || proj.isGroup || proj.isLead || proj.isAll || ctx.mutedNow(proj.name) || id == null || id === '') return;
       const slug = ch.slug;
       // once per id, also across a restart: saved before the send, with no await between the load and the save
       const a = ctx.chatNow().loadChat(proj, slug);

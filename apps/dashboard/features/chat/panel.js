@@ -32,18 +32,18 @@ const bound = new Set();
 const boundChats = () => [...bound];
 /** Gives the distance in px from the right edge of the window (viewW wide) to the left edge of the divider csplit, or 0 when the divider is hidden. The toasts use it for the conductor dock. */
 const paneRight = (csplit, viewW) => (csplit.hidden || !csplit.offsetWidth ? 0 : Math.max(0, Math.round(viewW - csplit.getBoundingClientRect().left)));
-const hasChat = (p) => !!(p && (p.group || p.lead || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
-/** Tells if the chat `p` has no plan: a conductor (`p.group`) or a lead chat (`p.lead`). It has no plan file and no worktree. */
+const hasChat = (p) => !!(p && (p.group || p.lead || p.all || (p.kind !== 'wt' && (p.kind === 'upgrade' || p.kind === 'chat' || (p.sessions && p.sessions.length) || p.asked))));
+/** Tells if the chat `p` has no plan: a conductor (`p.group`), a lead chat (`p.lead`) or the chat for all groups (`p.all`). It has no plan file and no worktree. */
 // the placeholder of the message box while the agent is idle; paintSend() shows a queue hint while it works
 const CHAT_HINT = 'Ask or tell the agent what to do. / for skills and commands, @ for a file. Enter sends, Shift+Enter starts a new line.';
-const chatNoPlan = (p) => !!(p && (p.group || p.lead));
+const chatNoPlan = (p) => !!(p && (p.group || p.lead || p.all));
 const isEventMsg = (p, text) => !!(p && p.group && typeof text === 'string' && (text.startsWith(EVENTS_HEAD) || text.includes('\n\n' + EVENTS_HEAD)));
-/** Gives the fields that name a chat in a request body: `{ lead, slug }` for a lead chat, `{ group, slug }` for a conductor, else `{ project, slug }`. */
-const chatWho = (p) => (p.lead ? { lead: p.lead, slug: p.slug } : p.group ? { group: p.group, slug: p.slug } : { project: p.project, slug: p.slug });
+/** Gives the fields that name a chat in a request body: `{ lead, slug }` for a lead chat, `{ group, slug }` for a conductor, `{ all: 1, slug }` for the chat for all groups, else `{ project, slug }`. */
+const chatWho = (p) => (p.lead ? { lead: p.lead, slug: p.slug } : p.group ? { group: p.group, slug: p.slug } : p.all ? { all: 1, slug: p.slug } : { project: p.project, slug: p.slug });
 /** Gives the same fields as a query string of the /api/chat* URLs. */
 const chatQs = (p) => Object.entries(chatWho(p)).map(([k, v]) => k + '=' + encodeURIComponent(v)).join('&');
-/** Gives the key of a chat's commands and models in chatMetas: `lead:<project>`, `group:<group>` for a conductor, else the project. */
-const chatMetaKey = (p) => (p.lead ? 'lead:' + p.lead : p.group ? 'group:' + p.group : p.project);
+/** Gives the key of a chat's commands and models in chatMetas: `lead:<project>`, `group:<group>` for a conductor, `all:groups` for the chat for all groups, else the project. */
+const chatMetaKey = (p) => (p.lead ? 'lead:' + p.lead : p.group ? 'group:' + p.group : p.all ? 'all:groups' : p.project);
 /** Saves `text` as the newest sent message of the chat `c` (ArrowUp steps back to it) and ends the history step of `c`. */
 function chatHistPush(c, text) {
   c.hist.at = -1;
@@ -129,7 +129,8 @@ function chatBind(p, root = byId('chat')) {
     // the conductor chat gets the conductor bar: state, switch, started plans and settings (paintCkChats() fills it)
     (p.group ? '<div class="ckcond" data-c="ckcond" hidden></div>' : '') +
     '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat ' + p.slug + ' of ' + p.lead) + '">' + esc(p.lead + ' ' + p.slug) + '</span>'
-      : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">' + icon('checklist') + esc(p.group) + ' conductor</span>' : projPill(p.project)) +
+      : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">' + icon('checklist') + esc(p.group) + ' conductor</span>'
+      : p.all ? '<span class="ppill ppgroup" title="The chat for all project groups. It only reads.">' + icon('checklist') + 'All groups</span>' : projPill(p.project)) +
       '<span class="dim cwho" data-c="cwho"></span><span class="cbase" data-c="cbase" hidden></span><span style="flex:1"></span>' +
       // a conductor renews its session at its context limit: this button shows its earlier sessions, read-only (earlier.js)
       (p.group ? '<button data-c="cearlier" class="cicon" aria-label="Previous session" title="Previous session: show the messages of the conductor\'s earlier sessions, read-only." hidden>' +

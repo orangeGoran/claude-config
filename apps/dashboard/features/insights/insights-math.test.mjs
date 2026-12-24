@@ -442,6 +442,15 @@ test('insChatPick, insChatKinds and insBuckets: the chat turns of a period by ki
   assert.equal(b.at(-2).by['Planning chats'], 3);
 });
 
+test('insChatPick: the chat for all groups shows with one project shown, and not with none', () => {
+  const all = { project: null, group: null, kind: 'global', slug: 'global', launched: daysAgo(1), turns: 1, cost: 2, tokens: { input: 1, cacheWrite: 0, cacheRead: 0, output: 0 } };
+  const pick = (shown, span = null) => insM.insChatPick([all], { span, shown, groupShown: () => false });
+  assert.deepEqual(pick(['demo-api']), [all]);
+  assert.deepEqual(pick([]), []);
+  assert.deepEqual(pick(['demo-api'], { from: INS_NOW - 36e5, to: INS_NOW }), [], 'the period counts for it too');
+  assert.deepEqual(insM.insChatKinds([all]).map((r) => [r.kind, r.name, r.value]), [['global', 'All groups chat', 2]]);
+});
+
 test('insPlanUsage: the card text and tooltip of the tokens of a plan', () => {
   assert.equal(insM.insPlanUsage(null), null);
   assert.equal(insM.insPlanUsage({ tokens: 0, cost: null, run: null, chat: null }), null);
