@@ -158,7 +158,7 @@
   .ck-spp-l { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; color:var(--dim); font-size:calc(12px * var(--fs)); }
   .ck-spp-l .ck-bar-mini { width:70px; }
   .ck-spp-tag.hot { color:var(--warn); } .ck-spp-tag.bad { color:var(--bad); }
-  .ck-pill.hot:not(.cur) { border-color:var(--warn); color:var(--warn); }
+  .ck-pill.hot:not(.cur) { border-color:var(--warn); color:color-mix(in srgb, var(--warn) 55%, var(--fg)); }
   /* the view tabs under the status row */
   /* the folded sprint history */
   .ck-hist > summary { cursor:pointer; }

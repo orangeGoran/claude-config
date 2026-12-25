@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-const NEEDED = ['--bg', '--panel', '--card', '--sel', '--merge', '--link', '--warn', '--fg', '--bad', '--run', '--stfg', '--ok', '--dim'];
+const NEEDED = ['--bg', '--panel', '--card', '--sel', '--merge', '--link', '--warn', '--fg', '--bad', '--run', '--stfg', '--ok', '--dim', '--accent', '--btn'];
 const MIN = 4.5;
 
 /** Gives the body of the first CSS block that starts with `head {` and holds `must`, or throws. */
@@ -148,6 +148,29 @@ test('the status chips on a selected row (--sel) have 4.5:1, in both themes', ()
     const text = mix(t[theme][token], t[theme]['--fg'], p);
     const ratio = contrast(text, t[theme]['--sel']);
     assert.ok(ratio >= MIN, `${theme}: the ${cls} chip (${text}) on --sel ${t[theme]['--sel']} is ${ratio.toFixed(2)}:1, below ${MIN}:1`);
+  }
+});
+
+/** Reads the token and its percent in the mix with --fg of the text color of the rule that starts with `head {`; a plain token is 100 percent. */
+function textMix(css, head) {
+  const at = css.indexOf('\n  ' + head + ' {');
+  if (at < 0) throw new Error(`no rule ${head}`);
+  const body = css.slice(at, css.indexOf('}', at));
+  const m = body.match(/[\s;{]color:color-mix\(in srgb, var\((--[a-z]+)\) (\d+)%, var\(--fg\)\)/);
+  return m ? { token: m[1], p: Number(m[2]) } : { token: chipToken(css, head), p: 100 };
+}
+
+test('the filter pills of the checklist (selected and hot) have 4.5:1 on the button color (--btn), in both themes', () => {
+  const t = themeTokens(BASE);
+  assert.match(TREE, /^ {2}button \{ background:var\(--btn\);/m, 'a pill is a plain button on --btn');
+  const pills = [['.ck-pill.cur', '../features/checklist/cards.css'], ['.ck-pill.hot:not(.cur)', '../features/sprints/sprints.css']];
+  for (const [head, file] of pills) {
+    const { token, p } = textMix(read(file), head);
+    for (const theme of ['dark', 'light']) {
+      const text = mix(t[theme][token], t[theme]['--fg'], p);
+      const ratio = contrast(text, t[theme]['--btn']);
+      assert.ok(ratio >= MIN, `${theme}: ${head} (${text}) on --btn ${t[theme]['--btn']} is ${ratio.toFixed(2)}:1, below ${MIN}:1`);
+    }
   }
 });
 
