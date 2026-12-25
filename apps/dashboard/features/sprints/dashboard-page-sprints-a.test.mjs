@@ -513,7 +513,7 @@ test('the page: bindSprintBox posts Confirm and End (after a yes), opens the ✎
   const posts = [], alerts = [], asked = [];
   let answer = { ok: true }, yes = true, paints = 0;
   const ckSprintTab = new Map(), opened = [], confirms = [];
-  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'ckSprintTab', 'openSprintEditor', 'openSprintConfirm', m[0] + '\nreturn { bindSprintBox };')(
+  const t = new Function('post', 'confirm', 'alert', 'renderChecklist', 'ckSprintTab', 'openSprintEditor', 'openSprintConfirm', 'bindAutoMerge', 'ctx', m[0] + '\nreturn { bindSprintBox };')(
     async (url, data) => { posts.push([url, data]); return answer; },
     (q) => { asked.push(q); return yes; },
     (x) => alerts.push(x),
@@ -521,6 +521,7 @@ test('the page: bindSprintBox posts Confirm and End (after a yes), opens the ✎
     ckSprintTab,
     (g, n) => { opened.push([g, n]); },
     (g, n, onDone) => { confirms.push([g, n, onDone]); },
+    () => {}, {},
   );
   const btn = (act, name) => { const b = { dataset: { sprintAct: act, sprint: name }, on: null, addEventListener: (ev, fn) => { b.on = fn; } }; return b; };
   const buttons = [btn('active', 'lang-demo'), btn('ended', 'lang-demo'), btn('open', 'lang-demo'), btn('discard', 'idea'), btn('merge', 'lang-demo'), btn('confirm', 'lang-demo')];

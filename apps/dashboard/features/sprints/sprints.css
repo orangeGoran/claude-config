@@ -40,6 +40,12 @@
   .ck-sp-eng select:hover { border-color:color-mix(in srgb, var(--accent) 50%, var(--line)); }
   .ck-sp-eng-i.own .ck-sp-eng-l { color:var(--accent); font-weight:600; }
   .ck-sp-eng-i.own select { border-color:var(--accent); background:color-mix(in srgb, var(--accent) 10%, var(--input)); }
+  /* the merge setting of a live sprint: the checkbox, then one line per PR that waits for the owner */
+  .ck-sp-am { flex:1 1 100%; min-width:0; font-size:calc(12px * var(--fs)); overflow-wrap:anywhere; }
+  .ck-sp-am-l { display:inline-flex; align-items:center; gap:8px; min-height:26px; cursor:pointer; }
+  .ck-sp-am-l input { width:16px; height:16px; margin:0; flex-shrink:0; accent-color:var(--accent); cursor:pointer; }
+  .ck-sp-am-l input:disabled { cursor:default; }
+  .ck-sp-am-w { margin-top:3px; color:var(--dim); }
   .ck-sp-held, .ck-sp-more { margin:12px 0 0; }
   /* the sync line of a long sprint: is sprint/<name> behind its base, and "Merge <base> now" */
   .ck-sp-sync { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; margin:8px 0 0; font-size:calc(12.5px * var(--fs)); }

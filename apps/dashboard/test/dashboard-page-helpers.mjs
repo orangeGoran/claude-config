@@ -8,8 +8,10 @@ import { SCRIPT, TEXT_SRC } from './dashboard-helpers.mjs';
 // the sprint view parts of main.js that sprintBoxHtml() and checklistHtml() call, for the page harnesses
 const sprintSrc = readFileSync(new URL('../features/sprints/sprints.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
 // the pure functions of the small sprint modules, as text (a file of test/ imports no feature)
-const sprintSmallSrc = ['sprint-merging.js', 'sprint-problems.js']
-  .map((f) => readFileSync(new URL('../features/sprints/' + f, import.meta.url), 'utf8').replace(/^export /gm, '')).join('\n');
+const sprintSmallSrc = ['sprint-merging.js', 'sprint-problems.js', 'sprint-auto-merge.js']
+  .map((f) => readFileSync(new URL('../features/sprints/' + f, import.meta.url), 'utf8').replace(/^export /gm, '')).join('\n')
+  // the page context that sprintBoxHtml() passes to autoMergeHtml()
+  + '\nconst ctx = { esc: (s) => esc(s), escA: (s) => escA(s) };';
 const ckSprintParts = (appPick) => {
   const pick = (re) => { const m = sprintSrc.match(re); return m ? m[0] : appPick(re); };
   return [

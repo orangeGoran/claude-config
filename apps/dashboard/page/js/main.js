@@ -56,6 +56,7 @@ const { initFleet = emptyFeature, openFleet = emptyFeature } = FEATURE_PAGES.fle
 const { initGroupsPage = emptyFeature, loadGroups = emptyFeature, renderGroups = emptyFeature } = FEATURE_PAGES.epics || {};
 const { initTestLine = emptyFeature } =FEATURE_PAGES['test-line'] || {};
 const { initTelegram = emptyFeature } = FEATURE_PAGES.telegram || {};
+const { initLinkCards = emptyFeature, linkCardsHtml = (text, draw) => draw(text) } = FEATURE_PAGES['global-chat'] || {};
 const { initPauseAll = emptyFeature } = FEATURE_PAGES['pause-all'] || {};
 const { fastLaneChip = emptyFeature, fastLaneSwitch = emptyFeature, fastLaneSaves = () => ({ set: async () => true, ready: async () => true }) } = FEATURE_PAGES['fast-lane'] || {};
 if (!FEATURE_PAGES.scout) document.getElementById('scoutBtn').hidden = true;
@@ -543,6 +544,7 @@ const chatOperations = {
   get chatMetaKey() { return chatMetaKey; },
   get prDiff() { return prDiff; },
   get chatSetMode() { return chatSetMode; },
+  get linkCardsHtml() { return linkCardsHtml; },
   get find() { return find; },
   get byId() { return byId; },
   get chatAnswered() { return chatAnswered; },
@@ -759,6 +761,7 @@ initSelectedLines(selectedLinesOperations);
 initChatComposer(chatOperations);
 initChatPanel(chatOperations);
 initChatStream(chatOperations);
+initLinkCards({ post });
 const checklistOperations = { LEAD_SLUG, prTab, md, inline, mdState, get ckSprintPick() { return ckSprintPick; }, set ckSprintPick(v) { ckSprintPick = v; }, get ckYouTab() { return ckYouTab; }, set ckYouTab(v) { ckYouTab = v; }, ckPillsHtml, sprintConfirmHtml, jumpCardHtml, ckJumpOff, sprintBoxHtml, sprintHistoryHtml, sprintProblems, ledgerBody, sprintFacts, cpName, ckSpan, sprintNext, byId, get scopeKey() { return scopeKey; }, set scopeKey(v) { scopeKey = v; }, ckGroups, get projScope() { return projScope; }, set projScope(v) { projScope = v; }, ckPick, get checkGroup() { return checkGroup; }, set checkGroup(v) { checkGroup = v; }, closeLog, get selected() { return selected; }, set selected(v) { selected = v; }, get boardOn() { return boardOn; }, set boardOn(v) { boardOn = v; }, applyView, scopeSet, renderList, markDetailProject, syncChat, watchChat, drawHdTabs, drawSessionTabs, paintMergedCard, syncUrl, setPage, renderEmptyDetail, get ckBusy() { return ckBusy; }, set ckBusy(v) { ckBusy = v; }, get ckPending() { return ckPending; }, set ckPending(v) { ckPending = v; }, get ckGen() { return ckGen; }, set ckGen(v) { ckGen = v; }, get ckChatGroup() { return ckChatGroup; }, set ckChatGroup(v) { ckChatGroup = v; }, routerState, selectionIn, checklistHtml, ckFolds, ckShowSprint, renderDetail, bindJumpCard, bindSprintBox, ckChatTabsHtml, ckCondBarHtml, groupNameFor, saveGroups, refresh, esc, escA, projPill, ticketUrl, ckLeadState, ckOpenAttr, insMin, insTok, insUsd, ckSprintTab, copyText, post, renderChecklist, find, openSession, planIssues, keysOwned: () => keysOwnedNow(),paletteOpen, ckSearch, sprintTicketHit, ckMatchCount, sprintPeekKeys, get ch() { return ch; }, get state() { return state; }, get ckChat() { return ckChat; }, set ckChat(v) { ckChat = v; } };
 initJumpCard(checklistOperations);
 initChecklistView(checklistOperations);

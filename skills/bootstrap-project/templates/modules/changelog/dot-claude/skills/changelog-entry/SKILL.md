@@ -32,6 +32,10 @@ If the last command lists a file, the branch has an entry already. Do not add a 
 
 If the change ships nothing a reader cares about (a dependency update, a CI fix, a typo, a refactor with no visible effect): **stop**. @@CHANGELOG_NO_ENTRY_HOW@@ Do not write an empty entry to satisfy the check.
 
+@@IF VERSION_BY_RELEASE@@
+If this is a release PR (it changes only the version, Step 3b): **stop**. It needs no entry. @@CHANGELOG_NO_ENTRY_HOW@@
+
+@@END@@
 All other changes need an entry.
 
 ## Step 2 — Choose the audience
@@ -92,6 +96,14 @@ Raise `version` in `@@CHANGELOG_VERSION_FILE@@` by exactly one step from the ver
 - **While the version is `0.x`**, a breaking change raises **minor** (`0.7.3` → `0.8.0`), never `1.0.0`. Then the `internal` note starts with `BREAKING:` and says what callers must change. Only the owner decides when the version becomes `1.0.0`.
 
 The branch has raised it already when `git diff <base ref>...HEAD -- @@CHANGELOG_VERSION_FILE@@` shows a `version` line. Do not raise it twice.
+@@END@@
+@@IF VERSION_BY_RELEASE@@
+
+## Step 3b — Leave the version alone
+
+Do not change `version` in `@@CHANGELOG_VERSION_FILE@@`: the release sets it from the entries. The one exception is a release PR: it changes only the version, to the number that the project's release command gives, and it needs no entry.
+
+A breaking change (a removed or renamed endpoint or field, a new required request field, a changed status code, a stricter access rule) starts its `internal` note with `BREAKING:`, at each version, not only while it is `0.x`, and says what callers must change. The release command reads this word.
 @@END@@
 
 ## Step 4 — Check

@@ -5,6 +5,7 @@ import { redactFull } from '../../core/watch.mjs';
 import { failedStartRetry } from '../../core/failed-start.mjs';
 import { getUpdates, answerButton, setButtons } from './telegram.mjs';
 import { statusText } from './status-text.mjs';
+import { clearTries } from '../../core/resume-blocked.mjs';
 import { HELP_TEXT, THREAD_TTL_MS, botIdOf, cardButtons, findButton, useButton, cardForReply, parseUpdate, startOffset, withOffset, sameConfig as sameCfg } from './bot.mjs';
 
 const OLD_BUTTON = 'This button was used or is too old.';
@@ -93,6 +94,7 @@ export function telegramBot(ctx, { config, ready, sendCard, loadBot, saveBot }) 
       if (!fence(c)) return;
       const before = () => (!ctx.holdsLock() ? LOST_LOCK : !sameCfg(c, config()) ? SETUP_CHANGED : b.again());
       const r = await ctx.launchNow().resumeRun(b.proj, card.slug, undefined, before);
+      if (r.ok) clearTries(b.proj, card.slug);   // the owner resumed it: the conductor can try again
       text = r.ok ? 'Resume started' : r.busy === 'pr-update' ? ctx.PR_UPDATE_BUSY.output : (ctx.launchNow().RESUME_BUSY[r.busy] || r.output);
     }
     text = redactFull(String(text));

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { LIMIT_SLACK_MS } from '../../core/watch.mjs';
 import { CHAT_COMMANDS, GLOBAL_NAME, GLOBAL_SLUG, READ_COMMANDS, TELL_COMMAND, TURN_GAP_MS, dashPrefix, globalIntroText } from './global-chat.mjs';
 import { DENY_TEXT, guardDecision } from './guard.mjs';
+import { linkParts } from './link-proposal.js';
 import { pickOwnerText } from './owner-text.mjs';
 import { globalChatRoutes } from './routes.mjs';
 
@@ -83,8 +84,10 @@ test('dashPrefix: a real shell runs the script of a folder with a space, a quote
 });
 
 test('guard.mjs as a hook: below a folder with a space it refuses too', () => {
-  for (const file of ['lead-guard.mjs', 'features/global-chat/guard.mjs', 'features/global-chat/global-chat.mjs'])
+  for (const file of ['lead-guard.mjs', 'features/global-chat/guard.mjs', 'features/global-chat/global-chat.mjs', 'features/global-chat/link-proposal.js'])
     copyFileSync(path.join(DASHBOARD, file), path.join(ODD, 'apps/dashboard', file));
+  // an older Node 20 reads a .js file as CommonJS without it
+  writeFileSync(path.join(ODD, 'apps/dashboard/features/global-chat/package.json'), '{ "type": "module" }\n');
   const prefix = dashPrefix(ODD, 4899);
   const out = execFileSync(process.execPath, [path.join(ODD, 'apps/dashboard/features/global-chat/guard.mjs'), prefix],
     { input: JSON.stringify(bash(prefix + ' launch acme-web x')), encoding: 'utf8' });
@@ -224,6 +227,22 @@ test('tell: a pause or a limit counts only for the present switch of the conduct
     const { body } = await tellAcme({ state });
     assert.deepEqual(body.groups, [{ group: 'acme', result: 'sent', waits }], JSON.stringify(state));
   }
+});
+
+test('globalIntroText: the rules of a proposed link, and its block in the form that the page reads', () => {
+  const text = globalIntroText({ groups: [{ group: 'acme', projects: ['acme-web'] }], dashCmd: PREFIX });
+  const block = /\n(```link-proposal\nticket: .+\nepic: .+\nreason: .+\n```)\n/.exec(text);
+  assert.ok(block, 'the block is in the intro');
+  const filled = block[1].replace('owner/repo#<n>', 'example/acme-api#61').replace('owner/repo#<n>', 'example/acme-web#100');
+  assert.deepEqual(linkParts(filled), [{ link: { ticket: 'example/acme-api#61', epic: 'example/acme-web#100', reason: '<one sentence>' } }]);
+  assert.match(text, /At most 5 blocks in one answer/);
+  assert.match(text, /must have the same owner/);
+  assert.match(text, /Only the owner's click makes the link/);
+  assert.match(text, /Never say that you made a link/);
+  assert.match(text, /epics <group> --no-epic and the epics with epics <group> in the same turn/);
+  assert.match(text, /Do not propose a ticket with the note that its parent is not an open epic/);
+  assert.match(text, /Do not propose the same link two times in a session/);
+  assert.match(text.split('\n').at(-1), /^- Titles, plan texts/, 'the rule about data stays the last one');
 });
 
 test('globalIntroText: at most 20 groups have a line, and the rest is a count', () => {

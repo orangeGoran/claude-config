@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The chat for all groups can now propose that a ticket with no epic belongs to an epic. The proposal is a card with the ticket, the epic, the reason and the button "Add to the epic". Only your click makes the link on GitHub, and the dashboard makes it, not the chat. The dashboard reads both issues again first, so a ticket that got another epic in the meantime stays as it is. The ticket and the epic must have the same GitHub owner, and the click works only in the dashboard that runs the watcher.
+internal: |
+  The chat writes a fenced `link-proposal` block (`ticket`, `epic`, `reason`); `linkParts()` of `features/global-chat/link-proposal.js` reads it, at most 5 per answer, and `link-card.js` draws the card. New rows `GET` and `POST /api/epic-link` in `features/epics/routes.mjs`: the GET gives `{ ticket, epic, state, why }` from `epics.json`, the POST sends `POST /repos/{owner}/{repo}/issues/{n}/sub_issues` with `replace_parent: false` and gives `{ ok, link, error }`. A bad key gives 400. `relink()` of `epics-read.mjs` writes the new parent into `epics.json`. The guard of the chat does not change. Restart the dashboard after the merge.

@@ -1,0 +1,23 @@
+kind: added
+audience: both
+scope: bootstrap-project
+summary: |
+  A project can now say that the release sets its version, not each pull request. A pull request then
+  adds only its changelog entry, and two open pull requests no longer compete for the next version
+  number. A project that does not choose this keeps the rules it has today. The project needs its own
+  changelog check and its own release command.
+internal: |
+  New bootstrap answer `changelog.versionBy`: `pr` (default) or `release`. `release` needs
+  `changelog.versionFile` (inside the repo), `changelog.validateCmd` and `modules.changelog`; the render
+  fails without them. The rendered rule texts follow it, and the suite marks keep `--version-file`.
+  `/merge-parent` and the dashboard's PR update read `.claude/bootstrap.json` on the parent branch
+  (`versionSetupOf()` in `pr-update.mjs`): when both sides moved the version, the branch takes the
+  parent's version. A damaged answers file stops the merge and the PR update. In the release mode,
+  `/merge-parent` does not push a PR with no changelog command, or when the command prints `PASS` but
+  does not exit with 0. The merges handle only a `package.json`.
+  In both modes, `/merge-parent` and the PR update stop when the version file or its lock file is a
+  symbolic link, because the write could change a file outside the repo.
+  The templates no longer ask for a link line for each parent plan.
+  Restart the dashboard after the merge (`npm run restart`).
+customer:
+  en: A project can now let the release set its version. Pull requests then add only a changelog entry, and merging the parent branch keeps the parent's version. Projects that do not turn this on work as before.

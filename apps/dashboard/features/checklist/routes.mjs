@@ -5,6 +5,7 @@ import { StringDecoder } from 'node:string_decoder';
 import { safeGroup, buildChain, ledgerTemplate, repoOf, relatedRepos } from '../../core/groups.mjs';
 import { questionSettings } from './questions.mjs';
 import { CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT_MIN, FRESH_AT_MAX, conductorSettings, readLines, addNote, noteRecover } from '../../features/conductor/conductor.mjs';
+import { stopOf } from '../../core/resume-blocked.mjs';
 import { MERGE_ORDER_FILE, readMergeOrder } from '../../features/conductor/merge-order.mjs';
 import { runEtaNow } from '../../insights.mjs';
 import { redact } from '../../core/watch.mjs';
@@ -100,13 +101,16 @@ const fileState = (f) => {
  * Adds `run` to each `running` row of `chain` (of buildChain()), from the plan of `projs`: `{ startedAt, phase, eta }`,
  * with the phase name and place (`Verify 3/5`) and, for a "to PR" run, runEtaNow() (the expected end, or null). The
  * conductor reads it in dash ledger, so it can tell the owner when a PR opens. Adds `opened` to each row whose run
- * opened issues (openedTickets(), `owner/repo#n`), so dash ledger lists them under the plan line. Gives `chain`.
+ * opened issues (openedTickets(), `owner/repo#n`), so dash ledger lists them under the plan line, and `blocked`
+ * (`{ kind, reason }`, stopOf()) to each row whose run stopped. Gives `chain`.
  */
 const withRunTimes = (chain, projs) => {
   const now = Date.now();
   for (const row of [...chain.tickets.flatMap((t) => t.plans), ...chain.untracked]) {
     const run = projs.find((p) => p.name === row.project)?.plans?.find((p) => p.slug === row.slug)?.run;
     if (run && run.opened && run.opened.length) row.opened = run.opened;
+    const stop = stopOf(run);
+    if (stop) row.blocked = stop;
     if (row.step !== 'running' || row.run) continue;
     if (!run || !run.startedAt) continue;
     const ph = run.phase;

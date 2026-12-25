@@ -1,3 +1,4 @@
+import { val } from './event-pr.mjs';
 import { hhmm, runTimesText, openedText, upgradeLine, contractsLine, LEAD_SLUG } from './conductor.mjs';
 import { ENGINE_STEPS, isEngineValue } from '../../engines.mjs';
 
@@ -5,7 +6,7 @@ import { ENGINE_STEPS, isEngineValue } from '../../engines.mjs';
 export const enginesText = (map) => ENGINE_STEPS.filter((s) => map && isEngineValue(s, map[s])).map((s) => s + ' ' + map[s]).join(', ');
 
 /** Gives one plan row of the ledger text: project, slug, step, run times, PR and the opened time. */
-const planRow = (r) => '  ' + r.project + ' ' + r.slug + ' ' + r.step + runTimesText(r.run) + (r.pr ? ' PR #' + r.pr.number + ' ' + r.pr.state : '')
+const planRow = (r) => '  ' + r.project + ' ' + r.slug + ' ' + r.step + (r.blocked ? ', blocked (' + val(r.blocked.kind) + '): ' + val(r.blocked.reason) : '') + runTimesText(r.run) + (r.pr ? ' PR #' + r.pr.number + ' ' + r.pr.state : '')
   + openedText(r.opened);
 
 /**

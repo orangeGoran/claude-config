@@ -16,6 +16,7 @@ import { byOrder, firstBlocker } from '../../core/start-order.mjs';
 import { fastLaunchArg, fastLaunchOf } from '../fast-lane/fast-lane.mjs';
 import { quotaGuard, QUOTA_EVENT_AGE_MS } from './quota-guard.mjs';
 import { pauseStore } from './pause-store.mjs';
+import { clearTries } from '../../core/resume-blocked.mjs';
 import { launchGate } from './gate.mjs';
 import { shareStore } from './share-store.mjs';
 import { lineHolds } from './line-holds.mjs';
@@ -484,7 +485,7 @@ export function launchRoutes(ctx) {
     return null;
   };
   /**
-   * Resumes at most one run that ⏸ Pause all stopped, when the pause is off and the gate is open. Gives `{ started, gate }`:
+   * Resumes at most one run that ⏸ Pause all stopped or that the conductor resumes (dash resume), when the pause is off and the gate is open. Gives `{ started, gate }`:
    * `started` is true when one started, `gate` is the result of its gate check, or null when it made none.
    * A run that is live again or has no worktree leaves the list; a held plan, a plan whose chat works and a plan
    * that waits for another group (slot shares) wait.
@@ -674,6 +675,7 @@ export function launchRoutes(ctx) {
     } },
     { method: 'POST', path: '/api/launch',handler: async ({ res, b, proj }) => {
       const r = await launchPlans(proj, b.items, { force: b.force === true });
+      if (r.code === 200) for (const i of b.items) clearTries(proj, i.slug);   // the owner started it: the conductor can try again
       return ctx.json(res, r.code, r.body);
     } },
     { method: 'POST', path: '/api/launch-gate', handler: async ({ res, b }) => {
@@ -708,6 +710,7 @@ export function launchRoutes(ctx) {
       const r = await resumeRun(proj, b.slug, b.mode);
       if (r.busy === 'pr-update') return ctx.json(res, 409, ctx.PR_UPDATE_BUSY);
       if (r.busy) return ctx.json(res, 409, { ok: false, output: RESUME_BUSY[r.busy] || r.output });
+      clearTries(proj, b.slug);   // the owner resumed it: the conductor can try again
       return ctx.json(res, 200, { ok: true });
     }) },
     { method: 'POST', path: '/api/cleanup', handler: ctx.planPost(async ({ res, b, proj }) => {

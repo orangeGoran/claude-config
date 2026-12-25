@@ -6,10 +6,10 @@ import { spinnerVerb, VERB_MS } from './spinner-verbs.js';
 import { toEnd, stayPut } from './follow.js';
 import { liveBlocks } from './landing.js';
 let ctx;
-let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel;
+let chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel, linkCardsHtml;
 export function initChatStream(operations) {
   ctx = operations;
-  ({ chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel } = operations);
+  ({ chatQs, byId, escA, esc, projLook, Boolean, mdState, isEventMsg, md, localOnly, chatNoPlan, paintSend, paintContext, paintIdle, find, mdLive, stopIfNotReady, post, chatWho, chatDraft, setReady, clearHint, chatImgs, keepTab, chatHistPush, paintImgs, paintSel, linkCardsHtml } = operations);
   setInterval(() => document.querySelectorAll('#runstrip .rtime[data-since]').forEach((el) => {
     const txt = runningFor(el.dataset.since);
     if (txt && el.textContent !== txt) el.textContent = txt;
@@ -283,7 +283,8 @@ function chatItemBody(it, c) {
     (it.text ? '<div class="cytext">' + (/^\/[\w:-]+/.test(it.text) ? '<code>' + esc(it.text.split(' ')[0]) + '</code> ' + esc(it.text.split(' ').slice(1).join(' ')) : esc(it.text)) + '</div>' : '') + foldBtn + '</div></div>';
   // the [you] steps get checkboxes; a tick sends "N done" (panel.js). An earlier session is read-only, so its boxes are off
   if (it.k === 'agent') return '<div class="amsg agent mdc tl" data-i="' + it.i + '">' + tdot() +
-    ownerStepsHtml(md(it.text), it.text, loadOwnerSteps(ownerStepsKey(c.key, c.view || c.session, it.i)), !!c.view) +
+    // only the chat for all groups proposes links (features/global-chat/link-card.js)
+    ownerStepsHtml(c.p && c.p.all ? linkCardsHtml(it.text, md, !!c.view) : md(it.text), it.text, loadOwnerSteps(ownerStepsKey(c.key, c.view || c.session, it.i)), !!c.view) +
     // an answer that ends with a git add block and a commit message block gets "Do it" (commit-offer.js)
     commitOfferHtml(it.text, it.i, commitOfferSent(commitOfferKey(c.key, c.view || c.session, it.i)), !!c.view) +
     (it.at ? '<span class="cat">' + esc(clock(it.at)) + '</span>' : '') + '<button class="ccopy cmsg" data-copymsg="' + it.i + '" title="Copy the whole answer as Markdown">Copy</button></div>';

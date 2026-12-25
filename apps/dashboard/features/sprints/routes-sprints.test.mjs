@@ -30,6 +30,8 @@ const BACK_STATE_SRC = readFileSync(new URL('./merge-back-state.mjs', import.met
 const REVIEW_SRC = readFileSync(new URL('./po-review-sync.mjs', import.meta.url), 'utf8');
 // sprint-status.mjs too (sprintStatusRoute(ctx, …))
 const STATUS_SRC = readFileSync(new URL('./sprint-status.mjs', import.meta.url), 'utf8');
+// auto-merge-sync.mjs too (autoMergeSync(ctx, …))
+const AUTO_MERGE_SRC = readFileSync(new URL('./auto-merge-sync.mjs', import.meta.url), 'utf8');
 
 /** The file API of CONDUCTOR_IO in server.mjs, on node:fs. */
 const IO = {
@@ -80,6 +82,8 @@ const fakeCtx = (over = {}) => {
     gh: never('gh'), ghProblem: (out) => String(out), LOST_LOCK: new Error('lost the watcher lock (test)'),
     prLists: {}, questionLists: {}, ticketsToRead: () => [], questionsState: () => ({ items: [], full: false }),
     QUESTION_KEEP_MS: 0, QUESTION_TICKETS_MAX: 20,
+    // the merge step (./auto-merge-sync.mjs): Pause all is off, and no PR list is known, so it reads no PR
+    launchNow: () => ({ pause: { reason: () => null } }),
     // the event log of a project in the temporary folder (sprintTimes() and the follow-up reader read it; missing by default)
     eventsFile: (proj) => path.join(dir, proj.name.replace(':', '-') + '-events.jsonl'),
     // the saved ⚙ engines (routes/engines.mjs load()): test on Codex, the rest on Claude
@@ -116,29 +120,64 @@ test('SPRINTS_NEEDS: the fake context has every key, and a missing key is named'
 });
 
 test('SPRINTS_NEEDS is complete: the module reads no ctx key that the list does not name', () => {
-  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC + '\n' + MERGE_SRC + '\n' + SESSION_SRC + '\n' + BACK_SRC + '\n' + BACK_STATE_SRC + '\n' + REVIEW_SRC + '\n' + STATUS_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
+  const read = new Set([...(SRC + '\n' + BRANCH_SRC + '\n' + ISSUE_SRC + '\n' + MERGE_SRC + '\n' + SESSION_SRC + '\n' + BACK_SRC + '\n' + BACK_STATE_SRC + '\n' + REVIEW_SRC + '\n' + STATUS_SRC + '\n' + AUTO_MERGE_SRC).matchAll(/\bctx\.(\w+)/g)].map((m) => m[1]));
   assert.ok(read.size > 0);
   for (const k of ['gitIn', 'gitRaw', 'pipelineBase', 'dashPushNow', 'conductorNow', 'DASH_REPO', 'ENV', 'worktreeOf', 'pidAlive', 'gh', 'PR_JQ', 'listOpenPrs', 'repoOf', 'refreshPrList', 'PORT'])
     assert.ok(read.has(k), k);
+  for (const k of ['prNow', 'prUpdateNow', 'launchNow', 'ownerQuestions', 'poQuestions', 'refreshQuestions']) assert.ok(read.has(k), k);
   for (const k of ['gh', 'ghProblem', 'questionsState', 'LOST_LOCK', 'prLists', 'questionLists', 'ticketsToRead', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX']) assert.ok(read.has(k), k);
   assert.deepEqual([...read].filter((k) => !SPRINTS_NEEDS.includes(k)), []);
 });
 
 test('features/sprints/routes.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
-  const from = [...(SRC + '\n' + ISSUE_SRC + '\n' + REVIEW_SRC + '\n' + STATUS_SRC).matchAll(/^import [\s\S]*? from '([^']+)';$/gm)].map((m) => m[1]);
+  const from = [...(SRC + '\n' + ISSUE_SRC + '\n' + REVIEW_SRC + '\n' + STATUS_SRC + '\n' + AUTO_MERGE_SRC).matchAll(/^import [\s\S]*? from '([^']+)';$/gm)].map((m) => m[1]);
   assert.ok(from.length > 0);
   assert.deepEqual(from.filter((f) => !f.startsWith('node:') && !f.startsWith('.')), []);
 });
 
-test('routes: the fourteen /api/sprint rows, with no duplicate', () => {
+test('routes: the fifteen /api/sprint rows, with no duplicate', () => {
   const ctx = fakeCtx();
   const { routes } = sprintsRoutes(ctx);
   assert.deepEqual(routes.map((r) => r.method + ' ' + r.path), [
     'GET /api/sprint', 'POST /api/sprint', 'POST /api/sprint/status', 'POST /api/sprint/deadline', 'POST /api/sprint/engines', 'POST /api/sprint/ticket',
     'POST /api/sprint/discard', 'POST /api/sprint/note', 'POST /api/sprint/done', 'POST /api/sprint/text', 'POST /api/sprint/branch',
-    'POST /api/sprint/merge', 'POST /api/sprint/merge-session', 'POST /api/sprint/merge-back',
+    'POST /api/sprint/merge', 'POST /api/sprint/merge-session', 'POST /api/sprint/merge-back', 'POST /api/sprint/auto-merge',
   ]);
   assert.deepEqual(routeProblems(routes), []);
+  done(ctx);
+});
+
+test('POST /api/sprint/auto-merge: the row gives the request to the handler, and the ledger field shows the setting', async () => {
+  const ctx = fakeCtx({ pipelineBase: () => 'main' });
+  writeSprint(ctx, 'lang-demo', 'active');
+  const m = sprintsRoutes(ctx);
+  const row = m.routes.find((r) => r.path === '/api/sprint/auto-merge');
+  const b = { group: 'acme', name: 'lang-demo', on: true };
+  await row.handler({ req: { headers: {} }, res: 'R', b });
+  assert.equal(ctx.calls.json[0].code, 403);
+  await row.handler({ req: { headers: { origin: 'http://127.0.0.1:4899' } }, res: 'R', b });
+  assert.deepEqual(ctx.calls.json[1], { res: 'R', code: 200, obj: { ok: true, on: true } });
+  const plans = [{ name: 'acme-api', group: 'acme', plans: [{ slug: 'w1', title: 'W', sprint: 'no-file' }] }];
+  const list = m.state('acme', plans);
+  assert.deepEqual(list.find((s) => s.name === 'lang-demo').autoMerge, { on: true, able: true, waiting: [], error: null });
+  assert.equal(list.find((s) => s.status === 'missing').autoMerge, null);
+  done(ctx);
+});
+
+test('a new proposal starts with the merge setting off, and a setting that cannot be removed writes no proposal', () => {
+  const ctx = fakeCtx();
+  const m = sprintsRoutes(ctx), file = path.join(ctx.LEDGER_DIR, 'acme', 'auto-merge', 'lang-demo.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, '{"at":"2026-12-24T08:00:00.000Z"}');
+  // a refused proposal changes nothing
+  assert.equal(m.propose(proposeBody('lang-demo', { deadline: 'soon' })).code, 400);
+  assert.equal(existsSync(file), true);
+  assert.equal(m.propose(proposeBody('lang-demo')).code, 200);
+  assert.equal(existsSync(file), false);
+  // a folder with the name of the setting file cannot be unlinked
+  mkdirSync(path.join(path.dirname(file), 'other-demo.json'));
+  assert.deepEqual(m.propose(proposeBody('other-demo')), { code: 500, body: { error: 'cannot save the merge setting' } });
+  assert.equal(existsSync(path.join(sprintsOf(ctx), 'other-demo.md')), false);
   done(ctx);
 });
 

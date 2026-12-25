@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, symlinkSync, unlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { EXAMPLE, node, readF, skillOf, pipelineOf, bootstrapRepo, webUi, render, between, renderedFiles } from './bootstrap-project-helpers.mjs';
@@ -275,7 +275,7 @@ test('a retired file is a retired orphan; --apply keeps the file and drops the r
     const linked = rowOf();
     assert.equal(linked.retired, true);
     assert.match(linked.note, /is a symlink or lies under one: delete it by hand/);
-    rmSync(file);
+    unlinkSync(file); // rmSync can leave a dangling symlink in place (seen on a Linux worker)
     writeFileSync(file, 'an old skill of Ana Example\n');
     const a = node('render.mjs', ['.', '--upgrade', '--apply', 'new', '--stage', stage], repo);
     assert.equal(a.status, 0, a.stderr);

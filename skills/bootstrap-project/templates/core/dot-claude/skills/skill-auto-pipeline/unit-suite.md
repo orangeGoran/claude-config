@@ -12,10 +12,10 @@ A pipeline run (unattended with `--report`) never runs the full unit suite ("Tes
 @@END@@
   1. Run `node .claude/scripts/suite-mark.mjs check full --report <report>`. Exit 0 → no run; Timeline `<gate>: skipped — <its output>`.
   2. Else run the scope command, and write the Timeline line `<gate>: scope full exit <code> — <first line>`:
-@@IF HAS_VERSION_BUMP@@
+@@IF HAS_VERSION_FILE@@
      `node .claude/scripts/suite-mark.mjs scope full --base origin/<base> --version-file @@CHANGELOG_VERSION_FILE@@ --report <report>`
 @@END@@
-@@IFNOT HAS_VERSION_BUMP@@
+@@IFNOT HAS_VERSION_FILE@@
      `node .claude/scripts/suite-mark.mjs scope full --base origin/<base> --report <report>`
 @@END@@
      The change is the change against the merge base (a pipeline run records no full mark).

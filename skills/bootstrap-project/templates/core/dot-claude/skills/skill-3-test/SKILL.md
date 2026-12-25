@@ -175,10 +175,10 @@ Call the skill's scripts with the home folder written out, for example `node /Us
 1. Run each full test command once per tree state, not scoped (AGENTS.md, **Commands**, "Test (full)", and "Test (end to end)" when the plan's **@@PLAN_TESTS@@** section lists end-to-end tests, the plan's **@@PLAN_VERIFY@@** lists the command, or the change adds or changes an end-to-end test or an entry point that one covers). A row that is "not available yet" is reported as such. Start each full command in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: a foreground call stops at its 10-minute limit, and a full suite can take longer. The row waits in the test line first; its line `[check-slot] in line: <a> tickets ahead … waiting…` is not a failure, and the wait counts toward the 2-hour limit.
    **Unit suite in a pipeline run** (only when `--report` is given): read `.claude/skills/skill-auto-pipeline/unit-suite.md`, section `## Unit-suite runs`, and run its Scoped gate with `<gate>` = `test step`, in place of "Test (full)". "Test (full)" does not run in a pipeline run: the plans dashboard runs it as a batch on the tip of the base branch after the merge. A Scoped gate with 0 test files runs nothing and writes `test step: no scoped tests — <line 1>; no test: <list> (the batch suite covers them)`. When the gate falls back, it runs no suite (its item 3). "Test (end to end)", and a run without `--report`, stay as written in this item.
    **Suite marks** (only when `--report` is given):
-@@IF HAS_VERSION_BUMP@@
+@@IF HAS_VERSION_FILE@@
    - Right before the full command, run `node .claude/scripts/suite-mark.mjs start <suite> --report <report> --base origin/<base> --version-file @@CHANGELOG_VERSION_FILE@@` (`full` for "Test (full)", `e2e` for "Test (end to end)").
 @@END@@
-@@IFNOT HAS_VERSION_BUMP@@
+@@IFNOT HAS_VERSION_FILE@@
    - Right before the full command, run `node .claude/scripts/suite-mark.mjs start <suite> --report <report> --base origin/<base>` (`full` for "Test (full)", `e2e` for "Test (end to end)").
 @@END@@
    - Do not edit a file while a full command runs.

@@ -23,7 +23,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]… [--sprint <name>]
 //   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] ask-po <project> <slug> [--forget q<n>]
-//   node apps/dashboard/dash.mjs [--port <n>] resume <project> <slug>
+//   node apps/dashboard/dash.mjs [--port <n>] resume <project> <slug> [--why] [--note <text>]
 //   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear   (a typed \n in the text is a line break)
 //   node apps/dashboard/dash.mjs [--port <n>] merge-order <group> <project>#<pr>… | --clear
 //   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
@@ -66,7 +66,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] jump <project> <path> [--pr <n>]… [--sprint <name>]
   node apps/dashboard/dash.mjs [--port <n>] merge-parent <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] ask-po <project> <slug> [--forget q<n>]
-  node apps/dashboard/dash.mjs [--port <n>] resume <project> <slug>
+  node apps/dashboard/dash.mjs [--port <n>] resume <project> <slug> [--why] [--note <text>]
   node apps/dashboard/dash.mjs [--port <n>] ask <group> <text…> | --clear
   node apps/dashboard/dash.mjs [--port <n>] merge-order <group> <project>#<pr>… | --clear
   node apps/dashboard/dash.mjs [--port <n>] rounds <group> <1-4|ask>
@@ -224,6 +224,7 @@ const launch = async (rest) => {
   const ds = d.decisions || [];
   console.log([(d.waitsForPush
     ? 'queued: ' + d.slug + ' waits for the push (' + d.why + '): for a refusal that says try again, run push again; else ask the owner to push it. The watcher starts it at the next check after the push, and you get its auto-launch event; the owner does not need to reply'
+    : d.again ? 'queued: ' + d.slug + ' starts again from the beginning at the next free run slot'
     : d.after ? 'queued: ' + d.slug + ' starts on the PR branch auto/' + d.after + ' when that PR is open and its run ended, or after that PR merges; you get its auto-launch event'
     : 'queued: ' + d.slug + ' starts at the next watcher check')
     // a new try of a changed plan whose watcher start failed, and why a start waits for a run slot now
@@ -300,11 +301,18 @@ const askPo = async (rest) => {
   console.log(lines.join('\n'));
 };
 
-// resume (4c-3 D1): the server checks the PO answers, writes them into the worktree plan and resumes the run
+// resume (4c-3 D1): the server checks the PO answers, writes them into the worktree plan and resumes the run;
+// a blocked or failed run goes into the launch line, with the note in its report; --why only prints the stop
 const resume = async (rest) => {
-  const [project, slug] = rest;
-  if (!project || !slug || rest.length > 2) bad();
-  const d = refused(await call('/api/conductor/resume', { method: 'POST', body: { project, slug } }));
+  const hasNote = rest.includes('--note'), text = flag(rest, '--note'), why = rest.includes('--why');
+  const [project, slug, ...more] = rest.filter((x) => x !== '--why');
+  if (!project || !slug || more.length || (hasNote && (!text || why))) bad();
+  const d = refused(await call('/api/conductor/resume', { method: 'POST', body: { project, slug, ...(why ? { why } : {}), ...(hasNote ? { note: text } : {}) } }));
+  if (why) {
+    console.log('blocked (' + d.kind + '): ' + d.reason + '\nyour resumes: ' + d.tries + '\n' + (d.owner ? 'not for you: ' + d.owner : 'you can resume it') + (d.diagnosis ? '\n\n' + d.diagnosis : ''));
+    return;
+  }
+  if (typeof d.queued === 'boolean') { console.log(d.queued ? 'in the launch line, it resumes at the next free run slot: ' + d.slug : 'resumed: ' + d.slug); return; }
   const n = d.written ?? 0;
   console.log('resumed: ' + d.slug + ' (' + n + ' PO answer' + (n === 1 ? '' : 's') + ' written)');
 };

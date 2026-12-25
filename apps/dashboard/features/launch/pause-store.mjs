@@ -1,4 +1,5 @@
-// The store of ⏸ Pause all: the pause switch of the launch gate and the runs that ▶ Resume all starts again.
+// The store of ⏸ Pause all: the pause switch of the launch gate and the stopped runs that the launch line starts again
+// (the runs of ▶ Resume all, and the blocked runs that the conductor resumes).
 // The switch lives in the launch feature, because the gate reads it; the action lives in features/pause-all/.
 // Guide: docs/plans-dashboard.md, "Pause all runs".
 import path from 'node:path';

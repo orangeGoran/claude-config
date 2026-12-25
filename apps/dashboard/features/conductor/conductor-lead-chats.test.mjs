@@ -1,5 +1,5 @@
 import { test, beforeEach } from 'node:test';
-import { assert, mkdirSync, writeFileSync, existsSync, path, leadIntroText, PARENT_LINE, at, DASH_RULE, sleep, freePort, tmp, home, port, envFor, startServer, stop, until, tick, ticks, settle, restartMain, register, call, relaySocks, world, leadOf, dash, two, server as sharedServer } from './conductor-helpers.mjs';
+import { MESSAGE_MAX, assert, mkdirSync, writeFileSync, existsSync, path, leadIntroText, PARENT_LINE, at, DASH_RULE, sleep, freePort, tmp, home, port, envFor, startServer, stop, until, tick, ticks, settle, restartMain, register, call, relaySocks, world, leadOf, dash, two, server as sharedServer } from './conductor-helpers.mjs';
 
 let server;
 beforeEach(() => { server = sharedServer; });
@@ -455,7 +455,7 @@ test('e2e: the lead and conductor action routes: bad input, cross-site requests,
   assert.deepEqual(await send({ project: 'nobody', text: 'x' }), { status: 400, body: { error: 'bad project' } });
   assert.deepEqual(await send({ project: 'cd-lroutes-solo', text: 'x' }), { status: 400, body: { error: 'bad project' } }, 'a project with no group');
   assert.deepEqual(await send({ project: w.api, text: '  ' }), { status: 400, body: { error: 'bad text' } });
-  assert.deepEqual(await send({ project: w.api, text: 'x'.repeat(18001) }), { status: 400, body: { error: 'bad text' } });
+  assert.deepEqual(await send({ project: w.api, text: 'x'.repeat(MESSAGE_MAX + 1) }), { status: 400, body: { error: 'bad text' } });
   assert.equal((await call(port, '/api/chat?lead=' + w.api + '&slug=other')).status, 400);
   assert.equal((await call(port, '/api/chat?lead=nobody&slug=lead')).status, 400);
   assert.equal((await call(port, '/api/chat?lead=cd-lroutes-solo&slug=lead')).status, 400);
