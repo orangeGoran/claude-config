@@ -183,8 +183,8 @@ test('dash resume: the owner and the conductor at once start one launcher; the r
     live = null;
     // the refusals before the answers
     const want = [
-      ['run', 409, 'the run did not stop with NEEDS DECISION'],
-      ['qst', 409, 'the run did not stop with NEEDS DECISION'],
+      ['run', 409, 'the run is not blocked: RUNNING'],
+      ['qst', 409, 'the run is not blocked: RUNNING'],
       ['own', 409, 'the run has questions for the owner: answer them in the plan, then resume by hand'],
       ['ownc', 409, 'the run has questions for the owner: answer them in the plan, then resume by hand'],
       ['prose', 409, 'the run has questions for the owner: answer them in the plan, then resume by hand'],

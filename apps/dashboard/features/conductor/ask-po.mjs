@@ -1,17 +1,19 @@
 // dash ask-po: the conductor posts the questions for the PO of a plan as sub-issues of its ticket
 // (plan 4c-2: .plans/20261212-224014-po-blocking-questions.md, D1–D7), also the questions of a run that stopped with
 // NEEDS DECISION; dash resume writes their PO answers into the worktree plan and resumes the run
-// (plan 4c-3: .plans/20261212-230310-po-run-questions-resume.md, D4–D9).
+// (plan 4c-3: .plans/20261212-230310-po-run-questions-resume.md, D4–D9). It also resumes a blocked or failed run
+// (core/resume-blocked.mjs).
 import path from 'node:path';
-import { readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { readFileSync, existsSync, writeFileSync, appendFileSync } from 'node:fs';
 import { parseMarker, GITHUB_LOGIN_RE, QUESTION_KINDS } from '../checklist/questions.mjs';
 import { poQuestions, parsePoQuestion, BULLETS_MAX } from './conductor.mjs';
 import { parseTickets, ticketKey, MEMBER_ASSOCIATIONS } from '../../core/groups.mjs';
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
+import { stopOf, ownerOnly, diagnosisOf, noteLine, triesOf, addTry, NOTE_MAX } from '../../core/resume-blocked.mjs';
 
 /** The server context keys used by dash ask-po. */
 export const ASK_PO_NEEDS = ['json', 'safeName', 'projByName', 'gh', 'ghProblem', 'listSubIssues', 'loadJson', 'writeJsonFile', 'notifyMac', 'redact', 'conductorNow',
-  'launchNow', 'questionsFor', 'loadMeta', 'worktreeOf', 'ledgerNow', 'chats', 'parkedWorking', 'PR_UPDATE_BUSY', 'sprintsNow'];
+  'launchNow', 'questionsFor', 'loadMeta', 'worktreeOf', 'ledgerNow', 'chats', 'parkedWorking', 'PR_UPDATE_BUSY', 'sprintsNow', 'listPlans', 'queueOn'];
 
 /**
  * The refusal for a run report with BULLETS_MAX or more PO bullets: poQuestions() reads only the first BULLETS_MAX, so
@@ -143,7 +145,7 @@ export function poBody(slug, q, run = false) {
 /** Gives the dash ask-po route and its handler. */
 export function askPoRoutes(ctx) {
   const { json, safeName, projByName, gh, ghProblem, listSubIssues, loadJson, writeJsonFile, notifyMac, redact, conductorNow,
-    launchNow, questionsFor, loadMeta, worktreeOf, ledgerNow, chats, parkedWorking, PR_UPDATE_BUSY, sprintsNow } = ctx;
+    launchNow, questionsFor, loadMeta, worktreeOf, ledgerNow, chats, parkedWorking, PR_UPDATE_BUSY, sprintsNow, listPlans, queueOn } = ctx;
 
   /** The plans (`<project>/<slug>`) whose ask-po or resume call runs now (D4; plan 4c-3: one busy set for both). */
   const askPoBusy = new Set();
@@ -349,6 +351,64 @@ export function askPoRoutes(ctx) {
     } finally { askPoBusy.delete(key); }
   };
 
+  /** Gives the run and the stop (stopOf()) of the plan `slug` now. The plan rows know a lost session, the report does not. */
+  const stopNow = async (proj, slug) => {
+    const run = (await listPlans(proj)).find((p) => p.slug === slug)?.run ?? null;
+    return { run, stop: stopOf(run) };
+  };
+  const reportFile = (proj, slug) => path.join(proj.autoRunsDir, slug + '.md');
+
+  /** `dash resume --why`: why the run of `slug` stopped, its diagnosis, and `owner`: why only the owner can resume it, or null. */
+  const whyStopped = async (proj, slug, no) => {
+    const { run, stop } = await stopNow(proj, slug);
+    if (!stop) return no(409, 'the run is not blocked: ' + (run ? run.status : 'no run'));
+    let report = '';
+    try { report = readFileSync(reportFile(proj, slug), 'utf8'); } catch {}
+    const tries = triesOf(proj, slug);
+    return { code: 200, body: { ok: true, slug, kind: stop.kind, reason: redact(stop.reason), diagnosis: redact(diagnosisOf(report)), tries: tries.length, owner: ownerOnly(stop, tries) } };
+  };
+
+  /**
+   * Resumes the blocked, failed, ended or lost run of `slug` for the conductor. It refuses a stop that only the owner can
+   * resume (ownerOnly()) and a plan with a start hold. It writes `note` into the run report, counts the try, and puts the
+   * run into the line of the runs to resume, so it starts when the launch gate is open. With the launch line off, it
+   * starts at once. Returns `{ code, body }`; on success `{ ok: true, slug, queued }`.
+   * Example: a run blocked by a used port, note `Use port 3103` → one report line, and `--resume <slug>` at the next free slot.
+   */
+  const resumeBlocked = async (proj, slug, note, { no, okNo, planFile, key, working }) => {
+    const { run, stop } = await stopNow(proj, slug);
+    if (run?.limitStop) return no(409, 'a usage limit stopped the run: it resumes by itself');
+    if (!stop) return no(409, 'the run is not blocked: ' + (run ? run.status : 'no run'));
+    const why = ownerOnly(stop, triesOf(proj, slug));
+    if (why) return no(409, why);
+    if (!existsSync(worktreeOf(proj, slug))) return no(409, 'the run has no worktree: run dash launch to start the plan again');
+    const planText = readFileSync(planFile, 'utf8');
+    const hold = conductorNow().sprintBaseHold(proj.group, planText) || sprintsNow().mergeWait(proj.name, slug);
+    if (hold) return no(409, hold);
+    const launch = launchNow();
+    const inLine = () => launch.pause.load().runs.some((r) => r.project === proj.name && r.slug === slug);
+    // the checks and the writes, with no await between them
+    const before = () => {
+      if (working()) return 'the plan\'s chat is working: try again later';
+      if (loadMeta(proj)[slug]?.hold) return 'held by you';
+      if (inLine()) return 'the resume waits in the launch line already';
+      if (note) appendFileSync(reportFile(proj, slug), noteLine(note.replace(/\s+/g, ' ').trim()));
+      addTry(proj, slug, stop);
+      return null;
+    };
+    if (queueOn()) {
+      const stopped = before();
+      if (stopped) return okNo(stopped);
+      launch.pause.add(proj.name, slug);
+      launch.queueTick();
+      return { code: 200, body: { ok: true, slug, queued: true } };
+    }
+    const r = await launch.resumeRun(proj, slug, undefined, before);
+    if (r.busy === 'pr-update') return { code: 200, body: PR_UPDATE_BUSY };
+    if (r.busy) return okNo(launch.RESUME_BUSY[r.busy] || r.output);
+    return { code: 200, body: { ok: true, slug, queued: false } };
+  };
+
   /**
    * Writes the PO answers of the stopped run of the plan `b.slug` of the project `b.project` into the plan in the
    * run's worktree and resumes the run (POST /api/conductor/resume, plan 4c-3 D6–D9). It checks first: the owner,
@@ -359,6 +419,7 @@ export function askPoRoutes(ctx) {
    * Returns `{ code, body }`; on success `{ ok: true, slug, written }` (`written` counts the new plan lines).
    * Example: Q1 answered `A` on its sub-issue → one line `- **PO (<url>):** <slug>-run-q1 (Q1: …): A — …. Decided by
    * the owner.` and `auto-pipeline.sh --resume <slug> <mode flag>`.
+   * A run that stopped with another status goes to resumeBlocked(). `b.why` true only reads the stop (whyStopped()).
    */
   const conductorResume = async (b) => {
     const no = (code, error) => ({ code, body: { error } });
@@ -370,6 +431,8 @@ export function askPoRoutes(ctx) {
     const slug = String(b.slug || '');
     const planFile = path.join(proj.plansDir, slug + '.md');
     if (!safeName(slug) || slug.startsWith('.') || !existsSync(planFile)) return no(404, 'plan not found');
+    if (b.note !== undefined && (typeof b.note !== 'string' || !b.note.trim() || b.note.length > NOTE_MAX)) return no(400, 'bad note');
+    if (b.why === true) return whyStopped(proj, slug, no);
     const key = proj.name + '/' + slug;
     // the launcher ends the plan's chat (runLauncher() calls chatEnd()): never lose a chat turn that works now
     const working = () => { const c = chats.get(key); return !!(c && (c.busy || c.waits.size || c.bg.size)) || !!parkedWorking(key); };
@@ -382,7 +445,8 @@ export function askPoRoutes(ctx) {
     const quota = launchNow()?.quotaHoldNow?.() ?? null;
     if (quota) return okNo('the Claude usage hold is on: ' + quota.reason);
     const report = runSource(proj, slug);
-    if (!report) return no(409, 'the run did not stop with NEEDS DECISION');
+    if (!report) return resumeBlocked(proj, slug, b.note, { no, okNo, planFile, key, working });
+    if (b.note !== undefined) return no(409, 'a run with NEEDS DECISION takes no note: answer its questions');
     if (hasOwnerQuestions(report)) return no(409, 'the run has questions for the owner: answer them in the plan, then resume by hand');
     const bullets = poQuestions(report);
     if (!bullets.length) return no(409, 'the run has no questions for the PO');

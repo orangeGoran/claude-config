@@ -1,0 +1,7 @@
+kind: changed
+audience: internal
+scope: dashboard
+summary: |
+  The conductor now resumes a blocked or failed run itself, and starts a stopped plan again when its worktree is gone, so a run no longer waits for the owner to click Resume. It asks the owner only for a permission, an access or data decision, or when the same block comes back after two resumes.
+internal: |
+  `dash resume <project> <slug> [--why] [--note <text>]` (`POST /api/conductor/resume` with `why` or `note`) takes blocked, failed, ended and lost runs. They wait in the resume line of `pause-all.json`, so the launch gate counts. The tries are in `state/<project>/conductor-resumes.json`; the owner's Resume or Launch clears them. `dash launch` accepts a plan that started before when its worktree is gone and it has no PR (`again: true`). `MESSAGE_MAX` is 19,500.

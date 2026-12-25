@@ -13,9 +13,10 @@ import { failedStartRetry } from '../../core/failed-start.mjs';
 import { SHADOW_ENGINES } from './shadow.mjs';
 import { conductorShadow } from './shadow-run.mjs';
 import { handleRoutine } from './routine.mjs';
+import { restartHold, triesOf, addTry, RESTART } from '../../core/resume-blocked.mjs';
 
 /** The server context keys used by these routes. */
-export const CONDUCTOR_NEEDS = ['DASH_REPO', 'ENV', 'usageCodex', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json', 'telegramNow', 'launchNow', 'GATE_FRESH_MS'];
+export const CONDUCTOR_NEEDS = ['DASH_REPO', 'ENV', 'usageCodex', 'PORT', 'addEvents', 'allProjects', 'applyModeModel', 'chatContextRefresh', 'chatEmitState', 'chatFile', 'chatMessage', 'chatRestart', 'chats', 'conductorPush', 'fence', 'gitCommonDir', 'gitIn', 'holdsLock', 'jumpPlanTrusted', 'loadChat', 'loadJson', 'loadMeta', 'loadWatch', 'notifyMac', 'ownsWatcher', 'pipelineBase', 'projByName', 'safeName', 'saveChat', 'savedModeModel', 'worktreeOf', 'ledgerNow', 'sprintsNow', 'json', 'telegramNow', 'launchNow', 'GATE_FRESH_MS', 'listPlans', 'refreshPrList', 'prLists', 'pipelineLive'];
 
 /** Gives the conductor and lead chat routes. */
 export function conductorRoutes(ctx) {
@@ -689,6 +690,8 @@ const pushPlan = async (proj, slug) => {
  * origin/<base> has another version, the answer is 409 `the plan on origin/<base> differs and the push failed: …`.
  * A failed watcher start goes again only when the plan changed since (failedStartRetry(), D2): the go record gets
  * `retry` (the `at` of the failed start) and the answer `retry: true`. A success answer has `slotWhy` while a fresh gate check is closed (D3).
+ * A plan that started before starts again through the launch line (answer `again: true`) when its worktree is gone and
+ * restartHold() finds nothing against it; else 409 with the reason.
  * Returns `{ code, body }` of the HTTP answer; on success the body has the plan's decisions taken for the owner.
  */
 const conductorLaunch = async (b) => {
@@ -742,8 +745,20 @@ const conductorLaunch = async (b) => {
     retry = failedStartRetry({ rec: launched[slug], text, commitAt }).content;
     if (!retry) return no(409, 'the watcher start of this plan failed and the plan did not change since: fix the cause, change the plan, push it and run dash launch again');
   }
-  if (launched[slug] && !retry) return no(409, 'the watcher started this plan already (' + (launched[slug].state || 'unknown') + ')');
-  if (existsSync(path.join(proj.autoRunsDir, slug + '.md')) || existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has a run already');
+  if (existsSync(worktreeOf(proj, slug))) return no(409, 'the plan has a run already');
+  if (launched[slug]?.state === 'pending') return no(409, 'the watcher started this plan already (pending)');
+  // a plan that started before and whose worktree is gone starts again through the launch line, as with the owner's Launch
+  let restart = null;
+  if ((launched[slug] && !retry) || existsSync(path.join(proj.autoRunsDir, slug + '.md'))) {
+    if (after) return no(409, 'a plan that started before takes no --after');
+    if (await ctx.pipelineLive(proj, slug)) return no(409, 'the plan has a run already');
+    const row = (await ctx.listPlans(proj)).find((p) => p.slug === slug) || null;
+    await ctx.refreshPrList(proj);
+    const list = ctx.prLists[proj.root];
+    const why = restartHold({ row, slug, prs: list && !list.error ? list.allByBranch : null, waits: w.waits?.[slug], tries: triesOf(proj, slug) });
+    if (why) return no(409, why);
+    restart = { mode: row?.run?.mode || launched[slug]?.mode || 'pr' };
+  }
   // a jump plan that the server wrote, unchanged, needs no validation log (plan 3e D6)
   if (!hasRoundLog(proj, slug) && !jumpPlanTrusted(proj, slug, text)) return no(409, 'validate the plan first');
   const base = pipelineBase(proj);
@@ -759,6 +774,15 @@ const conductorLaunch = async (b) => {
   // a plan that is still not on origin waits for the owner's push: the watcher fetches origin and starts it then
   const waitsPush = (await goBlob(proj, rel)) !== local;
   const decisions = ownerDecisions(text);
+  if (restart) {
+    if (waitsPush) return no(409, 'the plan is not on origin/' + base + ': ' + (pushWhy || 'push it first'));
+    // the awaits above can take seconds: a run or a try of another call wins
+    if (existsSync(worktreeOf(proj, slug)) || ctx.launchNow().readQueue().some((q) => q.project === proj.name && q.slug === slug)) return no(409, 'the plan is in the launch line or runs already');
+    const r = await ctx.launchNow().launchPlans(proj, [{ slug, mode: restart.mode }]);
+    if (r.code !== 200) return no(r.code, r.body.error || r.body.output);
+    addTry(proj, slug, RESTART);
+    return { code: 200, body: { ok: true, queued: true, slug, decisions, again: true, ...(slotWhy ? { slotWhy } : {}) } };
+  }
   if (conds) {
     // a met plan starts from its origin copy: an older version there, with a failed push, would run the old plan
     if (waitsPush && (await goBlob(proj, rel)) !== null) return no(409, 'the plan on origin/' + base + ' differs and the push failed: ' + (pushWhy || 'no reason'));

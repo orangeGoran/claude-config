@@ -196,7 +196,7 @@ test('introText: names the group, the projects and the commands', () => {
   for (const p of projects.slice(0, 20)) assert.ok(big.includes(p));
   for (const p of projects.slice(20)) assert.ok(!big.includes(p));
   assert.ok(big.includes('and 10 more'));
-  // a budget, not the limit: the intro and a batch of events share one message of MESSAGE_MAX (18000) characters;
+  // a budget, not the limit: the intro and a batch of events share one message of MESSAGE_MAX (19500) characters;
   // plan 3e (four commands, acting alone, the go) with the sprint-note and Markdown rules raises it from 5,200 to 7,500;
   // the board command and rule add at most 600 (plan 3c-2 D7); the lead slots and the question rule add at most
   // 1,000 (plan 3f D10); the plan groups of a sprint add at most 400; sprint-add adds at most 300;
@@ -214,8 +214,9 @@ test('introText: names the group, the projects and the commands', () => {
   // the sprint suite rule adds at most 200 (.plans/20261213-224917-merge-back-suite-hold.md);
   // the notify command and the Telegram rule add at most 400 (features/telegram/); launch --after adds at most 350;
   // the blocked run rule adds at most 60 (.plans/20261209-030144-blocked-run-state.md);
-  // the merge queue rule of merge-order adds at most 150 (features/checklist/merge-queue.mjs)
-  assert.ok(big.length < 18000, String(big.length));
+  // the merge queue rule of merge-order adds at most 150 (features/checklist/merge-queue.mjs);
+  // the resume command and its rule add at most 1,250 (resume-blocked.mjs)
+  assert.ok(big.length < 19100, String(big.length));
 });
 
 test('introText: the run question and resume rule (plan 4c-3 D10)', () => {
@@ -235,6 +236,17 @@ test('poAnswerNote and eventLine: a run question and the status of a run outcome
     status: 'NEEDS DECISION — 1 questions' }), '14:00 acme-api plan a-b: needs-you (was running) [NEEDS DECISION — 1 questions]');
   assert.equal(eventLine({ at: at(14, 0), project: 'acme-api', type: 'run-outcome', slug: 'a-b', outcome: 'needs-you', previous: 'running' }),
     '14:00 acme-api plan a-b: needs-you (was running)');
+});
+
+test('introText and eventLine: the conductor resumes a blocked run itself', () => {
+  const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
+  for (const s of ['resume <project> <slug> [--why] [--note', 'never ask the owner to resume it or to write in its chat', 'security or access', 'a blocked run that you must not resume'])
+    assert.ok(t.includes(s), s);
+  const e = { at: at(14, 0), project: 'acme-api', type: 'run-outcome', slug: 'a-b', outcome: 'failed', previous: 'running' };
+  assert.match(eventLine({ ...e, blocked: { kind: 'blocked', reason: 'port 3101 is in use', next: 'Read it.' } }), /port 3101 is in use\. Next: dash resume acme-api a-b --why$/);
+  assert.match(eventLine({ ...e, blocked: { kind: 'permission', reason: 'denied', next: 'Add an allow rule.' } }), /Next: Add an allow rule\.$/);
+  assert.match(eventLine({ ...e, status: 'FAILED: unit tests' }), /Next: dash resume acme-api a-b --why$/);
+  assert.doesNotMatch(eventLine({ ...e, status: 'FAILED: x', limit: 'Claude limit' }), /dash resume/);
 });
 
 test('introText: the PO question rule (plan 4c-2 D9)', () => {
@@ -524,7 +536,7 @@ test('a blocked run: eventLine names the kind, the reason and the next step; con
   const e = { at: at(13, 24), project: 'acme-web', type: 'run-outcome', slug: 'a-b', outcome: 'failed', previous: 'running',
     status: 'BLOCKED: lost session — the run process (pid 22) is gone; Resume', blocked };
   assert.ok(eventLine(e).endsWith('[BLOCKED: lost session — the run process (pid 22) is gone; Resume]: blocked (lost): '
-    + 'the run process (pid 22) is gone; the report said RUNNING. Next: Resume the run.'), eventLine(e));
+    + 'the run process (pid 22) is gone; the report said RUNNING. Next: dash resume acme-web a-b --why'), eventLine(e));
   const long = eventLine({ ...e, blocked: { ...blocked, reason: 'x'.repeat(400) } });
   assert.ok(long.includes(': ' + 'x'.repeat(200) + '. Next: '), 'the reason is cut as val() cuts it');
   assert.equal(conductorSkips({ ...e, blocked: { ...blocked, old: true } }), true, 'an old lost run');
@@ -535,7 +547,7 @@ test('a blocked run: eventLine names the kind, the reason and the next step; con
   assert.equal(conductorSkips({ ...back, lostChat: true }), true, 'a chat on a lost run');
   assert.equal(conductorSkips(back), false, 'a resume reaches the conductor');
   const t = introText({ group: 'acme', projects: ['acme-web'], dashCmd: 'node dash.mjs' });
-  assert.ok(t.includes('a failure, a blocked run (at once, with its reason and next step), a version stop'));
+  assert.ok(t.includes('a failure, a blocked run that you must not resume, a version stop'));
 });
 
 test('originRefs: the origin tickets with the repo of the origin project, lower case, once, at most 10 (#242)', () => {

@@ -256,6 +256,7 @@ const runCtx = (opts = {}) => {
     questionsFor: () => ({ items: [{ id: 's1-run-q1', state: 'answered', answer: { choice: 'A', url: ANSWER_URL } }] }),
     ledgerNow: () => ({ loadQuestionSettings: () => ({ trustedLogins: [] }) }),
     PR_UPDATE_BUSY: { ok: false, output: 'a PR update runs now' },
+    listPlans: async () => [{ slug: 's1', run: null }], queueOn: () => true,
   });
   return { ...p, meta, resumes, wtPlan, wtText: () => readFileSync(wtPlan, 'utf8') };
 };
