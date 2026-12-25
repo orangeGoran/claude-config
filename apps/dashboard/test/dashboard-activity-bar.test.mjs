@@ -32,7 +32,7 @@ test('sideStartHidden: the saved choice on a wide window, always hidden at 600 p
 test('sideStep: flips the list, or leaves a view that hides it and shows the list (D1)', () => {
   assert.deepEqual(sideStep(false, ''), { hidden: true, leave: '' });
   assert.deepEqual(sideStep(true, ''), { hidden: false, leave: '' });
-  for (const [hidden, view] of [[true, 'board'], [false, 'insights'], [false, 'review']])
+  for (const [hidden, view] of [[true, 'board'], [false, 'insights'], [false, 'groups'], [false, 'review']])
     assert.deepEqual(sideStep(hidden, view), { hidden: false, leave: view });
 });
 
@@ -50,7 +50,7 @@ function fakePage({ narrow = false, saved = null, view = null } = {}) {
   const store = new Map([...(saved == null ? [] : [['dash-side-hide', saved]]), ...(view == null ? [] : [['dash-side-view', view]])]);
   const el = (id) => ({ id, setAttribute: (k, v) => { attrs[id + '.' + k] = v; }, removeAttribute: (k) => { delete attrs[id + '.' + k]; },
     addEventListener: (t, f) => { handlers[id + '.' + t] = f; }, click: () => handlers[id + '.click']?.() });
-  const els = Object.fromEntries(['actPlans', 'chatsBtn', 'chatlist', 'actSettings', 'pageDash', 'pageIns', 'side', 'rback', 'insights'].map((id) => [id, el(id)]));
+  const els = Object.fromEntries(['actPlans', 'chatsBtn', 'chatlist', 'actSettings', 'pageDash', 'pageIns', 'pageGroups', 'side', 'rback', 'insights', 'groups'].map((id) => [id, el(id)]));
   globalThis.document = { body: { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)), contains: (c) => classes.has(c), add: (c) => classes.add(c), remove: (c) => classes.delete(c) } }, querySelector: () => null };
   globalThis.matchMedia = (q) => ({ matches: narrow && q === '(max-width:600px)' });
   globalThis.localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) };
@@ -191,7 +191,7 @@ test('hideSideNarrow: hides the side bar at 600 px or less and saves nothing; a 
 test('at 600 px or less the open side bar takes the whole width and the plan column hides', () => {
   const phone = block(read('../page/js/shell/activity-bar.css'), '@media (max-width:600px) {', '\n  }');
   assert.match(phone, /\n\s+aside \{ flex:1; width:auto; max-width:none; \}/);
-  assert.match(phone, /body:not\(\.sidehide\):not\(\.boardview\):not\(\.insightsview\):not\(\.review\) \.maincol \{ display:none; \}/, 'not in a view that hides the list itself');
+  assert.match(phone, /body:not\(\.sidehide\):not\(\.boardview\):not\(\.insightsview\):not\(\.groupsview\):not\(\.review\) \.maincol \{ display:none; \}/, 'not in a view that hides the list itself');
 });
 
 test('a narrow window keeps the saved desktop choice: two presses neither remove nor write dash-side-hide (D2)', () => {
@@ -231,6 +231,33 @@ test('toggleSideBar in Stats opens the Dashboard, then closes a Board that the D
   assert.equal(p.store.has('dash-side-hide'), false);
 });
 
+test('Groups: its icon opens the page and marks it, 🗂 is not pressed there, and ⌘B opens the Dashboard with the list', () => {
+  const p = fakePage({ saved: '1' });
+  const noop = () => {}, urls = [];
+  let loads = 0, stopped = 0;
+  globalThis.location = { search: '?sel=demo/x' };
+  globalThis.history = { pushState: (s, t, url) => { urls.push(url); } };
+  initRouter({ byId: (id) => p.els[id], selected: 'demo/x', readUrl: noop, revealInSide: noop, drawScopeBtn: noop, applyView: noop, renderList: noop,
+    renderDetail: noop, renderBoard: noop, scrollToSelected: noop, renderEmptyDetail: noop, loadInsights: noop, loadGroups: () => { loads++; } });
+  const click = { preventDefault: () => { stopped++; } };
+  p.handlers['pageGroups.click']({ ...click, metaKey: true });
+  assert.equal(routerState.pageNow, 'dashboard', '⌘ click leaves the link to the browser');
+  p.handlers['pageGroups.click'](click);
+  p.handlers['pageGroups.click'](click);
+  assert.deepEqual([routerState.pageNow, urls, loads, stopped], ['groups', ['/groups'], 1, 2], 'a second click changes nothing');
+  assert.ok(p.classes.has('groupsview') && !p.classes.has('insightsview'));
+  assert.deepEqual([p.els.groups.hidden, p.els.insights.hidden], [false, true]);
+  assert.equal(p.attrs['pageGroups.aria-current'], 'page');
+  assert.ok(!('pageDash.aria-current' in p.attrs) && !('pageIns.aria-current' in p.attrs), 'one icon is current');
+  p.observer();
+  assert.equal(p.attrs['actPlans.aria-pressed'], 'false', 'the page hides the list');
+  toggleSideBar();
+  assert.equal(routerState.pageNow, 'dashboard');
+  assert.deepEqual(urls, ['/groups', '/dashboard?sel=demo/x']);
+  assert.equal(p.classes.has('sidehide'), false, 'the list shows');
+  assert.equal(p.attrs['pageDash.aria-current'], 'page');
+});
+
 test('toggleSideBar in the Board or Files changed leaves that view and shows the hidden list (D1); showSideBar does too and saves nothing (D8)', () => {
   const p = fakePage({ saved: '1' });
   p.boardOn = true;
@@ -263,10 +290,10 @@ test('toggleSideBar in the Board or Files changed leaves that view and shows the
 test('the page: the icon bar before the plan list, and the header without the switch, ＋ and 💬', () => {
   const nav = block(PAGE, '<nav id="actbar"', '</nav>');
   assert.ok(PAGE.indexOf('<nav id="actbar"') < PAGE.indexOf('<aside>'), 'the icon bar comes before the plan list');
-  const at = ['actPlans', 'chatsBtn', 'pageDash', 'pageIns', 'actSettings'].map((id) => nav.indexOf('id="' + id + '"'));
-  assert.ok(at.every((i, n) => i >= 0 && (n === 0 || i > at[n - 1])), 'the five icons, in order');
+  const at = ['actPlans', 'chatsBtn', 'pageDash', 'pageIns', 'pageGroups', 'actSettings'].map((id) => nav.indexOf('id="' + id + '"'));
+  assert.ok(at.every((i, n) => i >= 0 && (n === 0 || i > at[n - 1])), 'the six icons, in order');
   // one line-icon set: each button holds one inline SVG of the class actico, and no emoji is left
-  assert.equal((nav.match(/<svg class="actico" viewBox="0 0 24 24" aria-hidden="true">/g) || []).length, 5, 'five SVG icons');
+  assert.equal((nav.match(/<svg class="actico" viewBox="0 0 24 24" aria-hidden="true">/g) || []).length, 6, 'six SVG icons');
   assert.doesNotMatch(nav, /\p{Extended_Pictographic}/u, 'no emoji icon');
   assert.match(pageCss(), /\.actico \{[^}]*stroke:currentColor;/, 'the icons take the text color');
   const hdl = block(PAGE, '<div class="hdl">', '<div class="hright">');
@@ -530,11 +557,13 @@ test('the icon bar hover texts name the keys of the system: ⌘ on macOS, Ctrl a
     actPlans: 'Plans (⌥⌘1) · ⌘B: show or hide the side bar · ⇧⌘E: show the open plan or chat',
     pageDash: 'Ship: the plans (⌥⌘3)',
     pageIns: 'Stats: the run log (⌥⌘4)',
+    pageGroups: 'Groups: the epics, the merge list and the slots of all groups',
   });
   assert.deepEqual(actTitles(false), {
     actPlans: 'Plans (Alt+Shift+1) · Ctrl+B: show or hide the side bar · Ctrl+Shift+E: show the open plan or chat',
     pageDash: 'Ship: the plans (Alt+Shift+3)',
     pageIns: 'Stats: the run log (Alt+Shift+4)',
+    pageGroups: 'Groups: the epics, the merge list and the slots of all groups',
   });
   assert.equal(viewKey(2, true), '⌥⌘2');
   assert.equal(revealKey(false), 'Ctrl+Shift+E');

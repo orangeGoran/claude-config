@@ -5,13 +5,14 @@ import { readFileSync } from 'node:fs';
 import { esc } from '../page/js/text.js';
 import * as diff from '../features/pr/diff.js';
 import { initDividers } from '../features/pr/dividers.js';
-import { firstInView, pinnedAsk } from '../page/js/shell/list-helpers.js';
+import { firstInView, jumpToBottom, jumpToTop, pinnedAsk } from '../page/js/shell/list-helpers.js';
 import * as ring from '../page/js/shell/favicon-ring.js';
 import * as router from '../page/js/shell/router.js';
 import * as launch from '../features/launch/launch-bar.js';
 import * as log from '../features/chat/log.js';
 import { noteClamp } from '../page/js/shell/sticky-note.js';
 import { groupOffer } from '../features/plans/left-menu.js';
+import { pageFromUrl } from '../features/insights/insights-math.js';
 import { initKeys, initEscapeKeys } from '../page/js/shell/keys.js';
 
 async function globals(values, fn) {
@@ -178,6 +179,62 @@ test('router writes and reads the selected file and clears absent selection', as
     ctx.selected = null; ctx.prTab = {}; ctx.prFile = {}; router.readUrl(false);
     assert.equal(ctx.selected, 'demo-app/plan'); assert.equal(ctx.prTab[ctx.selected], 'files'); assert.equal(ctx.prFile[ctx.selected], 'src/a.js');
     location.search = ''; router.readUrl(false); assert.equal(ctx.selected, null); assert.equal(ctx.lastPrDraw, null);
+  });
+});
+
+/** A small page for the router: the address with its history, the elements and the operations; `o` changes the operations. */
+const routerPage = (o = {}) => {
+  const location = { pathname: '/dashboard', search: '' }, urls = [], els = {}, classes = new Set(), store = new Map();
+  const go = (url) => { const u = new URL(url, 'https://example.test'); location.pathname = u.pathname; location.search = u.search; };
+  const history = { pushState: (_s, _t, url) => { urls.push(url); go(url); }, replaceState: (_s, _t, url) => go(url) };
+  const byId = (id) => (els[id] ||= { attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; } });
+  const noop = () => {};
+  const ctx = { byId, pageFromUrl, hasGroups: true, loads: [], loadInsights() { ctx.loads.push('insights'); }, loadGroups() { ctx.loads.push('groups'); },
+    selected: null, prTab: {}, prFile: {}, boardOn: false, projScope: '', sessionTabs: [], lastPrDraw: null, readUrl: (atStart) => router.readUrl(atStart),
+    ...Object.fromEntries(['closeLog', 'applyView', 'renderEmptyDetail', 'revealInSide', 'drawScopeBtn', 'renderList', 'renderDetail', 'renderBoard', 'scrollToSelected'].map((k) => [k, noop])), ...o };
+  const document = { body: { classList: { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)) } } };
+  const localStorage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) };
+  return { location, urls, els, classes, store, ctx, go, globals: { location, history, document, localStorage } };
+};
+
+test('router: Insights → Groups → Ship opens the plan that was open before Insights', async () => {
+  const p = routerPage();
+  await globals(p.globals, () => {
+    router.initRouter(p.ctx); router.routerState.dashSearch = '';
+    p.go('/dashboard?sel=demo-app%2Fplan&tab=files'); router.readUrl(true); router.applyPage();
+    assert.equal(p.ctx.selected, 'demo-app/plan');
+    router.showInsights();
+    assert.equal(p.ctx.selected, null);
+    router.showGroups();
+    assert.deepEqual(p.urls, ['/insights', '/groups']);
+    assert.deepEqual([...p.classes], ['groupsview']);
+    router.syncUrl();
+    assert.equal(p.location.pathname, '/groups', 'the page keeps its own address');
+    router.showDashboard();
+    assert.equal(p.ctx.selected, 'demo-app/plan'); assert.equal(p.ctx.prTab['demo-app/plan'], 'files');
+    assert.deepEqual(p.ctx.loads, ['insights', 'groups']);
+    assert.equal(p.classes.size, 0);
+  });
+});
+
+test('router: /groups and a stored groups open the page, Back leaves it, and no epics feature gives the Dashboard', async () => {
+  const p = routerPage();
+  await globals(p.globals, () => {
+    router.initRouter(p.ctx);
+    p.go('/groups?sel=demo-app%2Fplan'); router.readUrl(true); router.applyPage();
+    assert.equal(router.routerState.pageNow, 'groups'); assert.equal(p.ctx.selected, null);
+    assert.equal(router.routerState.dashSearch, '?sel=demo-app%2Fplan', 'the plan of the link waits for Ship');
+    assert.equal(p.store.get('dash-page'), 'groups');
+    p.go('/dashboard?sel=demo-app%2Fplan'); router.readUrl(false); router.applyPage();   // Back
+    assert.equal(router.routerState.pageNow, 'dashboard'); assert.equal(p.els.groups.hidden, true);
+    p.store.set('dash-page', 'groups');
+    p.go('/'); router.readUrl(true);
+    assert.equal(router.routerState.pageNow, 'groups'); assert.equal(p.location.pathname, '/groups');
+    p.ctx.hasGroups = false;
+    for (const url of ['/', '/groups']) {
+      p.go(url); router.readUrl(true);
+      assert.equal(router.routerState.pageNow, 'dashboard', url); assert.equal(p.location.pathname, '/dashboard', url);
+    }
   });
 });
 
@@ -385,4 +442,28 @@ test('page entry: the init calls read no const or let before its declaration', (
     }
   }
   assert.deepEqual(early, []);
+});
+
+test('jump buttons: top shows once the list is scrolled down, bottom shows away from the end, and a click scrolls there', async () => {
+  class Observer { observe() {} }
+  const make = async (jump, scrollTop) => {
+    const on = {}, went = [], b = { hidden: true, addEventListener: (_, f) => { on.click = f; } };
+    const wrap = { firstChild: b };
+    const L = { scrollTop, scrollHeight: 2000, clientHeight: 500, after: (el) => assert.equal(el, wrap),
+      addEventListener: (type, f) => { on[type] = f; }, scrollTo: (o) => went.push(o.top) };
+    await globals({ document: { createElement: () => wrap }, requestAnimationFrame: (f) => f(), MutationObserver: Observer, ResizeObserver: Observer }, () => {
+      jump(L);
+      on.click();
+    });
+    return { hidden: b.hidden, went, html: wrap.innerHTML };
+  };
+  const top = await make(jumpToTop, 900);
+  assert.equal(top.hidden, false);
+  assert.deepEqual(top.went, [0]);
+  assert.match(top.html, /Jump to top/);
+  assert.equal((await make(jumpToTop, 0)).hidden, true, 'at the top there is nothing to jump to');
+  const bottom = await make(jumpToBottom, 900);
+  assert.equal(bottom.hidden, false);
+  assert.deepEqual(bottom.went, [2000]);
+  assert.equal((await make(jumpToBottom, 1500)).hidden, true, 'at the end');
 });

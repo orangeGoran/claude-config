@@ -28,7 +28,7 @@
   .tp-count { font-size:calc(11px * var(--fs)); color:var(--dim); }
   .tp-foot { display:flex; gap:8px; align-items:center; }
   @media (prefers-reduced-motion: reduce) { #tourhole, #tourpop { transition:none; } }
-  /* "Jump to bottom" over the foot of the chat and the run log */
+  /* "Jump to bottom" over the foot of the chat and the run log, "Jump to top" over the foot of the plan list */
   .jumpwrap { position:relative; height:0; flex-shrink:0; }
   /* centred with left/right and auto margins, not a transform: the pressed-button rule of buttons.css sets transform */
   .jumpbtn { position:absolute; bottom:10px; left:0; right:0; width:max-content; margin:0 auto; z-index:3; white-space:nowrap;

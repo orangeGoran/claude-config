@@ -26,7 +26,7 @@ export function alignHeaderSwitch() {
 }
 
 // the views that hide the side panel: the header row comes back for the menu, the picker and the status
-const HD_ROW = ['sidehide', 'boardview', 'insightsview', 'review'];
+const HD_ROW = ['sidehide', 'boardview', 'insightsview', 'groupsview', 'review'];
 /** One top line: while the side panel shows, the header's left group (⋯, Code, the picker) sits at the top of the side
  *  panel (#sidehd) and its right group (status, clock, usage, test line) in the side panel's footer (#sidefoot), so the
  *  tab rows of the panes are the top line of the page. The groups move with their ids and listeners. The header row

@@ -1,12 +1,13 @@
 // The sums of the Insights page. Pure functions (no document, no localStorage).
 // `page/js/main.js` and `features/insights/insights-math.test.mjs` import them.
 export const INS_DAY = 864e5;
-/** Gives the page of a URL: /insights or /dashboard by the path; on / a query means the Dashboard, else the stored page (first visit: Insights). */
+/** Gives the page of a URL: /insights, /groups or /dashboard by the path; on / a query means the Dashboard, else the stored page (first visit: Insights). */
 export function pageFromUrl(pathname, search, stored) {
   if (pathname === '/insights') return 'insights';
+  if (pathname === '/groups') return 'groups';
   if (pathname === '/dashboard') return 'dashboard';
   if (search && search !== '?') return 'dashboard';
-  return stored === 'dashboard' ? 'dashboard' : 'insights';
+  return stored === 'dashboard' || stored === 'groups' ? stored : 'insights';
 }
 /** Gives the date of a run in ms: `launched`, else `ended` (NaN when neither parses). */
 export function insDate(r) { return Date.parse(r.launched || r.ended); }

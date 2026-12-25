@@ -1,36 +1,48 @@
 import { scopeFromUrl, scopeToUrl } from './scope.js';
 
-// --- page switch: the Dashboard (/dashboard) or Insights (/insights). The path names the page; `/` opens the page
-// used last (dash-page). Insights hides the plan list, the plan and the chat; it keeps the Dashboard query in
-// routerState.dashSearch and clears `ctx.selected`, so a state refresh cannot pull the page back. A new way to show something in
+// --- page switch: the Dashboard (/dashboard), Insights (/insights) or Groups (/groups). The path names the page; `/` opens
+// the page used last (dash-page). Insights and Groups hide the plan list, the plan and the chat; they keep the Dashboard query in
+// routerState.dashSearch and clear `ctx.selected`, so a state refresh cannot pull the page back. A new way to show something in
 // #detail (a plan, the Board, a checklist) calls setPage('dashboard') first, as renderDetail, openBoard, startTour and
-// showChecklist do: Insights hides that area.
+// showChecklist do: Insights and Groups hide that area.
 export const routerState = { pageNow: 'dashboard', dashSearch: '' };
+/** The address of each page that is not the Dashboard. */
+const PAGE_PATHS = { insights: '/insights', groups: '/groups' };
 let ctx;
 /** Sets the page operations used by the router. */
 export function initRouter(operations) { ctx = operations; }
-/** Shows the page of routerState.pageNow, marks its menu item, saves it as the page used last, and loads the Insights data. */
+/** Shows the page of routerState.pageNow, marks its menu item, saves it as the page used last, and loads the data of Insights or Groups. */
 export function applyPage() {
-  const ins = routerState.pageNow === 'insights';
+  const ins = routerState.pageNow === 'insights', groups = routerState.pageNow === 'groups';
   document.body.classList.toggle('insightsview', ins);
+  document.body.classList.toggle('groupsview', groups);
   ctx.byId('insights').hidden = !ins;
-  for (const [id, on] of [['pageDash', !ins], ['pageIns', ins]])
+  ctx.byId('groups').hidden = !groups;
+  for (const [id, on] of [['pageDash', !ins && !groups], ['pageIns', ins], ['pageGroups', groups]])
     on ? ctx.byId(id).setAttribute('aria-current', 'page') : ctx.byId(id).removeAttribute('aria-current');
   try { localStorage.setItem('dash-page', routerState.pageNow); } catch {}
   if (ins) ctx.loadInsights();
+  if (groups) ctx.loadGroups();
 }
 /** Sets the page and shows it. It writes no history. */
 export function setPage(name) { routerState.pageNow = name; applyPage(); }
-/** Leaves the Dashboard for Insights: keeps the Dashboard query, closes the open plan, its run log and the Board, and adds a history entry. */
-export function showInsights() {
-  routerState.dashSearch = location.search;
+/**
+ * Opens the page `name` of PAGE_PATHS: keeps the Dashboard query, closes the open plan, its run log and the Board, and
+ * adds a history entry. From another page of PAGE_PATHS, the kept Dashboard query stays as it is.
+ */
+function leaveDashboard(name) {
+  if (routerState.pageNow === 'dashboard') routerState.dashSearch = location.search;
   if (ctx.logKey) ctx.closeLog();   // the run log of a plan goes with the plan; the Scout and the other drawers stay
   ctx.selected = null; ctx.boardOn = false; ctx.applyView();
-  setPage('insights');
+  setPage(name);
   ctx.renderEmptyDetail();   // after setPage: its syncUrl() returns at once; it clears the plan tabs and the chat stream
-  history.pushState(null, '', '/insights');
+  history.pushState(null, '', PAGE_PATHS[name]);
 }
-/** Goes back to the Dashboard with the plan, tab or Board that was open when Insights opened. */
+/** Opens Insights and keeps the plan, tab or Board of the Dashboard for the way back. */
+export function showInsights() { leaveDashboard('insights'); }
+/** Opens Groups and keeps the plan, tab or Board of the Dashboard for the way back. */
+export function showGroups() { leaveDashboard('groups'); }
+/** Goes back to the Dashboard with the plan, tab or Board that was open when Insights or Groups opened. */
 export function showDashboard() {
   history.pushState(null, '', '/dashboard' + routerState.dashSearch);
   setPage('dashboard');
@@ -44,7 +56,7 @@ export function showDashboard() {
 // The pick (proj) is a history entry only when the owner picked it (ctx.scopePush); a pick that follows a plan or a state
 // change replaces the entry. A start link (ctx.urlReplaceNext) replaces the entry for any change.
 export function syncUrl() {
-  if (routerState.pageNow === 'insights') return;   // Insights has its own address; the Dashboard query waits in routerState.dashSearch
+  if (routerState.pageNow !== 'dashboard') return;   // Insights and Groups have their own address; the Dashboard query waits in routerState.dashSearch
   const pickPush = ctx.scopePush, replaceAll = ctx.urlReplaceNext;
   ctx.scopePush = ctx.urlReplaceNext = false;
   const q = new URLSearchParams(location.search);
@@ -65,12 +77,14 @@ export function readUrl(atStart) {
   let stored = null;
   try { stored = localStorage.getItem('dash-page'); } catch {}
   routerState.pageNow = ctx.pageFromUrl(location.pathname, location.search, stored);
-  if (routerState.pageNow === 'insights') {
+  if (routerState.pageNow === 'groups' && !ctx.hasGroups) routerState.pageNow = 'dashboard';   // the epics feature is missing
+  const own = PAGE_PATHS[routerState.pageNow];
+  if (own) {
     // the path wins over a query: the plan of /insights?sel=… waits in routerState.dashSearch for the Dashboard item
     ctx.selected = null; ctx.boardOn = false;
     if (ctx.logKey) ctx.closeLog();   // the run log of a plan goes with the plan; the Scout and the other drawers stay
     if (location.search) routerState.dashSearch = location.search;
-    if (location.pathname !== '/insights') history.replaceState(null, '', '/insights');
+    if (location.pathname !== own) history.replaceState(null, '', own);
     ctx.lastPrDraw = null;
     return;
   }

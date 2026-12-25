@@ -631,6 +631,7 @@ test('sprints: dash sprint-merge-session starts one Claude session in the sprint
     const slug = /^started: \/merge-parent main in sms \(chat (chat-\d{8}-\d{6})\)$/m.exec(d.stdout)?.[1];
     assert.ok(slug, d.stdout);
     const call = await until(() => readFileSync(path.join(ghDir, 'claude-calls.log'), 'utf8').split('\n').find((l) => l.includes('sprint/demo')), 'the start of claude');
+    assert.match(call, /--permission-mode auto( |$)/);
     assert.match(call, /--disallowedTools .*Bash\(git push \*\)/);
     assert.doesNotMatch(call, /lead-guard/);
     assert.equal(JSON.parse(readFileSync(chatFileOf('sms', slug), 'utf8')).dir, r.wt);

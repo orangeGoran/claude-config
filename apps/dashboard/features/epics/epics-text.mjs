@@ -1,34 +1,7 @@
 // The text of `dash epics` (docs/plans-dashboard.md, "Epics"). Pure: bin/dash.mjs prints it.
-import { TICKET_STATES } from './epics.mjs';
+import { STATE_WORDS, MOVE_WORDS, ago, lastRead, localTime, countsText } from './epics-words.js';
 
-const STATE_WORDS = {
-  done: 'done', running: 'running', owner: 'waits for you', waits: 'planned, waits', 'no-plan': 'no plan yet', dropped: 'closed, not done',
-};
-const MOVE_WORDS = {
-  plan: () => 'new plan', run: () => 'run started', 'pr-opened': (m) => 'PR #' + m.pr + ' opened',
-  'pr-merged': (m) => 'PR #' + m.pr + ' merged', closed: () => 'ticket closed',
-};
 const STATE_WIDTH = 18;
-
-/** Gives the age of the time `at` (ms) as words, for example `4 min ago`. */
-const ago = (at, now) => {
-  const min = Math.max(0, Math.floor((now - at) / 60000));
-  if (min < 60) return min + ' min ago';
-  return min < 48 * 60 ? Math.floor(min / 60) + ' h ago' : Math.floor(min / 1440) + ' days ago';
-};
-const lastRead = (at, now) => (at ? 'last read ' + ago(at, now) : 'never read');
-
-/** Gives an ISO time as local `YYYY-MM-DD HH:MM`. */
-const localTime = (iso) => {
-  const d = new Date(iso), two = (n) => String(n).padStart(2, '0');
-  return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ' + two(d.getHours()) + ':' + two(d.getMinutes());
-};
-
-const countsText = (c) => {
-  const all = TICKET_STATES.reduce((n, s) => n + (s === 'dropped' ? 0 : c[s]), 0);
-  return [c.done + ' of ' + all + ' done',
-    ...TICKET_STATES.filter((s) => s !== 'done' && c[s]).map((s) => c[s] + ' ' + STATE_WORDS[s])].join(', ');
-};
 
 const ticketLine = (t) => '  ' + STATE_WORDS[t.state].padEnd(STATE_WIDTH) + t.key + ' ' + t.title
   + (t.note ? ' (' + t.note + ')' : '') + (t.reason ? ': ' + t.reason : '');

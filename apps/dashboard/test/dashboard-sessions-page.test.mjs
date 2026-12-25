@@ -48,8 +48,8 @@ test('the page has the tab strip, the palette and the window.dashboard hooks', a
   const settings = readFileSync(path.join(path.dirname(SCRIPT), 'features', 'settings', 'panel.js'), 'utf8');
   // ⌘, (and the ⚙ button) on an open settings form with unsaved edits keeps the form; the dirty check is the one "＋ Add project" uses
   assert.match(settings, /async function openSettings\(\) \{\s*if \(byId\('logpane'\)\.classList\.contains\('open'\) && byId\('saveReg'\) && settingsDirty\(\)\) return;/);
-  // the launch queue's "Runs at the same time" field and the engine selects count as an edit too
-  assert.match(settings, /settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows \|\| gateMax !== gateSaved \|\|\s*gateQuota !== gateQuotaSaved \|\| JSON\.stringify\(engines\) !== enginesSaved \|\|\s*workersDirty\(\) \|\| \(!!line && budgetVal !== budgetSaved\) \|\| budgetBadInput\(\);/);
+  // the launch queue's "Runs at the same time" field, the engine selects and the slot shares count as an edit too
+  assert.match(settings, /settingsDirty = \(\) => JSON\.stringify\(rows\) !== savedRows \|\| gateMax !== gateSaved \|\|\s*gateQuota !== gateQuotaSaved \|\| JSON\.stringify\(engines\) !== enginesSaved \|\| sharesChanged\(sharesSaved, sharesNow\) \|\|\s*workersDirty\(\) \|\| \(!!line && budgetVal !== budgetSaved\) \|\| budgetBadInput\(\);/);
   assert.match(settings, /const gq = byId\('gateQuota'\);\s*if \(gq\) gq\.addEventListener\('input', \(\) => \{ gateQuota = gq\.value === '' \? null : Number\(gq\.value\); \}\);/);
   assert.match(settings, /if \(settingsDirty\(\) && !confirm\('Leave settings without saving your changes\?'\)\) return;/);
   // the gates: tab hooks do nothing under an overlay or the open palette; the palette hook only under an overlay

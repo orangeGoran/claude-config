@@ -167,6 +167,27 @@ test('slotReason: the push wait of a met plan — after the hold, the Sprint and
   assert.equal(slotLabel(row({ waits: met, pushWait: why })), 'Waits for met — ' + why);
 });
 
+test('slotReason: the share text — alone, with a closed gate, and after the start order and the chat', () => {
+  const shareWait = 'waits for beta: 0 of its 2 slots are in use (slot shares)';
+  const ways = { 'in line': { launch: queued({ reason: 'runs 3/3' }) }, go: { go: { at: HOLD, held: null } }, 'waits met': { waits: met } };
+  for (const [why, way] of Object.entries(ways)) {
+    assert.equal(slotReason(row({ ...way, shareWait })), shareWait, why);
+    assert.equal(slotReason(row({ ...way, shareWait, slotWhy: GATE })), 'last check: ' + GATE + '; ' + shareWait, why);
+    assert.equal(slotReason(row({ ...way, shareWait, chatting: true })), 'waits for its chat', why);
+    // a met plan is not in the start order, so its row has no such reason
+    if (why !== 'waits met') assert.equal(slotReason(row({ ...way, shareWait, startAfter: 'hold-web/first-plan' })), 'waits for first-plan (start order)', why);
+  }
+});
+
+test('the reason of a waiting row wraps on every screen, so the share text at its end shows', () => {
+  const css = readFileSync(new URL('../plans/plan-tree.css', import.meta.url), 'utf8');
+  // outside a media query: a rule inside one has 4 spaces before it
+  const rule = /^ {2}\.runstrip \.sgrp\.wc \.rp \.rst \{([^}]*)\}/m.exec(css);
+  assert.ok(rule, 'the waiting group has its own rule for the reason');
+  assert.match(rule[1], /white-space:normal/);
+  assert.match(rule[1], /-webkit-line-clamp:6/);
+});
+
 test('slotLabel: the way the plan waits, then its reason', () => {
   assert.equal(slotLabel(row({ launch: queued({ position: 2 }), slotWhy: GATE })), 'in line #2 — last check: ' + GATE);
   assert.equal(slotLabel(row({ launch: queued({ position: null }) })), 'in line #? — starts at the next check');
