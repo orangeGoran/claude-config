@@ -53,6 +53,15 @@ test('route handlers reject a missing project and bad slug', async () => {
   await actions.routes.find((r) => r.path === '/api/chat/history').handler({ res: 'R', slug: '../../bad', url: new URL('http://example.test/'), getProj: () => ({}) });
   assert.deepEqual(replies.map((r) => [r.code, r.body]), [[400, { error: 'bad request' }], [400, { error: 'bad request' }]]);
 });
+test('a send with commitAdd to the chat for all groups is refused before a grant is written', async () => {
+  // base() throws on each context call that is not given, so a grant (planSessions) or a send would fail the test
+  const replies = [], proj = { name: 'all:groups', isAll: true };
+  const own = chatActionsRoutes(base(CHAT_ACTIONS_NEEDS, { ledgerNow: () => ({ chatKind: () => ({ proj, slug: 'global' }) }),
+    conductorNow: () => ({ ownsConductors: () => true }), json: (res, code, body) => replies.push([code, body]) }));
+  const send = own.routes.find((r) => r.path === '/api/chat/send').handler;
+  for (const commitAdd of ['git add a.txt', '', ['a.txt']]) await send({ res: 'R', b: { all: 1, slug: 'global', text: 'Do it', commitAdd } });
+  assert.deepEqual(replies, Array(3).fill([200, { ok: false, output: 'The chat for all groups only reads: it commits nothing.' }]));
+});
 test('switch and close-tab answer the exact text for a session that is not a tab', () => {
   const { dir, actions } = setup();
   const chat = { chats: new Map(), parkedOf: () => [], runSessions: (ps) => ps.sessions, defaultSession: () => null, followVscodeCopy: (p, s, a) => a, loadChat: () => ({}), planSessions: () => ({ sessions: [], transcriptDir: dir }) };

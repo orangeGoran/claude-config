@@ -12,7 +12,8 @@ export function initChecklistPanel(operations) { ctx = operations;
   // (`{ project, slug }`, null: the conductor) shows that lead chat of the picked group
   initDock({ get state() { return ctx.state; }, ckGroups: ctx.ckGroups, ckPick: ctx.ckPick, esc: ctx.esc, escA: ctx.escA, watchChat: ctx.watchChat,
     pickGroup: (g) => { ctx.ckChat = null; pickGroup(g); dock.body._ck = null; showDockChat(); },
-    pickLead: (lead) => { ctx.ckChat = lead; ctx.ckChatGroup = ctx.ckPick(ctx.ckGroups(ctx.state)); dock.body._ck = null; showDockChat(); } });
+    pickLead: (lead) => { ctx.ckChat = lead; ctx.ckChatGroup = ctx.ckPick(ctx.ckGroups(ctx.state)); dock.body._ck = null; showDockChat(); },
+    pickAll: showAllChat, allOpen: (pick) => !!ctx.ckChat?.all && ctx.ckChatGroup === pick });
   // the Lead history dialog of the conductor bar: its rows and the chat that a row opens
   initLeadHistory({ esc: ctx.esc, escA: ctx.escA, projPill: (p) => ctx.projPill(p), post: (u, b) => ctx.post(u, b), refresh: () => ctx.refresh(),
     find: (k) => ctx.find(k), openSession: (k) => ctx.openSession(k) });
@@ -29,6 +30,18 @@ function pickGroup(g) { ctx.checkGroup = g; try { localStorage.setItem('dash-che
 async function showDockChat() {
   await renderChecklist(true);
   if (!ckDrawer()) dock.pn?.ch?.$('cin')?.focus({ preventScroll: true });
+}
+/**
+ * Shows the chat for all groups in the conductor dock (its tab All groups, its row of the Chats view). It is kept as an
+ * open lead chat is: `ctx.ckChat = { all: true }` for the picked group, so a conductor, a lead chat or another group leaves
+ * it. On a screen of 600 px or less the dock is hidden, and it does nothing.
+ */
+function showAllChat() {
+  if (window.matchMedia && matchMedia('(max-width: 600px)').matches) return;
+  ctx.ckChat = { all: true };
+  ctx.ckChatGroup = ctx.ckPick(ctx.ckGroups(ctx.state));
+  if (dock.body) dock.body._ck = null;
+  showDockChat();
 }
 
 // a screen of 600 px or less has no room for the right area: there the checklist opens in the drawer (full width)
@@ -124,9 +137,10 @@ async function renderChecklist(byUser) {
   if (ckSearch.group !== pick) { if (ckSearch.group != null) { clearTimeout(ckSearch.timer); ckSearch.q = ''; } ckSearch.group = pick; }
   // a tick waits for the request on its way only when that request asks for the same groups and pick;
   // else (a group was removed or added) it starts a newer one, so the old answer can no longer paint
-  // the chat that the dock shows: the lead chat the owner opened in this group, else the conductor chat of the group
+  // the chat that the dock shows: the lead chat or All groups the owner opened in this group, else the conductor chat of the group
   if (ctx.ckChat && ctx.ckChatGroup !== pick) ctx.ckChat = null;
-  const dockChat = () => (ctx.ckChat ? { key: 'lead:' + ctx.ckChat.project + '/' + ctx.ckChat.slug, lead: ctx.ckChat.project, slug: ctx.ckChat.slug }
+  const dockChat = () => (ctx.ckChat && ctx.ckChat.all ? { key: 'all:groups/global', all: true, slug: 'global' }
+    : ctx.ckChat ? { key: 'lead:' + ctx.ckChat.project + '/' + ctx.ckChat.slug, lead: ctx.ckChat.project, slug: ctx.ckChat.slug }
     : { key: 'group:' + pick + '/conductor', group: pick, slug: 'conductor' });
   // the chat shows at once and loads its messages while GET /api/ledger runs: its key does not need the answer
   // (the answer only checks that a lead slot still exists). The drawer of a phone has no room for it.
@@ -173,10 +187,11 @@ async function renderChecklist(byUser) {
   }
   const d = JSON.parse(text);
   peekSyncSteps(d.sprints);   // ‹ › of the peek read the newest sprints; an open peek updates its place and ‹ ›
-  // the lead chat shown stays only while the pick is the same group and its slot is one of the group's leads
-  if (ctx.ckChat && (ctx.ckChatGroup !== pick || !((d.conductor && d.conductor.leads) || [])
-    .some((l) => l.project === ctx.ckChat.project && (l.lead || ctx.LEAD_SLUG) === ctx.ckChat.slug))) ctx.ckChat = null;
-  const key = want + '|' + (ctx.ckChat ? ctx.ckChat.project + '/' + ctx.ckChat.slug : '') + '|' + ckSearch.q + '|' + text;
+  // the lead chat shown stays only while the pick is the same group and its slot is one of the group's leads;
+  // All groups stays while the pick is the same group and a chatsInfo of the state has `all`
+  if (ctx.ckChat && (ctx.ckChatGroup !== pick || !(ctx.ckChat.all ? ctx.state.some((s) => s.chatsInfo && s.chatsInfo.all)
+    : ((d.conductor && d.conductor.leads) || []).some((l) => l.project === ctx.ckChat.project && (l.lead || ctx.LEAD_SLUG) === ctx.ckChat.slug)))) ctx.ckChat = null;
+  const key = want + '|' + (ctx.ckChat && ctx.ckChat.all ? 'all' : ctx.ckChat ? ctx.ckChat.project + '/' + ctx.ckChat.slug : '') + '|' + ckSearch.q + '|' + text;
   // the conductor chat (or a lead chat the owner opened) shows in the dock under "Needs you now", on every page.
   // It was bound before the request: this call changes it only when the shown lead slot is gone or the owner picked
   // another chat while the request ran (syncChat() keeps a chat with the same key)
@@ -194,7 +209,7 @@ async function renderChecklist(byUser) {
   const focused = document.activeElement;
   if (!byUser && focused && focused.matches && focused.matches('select[data-sprint-engine]') && body.contains(focused) && document.hasFocus()) return;
   body._ck = key;
-  paint(body, ctx.checklistHtml(d, ctx.ckChat, part));
+  paint(body, ctx.checklistHtml(d, ctx.ckChat && ctx.ckChat.all ? null : ctx.ckChat, part));
   body.querySelectorAll('[data-lead]').forEach((btn) => btn.addEventListener('click', () => {
     // a button with no data-slot (the sprint's Open <project> lead) opens slot 1; data-lead="" is the Conductor button
     ctx.ckChat = btn.dataset.lead ? { project: btn.dataset.lead, slug: btn.dataset.slot || ctx.LEAD_SLUG } : null;
@@ -273,7 +288,8 @@ async function renderChecklist(byUser) {
  * or move (that would close the popover).
  */
 function paintCkChats(K, pick, body) {
-  setDockLeads(ctx.ckChatTabsHtml(K, ctx.ckChat), !!ctx.ckChat, pick);
+  const lead = ctx.ckChat && !ctx.ckChat.all ? ctx.ckChat : null;   // All groups is not a lead tab
+  setDockLeads(ctx.ckChatTabsHtml(K, lead), !!lead, pick);
   const el = dock.pn?.ch?.$('ckchats');
   const bar = dock.pn?.ch?.$('ckcond');
   // an open settings popover keeps the bar: a move or a new paint closes it; its close paints again (bindCkCond)
@@ -440,4 +456,4 @@ function openGroupForm(client) {
 }
 
 
-export { CK_DRAWER, ckDrawer, showDockChat, showChecklist, showSprint, renderChecklist, paintCkChats, bindCkCond, openBoardForm, openTrustedForm, openGroupForm };
+export { CK_DRAWER, ckDrawer, showDockChat, showAllChat, showChecklist, showSprint, renderChecklist, paintCkChats, bindCkCond, openBoardForm, openTrustedForm, openGroupForm };

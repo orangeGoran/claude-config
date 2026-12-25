@@ -501,6 +501,7 @@ test('no ask card: no setup, a lead chat, a conductor chat, a muted project, no 
     ['no setup', (h) => rmSync(h.cfgFile), (h) => chat(h)],
     ['lead chat', () => {}, (h) => chat(h, { isLead: true })],
     ['conductor chat', () => {}, (h) => ({ proj: { name: 'group:shop', isGroup: true }, slug: 'conductor' })],
+    ['chat for all groups', () => {}, (h) => chat(h, { isAll: true })],
     ['muted', (h) => { h.st.muted = true; }, (h) => chat(h)],
     ['no lock', (h) => { h.st.lock = false; }, (h) => chat(h)],
   ];

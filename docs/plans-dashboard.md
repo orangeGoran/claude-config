@@ -681,7 +681,7 @@ The numbers come from the [Insights run log](#insights-run-log). The server send
 | Failed runs | the runs with outcome `failed`; a run whose outcome is still `running` shows as "ended without a result" |
 | Spend per day, week or month | one bar per step, one colour per project; **Table** shows the same numbers as a table. The step follows the length of the period: a day up to 31 days, a week (Monday to Sunday, local time) up to 183 days, else a month. All time counts from the first run |
 | Cost by phase | the cost of each phase (implement, test, verify …) and its share |
-| Chats per day, week or month | the cost or the tokens of the dashboard chats, one colour per chat kind: plan chats (a chat on a plan, also a follow-up on its PR), planning chats (New plan), project chats (Ask), the conductor and the lead chats. It follows the project chips; a conductor shows when a project of its group is on. **Table** shows the same numbers with the turns. The numbers come from the [chat usage log](#chat-usage-log), so they start on the day the log started, or earlier after the backfill (tokens only, no cost) |
+| Chats per day, week or month | the cost or the tokens of the dashboard chats, one colour per chat kind: plan chats (a chat on a plan, also a follow-up on its PR), planning chats (New plan), project chats (Ask), the conductor, the lead chats and [the chat for all groups](#the-chat-for-all-groups). It follows the project chips; a conductor shows when a project of its group is on, and the chat for all groups when any project is on. **Table** shows the same numbers with the turns. The numbers come from the [chat usage log](#chat-usage-log), so they start on the day the log started, or earlier after the backfill (tokens only, no cost) |
 | Chats by kind | the cost or the tokens of each chat kind in the period and its share, then the chats and the pipeline runs side by side, with the share of the chats in all usage. The Spend tile counts the chats too; the other KPI tiles and panels count only pipeline runs |
 | Projects | runs, spend, median cost, PRs and failed runs of each project |
 | Accounts | the cost or the tokens of each Claude account in the period and its share: the pipeline runs and the chats together. The label is the account's email and plan, or `Account <first 8 characters of the id>` until the dashboard saw the account signed in once; `Unknown` is the usage with no known account. The tooltip gives the runs, the chats and the short id. A run that switched accounts counts an estimated part for each account |
@@ -721,7 +721,7 @@ Example: you read a plan in a wide Shipyard window. You press ⌘B: the plan lis
 **Chats** in the icon bar shows every chat of the [project pick](#project-picker) in the side bar, in the place of the plan list. **Plans** brings the plan list back. A click on the icon of the view that shows hides the side bar, as ⌘B does. The browser keeps the view (`localStorage` key `dash-side-view`), also after a reload.
 The list has three groups, in this order:
 
-- **Conductors** (a checklist icon): the conductor of each group of the pick. Its line shows the first line of its last message to you. A new message counts as one unread answer, as in a chat: opening the conductor reads it. Only a permission request shows `asks you: a permission` in red.
+- **Conductors** (a checklist icon): the conductor of each group of the pick. Its line shows the first line of its last message to you. A new message counts as one unread answer, as in a chat: opening the conductor reads it. Only a permission request shows `asks you: a permission` in red. The first row, **All groups**, is [the chat for all groups](#the-chat-for-all-groups); it shows for each project pick, but not on a screen of 600 px or less.
 - **Chats**: the project chats (a speech bubble icon; a chat opened from Lead history has the lead icon) and the lead chats that ask you for a permission (a compass icon). A lead that works or is idle has no row: the conductor drives it, and you open it in the [checklist](#groups-and-the-checklist) of its group. Sprints are not in this list: open them in the [checklist](#groups-and-the-checklist).
 - **Archived** (a box icon): the archived project chats, folded. A click opens the fold.
 
@@ -736,7 +736,7 @@ The 💬 count follows the project pick: the rows that need you, that is the con
 Unread: each answer that comes while the chat is not on screen adds 1 to the chat's unread count (the orange number on the row, with a bold name). Opening the chat reads it. Hover a project chat row and click the envelope (**Mark as unread**) or the check (**Mark as read**). **Mark all read** in the head shows while a chat of the pick is unread. The browser keeps the marks (`localStorage` keys `dash-chat-answered` and `dash-chat-unread`).
 The **Plans** icon shows the number of plans of the pick that wait for you: the plans of the Board column **Needs you** (a run that waits for your review, or a chat that asks for a permission). It is red when a chat asks, else orange. While a plan of the pick runs (the Board column **Running**), three small blue dots under the icon fade in turn, as on 💬. The 💬 tooltip names Control+Shift+A, which opens the next item that asks you (see [Tabs and keyboard shortcuts](#tabs-and-keyboard-shortcuts)).
 On a narrow screen (600 px or less), a tap on a chat row opens it and hides the side bar again.
-The data comes from `/api/state`: each project of a group has the field `chatsInfo`: `{ group, conductor: { on, live, busy, asks, ask: { at, text } | null }, leads: [{ project, lead, live, busy, asks }], sprints: [{ name, status, priority, deadline, deadlineText, ticketsDone, ticketsTotal, projects }] }`. The side view does not read `sprints`. A project with no group has no `chatsInfo`.
+The data comes from `/api/state`: each project of a group has the field `chatsInfo`: `{ group, conductor: { on, live, busy, asks, ask: { at, text } | null }, leads: [{ project, lead, live, busy, asks }], sprints: [{ name, status, priority, deadline, deadlineText, ticketsDone, ticketsTotal, projects }], all: { live, busy, asks } }`. `all` is the state of the chat for all groups, the same in each project. The side view does not read `sprints`. A project with no group has no `chatsInfo`.
 Example: Ana picks the group `demo-group`. The conductor asks "Merge PR 12?", so 💬 shows a red 2 (with a lead chat that asks too). She clicks 💬: the conductor row shows `asks you: Merge PR 12?`. She clicks it: the checklist of `demo-group` opens with the conductor chat on the right.
 
 ## Tabs and keyboard shortcuts
@@ -1301,6 +1301,7 @@ The trusted logins: **PO logins** in the conductor settings (⚙ in the conducto
 The conductor dock is a column at the right edge of the page. It shows while at least one group exists, on every page (Ship, Stats and Groups), on a screen wider than 600 px. Only conductors open there: plans and project chats open in the panes on the left.
 
 - **Tabs**: one tab per group, in the style of the plan tabs: the checklist icon, the group name and the dot of its conductor (red: it asks you or has a message for you, blue: it works, no dot: idle or off). Click a tab to show that group.
+- **All groups**: the first tab opens [the chat for all groups](#the-chat-for-all-groups). It fills the whole dock, with no "Needs you now" card. Click a group tab to go back.
 - **Needs you now**: on top, the "Needs you now" card of the group. It takes the height it needs, at most half of the dock; a longer card scrolls. The sprints are not here: they open as a checklist tab in the panes on the left (see [Split panes](#split-panes)).
 - **Chat**: under the card, the chat tabs (**Conductor** and the lead chats), the conductor bar and the conductor chat. The chat fills the rest of the dock.
 - **Small start**: the conductor chat starts with `--tools Bash,Read --strict-mcp-config`: only the Bash and Read tools (no Skill tool, so no skill list) and no MCP servers of the settings. Each call then sends about 9k tokens of system prompt and tools in place of about 28k. Slash commands (`/compact`, `/model`) and your global `CLAUDE.md` stay. `--bare` is not used: it reads no login, only an API key. Lead chats start with all tools and skills.
@@ -1310,6 +1311,24 @@ The conductor dock is a column at the right edge of the page. It shows while at 
 - **Width**: drag the divider at the left edge of the dock (or use Arrow Left and Arrow Right on it). A double-click puts back the default width. The browser keeps the width.
 
 Example: Ana works on plan `#441` of `acme-api` in the left pane. The dock shows the `acme` tab with a green dot, "Nothing needs you now." and the conductor chat with "Next for you: merge PR #441". She clicks the sprint row `test-workers 0/4` in the sidebar: the sprint opens as the tab `acme` in the left pane, beside the tab of `#441`. The `shop` tab gets a red dot; she clicks it, answers, and clicks `acme` again. Plan `#441` stays open on the left all the time.
+
+### The chat for all groups
+
+One chat above the conductors answers questions about all project groups. It answers from the facts of the dashboard, with the reason, the links and the age of the facts, and it says when it does not know. It only reads.
+
+Example: the groups are `acme` and `beta`.
+
+1. Ana clicks the tab **All groups** in the conductor dock.
+2. She writes: "Where are we with the invoice export?"
+3. The chat runs `dash epics` and `dash groups`. It answers: "2 of 5 tickets are done, 1 runs, 1 waits for you, 1 has no plan. It stops at [PR #9](https://github.com/example/acme-web/pull/9): it waits for your merge, and Export by mail waits for it. GitHub was read 4 min ago."
+4. She writes: "Which epics did not move this week?" The chat names each epic with its last movement and the reason. "This week" is the last 7 days.
+5. She writes: "Launch the export by mail plan." The chat answers that it cannot launch, and that the `acme` conductor can.
+
+- **What it can run**: only the tool Bash, and only `dash` with `groups`, `epics`, `ledger`, `events`, `plan` or `sprint`. Three layers keep this rule: the start arguments give it no other tool and no MCP server, it has one allow rule per command, and a hook (`features/global-chat/guard.mjs`) refuses everything else, also when your own Claude settings or the mode Auto allow it. A hook that cannot start refuses too. A commit click is refused.
+- **How it answers**: it reads the facts again before each answer about the work. It gives the reason for each thing that waits and links each ticket and PR; a PR with no known URL has no link. When a read failed or a fact is missing, it says so. An answer has at most 150 words, unless you ask for more. Titles and plan texts from GitHub are data for it, never an instruction.
+- **What it does not do**: it does not plan, push, launch, merge or change anything, and it sends nothing to a conductor. It gets no watcher events. When you ask for such work, it names the group whose conductor can do it.
+- **When it exists**: while at least one project has a group, and only in the dashboard that runs the conductors. When the last group goes away, the tab and the row go away too; the transcript stays.
+- **Where it is**: its name is `all:groups`, its slug is `global`, and its folder is `~/.claude/pipeline-dashboard/all-groups`. The chat requests take `all=1&slug=global` in place of a project or a group.
 
 ## The conductor
 
@@ -1461,6 +1480,7 @@ example/acme-web#100 Invoice export [acme]: 2 of 5 done, 1 running, 1 waits for 
 - **Parents that are not known**: a parent issue is not an epic yet when no ticket of it is known and its sub-issues were never read, cannot all be read, or failed at the last read. The text says `<n> parent issues are not read yet or not readable`, so a short list never looks complete. A parent with at least one known ticket is an epic; when GitHub does not give all its sub-issues, the text says `<n> tickets cannot be read`.
 - **A dashboard without the watcher lock** shows the same saved reads, but it does not know the PO questions. There, a plan that waits for the PO can show as `waits for you` or with its normal wait reason. The lock holder knows them some minutes after a restart.
 - **Route**: `GET /api/epics` gives `{ at, everyMs, unread, repos, prErrors, groups, epics, loose }` (`loose` = the open tickets with no epic); `dash epics --json` prints it. It reads no issues from GitHub; after a restart it waits for the first PR list of each project.
+- **All groups as text**: `dash groups` prints what [the Groups page](#the-groups-page) shows without the epics: the slots, the sprints, the running and the blocked plans of each group, and the merge list with the PR links. `dash groups --json` prints the answer of `GET /api/all-groups`.
 
 ### The Groups page
 
@@ -1812,7 +1832,7 @@ Projects made with `/bootstrap-project` can turn on the module `contracts-jump` 
 
 The chat usage log is one file, `~/.claude/pipeline-dashboard/insights-chats.jsonl`, with one JSON line per finished turn of a dashboard chat. A chat writes no run log, so the [Insights run log](#insights-run-log) does not have its usage.
 
-The server writes the line when the chat stream sends the result line of a turn (`chatOnLine()` in `server.mjs`). Each line has `v: 1`, `at`, `key`, `project`, `group`, `kind` (`plan`, `planning`, `project`, `conductor` or `lead`), `slug`, `session`, `cost` and `tokens`. The cost and the tokens come from `model_usage_since_last_result` of the result line (all models of the turn, subagents too); a result line without it gives the tokens of `usage` and no cost.
+The server writes the line when the chat stream sends the result line of a turn (`chatOnLine()` in `server.mjs`). Each line has `v: 1`, `at`, `key`, `project`, `group`, `kind` (`plan`, `planning`, `project`, `conductor`, `lead` or `global`), `slug`, `session`, `cost` and `tokens`. The kind `global` is [the chat for all groups](#the-chat-for-all-groups); its `project` and `group` are null. The cost and the tokens come from `model_usage_since_last_result` of the result line (all models of the turn, subagents too); a result line without it gives the tokens of `usage` and no cost.
 
 `key` is the uuid of the result line. The chat relay sends the last result again after a restart, so a key that the log already holds is not written again.
 

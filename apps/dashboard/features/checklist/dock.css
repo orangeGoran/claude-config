@@ -21,6 +21,8 @@
   #ckdock .dsep:hover, #ckdock .dsep:focus-visible, body.dragging #ckdock .dsep.on { background:color-mix(in srgb, var(--accent) 45%, transparent); outline:none; }
   #ckdock .dsep:not([hidden]) + .dchat { margin-top:0; }
   body.docktop #ckdock .dck { flex:0 0 var(--dock-top); max-height:none; }
+  /* the tab All groups is open (paintDock() of dock.js): no "Needs you now", the chat for all groups fills the dock */
+  #ckdock.allon .dck, #ckdock.allon .dsep { display:none; }
   /* the Lead history dialog of the conductor bar (lead-history.js, #lhdlg): built like the ? sheet (.keysdlg), with a search
      box and one button per past lead session */
   .lhdlg { width:min(760px, calc(100vw - 32px)); }

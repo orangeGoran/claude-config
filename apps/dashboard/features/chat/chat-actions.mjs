@@ -10,11 +10,35 @@ import { commitRequest, commitOffer } from './commit-offer.js';
 const COMMIT_PUSH = fileURLToPath(new URL('./commit-push.mjs', import.meta.url));
 
 /** The server context keys used by chat actions. */
-export const CHAT_ACTIONS_NEEDS = ['chatNow', 'chatSessionNow', 'historyNow', 'conductorNow', 'ledgerNow', 'localLocks', 'prUpdateHeld', 'tilde', 'pipelineLive', 'genericRunInfo', 'redact', 'json', 'safeName'];
+export const CHAT_ACTIONS_NEEDS = ['chatNow', 'chatSessionNow', 'historyNow', 'conductorNow', 'ledgerNow', 'localLocks', 'prUpdateHeld', 'tilde', 'pipelineLive', 'genericRunInfo', 'redact', 'json', 'safeName', 'globalChatNow'];
 
 /** Makes chat actions and routes from the server context. */
 export function chatActionsRoutes(ctx) {
   const { localLocks, prUpdateHeld, tilde, pipelineLive, genericRunInfo, redact, json, safeName } = ctx;
+  /**
+   * Puts the text `intro` before the message `q` of a conductor or the chat for all groups when the session needs it: a new
+   * session, or a session whose rules changed. Saves that in the chat state. Gives `{ q, a }`: the text to send and the chat
+   * state as it is saved now, so a later save of the caller keeps `introHash` and `introOwed`.
+   */
+  const withIntro = (proj, slug, ch, q, intro) => {
+    let a = ctx.chatNow().loadChat(proj, slug);
+    // a new session gets the intro first, also before an owner message (D9); a second message
+    // sent before claude reports the session id (a.current) must not get it again
+    if ((!a.current && !ch.introSent) || a.introOwed) {
+      ch.introSent = true;
+      // a slash command (/model, /compact) must be the start of its message: it goes alone, and the
+      // next message of the session carries the intro (introOwed is in the chat state, so it outlives a restart)
+      const owed = q.startsWith('/');
+      if (!owed) q = intro + '\n\n' + q;
+      const h = owed ? a.introHash : ctx.conductorNow().introHash(intro);
+      if (owed !== !!a.introOwed || h !== a.introHash) { a = { ...a, introOwed: owed, introHash: h }; ctx.chatNow().saveChat(proj, slug, a); }
+    } else if (a.current && !q.startsWith('/') && a.introHash !== ctx.conductorNow().introHash(intro)) {
+      // a session that started before the dashboard changed its rules gets the new rules once
+      q = ctx.conductorNow().INTRO_CHANGED + '\n' + intro + '\n\n' + q;
+      a = { ...a, introHash: ctx.conductorNow().introHash(intro) }; ctx.chatNow().saveChat(proj, slug, a);
+    }
+    return { q, a };
+  };
   const chatMessage = async (proj, slug, b, opts = {}) => {
     const key = proj.name + '/' + slug;
     let q = String(b.text || '').trim().slice(0, 20000);
@@ -23,8 +47,8 @@ export function chatActionsRoutes(ctx) {
     if (!q && !imgs.length) return { ok: false, output: 'Type a message first.' };
     if (localLocks.has(key) || prUpdateHeld(proj, slug))
       return { ok: false, output: 'A Push, Discard or PR update is running in this plan. Send it when that has finished.' };
-    // the conductor runs in its group folder, made at its first message
-    if (proj.isGroup) mkdirSync(proj.root, { recursive: true });
+    // the conductor runs in its group folder and the chat for all groups in its own, made at the first message
+    if (proj.isGroup || proj.isAll) mkdirSync(proj.root, { recursive: true });
     const { wtPath } = ctx.chatNow().planSessions(proj, slug);
     let ch = ctx.chatNow().chats.get(key);
     // it is being closed (idle, a run starting, Stop, an account switch): let it go, then open the session again
@@ -47,24 +71,10 @@ export function chatActionsRoutes(ctx) {
       ch = ctx.chatSessionNow().chatStart(proj, slug, b);
       if (ch.error) return { ok: false, output: ch.error };
     } else ctx.chatSessionNow().applyModeModel(ch, b, false);   // the pickers change the open session, as the extension's do
+    if (proj.isAll) q = withIntro(proj, slug, ch, q, ctx.globalChatNow().intro()).q;
     if (proj.isGroup) {
-      let a = ctx.chatNow().loadChat(proj, slug);
-      // a new conductor session gets the intro first, also before an owner message (D9); a second message
-      // sent before claude reports the session id (a.current) must not get it again
-      const intro = ctx.conductorNow().conductorIntro(proj.group);
-      if ((!a.current && !ch.introSent) || a.introOwed) {
-        ch.introSent = true;
-        // a slash command (/model, /compact) must be the start of its message: it goes alone, and the
-        // next message of the session carries the intro (introOwed is in the chat state, so it outlives a restart)
-        const owed = q.startsWith('/');
-        if (!owed) q = intro + '\n\n' + q;
-        const h = owed ? a.introHash : ctx.conductorNow().introHash(intro);
-        if (owed !== !!a.introOwed || h !== a.introHash) { a = { ...a, introOwed: owed, introHash: h }; ctx.chatNow().saveChat(proj, slug, a); }
-      } else if (a.current && !q.startsWith('/') && a.introHash !== ctx.conductorNow().introHash(intro)) {
-        // a session that started before the dashboard changed its rules gets the new rules once
-        q = ctx.conductorNow().INTRO_CHANGED + '\n' + intro + '\n\n' + q;
-        a = { ...a, introHash: ctx.conductorNow().introHash(intro) }; ctx.chatNow().saveChat(proj, slug, a);
-      }
+      const w = withIntro(proj, slug, ch, q, ctx.conductorNow().conductorIntro(proj.group)), a = w.a;
+      q = w.q;
       // an owner message ends a pause (D11) and a wait for a usage limit (the owner may have switched the subscription)
       if (!opts.fromConductor && (a.paused || a.fails || a.limitUntil)) ctx.chatNow().saveChat(proj, slug, { ...a, paused: false, fails: 0, limitUntil: null });
       // an owner message closes the conductor's open owner message (plan 3b D11); a slash command (/model, /compact)
@@ -96,8 +106,8 @@ export function chatActionsRoutes(ctx) {
         ctx.chatNow().saveChat(proj, slug, { ...lb, planReq, workOrigin });
     }
     const content = [];
-    // a group or lead chat has no plan file and no worktree: it takes no selected lines (D10)
-    const sel = proj.isGroup || proj.isLead ? '' : selectionTag(proj, slug, wtPath, b.selection);
+    // a group chat, a lead chat and the chat for all groups have no plan file and no worktree: they take no selected lines (D10)
+    const sel = proj.isGroup || proj.isLead || proj.isAll ? '' : selectionTag(proj, slug, wtPath, b.selection);
     if (sel) content.push({ type: 'text', text: sel });
     content.push(...imgs);
     if (q) content.push({ type: 'text', text: q });
@@ -228,7 +238,7 @@ export function chatActionsRoutes(ctx) {
    */
   const chatLeaveBlock = (proj, ch) => {
     if (!ch || ch.closing || !(ch.busy || ch.waits.size || ch.bg.size)) return '';
-    return proj.isGroup || proj.isLead || ch.fork || !ch.session ? 'The agent is still working. Stop it or wait for the answer first.' : '';
+    return proj.isGroup || proj.isLead || proj.isAll || ch.fork || !ch.session ? 'The agent is still working. Stop it or wait for the answer first.' : '';
   };
   /**
    * Leaves the open claude `ch` of the chat `key`: one that works goes on as a tab that is not open
@@ -486,10 +496,11 @@ export function chatActionsRoutes(ctx) {
    * message of a "Do it: commit" click), it first writes the owner grant of that commit in the chat's folder
    * (owner-commit.mjs), sends the request to run commit-push.mjs instead of the page's text, gives that text back as
    * `text`, and takes the grant back when the send fails. Only this owner route reads `commitAdd`: a conductor message
-   * to a lead never carries a grant.
+   * to a lead never carries a grant. The chat for all groups commits nothing: `commitAdd` is refused with no grant.
    */
   const chatSendOwner = async (proj, slug, b) => {
     let grant = null, text = null;
+    if (proj.isAll && b.commitAdd != null) return { ok: false, output: 'The chat for all groups only reads: it commits nothing.' };
     if (typeof b.commitAdd === 'string') {
       grant = grantOwnerCommit(ctx.chatNow().planSessions(proj, slug).wtPath, b.commitAdd, Date.now(), b.commitMsg);
       if (!grant.ok) return { ok: false, output: grant.error };
@@ -514,12 +525,12 @@ export function chatActionsRoutes(ctx) {
 
   /**
    * Gives the handler of a GET chat path. A conductor chat: `group` and the slug `conductor`; a lead chat: `lead` and the
-   * slug `lead`; else a plan chat of `project`. It answers 400 `bad request` for a bad chat, a missing project or a bad
+   * slug `lead`; the chat for all groups: `all=1` and the slug `global`; else a plan chat of `project`. It answers 400 `bad request` for a bad chat, a missing project or a bad
    * slug, else it gives the result of `fn(c, proj)`.
    */
   const chatGet = (fn) => async (c) => {
     const { res, url, slug, getProj } = c;
-    const k = ctx.ledgerNow().chatKind({ group: url.searchParams.get('group'), lead: url.searchParams.get('lead'), slug });
+    const k = ctx.ledgerNow().chatKind({ group: url.searchParams.get('group'), lead: url.searchParams.get('lead'), all: url.searchParams.get('all'), slug });
     if (k && k.bad) return json(res, 400, { error: 'bad request' });
     const proj = k ? k.proj : getProj();
     if (!proj || !safeName(slug)) return json(res, 400, { error: 'bad request' });

@@ -137,6 +137,19 @@ test('chatSendMsg sends the text and the selected lines of its own chat', async 
   assert.equal(c1.sel, null, 'a sent selection is cleared');
 });
 
+test('the text of an empty chat hides while the first sent message waits, and shows again without it', () => {
+  const { c1 } = bindTwo();
+  const none = el();
+  none.hidden = false;
+  c1.$('citems').querySelector = (sel) => (sel === '.askempty' ? none : null);
+  c1.sent = [{ ok: false, text: 'Ana Example asks a question' }];
+  stream.paintLive(c1);
+  assert.equal(none.hidden, true);
+  c1.sent = [];
+  stream.paintLive(c1);
+  assert.equal(none.hidden, false);
+});
+
 test('a step box tick (stay) keeps the place of the log; a typed message goes to the end', async () => {
   const { c1 } = bindTwo();
   const L = c1.$('clog');
