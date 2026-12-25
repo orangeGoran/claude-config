@@ -76,8 +76,10 @@
   /* both Confirm buttons (the Needs you row and the Next box of the sprint card) are 44 px high on touch (#270) */
   @media (pointer: coarse) { [data-sprint-act="confirm"] { min-height:44px; } }
   .ck-pr { text-decoration:none; white-space:nowrap; }
-  /* a Merge row: project, PR, tickets, then the title; the rows sit under one line per sprint */
-  .ck-yrow.ck-mrow { grid-template-columns:auto auto auto minmax(0, 1fr); }
+  /* a Merge row: project, PR, tickets, the title, then the status; the rows sit under one line per queue */
+  .ck-yrow.ck-mrow { grid-template-columns:auto auto auto minmax(0, 1fr) auto; }
+  .ck-mrow .chip { white-space:nowrap; }
+  .ck-mnext { color:var(--ok); }
   .ck-mrow .ck-yt { color:var(--dim); }
   .ck-mtks { white-space:nowrap; color:var(--dim); }
   .ck-mtk { text-decoration:none; }
