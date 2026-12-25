@@ -25,6 +25,15 @@ const LINES = [
   'upgrade shop-web: outdated, run running, PR #12',
 ];
 
+test('ledgerText gives one line per merge queue, with the next PR and the status of each PR', () => {
+  const pr = (number, label, why) => ({ number, label, why });
+  const t = ledgerText({ group: 'shop', merge: [
+    { project: 'shop-web', base: 'main', next: 4, prs: [pr(3, 'Conflict', 'conflicts with main'), pr(4, 'Ready', 'checks green')] },
+    { project: 'shop-api', base: 'sprint/a', next: null, prs: [pr(9, 'Testing', 'its tests run')] }] }, { file: false });
+  assert.ok(t.endsWith('merge queue shop-web -> main: next #4; #3 Conflict (conflicts with main), #4 Ready (checks green)\n' +
+    'merge queue shop-api -> sprint/a: none ready; #9 Testing (its tests run)'));
+});
+
 test('ledgerText gives the lines of dash ledger, with the ledger line and the ledger file text at the end', () => {
   assert.equal(ledgerText(d), [...LINES, 'ledger: /tmp/shop-ledger.md', '', '# Ledger\n\n- note one'].join('\n'));
 });

@@ -132,12 +132,19 @@ function checklistHtml(d, ckChat, part = 'all') {
       const merge = you.filter((r) => r.pr && String(r.pr.state || '').toUpperCase() === 'OPEN');
       const review = you.filter((r) => !merge.includes(r));
       const rank = (r) => (where(r) ? where(r).rank : 1e9);
-      // the conductor's merge order (dash merge-order) comes first, so this list and its owner message agree;
-      // a PR that it does not name follows, by sprint item, then by PR number
-      const told = new Map((K0.mergeOrder || []).map((x, i) => [x.project + '#' + x.pr, i]));
-      const pos = (r) => { const i = told.get(r.project + '#' + r.pr.number); return i === undefined ? 1e9 : i; };
-      merge.sort((a, b) => pos(a) - pos(b) || rank(a) - rank(b) || (+a.pr.number || 0) - (+b.pr.number || 0));
-      const byConductor = merge.some((r) => pos(r) < 1e9);
+      // the server gives the merge queues (merge-queue.mjs): one per repo and target branch, each PR with its status; a
+      // PR that no queue has (its plan row is newer than the queues) goes into a queue of its own project at the end
+      const byPr = new Map(merge.map((r) => [r.project + '#' + r.pr.number, r]));
+      const queues = (d.merge || []).map((q) => ({ ...q, prs: q.prs.flatMap((x) => {
+        const k = x.project + '#' + x.number, r = byPr.get(k);
+        byPr.delete(k);
+        return r ? [{ r, x }] : [];
+      }) })).filter((q) => q.prs.length);
+      for (const r of [...byPr.values()].sort((a, b) => rank(a) - rank(b) || (+a.pr.number || 0) - (+b.pr.number || 0))) {
+        let q = queues.find((y) => y.project === r.project && !y.base);
+        if (!q) queues.push(q = { project: r.project, base: '', next: null, answer: null, prs: [] });
+        q.prs.push({ r, x: null });
+      }
       const nAnswer = (ask ? 1 : 0) + leadAsks.length;
       const kinds = [['answer', 'Answer', nAnswer], ['confirm', 'Confirm', proposed.length], ['merge', 'Merge', merge.length],
         ['review', 'Review plan', review.length], ['triage', 'Triage', tItems.length]].filter((k) => k[2] || (k[0] === 'triage' && tErrors.length));
@@ -197,19 +204,17 @@ function checklistHtml(d, ckChat, part = 'all') {
         };
         const prHtml = (r) => '<a class="ck-pr" href="#" data-sopen="' + ctx.escA(r.project + '/' + r.slug) + '" data-ptab="plan" title="Open the plan of PR #' +
           ctx.escA(String(r.pr.number)) + '">PR #' + ctx.esc(String(r.pr.number)) + '</a>';
-        // one row: the project, the PR, its tickets, then the title (it gets the rest of the line)
-        const mRow = (r) => '<div class="ck-yrow ck-mrow">' + ctx.projPill(r.project) + prHtml(r) + '<span class="ck-mtks">' + tkHtml(r) + '</span>' +
-          '<a class="ck-yt" href="#" data-sopen="' + ctx.escA(r.project + '/' + r.slug) + '" title="' + ctx.escA(r.title || r.slug) + '">' + ctx.inline(r.title || r.slug) + '</a></div>';
-        // a sprint line over each run of rows of one sprint; the rows keep their order (the conductor's order stays exact)
-        const runs = [];
-        for (const r of merge) {
-          const nm = (where(r) || {}).name || r.sprint || '';
-          if (!runs.length || runs[runs.length - 1].nm !== nm) runs.push({ nm, rows: [] });
-          runs[runs.length - 1].rows.push(r);
-        }
-        h += sec('merge', 'Merge', merge.length, (byConductor ? 'in the conductor\'s order' : 'sprint items first') + ' · their runs are done',
-          runs.map((g) => '<div class="ck-msp">' + (g.nm ? 'Sprint <b>' + ctx.esc(g.nm) + '</b>' : 'Not in a sprint') +
-            ' <span class="dim">· ' + g.rows.length + '</span></div>' + g.rows.map(mRow).join('')).join(''));
+        // one row: the project, the PR, its tickets, the title (it gets the rest of the line), then the status
+        const mRow = ({ r, x }) => '<div class="ck-yrow ck-mrow">' + ctx.projPill(r.project) + prHtml(r) + '<span class="ck-mtks">' + tkHtml(r) + '</span>' +
+          '<a class="ck-yt" href="#" data-sopen="' + ctx.escA(r.project + '/' + r.slug) + '" title="' + ctx.escA(r.title || r.slug) + '">' + ctx.inline(r.title || r.slug) + '</a>' +
+          (x ? '<span class="chip' + (x.cls ? ' ' + ctx.escA(x.cls) : '') + '" title="' + ctx.escA(x.why) + '">' + ctx.esc(x.label) + '</span>' : '') + '</div>';
+        // the line over a queue: its target branch, its count, and what the owner does next there
+        const qLine = (q) => '<div class="ck-msp">' + (q.base ? ctx.esc(q.project) + ' → <b>' + ctx.esc(q.base) + '</b>' : ctx.esc(q.project)) +
+          ' <span class="dim">· ' + q.prs.length + '</span>' + (q.next ? ' · <b class="ck-mnext">merge next: #' + ctx.esc(String(q.next)) + '</b>'
+            : q.answer ? ' · answer next: #' + ctx.esc(String(q.answer)) : '') + '</div>';
+        const nReady = queues.filter((q) => q.next).length;
+        h += sec('merge', 'Merge', merge.length, nReady ? 'one queue per target branch' : 'one queue per target branch · none is ready now',
+          queues.map((q) => qLine(q) + q.prs.map(mRow).join('')).join(''));
       }
       if (review.length && shows('review')) {
         h += sec('review', 'Review a plan', review.length, 'open the plan to unblock it',

@@ -62,3 +62,27 @@ test('GET ledger reads the file and rejects an unknown group', async () => {
   await get.handler({ url: new URL('http://test/api/ledger?group=bad%20group') });
   assert.equal(result.code, 400);
 });
+
+test('GET ledger gives the merge queues: checking at first, then the GitHub facts, the test line and the run state', async () => {
+  const ctx = fakeCtx(), slots = temp(), root = path.join(temp(), 'demo');
+  const plan = (slug, number, over = {}) => ({ slug, title: slug, tickets: [], archived: false, live: false, pr: { number, state: 'OPEN', url: 'u', head: 'h' + number, base: 'main' }, ...over });
+  const plans = [plan('a', 1), plan('b', 2), plan('c', 3, { chatting: true }), plan('d', 4, { pr: { number: 4, state: 'MERGED', url: 'u' } })];
+  const node = (n) => ({ number: n, state: 'OPEN', headRefOid: 'h' + n, baseRefName: 'main', mergeable: 'MERGEABLE', files: { nodes: [] }, commits: { nodes: [] } });
+  const calls = [];
+  Object.assign(ctx, { ENV: { CHECK_SLOT_DIR: slots }, ghProblem: (t) => t, gh: async (p, args) => { calls.push(args); return { ok: true, out: JSON.stringify({ data: { repository: { p1: node(1), p2: node(2), p3: node(3) } } }) }; },
+    allProjects: () => [{ name: 'demo', group: 'sample', root, issuesUrl: 'https://github.com/example/demo/issues/' }],
+    safeName: () => false, STALE_RUN_MS: 1e6, groupState: async () => [{ name: 'demo', group: 'sample', issuesUrl: 'https://github.com/example/demo/issues/', plans }],
+    triageFor: () => ({ items: [] }), questionsState: () => [], jumpCards: () => [], sprintsState: () => { throw new Error('broken sprint'); }, chats: new Map(), loadChat: () => ({}), chatContext: () => null, askFile: () => path.join(slots, 'none'), goList: async () => [] });
+  // a waiting test ticket of the worktree of plan a, owned by this process
+  writeFileSync(path.join(slots, 'ticket-000000000001.lock'), JSON.stringify({ pid: process.pid, need: 1, part: 1, parts: 1, state: 'wait', suite: 'one', root: '/w/demo/a', at: Date.now() }));
+  const l = ledgerRoutes(ctx), labels = (r) => r.merge.map((q) => [q.base, q.next, q.prs.map((x) => x.number + ' ' + x.label)]);
+  const dir = path.join(l.LEDGER_DIR, 'sample');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, 'merge-order.json'), JSON.stringify({ prs: [{ project: 'demo', pr: 3 }] }));
+  const first = await l.ledgerState('sample');
+  assert.deepEqual(labels(first), [['main', null, ['3 Working', '1 Testing', '2 Checking']]]);
+  assert.deepEqual(first.sprints, []);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(labels(await l.ledgerState('sample')), [['main', 2, ['3 Working', '1 Testing', '2 Ready']]]);
+  assert.equal(calls.length, 1);
+});
