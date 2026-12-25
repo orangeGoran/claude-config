@@ -161,6 +161,7 @@
       "de"
     ],
     "versionFile": "package.json",
+    "versionBy": "pr",
     "validateCmd": "",
     "extraLists": [],
     "noEntry": "label"

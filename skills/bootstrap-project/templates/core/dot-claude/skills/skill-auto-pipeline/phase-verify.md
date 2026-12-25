@@ -17,10 +17,10 @@ Part of /skill-auto-pipeline. Read SKILL.md (the core) first.
 @@END@@
    - If its review loop (with the lint run after it) or its test review changed a file, run the regression gate: the Scoped gate of `## Unit-suite runs` (`unit-suite.md`), with `<gate>` = `regression gate`. The skill runs only the scoped tests of its fixes. A failure counts toward the failure budget. A fix round of this phase changes the tree: run the gate again after that round.
    - Run every command in the plan's "@@PLAN_VERIFY@@" yourself, as bare commands, except "Test (full)": it runs as a batch (the **Batched suite** of `## Unit-suite runs` in `unit-suite.md`); write the Timeline line `Test (full): batched — <base>` (in a stacked run, `<base>` is the final base, as that item says). A "Test (end to end)" command runs only when `node .claude/scripts/suite-mark.mjs check e2e --report <report>` does not exit 0 (when `check e2e` exits 1, the `covers e2e` rule at the end of this item decides before it runs); exit 0 → Timeline `Test (end to end): skipped — <its output>`. When it runs, it is wrapped in suite marks (no `check full` and no `record full` for the end-to-end suite). Right before it, run:
-@@IF HAS_VERSION_BUMP@@
+@@IF HAS_VERSION_FILE@@
      `node .claude/scripts/suite-mark.mjs start e2e --report <report> --base origin/<base> --version-file @@CHANGELOG_VERSION_FILE@@`
 @@END@@
-@@IFNOT HAS_VERSION_BUMP@@
+@@IFNOT HAS_VERSION_FILE@@
      `node .claude/scripts/suite-mark.mjs start e2e --report <report> --base origin/<base>`
 @@END@@
      Right after it passed (0 failed, not only through a retry), run `node .claude/scripts/suite-mark.mjs record e2e --report <report>`; a failed run records nothing. Start it in the background (Bash `run_in_background: true`, `timeout: 7200000`) and wait for it with `node .claude/scripts/check-slot.mjs wait <its output file>`: the row can wait in the test line first. When `check e2e` exits 1, run `node .claude/scripts/suite-mark.mjs covers e2e --report <report>` and write the Timeline line `Test (end to end): covers e2e exit <code> — <its output>`. Exit 0 → do not run "Test (end to end)" (the line ends with `— skipped`). Exit 1 or 2 → run it, wrapped in `start` and `record` (suite `e2e`).

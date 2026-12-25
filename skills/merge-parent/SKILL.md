@@ -18,9 +18,10 @@ The user asked for this merge commit and this push by running the skill. That is
 - Picks the parent: the argument, else the open PR's base, else `develop`, else the default branch.
 - Fetches, fast-forwards to the remote branch (stops when it cannot), merges `origin/<parent>` with `--no-ff --no-commit`.
 - Sets the version with the version rule of the dashboard's PR update (the branch's step on top of the parent's version, or keep the side that moved). A conflict of only the version lines is solved by that rule.
+- When the project's `.claude/bootstrap.json` on the parent has `changelog.versionBy: "release"`, the release sets the version: when both sides moved it, the branch takes the parent's version (also a sprint branch, or a branch with no PR), and the version file is `changelog.versionFile`. A PR then needs a project changelog command that prints `PASS` and exits with 0, else there is no push. An answers file that cannot be read stops the run.
 - Clean merge: commits with Git's merge message, checks that the PR is still open, runs the changelog check, pushes.
 - The changelog check compares with `origin/<parent>`: `.claude/scripts/changelog-validate.mjs` gets `--base origin/<parent>` (and `--skip-required` with the `no-changelog` label); a project command from `changelog.d/AGENTS.md` or `AGENTS.md` gets `CHANGELOG_BASE_REF=origin/<parent>` (and `CHANGELOG_SKIP=true` with the label), as the changelog-gate workflow sets them.
-- A sprint branch (`sprint/**`) or a branch with no PR gets no changelog check and no version step: it only takes in its parent, so the check always fails there. The version keeps the side that moved.
+- A sprint branch (`sprint/**`) or a branch with no PR gets no changelog check and no version step: it only takes in its parent, so the check always fails there. The version keeps the side that moved; when both moved, the branch keeps its own, or takes the parent's when the release sets the version.
 - Submodules: after the fast-forward and after the merge, each submodule checkout moves to the pointer of the branch (`git submodule update`). The commit never stages a submodule that did not conflict, so git's merged pointer stays, also when the checkout cannot move.
 - Prints `RESULT: pushed | up-to-date | conflicts | stopped`. Exit 0 done, 2 conflicts left for you, 1 stop.
 

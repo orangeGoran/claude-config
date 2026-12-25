@@ -259,6 +259,7 @@ test('layout.lanes fills the plan-lanes lists and label patterns; empty lists ke
 });
 
 test('render rejects bad layout.lanes, changelog, planSections and reposUnderTest values', () => {
+  const byRelease = (p) => Object.assign(p.changelog, { versionBy: 'release', versionFile: 'package.json', validateCmd: 'pnpm changelog:validate' });
   const bad = [
     [(p) => { p.layout.lanes = { ignorePatterns: ['(['] }; }, /layout\.lanes\.ignorePatterns: "\(\[" is not a valid regular expression/],
     [(p) => { p.layout.lanes = { labelPatterns: ['^src/'] }; }, /labelPatterns: "\^src\/" needs a capture group/],
@@ -266,6 +267,14 @@ test('render rejects bad layout.lanes, changelog, planSections and reposUnderTes
     [(p) => { p.changelog.extraLists = ['summary']; }, /changelog\.extraLists must be a list of field names/],
     [(p) => { p.changelog.noEntry = 'none'; }, /changelog\.noEntry must be one of label, body/],
     [(p) => { p.changelog.noEntry = 'body'; }, /changelog\.noEntry "body" needs changelog\.validateCmd/],
+    [(p) => { p.changelog.versionBy = 'sprint'; }, /changelog\.versionBy must be one of pr, release/],
+    [(p) => { byRelease(p); p.changelog.versionFile = ''; }, /changelog\.versionBy "release" needs changelog\.versionFile/],
+    [(p) => { byRelease(p); p.changelog.validateCmd = ''; }, /changelog\.versionBy "release" needs changelog\.validateCmd/],
+    [(p) => { byRelease(p); p.changelog.versionFile = '../x/package.json'; }, /needs a changelog\.versionFile inside the repo/],
+    [(p) => { byRelease(p); p.changelog.versionFile = '/x/package.json'; }, /needs a changelog\.versionFile inside the repo/],
+    [(p) => { byRelease(p); p.changelog.versionFile = 'apps/my app/package.json'; }, /needs a changelog\.versionFile inside the repo/],
+    [(p) => { byRelease(p); p.changelog.versionFile = ' package.json'; }, /needs a changelog\.versionFile inside the repo/],
+    [(p) => { byRelease(p); p.modules.changelog = false; }, /changelog\.versionBy "release" needs modules\.changelog/],
     [(p) => { p.rules.planSections = { wiring: 'No' }; }, /rules\.planSections\.wiring must be true or false/],
     [(p) => { p.pipeline.reposUnderTest = [{ name: 'Web app' }]; }, /pipeline\.reposUnderTest\[0\] needs "name" and "path"/],
     [(p) => { p.pipeline.reposUnderTest = [{ name: 'Web app', path: '../web', branchEnv: 'web-branch' }]; }, /branchEnv must be an env variable name/],
@@ -281,6 +290,12 @@ test('render rejects bad layout.lanes, changelog, planSections and reposUnderTes
   body.changelog.noEntry = 'body';
   body.changelog.validateCmd = 'pnpm changelog:validate';
   assert.deepEqual(render.checkParams(body), []);
+  for (const versionBy of render.CHANGELOG_VERSION_BY) {
+    const p = JSON.parse(readFileSync(EXAMPLE, 'utf8'));
+    byRelease(p);
+    p.changelog.versionBy = versionBy;
+    assert.deepEqual(render.checkParams(p), [], versionBy);
+  }
 });
 
 test('changelog.extraLists: the validator reads YAML lists of texts and maps, and a list field that is not a list is an error', async () => {

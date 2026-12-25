@@ -60,7 +60,7 @@ Interactive: ask the owner only for a real either/or that the conversation does 
 
 ## Step 1.6 — Commit the work before the merge
 
-The order is important. Commit the work **before** you merge the base, and run the checks (Step 3) **after** the merge. Git refuses to merge over an uncommitted edit to a file that the base also changed, and a version file changes on every PR. This commit is a local checkpoint: nothing is pushed until the checks pass on the merged tree.
+The order is important. Commit the work **before** you merge the base, and run the checks (Step 3) **after** the merge. Git refuses to merge over an uncommitted edit to a file that the base also changed@@VERSION_FILE_MERGE_NOTE@@. This commit is a local checkpoint: nothing is pushed until the checks pass on the merged tree.
 
 @@IFNOT MOD_STEP_GATE@@
 1. **Guardrail: the plan is in `.plans/done/`.** Skip this item with `--skip-verification`. When the branch has a plan, run `ls .plans/done/<plan-file>`. When it is missing and the plan is still in `.plans/`, the work is finished now: run `git mv .plans/<plan-file> .plans/done/<plan-file>`. The commit must hold the plan's move.
@@ -107,7 +107,12 @@ When our plan says what to do if the other plan landed first, do that.
 
 - **Both sides added different things** (imports, routes, enum members, translations, tests): keep both, in the file's order.
 - **The base renamed or moved something that this branch uses:** apply this branch's change to the new name or place.
+@@IFNOT VERSION_BY_RELEASE@@
 - **A version field that both sides changed** (for example `"version"` in `package.json`): resolve it this way only when the version line is the only conflict hunk in that file. Any other hunk in the file is a normal conflict (the rules above and the stop cases below). Start from the base's version and make this branch's step again (patch, minor or major, the same kind of step the branch made). Example: base `1.90.0`, branch `1.91.0` from `1.89.0` (a minor step) → `1.91.0`; base `1.91.0` → `1.92.0`.
+@@END@@
+@@IF VERSION_BY_RELEASE@@
+- **A version field that both sides changed** (`version` in `@@CHANGELOG_VERSION_FILE@@`): resolve it this way only when the version line is the only conflict hunk in that file. Any other hunk in the file is a normal conflict (the rules above and the stop cases below). Take the base's value and make no step: the release sets the version. Example: base `1.6.0`, branch `1.5.0` from `1.4.0` → `1.6.0`.
+@@END@@
 @@IF MOD_CHANGELOG@@
   Then the changelog check must pass (see `.claude/skills/changelog-entry/SKILL.md`).
 @@END@@
@@ -173,10 +178,10 @@ When the branch adds no file under `changelog.d/` (`git diff --name-only --diff-
 
 - Interactive: run `/changelog-entry <slug>`. Unattended: read `.claude/skills/changelog-entry/SKILL.md` and follow it.
 @@IF HAS_VERSION_BUMP@@
-- Commit the new file and the version raise: `git add changelog.d/<file> @@CHANGELOG_VERSION_FILE@@`, then `git commit -m "docs(changelog): add entry for <slug>"`.
+- When the skill wrote a new file, commit it and the version raise: `git add changelog.d/<file> @@CHANGELOG_VERSION_FILE@@`, then `git commit -m "docs(changelog): add entry for <slug>"`.
 @@END@@
 @@IFNOT HAS_VERSION_BUMP@@
-- Commit the new file: `git add changelog.d/<file>`, then `git commit -m "docs(changelog): add entry for <slug>"`.
+- When the skill wrote a new file, commit it: `git add changelog.d/<file>`, then `git commit -m "docs(changelog): add entry for <slug>"`.
 @@END@@
 @@IFNOT CHANGELOG_NO_ENTRY_BODY@@
 - If the skill decides that no entry is necessary, remember it: Step 6 adds the `no-changelog` label.

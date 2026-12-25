@@ -9,11 +9,11 @@
 // The last line is `RESULT: <pushed|up-to-date|conflicts|stopped>`. The version rules are the ones of the
 // dashboard's PR update (apps/dashboard/core/pr-update.mjs); this script imports them through its real path.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, rmSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, rmSync, statSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {
-  targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion,
+  targetVersion, versionFileOf, versionFields, versionSetupOf, classifyConflicts, conflictSides, setVersion, hasVersion,
 } from '../../apps/dashboard/core/pr-update.mjs';
 
 const LOCKFILES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'composer.lock'];
@@ -59,17 +59,41 @@ function versionAt(ref, file) {
 }
 
 /**
- * Finds the version fields from the project's changelog-validate.mjs at `ref` (Step 2a of the skill).
- * Returns versionFields() (`{ none: true }` when the project raises no version), or stops for an unsafe path.
+ * Reads who sets the version from `.claude/bootstrap.json` at `ref`: `{ by: 'pr' }` (also with no such file) or
+ * `{ by: 'release', file }`. Stops for a damaged file and for a failed read of a file that exists.
+ */
+function setupAt(ref) {
+  const file = '.claude/bootstrap.json';
+  const r = git('show', ref + ':' + file);
+  if (!r.ok) {
+    // exit codes and lists only, never git's message text: git translates its messages
+    const ls = typeof r.code === 'number' ? git('ls-tree', '--full-tree', '--name-only', ref, '--', file) : r;
+    if (!ls.ok || ls.out) stop('cannot read ' + file + ' at ' + ref + ': ' + (r.err || ls.err));
+  }
+  const setup = versionSetupOf(r.ok ? r.out : null);
+  if (setup.error) stop(setup.error + ' (at ' + ref + ')');
+  return setup;
+}
+
+/**
+ * Finds the version fields of the project at `ref` (Step 2a of the skill): the version file comes from the answers
+ * file when the release sets the version, else from the project's changelog-validate.mjs. Returns versionFields()
+ * (`{ none: true }` when the project raises no version) with `by`, or stops for an unsafe path or another file kind.
  */
 function fieldsAt(ref) {
+  const setup = setupAt(ref);
+  if (setup.by === 'release') {
+    const own = versionFields(setup.file);
+    if (!own) stop('the version file ' + setup.file + ' is not a package.json: set the version by hand');
+    return { ...own, by: setup.by };
+  }
   const r = git('show', ref + ':.claude/scripts/changelog-validate.mjs');
   if (!r.ok && !/does not exist|exists on disk, but not in/.test(r.err)) stop('git show of changelog-validate.mjs failed: ' + r.err);
   const vf = versionFileOf(r.ok ? r.out : null);
   const fields = versionFields(vf);
   if (!fields) stop(vf === null ? 'the VERSION_FILE value in changelog-validate.mjs is not a safe path'
     : 'the version file ' + vf + ' is not a package.json: set the version by hand');
-  return fields;
+  return { ...fields, by: setup.by };
 }
 
 /**
@@ -86,19 +110,22 @@ function noGateReason(branch, pr) {
 /**
  * Gives the version decision for a merge of `parentRef` into `headRef` (Step 3a): `{ write: <v> }`, `{ write: null }`
  * (nothing to write) or `{ error }`. `why` tells the report what happened. With `skip` (a noGateReason), it makes no
- * version step: it keeps the side that moved.
+ * version step: it keeps the side that moved. When the release sets the version (`fields.by`), `skip` does not count:
+ * the parent's version wins on each branch when both sides moved it.
  */
 function versionPlan(fields, headRef, parentRef, skip = null) {
   if (fields.none) return { write: null, why: 'no version file' };
   const mb = must(git('merge-base', headRef, parentRef), 'git merge-base');
   const v = { mergeBase: versionAt(mb, fields.file), head: versionAt(headRef, fields.file), base: versionAt(parentRef, fields.file) };
-  const t = skip ? {} : targetVersion(v);
+  const release = fields.by === 'release', noStep = release ? null : skip;
+  const t = noStep ? {} : targetVersion({ ...v, by: fields.by });
   const vals = `merge base ${v.mergeBase ?? 'none'}, branch ${v.head ?? 'none'}, parent ${v.base ?? 'none'}`;
   if (t.error) return { error: t.error + ' (' + vals + ')' };
+  if (t.version && release) return { write: t.version, why: `${v.head} -> ${t.version} (the parent's version: the release sets it; ${vals})` };
   if (t.version) return { write: t.version, why: `${v.head} -> ${t.version} (the branch's ${t.kind} step on top of the parent; ${vals})` };
   // keep: the side that moved; never an invented value
   const keep = v.head === undefined || v.head === v.mergeBase ? v.base : v.head;
-  const note = skip ? ', no version step: ' + skip : '';
+  const note = noStep ? ', no version step: ' + noStep : '';
   return { write: keep ?? null, keep: true, why: keep ? 'kept ' + keep + ' (' + vals + note + ')' : 'none on either side' };
 }
 
@@ -107,6 +134,8 @@ function writeVersion(fields, plan) {
   const wrote = [];
   if (!plan.write) return wrote;
   for (const [file, keys] of [[fields.file, [[]]], [fields.lock, fields.lockKeys]]) {
+    // a write through a link could change a file outside the repo
+    if (lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) stop(file + ' is a symbolic link: set the version by hand');
     if (!existsSync(file)) {
       if (file === fields.lock || plan.keep) continue;
       stop('cannot read ' + file + ' after the merge');
@@ -126,10 +155,12 @@ function writeVersion(fields, plan) {
  * Finds the changelog check command (Step 5 item 3). Returns `{ cmd, args }`, `{ shell, env }` or null. Both paths
  * compare with origin/<parent>: the rendered script gets `--base`, a project command gets the variables that the
  * changelog-gate workflow sets (CHANGELOG_BASE_REF, and CHANGELOG_SKIP=true with the no-changelog label).
+ * When the release sets the version (`setup.by`), a rendered script that is still there is an old one that asks for a
+ * raise in each PR, so only the project command counts.
  */
-function changelogCommand(parent, labels) {
+function changelogCommand(parent, labels, setup) {
   const skip = labels.includes('no-changelog');
-  if (existsSync('.claude/scripts/changelog-validate.mjs')) {
+  if (setup.by !== 'release' && existsSync('.claude/scripts/changelog-validate.mjs')) {
     const args = ['.claude/scripts/changelog-validate.mjs', '--base', 'origin/' + parent];
     if (skip) args.push('--skip-required');
     return { cmd: process.execPath, args, label: 'node ' + args.join(' ') };
@@ -165,9 +196,10 @@ function changelogLines(out) {
 
 /**
  * The PR-state check, the changelog check and the push (Step 5 items 2 to 5). `versionCase` is 'keep', 'step' or
- * 'none' (no merge in this run: the unpushed merges decide).
+ * 'none' (no merge in this run: the unpushed merges decide). `setup` is the result of setupAt(): when the release sets
+ * the version, the check must exist, must exit with 0 to pass, and a version line always stops the push.
  */
-function publish({ branch, parent, pr, versionCase }) {
+function publish({ branch, parent, pr, versionCase, setup }) {
   const hasRemote = !!git('ls-remote', '--heads', 'origin', 'refs/heads/' + branch).out;
   const ahead = hasRemote ? +must(git('rev-list', '--count', 'origin/' + branch + '..HEAD'), 'git rev-list') : 1;
   if (!ahead) { say('Nothing to push: origin/' + branch + ' has every commit.'); return 'up-to-date'; }
@@ -176,19 +208,22 @@ function publish({ branch, parent, pr, versionCase }) {
     if (!st.ok) stop('cannot read the PR state: ' + st.err);
     if (st.out !== 'OPEN') stop(`PR #${pr.number} is ${st.out}: no push, a push would make the deleted branch again`);
   }
-  const skip = noGateReason(branch, pr);
-  const c = skip ? null : changelogCommand(parent, pr ? pr.labels : []);
+  const skip = noGateReason(branch, pr), release = setup.by === 'release';
+  const c = skip ? null : changelogCommand(parent, pr ? pr.labels : [], setup);
   if (c) initSubmodules();
   if (skip) say('changelog check: skipped (' + skip + ')');
+  else if (!c && release) stop('no changelog command: no push. Name it in changelog.d/AGENTS.md or in the Commands table of AGENTS.md');
   else if (!c) say('changelog check: not available');
   else {
     const r = c.shell ? run(c.shell, [], { shell: true, env: c.env }) : run(c.cmd, c.args);
     const res = changelogLines(r.out);
+    if (release && res.pass && !r.ok) stop('the changelog check (' + c.label + ') printed PASS but ended with exit code ' + r.code + ': no push\n' + (r.out + '\n' + r.err).trim());
     say('changelog check (' + c.label + '): ' + (res.pass ? 'PASS' : res.any ? 'FAIL' : 'no result'));
     for (const l of [...res.missing, ...res.version, ...res.other]) say('  x ' + l);
     if (!res.pass) {
       if (!res.any) stop('the changelog check printed neither PASS nor an x line:\n' + (r.out + '\n' + r.err).trim());
       if (res.other.length) stop('the changelog check has a line that blocks the push (see above)');
+      if (res.version.length && release) stop('the changelog check refuses the version: no push');
       if (res.version.length) {
         const vc = versionCase === 'none' ? unpushedMergeCase(branch) : versionCase;
         if (vc === 'step') stop('the version line is wrong after the version step: no push');
@@ -253,7 +288,7 @@ function unpushedMergeCase(branch) {
   const merges = git('log', '--merges', '--format=%H', 'HEAD', '--not', '--remotes=origin').out.split('\n').filter(Boolean);
   for (const m of merges) {
     const fields = fieldsAt(m + '^2');
-    if (fields.none) continue;
+    if (fields.none || fields.by === 'release') continue;   // a release-mode merge takes the parent's version: no step
     const plan = versionPlan(fields, m + '^1', m + '^2');
     if (plan.error) stop('the unpushed merge ' + m.slice(0, 7) + ' of ' + branch + ': ' + plan.error);
     if (!plan.keep && plan.write) return 'step';
@@ -298,6 +333,7 @@ function start(argParent) {
   if (hasRemote) refspecs.push('+refs/heads/' + branch + ':refs/remotes/origin/' + branch);
   // only the branch refs: a submodule commit that cannot be fetched must not stop the run (syncSubmodules() fetches)
   must(git('fetch', '--quiet', '--no-recurse-submodules', 'origin', ...refspecs), 'git fetch');
+  const setup = setupAt('origin/' + parent);   // a damaged answers file stops the run before any push
   if (hasRemote && +git('rev-list', '--count', 'HEAD..origin/' + branch).out > 0) {
     const ff = git('merge', '--ff-only', 'origin/' + branch);
     if (!ff.ok) stop('the remote branch moved and cannot fast-forward. The user decides.\nlocal only:\n'
@@ -308,7 +344,7 @@ function start(argParent) {
   const incoming = +must(git('rev-list', '--count', 'HEAD..origin/' + parent), 'git rev-list');
   if (!incoming) {
     say('Already up to date with ' + parent + '.');
-    return publish({ branch, parent, pr, versionCase: 'none' });
+    return publish({ branch, parent, pr, versionCase: 'none', setup });
   }
   say(`Incoming: ${incoming} commits from ${parent}:\n` + git('diff', '--stat', 'HEAD...origin/' + parent).out);
 
@@ -332,10 +368,10 @@ function start(argParent) {
     for (const f of files) writeFileSync(f.path, conflictSides(f.text).ours);   // only version lines differ
     say('Only the version lines conflicted: the version rule sets them.');
   }
-  return commitAndPublish({ branch, parent, pr, fields, message: null });
+  return commitAndPublish({ branch, parent, pr, fields, message: null, setup });
 }
 
-function commitAndPublish({ branch, parent, pr, fields, message }) {
+function commitAndPublish({ branch, parent, pr, fields, message, setup }) {
   const plan = versionPlan(fields, 'HEAD', 'MERGE_HEAD', noGateReason(branch, pr));
   if (plan.error) stop('version: ' + plan.error + '. Set `version` by hand, then run --finish; the merge stays open');
   const wrote = writeVersion(fields, plan);
@@ -352,7 +388,7 @@ function commitAndPublish({ branch, parent, pr, fields, message }) {
   must(message ? git('commit', '-m', message) : git('commit', '--no-edit'), 'git commit');
   try { rmSync(statePath(), { force: true }); } catch {}
   say('Committed the merge as ' + must(git('rev-parse', '--short', 'HEAD'), 'git rev-parse') + ': ' + git('log', '-1', '--format=%s').out);
-  return publish({ branch, parent, pr, versionCase: plan.write && !plan.keep ? 'step' : 'keep' });
+  return publish({ branch, parent, pr, versionCase: plan.write && !plan.keep ? 'step' : 'keep', setup });
 }
 
 function finish(message) {
@@ -361,7 +397,8 @@ function finish(message) {
   if (!existsSync(sp)) stop('no state of a /merge-parent run: commit this merge by hand');
   const s = JSON.parse(readFileSync(sp, 'utf8'));
   if (git('branch', '--show-current').out !== s.branch) stop('the branch is not ' + s.branch);
-  return commitAndPublish({ ...s, fields: fieldsAt('MERGE_HEAD'), message });
+  const setup = setupAt('MERGE_HEAD');
+  return commitAndPublish({ ...s, fields: fieldsAt('MERGE_HEAD'), message, setup });
 }
 
 const argv = process.argv.slice(2);

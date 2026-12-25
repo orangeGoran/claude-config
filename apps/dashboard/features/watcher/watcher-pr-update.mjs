@@ -1,7 +1,7 @@
 import path from 'node:path';
-import { readFileSync, writeFileSync, mkdirSync, unlinkSync, linkSync, existsSync, realpathSync, rmSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, unlinkSync, linkSync, existsSync, realpathSync, rmSync, readdirSync, statSync, lstatSync } from 'node:fs';
 import { redact } from '../../core/watch.mjs';
-import { targetVersion, versionFileOf, versionFields, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint } from '../../core/pr-update.mjs';
+import { targetVersion, versionFileOf, versionFields, versionSetupOf, classifyConflicts, conflictSides, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint } from '../../core/pr-update.mjs';
 
 export const WATCHER_PR_UPDATE_NEEDS = ['PR_UPDATE_DIR', 'SHA', 'DASH_REPO', 'gitRaw', 'safeName', 'pidAlive', 'psCommand', 'fence', 'ensureOwnCommand', 'chatNow', 'launchNow', 'pipelineLive', 'isRunning', 'localLocks', 'worktreeOf', 'gh', 'ghProblem', 'listOpenPrs', 'saveWatch', 'addEvents', 'notifyMac', 'notifyParts', 'selQuery', 'prLists', 'refreshPrList'];
 
@@ -93,6 +93,31 @@ const changedFiles = async (wt) => {
   return n;
 };
 /**
+ * Reads the version setup of a project at `commit` (a SHA or a ref): who sets the version (`.claude/bootstrap.json`)
+ * and the version fields (its version file when the release sets it, else the one of changelog-validate.mjs). Returns
+ * `{ by, fields }`, `{ stop: reason }` (the update cannot handle it) or `{ retry: reason }` (git could not read it).
+ */
+const readVersionSetup = async (root, commit) => {
+  const answers = '.claude/bootstrap.json';
+  const a = await prUpdateGit(root, ['show', commit + ':' + answers]);
+  if (!a.ok) {
+    // a missing file: git ended by itself and the commit does not list the path (the readOriginPlan() rule)
+    const ls = typeof a.code === 'number' ? await prUpdateGit(root, ['ls-tree', '--name-only', commit, '--', answers]) : a;
+    if (!ls.ok || ls.out.trim()) return { retry: 'cannot read ' + answers + ' at ' + commit };
+  }
+  const setup = versionSetupOf(a.ok ? a.out : null);
+  if (setup.error) return { stop: setup.error };
+  let vf = setup.file;
+  if (setup.by === 'pr') {
+    const cv = await prUpdateGit(root, ['show', commit + ':.claude/scripts/changelog-validate.mjs']);
+    vf = versionFileOf(cv.ok ? cv.out : null);
+  }
+  const fields = versionFields(vf);
+  if (!fields) return { stop: vf === null ? 'the VERSION_FILE value in changelog-validate.mjs is not a safe path'
+    : 'the version file ' + vf + ' is not a package.json: update by hand' };
+  return { by: setup.by, fields };
+};
+/**
  * Updates one open auto/ PR (`item` = `{ branch, number, base, head }`): merges origin/<base> into its head in a
  * temporary worktree, sets the next version, commits and pushes with no force, then moves a clean run worktree
  * forward. Returns the event fields `{ result, sha?, version?, worktree?, reason?, kind?, files? }`; `result` is
@@ -115,10 +140,10 @@ const updateOnePr = async (proj, item, plan) => {
   const bs = await prUpdateGit(root, ['rev-parse', '--verify', '-q', 'origin/' + base + '^{commit}']);
   const baseSha = bs.out.trim();
   if (!SHA.test(baseSha)) return retry('cannot read origin/' + base);
-  const cv = await prUpdateGit(root, ['show', baseSha + ':.claude/scripts/changelog-validate.mjs']);
-  const vf = versionFileOf(cv.ok ? cv.out : null), fields = versionFields(vf);
-  if (!fields) return stop('version', vf === null ? 'the VERSION_FILE value in changelog-validate.mjs is not a safe path'
-    : 'the version file ' + vf + ' is not a package.json: update by hand');
+  const vs = await readVersionSetup(root, baseSha);
+  if (vs.retry) return retry(vs.retry);
+  if (vs.stop) return stop('version', vs.stop);
+  const { by, fields } = vs;
   // 3. the run worktree: never one with the owner's work
   const wt = worktreeOf(proj, slug);
   const wtVerdict = async () => {
@@ -195,7 +220,7 @@ const updateOnePr = async (proj, item, plan) => {
       }
       const wrote = [];
       if (!fields.none) {
-        const t = targetVersion({ mergeBase: mbV, head: headV, base: baseV });
+        const t = targetVersion({ mergeBase: mbV, head: headV, base: baseV, by });
         if (t.error) { await abort(); return stop('version', t.error); }
         if (kind === 'version' && !t.version) {
           await abort();
@@ -204,6 +229,11 @@ const updateOnePr = async (proj, item, plan) => {
         if (t.version) {
           for (const [file, keys] of [[fields.file, [[]]], [fields.lock, fields.lockKeys]]) {
             const fp = path.join(tmp, file);
+            // the PR's author chose this file: a write through a link could change a file outside the worktree
+            if (lstatSync(fp, { throwIfNoEntry: false })?.isSymbolicLink()) {
+              await abort();
+              return stop('version', file + ' is a symbolic link: update by hand');
+            }
             let text;
             try { text = readFileSync(fp, 'utf8'); } catch {
               if (file === fields.lock) continue;
@@ -296,13 +326,11 @@ const updateQueuedPrs = async (proj, next, bySlug) => {
     fence();
     const f = await prUpdateGit(proj.root, ['fetch', '--quiet', 'origin', '+refs/heads/' + base + ':refs/remotes/origin/' + base]);
     if (!f.ok) return { failed: true };
-    const cv = await prUpdateGit(proj.root, ['show', 'origin/' + base + ':.claude/scripts/changelog-validate.mjs']);
-    const vf = versionFileOf(cv.ok ? cv.out : null), fields = versionFields(vf);
+    const vs = await readVersionSetup(proj.root, 'origin/' + base);
+    if (vs.retry) return { failed: true };
     const r = await listOpenPrs(proj, base);
     if (!r.ok) return { failed: true };
-    if (!fields) return { open: r.prs, stop: vf === null ? 'the VERSION_FILE value in changelog-validate.mjs is not a safe path'
-      : 'the version file ' + vf + ' is not a package.json: update by hand' };
-    return { fields, open: r.prs };
+    return vs.stop ? { open: r.prs, stop: vs.stop } : { fields: vs.fields, open: r.prs };
   };
   // a version file that the update cannot handle stops the whole base: one event and one notification per merge
   const baseStop = (base, after, reason) => {
