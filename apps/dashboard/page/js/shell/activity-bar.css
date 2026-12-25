@@ -21,7 +21,7 @@
   /* ⌘B or 🗂: the plan list and its divider hide; the plan view takes the width */
   body.sidehide aside, body.sidehide #asplit { display:none; }
   /* 💬: the Chats view (#chatside, features/chat/chats-side.css) takes the place of the plan list parts */
-  body.sidechats aside > .filters, body.sidechats aside > .sidescroll, body.sidechats aside > .launchbar { display:none; }
+  body.sidechats aside > .filters, body.sidechats aside > .sidescroll, body.sidechats aside > .jumpwrap, body.sidechats aside > .launchbar { display:none; }
   @media (max-width:600px) {
     /* no room for the list beside the plan: the open list takes the whole width; the views that hide the list keep their own column */
     aside { flex:1; width:auto; max-width:none; }

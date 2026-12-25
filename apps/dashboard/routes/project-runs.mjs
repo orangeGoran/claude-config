@@ -44,14 +44,21 @@ const worktreeOf = (proj, slug) => {
   const wt = path.join(proj.worktrees, slug), legacy = path.join(proj.legacyWorktrees, slug);
   return !existsSync(wt) && existsSync(legacy) ? legacy : wt;
 };
-// One `ps` read gives the command lines of all processes, or null when ps fails. The calls that come while a read
-// runs share it, so a state build with 100 plans starts one process, not one pgrep per plan.
+// One `ps` read: the command lines of all processes, or null when ps fails or does not start.
+const readProcesses = () => new Promise((resolve) => {
+  try {
+    execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 },
+      (err, out) => resolve(err ? null : String(out).split('\n')));
+  } catch { resolve(null); }
+});
+// The command lines of all processes. A failed read is tried again once, then the result is null. The calls that come
+// while a read runs share it (also its second try), so a state build with 100 plans starts one process, not one per plan.
 let psRead = null;
-const processLines = () => psRead || (psRead = new Promise((resolve) =>
-  execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 }, (err, out) => {
-    psRead = null;
-    resolve(err ? null : String(out).split('\n'));
-  })));
+const processLines = () => psRead || (psRead = (async () => {
+  const lines = await readProcesses() ?? await readProcesses();
+  psRead = null;
+  return lines;
+})());
 /**
  * Gives true when a headless run of the plan works now: a process has `skill-auto-pipeline <slug>.md` in its
  * command line, or an interactive claude chat works in the plan's worktree (chatActiveIn).

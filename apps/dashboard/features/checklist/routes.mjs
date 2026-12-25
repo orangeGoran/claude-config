@@ -8,15 +8,18 @@ import { CONDUCTOR_SLUG, LEAD_SLUG, LEAD_SLUGS, ROUNDS_MIN, ROUNDS_MAX, FRESH_AT
 import { MERGE_ORDER_FILE, readMergeOrder } from '../../features/conductor/merge-order.mjs';
 import { runEtaNow } from '../../insights.mjs';
 import { redact } from '../../core/watch.mjs';
+import { lineNow, machineCores } from '../../core/test-line.mjs';
 import { makeLeadHistory } from './lead-history.mjs';
+import { mergeFacts } from './merge-facts.mjs';
+import { mergeQueues, sprintRanks } from './merge-queue.mjs';
 
 /** The server context keys used by the ledger. */
-export const LEDGER_NEEDS = ['transcriptDirFor', 'PROJECT_CHAT', 'json', 'CENTRAL', 'loadJson', 'allProjects', 'groupState', 'triageFor', 'tilde', 'STALE_RUN_MS', 'questionsState', 'jumpCards', 'sprintsState', 'chats', 'loadChat', 'chatContext', 'askFile', 'chatFile', 'waitView', 'waitWhat', 'ASK_BUTTONS', 'goList', 'openFolderInVsCode', 'safeName', 'projByName', 'globalChatNow'];
+export const LEDGER_NEEDS = ['transcriptDirFor', 'PROJECT_CHAT', 'json', 'CENTRAL', 'loadJson', 'allProjects', 'groupState', 'triageFor', 'tilde', 'STALE_RUN_MS', 'questionsState', 'jumpCards', 'sprintsState', 'chats', 'loadChat', 'chatContext', 'askFile', 'chatFile', 'waitView', 'waitWhat', 'ASK_BUTTONS', 'goList', 'openFolderInVsCode', 'safeName', 'projByName', 'gh', 'ghProblem', 'ENV', 'globalChatNow'];
 
 /** Gives the ledger routes and shared group helpers. */
 export function ledgerRoutes(ctx) {
   // the chat keys are read at call time: the chat feature can be built after this one
-  const { json, CENTRAL, loadJson, allProjects, groupState, triageFor, tilde, STALE_RUN_MS, questionsState, jumpCards, chatContext, askFile, waitView, waitWhat, ASK_BUTTONS, goList, openFolderInVsCode, safeName, projByName } = ctx;
+  const { json, CENTRAL, loadJson, allProjects, groupState, triageFor, tilde, STALE_RUN_MS, questionsState, jumpCards, chatContext, askFile, waitView, waitWhat, ASK_BUTTONS, goList, openFolderInVsCode, safeName, projByName, gh, ghProblem, ENV } = ctx;
 // ---------- group ledger: one ledger.md and one checklist per group of projects ----------
 // Guide: docs/plans-dashboard.md, "Groups and the checklist". Pure helpers: groups.mjs.
 
@@ -113,9 +116,42 @@ const withRunTimes = (chain, projs) => {
   return chain;
 };
 
+/** The GitHub facts of the open PRs, kept in memory for the merge queues. */
+const prFacts = mergeFacts({ gh, ghProblem });
+
+/**
+ * Gives the merge queues of the /api/state project objects `projs` (mergeQueues() of merge-queue.mjs): the open PRs of
+ * their plans, with the GitHub facts, the test line of this computer and the state of each run and chat. `order` is the
+ * conductor's merge order, `sprints` the sprints of the group. The first call for a PR starts the GitHub read, so its
+ * status is `checking` until a later call.
+ */
+const mergeState = (projs, order, sprints) => {
+  const open = projs.map((p) => ({ p, plans: (p.plans || []).filter((x) => !x.archived && x.pr && x.pr.state === 'OPEN') })).filter((x) => x.plans.length);
+  if (!open.length) return [];
+  const ranks = sprintRanks(sprints), reg = allProjects();
+  let tickets = [];
+  try { tickets = lineNow(ENV, machineCores()).tickets; } catch {}
+  // the worktree of a plan is <worktrees>/<folder of the project>/<slug>; a running ticket wins over a waiting one
+  const line = new Map();
+  for (const t of tickets) {
+    const k = path.basename(path.dirname(t.root || '')) + '/' + path.basename(t.root || '');
+    if (line.get(k) !== 'run') line.set(k, t.state === 'run' ? 'run' : 'wait');
+  }
+  const rows = open.flatMap(({ p, plans }) => {
+    const proj = reg.find((x) => x.name === p.name);
+    const f = proj ? prFacts.factsFor(proj, repoOf(proj.issuesUrl), plans.map((x) => ({ number: x.pr.number, head: x.pr.head || null })))
+      : { facts: new Map(), error: '' };
+    return plans.map((x) => ({ project: p.name, slug: x.slug, number: x.pr.number, head: 'auto/' + x.slug, base: x.pr.base || x.baseBranch || '',
+      rank: ranks.get(p.name + '/' + x.slug) ?? 1e9, waits: (x.waits || []).map((w) => w.text), prUpdate: x.prUpdate || null,
+      chatWaits: x.chatWaits || 0, busy: !!(x.live || x.chatting || (x.launch && (x.launch.state === 'starting' || x.launch.state === 'queued'))),
+      line: (proj && line.get(path.basename(proj.root) + '/' + x.slug)) || null, facts: f.facts.get(x.pr.number) || null, factsError: f.error }));
+  });
+  return mergeQueues(rows, order);
+};
+
 /**
  * Gives the answer of GET /api/ledger for `group`: the group's projects, its ledger file (at most LEDGER_MAX bytes),
- * the chain ticket → plan → step → PR, the open needs-triage issues of its repos (`triage`), and the PO questions of the group's tickets (questionsState).
+ * the chain ticket → plan → step → PR, the open needs-triage issues of its repos (`triage`), the PO questions of the group's tickets (questionsState), and the merge queues of its open PRs (`merge`).
  * Returns null for a bad group or a group that no project has, and { failed: true } when the state build fails.
  * A ledger file that cannot be read gives `error` and an empty `text`, never a failure.
  */
@@ -176,6 +212,10 @@ const ledgerState = async (group) => {
       if (fd !== undefined) try { closeSync(fd); } catch {}
     }
   }
+  const conductor = await conductorState(group);
+  // a sprint error must not stop the checklist from loading
+  let sprints = [];
+  try { sprints = ctx.sprintsState(group, st); } catch (e) { console.log('sprints ' + group + ': ' + redact(String(e.message || e))); }
   return {
     group,
     // bootstrap and upgradeRun: what dash ledger needs to propose dash upgrade (plan 3e D10)
@@ -187,11 +227,10 @@ const ledgerState = async (group) => {
     triage,
     questions: questionsState(group, projs),
     contracts: await jumpCards(projs),
-    conductor: await conductorState(group),
-    sprints: (() => {
-      // a sprint error must not stop the checklist from loading
-      try { return ctx.sprintsState(group, st); } catch (e) { console.log('sprints ' + group + ': ' + redact(String(e.message || e))); return []; }
-    })(),
+    conductor,
+    // the open PRs by repo and target branch, each with its status, and the PR to merge next
+    merge: mergeState(projs, conductor.mergeOrder, sprints),
+    sprints,
   };
 };
 

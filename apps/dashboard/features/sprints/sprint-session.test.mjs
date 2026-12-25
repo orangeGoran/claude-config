@@ -40,6 +40,7 @@ test('start: a project chat in the sprint worktree gets /merge-parent <base>', a
   const t = setup();
   assert.deepEqual(await t.start(), { code: 200, body: { ok: true, project: 'acme-web', base: 'main', chat: 'chat-20261214-090000' } });
   assert.equal(t.started[0].b.text, '/merge-parent main');
+  assert.equal(t.started[0].b.mode, 'auto', 'no permission card stops the merge');
   assert.equal(t.started[0].own.dir, '/wt/sprint-demo');
   assert.deepEqual(t.started[0].own.mergeSession, { sprint: 'demo', base: 'main' });
   assert.equal(stateOf(t), 'working');

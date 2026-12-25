@@ -213,8 +213,9 @@ test('introText: names the group, the projects and the commands', () => {
   // the merge-order command adds at most 300; the sprint after each named ticket adds at most 300;
   // the sprint suite rule adds at most 200 (.plans/20261213-224917-merge-back-suite-hold.md);
   // the notify command and the Telegram rule add at most 400 (features/telegram/); launch --after adds at most 350;
-  // the blocked run rule adds at most 60 (.plans/20261209-030144-blocked-run-state.md)
-  assert.ok(big.length < 17850, String(big.length));
+  // the blocked run rule adds at most 60 (.plans/20261209-030144-blocked-run-state.md);
+  // the merge queue rule of merge-order adds at most 150 (features/checklist/merge-queue.mjs)
+  assert.ok(big.length < 18000, String(big.length));
 });
 
 test('introText: the run question and resume rule (plan 4c-3 D10)', () => {
