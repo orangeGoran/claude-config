@@ -3,6 +3,7 @@
 // Guide: docs/plans-dashboard.md, "The conductor".
 import path from 'node:path';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { sameConditions } from './watch.mjs';
 
 /** After this many conductor resumes with the same block reason, the owner decides. */
 export const SAME_TRIES_MAX = 2;
@@ -99,4 +100,18 @@ export function restartHold({ row, slug, prs, waits, tries }) {
   for (const w of Array.isArray(waits) ? waits : [])
     if (w?.stackedOn && !Object.values(prs).some((p) => p.number === w.stackedOn && p.state === 'MERGED')) return 'PR #' + w.stackedOn + ' is not merged yet';
   return ownerOnly(RESTART, tries);
+}
+
+/**
+ * Tells if the watcher must check the Waits for lines `conds` of a plan that started before again, so dash launch can
+ * start it a second time. True only when the plan can start again (its run stopped or left no report, no worktree, no
+ * PR, nothing starts it now) and the saved check `saved` (watch.json `waits`) has other lines or a line that is not met.
+ * `rec` is its watch.json `launched` record: a pending or failed start has its own rules.
+ * Example: a `BLOCKED` run with no worktree, saved `api PR #1 merged`, and the line is now `api PR #2 merged` → true.
+ */
+export function restartWaits({ row, rec, conds, saved }) {
+  if (rec && rec.state !== 'started') return false;
+  if (row.live || row.worktree || row.pr || (row.launch && row.launch.state !== 'failed')) return false;
+  if (row.run && !stopOf(row.run) && !/^CLEANED/.test(row.run.status || '')) return false;
+  return !sameConditions(saved, conds) || !saved.every((w) => w && w.met === true);
 }

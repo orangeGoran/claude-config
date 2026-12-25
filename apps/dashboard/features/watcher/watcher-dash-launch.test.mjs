@@ -280,6 +280,33 @@ test('dash launch: a stopped plan whose worktree is gone starts again; a plan wi
   } finally { unregister(['go9']); }
 });
 
+test('dash launch: a stopped plan whose Waits for lines changed is checked again and starts only by dash launch', async () => {
+  const r = goRepo('go10', 'go10g', { again: planText(['go10 PR #1 merged']) });
+  const pr = (number, state) => ({ number, title: 'x', url: 'https://github.com/example/go10/pull/' + number, headRefName: 'feat/' + number, baseRefName: 'main', state, mergedAt: state === 'MERGED' ? ago(1000) : null, createdAt: ago(2000) });
+  try {
+    setPrs('go10', [pr(1, 'MERGED'), pr(2, 'OPEN')]);
+    await seen('go10');
+    r.push('again'); r.validate('again');
+    await settle(() => argsOf(r.root).length === 1, 'the first start');
+    // the run stopped, its worktree is gone, and the plan now waits for another PR
+    report(r.root, 'again', 'BLOCKED: the types are not on main', '- **Mode**: pr (to PR)\n');
+    await settle(() => watchJson('go10')?.launched?.again?.state === 'started', 'the started record');
+    r.edit('again', planText(['go10 PR #2 merged'])); r.push('again');
+    await settle(() => watchJson('go10')?.waits?.again?.[0]?.text === 'go10 PR #2 merged', 'the check of the new line');
+    assert.equal((await launchGo('go10', 'again')).status, 409, 'the new line is not met');
+    setPrs('go10', [pr(1, 'MERGED'), pr(2, 'MERGED')]);
+    await settle(() => watchJson('go10')?.met?.again === true, 'the new line is met');
+    assert.deepEqual(ofType(await events('go10'), 'wait-met').map((e) => e.again), [undefined, true]);
+    await ticks(3);
+    await quiet();
+    assert.equal(argsOf(r.root).length, 1, 'the watcher does not start it again by itself');
+    const a = await launchGo('go10', 'again');
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    assert.equal(a.body.again, true);
+    await settle(() => argsOf(r.root).length === 2, 'the second start');
+  } finally { unregister(['go10']); }
+});
+
 test('dash launch: the gate holds a go plan; a plan parked after the go waits; dash launch prints the decisions', async () => {
   const r = goRepo('go3', 'go3g', { held: goPlan(), parked: goPlan(['P1 only']) });
   try {

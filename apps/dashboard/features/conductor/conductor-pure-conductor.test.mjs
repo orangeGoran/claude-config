@@ -79,6 +79,7 @@ test('eventLine: one line per event type', () => {
       '14:00 acme-api sprint demo: merge-back PR #31 forced by the owner past: the full suite of sprint/demo is red'],
     [{ type: 'run-outcome', slug: 'a-b', outcome: 'needs-you', previous: 'running' }, '14:00 acme-api plan a-b: needs-you (was running)'],
     [{ type: 'wait-met', slug: 'a-b' }, '14:00 acme-api plan a-b: Waits for met'],
+    [{ type: 'wait-met', slug: 'a-b', again: true }, '14:00 acme-api plan a-b: Waits for met; it ran before, so start it again with dash launch'],
     [{ type: 'wait-reset', slug: 'alpha', was: ['x'], conditions: ['y'] }, '14:00 acme-api plan alpha: Waits for changed, checked again'],
     [{ type: 'wait-error', slug: 'a-b', reason: 'unknown plan' }, '14:00 acme-api plan a-b: Waits for error: unknown plan'],
     [{ type: 'auto-launch', slug: 'a-b', mode: 'pr' }, '14:00 acme-api plan a-b started by itself (pr)'],

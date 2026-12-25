@@ -164,7 +164,7 @@ export function eventLine(e) {
         ? p + ' Codex quota OK again (' + windowWords(x.window) + ' was held): Codex steps run on Codex'
         : p + ' Claude quota OK again (' + windowWords(x.window) + ' was held): new runs can start';
       break;
-    case 'wait-met': t = p + ' plan ' + val(x.slug) + ': Waits for met'; break;
+    case 'wait-met': t = p + ' plan ' + val(x.slug) + ': Waits for met' + (x.again ? '; it ran before, so start it again with dash launch' : ''); break;
     case 'wait-error': t = p + ' plan ' + val(x.slug) + ': Waits for error: ' + val(x.reason); break;
     case 'wait-reset': t = p + ' plan ' + val(x.slug) + ': Waits for changed, checked again'; break;
     case 'auto-launch':

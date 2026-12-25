@@ -1,5 +1,6 @@
 // The dashboard side of a test worker snapshot: it lists and hashes the files of a run folder, packs the files that a
-// worker asks for, and keeps one list per wrapper run. It keeps no file contents: each file is read from the run folder.
+// worker asks for, and keeps one list per wrapper run. It keeps no file contents, only the hash of each unchanged file:
+// the contents that a worker gets are always read from the run folder.
 // Guide: docs/plans-dashboard.md, "Test workers".
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -12,6 +13,10 @@ import { listOk, packRecords, SNAP_BATCH_MAX, SNAP_FILE_MAX } from '../../../tes
 
 const gzip = promisify(zlib.gzip);
 const HASH_SLICE = 8 * 1024 * 1024;
+// how many run folders keep the hashes of their files (makeSnaps())
+const HASH_ROOTS = 16;
+// a file that changed less than this before its read is not kept: a second write can have the same time stamp
+const HASH_SETTLED_MS = 2000;
 const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 /**
@@ -91,6 +96,27 @@ async function sha256Of(bytes) {
     h.update(bytes.subarray(at, at + HASH_SLICE));
   }
   return h.digest('hex');
+}
+
+/**
+ * Gives `{ id, mode, size, sha256 }` of one file, or an error word of readEntry(). `known` (path → an earlier answer) saves
+ * the read: an earlier answer counts while the device, inode, mode, size, mtime and ctime of the file are the same and its
+ * parent folder is inside the root. `parents` keeps the check of each folder for one list. `id` is null for a file that
+ * changed just before the read, so that answer never counts again.
+ */
+async function hashEntry(root, rel, { max, known, parents }) {
+  const st = await fsp.lstat(path.join(root, rel), { bigint: true }).catch(() => null);
+  const id = st && [st.dev, st.ino, st.mode, st.size, st.mtimeNs, st.ctimeNs].join(':');
+  const old = known?.get(rel);
+  if (id && old?.id === id && old.size <= max) {
+    const dir = path.dirname(rel);
+    if (!parents.has(dir)) parents.set(dir, await parentOk(root, rel).catch(() => false));
+    if (parents.get(dir)) return old;
+  }
+  const settled = st && Date.now() - Number(st.ctimeNs / 1000000n) >= HASH_SETTLED_MS;
+  const r = await readEntry(root, rel, { max });
+  if (typeof r === 'string') return r;
+  return { id: settled ? id : null, mode: r.mode, size: r.bytes.length, sha256: await sha256Of(r.bytes) };
 }
 
 /**
@@ -204,9 +230,10 @@ function orAbort(promise, signal) {
  * `subs` is the `git submodule status --recursive` text and, in a repo with submodules, the line of filesLine(): the
  * worker uses the text in its install key, so an edit in a submodule runs the install again.
  * There is no limit on the file count, the total size or the time; `signal` stops the build. `gitRaw(root, args)` gives
- * `{ ok, out }`. `limits` (`{ file }`) is a test hook.
+ * `{ ok, out }`. `limits` (`{ file }`) is a test hook. `hashes` (root → path → hashEntry() answer) keeps the hashes for
+ * the next list of the same root, for the last `HASH_ROOTS` roots; a file that did not change is then not read again.
  */
-export async function listSnapshot(root, { gitRaw, signal, limits = {} }) {
+export async function listSnapshot(root, { gitRaw, signal, limits = {}, hashes = new Map() }) {
   const failed = { error: 'failed' };
   try {
     // gitRaw takes no signal: an abort leaves its git call (it only reads, and gitRaw ends it), so the next build can start
@@ -222,16 +249,22 @@ export async function listSnapshot(root, { gitRaw, signal, limits = {} }) {
     for (const sub of mods) await addPaths(root, ['--others', '--exclude-standard'], paths, signal, sub + '/');
     const files = [];
     let bytes = 0;
+    const known = hashes.get(root), parents = new Map(), seen = new Map();
     for (const rel of [...paths].sort()) {
       if (signal?.aborted || rel.includes('\ufffd')) return failed;
       if (await isGone(path.join(root, rel))) continue;
-      const r = await readEntry(root, rel, { max: limits.file ?? SNAP_FILE_MAX });
+      const r = await hashEntry(root, rel, { max: limits.file ?? SNAP_FILE_MAX, known, parents });
       if (r === 'too big') return { error: 'too big' };
       if (r === 'type' && await isPlainFolder(path.join(root, rel))) continue;
       if (typeof r === 'string') return failed;
-      files.push([rel, r.mode, r.bytes.length, await sha256Of(r.bytes)]);
-      bytes += r.bytes.length;
+      files.push([rel, r.mode, r.size, r.sha256]);
+      bytes += r.size;
+      if (r.id) seen.set(rel, r);
     }
+    // the newest root goes to the end, and the oldest root leaves
+    hashes.delete(root);
+    hashes.set(root, seen);
+    if (hashes.size > HASH_ROOTS) hashes.delete(hashes.keys().next().value);
     if (mods.length) subs += (subs === '' || subs.endsWith('\n') ? '' : '\n') + filesLine(files, mods);
     return listOk({ bytes, subs, files }, limits) ?? failed;
   } catch {
@@ -275,7 +308,7 @@ export async function packBatch(root, list, want, { limits = {} } = {}) {
 }
 
 /**
- * Keeps the file lists of the snapshot jobs. The builds run one at a time. The parts of one wrapper run (the same root
+ * Keeps the file lists of the snapshot jobs. At most `parallel` builds run at a time, the oldest first. The parts of one wrapper run (the same root
  * and the same wrapper pid, the first number of the job id) share one build while it waits or runs, and for `keepMs`
  * after it is ready; another run always gets a new build. The snapshot-only parts (`only`: the run has submodule edits)
  * share no build with the other parts of the run, whose list can be older than the submodule edit. Gives:
@@ -287,12 +320,15 @@ export async function packBatch(root, list, want, { limits = {} } = {}) {
  * `list` (default listSnapshot) and `limits` are test hooks.
  * Example: the ids `812-3-1` and `812-4-1` of one root share a build; `990-1-1` of the same root gets a new one.
  */
-export function makeSnaps({ gitRaw, now = Date.now, keepMs = 60000, idleMs = 600000, limits, list = listSnapshot }) {
+export function makeSnaps({ gitRaw, now = Date.now, keepMs = 60000, idleMs = 600000, limits, list = listSnapshot, parallel = 3 }) {
   // id → { build, at (the last call) }
   const ids = new Map();
   // wrapper pid, kind and root → the newest build { key, root, ids, stop, result, readyAt }
   const builds = new Map();
-  let queue = Promise.resolve();
+  // the hashes of the unchanged files, per root (listSnapshot())
+  const hashes = new Map();
+  const waiting = [];
+  let running = 0;
 
   const forget = (build) => { if (builds.get(build.key) === build) builds.delete(build.key); };
   const drop = (id) => {
@@ -308,20 +344,30 @@ export function makeSnaps({ gitRaw, now = Date.now, keepMs = 60000, idleMs = 600
     for (const [id, e] of ids) if (t - e.at >= idleMs) drop(id);
     for (const b of builds.values()) if (b.result && t - b.readyAt >= keepMs) forget(b);
   };
+  const run = async (build) => {
+    const { signal } = build.stop;
+    let r;
+    try { r = await list(build.root, { gitRaw, signal, limits, hashes }); } catch { r = { error: 'failed' }; }
+    if (signal.aborted) return;
+    build.result = r;
+    build.readyAt = now();
+    // a failed build is not shared: the next part tries again
+    if (r.error) forget(build);
+  };
+  /** Starts the waiting builds while fewer than `parallel` run; a dropped build is skipped. */
+  const pump = () => {
+    while (running < parallel && waiting.length) {
+      const build = waiting.shift();
+      if (build.stop.signal.aborted) continue;
+      running++;
+      run(build).finally(() => { running--; pump(); });
+    }
+  };
   const start = (key, root) => {
     const build = { key, root, ids: new Set(), stop: new AbortController(), result: null, readyAt: 0 };
     builds.set(key, build);
-    queue = queue.then(async () => {
-      const { signal } = build.stop;
-      if (signal.aborted) return;
-      let r;
-      try { r = await list(root, { gitRaw, signal, limits }); } catch { r = { error: 'failed' }; }
-      if (signal.aborted) return;
-      build.result = r;
-      build.readyAt = now();
-      // a failed build is not shared: the next part tries again
-      if (r.error) forget(build);
-    });
+    waiting.push(build);
+    pump();
     return build;
   };
 

@@ -1,0 +1,16 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  A plan that stopped and has no worktree can start again. The dashboard now checks its changed
+  "Waits for" lines, so the conductor can launch it. The plan page shows Launch in place of a Resume
+  button that could only fail.
+internal: |
+  The watcher never checked the Waits for lines of a started plan again, so `dash launch` compared the
+  plan with the old lines in `watch.json` and gave 409 for ever. `restartWaits()` in
+  `core/resume-blocked.mjs` now says when a stopped plan is checked again. The watcher does not start
+  such a plan itself: its `wait-met` event has `again: true`. In `plan-detail.js`, `resumeBtn()` draws
+  Launch for a plan with no worktree and no PR.
+  Restart the dashboard after the merge (`npm run restart`).
+customer:
+  en: A stopped plan whose worktree is gone now shows a Launch button and can start again, also after its "Waits for" lines changed.

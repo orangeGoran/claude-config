@@ -2,7 +2,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -319,7 +319,7 @@ test('makeSnaps: a too big list and a failed list; a list that throws is failed;
 });
 
 /** Gives makeSnaps() with a fake clock and a `list` hook that ends only when the test calls `end(root)`; `runs` is the start order. */
-function held() {
+function held(parallel = 1) {
   let t = 0;
   const runs = [];
   const open = new Map();
@@ -328,7 +328,7 @@ function held() {
     open.set(root, { signal, resolve });
     signal.addEventListener('abort', () => resolve({ error: 'failed' }));
   });
-  const snaps = makeSnaps({ gitRaw, now: () => t, list });
+  const snaps = makeSnaps({ gitRaw, now: () => t, list, parallel });
   return { snaps, runs, move: (ms) => { t += ms; }, signal: (root) => open.get(root).signal,
     end: async (root) => { open.get(root).resolve({ bytes: 0, subs: '', files: [] }); await tick(); } };
 }
@@ -353,6 +353,21 @@ test('makeSnaps: two roots build one after the other; a ready build is shared fo
   assert.deepEqual(await h.snaps.batch('1-3-1', []), { error: 'unknown' }, 'no call for 10 min');
   h.move(599999);
   assert.deepEqual(await h.snaps.batch('1-1-1', []), { error: 'unknown' });
+});
+
+test('makeSnaps: 3 roots build at the same time, the fourth starts when one ends; a dropped build frees its place', async () => {
+  const h3 = held(3);
+  for (const [i, r] of ['/a', '/b', '/c', '/d', '/e'].entries()) h3.snaps.manifest(`${i + 1}-1-1`, r);
+  await tick();
+  assert.deepEqual(h3.runs, ['/a', '/b', '/c']);
+  await h3.end('/b');
+  assert.deepEqual(h3.runs, ['/a', '/b', '/c', '/d']);
+  h3.snaps.drop('1-1-1');
+  await tick();
+  assert.deepEqual(h3.runs, ['/a', '/b', '/c', '/d', '/e']);
+  assert.equal(h3.snaps.manifest('5-1-1', '/e').state, 'building');
+  await h3.end('/e');
+  assert.equal(h3.snaps.manifest('5-1-1', '/e').state, 'ready');
 });
 
 test('makeSnaps: a snapshot-only part shares no build with a normal part of the same run; two snapshot-only parts share one', async () => {
@@ -393,13 +408,81 @@ test('makeSnaps: a build whose ids were all dropped is stopped, and a waiting on
 test('makeSnaps: a drop while git submodule status hangs lets the next build start', { timeout: 10000 }, async () => {
   const root = repo({ 'a.txt': 'aaaa' });
   const asked = [];
-  const snaps = makeSnaps({ gitRaw: (r, args) => { asked.push(r); return r === '/slow' ? new Promise(() => {}) : gitRaw(r, args); } });
+  const snaps = makeSnaps({ parallel: 1, gitRaw: (r, args) => { asked.push(r); return r === '/slow' ? new Promise(() => {}) : gitRaw(r, args); } });
   snaps.manifest('1-1-1', '/slow');
   snaps.manifest('2-1-1', root);
   await tick();
   assert.deepEqual(asked, ['/slow']);
   snaps.drop('1-1-1');
   assert.equal((await ready(snaps, '2-1-1', root)).state, 'ready');
+});
+
+/** Lets every file count as settled: the clock of the module is 1 min ahead. Gives the count of the opened files. */
+function settledReads(t) {
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 60000);
+  const open = t.mock.method(fsp, 'open');
+  return () => { const c = open.mock.callCount(); open.mock.resetCalls(); return c; };
+}
+
+test('hashes: the next list of a root reads only the changed file, also with the same size and mtime', async (t) => {
+  const reads = settledReads(t);
+  const root = repo({ 'a.txt': 'aaaa', 'd/b.txt': 'bbbb', 'c.txt': 'cccc' });
+  const hashes = new Map();
+  const again = () => listSnapshot(root, { gitRaw, hashes });
+  const first = await again();
+  assert.equal(reads(), 3);
+  assert.deepEqual(await again(), first);
+  assert.equal(reads(), 0, 'nothing changed');
+  const { atime, mtime } = statSync(path.join(root, 'a.txt'));
+  writeFileSync(path.join(root, 'a.txt'), 'AAAA');
+  utimesSync(path.join(root, 'a.txt'), atime, mtime);
+  unlinkSync(path.join(root, 'c.txt'));
+  writeFileSync(path.join(root, 'new.txt'), 'new');
+  chmodSync(path.join(root, 'd/b.txt'), 0o755);
+  assert.deepEqual(byPath(await again()), { 'a.txt': ['100644', 4, sha('AAAA')], 'd/b.txt': ['100755', 4, sha('bbbb')], 'new.txt': ['100644', 3, sha('new')] });
+  assert.equal(reads(), 3);
+  assert.deepEqual([...hashes.get(root).keys()].sort(), ['a.txt', 'd/b.txt', 'new.txt'], 'a deleted file leaves');
+});
+
+test('hashes: a file that changed just before the list is read again; the file limit counts for a kept file', async (t) => {
+  const root = repo({ 'a.txt': 'aaaa' });
+  const hashes = new Map();
+  // the clock of the module says that the file is new
+  const { ctimeMs } = statSync(path.join(root, 'a.txt'));
+  const clock = t.mock.method(Date, 'now', () => ctimeMs + 1000);
+  await listSnapshot(root, { gitRaw, hashes });
+  assert.equal(hashes.get(root).size, 0);
+  clock.mock.mockImplementation(() => ctimeMs + 3000);
+  await listSnapshot(root, { gitRaw, hashes });
+  assert.equal(hashes.get(root).size, 1);
+  assert.deepEqual(await listSnapshot(root, { gitRaw, hashes, limits: { file: 3 } }), { error: 'too big' });
+});
+
+test('hashes: a kept file whose folder is a symlink to outside the root now → failed', async (t) => {
+  settledReads(t);
+  const root = repo({ 'a.txt': 'aaaa', 'd/b.txt': 'bbbb' });
+  const hashes = new Map();
+  assert.equal((await listSnapshot(root, { gitRaw, hashes })).files.length, 2);
+  const outside = path.join(tmp, 'moved-out');
+  renameSync(path.join(root, 'd'), outside);
+  symlinkSync(outside, path.join(root, 'd'));
+  assert.deepEqual(await listSnapshot(root, { gitRaw, hashes }), await list(root), 'the same answer as with no kept hash');
+});
+
+test('hashes: only the last 16 roots stay, and makeSnaps() uses the kept hashes for another run', async (t) => {
+  const reads = settledReads(t);
+  const root = repo({ 'a.txt': 'aaaa' });
+  const hashes = new Map(Array.from({ length: 16 }, (_, i) => [`/old-${i}`, new Map()]));
+  await listSnapshot(root, { gitRaw, hashes });
+  assert.equal(hashes.size, 16);
+  assert.ok(!hashes.has('/old-0') && hashes.has('/old-1') && hashes.has(root));
+  reads();
+  const snaps = makeSnaps({ gitRaw });
+  const first = await ready(snaps, '100-1-1', root);
+  assert.equal(reads(), 1);
+  assert.deepEqual(await ready(snaps, '200-1-1', root), first);
+  assert.equal(reads(), 0);
 });
 
 test('listSnapshot: an aborted signal → failed', async () => {

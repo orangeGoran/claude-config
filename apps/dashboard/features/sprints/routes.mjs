@@ -348,6 +348,7 @@ export function sprintsRoutes(ctx) {
         autoMerge: autoMerge.viewOf(group, s),
         // a live long sprint: how far each repo's sprint branch is behind its base, and the running or last merge
         ...(s.sprint.kind === 'long' && (s.sprint.status === 'active' || s.sprint.status === 'paused') ? { sync: merge.syncOf(group, s.name) } : {}),
+        ...(s.sprint.kind !== 'long' && (s.sprint.status === 'active' || s.sprint.status === 'paused') ? { bases: merge.basesOf(group) } : {}),
         ...(fu ? { followUps: sprintFollowUps(s.name, s.sprint, fu, rows) } : {}),
       };
     });

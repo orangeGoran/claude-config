@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { askPoRoutes, ASK_PO_NEEDS } from './ask-po.mjs';
-import { stopOf, ownerOnly, restartHold, RESTART, diagnosisOf, triesOf, addTry, clearTries } from '../../core/resume-blocked.mjs';
+import { stopOf, ownerOnly, restartHold, RESTART, diagnosisOf, triesOf, addTry, clearTries, restartWaits } from '../../core/resume-blocked.mjs';
 import { ledgerText } from './ledger-text.mjs';
 
 const REPORT = '# Run\n\n## Status: BLOCKED — browser test (port 3101 is in use)\n\n## Diagnosis\n\nThe port is in use.\n\n## File map\n\n- x\n';
@@ -129,6 +129,22 @@ test('restartHold: a stopped plan with no PR starts again; a PR, a live run, an 
   const cause = 'restart:started again';
   assert.equal(RESTART.kind + ':' + RESTART.reason, cause);
   assert.match(hold({ tries: [{ cause }, { cause }] }), /2 times .*tell the owner/);
+});
+
+test('restartWaits: a stopped plan with changed or open Waits for lines is checked again; a plan that cannot start again is not', () => {
+  const row = { run: { status: 'BLOCKED: x', outcome: 'failed', blocked: { kind: 'blocked', reason: 'x' } }, live: false, worktree: false, pr: null, launch: null };
+  const conds = [{ text: 'b merged' }], old = [{ text: 'a merged', met: true }];
+  const check = (o = {}) => restartWaits({ row, rec: { state: 'started' }, conds, saved: old, ...o });
+  assert.equal(check(), true, 'the lines changed');
+  assert.equal(check({ saved: undefined }), true, 'no saved check');
+  assert.equal(check({ rec: undefined }), true, 'started by hand');
+  assert.equal(check({ saved: [{ text: 'b merged', met: false }] }), true, 'the new line is still open');
+  assert.equal(check({ saved: [{ text: 'b merged', met: true }] }), false, 'checked and met');
+  assert.equal(check({ row: { ...row, launch: { state: 'failed' } } }), true, 'a failed resume is no run');
+  assert.equal(check({ row: { ...row, run: null } }), true, 'no report is left');
+  for (const o of [{ live: true }, { worktree: true }, { pr: { number: 3 } }, { launch: { state: 'queued' } }, { run: { status: 'RUNNING', outcome: 'running' } }])
+    assert.equal(check({ row: { ...row, ...o } }), false, JSON.stringify(o));
+  for (const state of ['pending', 'failed']) assert.equal(check({ rec: { state } }), false, state);
 });
 
 test('dash ledger names the block of a stopped run', () => {

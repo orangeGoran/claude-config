@@ -62,6 +62,7 @@ export const ICONS = Object.freeze({
   test: '<path d="M9.5 3.5h5M10.5 3.5v6L5.5 18a2 2 0 0 0 1.7 3h9.6a2 2 0 0 0 1.7-3l-5-8.5v-6M7.5 14.5h9"/>',
   note: '<path d="M19.5 13v6.5h-15v-15H11"/><path d="M17 3.5l3.5 3.5-8 8H9v-3.5z"/>',
   settings: '<path d="M4.5 7.5h9M18 7.5h1.5M4.5 16.5h1.5M10.5 16.5h9"/><circle cx="15.75" cy="7.5" r="2.25"/><circle cx="8.25" cy="16.5" r="2.25"/>',
+  branch: '<circle cx="7" cy="5.5" r="2"/><circle cx="7" cy="18.5" r="2"/><circle cx="17" cy="8" r="2"/><path d="M7 7.5v9M17 10c0 3.5-3 4.5-10 4.5"/>',
   report: '<rect x="5.5" y="5" width="13" height="15.5" rx="2"/><path d="M9.5 3.5h5v3h-5zM9 11h6M9 14.5h6M9 18h3"/>',
   log: '<path d="M6.5 3.5h7l4 4v13h-11z"/><path d="M13.5 3.5v4h4M9 12h6M9 15.5h6"/>',
   usage: '<path d="M4.5 19.5h15M7.5 16v-5M12 16V6.5M16.5 16v-7"/>',
