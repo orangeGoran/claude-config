@@ -91,6 +91,13 @@ test('chatBind gives each chat its own root, parts and state, and boundChats() l
   assert.doesNotMatch(r1.innerHTML, /id="(cin|clog|citems|cwaits|cmenu)"/);
 });
 
+test('the all-groups chat pill explains that it passes owner messages to conductors', () => {
+  const r = root();
+  const c = panel.chatBind({ key: 'all:groups/global', all: true, slug: 'global' }, r);
+  assert.match(r.innerHTML, /title="The chat for all project groups\. It reads, and passes your messages to the conductors\.">[^]*?All groups<\/span>/);
+  panel.chatUnbind(c);
+});
+
 test('the / and @ menu of one chat does not touch the other chat', () => {
   const { c1, c2 } = bindTwo();
   ctx.chatMetas['shop-api'] = { models: [], commands: [{ name: 'plan' }] };

@@ -15,7 +15,7 @@ export const FRESH_AT_MIN = 50000;
 export const FRESH_AT_MAX = 1000000;
 /** A session is renewed only when its context grew by at least this many tokens since its first measure. */
 export const FRESH_GROWTH = 20000;
-/** One message holds at most this many characters (the chat input limit is 20,000). */
+/** One message holds at most this many characters (the chat input limit is 20,000), but a first `owner-message` goes in whole. */
 export const MESSAGE_MAX = 18000;
 /** After this many failed deliveries in a row, the delivery pauses. */
 export const FAILS_TO_PAUSE = 3;
@@ -133,6 +133,7 @@ const madeText = (tickets, origin, sprint) => {
 /**
  * Gives the text of one watcher event `e` (a line of events.jsonl): its local time HH:MM and one text per event type
  * (docs/plans-dashboard.md, "Waits for and the event watcher"). Each value is cut to 200 characters and has no line ends.
+ * The exception is the text of an `owner-message`: it is whole, on lines of its own that start with two spaces.
  * Example: `14:00 acme-api PR #7 merged: Invoice export`.
  */
 export function eventLine(e) {
@@ -224,6 +225,10 @@ export function eventLine(e) {
     case 'merge-back-forced': t = p + ' sprint ' + val(x.sprint) + ': merge-back PR #' + val(x.number) + ' forced by the owner past: ' + val(x.cause); break;
     case 'pr-update': t = prUpdateText(p, x); break;
     case 'stack-moved': case 'stack-parent-closed': t = stackText(p, x); break;
+    // the owner's words that `dash tell` passes on: never cut, and no line of them looks like an event of its own
+    case 'owner-message': t = 'the owner wrote in the chat for all groups. This is an owner message to you: act on what concerns ' + val(x.group)
+      + '. It can also hold words for other groups or for that chat:\n  ' + String(x.text ?? '').replace(/\r\n?/g, '\n').replace(/\n/g, '\n  ')
+      + (x.images ? '\n  (pictures not passed on: ' + val(x.images) + ')' : ''); break;
     default: t = p + ' ' + val(x.type);
   }
   return hhmm(x.at) + ' ' + t + (x.handled ? ' [done by the server: ' + val(x.handled) + ']' : '');
@@ -379,7 +384,8 @@ const moreLine = (n) => '- … and ' + n + ' more events wait for the next messa
 /**
  * Gives the message of one batch of events: `{ text, sent }`. The text is the header `Events since <HH:MM>:` and
  * one `- <eventLine>` per event, in whole lines, at most `room` characters. The first event is always in (its line
- * is cut with `…` when it is longer than the room). When events are left, the last line says how many wait.
+ * is cut with `…` when it is longer than the room; an `owner-message` is never cut, so its text can pass the room).
+ * When events are left, the last line says how many wait.
  * `sent` is the number of events in the text. No events give `{ text: '', sent: 0 }`.
  */
 export function batchText(events, { room = MESSAGE_MAX } = {}) {
@@ -394,7 +400,7 @@ export function batchText(events, { room = MESSAGE_MAX } = {}) {
     if (text.length + 1 + line.length + tail.length <= room) { text += '\n' + line; sent++; continue; }
     if (i === 0) {
       const fit = Math.max(1, room - text.length - 1 - tail.length - 1);
-      text += '\n' + line.slice(0, fit) + '…';
+      text += '\n' + (list[i] && list[i].type === 'owner-message' ? line : line.slice(0, fit) + '…');
       sent = 1;
     }
     break;

@@ -35,6 +35,15 @@ function pinnedAsk(boxes, viewTop) {
   boxes.forEach((b, n) => { if (b.bottom <= viewTop) at = n; });
   return at;
 }
+/** Gives the { text, title } of the pin for the message element `msg` (or null). A message that the dashboard sent shows
+ *  its text without the "event" tag, and its title does not call it yours. */
+function pinLabel(msg) {
+  const event = !!msg && msg.classList.contains('event');
+  const from = event ? msg.querySelector('.cytext') : msg;
+  const text = (from ? from.textContent : '').replace(/\s+/g, ' ').trim();
+  return event ? { text: text || 'Message from the dashboard', title: 'Sent by the dashboard: click to scroll to it' }
+    : { text: text || 'Your message (image)', title: 'Your message: click to scroll to it' };
+}
 // Your last message, pinned over the top of the chat log once it has scrolled out of view: a long answer
 // does not hide what you asked. A click on it scrolls back to the message. Built like jumpToBottom.
 function pinLastAsk(L) {
@@ -55,8 +64,9 @@ function pinLastAsk(L) {
       target = at < 0 ? null : asks[at];
       b.hidden = !target;
       if (!target) return;
-      const msg = target.querySelector('.amsg.you'), text = (msg ? msg.textContent : '').replace(/\s+/g, ' ').trim();
-      label.textContent = text || 'Your message (image)';
+      const pin = pinLabel(target.querySelector('.amsg.you'));
+      label.textContent = pin.text;
+      b.title = pin.title;
     });
   };
   b.addEventListener('click', () => { if (target) target.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
@@ -106,4 +116,4 @@ function keepReadingPlace(L) {
   remember();
 }
 
-export { jumpToBottom, jumpToTop, pinnedAsk, pinLastAsk, firstInView, keepReadingPlace };
+export { jumpToBottom, jumpToTop, pinnedAsk, pinLabel, pinLastAsk, firstInView, keepReadingPlace };

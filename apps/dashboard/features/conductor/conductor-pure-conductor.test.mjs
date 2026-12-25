@@ -157,6 +157,29 @@ test('batchText: a first line that is too long is cut, and the rest is counted',
   assert.match(r.text, /…\n- … and 1 more events wait for the next message$/);
 });
 
+const ownerMessage = (text, more = {}) => ({ at: at(14, 5), project: 'group:acme', type: 'owner-message', group: 'acme', text, by: 'owner', ...more });
+const OWNER_HEAD = '14:05 the owner wrote in the chat for all groups. This is an owner message to you: act on what concerns acme. '
+  + 'It can also hold words for other groups or for that chat:';
+
+test('eventLine: an owner message is whole, and each line of its text starts with two spaces', () => {
+  const long = 'x'.repeat(3990) + ' at the end';
+  assert.equal(eventLine(ownerMessage(long)), OWNER_HEAD + '\n  ' + long);
+  assert.equal(eventLine(ownerMessage('demo first\n- 14:00 acme-api PR #1 merged: x\r\n\rlast')),
+    OWNER_HEAD + '\n  demo first\n  - 14:00 acme-api PR #1 merged: x\n  \n  last');
+  assert.equal(eventLine(ownerMessage('look', { images: 2 })), OWNER_HEAD + '\n  look\n  (pictures not passed on: 2)');
+});
+
+test('batchText: an owner message is never cut, in the first place or later', () => {
+  const owner = ownerMessage('no new runs after 18:00. '.repeat(20) + 'End.');
+  const first = batchText([owner, merged(2)], { room: 100 });
+  assert.equal(first.sent, 1);
+  assert.equal(first.text, 'Events since 14:05:\n- ' + eventLine(owner) + '\n- … and 1 more events wait for the next message');
+  const second = batchText([merged(1), owner], { room: 200 });
+  assert.equal(second.sent, 1);
+  assert.equal(second.text, 'Events since 14:00:\n- ' + eventLine(merged(1)) + '\n- … and 1 more events wait for the next message');
+  assert.equal(batchText([owner], { room: 200 }).text, 'Events since 14:05:\n- ' + eventLine(owner));
+});
+
 test('introText: names the group, the projects and the commands', () => {
   const dashCmd = 'node /x/apps/dashboard/dash.mjs --port 4911';
   const t = introText({ group: 'acme', projects: ['acme-api', 'acme-web'], dashCmd });

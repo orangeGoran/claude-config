@@ -1,0 +1,15 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The chat for all groups can now pass your message to the group conductors. Name
+  the groups, or say all groups, and each conductor gets exactly your words. A second
+  request for the same message does not send it to a group again. A conductor that is off gets nothing, and the chat tells you so. A message can have
+  at most 4,000 characters, and pictures do not go with it.
+internal: |
+  New command `dash tell <group>… | --all [--message <n>]` and
+  `POST /api/global-chat/tell`. Neither takes a text: the server adds the owner's
+  message of the running turn, which it keeps only in memory. New event
+  `owner-message` in the conductor queue; `batchText()` never cuts it. `addEvents()`
+  has an optional `onQueued`. Restart the dashboard, then click **New chat** in
+  **All groups**, so that the chat starts with the new allow rules.

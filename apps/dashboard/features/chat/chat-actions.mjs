@@ -120,6 +120,8 @@ export function chatActionsRoutes(ctx) {
     const own = proj.isGroup && !opts.fromConductor && said && !said.startsWith('/') ? ctx.conductorNow().shadow.ownerId(proj.group, slug) : null;
     const shadowId = opts.shadow || own, claudeBusy = !!(ch.busy || ch.shadowTurn);
     if (shadowId && !claudeBusy) ch.shadowTurn = { id: shadowId, cmds: [] };
+    // the owner's own words, without the intro that `q` can hold: `dash tell` can pass only these to the conductors
+    if (proj.isAll) ctx.globalChatNow().said(ch, { text: String(b.text || '').trim().slice(0, 20000), images: imgs.length });
     ctx.chatSessionNow().chatSend(ch, { type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content } });
     ch.busy = true;
     ch.partial = '';
@@ -500,7 +502,7 @@ export function chatActionsRoutes(ctx) {
    */
   const chatSendOwner = async (proj, slug, b) => {
     let grant = null, text = null;
-    if (proj.isAll && b.commitAdd != null) return { ok: false, output: 'The chat for all groups only reads: it commits nothing.' };
+    if (proj.isAll && b.commitAdd != null) return { ok: false, output: 'The chat for all groups commits nothing.' };
     if (typeof b.commitAdd === 'string') {
       grant = grantOwnerCommit(ctx.chatNow().planSessions(proj, slug).wtPath, b.commitAdd, Date.now(), b.commitMsg);
       if (!grant.ok) return { ok: false, output: grant.error };

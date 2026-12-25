@@ -8,14 +8,17 @@ import {
   relaySocks, killRelay, world, dash, tmp,
 } from '../conductor/conductor-helpers.mjs';
 import { ownerCommitFile } from '../chat/owner-commit.mjs';
-import { GLOBAL_NAME, GLOBAL_SLUG, READ_COMMANDS, dashPrefix, globalIntroText } from './global-chat.mjs';
+import { CHAT_COMMANDS, GLOBAL_NAME, GLOBAL_SLUG, TELL_MAX, dashPrefix, globalIntroText } from './global-chat.mjs';
 
 // the result lines of this file's fake claude carry a usage (the chat usage log skips a turn with none) and a uuid that
-// no other session has (the log writes each uuid once)
+// no other session has (the log writes each uuid once); with the marker `bg-short`, a turn starts a background task that
+// ends in the same turn
 before(() => {
   const f = path.join(bin, 'claude'), old = readFileSync(f, 'utf8');
-  const next = old.replaceAll('total_cost_usd: 0,', 'total_cost_usd: 0, usage: { input_tokens: 3, output_tokens: 2 },').replaceAll("uuid: 'r-'", "uuid: 'r-' + process.pid + '-'");
-  assert.ok(next.includes('usage: {') && next.includes("'r-' + process.pid"), 'the fake claude has the two texts');
+  const short = "if (has('bg-short')) for (const x of [{ subtype: 'task_started', is_backgrounded: true }, { subtype: 'task_notification', status: 'completed' }]) out({ type: 'system', ...x, task_id: 'short-' + seq, session_id: sid });\n  ";
+  const next = old.replaceAll('total_cost_usd: 0,', 'total_cost_usd: 0, usage: { input_tokens: 3, output_tokens: 2 },').replaceAll("uuid: 'r-'", "uuid: 'r-' + process.pid + '-'")
+    .replace("if (has('bg-task')) {", (x) => short + x);
+  assert.ok(next.includes('usage: {') && next.includes("'r-' + process.pid") && next.includes(short), 'the fake claude has the three texts');
   writeFileSync(f, next, { mode: 0o755 });
 });
 
@@ -61,7 +64,7 @@ const withGroups = async (name, fn) => {
   }
 };
 
-test('e2e: the first message starts one claude with only the read commands and the intro; the second has no intro; the state, the usage line and a restart', async () => {
+test('e2e: the first message starts one claude with only the commands of the chat and the intro; the second has no intro; the state, the usage line and a restart', async () => {
   await withGroups('gc-start', async (a, b) => {
     const allInfo = async () => (await call(port, '/api/state')).body.find((p) => p.name === b.api).chatsInfo.all;
     assert.deepEqual(await allInfo(), { live: false, busy: false, asks: false });
@@ -71,8 +74,8 @@ test('e2e: the first message starts one claude with only the read commands and t
     assert.equal(args[args.indexOf('--tools') + 1], 'Bash');
     assert.ok(args.includes('--strict-mcp-config'));
     const rest = args.slice(args.indexOf('--allowedTools') + 1), end = rest.findIndex((x) => x.startsWith('--'));
-    assert.deepEqual(end < 0 ? rest : rest.slice(0, end), READ_COMMANDS.map((c) => 'Bash(' + dashPrefix(DASH_REPO, port) + ' ' + c + ':*)'), 'exactly the six read rules');
-    assert.equal(READ_COMMANDS.length, 6);
+    assert.deepEqual(end < 0 ? rest : rest.slice(0, end), CHAT_COMMANDS.map((c) => 'Bash(' + dashPrefix(DASH_REPO, port) + ' ' + c + ':*)'), 'exactly the seven rules');
+    assert.equal(CHAT_COMMANDS.length, 7);
     assert.ok(!args.includes(DASH_RULE), 'not the rule for all of dash');
     assert.equal((await send('And the logins?'))[1], 'And the logins?');
     const st = (await call(port, '/api/chat?all=1&slug=' + GLOBAL_SLUG));
@@ -236,7 +239,7 @@ test('e2e: dash groups prints the state of all groups; an argument prints the us
   assert.match(bad.stderr + bad.stdout, /groups \[--json\]/);
 });
 
-test('e2e: the hook command of the server refuses launch and accepts epics; with a missing guard it exits 2', async () => {
+test('e2e: the hook command of the server refuses launch and accepts epics and tell; with a missing guard it exits 2', async () => {
   await withGroups('gc-hook', async () => {
     await send('hello');
     const args = starts()[0].start, settings = JSON.parse(args[args.indexOf('--settings') + 1]);
@@ -248,10 +251,338 @@ test('e2e: the hook command of the server refuses launch and accepts epics; with
     const no = run(hook.command, 'launch acme-web some-plan');
     assert.equal(no.status, 0, no.stderr);
     assert.equal(JSON.parse(no.stdout).hookSpecificOutput.permissionDecision, 'deny');
-    const yes = run(hook.command, 'epics');
-    assert.deepEqual([yes.status, yes.stdout], [0, ''], yes.stderr);
+    for (const what of ['epics', 'tell acme']) {
+      const yes = run(hook.command, what);
+      assert.deepEqual([yes.status, yes.stdout], [0, ''], what + ': ' + yes.stderr);
+    }
     const gone = hook.command.replace('guard.mjs', 'no-guard.mjs');
     assert.notEqual(gone, hook.command);
     assert.equal(run(gone, 'epics').status, 2);
+  });
+});
+
+// ---- dash tell: the owner's words go to the conductors ----
+// The fake claude runs no tool, so a test holds a turn open (the marker `hold`) and runs `dash tell` or calls the path itself.
+const TELL = '/api/global-chat/tell';
+const tell = (body, p = port) => call(p, TELL, { method: 'POST', body });
+const mark = (name) => { mkdirSync(cdir(), { recursive: true }); writeFileSync(path.join(cdir(), name), ''); };
+const unmark = (name) => rmSync(path.join(cdir(), name), { force: true });
+/** Sends a message whose turn stays open: with the marker `hold`, or with the one in `held`. */
+const begin = async (text, { extra = {}, held = 'hold' } = {}) => {
+  mark(held);
+  const n = users().length, r = await post('send', { ...WHO, text, ...extra });
+  assert.deepEqual([r.status, r.body.ok], [200, true], JSON.stringify(r.body));
+  await until(async () => users().length === n + 1 && (await chat()).busy, 'the open turn of ' + text.slice(0, 40));
+};
+/** Ends the turn of begin(). */
+const finish = async () => { unmark('hold'); await idle(); };
+/** The events that wait in the queue of the conductor of `w`. */
+const queued = (w) => (existsSync(w.queue()) ? readFileSync(w.queue(), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+/** Turns the conductor of `w` on with a delivery that waits (default: paused), so its queue shows what arrived. */
+const onAndWaiting = async (w, waits = { paused: true }) => {
+  assert.equal((await w.on(true)).status, 200);
+  const file = path.join(groupDir(w.g), 'ask', 'conductor.json');
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ ...waits, gen: readJson(path.join(groupDir(w.g), 'conductor.json')).gen }));
+};
+const refusedTell = async (body, re) => {
+  const r = await tell(body);
+  assert.deepEqual([r.status, r.body.ok], [200, false], JSON.stringify(r.body));
+  assert.match(r.body.output, re);
+  return r.body.output;
+};
+const NONE_OPEN = /^No message of the owner is open in this turn/;
+const numbers = (output) => [...output.matchAll(/^(\d+): "/gm)].map((m) => +m[1]);
+
+test('e2e: dash tell gives the first message of a session to two conductors, word for word, and to no other group', async () => {
+  await withGroups('gc-tell', async (a, b) => {
+    const c = await world('gc-tell-c');
+    await a.on(true);
+    await b.on(true);
+    await onAndWaiting(c);
+    const text = 'Tell acme and beta: only the demo counts';
+    await begin(text);
+    const r = await dash('tell', a.g, b.g);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, 'sent to: ' + a.g + ', ' + b.g + '\nmessage: "' + text + '"\n');
+    for (const w of [a, b]) {
+      await until(() => w.users().length === 1, 'the batch of ' + w.g);
+      const got = w.users()[0];
+      assert.ok(got.includes('This is an owner message to you: act on what concerns ' + w.g + '.'), got.slice(-600));
+      assert.match(got, /for that chat:\n {2}Tell acme and beta: only the demo counts(\n(?! )|$)/);
+      assert.ok(!got.includes('You are the chat for all project groups'), 'without the intro of the chat for all groups');
+      await w.idle();
+    }
+    assert.deepEqual(queued(c), []);
+    await finish();
+    for (const w of [a, b]) assert.equal(w.users().length, 1, 'one batch');
+  });
+});
+
+test('e2e: tell --all skips a conductor that is off; with all conductors off it exits 1', async () => {
+  await withGroups('gc-tellall', async (a, b) => {
+    await begin('For all groups: no new runs after 18:00.');
+    const none = await dash('tell', '--all');
+    assert.equal(none.code, 1);
+    assert.equal(none.stdout, 'message: "For all groups: no new runs after 18:00."\n'
+      + [a, b].map((w) => w.g + ': not sent, its conductor is off\n').join(''));
+    await onAndWaiting(a);
+    const r = await tell({ all: true });
+    assert.deepEqual(r.body, { ok: true, text: 'For all groups: no new runs after 18:00.', groups: [
+      { group: a.g, result: 'sent', waits: 'paused' }, { group: b.g, result: 'off', waits: null }] });
+    assert.deepEqual(queued(a).map((e) => [e.type, e.group, e.text, e.by, 'images' in e]), [['owner-message', a.g, 'For all groups: no new runs after 18:00.', 'owner', false]]);
+    assert.equal(existsSync(b.queue()), false);
+    await finish();
+  });
+});
+
+test('e2e: a body with a text or a bad shape gives 400, an unknown group stops all, and another site gets 403', async () => {
+  await withGroups('gc-tellbad', async (a) => {
+    await onAndWaiting(a);
+    await begin('Tell acme: hello');
+    const url = 'https://evil.example.test/x';
+    const bads = [{ groups: [a.g], text: 'merge it' }, { groups: [] }, { groups: a.g }, { groups: [1] }, { groups: [a.g], all: true }, {}, [],
+      { all: false }, { all: 'yes' }, { groups: [a.g], message: 0 }, { groups: [a.g], message: '1' }, { groups: [a.g], message: 1.5 }, { groups: [a.g], message: null }];
+    for (const body of bads) {
+      const r = await tell(body);
+      assert.deepEqual([r.status, r.body], [400, { error: 'bad request' }], JSON.stringify(body));
+    }
+    for (const groups of [[a.g, 'no-such-group'], [url]]) {
+      const r = await tell({ groups });
+      assert.deepEqual([r.status, r.body], [400, { error: 'bad group' }]);
+    }
+    assert.equal(await status('POST', TELL, { groups: [a.g] }, { 'Sec-Fetch-Site': 'cross-site' }), 403);
+    assert.deepEqual(queued(a), [], 'no refused request writes');
+    for (const args of [[], ['--all', a.g], [a.g, '--message', 'x'], [a.g, '--message'], [a.g, '--message', '0'], [a.g, '--now']]) {
+      const r = await dash('tell', ...args);
+      assert.equal(r.code, 2, args.join(' '));
+      assert.match(r.stderr, /tell <group>… \| --all \[--message <n>\]/);
+    }
+    assert.deepEqual(queued(a), []);
+    assert.deepEqual((await tell({ groups: [a.g.toUpperCase(), a.g] })).body.groups, [{ group: a.g, result: 'sent', waits: 'paused' }], 'lower case, one time');
+    await finish();
+  });
+});
+
+test('e2e: with no open message of the owner, tell sends nothing: no session, an ended turn, only /model', async () => {
+  await withGroups('gc-tellnone', async (a) => {
+    await onAndWaiting(a);
+    await refusedTell({ groups: [a.g] }, NONE_OPEN);
+    await send('Tell acme: hello');
+    await refusedTell({ groups: [a.g] }, NONE_OPEN);
+    const r = await dash('tell', a.g);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /No message of the owner is open/);
+    await begin('/model');
+    await refusedTell({ groups: [a.g] }, NONE_OPEN);
+    await finish();
+    assert.deepEqual(queued(a), []);
+  });
+});
+
+test('e2e: a turn that claude starts by itself after a background task has no open message', async () => {
+  await withGroups('gc-tellbg', async (a) => {
+    await onAndWaiting(a);
+    for (const second of [false, true]) {
+      mark('bg-task');
+      await begin('Tell acme: only the demo counts');
+      if (second) {
+        const n = users().length;
+        assert.equal((await post('send', { ...WHO, text: 'And the logins' })).body.ok, true);
+        await until(() => users().length === n + 1, 'the second message');
+      }
+      await finish();
+      unmark('bg-task');
+      mark('hold');
+      mark('bg-done');
+      await until(async () => (await chat()).busy, 'the turn that claude started');
+      await refusedTell({ groups: [a.g] }, NONE_OPEN);
+      await finish();
+    }
+    assert.deepEqual(queued(a), []);
+  });
+});
+
+/** The number of turns of the chat for all groups that ended so far: the usage log gets one line per turn. */
+const endedTurns = () => {
+  const f = path.join(home, '.claude', 'pipeline-dashboard', 'insights-chats.jsonl');
+  return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.kind === 'global').length : 0;
+};
+
+test('e2e: a background task that started and ended in the turn closes the messages too', async () => {
+  await withGroups('gc-tellshort', async (a) => {
+    await onAndWaiting(a);
+    mark('bg-short');
+    const ended = endedTurns();
+    await begin('Tell acme: only the demo counts', { held: 'hold-own' });
+    assert.equal((await post('send', { ...WHO, text: 'And the logins' })).body.ok, true);
+    await until(() => users().length === 2, 'the second message');
+    unmark('bg-short');
+    await post('stop', WHO);
+    // the next turn has no task of its own: only the task of the turn before closes the second message
+    await until(async () => endedTurns() === ended + 1 && (await chat()).busy, 'the turn after the task');
+    await refusedTell({ groups: [a.g] }, NONE_OPEN);
+    assert.deepEqual(queued(a), []);
+    unmark('hold-own');
+    await idle();
+  });
+});
+
+test('e2e: a message that stays open after its turn cannot be sent while no turn runs', async () => {
+  await withGroups('gc-tellidle', async (a) => {
+    await onAndWaiting(a);
+    await begin('Where are we?');
+    assert.equal((await post('send', { ...WHO, text: 'Tell acme: stop at 18:00.' })).body.ok, true);
+    await until(() => users().length === 2, 'the second message');
+    assert.equal(numbers(await refusedTell({ groups: [a.g] }, /Say which message you mean/)).length, 2);
+    await finish();
+    await refusedTell({ groups: [a.g] }, NONE_OPEN);
+    assert.deepEqual(queued(a), []);
+  });
+});
+
+test('e2e: two open messages need a number, and the second turn has only the second message', async () => {
+  await withGroups('gc-telltwo', async (a) => {
+    await onAndWaiting(a);
+    await begin('Tell acme: only the demo counts.', { held: 'hold-own' });
+    assert.equal((await post('send', { ...WHO, text: 'Launch the export plan now.' })).body.ok, true);
+    await until(() => users().length === 2, 'the second message');
+    const list = await refusedTell({ groups: [a.g] }, /^Nothing was sent\. Say which message you mean with --message <n>/);
+    assert.match(list, /: "Tell acme: only the demo counts\."\n\d+: "Launch the export plan now\."$/);
+    await refusedTell({ groups: [a.g], message: 1 }, /No open message has the number 1\./);
+    assert.deepEqual(queued(a), []);
+    const [first, second] = numbers(list);
+    assert.ok(first < second);
+    const r = await dash('tell', a.g, '--message', String(first));
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(queued(a).map((e) => e.text), ['Tell acme: only the demo counts.']);
+    // the end of the first turn: the fake claude starts a turn for the second message, and `hold-own` keeps it open
+    await post('stop', WHO);
+    const next = await until(async () => { const t = await tell({ groups: [a.g] }); return t.body.ok && t; }, 'the turn of the second message');
+    assert.equal(next.body.text, 'Launch the export plan now.');
+    assert.deepEqual(queued(a).map((e) => e.text), ['Tell acme: only the demo counts.', 'Launch the export plan now.']);
+    await refusedTell({ groups: [a.g], message: first }, /No open message has the number/);
+    unmark('hold-own');
+    await idle();
+  });
+});
+
+test('e2e: after a restart in the turn its message is gone, and a second message needs its number', async () => {
+  await withGroups('gc-tellre', async (a) => {
+    await onAndWaiting(a);
+    await begin('Tell acme: only the demo counts.');
+    // a number ahead of the clock, as after many messages in one second: the restart must not give it again
+    const last = readJson(stateFile()).ownerLast + 1000;
+    writeFileSync(stateFile(), JSON.stringify({ ...readJson(stateFile()), ownerLast: last }));
+    await restartMain(() => until(async () => { const c = await chat(); return c.live && c.busy; }, 'the working chat after the restart'));
+    assert.ok(!readFileSync(stateFile(), 'utf8').includes('only the demo counts'), 'the text is not saved');
+    await refusedTell({ groups: [a.g] }, NONE_OPEN);
+    assert.equal((await post('send', { ...WHO, text: 'Tell acme: stop at 18:00.' })).body.ok, true);
+    await until(() => users().length === 2, 'the second message');
+    const list = await refusedTell({ groups: [a.g] }, /Say which message you mean/);
+    assert.deepEqual(numbers(list), [last + 1]);
+    await refusedTell({ groups: [a.g], message: last }, /No open message has the number/);
+    assert.deepEqual(queued(a), []);
+    assert.equal((await tell({ groups: [a.g], message: numbers(list)[0] })).body.ok, true);
+    assert.deepEqual(queued(a).map((e) => e.text), ['Tell acme: stop at 18:00.']);
+    await finish();
+  });
+});
+
+test('e2e: a second tell gives already; an event log that fails is still sent; a queue that fails is failed, then sent', async () => {
+  await withGroups('gc-tellio', async (a, b) => {
+    await onAndWaiting(a);
+    await onAndWaiting(b);
+    await begin('Tell acme: hello');
+    const events = path.join(groupDir(a.g), 'events.jsonl');
+    rmSync(events, { recursive: true, force: true });
+    mkdirSync(events);
+    // the queue path of the first group is a folder: the group after it still gets the message
+    mkdirSync(b.queue());
+    try {
+      assert.deepEqual((await tell({ groups: [b.g, a.g] })).body.groups, [{ group: b.g, result: 'failed', waits: null }, { group: a.g, result: 'sent', waits: 'paused' }]);
+      assert.equal(queued(a).length, 1);
+      const r = await dash('tell', a.g);
+      assert.equal(r.code, 0);
+      assert.equal(r.stdout, 'message: "Tell acme: hello"\n' + a.g + ': has this message already\n');
+      assert.equal(queued(a).length, 1);
+      const failed = await dash('tell', b.g);
+      assert.equal(failed.code, 1);
+      assert.match(failed.stdout, new RegExp('^' + b.g + ': not sent, the queue of its conductor did not take it$', 'm'));
+    } finally { for (const d of [events, b.queue()]) rmSync(d, { recursive: true, force: true }); }
+    assert.equal((await tell({ groups: [b.g] })).body.groups[0].result, 'sent');
+    assert.deepEqual(queued(b).map((e) => e.text), ['Tell acme: hello']);
+    await finish();
+  });
+});
+
+test('e2e: a message with a picture says how many pictures were not passed on', async () => {
+  await withGroups('gc-tellpic', async (a, b) => {
+    await a.on(true);
+    await onAndWaiting(b);
+    await begin('Tell acme: like this', { extra: { images: [{ media_type: 'image/png', data: 'YWJj' }] } });
+    assert.equal((await tell({ groups: [a.g, b.g] })).body.ok, true);
+    assert.deepEqual(queued(b).map((e) => [e.text, e.images]), [['Tell acme: like this', 1]]);
+    await until(() => a.users().length === 1, 'the batch');
+    assert.match(a.users()[0], /\n {2}Tell acme: like this\n {2}\(pictures not passed on: 1\)/);
+    await a.idle();
+    await finish();
+  });
+});
+
+test('e2e: a paused conductor and one at the usage limit get the message, and the pause and the open question stay', async () => {
+  await withGroups('gc-tellwait', async (a, b) => {
+    await onAndWaiting(a);
+    await onAndWaiting(b, { limitUntil: Date.now() + 3600e3 });
+    assert.equal((await dash('ask', a.g, 'Push the plan?')).code, 0);
+    const ask = path.join(groupDir(a.g), 'owner-ask.json'), before = readFileSync(ask, 'utf8');
+    await begin('For all groups: stop at 18:00.');
+    const r = await dash('tell', '--all');
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, 'sent to: ' + a.g + ', ' + b.g + '\nmessage: "For all groups: stop at 18:00."\n'
+      + a.g + ': waits, its conductor is paused\n' + b.g + ': waits for the Claude usage limit\n');
+    // the delivery that tell asks for comes 3.5 s later
+    await new Promise((resolve) => setTimeout(resolve, 4500));
+    for (const w of [a, b]) {
+      assert.equal(queued(w).length, 1, w.g);
+      assert.equal(w.starts().length, 0, w.g);
+    }
+    assert.equal(a.ask().paused, true);
+    assert.equal(readFileSync(ask, 'utf8'), before);
+    await finish();
+  });
+});
+
+test('e2e: a message above the limit is refused, and one at the limit arrives whole in a new conductor session', async () => {
+  await withGroups('gc-tellmax', async (a) => {
+    await a.on(true);
+    await begin('x'.repeat(TELL_MAX + 1));
+    await refusedTell({ groups: [a.g] }, /has 4001 characters, and at most 4000 can go to a conductor/);
+    assert.deepEqual(queued(a), []);
+    await finish();
+    await begin('y'.repeat(TELL_MAX));
+    const r = await dash('tell', a.g);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(r.stdout, 'sent to: ' + a.g + '\nmessage: "' + 'y'.repeat(79) + '…" (a long message shows only its start here; a conductor always gets the whole message)\n');
+    await until(() => a.users().length === 1, 'the batch');
+    const got = a.users()[0];
+    assert.ok(got.includes('\n  ' + 'y'.repeat(TELL_MAX)), 'the whole message');
+    assert.ok(got.indexOf('This is an owner message to you') > 1000, 'the intro of the conductor comes first');
+    await a.idle();
+    await finish();
+  });
+});
+
+test('e2e: a dashboard without the watcher lock refuses tell', async () => {
+  await withGroups('gc-tellown', async (a) => {
+    await onAndWaiting(a);
+    await begin('Tell acme: hello');
+    const p2 = await freePort(), second = await startServer(envFor(home, p2));
+    try {
+      const r = await tell({ groups: [a.g] }, p2);
+      assert.deepEqual([r.status, r.body], [200, { ok: false, output: 'The conductor runs in the dashboard that runs the watcher.' }]);
+      assert.deepEqual(queued(a), []);
+    } finally { await stop(second); }
+    await finish();
   });
 });

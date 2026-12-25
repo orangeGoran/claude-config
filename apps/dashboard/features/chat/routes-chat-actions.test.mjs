@@ -60,7 +60,7 @@ test('a send with commitAdd to the chat for all groups is refused before a grant
     conductorNow: () => ({ ownsConductors: () => true }), json: (res, code, body) => replies.push([code, body]) }));
   const send = own.routes.find((r) => r.path === '/api/chat/send').handler;
   for (const commitAdd of ['git add a.txt', '', ['a.txt']]) await send({ res: 'R', b: { all: 1, slug: 'global', text: 'Do it', commitAdd } });
-  assert.deepEqual(replies, Array(3).fill([200, { ok: false, output: 'The chat for all groups only reads: it commits nothing.' }]));
+  assert.deepEqual(replies, Array(3).fill([200, { ok: false, output: 'The chat for all groups commits nothing.' }]));
 });
 test('switch and close-tab answer the exact text for a session that is not a tab', () => {
   const { dir, actions } = setup();

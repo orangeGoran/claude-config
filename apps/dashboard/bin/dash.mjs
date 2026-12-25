@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// The dash CLI of the conductor: reads the checklist, the epics, the state of all groups, the events and a plan of a running plans dashboard, adds a
+// The dash CLI of the conductor and of the chat for all groups: reads the checklist, the epics, the state of all groups,
+// the events and a plan of a running plans dashboard, passes a message of the owner to the conductors (tell), adds a
 // note to a group's ledger.md, gives work to a lead chat, starts a plan through the watcher, pushes plan files, starts
 // a bootstrap upgrade, writes a Contracts jump plan, sends /merge-parent to a plan chat, posts the questions for the
 // PO of a plan or a stopped run (ask-po), resumes a stopped run after the PO answers (resume), asks the owner, sets the
@@ -10,6 +11,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] epics [<group>] [--no-epic] [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] groups [--json]
+//   node apps/dashboard/dash.mjs [--port <n>] tell <group>… | --all [--message <n>]   (in a turn of the chat for all groups; the server adds the owner's words)
 //   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
 //   node apps/dashboard/dash.mjs [--port <n>] plan <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] note <group> <text…>
@@ -52,6 +54,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
   node apps/dashboard/dash.mjs [--port <n>] epics [<group>] [--no-epic] [--json]
   node apps/dashboard/dash.mjs [--port <n>] groups [--json]
+  node apps/dashboard/dash.mjs [--port <n>] tell <group>… | --all [--message <n>]
   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
   node apps/dashboard/dash.mjs [--port <n>] plan <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] note <group> <text…>
@@ -314,6 +317,43 @@ const ask = async (rest) => {
   const text = words.join(' ').replace(/\\n/g, '\n');
   refused(await call('/api/conductor/ask', { method: 'POST', body: clear ? { group, clear: true } : { group, text } }));
   console.log(clear ? 'cleared' : 'asked');
+};
+
+/** The line of `dash tell` for each result that needs one; a `sent` with a wait has its own text. */
+const TELL_LINES = {
+  already: 'has this message already',
+  off: 'not sent, its conductor is off',
+  failed: 'not sent, the queue of its conductor did not take it',
+};
+/** The line of `dash tell` for a group that got the message, but whose conductor waits. */
+const TELL_WAITS = { paused: 'waits, its conductor is paused', limit: 'waits for the Claude usage limit' };
+
+/**
+ * Passes one message of the owner in the chat for all groups to the conductors of the groups (POST /api/global-chat/tell).
+ * It takes no text: the server has the owner's words. Prints who got it, and exits 1 when no group has it.
+ */
+const tell = async (rest) => {
+  const words = [...rest];
+  let message;
+  if (words.includes('--message')) {
+    const n = flag(words, '--message');
+    if (!/^[1-9]\d*$/.test(n ?? '') || !Number.isSafeInteger(+n)) bad();
+    message = +n;
+  }
+  const all = words.includes('--all'), names = words.filter((w) => w !== '--all');
+  if (all === names.length > 0 || names.some((w) => w.startsWith('--'))) bad();
+  const d = refused(await call('/api/global-chat/tell', { method: 'POST',
+    body: { ...(all ? { all: true } : { groups: names }), ...(message ? { message } : {}) } }));
+  const sent = d.groups.filter((g) => g.result === 'sent');
+  if (sent.length) console.log('sent to: ' + sent.map((g) => g.group).join(', '));
+  // without this note the chat tells the owner that it cannot confirm the rest of a long message
+  const note = d.text.endsWith('…') ? ' (a long message shows only its start here; a conductor always gets the whole message)' : '';
+  console.log('message: "' + d.text + '"' + note);
+  for (const g of d.groups) {
+    const line = g.result === 'sent' ? TELL_WAITS[g.waits] : TELL_LINES[g.result];
+    if (line) console.log(g.group + ': ' + line);
+  }
+  if (!d.groups.some((g) => g.result === 'sent' || g.result === 'already')) process.exitCode = 1;
 };
 
 /**
@@ -633,7 +673,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, epics, groups, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'sprint-merge-session': sprintMergeSessionCmd, 'merge-back': mergeBackCmd, board, notify };
+const COMMANDS = { ledger, epics, groups, tell, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'sprint-merge-session': sprintMergeSessionCmd, 'merge-back': mergeBackCmd, board, notify };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();
