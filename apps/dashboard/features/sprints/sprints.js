@@ -1,4 +1,5 @@
 import { icon } from '../../page/js/icons.js';
+import { autoMergeHtml } from './sprint-auto-merge.js';
 import { sprintMergingNext } from './sprint-merging.js';
 import { sprintSyncProblems } from './sprint-problems.js';
 let ctx;
@@ -638,7 +639,7 @@ function sprintSyncHtml(s, now = Date.now()) {
  * filter pills of its sections (ctx.ckSprintTab) with the done count and a progress line; the time line of its checkpoints;
  * the "Next" card (sprintNextHtml() with `cond`, the conductor); the table of the tickets in the sprint's order
  * (sprintRowHtml(); the pill filter shows the tickets of one CK_TK_BUCKETS key); the go plans of `go` (the conductor's go list) that it holds; its errors;
- * in the footer the holds and cut rule, the deadline (with "sprint/<name>" for a sprint with a branch, "on the base branch" for a live one with no branch) and the engine row (sprintEnginesHtml()); and after the
+ * in the footer the holds and cut rule, the deadline (with "sprint/<name>" for a sprint with a branch, "on the base branch" for a live one with no branch), the engine row (sprintEnginesHtml()) and the merge setting (autoMergeHtml()); and after the
  * footer one red line per PO review request with an error (reviewLinesHtml()). Ended sprints are in sprintHistoryHtml(); an ended sprint
  * that a plan still names gets a warning card here, with a closed fold (ckFolds key `sprint:<name>`) that shows its
  * table (sprintDetailHtml(), with no Next card). With `pick` (a sprint name; the sprint pill that is selected), only that
@@ -736,7 +737,7 @@ function sprintBoxHtml(list, now = Date.now(), go = [], cond = null, pick = null
         // the sprint issue on GitHub (docs/plans-dashboard.md, "The sprint issue"), and its last error
         (s.issue && s.issue.url ? ' · <a href="' + ctx.escA(s.issue.url) + '" target="_blank" rel="noopener">issue #' + ctx.esc(String(s.issue.number || '')) + '</a>' : '') +
         (s.issue && s.issue.error ? ' · <span class="bad">issue: ' + ctx.esc(s.issue.error) + '</span>' : '') +
-        (s.label && s.label.error ? ' · <span class="bad">label: ' + ctx.esc(s.label.error) + '</span>' : '') + '</span>' + (merging ? '' : sprintEnginesHtml(s)) + '</div>' +
+        (s.label && s.label.error ? ' · <span class="bad">label: ' + ctx.esc(s.label.error) + '</span>' : '') + '</span>' + (merging ? '' : sprintEnginesHtml(s) + autoMergeHtml(s, ctx)) + '</div>' +
       // the PO review requests that failed or are not confirmed (docs/plans-dashboard.md, "PO review handoff")
       reviewLinesHtml(s.reviews) + '</div>';
     groups[s.status].push(h);

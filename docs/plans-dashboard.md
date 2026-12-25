@@ -1202,6 +1202,7 @@ Events are written at most once: a crash can lose an event, but never repeats on
 | `sprint-checkpoint` | `sprint`, `checkpoint` (its text), `id` (the first time the checkpoint is reached) |
 | `sprint-checkpoint-missed` | `sprint`, `checkpoint`, `id` (the first time its time passed before it was reached) |
 | `sprint-po-review` | `sprint`, `pull`, `error` (the PO review of a sprint PR was not requested) |
+| `sprint-auto-merge` | `sprint`, `result` (`on`, `off`, `merged`, `failed`), `pull` (with `merged` and `failed`), `reason` (with `failed`): the [merge setting](#the-merge-setting-of-a-sprint) changed, or the dashboard merged a sprint PR or could not merge it |
 
 A `triage-ticket` event comes once for each new open issue with the labels `from-pipeline` and `needs-triage` (see [Groups and the checklist](#groups-and-the-checklist)), with one notification that opens the checklist of the group. An issue that is closed and opened again gives a new event, but not while the list is full (100 issues): then the dashboard keeps the numbers it saw, so the issue does not notify again. The first read of a repo makes no event.
 
@@ -1229,7 +1230,7 @@ The search box under the checklist title (key `/`) searches the tickets of all s
 
 #### Merge queues
 
-A merge queue is one repo and one target branch, so a PR that is stuck in one sprint never holds a PR of another branch. The line over the rows names the branch and the count, for example `acme-web → sprint/lang-demo · 3 · merge next: #453`. A stacked PR is in the queue of its parent. The queues with a PR to merge come first. The queues only show: you merge.
+A merge queue is one repo and one target branch, so a PR that is stuck in one sprint never holds a PR of another branch. The line over the rows names the branch and the count, for example `acme-web → sprint/lang-demo · 3 · merge next: #453`. A stacked PR is in the queue of its parent. The queues with a PR to merge come first. The queues only show: you merge, or the dashboard does for a sprint with [the merge setting](#the-merge-setting-of-a-sprint) on.
 
 | Status | Meaning |
 | --- | --- |
@@ -1734,6 +1735,34 @@ The review request is the only write on the PR: no comment, and the PR stays a d
 
 The records are in `groups/<group>/po-review.json`, one per PR: `sprint`, `project`, `plan`, `url`, `title`, `requested`, `unconfirmed`, `refused`, `todo`, `done`, `error`, `at`, and when needed `posting`, `trusted`, `retryAfter` and `prClosed`.
 
+### The merge setting of a sprint
+
+You can let the dashboard merge the finished PRs of one sprint into its branch `sprint/<name>`. The setting is the checkbox **Merge ready PRs into sprint/<name>** in the footer of the sprint card. It is off for each new sprint. Only you set it: the page asks you to confirm before it goes on, and switching it off asks nothing.
+
+Example (made-up values): the group `acme` has the active sprint `try-out` with a branch, and its plan `20261224-100000-list` has the draft PR `example/acme-api#13` to `sprint/try-out`. You tick the box and confirm. The checks of #13 are green and no question is open, so the dashboard marks #13 ready, and the card says `#13: marked ready, checked again before the merge`. At a later tick it reads #13 again and merges its commit into `sprint/try-out`. The conductor gets one event for the setting and one for the merge. The PR `acme-api#14` has a box with no tick, so the card says `#14 waits for you: 1 box in the PR has no tick`.
+
+**When it merges.** All these conditions must be true. When one is false or cannot be read, the PR waits, and the card shows the reason:
+
+- The sprint is active, its file has no errors, and it runs on its branch. A paused, ended or merging sprint and ⏸ Pause all stop the merges.
+- The plan's `Sprint:` line names the sprint, its run is not live, its status starts with `PR OPEN`, and its finish step is done (a fast run has no finish step).
+- The PR goes from `auto/<slug>` of the same repo to `sprint/<name>`, and its author has write access to the repo.
+- At least one check has passed, and no check fails or runs. Only the newest run of each check counts; of runs with the same name and no workflow name (checks of other apps), the worst one counts. Skipped checks do not count as passed, so a repo with no CI cannot use the setting.
+- GitHub reports no conflict, no reviewer asks for changes, and no branch rule blocks the merge.
+- No question is open: each box in the PR text has a tick, the plan has no question for you or the PO, and the PO answered each question on the tickets.
+- Each earlier PR of the saved merge order (`dash merge-order`) is merged or closed. The parent PR of a stacked PR is merged.
+
+**The draft rule.** The dashboard runs `gh pr ready` one time per PR, when all other conditions are true. When you put the PR back to draft after that, the dashboard leaves it alone, and the card says `it is a draft again: mark it ready or merge it yourself`. When `gh pr ready` fails, you mark the PR ready.
+
+**The merge.** Directly before the merge, the dashboard reads the questions and the PR again. The PR must still have the same last commit. The call names the sprint branch and the commit (`POST /repos/<repo>/merges`) and makes a merge commit. It uses no admin right, does not delete the `auto/<slug>` branch, and merges at most one PR per repo in one tick. A failed merge is tried again after 10 minutes. A merge call that was already sent cannot be stopped: a click after that moment stops only the next merge.
+
+**What stays with you.** You merge the PR from `sprint/<name>` to the base branch (see [Merge-back of a sprint](#merge-back-of-a-sprint)). You also merge a PR whose question has no place for an answer that the dashboard can read: a PO question that is only in the PR text, or a question for you in a PR with no decision sheet. The card then says `merge it yourself`.
+
+**A sprint on the base branch cannot use it.** Its PRs go to the base branch, and the dashboard never merges a PR there by itself. The card says `Automatic merge: not possible, this sprint works on the base branch`.
+
+**The protection.** `POST /api/sprint/auto-merge` with `{ group, name, on }` changes the setting. No `dash` command calls it, and the server refuses a call with no `Origin` header or with the `Origin` of another site. The dashboard has no owner login, so a program on this computer that writes the header by hand can call it, as it can call each other button. Each change of the setting gives one Mac notification and one `sprint-auto-merge` event.
+
+**The files.** `groups/<group>/auto-merge/<name>.json` exists while the setting is on. The watcher removes it when the sprint is over, and a new proposal with the same name starts with the setting off. `groups/<group>/auto-merge-prs.json` holds the record of each PR. When the record file cannot be read, nothing is merged in the group, and each card says `Automatic merge: the record file of the automatic merge cannot be read`. `GET /api/ledger` gives `autoMerge` for each sprint: `{ on, able, waiting: [{ pull, url, reason, done }], error }`; `done: true` marks a line that tells what the dashboard did. The dashboard that holds the watcher lock does the work, and it reads one PR at most once in `DASH_AUTO_MERGE_RECHECK_MS`.
+
 ### Merge-back of a sprint
 
 An ended sprint that ran on its branch stays in the sprint list until its merge-back is done. Its pill, its card and its sidebar row say `merging`, and the "Next" card names what is missing: the open PR to merge, a held repo with its cause, or **Open the merge-back PR** (the same walk as `dash merge-back`, for when the conductor is off). The sprint moves to "Sprint history" when each repo is `merged`, `skipped` or `nothing to merge`. The sprint file says `ended` from the start, so the sprint holds no other plans. The watcher checks each such sprint every 5 minutes, and at its next tick when the PR list shows a change of the merge-back PR. The check opens no PR and starts no suite. The last result is in `groups/<group>/merge-back.json`. When you do not want the work of a closed PR, delete `sprint/<name>` on GitHub: the repo is then `skipped`. Example: you end `lang-demo` → the pill says `merging` and `1 needs you` while acme-api #31 is open; after you merge #31 and acme-web #58, the sprint goes to the history.
@@ -1882,6 +1911,7 @@ The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Mark
 | `DASH_BRANCH_SUITE` | `0` stops the automatic [branch suites](#test-line) (▶ Run now still starts one); `1` turns them on also in a test server with `DASH_TEST_TICK=1` (default on). Only `0` turns off the full suite hold of a merge-back |
 | `DASH_SUITE_MS` | the time from the start of a branch suite run to the next run of the same branch, in milliseconds (default `3600000`, at most 7 days) |
 | `DASH_SUITE_LOOK_MS` | how often a watcher tick reads the branch tips on origin for the branch suites, in milliseconds (default `300000`, at most 1 day); a failed read is tried again on the next tick |
+| `DASH_AUTO_MERGE_RECHECK_MS` | the least time between two reads of one PR by the [merge setting of a sprint](#the-merge-setting-of-a-sprint), in milliseconds (default `60000`) |
 | `DASH_EPICS_MS` | how often the [epics](#epics) are read from GitHub, in milliseconds (default `600000`, at most 1 day); `0` turns it off, and the saved epics still show. It is also off when the watcher is off |
 | `DASH_QUEUE_MS` | how often the [launch queue](#launch-queue) starts the next plan in line, in milliseconds (default `30000`); `0` turns the queue off, and ▶ Launch starts the plans at once. The queue is also off when the watcher is off |
 | `DASH_LAUNCH_GAP_MS` | the least time between two starts, in milliseconds (default `30000`) |
