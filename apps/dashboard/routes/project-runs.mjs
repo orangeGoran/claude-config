@@ -303,6 +303,9 @@ const listPlans = async (proj) => {
       let reportAt = null;
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
       if (proj.hasPipeline && run && !live) markBlocked(run, key, reportAt, launch, chat);
+      // the group that goes first, from the last gate check of this server, only while it is fresh (GATE_FRESH_MS)
+      const gate = live ? null : launch.lastGate();
+      const shareWait = gate && Date.now() - gate.at <= GATE_FRESH_MS ? launch.shareWait(gate, proj.group, key, order) : null;
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
         tickets: ticketsOf(facts), parent: facts.parent, todo: facts.todo, sprint: facts.sprint, baseBranch: facts.base || runBase,
@@ -334,9 +337,15 @@ const listPlans = async (proj) => {
         // why the watcher holds a met plan: its file is not on origin/<base> yet or differs there, or the fetch before
         // the start failed (watch.json pushWaits, #313, #315)
         pushWait: (w && typeof w === 'object' && w.pushWaits && typeof w.pushWaits[slug] === 'string') ? w.pushWaits[slug] : null,
-        // why the auto-resume after a usage limit does not start now (watch.json resumeHolds, #394 D8)
+        // the watcher has a start record of the plan (watch.json launched): it does not start it by its waits again
+        autoStarted: !!(w && typeof w === 'object' && w.launched?.[slug]),
+        // why the auto-resume after a usage limit does not start now (watch.json resumeHolds, #394 D8), or why a run that
+        // Pause all stopped waits for its resume (the slot shares)
         resumeHeld: (!live && w && typeof w === 'object' && w.resumeHolds && typeof w.resumeHolds === 'object'
-          && typeof w.resumeHolds[slug]?.reason === 'string') ? w.resumeHolds[slug].reason : null,
+          && typeof w.resumeHolds[slug]?.reason === 'string') ? w.resumeHolds[slug].reason
+          : gate?.share?.paused.has(key) ? shareWait : null,
+        // the plan waits for a group that goes first (docs/plans-dashboard.md, "Slot shares of the groups")
+        shareWait,
         // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
         slotWhy: live || !launch.lastGate() || Date.now() - launch.lastGate().at > GATE_FRESH_MS ? null : gateText(launch.lastGate()),
         tags: meta[slug]?.tags || [],

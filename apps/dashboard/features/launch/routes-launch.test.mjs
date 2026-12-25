@@ -15,6 +15,8 @@ import { RM_RETRY } from '../../test/teardown.mjs';
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
 const QUOTA_SRC = readFileSync(new URL('./quota-guard.mjs', import.meta.url), 'utf8');
 const HOLDS_SRC = readFileSync(new URL('./line-holds.mjs', import.meta.url), 'utf8');
+const GATE_SRC = readFileSync(new URL('./gate.mjs', import.meta.url), 'utf8');
+const SHARE_SRC = readFileSync(new URL('./share-store.mjs', import.meta.url), 'utf8');
 
 /** writeJsonFile() of server.mjs. */
 const writeJsonFile = (f, o) => {
@@ -99,14 +101,16 @@ const projIn = (ctx, over = {}) => ({
 const rowOf = (l, method, p) => l.routes.find((r) => r.method === method && r.path === p);
 const last = (ctx) => ctx.calls.json.at(-1);
 
-test('routes/launch.mjs imports only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
-  const from = [...SRC.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
-  assert.ok(from.length > 0);
-  assert.deepEqual(from.filter((s) => !s.startsWith('node:') && !s.startsWith('../') && !s.startsWith('./')), []);
+test('routes.mjs, gate.mjs and share-store.mjs import only Node built-ins and repo files (AGENTS.md: no npm dependencies)', () => {
+  for (const [name, src] of [['routes.mjs', SRC], ['gate.mjs', GATE_SRC], ['share-store.mjs', SHARE_SRC]]) {
+    const from = [...src.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
+    assert.ok(from.length > 0, name);
+    assert.deepEqual(from.filter((s) => !s.startsWith('node:') && !s.startsWith('../') && !s.startsWith('./')), [], name);
+  }
 });
 
 test('LAUNCH_NEEDS: every ctx.<name> of the module, and no other; a missing key is named', () => {
-  const used = new Set([...(SRC + QUOTA_SRC + HOLDS_SRC).matchAll(/\bctx\.([A-Za-z_]\w*)/g)].map((m) => m[1]));
+  const used = new Set([...(SRC + QUOTA_SRC + HOLDS_SRC + GATE_SRC + SHARE_SRC).matchAll(/\bctx\.([A-Za-z_]\w*)/g)].map((m) => m[1]));
   assert.deepEqual([...used].filter((n) => !LAUNCH_NEEDS.includes(n)), []);
   assert.deepEqual(LAUNCH_NEEDS.filter((n) => !used.has(n)), []);
   const ctx = fakeCtx();
@@ -117,13 +121,13 @@ test('LAUNCH_NEEDS: every ctx.<name> of the module, and no other; a missing key 
   } finally { ctx.done(); }
 });
 
-test('routes: exactly the twelve rows, with no duplicate', () => {
+test('routes: exactly the fourteen rows, with no duplicate', () => {
   const ctx = fakeCtx();
   try {
     const { routes } = launchRoutes(ctx);
     assert.deepEqual(routes.map((r) => r.method + ' ' + r.path).sort(), [
       '* /api/lanes', '* /api/lanes-all', '* /api/log', '* /api/report', 'GET /api/launch-gate',
-      'POST /api/cleanup', 'POST /api/clear-run', 'POST /api/launch', 'POST /api/launch-gate', 'POST /api/launch-generic',
+      'GET /api/group-shares', 'POST /api/group-shares', 'POST /api/cleanup', 'POST /api/clear-run', 'POST /api/launch', 'POST /api/launch-gate', 'POST /api/launch-generic',
       'POST /api/resume', 'POST /api/unqueue'].sort());
     assert.deepEqual(routeProblems(routes), []);
   } finally { ctx.done(); }
