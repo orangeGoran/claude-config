@@ -27,21 +27,27 @@ export const dockState = (c) => (!c ? 'off' : c.asks ? 'asks' : c.busy ? 'workin
  * `infos` (the chatsInfo of each group, from /api/state): red when it asks you (a permission or a message for you), blue
  * while it works, none when it is idle or off. A group tab shows the conductor of its group. The lead tabs `leadTabs`
  * (ckChatTabsHtml() of view.js) come right after the tab of `pick`, so the group and its chats are one row. The tab of
- * `pick` is the open one, unless `leadOpen` says that a lead tab is open. All text is escaped.
+ * `pick` is the open one, unless `leadOpen` says that a lead tab is open. With `all` (`{ open, info }`, info: the `all` of
+ * a chatsInfo) the first tab is All groups, the chat for all groups; while it is open, no other tab is. All text is escaped.
  * Example: dockTabsHtml(['shop'], [{ group: 'shop', conductor: { busy: true } }], 'shop', esc, escA) gives one open tab
  * with a blue dot and the hidden word "working".
  */
-export function dockTabsHtml(groups, infos, pick, esc, escA, leadTabs = '', leadOpen = false) {
+export function dockTabsHtml(groups, infos, pick, esc, escA, leadTabs = '', leadOpen = false, all = null) {
   const by = new Map((infos || []).map((i) => [i.group, i]));
-  return groups.map((g) => {
-    const c = (by.get(g) || {}).conductor, st = dockState(c), on = g === pick && !leadOpen;
-    const asks = !!(c && (c.asks || c.ask));
+  // one tab: `data` is its data attribute, `title` its tooltip without the state word
+  const tab = (data, name, title, c, on) => {
+    const st = dockState(c), asks = !!(c && (c.asks || c.ask));
     const [dot, word] = asks ? ['bad', 'asks you'] : st === 'working' ? ['live', 'working'] : ['', st];
-    return '<div class="stab' + (on ? ' on' : '') + '" role="presentation"><button class="stabgo" data-dock-group="' + escA(g) + '"' +
-      (on ? ' aria-current="true"' : '') + ' title="' + escA('The conductor of ' + g + ': ' + word) + '"><span class="stabck">' + icon('checklist') +
-      '</span><span class="stabn">' + esc(g) + '</span><span class="dot stabdot ' + dot + '"></span><span class="srt">' + esc(word) + '</span></button></div>' +
-      (g === pick ? leadTabs : '');
-  }).join('');
+    return '<div class="stab' + (on ? ' on' : '') + '" role="presentation"><button class="stabgo" ' + data +
+      (on ? ' aria-current="true"' : '') + ' title="' + escA(title + ': ' + word) + '"><span class="stabck">' + icon('checklist') +
+      '</span><span class="stabn">' + esc(name) + '</span><span class="dot stabdot ' + dot + '"></span><span class="srt">' + esc(word) + '</span></button></div>';
+  };
+  const allOn = !!(all && all.open);
+  // the lead tabs are from the last checklist answer: a lead tab that was open then is not open beside All groups
+  if (allOn) leadTabs = leadTabs.replaceAll('class="stab sub on"', 'class="stab sub"').replaceAll(' aria-current="true"', '');
+  return (all ? tab('data-dock-all', 'All groups', 'The chat for all project groups', all.info, allOn) : '') + groups.map((g) =>
+    tab('data-dock-group="' + escA(g) + '"', g, 'The conductor of ' + g, (by.get(g) || {}).conductor, g === pick && !leadOpen && !allOn) +
+      (g === pick ? leadTabs : '')).join('');
 }
 
 /** Tells if the dock is on screen: a group exists (body.ckdock) and the screen is wider than 600 px. */
@@ -73,8 +79,8 @@ export function dockPush() {
 
 /**
  * Makes the dock and its divider at the right end of the page row (.wrap) and binds them. operations: the checklist
- * operations (esc, escA, ckGroups, ckPick, state, watchChat) and `pickGroup(g)`, which the checklist panel gives: a tab
- * click picks its group.
+ * operations (esc, escA, ckGroups, ckPick, state, watchChat) and what the checklist panel gives: `pickGroup(g)`,
+ * `pickLead(lead)` and `pickAll()` for a click on a tab, and `allOpen(pick)`, true while the tab All groups is open.
  */
 export function initDock(operations) {
   ctx = operations;
@@ -131,6 +137,7 @@ export function initDock(operations) {
     const t = e.target.closest ? e.target : null;
     const b = t && t.closest('[data-dock-group]');
     if (b) return ctx.pickGroup(b.dataset.dockGroup);
+    if (t && t.closest('[data-dock-all]')) return ctx.pickAll();
     // ✕ of an open idle or closed lead shows the conductor; a lead tab shows its lead chat
     if (t && t.closest('[data-closelead]')) return ctx.pickLead(null);
     const l = t && t.closest('[data-lead]');
@@ -141,17 +148,22 @@ export function initDock(operations) {
 
 /**
  * Paints the dock for the groups of the state: body.ckdock while a group exists, and the tabs (only a changed row).
- * Gives the picked group, or null with no group.
+ * The tab All groups shows when a chatsInfo has `all`; while it is open the dock has the class `allon` (its chat fills the
+ * dock). Gives the picked group, or null with no group.
  */
 export function paintDock() {
   if (!dock.el) return null;
   const groups = ctx.ckGroups(ctx.state || []);
+  const was = document.body.classList.contains('ckdock');
   document.body.classList.toggle('ckdock', groups.length > 0);
   if (!groups.length) return null;
+  if (!was) setDividerValue(dock.split, widthShare(dock.el.offsetWidth));   // a hidden dock has no width to measure
   const pick = ctx.ckPick(groups);
   const infos = (ctx.state || []).map((p) => p && p.chatsInfo).filter((i) => i && i.group);
   const mine = leads.group === pick;
-  const h = dockTabsHtml(groups, infos, pick, ctx.esc, ctx.escA, mine ? leads.h : '', mine && leads.open);
+  const info = (infos.find((i) => i.all) || {}).all, all = info ? { info, open: !!ctx.allOpen?.(pick) } : null;
+  dock.el.classList.toggle('allon', !!(all && all.open));
+  const h = dockTabsHtml(groups, infos, pick, ctx.esc, ctx.escA, mine ? leads.h : '', mine && leads.open, all);
   if (dock.tabs._h !== h) { dock.tabs._h = h; dock.tabs.innerHTML = h; }
   return pick;
 }

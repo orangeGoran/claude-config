@@ -36,6 +36,12 @@ test('session has no route rows and sends state to listeners', () => {
   session.chatEmitState({ name: 'example' }, 'demo');
   assert.deepEqual(writes, ['event: state\ndata: {"name":"Ana Example"}\n\n']);
 });
+test('chatUsageOwner: the chat for all groups has no project and no group, a conductor and a lead as before', () => {
+  const { session } = setup();
+  assert.deepEqual(session.chatUsageOwner({ name: 'all:groups', isAll: true }, 'global'), { project: null, group: null, kind: 'global' });
+  assert.deepEqual(session.chatUsageOwner({ name: 'group:acme', group: 'acme', isGroup: true }, 'conductor'), { project: null, group: 'acme', kind: 'conductor' });
+  assert.deepEqual(session.chatUsageOwner({ name: 'lead:acme-web', project: 'acme-web', group: 'acme', isLead: true }, 'lead'), { project: 'acme-web', group: 'acme', kind: 'lead' });
+});
 test('mode, model, landing and missing transcript helpers', async () => {
   const { session } = setup();
   assert.deepEqual(session.savedModeModel(null, { mode: 'bad', model: '../../bad' }), { mode: 'default', model: 'default' });

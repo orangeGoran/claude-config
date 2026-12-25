@@ -26,9 +26,10 @@ test('a conductor or lead chat ask rings without Allow / Deny and opens its grou
   const fn = src.slice(src.indexOf('const noteAsk = '), src.indexOf('\n};\n', src.indexOf('const noteAsk = ')));
   assert.ok(fn.length > 0, 'watcher-notify.mjs has noteAsk');
   // POST /api/chat/answer takes a conductor answer only with `group` and a lead answer only with `lead`, so the buttons would always fail
-  assert.match(fn, /const extra = full && ASK_BUTTONS\.has\(tool\) && !proj\.isGroup && !proj\.isLead \? \['-askProject'/);
-  // ?sel=group:<name>/conductor and ?sel=lead:<name>/lead find no plan; ?checklist=<group> opens the checklist (the conductor chat, the lead line with Open)
-  assert.match(fn, /const query = proj\.isGroup \|\| proj\.isLead \? '\?checklist=' \+ encodeURIComponent\(proj\.group\) : selQuery\(proj, slug\);/);
+  assert.match(fn, /const extra = full && ASK_BUTTONS\.has\(tool\) && !proj\.isGroup && !proj\.isLead && !proj\.isAll \? \['-askProject'/);
+  // ?sel=group:<name>/conductor and ?sel=lead:<name>/lead find no plan; ?checklist=<group> opens the checklist (the conductor chat, the lead line with Open);
+  // the chat for all groups has no link: its click opens the dashboard
+  assert.match(fn, /const query = proj\.isAll \? '' : proj\.isGroup \|\| proj\.isLead \? '\?checklist=' \+ encodeURIComponent\(proj\.group\) : selQuery\(proj, slug\);/);
   assert.match(fn, /notifySend\([^\n]*, query, \{ extra, group: 'plans-ask-' \+ id \}\)/);
   const page = readFileSync(new URL('../page/js/shell/keys.js', import.meta.url), 'utf8') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '');
   assert.match(page, /const ckq = q\.get\('checklist'\);/, 'the page opens ?checklist=<group>');

@@ -689,8 +689,8 @@ export function registryProjects(regFile = path.join(claudeDir(), 'pipeline-proj
 
 /** The path of the chat usage log. */
 export const CHAT_LEDGER = path.join(claudeDir(), 'pipeline-dashboard', 'insights-chats.jsonl');
-/** The chat kinds of the chat usage log: a chat on a plan, a "New plan" chat, an "Ask" project chat, a conductor, a lead. */
-export const CHAT_KINDS = ['plan', 'planning', 'project', 'conductor', 'lead'];
+/** The chat kinds of the chat usage log: a chat on a plan, a "New plan" chat, an "Ask" project chat, a conductor, a lead, the chat for all groups. */
+export const CHAT_KINDS = ['plan', 'planning', 'project', 'conductor', 'lead', 'global'];
 const CHAT_TAIL_BYTES = 256 * 1024;
 
 /**

@@ -376,6 +376,9 @@ function paintLive(c) {
   const st = c.st, V = c.$('clive');
   if (!V) return;
   const L = c.$('clog'), atEnd = c.follow !== false;
+  // the first message waits here until the log has it, so the chat is not empty any more
+  const none = c.$('citems').querySelector('.askempty');
+  if (none) none.hidden = c.sent.length > 0;
   const sentHtml = (list) => list.map((s) => chatItemHtml({ k: 'you', i: '', text: s.text, sel: s.sel, selText: s.selText, urls: s.urls }, c)
     .replace('>', '><div class="ctime">' + (!s.ok ? 'sending…' : s.queued ? 'queued: the agent reads it after this step' : 'sent') + '</div>')).join('');
   // the answer being written comes after a message sent to an idle agent, and before one that waits in the queue
