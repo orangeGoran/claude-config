@@ -238,7 +238,10 @@ export function chatSessionRoutes(ctx) {
       chatMetaSave(ch);
       chatEmitState(proj, slug);
     }
-    if (ctx.chatNow().bgTrack(ch.bg, j)) { chatMetaSave(ch); chatEmitState(proj, slug); }
+    if (ctx.chatNow().bgTrack(ch.bg, j)) {
+      if (proj.isAll) ctx.globalChatNow()?.background(ch);
+      chatMetaSave(ch); chatEmitState(proj, slug);
+    }
     if (j.type === 'system' && j.subtype === 'init' && ctx.chatNow().CHAT_MODES.includes(j.permissionMode) && j.permissionMode !== ch.mode) {
       ch.mode = j.permissionMode;
       chatMetaSave(ch);
@@ -303,6 +306,7 @@ export function chatSessionRoutes(ctx) {
     } else if (j.type === 'result') {
       ch.turnsEnded++;
       ch.busy = false;
+      if (proj.isAll) ctx.globalChatNow()?.turnEnd(ch);   // the owner's words of this turn can no longer go to a conductor
       ch.partial = '';
       ch.waits.clear();
       ch.leadAsked = false;
@@ -400,7 +404,7 @@ export function chatSessionRoutes(ctx) {
     const lead = proj.isLead ? ctx.conductorNow().leadArgs(proj) : { settings: [], allow: [] };
     // the merge session of a sprint worktree: its rules, and no git push of its own
     const ms = a.mergeSession ? ctx.sprintsNow().sessionArgs(a.mergeSession) : { args: [], allow: [], deny: [] };
-    // the chat for all groups gets one rule per read command, and a hook that refuses all else (features/global-chat/)
+    // the chat for all groups gets one rule per command of CHAT_COMMANDS, and a hook that refuses all else (features/global-chat/)
     const all = proj.isAll ? ctx.globalChatNow().startArgs() : null;
     const allow = all ? all.allow : proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...ctx.chatNow().repoAllowRules(dirs), ...run, ...lead.allow, ...ms.allow];
     const deny = proj.isGroup || all ? [] : [...ctx.chatNow().repoAllowRules(dirs, 'deny'), ...ms.deny];

@@ -85,9 +85,10 @@ const saveWatch = (proj, w) => {
 };
 /**
  * Appends events to the project's events.jsonl, one JSON line each. The file keeps its last 5000 lines.
- * When the conductor of the project's group is on, the same lines go to its queue first.
+ * When the conductor of the project's group is on, the same lines go to its queue first. `onQueued` is called directly
+ * after the queue has the lines, so a caller knows it also when the later write of events.jsonl throws.
  */
-const addEvents = (proj, list) => {
+const addEvents = (proj, list, { onQueued } = {}) => {
   if (!list.length) return;
   fence();
   mkdirSync(proj.stateDir, { recursive: true });
@@ -102,6 +103,7 @@ const addEvents = (proj, list) => {
     try {
       mkdirSync(path.dirname(qf), { recursive: true });
       appendFileSync(qf, news.map((e) => JSON.stringify({ at, project: proj.name, ...e }) + '\n').join(''));
+      if (onQueued) onQueued();
     } catch (e) { console.log('conductor ' + proj.group + ': cannot queue ' + news.length + ' events (' + redact(String(e.message || e)) + ')'); }
   }
   appendFileSync(f, lines);

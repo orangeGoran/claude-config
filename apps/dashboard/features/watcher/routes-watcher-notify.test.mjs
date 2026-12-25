@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { contextProblems } from '../../core/router.mjs';
@@ -76,6 +76,36 @@ test('events: a run that only says it is running and an in-between lead reply go
   // a list of only skipped events writes no queue line
   api.addEvents(proj, [{ type: 'run-outcome', slug: 'lang', outcome: 'running', previous: 'running' }]);
   assert.equal(readFileSync(qf, 'utf8').trim().split('\n').length, 1);
+});
+test('addEvents calls onQueued one time, directly after the queue has the lines', () => {
+  let qf = null, on = true, calls = 0;
+  const { api, dir } = setup({ ledgerNow: () => ({ loadConductor: () => ({ on }), conductorQueueFile: () => qf }) });
+  qf = path.join(dir, 'acme-queue.jsonl');
+  const proj = { name: 'group:acme', group: 'acme', stateDir: path.join(dir, 'state') };
+  const event = { type: 'owner-message', group: 'acme', text: 'demo first', by: 'owner' };
+  const queued = () => readFileSync(qf, 'utf8').trim().split('\n').length;
+  const onQueued = () => { calls++; assert.equal(queued(), calls, 'the queue has the line already'); };
+  const add = (list) => api.addEvents(proj, list, { onQueued });
+  assert.equal(api.takeLock(), true);
+  add([event]);
+  assert.equal(calls, 1);
+  // the event log cannot be written: the call throws, but the queue has the line
+  const log = api.eventsFile(proj);
+  rmSync(log);
+  mkdirSync(log);
+  assert.throws(() => add([event]));
+  assert.equal(calls, 2);
+  rmSync(log, { recursive: true });
+  // no line in the queue: no call
+  add([]);
+  add([{ type: 'run-outcome', slug: 'lang', outcome: 'running', previous: 'running' }]);
+  on = false;
+  add([event]);
+  on = true;
+  qf = path.join(dir, 'queue-folder');
+  mkdirSync(qf);
+  add([event]);
+  assert.equal(calls, 2);
 });
 test('notification parts remove links and muted projects skip delivery', () => {
   let mutedReads = 0;

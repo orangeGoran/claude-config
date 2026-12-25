@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { esc } from '../page/js/text.js';
 import * as diff from '../features/pr/diff.js';
 import { initDividers } from '../features/pr/dividers.js';
-import { firstInView, jumpToBottom, jumpToTop, pinnedAsk } from '../page/js/shell/list-helpers.js';
+import { firstInView, jumpToBottom, jumpToTop, pinLabel, pinLastAsk, pinnedAsk } from '../page/js/shell/list-helpers.js';
 import * as ring from '../page/js/shell/favicon-ring.js';
 import * as router from '../page/js/shell/router.js';
 import * as launch from '../features/launch/launch-bar.js';
@@ -146,6 +146,39 @@ test('list helpers pick boxes at the view boundary and handle empty lists', () =
   assert.equal(pinnedAsk(boxes, 20), 1);
   assert.equal(firstInView([], 20, (b) => b), -1);
   assert.equal(pinnedAsk(boxes, 0), -1);
+});
+
+test('the pin shows a message of the dashboard without its event tag, and calls only the owner\'s message yours', () => {
+  const msg = (kind, textContent, cytext) => ({ textContent, classList: { contains: (c) => c === kind },
+    querySelector: (sel) => (sel === '.cytext' && cytext != null ? { textContent: cytext } : null) });
+  const event = pinLabel(msg('event', 'eventEvents since\n  10:00', 'Events since\n  10:00'));
+  assert.equal(event.text, 'Events since 10:00');
+  assert.match(event.title, /^Sent by the dashboard/);
+  assert.deepEqual(pinLabel(msg('', ' Tell acme:\n hello ', 'Tell acme:\n hello')), { text: 'Tell acme: hello', title: 'Your message: click to scroll to it' });
+  for (const none of [msg('', '', null), null]) assert.equal(pinLabel(none).text, 'Your message (image)');
+});
+
+test('the pinned chat message updates its label and title as the visible message changes', async () => {
+  class Observer { observe() {} }
+  const handlers = {}, label = {}, button = { hidden: true, offsetHeight: 20, firstChild: label,
+    addEventListener: (type, f) => { handlers[type] = f; } };
+  const wrap = { firstChild: button };
+  const message = (event, text) => ({ classList: { contains: (c) => c === 'event' && event },
+    textContent: event ? 'event' + text : text, querySelector: () => event ? { textContent: text } : null });
+  let current = message(true, 'Events since\n10:00');
+  const row = { getBoundingClientRect: () => ({ top: -50, bottom: -10 }), querySelector: () => current };
+  const list = { before: (el) => assert.equal(el, wrap), querySelectorAll: () => [row],
+    getBoundingClientRect: () => ({ top: 0 }), addEventListener: (type, f) => { handlers[type] = f; } };
+  await globals({ document: { createElement: () => wrap }, requestAnimationFrame: (f) => f(), MutationObserver: Observer, ResizeObserver: Observer }, () => {
+    pinLastAsk(list);
+    assert.equal(button.hidden, false);
+    assert.equal(label.textContent, 'Events since 10:00');
+    assert.equal(button.title, 'Sent by the dashboard: click to scroll to it');
+    current = message(false, 'Tell acme: hello');
+    handlers.scroll();
+    assert.equal(label.textContent, 'Tell acme: hello');
+    assert.equal(button.title, 'Your message: click to scroll to it');
+  });
 });
 
 test('favicon title combines mood, selected chat or PR and unseen alerts', async () => {

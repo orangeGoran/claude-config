@@ -130,7 +130,7 @@ function chatBind(p, root = byId('chat')) {
     (p.group ? '<div class="ckcond" data-c="ckcond" hidden></div>' : '') +
     '<div class="chead"><b>Chat</b>' + (p.lead ? '<span class="ppill ppgroup" title="' + escA('The lead chat ' + p.slug + ' of ' + p.lead) + '">' + esc(p.lead + ' ' + p.slug) + '</span>'
       : p.group ? '<span class="ppill ppgroup" title="' + escA('The conductor of the group ' + p.group) + '">' + icon('checklist') + esc(p.group) + ' conductor</span>'
-      : p.all ? '<span class="ppill ppgroup" title="The chat for all project groups. It only reads.">' + icon('checklist') + 'All groups</span>' : projPill(p.project)) +
+      : p.all ? '<span class="ppill ppgroup" title="The chat for all project groups. It reads, and passes your messages to the conductors.">' + icon('checklist') + 'All groups</span>' : projPill(p.project)) +
       '<span class="dim cwho" data-c="cwho"></span><span class="cbase" data-c="cbase" hidden></span><span style="flex:1"></span>' +
       // a conductor renews its session at its context limit: this button shows its earlier sessions, read-only (earlier.js)
       (p.group ? '<button data-c="cearlier" class="cicon" aria-label="Previous session" title="Previous session: show the messages of the conductor\'s earlier sessions, read-only." hidden>' +
