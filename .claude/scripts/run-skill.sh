@@ -54,7 +54,7 @@ fi
 # --- EDIT 2: rules this run needs beyond the repo's own settings -------------
 # Keep it to what the run writes; put everything reusable in .claude/settings.json
 # so interactive sessions get it too. Never add push or PR rules here.
-RUN_SETTINGS="$(mktemp -t launcher-settings)"
+RUN_SETTINGS="$(mktemp "${TMPDIR:-/tmp}/launcher-settings.XXXXXX")"
 trap 'rm -f "$RUN_SETTINGS"' EXIT
 jq -n --arg repo "$REPO" '($repo | ltrimstr("/")) as $r | {
   permissions: { allow: [
