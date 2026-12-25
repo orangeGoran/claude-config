@@ -1,6 +1,6 @@
 // The GitHub reads of the epics (docs/plans-dashboard.md, "Epics"): the open issues of the group repos and the
-// sub-issues of each parent issue, kept in <CENTRAL>/epics.json. It only reads GitHub, and only the dashboard that holds
-// the watcher lock does it.
+// sub-issues of each parent issue, kept in <CENTRAL>/epics.json. The reads write nothing on GitHub (epic-link.mjs makes the
+// links), and only the dashboard that holds the watcher lock does them.
 import path from 'node:path';
 import { envMs } from '../../core/env.mjs';
 import { ticketKey } from '../../core/groups.mjs';
@@ -18,8 +18,8 @@ const LIMIT_RE = /rate limit|HTTP 429/i;
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
- * Makes the reader of the epics from the server context: `{ load, refresh, check, everyMs }`. `everyMs` is the time
- * between two refreshes (`DASH_EPICS_MS`, default 10 minutes, 0 = off).
+ * Makes the reader of the epics from the server context: `{ load, refresh, check, relink, everyMs }`. `everyMs` is the
+ * time between two refreshes (`DASH_EPICS_MS`, default 10 minutes, 0 = off).
  */
 export function epicsReader(ctx) {
   const file = path.join(ctx.CENTRAL, 'epics.json');
@@ -127,5 +127,39 @@ export function epicsReader(ctx) {
     } catch (e) { console.log('epics: ' + ctx.redact(String((e && e.message) || e))); }
   };
 
-  return { load, refresh, check, everyMs };
+  /**
+   * Writes the new parent of a ticket into the saved reads, with no call to GitHub. `ticket` and `parent` are ticket
+   * keys in lower case. It waits for a running refresh first, because a refresh saves the whole file at its end. A
+   * ticket with no open row changes nothing. The next refresh reads the old and the new parent again.
+   */
+  const relink = async (ticket, parent) => {
+    while (running) await running.catch(() => {});
+    // no await from here on: a refresh that starts now must see the change
+    const cache = load();
+    const issueOf = (key) => {
+      const at = key.lastIndexOf('#'), number = +key.slice(at + 1);
+      return (cache.repos[key.slice(0, at)]?.issues || []).find((i) => i.number === number) || null;
+    };
+    const row = issueOf(ticket);
+    if (!row || row.gone) return;
+    row.parent = parent;
+    const count = (key, step) => { const i = issueOf(key); if (i) i.total = Math.max(0, (i.total || 0) + step); };
+    for (const [key, sub] of Object.entries(cache.subs)) {
+      if (key === parent || !sub.rows || !sub.rows.some((r) => r.key === ticket)) continue;
+      sub.rows = sub.rows.filter((r) => r.key !== ticket);
+      sub.mark = null;
+      count(key, -1);
+    }
+    const to = cache.subs[parent];
+    if (to && to.rows) {
+      if (!to.rows.some((r) => r.key === ticket)) {
+        to.rows.push({ key: ticket, repo: ticket.slice(0, ticket.lastIndexOf('#')), title: row.title, url: row.url, state: 'open', stateReason: null, closedAt: null, skip: null });
+        count(parent, 1);
+      }
+      to.mark = null;
+    }
+    save(cache);
+  };
+
+  return { load, refresh, check, relink, everyMs };
 }

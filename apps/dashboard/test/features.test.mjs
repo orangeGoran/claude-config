@@ -189,6 +189,8 @@ const KNOWN_USES = {
   'features/epics/epics.test.mjs': ['conductor'],
   // The server test uses the conductor's test server and fake claude, and the grant file of a commit click.
   'features/global-chat/global-chat-server.test.mjs': ['conductor', 'chat'],
+  // The card test draws an answer with the row function of the chat log.
+  'features/global-chat/link-card.test.mjs': ['chat'],
   // Server routes and feature builders use conductor helpers.
   // Plan reports read the lane.
   'features/plans/project-plans.mjs': ['fast-lane', 'conductor'],
