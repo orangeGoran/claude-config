@@ -74,7 +74,7 @@ This is the roadmap: the goals and the architecture of the repo, and the list of
 
 - **Telegram two-way** — [.plans/20261218-133304-telegram-two-way-parent.md](../.plans/20261218-133304-telegram-two-way-parent.md): the Telegram messages become readable cards with a link to the plan or the conductor, then a two-way channel (buttons, a reply to the conductor, a status question) for the owner on the phone (owner decisions 2026-12-18). Plan 1 (readable cards) and plan 2 (the two-way bot: the buttons Resume and Status, replies to the conductor, `/status`) are built; plan 3 (the Launch button of a conductor card and the ask card with Allow / Deny) is built.
 - **Test stage cost** — [.plans/20261218-114812-test-stage-cost-parent.md](../.plans/20261218-114812-test-stage-cost-parent.md): the Test stage picks fewer tests, sorts old base failures right, runs once after a Codex fallback and waits in scripts, not in model turns (owner request 2026-12-18, #383). Five plans; plan 1 (the measuring script, .plans/done/20261218-114812-test-stage-cost-measure.md) is built; plans 2 to 5 are not written yet.
-- **Version per release** — [.plans/20261225-142702-version-per-release-parent.md](../.plans/20261225-142702-version-per-release-parent.md): a project can set its version once at the release and not in each PR, and `/pr` starts that release (owner request 2026-12-25). Two plans; plan 1 is written, plan 2 is not written yet.
+- **Version per release** — [.plans/20261225-142702-version-per-release-parent.md](../.plans/20261225-142702-version-per-release-parent.md): a project can set its version once at the release and not in each PR, and `/pr` starts that release (owner request 2026-12-25). Two plans, both written.
 
 ## Open decisions
 
