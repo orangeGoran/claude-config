@@ -160,7 +160,7 @@ Unattended: run `ship.mjs preflight` once more after the checks of Step 3 (the m
 When the branch adds no file under `changelog.d/` (`git diff --name-only --diff-filter=A origin/<base>...HEAD -- changelog.d/`):
 
 - Interactive: run `/changelog-entry <slug>`. Unattended: read `.claude/skills/changelog-entry/SKILL.md` and follow it.
-- Commit the new file: `git add changelog.d/<file>`, then `git commit -m "docs(changelog): add entry for <slug>"`.
+- When the skill wrote a new file, commit it: `git add changelog.d/<file>`, then `git commit -m "docs(changelog): add entry for <slug>"`.
 - If the skill decides that no entry is necessary, remember it: Step 6 adds the `no-changelog` label.
 
 ## Step 5 — PR body
