@@ -11,6 +11,7 @@ const TEXT = readFileSync(new URL('../skills/merge-parent/SKILL.md', import.meta
 test('allowed-tools lets the script run without a permission prompt', () => {
   const front = TEXT.split('\n---\n')[0];
   assert.match(front, /^allowed-tools:.*Bash\(node \*\.claude\/skills\/merge-parent\/merge-parent\.mjs\*\)/m);
+  assert.match(front, /^allowed-tools:.*Bash\(node \*\.claude-accounts\/\*\/skills\/merge-parent\/merge-parent\.mjs\*\)/m, 'the path of a second Claude account');
   assert.ok(existsSync(new URL('../skills/merge-parent/merge-parent.mjs', import.meta.url)));
 });
 

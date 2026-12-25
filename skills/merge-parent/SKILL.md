@@ -2,14 +2,14 @@
 name: merge-parent
 description: Merge the parent branch (the PR's base, usually develop) into the current branch, resolve the conflicts, check the result, commit the merge and push. Use when the user or the plans dashboard asks to "merge develop", "merge develop in", "merge main in", "update the branch", "bring the branch up to date", or "fix the PR conflicts", or invokes /merge-parent (formerly /update-branch).
 argument-hint: "[parent branch, default: the open PR's base, else develop]"
-allowed-tools: Bash(node *.claude/skills/merge-parent/merge-parent.mjs*), Bash(git *), Bash(gh *), Bash(npm *), Bash(pnpm *), Bash(yarn *), Bash(npx *), Bash(composer *), Bash(php *), Read, Edit, Write, Grep, Glob
+allowed-tools: Bash(node *.claude/skills/merge-parent/merge-parent.mjs*), Bash(node *.claude-accounts/*/skills/merge-parent/merge-parent.mjs*), Bash(git *), Bash(gh *), Bash(npm *), Bash(pnpm *), Bash(yarn *), Bash(npx *), Bash(composer *), Bash(php *), Read, Edit, Write, Grep, Glob
 ---
 
 Merge the parent branch into this branch, fix the conflicts and push: $ARGUMENTS
 
 The user asked for this merge commit and this push by running the skill. That is the explicit request the global git rules need, for this merge only. Do not commit or push anything else.
 
-`SCRIPT` is `merge-parent.mjs` in the folder of this file, written as a full path (`/Users/ana/.claude/skills/merge-parent/merge-parent.mjs`, not `~` or `$HOME`): the allow rule matches that form. The script does every fixed step. You resolve only the conflicts and write the commit message of a merge that had conflicts.
+`SCRIPT` is `merge-parent.mjs` in the folder of this file, written as a full path (`/Users/ana/.claude/skills/merge-parent/merge-parent.mjs`, not `~` or `$HOME`): the allow rules match that form, also in an account folder (`/Users/ana/.claude-accounts/a1/skills/merge-parent/merge-parent.mjs`). The script does every fixed step. You resolve only the conflicts and write the commit message of a merge that had conflicts.
 
 ## What the script does
 
@@ -28,7 +28,7 @@ The user asked for this merge commit and this push by running the skill. That is
 
 ## Steps
 
-1. Run `node SCRIPT $ARGUMENTS` (no argument when `$ARGUMENTS` is empty).
+1. Run `node SCRIPT $ARGUMENTS` (no argument when `$ARGUMENTS` is empty). Run each script call alone: no `;`, `&&`, pipe or `echo` in the same command, because a compound command stops for a permission prompt. The tool result shows the exit code and the `RESULT:` line.
 2. Exit 0: go to the Report.
 3. Exit 1 (`STOP:`): do not work around it. Report the reason as printed. Never force-push, rebase, reset or stash, and never `git merge --abort` unless the user asks.
 4. Exit 2: resolve the listed files (next section), run the checks, then `node SCRIPT --finish -m "<message>"`. A new file that you made for the merge: `git add` it first.

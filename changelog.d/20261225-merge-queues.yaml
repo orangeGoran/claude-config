@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The Merge list of "Needs you now" shows one queue per repo and target branch, and names the PR to merge next in each. Each PR has a status, for example Ready, Your answer, Conflict, Testing or After #12, so a PR that waits for tests in one sprint no longer hides a ready PR of another branch.
+internal: |
+  `features/checklist/merge-queue.mjs` has the rules, `merge-facts.mjs` reads GitHub with one GraphQL call per repo (at most one per minute). `GET /api/ledger` gives `merge`, and `dash ledger` prints one line per queue. The order of `dash merge-order` counts inside a queue and is a preference: a ready PR passes one that is not ready, unless it needs it.
