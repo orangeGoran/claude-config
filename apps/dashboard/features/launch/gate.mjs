@@ -64,8 +64,10 @@ export function launchGate(ctx, { gateFile, quota, pause, shares, readQueue }) {
    * Puts the rows of each project in `rowsBy` (project name -> rows of listPlans()), and adds one
    * `{ name, plansMs, liveMs }` per project to `times` (the time of its listPlans() call, and of its archived live checks).
    * `usedBy` (an object with no prototype) gets the same counts per group; `''` is for the projects with no group.
-   * Cost: one listPlans() per project (one pgrep per plan). It runs only while the line is not empty,
-   * at a watcher start, and on GET /api/launch-gate?check=1. A slow check writes the `launch gate: slow check` log line (gateNow()).
+   * Cost per project: one listPlans(), with one shared `ps` read for its active plans, and one more shared `ps` read for
+   * the live checks of its plans in done/. These checks must start together: calls of pipelineLive() that come one after
+   * the other each start their own `ps`. It runs only while the line is not empty, at a watcher start, and on
+   * GET /api/launch-gate?check=1. A slow check writes the `launch gate: slow check` log line (gateNow()).
    */
   const globalRunning = async (projects, rowsBy, times, usedBy) => {
     let n = 0;
@@ -78,10 +80,9 @@ export function launchGate(ctx, { gateFile, quota, pause, shares, readQueue }) {
       // a live process counts for as long as it runs; a "running" report with no process (a run that died with
       // its launcher, for example in a reboot) holds its place only CRASH_FREE_MS after its last write, not STALE_RUN_MS
       count(p, runningCount(rows.filter((x) => !x.archived), Date.now(), CRASH_FREE_MS));
-      for (const r of rows) {
-        if (!r.archived) continue;
-        if (p.hasPipeline ? r.worktree && await ctx.pipelineLive(p, r.slug) : ctx.genericRunInfo(p, r.slug).live) count(p, 1);
-      }
+      const done = rows.filter((r) => r.archived && (!p.hasPipeline || r.worktree));
+      const live = await Promise.all(done.map((r) => (p.hasPipeline ? ctx.pipelineLive(p, r.slug) : ctx.genericRunInfo(p, r.slug).live)));
+      count(p, live.filter(Boolean).length);
       times.push({ name: p.name, plansMs: Math.round(t1 - t0), liveMs: Math.round(performance.now() - t1) });
     }
     // a start marked in the line (D9) that its plan does not show yet: a launcher still in its preflight after a

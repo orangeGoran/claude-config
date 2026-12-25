@@ -1,0 +1,12 @@
+kind: performance
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard now finds a free run slot in seconds, also when hundreds of finished plans still have a worktree.
+  Before, the check could take more than 1 minute on a busy computer, and a ready plan waited although a slot was free.
+  The result stays the same: every live run counts.
+internal: |
+  `globalRunning()` in `features/launch/gate.mjs` asks for the finished plans of a project with `Promise.all`, so their
+  `pipelineLive()` calls share one `ps` read. Before, each finished plan with a worktree started its own `ps`.
+  `processLines()` in `routes/project-runs.mjs` tries a failed `ps` read again once. The answer is not cached.
+  Restart the dashboard after the merge (`npm run restart`).
