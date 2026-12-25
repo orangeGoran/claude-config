@@ -61,6 +61,7 @@ export const taskLines = (body) => {
  * - `prImage(proj, n, src)`: one picture of a PR body, as `{ code, im }`.
  * - `prAction(proj, b)`: one PR action, then a fresh read of the PR list.
  * - `runPrAction(proj, b)`: one PR action, with no read of the PR list.
+ * - `stackHold(proj, n, head)`: the text that holds the merge of a stacked PR at the commit `head`, or null.
  * - `readBoard(group, column)`: the columns of the group's board, or the items of one column, as `{ code, body }`.
  * - `localFor(proj, slug, since)`: the local changes of a plan's worktree, or the files that a project chat changed.
  * - `localFile(proj, slug, file)`: one worktree file as it is on disk.
@@ -759,5 +760,5 @@ export function githubRoutes(ctx) {
       return ctx.json(res, 200, r.ok ? { ok: true, notes: r.notes } : r);
     }) },
   ];
-  return { routes, prDetail, prImage, prAction, runPrAction, readBoard, localFor, localFile, localPush, localDiscard };
+  return { routes, prDetail, prImage, prAction, runPrAction, stackHold, readBoard, localFor, localFile, localPush, localDiscard };
 }
