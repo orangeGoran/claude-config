@@ -198,6 +198,15 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     + (p.hasPipeline ? ' Resume continues the run later.' : '')) && post('/api/stop-run', { project: p.project, slug: p.slug }, true);
   const launchNow = () => post('/api/launch-generic',
     { project: p.project, slug: p.slug, launcher: +modeOf(p) }, true);
+  // a held plan cannot launch (the server answers 409): its ▶ Release comes first
+  const launchBtn = () => p.hold || btn(ib('play', 'Launch'), async () => {
+    if (!(await laneSaved(p))) return;
+    picked.delete(p.key); renderBar();
+    post('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] }).then(afterLaunch);
+  }, 'primary');
+  // Resume continues the worktree: a stopped plan with no worktree and no PR starts again from the beginning
+  const resumeBtn = (cls) => !p.worktree && !p.pr ? launchBtn()
+    : btn(ib('refresh', 'Resume'), () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch), cls);
   if (notStarted(p)) btn(ib('warn', 'Why it didn’t start'), () => showLaunchError(p), 'danger');
   for (const l of (p.run && p.run.links) || []) {
     // the run's link to its own PR would open this tab: the GitHub button in the bar is the PR on the web
@@ -229,23 +238,18 @@ export async function renderDetail(loadPlan, v = ctx.view) {
     } else if (stt === 'review') {
       btn(ib('report', 'Report'), rep); btn(ib('usage', 'Usage'), usage); btn(VSC_OPEN, vsc);
       // a run that stopped on questions continues after the answer (the skill says "the owner answers and resumes")
-      if (waitsForAnswer(p)) btn(ib('refresh', 'Resume'), () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch), 'primary');
+      if (waitsForAnswer(p)) resumeBtn('primary');
       btn(ib('log', 'Log'), log, null, moreWrap);
       btn(ib('trash', 'Clean up run'), clean, 'danger', moreWrap);
     } else if (stt === 'stuck') {
       btn(ib('report', 'Report'), rep); btn(ib('usage', 'Usage'), usage); btn(ib('log', 'Log'), log);
-      btn(ib('refresh', 'Resume'), () => post('/api/resume', { project: p.project, slug: p.slug, mode: modeOf(p) }).then(afterLaunch));
+      resumeBtn();
       btn(VSC_OPEN, vsc, null, moreWrap);
       btn(ib('trash', 'Clean up run'), clean, 'danger', moreWrap);
     } else { // fresh: launch this one (it goes in the launch line when the queue is on), or queue it with others via the checkbox
       if (p.worktree) { btn(VSC_OPEN, vsc); btn(ib('trash', 'Clean up run'), clean, 'danger', moreWrap); }
       else {
-        // a held plan cannot launch (the server answers 409): its ▶ Release below comes first
-        if (!p.hold) btn(ib('play', 'Launch'), async () => {
-          if (!(await laneSaved(p))) return;
-          picked.delete(p.key); renderBar();
-          post('/api/launch', { project: p.project, items: [{ slug: p.slug, mode: modeOf(p) }] }).then(afterLaunch);
-        }, 'primary');
+        launchBtn();
         // a plan that waits for a run slot (a conductor go plan, met Waits for lines) can start now, past the gate
         if (!p.hold && slotWaiting(p)) btn(ib('play', 'Start now'), () => startNow(p));
         btn({ html: ARCHIVE_ICON + 'Archive plan → done/' }, () => archive(p), 'danger', moreWrap);

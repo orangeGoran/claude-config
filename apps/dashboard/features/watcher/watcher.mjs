@@ -5,6 +5,7 @@ import { gateText } from '../../core/launch-gate.mjs';
 import { startRecord, failedStartRetry, dropFailedLaunch } from '../../core/failed-start.mjs';
 import { goAfterCheck, stackPick } from './go-after.mjs';
 import { fetchOrigin, pushHold, readOriginPlan } from '../../core/origin-plan.mjs';
+import { restartWaits } from '../../core/resume-blocked.mjs';
 import { startReadyReader } from './start-ready.mjs';
 
 export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'headMoves', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'followStacks', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow', 'gh'];
@@ -294,7 +295,9 @@ const watchProject = async (proj, projects, cache) => {
       dropFailedLaunch(launch.launches, key);
       events.push({ type: 'auto-launch-reset', slug: p.slug, was, conditions: conds.map((c) => c.text) });
     }
-    if (next.launched[p.slug] || p.run) continue;   // started: not checked again
+    // started: not checked again, except a stopped plan that dash launch can start again after a change of its lines
+    const again = !!(next.launched[p.slug] || p.run);
+    if (again && !restartWaits({ row: p, rec: next.launched[p.slug], conds, saved: saved.waits?.[p.slug] })) continue;
     // the owner changed the lines of a met plan: met goes, and the new lines are checked now
     if (next.met[p.slug] && Array.isArray(saved.waits?.[p.slug]) && !sameConditions(saved.waits[p.slug], conds)) {
       delete next.met[p.slug];
@@ -314,7 +317,8 @@ const watchProject = async (proj, projects, cache) => {
       if (r.fix) newErrors.push({ slug: p.slug, reason: r.error });
     }
     // the last open line waits for a plan of this repo: its open PR counts, and the plan starts stacked on it (as --after)
-    const si = proj.hasPipeline ? stackPick(conds, waits, proj, projects) : -1;
+    // (a second start is never stacked: it waits for the merge)
+    const si = proj.hasPipeline && !again ? stackPick(conds, waits, proj, projects) : -1;
     if (si >= 0) {
       const v = await goAfterCheck(afterIo, proj, conds[si].slug, p.file, planBase(text) || pipelineBase(proj), ctx.prLists[proj.root], cache);
       if (v.start === 'stack') { waits[si] = { ...waits[si], met: true, stackedOn: v.number }; stackOf.set(p.slug, { branch: v.branch, number: v.number }); }
@@ -323,10 +327,10 @@ const watchProject = async (proj, projects, cache) => {
     }
     waitStatus.set(key, waits);
     next.waits[p.slug] = waits;
-    waitsOf.set(p.slug, waits);
+    if (!again) waitsOf.set(p.slug, waits);   // the watcher starts a plan only once
     if (waits.every((w) => w.met) && !next.met[p.slug]) {
       next.met[p.slug] = true;
-      events.push({ type: 'wait-met', slug: p.slug, conditions: waits.map((w) => w.text) });
+      events.push({ type: 'wait-met', slug: p.slug, conditions: waits.map((w) => w.text), ...(again ? { again: true } : {}) });
     }
   }
   for (const ek of Object.keys(next.errors)) if (!errorsNow.has(ek)) delete next.errors[ek];

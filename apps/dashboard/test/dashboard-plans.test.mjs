@@ -237,7 +237,23 @@ test('the page: a NEEDS DECISION run shows Resume in its waiting-on-you buttons'
   assert.equal(waits({ run: null }), false);
   const detail = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const review = detail.slice(detail.indexOf("} else if (stt === 'review') {"), detail.indexOf("} else if (stt === 'stuck') {"));
-  assert.match(review, /if \(waitsForAnswer\(p\)\) btn\(ib\('refresh', 'Resume'\), \(\) => post\('\/api\/resume'/);
+  assert.match(review, /if \(waitsForAnswer\(p\)\) resumeBtn\('primary'\);/);
+});
+
+test('the page: a stopped plan shows Resume with a worktree or a PR, else Launch; a held one shows no Launch', () => {
+  const detail = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
+  const stuck = detail.slice(detail.indexOf("} else if (stt === 'stuck') {"), detail.indexOf('} else { // fresh: launch'));
+  assert.match(stuck, /\n      resumeBtn\(\);\n/);
+  const code = detail.slice(detail.indexOf('  const launchBtn = '), detail.indexOf('  if (notStarted(p)) btn('));
+  const labels = (p) => {
+    const out = [];
+    new Function('p', 'btn', 'ib', code + '\nresumeBtn();')(p, (label) => out.push(label), (_icon, text) => text);
+    return out;
+  };
+  assert.deepEqual(labels({ worktree: true, pr: null }), ['Resume']);
+  assert.deepEqual(labels({ worktree: false, pr: { number: 3 } }), ['Resume']);
+  assert.deepEqual(labels({ worktree: false, pr: null }), ['Launch']);
+  assert.deepEqual(labels({ worktree: false, pr: null, hold: true }), []);
 });
 
 
@@ -255,7 +271,7 @@ test('the page: the plan view draws the Lane switch, a pick saves, and the batch
 
 test('the page: the plan view of a held plan shows ▶ Release and no ▶ Launch; a waiting plan shows ⏸ Hold', () => {
   const src = readFileSync(new URL('../features/plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
-  assert.match(src, /if \(!p\.hold\) btn\(ib\('play', 'Launch'\), async \(\) => \{\n\s+if \(!\(await laneSaved\(p\)\)\) return;/,
+  assert.match(src, /const launchBtn = \(\) => p\.hold \|\| btn\(ib\('play', 'Launch'\), async \(\) => \{\n\s+if \(!\(await laneSaved\(p\)\)\) return;/,
     'a held plan gets no ▶ Launch (the server answers 409); a launch waits for the saved lane pick');
   assert.match(src, /if \(p\.hold \|\| slotWaiting\(p\)\)\n\s+btn\(p\.hold \? ib\('play', 'Release'\) : ib\('pause', 'Hold'\), \(\) => \{\n\s+\/\/[^\n]*\n\s+if \(!p\.hold && picked\.delete\(p\.key\)\) renderBar\(\);\n\s+post\('\/api\/hold', \{ project: p\.project, slug: p\.slug, hold: !p\.hold \}, true\);/);
 });
