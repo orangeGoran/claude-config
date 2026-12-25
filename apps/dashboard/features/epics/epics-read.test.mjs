@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { epicsReader } from './epics-read.mjs';
+import { epicsView } from './epics.mjs';
 import { redact } from '../../core/watch.mjs';
 
 const WEB = 'example/acme-web', API = 'example/acme-api';
@@ -268,6 +269,81 @@ test('the reads write nothing to GitHub', async (t) => {
   for (const args of h.args) {
     assert.equal(args[0], 'api');
     assert.equal(args.some((a) => ['-X', '--method', '-f', '-F', '--field', '--raw-field', '--input'].includes(a)), false);
+  }
+});
+
+// --- relink(): the new parent of a ticket goes into the saved reads ---
+const TICKET = API + '#61', A = WEB + '#1', B = WEB + '#2';
+const subRow = (number, repo = WEB) => ({ number, repo, title: 'Issue ' + number, body: '', state: 'open', url: 'u' });
+/** The epics A and B with one ticket each, and the ticket api#61: with no epic, or in the epic A. */
+const linkHarness = async (t, inA = false) => {
+  const h = harness(t, { [WEB]: [parent(1, inA ? 2 : 1), parent(2), issue(11), issue(21)],
+    [API]: [issue(61, inA ? { parent_issue_url: 'https://api.github.com/repos/' + WEB + '/issues/1' } : {})] });
+  h.subs[A] = [subRow(11), ...(inA ? [subRow(61, API)] : [])];
+  h.subs[B] = [subRow(21)];
+  await h.go();
+  return h;
+};
+/** Gives the view of the saved reads in short: each epic with its tickets and its missing count, and the loose tickets. */
+const viewOf = (h) => {
+  const v = epicsView({ cache: h.saved(), projects: PROJECTS, state: [], questions: [], runStart: () => null, poHold: () => false, now: Date.now(), staleMs: HOUR });
+  return { epics: Object.fromEntries(v.epics.map((e) => [e.key, [e.tickets.map((x) => x.key).sort(), e.missing]])), loose: v.loose.map((x) => x.key) };
+};
+
+test('relink: the ticket is in the epic and not loose, and a second call adds no second row', async (t) => {
+  const h = await linkHarness(t);
+  assert.ok(viewOf(h).loose.includes(TICKET));
+  await h.reader.relink(TICKET, A);
+  const c = h.saved();
+  assert.equal(c.repos[API].issues[0].parent, A);
+  assert.deepEqual(c.subs[A].rows.at(-1), { key: TICKET, repo: API, title: 'Issue 61', url: 'https://github.com/x/61', state: 'open', stateReason: null, closedAt: null, skip: null });
+  assert.deepEqual(viewOf(h).epics[A], [[TICKET, WEB + '#11'], 0]);
+  assert.equal(viewOf(h).loose.includes(TICKET), false);
+  await h.reader.relink(TICKET, A);
+  assert.deepEqual(h.saved(), c);
+});
+
+test('relink: a ticket that moved from one epic to another is only in the new one', async (t) => {
+  const h = await linkHarness(t, true);
+  assert.deepEqual(viewOf(h).epics[A], [[TICKET, WEB + '#11'], 0]);
+  await h.reader.relink(TICKET, B);
+  assert.deepEqual(viewOf(h).epics, { [A]: [[WEB + '#11'], 0], [B]: [[TICKET, WEB + '#21'], 0] });
+  // GitHub gives the same counts and times as in the old marks: both parents are read again all the same
+  h.lists[WEB] = [parent(1, 2), parent(2), issue(11), issue(21)];
+  await h.go();
+  assert.deepEqual(h.subCalls, [A, B]);
+});
+
+test('relink: a call during a refresh waits, and the refresh does not put the old parent back', async (t) => {
+  const h = await linkHarness(t);
+  h.lists[WEB][0] = parent(1, 1, 1);
+  let call = null, ended = false;
+  h.onSub = () => { call ||= h.reader.relink(TICKET, A).then(() => { ended = true; }); assert.equal(ended, false); };
+  await h.go();
+  assert.ok(call, 'the call came during the refresh');
+  await call;
+  assert.equal(h.saved().repos[API].issues[0].parent, A);
+  assert.deepEqual(viewOf(h).epics[A], [[TICKET, WEB + '#11'], 0]);
+});
+
+test('relink: nothing is written without the lock or for a ticket with no open row', async (t) => {
+  const h = await linkHarness(t), before = h.saved();
+  h.lock = false;
+  await h.reader.relink(TICKET, A);
+  h.lock = true;
+  await h.reader.relink(API + '#999', A);
+  await h.reader.relink('example/none#1', A);
+  assert.deepEqual(h.saved(), before);
+});
+
+test('relink: a new parent with no rows, or one that is not saved, changes only the parent of the ticket', async (t) => {
+  const h = await linkHarness(t);
+  h.edit((c) => { c.subs[A].rows = null; });
+  for (const to of [A, 'example/none#5']) {
+    const want = h.saved();
+    want.repos[API].issues[0].parent = to;
+    await h.reader.relink(TICKET, to);
+    assert.deepEqual(h.saved(), want);
   }
 });
 

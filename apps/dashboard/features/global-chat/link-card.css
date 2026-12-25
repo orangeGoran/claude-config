@@ -1,0 +1,8 @@
+  /* the card of a proposed link in the chat for all groups; the box, the key and the chip have their rules in the core and
+     checklist CSS. A long key wraps, also in the smallest dock (320 px) */
+  .linkcard { margin:10px 0; white-space:normal; overflow-wrap:anywhere; }
+  .linkcard:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .linkcard .ck-key { margin:6px 0 0; }
+  .linkcard .linkwhy { margin-top:8px; }
+  .linkcard .linkact { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:10px; }
+  .linkcard .bad { color:var(--bad); }

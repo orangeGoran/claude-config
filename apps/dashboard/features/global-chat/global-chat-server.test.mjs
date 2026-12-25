@@ -4,7 +4,7 @@ import { test, before } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import {
   assert, mkdirSync, writeFileSync, existsSync, readFileSync, rmSync, realpathSync, execFileSync, http, path, bin, claudeDir, home, port,
-  DASH_REPO, DASH_RULE, GIT_ENV, REFRESH, freePort, envFor, startServer, stop, until, quiet, restartMain, register, call, groupDir, readJson,
+  DASH_REPO, DASH_RULE, GIT_ENV, REFRESH, ghDir, freePort, envFor, startServer, stop, until, quiet, restartMain, register, call, groupDir, readJson,
   relaySocks, killRelay, world, dash, tmp,
 } from '../conductor/conductor-helpers.mjs';
 import { ownerCommitFile } from '../chat/owner-commit.mjs';
@@ -17,6 +17,28 @@ before(() => {
   const next = old.replaceAll('total_cost_usd: 0,', 'total_cost_usd: 0, usage: { input_tokens: 3, output_tokens: 2 },').replaceAll("uuid: 'r-'", "uuid: 'r-' + process.pid + '-'");
   assert.ok(next.includes('usage: {') && next.includes("'r-' + process.pid"), 'the fake claude has the two texts');
   writeFileSync(f, next, { mode: 0o755 });
+});
+// the fake gh also reads one issue (issue-raw-<n>.json of the repo folder) and adds a sub-issue: the POST writes its body to
+// sub-posts.jsonl and sets the parent in the file of the ticket, or it fails with the text of the file sub-fail. Each of
+// these calls is one line of issue-log.jsonl. sub-posts.jsonl, sub-fail and issue-log.jsonl are in FAKE_GH_DIR
+before(() => {
+  const f = path.join(bin, 'gh'), old = readFileSync(f, 'utf8'), last = "else process.stdout.write('{}');\n";
+  assert.ok(old.endsWith(last), 'the fake gh has its last line');
+  writeFileSync(f, old.slice(0, -last.length) + `else if (a[0] === 'api' && a.some((x) => /^repos\\/[^/]+\\/[^/]+\\/issues\\/\\d+(\\/sub_issues)?$/.test(x))) {
+  const top = process.env.FAKE_GH_DIR, url = a.find((x) => x.startsWith('repos/'));
+  fs.appendFileSync(path.join(top, 'issue-log.jsonl'), JSON.stringify(a) + '\\n');
+  if (!a.includes('POST')) process.stdout.write(read('issue-raw-' + url.split('/')[4] + '.json', '{}'));
+  else if (fs.existsSync(path.join(top, 'sub-fail'))) { process.stderr.write(fs.readFileSync(path.join(top, 'sub-fail'), 'utf8')); process.exit(1); }
+  else {
+    const body = JSON.parse(fs.readFileSync(0, 'utf8'));
+    fs.appendFileSync(path.join(top, 'sub-posts.jsonl'), JSON.stringify({ url, body }) + '\\n');
+    for (const d of fs.readdirSync(top, { withFileTypes: true }).filter((x) => x.isDirectory())) for (const n of fs.readdirSync(path.join(top, d.name)).filter((x) => x.startsWith('issue-raw-'))) {
+      const file = path.join(top, d.name, n), raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (raw.id === body.sub_issue_id) fs.writeFileSync(file, JSON.stringify({ ...raw, parent_issue_url: 'https://api.github.com/' + url.replace('/sub_issues', '') }));
+    }
+    process.stdout.write('{}');
+  }
+} ` + last, { mode: 0o755 });
 });
 
 const WHO = { all: 1, slug: GLOBAL_SLUG };
@@ -47,10 +69,10 @@ const status = (method, pathname, body, headers = {}) => new Promise((resolve, r
 });
 /**
  * Runs `fn` with two groups, then ends the chat through its relay socket (cleanupTest() knows only the chats of projects
- * and groups) and removes its folders in the test HOME, so each test starts with a new session.
+ * and groups) and removes its folders in the test HOME, so each test starts with a new session. `o` goes to world().
  */
-const withGroups = async (name, fn) => {
-  const a = await world(name + '-a'), b = await world(name + '-b');
+const withGroups = async (name, fn, o = {}) => {
+  const a = await world(name + '-a', o), b = await world(name + '-b', o);
   try { await fn(a, b); } finally {
     await until(async () => {
       for (const s of relaySocks(home, port, null, GLOBAL_NAME)) await killRelay(s);
@@ -254,4 +276,111 @@ test('e2e: the hook command of the server refuses launch and accepts epics; with
     assert.notEqual(gone, hook.command);
     assert.equal(run(gone, 'epics').status, 2);
   });
+});
+
+// --- the link of a card: /api/epic-link ---
+
+const epicsFile = () => path.join(home, '.claude', 'pipeline-dashboard', 'epics.json');
+const ghLines = (name) => (existsSync(path.join(ghDir, name)) ? readFileSync(path.join(ghDir, name), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+/**
+ * Runs `fn` with two groups whose repos are on GitHub, and with the saved epics and the GitHub answers of one epic
+ * (`<web>#100`, with the ticket 101) and one ticket with no epic (`<api>#61`).
+ */
+const withEpic = (name, fn) => withGroups(name, async (a) => {
+  const web = 'example/' + a.web, api = 'example/' + a.api, ticket = api + '#61', epic = web + '#100';
+  const urlOf = (key) => 'https://github.com/' + key.replace('#', '/issues/');
+  const row = (key, title, o = {}) => ({ number: +key.split('#')[1], title, url: urlOf(key), total: 0, completed: 0, updatedAt: null, parent: null, skip: null, ...o });
+  const kid = { key: web + '#101', repo: web, title: 'Export button', url: urlOf(web + '#101'), state: 'open', stateReason: null, closedAt: null, skip: null };
+  /** Writes the answer of GitHub for one issue. An issue with no parent has no `parent_issue_url`. */
+  const onGithub = (repo, number, title, id, total, o = {}) => {
+    mkdirSync(path.join(ghDir, repo), { recursive: true });
+    writeFileSync(path.join(ghDir, repo, 'issue-raw-' + number + '.json'), JSON.stringify({
+      id, number, title, body: '', state: 'open', html_url: urlOf('example/' + repo + '#' + number), sub_issues_summary: { total, completed: 0 }, ...o }));
+  };
+  writeFileSync(epicsFile(), JSON.stringify({ v: 1, triedAt: Date.now(), repos: {
+    [web]: { at: Date.now(), error: '', issues: [row(epic, 'Invoice export', { total: 1 }), row(kid.key, kid.title, { parent: epic })] },
+    [api]: { at: Date.now(), error: '', issues: [row(ticket, 'Export the invoice list as CSV')] },
+  }, subs: { [epic]: { at: Date.now(), mark: 'm', error: '', rows: [kid] } } }));
+  onGithub(a.web, 100, 'Invoice export', 9100, 1);
+  onGithub(a.api, 61, 'Export the invoice list as CSV', 9061, 0);
+  const view = (t = ticket, e = epic, p = port) => call(p, '/api/epic-link?ticket=' + encodeURIComponent(t) + '&epic=' + encodeURIComponent(e));
+  const click = (body = { ticket, epic }, p = port) => call(p, '/api/epic-link', { method: 'POST', body });
+  try { await fn({ a, web, ticket, epic, view, click, onGithub }); } finally {
+    for (const f of [epicsFile(), ...['issue-log.jsonl', 'sub-posts.jsonl', 'sub-fail'].map((n) => path.join(ghDir, n))]) rmSync(f, { force: true });
+  }
+}, { github: true });
+const CROSS = { 'Sec-Fetch-Site': 'cross-site' };
+
+test('e2e: GET /api/epic-link gives the titles and the state; a bad key gives 400 and another site 403', async () => {
+  await withEpic('gc-link-get', async ({ ticket, epic, view }) => {
+    const r = await view();
+    assert.deepEqual([r.status, r.body], [200, {
+      ticket: { key: ticket, title: 'Export the invoice list as CSV' }, epic: { key: epic, title: 'Invoice export' }, state: 'open', why: null }]);
+    const bad = await view('example/acme-api');
+    assert.deepEqual([bad.status, bad.body], [400, { error: 'bad ticket' }]);
+    const badEpic = await view(ticket, '#100');
+    assert.deepEqual([badEpic.status, badEpic.body], [400, { error: 'bad epic' }]);
+    const none = await view(ticket.replace('#61', '#999'));
+    assert.deepEqual([none.status, none.body.state], [200, 'no']);
+    assert.match(none.body.why, /#999 is not an open issue/);
+    assert.equal(await status('GET', '/api/epic-link?ticket=' + encodeURIComponent(ticket) + '&epic=' + encodeURIComponent(epic), null, CROSS), 403);
+    assert.deepEqual(ghLines('issue-log.jsonl'), [], 'the state comes from the saved reads');
+  });
+});
+
+test('e2e: a click adds the ticket to the epic one time, and the epics page has it', async () => {
+  await withEpic('gc-link-add', async ({ web, ticket, epic, view, click }) => {
+    const r = await click();
+    assert.equal(r.status, 200);
+    assert.deepEqual([r.body.ok, r.body.link.state, r.body.error], [true, 'linked', null]);
+    const posts = [{ url: 'repos/' + web + '/issues/100/sub_issues', body: { sub_issue_id: 9061, replace_parent: false } }];
+    assert.deepEqual(ghLines('sub-posts.jsonl'), posts);
+    assert.equal((await view()).body.state, 'linked');
+    await until(async () => {
+      const e = (await call(port, '/api/epics')).body.epics.find((x) => x.key === epic);
+      return e && e.tickets.some((t) => t.key === ticket);
+    }, 'the ticket in its epic');
+    assert.equal((await click()).body.ok, true);
+    assert.deepEqual(ghLines('sub-posts.jsonl'), posts, 'no second link');
+  });
+});
+
+test('e2e: a ticket that got another parent on GitHub is not linked, and a refusal of GitHub gives its text', async () => {
+  await withEpic('gc-link-no', async ({ a, web, ticket, click, onGithub }) => {
+    writeFileSync(path.join(ghDir, 'sub-fail'), 'HTTP 422: made-up refusal\n');
+    const failed = await click();
+    assert.deepEqual([failed.status, failed.body.ok, failed.body.link.state], [200, false, 'open']);
+    assert.match(failed.body.error, /made-up refusal/);
+    rmSync(path.join(ghDir, 'sub-fail'));
+    onGithub(a.api, 61, 'Export the invoice list as CSV', 9061, 0, { parent_issue_url: 'https://api.github.com/repos/' + web + '/issues/200' });
+    const r = await click();
+    assert.deepEqual([r.status, r.body.ok, r.body.link.state, r.body.error], [200, false, 'no', null]);
+    assert.equal(r.body.link.why, ticket + ' has the parent issue ' + web + '#200 now');
+    assert.deepEqual(ghLines('sub-posts.jsonl'), []);
+  });
+});
+
+test('e2e: a click with a bad key, from another site or in a dashboard with no watcher lock calls no gh', async () => {
+  await withEpic('gc-link-refuse', async ({ ticket, epic, click }) => {
+    for (const [body, error] of [[{ ticket: 'x', epic }, 'bad ticket'], [{ ticket: [ticket], epic }, 'bad ticket'], [{ ticket, epic: 'x' }, 'bad epic'], [{}, 'bad ticket']]) {
+      const r = await click(body);
+      assert.deepEqual([r.status, r.body], [400, { error }], JSON.stringify(body));
+    }
+    assert.equal(await status('POST', '/api/epic-link', { ticket, epic }, CROSS), 403);
+    const p2 = await freePort(), second = await startServer(envFor(home, p2));
+    try {
+      const r = await click({ ticket, epic }, p2);
+      assert.deepEqual([r.status, r.body.ok, r.body.link.state, r.body.error], [200, false, 'open', 'Links are made in the dashboard that runs the watcher.']);
+    } finally { await stop(second); }
+    assert.deepEqual(ghLines('issue-log.jsonl'), []);
+  });
+});
+
+test('e2e: the page serves the files and the CSS of the card', async () => {
+  for (const [file, text] of [['link-card.js', 'linkCardsHtml'], ['link-proposal.js', 'linkParts']]) {
+    const r = await call(port, '/features/global-chat/' + file);
+    assert.equal(r.status, 200, file);
+    assert.ok(r.body.includes('export function ' + text), file);
+  }
+  assert.match((await call(port, '/')).body, /\.linkcard/);
 });
