@@ -263,7 +263,8 @@ function checklistHtml(d, ckChat, part = 'all') {
  * Gives the HTML of the sprint pills on top of the checklist for the `sprints` items of GET /api/ledger at `now` (ms):
  * one button per active, paused, merging (ended, its merge-back is not done) or proposed sprint, in that order (each group keeps the order of `list`). A pill holds a
  * state dot, the name, the state word, the done count with a small progress line, "<n> need you" (the plans of its
- * tickets in the needs-you step, each once; a proposed sprint: its Confirm), its errors (sprintProblems(): the name of one error or "<n> errors", in red; the texts are in the tooltip), and a missed or due-soon checkpoint. The
+ * tickets in the needs-you step, each once; a proposed sprint: its Confirm), its errors (sprintProblems(): the name of one error or "<n> errors", in red; the texts are in the tooltip), and a missed or due-soon checkpoint. Its last
+ * line is the branch that its plans merge into: `sprint/<name>`, or the base branches of the repos (`s.bases`) for a sprint with no branch. The
  * pill of `cur` (a sprint name; the one the sprint part shows) is the current one. A click (`data-ckspr`) selects it. Gives
  * '' with no such sprint. All text is escaped.
  */
@@ -284,13 +285,15 @@ function sprintPillsHtml(list, now, cur) {
     // the errors of the sprint: one by its name, more as a count; the tooltip holds each text
     const errs = ctx.sprintProblems(s), errText = errs.map((e) => e.full).join('\n');
     const err = errs.length ? '<span class="ck-spp-tag bad">' + ctx.esc(errs.length === 1 ? errs[0].short : errs.length + ' errors') + '</span>' : '';
+    const branch = s.kind === 'long' ? 'sprint/' + name : (s.bases || []).join(' / ');
     return '<button class="ck-spp' + (name === cur ? ' cur' : '') + '" role="listitem" data-ckspr="' + ctx.escA(name) + '" title="Show sprint ' + ctx.escA(name + (errText ? '\n' + errText : '')) + '">' +
       '<span class="ck-spp-h"><i class="ck-sdot ' + (s.status === 'active' ? 'ok' : 'warn') + '" aria-hidden="true"></i><b>' + ctx.esc(name) + '</b>' +
       '<span class="chip ' + (s.status === 'active' ? 'ok' : 'warn') + '">' + ctx.esc(s.status) + '</span></span>' +
       '<span class="ck-spp-l"><span class="ck-bar ck-bar-mini" aria-hidden="true"><i class="ck-bar-done" style="width:' + pc(f.done) + '%"></i>' +
       '<i class="ck-bar-go" style="left:' + pc(f.done) + '%;width:' + pc(f.going) + '%"></i></span>' +
       '<span>' + f.done + '/' + f.total + ' done</span>' +
-      (you ? '<span class="ck-spp-tag hot">' + you + ' need' + (you === 1 ? 's' : '') + ' you</span>' : '') + err + tag + '</span></button>';
+      (you ? '<span class="ck-spp-tag hot">' + you + ' need' + (you === 1 ? 's' : '') + ' you</span>' : '') + err + tag + '</span>' +
+      (branch ? '<span class="ck-spp-b" title="The plans of this sprint merge into ' + ctx.escA(branch) + '">' + icon('branch') + '<span>' + ctx.esc(branch) + '</span></span>' : '') + '</button>';
   }).join('') + '</div>';
 }
 /**

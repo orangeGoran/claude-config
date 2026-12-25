@@ -60,7 +60,7 @@ const localDay = (now = new Date()) => {
  * Makes the sprint merge of one server from the server context `ctx` and `load(group, cache)` (sprintsOnce() of
  * features/sprints/routes.mjs). `run` is the script runner (childRunner() by default; the tests pass a fake).
  * `held(group, name, project)` tells if a merge session owns the sprint worktree (./sprint-session.mjs): then no merge starts there.
- * Gives `{ mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf, syncOf }` and, for the merge session, `stateOf`,
+ * Gives `{ mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf, syncOf, basesOf }` and, for the merge session, `stateOf`,
  * `save`, `running`, `worktree` and `prepare`:
  * - `mergeTick(group, cache)`: the watcher step; starts the daily merge of each due repo of each active long sprint,
  *   then the behind count of each repo (at most once in DASH_SPRINT_SYNC_MS, default 5 minutes).
@@ -70,6 +70,7 @@ const localDay = (now = new Date()) => {
  * - `mergeWait(project, slug)`: the saved hold reason of fileWait(), or null.
  * - `lastOf(group, name)`: the saved repo entries of the sprint.
  * - `syncOf(group, name)`: per pipeline repo, how many base commits the sprint branch lacks, the running merge and the last result.
+ * - `basesOf(group)`: the base branches of the pipeline repos, each once.
  * Example: sprint lang-demo of group acme with repo acme-api (base develop): the first tick of 2026-12-14 runs the
  * script in <worktrees>/sprint-lang-demo, and `sprint-merge.json` gets `{ "lang-demo": { "acme-api": { "day":
  * "2026-12-14", "result": "pushed", … } } }`.
@@ -411,6 +412,9 @@ export function sprintMerge(ctx, { load, held = () => false, run = childRunner({
   /** Gives the pipeline projects of `group`. */
   const pipelineRepos = (group) => ctx.allProjects().filter((p) => p.group === group && p.hasPipeline);
 
+  /** Gives the base branches of the pipeline repos of `group`, each once. Example: `['develop']`. */
+  const basesOf = (group) => [...new Set(pipelineRepos(group).map((p) => ctx.pipelineBase(p)))];
+
   /**
    * Starts the merge of every pipeline repo of the sprint `name` of `group`, one after the other in the background.
    * Gives `{ started, running, sessions }` (project names) at once: `running` are the repos whose merge ran already,
@@ -522,5 +526,5 @@ export function sprintMerge(ctx, { load, held = () => false, run = childRunner({
     try { return await ensureWorktree(proj, name, wt); } finally { dropWtLock(wt); }
   };
 
-  return { mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf, syncOf, stateOf: loadState, save, running, worktree: wtOf, prepare };
+  return { mergeTick, mergeSprint, mergeRepo, fileWait, mergeWait, lastOf, syncOf, basesOf, stateOf: loadState, save, running, worktree: wtOf, prepare };
 }

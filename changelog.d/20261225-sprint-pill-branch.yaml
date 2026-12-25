@@ -1,0 +1,13 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  Each sprint pill on top of the checklist now shows the branch that the plans of the sprint merge
+  into, for example `sprint/a3-method` or `develop`.
+internal: |
+  `sprintPillsHtml()` in `features/checklist/view.js` draws the branch line. The sprints of
+  GET /api/ledger have the new field `bases` (the base branches of the pipeline repos) for an active or
+  paused sprint with no branch of its own. New icon `branch`.
+  Restart the dashboard after the merge (`npm run restart`).
+customer:
+  en: Each sprint at the top of the checklist now shows the branch that its plans merge into.

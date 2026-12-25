@@ -104,6 +104,20 @@ test('the page: a merging sprint keeps its pill and card, with its PR, and is no
   assert.ok(next(null).includes('checks the merge-back'));
 });
 
+test('the page: the pill names the branch that the plans of the sprint merge into', () => {
+  const t = sprintPage();
+  const branch = (over) => {
+    const h = t.checklistHtml({ group: 'acme', projects: [], ledger: { text: '' }, chain: { tickets: [], untracked: [] }, sprints: [sprintItem(over)] });
+    const pill = h.slice(h.indexOf('<button class="ck-spp'), h.indexOf('</button>', h.indexOf('<button class="ck-spp')));
+    const m = pill.match(/<span class="ck-spp-b"[^>]*>.*?<span>(.*?)<\/span>/);
+    return m && m[1];
+  };
+  assert.equal(branch({ kind: 'long' }), 'sprint/lang-demo');
+  assert.equal(branch({ kind: 'short', bases: ['develop'] }), 'develop');
+  assert.equal(branch({ kind: 'short', bases: ['develop', 'main'] }), 'develop / main', 'the repos have different base branches');
+  assert.equal(branch({ kind: 'short', status: 'proposed' }), null, 'a proposed sprint with no branch yet');
+});
+
 test('the page: the pill shows one error by its name and more as a count, with the texts in the tooltip', () => {
   const t = sprintPage();
   const pill = (over) => { const h = t.checklistHtml({ group: 'acme', projects: [], ledger: { text: '' }, chain: { tickets: [], untracked: [] }, sprints: [sprintItem(over)] });

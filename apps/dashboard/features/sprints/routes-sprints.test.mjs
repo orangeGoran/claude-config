@@ -327,6 +327,17 @@ const goodGit = (over = {}) => (kind, project, args) => {
   return { ok: true, out: '', err: '' };
 };
 
+test('state: a live sprint with no branch of its own names the base branches of the pipeline repos', () => {
+  const { ctx } = branchCtx();
+  const s = sprintsRoutes(ctx);
+  writeLong(ctx, 'quick', 'active', 'short');
+  writeLong(ctx, 'held', 'paused', 'short');
+  writeLong(ctx, 'own', 'active');
+  writeLong(ctx, 'prop', 'proposed', 'short');
+  const bases = Object.fromEntries(s.state('acme', []).map((x) => [x.name, x.bases]));
+  assert.deepEqual(bases, { quick: ['develop', 'main'], held: ['develop', 'main'], own: undefined, prop: undefined });
+});
+
 test('branch: the refusals, in order, with no git call', async () => {
   const { ctx, calls } = branchCtx();
   const s = sprintsRoutes(ctx);
