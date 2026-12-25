@@ -458,6 +458,19 @@ test('changelog.versionBy "release": no rendered text asks a PR for a version ra
   }
 });
 
+test('changelog.noEntry: the rendered changelog README names the no-entry form of the project', () => {
+  const label = bootstrapRepo(versionBy(null)), body = bootstrapRepo((p) => { versionBy(null)(p).changelog.noEntry = 'body'; return p; });
+  try {
+    const readme = ({ repo }) => readFileSync(path.join(repo, 'changelog.d/README.md'), 'utf8');
+    assert.match(readme(label), /adds no file here, unless the PR carries the `no-changelog` label\./);
+    assert.match(readme(label), /needs no entry\. Put the label `no-changelog` on the PR\./);
+    assert.doesNotMatch(readme(label), /Changelog: none/);
+    assert.match(readme(body), /adds no file here, unless the PR says `Changelog: none — <reason>` in the PR body\./);
+    assert.match(readme(body), /needs no entry\. Write the line `Changelog: none — <reason>` in the PR body\./);
+    assert.doesNotMatch(readme(body), /no-changelog/);
+  } finally { for (const r of [label, body]) rmSync(r.dir, { recursive: true, force: true }); }
+});
+
 test('no changelog.versionBy renders the same files as "pr", and no text asks for a link line for a parent plan', () => {
   const none = bootstrapRepo(versionBy(null)), pr = bootstrapRepo(versionBy('pr')), rel = bootstrapRepo(versionBy('release'));
   try {

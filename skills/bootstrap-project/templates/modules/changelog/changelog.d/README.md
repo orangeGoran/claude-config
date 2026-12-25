@@ -1,6 +1,6 @@
 # changelog.d — unreleased entries
 
-One file per pull request. The "Changelog Gate" check fails a PR to `@@BASE_BRANCH@@` that adds no file here, unless the PR has the label `no-changelog`.
+One file per pull request. The "Changelog Gate" check fails a PR to `@@BASE_BRANCH@@` that adds no file here, unless the PR @@CHANGELOG_NO_ENTRY_RULE@@.
 
 Why one file per PR and not one shared `CHANGELOG.md`: two PRs that edit the same file conflict at each merge. Two PRs that add different files never conflict.
 
@@ -63,4 +63,9 @@ Write `customer` for a person who uses the product: what they can now do, not wh
 
 ## When no entry is necessary
 
+@@IFNOT CHANGELOG_NO_ENTRY_BODY@@
 A change that a reader does not care about (a dependency update, a CI fix, a typo, a refactor with no visible effect) needs no entry. Put the label `no-changelog` on the PR. The check runs again by itself when a label changes.
+@@END@@
+@@IF CHANGELOG_NO_ENTRY_BODY@@
+A change that a reader does not care about (a dependency update, a CI fix, a typo, a refactor with no visible effect) needs no entry. Write the line `Changelog: none — <reason>` in the PR body.
+@@END@@

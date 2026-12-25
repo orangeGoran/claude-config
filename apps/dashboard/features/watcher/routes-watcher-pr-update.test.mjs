@@ -82,23 +82,28 @@ const gitWithFailedRead = (ref, lsTree, calls, head) => async (_cwd, args) => {
 };
 for (const [name, lsTree] of Object.entries(FAILED_READS)) {
   test('a failed read of the answers file on the base keeps the queue: ' + name, async () => {
-    const calls = [], at = new Date().toISOString();
-    const { api, proj } = setup({ gitRaw: gitWithFailedRead('origin/main', lsTree, calls, ''), listOpenPrs: never('listOpenPrs') });
+    const calls = [], listed = [], at = new Date().toISOString();
+    // no stub throws here: without the retry, the queue assertion must fail, not a stub
+    const { api, proj } = setup({ gitRaw: gitWithFailedRead('origin/main', lsTree, calls, ''),
+      listOpenPrs: async (_proj, base) => { listed.push(base); return { ok: true, prs: [] }; } });
     const next = { prBases: { main: { after: 11, branch: 'auto/other', at } }, prUpdates: { 'auto/demo': { base: 'main', at } }, prStops: {} };
     const before = structuredClone(next);
     await api.updateQueuedPrs(proj, next, new Map());
     assert.deepEqual(next, before);
+    assert.deepEqual(listed, [], 'the open PRs are not read');
     assert.ok(calls.some((c) => c.includes('ls-tree')), 'the read was tried');
     assert.ok(!calls.some((c) => / (push|merge|worktree) /.test(c)), calls.join('\n'));
   });
   test('a failed read of the answers file in the update of one PR keeps its queue entry: ' + name, async () => {
-    const calls = [], head = 'a'.repeat(40);
+    const calls = [], events = [], head = 'a'.repeat(40);
     const row = { headRefName: 'auto/demo', state: 'OPEN', baseRefName: 'main', headRepo: 'example/repo',
       baseRepo: 'example/repo', number: 12, headRefOid: head };
-    const { api, proj } = setup({ gitRaw: gitWithFailedRead(head, lsTree, calls, head), listOpenPrs: async () => ({ ok: true, prs: [row] }) });
+    const { api, proj } = setup({ gitRaw: gitWithFailedRead(head, lsTree, calls, head), listOpenPrs: async () => ({ ok: true, prs: [row] }),
+      worktreeOf: (p, slug) => path.join(p.root, 'no-worktree', slug), addEvents: (_proj, evs) => { events.push(...evs); } });
     const next = { prBases: {}, prUpdates: { 'auto/demo': { base: 'main', at: new Date().toISOString() } }, prStops: {} };
     await api.updateQueuedPrs(proj, next, new Map());
     assert.equal(next.prUpdates['auto/demo']?.lastReason, 'cannot read ' + ANSWERS + ' at ' + head);
+    assert.deepEqual(events, []);
     assert.ok(!calls.some((c) => / (push|merge|worktree) /.test(c)), calls.join('\n'));
   });
 }
