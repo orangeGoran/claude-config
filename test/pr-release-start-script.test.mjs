@@ -28,7 +28,8 @@ if (process.env.DEMO_PRINT) console.log(process.env.DEMO_PRINT);
 if (mode === 'sub') console.log('submodule: ' + fs.readFileSync('contracts/openapi.yml', 'utf8'));
 if (check) {
   if (mode === 'moves' && old === '1.4.0') { // another person pushes to develop once, during the first check
-    const git = (...a) => cp.execFileSync('git', ['-c', 'user.name=Ben Example', '-c', 'user.email=ben@example.test', ...a], { encoding: 'utf8' }).trim();
+    const env = { ...process.env, DEMO_PROTECT: '' };
+    const git = (...a) => cp.execFileSync('git', ['-c', 'user.name=Ben Example', '-c', 'user.email=ben@example.test', ...a], { encoding: 'utf8', env }).trim();
     git('push', '--quiet', 'origin', git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'moved') + ':refs/heads/develop');
   }
   if (mode === 'exit2') { console.log('cannot read the releases'); process.exit(2); }
@@ -92,13 +93,16 @@ function setup({ branch = 'develop', files = {}, relative = false } = {}) {
   };
   const gh = (state) => writeFileSync(at('gh-state.json'), JSON.stringify({ list: [], view: {}, fail: '', ...state }));
   gh({});
+  const put = (cwd, f, text) => { mkdirSync(path.dirname(path.join(cwd, f)), { recursive: true }); writeFileSync(path.join(cwd, f), text); };
 
   sh(dir, 'init', '--quiet', '--bare', '-b', branch, origin);
+  // a protected branch: with DEMO_PROTECT, origin refuses each push to the release base
+  put(origin, 'hooks/update', `#!/bin/sh\nif [ "$DEMO_PROTECT" = 1 ] && [ "$1" = refs/heads/${branch} ]; then echo 'protected branch' >&2; exit 1; fi\n`);
+  chmodSync(path.join(origin, 'hooks/update'), 0o755);
   sh(dir, 'init', '--quiet', '-b', branch, work);
   sh(work, 'remote', 'add', 'origin', relative ? '../origin.git' : pathToFileURL(origin).href);
   sh(work, 'config', 'user.name', 'Ana Example');
   sh(work, 'config', 'user.email', 'ana@example.test');
-  const put = (cwd, f, text) => { mkdirSync(path.dirname(path.join(cwd, f)), { recursive: true }); writeFileSync(path.join(cwd, f), text); };
   for (const [f, text] of Object.entries({ 'package.json': pkg(), 'release.cjs': RELEASE, 'a.txt': 'one\n', ...files })) if (text !== null) put(work, f, text);
   sh(work, 'add', '-A');
   sh(work, 'commit', '--quiet', '-m', 'init');
@@ -120,9 +124,9 @@ function setup({ branch = 'develop', files = {}, relative = false } = {}) {
   const refs = () => sh(origin, 'for-each-ref', '--format=%(refname) %(objectname)');
   const clonesLeft = () => readdirSync(tmp).filter((f) => f.startsWith('pr-release-start-'));
   /** Runs the script. Each run must leave the checkout as it was, and no clone. */
-  const run = (source = branch, extra = {}) => {
+  const run = (source = branch, extra = {}, ...args) => {
     const before = checkoutState();
-    const r = spawnSync(process.execPath, [SCRIPT, source], { cwd: work, env: { ...env, ...extra }, encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [SCRIPT, source, ...args], { cwd: work, env: { ...env, ...extra }, encoding: 'utf8' });
     assert.equal(checkoutState(), before, 'the checkout did not change');
     assert.deepEqual(clonesLeft(), [], 'no clone is left');
     return { code: r.status, out: r.stdout + r.stderr };
@@ -130,7 +134,10 @@ function setup({ branch = 'develop', files = {}, relative = false } = {}) {
   const lines = (f) => (existsSync(at(f)) ? readFileSync(at(f), 'utf8').trimEnd().split('\n') : []);
   return {
     dir, at, work, origin, env, sh, gh, exe, put, onOrigin, run, refs, clonesLeft,
-    raise: (extra = {}) => run(branch, { DEMO_VERSION: '1.5.0', ...extra }),
+    /** The owner said yes to the version, on an origin that takes the push. */
+    set: (extra = {}, version = '1.5.0') => run(branch, { DEMO_VERSION: '1.5.0', ...extra }, '--set-version', version),
+    /** The same yes, on an origin that refuses a push to the release base: the script goes on with a version PR. */
+    raise: (extra = {}) => run(branch, { DEMO_VERSION: '1.5.0', DEMO_PROTECT: '1', ...extra }, '--set-version', extra.DEMO_VERSION ?? '1.5.0'),
     fetch: () => sh(work, 'fetch', '--quiet', 'origin'),
     tip: (name) => sh(origin, 'rev-parse', 'refs/heads/' + name),
     ghCalls: () => lines('gh.log').map((l) => JSON.parse(l)),
@@ -259,13 +266,81 @@ withRepo('develop moves on origin during the run: no ready for a right version, 
   }
 });
 
-// --- a new version PR ---
+// --- a wrong version: the question, then the direct push ---
+
+withRepo('a wrong version with no yes: version-wrong with both versions, no push and no gh call', {}, (t) => {
+  const before = t.refs();
+  const r = t.run('develop', { DEMO_VERSION: '1.5.0' });
+  assert.equal(r.code, 3, r.out);
+  assert.ok(r.out.endsWith('version: 1.4.0 -> 1.5.0\nRESULT: version-wrong\n'), r.out);
+  assert.equal(t.refs(), before);
+  assert.deepEqual(t.ghCalls(), []);
+});
+
+withRepo('a confirmed version: one commit of only package.json on develop, ready with that commit, no PR; then a check is ready', {}, (t) => {
+  const old = t.tip('develop');
+  const r = t.set();
+  assert.equal(r.code, 0, r.out);
+  const now = t.tip('develop');
+  assert.ok(r.out.endsWith(`commit: ${now}\nRESULT: ready\n`), r.out);
+  assert.deepEqual(parentsOf(t, now), [old]);
+  assert.deepEqual(prDiff(t, 'develop', old), VERSION_DIFF);
+  assert.equal(t.sh(t.origin, 'log', '-1', '--format=%an <%ae> | %B', 'develop').trim(), `Ana Example <ana@example.test> | ${TITLE}`);
+  assert.doesNotMatch(t.refs(), /release\/version-/);
+  assert.deepEqual(t.ghCalls(), []);
+  t.fetch();
+  assert.match(t.run('develop', { DEMO_VERSION: '1.5.0' }).out, /RESULT: ready/);
+});
+
+withRepo('the right version is not the confirmed one any more: stop, no push', {}, (t) => {
+  assertStop(t, t.set({ DEMO_VERSION: '1.6.0' }), /confirmed version is 1\.5\.0, but the right version is now 1\.6\.0/, t.refs());
+});
+
+withRepo('--set-version with a bad value, with no value, and an unknown option: usage, no push', {}, (t) => {
+  for (const args of [['--set-version', 'next'], ['--set-version'], ['--force', '1.5.0']])
+    assertStop(t, t.run('develop', { DEMO_VERSION: '1.5.0' }, ...args), /usage: node release-start\.mjs/, t.refs());
+});
+
+withRepo('develop moves on origin during a confirmed run: stop, no push', {}, (t) => {
+  const r = t.set({ DEMO_MODE: 'moves' });
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /origin\/develop moved during the run/);
+  assert.equal(t.sh(t.origin, 'log', '-1', '--format=%s', 'develop'), 'moved');
+  assert.deepEqual(t.ghCalls(), []);
+});
+
+/** Puts a `git` in front of the real one that runs `script` at the push to develop. */
+function atPush(t, script) {
+  const real = spawnSync('sh', ['-c', 'command -v git'], { env: t.env, encoding: 'utf8' }).stdout.trim();
+  t.exe('git', `#!/bin/sh\ncase "$*" in push*:refs/heads/develop) ${script.replaceAll('GIT', `"${real}"`)};; esac\nexec "${real}" "$@"\n`);
+}
+
+withRepo('another push wins right before the push: stop, that commit stays, no version PR', {}, (t) => {
+  const other = t.onOrigin('feat/other', { 'a.txt': 'two\n' });
+  atPush(t, `GIT --git-dir="${t.origin}" update-ref refs/heads/develop ${other}`);
+  const r = t.set();
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /origin\/develop moved during the run/);
+  assert.equal(t.tip('develop'), other);
+  assert.deepEqual(t.ghCalls(), []);
+});
+
+withRepo('the push arrives but its answer is lost: ready, no version PR', {}, (t) => {
+  atPush(t, 'GIT "$@"; exit 1');
+  const r = t.set();
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.out.endsWith(`commit: ${t.tip('develop')}\nRESULT: ready\n`), r.out);
+  assert.deepEqual(t.ghCalls(), []);
+});
+
+// --- origin refuses the direct push: a new version PR ---
 
 withRepo('a wrong version on develop: a new branch with one commit of only package.json, and a PR to develop', {}, (t) => {
   const develop = t.tip('develop');
   // the identity of the checkout wins over the GIT_* values of the shell
   const r = t.raise({ GH_REPO: 'other/repo', ...AUTHOR });
   assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /origin refused the push to develop:[\s\S]*protected branch/);
   assert.ok(r.out.endsWith(`Version PR: ${prUrl(8)}\nRESULT: version-pr\n`), r.out);
   assert.equal(t.tip('develop'), develop, 'develop does not move');
   assert.deepEqual(parentsOf(t, BRANCH), [develop]);
@@ -275,7 +350,7 @@ withRepo('a wrong version on develop: a new branch with one commit of only packa
   const [list, create] = t.ghCalls();
   assert.deepEqual([argOf(list, '--base'), argOf(list, '--state'), argOf(list, '--limit')], ['develop', 'open', '1000']);
   assert.deepEqual([argOf(create, '--base'), argOf(create, '--head'), argOf(create, '--title')], ['develop', BRANCH, TITLE]);
-  assert.match(argOf(create, '--body'), /from 1\.4\.0 to 1\.5\.0[\s\S]*Merge this PR[\s\S]*green CI on `develop`[\s\S]*`\/pr develop staging` again/);
+  assert.match(argOf(create, '--body'), /from 1\.4\.0 to 1\.5\.0[\s\S]*Merge this PR[\s\S]*`\/pr develop staging` again/);
   for (const c of t.ghCalls()) {
     assert.equal(c.repo, null, 'GH_REPO does not reach gh');
     assert.equal(c.cwd, c.top);

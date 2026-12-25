@@ -73,15 +73,16 @@ EOF
 
 ## The release step
 
-`SCRIPT` is `release-start.mjs` in the folder of this file, written as a full path (`/Users/ana/.claude/skills/pr/release-start.mjs`, not `~` or `$HOME`): the allow rules match that form, also in an account folder (`/Users/ana/.claude-accounts/a1/skills/pr/release-start.mjs`). It checks the version of the release in a temporary clone and changes nothing in the checkout. When the version is wrong on the release base (`develop`, else the default branch), it opens or updates a PR that changes only the version in `package.json`.
+`SCRIPT` is `release-start.mjs` in the folder of this file, written as a full path (`/Users/ana/.claude/skills/pr/release-start.mjs`, not `~` or `$HOME`): the allow rules match that form, also in an account folder (`/Users/ana/.claude-accounts/a1/skills/pr/release-start.mjs`). It checks the version of the release in a temporary clone and changes nothing in the checkout. When the version is wrong on the release base (`develop`, else the default branch), it prints the right version and changes nothing. Only after the user says yes, a second run with `--set-version` pushes one commit to the release base that changes only the version in `package.json`.
 
 Read the exit code and the `RESULT:` line:
 
 - **Exit 0, `RESULT: not-active`**: the project has no `changelog:release`. Go on with the next step.
-- **Exit 0, `RESULT: ready`**: the version is right. Go on, with the printed `commit:` as `<source-ref>`, and do not push the source: the script checked the branch on origin, not local commits. When a local branch `<source>` exists, `git rev-list --count <commit>..refs/heads/<source>` gives the local commits that origin does not have; when it is not 0, say how many are not in the release.
-- **Exit 2, `RESULT: version-pr`**: STOP and make no promotion PR. Give the link of the version PR and the next steps: merge it, wait for a green CI on the base, run `/pr <source> staging` again.
+- **Exit 0, `RESULT: ready`**: the version is right. Go on, with the printed `commit:` as `<source-ref>`, and do not push the source: the script checked the branch on origin, not local commits. After a run with `--set-version`, first run `git fetch origin <source>`, because the commit is new, and tell the user that a local `<source>` needs a `git pull`. When a local branch `<source>` exists, `git rev-list --count <commit>..refs/heads/<source>` gives the local commits that origin does not have; when it is not 0, say how many are not in the release.
+- **Exit 3, `RESULT: version-wrong`**: nothing changed on origin. Take the two versions from the line `version: <old> -> <new>` and ask with `AskUserQuestion`: "`<source>` has version <old>, but this release must be <new>. Push the new version directly to `<source>`?" Yes → run `node SCRIPT <source> --set-version <new>`, with the same timeout, and read its result with this list. No, or no answer → STOP and make no promotion PR. Never use `--set-version` without this yes.
+- **Exit 2, `RESULT: version-pr`**: origin refused the direct push (for example a protected branch), so the script opened or updated a PR with the same change. STOP and make no promotion PR. Give the reason, the link of the version PR and the next steps: merge it, then run `/pr <source> staging` again.
 - **Exit 1, `RESULT: stopped`**: STOP and give the reason as printed. Do not work around it, and never set the version by hand.
-- **No `RESULT:` line** (a timeout or a crash): STOP and make no promotion PR. Say that a version PR can exist already, and that a new run finds it.
+- **No `RESULT:` line** (a timeout or a crash): STOP and make no promotion PR. Say that, after a yes, the new version can be on `<source>` or in a version PR already, and that a new run finds it.
 
 ### The contract of `changelog:release`
 

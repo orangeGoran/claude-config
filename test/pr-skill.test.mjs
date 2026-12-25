@@ -16,8 +16,8 @@ test('allowed-tools lets the script run without a permission prompt, also in a s
 });
 
 test('the script runs after the fetch, and only for the destination staging', () => {
-  const calls = TEXT.split('\n').filter((l) => l.includes('node SCRIPT'));
-  assert.equal(calls.length, 1, 'one call of the script');
+  const calls = TEXT.split('\n').filter((l) => l.includes('node SCRIPT <source>`'));
+  assert.equal(calls.length, 1, 'one check call of the script');
   assert.match(calls[0], /only when `<destination>` is `staging`/);
   assert.match(calls[0], /timeout of 10 minutes/);
   assert.match(calls[0], /Skip this step for each other destination/);
@@ -30,7 +30,12 @@ test('the skill says what each result means, a missing RESULT line too', () => {
   assert.match(lineWith('`RESULT: ready`**'), /Exit 0.*`commit:` as `<source-ref>`, and do not push the source.*not in the release/);
   assert.match(lineWith('`RESULT: version-pr`**'), /Exit 2.*STOP and make no promotion PR.*link/);
   assert.match(lineWith('`RESULT: stopped`**'), /Exit 1.*STOP.*never set the version by hand/);
-  assert.match(lineWith('**No `RESULT:` line**'), /STOP and make no promotion PR.*a version PR can exist already/);
+  assert.match(lineWith('**No `RESULT:` line**'), /STOP and make no promotion PR.*in a version PR already/);
+});
+
+test('a wrong version is pushed only after a yes of the user', () => {
+  assert.match(lineWith('`RESULT: version-wrong`**'), /Exit 3.*AskUserQuestion.*Yes → run `node SCRIPT <source> --set-version <new>`.*No, or no answer → STOP.*Never use `--set-version` without this yes/);
+  assert.match(lineWith('`RESULT: ready`**'), /After a run with `--set-version`, first run `git fetch origin <source>`/);
 });
 
 test('after ready, the last look at the source comes before the promotion PR', () => {

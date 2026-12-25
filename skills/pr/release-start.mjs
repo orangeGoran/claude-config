@@ -2,15 +2,18 @@
 // release-start.mjs: the release step of `/pr <source> staging`, with no LLM. Run it in the project's checkout,
 // after `git fetch origin <source>`.
 //
-//   node release-start.mjs <source>
+//   node release-start.mjs <source>                          check only: it changes nothing on origin
+//   node release-start.mjs <source> --set-version <x.y.z>    the owner confirmed this version: set it on origin
 //
 // It is active only when the root package.json of the source has the package script `changelog:release` (the
 // contract is in SKILL.md). It checks the version in a temporary shallow clone, and it only reads the checkout.
-// When the version is wrong and the source is the release base, it opens (or updates) a PR that changes only the
-// version of package.json.
+// When the version is wrong and the source is the release base, the check prints the right version. With
+// `--set-version` it pushes one commit to the source that changes only the version of package.json. When origin
+// refuses that push (a protected branch), it opens (or updates) a PR with the same change.
 //
-// Exit codes: 0 go on (`RESULT: not-active` or `RESULT: ready`), 2 a version PR is open (`RESULT: version-pr`),
-// 1 stop (the reason is printed). The last line is `RESULT: <not-active|ready|version-pr|stopped>`.
+// Exit codes: 0 go on (`RESULT: not-active` or `RESULT: ready`), 3 the version is wrong and nothing changed
+// (`RESULT: version-wrong`), 2 a version PR is open (`RESULT: version-pr`), 1 stop (the reason is printed).
+// The last line is `RESULT: <not-active|ready|version-wrong|version-pr|stopped>`.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -24,6 +27,7 @@ const DESTINATION = 'staging';
 const PREFIX = 'release/version-';
 const PR_LIMIT = 1000;
 const STOP_WAIT_MS = 5000;
+const EXIT = { 'not-active': 0, ready: 0, 'version-wrong': 3, 'version-pr': 2, stopped: 1 };
 
 // GH_REPO would send gh to another repo, and the GIT_* values would send git to another folder than its cwd.
 const ENV = { ...process.env };
@@ -227,6 +231,26 @@ async function push(commit, branch) {
   pushNote = `The branch ${branch} is on origin`;
 }
 
+/**
+ * Pushes the version commit to the source itself, never with force. Returns its id, or null when origin refused the
+ * push and the source is still the checked commit (for example a protected branch).
+ */
+async function pushVersion(ctx, tree, title) {
+  const { top, source, commit } = ctx;
+  const c = await makeCommit(top, tree, [commit], title);
+  await sourceStill(ctx);
+  pushNote = `The new version can be on origin/${source} already`;
+  const r = await run('git', ['push', '--quiet', '--no-recurse-submodules', 'origin', `${c}:refs/heads/${source}`], clone);
+  if (r.ok || await onOrigin(top, source) === c) {   // the push can arrive although its answer is lost
+    pushNote = `The new version is on origin/${source}`;
+    return c;
+  }
+  await sourceStill(ctx);
+  pushNote = '';
+  say(`origin refused the push to ${source}:\n${tail(r.all, 8)}`);
+  return null;
+}
+
 /** Fetches the tip of a branch of origin into the shallow clone (`depth` 2: with its parents). Returns its commit id. */
 async function fetchTip(branch, depth = 1) {
   must(await run('git', ['fetch', '--quiet', '--depth', String(depth),'--no-tags', '--no-recurse-submodules', 'origin', 'refs/heads/' + branch], clone), 'git fetch of ' + branch);
@@ -295,12 +319,10 @@ async function updatePr(ctx, pr, tree, text) {
 }
 
 /** Opens or updates the version PR. Returns its link. */
-async function versionPr(ctx, from) {
+async function versionPr(ctx, from, tree, title) {
   const { base, source, version } = ctx;
-  const title = 'chore(release): set the version to ' + version;
   const body = ['## Summary', '', `Sets the version in \`package.json\` from ${from} to ${version} for the next release. It changes nothing else.`, '',
-    '## Next steps', '', '1. Merge this PR.', `2. Wait for a green CI on \`${base}\`.`, `3. Run \`/pr ${source} ${DESTINATION}\` again. It opens the PR to \`${DESTINATION}\`.`].join('\n');
-  const tree = await versionTree(ctx.commit);
+    '## Next steps', '', '1. Merge this PR.', `2. Run \`/pr ${source} ${DESTINATION}\` again. It opens the PR to \`${DESTINATION}\`.`].join('\n');
   const list = await ghJson(['pr', 'list', '--base', base, '--state', 'open', '--limit', String(PR_LIMIT),
     '--json', 'number,url,title,headRefName,isCrossRepository,files']);
   if (!Array.isArray(list)) stop('gh pr list gave no list');
@@ -311,8 +333,10 @@ async function versionPr(ctx, from) {
 }
 
 async function start(argv) {
-  const source = argv.length === 1 && !argv[0].startsWith('-') ? argv[0].replace(/^origin\//, '') : '';
-  if (!source) stop('usage: node release-start.mjs <source>');
+  const [name = '', flag, confirmed] = argv;
+  const source = name.startsWith('-') ? '' : name.replace(/^origin\//, '');
+  if (!source || !(argv.length === 1 || (argv.length === 3 && flag === '--set-version' && parseVersion(confirmed))))
+    stop('usage: node release-start.mjs <source> [--set-version <x.y.z>]');
   if (!(await run('git', ['check-ref-format', 'refs/heads/' + source], process.cwd())).ok) stop('not a branch name: ' + source);
   const top = must(await run('git', ['rev-parse', '--show-toplevel'], process.cwd()), 'git rev-parse');
 
@@ -343,7 +367,19 @@ async function start(argv) {
 
   const { from, to } = await writeVersion(manager, oldText);
   say(`version: ${from} -> ${to}`);
-  say('Version PR: ' + await versionPr({ ...ctx, version: to }, from));
+  const tree = await versionTree(commit);
+  if (!confirmed) {
+    await sourceStill(ctx);
+    return 'version-wrong';
+  }
+  if (confirmed !== to) stop(`the confirmed version is ${confirmed}, but the right version is now ${to}: run /pr ${source} ${DESTINATION} again`);
+  const title = 'chore(release): set the version to ' + to;
+  const pushed = await pushVersion(ctx, tree, title);
+  if (pushed) {
+    say('commit: ' + pushed);
+    return 'ready';
+  }
+  say('Version PR: ' + await versionPr({ ...ctx, version: to }, from, tree, title));
   return 'version-pr';
 }
 
@@ -358,4 +394,4 @@ try {
 }
 for (const s of SIGNALS) process.off(s, onSignal);
 say('RESULT: ' + result);
-process.exitCode = result === 'stopped' ? 1 : result === 'version-pr' ? 2 : 0;
+process.exitCode = EXIT[result];
