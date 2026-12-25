@@ -2,6 +2,8 @@
 
 - **Base**: main
 - **Parent**: `.plans/20261225-203042-fast-dashboard-state-parent.md`
+- **Tickets**: #514
+- **Sprint**: fast-dashboard
 - **Lane**: full (R1 size: 12 files, limit 4)
 
 ## Goal
