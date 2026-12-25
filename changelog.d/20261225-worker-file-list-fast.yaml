@@ -1,0 +1,13 @@
+kind: performance
+audience: both
+scope: dashboard
+summary: |
+  Test workers wait less for the code of a run. The dashboard now reads only the files that changed
+  since the last list of the same folder, and it makes up to 3 file lists at the same time.
+internal: |
+  `listSnapshot()` keeps the SHA-256 of each file per run folder (the last 16 folders, in memory). A kept
+  hash counts only while the device, inode, mode, size, mtime and ctime are the same, and not for a file
+  that changed in the 2 s before its read. `makeSnaps()` runs 3 builds in parallel; it was one at a time.
+  Restart the dashboard after the merge (`npm run restart`).
+customer:
+  en: Tests on another computer start sooner, because the dashboard no longer reads every file again for each run.
