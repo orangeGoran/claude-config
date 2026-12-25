@@ -112,6 +112,8 @@ export const FAST_LANE_DEFAULTS = {
 const CHANGELOG_KEYS = ['kind', 'audience', 'scope', 'pr', 'summary', 'internal', 'customer'];
 // the two ways a PR says that it needs no changelog entry (changelog.noEntry)
 export const CHANGELOG_NO_ENTRY = ['label', 'body'];
+// who raises the version of the project: each PR (default), or the release commit (changelog.versionBy)
+export const CHANGELOG_VERSION_BY = ['pr', 'release'];
 // the lane settings of plan-lanes.mjs (layout.lanes): two heading lists and two pattern lists
 const LANES_DEFAULT_IGNORE = ['(^|/)(dist|build|coverage|node_modules|\\.build)/'];
 const LANES_DEFAULT_LABELS = ['^((?:apps|packages|services|libs|native|src/domains|src/modules)/[^/]+)', '^([^/]+)/'];
@@ -256,6 +258,14 @@ export function checkParams(p) {
         errs.push(`changelog.extraLists must be a list of field names in lower case (letters and "_"), other than ${CHANGELOG_KEYS.join(', ')}`);
       }
       if (cl.noEntry !== undefined && !CHANGELOG_NO_ENTRY.includes(cl.noEntry)) errs.push(`changelog.noEntry must be one of ${CHANGELOG_NO_ENTRY.join(', ')}`);
+      if (cl.versionBy !== undefined && !CHANGELOG_VERSION_BY.includes(cl.versionBy)) errs.push(`changelog.versionBy must be one of ${CHANGELOG_VERSION_BY.join(', ')}`);
+      if (cl.versionBy === 'release') {
+        if (!str(cl.versionFile)) errs.push('changelog.versionBy "release" needs changelog.versionFile: the file whose version the release sets');
+        // the merges refuse such a path too (versionSetupOf() in apps/dashboard/core/pr-update.mjs)
+        else if (cl.versionFile.includes('..') || cl.versionFile.startsWith('/') || !/^[A-Za-z0-9._/-]+$/.test(cl.versionFile)) errs.push('changelog.versionBy "release" needs a changelog.versionFile inside the repo, with no ".." and no "/" at the start, and only letters, digits and "." "_" "/" "-"');
+        if (!str(cl.validateCmd)) errs.push('changelog.versionBy "release" needs changelog.validateCmd: the rendered changelog-validate.mjs knows only the one-step raise of each PR');
+        if (!moduleOn(p, 'changelog')) errs.push('changelog.versionBy "release" needs modules.changelog: the release calculates the version from the changelog.d/ entries');
+      }
     }
   }
   const extra = p.stack?.extraCommands;
@@ -940,6 +950,7 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
   // changelog: the customer-note languages and the file whose version each PR raises
   const clLocales = arr(p.changelog?.locales).length ? arr(p.changelog.locales) : ['en'];
   const clVersionFile = str(p.changelog?.versionFile);
+  const versionByRelease = Boolean(clVersionFile) && p.changelog?.versionBy === 'release';
 
   // base and prod can be one branch (PRs go straight to main): name it once
   const branchList = [...new Set([base, staging, prod].filter(Boolean))];
@@ -1171,7 +1182,14 @@ export function buildVars(p, now = new Date(), { submodules = [] } = {}) {
       .map((c) => `  git -C ${x.path} ${c}`).join('\n')).join('\n'),
     REPOS_UNDER_TEST_EXPECTED: reposUnderTest.map((x) => `   - ${x.name} (${code(x.path)}): ${x.branch ? `expected branch ${code(x.branch)}` : ''}${x.branch && x.branchEnv ? ', or ' : ''}${x.branchEnv ? `the branch in ${code(x.branchEnv)} of ${envFilesMd}` : ''}${!x.branch && !x.branchEnv ? 'no expected branch; record what it is' : ''}`).join('\n'),
     REPOS_UNDER_TEST_HEADER: reposUnderTest.map((x) => `${x.name} \`<branch>\` \`<hash>\` + <n> uncommitted files`).join('; '),
-    HAS_VERSION_BUMP: Boolean(clVersionFile),
+    // who sets the version: each PR by one step (HAS_VERSION_BUMP) or the release commit (VERSION_BY_RELEASE)
+    HAS_VERSION_FILE: Boolean(clVersionFile),
+    VERSION_BY_RELEASE: versionByRelease,
+    HAS_VERSION_BUMP: Boolean(clVersionFile) && !versionByRelease,
+    VERSION_FILE_ITEM_NOTE: versionByRelease ? 'A plan does not change the version file for its version: the release does.'
+      : 'For the version file, write the item as ``- `<version file>` — modified: the version raise`` when only the version changes; name any other change of it (a dependency, a script).',
+    WITH_VERSION_RAISE: versionByRelease ? '' : ' (with its version raise)',
+    VERSION_FILE_MERGE_NOTE: versionByRelease ? '' : ', and a version file changes on every PR',
     // the browser-usability-test profile name (default: the project name)
     BROWSER_TEST_PROJECT: hasBrowserTest ? str(reg.browserTestProject, pr.name) : '',
   };

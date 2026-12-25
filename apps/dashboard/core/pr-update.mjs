@@ -37,20 +37,48 @@ export function bumpVersion(v, kind) {
 /**
  * Gives the version of a PR after the merge of its base. Each value is a string, `undefined` (no file or no field)
  * or null (the file does not parse). The PR's step against the merge base is made again on the base's version.
- * Returns `{ version, kind }`, `{ keep: true }` (nothing to set) or `{ error }`.
- * Example: `{ mergeBase: '1.4.0', head: '1.5.0', base: '1.5.0' }` gives `{ version: '1.6.0', kind: 'minor' }`.
+ * With `by: 'release'` (from versionSetupOf()) the PR makes no step: when both sides moved the version, the base's wins.
+ * Returns `{ version, kind }`, `{ keep: true }` (nothing to set) or `{ error }`; `kind` is 'base' for the base's version.
+ * Example: `{ mergeBase: '1.4.0', head: '1.5.0', base: '1.5.0' }` gives `{ version: '1.6.0', kind: 'minor' }`;
+ * `{ mergeBase: '1.4.0', head: '1.5.0', base: '1.6.0', by: 'release' }` gives `{ version: '1.6.0', kind: 'base' }`.
  */
-export function targetVersion({ mergeBase, head, base }) {
+export function targetVersion({ mergeBase, head, base, by = 'pr' }) {
   for (const [side, v] of [['the merge base', mergeBase], ['the PR', head], ['the base', base]])
     if (v === null) return { error: 'the version file does not parse on ' + side };
   if (head === undefined || head === mergeBase || base === mergeBase) return { keep: true };
   if (base === undefined) return { error: 'the base has no version' };
+  if (by === 'release') return parseVersion(base) ? { version: base, kind: 'base' } : { error: 'version is not x.y.z: ' + base };
   if (mergeBase === undefined) return { error: 'the merge base has no version' };
   for (const v of [mergeBase, head, base]) if (!parseVersion(v)) return { error: 'version is not x.y.z: ' + v };
   const kind = stepKind(mergeBase, head);
   if (kind === null) return { error: 'version is not x.y.z: the PR version ' + head + ' is lower than ' + mergeBase };
   if (kind === 'none') return { keep: true };
   return { version: bumpVersion(base, kind), kind };
+}
+
+const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+/** Tells if a version file path stays in the repo: no `..`, no leading `/`, only the characters A-Z a-z 0-9 . _ / -. */
+const safePath = (v) => !v.includes('..') && !v.startsWith('/') && /^[A-Za-z0-9._/-]+$/.test(v);
+
+/**
+ * Reads who sets the version from the text of a project's `.claude/bootstrap.json` (`changelog.versionBy`).
+ * Returns `{ by: 'pr' }` (each PR raises it; also for null = no file, and for no value), `{ by: 'release', file }`
+ * (the release sets it in `file`) or `{ error }` for a damaged file, an unknown value or an unsafe version file.
+ * Example: `{"changelog":{"versionBy":"release","versionFile":"package.json"}}` gives `{ by: 'release', file: 'package.json' }`.
+ */
+export function versionSetupOf(answersText) {
+  if (answersText == null) return { by: 'pr' };
+  let p;
+  try { p = JSON.parse(answersText); } catch { p = null; }
+  if (!isObj(p)) return { error: '.claude/bootstrap.json is not a JSON object' };
+  if (p.changelog === undefined) return { by: 'pr' };
+  if (!isObj(p.changelog)) return { error: 'changelog in .claude/bootstrap.json is not an object' };
+  const { versionBy, versionFile } = p.changelog;
+  if (versionBy === undefined || versionBy === 'pr') return { by: 'pr' };
+  if (versionBy !== 'release') return { error: 'changelog.versionBy in .claude/bootstrap.json is not "pr" or "release"' };
+  if (typeof versionFile !== 'string' || !safePath(versionFile))
+    return { error: 'changelog.versionFile in .claude/bootstrap.json is empty or not a safe path' };
+  return { by: 'release', file: versionFile };
 }
 
 /**
@@ -64,8 +92,7 @@ export function versionFileOf(scriptText) {
   if (!m) return 'package.json';
   const v = m[2];
   if (v === '') return '';
-  if (v.includes('..') || v.startsWith('/') || !/^[A-Za-z0-9._/-]+$/.test(v)) return null;
-  return v;
+  return safePath(v) ? v : null;
 }
 
 /**
@@ -77,13 +104,13 @@ export function versionFileOf(scriptText) {
 export function versionFields(versionFile) {
   if (versionFile == null) return null;
   if (versionFile === '') return { none: true };
-  const file = versionFile.replace(/^(\.\/)+/, '');
+  // git knows only the plain spelling: './apps/./web//package.json' is 'apps/web/package.json'
+  const file = versionFile.split('/').filter((s) => s !== '' && s !== '.').join('/');
   if (file !== 'package.json' && !file.endsWith('/package.json')) return null;
   const dir = file.slice(0, -'package.json'.length).replace(/\/$/, '');
   return { file, lock: 'package-lock.json', lockKeys: dir ? [['packages', dir]] : [[], ['packages', '']] };
 }
 
-const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 const sameJson = (a, b) => {
   if (a === b) return true;
   if (Array.isArray(a) || Array.isArray(b)) {

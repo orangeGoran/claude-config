@@ -34,7 +34,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
     const ckmain = { classList: { contains: (c) => c === 'ckmain' } };
     // a button with no slot has no data-slot (the sprint's Open <project> lead, and the Conductor tab)
     const button = (lead, slot) => ({ dataset: slot ? { lead, slot } : { lead }, on: null, addEventListener(type, fn) { this.on = fn; } });
-    const bodyBtns = [], saved = [];
+    const bodyBtns = [], saved = [], reply = button('');
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
     const fresh = { value: '200', on: null, addEventListener(type, fn) { this.on = fn; } };
@@ -43,7 +43,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
     const forms = [];
     const openBoardForm = (group, current, save) => forms.push({ group, current, save });
     const els = {
-      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : []), querySelector: () => null },
+      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : sel === '[data-ck-reply]' ? [reply] : []), querySelector: () => null },
       // the conductor bar under the chat tabs: its rounds picker and its board button
       ckcond: { innerHTML: '', hidden: true, _h: null, popOpen: false, querySelector(sel) { return sel === '#ckRounds' ? rounds : sel === '#ckFresh' ? fresh : sel === '#ckBoard' ? boardBtn : sel === '#ckCondSet:popover-open' && this.popOpen ? {} : null; }, querySelectorAll: () => [] },
       // the row above the chat: it holds only the conductor bar
@@ -91,7 +91,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
     const synced = [];
     const syncChat = (p) => synced.push(p);
     const window = { matchMedia: () => ({ matches: false }) };
-    const matchMedia = window.matchMedia;
+    let matchMedia = window.matchMedia;
     const routerState = { pageNow: 'dashboard' };
     const posts = [];
     // postAnswers: the next answers of post() (an Error is thrown); alerts throw unless catchAlerts is on
@@ -109,7 +109,13 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
     ${pick(/^function ckTargets\(pick\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^async function showDockChat\(\) \{[\s\S]*?\n\}$/m)}
-    return { part: () => lastPart, renderChecklist, calls, synced, posts, dock, dockLeads, pickLead, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
+    ${pick(/^function showAllChat\(\) \{[\s\S]*?\n\}$/m)}
+    ${pick(/^function pickGroup\(g\) \{.*$/m)}
+    const pickGroupTab = ${pick(/pickGroup: \(g\) => \{[^\n]*?showDockChat\(\); \}/).replace('pickGroup: ', '')};
+    const allOpen = ${pick(/allOpen: \(pick\) => [^\n]*?ckChatGroup === pick/).replace('allOpen: ', '')};
+    // the conductor row of the Chats view: openChatRow() clears the lead chat, then showChecklist() picks the group
+    const conductorRow = (g) => { ckChat = null; pickGroup(g); dock.body._ck = null; showDockChat(); };
+    return { showAllChat, pickGroupTab, conductorRow, allOpen, reply, setState: (s) => { state = s; }, narrow: (on) => { window.matchMedia = () => ({ matches: on }); matchMedia = window.matchMedia; }, part: () => lastPart, renderChecklist, calls, synced, posts, dock, dockLeads, pickLead, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -195,6 +201,50 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
   t.els.ckcond.popOpen = false;
   const pr2 = t.renderChecklist(true); await answerLast(); await pr2;
   assert.equal(t.els.ckcond._h, barH, 'the bar paints after the settings close');
+
+  // the chat for all groups (tab All groups, its row of the Chats view)
+  const ALL = { key: 'all:groups/global', all: true, slug: 'global' }, COND = { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' };
+  const LEAD = { key: 'lead:acme-api/lead', lead: 'acme-api', slug: 'lead' };
+  const all = { live: false, busy: false, asks: false };
+  const two = [{ name: 'acme-api', group: 'acme', chatsInfo: { group: 'acme', all } }, { name: 'beta-web', group: 'beta', chatsInfo: { group: 'beta', all } }];
+  t.setState(two);
+  const openAll = async () => { t.showAllChat(); assert.deepEqual(t.synced.at(-1), ALL, 'All groups shows at once'); await answerLast(); assert.deepEqual(t.synced.at(-1), ALL); };
+  t.narrow(true);
+  const seen = t.synced.length;
+  t.showAllChat();
+  assert.equal(t.synced.length, seen, 'a narrow screen has no dock: nothing happens');
+  t.narrow(false);
+  await openAll();
+  assert.deepEqual([t.allOpen('acme'), t.allOpen('beta')], [true, false]);
+  assert.equal(t.els.detail.innerHTML, '<div class="ckmain">G</div>', '"Needs you now" is painted with no lead');
+  assert.deepEqual(t.dockLeads.at(-1), ['T:1:', false, 'acme'], 'no lead tab is open');
+  const tick = t.renderChecklist(false); await answerLast(); await tick;
+  assert.deepEqual([t.synced.at(-1), t.allOpen('acme')], [ALL, true], 'a state tick keeps it open');
+  t.pickLead({ project: 'acme-api', slug: 'lead' }); await answerLast();
+  assert.deepEqual([t.synced.at(-1), t.allOpen('acme')], [LEAD, false], 'a lead tab');
+  await openAll();
+  t.pickGroupTab('acme'); await answerLast();
+  assert.deepEqual([t.synced.at(-1), t.allOpen('acme')], [COND, false], 'the tab of the same group');
+  await openAll();
+  t.reply.on(); await answerLast();
+  assert.deepEqual(t.synced.at(-1), COND, 'Reply in chat');
+  await openAll();
+  t.conductorRow('acme'); await answerLast();
+  assert.deepEqual(t.synced.at(-1), COND, 'a conductor row');
+  await openAll();
+  t.pickGroupTab('beta'); await answerLast();
+  assert.deepEqual(t.synced.at(-1), { key: 'group:beta/conductor', group: 'beta', slug: 'conductor' }, 'the tab of another group');
+  t.pickGroupTab('acme'); await answerLast();
+  await openAll();
+  // the group of the pick leaves the registry: the next group shows its own conductor
+  t.setState(two.slice(1));
+  const moved = t.renderChecklist(false); await answerLast(); await moved;
+  assert.deepEqual(t.synced.at(-1), { key: 'group:beta/conductor', group: 'beta', slug: 'conductor' }, 'another group leaves All groups');
+  t.setState(two); t.pickGroupTab('acme'); await answerLast();
+  await openAll();
+  t.setState([{ name: 'acme-api', group: 'acme', chatsInfo: { group: 'acme' } }]);
+  const none = t.renderChecklist(false); await answerLast(); await none;
+  assert.deepEqual(t.synced.at(-1), COND, 'no `all` in the state: the conductor shows');
 });
 
 test('the page: chatWho, chatQs and chatMetaKey name a plan chat by project and a conductor chat by group', () => {
@@ -230,6 +280,13 @@ test('the page: chatWho, chatQs, chatMetaKey, chatNoPlan and hasChat name a lead
   assert.equal(t.chatNoPlan(plan), false);
   assert.deepEqual(t.chatWho(plan), { project: 'demo', slug: 'a-b' });
   assert.deepEqual(t.chatWho(cond), { group: 'acme', slug: 'conductor' });
+  // the chat for all groups: its key has a colon, so a project named "all" keeps its own key
+  const all = { all: true, slug: 'global' };
+  assert.deepEqual(t.chatWho(all), { all: 1, slug: 'global' });
+  assert.equal(t.chatQs(all), 'all=1&slug=global');
+  assert.equal(t.chatMetaKey(all), 'all:groups');
+  assert.equal(t.chatMetaKey({ project: 'all', slug: 'global' }), 'all');
+  assert.deepEqual([t.chatNoPlan(all), t.hasChat(all)], [true, true]);
 });
 
 test('the page: checklistHtml shows the owner ask, the lead chats, the rounds picker and the go list', () => {

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  parseVersion, stepKind, bumpVersion, targetVersion, versionFileOf, versionFields, conflictSides,
+  parseVersion, stepKind, bumpVersion, targetVersion, versionFileOf, versionFields, versionSetupOf, conflictSides,
   classifyConflicts, setVersion, hasVersion, prsToUpdate, worktreeVerdict, updateMessage, stopHint, prUpdateView,
   movedReport, STACK_CLOSED_TEXT,
 } from '../core/pr-update.mjs';
@@ -73,6 +73,31 @@ test('targetVersion: the owner chain, a patch after a minor, keeps and errors', 
   assert.ok(t(undefined, '1.5.0', '1.6.0').error);
 });
 
+test('targetVersion by release: the base wins when both sides moved, a keep comes first, and a bad base is an error', () => {
+  const t = (mergeBase, head, base) => targetVersion({ mergeBase, head, base, by: 'release' });
+  assert.deepEqual(t('1.4.0', '1.5.0', '1.6.0'), { version: '1.6.0', kind: 'base' });
+  assert.deepEqual(t('1.4.0', '1.9.0', '1.5.0'), { version: '1.5.0', kind: 'base' }, 'also a lower base');
+  assert.deepEqual(t('1.4.0', '1.6.0', '1.6.0'), { version: '1.6.0', kind: 'base' });
+  assert.deepEqual(t('1.4.0', '1.4.0', '1.6.0'), { keep: true }, 'only the base moved');
+  assert.deepEqual(t('1.4.0', '1.5.0', '1.4.0'), { keep: true }, 'only the PR moved');
+  assert.deepEqual(t('1.4.0', '1.4.0', '1.6'), { keep: true }, 'git takes the base, nothing is written');
+  assert.equal(t('1.4.0', '1.5.0', undefined).error, 'the base has no version');
+  assert.equal(t('1.4.0', '1.5.0', '1.6').error, 'version is not x.y.z: 1.6');
+});
+
+test('versionSetupOf: no file, no value and pr give pr; release gives its file; a damaged file gives an error', () => {
+  const s = (changelog) => versionSetupOf(JSON.stringify({ project: { name: 'demo' }, changelog }));
+  for (const [got, why] of [[versionSetupOf(null), 'no file'], [s(undefined), 'no changelog'], [s({}), 'no versionBy'], [s({ versionBy: 'pr' }), 'pr']])
+    assert.deepEqual(got, { by: 'pr' }, why);
+  for (const versionFile of ['package.json', 'apps/web/package.json'])
+    assert.deepEqual(s({ versionBy: 'release', versionFile }), { by: 'release', file: versionFile });
+  for (const text of ['', '{ nope', '[]', 'null', '"x"']) assert.match(versionSetupOf(text).error, /not a JSON object/, text);
+  for (const cl of [null, [], 'x']) assert.match(s(cl).error, /changelog in .* is not an object/);
+  for (const versionBy of ['tag', null, true]) assert.match(s({ versionBy, versionFile: 'package.json' }).error, /not "pr" or "release"/);
+  for (const versionFile of [undefined, '', '../x/package.json', '/x/package.json', 'a b/package.json'])
+    assert.match(s({ versionBy: 'release', versionFile }).error, /empty or not a safe path/, String(versionFile));
+});
+
 test('versionFileOf: the rendered line, empty, missing, other files and unsafe paths', () => {
   assert.equal(versionFileOf("const VERSION_FILE = 'apps/web/package.json';\n"), 'apps/web/package.json');
   assert.equal(versionFileOf("x\nconst VERSION_FILE = '';\n"), '');
@@ -89,6 +114,8 @@ test('versionFields: none, root, workspace, not a package.json, bad path', () =>
   assert.deepEqual(versionFields('package.json'), { file: 'package.json', lock: 'package-lock.json', lockKeys: [[], ['packages', '']] });
   assert.deepEqual(versionFields('apps/web/package.json'),
     { file: 'apps/web/package.json', lock: 'package-lock.json', lockKeys: [['packages', 'apps/web']] });
+  for (const other of ['./apps/web/package.json', 'apps/./web/package.json', 'apps//web/package.json'])
+    assert.deepEqual(versionFields(other), versionFields('apps/web/package.json'), other);
   assert.equal(versionFields('pyproject.toml'), null);
   assert.equal(versionFields(null), null);
 });

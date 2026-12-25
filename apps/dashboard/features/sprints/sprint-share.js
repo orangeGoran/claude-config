@@ -1,5 +1,6 @@
 import { icon } from '../../page/js/icons.js';
 import { copyTip } from '../../page/js/shell/copy.js';
+import { bindAutoMerge } from './sprint-auto-merge.js';
 let ctx;
 export function initSprintShare(operations) { ctx = operations; }
 
@@ -353,6 +354,7 @@ function bindSprintBox(body, group) {
       else ctx.renderChecklist(true);
     });
   });
+  bindAutoMerge(body, group, ctx);
   // a filter pill of a sprint card shows one section of its tickets (or all of them)
   body.querySelectorAll('[data-sprint-tab]').forEach((b) => b.addEventListener('click', () => {
     ctx.ckSprintTab.set(b.dataset.sprint, b.dataset.sprintTab);

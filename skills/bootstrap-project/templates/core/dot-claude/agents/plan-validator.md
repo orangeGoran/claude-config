@@ -66,6 +66,9 @@ In your final reply, list each command that touched a service or the database (o
 @@IFNOT HAS_VERSION_BUMP@@
 - **Release note:** no step that adds the `changelog.d/` entry, unless the plan says why the change qualifies for the `no-changelog` label.
 @@END@@
+@@IF VERSION_BY_RELEASE@@
+- **Version:** a step that changes `version` in `@@CHANGELOG_VERSION_FILE@@`: the release sets it, not a PR. The one exception is a plan for a release PR that changes only the version; it needs no `changelog.d/` entry.
+@@END@@
 @@END@@
 - **Template gaps:** a missing or empty @@PLAN_GOAL@@, @@PLAN_CONTEXT@@, Hard rules, Contracts, @@REFERENCE_GAP@@Affected files, @@WIRING_GAP@@Breaking changes, @@PLAN_STEPS@@, @@MIGRATIONS_GAP@@@@PLAN_TESTS@@ or @@PLAN_VERIFY@@ section (an empty section must say "None" or "No new wiring"); @@ENDPOINT_GAP@@a @@PLAN_TESTS@@ section without its Harness constraints; steps that are vague or longer than 2–5 minutes; a step that edits `.claude/` or `.vscode/` without "(owner, by hand)" (a headless run cannot write there, so the run fails at that step); verify steps that cannot fail.
 @@IF HAS_BROWSER_TEST@@

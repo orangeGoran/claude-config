@@ -13,13 +13,13 @@ Run shell commands bare: one command per call, no pipes, `&&`, redirection or he
 ## Step 0 — Quick presentation
 
 - Root `AGENTS.md` is already in context through `CLAUDE.md`. Do not read it again.
-- Read the parts of `@@PARENT_PLAN@@` that `$ARGUMENTS` touches, and its open decisions. When the work belongs to a parent plan in `.plans/` (`*-parent.md`, linked from `@@PARENT_PLAN@@`), read that parent plan too. Read every nested `AGENTS.md` in the folders the work touches.
+- Read the parts of `@@PARENT_PLAN@@` that `$ARGUMENTS` touches, and its open decisions. When the work belongs to a parent plan in `.plans/` (`*-parent.md`), read that parent plan too. Read every nested `AGENTS.md` in the folders the work touches.
 - Give the owner a short overview: what exists in the repo today, what the parent plan already decides, and which open decisions this work touches. A few bullets.
 
 ## Step 1 — Explore and understand the problem
 
 - Explore the real repo: files, `git log`, existing patterns, the scripts in @@MANIFESTS@@. Never describe the repo from memory.
-- **Scope.** One plan is one change that one PR can carry. If `$ARGUMENTS` is bigger, split it into ordered plans without asking: list them, put first the part the owner can try soonest and that the others build on, and write only that plan now. Before that plan, write the split into a new parent plan `.plans/<YYYYMMDD-HHMMSS>-<slug>-parent.md` (local time now): it starts with `> **Master plan.** This file holds no implementation steps.`, then one list item per plan, in order, with its scope, the owner's decisions for it and its open decisions. An item whose plan file does not exist yet says `not written yet` on its own list line and names no plan path (the plans dashboard counts it as an open child plan). Add one line that links it to `@@PARENT_PLAN@@`. So the later plans start from the parent plan and not from the chat. The first plan does not fill the parent plan in a later step. Ask only when the order itself is a real tradeoff.
+- **Scope.** One plan is one change that one PR can carry. If `$ARGUMENTS` is bigger, split it into ordered plans without asking: list them, put first the part the owner can try soonest and that the others build on, and write only that plan now. Before that plan, write the split into a new parent plan `.plans/<YYYYMMDD-HHMMSS>-<slug>-parent.md` (local time now): it starts with `> **Master plan.** This file holds no implementation steps.`, then one list item per plan, in order, with its scope, the owner's decisions for it and its open decisions. An item whose plan file does not exist yet says `not written yet` on its own list line and names no plan path (the plans dashboard counts it as an open child plan). So the later plans start from the parent plan and not from the chat. The first plan does not fill the parent plan in a later step. Ask only when the order itself is a real tradeoff.
 @@IF HAS_TICKETS@@
 - **Read each ticket in full.** `gh issue view <n> --comments` for each ticket the work covers, and for each ticket its body or comments name as a follow-up or a part (for example a backend ticket). The body is not enough: owner decisions, QA reviews ("NOK", "Expected", "Actual") and added "Done when" lines are often only in comments. Every such decision and every failed review point becomes a line of the plan's **Done when** section, with its source (body, or the comment date and author). A later comment wins over an earlier one; write the one that wins.
 @@END@@
@@ -211,7 +211,7 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 
 - `path/to/file` — <new | modified | deleted>: <what changes>
 
-> Every file a step or test edits is listed here: specs, test helpers, lock files, release notes, `AGENTS.md` (Commands section), `@@PARENT_PLAN@@` and every doc the plan promises to update. A step that says "document X" with no file here for that edit does not happen. One path per item, and only the path in backticks: the lane check (Step 5.5) counts each backtick span with no space as a path, so write function, field and command names in the description without backticks. For the version file, write the item as ``- `<version file>` — modified: the version raise`` when only the version changes; name any other change of it (a dependency, a script).
+> Every file a step or test edits is listed here: specs, test helpers, lock files, release notes, `AGENTS.md` (Commands section), `@@PARENT_PLAN@@` and every doc the plan promises to update. A step that says "document X" with no file here for that edit does not happen. One path per item, and only the path in backticks: the lane check (Step 5.5) counts each backtick span with no space as a path, so write function, field and command names in the description without backticks. @@VERSION_FILE_ITEM_NOTE@@
 
 @@IF PLAN_HAS_WIRING@@
 ## Wiring & registration
@@ -239,6 +239,9 @@ Save to `.plans/<YYYYMMDD-HHMMSS>-<kebab-slug>.md` (local time now, for example 
 @@END@@
 @@IFNOT HAS_VERSION_BUMP@@
 > The last code step adds the release note (`/changelog-entry`), unless the change qualifies for `no-changelog`.
+@@END@@
+@@IF VERSION_BY_RELEASE@@
+> No step changes `version` in `@@CHANGELOG_VERSION_FILE@@`: the release sets it. The one exception is a plan for a release PR that changes only the version; it needs no release note.
 @@END@@
 @@END@@
 
@@ -301,6 +304,9 @@ Before you show the plan, check it. Fix the plan if any item fails.
 @@END@@
 @@IFNOT HAS_VERSION_BUMP@@
 - [ ] The last code step adds the release note, or the plan says why `no-changelog` applies
+@@END@@
+@@IF VERSION_BY_RELEASE@@
+- [ ] No step changes `version` in `@@CHANGELOG_VERSION_FILE@@`, except in a plan for a release PR that changes only the version
 @@END@@
 @@END@@
 @@IF PLAN_HAS_ENDPOINT_ACCESS@@

@@ -1,0 +1,10 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  You can now let the dashboard merge the finished pull requests of one sprint into the branch of that sprint. A checkbox on the sprint card switches it on. The dashboard merges only with green checks, no conflict and no open question, and the card says why a pull request waits. You still merge the sprint into the base branch by hand. A sprint on the base branch and a repo with no checks cannot use it.
+internal: |
+  New `POST /api/sprint/auto-merge` with `{ group, name, on }`: 400 for a bad body, 403 with no `Origin` header, 404 for no such sprint, 409 for a sprint that is not active or paused, has file errors or runs on the base branch. No `dash` command calls it.
+  `features/sprints/auto-merge.mjs` holds the pure rules, and `auto-merge-sync.mjs` the watcher step: `gh pr ready` one time per PR, then `POST /repos/<repo>/merges` into `sprint/<name>` with the commit of a second fresh read. New files `groups/<group>/auto-merge/<name>.json` and `auto-merge-prs.json`, event `sprint-auto-merge`, field `autoMerge` per sprint in `GET /api/ledger`, and `DASH_AUTO_MERGE_RECHECK_MS` (default 60000).
+customer:
+  en: You can now let the dashboard merge the finished pull requests of a sprint into the sprint's own branch. Tick the box on the sprint card to switch it on. The dashboard merges a pull request only when its checks are green, it has no conflict and no question is open. The card shows why a pull request waits for you. The last step, the merge of the sprint into your base branch, stays with you.

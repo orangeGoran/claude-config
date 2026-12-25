@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, chmodSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,8 +15,13 @@ const ENV = { GIT_AUTHOR_NAME: 'Ana Example', GIT_AUTHOR_EMAIL: 'ana@example.tes
   // the test submodules are local folders: git refuses the file protocol for submodules by default
   GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'protocol.file.allow', GIT_CONFIG_VALUE_0: 'always' };
 
-/** Makes origin (bare), a `main` with package.json 1.4.0, and a clone. `pr`: null (no PR) or `{ state, base }`. */
-function setup({ pr = null, versionFile = "'package.json'", labels = [] } = {}) {
+/**
+ * Makes origin (bare), a `main` with package.json 1.4.0, and a clone. `pr`: null (no PR) or `{ state, base }`.
+ * `answers`: the text of `.claude/bootstrap.json`. `release` makes a repo whose release sets the version: the answers
+ * name `release.file`, there is no changelog-validate.mjs, and `changelog.d/AGENTS.md` names `node check.mjs` with the
+ * code `release.check` (no such line with `release.doc: false`).
+ */
+function setup({ pr = null, versionFile = "'package.json'", labels = [], answers = null, release = null } = {}) {
   const dir = mkdtempSync(path.join(tmpdir(), 'merge-parent-'));
   const bin = path.join(dir, 'bin');
   mkdirSync(bin);
@@ -36,7 +41,14 @@ function setup({ pr = null, versionFile = "'package.json'", labels = [] } = {}) 
   sh(dir, 'clone', '--quiet', origin, work);
   const put = (f, t) => { mkdirSync(path.dirname(path.join(work, f)), { recursive: true }); writeFileSync(path.join(work, f), t); };
   put('package.json', '{\n  "name": "demo",\n  "version": "1.4.0"\n}\n');
-  put('.claude/scripts/changelog-validate.mjs', `const VERSION_FILE = ${versionFile};\nconsole.log('Changelog check: PASS');\n`);
+  if (release) {
+    const { file = 'package.json', check = "console.log('PASS');\n", doc = true, files = {} } = release;
+    put('.claude/bootstrap.json', JSON.stringify({ changelog: { versionBy: 'release', versionFile: file, validateCmd: 'node check.mjs' } }) + '\n');
+    put('changelog.d/AGENTS.md', doc ? '- Check: `node check.mjs` must print PASS.\n' : '# Changelog\n');
+    put('check.mjs', check);
+    for (const [f, t] of Object.entries(files)) put(f, t);
+  } else put('.claude/scripts/changelog-validate.mjs', `const VERSION_FILE = ${versionFile};\nconsole.log('Changelog check: PASS');\n`);
+  if (answers !== null) put('.claude/bootstrap.json', answers);
   put('a.txt', 'one\ntwo\nthree\n');
   sh(work, 'add', '-A');
   sh(work, 'commit', '--quiet', '-m', 'init');
@@ -360,6 +372,214 @@ test('a branch with no PR: no changelog check, no version step', () => {
     assert.match(r.out, /changelog check: skipped \(no PR\)/);
     assert.match(r.out, /RESULT: pushed/);
     assert.equal(JSON.parse(readFileSync(path.join(t.work, 'package.json'), 'utf8')).version, '1.5.0');
+  } finally { t.done(); }
+});
+
+const OPEN = { state: 'OPEN', base: 'main' };
+const versionOf = (t, file = 'package.json') => JSON.parse(readFileSync(path.join(t.work, file), 'utf8')).version;
+/** The commit of `branch` on origin, or '' when nothing was pushed. */
+const onOrigin = (t, branch = 'auto/demo') => t.sh(t.work, 'ls-remote', '--heads', 'origin', branch).split('\t')[0];
+/** Commits the version `v` on the current branch, and another version on main. */
+const bothMove = (t, mine, theirs, file = 'package.json') => {
+  t.put(file, pkg(mine));
+  t.sh(t.work, 'commit', '--quiet', '-am', 'feat: branch');
+  t.onMain(file, pkg(theirs), 'chore: release ' + theirs);
+};
+const commitFile = (t) => {
+  t.put('b.txt', 'x\n');
+  t.sh(t.work, 'add', '-A');
+  t.sh(t.work, 'commit', '--quiet', '-m', 'b');
+};
+
+test('release mode: both sides moved the version, so the parent\'s version is written and pushed', () => {
+  const t = setup({ pr: OPEN, release: {} });
+  try {
+    bothMove(t, '1.5.0', '1.6.0');
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /Only the version lines conflicted/);
+    assert.match(r.out, /version: 1\.5\.0 -> 1\.6\.0 \(the parent's version: the release sets it;/);
+    assert.match(r.out, /node check\.mjs\): PASS/);
+    assert.match(r.out, /RESULT: pushed/);
+    assert.equal(versionOf(t), '1.6.0');
+    assert.equal(onOrigin(t), t.sh(t.work, 'rev-parse', 'HEAD'));
+  } finally { t.done(); }
+});
+
+test('a package-lock.json that is a symbolic link stops the version write; the file outside the repo stays the same', () => {
+  const t = setup({ pr: OPEN, release: {} });
+  try {
+    const outside = path.join(t.dir, 'outside.json'), text = JSON.stringify({ version: '9.9.9', packages: { '': { version: '9.9.9' } } }, null, 2) + '\n';
+    writeFileSync(outside, text);
+    symlinkSync(outside, path.join(t.work, 'package-lock.json'));
+    t.sh(t.work, 'add', 'package-lock.json');
+    bothMove(t, '1.5.0', '1.6.0');
+    const r = t.runScript('main');
+    assert.notEqual(r.code, 0, r.out);
+    assert.match(r.out, /package-lock\.json is a symbolic link/);
+    assert.equal(readFileSync(outside, 'utf8'), text);
+    assert.equal(onOrigin(t), '');
+  } finally { t.done(); }
+});
+
+test('release mode: --finish after a real conflict sets the parent\'s version', () => {
+  const t = setup({ pr: OPEN, release: {} });
+  try {
+    t.put('a.txt', 'one\nbranch\nthree\n');
+    bothMove(t, '1.5.0', '1.6.0');
+    t.onMain('a.txt', 'one\nmain\nthree\n');
+    const r = t.runScript('main');
+    assert.equal(r.code, 2, r.out);
+    t.put('a.txt', 'one\nmain\nbranch\nthree\n');
+    t.put('package.json', pkg('1.5.0'));
+    const f = t.runScript('--finish', '-m', 'chore: merge main, keep both lines');
+    assert.equal(f.code, 0, f.out);
+    assert.equal(versionOf(t), '1.6.0');
+    assert.equal(onOrigin(t), t.sh(t.work, 'rev-parse', 'HEAD'));
+  } finally { t.done(); }
+});
+
+test('a sprint branch with a higher version: the parent wins in the release mode, the branch keeps it in the default mode', () => {
+  for (const [release, want] of [[{}, '1.5.0'], [null, '1.9.0']]) {
+    const t = setup({ release });
+    try {
+      t.sh(t.work, 'checkout', '--quiet', '-b', 'sprint/demo');
+      bothMove(t, '1.9.0', '1.5.0');
+      const r = t.runScript('main');
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, /RESULT: pushed/);
+      assert.equal(versionOf(t), want);
+    } finally { t.done(); }
+  }
+});
+
+test('release mode: a release branch that alone moved the version keeps it', () => {
+  const t = setup({ release: {} });
+  try {
+    t.sh(t.work, 'checkout', '--quiet', '-b', 'release/1.6.0');
+    t.put('package.json', pkg('1.6.0'));
+    t.sh(t.work, 'commit', '--quiet', '-am', 'chore: release 1.6.0');
+    t.onMain('a.txt', 'changed\n');
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /version: kept 1\.6\.0/);
+    assert.equal(versionOf(t), '1.6.0');
+  } finally { t.done(); }
+});
+
+test('release mode: the version file of the answers changes, the root package.json does not', () => {
+  const web = 'apps/web/package.json';
+  const t = setup({ pr: OPEN, release: { file: web, files: { [web]: pkg('2.0.0') } } });
+  try {
+    bothMove(t, '2.1.0', '2.2.0', web);
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.equal(versionOf(t, web), '2.2.0');
+    assert.equal(versionOf(t), '1.4.0');
+  } finally { t.done(); }
+});
+
+test('release mode: a version line of the check stops the push, also in a second run; other words stop it too', () => {
+  for (const [line, want] of [['the version is still 1.6.0', /the changelog check refuses the version: no push/],
+    ['a pull request must leave the number alone', /blocks the push/]]) {
+    const t = setup({ pr: OPEN, release: { check: `console.log('FAIL\\n  x ${line}');\nprocess.exit(1);\n` } });
+    try {
+      bothMove(t, '1.5.0', '1.6.0');
+      const r = t.runScript('main');
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, want);
+      const again = t.runScript('main');
+      assert.match(again.out, /Already up to date with main/, 'the merge is committed and not pushed');
+      assert.equal(again.code, 1, again.out);
+      assert.match(again.out, want);
+      assert.equal(onOrigin(t), '');
+    } finally { t.done(); }
+  }
+});
+
+test('release mode: an old changelog-validate.mjs that is still in the repo does not run', () => {
+  const old = "console.log('Changelog check: FAIL\\n  x the old script ran');\n";
+  const t = setup({ pr: OPEN, release: { files: { '.claude/scripts/changelog-validate.mjs': old } } });
+  try {
+    commitFile(t);
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /node check\.mjs\): PASS/);
+    assert.doesNotMatch(r.out, /the old script ran/);
+  } finally { t.done(); }
+});
+
+test('release mode: no changelog command, or PASS with exit code 1, stops the push', () => {
+  for (const [release, want] of [[{ doc: false }, /no changelog command: no push/],
+    [{ check: "console.log('PASS');\nprocess.exit(1);\n" }, /printed PASS but ended with exit code 1: no push/]]) {
+    const t = setup({ pr: OPEN, release });
+    try {
+      commitFile(t);
+      const r = t.runScript('main');
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, want);
+      assert.equal(onOrigin(t), '');
+    } finally { t.done(); }
+  }
+});
+
+test('a damaged answers file on the parent stops the run and pushes nothing, also with nothing to merge', () => {
+  for (const [answers, want] of [['{ broken', /is not a JSON object/], ['{"changelog":null}', /changelog in .* is not an object/]]) {
+    for (const incoming of [false, true]) {
+      const t = setup({ answers });
+      try {
+        t.sh(t.work, 'checkout', '--quiet', '-b', 'sprint/demo');
+        commitFile(t);
+        if (incoming) t.onMain('a.txt', 'changed\n');
+        const head = t.sh(t.work, 'rev-parse', 'HEAD');
+        const r = t.runScript('main');
+        assert.equal(r.code, 1, r.out);
+        assert.match(r.out, want);
+        assert.equal(onOrigin(t, 'sprint/demo'), '');
+        assert.equal(t.sh(t.work, 'rev-parse', 'HEAD'), head, 'no merge commit');
+      } finally { t.done(); }
+    }
+  }
+});
+
+test('release mode: a version file that is not a package.json stops the merge and pushes nothing', () => {
+  const t = setup({ pr: OPEN, release: { file: 'pyproject.toml', files: { 'pyproject.toml': 'version = "1.4.0"\n' } } });
+  try {
+    commitFile(t);
+    t.onMain('a.txt', 'changed\n');
+    const head = t.sh(t.work, 'rev-parse', 'HEAD');
+    const r = t.runScript('main');
+    assert.equal(r.code, 1, r.out);
+    assert.match(r.out, /the version file pyproject\.toml is not a package\.json/);
+    assert.equal(onOrigin(t), '');
+    assert.equal(t.sh(t.work, 'rev-parse', 'HEAD'), head, 'no merge commit');
+  } finally { t.done(); }
+});
+
+test('a failed read of an answers file that exists stops the run and pushes nothing', () => {
+  // a fake git that fails the read of the answers file (and, in the second case, the list too); else the real git runs
+  for (const failed of ['"show origin/main:.claude/bootstrap.json"', '"show origin/main:.claude/bootstrap.json"|"ls-tree "*']) {
+    const t = setup({ release: {} });
+    try {
+      commitFile(t);
+      const fake = path.join(t.dir, 'bin', 'git');
+      writeFileSync(fake, `#!/bin/sh\ncase "$1 $2" in ${failed}) exit 128;; esac\nPATH="\${PATH#*:}"\nexport PATH\nexec git "$@"\n`);
+      chmodSync(fake, 0o755);
+      const r = t.runScript('main');
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.out, /cannot read \.claude\/bootstrap\.json at origin\/main/);
+      assert.equal(onOrigin(t), '');
+    } finally { t.done(); }
+  }
+});
+
+test('default mode: a version file that is not a package.json does not stop a run with nothing to merge', () => {
+  const t = setup({ pr: OPEN, versionFile: "'pyproject.toml'" });
+  try {
+    commitFile(t);
+    const r = t.runScript('main');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /RESULT: pushed/);
   } finally { t.done(); }
 });
 

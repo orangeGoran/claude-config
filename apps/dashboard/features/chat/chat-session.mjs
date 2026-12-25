@@ -12,7 +12,7 @@ import { redact, turnLimitStop } from '../../core/watch.mjs';
 export const CONDUCTOR_TRIM_ARGS = ['--tools', 'Bash,Read', '--strict-mcp-config'];
 
 /** The server context keys used by the live chat session. */
-export const CHAT_SESSION_NEEDS = ['chatNow', 'historyNow', 'conductorNow', 'usageNow', 'chatState', 'noteAsk', 'waitWhat', 'worktreeOf', 'allProjects', 'prOpenNow', 'PROJECT_CHAT', 'ENV', 'DASH_REPO', 'telegramNow', 'sprintsNow'];
+export const CHAT_SESSION_NEEDS = ['chatNow', 'historyNow', 'conductorNow', 'usageNow', 'chatState', 'noteAsk', 'waitWhat', 'worktreeOf', 'allProjects', 'prOpenNow', 'PROJECT_CHAT', 'ENV', 'DASH_REPO', 'telegramNow', 'sprintsNow', 'globalChatNow'];
 
 /** Makes the live chat session helpers from the server context. */
 export function chatSessionRoutes(ctx) {
@@ -184,9 +184,11 @@ export function chatSessionRoutes(ctx) {
   };
   /**
    * Gives the owner and the kind of a chat for the chat usage log: a conductor (its group), a lead (its project and group),
-   * a project chat ('planning' for a "New plan" chat, else 'project') or a chat on a plan ('plan').
+   * a project chat ('planning' for a "New plan" chat, else 'project'), a chat on a plan ('plan') or the chat for all
+   * groups ('global', with no project and no group).
    */
   const chatUsageOwner = (proj, slug) => {
+    if (proj.isAll) return { project: null, group: null, kind: 'global' };
     if (proj.isGroup) return { project: null, group: proj.group, kind: 'conductor' };
     if (proj.isLead) return { project: proj.project, group: proj.group || null, kind: 'lead' };
     if (PROJECT_CHAT.test(slug)) return { project: proj.name, group: proj.group || null, kind: ctx.chatNow().loadChat(proj, slug).chat === 'plan' ? 'planning' : 'project' };
@@ -363,8 +365,8 @@ export function chatSessionRoutes(ctx) {
     const key = proj.name + '/' + slug;
     let a = ctx.chatNow().loadChat(proj, slug);
     // a group chat (the conductor) has no plan session: it is a root chat in the group folder;
-    // a lead chat is a root chat in the repo root (D6)
-    if ((proj.isGroup || proj.isLead) && !a.root) { a = { ...a, root: true }; ctx.chatNow().saveChat(proj, slug, a); }
+    // a lead chat is a root chat in the repo root (D6); the chat for all groups is one in its own folder
+    if ((proj.isGroup || proj.isLead || proj.isAll) && !a.root) { a = { ...a, root: true }; ctx.chatNow().saveChat(proj, slug, a); }
     // the run made the worktree: the root chat's session stays in the repo root, so the chat moves on
     if (a.root && !ctx.chatNow().rootChat(proj, slug, a)) { a = { ...a, root: false, current: null, fork: false }; ctx.chatNow().saveChat(proj, slug, a); }
     const ps = ctx.chatNow().planSessions(proj, slug), { wtPath } = ps;
@@ -398,14 +400,16 @@ export function chatSessionRoutes(ctx) {
     const lead = proj.isLead ? ctx.conductorNow().leadArgs(proj) : { settings: [], allow: [] };
     // the merge session of a sprint worktree: its rules, and no git push of its own
     const ms = a.mergeSession ? ctx.sprintsNow().sessionArgs(a.mergeSession) : { args: [], allow: [], deny: [] };
-    const allow = proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...ctx.chatNow().repoAllowRules(dirs), ...run, ...lead.allow, ...ms.allow];
-    const deny = proj.isGroup ? [] : [...ctx.chatNow().repoAllowRules(dirs, 'deny'), ...ms.deny];
+    // the chat for all groups gets one rule per read command, and a hook that refuses all else (features/global-chat/)
+    const all = proj.isAll ? ctx.globalChatNow().startArgs() : null;
+    const allow = all ? all.allow : proj.isGroup ? ['Bash(node ' + DASH_REPO + '/apps/dashboard/dash.mjs:*)'] : [...ctx.chatNow().repoAllowRules(dirs), ...run, ...lead.allow, ...ms.allow];
+    const deny = proj.isGroup || all ? [] : [...ctx.chatNow().repoAllowRules(dirs, 'deny'), ...ms.deny];
     // the flags the VS Code extension starts its sessions with; --disallowedTools and
     // --allowedTools take every word after them, so they come last
     const meta = { project: proj.name, slug, session: fork ? null : id, fork, mode, model: model || 'default', account: ctx.usageNow().accountForStart() };
     // the conductor acts only through dash: no Skill tool, no MCP servers and only Bash and Read keep its context small
     // (about 9k in place of 28k tokens on each call); --bare would drop the owner's login, so it is not used
-    const trim = proj.isGroup && slug === CONDUCTOR_SLUG ? CONDUCTOR_TRIM_ARGS : [];
+    const trim = all ? all.args : proj.isGroup && slug === CONDUCTOR_SLUG ? CONDUCTOR_TRIM_ARGS : [];
     const { child, metaFile } = ctx.chatNow().chatRelayStart(key, meta, ['claude', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
       '--include-partial-messages', '--setting-sources', 'user,project,local', '--permission-prompt-tool', 'stdio', '--permission-mode', mode,
       ...(model ? ['--model', model] : []), ...(id ? ['--resume', id, ...(fork ? ['--fork-session'] : [])] : []), ...addDirs, ...trim,

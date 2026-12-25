@@ -612,6 +612,31 @@ test('the page: renderChecklist paints only the newest answer and never a remove
   t.document.activeElement = null;
   delete t.clickables['#ckq'];
 
+  // the focus stays on the same control of a sprint card footer over a paint: the merge setting box of the same sprint, and
+  // the engine select of the same step and sprint; a control outside the painted body gets no focus back
+  const FOOT = 'select[data-sprint-engine], input[data-sprint-auto]';
+  const foot = (dataset) => ({ dataset, matches: (s) => s === FOOT, focus(o) { focused.push([dataset, o]); } });
+  const hasBefore = t.els.detail.contains;
+  const paintWith = async (active, inBody, next, n) => {
+    focused.length = 0;
+    t.document.activeElement = active;
+    t.els.detail.contains = () => inBody;
+    t.clickables[FOOT] = next;
+    const p = t.renderChecklist(true);
+    t.calls[t.calls.length - 1].answer(n); await p;
+    return focused.map(([d]) => d);
+  };
+  const autoA = { sprintAuto: 'try-out' }, autoB = { sprintAuto: 'lang-demo' };
+  const engA = { sprintEngine: 'test', sprint: 'try-out' }, engB = { sprintEngine: 'verify', sprint: 'try-out' };
+  const next = () => [engA, engB, autoB, autoA].map((d) => foot({ ...d }));
+  assert.deepEqual(await paintWith(foot(autoA), true, next(), 20), [autoA], 'the merge setting box keeps the focus');
+  assert.deepEqual(focused[0][1], { preventScroll: true });
+  assert.deepEqual(await paintWith(foot(engB), true, next(), 21), [engB], 'the engine select keeps the focus');
+  assert.deepEqual(await paintWith(foot(autoA), false, next(), 22), [], 'a control outside the body');
+  t.document.activeElement = null;
+  t.els.detail.contains = hasBefore;
+  delete t.clickables[FOOT];
+
   // a sprint pill click while a query is set clears it; while an input method still builds a word, the word ends with
   // the query, so the box does not keep the text of a query that is gone
   const mk = (dataset) => ({ dataset, on: {}, addEventListener(type, fn) { this.on[type] = fn; } });
@@ -671,14 +696,14 @@ test('the page: a bare #123 in the conductor chat links to the repo named before
   const src = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   const pick = (re) => { const m = src.match(re); assert.ok(m, 'main.js has ' + re); return m[0]; };
   const WEB = 'https://github.com/example/acme-web/issues/', API = 'https://github.com/example/acme-api/issues/';
+  const state = [{ name: 'acme-web', group: 'acme', issuesUrl: WEB }, { name: 'acme-api', group: 'acme', issuesUrl: API }, { name: 'solo', group: 'one', issuesUrl: 'https://github.com/example/solo/issues/' }];
   mdM.mdState.issues = ''; mdM.mdState.prImg = null;
   try {
     const t = new Function('state', 'plans', 'wts', 'inline', 'mdState', [
       "const projLook = (n) => ({ short: n.replace('acme-', '') });", pick(/^function repoNames\([\s\S]*?\n\}$/m),
       pick(/^function planIssues\([\s\S]*?\n\}$/m), pick(/^function chatIssues\(p\) \{[\s\S]*?\n\}$/m),
       'return { inline, chatIssues, planIssues, set: (v) => { mdState.issues = v; } };'].join('\n'))(
-      [{ name: 'acme-web', group: 'acme', issuesUrl: WEB }, { name: 'acme-api', group: 'acme', issuesUrl: API }, { name: 'solo', group: 'one', issuesUrl: 'https://github.com/example/solo/issues/' }],
-      [{ project: 'acme-api', pr: { number: 77, url: 'https://github.com/example/acme-api/pull/77' } }], [], mdM.inline, mdM.mdState);
+      state, [{ project: 'acme-api', pr: { number: 77, url: 'https://github.com/example/acme-api/pull/77' } }], [], mdM.inline, mdM.mdState);
     const link = (u, n) => '<a href="' + u + n + '" target="_blank">#' + n + '</a>';
     t.set(t.chatIssues({ group: 'acme' }));
     assert.equal(t.inline('Web #1035 (item 3) and #1027 (item 9).'), 'Web ' + link(WEB, 1035) + ' (item 3) and ' + link(WEB, 1027) + ' (item 9).');
@@ -697,6 +722,13 @@ test('the page: a bare #123 in the conductor chat links to the repo named before
     assert.equal(t.chatIssues({ lead: 'acme-api', slug: 'lead' })(4, 'see '), API + 4, 'a lead chat uses its project');
     assert.equal(t.chatIssues({ issuesUrl: WEB }), WEB, 'a plan chat uses its own repo');
     assert.equal(t.chatIssues({ group: 'none' }), '', 'a group with no repo: no links');
+    // the chat for all groups: no repo is its own, so a bare number never gets a guessed link; a full link stays
+    assert.equal(t.chatIssues({ all: true, slug: 'global' }), '');
+    t.set(t.chatIssues({ all: true, slug: 'global' }));
+    for (const s of ['acme-web #9', 'PR #9', 'see #9']) assert.equal(t.inline(s), s);
+    assert.equal(t.inline('[PR #9](https://github.com/example/acme-web/pull/9)'), '<a href="https://github.com/example/acme-web/pull/9" target="_blank">PR #9</a>');
+    state.length = 1;
+    assert.equal(t.chatIssues({ all: true, slug: 'global' }), '', 'also with one repo in the state');
     assert.match(src, /function chatItemHtml\(it, c\) \{\n  const keep = mdState\.issues; mdState\.issues = chatIssues\(c && c\.p\);/, 'chat items use the chat\'s repos, not the open plan\'s');
   } finally { mdM.mdState.issues = ''; mdM.mdState.prImg = null; }
 });

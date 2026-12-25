@@ -2,7 +2,7 @@
 name: pr
 description: Create a pull request from a source branch into a destination branch
 disable-model-invocation: true
-allowed-tools: Bash(git *), Bash(gh *), AskUserQuestion
+allowed-tools: Bash(node *.claude/skills/pr/release-start.mjs*), Bash(node *.claude-accounts/*/skills/pr/release-start.mjs*), Bash(git *), Bash(gh *), AskUserQuestion
 argument-hint: "[source-branch] [destination-branch]"
 ---
 
@@ -39,21 +39,23 @@ Before doing anything else, state the resolved pair in one line, e.g. `PR: featu
 
 3. **`git fetch origin <destination> <source>`** (drop `<source>` if it has never been pushed) — local `origin/*` refs may be stale. Skipping this makes the range include commits already merged, producing a wrong PR with an inflated commit count. Non-negotiable. Always compare against `origin/<destination>`, never the local branch.
 
-4. **Sanity-check the range** before drafting anything:
+4. **Release step, only when `<destination>` is `staging`**: run `node SCRIPT <source>` alone, with a timeout of 10 minutes. See "The release step" below for `SCRIPT` and for what each result means. Skip this step for each other destination.
+
+5. **Sanity-check the range** before drafting anything:
    - `git rev-list --count origin/<destination>..<source-ref>` — record this number.
    - If it is 0, STOP: there is nothing to merge.
-   - If it looks surprisingly large (e.g. >15 for a feature branch), STOP and ask the user before continuing. A bloated range usually means the wrong destination branch.
+   - If it looks surprisingly large (e.g. >15 for a feature branch), STOP and ask the user before continuing. A bloated range usually means the wrong destination branch. Do not ask after `RESULT: ready` when `<source>` is the printed `base:`: a release has many commits.
 
-5. Run these in parallel:
+6. Run these in parallel:
    - `git status` (never use `-uall`) — only when the source is the current branch
    - `git diff --stat origin/<destination>..<source-ref>`
    - `git log --oneline --reverse origin/<destination>..<source-ref>`
 
-6. Analyze ALL commits in the range (not just the latest) and draft:
+7. Analyze ALL commits in the range (not just the latest) and draft:
    - **Title**: under 70 chars, conventional commit style matching the repo pattern
    - **Body**: use the template below
 
-7. If the source is the current branch, push it if needed (`git push -u origin <source>`). Never push a branch you are not on. Then create the PR:
+8. If the source is the current branch, push it if needed (`git push -u origin <source>`). Never push a branch you are not on. After `RESULT: ready`, do not push; instead, run `git ls-remote origin refs/heads/<source>` just before the next command: it must give the printed commit, else STOP and tell the user to run `/pr` again. Then create the PR:
 
 ```
 gh pr create --base <destination> --head <source> --title "<title>" --body "$(cat <<'EOF'
@@ -68,6 +70,28 @@ gh pr create --base <destination> --head <source> --title "<title>" --body "$(ca
 EOF
 )"
 ```
+
+## The release step
+
+`SCRIPT` is `release-start.mjs` in the folder of this file, written as a full path (`/Users/ana/.claude/skills/pr/release-start.mjs`, not `~` or `$HOME`): the allow rules match that form, also in an account folder (`/Users/ana/.claude-accounts/a1/skills/pr/release-start.mjs`). It checks the version of the release in a temporary clone and changes nothing in the checkout. When the version is wrong on the release base (`develop`, else the default branch), it prints the right version and changes nothing. Only after the user says yes, a second run with `--set-version` pushes one commit to the release base that changes only the version in `package.json`.
+
+Read the exit code and the `RESULT:` line:
+
+- **Exit 0, `RESULT: not-active`**: the project has no `changelog:release`. Go on with the next step.
+- **Exit 0, `RESULT: ready`**: the version is right. Go on, with the printed `commit:` as `<source-ref>`, and do not push the source: the script checked the branch on origin, not local commits. After a run with `--set-version`, first run `git fetch origin <source>`, because the commit is new, and tell the user that a local `<source>` needs a `git pull`. When a local branch `<source>` exists, `git rev-list --count <commit>..refs/heads/<source>` gives the local commits that origin does not have; when it is not 0, say how many are not in the release.
+- **Exit 3, `RESULT: version-wrong`**: nothing changed on origin. Take the two versions from the line `version: <old> -> <new>` and ask with `AskUserQuestion`: "`<source>` has version <old>, but this release must be <new>. Push the new version directly to `<source>`?" Yes → run `node SCRIPT <source> --set-version <new>`, with the same timeout, and read its result with this list. No, or no answer → STOP and make no promotion PR. Never use `--set-version` without this yes.
+- **Exit 2, `RESULT: version-pr`**: origin refused the direct push (for example a protected branch), so the script opened or updated a PR with the same change. STOP and make no promotion PR. Give the reason, the link of the version PR and the next steps: merge it, then run `/pr <source> staging` again.
+- **Exit 1, `RESULT: stopped`**: STOP and give the reason as printed. Do not work around it, and never set the version by hand.
+- **No `RESULT:` line** (a timeout or a crash): STOP and make no promotion PR. Say that, after a yes, the new version can be on `<source>` or in a version PR already, and that a new run finds it.
+
+### The contract of `changelog:release`
+
+A project turns the release step on with the package script `changelog:release` in its root `package.json`:
+
+- With no argument, it writes the calculated version into the root `package.json`: only the `version` line changes, and no other tracked file.
+- With `--check`, it writes nothing.
+- Exit 0: the version is right, was written, or nothing is unreleased. Exit 1: the version is wrong, or an entry is not valid. Another code: an error.
+- It fetches what it needs to know the published releases. It runs in a clone with one branch, one commit and no tags, with the submodules at the commits of the branch, after an install with no lifecycle scripts (`pnpm` or `npm`, by the lockfile).
 
 ## Rules
 

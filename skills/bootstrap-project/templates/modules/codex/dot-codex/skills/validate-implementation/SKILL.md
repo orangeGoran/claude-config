@@ -135,6 +135,9 @@ When the stack has database migrations, read each added or changed migration as 
 @@IFNOT HAS_VERSION_BUMP@@
 - No new file under `changelog.d/`, unless the change qualifies for the `no-changelog` label (a dependency bump, a CI fix, a typo, a pure refactor).
 @@END@@
+@@IF VERSION_BY_RELEASE@@
+- A changed `version` in `@@CHANGELOG_VERSION_FILE@@`: the release sets it, not a PR. Two exceptions: a change that came in with a merge of the base, and a release PR that changes only the version (it needs no `changelog.d/` entry).
+@@END@@
 @@END@@
 
 ## Output (return this, nothing else)

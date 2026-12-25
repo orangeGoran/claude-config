@@ -57,7 +57,8 @@ test('queue takes and drops its PR lock when a chat is busy', async () => {
   const row = { headRefName: 'auto/demo', state: 'OPEN', baseRefName: 'main', headRepo: 'example/repo',
     baseRepo: 'example/repo', number: 12, headRefOid: 'abc' };
   const { dir, api, proj, chats } = setup({
-    gitRaw: async () => ({ ok: true, out: '', err: '' }),
+    // the base has no answers file: `git show` fails and `git ls-tree` lists nothing
+    gitRaw: async (_cwd, args) => args.join(' ').endsWith(':.claude/bootstrap.json') ? { ok: false, code: 128, out: '', err: '' } : { ok: true, code: 0, out: '', err: '' },
     listOpenPrs: async () => ({ ok: true, prs: [row] }),
   });
   chats.set('demo/demo', { busy: true, waits: new Set() });
@@ -67,3 +68,42 @@ test('queue takes and drops its PR lock when a chat is busy', async () => {
   assert.equal(api.prUpdateHeld(proj, 'demo'), false);
   assert.throws(() => readFileSync(path.join(dir, 'demo.lock')), { code: 'ENOENT' });
 });
+
+const ANSWERS = '.claude/bootstrap.json';
+// a failed `git show` of the answers file that is no missing file: the commit lists the path, or `git ls-tree` fails too
+const FAILED_READS = { 'ls-tree lists the path': { ok: true, code: 0, out: ANSWERS + '\n', err: '' },
+  'ls-tree fails': { ok: false, code: 128, out: '', err: '' } };
+/** A fake git whose read of the answers file at `ref` fails; `calls` gets the arguments of each call. */
+const gitWithFailedRead = (ref, lsTree, calls, head) => async (_cwd, args) => {
+  calls.push(args.join(' '));
+  if (args.includes('show')) return { ok: false, code: 128, out: '', err: '' };
+  if (args.includes('ls-tree')) return args.includes(ref) ? lsTree : { ok: true, code: 0, out: '', err: '' };
+  return { ok: true, code: 0, out: args.includes('rev-parse') ? head + '\n' : '', err: '' };
+};
+for (const [name, lsTree] of Object.entries(FAILED_READS)) {
+  test('a failed read of the answers file on the base keeps the queue: ' + name, async () => {
+    const calls = [], listed = [], at = new Date().toISOString();
+    // no stub throws here: without the retry, the queue assertion must fail, not a stub
+    const { api, proj } = setup({ gitRaw: gitWithFailedRead('origin/main', lsTree, calls, ''),
+      listOpenPrs: async (_proj, base) => { listed.push(base); return { ok: true, prs: [] }; } });
+    const next = { prBases: { main: { after: 11, branch: 'auto/other', at } }, prUpdates: { 'auto/demo': { base: 'main', at } }, prStops: {} };
+    const before = structuredClone(next);
+    await api.updateQueuedPrs(proj, next, new Map());
+    assert.deepEqual(next, before);
+    assert.deepEqual(listed, [], 'the open PRs are not read');
+    assert.ok(calls.some((c) => c.includes('ls-tree')), 'the read was tried');
+    assert.ok(!calls.some((c) => / (push|merge|worktree) /.test(c)), calls.join('\n'));
+  });
+  test('a failed read of the answers file in the update of one PR keeps its queue entry: ' + name, async () => {
+    const calls = [], events = [], head = 'a'.repeat(40);
+    const row = { headRefName: 'auto/demo', state: 'OPEN', baseRefName: 'main', headRepo: 'example/repo',
+      baseRepo: 'example/repo', number: 12, headRefOid: head };
+    const { api, proj } = setup({ gitRaw: gitWithFailedRead(head, lsTree, calls, head), listOpenPrs: async () => ({ ok: true, prs: [row] }),
+      worktreeOf: (p, slug) => path.join(p.root, 'no-worktree', slug), addEvents: (_proj, evs) => { events.push(...evs); } });
+    const next = { prBases: {}, prUpdates: { 'auto/demo': { base: 'main', at: new Date().toISOString() } }, prStops: {} };
+    await api.updateQueuedPrs(proj, next, new Map());
+    assert.equal(next.prUpdates['auto/demo']?.lastReason, 'cannot read ' + ANSWERS + ' at ' + head);
+    assert.deepEqual(events, []);
+    assert.ok(!calls.some((c) => / (push|merge|worktree) /.test(c)), calls.join('\n'));
+  });
+}

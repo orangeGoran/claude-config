@@ -31,6 +31,10 @@ Example: `develop` is on `1.4.0`, and one new feature is not released.
 - Old data: none. A project with no `changelog:release` gets only the new stops under Breaking changes.
 - Known limits: the version is in the root `package.json`; a version field in `package-lock.json` is not updated. The commit is not signed, because `git commit-tree` does not read `commit.gpgsign`. The package manager is pnpm or npm, found by the lockfile; a project with a yarn or bun lockfile gets a stop with the reason.
 
+## Decisions taken for the owner
+
+- How a wrong version is set: ask, then push (the skill shows the old and the new version; after a yes it pushes the version commit directly to `develop` and opens the promotion PR in the same run; a version PR is only the fallback when origin refuses the push), from the owner's answer in the plan chat. Decided by the owner.
+
 ## Hard rules
 
 - **Restart after dashboard changes:** not touched.

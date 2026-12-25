@@ -6,6 +6,7 @@
 import { realpathSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { Buffer } from 'node:buffer';
+import { pathToFileURL } from 'node:url';
 
 /** The tools that write a file, and the input key of their path. */
 export const WRITE_TOOLS = { Edit: 'file_path', Write: 'file_path', MultiEdit: 'file_path', NotebookEdit: 'notebook_path' };
@@ -55,7 +56,8 @@ export function readStream(stream, maxWait = 5000) {
   });
 }
 
-if (import.meta.url === 'file://' + realpathSync(process.argv[1] || '')) {
+// as a URL: a path with a space is written %20 in import.meta.url, and a check that is false lets every edit through
+if (import.meta.url === pathToFileURL(realpathSync(process.argv[1] || '')).href) {
   let input = null;
   const text = await readStream(process.stdin); try { input = text === null ? null : JSON.parse(text); } catch {}
   const why = leadDecision(input, process.argv[2] || process.cwd());

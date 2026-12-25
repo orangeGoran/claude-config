@@ -29,6 +29,8 @@ export function chatGroups(projects) {
 
 /** Gives the state of a lead chat or conductor from its live, busy and asks fields. */
 const chatStateOf = (c) => (c.asks ? 'asks' : c.busy ? 'working' : 'idle');
+/** Tells if the screen is 600 px wide or less (false with no matchMedia, as in Node). */
+const narrowScreen = () => typeof matchMedia === 'function' && matchMedia('(max-width: 600px)').matches;
 /** Gives the first line of a text, with no space at the ends. */
 const firstLine = (t) => String(t || '').split('\n').map((l) => l.trim()).find(Boolean) || '';
 /** Gives true when the search text q (lower case) is in one of the texts. An empty q matches all. */
@@ -53,7 +55,7 @@ export function shortAge(at, now = Date.now()) {
  * groups: chatGroups(state); pcs: the project chats of the page; scope: the project pick; projects: the /api/state list;
  * q: the search text; answered: the Set of the chat keys that the agent answered; unread: the Map of those keys to the
  * number of answers not read yet (a project chat row gets unread: that number, else 0).
- * A row is { key, kind: 'conductor' | 'lead' | 'chat', name, project, group, state, sub }. A project chat or lead row
+ * A row is { key, kind: 'all' | 'conductor' | 'lead' | 'chat', name, project, group, state, sub }. A project chat or lead row
  * shows when its project is in the pick (a lead only while it asks you: the conductor drives the others); a conductor row
  * shows when one project of its group is in the pick. 💬 Chats lists the pinned project chats first (a chat row has
  * pinned: true), then the other project chats, each part newest created first, then the
@@ -62,12 +64,20 @@ export function shortAge(at, now = Date.now()) {
  * first line of the first message (asked), the project and the group; for a project chat also its slug and its session ids (ids).
  * textHits: the Map of the project chat keys that the text search found to their snippet; a project chat that fails the
  * title search but has a text hit is a row with textHit: true and snippet (the line of the message with the hit).
+ * all: true puts the chat for all groups (kind 'all') first in conductors when a chatsInfo has `all`; the project pick does
+ * not hide it. Its default is false on a screen of 600 px or less, where the conductor dock that shows this chat is hidden.
  */
-export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', answered = new Set(), unread = new Map(), textHits = new Map() } = {}) {
+export function chatsModel(groups, pcs, { scope = '', projects = [], q = '', answered = new Set(), unread = new Map(), textHits = new Map(), all = !narrowScreen() } = {}) {
   const needle = String(q || '').trim().toLowerCase();
   const inPick = (project) => scopeHas(scope, project, projects);
   const groupIn = (g) => projects.some((p) => p.group === g && inPick(p.name));
   const conductors = [], leadsOut = [], chats = [], archived = [];
+  const allInfo = all ? ((groups || []).find((gi) => gi.all) || {}).all : null;
+  if (allInfo) {
+    const state = chatStateOf(allInfo);
+    const row = { key: 'all:groups/global', kind: 'all', name: 'All groups', project: '', group: '', state, sub: STATE_WORD[state], unread: 0 };
+    if (hit(needle, row.name)) conductors.push(row);
+  }
   for (const gi of groups || []) {
     const g = gi.group;
     if (!groupIn(g)) continue;
@@ -263,7 +273,7 @@ export function drawChatsBtn() {
 
 /** The row icons of icons.js: a checklist (a conductor opens the checklist), a compass (a lead, and a project chat opened from Lead history), the chat bubble of the icon bar. */
 const svg = (name) => icon(name, 'csico');
-const ICON = { conductor: svg('checklist'), lead: svg('lead'), chat: svg('chat') };
+const ICON = { all: svg('checklist'), conductor: svg('checklist'), lead: svg('lead'), chat: svg('chat') };
 /** The icons of the hover button of a row: an envelope with a dot (mark unread), a check (mark read). */
 const MARK_UNREAD = svg('markUnread');
 const MARK_READ = svg('check');
@@ -372,14 +382,15 @@ export function revealChatRow(key) {
 }
 
 /**
- * Opens what a row names (D2, D10): a project chat as a kept tab; a conductor or lead in the checklist of its group.
- * item: { kind: 'conductor' | 'lead' | 'chat', key, group, project, lead }. A row click and the next-ask
+ * Opens what a row names (D2, D10): a project chat as a kept tab; a conductor or lead in the checklist of its group; the
+ * chat for all groups in the conductor dock. item: { kind: 'all' | 'conductor' | 'lead' | 'chat', key, group, project, lead }. A row click and the next-ask
  * key (Control+Shift+A) both call it. It does nothing before initChatsSide().
  */
 export function openChatRow(item) {
   if (!ctx || !item) return;
   const { kind, key, group, project, lead } = item;
   if (kind === 'chat') return ctx.openSession(key);
+  if (kind === 'all') return ctx.showAllChat();
   if (kind === 'conductor') { ctx.ckChat = null; return ctx.showChecklist(group, false); }
   if (kind === 'lead') { ctx.ckChat = { project, slug: lead }; ctx.ckChatGroup = group; return ctx.showChecklist(group, false); }
 }
@@ -399,7 +410,7 @@ function foldRow(li, done) {
 }
 
 /**
- * Wires the Chats side view. operations: byId, escA, selectionIn, openSession, openNewSession, showChecklist, find, post,
+ * Wires the Chats side view. operations: byId, escA, selectionIn, openSession, openNewSession, showChecklist, showAllChat, find, post,
  * closeSession, refresh (the archive and pin buttons of a row),
  * chatAnswered, chatUnread, markUnread, markAnswered, unreadChanged (draws the other views that show the marks), openChatKey (the key of the chat on screen), the getters state, pcs, projScope and selected, and the setters ckChat and ckChatGroup.
  */

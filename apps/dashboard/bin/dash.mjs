@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The dash CLI of the conductor: reads the checklist, the epics, the events and a plan of a running plans dashboard, adds a
+// The dash CLI of the conductor: reads the checklist, the epics, the state of all groups, the events and a plan of a running plans dashboard, adds a
 // note to a group's ledger.md, gives work to a lead chat, starts a plan through the watcher, pushes plan files, starts
 // a bootstrap upgrade, writes a Contracts jump plan, sends /merge-parent to a plan chat, posts the questions for the
 // PO of a plan or a stopped run (ask-po), resumes a stopped run after the PO answers (resume), asks the owner, sets the
@@ -9,6 +9,7 @@
 //
 //   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] epics [<group>] [--no-epic] [--json]
+//   node apps/dashboard/dash.mjs [--port <n>] groups [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
 //   node apps/dashboard/dash.mjs [--port <n>] plan <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] note <group> <text…>
@@ -43,12 +44,14 @@
 import { eventLine, hhmm, validRounds, validBoard, leadSlug, LEAD_SLUG } from '../features/conductor/conductor.mjs';
 import { ledgerText, enginesText } from '../features/conductor/ledger-text.mjs';
 import { epicsText } from '../features/epics/epics-text.mjs';
+import { allGroupsText } from '../features/epics/all-groups-text.mjs';
 import { boardLine, BOARD_ITEMS_MAX } from '../core/board.mjs';
 import { ENGINE_STEPS, ENGINE_GLOBAL, isEngineValue } from '../engines.mjs';
 
 const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] ledger <group> [--json]
   node apps/dashboard/dash.mjs [--port <n>] epics [<group>] [--no-epic] [--json]
+  node apps/dashboard/dash.mjs [--port <n>] groups [--json]
   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
   node apps/dashboard/dash.mjs [--port <n>] plan <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] note <group> <text…>
@@ -133,6 +136,13 @@ const epics = async (rest) => {
   if (words.length && !d.groups.includes(words[0])) fail('no such group');
   if (flags.includes('--json')) return console.log(JSON.stringify(d, null, 2));
   console.log(epicsText(d, { group: words[0] || null, noEpic: flags.includes('--no-epic') }));
+};
+
+const groups = async (rest) => {
+  if (rest.some((x) => x !== '--json')) bad();
+  const d = await call('/api/all-groups');
+  if (rest.length) return console.log(JSON.stringify(d, null, 2));
+  console.log(allGroupsText(d));
 };
 
 const events = async (rest) => {
@@ -631,7 +641,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, epics, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'sprint-merge-session': sprintMergeSessionCmd, 'merge-back': mergeBackCmd, board, notify };
+const COMMANDS = { ledger, epics, groups, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'sprint-merge-session': sprintMergeSessionCmd, 'merge-back': mergeBackCmd, board, notify };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

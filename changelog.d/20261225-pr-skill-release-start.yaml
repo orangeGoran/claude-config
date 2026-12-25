@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: skills
+summary: |
+  `/pr <source> staging` now starts a release in a project that sets its version once per release. It checks the version first. When the version is wrong on `develop`, it shows the right one and asks; after your yes, it pushes that one change to `develop` and opens the PR to staging in the same run. When `develop` accepts no direct push, it opens a small version PR and stops. A project turns this on with the package script `changelog:release`. In a project with no such script, `/pr` to staging now stops when origin cannot be reached, when the source moved since the fetch, or when `package.json` does not parse.
+internal: |
+  New `skills/pr/release-start.mjs`: `node release-start.mjs <source>` reads `package.json` at `origin/<source>` and prints `RESULT: not-active | ready | version-wrong | version-pr | stopped` (exit 0, 0, 3, 2, 1). With no option it changes nothing on origin; `--set-version <x.y.z>` (after the user's yes) pushes the version commit to the source, and opens a version PR only when origin refuses that push. It works in a temporary shallow clone, never changes the checkout and never force-pushes. The version PR uses the branch `release/version-<version>`; an old open version PR is updated with a commit of two parents. Only the release base (`develop`, else the default branch) gets a new version. The contract of `changelog:release` is in `skills/pr/SKILL.md`. pnpm and npm only. `package-lock.json` keeps its old version field. Tests: `test/pr-release-start-script.test.mjs`, `test/pr-skill.test.mjs`.
+customer:
+  en: When you run /pr to staging in a project that sets its version once per release, the skill checks the version first. If the version is wrong, it shows the right one and asks you. After your yes, it updates the version and opens the release PR in the same run.

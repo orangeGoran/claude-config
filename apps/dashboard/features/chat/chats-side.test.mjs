@@ -186,7 +186,7 @@ function fakeSide({ state = projects(), pcs = [], scope = '', selected = null, a
   initChatsSide({
     byId: (id) => els[id], escA: (x) => String(x).replace(/"/g, '&quot;'), selectionIn: () => page.selecting,
     openSession: (k) => page.calls.push(['openSession', k]), openNewSession: () => page.calls.push(['new']),
-    showChecklist: (g) => page.calls.push(['showChecklist', g, page.ckChat]),
+    showChecklist: (g) => page.calls.push(['showChecklist', g, page.ckChat]), showAllChat: () => page.calls.push(['showAllChat']),
     chatAnswered: answered, chatUnread: unread, unreadChanged: () => page.calls.push(['changed']),
     markUnread: (k, on) => { page.calls.push(['markUnread', k, on]); if (on) { answered.add(k); unread.set(k, 1); } else { answered.delete(k); unread.delete(k); } },
     markAnswered: (k, on) => { page.calls.push(['markAnswered', k, on]); if (on) { answered.add(k); unread.set(k, (unread.get(k) || 0) + 1); } },
@@ -349,6 +349,30 @@ test('openChatRow: the next-ask key opens an item as a row click does (D2)', () 
   assert.equal(p.ckChatGroup, 'demo-group');
   const side = read('./chats-side.js');
   assert.match(side, /if \(b\) openChatRow\(\{ \.\.\.b\.dataset \}\);/, 'the row click calls the shared export');
+});
+
+test('the chat for all groups is the first row, also with a project pick; a click opens it; none with no `all`, all: false or a narrow screen', () => {
+  const st = projects(info({ all: { live: true, busy: false, asks: true } })), groups = chatGroups(st);
+  const m = chatsModel(groups, [], { projects: st });
+  assert.deepEqual(m.conductors.map((r) => [r.key, r.kind, r.name, r.state]), [['all:groups/global', 'all', 'All groups', 'asks'], ['group:demo-group/conductor', 'conductor', 'demo-group conductor', 'idle']]);
+  assert.deepEqual(chatsModel(groups, [], { projects: st, scope: 'solo' }).conductors.map((r) => r.kind), ['all'], 'the pick does not hide it');
+  assert.deepEqual(chatsModel(groups, [], { projects: st, q: 'all gr' }).conductors.map((r) => r.kind), ['all'], 'the search finds its name');
+  assert.deepEqual(chatsModel(groups, [], { projects: st, q: 'northwind' }).conductors, []);
+  const asks = (o) => chatsCount(chatsModel(groups, [], { projects: st, ...o })).asks;
+  assert.deepEqual([asks({}), asks({ all: false })], [2, 1], 'the row and the northwind lead; then the lead only');
+  assert.ok(!chatsModel(groups, [], { projects: st, all: false }).conductors.some((r) => r.kind === 'all'));
+  assert.ok(!chatsModel(chatGroups(projects()), [], { projects: st }).conductors.some((r) => r.kind === 'all'));
+  const had = Object.getOwnPropertyDescriptor(globalThis, 'matchMedia');
+  try {
+    globalThis.matchMedia = (q) => ({ matches: q === '(max-width: 600px)' });
+    assert.equal(asks({}), 1, 'a narrow screen hides the dock: no row and no count');
+    globalThis.matchMedia = () => ({ matches: false });
+    assert.equal(asks({}), 2);
+  } finally { if (had) Object.defineProperty(globalThis, 'matchMedia', had); else delete globalThis.matchMedia; }
+  const p = fakeSide({ state: st });
+  p.handlers['chatlist.click'](rowTarget({ kind: 'all', key: 'all:groups/global', group: '' }));
+  assert.deepEqual(p.calls, [['showAllChat']]);
+  assert.match(read('../../page/js/main.js'), /initChatsSide\(\{[^\n]*\bshowAllChat,/);
 });
 
 test('the page: the side view markup, the wiring and the CSS', () => {
