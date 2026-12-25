@@ -1,6 +1,6 @@
 # changelog.d — unreleased entries
 
-One file per pull request. The "Changelog Gate" check fails a PR to `main` that adds no file here, unless the PR carries the `no-changelog` label.
+One file per pull request. The "Changelog Gate" check fails a PR to `main` or to a `sprint/<name>` branch that adds no file here, unless the PR carries the `no-changelog` label.
 
 Why one file per PR and not one shared `CHANGELOG.md`: two PRs that edit the same file conflict at each merge. Two PRs that add different files never conflict.
 

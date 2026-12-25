@@ -1,6 +1,6 @@
 ---
 name: changelog-entry
-description: Write the changelog.d/ entry that the Changelog Gate check needs on each PR to main — one YAML file with a plain summary for the team, a developer note and, when customers see the change, a customer note in `en` — and check it with the changelog validator, or say that the PR needs the no-changelog label instead. Use when a PR is opened, when the Changelog Gate check failed, or when the owner asks for a changelog entry or a release note.
+description: Write the changelog.d/ entry that the Changelog Gate check needs on each PR to main or a sprint/<name> branch — one YAML file with a plain summary for the team, a developer note and, when customers see the change, a customer note in `en` — and check it with the changelog validator, or say that the PR needs the no-changelog label instead. Use when a PR is opened, when the Changelog Gate check failed, or when the owner asks for a changelog entry or a release note.
 argument-hint: "[short-slug]"
 ---
 

@@ -11,6 +11,8 @@
 #
 # It blocks a merge only through branch protection: "Changelog Gate" must be a
 # required status check on main. Otherwise a red result only reports.
+# It also runs for a PR into a sprint branch (sprint/<name>) and compares with that
+# branch. There, a required check needs a ruleset on that branch.
 #
 # Escape hatch: put the label `no-changelog` on the PR. The entry files are still
 # checked, so a broken file never waits for the release to fail.
@@ -26,7 +28,7 @@ on:
     # old result of the other base stays on the head commit. No job-level `if` on
     # it: a skipped run counts as a pass for a required check.
     types: [opened, synchronize, reopened, labeled, unlabeled, edited]
-    branches: [main]
+    branches: [main, 'sprint/**']
 
 permissions:
   contents: read
