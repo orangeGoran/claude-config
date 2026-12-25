@@ -116,7 +116,7 @@ test('the page: checklistHtml shows the status row, a proposed sprint in Needs y
   assert.ok(!nowLine.includes('ck-nowsp') && !nowLine.includes('Open sprint</button>'), 'no sprint line in the now part');
 });
 
-test('the page: checklistHtml groups Needs you now by action, sorts the merges by sprint item, and folds the goals and questions', () => {
+test('the page: checklistHtml groups Needs you now by action, shows the merge queues, and folds the goals and questions', () => {
   const t = sprintPage();
   const pr = (n) => ({ number: n, state: 'OPEN', url: 'https://example.test/pull/' + n });
   const r = (slug, over = {}) => ({ project: 'acme-web', slug, title: 'T ' + slug, step: 'needs-you', pr: null, waits: null, archived: false, ...over });
@@ -135,24 +135,27 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   // the title with its count and where the items come from; one pill and one section per action
   assert.ok(you.startsWith('Needs you now <span class="ck-cnt">4</span></h3><span class="ck-you-scope">lang-demo + backlog</span>'));
   assert.ok(you.includes('data-ck-you-tab="all">All (4)</button>') && you.includes('data-ck-you-tab="merge">Merge (3)</button>') && you.includes('data-ck-you-tab="review">Review plan (1)</button>'));
-  assert.ok(you.includes('<div class="ck-sec ck-ysec-merge"><div class="ck-sec-h"><b>Merge (3)</b><span class="ck-sec-hint">sprint items first · their runs are done</span></div>'));
+  assert.ok(you.includes('<div class="ck-sec ck-ysec-merge"><div class="ck-sec-h"><b>Merge (3)</b><span class="ck-sec-hint">one queue per target branch · none is ready now</span></div>'));
   assert.ok(you.includes('<div class="ck-sec ck-ysec-review"><div class="ck-sec-h"><b>Review a plan (1)</b>'));
   assert.ok(!you.includes('ck-ask') && !you.includes('ck-ysec-confirm') && !you.includes('ck-ysec-triage') && !you.includes('data-ck-you-tab="answer"'), 'an empty kind does not show');
   // the merges: sprint items first in ticket order, then by PR number; each row is numbered and links its PR
   const order = ['m9', 'm5', 'm3'].map((x) => you.indexOf('data-sopen="acme-web/' + x + '"'));
   assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], 'the merge order: ' + order);
-  // the conductor's merge order (dash merge-order) comes first, then the PRs that it does not name, by sprint item
-  const told = t.checklistHtml({ ...d, conductor: { mergeOrder: [{ project: 'acme-web', pr: 3 }, { project: 'acme-web', pr: 404 }, { project: 'acme-web', pr: 5 }] } });
+  // the server's queues give the order, the status chips and the PR to merge next; a PR in no queue comes last
+  const x = (number, slug, label, cls, why) => ({ project: 'acme-web', slug, number, status: 'x', label, cls, why });
+  const told = t.checklistHtml({ ...d, merge: [
+    { project: 'acme-web', base: 'main', next: 3, answer: null, prs: [x(9, 'm9', 'Conflict', 'bad', 'conflicts with main'), x(3, 'm3', 'Ready', 'ok', 'a "good" one'), x(404, 'gone', 'Ready', 'ok', '')] },
+    { project: 'acme-web', base: 'sprint/none', next: null, answer: null, prs: [x(405, 'gone2', 'Ready', 'ok', '')] }] });
   const tYou = told.slice(told.indexOf('Needs you now'), told.indexOf('>Sprints</h3>'));
-  const tOrder = ['m3', 'm5', 'm9'].map((x) => tYou.indexOf('data-sopen="acme-web/' + x + '"'));
-  assert.ok(tOrder[0] > 0 && tOrder[0] < tOrder[1] && tOrder[1] < tOrder[2], 'the conductor order: ' + tOrder);
-  // the conductor's order puts m3 (no sprint) first: one line for it, then one line for the sprint, no row moves
-  assert.ok(tYou.indexOf('Not in a sprint <span class="dim">· 1</span>') < tOrder[0] && tOrder[0] < tYou.indexOf('Sprint <b>lang-demo</b> <span class="dim">· 2</span>'));
-  assert.ok(tYou.includes('<b>Merge (3)</b><span class="ck-sec-hint">in the conductor\'s order · their runs are done</span>'));
-  // an order that names none of the open PRs keeps the sprint order and its hint
-  const stale = t.checklistHtml({ ...d, conductor: { mergeOrder: [{ project: 'acme-web', pr: 404 }] } });
-  assert.ok(stale.includes('<span class="ck-sec-hint">sprint items first · their runs are done</span>'));
-  assert.ok(stale.indexOf('data-sopen="acme-web/m9"') < stale.indexOf('data-sopen="acme-web/m3"'));
+  const tOrder = ['m9', 'm3', 'm5'].map((y) => tYou.indexOf('data-sopen="acme-web/' + y + '"'));
+  assert.ok(tOrder[0] > 0 && tOrder[0] < tOrder[1] && tOrder[1] < tOrder[2], 'the queue order: ' + tOrder);
+  assert.ok(tYou.includes('<div class="ck-msp">acme-web → <b>main</b> <span class="dim">· 2</span> · <b class="ck-mnext">merge next: #3</b></div>'));
+  assert.ok(tYou.includes('<span class="chip bad" title="conflicts with main">Conflict</span></div>') && tYou.includes('title="a &quot;good&quot; one">Ready</span>'));
+  assert.ok(tYou.indexOf('<div class="ck-msp">acme-web <span class="dim">· 1</span></div>') > tOrder[1], 'the PR in no queue has its own line');
+  assert.ok(!tYou.includes('sprint/none') && !tYou.includes('gone'), 'a queue PR with no row does not show');
+  assert.ok(tYou.includes('<b>Merge (3)</b><span class="ck-sec-hint">one queue per target branch</span>'));
+  const ans = t.checklistHtml({ ...d, merge: [{ project: 'acme-web', base: 'main', next: null, answer: 9, prs: [x(9, 'm9', 'Your answer', 'warn', '')] }] });
+  assert.ok(ans.includes(' · answer next: #9</div>'));
   // a Merge row: the project, the PR, its ticket numbers (from the chain), then the title; no sprint chip per row
   // every part opens inside the dashboard: the PR number opens the Plan tab, the ticket opens its sprint
   assert.ok(you.includes('<div class="ck-yrow ck-mrow"><span class="ppill">acme-web</span><a class="ck-pr" href="#" data-sopen="acme-web/m9" data-ptab="plan" title="Open the plan of PR #9">PR #9</a>' +
@@ -160,9 +163,8 @@ test('the page: checklistHtml groups Needs you now by action, sorts the merges b
   const mergeSec = you.slice(you.indexOf('ck-ysec-merge'), you.indexOf('ck-ysec-review'));
   assert.ok(!mergeSec.includes('target="_blank"') && !mergeSec.includes('example.test/pull'), 'no GitHub link in the Merge rows');
   assert.ok(you.includes('data-sopen="acme-web/m3"') && you.includes('<span class="ck-mtks"></span><a class="ck-yt" href="#" data-sopen="acme-web/m3"'), 'a PR with no ticket has no number');
-  // the rows sit under one line per sprint, the PRs in no sprint last
-  const spLine = you.indexOf('<div class="ck-msp">Sprint <b>lang-demo</b> <span class="dim">· 2</span></div>'), noSp = you.indexOf('<div class="ck-msp">Not in a sprint <span class="dim">· 1</span></div>');
-  assert.ok(spLine > 0 && spLine < order[0] && order[1] < noSp && noSp < order[2], 'the sprint lines: ' + [spLine, noSp]);
+  // with no queues yet, all rows sit under one line of their project
+  assert.ok(you.includes('<div class="ck-msp">acme-web <span class="dim">· 3</span></div>'));
   assert.ok(!you.slice(you.indexOf('ck-ysec-merge'), you.indexOf('ck-ysec-review')).includes('class="chip"'), 'no sprint chip in a Merge row');
   // the plan with no open PR is in Review a plan, with a Review button and no PR link
   assert.ok(you.includes('data-sopen="acme-web/rv" title="T rv">T rv</a><span class="ck-ytag"></span><button class="mini ck-review" data-sopen="acme-web/rv">Review</button></div>'));
