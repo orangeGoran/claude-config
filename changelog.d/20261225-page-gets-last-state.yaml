@@ -1,0 +1,21 @@
+kind: performance
+audience: both
+scope: dashboard
+summary: |
+  The dashboard page now gets the last plan state at once, while the server makes
+  the next one in the background. The plan list, the group checklist and the
+  Groups page do not wait for a slow state build any more. A change on disk can
+  show one or two refreshes later. After a click that changes something, the page
+  still waits for the new state.
+internal: |
+  `GET /api/state`, `/api/ledger` and `/api/all-groups` take `stale=1`: the answer
+  comes from the last finished build when it is less than `DASH_STATE_STALE_MS` old
+  (default 120000, max 600000, 0 turns it off). Only the page files ask with it; a
+  request without it is as fresh as before. A request that is not a GET and has an
+  `Origin` header calls `needFreshState()`, so no older build goes out after it.
+  `listPlans()` gives the event loop free after each 20 ms of work and reads the
+  processes one time per project. The worktree lists run at most 4 git calls at a
+  time and are kept for 30 s (before: 15 s). `state-load.mjs load` has the flag
+  `--stale`. Restart the dashboard after the merge (`npm run restart`).
+customer:
+  en: The dashboard opens the plan list, a group and the Groups page faster, also when your computer is busy.

@@ -34,6 +34,54 @@ test('porcelain worktrees are parsed, mapped and exclude plan run paths', async 
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(other.worktreesFor(proj), []);
 });
+test('worktree lists are refreshed after 30 seconds', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 100000 });
+  let lists = 0;
+  const cached = worktreesRoutes({ ENV: {}, transcriptDirFor: () => '', PR_UPDATE_DIR: () => path.join(dir, 'updates'),
+    tilde: (s) => s, prLists: {}, ownBranch: () => null,
+    gitRaw: async () => { lists++; return { ok: true, out: `worktree ${root}\n\n` }; } });
+  assert.deepEqual(cached.worktreesFor(proj), []);
+  await new Promise((ok) => setImmediate(ok));
+  assert.equal(lists, 1);
+  t.mock.timers.tick(15001);
+  cached.worktreesFor(proj);
+  assert.equal(lists, 1, 'the list is still cached after 15 seconds');
+  t.mock.timers.tick(14999);
+  cached.worktreesFor(proj);
+  assert.equal(lists, 1, 'the list is still cached at 30 seconds');
+  t.mock.timers.tick(1);
+  cached.worktreesFor(proj);
+  assert.equal(lists, 2, 'the next request refreshes the expired list');
+  await new Promise((ok) => setImmediate(ok));
+});
+
+test('three projects with 10 worktrees each: at most 4 git calls run at a time, and each list keeps its order', async () => {
+  let running = 0, most = 0;
+  const projects = ['a', 'b', 'c'].map((n) => {
+    const r = path.join(dir, 'many-' + n), trees = Array.from({ length: 10 }, (_, i) => path.join(dir, 'trees-' + n, 'w' + (9 - i)));
+    for (const t of trees) mkdirSync(t, { recursive: true });
+    return { root: r, trees, worktrees: path.join(r, 'wt'), legacyWorktrees: path.join(r, 'legacy'), plansDir: path.join(r, 'plans'), doneDir: path.join(r, 'done') };
+  });
+  const many = worktreesRoutes({ ENV: {}, transcriptDirFor: () => path.join(dir, 'absent'), PR_UPDATE_DIR: () => path.join(dir, 'updates'),
+    tilde: (s) => s, prLists: {}, ownBranch: () => null,
+    gitRaw: async (cwd, args) => {
+      most = Math.max(most, ++running);
+      // the calls end in another order than they start
+      await new Promise((ok) => setTimeout(ok, 1 + (path.basename(cwd).charCodeAt(1) % 3) * 3));
+      running--;
+      if (args[0] !== 'worktree') return { ok: true, out: args[0] === 'log' ? 'subject of ' + path.basename(cwd) + '\0' + '2026-01-01' : '' };
+      const p = projects.find((x) => x.root === cwd);
+      return { ok: true, out: [`worktree ${p.root}\nbranch refs/heads/main\n\n`, ...p.trees.map((t) => `worktree ${t}\nbranch refs/heads/f-${path.basename(t)}\n\n`)].join('') };
+    } });
+  for (const p of projects) assert.deepEqual(many.worktreesFor(p), []);
+  for (let i = 0; i < 500 && projects.some((p) => !many.worktreesFor(p).length); i++) await new Promise((ok) => setTimeout(ok, 10));
+  assert.equal(most, 4);
+  for (const p of projects) {
+    const list = many.worktreesFor(p);
+    assert.deepEqual(list.map((w) => w.path), p.trees);
+    assert.deepEqual(list.map((w) => w.subject), p.trees.map((t) => 'subject of ' + path.basename(t)));
+  }
+});
 test('pull in a local repository without a remote fails and releases its lock', async () => {
   execFileSync('git', ['init', '-b', 'main', root], { stdio: 'ignore' });
   execFileSync('git', ['-C', root, '-c', 'user.name=Ana Example', '-c', 'user.email=ana@example.test', 'commit', '--allow-empty', '-m', 'Initial'], { stdio: 'ignore' });

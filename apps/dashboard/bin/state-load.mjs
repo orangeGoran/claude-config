@@ -2,10 +2,11 @@
 // Measures GET /api/state (and, with --max-gate-ms, GET /api/launch-gate) of a running plans dashboard, and compares
 // the answers of two dashboards:
 //
-//   node apps/dashboard/state-load.mjs load <port> [clients=10] [seconds=60] [--max-state-ms=1000] [--max-usage-ms=100] [--max-gate-ms=<n>]
+//   node apps/dashboard/state-load.mjs load <port> [clients=10] [seconds=60] [--stale] [--max-state-ms=1000] [--max-usage-ms=100] [--max-gate-ms=<n>]
 //   node apps/dashboard/state-load.mjs compare <portA> <portB> [--verbose]
 //
-// "load" starts <clients> loops. Each loop gets /api/state once every 5 s, like a page.
+// "load" starts <clients> loops. Each loop gets /api/state once every 5 s. With --stale it asks for /api/state?stale=1,
+// as the page does; the result lines keep the name /api/state.
 // One more loop gets /api/usage every 500 ms. With --max-gate-ms, one more loop gets /api/launch-gate every 5 s, with
 // that limit; without it, the script does not get /api/launch-gate. At the end the script prints the count, the median
 // and the maximum time of each endpoint, and the number of different X-State-Build values.
@@ -19,7 +20,7 @@
 // Bad arguments print the usage and exit 2. It uses only fetch and Node built-ins.
 
 const USAGE = `usage:
-  node apps/dashboard/state-load.mjs load <port> [clients=10] [seconds=60] [--max-state-ms=1000] [--max-usage-ms=100] [--max-gate-ms=<n>]
+  node apps/dashboard/state-load.mjs load <port> [clients=10] [seconds=60] [--stale] [--max-state-ms=1000] [--max-usage-ms=100] [--max-gate-ms=<n>]
   node apps/dashboard/state-load.mjs compare <portA> <portB> [--verbose]`;
 const STATE = '/api/state', USAGE_EP = '/api/usage', GATE_EP = '/api/launch-gate';
 const TIMEOUT_MS = 30000;
@@ -53,6 +54,8 @@ const hit = async (port, p) => {
 
 /** Runs the load mode and gives the exit code. */
 const load = async (args) => {
+  const stale = args.includes('--stale');
+  args = args.filter((a) => a !== '--stale');
   // a flag with no value (--max-state-ms) gives '', which is not a number: the usage, not the default
   const flags = Object.fromEntries(args.filter((a) => a.startsWith('--')).map((a) => {
     const i = a.indexOf('=');
@@ -79,19 +82,19 @@ const load = async (args) => {
     if (r.build != null) builds.add(r.build);
     try { if (!Array.isArray(JSON.parse(r.body))) notArray++; } catch { notArray++; }
   };
-  // one loop: a request every `every` ms from its start, no new request after the end
-  const loop = async (p, offset, every) => {
+  // one loop: a request of `url` every `every` ms from its start, saved below `p`; no new request after the end
+  const loop = async (p, offset, every, url = p) => {
     await sleep(offset);
     while (Date.now() < end) {
       const start = Date.now();
-      record(p, await hit(port, p));
+      record(p, await hit(port, url));
       if (start + every >= end) break;
       await sleep(start + every - Date.now());
     }
   };
   const spread = Math.min(5000, seconds * 1000);
   await Promise.all([
-    ...Array.from({ length: clients }, (_, i) => loop(STATE, (i * spread) / clients, 5000)),
+    ...Array.from({ length: clients }, (_, i) => loop(STATE, (i * spread) / clients, 5000, stale ? STATE + '?stale=1' : STATE)),
     loop(USAGE_EP, 0, 500),
     ...(maxGate != null ? [loop(GATE_EP, 0, 5000)] : []),
   ]);

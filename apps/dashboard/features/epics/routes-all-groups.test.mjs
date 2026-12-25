@@ -30,7 +30,8 @@ function harness(t, o = {}) {
     CENTRAL: dir, loadJson: () => ({ v: 1, triedAt: 1, repos: {}, subs: {} }), writeJsonFile: () => {}, allProjects: () => [web],
     fullState: async () => { throw new Error('no fullState call'); },
     buildStateBody: async () => { h.order.push('state'); return { n: 1, body: JSON.stringify([{ ...web, prError: '', plans }]) }; },
-    invalidateState: () => { h.order.push('reset'); },
+    staleStateBody: async () => { h.order.push('old state'); return { n: 1, body: JSON.stringify([{ ...web, prError: '', plans }]) }; },
+    needFreshState: () => { h.order.push('reset'); },
     pipelineRunInfo: () => null, prLists: { '/r/web': { at: 0, allByBranch: { ['auto/' + A]: prOf(1, 20), 'feat/b': prOf(2, 21) } } },
     refreshPrList: async (proj) => { await null; h.order.push('prs ' + proj.name); },
     gh: async () => { throw new Error('no gh call'); }, ghProblem: String, listSubIssues: async () => { throw new Error('no gh call'); },
@@ -42,7 +43,7 @@ function harness(t, o = {}) {
   };
   assert.deepEqual(EPICS_NEEDS.filter((k) => !(k in ctx)), []);
   const made = epicsRoutes(ctx);
-  h.call = async () => { await made.routes.find((r) => r.method === 'GET' && r.path === '/api/all-groups').handler({ res: {} }); return h.answer; };
+  h.call = async (query = '') => { await made.routes.find((r) => r.method === 'GET' && r.path === '/api/all-groups').handler({ res: {}, url: new URL('http://test/api/all-groups' + query) }); return h.answer; };
   return h;
 }
 
@@ -77,11 +78,18 @@ test('GET /api/all-groups does not use a state build that is older than the firs
     const build = (pr) => JSON.stringify([{ name: 'acme-web', group: 'acme', root: '/r/web', hasPipeline: true, issuesUrl: 'https://github.com/' + WEB + '/issues/', plans: [planOf(A, { pr })] }]);
     let body = build(null), resets = 0;
     const h = harness(t, { prLists, refreshPrList: async () => { await null; prLists['/r/web'].at = 5; },
-      invalidateState: () => { resets++; body = build(prOf(1, 20)); }, buildStateBody: async () => ({ n: 1, body }) });
+      needFreshState: () => { resets++; body = build(prOf(1, 20)); }, buildStateBody: async () => ({ n: 1, body }) });
     assert.deepEqual((await h.call()).body.merge.map((m) => m.pr.number), [1], 'list there before the request: ' + landed);
     await h.call();
     assert.equal(resets, 1, 'a later request shares the build');
   }
+});
+
+test('GET /api/all-groups takes the last state build only with stale=1', async (t) => {
+  const h = harness(t, { prLists: { '/r/web': { at: 5, allByBranch: {} } } });
+  assert.equal((await h.call('?stale=1')).code, 200);
+  assert.equal((await h.call()).code, 200);
+  assert.deepEqual(h.order, ['reset', 'old state', 'state'], 'the first PR list ends the old answers one time');
 });
 
 test('GET /api/all-groups shows a stopped run with only a PO question as blocked by the PO', async (t) => {

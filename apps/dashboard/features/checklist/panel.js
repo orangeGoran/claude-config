@@ -173,7 +173,7 @@ async function renderChecklist(byUser) {
   ctx.ckBusy++;
   ctx.ckPending = want;
   try {
-    const r = await fetch('/api/ledger?group=' + encodeURIComponent(pick));
+    const r = await fetch('/api/ledger?group=' + encodeURIComponent(pick) + '&stale=1');
     text = await r.text();
     if (!r.ok) { try { err = JSON.parse(text).error || ''; } catch {} err = err || 'HTTP ' + r.status; }
   } catch (e) { err = String(e.message || e); } finally { ctx.ckBusy--; }

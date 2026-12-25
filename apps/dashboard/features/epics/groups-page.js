@@ -151,7 +151,7 @@ export async function loadGroups() {
   loading = true;
   clearTimeout(timer);
   try {
-    const r = await fetch('/api/all-groups', { signal: AbortSignal.timeout(ANSWER_MS) });
+    const r = await fetch('/api/all-groups?stale=1', { signal: AbortSignal.timeout(ANSWER_MS) });
     // only a text that is no JSON gives null: a time-out or a lost connection while the body loads keeps its own error
     const body = await r.json().catch((e) => { if (e.name === 'SyntaxError') return null; throw e; });
     if (!r.ok || !body) throw new Error((body && body.error) || 'HTTP ' + r.status);

@@ -41,11 +41,11 @@ function harness(t, o = {}) {
     poQuestions: (text) => (text.includes('ASK') ? ['ASK'] : []),
     holdsLock: () => true, redact: (s) => s.replace(/ghp_\w+/g, '***'), WATCH_MS: 60000, TEST_TICK: true, STALE_RUN_MS: 1800000,
     // only GET /api/all-groups reads these (routes-all-groups.test.mjs)
-    ...Object.fromEntries(['buildStateBody', 'invalidateState', 'sprintsState', 'sprintBrief', 'launchNow', 'ledgerNow'].map((k) => [k, () => { throw new Error('no ' + k + ' call'); }])), ...o.ctx,
+    ...Object.fromEntries(['buildStateBody', 'staleStateBody', 'needFreshState', 'sprintsState', 'sprintBrief', 'launchNow', 'ledgerNow'].map((k) => [k, () => { throw new Error('no ' + k + ' call'); }])), ...o.ctx,
   };
   assert.deepEqual(EPICS_NEEDS.filter((k) => !(k in ctx)), []);
   h.made = epicsRoutes(ctx);
-  h.call = async () => { await h.made.routes.find((r) => r.method === 'GET' && r.path === '/api/epics').handler({ res: {} }); return h.answer; };
+  h.call = async () => { await h.made.routes.find((r) => r.method === 'GET' && r.path === '/api/epics').handler({ res: {}, url: new URL('http://test/api/epics') }); return h.answer; };
   return h;
 }
 

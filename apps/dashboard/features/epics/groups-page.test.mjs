@@ -154,7 +154,7 @@ test('one request at a time: an answer after 20 s paints, and the next question 
   await p.tick(14999);
   assert.equal(p.asked.length, 1);
   await p.tick(1);
-  assert.deepEqual(p.asked.map((a) => a.url), ['/api/all-groups', '/api/all-groups']);
+  assert.deepEqual(p.asked.map((a) => a.url), ['/api/all-groups?stale=1', '/api/all-groups?stale=1']);
 });
 
 test('a hidden tab and another page send nothing, and only one timer is left', async (t) => {

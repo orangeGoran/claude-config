@@ -123,6 +123,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
   const p = t.renderChecklist(true);
   // the conductor chat shows before GET /api/ledger answers: it loads its messages while the checklist loads
   assert.equal(t.calls.length, 1, 'the ledger request is on its way');
+  assert.equal(t.calls[0].url, '/api/ledger?group=acme&stale=1', 'the page takes the last state build');
   assert.deepEqual(t.synced, [{ key: 'group:acme/conductor', group: 'acme', slug: 'conductor' }], 'the chat is bound before the answer');
   await answerLast(); await p;
   assert.deepEqual(t.synced.at(-1), { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' });

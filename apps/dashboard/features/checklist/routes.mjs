@@ -9,6 +9,7 @@ import { stopOf } from '../../core/resume-blocked.mjs';
 import { MERGE_ORDER_FILE, readMergeOrder } from '../../features/conductor/merge-order.mjs';
 import { runEtaNow } from '../../insights.mjs';
 import { redact } from '../../core/watch.mjs';
+import { staleOk } from '../../core/router.mjs';
 import { lineNow, machineCores } from '../../core/test-line.mjs';
 import { makeLeadHistory } from './lead-history.mjs';
 import { mergeFacts } from './merge-facts.mjs';
@@ -158,11 +159,12 @@ const mergeState = (projs, order, sprints) => {
  * the chain ticket → plan → step → PR, the open needs-triage issues of its repos (`triage`), the PO questions of the group's tickets (questionsState), and the merge queues of its open PRs (`merge`).
  * Returns null for a bad group or a group that no project has, and { failed: true } when the state build fails.
  * A ledger file that cannot be read gives `error` and an empty `text`, never a failure.
+ * With `stale` the projects can come from the last finished state build (groupState): only for the page.
  */
-const ledgerState = async (group) => {
+const ledgerState = async (group, { stale = false } = {}) => {
   if (!safeGroup(group)) return null;
   let st;
-  try { st = await groupState(group); } catch (e) {
+  try { st = await groupState(group, { stale }); } catch (e) {
     console.error('ledger: cannot build the state:', e);
     return { failed: true };
   }
@@ -437,7 +439,7 @@ const chatKind = (q) => {
   // the group ledger and the computed chain of one group (docs/plans-dashboard.md, "Groups and the checklist")
   { method: 'GET', path: '/api/ledger', handler: async ({ res, url }) => {
     // group names are stored in lower case: Acme-Product and acme-product are the same group
-    const r = await ledgerState((url.searchParams.get('group') || '').toLowerCase());
+    const r = await ledgerState((url.searchParams.get('group') || '').toLowerCase(), { stale: staleOk(url) });
     return !r ? json(res, 400, { error: 'bad group' })
       : r.failed ? json(res, 500, { error: 'Cannot build the state. See server.log.' })
       : json(res, 200, r);

@@ -400,6 +400,16 @@ test('the page: Ready for review in Files changed goes back to the plan when Git
     'only a ready PR, only from the Files changed of the same PR, and the same way as ‹ Plan');
 });
 
+test('the page: the state tick asks for the last finished build', async (t) => {
+  const { initStatePoll, refresh } = await import('../page/js/shell/state-poll.js');
+  const asked = [], notes = [];
+  t.mock.method(globalThis, 'fetch', async (url) => { asked.push(url); throw new Error('no server'); });
+  initStatePoll({ connMsg: (m) => notes.push(m), firstPaint: true });
+  await refresh();
+  assert.deepEqual(asked, ['/api/state?stale=1']);
+  assert.deepEqual(notes, ['reconnecting… no server']);
+});
+
 test('the page: the first paint and Back reveal and scroll to the open plan', () => {
   const src = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /const reveal = !firstPaint && selected;\n\s*if \(reveal\) revealInSide\(selected\);\n\s*renderList\(\);\n\s*if \(reveal\) scrollToSelected\(\);/);
@@ -468,7 +478,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const post = async () => ({});
     const calls = [];
     const fetch = (url) => new Promise((res) => calls.push({ url, answer: (n) => res({ ok: true, status: 200,
-      text: async () => JSON.stringify({ group: decodeURIComponent(url.split('group=')[1]), n }) }),
+      text: async () => JSON.stringify({ group: new URL(url, 'http://x').searchParams.get('group'), n }) }),
       fail: () => res({ ok: false, status: 502, text: async () => JSON.stringify({ error: 'boom' }) }) }));
     // the conductor dock of features/checklist/dock.js: its sprint fold body is els.detail here; it shows while a group
     // exists on a wide screen, and paintDock() gives the picked group
