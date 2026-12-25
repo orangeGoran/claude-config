@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { esc } from '../page/js/text.js';
 import * as diff from '../features/pr/diff.js';
 import { initDividers } from '../features/pr/dividers.js';
-import { firstInView, pinnedAsk } from '../page/js/shell/list-helpers.js';
+import { firstInView, jumpToBottom, jumpToTop, pinnedAsk } from '../page/js/shell/list-helpers.js';
 import * as ring from '../page/js/shell/favicon-ring.js';
 import * as router from '../page/js/shell/router.js';
 import * as launch from '../features/launch/launch-bar.js';
@@ -442,4 +442,28 @@ test('page entry: the init calls read no const or let before its declaration', (
     }
   }
   assert.deepEqual(early, []);
+});
+
+test('jump buttons: top shows once the list is scrolled down, bottom shows away from the end, and a click scrolls there', async () => {
+  class Observer { observe() {} }
+  const make = async (jump, scrollTop) => {
+    const on = {}, went = [], b = { hidden: true, addEventListener: (_, f) => { on.click = f; } };
+    const wrap = { firstChild: b };
+    const L = { scrollTop, scrollHeight: 2000, clientHeight: 500, after: (el) => assert.equal(el, wrap),
+      addEventListener: (type, f) => { on[type] = f; }, scrollTo: (o) => went.push(o.top) };
+    await globals({ document: { createElement: () => wrap }, requestAnimationFrame: (f) => f(), MutationObserver: Observer, ResizeObserver: Observer }, () => {
+      jump(L);
+      on.click();
+    });
+    return { hidden: b.hidden, went, html: wrap.innerHTML };
+  };
+  const top = await make(jumpToTop, 900);
+  assert.equal(top.hidden, false);
+  assert.deepEqual(top.went, [0]);
+  assert.match(top.html, /Jump to top/);
+  assert.equal((await make(jumpToTop, 0)).hidden, true, 'at the top there is nothing to jump to');
+  const bottom = await make(jumpToBottom, 900);
+  assert.equal(bottom.hidden, false);
+  assert.deepEqual(bottom.went, [2000]);
+  assert.equal((await make(jumpToBottom, 1500)).hidden, true, 'at the end');
 });

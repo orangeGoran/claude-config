@@ -1,23 +1,32 @@
-// A "Jump to bottom" button over the foot of a scrolling list, shown while the list is not at its end.
+// A "Jump to bottom" or "Jump to top" button over the foot of a scrolling list, shown while the list is away from that end.
 // It sits in a zero-height box right after the list, so a repaint of the list keeps it.
 import { icon } from '../icons.js';
-function jumpToBottom(L) {
+function jumpButton(L, title, label, away, target) {
   const wrap = document.createElement('div');
   wrap.className = 'jumpwrap';
-  wrap.innerHTML = '<button class="jumpbtn" hidden title="Jump to the latest" aria-label="Jump to bottom">' + icon('arrowDown') + 'Jump to bottom</button>';
+  wrap.innerHTML = '<button class="jumpbtn" hidden title="' + title + '" aria-label="' + label.text + '">' + icon(label.icon) + label.text + '</button>';
   L.after(wrap);
   const b = wrap.firstChild;
   let queued = false;
   const update = () => {
     if (queued) return;
     queued = true;
-    requestAnimationFrame(() => { queued = false; b.hidden = L.scrollHeight - L.scrollTop - L.clientHeight < 80; });
+    requestAnimationFrame(() => { queued = false; b.hidden = !away(); });
   };
-  b.addEventListener('click', () => L.scrollTo({ top: L.scrollHeight, behavior: 'smooth' }));
+  b.addEventListener('click', () => L.scrollTo({ top: target(), behavior: 'smooth' }));
   L.addEventListener('scroll', update, { passive: true });
   new MutationObserver(update).observe(L, { childList: true, subtree: true, characterData: true });
   new ResizeObserver(update).observe(L);
   update();
+}
+/** Adds a "Jump to bottom" button to the list L, shown while the list is not at its end. */
+function jumpToBottom(L) {
+  jumpButton(L, 'Jump to the latest', { icon: 'arrowDown', text: 'Jump to bottom' },
+    () => L.scrollHeight - L.scrollTop - L.clientHeight >= 80, () => L.scrollHeight);
+}
+/** Adds a "Jump to top" button to the list L, shown once the list is scrolled down by more than a few rows. */
+function jumpToTop(L) {
+  jumpButton(L, 'Jump to the top of the list', { icon: 'arrowUp', text: 'Jump to top' }, () => L.scrollTop >= 300, () => 0);
 }
 /** Gives the index of the message to pin: the last one whose bottom is above the top of the view (viewTop),
  *  or -1 when every message is still in or below the view. Each box is { top, bottom } in screen pixels, in page order. */
@@ -97,4 +106,4 @@ function keepReadingPlace(L) {
   remember();
 }
 
-export { jumpToBottom, pinnedAsk, pinLastAsk, firstInView, keepReadingPlace };
+export { jumpToBottom, jumpToTop, pinnedAsk, pinLastAsk, firstInView, keepReadingPlace };

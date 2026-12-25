@@ -1,5 +1,5 @@
 import { FEATURE_PAGES } from './features.js';
-import { jumpToBottom, pinLastAsk, keepReadingPlace } from './shell/list-helpers.js';
+import { jumpToBottom, jumpToTop, pinLastAsk, keepReadingPlace } from './shell/list-helpers.js';
 import { initCopy, selectionIn, selectionLive, copyText } from './shell/copy.js';
 import { initStatePoll, refresh } from './shell/state-poll.js';
 import { initEscapeKeys, initKeys, nativeMenu, keysOwnedNow, goNextAsk } from './shell/keys.js';
@@ -783,3 +783,4 @@ setInterval(() => {
 }, 1000);
 linkActions(location.search);
 jumpToBottom(byId('logbody'));
+jumpToTop(document.querySelector('aside > .sidescroll'));   // the plan list
