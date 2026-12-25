@@ -98,6 +98,8 @@
   .rmbtn:hover { color:var(--bad); background:color-mix(in srgb, var(--bad) 12%, transparent); }
   .setupbar { display:flex; gap:10px; align-items:center; margin-top:16px; padding-top:14px;
              border-top:1px solid var(--line); }
+  /* a text button here wraps on a phone; .pbtn is made for an icon and has line height 0 */
+  .setupbar .pbtn { line-height:1.4; }
   input, select, textarea, button { transition:border-color .15s, background .15s, color .15s; }
   input:focus-visible, select:focus-visible, textarea:focus-visible {
              outline:2px solid var(--accent); outline-offset:-1px; }

@@ -1,11 +1,11 @@
-import { routerState, showDashboard, showInsights } from './router.js';
+import { routerState, showDashboard, showGroups, showInsights } from './router.js';
 import { alignHeaderSwitch } from './top-menu.js';
 
-// --- the icon bar (#actbar) at the left edge: Plans (a panel icon) shows or hides the plan list (⌘B), Chats, Ship (an anchor), Stats, Settings.
+// --- the icon bar (#actbar) at the left edge: Plans (a panel icon) shows or hides the plan list (⌘B), Chats, Ship (an anchor), Stats, Groups, Settings.
 // The hidden state is the body class `sidehide`; the page saves it in `dash-side-hide` only from a wide window.
 
-/** The views that hide the plan list by themselves: Stats, the Board and Files changed. */
-const BLOCKING = ['insights', 'board', 'review'];
+/** The views that hide the plan list by themselves: Stats, Groups, the Board and Files changed. */
+const BLOCKING = ['insights', 'groups', 'board', 'review'];
 /** The saved key of the hidden plan list: '1' or absent. */
 const SIDE_KEY = 'dash-side-hide';
 
@@ -19,7 +19,7 @@ export function sideStartHidden(saved, narrow) {
 
 /**
  * Gives the next state of the plan list for one 🗂 click or ⌘B press.
- * hidden: the list is hidden now; blocked: the view that hides the list ('insights', 'board', 'review') or ''.
+ * hidden: the list is hidden now; blocked: the view that hides the list ('insights', 'groups', 'board', 'review') or ''.
  * In a view that hides the list, the action leaves that view and shows the list (leave names the view); else it flips the hidden state.
  */
 export function sideStep(hidden, blocked) {
@@ -34,7 +34,7 @@ export function sidePressed(hidden, blocked) {
 
 /**
  * Gives what one click on the icon of the side view `view` ('plans' or 'chats') does (D6): 'hide' when that view shows
- * now (cur), the side bar is not hidden and no view hides it (blocked: 'insights', 'board', 'review' or ''); else 'show'.
+ * now (cur), the side bar is not hidden and no view hides it (blocked: 'insights', 'groups', 'board', 'review' or ''); else 'show'.
  */
 export function sideClick(view, cur, hidden, blocked) {
   return !hidden && !blocked && view === cur ? 'hide' : 'show';
@@ -47,7 +47,7 @@ export const viewKey = (n, mac = onMac()) => (mac ? '⌥⌘' : 'Alt+Shift+') + n
 /** Gives the key that shows the open plan or chat in the side bar: ⇧⌘E on macOS (mac), Ctrl+Shift+E elsewhere. */
 export const revealKey = (mac = onMac()) => (mac ? '⇧⌘E' : 'Ctrl+Shift+E');
 /**
- * Gives the hover texts of the icon bar buttons with their keys, by element id (actPlans, pageDash, pageIns). The 💬 text
+ * Gives the hover texts of the icon bar buttons with their keys, by element id (actPlans, pageDash, pageIns; pageGroups has no key). The 💬 text
  * has counts, so drawChatsBtn() in features/chat/chats-side.js writes it with viewKey(2) and revealKey().
  */
 export function actTitles(mac = onMac()) {
@@ -55,6 +55,7 @@ export function actTitles(mac = onMac()) {
     actPlans: 'Plans (' + viewKey(1, mac) + ') · ' + (mac ? '⌘B' : 'Ctrl+B') + ': show or hide the side bar · ' + revealKey(mac) + ': show the open plan or chat',
     pageDash: 'Ship: the plans (' + viewKey(3, mac) + ')',
     pageIns: 'Stats: the run log (' + viewKey(4, mac) + ')',
+    pageGroups: 'Groups: the epics, the merge list and the slots of all groups',
   };
 }
 
@@ -69,6 +70,7 @@ const narrow = () => !!(globalThis.matchMedia && globalThis.matchMedia('(max-wid
 /** Gives the view that hides the plan list now, or ''. */
 function blockedNow() {
   if (routerState.pageNow === 'insights') return 'insights';
+  if (routerState.pageNow === 'groups') return 'groups';
   if (ctx.boardOn) return 'board';
   if (document.body.classList.contains('review')) return 'review';
   return '';
@@ -89,14 +91,14 @@ function applySide() {
   if (sideState.view === 'chats' && ctx.renderChatSide) ctx.renderChatSide();
 }
 /**
- * Leaves the views that hide the plan list: Stats opens the Dashboard (which can bring back the Board or Files changed
- * from its query, so the loop checks again), the Board closes, Files changed goes back to the plan. At most 3 passes.
+ * Leaves the views that hide the plan list: Stats or Groups opens the Dashboard (which can bring back the Board or Files
+ * changed from its query, so the loop checks again), the Board closes, Files changed goes back to the plan. At most 3 passes.
  */
 function leaveBlocking() {
   for (let pass = 0; pass < 3; pass++) {
     const view = blockedNow();
     if (!view) return;
-    if (view === 'insights') showDashboard();
+    if (view === 'insights' || view === 'groups') showDashboard();
     else if (view === 'board') ctx.leaveBoard();
     else ctx.view.$('rback')?.click();
   }
@@ -145,7 +147,7 @@ export function showSideView(view) {
 
 /**
  * Shows the side view `view` ('plans' or 'chats') and never hides it (⌥⌘1, ⌥⌘2, ⇧⌘E): it saves the view, leaves a view
- * that hides the side bar (Stats, the Board, Files changed) and shows the side bar.
+ * that hides the side bar (Stats, Groups, the Board, Files changed) and shows the side bar.
  */
 export function revealSide(view) {
   sideState.view = view;
@@ -158,7 +160,7 @@ export function revealSide(view) {
 
 /**
  * Shows the Chats side view and never hides it (D7, Shipyard's View → Chats): only when a click on 💬 would show it
- * (the side bar is hidden, shows the plan list, or Stats, the Board or Files changed hides it). ⌘B hides it.
+ * (the side bar is hidden, shows the plan list, or Stats, Groups, the Board or Files changed hides it). ⌘B hides it.
  */
 export function showChats() {
   if (sideClick('chats', sideState.view, sideState.hidden, blockedNow()) === 'show') showSideView('chats');
@@ -174,7 +176,7 @@ export function initActivityBar(operations) {
   sideState.hidden = sideStartHidden(saved, narrow());
   for (const [id, text] of Object.entries(actTitles())) { const b = byId(id); if (b) b.title = text; }
   applySide();
-  // Stats, the Board and Files changed set a body class: 🗂 and 💬 follow them
+  // Stats, Groups, the Board and Files changed set a body class: 🗂 and 💬 follow them
   new MutationObserver(paintPressed).observe(document.body, { attributes: true, attributeFilter: ['class'] });
   byId('actPlans').addEventListener('click', () => showSideView('plans'));
   byId('chatsBtn').addEventListener('click', () => showSideView('chats'));
@@ -190,6 +192,11 @@ export function initActivityBar(operations) {
     if (!plainClick(e)) return;
     e.preventDefault();
     if (routerState.pageNow !== 'insights') showInsights();
+  });
+  byId('pageGroups').addEventListener('click', (e) => {
+    if (!plainClick(e)) return;
+    e.preventDefault();
+    if (routerState.pageNow !== 'groups') showGroups();
   });
   // a phone: a plan row opens the plan and the list hides again (a tick of the queue box keeps it); nothing is saved
   byId('side').addEventListener('click', (e) => {

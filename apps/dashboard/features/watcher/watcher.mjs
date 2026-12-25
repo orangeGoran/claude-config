@@ -5,8 +5,9 @@ import { gateText } from '../../core/launch-gate.mjs';
 import { startRecord, failedStartRetry, dropFailedLaunch } from '../../core/failed-start.mjs';
 import { goAfterCheck, stackPick } from './go-after.mjs';
 import { fetchOrigin, pushHold, readOriginPlan } from '../../core/origin-plan.mjs';
+import { startReadyReader } from './start-ready.mjs';
 
-export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'ORDER_FILE', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'headMoves', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'followStacks', 'queueOn', 'pruneOrder', 'writeJsonFile', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow', 'gh', 'GATE_FRESH_MS'];
+export const WATCHER_NEEDS = ['WATCH_MS', 'TEST_TICK', 'QUEUE_MS', 'STALE_RUN_MS', 'QUESTION_KEEP_MS', 'QUESTION_TICKETS_MAX', 'WATCH_LOCK', 'PENDING_MS', 'waitStatus', 'launchedNow', 'buttonMerged', 'loadWatch', 'readUpdatedPrs', 'prEvents', 'headMoves', 'prMap', 'saveWatch', 'ownRepo', 'fence', 'redact', 'pullRoot', 'addEvents', 'repoOf', 'triageReader', 'triageLists', 'triageEvents', 'canNotify', 'mutedNow', 'notifyMac', 'listPlans', 'ticketsToRead', 'questionLists', 'pickStale', 'refreshQuestions', 'planQuestions', 'questionsFor', 'answerEvents', 'runTicketEvents', 'outcomeEvents', 'existsSync', 'path', 'readFileSync', 'parseWaitsFor', 'pipelineBase', 'once', 'gitIn', 'GO_CONDITION', 'sameConditions', 'checkCondition', 'checkWatchedSubs', 'checkUpgradeStale', 'prUpdateHeld', 'hasMasterMarker', 'ownerQuestions', 'poQuestions', 'gitRaw', 'planBase', 'loadMeta', 'worktreeOf', 'ticketKey', 'byOrder', 'slotOrder', 'loadOrder', 'canAutoLaunch', 'firstBlocker', 'pipelineLive', 'autoMode', 'notifyParts', 'selQuery', 'updateQueuedPrs', 'followStacks', 'holdsLock', 'lockState', 'takeLock', 'allProjects', 'tickPicks', 'prLists', 'refreshPrList', 'refreshTriage', 'syncLedger', 'LOST_LOCK', 'fullState', 'watchFile', 'loadJson', 'unlinkSync', 'chatNow', 'conductorNow', 'launchNow', 'ledgerNow', 'sprintsNow', 'fleetNow', 'suiteNow', 'startReady', 'afterMergeNow', 'telegramNow', 'usageNow', 'gh'];
 
 export function watcherRoutes(ctx) {
 const QUESTION_TTL = 5 * ctx.WATCH_MS;                     // a ticket's comments are read again after 5 watcher ticks
@@ -30,6 +31,7 @@ const NOT_ON_ORIGIN_SKIP = 'SKIP: plan not on ';
 // another base branch) must not start the launcher at each tick
 const pushRetries = new Map();
 const PUSH_RETRY_MAX = 3;
+const { refreshOrder, goUnfetched } = startReadyReader(ctx);
 
 /** One watcher tick for one project: PR events, run outcomes, waits and auto-starts. */
 const watchProject = async (proj, projects, cache) => {
@@ -430,6 +432,7 @@ const watchProject = async (proj, projects, cache) => {
     const keysOf = (p) => (p.tickets || []).map((t) => ticketKey(t, proj.issuesUrl, proj.name).key);
     // the owner's start order wins over the sprints (docs/plans-dashboard.md, "Start order")
     const order = loadOrder();
+    const shareClosed = 'share-closed:' + (proj.group || '');   // the cache key: the share text of this group in this tick
     // the push hold reason is fresh for every met plan, also one behind another plan in the start order or after the
     // loop's break; the reasons of plans that cannot start by their Waits for lines go. A busy chat only delays the
     // start (notNow), so a plan that chats keeps its push reason: the row shows it before "waits for its chat"
@@ -439,6 +442,14 @@ const watchProject = async (proj, projects, cache) => {
       if (!p || next.launched[slug] || !pushable(p)) delete next.pushWaits[slug];
     }
     for (const p of plans) if (pushable(p)) await pushCheck(p);
+    // a mark of an origin copy that held a plan is checked again also when the loop below does not reach the plan (a closed
+    // gate, a waiting group, a start before it): an old mark would keep its group from its turn
+    for (const p of plans) {
+      const planKey = proj.name + '/' + p.slug;
+      if (!launch.isOriginHeld(planKey)) continue;
+      await poCheck(p);
+      launch.noteOriginHeld(planKey, poOrigin.get(p.slug));
+    }
     // 6a. a run that a Claude usage limit stopped resumes by itself when the limit opens (docs/plans-dashboard.md,
     // "Launch queue"): through the gate and the start lock, once per stop, before a new auto-start of the project
     let resumed = null;
@@ -469,22 +480,29 @@ const watchProject = async (proj, projects, cache) => {
     };
     // the owner's start order first (docs/plans-dashboard.md, "Start order"), then the rest in today's order
     for (const p of byOrder(plans, (x) => proj.name + '/' + x.slug, order)) {
+      const planKey = proj.name + '/' + p.slug;
       const stop = p.run?.outcome === 'failed' ? p.run.limitStop : null;
-      if (!stop || p.live) continue;
+      // the gate counts a due resume with no hold as a ready plan of its group (features/launch/group-share.js)
+      if (!stop || p.live) { launch.noteDue(planKey, false); continue; }
       const others = runningCount(plans.filter((x) => x.slug !== p.slug), Date.now(), STALE_RUN_MS);
       if (!limitResumeDue({ stop, saved: next.limitResumes[p.slug], now: Date.now(), windows: usageNow().usageClaude().windows,
-        limitPct: launch.loadQuotaPct(), hold: launch.quotaHoldNow(), maxAgeMs: launch.QUOTA_EVENT_AGE_MS, othersRunning: others })) continue;
+        limitPct: launch.loadQuotaPct(), hold: launch.quotaHoldNow(), maxAgeMs: launch.QUOTA_EVENT_AGE_MS, othersRunning: others })) { launch.noteDue(planKey, false); continue; }
       // the owner's own reason first, then the gate; a closed gate holds every later due plan too (D5)
-      if (startBusy(p)) { held(p, 'busy', 'the plan\'s start or chat works now'); continue; }
+      if (startBusy(p)) { launch.noteDue(planKey, false); held(p, 'busy', 'the plan\'s start or chat works now'); continue; }
       const hw = resumeHold(p);
-      if (hw) { held(p, 'hold', hw); continue; }
-      if (await pipelineLive(proj, p.slug)) { held(p, 'live', launch.RESUME_BUSY.live); continue; }
+      if (hw) { launch.noteDue(planKey, false); held(p, 'hold', hw); continue; }
+      if (await pipelineLive(proj, p.slug)) { launch.noteDue(planKey, false); held(p, 'live', launch.RESUME_BUSY.live); continue; }
+      launch.noteDue(planKey, true);
       if (cache.get('launch-gate-closed')) { held(p, 'gate', gateText(cache.get('launch-gate-closed'))); continue; }
+      // the group waits for another group in this tick already: no second gate check, but a plan of the start order asks
+      if (!order.includes(planKey) && cache.get(shareClosed)) { held(p, 'gate', cache.get(shareClosed)); continue; }
       const key = limitStopKey(stop);
       let lost = null;
       const r = await launch.withStartLock(async () => {
         const gate = await launch.gateNow(projects);
         if (!gate.open) { cache.set('launch-gate-closed', gate); return { closed: true, gate }; }
+        const share = launch.shareWait(gate, proj.group, planKey);
+        if (share) return { share };
         await launch.testGateDelay();
         // runs inside resumeRun() after its live check, with no await until the launcher starts
         const before = () => {
@@ -506,7 +524,9 @@ const watchProject = async (proj, projects, cache) => {
       });
       if (lost) throw lost;
       if (r.closed) { held(p, 'gate', gateText(r.gate)); continue; }
+      if (r.share) { cache.set(shareClosed, r.share); held(p, 'gate', r.share); continue; }
       if (r.ok) {
+        launch.noteDue(planKey, false);
         events.push({ type: 'run-auto-resume', slug: p.slug, limit: p.run.limit || null, ...(stop.resetsAt ? { resetsAt: stop.resetsAt } : {}) });
         resumed = p.slug;
         break;
@@ -522,8 +542,9 @@ const watchProject = async (proj, projects, cache) => {
       live: (s) => !!bySlug.get(s)?.live, touched, resumed });
     // one start per tick: an auto-resume ends the auto-starts of the project too (D5)
     if (!resumed) for (const p of byOrder(slotOrder(plans, sprintsNow, keysOf), (x) => proj.name + '/' + x.slug, order)) {
+      const planKey = proj.name + '/' + p.slug;
       // the cap of runs is in the gate now (gateNow), so canAutoLaunch gets no count of its own
-      if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) continue;
+      if (!canAutoLaunch(p, waitsOf.get(p.slug), next.launched, 0, 1)) { launch.noteOriginHeld(planKey, false); continue; }
       // a plan before it in the start order can start: that plan goes first
       if (firstBlocker(order, ctx.startReady, proj.name + '/' + p.slug)) continue;
       // the merge hold first: a closed gate must not hide the reason or delay the merge that the plan waits for (D9)
@@ -531,14 +552,19 @@ const watchProject = async (proj, projects, cache) => {
       // the cheap checks first: the gate reads every project, so it runs only for a plan that can start.
       // A gate found closed in this tick stays closed for the rest of the tick (cache is per tick).
       if (cache.get('launch-gate-closed')) continue;
+      if (!order.includes(planKey) && cache.get(shareClosed)) continue;   // the same for a group that waits for another group
       await goCheck(p);
       await poCheck(p);
+      // the gate must not count this plan as ready: the row does not show a hold of the origin copy
+      launch.noteOriginHeld(planKey, poOrigin.get(p.slug));
       if (notNow(p) || await pipelineLive(proj, p.slug)) continue;
       // the gate check and the start run in the start lock that the launch queue uses too (D8);
       // 'skip' goes on with the next plan, 'stop' and 'started' end the auto-starts of this tick
       const r = await launch.withStartLock(async () => {
         const gate = await launch.gateNow(projects);
         if (!gate.open) { cache.set('launch-gate-closed', gate); return 'stop'; }
+        const share = launch.shareWait(gate, proj.group, planKey);
+        if (share) { cache.set(shareClosed, share); return 'skip'; }
         await launch.testGateDelay();
         if (await pipelineLive(proj, p.slug)) return 'skip';
         // the checks below read the newest origin copy; its own cache key: the fetch of pushCheck() can be older than the
@@ -553,6 +579,7 @@ const watchProject = async (proj, projects, cache) => {
         goUnfetched.delete(proj.name + '/' + p.slug);
         await goCheck(p);
         await poCheck(p);
+        launch.noteOriginHeld(planKey, poOrigin.get(p.slug));
         await mergeCheck(p);
         await pushCheck(p);
         // from here to the launch no await: no request handler can start the plan in between
@@ -634,42 +661,6 @@ const watchProject = async (proj, projects, cache) => {
     if (queued || Object.keys(next.prStops).length) { next.prBases = {}; next.prUpdates = {}; next.prStops = {}; saveWatch(proj, next); }
   } else if (queued) await updateQueuedPrs(proj, next, bySlug);
 };
-/**
- * Reads the start order, drops the keys of plans that no longer wait to start (they started, or left the line or
- * their go), and sets ctx.startReady. A list that cannot be read keeps the order as it is. Returns the order.
- */
-const refreshOrder = async (projects) => {
-  const { ORDER_FILE, loadMeta, loadOrder, queueOn, pruneOrder, writeJsonFile, chatNow, conductorNow, launchNow } = ctx;
-  const [chat, conductor, launch] = [chatNow(), conductorNow(), launchNow()];
-  const order = loadOrder();
-  const waiting = new Set(), ready = new Set();
-  if (!order.length) { ctx.startReady = ready; return order; }
-  try {
-    for (const q of queueOn() ? launch.readQueue() : []) {
-      const key = q.project + '/' + q.slug, ch = chat.chats.get(key);
-      waiting.add(key);
-      // a plan that the owner holds (⏸ Hold) cannot start: it does not hold the plans after it
-      const qp = projects.find((p) => p.name === q.project);
-      if (qp && loadMeta(qp)[q.slug]?.hold) continue;
-      // nor does a plan that the last check of the line held (a sprint, the PO, the merge, origin)
-      if (launch.lineHeld(q)) continue;
-      if (!(ch && (ch.busy || ch.bg.size || ch.waits.size)) && !chat.parkedWorking(key)) ready.add(key);
-    }
-    for (const proj of projects) {
-      if (!proj.group || !proj.hasPipeline) continue;
-      for (const g of await conductor.goList(proj)) {
-        waiting.add(proj.name + '/' + g.slug);
-        if (!g.held && !(Date.now() - goUnfetched.get(proj.name + '/' + g.slug) <= ctx.GATE_FRESH_MS)) ready.add(proj.name + '/' + g.slug);
-      }
-    }
-  } catch { return order; }
-  // read again with no await before the write: an order that the owner saved during the reads is kept
-  const now = loadOrder(), kept = pruneOrder(now, waiting);
-  if (kept.length !== now.length) try { writeJsonFile(ORDER_FILE, { order: kept }); } catch {}
-  ctx.startReady = new Set(kept.filter((k) => ready.has(k)));
-  return kept;
-};
-const goUnfetched = new Map();   // <project>/<slug> of a go plan → when its start fetch failed: it holds no later plan for GATE_FRESH_MS
 let watching = false, lockNoted = false;
 /** One watcher tick over every project. Only the server that holds watcher.lock does the work. */
 const watchTick = async () => {
@@ -712,8 +703,10 @@ const watchTick = async () => {
     // the owner's Telegram rules that need no event: the usage thresholds and the idle time
     try { await ctx.telegramNow()?.onTick(projects); } catch (e) { console.log('watcher: telegram: ' + redact(e.message || e)); }
     const firstOf = (p) => order.findIndex((k) => k.startsWith(p.name + '/'));
-    const rankP = (p) => (firstOf(p) < 0 ? Infinity : firstOf(p));
-    for (const p of projects.map((x, i) => ({ x, i })).sort((a, b) => rankP(a.x) - rankP(b.x) || a.i - b.i).map((o) => o.x)) {
+    const rankP = (p) => (firstOf(p) < 0 ? projects.length + order.length : firstOf(p));
+    // then the group order of the slot shares, then the registry order
+    const ranks = launch.groupRanks(projects), rankG = (p) => ranks.get(p.group || '') ?? ranks.size;
+    for (const p of projects.map((x, i) => ({ x, i })).sort((a, b) => rankP(a.x) - rankP(b.x) || rankG(a.x) - rankG(b.x) || a.i - b.i).map((o) => o.x)) {
       try { await watchProject(p, projects, cache); }
       catch (e) { if (e === LOST_LOCK) throw e; console.log(`watcher: ${p.name}: ${redact(e.message || e)}`); }
     }

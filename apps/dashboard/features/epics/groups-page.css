@@ -1,0 +1,28 @@
+  /* Groups (/groups): the epics, the groups and the merge list; it hides the plan list, the plan and the chat */
+  body.groupsview aside, body.groupsview #asplit, body.groupsview .mainrow { display:none; }
+  body.groupsview #note, body.groupsview #notefab { display:none; }   /* the sticky note is for the plans, as on Stats */
+  section#groups[hidden] { display:none; }
+  section#groups { flex:1; min-height:0; overflow-y:auto; padding:14px 18px 40px; background:var(--bg);
+                   border:1px solid var(--line); border-radius:8px; font-size:calc(13px * var(--fs)); overflow-wrap:anywhere; }
+  #groups .bad { color:var(--bad); }
+  .gp-sec { margin-bottom:22px; }
+  .gp-sec h2 { margin:0 0 8px; font-size:calc(16px * var(--fs)); }
+  .gp-sec :is(h2, h3) .dim { font-size:calc(12.5px * var(--fs)); font-weight:400; }
+  .gp-sec .ck-box h3 { flex-wrap:wrap; }
+  .gp-fold { border:1px solid var(--line); border-radius:10px; padding:8px 12px; margin-bottom:8px; }
+  .gp-fold > summary { cursor:pointer; }
+  .gp-fold > summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .gp-fold[open] > summary { margin-bottom:6px; }
+  .gp-row { display:flex; align-items:baseline; gap:8px; padding:4px; }
+  .gp-row:hover { background:var(--hover); }
+  .gp-row > * { flex:none; }
+  .gp-row > .gp-main { flex:1; min-width:0; }
+  .gp-row .ppill { margin:0; }
+  .gp-num, .gp-word { color:var(--dim); }
+  .gp-num { min-width:2em; text-align:right; font-variant-numeric:tabular-nums; }
+  /* a narrow window: the text goes under the state, the number and the pill */
+  @media (max-width: 600px) {
+    section#groups { padding:10px 10px 30px; }
+    .gp-row { flex-wrap:wrap; gap:2px 8px; }
+    .gp-row > .gp-main { flex:1 0 100%; }
+  }

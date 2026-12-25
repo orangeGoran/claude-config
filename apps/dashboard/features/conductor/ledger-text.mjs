@@ -10,7 +10,7 @@ const planRow = (r) => '  ' + r.project + ' ' + r.slug + ' ' + r.step + runTimes
 
 /**
  * Gives the text of `dash ledger <group>` for the answer `d` of GET /api/ledger: the group line, the tickets with
- * their plan rows, the plans with no ticket, the conductor lines, the sprints, the upgrade and contracts lines, then the
+ * their plan rows, the plans with no ticket, the conductor lines, the sprints, the merge queues, the upgrade and contracts lines, then the
  * `ledger:` line and the ledger file text. With `file: false`, the `ledger:` line and the ledger file text are not in it.
  * Example: `ledgerText({ group: 'shop', projects: [{ name: 'shop-api' }] }, { file: false })` → `group shop: shop-api`.
  */
@@ -43,6 +43,9 @@ export const ledgerText = (d, { file = true } = {}) => {
       + ', ' + tk.filter((t) => t.done).length + '/' + tk.length + ' tickets done'
       + (next ? ', next checkpoint ' + next.text : '') + ((s.errors || []).length ? ', ' + s.errors.length + ' errors' : ''));
   }
+  // the merge queues of "Needs you now", so the conductor's owner message names the same PRs
+  for (const q of d.merge || []) out.push('merge queue ' + q.project + ' -> ' + q.base + ': ' + (q.next ? 'next #' + q.next : 'none ready') +
+    '; ' + q.prs.map((x) => '#' + x.number + ' ' + x.label + ' (' + x.why + ')').join(', '));
   // what dash upgrade and dash jump act on (plan 3e D10)
   for (const p of d.projects || []) { const l = upgradeLine(p); if (l) out.push(l); }
   for (const x of d.contracts || []) { const l = contractsLine(x); if (l) out.push(l); }

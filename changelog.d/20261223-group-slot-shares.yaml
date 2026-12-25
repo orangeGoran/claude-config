@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  Each project group now has a place in one order and a share of the run slots. When plans of two or more groups wait, a free slot goes first to a group that uses fewer slots than its share, and the waiting plan says which group goes first. Free slots are still lent, so one group alone can use all of them, and no run is stopped. You set the order and the weights in Settings. A plan in your start order and Start now do not wait for a share.
+internal: |
+  New `features/launch/gate.mjs` (the launch gate, moved out of `routes.mjs`), `group-share.js` (the pure rules), `share-store.mjs` and `shares-card.js`. `GET` and `POST /api/group-shares` read and write `group-shares.json` in the data folder of the dashboard; with no file, the first three groups of the registry have the weights 6, 2 and 2. Each automatic start (the launch line, the watcher starts, the resumes after Pause all and after a usage limit) asks `shareWait()` with its `gateNow()` result. The plan rows of `/api/state` have the new fields `shareWait` and `autoStarted`. `DASH_SHARE_HOLD_MS` (default 300000) is the time that a group with the turn can hold the others when none of its plans starts. Restart the dashboard after the merge.

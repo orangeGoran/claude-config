@@ -44,14 +44,21 @@ const worktreeOf = (proj, slug) => {
   const wt = path.join(proj.worktrees, slug), legacy = path.join(proj.legacyWorktrees, slug);
   return !existsSync(wt) && existsSync(legacy) ? legacy : wt;
 };
-// One `ps` read gives the command lines of all processes, or null when ps fails. The calls that come while a read
-// runs share it, so a state build with 100 plans starts one process, not one pgrep per plan.
+// One `ps` read: the command lines of all processes, or null when ps fails or does not start.
+const readProcesses = () => new Promise((resolve) => {
+  try {
+    execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 },
+      (err, out) => resolve(err ? null : String(out).split('\n')));
+  } catch { resolve(null); }
+});
+// The command lines of all processes. A failed read is tried again once, then the result is null. The calls that come
+// while a read runs share it (also its second try), so a state build with 100 plans starts one process, not one per plan.
 let psRead = null;
-const processLines = () => psRead || (psRead = new Promise((resolve) =>
-  execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 }, (err, out) => {
-    psRead = null;
-    resolve(err ? null : String(out).split('\n'));
-  })));
+const processLines = () => psRead || (psRead = (async () => {
+  const lines = await readProcesses() ?? await readProcesses();
+  psRead = null;
+  return lines;
+})());
 /**
  * Gives true when a headless run of the plan works now: a process has `skill-auto-pipeline <slug>.md` in its
  * command line, or an interactive claude chat works in the plan's worktree (chatActiveIn).
@@ -303,6 +310,9 @@ const listPlans = async (proj) => {
       let reportAt = null;
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
       if (proj.hasPipeline && run && !live) markBlocked(run, key, reportAt, launch, chat);
+      // the group that goes first, from the last gate check of this server, only while it is fresh (GATE_FRESH_MS)
+      const gate = live ? null : launch.lastGate();
+      const shareWait = gate && Date.now() - gate.at <= GATE_FRESH_MS ? launch.shareWait(gate, proj.group, key, order) : null;
       return {
         reportAt, waits: planWaits(key, slug, content, savedWaits),
         tickets: ticketsOf(facts), parent: facts.parent, todo: facts.todo, sprint: facts.sprint, baseBranch: facts.base || runBase,
@@ -334,9 +344,15 @@ const listPlans = async (proj) => {
         // why the watcher holds a met plan: its file is not on origin/<base> yet or differs there, or the fetch before
         // the start failed (watch.json pushWaits, #313, #315)
         pushWait: (w && typeof w === 'object' && w.pushWaits && typeof w.pushWaits[slug] === 'string') ? w.pushWaits[slug] : null,
-        // why the auto-resume after a usage limit does not start now (watch.json resumeHolds, #394 D8)
+        // the watcher has a start record of the plan (watch.json launched): it does not start it by its waits again
+        autoStarted: !!(w && typeof w === 'object' && w.launched?.[slug]),
+        // why the auto-resume after a usage limit does not start now (watch.json resumeHolds, #394 D8), or why a run that
+        // Pause all stopped waits for its resume (the slot shares)
         resumeHeld: (!live && w && typeof w === 'object' && w.resumeHolds && typeof w.resumeHolds === 'object'
-          && typeof w.resumeHolds[slug]?.reason === 'string') ? w.resumeHolds[slug].reason : null,
+          && typeof w.resumeHolds[slug]?.reason === 'string') ? w.resumeHolds[slug].reason
+          : gate?.share?.paused.has(key) ? shareWait : null,
+        // the plan waits for a group that goes first (docs/plans-dashboard.md, "Slot shares of the groups")
+        shareWait,
         // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
         slotWhy: live || !launch.lastGate() || Date.now() - launch.lastGate().at > GATE_FRESH_MS ? null : gateText(launch.lastGate()),
         tags: meta[slug]?.tags || [],

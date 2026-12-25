@@ -1,0 +1,7 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard has a new page, Groups, with its own icon in the icon bar. It shows the epics with the state of each ticket, each project group with its used and owned run slots, its sprints and its blocked plans, and one list of the PRs that wait for your merge. The PR that the most other plans wait for is first, and the saved merge order of each conductor stays. The page only shows: it merges nothing and sends no reminder.
+internal: |
+  New route `GET /api/all-groups` (`{ at, maxRuns, epics, groups, merge, prErrors }`) and page `/groups`, both in `features/epics/`: `merge-list.mjs` (who waits for a PR and the order), `all-groups.mjs` (the whole answer), `groups-page.js` and `groups-page.css`. The words of `dash epics` are in `epics-words.js`, which the page also loads. `CRASH_FREE_MS` moved from the launch gate to `core/watch.mjs`. The page asks again 15 s after each answer, only while it shows. `GET /api/epics` and `GET /api/group-shares` do not change. Restart the dashboard after the merge.
