@@ -80,7 +80,8 @@ export function sprintSession(ctx, { merge }) {
       else if (await ctx.pipelineLive(proj, 'sprint-' + name)) return refuse('another Claude session works in ' + ctx.tilde(wt));
       const baseTip = last.baseTip || (await ctx.gitRaw(proj.root, ['rev-parse', 'refs/remotes/origin/' + base])).out.trim();
       const title = 'Merge ' + base + ' into ' + sprintBranchName(name);
-      const r = await ctx.projectChatNow().projectChatStart(proj, { type: 'ask', text: '/merge-parent ' + base, mode: 'acceptEdits' },
+      // Auto: nobody watches this chat, so a permission card would stop the merge; the deny rules of mergeSessionArgs() still apply
+      const r = await ctx.projectChatNow().projectChatStart(proj, { type: 'ask', text: '/merge-parent ' + base, mode: 'auto' },
         { title, aiTitle: title, dir: wt, mergeSession: { sprint: name, base } });
       if (!r.ok) return refuse(r.output);
       const saved = await merge.save(group, name, proj.name, { session: { slug: r.slug, state: 'working', base, baseTip, port: ctx.PORT, at: new Date().toISOString() } });
