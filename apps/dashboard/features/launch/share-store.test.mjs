@@ -37,6 +37,16 @@ test('GET: the start values with no file, and the slots follow the limit', async
   });
 });
 
+test('answer() gives the body of the GET route, also after a save', async () => {
+  await withStore(['acme', undefined, 'beta'], async (w) => {
+    assert.deepEqual(w.store.answer(), { maxRuns: 10, groups: [g('acme', 6, 8), g('beta', 2, 2), g('', 0, 0)] });
+    assert.deepEqual(w.store.answer(), (await w.get()).obj);
+    await w.post({ groups: [g('beta', 1), g('acme', 1), g('', 0)] });
+    assert.deepEqual(w.store.answer().groups.map((x) => x.group), ['beta', 'acme', '']);
+    assert.deepEqual(w.store.answer(), (await w.get()).obj);
+  });
+});
+
 test('POST: saves the order and the weights, and answers with the GET shape; "no group" is saved last', async () => {
   await withStore(['acme', undefined, 'beta'], async (w) => {
     const r = await w.post({ groups: [g('', 1), { ...g('beta', 6), slots: 9 }, g('acme', 3)] });

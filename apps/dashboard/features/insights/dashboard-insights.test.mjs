@@ -435,13 +435,15 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   const detail = pageBlock(readFileSync(new URL('../plans/plan-detail.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), 'async function renderDetail(', 'syncUrl();');
   // the page switches before syncUrl(); the project scope check sits between them, so the URL holds the new pick
   assert.match(detail, /if \(key && routerState\.pageNow !== 'dashboard'\) setPage\('dashboard'\);\n[\s\S]*if \(sw !== null\) scopeSet\(sw\);\s*$/);
-  const show = pageBlock(router, 'function showInsights(', '\n}\n');
+  assert.match(router, /export function showInsights\(\) \{ leaveDashboard\('insights'\); \}/);
+  const show = pageBlock(router, 'function leaveDashboard(', '\n}\n');
+  assert.match(show, /if \(routerState\.pageNow === 'dashboard'\) routerState\.dashSearch = location\.search;/, 'Groups → Insights keeps the Dashboard query');
   assert.ok(show.indexOf('routerState.dashSearch = location.search') < show.indexOf('ctx.selected = null; ctx.boardOn = false'));
   assert.match(show, /if \(ctx\.logKey\) ctx\.closeLog\(\);/, 'the run log of the open plan closes with the plan');
   assert.match(readUrl, /selected = null; boardOn = false;\n    if \(logKey\) closeLog\(\);/, 'Back to /insights closes the run log too');
-  assert.ok(show.indexOf("setPage('insights')") < show.indexOf('renderEmptyDetail()'));
+  assert.ok(show.includes('setPage(name)') && show.indexOf('setPage(name)') < show.indexOf('renderEmptyDetail()'));
   const sync = fn('syncUrl');
-  assert.match(sync, /^function syncUrl\(\) \{\n  if \(routerState\.pageNow === 'insights'\) return;/);
+  assert.match(sync, /^function syncUrl\(\) \{\n  if \(routerState\.pageNow !== 'dashboard'\) return;/);
   assert.match(sync, /location\.pathname === '\/dashboard'/);
   assert.match(sync, /const push = !here \|\|/, 'a new path (/insights?sel=x → /dashboard?sel=x) is a new history entry');
   assert.match(sync, /const url = '\/dashboard' \+/);
@@ -468,7 +470,8 @@ test('the page: the Ship | Stats switch, the Insights section and the page switc
   assert.deepEqual(outside(['demo-api', 'demo-ops']), ['demo-web']);
   assert.match(render, /const off = insOff\(insF\.off, names\);/);
   // the address: `/` becomes /insights or /dashboard + its query, so a reload and Back keep the page
-  assert.match(readUrl, /if \(location\.pathname !== '\/insights'\) history\.replaceState\(null, '', '\/insights'\);/);
+  assert.match(router, /const PAGE_PATHS = \{ insights: '\/insights', groups: '\/groups' \};/);
+  assert.match(readUrl, /if \(location\.pathname !== own\) history\.replaceState\(null, '', own\);/);
   assert.match(readUrl, /if \(location\.pathname !== '\/dashboard'\) history\.replaceState\(null, '', '\/dashboard' \+ location\.search\);/);
   // the empty states
   assert.match(render, /runs\.length \? '' : '<p class="insmsg">The run log is empty\. Run <code>node apps\/dashboard\/insights\.mjs --migrate<\/code> once to add the old runs\.<\/p>'/);

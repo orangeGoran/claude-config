@@ -53,12 +53,14 @@ const { initSprints = emptyFeature, ckSpan = emptyFeature, sprintFacts = () => (
 const { initLaunchBar = emptyFeature, saveMetaFor = emptyFeature, queuedLabel = emptyFeature, renderBar = emptyFeature, laneSaved = emptyFeature, fastUntilNow = () => 0, afterLaunch = emptyFeature, startNow = emptyFeature, showLaunchError = emptyFeature, cleanupRun = emptyFeature, clearRun = emptyFeature, archive = emptyFeature, moveNext = emptyFeature } = FEATURE_PAGES.launch || {};
 const { initScout = emptyFeature, scoutPeek = emptyFeature, openScout = emptyFeature } = FEATURE_PAGES.scout || {};
 const { initFleet = emptyFeature, openFleet = emptyFeature } = FEATURE_PAGES.fleet || {};
-const { initTestLine = emptyFeature } = FEATURE_PAGES['test-line'] || {};
+const { initGroupsPage = emptyFeature, loadGroups = emptyFeature, renderGroups = emptyFeature } = FEATURE_PAGES.epics || {};
+const { initTestLine = emptyFeature } =FEATURE_PAGES['test-line'] || {};
 const { initTelegram = emptyFeature } = FEATURE_PAGES.telegram || {};
 const { initPauseAll = emptyFeature } = FEATURE_PAGES['pause-all'] || {};
 const { fastLaneChip = emptyFeature, fastLaneSwitch = emptyFeature, fastLaneSaves = () => ({ set: async () => true, ready: async () => true }) } = FEATURE_PAGES['fast-lane'] || {};
 if (!FEATURE_PAGES.scout) document.getElementById('scoutBtn').hidden = true;
 if (!FEATURE_PAGES.fleet) document.getElementById('fleetBtn').hidden = true;
+if (!FEATURE_PAGES.epics) document.getElementById('pageGroups').hidden = true;
 if (!FEATURE_PAGES['test-line']) document.getElementById('testLineBtn').hidden = true;
 if (!FEATURE_PAGES.telegram) document.getElementById('telegramBtn').hidden = true;
 // the VS Code logo (its official blue mark) on every button that opens a folder in VS Code
@@ -348,7 +350,7 @@ initAlerts({ panes: panesApi,
   set lastPrDraw(value) { view.prDraw = value; }, get state() { return state; }, get plans() { return plans; }, get pcs() { return pcs; },
 });
 initAfterMerge({ byId, esc, escA, projLook, alertMuted, post, setTodoCards, get state() { return state; } });
-initRouter({ pageFromUrl, byId, loadInsights, closeLog, applyView, renderEmptyDetail, readUrl, revealInSide, drawScopeBtn,
+initRouter({ pageFromUrl, byId, loadInsights, loadGroups, hasGroups: !!FEATURE_PAGES.epics, closeLog, applyView, renderEmptyDetail, readUrl, revealInSide, drawScopeBtn,
   renderList, renderDetail, renderBoard, scrollToSelected, saveTabViews, saveScope: () => saveScope(), drawSessionTabs, openSettings, openScout, openFleet, get ckGroups() { return ckGroups; }, scopeSet, showChecklist, startTour, openGuide,
   get firstPaint() { return firstPaint; }, get state() { return state; },
   get prTab() { return prTab; }, get prFile() { return prFile; }, get sessionTabs() { return sessionTabs; },
@@ -519,7 +521,7 @@ initPlans({
   get wts() { return wts; }
 });
 initPlanRows({ fastLaneChip, byId, outOf, OUT_CLASS, escA, prChip, projLook, get plans() { return plans; }, get wts() { return wts; }, get ups() { return ups; }, get selected() { return selected; }, get projScope() { return projScope; }, get state() { return state; } });
-initScopeMenu({ saveScope, find, renderList, drawSessionTabs, renderBoard, renderBar, renderChatSide, renderInsights, tabsShown,
+initScopeMenu({ saveScope, find, renderList, drawSessionTabs, renderBoard, renderBar, renderChatSide, renderInsights, renderGroups, tabsShown,
   applyView, showChecklist, renderDetail, renderEmptyDetail, byId, projPill, projLook, escA, outOf, muteSave, answer, selectionLive, refresh,
   get projScope() { return projScope; }, set projScope(v) { projScope = v; },
   get state() { return state; }, get plans() { return plans; },
@@ -529,6 +531,7 @@ initScopeMenu({ saveScope, find, renderList, drawSessionTabs, renderBoard, rende
   get lanesAllBusy() { return lanesAllBusy; }, get muteBusy() { return muteBusy; } });
 initInsightsFilters({ byId, escA, ckGroups, projLook, renderInsights, get projScope() { return projScope; }, get state() { return state; }, get plans() { return plans; } });
 initInsightsPage({ byId, escA, projLook, get projLookKey() { return projLookKey; }, get plans() { return plans; } });
+initGroupsPage({ byId, projPill, selectionIn, openSession, get firstPaint() { return firstPaint; }, get state() { return state; }, get projScope() { return projScope; } });
 initTour({ byId, esc, setPage, syncUrl, renderList, renderDetail, IS_MAC, get nativeMenu() { return nativeMenu; }, get selected() { return selected; }, set selected(value) { selected = value; }, get plans() { return plans; } });
 initGuide({ panes: panesApi, get view() { return view; }, byId, esc, escA, projLook, syncUrl, ckGroups, routerState, chatNoPlan, syncChat, drawHdTabs, drawSessionTabs, renderChecklist, groupOffer, refresh, hueHex, PROJ_HUES, autoShort, copyText, answer, openLauncherSetup, closeLog, startTour, get scopeKey() { return scopeKey; }, set scopeKey(value) { scopeKey = value; }, get checkGroup() { return checkGroup; }, set checkGroup(value) { checkGroup = value; }, get projScope() { return projScope; }, get boardOn() { return boardOn; }, get state() { return state; }, get ch() { return ch; } });
 initTopMenu({ byId, post, escA, ago });

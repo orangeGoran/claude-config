@@ -31,10 +31,10 @@
     .panes .pane .mainrow > section:is(#detail, .pdetail) { border-radius:8px; border-right:1px solid var(--line); }
     .panes .pane .mainrow > :is(#chat, .pchat) { border-radius:8px; }
   }
-  /* the Board, Insights and a checklist cover the panes */
+  /* the Board, Insights, Groups and a checklist cover the panes */
   body.boardview .ptabs, body.boardview .pane:not(.focus), body.boardview:not(.bpanel) .pane { display:none; }
   body.bpanel:not(.review) .pane.focus { flex:0 0 auto; }
-  body.insightsview .panes { display:none; }
+  body.insightsview .panes, body.groupsview .panes { display:none; }
   body.paneone .pane:not(.focus), body.paneone .pbtns { display:none; }
   /* a phone (600 px or less): only the focused pane shows */
   @media (max-width:600px) {
@@ -46,5 +46,5 @@
   .panes.two { gap:0; }
   .pgap { flex:0 0 6px; cursor:col-resize; border-radius:3px; position:relative; z-index:4; }
   .pgap:hover, .pgap:focus-visible, .pgap.on { background:color-mix(in srgb, var(--accent) 45%, transparent); outline:none; }
-  body.boardview .pgap, body.insightsview .pgap, body.paneone .pgap { display:none; }
+  body.boardview .pgap, body.insightsview .pgap, body.groupsview .pgap, body.paneone .pgap { display:none; }
   @media (max-width:600px) { .pgap { display:none; } }

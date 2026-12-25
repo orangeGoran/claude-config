@@ -47,9 +47,14 @@ test('main.js declares no name that insights-math.js exports (a second declarati
   }
 });
 
-test('the page: pageFromUrl picks Insights or the Dashboard from the path, the query and the page used last', async () => {
+test('the page: pageFromUrl picks Insights, Groups or the Dashboard from the path, the query and the page used last', async () => {
   const { pageFromUrl } = insM;
   for (const [args, want] of [
+    [['/groups', '', null], 'groups'],
+    [['/groups', '?sel=demo/x', 'dashboard'], 'groups'],
+    [['/', '', 'groups'], 'groups'],
+    [['/', '?sel=demo/x', 'groups'], 'dashboard'],
+    [['/dashboard', '', 'groups'], 'dashboard'],
     [['/insights', '', null], 'insights'],
     [['/dashboard', '', 'insights'], 'dashboard'],
     [['/', '', null], 'insights'],

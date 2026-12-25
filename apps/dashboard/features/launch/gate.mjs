@@ -4,7 +4,7 @@
 // Guide: docs/plans-dashboard.md, "Launch queue".
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { runningCount, redact } from '../../core/watch.mjs';
+import { CRASH_FREE_MS, runningCount, redact } from '../../core/watch.mjs';
 import { envMs } from '../../core/env.mjs';
 import { gateCheck } from '../../core/launch-gate.mjs';
 import { nextHolds, rowReady, shareBlock, shareSlots, shareText } from './group-share.js';
@@ -28,7 +28,6 @@ import { nextHolds, rowReady, shareBlock, shareSlots, shareText } from './group-
 export function launchGate(ctx, { gateFile, quota, pause, shares, readQueue }) {
   const LAST_FILE = path.join(ctx.CENTRAL, 'launch-last.json');
   const DEFAULT_MAX_RUNS = 6;                // runs at the same time on the computer, all projects (⚙ Settings)
-  const CRASH_FREE_MS = 60 * 1000;           // the launch gate: a "running" report with no process stops counting after this
 
   /** The cap of runs at the same time on the computer: an integer 1–50 from launch-gate.json, else 6. */
   const loadGate = () => {

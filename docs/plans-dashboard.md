@@ -708,11 +708,11 @@ The numbers come from the [Insights run log](#insights-run-log). The server send
 
 ## Icon bar and side bar
 
-A narrow bar of icons is at the left edge of the page, in every view. The icons are line drawings in the text color. From top to bottom: **Plans** (a window with a left panel), **Chats** (a speech bubble), **Ship** (an anchor), **Stats** (a bar chart), and **Settings** (two sliders) at the bottom.
+A narrow bar of icons is at the left edge of the page, in every view. The icons are line drawings in the text color. From top to bottom: **Plans** (a window with a left panel), **Chats** (a speech bubble), **Ship** (an anchor), **Stats** (a bar chart), **Groups** (three joined boxes), and **Settings** (two sliders) at the bottom.
 **Plans** shows or hides the side bar (the plan list). ⌘B on macOS and Ctrl+B on other systems do the same, also when a text box has the focus. **Plans** shows "pressed" while the side bar shows.
 When the side bar is hidden, the plan and the chat use the full width. The browser keeps this choice (`localStorage` key `dash-side-hide`), also after a reload.
-Stats, the Board and Files changed hide the side bar by themselves. In these views, **Plans** or ⌘B leaves the view and shows the side bar: Stats opens the Dashboard, the Board closes, and Files changed goes back to the plan.
-**Chats** shows the [Chats side view](#chats-side-view) in the side bar, in the place of the plan list; its count shows the chats of the project pick that ask you (red), or else the chats that work. **Ship** opens the Dashboard, **Stats** opens [Insights](#insights), and **Settings** opens Settings.
+Stats, Groups, the Board and Files changed hide the side bar by themselves. In these views, **Plans** or ⌘B leaves the view and shows the side bar: Stats and Groups open the Dashboard, the Board closes, and Files changed goes back to the plan.
+**Chats** shows the [Chats side view](#chats-side-view) in the side bar, in the place of the plan list; its count shows the chats of the project pick that ask you (red), or else the chats that work. **Ship** opens the Dashboard, **Stats** opens [Insights](#insights), **Groups** opens [the Groups page](#the-groups-page), and **Settings** opens Settings.
 On a narrow screen (600 px or less), the side bar starts hidden. **Plans** shows it in the place of the plan, over the full width, and each way to open a plan or a chat (a row, the search, an alert) hides the side bar again. A narrow screen does not save the choice.
 Example: you read a plan in a wide Shipyard window. You press ⌘B: the plan list goes away, and the plan uses the full width. You press ⌘B again: the list comes back. You reload the page: the list stays as you left it. In a window of 600 px or less, the list starts hidden after a reload.
 
@@ -756,7 +756,7 @@ When the open plan's PR is merged, a card on the right says so. On a window of 6
 | Ctrl+Shift+T | Open the last closed tab again |
 | Ctrl+` | Go back to the previous project or group pick; press again to come back |
 | ⌘B (macOS), Ctrl+B (other systems) | Show or hide the side bar (the plan list); see [Icon bar and side bar](#icon-bar-and-side-bar) |
-| ⇧⌘E (macOS), Ctrl+Shift+E (other systems) | Show the open plan or chat in the side bar, as "Reveal in Explorer" in VS Code. A project chat shows its row in the [Chats side view](#chats-side-view) (also in the Archived fold); a plan or worktree shows its row in the plan list: its project and group folds open, a search that hides it is cleared, and the list scrolls to it. Stats, the Board and Files changed close first. With nothing open, it only shows the side bar. It works also when a text box has the focus |
+| ⇧⌘E (macOS), Ctrl+Shift+E (other systems) | Show the open plan or chat in the side bar, as "Reveal in Explorer" in VS Code. A project chat shows its row in the [Chats side view](#chats-side-view) (also in the Archived fold); a plan or worktree shows its row in the plan list: its project and group folds open, a search that hides it is cleared, and the list scrolls to it. Stats, Groups, the Board and Files changed close first. With nothing open, it only shows the side bar. It works also when a text box has the focus |
 | ⌥⌘1 … ⌥⌘4 (macOS), Alt+Shift+1 … 4 (other systems) | Show a view of the icon bar, in its order: 1 Plans and 2 Chats (the side bar, never hidden by this key; ⌘B hides it), 3 Ship (the Dashboard page), 4 Stats |
 | ⌃N (macOS), Alt+N (other systems) | Open the [new-session sheet](#new-session): ask about a project, start a new plan, or launch a ready plan |
 | ⌥Enter (macOS), Alt+Enter (other systems) | In the [new-session sheet](#new-session): start the chat in the background and stay on this page |
@@ -764,7 +764,7 @@ When the open plan's PR is merged, a card on the right says so. On a window of 6
 | ? | Show the list of all keys of the page. It works only when the focus is not in a text box and no sheet or menu is open; Esc or ✕ closes it |
 | / | Put the cursor in the search box of the checklist; see [Groups and the checklist](#groups-and-the-checklist) |
 | [ ] | In the plan peek of the checklist: open the previous or next plan of the sprint; Esc closes the peek; see [Groups and the checklist](#groups-and-the-checklist) |
-| ⌘K (macOS), Ctrl+K (other systems) | Open the palette: find a plan, a worktree or a project chat (by title, file, project, `#<PR number>` or a pasted GitHub PR link), or run a header action (New session, Chats: show all, Next ask, Board, Scout, Checklist, Settings, Add project, Chat: type a message, Plan tab, Files changed, Close tab, Reopen closed tab, Theme, Alerts). The rows sit in sections: with a typed query Actions, Open tabs, Plans, Chats, Worktrees, Upgrades and Archived; with an empty query the open tabs and then the actions. A row starts with its kind (Plan, Chat, Worktree, Upgrade), then shows the project, the PR tag (`PR #283 · open`), the title and the status word. A chat row has 💬 and its type and age (`Question · 11m ago`). The word `chat` finds every chat, and `question` or `new plan` finds one type. |
+| ⌘K (macOS), Ctrl+K (other systems) | Open the palette: find a plan, a worktree or a project chat (by title, file, project, `#<PR number>` or a pasted GitHub PR link), or run a header action (New session, Chats: show all, Next ask, Board, Groups, Scout, Checklist, Settings, Add project, Chat: type a message, Plan tab, Files changed, Close tab, Reopen closed tab, Theme, Alerts). The rows sit in sections: with a typed query Actions, Open tabs, Plans, Chats, Worktrees, Upgrades and Archived; with an empty query the open tabs and then the actions. A row starts with its kind (Plan, Chat, Worktree, Upgrade), then shows the project, the PR tag (`PR #283 · open`), the title and the status word. A chat row has 💬 and its type and age (`Question · 11m ago`). The word `chat` finds every chat, and `question` or `new plan` finds one type. |
 | Arrow Up / Arrow Down, Enter | In the palette: pick a row, run it |
 | Esc | In the palette: close it; the focus goes back where it was |
 
@@ -798,7 +798,7 @@ Click **×** at the right end of a pane's tab row to close the pane. Its tabs mo
 The sprints of a group open as a checklist tab (the checklist icon and the group name), as a plan opens: click a sprint row or the group bar in the sidebar. "Needs you now" and the conductor chat of the group are in the [conductor dock](#the-conductor-dock) at the right edge of the page. The tab has no chat of its own.
 A narrow pane puts its chat under the plan. The Board and Insights cover the panes while they are open. A window of 600 px or less shows only the focused pane.
 The tab rows are the top line of the page. The **⋯** menu, **Code** and the [project picker](#project-picker) sit at the top of the side panel, above the search box. The status (the busy note, the clock, the usage pills, the 🧪 test line pill) sits in the footer of the side panel, in the Plans view and in the Chats view.
-While the side panel is hidden (⌘B, the Board, Stats, Files changed), on a window of 600 px or less, and in Shipyard, these parts are in a header row on top of the page. The Board's **× Board** and **× Close plan** buttons are in that header row.
+While the side panel is hidden (⌘B, the Board, Stats, Groups, Files changed), on a window of 600 px or less, and in Shipyard, these parts are in a header row on top of the page. The Board's **× Board** and **× Close plan** buttons are in that header row.
 The browser keeps the panes, the tabs of each pane and the width of the panes (`dash-panes`), so a reload opens them again.
 
 ## New session
@@ -1297,7 +1297,7 @@ The trusted logins: **PO logins** in the conductor settings (⚙ in the conducto
 
 ### The conductor dock
 
-The conductor dock is a column at the right edge of the page. It shows while at least one group exists, on every page (Ship and Stats), on a screen wider than 600 px. Only conductors open there: plans and project chats open in the panes on the left.
+The conductor dock is a column at the right edge of the page. It shows while at least one group exists, on every page (Ship, Stats and Groups), on a screen wider than 600 px. Only conductors open there: plans and project chats open in the panes on the left.
 
 - **Tabs**: one tab per group, in the style of the plan tabs: the checklist icon, the group name and the dot of its conductor (red: it asks you or has a message for you, blue: it works, no dot: idle or off). Click a tab to show that group.
 - **Needs you now**: on top, the "Needs you now" card of the group. It takes the height it needs, at most half of the dock; a longer card scrolls. The sprints are not here: they open as a checklist tab in the panes on the left (see [Split panes](#split-panes)).
@@ -1460,6 +1460,27 @@ example/acme-web#100 Invoice export [acme]: 2 of 5 done, 1 running, 1 waits for 
 - **Parents that are not known**: a parent issue is not an epic yet when no ticket of it is known and its sub-issues were never read, cannot all be read, or failed at the last read. The text says `<n> parent issues are not read yet or not readable`, so a short list never looks complete. A parent with at least one known ticket is an epic; when GitHub does not give all its sub-issues, the text says `<n> tickets cannot be read`.
 - **A dashboard without the watcher lock** shows the same saved reads, but it does not know the PO questions. There, a plan that waits for the PO can show as `waits for you` or with its normal wait reason. The lock holder knows them some minutes after a restart.
 - **Route**: `GET /api/epics` gives `{ at, everyMs, unread, repos, prErrors, groups, epics, loose }` (`loose` = the open tickets with no epic); `dash epics --json` prints it. It reads no issues from GitHub; after a restart it waits for the first PR list of each project.
+
+### The Groups page
+
+The Groups page (`/groups`, **Groups** in the [icon bar](#icon-bar-and-side-bar), or "Groups" in the ⌘K palette) shows the work of all project groups on one page: the epics, the groups and one merge list. It only shows: it merges nothing and sends no reminder.
+
+Example: the groups are `acme` and `beta`, the limit is 10 runs, and their [slot shares](#slot-shares-of-the-groups) are 8 and 2.
+
+1. Under **Epics**: `Invoice export · 2 of 5 done, 1 running, 1 waits for you, 1 no plan yet`, and one line per ticket, for example `waits for you · Export history · PR #9 waits for your merge`.
+2. Under **Groups**: `acme 9 of 8 slots in use`, its sprint `export` with `2 of 5 tickets done`, its running plans, and `Blocked: Export by mail · waits for acme-web PR #9 merged`.
+3. Under **Merge list**: `1. acme-web PR #9 Export history · 2 plans wait for it`, then `2. beta-app PR #40 New login · open since 3 days`.
+4. You click PR #9. The plan opens in the dashboard, with its merge button.
+
+- **Epics**: the states and the read errors are those of `dash epics`. An epic is open at first while it has a ticket with open work. A click on a ticket title opens GitHub; a click on a plan opens the plan.
+- **PRs in the merge list**: the open PRs of plans that need you (as the Merge rows of the checklist), the merge-back PRs of ended sprints, and the PRs of a bootstrap upgrade to the templates of now. A PR shows one time, also when two projects have the same repo. A run that still works on its PR is not in the list. Other open PRs with no plan are not in the list.
+- **Who waits for a PR**: a plan with a `Waits for:` line that names the PR or its plan (also after that plan started), and a plan whose own open PR has the branch of this PR as its base. Only direct waits count, and each plan counts one time per PR.
+- **Order**: the saved merge order of each conductor stays, and a PR whose plan waits for another PR comes after it. Then the PR with the most waiting plans comes first, then the older PR. A PR that must come before an important PR moves up with it and says `before PR #<n> of <project>`. A rule that makes a circle is left out, and the saved order wins.
+- **Slots**: `9 of 8 slots in use` counts the plans of the group that run now, by the rule of the [launch queue](#launch-queue). A group can use more than its share, because free slots are lent. A plan that waits in the launch line does not count. A group with no pipeline project has no share and shows only its runs.
+- **Blocked**: each plan that waits, failed or was stopped, with its reason. A plan that only did not start is not blocked.
+- **Project pick**: the page follows the [project picker](#project-picker). A pick of one project keeps the epics and the slots of its group, and adds `1 run in <project>`. A PR of a repo that two projects share shows for a pick of each of them. The row numbers and the counts of the waiting plans do not change with the pick.
+- **Refresh**: the page asks the server again 15 seconds after each answer, only while the page and the browser tab show. A failed load keeps the rows and shows the error. The page does not change while you select text on it.
+- **Route**: `GET /api/all-groups` gives `{ at, maxRuns, epics, groups, merge, prErrors }`; `epics` is the answer of `GET /api/epics`. It has the same checks as every other route (local clients only, no other sites).
 
 ## Sprints
 

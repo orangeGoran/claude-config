@@ -9,6 +9,7 @@ import { goodWeight, groupList, shareSlots } from './group-share.js';
  * in the group order. A missing or bad file gives the start values of `groupList()`. Each call reads the file, so all
  * dashboards see the same shares. `loadMaxRuns()` gives the run limit. Gives:
  * - `list(projects)`: the groups of `projects` in their order with their weights.
+ * - `answer()`: the shares now, as GET /api/group-shares gives them: `{ maxRuns, groups: [{ group, weight, slots }] }`.
  * - `routes`: GET and POST /api/group-shares. A bad POST body saves nothing.
  * Example: a POST of `{ groups: [{ group: 'beta', weight: 5 }, { group: 'acme', weight: 5 }] }` → `beta` is first, and
  * each group has 5 of 10 slots.
@@ -47,5 +48,5 @@ export function shareStore(ctx, loadMaxRuns) {
       return ctx.json(res, 200, body);
     } },
   ];
-  return { list, routes };
+  return { list, answer, routes };
 }
