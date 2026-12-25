@@ -97,7 +97,7 @@ Looks for work every morning (red CI, flaky tests, stuck PRs, security alerts, p
 | --- | --- |
 | [`/bootstrap-project`](skills/bootstrap-project/SKILL.md) | Sets up a repo for the dashboard in one go: AGENTS.md, the numbered skill chain, the pipeline scripts, `.plans/` and the registration. Asks a short interview first. `--upgrade` shows what changed in the templates. |
 | [`/commit-message`](skills/commit-message/SKILL.md) | Writes a Conventional Commits message for your changes. Never commits. |
-| [`/pr`](skills/pr/SKILL.md) | Opens a pull request from one branch into another. |
+| [`/pr`](skills/pr/SKILL.md) | Opens a pull request from one branch into another. For `staging`, in a project with the package script `changelog:release`, it checks the version first and opens a version PR when it is wrong. |
 | [`/hand-review`](skills/hand-review/SKILL.md) | Walks you through a diff one stop at a time. |
 | [`/merge-review`](skills/merge-review/SKILL.md) | Explains a merge: what users see, what to check, what changed inside. |
 | [`/merge-parent`](skills/merge-parent/SKILL.md) | Merges the parent branch (usually `develop`) in, fixes conflicts, checks and pushes. |
