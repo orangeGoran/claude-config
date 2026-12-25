@@ -193,7 +193,7 @@ test('the page: main.js parses as a whole', () => {
 const PAGE_DIR = path.join(path.dirname(SCRIPT), 'page');
 
 test('page modules: the page shell loads /page/js/main.js as a module and holds no script of its own', async () => {
-  for (const p of ['/', '/insights', '/dashboard']) {
+  for (const p of ['/', '/insights', '/groups', '/dashboard']) {
     const r = await get(p);
     assert.equal(r.status, 200, p);
     const html = await r.text();

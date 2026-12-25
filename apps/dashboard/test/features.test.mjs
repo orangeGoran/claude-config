@@ -153,6 +153,8 @@ const KNOWN_USES = {
   // Palette actions use the settings and guide.
   // Palette commands and labels use the tab module at load time.
   'features/palette/palette.js': ['settings', 'tabs', 'chat'],
+  // The settings form shows the card of the slot shares below the run limit.
+  'features/settings/panel.js': ['launch'],
   // The shared page module tests cover settings and guide.
   'test/page-modules-b.test.mjs': ['settings'],
   // The legacy CLI forwards to Insights.
@@ -179,6 +181,10 @@ const KNOWN_USES = {
   'bin/dash.mjs': ['conductor', 'epics'],
   // The epics read the PO marker, the owner questions of a run report and the end mark of a sprint issue.
   'features/epics/epics.mjs': ['checklist', 'conductor', 'sprints'],
+  // The merge list of all groups follows the conductor's saved merge order.
+  'features/epics/routes.mjs': ['conductor'],
+  // The route test writes a merge order file.
+  'features/epics/routes-all-groups.test.mjs': ['conductor'],
   // The title test imports the function that makes the title of a PO question.
   'features/epics/epics.test.mjs': ['conductor'],
   // Server routes and feature builders use conductor helpers.
@@ -237,8 +243,8 @@ const KNOWN_USES = {
   // Project plan rows read the lane from run reports.
   'features/watcher/watcher-helpers.mjs': ['contracts-jump'],
   'page/js/ship/board.js': ['chat'],
-  // Shared page tests cover plan menu helpers.
-  'test/page-modules-c.test.mjs': ['chat', 'pr', 'launch', 'plans'],
+  // Shared page tests cover plan menu helpers; the router test uses the real pageFromUrl().
+  'test/page-modules-c.test.mjs': ['chat', 'pr', 'launch', 'plans', 'insights'],
   // The launch queue reads the lane when a plan starts.
   'features/launch/routes.mjs': ['fast-lane'],
   // Pause all reads the process list as the Stop action does.

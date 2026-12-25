@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { projectRunsRoutes } from '../routes/project-runs.mjs';
 import { projectPlansRoutes } from '../features/plans/project-plans.mjs';
+import { RM_RETRY } from './teardown.mjs';
+import { testTmpDir } from '../../../test/test-tmp.mjs';
 
 const dir = mkdtempSync(path.join(os.tmpdir(), 'runs-unit-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -142,6 +144,43 @@ test('listPlans: the held auto-resume of watch.json resumeHolds is the row field
     assert.deepEqual(await heldOf(), { a: null, b: null });
   } finally { rmSync(pdir, { recursive: true, force: true }); }
 });
+test('listPlans: shareWait of a fresh gate check, resumeHeld of a run that Pause all stopped, and autoStarted', async () => {
+  const pdir = mkdtempSync(path.join(os.tmpdir(), 'runs-share-'));
+  try {
+    const pproj = { ...proj, group: 'acme', root: pdir, plansDir: path.join(pdir, 'plans'), doneDir: path.join(pdir, 'done'),
+      validDir: path.join(pdir, 'valid'), stateDir: path.join(pdir, 'state'), runsFile: path.join(pdir, 'state/runs.json') };
+    mkdirSync(pproj.plansDir, { recursive: true });
+    for (const s of ['a', 'b']) writeFileSync(path.join(pproj.plansDir, s + '.md'), '# Plan: ' + s + '\n');
+    const wfile = path.join(pdir, 'watch.json');
+    const TEXT = 'waits for beta: 0 of its 2 slots are in use (slot shares)';
+    const order = ['example/z'], asked = [];
+    let gate = null;
+    const papi = projectRunsRoutes({ ...ctx, GATE_FRESH_MS: 60000, watchFile: () => wfile, loadOrder: () => order, startReadyNow: () => new Set(),
+      sprintsNow: () => ({ load: () => [], mergeWait: () => null }), conductorNow: () => ({ sprintBaseHold: () => null }),
+      launchNow: () => ({ launches: new Map(), queuedLaunch: () => null, lastGate: () => gate,
+        shareWait: (g, group, key, o) => { asked.push([g === gate, group, key, o]); return key === 'example/a' ? TEXT : null; } }) });
+    const fields = async () => Object.fromEntries((await papi.listPlans(pproj)).map((r) => [r.slug, [r.shareWait, r.resumeHeld]]));
+    assert.deepEqual(await fields(), { a: [null, null], b: [null, null] }, 'no gate check yet');
+    // a fresh check: the text of the gate module, asked with the group, the plan key and the order that was read already
+    gate = { open: true, reason: null, at: Date.now(), share: { paused: new Set() } };
+    assert.deepEqual(await fields(), { a: [TEXT, null], b: [null, null] });
+    assert.deepEqual(asked.find((x) => x[2] === 'example/a'), [true, 'acme', 'example/a', order]);
+    // a run that Pause all stopped shows the share text also as its held resume; the saved hold of the watcher wins
+    gate.share.paused.add('example/a').add('example/b');
+    assert.deepEqual(await fields(), { a: [TEXT, TEXT], b: [null, null] });
+    writeFileSync(wfile, JSON.stringify({ launched: { b: { at: 1 } }, resumeHolds: { a: { reason: 'the plan is on hold' } } }));
+    assert.deepEqual(await fields(), { a: [TEXT, 'the plan is on hold'], b: [null, null] });
+    assert.deepEqual(Object.fromEntries((await papi.listPlans(pproj)).map((r) => [r.slug, r.autoStarted])), { a: false, b: true });
+    rmSync(wfile);
+    // an old check gives no text
+    gate.at = Date.now() - 61000;
+    assert.deepEqual(await fields(), { a: [null, null], b: [null, null] });
+    // a live row waits for nothing
+    gate.at = Date.now();
+    papi.saveRuns(pproj, { a: { pid: process.pid, startedAt: '2026-01-01' } });
+    assert.deepEqual(await fields(), { a: [null, null], b: [null, null] });
+  } finally { rmSync(pdir, { recursive: true, force: true }); }
+});
 test('listPlans: a settled plan file is parsed once until its mtime, size or inode changes; a moved plan drops its entry', async () => {
   const cdir = mkdtempSync(path.join(os.tmpdir(), 'runs-cache-'));
   try {
@@ -214,6 +253,47 @@ test('listPlans: a lost run that a busy chat works on stays running with the hid
     assert.equal(lost.blocked?.kind, 'lost');
     assert.equal(lost.lostChat, undefined);
   } finally { rmSync(ldir, { recursive: true, force: true }); }
+});
+/**
+ * Runs `fn({ live, calls, setFails })` with a fake `ps` and `lsof` first in PATH. The first `fails` calls of `ps` exit 1,
+ * the later ones print the run mark of the plan `a`; `calls()` counts them and `setFails(n)` changes the limit.
+ */
+const withFakePs = async (fails, fn) => {
+  const fdir = testTmpDir('runs-ps-');
+  const bin = path.join(fdir, 'bin'), count = path.join(fdir, 'calls'), limit = path.join(fdir, 'fails');
+  const setFails = (n) => writeFileSync(limit, n + '\n');
+  mkdirSync(bin);
+  writeFileSync(count, '');
+  setFails(fails);
+  writeFileSync(path.join(bin, 'ps'), `#!/bin/sh\necho x >> '${count}'\nn=$(wc -l < '${count}')\nread f < '${limit}'\n`
+    + `[ "$n" -le "$f" ] && exit 1\necho 'skill-auto-pipeline a.md'\n`, { mode: 0o755 });
+  writeFileSync(path.join(bin, 'lsof'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + oldPath;
+  const papi = projectRunsRoutes(ctx);
+  try { await fn({ live: () => papi.pipelineLive(proj, 'a'), calls: () => readFileSync(count, 'utf8').split('\n').length - 1, setFails }); }
+  finally { process.env.PATH = oldPath; rmSync(fdir, RM_RETRY); }
+};
+test('pipelineLive: a failed process read is tried again once', async () => {
+  await withFakePs(1, async ({ live, calls }) => {
+    assert.equal(await live(), true);
+    assert.equal(calls(), 2);
+  });
+});
+test('pipelineLive: calls that start together share the second try', async () => {
+  await withFakePs(1, async ({ live, calls }) => {
+    assert.deepEqual(await Promise.all([1, 2, 3, 4, 5].map(live)), [true, true, true, true, true]);
+    assert.equal(calls(), 2);
+  });
+});
+test('pipelineLive: two failed reads give false, and the next call reads again', async () => {
+  await withFakePs(1000, async ({ live, calls, setFails }) => {
+    assert.equal(await live(), false);
+    assert.equal(calls(), 2);
+    setFails(0);
+    assert.equal(await live(), true);
+    assert.equal(calls(), 3);
+  });
 });
 test('sessionsIn: a missing folder gives []; the folder is read again only when its mtime changes; sizes are new on each call', () => {
   const sdir = mkdtempSync(path.join(os.tmpdir(), 'runs-sessions-'));

@@ -11,7 +11,7 @@
      the icon bar is a full card with a gap after it */
   .actbar { border:1px solid var(--line); border-radius:8px 0 0 8px; background:color-mix(in srgb, var(--panel) 55%, var(--chrome)); }
   .actbar + aside { border-left:0; border-top-left-radius:0; border-bottom-left-radius:0; }
-  body.sidehide .actbar, body.boardview .actbar, body.insightsview .actbar { border-radius:8px; margin-right:6px; }
+  body.sidehide .actbar, body.boardview .actbar, body.insightsview .actbar, body.groupsview .actbar { border-radius:8px; margin-right:6px; }
   .csplit { width:6px; margin:0; }
   .csplit:hover, .csplit:focus-visible, body.dragging .csplit.on { border-radius:3px; }
   body.bpanel:not(.review) section:is(#detail, .pdetail) { margin-left:6px; }

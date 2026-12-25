@@ -6,9 +6,9 @@ import { slotWaiting, slotReason } from '../../page/js/slot-wait.js';
 import { parseMarker, QUESTION_KINDS } from '../checklist/questions.mjs';
 import { hasOwnerQuestions } from '../conductor/ask-po.mjs';
 import { END_MARK } from '../sprints/sprint-issue.mjs';
+import { TICKET_STATES } from './epics-words.js';
 
-/** The states of a ticket, in the order in which an epic lists its tickets. */
-export const TICKET_STATES = ['done', 'running', 'owner', 'waits', 'no-plan', 'dropped'];
+export { TICKET_STATES };
 
 // the closing reasons of GitHub that mean "not done"
 const DROPPED_REASONS = ['not_planned', 'duplicate'];
@@ -54,7 +54,7 @@ export function issueRow(raw) {
 }
 
 /** Tells if the plan `p` has a run: a report that is not cleaned up. */
-const hasRun = (p) => !!p.run && !NO_RUN_RE.test(String(p.run.status || ''));
+export const hasRun = (p) => !!p.run && !NO_RUN_RE.test(String(p.run.status || ''));
 
 /**
  * Gives `{ state, reason }` of one plan that is not done. `p` is a plan of fullState() with the `hasPipeline` of its
@@ -172,7 +172,7 @@ export function groupRepos(projects) {
  * `unclear` counts as open. A question that the watcher holds has no kind and its plan field has the end of its id
  * (`<slug>-blocking` or `<slug>-run`): both are the ids of blocking questions (questionId() of ask-po.mjs).
  */
-const poPlans = (questions) => {
+export const poPlans = (questions) => {
   const out = new Set();
   for (const q of questions || []) {
     if (q.state !== 'open' && q.state !== 'unclear') continue;

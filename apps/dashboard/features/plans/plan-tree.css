@@ -75,6 +75,8 @@
   @media (hover: none) {
     .runstrip .rp .rst { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3; line-clamp:3; }
   }
+  /* a waiting row names the group it waits for at the end of its reason: the reason wraps on every screen */
+  .runstrip .sgrp.wc .rp .rst { white-space:normal; overflow-wrap:anywhere; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:6; line-clamp:6; }
   .runstrip .rp .acts { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
   /* the start order of Starting: the note under the caption, and a row in a drag (docs/plans-dashboard.md, "Start order") */
   .runstrip .ordtag { margin-left:8px; display:inline-flex; align-items:center; gap:2px; text-transform:none; letter-spacing:0; font-weight:500; color:var(--dim); }

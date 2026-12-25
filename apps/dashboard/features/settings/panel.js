@@ -4,6 +4,7 @@ import { ARCHIVE_ICON, setChatArchived } from '../../page/js/chat-archive.js';
 import { engineCardHtml, changedEngines } from '../../page/js/engine-card.js';
 import { budgetCardHtml, saveBudget } from '../../page/js/budget-card.js';
 import { workersCardHtml, workersInnerHtml, switchChanges, saveSwitches, startOrder, moveName, ranksOf, rankChanges, saveRanks, shownName } from '../../page/js/workers-card.js';
+import { sharesCardHtml, sharesInnerHtml, slotTexts, moveGroup, sharesChanged, groupName } from '../launch/shares-card.js';
 import { openAddWorker } from './add-worker.js';
 import { icon, setIconText } from '../../page/js/icons.js';
 let ctx;
@@ -206,7 +207,7 @@ export async function openSettings() {
   setIconText(byId('logtitle'), 'settings', 'settings — projects');
   byId('logpane').classList.add('open');
   byId('logbody').innerHTML = '<div class="setup">loading registry…</div>';
-  const [reg, gi, ei, line, wk] = await Promise.all([
+  const [reg, gi, ei, line, wk, gs] = await Promise.all([
     fetch('/api/registry').then((r) => r.json()),
     // the launch queue's cap (docs/plans-dashboard.md, "Launch queue"), with no gate check; null when it cannot be read
     fetch('/api/launch-gate').then((r) => (r.ok ? r.json() : null)).catch(() => null),
@@ -216,6 +217,8 @@ export async function openSettings() {
     fetch('/api/test-line').then((r) => (r.ok ? r.json() : null)).catch(() => null),
     // the test workers and their on/off switch (docs/plans-dashboard.md, "Test workers"); null when it cannot be read
     fetch('/api/workers').then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    // the group order and the weights (docs/plans-dashboard.md, "Slot shares of the groups"); null when it cannot be read
+    fetch('/api/group-shares').then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
   // _orig remembers the saved name so "Edit launchers" works even mid-rename
   const rows = reg.map((e) => ({ ...e, _orig: e.name }));
@@ -278,8 +281,40 @@ export async function openSettings() {
       byId('twLive').textContent = shownName(wk, name) + ' moved to place ' + (ord.order.indexOf(name) + 1) + ' of ' + ord.order.length + '.';
     }));
   };
+  // the slot shares: the saved list and the form list `[{ group, weight }]`; [] when they cannot be read (no card)
+  const copyShares = (list) => list.map(({ group, weight }) => ({ group, weight }));
+  let sharesSaved = copyShares(gs && Array.isArray(gs.groups) ? gs.groups : []), sharesNow = copyShares(sharesSaved);
+  // the slots follow the limit in the form; with no answer of /api/launch-gate, the limit of /api/group-shares
+  const shareLimit = () => (gi ? gateMax : gs?.maxRuns);
+  /** Draws #gsInner again, after a move or an edit of the run limit, and binds it. */
+  const redrawShares = () => {
+    if (!sharesNow.length) return;
+    byId('gsInner').innerHTML = sharesInnerHtml(sharesNow, shareLimit());
+    bindShares(byId('gsInner'));
+  };
+  /**
+   * Binds the card of the slot shares inside `root` (the form, or #gsInner after a redraw). A weight field changes only
+   * the slot texts, so it keeps its focus; a move draws #gsInner again, and #gsLive reads out the new place.
+   */
+  const bindShares = (root) => {
+    root.querySelectorAll('input[data-gsw]').forEach((el) => el.addEventListener('input', () => {
+      sharesNow.find((g) => g.group === el.dataset.gsw).weight = el.value === '' ? null : Number(el.value);
+      const texts = slotTexts(sharesNow, shareLimit());
+      root.querySelectorAll('[data-gsslots]').forEach((t) => { t.textContent = texts.get(t.dataset.gsslots); });
+    }));
+    root.querySelectorAll('button[data-gsmove]').forEach((el) => el.addEventListener('click', () => {
+      const name = el.dataset.gsname, dir = el.dataset.gsmove;
+      sharesNow = moveGroup(sharesNow, name, dir === 'up' ? -1 : 1);
+      redrawShares();
+      // the focus stays on the moved group: the same button, or the other one at an end of the list
+      const btns = [...byId('gsInner').querySelectorAll('button[data-gsmove]')].filter((b) => b.dataset.gsname === name);
+      const same = btns.find((b) => b.dataset.gsmove === dir);
+      (same && !same.disabled ? same : btns.find((b) => b.dataset.gsmove !== dir))?.focus?.();
+      byId('gsLive').textContent = groupName(name) + ' moved to place ' + (sharesNow.findIndex((g) => g.group === name) + 1) + ' of ' + sharesNow.length + '.';
+    }));
+  };
   settingsDirty = () => JSON.stringify(rows) !== savedRows || gateMax !== gateSaved ||
-    gateQuota !== gateQuotaSaved || JSON.stringify(engines) !== enginesSaved ||
+    gateQuota !== gateQuotaSaved || JSON.stringify(engines) !== enginesSaved || sharesChanged(sharesSaved, sharesNow) ||
     workersDirty() || (!!line && budgetVal !== budgetSaved) || budgetBadInput();
   const render = () => {
     let h = '<div class="setup">';
@@ -293,6 +328,7 @@ export async function openSettings() {
       // the hint is the card's foot (as the budget and engine cards): in the grid it would sit in the narrow label column
       '</div><div class="pcard-foot">New runs wait while the Claude 5-hour or weekly usage is at or above this value. ' +
       'Codex steps run on Claude while the Codex usage is at or above it.</div></div>';
+    h += sharesCardHtml(sharesNow, shareLimit());
     if (line) h += budgetCardHtml(line, budgetVal);
     h += workersCardHtml(wk, offNow, ord);
     if (ei) h += engineCardHtml({ ...ei, engines });
@@ -369,6 +405,7 @@ export async function openSettings() {
         else delete rows[+el.dataset.tw].testWorkers;
       }));
     bindWorkers(byId('logbody'));
+    bindShares(byId('logbody'));
     byId('logbody').querySelectorAll('[data-colauto]').forEach((el) =>
       el.addEventListener('click', () => { delete rows[+el.dataset.colauto].color; render(); }));
     byId('logbody').querySelectorAll('[data-rm]').forEach((el) =>
@@ -388,7 +425,7 @@ export async function openSettings() {
     byId('logbody').querySelectorAll('[data-lset]').forEach((el) =>
       el.addEventListener('click', () => openLauncherSetup(el.dataset.lset, openSettings)));
     const gm = byId('gateMax');
-    if (gm) gm.addEventListener('input', () => { gateMax = gm.value === '' ? null : Number(gm.value); });
+    if (gm) gm.addEventListener('input', () => { gateMax = gm.value === '' ? null : Number(gm.value); redrawShares(); });
     const gq = byId('gateQuota');
     if (gq) gq.addEventListener('input', () => { gateQuota = gq.value === '' ? null : Number(gq.value); });
     const tb = byId('testBudget');
@@ -428,6 +465,13 @@ export async function openSettings() {
         if (!g.ok) { if (!g.output) alert('⚠️ ' + (g.error || 'The run limit was not saved.')); return; }
         gateMax = gateSaved = g.maxRuns ?? gateMax;
         gateQuota = gateQuotaSaved = g.quotaPct ?? gateQuota;
+      }
+      if (sharesChanged(sharesSaved, sharesNow)) {
+        // the saved list is the new start state at once, so a later part that fails does not post it again
+        const groups = copyShares(sharesNow);
+        const s = await post('/api/group-shares', { groups });
+        if (!s.ok) { if (!s.output) alert('⚠️ ' + (s.error || 'The slot shares were not saved.')); return; }
+        sharesSaved = groups;
       }
       if (ei && JSON.stringify(engines) !== enginesSaved) {
         // only the steps changed on this form: the server merges, so a step saved in another window keeps its value

@@ -162,7 +162,8 @@ const PALETTE_ACTIONS = [
   // the fallback where the browser keeps Control+Shift+A (Chrome on Windows and Linux)
   { id: 'nextask', label: 'Next ask: the next chat that asks you', keys: IS_MAC ? '⌃⇧A' : '', run: () => ctx.goNextAsk() },
   { id: 'board', label: 'Board', run: () => byId('boardBtn').click() },
-  { id: 'scout', label: 'Scout', run: () => byId('scoutBtn').click() },
+  { id: 'groups', label: 'Groups', run: () => byId('pageGroups').click(), when: () => !byId('pageGroups').hidden },
+  { id: 'scout', label: 'Scout',run: () => byId('scoutBtn').click() },
   { id: 'checklist', label: 'Checklist', run: () => byId('checkBtn').click() },
   { id: 'fleet', label: 'Fleet', run: () => byId('fleetBtn').click() },
   { id: 'test-line', label: 'Test line', run: () => byId('testLineBtn').click() },

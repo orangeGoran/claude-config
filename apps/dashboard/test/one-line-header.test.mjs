@@ -34,8 +34,8 @@ test('the side panel shows: the left group is its top row, the right group its f
   assert.equal(p.hdl.style.minWidth, '', 'the header alignment width does not follow the group into the side panel');
 });
 
-test('the side panel hides (⌘B, Board, Insights, Files changed): the groups go back into the header row, in order', () => {
-  for (const view of ['sidehide', 'boardview', 'insightsview', 'review']) {
+test('the side panel hides (⌘B, Board, Insights, Groups, Files changed): the groups go back into the header row, in order', () => {
+  for (const view of ['sidehide', 'boardview', 'insightsview', 'groupsview', 'review']) {
     const p = fakePage();
     placeHeader();
     p.body.cls.add(view);
