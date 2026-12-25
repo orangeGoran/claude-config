@@ -71,6 +71,9 @@ Review by reading. A live test belongs to the plan's own run, not to this review
 @@IFNOT HAS_VERSION_BUMP@@
 - **Release note:** no step that adds the `changelog.d/` entry, unless the change qualifies for the `no-changelog` label.
 @@END@@
+@@IF VERSION_BY_RELEASE@@
+- **Version:** a step that changes `version` in `@@CHANGELOG_VERSION_FILE@@`: the release sets it, not a PR. The one exception is a plan for a release PR that changes only the version; it needs no `changelog.d/` entry.
+@@END@@
 @@END@@
 - **Security:** a new endpoint or entry point with no access check; data that one user can read from another user.
 

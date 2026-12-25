@@ -403,6 +403,75 @@ test('rules.planSections renames the plan headings in the plan template, the ski
   } finally { rmSync(bad, { recursive: true, force: true }); }
 });
 
+/** Every rendered file of a repo (path → text), without .git and the answers file. */
+const renderedFiles = (repo) => new Map(readdirSync(repo, { recursive: true, withFileTypes: true })
+  .filter((e) => e.isFile())
+  .map((e) => path.relative(repo, path.join(e.parentPath ?? e.path, e.name)))
+  .filter((f) => !f.startsWith('.git' + path.sep) && f !== path.join('.claude', 'bootstrap.json'))
+  .sort()
+  .map((f) => [f, readFileSync(path.join(repo, f), 'utf8')]));
+const versionBy = (by) => (p) => {
+  Object.assign(p.changelog, { versionFile: 'package.json', validateCmd: 'pnpm changelog:validate' });
+  if (by) p.changelog.versionBy = by; else delete p.changelog.versionBy;
+  return p;
+};
+
+test('changelog.versionBy "release": no rendered text asks a PR for a version raise, and the suite marks keep the version file', () => {
+  const rel = bootstrapRepo(versionBy('release')), pr = bootstrapRepo(versionBy('pr'));
+  try {
+    const raise = /raises `version`|Raise the version|the version raise|one-step SemVer raise|version raise\)|raise the version by one step/i;
+    const asks = (files) => [...files].filter(([f, t]) => /\.(md|yml)$/.test(f) && raise.test(t)).map(([f]) => f);
+    const files = renderedFiles(rel.repo), prFiles = renderedFiles(pr.repo);
+    assert.deepEqual(asks(files), []);
+    assert.ok(asks(prFiles).length > 3, 'the same search finds the raise texts of the default mode: ' + asks(prFiles).join(', '));
+    for (const [f, t] of files) assert.doesNotMatch(t, /@@[A-Z]/, f);
+
+    const rules = files.get('changelog.d/AGENTS.md'), entry = files.get('.claude/skills/changelog-entry/SKILL.md');
+    assert.match(rules, /A normal PR does not change `version` in `package\.json`\. The release sets it/);
+    assert.match(rules, /The one exception is a release PR: it changes only the version/);
+    assert.match(rules, /starts its `internal` note with `BREAKING:`, at each version/);
+    assert.match(entry, /^## Step 3b — Leave the version alone$/m);
+    assert.match(entry, /The one exception is a release PR: it changes only the version/);
+    assert.match(entry, /^If this is a release PR .*It needs no entry\. Tell the owner to put the label `no-changelog` on the PR\./m);
+    assert.match(files.get('.claude/skills/skill-5-ship/SKILL.md'), /^- When the skill wrote a new file, commit it: `git add changelog\.d\/<file>`/m);
+    const readme = files.get('changelog.d/README.md');
+    assert.match(readme, /Do not change `version` in `package\.json`: the release sets it from the entries/);
+    assert.match(readme, /The one exception is a release PR: it changes only the version/);
+    assert.match(readme, /starts its `internal` note with `BREAKING:`, at each version, not only while it is `0\.x`\. The release command reads this word/);
+
+    const planner = files.get('.claude/skills/skill-1-plan/SKILL.md');
+    assert.match(planner, /No step changes `version` in `package\.json`: the release sets it\. The one exception is a plan for a release PR that changes only the version/);
+    assert.match(planner, /No step changes `version` in `package\.json`, except in a plan for a release PR that changes only the version/);
+    assert.match(planner, /A plan does not change the version file for its version: the release does/);
+    for (const f of ['.claude/agents/plan-validator.md', '.codex/skills/validate-plan/SKILL.md']) {
+      assert.match(files.get(f), /a step that changes `version` in `package\.json`.*The one exception is a plan for a release PR that changes only the version/, f);
+    }
+    assert.match(files.get('.codex/skills/validate-implementation/SKILL.md'), /A changed `version` in `package\.json`.*Two exceptions: a change that came in with a merge of the base, and a release PR that changes only the version/);
+    assert.match(files.get('.claude/skills/skill-5-ship/SKILL.md'), /Take the base's value and make no step: the release sets the version/);
+
+    const marks = (m) => [...m].flatMap(([f, t]) => /\.md$/.test(f) ? t.split('\n').filter((l) => l.includes('--version-file package.json')).map((l) => f + ': ' + l) : []);
+    assert.ok(marks(files).length > 0);
+    assert.deepEqual(marks(files), marks(prFiles));
+  } finally {
+    rmSync(rel.dir, { recursive: true, force: true });
+    rmSync(pr.dir, { recursive: true, force: true });
+  }
+});
+
+test('no changelog.versionBy renders the same files as "pr", and no text asks for a link line for a parent plan', () => {
+  const none = bootstrapRepo(versionBy(null)), pr = bootstrapRepo(versionBy('pr')), rel = bootstrapRepo(versionBy('release'));
+  try {
+    assert.deepEqual(renderedFiles(none.repo), renderedFiles(pr.repo));
+    for (const { repo } of [pr, rel]) {
+      const files = renderedFiles(repo);
+      assert.ok([...files.values()].some((t) => t.includes('This is the parent plan. Each change gets its own child plan')), 'the parent plan skeleton is rendered');
+      for (const [f, t] of files) if (f.endsWith('.md')) assert.doesNotMatch(t, /links each parent plan|line that links it to|`\*-parent\.md`, linked from|linked under Phases/, f);
+    }
+  } finally {
+    for (const r of [none, pr, rel]) rmSync(r.dir, { recursive: true, force: true });
+  }
+});
+
 test('the step gate checks only its own repo: a git -C commit in another repo passes, one into its own repo is checked', () => {
   const { dir, repo } = bootstrapRepo();
   const other = path.join(dir, 'other repo');

@@ -41,6 +41,12 @@ customer:
 Then raise `version` in `@@CHANGELOG_VERSION_FILE@@` by exactly one step: **patch** for a fix, **minor** for a feature, **major** for a breaking change (a removed or renamed endpoint or field, a new required request field, a changed status code, a stricter access rule). A new optional field is minor. While the version is `0.x`, a breaking change raises **minor** (`0.7.3` → `0.8.0`), never `1.0.0`, and its `internal` note starts with `BREAKING:`.
 
 @@END@@
+@@IF VERSION_BY_RELEASE@@
+Do not change `version` in `@@CHANGELOG_VERSION_FILE@@`: the release sets it from the entries. The one exception is a release PR: it changes only the version, to the number that the project's release command gives, and it needs no entry.
+
+A breaking change (a removed or renamed endpoint or field, a new required request field, a changed status code, a stricter access rule) starts its `internal` note with `BREAKING:`, at each version, not only while it is `0.x`. The release command reads this word.
+
+@@END@@
 Check it locally: `@@CHANGELOG_VALIDATE@@` must print `PASS`.
 
 ## Choose an audience

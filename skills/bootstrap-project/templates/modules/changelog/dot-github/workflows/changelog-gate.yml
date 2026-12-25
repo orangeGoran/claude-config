@@ -1,7 +1,14 @@
 # .github/workflows/changelog-gate.yml
+@@IFNOT VERSION_BY_RELEASE@@
 # Fails a pull request that adds no file under changelog.d/, that has an entry
 # with a missing or wrong field, or that does not raise the version by one step
 # (when the project has a version file).
+@@END@@
+@@IF VERSION_BY_RELEASE@@
+# Fails a pull request that adds no file under changelog.d/, or that has an entry
+# with a missing or wrong field. A normal pull request leaves the version alone:
+# the release sets it.
+@@END@@
 @@IF HAS_CHANGELOG_CMD@@
 # The rules are in the project's own validator (`@@CHANGELOG_VALIDATE@@`). It reads
 # CHANGELOG_BASE_REF (the branch to compare with) and CHANGELOG_SKIP ("true" with the
