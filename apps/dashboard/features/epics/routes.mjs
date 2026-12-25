@@ -1,10 +1,11 @@
-// The route module of the epics: GET /api/epics, GET /api/all-groups, and the timer that reads the epics from GitHub. The
-// server gives its functions in through the context (`server.mjs`, `CTX`). Guide: docs/plans-dashboard.md, "Epics".
+// The route module of the epics: GET /api/epics, GET /api/all-groups, /api/epic-link, and the timer that reads the epics
+// from GitHub. The server gives its functions in through the context (`server.mjs`, `CTX`). Guide: docs/plans-dashboard.md, "Epics".
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { repoOf } from '../../core/groups.mjs';
 import { parseWaitsFor } from '../../core/watch.mjs';
 import { MERGE_ORDER_FILE, readMergeOrder } from '../conductor/merge-order.mjs';
+import { epicLink } from './epic-link.mjs';
 import { epicsReader } from './epics-read.mjs';
 import { epicsView, poPlans } from './epics.mjs';
 import { allGroupsView } from './all-groups.mjs';
@@ -19,13 +20,18 @@ export const EPICS_NEEDS = ['json', 'CENTRAL', 'loadJson', 'writeJsonFile', 'all
 const CHECK_MS = 60000;
 const FIRST_CHECK_MS = 10000;
 
+// a ticket key, `owner/repo#n`
+const KEY_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+#[1-9]\d{0,9}$/;
+
 const errText = (e) => String((e && e.message) || e);
 
 /**
  * Makes the epics area from the server context `ctx` (the keys of EPICS_NEEDS). Gives `{ routes, reader }`:
  * - `routes`: the row `GET /api/epics`: the epicsView() of the saved reads and of the plans now, plus `everyMs`; and the
  *   row `GET /api/all-groups`: the allGroupsView() of one state build, with the same epics. They never read issues from
- *   GitHub; they wait only for the first PR list of a project. An error gives 500.
+ *   GitHub; they wait only for the first PR list of a project. An error gives 500. The two rows `/api/epic-link` are the
+ *   proposed link of a ticket and an epic: GET gives view() of epicLink() from the saved reads, and POST gives make(),
+ *   the owner's click, which reads GitHub again and writes there.
  * - `reader`: the epicsReader(). Its timer runs only with the watcher on, and not with DASH_TEST_TICK=1.
  */
 export function epicsRoutes(ctx) {
@@ -142,6 +148,19 @@ export function epicsRoutes(ctx) {
     return ctx.json(res, 200, out);
   };
 
+  const link = epicLink(ctx, reader);
+  /**
+   * Makes the handler of a row of /api/epic-link: it answers `fn(ticket, epic)` with the two keys in lower case, or 400
+   * when one of them is not `owner/repo#n`. `keysOf` gives `{ ticket, epic }` of the request.
+   */
+  const linkRow = (keysOf, fn) => (req) => {
+    const keys = keysOf(req) || {};
+    // a list with one key passes a regular expression, so the type counts too
+    for (const name of ['ticket', 'epic'])
+      if (typeof keys[name] !== 'string' || !KEY_RE.test(keys[name])) return ctx.json(req.res, 400, { error: 'bad ' + name });
+    return answer('epic link', () => fn(keys.ticket.toLowerCase(), keys.epic.toLowerCase()))(req);
+  };
+
   const routes = [
     { method: 'GET', path: '/api/epics', handler: answer('epics', async () => {
       await ready();
@@ -149,6 +168,8 @@ export function epicsRoutes(ctx) {
       return epicsBody(state, facts(state));
     }) },
     { method: 'GET', path: '/api/all-groups', handler: answer('all groups', allGroupsBody) },
+    { method: 'GET', path: '/api/epic-link', handler: linkRow(({ url }) => ({ ticket: url.searchParams.get('ticket'), epic: url.searchParams.get('epic') }), link.view) },
+    { method: 'POST', path: '/api/epic-link', handler: linkRow(({ b }) => b, link.make) },
   ];
 
   if (ctx.WATCH_MS > 0 && !ctx.TEST_TICK && reader.everyMs > 0) {

@@ -39,12 +39,53 @@ test('dockTabsHtml puts the lead tabs right after the picked group tab, and a le
   assert.match(dockTabsHtml(['shop'], [], 'shop', esc, escA, lead, false), /<div class="stab on" role="presentation"><button class="stabgo" data-dock-group="shop" aria-current="true"/, 'the conductor shows: the group tab is open');
 });
 
+test('dockTabsHtml puts the tab All groups first; while it is open no other tab is, and with no `all` the row is as before', () => {
+  const infos = [{ group: 'shop', conductor: { busy: true } }];
+  const lead = '<div class="stab sub" role="presentation"><button class="stabgo" data-lead="acme-web" data-slot="lead">L</button></div>';
+  const plain = dockTabsHtml(['blog', 'shop'], infos, 'shop', esc, escA, lead, false);
+  assert.equal(dockTabsHtml(['blog', 'shop'], infos, 'shop', esc, escA, lead, false, null), plain);
+  assert.ok(!plain.includes('data-dock-all'), 'no chat for all groups: no tab');
+  const closed = dockTabsHtml(['blog', 'shop'], infos, 'shop', esc, escA, lead, false, { open: false, info: { live: false, busy: false, asks: false } });
+  assert.match(closed, /^<div class="stab" role="presentation"><button class="stabgo" data-dock-all title="The chat for all project groups: off">/);
+  assert.ok(closed.endsWith(plain), 'the other tabs do not change while it is not open');
+  const open = dockTabsHtml(['blog', 'shop'], infos, 'shop', esc, escA, lead, false, { open: true, info: { live: true, busy: true, asks: false } });
+  assert.match(open, /^<div class="stab on" role="presentation"><button class="stabgo" data-dock-all aria-current="true"/);
+  assert.equal((open.match(/aria-current/g) || []).length, 1, 'the only open tab');
+  const wasOpen = lead.replace('stab sub"', 'stab sub on"').replace('data-slot="lead"', 'data-slot="lead" aria-current="true"');
+  assert.equal(dockTabsHtml(['blog', 'shop'], infos, 'shop', esc, escA, wasOpen, true, { open: true, info: { live: true, busy: true, asks: false } }), open,
+    'a lead tab that was open at the last checklist answer is not open beside All groups');
+  assert.match(open.split('</div>')[0], /<span class="stabn">All groups<\/span><span class="dot stabdot live"><\/span><span class="srt">working<\/span>/, 'a busy chat: blue dot');
+  const asks = dockTabsHtml(['blog'], [], 'blog', esc, escA, '', false, { open: false, info: { live: true, busy: true, asks: true } });
+  assert.match(asks.split('</div>')[0], /<span class="dot stabdot bad"><\/span><span class="srt">asks you<\/span>/);
+  assert.match(readFileSync(new URL('./dock.css', import.meta.url), 'utf8'), /#ckdock\.allon \.dck, #ckdock\.allon \.dsep \{ display:none; \}/, 'the chat fills the dock');
+});
+
 test('initDock with no page makes nothing, and paintDock and dockOn then say no dock', () => {
   initDock({ ckGroups: () => ['shop'], ckPick: (g) => g[0], esc, escA, state: [] });
   assert.equal(dock.el, null);
   assert.equal(paintDock(), null);
   assert.equal(dockOn(), false);
   assert.equal(dockPush(), null, 'no dock: a pane drag has nothing to push');
+});
+
+test('the first paint that shows the dock sets the value of its divider: a hidden dock has no width to measure', () => {
+  const cls = new Set(), attrs = {}, was = { document: globalThis.document, innerWidth: globalThis.innerWidth };
+  let groups = [];
+  initDock({ ckGroups: () => groups, ckPick: (g) => g[0], esc, escA, state: [] });
+  globalThis.document = { body: { classList: { contains: (c) => cls.has(c), toggle: (c, on) => (on ? cls.add(c) : cls.delete(c)) } } };
+  globalThis.innerWidth = 1000;
+  Object.assign(dock, { split: { setAttribute: (k, v) => { attrs[k] = v; } }, tabs: {},
+    el: { get offsetWidth() { return cls.has('ckdock') ? 400 : 0; }, classList: { toggle() {} } } });
+  try {
+    paintDock();
+    assert.equal(attrs['aria-valuenow'], undefined, 'no group: the dock stays hidden');
+    groups = ['shop'];
+    paintDock();
+    assert.equal(attrs['aria-valuenow'], '40');
+  } finally {
+    Object.assign(dock, { el: null, split: null, tabs: null });
+    Object.assign(globalThis, was);
+  }
 });
 
 test('the dock CSS hides it with no group and on a narrow screen; Needs you now takes its height, the chat the rest', () => {

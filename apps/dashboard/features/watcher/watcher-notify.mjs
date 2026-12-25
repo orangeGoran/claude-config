@@ -179,7 +179,7 @@ const ASK_RUNG_KEPT = 20;
  * (the Shipyard flags -askProject, -askSlug, -askId) only when the notification shows its whole input unchanged:
  * an ASK_BUTTONS tool (Bash), 1 to 120 printable ASCII characters with no space at the start or the end, no link,
  * and nothing that redact() hides.
- * A file tool ask shows the tool and the path, with no buttons. Every other ask shows the tool name alone. A conductor's or a lead chat's ask never gets the buttons (its answer needs `group` or `lead`), and its click opens the group's checklist. No watcher lock: only the server that owns the chat sees its ask.
+ * A file tool ask shows the tool and the path, with no buttons. Every other ask shows the tool name alone. A conductor's or a lead chat's ask never gets the buttons (its answer needs `group` or `lead`), and its click opens the group's checklist. An ask of the chat for all groups gets no buttons, and its click opens the dashboard. No watcher lock: only the server that owns the chat sees its ask.
  * A muted project (registry `mute`, mutedNow()) rings nothing.
  */
 const noteAsk = (ch, id, request) => {
@@ -200,11 +200,11 @@ const noteAsk = (ch, id, request) => {
       && !/https?:\/\//.test(target) && redact(target) === target;
     const detail = full ? tool + ': ' + target : tool;
     // a conductor's chat (group project "group:<name>") is answered with `group`, a lead chat ("lead:<name>") with
-    // `lead`, not `project`: no buttons
-    const extra = full && ASK_BUTTONS.has(tool) && !proj.isGroup && !proj.isLead ? ['-askProject', proj.name, '-askSlug', slug, '-askId', String(id)] : [];
+    // `lead`, and the chat for all groups with `all`, not `project`: no buttons
+    const extra = full && ASK_BUTTONS.has(tool) && !proj.isGroup && !proj.isLead && !proj.isAll ? ['-askProject', proj.name, '-askSlug', slug, '-askId', String(id)] : [];
     // a click opens the chat: a conductor's chat shows beside its group's checklist, as the other group notifications
-    // open; a lead chat shows there too (its lead line has Open)
-    const query = proj.isGroup || proj.isLead ? '?checklist=' + encodeURIComponent(proj.group) : selQuery(proj, slug);
+    // open; a lead chat shows there too (its lead line has Open); the chat for all groups has no link: it opens the dashboard
+    const query = proj.isAll ? '' : proj.isGroup || proj.isLead ? '?checklist=' + encodeURIComponent(proj.group) : selQuery(proj, slug);
     notifySend(notifyParts(proj, slug, null, 'asks for permission', detail), query, { extra, group: 'plans-ask-' + id });
   } catch (e) { console.log('ask notification of ' + ch.key + ': ' + redact(String(e.message || e))); }
 };
