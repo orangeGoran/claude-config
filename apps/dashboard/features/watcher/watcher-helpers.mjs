@@ -194,6 +194,18 @@ const argsOf = (root) => { const f = path.join(root, '.claude', 'scripts', 'args
 // writes the run report of `slug` with the Status line `status`; `extra` (optional) is added after the Status line
 const report = (root, slug, status, extra = '') =>
   writeFileSync(path.join(root, '.plans', 'auto-runs', slug + '.md'), '# Auto-run: ' + slug + '\n\n## Status: ' + status + '\n' + extra);
+// the modify time of a fake run's report, for `touch -t` in a fake launcher
+const AHEAD = '209901010000';
+/**
+ * Makes a fake run of `slug` that counts as running until the test writes its report again with report().
+ * The launch gate stops counting a RUNNING report with no process 60 s after its last write (CRASH_FREE_MS), and a test
+ * on a loaded computer takes longer, so the modify time of the report is far in the future.
+ */
+const fakeRun = (root, slug) => {
+  report(root, slug, 'RUNNING');
+  const at = new Date('2099-01-01T00:00:00Z');
+  utimesSync(path.join(root, '.plans', 'auto-runs', slug + '.md'), at, at);
+};
 const stateDir = (name, h = home) => path.join(h, '.claude', 'pipeline-dashboard', 'state', name);
 const watchJson = (name, h = home) => { try { return JSON.parse(readFileSync(path.join(stateDir(name, h), 'watch.json'), 'utf8')); } catch { return null; } };
 // the watcher has seen the project and read its PR list once
@@ -520,9 +532,11 @@ const CV = (v) => "#!/usr/bin/env node\nconst VERSION_FILE = '" + v + "';\n";
 const VALIDATE = '.claude/scripts/changelog-validate.mjs';
 const updateDir = (name) => path.join(stateDir(name), 'pr-update');
 // ---- the launch queue (docs/plans-dashboard.md, "Launch queue") ----
-// like PIPE_SCRIPT, and each started plan gets a RUNNING report at once, so it counts toward the cap
-const RUNNING_SCRIPT = PIPE_SCRIPT +
-  `for a in "$@"; do case "$a" in *.md) printf '# Auto-run: x\\n\\n## Status: RUNNING\\n' > ".plans/auto-runs/$a" ;; esac; done\n`;
+// like PIPE_SCRIPT, and each started plan gets a RUNNING report at once, so it counts toward the cap (its time as in
+// fakeRun()). The report comes before the arguments line: a test that saw the line can write its end report, and a slow
+// launcher does not write RUNNING over it
+const RUNNING_SCRIPT = PIPE_SCRIPT.replace('echo "$*"', () =>
+  `for a in "$@"; do case "$a" in *.md) printf '# Auto-run: x\\n\\n## Status: RUNNING\\n' > ".plans/auto-runs/$a"; touch -t ${AHEAD} ".plans/auto-runs/$a" ;; esac; done\necho "$*"`);
 const HIGH = { hold: 'test hold' };
 const launchOf = async (name, slug, p = port) => (await plan(name, slug, p)).launch;
 const inLineWith = (name, slug, test, p = port) => settle(async () => {
@@ -801,4 +815,4 @@ const resumeWhenFree = async (project, slug) => {
 // node:test runs the top-level tests of a file in file order, so this test runs last.
 // It reads the file with no fallback: registry() gives [] for a missing or broken file.
 
-export { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, holdLock, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, stackedBranch, parentPr, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, issueData, issueCalls, sprintPlanText, tickServer, tickRaw, metWorld, resumeWhenFree, bin, ghDir, home, port, qaPort, server, notifyLog };
+export { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, holdLock, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, AHEAD, fakeRun, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, stackedBranch, parentPr, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, issueData, issueCalls, sprintPlanText, tickServer, tickRaw, metWorld, resumeWhenFree, bin, ghDir, home, port, qaPort, server, notifyLog };

@@ -1,5 +1,5 @@
 import { test } from 'node:test';
-import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog } from './watcher-helpers.mjs';
+import { assert, spawn, execFileSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, readdirSync, unlinkSync, chmodSync, renameSync, net, os, path, fileURLToPath, createHash, jumpSlug, planStamp, templatesHash, SCRIPT, sleep, WAIT_MS, TICK, freePort, FAKE_GH, FAKE_CLAUDE, MODES, PIPE_SCRIPT, GIT_ENV, git, tmp, extraServers, envFor, startServer, stop, mainEnv, until, tick, ticks, settle, CHILD_MS, quiet, regFile, registry, register, unregister, ghData, ago, prRow, setPrs, planText, makeRepo, gitRemote, argsOf, report, fakeRun, stateDir, watchJson, seen, events, ofType, plan, notes, postTo, post, CALM, setLoad, setCap, gateInfo, runningNow, queueDir, itemPath, readItemFile, resetGate, QUESTION_MS, restartMain, askRepo, chatState, chatFileOf, lanesFake, laneE, ledgerPath, getLedger, openLedger, codeLog, ticketPlan, BASE_SCRIPT, subWorld, jumpPost, jumpFiles, cardOf, cardIn, jumpEntries, jumpPushable, jumpTrust, SKILL_DIR, OLD_UPGRADE, upgradeRunFile, staleNotes, RELATED_SCRIPT, localLog, relatedLog, setIssues, issue, ghCalls, triNotes, postRaw, regEntry, cseq, cAt, setComments, poComment, poReply, pqRepo, poEvents, poNotes, commentCalls, baseline, ledgerQ, trustPost, questionsJson, writePkg, prWorld, prBranch, mergeOnOrigin, commitOnMain, pkgAt, lockAt, headOf, prow, prUpdateEvents, waitPrUpdates, prNotes, CV, VALIDATE, updateDir, RUNNING_SCRIPT, HIGH, launchOf, inLineWith, queuePlans, launchIn, DASH, goPlan, goRepo, launchGo, goList, goDir, park, dashRun, holdAt, holdOf, ISO_TIME, metaOf, FAKE_UPGRADE, FAKE_HASH, SECRET_ERROR, filesUnder, outdatedRepo, liveHelper, fleetWorld, groupOf, PUSH_IGNORE, pushRepo, pushGo, two2, sprintTime, tomorrow18, writeSprint, sprintPlanText, tickServer, tickRaw, metWorld, bin, ghDir, home, port, qaPort, server, notifyLog } from './watcher-helpers.mjs';
 
 test('a merge starts the waiting plan once, in PR mode; an example in the body never starts a plan', async () => {
   setPrs('api1', [prRow(7, 'OPEN')]);
@@ -19,7 +19,7 @@ test('a merge starts the waiting plan once, in PR mode; an example in the body n
   assert.deepEqual((await plan('web1', 'waiting')).waits, [{ text: 'api1 PR #7 merged', met: false, error: null }]);
 
   setPrs('api1', [prRow(7, 'MERGED')]);
-  const lines = await settle(() => argsOf(web).length && argsOf(web), 'the launch', 5000);
+  const lines = await settle(() => argsOf(web).length && argsOf(web), 'the launch');
   assert.deepEqual(lines, ['--to-pr waiting.md']);
   const apiEv = await settle(async () => ofType(await events('api1'), 'pr-merged').length && await events('api1'), 'the pr-merged event');
   assert.equal(ofType(apiEv, 'pr-merged')[0].number, 7);
@@ -626,8 +626,8 @@ test('the launch gate: a met plan waits while the cap of runs on the computer is
   const other = makeRepo('a11', { plans: { r1: '# Plan: r1\n', r2: '# Plan: r2\n' } });
   const plans = { fifth: planText(['api11 PR #1 merged']), cleaned: '# Plan: cleaned\n', r3: '# Plan: r3\n', r4: '# Plan: r4\n' };
   const web = makeRepo('web11', { plans });
-  for (const s of ['r1', 'r2']) report(other, s, 'RUNNING');
-  for (const s of ['r3', 'r4']) report(web, s, 'RUNNING');
+  for (const s of ['r1', 'r2']) fakeRun(other, s);
+  for (const s of ['r3', 'r4']) fakeRun(web, s);
   report(web, 'cleaned', 'CLEANED — worktree removed');
   const base = await runningNow();
   try {
@@ -700,24 +700,30 @@ test('/api/events: oldest first, limits, bad lines, bad projects and cross-site 
 test('a restart keeps the state: no repeated events or launches, and started plans show no waits', async () => {
   const count = async () => {
     const out = {};
-    for (const n of ['api1', 'web1', 'web7'])
+    for (const n of ['api1', 'web1r', 'web7'])
       for (const e of await events(n)) if (['pr-merged', 'wait-met', 'wait-error', 'auto-launch', 'auto-launch-failed'].includes(e.type))
         out[n + ' ' + e.type] = (out[n + ' ' + e.type] || 0) + 1;
     return out;
   };
   try {
+    // the plan starts in this test: a start with no run report counts as failed after 10 minutes (PENDING_MS), and the file
+    // can run that long, so a start of an earlier test could fail between the two counts. PR #7 is merged since the first test
+    const again = makeRepo('web1r', { plans: { again: planText(['api1 PR #7 merged']) } });
+    register([{ name: 'web1r', root: again }]);
+    await settle(() => argsOf(again).length === 1, 'the launch');
     const before = await count();
+    assert.deepEqual([before['web1r auto-launch'], before['web1r wait-met']], [1, 1]);
     await restartMain();
-    assert.equal((await plan('web1', 'waiting')).waits, null, 'an auto-launched plan shows no waits chip');
+    assert.equal((await plan('web1r', 'again')).waits, null, 'an auto-launched plan shows no waits chip');
     assert.equal((await plan('web7', 'skipped')).waits, null, 'a failed auto-start shows no chip');
     await ticks(4);
     await quiet();
     assert.deepEqual(await count(), before);
-    assert.deepEqual(argsOf(path.join(tmp, 'web1')), ['--to-pr waiting.md']);
+    assert.deepEqual(argsOf(again), ['--to-pr again.md']);
     assert.equal(argsOf(path.join(tmp, 'web7')).length, 1);
   } finally {
     // the last test that reads them: the main watcher reads every registered project on each tick
-    unregister(['api1', 'web1', 'api7', 'web7']);
+    unregister(['api1', 'web1', 'web1r', 'api7', 'web7']);
   }
 });
 
