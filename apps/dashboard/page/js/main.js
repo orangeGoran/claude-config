@@ -37,7 +37,7 @@ const { initPalette = emptyFeature, byLastActive = emptyFeature, paletteOpen = e
 const { initGuide = emptyFeature, onbOpenCards = emptyFeature, markDetailProject = emptyFeature, renderEmptyDetail = emptyFeature, openGuide = emptyFeature, closeGuide = emptyFeature, paintDemo = emptyFeature, initTour = emptyFeature, startTour = emptyFeature, initLauncher = emptyFeature, openLauncherSetup = emptyFeature, initSettings = emptyFeature, openSettings = emptyFeature, bootstrapUpgradeChip = emptyFeature, bootstrapRunButtons = emptyFeature, renderUpgradeDetail = emptyFeature, renderProjectChatDetail = emptyFeature, upgradeStripOf = emptyFeature, bootstrapCollectChip = emptyFeature, openUpgradeReport = emptyFeature } = FEATURE_PAGES.settings || {};
 const { initInsightsPage = emptyFeature, renderInsights = emptyFeature, insState = {}, initInsightsFilters = emptyFeature, loadInsights = emptyFeature, insPrKey = emptyFeature, runUsageHtml = null } = FEATURE_PAGES.insights || {};
 const { insUsd = emptyFeature, insMin = emptyFeature, insPlanUsage = emptyFeature, insTok = emptyFeature, pageFromUrl = () => 'dashboard' } = FEATURE_PAGES.insights || {};
-const { dockPush = emptyFeature, initChecklistPanel = emptyFeature, showChecklist = emptyFeature, showAllChat = emptyFeature, showSprint = emptyFeature, renderChecklist = emptyFeature, openGroupForm = emptyFeature, initChecklistView = emptyFeature, ckFolds = emptyFeature, ckOpenAttr = emptyFeature, ckLeadState = emptyFeature, ckChatTabsHtml = emptyFeature, checklistHtml = emptyFeature, ckShowSprint = emptyFeature, ckCondBarHtml = emptyFeature, initChecklistPeek = emptyFeature, ckSearch = { q: '' } } = FEATURE_PAGES.checklist || {};
+const { dockPush = emptyFeature, initChecklistPanel = emptyFeature, showChecklist = emptyFeature, showAllChat = emptyFeature, showSprint = emptyFeature, renderChecklist = emptyFeature, markDockPlan = emptyFeature, openGroupForm = emptyFeature, initChecklistView = emptyFeature, ckFolds = emptyFeature, ckOpenAttr = emptyFeature, ckLeadState = emptyFeature, ckChatTabsHtml = emptyFeature, checklistHtml = emptyFeature, ckShowSprint = emptyFeature, ckCondBarHtml = emptyFeature, initChecklistPeek = emptyFeature, ckSearch = { q: '' } } = FEATURE_PAGES.checklist || {};
 const { initNewSession = emptyFeature, openNewSession = emptyFeature } = FEATURE_PAGES.chat || {};
 const { initChatsSide = emptyFeature, renderChatSide = emptyFeature, chatGroups = () => [] } = FEATURE_PAGES.chat || {};
 const { initAfterMerge = emptyFeature, paintAfterMerge = emptyFeature } = FEATURE_PAGES['after-merge'] || {};
@@ -423,6 +423,7 @@ byId('boardBtn').addEventListener('click', () => boardOn ? leaveBoard() : openBo
 byId('bpClose').addEventListener('click', () => goHome());
 byId('boardExit').addEventListener('click', () => leaveBoard());
 initPlans({
+  markDockPlan,
   drawPlansBtn,
   get ROW0() { return ROW0; },
   get STATUSES() { return STATUSES; },
