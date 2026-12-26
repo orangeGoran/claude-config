@@ -1257,7 +1257,7 @@ The dashboard reads the conflicts, the checks and the files of all open PRs of a
 
 #### Finish and merge
 
-You checked the open PRs and only the last steps are left: update the branch, solve a conflict, wait for the checks, merge. **Finish and merge…** in the heading of the Merge section gives these steps to the dashboard. A tick box shows on each PR, and none is ticked: tick the PRs that you checked, then click **Finish and merge 2 PRs** and confirm. This works for each target branch, also the base branch (for example `develop`), because you pick each PR yourself.
+You checked the open PRs and only the last steps are left: update the branch, solve a conflict, wait for the checks, merge. **Finish and merge…** in the heading of the Merge section gives these steps to the dashboard. A tick box shows on each PR, and none is ticked: tick the PRs that you checked, or click **Select all** (a second click clears them), then click **Finish and merge 2 PRs** and confirm. This works for each target branch, also the base branch (for example `develop`), because you pick each PR yourself.
 
 Example: Ana ticks `#40` and `#41`, both to `develop`, and goes out. `#40` is ready, so the dashboard merges it. The [PR update](#waits-for-and-the-event-watcher) brings `develop` into `#41` and stops on a conflict, so the dashboard sends `/merge-parent develop` to the chat of its plan. The chat solves the conflict and pushes, the checks get green, and the dashboard merges `#41`. Ana gets one message: `Finish and merge: 2 merged, 0 need you`.
 
@@ -1268,7 +1268,8 @@ At each check of the watcher, the dashboard does the next step of each PR that y
 | has a conflict, or the branch rules want it up to date | sends `/merge-parent <target>` to the chat of its plan, at most 3 times. When the chat does not solve it, the PR comes back to you |
 | has only a red changelog check | waits for the earlier PRs of its queue that you handed over, because their merge can repair it; then asks the chat one time to repair the version and the changelog entry |
 | has another red check | comes back to you: the dashboard asks no agent to change the code |
-| has an open box, a review that asks for changes, or a chat that asks you | waits for your answer, then goes on |
+| has an open question under "Needs you" of its decision sheet | ticks it on GitHub, which keeps the recommended option A: your hand-over is the yes. The confirm window marks such a PR with "open questions" |
+| has another open box (also a "Decided by policy" line that you unticked), a review that asks for changes, or a chat that asks you | waits for your answer, then goes on |
 | needs another PR first | waits for it; when you did not hand that PR over, it tells you |
 | is a draft and all is green | marks it ready one time, and merges it at a later check |
 | is ready | reads it again from GitHub and merges its checked commit with your last merge method (else the default of the repo), deletes its branch on GitHub, and never uses the admin right |

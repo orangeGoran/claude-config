@@ -3,7 +3,7 @@
 
 /** The dashboard sends at most this many /merge-parent requests per PR. */
 export const CONFLICT_TRIES = 3;
-/** The time (ms) that a chat request, or the PR update after a merge, gets before its result counts. */
+/** The time (ms) that a chat request, the PR update after a merge, or a ticked decision sheet gets before its result counts. */
 export const SETTLE_MS = 2 * 60000;
 
 /** The check that a version or a changelog entry makes red. */
@@ -20,6 +20,7 @@ const back = (why) => ({ do: 'return', why });
  * Gives the next step of the handed-over PR `e` as `{ do, why, owner }`:
  * - `wait`: nothing to do now; `owner: true` when only the owner can unblock it.
  * - `merge-parent`: ask the plan's chat to merge the target branch in. `changelog`: ask it to repair the version and the entry.
+ * - `answer`: tick the open questions of the decision sheet: the hand-over is the owner's yes to the recommended answers.
  * - `merge`: the queue says ready; the caller reads the PR again before the merge.
  * - `return`: the PR goes back to the owner with `why`.
  * `x` is its row of mergeQueues() (null: no row now), `before` the numbers of the earlier PRs of its queue, `entries` all
@@ -33,7 +34,9 @@ export function nextStep(e, x, { before = [], entries = {}, settling = false, no
   const asked = e.askedAt && now - e.askedAt < SETTLE_MS;
   switch (x.status) {
     case 'fork': case 'closed': return back(x.why);
-    case 'answer': return owner(x.why);
+    case 'answer':
+      if (!x.sheet) return owner(x.why);
+      return e.sheetAt && now - e.sheetAt < SETTLE_MS ? wait('its decision sheet is answered, its check runs') : { do: 'answer', why: 'the decision sheet gets the recommended answers' };
     case 'after':
       if (!x.after) return wait(x.why);
       if (active(x.after.project, x.after.number)) return wait('waits for #' + x.after.number + ' to merge');
@@ -90,6 +93,25 @@ export function sinceApproval(commits, from, to) {
     at = parents[0];
   }
   return { merged, own };
+}
+
+/**
+ * Ticks the open questions of the decision sheet in the PR text `body`: the boxes under "## Needs you" between the sheet
+ * markers, where a tick means the recommended option. `boxes` is taskLines(body). An open box under "## Decided by policy"
+ * stays: the run ticks these lines, so the owner said no to it. Gives `{ body, count }`.
+ */
+export function answerSheet(body, boxes) {
+  const lines = String(body).split('\n'), asks = new Set();
+  let sheet = false, needs = false;
+  lines.forEach((l, i) => {
+    if (l.includes('<!-- decision-sheet:start')) { sheet = true; needs = false; }
+    else if (l.includes('<!-- decision-sheet:end')) sheet = false;
+    else if (/^## /.test(l)) needs = /^## Needs you\s*$/.test(l);
+    if (sheet && needs) asks.add(i);
+  });
+  const open = boxes.filter((t) => asks.has(t.line) && lines[t.line][t.at + 1] === ' ');
+  for (const t of open) lines[t.line] = lines[t.line].slice(0, t.at) + '[x]' + lines[t.line].slice(t.at + 3);
+  return { body: lines.join('\n'), count: open.length };
 }
 
 /** Gives the lines of the summary for the `entries`: the merged PRs, then each PR that waits for the owner with its reason. */

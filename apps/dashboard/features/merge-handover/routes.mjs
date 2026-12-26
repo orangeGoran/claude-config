@@ -7,7 +7,7 @@ import { redact } from '../../core/watch.mjs';
 import { repoOf } from '../../core/groups.mjs';
 import { taskLines } from '../pr/routes.mjs';
 import { PR_VIEW_FIELDS, parsePrView, newestChecks } from '../sprints/auto-merge.mjs';
-import { nextStep, keyOf, changelogText, changelogOnly, sinceApproval, summaryLines, allStill, SETTLE_MS } from './rules.mjs';
+import { nextStep, keyOf, changelogText, changelogOnly, sinceApproval, answerSheet, summaryLines, allStill, SETTLE_MS } from './rules.mjs';
 
 /** The server context keys of this feature. */
 export const MERGE_HANDOVER_NEEDS = ['json', 'allProjects', 'groupChatProj', 'ledgerNow', 'launchNow', 'holdsLock', 'fence', 'gh', 'ghProblem', 'prLists', 'refreshPrList',
@@ -122,8 +122,11 @@ export function mergeHandoverRoutes(ctx) {
     return null;
   };
 
-  /** Brings the ready PR `e` to its merge. Gives the patch of its entry. `still()` tells if the owner did not take it back. */
-  const finish = async (proj, e, still) => {
+  /**
+   * Brings the ready PR `e` to its merge. Gives the patch of its entry. `still()` tells if the owner did not take it back.
+   * Open questions of the decision sheet get their tick first; with `sheetOnly` it stops after that and never merges.
+   */
+  const finish = async (proj, e, still, sheetOnly = false) => {
     const wait = (why, owner = false) => ({ why, owner }), back = (why) => ({ state: 'returned', why, owner: false });
     const r = await ctx.gh(proj, ['pr', 'view', String(e.number), '--json', PR_VIEW_FIELDS]);
     const pr = r.ok ? parsePrView(r.out, repoOf(proj.issuesUrl)) : null;
@@ -136,8 +139,16 @@ export function mergeHandoverRoutes(ctx) {
     const extra = await newCommits(proj, e, pr);
     if (extra) return extra.retry ? wait(extra.why) : back(extra.why);
     const patch = { head: pr.headRefOid, base: pr.baseRefName };
+    const sheet = answerSheet(pr.body, taskLines(pr.body));
+    if (sheet.count) {
+      if (!still() || paused()) return null;
+      ctx.fence();
+      const t = await ctx.gh(proj, ['pr', 'edit', String(e.number), '--body-file', '-'], sheet.body);
+      return t.ok ? { ...patch, sheetAt: Date.now(), ...wait('its decision sheet is answered, its check runs') } : { ...patch, ...wait('GitHub did not save the answers of the decision sheet') };
+    }
     const lines = pr.body.split('\n'), open = taskLines(pr.body).filter((t) => !/[xX]/.test(lines[t.line][t.at + 1])).length;
     if (open) return { ...patch, ...wait(open === 1 ? '1 box in the PR has no tick' : open + ' boxes in the PR have no tick', true) };
+    if (sheetOnly) return { ...patch, ...wait('its decision sheet has no open box, but its check is red', true) };
     if (pr.reviewDecision === 'CHANGES_REQUESTED') return { ...patch, ...wait('a reviewer asks for changes', true) };
     const checks = newestChecks(pr.statusCheckRollup), red = checks.filter((c) => c.result === 'failed').map((c) => c.name);
     if (red.length) return { ...patch, ...wait('red checks: ' + red.slice(0, 5).join(', '), true) };
@@ -218,6 +229,7 @@ export function mergeHandoverRoutes(ctx) {
         else if (r.body.error) save({ state: 'returned', why: redact(String(r.body.error)), owner: false });
         else save({ why: redact(String(r.body.output || 'its chat does not answer')), owner: false });
       };
+      if (step.do === 'answer') { const p = await finish(proj, e, still, true); if (p) save(p); continue; }
       if (step.do !== 'merge') { await ask(step.do); continue; }
       const release = ctx.prUpdateNow().holdPrLock(proj, e.slug);
       if (!release) { save({ why: 'work on this plan runs', owner: false }); continue; }

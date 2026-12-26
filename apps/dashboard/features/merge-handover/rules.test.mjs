@@ -3,7 +3,7 @@
 //   node --test apps/dashboard/features/merge-handover/rules.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextStep, changelogOnly, sinceApproval, summaryLines, allStill, CONFLICT_TRIES, SETTLE_MS } from './rules.mjs';
+import { answerSheet, nextStep, changelogOnly, sinceApproval, summaryLines, allStill, CONFLICT_TRIES, SETTLE_MS } from './rules.mjs';
 
 const NOW = 1e12, HEAD = 'a'.repeat(40);
 const e = (over = {}) => ({ state: 'on', project: 'web', number: 7, ...over });
@@ -43,6 +43,23 @@ test('ready merges; a PR that needs the owner or another PR waits, and tells who
   for (const s of ['working', 'updating', 'testing', 'checking']) assert.deepEqual(step(e(), row(s)), { do: 'wait', why: 'why' }, s);
   for (const s of ['fork', 'closed']) assert.equal(step(e(), row(s)).do, 'return', s);
   assert.equal(step(e(), null).do, 'wait');
+});
+
+test('an open decision sheet is answered, then its check gets time; another question waits for the owner', () => {
+  assert.equal(step(e(), row('answer', { sheet: true })).do, 'answer');
+  const r = step(e({ sheetAt: NOW - 1000 }), row('answer', { sheet: true }));
+  assert.deepEqual([r.do, r.owner], ['wait', undefined]);
+  assert.equal(step(e({ sheetAt: NOW - SETTLE_MS }), row('answer', { sheet: true })).do, 'answer');
+});
+
+test('answerSheet ticks only the open questions under "Needs you" of the sheet', () => {
+  const body = (q, policy) => ['- [ ] a box before', '<!-- decision-sheet:start v1 -->', '## Needs you', '- [' + q + '] 1. Keep it?\r', '```', '- [ ] in code', '```', '- [x] 2. Done?', '<!-- decision-sheet:end -->',
+    '## After merge', '- [ ] a step', '<!-- decision-sheet:start v1 part=2 -->', '## Decided by policy', '- [' + policy + '] 3. Rule.', '<!-- decision-sheet:end -->'].join('\n');
+  // what taskLines() gives: each box outside the code block
+  const boxes = [0, 3, 7, 10, 13].map((line) => ({ line, at: 2 }));
+  const r = answerSheet(body(' ', ' '), boxes);
+  assert.deepEqual(r, { body: body('x', ' '), count: 1 });
+  assert.equal(answerSheet(r.body, boxes).count, 0);
 });
 
 test('sinceApproval walks the first parents: merges and own commits; a rebase gives null', () => {

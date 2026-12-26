@@ -1,0 +1,9 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  Finish and merge has a Select all button that ticks every pull request you can hand over; a second click clears them.
+  A pull request that you hand over no longer waits for its decision sheet: open questions get the recommended answer.
+internal: |
+  The pick mode still opens with no box ticked. `answerSheet()` in `features/merge-handover/rules.mjs` ticks the open
+  boxes under "Needs you" in the PR body; a "Decided by policy" line that the owner unticked still waits.

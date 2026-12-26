@@ -38,6 +38,33 @@ test('pick mode: no PR is ticked at the start, and only the ticked PR is handed 
   } finally { globalThis.confirm = old.confirm; }
 });
 
+test('Select all ticks each PR that can be picked, and a second click clears them', async () => {
+  const merge = [{ project: 'web', base: 'develop', prs: [pr(7), pr(9, { status: 'fork' })] }, { project: 'api', base: 'main', prs: [pr(7, { project: 'api' })] }];
+  const queues = merge.map((q) => ({ ...q, prs: q.prs.map((x) => ({ x })) }));
+  const boxes = [el({ mhPick: 'web#7' }), el({ mhPick: 'api#7' })], all = el(), go = el(), open = el(), cancel = el();
+  const parts = { '[data-mh-open]': [open], '[data-mh-cancel]': [cancel], '[data-mh-pick]': boxes, '[data-mh-all]': [all], '[data-mh-go]': [go] };
+  const posts = [], old = globalThis.confirm;
+  globalThis.confirm = () => true;
+  try {
+    bindHandover({ querySelectorAll: (s) => parts[s] || [] }, 'acme', merge, { post: async (url, d) => { posts.push(d); return { ok: true }; }, renderChecklist: async () => {} });
+    open.click();
+    assert.match(mhBarHtml('acme', queues), /data-mh-all="1">Select all</);
+    all.click();
+    assert.deepEqual([boxes.map((b) => b.checked), all.textContent, go.disabled, go.textContent], [[true, true], 'Select none', false, 'Finish and merge 2 PRs']);
+    assert.match(mhBarHtml('acme', queues), />Select none</, 'a repaint keeps the picks');
+    assert.equal(posts.length, 0, 'Select all starts nothing');
+    boxes[0].checked = false;
+    boxes[0].change();
+    assert.equal(all.textContent, 'Select all', 'one PR is not ticked');
+    all.click();
+    all.click();
+    assert.deepEqual([boxes.map((b) => b.checked), all.textContent, go.disabled], [[false, false], 'Select all', true]);
+    all.click();
+    await go.click();
+    assert.deepEqual(posts[0].prs.map((x) => x.project + '#' + x.number), ['web#7', 'api#7'], 'the PR of a fork is not sent');
+  } finally { cancel.click(); globalThis.confirm = old; }
+});
+
 test('the row shows the hand-over, its reason when it needs the owner, and the button', () => {
   const on = mhStateHtml('acme', pr(7, { handover: { state: 'on', why: 'its checks run', owner: false } }), E);
   assert.ok(on.includes('Handed over') && on.includes('Take back') && !on.includes('mh-why'));

@@ -21,16 +21,17 @@ const setup = (ns = [7]) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'handover-'));
   dirs.push(dir);
   const proj = { name: 'acme-web', group: G, root: '/x/acme-web', hasPipeline: true, issuesUrl: 'https://github.com/' + REPO + '/issues/' };
-  const t = { dir, merges: [], asks: [], ready: [], notes: [], cards: [], events: [], pause: null, busy: false, chat: { ok: true }, commits: [], ahead: '0', files: [], locks: 0,
+  const t = { dir, merges: [], asks: [], edits: [], ready: [], notes: [], cards: [], events: [], pause: null, busy: false, chat: { ok: true }, commits: [], ahead: '0', files: [], locks: 0,
     prs: Object.fromEntries(ns.map((n) => [n, view(n)])), rows: ns.map((n) => ({ project: proj.name, slug: 'w' + n, number: n, status: 'ready', why: 'why', head: A, red: [], after: null })) };
   const list = { at: 1, byBranch: Object.fromEntries(ns.map((n) => ['auto/w' + n, { number: n, state: 'OPEN', base: 'develop' }])) };
   const known = {
     allProjects: () => [proj], groupChatProj: (g) => (g === G ? 'chat-' + g : null), prLists: { [proj.root]: list }, refreshPrList: async () => {},
     ledgerNow: () => ({ LEDGER_DIR: dir, mergeQueuesOf: () => [{ project: proj.name, base: 'develop', prs: t.rows }] }),
     launchNow: () => ({ pause: { reason: () => t.pause } }), holdsLock: () => true, fence: () => {}, ghProblem: (x) => x, canNotify: () => true, mutedNow: () => false,
-    gh: async (p, a) => {
+    gh: async (p, a, input) => {
       const url = a.find((x) => x.startsWith('repos/')) || '';
       if (a[1] === 'view') return { ok: true, out: JSON.stringify(t.prs[a[2]]) };
+      if (a[1] === 'edit') { t.edits.push(input); t.prs[a[2]].body = input; return { ok: true, out: '' }; }
       if (a[1] === 'ready') { t.ready.push(+a[2]); t.prs[a[2]].isDraft = false; return { ok: true, out: '' }; }
       if (/\/commits\?/.test(url)) return { ok: true, out: t.commits.map((c) => JSON.stringify(c)).join('\n') };
       if (/\/compare\//.test(url)) return { ok: true, out: t.ahead + '\n' };
@@ -160,6 +161,43 @@ test('an open box, a red check, a running check, a changed target and a busy pla
   t.busy = true;
   await t.tick();
   assert.equal(t.merges.length, 0);
+});
+
+test('the hand-over answers the decision sheet with the recommended options, then the PR merges', async () => {
+  const sheet = (q, policy = 'x') => '<!-- decision-sheet:start v1 -->\n## Needs you\n- [' + q + '] 1. Keep it?\n## Decided by policy\n- [' + policy + '] 2. Rule.\n<!-- decision-sheet:end -->';
+  const t = setup();
+  await t.give();
+  t.prs[7].body = sheet(' ');
+  Object.assign(t.rows[0], { status: 'answer', sheet: true });
+  await t.tick();
+  await t.tick();
+  assert.deepEqual([t.edits, t.merges.length, t.of().owner, t.cards.length], [[sheet('x')], 0, false, 0], 'one edit, and no message to the owner');
+  Object.assign(t.rows[0], { status: 'ready', sheet: false });
+  await t.tick();
+  assert.equal(t.merges.length, 1);
+
+  const no = setup();
+  await no.give();
+  no.prs[7].body = sheet('x', ' ');
+  Object.assign(no.rows[0], { status: 'answer', sheet: true });
+  await no.tick();
+  assert.deepEqual([no.edits.length, no.merges.length, no.of().owner], [0, 0, true], 'a policy line that the owner unticked waits');
+
+  const red = setup();
+  await red.give();
+  red.prs[7].body = sheet('x');
+  Object.assign(red.rows[0], { status: 'answer', sheet: true });
+  await red.tick();
+  assert.deepEqual([red.merges.length, red.of().owner], [0, true], 'the sheet step never merges');
+
+  const code = setup();
+  await code.give();
+  Object.assign(code.prs[7], { body: sheet(' '), headRefOid: B });
+  Object.assign(code.rows[0], { status: 'answer', sheet: true });
+  code.commits = [{ sha: B, parents: [A] }];
+  code.files = [{ filename: 'src/a.ts', patch: '+x' }];
+  await code.tick();
+  assert.deepEqual([code.edits.length, code.of().state], [0, 'returned'], 'new code is not answered');
 });
 
 test('a draft is marked ready one time, and merges at the next check', async () => {
