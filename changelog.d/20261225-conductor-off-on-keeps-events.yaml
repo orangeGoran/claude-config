@@ -1,0 +1,20 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  When you turn the conductor off and on again to end a pause, the events that
+  waited are not lost any more. A switch that is off for less than 60 seconds
+  keeps them, and the conductor gets them after the switch is on. A longer off
+  deletes them, as before. An event that comes while the switch is off still
+  does not go to the conductor.
+internal: |
+  `conductor.json` has a new field `offAt` (ms, null while on), written by
+  `POST /api/conductor` when the switch goes off. The off branch of
+  `conductorDeliver()` keeps the queue, the sending file and the carrier while
+  `offKeeps()` is true (`OFF_KEEP_MS`, 60 s). An off with no `offAt` (an old
+  file) deletes at once. A batch whose turn was running at the off goes out a
+  second time (at least once). `GET /api/ledger` also shows `offAt`. The
+  `fail-next` marker of the fake claude in the conductor tests can hold a
+  count, which removes a race in the notes test (#505).
+customer:
+  en: Turning the conductor off and on again within 60 seconds no longer loses the events that were waiting for it. Events that come while it is off still do not reach it.

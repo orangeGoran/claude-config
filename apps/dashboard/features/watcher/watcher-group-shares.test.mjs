@@ -5,14 +5,15 @@
 //   node .claude/scripts/check-slot.mjs one apps/dashboard/features/watcher/watcher-group-shares.test.mjs
 import { test } from 'node:test';
 import { assert, mkdirSync, writeFileSync, existsSync, rmSync, path, tmp, git, RUNNING_SCRIPT, makeRepo, goRepo, goPlan, register, unregister,
-  argsOf, report, settle, until, tick, ticks, quiet, events, ofType, postTo, setPrs, prRow, planText, plan, setCap, setLoad, CALM, HIGH, queueDir,
+  argsOf, report, AHEAD, fakeRun, settle,until, tick, ticks, quiet, events, ofType, postTo, setPrs, prRow, planText, plan, setCap, setLoad, CALM, HIGH, queueDir,
   queuePlans, launchIn, launchGo, inLineWith, itemPath, runningNow, holdAt, tickServer } from './watcher-helpers.mjs';
 
 const waitsFor = (group, used = 0, slots = 1) => `waits for ${group}: ${used} of its ${slots} slots are in use (slot shares)`;
 const MET = 'gs-api PR #1 merged';
 const ASKS = '\n## Questions for the PO\n\n- Which columns does the order list show?\n';
-// a launcher that gives each started and each resumed plan a RUNNING report, so it counts as a run
-const SCRIPT = RUNNING_SCRIPT + 'if [ "$1" = "--resume" ]; then printf \'# Auto-run: x\\n\\n## Status: RUNNING\\n\' > ".plans/auto-runs/$2.md"; fi\n';
+// a launcher that gives each started and each resumed plan a RUNNING report before its arguments line, so it counts as a run
+const SCRIPT = RUNNING_SCRIPT.replace('echo "$*"', () =>
+  `if [ "$1" = "--resume" ]; then printf '# Auto-run: x\\n\\n## Status: RUNNING\\n' > ".plans/auto-runs/$2.md"; touch -t ${AHEAD} ".plans/auto-runs/$2.md"; fi\necho "$*"`);
 
 // a gate check stays fresh for a minute: with the short test intervals the text of a row could go before the test reads it
 const FRESH = { DASH_GATE_FRESH_MS: '60000' };
@@ -44,7 +45,7 @@ const scene = async (prefix, repos, { cap = 2, on = ownServer } = {}, fn) => {
       await quiet();
       return argsOf(roots[id]);
     },
-    running: (id, slug) => report(roots[id], slug, 'RUNNING'),
+    running: (id, slug) => fakeRun(roots[id], slug),
     ends: (id, slug) => report(roots[id], slug, 'PR OPEN — https://example.test/pr/1'),
     order: async (...keys) => assert.equal((await postTo(p, '/api/start-order', { order: keys })).ok, true),
   };
@@ -140,7 +141,6 @@ test('a lent slot stops no run, and its next free slot goes to the group below i
     await quiet();
     assert.equal(await runningNow(w.p), 2, 'both runs of acme go on');
     assert.deepEqual([argsOf(w.roots.a), argsOf(w.roots.b)], [[], []]);
-    w.running('a', 'r2');
     w.ends('a', 'r1');
     assert.deepEqual(await w.starts('b', 1), ['--to-pr b1.md']);
     assert.deepEqual(argsOf(w.roots.a), [], 'the earlier plan of acme waits');

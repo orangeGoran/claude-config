@@ -19,6 +19,8 @@ export const FRESH_GROWTH = 20000;
 export const MESSAGE_MAX = 19500;
 /** After this many failed deliveries in a row, the delivery pauses. */
 export const FAILS_TO_PAUSE = 3;
+/** A switch that is off for less than this many ms keeps the queue and the sent batch (offKeeps()). */
+export const OFF_KEEP_MS = 60000;
 /** The text of the notes turn before a fresh session. */
 export const SAVE_NOTES_TEXT = 'Your session ends after this turn. Save the open points, the state of each ticket and your next steps with dash note, one note per point. Do nothing else.';
 /** The slug of a project's first lead chat (slot 1). The chat routes take `lead` (the project name) and a slug of LEAD_SLUGS. */
@@ -48,13 +50,14 @@ const BULLET_MAX = 300;
 export const BULLETS_MAX = 50;
 
 /**
- * Gives the settings of one group from the raw conductor.json value `raw`: `{ on, freshAtTokens, gen, maxRounds, board, leadAuto, shadow }`.
+ * Gives the settings of one group from the raw conductor.json value `raw`: `{ on, freshAtTokens, gen, maxRounds, board, leadAuto, shadow, offAt }`.
  * `on` is true only for `true`. `freshAtTokens` is `raw.freshAtTokens` when it is an integer from FRESH_AT_MIN to
  * FRESH_AT_MAX, else FRESH_AT_DEFAULT. `gen` is `raw.gen` when it is a whole number of 0 or more, else 0.
  * `maxRounds` is `raw.maxRounds` when it is an integer from ROUNDS_MIN to ROUNDS_MAX, else null (ask the owner).
  * `board` is `raw.board` when validBoard() accepts it, else null (no GitHub Projects board).
  * `leadAuto` is true only for `true`: the lead chats of the group then run in the permission mode Auto.
  * `shadow` is `raw.shadow` when it is in SHADOW_ENGINES (an engine that gets each batch too and only advises), else null.
+ * `offAt` is the time of the last off (ms since 1970) when it is a finite number and the switch is off, else null.
  */
 export function conductorSettings(raw) {
   const r = raw && typeof raw === 'object' ? raw : {};
@@ -67,7 +70,20 @@ export function conductorSettings(raw) {
     board: validBoard(r.board) ? r.board : null,
     leadAuto: r.leadAuto === true,
     shadow: SHADOW_ENGINES.includes(r.shadow) ? r.shadow : null,
+    offAt: r.on !== true && Number.isFinite(r.offAt) ? r.offAt : null,
   };
+}
+
+/**
+ * Tells if a conductor that is off keeps its waiting events at the time `now` (ms): the settings `s` say off, and the
+ * off is less than OFF_KEEP_MS old. The owner ends a pause with a short off and on, and that must not lose events.
+ * An off with no saved time keeps nothing.
+ * Example: off at 14:00:00 → true at 14:00:20, false at 14:01:00.
+ */
+export function offKeeps(s, now) {
+  if (s.on || !Number.isFinite(s.offAt)) return false;
+  const age = now - s.offAt;
+  return age >= 0 && age < OFF_KEEP_MS;
 }
 
 // a GitHub owner (1-39 letters, digits, `-` and `_`, not first; `_` is in managed user logins such as `ana_acme`)

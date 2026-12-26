@@ -5,7 +5,7 @@
 //   node .claude/scripts/check-slot.mjs one apps/dashboard/features/watcher/watcher-limit-resume.test.mjs
 import { test } from 'node:test';
 import { assert, mkdirSync, writeFileSync, existsSync, rmSync, utimesSync, path, PIPE_SCRIPT, makeRepo, register, unregister,
-  argsOf, report, settle, ticks, tick, until, quiet, events, ofType, watchJson, notes, postTo, resetGate, holdOf, stateDir,
+  argsOf, report, AHEAD, settle,ticks, tick, until, quiet, events, ofType, watchJson, notes, postTo, resetGate, holdOf, stateDir,
   tickServer, stop, home, port, setPrs, prRow, planText, chatState, writeSprint, ghDir, plan, setCap, setLoad, CALM, HIGH } from './watcher-helpers.mjs';
 
 const central = () => path.join(home, '.claude', 'pipeline-dashboard');
@@ -46,8 +46,9 @@ const recOf = (name, slug = 'a') => watchJson(name)?.limitResumes?.[slug];
 const plans = (...slugs) => Object.fromEntries(slugs.map((s) => [s, '# Plan: ' + s + '\n\n## Goal\n\nDo it.\n']));
 // a launcher that logs its arguments and refuses every resume
 const REFUSE_SCRIPT = PIPE_SCRIPT + 'if [ "$1" = "--resume" ]; then echo "worktree is gone"; exit 1; fi\n';
-// a launcher whose resume sets the run report back to RUNNING, as a real resumed run does
-const RESUME_RUNNING = PIPE_SCRIPT + 'if [ "$1" = "--resume" ]; then printf \'# Auto-run: x\\n\\n## Status: RUNNING\\n\' > ".plans/auto-runs/$2.md"; fi\n';
+// a launcher whose resume sets the run report back to RUNNING before its arguments line, as a real resumed run does
+const RESUME_RUNNING = PIPE_SCRIPT.replace('echo "$*"', () =>
+  `if [ "$1" = "--resume" ]; then printf '# Auto-run: x\\n\\n## Status: RUNNING\\n' > ".plans/auto-runs/$2.md"; touch -t ${AHEAD} ".plans/auto-runs/$2.md"; fi\necho "$*"`);
 
 test('limit resume: a stop resumes once after its reset; a new session stop resumes again', async () => {
   const root = makeRepo('lr-once', { plans: plans('a') });

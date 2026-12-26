@@ -74,6 +74,8 @@ export function renderList() {
     bad: ctx.plans.filter(isBad).length, ready: ctx.plans.filter(isReady).length });
   // the Plans icon counts the plans of the pick that wait for you (the Board's Needs you column)
   ctx.drawPlansBtn?.();
+  // the open plan is marked in "Needs you now" of the conductor dock too
+  ctx.markDockPlan?.();
   const inPick = ctx.plans.filter((p) => ctx.scopeHas(ctx.projScope, p.project, ctx.state));
   const live = inPick.filter((p) => p.live);
   const inflight = inPick.filter(isInflight);

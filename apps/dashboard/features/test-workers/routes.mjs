@@ -15,6 +15,7 @@ import { BENCH_V, lineMark } from '../../../test-worker/bench.mjs';
 import { ENDED, HERE_NAME, STATUS_PHASES, makeBook } from './book.mjs';
 import { contact, makeHealth } from './health.mjs';
 import { makeHereSpeed } from './here-speed.mjs';
+import { JOBS_DIR, makeJobStore } from './job-store.mjs';
 import { makeSnaps } from './snapshot.mjs';
 import { NAME_RE, startWorkerPort } from './worker-port.mjs';
 
@@ -321,6 +322,8 @@ export function offerOf(b) {
  * this computer itself), builds and starts nothing.
  * The `rootCheckMs` option replaces the 1 s that an offer waits for its lookup and root check, and `rootLimitMs` the
  * 10 s limit of one root check or origin lookup (tests).
+ * With a worker port and no other live dashboard in `remote.json`, the book keeps its jobs in `<CENTRAL>/test-worker-jobs/`
+ * (`book.setStore()`, job-store.mjs), so a restart loses no running job and no result; one log line gives the count.
  * `close()` stops the worker port, the expire timer and the speed check, and deletes `remote.json` (pid rule). Only tests call it.
  * With no `book` option it makes the book with the stall rule (`stallMs` twice the 5 s expire timer), the placement by
  * speed (`benchV` BENCH_V, `hereSpeed` the score of the speed check, null before it starts, kept HERE_KEEP_MS), writes one
@@ -417,6 +420,12 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
         port = conf.port ?? WORKER_PORT;
         // a loopback address is of no use on another computer
         if (bind !== '127.0.0.1' && bind !== '::1') join = { url: `http://${bind.includes(':') ? `[${bind}]` : bind}:${port}`, token };
+        // before the port listens, so no worker and no wrapper asks for a job that is not back yet. A second dashboard
+        // must not take the jobs of the live one
+        if (!otherLive(remoteFile)) {
+          const kept = book.setStore(makeJobStore(path.join(ctx.CENTRAL, JOBS_DIR)));
+          if (kept) log(`test workers: ${kept} job(s) kept from before the restart`);
+        }
         wp = start({ bind, port, token, book, snaps, log });
         started = wp.ready.then(() => {
           // two dashboards that share a pool: the live file of the other one stays
@@ -427,6 +436,7 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
           listening = true;
           startHere();
         }, () => {
+          book.setStore(null);
           log('test workers: no worker port; waiting test parts stay in the local line');
           port = null;
         });
