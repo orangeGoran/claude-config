@@ -499,6 +499,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const ckTabKey = (g) => 'ck:' + g;
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^function ckTargets\(pick\) \{[\s\S]*?\n\}$/m)}
+    const markOpenPlan = () => {};   // open-mark.js has its own test
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
     return { renderChecklist, calls, els, synced, ckSearch, clickables, sprints, opened, peeks, document,
       get selected() { return selected; },

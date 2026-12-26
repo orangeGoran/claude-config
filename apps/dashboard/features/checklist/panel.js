@@ -3,6 +3,7 @@ import { dock, dockOn, initDock, paintDock, setDockLeads } from './dock.js';
 import { initLeadHistory, openLeadHistory } from './lead-history.js';
 import { initShadowView, openShadowView } from './shadow-view.js';
 import { setIconText } from '../../page/js/icons.js';
+import { markOpenPlan } from './open-mark.js';
 import { ckTabKey, isCkKey } from '../../page/js/shell/ck-tab.js';
 
 let ctx;
@@ -20,6 +21,8 @@ export function initChecklistPanel(operations) { ctx = operations;
   // the Shadow dialog of the conductor bar: the conductor's actions next to the shadow's, per batch
   initShadowView({ esc: ctx.esc, escA: ctx.escA, post: (u, b) => ctx.post(u, b) });
  }
+/** Marks the open plan in "Needs you now" of the conductor dock. renderList() calls it: the open plan can be another one. */
+function markDockPlan() { if (dockOn()) markOpenPlan(dock.body, ctx.selected); }
 /** Makes `g` the group of the checklist and saves it in this browser. */
 function pickGroup(g) { ctx.checkGroup = g; try { localStorage.setItem('dash-check-group', g); } catch {} }
 /**
@@ -210,6 +213,7 @@ async function renderChecklist(byUser) {
   if (!byUser && focused && focused.matches && focused.matches('select[data-sprint-engine]') && body.contains(focused) && document.hasFocus()) return;
   body._ck = key;
   paint(body, ctx.checklistHtml(d, ctx.ckChat && ctx.ckChat.all ? null : ctx.ckChat, part));
+  markOpenPlan(body, ctx.selected);
   body.querySelectorAll('[data-lead]').forEach((btn) => btn.addEventListener('click', () => {
     // a button with no data-slot (the sprint's Open <project> lead) opens slot 1; data-lead="" is the Conductor button
     ctx.ckChat = btn.dataset.lead ? { project: btn.dataset.lead, slug: btn.dataset.slot || ctx.LEAD_SLUG } : null;
@@ -455,4 +459,4 @@ function openGroupForm(client) {
 }
 
 
-export { CK_DRAWER, ckDrawer, showDockChat, showAllChat, showChecklist, showSprint, renderChecklist, paintCkChats, bindCkCond, openBoardForm, openTrustedForm, openGroupForm };
+export { CK_DRAWER, ckDrawer, showDockChat, showAllChat, showChecklist, showSprint, renderChecklist, markDockPlan, paintCkChats, bindCkCond, openBoardForm, openTrustedForm, openGroupForm };
