@@ -20,7 +20,7 @@ The group view, the plan list and the Groups page open at once, also while many 
 
 1. **The page gets the last state at once** (#514) — `.plans/20261225-203043-page-gets-last-state.md`
    - Scope: the page reads the last finished build while a new one runs, the group view uses that same build, the build gives the event loop free between rows, and the worktree list runs at most 4 `git` processes at a time.
-2. **Plan rows stay in memory** (#515) — not written yet
+2. **Plan rows stay in memory** (#515) — `.plans/20261226-021806-plan-rows-stay-in-memory.md`
    - Scope: a plan row is built again only when one of its sources changed (plan file, report, chat, pull request, worktree). Archived rows come first, because they are most of the rows. No synchronous child process (`lsof`) in a state build.
 3. **Changes come from file events** — not written yet
    - Scope: `fs.watch` on the plan, report and chat folders marks the changed rows, and a slow full check in small steps finds a missed event. The page, the watcher and the launch gate read the same rows. The check for live processes before a start stays.
