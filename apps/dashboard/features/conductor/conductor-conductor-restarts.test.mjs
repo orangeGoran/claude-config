@@ -104,7 +104,7 @@ test('e2e: a dashboard with no watcher and no other lock holder lets the owner c
   await stop(alone);
 });
 
-test('e2e: turning the switch off and on ends a pause, and the next event is delivered', async () => {
+test('e2e: turning the switch off and on ends a pause, and the event that waited and the next event are delivered', async () => {
   const w = await world('cd-unpause');
   await w.on(true);
   await w.send('warm');
@@ -120,9 +120,12 @@ test('e2e: turning the switch off and on ends a pause, and the next event is del
   await quiet();
   assert.equal(w.batches(29).length, 0, 'nothing is sent while paused');
   await w.on(false);
+  // a delivery try while the switch is off: a short off keeps the event that waited during the pause (offKeeps())
+  await tick();
   await w.on(true);
   await settle(() => w.ask().gen === 3 && w.ask().paused === false && w.ask().fails === 0, 'the reset of the owner dashboard');
-  // the merge tick delivers to the idle chat
+  await settle(() => w.batches(29).length === 1, 'the event that waited during the pause');
+  // the merge tick queues the event; the chat gets it at once, or after the turn of 29 (conductorSoon())
   await w.merge(30);
   await until(() => w.batches(30).length === 1, 'the next event delivered');
 });

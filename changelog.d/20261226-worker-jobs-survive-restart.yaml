@@ -1,0 +1,9 @@
+kind: fixed
+audience: both
+scope: dashboard
+summary: |
+  A dashboard restart no longer throws away the tests that run on test workers. A worker that ends its tests during the restart sends the result again, and the run takes it.
+internal: |
+  The job book saves each job in `~/.claude/pipeline-dashboard/test-worker-jobs/` (`features/test-workers/job-store.mjs`) and loads it at the start. A run with changes is saved from the moment that the worker has its files. Restart the dashboard after the merge (`npm run restart`).
+customer:
+  en: You can now restart the dashboard while tests run on test workers. The tests go on, and their results count.

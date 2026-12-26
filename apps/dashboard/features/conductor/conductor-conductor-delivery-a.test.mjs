@@ -1,4 +1,5 @@
 import { test, beforeEach } from 'node:test';
+import { OFF_KEEP_MS } from './conductor.mjs';
 import { assert, readFileSync, mkdirSync, writeFileSync, renameSync, existsSync, rmSync, realpathSync, watch, path, at, merged, DASH_RULE, sleep, WAIT_MS, freePort, home, port, envFor, startServer, stop, until, tick, ticks, settle, CHILD_MS, quiet, newHome, call, groupDir, readJson, world, two, server as sharedServer } from './conductor-helpers.mjs';
 
 let server;
@@ -210,6 +211,8 @@ test('e2e: the switch off and on during a carried batch: the old result acks not
   await w.merge(6);
   await settle(async () => (await w.cond()).sending === 1, 'the carried batch');
   await w.on(false);
+  // a delivery try while the switch is off: a short off keeps the batch (offKeeps())
+  await tick();
   await w.on(true);
   assert.equal(readJson(path.join(groupDir(w.g), 'conductor.json')).gen, 3);
   w.mark('hold', false);
@@ -234,6 +237,10 @@ test('e2e: a Stop of a batch that the switch off dropped does not pause the next
   // Stop marks the carried batch; the turn goes on, and the switch off drops the batch before the turn ends
   await call(port, '/api/chat/stop', { method: 'POST', body: { group: w.g, slug: 'conductor' } });
   await w.on(false);
+  // an off that is longer than OFF_KEEP_MS (written into the settings: the test does not wait a minute)
+  const file = path.join(groupDir(w.g), 'conductor.json');
+  writeFileSync(file + '.tmp', JSON.stringify({ ...readJson(file), offAt: Date.now() - 2 * OFF_KEEP_MS }));
+  renameSync(file + '.tmp', file);
   await settle(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0; }, 'the off tick');
   w.mark('hold', false);
   w.mark('deaf-stop', false);

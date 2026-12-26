@@ -85,7 +85,8 @@ else process.stdout.write('{}');
 // session id (ses-<n>, or the --resume id). Marker files in its folder change what it does:
 //   hold           a turn ends only when the file is removed, or on an interrupt; a message in the turn joins it
 //   hold-own       the same, and a message that came during the turn gets a turn of its own 500 ms after the result
-//   fail-next      the next result is error_during_execution (the file is removed)
+//   fail-next      the next result is error_during_execution (its text: how many results fail, empty = 1; the last one
+//                  removes the file)
 //   good-on-stop   an interrupt ends the turn with a good result
 //   deaf-stop      an interrupt is answered, but the turn goes on
 //   late-init      a turn says its session id (and starts) only 1.5 s after its first message
@@ -139,7 +140,11 @@ const endTurn = (ok) => {
   clearInterval(t.timer);
   turn = null;
   let sub = ok ? 'success' : 'error_during_execution';
-  if (has('fail-next')) { try { fs.unlinkSync(f('fail-next')); } catch {} sub = 'error_during_execution'; }
+  if (has('fail-next')) {
+    const left = (+fs.readFileSync(f('fail-next'), 'utf8') || 1) - 1;
+    if (left > 0) fs.writeFileSync(f('fail-next'), String(left)); else try { fs.unlinkSync(f('fail-next')); } catch {}
+    sub = 'error_during_execution';
+  }
   // limit-next (its text: the reset time in Unix seconds): the turn ends as Claude Code ends a turn at a usage limit
   if (has('limit-next')) {
     const r = +fs.readFileSync(f('limit-next'), 'utf8');
