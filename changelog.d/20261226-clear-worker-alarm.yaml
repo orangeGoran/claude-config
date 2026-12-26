@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  The alarm of a test worker that cannot run the tests of a project now shows when it failed the last time and the first time. A Clear button in the test line drawer removes it after you fixed the worker.
+internal: |
+  `POST /api/workers/dismiss` with `{ name }` (400 bad name, 409 no such alarm). `problems` of `GET /api/workers` has `at`, the time of the last refusal. A newer refusal gives a new alarm. Restart the dashboard after the merge (`npm run restart`).
+customer:
+  en: The alarm of a test worker now shows when it failed, and you can clear it with a button in the test line drawer.

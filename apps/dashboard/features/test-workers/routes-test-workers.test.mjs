@@ -844,3 +844,22 @@ test('POST /api/workers/forget: a connected worker is refused, a lost one leaves
     assert.deepEqual([after.workers.map((w) => w.name), after.problems], [['mini'], []]);
   } finally { await made.close(); f.done(); }
 });
+
+test('POST /api/workers/dismiss: the alarm of a refusal goes, also for a connected worker; a second call gives 409', async () => {
+  const port = await freePort();
+  const f = fake({ workers: { bind: '127.0.0.1', port } });
+  const t = Date.now();
+  f.ctx.loadJson = (file, fallback) => (path.basename(file) === 'test-workers-health.json'
+    ? { workers: { mini: { kind: 'refused', since: t - 9000, at: t - 5000, project: 'acme-web', reason: 'install failed', step: 'install', text: 'x', ringAt: 6, rung: true } } } : fallback);
+  const book = makeBook({ now: () => t });
+  const { call, made } = build(f, { book, here: fakeHere(null) });
+  try {
+    await made.started;
+    book.seen('mini', { budget: 6, os: 'darwin', caps: [] });
+    assert.deepEqual((await call('GET', '/api/workers')).obj.problems.map((p) => [p.kind, p.since, p.at]), [['refused', t - 9000, t - 5000]]);
+    assert.equal((await call('POST', '/api/workers/dismiss', { name: '../x' })).code, 400);
+    assert.deepEqual(await call('POST', '/api/workers/dismiss', { name: 'mini' }), { code: 200, obj: { ok: true } });
+    assert.deepEqual((await call('GET', '/api/workers')).obj.problems, []);
+    assert.equal((await call('POST', '/api/workers/dismiss', { name: 'mini' })).code, 409);
+  } finally { await made.close(); f.done(); }
+});

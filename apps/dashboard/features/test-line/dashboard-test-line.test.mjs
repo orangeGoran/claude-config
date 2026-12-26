@@ -84,6 +84,11 @@ const drawer = (answer, projScope, o = {}) => {
       return body.updates;
     }
     if (sel === 'button[data-tlforget]') return [];
+    if (sel === 'button[data-tldismiss]') {
+      body.dismisses = [...body.innerHTML.matchAll(/data-tldismiss="([^"]*)"/g)]
+        .map((m) => { const b = { dataset: { tldismiss: m[1] } }; b.addEventListener = (e, fn) => { b[e] = fn; }; return b; });
+      return body.dismisses;
+    }
     if (sel === '[data-open]') {
       body.links = [...body.innerHTML.matchAll(/<span class="plink"[^>]* data-open="([^"]*)"/g)]
         .map((m) => { const a = { dataset: { open: m[1] } }; a.addEventListener = (e, fn) => { a[e] = fn; }; return a; });
@@ -105,6 +110,7 @@ const drawer = (answer, projScope, o = {}) => {
     if (url === '/api/suite') return reply(o.suite ?? { branches: [] });
     if (url === '/api/suite/run') { posts.push(JSON.parse(init.body)); return reply(o.run ?? { ok: true, started: true }); }
     if (url === '/api/workers/update') { posts.push(JSON.parse(init.body)); return reply(o.update ?? { ok: true }); }
+    if (url === '/api/workers/dismiss') { posts.push(JSON.parse(init.body)); return reply(o.dismiss ?? { ok: true }); }
     if (url === '/api/workers' && 'workers' in o) return reply(o.workers);
     throw new Error('unknown url ' + url);
   };
@@ -624,4 +630,18 @@ test('a test worker that needs the owner: red words in the header pill, also wit
   await drawer(line, null, { pill: good, workers: { workers: [], jobs: [], problems: [] } }).pollPill();
   assert.doesNotMatch(good.innerHTML, /needs you/);
   assert.equal(good.set.has('tl-down'), false);
+});
+
+test('the Test line drawer: Clear of a refused worker posts its name, and a refused answer shows its error', async () => {
+  const line = { cores: 14, budget: 10, defaultBudget: 10, saved: null, used: 0, oldSlots: 0, waitingRuns: 0, tickets: [], runs: [] };
+  const workers = { port: 4897, workers: [], jobs: [], here: null,
+    problems: [{ name: 'mini', kind: 'refused', since: 1000, at: 2000, title: 'Test worker mini cannot run tests of acme-web', text: 'install failed.' }] };
+  const o = { workers };
+  const d = drawer(line, null, o);
+  await d.render();
+  await d.body.dismisses[0].click();
+  assert.deepEqual(d.posts, [{ name: 'mini' }]);
+  o.dismiss = { error: 'mini has no alarm to clear.' };
+  await d.body.dismisses[0].click();
+  assert.match(d.body.innerHTML, /mini has no alarm to clear\./);
 });

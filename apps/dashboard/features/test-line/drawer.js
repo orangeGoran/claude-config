@@ -149,8 +149,20 @@ function bindSuite(body) {
   }
 }
 let updateMsg = null;   // { text, at }: the error of the last Update of a worker, shown for 15 s
-/** Binds the Update buttons of the test workers in `body`: POST /api/workers/update, keep the error text, draw again. */
+/** Binds the Clear, Remove and Update buttons of the test workers in `body`: POST /api/workers/…, keep the error text, draw again. */
 function bindUpdate(body) {
+  for (const btn of body.querySelectorAll('button[data-tldismiss]')) {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      let j = null;
+      try {
+        const r = await fetch('/api/workers/dismiss', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: btn.dataset.tldismiss }) });
+        j = await r.json();
+      } catch { j = null; }
+      updateMsg = j?.ok ? null : { text: j?.error || 'the dashboard did not answer', at: Date.now() };
+      await renderTestLine();
+    });
+  }
   for (const btn of body.querySelectorAll('button[data-tlforget]')) {
     btn.addEventListener('click', async () => {
       if (!window.confirm('Remove the test worker ' + btn.dataset.tlforget + ' from the list? It comes back when it connects again.')) return;

@@ -93,7 +93,10 @@ export function problemText(name, p) {
  * problems are in `<CENTRAL>/test-workers-health.json`, so a restart forgets no lost worker and rings no problem twice.
  * - `tick()`: one check. Only the dashboard with the watcher lock rings: the file first, then one Telegram card and one
  *   Mac notification per problem, and one Telegram card when a problem that rang is over.
- * - `problems()`: the problems older than GRACE_MS, as `[{ name, kind, since, title, text }]`.
+ * - `problems()`: the problems older than GRACE_MS, as `[{ name, kind, since, at, title, text }]`: `since` is the first
+ *   time and `at` the last refusal (null for the other kinds).
+ * - `dismiss(name)`: the owner says that the refusal of a worker is fixed. The problem goes with no message, and a newer
+ *   refusal is a new problem. Gives false when the worker has no refusal.
  * - `missing(rows)`: the known names that `rows` does not have (the book forgets a worker after 10 min).
  * - `forget(name)`: removes a worker from the known ones.
  */
@@ -108,6 +111,13 @@ export function makeHealth(ctx, book, { now = Date.now, log = console.log } = {}
   let last = start;
   let text = JSON.stringify([...known]);
   let failed = false;
+  // name → { project, at }: the last refusal that the owner cleared. The book still has it until the worker runs a job
+  // or the dashboard restarts, and then it must not come back.
+  const cleared = new Map();
+  const rowsNow = () => book.workers().map((w) => {
+    const c = cleared.get(w.name);
+    return c && w.refused && (w.refused.project ?? null) === c.project && w.refused.at <= c.at ? { ...w, refused: null } : w;
+  });
   const save = () => {
     const t = JSON.stringify([...known]);
     if (t === text) return;
@@ -123,7 +133,7 @@ export function makeHealth(ctx, book, { now = Date.now, log = console.log } = {}
   return {
     tick() {
       const t = now();
-      const r = healthStep(known, book.workers(), t, { gap: t - last, canRing: ctx.holdsLock() });
+      const r = healthStep(known, rowsNow(), t, { gap: t - last, canRing: ctx.holdsLock() });
       last = t;
       known = r.known;
       save();
@@ -140,9 +150,19 @@ export function makeHealth(ctx, book, { now = Date.now, log = console.log } = {}
       const t = now();
       const due = (p) => (p && (p.rung || t >= p.ringAt) ? p : null);
       return [...known].map(([name, p]) => [name, due(p) ?? due(p?.under)]).filter(([, p]) => p)
-        .map(([name, p]) => ({ name, kind: p.kind, since: p.since, ...problemText(name, p) }));
+        .map(([name, p]) => ({ name, kind: p.kind, since: p.since, at: p.at ?? null, ...problemText(name, p) }));
     },
     missing: (rows) => [...known.keys()].filter((n) => !rows.some((w) => w.name === n)),
+    dismiss(name) {
+      const p = known.get(name);
+      const r = p?.kind === 'refused' ? p : p?.under;
+      if (!r) return false;
+      cleared.set(name, { project: r.project ?? null, at: now() });
+      const { under, ...rest } = p;
+      known.set(name, r === p ? null : rest);
+      save();
+      return true;
+    },
     forget(name) { known.delete(name); save(); },
   };
 }

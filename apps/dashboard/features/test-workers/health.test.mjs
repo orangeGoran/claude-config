@@ -128,3 +128,34 @@ test('a refusal that rang survives a restart, also while the worker is not conne
   h.run(5000);
   assert.match(h.cards[1], /OK again/);
 }));
+
+test('dismiss: the refusal goes with no message and stays away; only a newer refusal is a new problem', () => withDir((dir) => {
+  const h = build(dir, [row({ refused: refusal() })]);
+  h.run(GRACE_MS + 10_000);
+  assert.deepEqual(h.health.problems().map((p) => [p.since, p.at]), [[T, T]]);
+  assert.equal(h.health.dismiss('mini'), true);
+  assert.deepEqual(h.health.problems(), []);
+  h.run(GRACE_MS + 10_000);
+  assert.deepEqual([h.health.problems(), h.cards.length], [[], 1], 'the book still has the old refusal');
+  assert.equal(h.health.dismiss('mini'), false, 'nothing to clear');
+  h.rows = [row({ refused: refusal({ project: 'demo-api', at: T + 1 }) })];
+  h.run(5000);
+  assert.equal(JSON.parse(readFileSync(path.join(dir, HEALTH_FILE), 'utf8')).workers.mini.project, 'demo-api', 'another project is another problem');
+  h.health.dismiss('mini');
+  h.rows = [row({ refused: refusal({ at: h.t + 1000 }) })];
+  h.run(GRACE_MS + 10_000);
+  assert.deepEqual([h.health.problems().length, h.cards.length], [1, 2]);
+}));
+
+test('dismiss: a refusal under a lost problem goes, the lost problem stays', () => withDir((dir) => {
+  const h = build(dir, [row({ refused: refusal() })]);
+  h.run(GRACE_MS + 10_000);
+  h.rows = [];
+  h.restart();
+  h.run(5000);
+  assert.deepEqual(h.health.problems().map((p) => p.kind), ['refused']);
+  assert.equal(h.health.dismiss('mini'), true);
+  assert.deepEqual(h.health.problems(), []);
+  h.run(GRACE_MS + 10_000);
+  assert.deepEqual(h.health.problems().map((p) => p.kind), ['lost']);
+}));

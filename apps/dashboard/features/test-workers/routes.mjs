@@ -301,6 +301,8 @@ export function offerOf(b) {
  *   (`problems()` of makeHealth(), health.mjs).
  * - `POST /api/workers/forget` with `{ name }` → 200 `{ ok: true }` (a worker with no contact leaves the list, the order
  *   and the off list, so it gives no alarm), 400 `{ error: 'bad name' }`, 409 (the worker has contact) or 500.
+ * - `POST /api/workers/dismiss` with `{ name }` → 200 `{ ok: true }` (the alarm of a refusal goes; a newer refusal gives
+ *   a new alarm), 400 `{ error: 'bad name' }` or 409 (the worker has no such alarm).
  * - `POST /api/workers/update` with `{ name }` → 200 `{ ok: true }` (the worker pulls origin/main and starts again after
  *   its running jobs; `updating` of GET /api/workers shows it), 400 `{ error: 'bad name' }` or 409 with the reason (the
  *   worker is not known, or its code is too old to update itself).
@@ -749,6 +751,12 @@ export function testWorkersRoutes(ctx, { book, start = startWorkerPort, nets = o
       if (!name) return ctx.json(res, 400, { error: 'bad name' });
       if (book.update(name)) return ctx.json(res, 200, { ok: true });
       return ctx.json(res, 409, { error: name + ' cannot update itself: it is not connected, or it runs older code. Run git pull and start the worker again on that computer.' });
+    } },
+    { method: 'POST', path: '/api/workers/dismiss', handler: async ({ res, b }) => {
+      const name = b && typeof b === 'object' && typeof b.name === 'string' && NAME_RE.test(b.name) ? b.name : null;
+      if (!name) return ctx.json(res, 400, { error: 'bad name' });
+      if (health?.dismiss(name)) return ctx.json(res, 200, { ok: true });
+      return ctx.json(res, 409, { error: name + ' has no alarm to clear.' });
     } },
     { method: 'POST', path: '/api/workers/forget', handler: async ({ res, b }) => {
       const name = b && typeof b === 'object' && typeof b.name === 'string' && NAME_RE.test(b.name) ? b.name : null;
