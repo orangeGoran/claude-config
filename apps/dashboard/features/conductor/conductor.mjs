@@ -230,6 +230,8 @@ export function eventLine(e) {
     case 'sprint-checkpoint-missed': t = p + ' sprint ' + val(x.sprint) + ': checkpoint ' + val(x.checkpoint) + ' missed'; break;
     case 'sprint-po-review': t = p + ' sprint ' + val(x.sprint) + ': PO review of ' + val(x.pull) + ': ' + val(x.error); break;
     case 'sprint-auto-merge': t = autoMergeText(p, x); break;
+    case 'merge-handover': t = p + ' the PRs that the owner handed over to the dashboard: ' + val(x.merged) + ' merged, ' + val(x.waiting) + ' wait for the owner'
+      + (x.text ? ': ' + val(x.text) : '') + ' (the owner knows it)'; break;
     case 'sprint-merge-conflict': t = p + ' sprint ' + val(x.sprint) + ': the merge of origin/' + val(x.base) + ' into sprint/' + val(x.sprint)
       + ' has a conflict in ' + val(x.repo) + ': ' + (Array.isArray(x.files) ? x.files : []).map(val).join(', ') + ' (worktree ' + val(x.worktree) + ')'; break;
     case 'sprint-merge-stopped': t = p + ' sprint ' + val(x.sprint) + ': the merge of origin/' + val(x.base) + ' into sprint/' + val(x.sprint)

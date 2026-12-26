@@ -103,7 +103,7 @@ test('auto merge: off sends nothing; on marks the draft ready, then merges its c
   const name = 'am-on';
   const { group } = await world(name);
   try {
-    assert.deepEqual(await autoMerge(group), { on: false, able: true, waiting: [], error: null });
+    assert.deepEqual(await autoMerge(group), { on: false, able: true, waiting: [], projects: [{ name, on: false }], error: null });
     await ticks(3);
     await quiet();
     assert.deepEqual([readies(name), merges(name), reads(name)], [[], [], []], 'off');

@@ -191,3 +191,5 @@
                 font:inherit; font-size:calc(12.5px * var(--fs)); line-height:1.45; background:var(--bg); color:var(--fg);
                 border:1px solid var(--line); border-radius:8px; }
   #spedittext:focus-visible { outline:2px solid var(--accent); outline-offset:-1px; }
+  /* the merge setting of a group with more than one project: one box per project after the text */
+  .ck-sp-am-p { display:flex; flex-wrap:wrap; align-items:center; gap:2px 14px; }

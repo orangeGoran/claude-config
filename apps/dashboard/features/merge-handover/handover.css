@@ -1,0 +1,11 @@
+  /* "Finish and merge" in the Merge section of the checklist */
+  .mh-open { margin-left:auto; }
+  .mh-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 12px; margin:2px 0 6px; color:var(--dim); font-size:calc(12px * var(--fs)); }
+  .mh-bar > span:first-child { flex:1 1 220px; min-width:0; }
+  .mh-btns { display:inline-flex; gap:6px; }
+  .mh-box { width:16px; height:16px; margin:0; accent-color:var(--accent); cursor:pointer; }
+  .ck-yrow.ck-mrow.mh-pick { grid-template-columns:18px auto auto auto minmax(0, 1fr) auto; }
+  /* the reason goes on its own line under the row */
+  .mh-row2 { grid-column:1 / -1; display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; padding:0 0 2px; }
+  .mh-why { color:var(--dim); font-size:calc(12px * var(--fs)); overflow-wrap:anywhere; }
+  @media (pointer: coarse) { .mh-open, .mh-btns .mini, [data-mh-back] { min-height:44px; } .mh-box { width:22px; height:22px; } .ck-yrow.ck-mrow.mh-pick { grid-template-columns:24px auto auto auto minmax(0, 1fr) auto; } }

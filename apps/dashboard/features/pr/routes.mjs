@@ -794,5 +794,5 @@ export function githubRoutes(ctx) {
       return ctx.json(res, 200, r.ok ? { ok: true, notes: r.notes } : r);
     }) },
   ];
-  return { routes, prDetail, prImage, prAction, runPrAction, stackHold, readBoard, localFor, localFile, localPush, localDiscard };
+  return { routes, prDetail, prImage, prAction, runPrAction, mergeSettings, stackHold, readBoard, localFor, localFile, localPush, localDiscard };
 }

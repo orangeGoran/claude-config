@@ -80,6 +80,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
     ${pick(/^function bindCkCond\(bar, pick, body\) \{[\s\S]*?\n\}$/m)}
     const bindJumpCard = () => {};
     const bindSprintBox = () => {};
+    const bindHandover = () => {};
     // the peek and the search of features/checklist/peek.js
     const ckSearch = { q: '', composing: false, timer: 0 };
     const peekState = { sprints: [] };

@@ -1,0 +1,11 @@
+kind: added
+audience: internal
+scope: dashboard
+summary: |
+  You can hand over open pull requests that you checked: pick them in the Merge list, and the dashboard solves the
+  conflicts, waits for green checks and merges them. The automatic merge of a sprint now has one switch per project.
+internal: |
+  New feature folder `apps/dashboard/features/merge-handover/`: the picks are in `groups/<group>/merge-handover.json`, and
+  the watcher runs one step per check. Only merges of the target branch and changelog or version commits may follow the
+  approved commit. `POST /api/sprint/auto-merge` takes an optional `project`; a setting file with no `projects` field
+  still means all projects.

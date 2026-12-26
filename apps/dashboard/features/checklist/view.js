@@ -1,4 +1,5 @@
 import { icon } from '../../page/js/icons.js';
+import { mhHeadHtml, mhBarHtml, mhBoxHtml, mhStateHtml } from '../merge-handover/handover.js';
 let ctx;
 export function initChecklistView(operations) { ctx = operations; }
 
@@ -153,8 +154,8 @@ function checklistHtml(d, ckChat, part = 'all') {
       // where the items come from: the sprints of the rows, and "backlog" for rows in no sprint
       const from = [...new Set([...proposed.map((s) => s.name), ...you.map((r) => (where(r) || {}).name || r.sprint || '')])];
       const scope = from.filter(Boolean).concat(from.includes('') ? ['backlog'] : []).join(' + ');
-      const sec = (key, label, n, hint, body) => '<div class="ck-sec ck-ysec-' + key + '"><div class="ck-sec-h"><b>' + ctx.esc(label) + ' (' + n + ')</b>' +
-        (hint ? '<span class="ck-sec-hint">' + ctx.esc(hint) + '</span>' : '') + '</div><div class="ck-list">' + body + '</div></div>';
+      const sec = (key, label, n, hint, body, act = '') => '<div class="ck-sec ck-ysec-' + key + '"><div class="ck-sec-h"><b>' + ctx.esc(label) + ' (' + n + ')</b>' +
+        (hint ? '<span class="ck-sec-hint">' + ctx.esc(hint) + '</span>' : '') + act + '</div><div class="ck-list">' + body + '</div></div>';
       h += '<div class="ck-box ck-you" id="ckYou"><div class="ck-you-h"><h3>Needs you now <span class="ck-cnt">' + youN + '</span></h3>' +
         (scope ? '<span class="ck-you-scope">' + ctx.esc(scope) + '</span>' : '') + '</div>' +
         (kinds.length > 1 ? ctx.ckPillsHtml([['all', 'All', youN], ...kinds], yTab, 'data-ck-you-tab', '', '') : '');
@@ -205,16 +206,21 @@ function checklistHtml(d, ckChat, part = 'all') {
         const prHtml = (r) => '<a class="ck-pr" href="#" data-sopen="' + ctx.escA(r.project + '/' + r.slug) + '" data-ptab="plan" title="Open the plan of PR #' +
           ctx.escA(String(r.pr.number)) + '">PR #' + ctx.esc(String(r.pr.number)) + '</a>';
         // one row: the project, the PR, its tickets, the title (it gets the rest of the line), then the status
-        const mRow = ({ r, x }) => '<div class="ck-yrow ck-mrow">' + ctx.projPill(r.project) + prHtml(r) + '<span class="ck-mtks">' + tkHtml(r) + '</span>' +
+        // while the owner picks PRs for "Finish and merge", a tick box comes first; the hand-over state goes under the row
+        const E = { esc: ctx.esc, escA: ctx.escA };
+        const mRow = ({ r, x }) => {
+          const box = mhBoxHtml(d.group, x, E), state = mhStateHtml(d.group, x, E);
+          return '<div class="ck-yrow ck-mrow' + (box ? ' mh-pick' : '') + '">' + box + ctx.projPill(r.project) + prHtml(r) + '<span class="ck-mtks">' + tkHtml(r) + '</span>' +
           '<a class="ck-yt" href="#" data-sopen="' + ctx.escA(r.project + '/' + r.slug) + '" title="' + ctx.escA(r.title || r.slug) + '">' + ctx.inline(r.title || r.slug) + '</a>' +
-          (x ? '<span class="chip' + (x.cls ? ' ' + ctx.escA(x.cls) : '') + '" title="' + ctx.escA(x.why) + '">' + ctx.esc(x.label) + '</span>' : '') + '</div>';
+          (x ? '<span class="chip' + (x.cls ? ' ' + ctx.escA(x.cls) : '') + '" title="' + ctx.escA(x.why) + '">' + ctx.esc(x.label) + '</span>' : '') + (state ? '<div class="mh-row2">' + state + '</div>' : '') + '</div>';
+        };
         // the line over a queue: its target branch, its count, and what the owner does next there
         const qLine = (q) => '<div class="ck-msp">' + (q.base ? ctx.esc(q.project) + ' → <b>' + ctx.esc(q.base) + '</b>' : ctx.esc(q.project)) +
           ' <span class="dim">· ' + q.prs.length + '</span>' + (q.next ? ' · <b class="ck-mnext">merge next: #' + ctx.esc(String(q.next)) + '</b>'
             : q.answer ? ' · answer next: #' + ctx.esc(String(q.answer)) : '') + '</div>';
         const nReady = queues.filter((q) => q.next).length;
         h += sec('merge', 'Merge', merge.length, nReady ? 'one queue per target branch' : 'one queue per target branch · none is ready now',
-          queues.map((q) => qLine(q) + q.prs.map(mRow).join('')).join(''));
+          mhBarHtml(d.group, queues) + queues.map((q) => qLine(q) + q.prs.map(mRow).join('')).join(''), mhHeadHtml(d.group, queues));
       }
       if (review.length && shows('review')) {
         h += sec('review', 'Review a plan', review.length, 'open the plan to unblock it',
