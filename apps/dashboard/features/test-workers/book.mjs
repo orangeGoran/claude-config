@@ -46,6 +46,13 @@ export const HERE_NAME = '@here';
 export const STATUS_MAX_MS = 30 * 1000;
 
 const HOLDS = new Set(['reserved', 'waiting', 'handed', 'run']);
+/** The job states that a store keeps over a dashboard restart (`setStore()`). */
+const KEPT = new Set(['waiting', 'handed', 'run', 'done', 'refused']);
+/** The phases in which the worker has all files of the run: it asks the dashboard for no patch and no snapshot after them. */
+const FILES_HERE = new Set(['submodules', 'install', 'test', 'done']);
+/** The job fields that a store keeps: no patch data (up to 8 MB), no status and no clock that a restore sets again. */
+const KEPT_KEYS = ['id', 'spec', 'state', 'worker', 'hold', 'snap', 'patch', 'patchSha', 'patchBytes', 'filesHere', 'hands', 'since', 'firstAt',
+  'testAt', 'statusSeq', 'code', 'output', 'root', 'cut', 'reason', 'detail', 'endedAt'];
 
 /**
  * The 8 phases of a job status, as PHASES of apps/test-worker/job-status.mjs (dashboard code imports nothing from
@@ -283,6 +290,13 @@ export function refusalDetail(d) {
  * - `testRuns()` → `[{ id, worker, project, suite, part, parts, args, ms, code, output }]` of the jobs whose tests run or are
  *   done: `ms` is the time since the first beat with the phase `test` (up to the end of a done job), `code` and `output`
  *   are null while it runs. A job that ended before such a beat is not in it. The test line makes its time estimates from it.
+ * - `setStore(store)`: keeps the jobs over a dashboard restart; null stops it. `store` is makeJobStore() of job-store.mjs.
+ *   The call takes the jobs of `store.load()` that the book does not know, with new clocks (a restart is no time without a
+ *   beat, a poll or a read), and gives their count. From then the book saves a job at each change of its state, and drops
+ *   it from the store when it ends with no result or is forgotten. Not saved: a queued or reserved job (the wrapper
+ *   offers it again), and a job whose worker still needs its patch or snapshot from this dashboard (the wrapper then runs
+ *   the part again). A store error changes no job. Example: `mini` runs `812-3-1`, the dashboard restarts, and the done of
+ *   `mini` gives 'ok'; `job('812-3-1')` then has the result.
  * - `expire()`: drops reservations with no confirm for 10 s (a patch offer: 30 s with no upload, 20 s after
  *   the upload) and queued jobs with no offer or read for 60 s,
  *   sends a handed job with no receipt for 15 s back to the queue (lost after 2 hands), loses waiting jobs after
@@ -298,6 +312,19 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
   // the owner's order: worker name → place (1 first)
   let rank = new Map();
   let last = now();
+  // the job files (setStore()), or null
+  let store = null;
+
+  /** Saves the job in the store when a restart can go on with it; a store error changes no job. */
+  const keep = (j) => {
+    if (!store || !KEPT.has(j.state)) return;
+    if (!ENDED.has(j.state) && j.spec.patch === true && !j.filesHere) return;
+    try { store.save(Object.fromEntries(KEPT_KEYS.map((k) => [k, j[k]]))); } catch { /* a restart loses this job */ }
+  };
+  /** Drops the job from the store. */
+  const unkeep = (id) => {
+    try { store?.drop(id); } catch { /* the next start drops it */ }
+  };
 
   /** The place of this computer in the owner's order, or null. */
   const hereRank = () => rank.get(HERE_NAME) ?? null;
@@ -349,6 +376,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     j.state = state;
     j.endedAt = now();
     j.patchData = null;
+    if (KEPT.has(state)) keep(j); else unkeep(j.id);
     say(state, { id: j.id, worker: j.worker, reason: j.reason, code: j.code, ...(j.detail ? { step: j.detail.step, exit: j.detail.code } : {}) });
   };
   /**
@@ -389,6 +417,8 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     j.firstAt ??= now();
     j.hands = (j.hands || 0) + 1;
     j.beat = now();
+    // before the answer goes out: a restart right after it must know the job
+    keep(j);
     poll.resolve(payload(j));
     say('handed', { id: j.id, worker: j.worker, hands: j.hands });
     return true;
@@ -413,7 +443,10 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
     if (c === null) { j.status = null; return; }
     if (c.seq > (j.statusSeq ?? -1)) {
       j.status = c; j.statusSeq = c.seq;
+      const had = [j.filesHere, j.testAt];
+      if (FILES_HERE.has(c.phase)) j.filesHere = true;
       if (c.phase === 'test') j.testAt ??= c.at;
+      if (had[0] !== j.filesHere || had[1] !== j.testAt) keep(j);
     }
   };
   /** Gives the kept status of `j` with its age `ageMs` and no `at`, or null (no status, or older than STATUS_MAX_MS). */
@@ -533,6 +566,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         if (j.hands < MAX_HANDS) {
           j.state = 'waiting';
           j.at = t;
+          keep(j);
           say('again', { id: j.id, worker: j.worker });
           hand(j);
         } else {
@@ -541,7 +575,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         }
       } else if (j.state === 'waiting' && t - j.at >= WAITING_MS) { j.reason = 'no poll'; end(j, 'lost'); }
       else if (j.state === 'run' && t - j.beat >= BEAT_MS) { j.reason = 'no beat'; end(j, 'lost'); }
-      else if (ENDED.has(j.state) && t - j.endedAt >= KEEP_MS) jobs.delete(id);
+      else if (ENDED.has(j.state) && t - j.endedAt >= KEEP_MS) { jobs.delete(id); unkeep(id); }
       // the reader rule: a wrapper that gave up reads no more; its job ends and the worker stops at its next beat
       if (HOLDS.has(j.state) && j.state !== 'reserved' && j.read !== undefined && t - j.read >= READ_MS) {
         j.reason = 'no reader';
@@ -695,6 +729,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         if (j.state === 'lost') return null;
         j.state = 'waiting';
         j.at = now();
+        keep(j);
         return 'waiting';
       }
       if (HOLDS.has(j.state)) j.read = now();
@@ -713,6 +748,7 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
         j.state = 'run';
         j.beat = now();
         keepStatus(j, status);
+        keep(j);
         say('received', { id: j.id, worker: j.worker });
         return 'ok';
       }
@@ -792,6 +828,21 @@ export function makeBook({ now = Date.now, stallMs = 0, note = () => {}, patchSt
       w.update ??= 'asked';
       match();
       return true;
+    },
+
+    setStore(next) {
+      store = next;
+      let count = 0;
+      for (const r of store?.load() ?? []) {
+        if (jobs.has(r.id)) continue;
+        // a file of another version or a file that a person changed
+        if (!KEPT.has(r.state) || !r.spec || typeof r.spec !== 'object' || typeof r.worker !== 'string' || !Number.isInteger(r.hold)) { unkeep(r.id); continue; }
+        const j = Object.fromEntries(KEPT_KEYS.filter((k) => r[k] !== undefined).map((k) => [k, r[k]]));
+        if (!ENDED.has(j.state)) j.at = j.handedAt = j.beat = j.read = now();
+        jobs.set(j.id, j);
+        count++;
+      }
+      return count;
     },
 
     setOff(names) {
