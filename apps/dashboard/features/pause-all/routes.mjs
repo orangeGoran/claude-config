@@ -6,7 +6,7 @@ import path from 'node:path';
 import { psRows } from '../stop-run/stop-run.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const PAUSE_ALL_NEEDS = ['json', 'allProjects', 'launchNow', 'stopRunNow', 'queueOn', 'invalidateState'];
+export const PAUSE_ALL_NEEDS = ['json', 'allProjects', 'launchNow', 'stopRunNow', 'queueOn', 'invalidateState', 'loadMeta'];
 
 /**
  * Gives the live pipeline runs `[{ proj, slug }]` of `projects` from the process rows `rows` (psRows()). A run is live
@@ -35,12 +35,13 @@ export function liveRuns(projects, rows) {
 
 /**
  * Makes the pause area of one server from the server context `ctx` (the keys of PAUSE_ALL_NEEDS). `opts` is for a test:
- * `ps` (psRows()), `everyMs` and `maxMs` (the wait for launchers that set up now). Gives `{ routes, pauseAll, resumeAll }`:
+ * `ps` (psRows()), `everyMs` and `maxMs` (the wait for launchers that set up now, and for held plans). Gives `{ routes, pauseAll, resumeAll }`:
  * - `pauseAll()`: closes the launch gate first, then stops each live pipeline run (stopRun() of the Stop action) and
  *   keeps it in the list. A run whose launcher sets up now is stopped when its session started, in the background.
  *   A run that you start by hand while the pause is on is never stopped.
  * - `resumeAll()`: opens the gate. The launch line resumes the stopped runs through the gate, before new plans; with
- *   the launch line off, they resume at once.
+ *   the launch line off, they resume at once, and a run whose plan a Push, Discard or PR update holds is tried again
+ *   in the background until the plan is free (at most `maxMs`).
  * Example: 5 runs live → `pauseAll()` gives `{ ok: true, stopped: 5, starting: 0, failed: [] }`.
  */
 export function pauseAllRoutes(ctx, { ps = psRows, everyMs = 2000, maxMs = 10 * 60 * 1000 } = {}) {
@@ -83,13 +84,37 @@ export function pauseAllRoutes(ctx, { ps = psRows, everyMs = 2000, maxMs = 10 * 
     return { ok: true, stopped: done.filter((d) => d.code === 200).length, starting: starting.size,
       failed: done.filter((d) => d.code !== 200 && d.code !== 409).map((d) => d.name + ': ' + d.output) };
   };
+  // resumes the run `r`; true when a Push, Discard or PR update holds its plan, which ends by itself
+  const resumeRefused = async (r) => {
+    const proj = ctx.allProjects().find((p) => p.name === r.project);
+    if (!proj?.hasPipeline) return false;
+    return ['stop', 'pr-update'].includes((await ctx.launchNow().resumeRun(proj, r.slug)).busy);
+  };
+  // the launch line is off, so nothing else tries the refused runs `later` again
+  const resumeLater = async (later) => {
+    const end = Date.now() + maxMs;
+    while (later.length && Date.now() < end) {
+      await new Promise((r) => setTimeout(r, everyMs).unref());
+      for (const r of [...later]) {
+        const { paused, runs } = store().load();
+        if (paused) return;
+        const proj = ctx.allProjects().find((p) => p.name === r.project);
+        // the owner pressed Hold in the meantime: wait for Release
+        if (proj && ctx.loadMeta(proj)[r.slug]?.hold) continue;
+        // not in the list any more: it was resumed by hand
+        const listed = runs.some((x) => x.project === r.project && x.slug === r.slug);
+        if (!listed || !await resumeRefused(r)) later.splice(later.indexOf(r), 1);
+      }
+    }
+  };
   const resumeAll = async () => {
     const launch = ctx.launchNow(), { runs } = launch.pause.load();
     launch.pause.set(false);
     if (ctx.queueOn()) launch.queueTick();
-    else for (const r of runs) {
-      const proj = ctx.allProjects().find((p) => p.name === r.project);
-      if (proj?.hasPipeline) await launch.resumeRun(proj, r.slug);
+    else {
+      const later = [];
+      for (const r of runs) if (await resumeRefused(r)) later.push(r);
+      if (later.length) resumeLater(later).catch((e) => console.log('resume all: ' + e.message));
     }
     ctx.invalidateState();
     return { ok: true, resuming: runs.length };

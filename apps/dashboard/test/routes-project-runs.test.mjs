@@ -558,6 +558,12 @@ test('listPlans: a row on which something works now is not kept', async () => {
     t.tools.setLsof(`echo 'n${path.join(t.p.worktrees, 'a')}'`);
     await twice(t, 'a claude process in the worktree');
   });
+  // the run mark alone: no chat, no claude folder and an old transcript
+  await withRows({}, async (t) => {
+    writeFileSync(path.join(t.tools.bin, 'ps'), "#!/bin/sh\necho 'claude -p /skill-auto-pipeline a.md'\n", { mode: 0o755 });
+    assert.deepEqual((await t.build()).rows.map((r) => [r.slug, r.live]).sort(), [['a', true], ['b', false]]);
+    await twice(t, 'a headless run');
+  });
 });
 test('listPlans: while the folders of the claude processes are not known, no row is kept', async () => {
   await withRows({ lsof: 'exec sleep 20', opts: { lsofMs: 200, cwdsMs: 60000 } }, async ({ build, tools }) => {

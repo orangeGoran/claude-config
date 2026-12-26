@@ -185,7 +185,7 @@ Example: the run of `a.md` is in Verify. You click ■ Stop and OK. The claude s
 
 While the pause is on, the button says **Resume all (n)**, and the launch gate is closed with the reason `all pipeline runs are paused by you`: no plan starts from the line or from its `Waits for:` lines, no run resumes by itself after a usage limit, and `dash resume` is refused. Your own ⟳ Resume and **Start now** on a plan still work: that plan runs alone.
 
-**Resume all** opens the gate. The launch line resumes the stopped runs one after another (run slots, quota, the 30 s gap and the [slot shares](#slot-shares-of-the-groups) apply), before it starts new plans. When it is the turn of another group, a stopped run waits, and the line can start a plan of that group first. A held plan waits for ▶ Release. A run that you resumed by hand during the pause is not resumed again. With the launch line off, all of them resume at once.
+**Resume all** opens the gate. The launch line resumes the stopped runs one after another (run slots, quota, the 30 s gap and the [slot shares](#slot-shares-of-the-groups) apply), before it starts new plans. When it is the turn of another group, a stopped run waits, and the line can start a plan of that group first. A held plan waits for ▶ Release. A run that you resumed by hand during the pause is not resumed again. With the launch line off, all of them resume at once; a run whose plan a Push, a Discard or a PR update holds resumes when that has finished (the dashboard tries for 10 minutes).
 
 Example: 5 runs run and 12 plans wait. You click **Pause all**: the 5 runs show ENDED. You click ⟳ Resume on `a`, and it runs alone to its PR. You click **Resume all (4)**: the other 4 runs continue, then the line goes on.
 
