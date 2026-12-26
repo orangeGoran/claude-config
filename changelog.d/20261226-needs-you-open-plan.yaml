@@ -1,0 +1,9 @@
+kind: added
+audience: both
+scope: dashboard
+summary: |
+  "Needs you now" marks the row of the plan that is open on the left, with the same orange frame as in the plan list. When you open another plan, the card scrolls to its row.
+internal: |
+  `features/checklist/open-mark.js` sets the mark after each paint of the checklist and each `renderList()`. Restart the dashboard after the merge (`npm run restart`).
+customer:
+  en: The "Needs you now" list now marks the plan that you have open.

@@ -61,6 +61,8 @@
   .ck-ask-more .md p { margin:0 0 6px; }
   .ck-yrow { display:grid; grid-template-columns:auto minmax(0, 1fr) auto auto; align-items:center; gap:8px; padding:3px 4px; border-radius:6px; }
   .ck-yrow:hover { background:var(--hover); }
+  /* the plan that is open on the left, as the open row of the plan list */
+  .ck-yrow.sel, .ck-yrow.sel:hover { background:var(--sel); box-shadow:inset 0 0 0 2px var(--accent); }
   .ck-yrow .ppill { margin:0; }
   .ck-yt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
   .ck-ytag .chip { white-space:nowrap; }

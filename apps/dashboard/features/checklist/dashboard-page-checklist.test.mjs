@@ -106,6 +106,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
       text: async () => JSON.stringify({ group: 'acme', conductor: { board: 'example/1', leads: leadsNow } }) }) }));
     ${pick(/^const LEAD_SLUG = .*$/m)}
     ${pick(/^function ckTargets\(pick\) \{[\s\S]*?\n\}$/m)}
+    const markOpenPlan = () => {};   // open-mark.js has its own test
     ${pick(/^async function renderChecklist\(byUser\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^async function showDockChat\(\) \{[\s\S]*?\n\}$/m)}
     ${pick(/^function showAllChat\(\) \{[\s\S]*?\n\}$/m)}
