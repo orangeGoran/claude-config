@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { projectPlansRoutes } from './project-plans.mjs';
@@ -57,6 +57,66 @@ test('finishDone tells if the finish step of a to PR run ended', () => {
   writeFileSync(path.join(proj.autoRunsDir, 'diag.md'), head + '\n## Diagnosis\n\n- the run wrote no finish part 4: done line\n');
   assert.equal(api.pipelineRunInfo(proj, 'diag').finishDone, false);
   assert.equal(api.pipelineRunInfo(proj, 'none'), null);
+});
+test('a settled run report is parsed once until its mtime changes; a report changed just now is read on each call', () => {
+  mkdirSync(proj.autoRunsDir, { recursive: true });
+  const file = path.join(proj.autoRunsDir, 'kept.md'), old = new Date(Date.now() - 60000);
+  const statusNow = () => api.pipelineRunInfo(proj, 'kept').status;
+  writeFileSync(file, '## Status: TESTED\n');
+  utimesSync(file, old, old);
+  assert.equal(statusNow(), 'TESTED');
+  // the same size, mtime and inode: the kept parse holds (the proof that the file is not read again)
+  writeFileSync(file, '## Status: FAILED\n');
+  utimesSync(file, old, old);
+  assert.equal(statusNow(), 'TESTED');
+  const older = new Date(Date.now() - 120000);
+  utimesSync(file, older, older);
+  assert.equal(statusNow(), 'FAILED');
+  // not settled: a text of the same length with the same new mtime shows at once
+  const now = new Date();
+  for (const word of ['TESTED', 'FAILED']) {
+    writeFileSync(file, '## Status: ' + word + '\n');
+    utimesSync(file, now, now);
+    assert.equal(statusNow(), word);
+  }
+  rmSync(file);
+  assert.equal(api.pipelineRunInfo(proj, 'kept'), null);
+});
+test('a change to a run does not reach the next call, and a kept report has its hidden fields', () => {
+  mkdirSync(proj.autoRunsDir, { recursive: true });
+  const file = path.join(proj.autoRunsDir, 'own.md'), old = new Date(Date.now() - 60000);
+  writeFileSync(file, '## Status: TESTED\n- **Outcome**: running\n- **Mode**: verify\n- **Link**: Review | https://example.test/review\n');
+  utimesSync(file, old, old);
+  const first = api.pipelineRunInfo(proj, 'own'), before = JSON.stringify(first);
+  first.status = 'BLOCKED';
+  first.blocked = { kind: 'lost' };
+  first.links[0].label = 'changed';
+  first.links.push({});
+  first.phase.name = 'changed';
+  first.opened.push('changed');
+  const second = api.pipelineRunInfo(proj, 'own');
+  assert.equal(JSON.stringify(second), before);
+  assert.equal(second.reportOutcome, 'running');
+  assert.match(second.content, /^## Status: TESTED/);
+  assert.ok('denial' in second);
+  for (const k of ['content', 'denial', 'reportOutcome']) assert.equal(Object.keys(second).includes(k), false, k);
+});
+test('emptyReportAt gives the newest mtime of the reports with no text, or null', () => {
+  const eproj = { ...proj, validDir: path.join(dir, 'valid-empty') };
+  assert.equal(api.emptyReportAt(eproj, 'one'), null);
+  mkdirSync(eproj.validDir);
+  const at = (name, text, ms) => {
+    writeFileSync(path.join(eproj.validDir, name), text);
+    utimesSync(path.join(eproj.validDir, name), new Date(ms), new Date(ms));
+  };
+  at('one-validation-claude-1.md', 'ok', 1766700000000);
+  api.indexPass++;
+  assert.equal(api.emptyReportAt(eproj, 'one'), null);
+  at('one-validation-codex-1.md', ' \n', 1766700020000);
+  at('one-validation-claude-2.md', '', 1766700010000);
+  at('two-validation-claude-1.md', '', 1766700030000);
+  api.indexPass++;
+  assert.equal(api.emptyReportAt(eproj, 'one'), 1766700020000);
 });
 test('validation rounds count nonempty reports once per round', () => {
   assert.equal(api.validationRounds(proj, 'one'), 0);

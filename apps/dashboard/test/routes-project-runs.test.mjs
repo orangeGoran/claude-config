@@ -1,8 +1,9 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { REQUESTS } from '../core/request-log.mjs';
 import { projectRunsRoutes } from '../routes/project-runs.mjs';
 import { projectPlansRoutes } from '../features/plans/project-plans.mjs';
 import { RM_RETRY } from './teardown.mjs';
@@ -428,6 +429,275 @@ test('listPlans: an older call that ends last keeps the shared branch map of the
     await bapi.listPlans(gp);
     assert.deepEqual(plans.planBranches[p.root], { c: 'feature/old' }, 'a later call sets the map again');
   }));
+});
+const ago = (ms) => new Date(Date.now() - ms);
+const MIN = 60000, HOUR = 60 * MIN;
+/** Writes `text` to `file` with a modify time `ms` in the past (default 1 hour), and makes its folder. */
+const writeOld = (file, text, ms = HOUR) => {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, text);
+  utimesSync(file, ago(ms), ago(ms));
+};
+/**
+ * Runs `fn({ calls, setLsof, bin })` with a fake `ps` that lists no process and a fake `lsof` first in PATH. `lsof` is the
+ * shell text of the fake after its call count; `setLsof(text)` changes it, `calls()` counts its calls.
+ */
+const withFakeLsof = async (lsof, fn) => {
+  const fdir = testTmpDir('runs-lsof-');
+  const bin = path.join(fdir, 'bin'), count = path.join(fdir, 'calls');
+  mkdirSync(bin);
+  writeFileSync(count, '');
+  writeFileSync(path.join(bin, 'ps'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const setLsof = (text) => writeFileSync(path.join(bin, 'lsof'), `#!/bin/sh\necho x >> '${count}'\n${text}\n`, { mode: 0o755 });
+  setLsof(lsof);
+  const oldPath = process.env.PATH;
+  process.env.PATH = bin + path.delimiter + oldPath;
+  try { return await fn({ calls: () => readFileSync(count, 'utf8').split('\n').length - 1, setLsof, bin }); }
+  finally { process.env.PATH = oldPath; rmSync(fdir, RM_RETRY); }
+};
+/**
+ * Runs `fn(t)` with the plans `a` and `b` of a project whose rows are kept in memory (ROW_RECHECK_MS). Each plan has a
+ * transcript folder of 1 hour ago with the session `s1`. `t.build()` gives `{ read, by }`: the slugs whose disk part was
+ * read (one planSessions() call each), and the rows by slug. `t.over(slug)` adds fields to the planSessions() result.
+ */
+const withRows = async ({ active = ['a', 'b'], archived = [], hasPipeline = true, more = {}, lsof = 'exit 0', opts }, fn) =>
+  withPlans({ active, archived, hasPipeline }, async (plain) => withFakeLsof(lsof, async (tools) => {
+    const p = { ...plain, logsDir: path.join(plain.root, 'logs') };
+    const read = [], extra = {};
+    const tdir = (slug) => path.join(p.root, 'transcripts', slug);
+    const session = (slug, id, text = 'a', ms = HOUR) => writeOld(path.join(tdir(slug), id + '.jsonl'), text, ms);
+    // each call gives the folder another settled mtime, as an added session does some time later
+    let step = 0;
+    const settle = (slug) => { const at = ago(2 * HOUR - MIN * step++); utimesSync(tdir(slug), at, at); };
+    const chatFile = (_p, slug) => path.join(p.stateDir, 'ask', slug + '.json');
+    const rchat = { ...chat, chats: new Map(), parked: new Map(), chatFile, planSessions: (pr, slug) => {
+      read.push(slug);
+      return { transcriptDir: tdir(slug), sessions: rapi.sessionsIn(tdir(slug), pr.hasPipeline ? null : rapi.sessionIdsInLog(pr, slug)), ...extra[slug] };
+    } };
+    const rapi = projectRunsRoutes({ ...ctx, ROW_RECHECK_MS: 60000, chatNow: () => rchat, ...more }, opts);
+    for (const s of [...active, ...archived]) { session(s, 's1'); settle(s); }
+    const build = async () => {
+      read.length = 0;
+      const rows = await rapi.listPlans(p);
+      return { read: [...read].sort(), rows, by: Object.fromEntries(rows.map((r) => [r.slug, r])) };
+    };
+    return fn({ p, build, tdir, session, settle, chatFile, chat: rchat, extra, tools });
+  }));
+test('listPlans: the disk part of an active and an archived row is read once, and both builds give equal rows', async () => {
+  await withRows({ active: ['a'], archived: ['z'] }, async ({ build }) => {
+    const first = await build(), second = await build();
+    assert.deepEqual(first.read, ['a', 'z']);
+    assert.deepEqual(second.read, []);
+    assert.deepEqual(second.rows, first.rows);
+    assert.equal(second.by.z.archived, true);
+    assert.deepEqual(second.by.a.sessions.map((s) => s.id), ['s1']);
+  });
+});
+test('listPlans: a change of one source reads only its own row again', async () => {
+  await withRows({}, async ({ p, build, session, settle, chatFile }) => {
+    await build();
+    const steps = [
+      ['the chat file is added', () => writeOld(chatFile(p, 'a'), '{}'), (r) => r.asked === true],
+      ['the chat file changes', () => writeOld(chatFile(p, 'a'), '{"n":1}', 2 * HOUR), (r) => r.asked === true],
+      ['the worktree is added', () => mkdirSync(path.join(p.worktrees, 'a'), { recursive: true }), (r) => r.worktree === true],
+      ['the worktree goes to the legacy folder', () => { mkdirSync(p.legacyWorktrees); renameSync(path.join(p.worktrees, 'a'), path.join(p.legacyWorktrees, 'a')); },
+        (r) => r.worktree === true],
+      ['the worktree is removed', () => rmSync(path.join(p.legacyWorktrees, 'a'), { recursive: true }), (r) => r.worktree === false],
+      ['a validation report is added', () => writeOld(path.join(p.validDir, 'a-validation-claude-1.md'), 'ok'), (r) => r.validations === 1],
+      ['a session file is added', () => { session('a', 's2'); settle('a'); }, (r) => r.sessions.length === 2],
+    ];
+    for (const [name, change, shows] of steps) {
+      change();
+      const now = await build();
+      assert.deepEqual(now.read, ['a'], name);
+      assert.ok(shows(now.by.a), name + ': the row shows it');
+      assert.deepEqual((await build()).read, [], name + ': the new value is kept');
+    }
+  });
+});
+test('listPlans: a project with no pipeline reads a row again when its run log changes or goes away', async () => {
+  await withRows({ hasPipeline: false }, async ({ p, build, session, settle, tools }) => {
+    const log = path.join(p.logsDir, 'a.log');
+    session('a', 's2');
+    settle('a');
+    writeOld(log, '{"session_id":"s1"}\n');
+    assert.deepEqual((await build()).by.a.sessions.map((s) => s.id), ['s1']);
+    assert.deepEqual((await build()).read, []);
+    writeOld(log, '{"session_id":"s1"}\n{"session_id":"s2"}\n');
+    const more = await build();
+    assert.deepEqual(more.read, ['a']);
+    assert.equal(more.by.a.sessions.length, 2);
+    rmSync(log);
+    const gone = await build();
+    assert.deepEqual(gone.read, ['a']);
+    assert.deepEqual(gone.by.a.sessions, []);
+    assert.equal(tools.calls(), 0, 'no lsof for a project with no pipeline');
+  });
+});
+test('listPlans: a changed status, summary and pull request show with no new read of the row', async () => {
+  let meta = {}, summaries = {}, prs = {};
+  await withRows({ more: { loadMeta: () => meta, loadSummaries: () => summaries, prsFor: () => prs } }, async ({ build }) => {
+    assert.equal((await build()).by.a.status, null);
+    meta = { a: { status: 'approved' } };
+    summaries = { a: 'Ana Example' };
+    prs = { 'auto/a': { number: 7, state: 'OPEN' } };
+    const now = await build();
+    assert.deepEqual(now.read, []);
+    assert.deepEqual([now.by.a.status, now.by.a.summary, now.by.a.pr.number], ['approved', 'Ana Example', 7]);
+  });
+});
+test('listPlans: a row on which something works now is not kept', async () => {
+  const twice = async ({ build }, name) => {
+    await build();
+    assert.deepEqual((await build()).read, ['a'], name);
+  };
+  await withRows({}, async (t) => { t.session('a', 's1', 'a', MIN); await twice(t, 'a session of 1 minute ago'); });
+  await withRows({}, async (t) => { writeOld(path.join(t.p.validDir, 'a-validation-claude-1.md'), '', MIN); await twice(t, 'an empty report of 1 minute ago'); });
+  await withRows({}, async (t) => { t.extra.a = { addDirs: ['/example'] }; await twice(t, 'an upgrade chat'); });
+  await withRows({}, async (t) => { t.chat.parked.set('example/a', {}); await twice(t, 'a parked chat'); });
+  await withRows({ opts: { cwdsMs: 0 } }, async (t) => {
+    t.tools.setLsof(`echo 'n${path.join(t.p.worktrees, 'a')}'`);
+    await twice(t, 'a claude process in the worktree');
+  });
+  // the run mark alone: no chat, no claude folder and an old transcript
+  await withRows({}, async (t) => {
+    writeFileSync(path.join(t.tools.bin, 'ps'), "#!/bin/sh\necho 'claude -p /skill-auto-pipeline a.md'\n", { mode: 0o755 });
+    assert.deepEqual((await t.build()).rows.map((r) => [r.slug, r.live]).sort(), [['a', true], ['b', false]]);
+    await twice(t, 'a headless run');
+  });
+});
+test('listPlans: while the folders of the claude processes are not known, no row is kept', async () => {
+  await withRows({ lsof: 'exec sleep 20', opts: { lsofMs: 200, cwdsMs: 60000 } }, async ({ build, tools }) => {
+    assert.equal((await build()).by.a.live, false, 'an old transcript is not live');
+    assert.deepEqual((await build()).read, ['a', 'b']);
+    // 0 on a loaded computer: the limit can stop the shell before it writes its line
+    assert.ok(tools.calls() <= 1, 'the second build uses the same "not known" answer');
+  });
+});
+test('listPlans: a worktree that comes during the read is not kept with the old folder list', async () => {
+  let hit = null;
+  await withRows({ more: { validationRounds: (p, slug) => { if (slug === 'a' && hit) { mkdirSync(hit, { recursive: true }); hit = null; } return 0; } } },
+    async ({ p, build }) => {
+      const wt = hit = path.join(p.worktrees, 'a');
+      assert.equal((await build()).by.a.worktree, true);
+      rmSync(wt, { recursive: true });
+      const now = await build();
+      assert.deepEqual(now.read, ['a']);
+      assert.equal(now.by.a.worktree, false);
+    });
+});
+test('listPlans: an open chat reads its row in each build; after it closes, the value from before the chat does not come back', async () => {
+  await withRows({}, async ({ build, chat: rchat, session, settle, tdir }) => {
+    assert.equal((await build()).by.a.sessions[0].size, 1);
+    rchat.chats.set('example/a', { busy: false, bg: new Set(), waits: new Set() });
+    assert.deepEqual((await build()).read, ['a']);
+    assert.deepEqual((await build()).read, ['a']);
+    // the session grows with no sign in its folder
+    const at = statSync(tdir('a')).mtime;
+    session('a', 's1', 'abc');
+    utimesSync(tdir('a'), at, at);
+    rchat.chats.clear();
+    const now = await build();
+    assert.deepEqual(now.read, ['a']);
+    assert.equal(now.by.a.sessions[0].size, 3);
+    assert.deepEqual((await build()).read, []);
+  });
+});
+test('listPlans: a change to the sessions of a row does not reach the next build', async () => {
+  await withRows({}, async ({ build }) => {
+    for (const n of [1, 2]) {
+      const { by } = await build();
+      assert.equal(by.a.sessions[0].id, 's1', 'build ' + n);
+      by.a.sessions[0].id = 'changed';
+      by.a.sessions.push({ id: 'more' });
+    }
+    assert.deepEqual((await build()).by.a.sessions.map((s) => s.id), ['s1']);
+  });
+});
+test('listPlans: a plan that moves to done/ shows as archived with its own title and no old value', async () => {
+  await withRows({}, async ({ p, build }) => {
+    mkdirSync(path.join(p.worktrees, 'a'), { recursive: true });
+    assert.equal((await build()).by.a.worktree, true);
+    renameSync(path.join(p.plansDir, 'a.md'), path.join(p.doneDir, 'a.md'));
+    rmSync(path.join(p.worktrees, 'a'), { recursive: true });
+    const { by, rows } = await build();
+    assert.equal(rows.length, 2);
+    assert.deepEqual([by.a.archived, by.a.title, by.a.worktree], [true, 'a', false]);
+  });
+});
+test('listPlans: ROW_RECHECK_MS 0 reads each row in each build', async () => {
+  await withRows({ active: ['a'], archived: ['z'], more: { ROW_RECHECK_MS: 0 } }, async ({ build }) => {
+    assert.deepEqual((await build()).read, ['a', 'z']);
+    assert.deepEqual((await build()).read, ['a', 'z']);
+  });
+});
+/** Writes a transcript of the worktree of `slug` that changed `ms` ago, where the live check looks for it. */
+const transcript = (p, slug, ms) => writeOld(path.join(api.transcriptDirFor(path.join(p.worktrees, slug)), 's1.jsonl'), 'a', ms);
+test('pipelineLive: calls that start together share one lsof, and its output counts also with exit 1', async () => {
+  await withPlans({ hasPipeline: true }, async (p) => withFakeLsof(`echo 'n${path.join(p.worktrees, 'a')}'\nexit 1`, async ({ calls }) => {
+    transcript(p, 'a', MIN);
+    const lapi = projectRunsRoutes(ctx);
+    assert.deepEqual(await Promise.all([1, 2, 3, 4, 5].map(() => lapi.pipelineLive(p, 'a'))), [true, true, true, true, true]);
+    assert.equal(calls(), 1);
+  }));
+});
+test('pipelineLive: a computer with no lsof gives not live', async () => {
+  await withPlans({ hasPipeline: true }, async (p) => withFakeLsof('exit 0', async ({ bin }) => {
+    transcript(p, 'a', MIN);
+    rmSync(path.join(bin, 'lsof'));
+    const both = process.env.PATH;
+    process.env.PATH = bin;
+    try { assert.equal(await projectRunsRoutes(ctx).pipelineLive(p, 'a'), false); } finally { process.env.PATH = both; }
+  }));
+});
+test('pipelineLive: with an lsof that the time limit stops, the transcript decides, and no new lsof starts in the window', async () => {
+  await withPlans({ hasPipeline: true }, async (p) => withFakeLsof('exec sleep 20', async ({ calls }) => {
+    transcript(p, 'a', MIN);
+    transcript(p, 'b', 11 * MIN);
+    // the limit gives a slow computer time to start the shell; the window is long, so it cannot end between the two calls
+    const lapi = projectRunsRoutes(ctx, { lsofMs: 3000, cwdsMs: 60000 });
+    assert.equal(await lapi.pipelineLive(p, 'a'), true);
+    assert.equal(calls(), 1, 'the first lsof started');
+    assert.equal(await lapi.pipelineLive(p, 'b'), false);
+    assert.equal(await lapi.claudeProcessCwds(), null);
+    assert.equal(calls(), 1, 'the cached timeout starts no new lsof');
+  }));
+});
+test('pipelineLive: after an lsof that stopped, a good answer decides again', async () => {
+  await withPlans({ hasPipeline: true }, async (p) => withFakeLsof('exec sleep 20', async ({ calls, setLsof }) => {
+    transcript(p, 'a', MIN);
+    const lapi = projectRunsRoutes(ctx, { lsofMs: 3000, cwdsMs: 0 });
+    assert.equal(await lapi.pipelineLive(p, 'a'), true);
+    const before = calls();
+    setLsof("echo 'n/example/other'");
+    assert.equal(await lapi.pipelineLive(p, 'a'), false);
+    assert.equal(calls(), before + 1);
+  }));
+});
+test('claudeProcessCwds: the request log counts each lsof; exit 1 is ok, a read that the time limit stops failed', async () => {
+  await withFakeLsof("echo 'n/example/a'\nexit 1", async ({ setLsof }) => {
+    const counts = () => {
+      const row = REQUESTS.rows('/nonexistent/request-log', 2).find((r) => r.kind === 'run' && r.name === 'lsof');
+      return { ok: row?.status.ok || 0, stopped: row?.status.stopped || 0, bad: row?.bad || 0 };
+    };
+    const lapi = projectRunsRoutes(ctx, { lsofMs: 3000, cwdsMs: 0 });
+    const a = counts();
+    await lapi.claudeProcessCwds();
+    const b = counts();
+    assert.deepEqual(b, { ...a, ok: a.ok + 1 });
+    setLsof('exec sleep 20');
+    assert.equal(await lapi.claudeProcessCwds(), null);
+    assert.deepEqual(counts(), { ok: b.ok, stopped: b.stopped + 1, bad: b.bad + 1 });
+  });
+});
+test('claudeProcessCwds: the event loop is free while lsof runs', async () => {
+  await withFakeLsof("sleep 0.3\necho 'n/example/a'", async () => {
+    let turns = 0, on = true;
+    const next = () => { turns++; if (on) setImmediate(next); };
+    setImmediate(next);
+    try { assert.deepEqual([...await projectRunsRoutes(ctx).claudeProcessCwds()], ['/example/a']); } finally { on = false; }
+    assert.ok(turns > 1, 'the counter went up ' + turns + ' times');
+  });
 });
 test('sessionsIn: a missing folder gives []; the folder is read again only when its mtime changes; sizes are new on each call', () => {
   const sdir = mkdtempSync(path.join(os.tmpdir(), 'runs-sessions-'));

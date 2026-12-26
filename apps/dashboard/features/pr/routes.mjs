@@ -16,7 +16,7 @@ import { prImageTarget, attachmentUrl, imageType, readImage, imageCache, PR_IMAG
 import { stackedOnOf, finalBaseOf, bodyStackedOn, stackHoldText, baseMergeText, STACK_PR_JQ, STACK_HEAD_JQ, STACK_COMPARE_JQ } from './stack-hold.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const GITHUB_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'tilde', 'ENV', 'prLists', 'groupChatProj', 'gh', 'ghProblem', 'PR_TTL', 'refreshPrList', 'prsFor', 'issuesUrlFor', 'buttonMerged', 'pullRoot', 'loadConductor', 'sprintsLoad', 'saveQuestionSettings', 'gitRaw', 'localLocks', 'extWorktree', 'worktreeOf', 'pipelineBase', 'planBase', 'chats', 'parkedWorking', 'pipelineLive', 'prUpdateHeld', 'listOpenPrs', 'historyNow', 'chatNow', 'PROJECT_CHAT', 'chatCommitOffer'];
+export const GITHUB_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'tilde', 'ENV', 'prLists', 'groupChatProj', 'gh', 'ghProblem', 'PR_TTL', 'refreshPrList', 'prsFor', 'issuesUrlFor', 'buttonMerged', 'pullRoot', 'loadConductor', 'sprintsLoad', 'saveQuestionSettings', 'gitRaw', 'localLocks', 'launchNow', 'extWorktree', 'worktreeOf', 'pipelineBase', 'planBase', 'chats', 'parkedWorking', 'pipelineLive', 'prUpdateHeld', 'listOpenPrs', 'historyNow', 'chatNow', 'PROJECT_CHAT', 'chatCommitOffer'];
 
 // task-list boxes ("- [ ] …") in order, skipping fenced code and HTML comments — the same ones the page draws
 // The page drops each comment (`<!--` … `-->`, also over several lines) before it draws, so the text before an
@@ -681,6 +681,9 @@ export function githubRoutes(ctx) {
   const localLocked = async (proj, slug, b, act) => {
     const key = proj.name + '/' + slug;
     if (ctx.localLocks.has(key) || ctx.prUpdateHeld(proj, slug)) return { ok: false, output: 'A Push, Discard or PR update is running in this plan already.' };
+    // a run that starts now has no process with the run mark yet, so the live check of localGuard() cannot see it;
+    // a resume that checks now sees the lock (resumeRun() of features/launch/routes.mjs)
+    if (ctx.launchNow()?.launches.get(key)?.state === 'starting') return { ok: false, output: 'A run is starting in this plan. Try again when it has stopped.' };
     ctx.localLocks.add(key);
     try {
       const t = await localGuard(proj, slug, b);

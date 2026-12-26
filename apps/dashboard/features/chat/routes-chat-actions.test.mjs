@@ -1,6 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { contextProblems, routeProblems } from '../../core/router.mjs';
@@ -61,6 +61,29 @@ test('a send with commitAdd to the chat for all groups is refused before a grant
   const send = own.routes.find((r) => r.path === '/api/chat/send').handler;
   for (const commitAdd of ['git add a.txt', '', ['a.txt']]) await send({ res: 'R', b: { all: 1, slug: 'global', text: 'Do it', commitAdd } });
   assert.deepEqual(replies, Array(3).fill([200, { ok: false, output: 'The chat for all groups commits nothing.' }]));
+});
+test('chatMessage: a Discard that takes the plan lock while the message waits for a check stops the start and the send', async () => {
+  const dir = temp(), proj = { name: 'example-app', hasPipeline: true, plansDir: dir }, calls = [], localLocks = new Set();
+  writeFileSync(path.join(dir, 'demo.md'), '# Plan: Demo\n');
+  // the lock comes during the check that `at` names, and never before the first lock check
+  let at = null, open = null;
+  const check = (name) => async () => { await null; if (at === name) localLocks.add('example-app/demo'); return false; };
+  const chats = new Map();
+  const own = chatActionsRoutes(base(CHAT_ACTIONS_NEEDS, { localLocks, prUpdateHeld: () => false, pipelineLive: check('live'),
+    chatNow: () => ({ chats, parked: new Map(), parkedOf: () => [], planSessions: () => ({ wtPath: dir, sessions: [] }), loadChat: () => ({}) }),
+    chatSessionNow: () => ({ chatAccountCheck: check('account'), chatStart: () => { calls.push('start'); return {}; }, applyModeModel: () => calls.push('mode'),
+      chatSend: () => calls.push('send'), chatIdle: () => {}, chatEmitState: () => {} }) }));
+  const send = async (when) => {
+    at = when; calls.length = 0; localLocks.clear(); chats.clear();
+    if (open) chats.set('example-app/demo', open);
+    const r = await own.chatMessage(proj, 'demo', { text: 'Go on' });
+    return [r.ok, [...calls]];
+  };
+  assert.deepEqual(await send(null), [true, ['start', 'send']]);
+  assert.deepEqual(await send('live'), [false, []]);
+  open = { waits: new Set() };
+  assert.deepEqual(await send(null), [true, ['mode', 'send']]);
+  assert.deepEqual(await send('account'), [false, []]);
 });
 test('switch and close-tab answer the exact text for a session that is not a tab', () => {
   const { dir, actions } = setup();

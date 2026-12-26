@@ -40,7 +40,7 @@ const world = (over = {}, opts = {}) => {
     startReadyNow: () => new Set(), chats: new Map(), worktreeOf: (p, slug) => path.join(dir, 'wt', slug), listPlans: async () => [],
     pipelineLive: async (p, slug) => live.has(slug), pipelineModes: () => [{ id: 'pr', flag: '--to-pr', default: true }],
     pipelineRunInfo: () => ({ mode: 'pr' }), relatedEnv: () => '', enginesEnv: () => ({}), loadRuns: () => ({}),
-    STALE_RUN_MS: 1e6, PENDING_MS: 1e6, GAP_MS: 0, TEST_TICK: false, LOST_LOCK: new Error('lost'),
+    localLocks: new Set(), STALE_RUN_MS: 1e6, PENDING_MS: 1e6, GAP_MS: 0, TEST_TICK: false, LOST_LOCK: new Error('lost'),
     usageNow: () => ({ usageClaudeRefresh: async () => {}, usageClaude: () => ({ windows: [] }), usageCodex: () => ({ windows: [] }) }),
     enginesNow: () => ({ load: () => ({}) }), launchNow: () => launch, stopRunNow: () => stop, ...over,
   };
@@ -194,6 +194,73 @@ test('Resume all with the launch line off: the runs of both groups resume at onc
     await w.resumeAll();
     await until(() => w.args().length === 2, 'both runs resume');
     assert.deepEqual(w.args().sort(), ['--resume ' + a + ' --to-pr', '--resume ' + b + ' --to-pr'].sort());
+  } finally { w.done(); }
+});
+
+test('Resume all with the launch line off: a plan that a Push, Discard or PR update holds resumes when it is free', async () => {
+  const meta = {}, prHeld = new Set();
+  const w = world({ queueOn: () => false, loadMeta: () => meta, prUpdateHeld: (p, slug) => prHeld.has(slug) });
+  const [a, b] = [S('discard'), S('update')];
+  try {
+    for (const s of [a, b]) w.launch.pause.add('demo', s);
+    w.ctx.localLocks.add('demo/' + a);
+    prHeld.add(b);
+    await w.resumeAll();
+    assert.deepEqual([keys(w), w.args()], [[a, b].sort(), []]);
+    prHeld.delete(b);
+    await until(() => w.args().length === 1, 'the plan of the PR update resumes');
+    assert.deepEqual([keys(w), w.args()], [[a], ['--resume ' + b + ' --to-pr']]);
+    // the owner holds the plan before the Discard ends: it waits for Release
+    meta[a] = { hold: true };
+    w.ctx.localLocks.delete('demo/' + a);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual([keys(w), w.args().length], [[a], 1]);
+    delete meta[a];
+    await until(() => w.args().length === 2, 'the released plan resumes');
+    assert.deepEqual([keys(w), w.args()[1]], [[], '--resume ' + a + ' --to-pr']);
+  } finally { w.done(); }
+});
+
+test('Resume all with the launch line off: a new Pause all ends the wait for a held plan', async () => {
+  const w = world({ queueOn: () => false }), a = S('again');
+  try {
+    w.launch.pause.add('demo', a);
+    w.ctx.localLocks.add('demo/' + a);
+    await w.resumeAll();
+    w.launch.pause.set(true);
+    w.ctx.localLocks.delete('demo/' + a);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual([keys(w), w.args()], [[a], []]);
+    // the wait is over: the end of the new pause does not start it again
+    w.launch.pause.set(false);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual([keys(w), w.args()], [[a], []]);
+  } finally { w.done(); }
+});
+
+test('Resume all with the launch line off: a held plan that left the list is not resumed when it is free', async () => {
+  const w = world({ queueOn: () => false }), a = S('left');
+  try {
+    w.launch.pause.add('demo', a);
+    w.ctx.localLocks.add('demo/' + a);
+    await w.resumeAll();
+    w.launch.pause.forget('demo', a);
+    w.ctx.localLocks.delete('demo/' + a);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual([keys(w), w.args()], [[], []]);
+  } finally { w.done(); }
+});
+
+test('Resume all with the launch line off: the wait for a held plan ends after its time limit', async () => {
+  const w = world({ queueOn: () => false }, { maxMs: 100 }), a = S('limit');
+  try {
+    w.launch.pause.add('demo', a);
+    w.ctx.localLocks.add('demo/' + a);
+    await w.resumeAll();
+    await new Promise((r) => setTimeout(r, 400));
+    w.ctx.localLocks.delete('demo/' + a);
+    await new Promise((r) => setTimeout(r, 200));
+    assert.deepEqual([keys(w), w.args()], [[a], []]);
   } finally { w.done(); }
 });
 

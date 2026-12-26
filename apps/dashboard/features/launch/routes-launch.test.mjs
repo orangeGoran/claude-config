@@ -57,6 +57,7 @@ const fakeCtx = (over = {}) => {
     chats: new Map(),
     parkedWorking: () => false,
     prUpdateHeld: () => false,
+    localLocks: new Set(),
     queueOn: () => false,
     loadOrder: () => [],
     startReadyNow: () => new Set(),
@@ -874,6 +875,19 @@ test('resumeRun: one lock for ▶ Resume and dash resume; live, starting, PR upd
     held = true;
     assert.deepEqual(await l.resumeRun(proj, 's1', 'pr'), { busy: 'pr-update' });
     held = false;
+    // a Discard that starts while the live check runs → busy stop, before() is not called, no launch
+    const localBusy = 'a Push or Discard is running in this plan: try again when it has finished';
+    let go;
+    liveGate = new Promise((r) => { go = r; });
+    const during = l.resumeRun(proj, 's1', 'pr', () => { calls++; });
+    ctx.localLocks.add('demo/s1');
+    go(); liveGate = null;
+    assert.deepEqual(await during, { busy: 'stop', output: localBusy });
+    assert.equal(calls, 0);
+    assert.equal(l.launches.has('demo/s1'), false);
+    await rowOf(l, 'POST', '/api/resume').handler({ res: {}, proj, b: { slug: 's1', mode: 'pr' } });
+    assert.deepEqual(last(ctx), { code: 409, obj: { ok: false, output: localBusy } });
+    ctx.localLocks.delete('demo/s1');
     // before() throws → busy write, no launch
     assert.deepEqual(await l.resumeRun(proj, 's1', 'pr', () => { throw new Error('EACCES'); }),
       { busy: 'write', output: 'the plan in the worktree could not be written' });
