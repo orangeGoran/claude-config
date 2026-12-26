@@ -34,7 +34,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
     const ckmain = { classList: { contains: (c) => c === 'ckmain' } };
     // a button with no slot has no data-slot (the sprint's Open <project> lead, and the Conductor tab)
     const button = (lead, slot) => ({ dataset: slot ? { lead, slot } : { lead }, on: null, addEventListener(type, fn) { this.on = fn; } });
-    const bodyBtns = [], saved = [], reply = button('');
+    const bodyBtns = [], saved = [], reply = button(''), edit = button('');
     const localStorage = { setItem: (k, v) => saved.push([k, v]) };
     const rounds = { value: 'ask', on: null, addEventListener(type, fn) { this.on = fn; } };
     const fresh = { value: '200', on: null, addEventListener(type, fn) { this.on = fn; } };
@@ -43,13 +43,12 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
     const forms = [];
     const openBoardForm = (group, current, save) => forms.push({ group, current, save });
     const els = {
-      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : sel === '[data-ck-reply]' ? [reply] : []), querySelector: () => null },
+      detail: { innerHTML: '', scrollTop: 0, _ck: null, firstElementChild: ckmain, querySelectorAll: (sel) => (sel === '[data-lead]' ? bodyBtns : sel === '[data-ck-reply]' ? [reply] : []), querySelector: (sel) => (sel === '#ckEdit' ? edit : null) },
       // the conductor bar under the chat tabs: its rounds picker and its board button
       ckcond: { innerHTML: '', hidden: true, _h: null, popOpen: false, querySelector(sel) { return sel === '#ckRounds' ? rounds : sel === '#ckFresh' ? fresh : sel === '#ckBoard' ? boardBtn : sel === '#ckCondSet:popover-open' && this.popOpen ? {} : null; }, querySelectorAll: () => [] },
       // the row above the chat: it holds only the conductor bar
       ckchats: { hidden: true, moved: [], append(n) { this.moved.push(n); } },
       logpane: { classList: { contains: () => false } }, logtitle: { textContent: '' },
-      ckEdit: { addEventListener() {} },
     };
     const byId = (id) => els[id];
     // the chat of the conductor dock: paintCkChats() finds its tab row and conductor bar inside the chat (data-c)
@@ -115,7 +114,7 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
     const allOpen = ${pick(/allOpen: \(pick\) => [^\n]*?ckChatGroup === pick/).replace('allOpen: ', '')};
     // the conductor row of the Chats view: openChatRow() clears the lead chat, then showChecklist() picks the group
     const conductorRow = (g) => { ckChat = null; pickGroup(g); dock.body._ck = null; showDockChat(); };
-    return { showAllChat, pickGroupTab, conductorRow, allOpen, reply, setState: (s) => { state = s; }, narrow: (on) => { window.matchMedia = () => ({ matches: on }); matchMedia = window.matchMedia; }, part: () => lastPart, renderChecklist, calls, synced, posts, dock, dockLeads, pickLead, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
+    return { showAllChat, pickGroupTab, conductorRow, allOpen, reply, edit, alerts, catchAlerts: (on) => { catchAlerts = on; }, setState: (s) => { state = s; }, narrow: (on) => { window.matchMedia = () => ({ matches: on }); matchMedia = window.matchMedia; }, part: () => lastPart, renderChecklist, calls, synced, posts, dock, dockLeads, pickLead, bodyBtns, rounds, fresh, els, saved, boardBtn, forms, postAnswers, setLeads, ckSearch };`;
   const t = new Function(body)();
   const flush = async () => { for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r)); };
   const answerLast = async () => { await flush(); t.calls[t.calls.length - 1].answer(); await flush(); };
@@ -202,6 +201,19 @@ test('the page: the conductor bar posts the validation rounds, and the lead tabs
   t.els.ckcond.popOpen = false;
   const pr2 = t.renderChecklist(true); await answerLast(); await pr2;
   assert.equal(t.els.ckcond._h, barH, 'the bar paints after the settings close');
+
+  // Edit of Goals & rules opens the ledger of the group and paints again; a refused or failed open shows its text
+  const asked = t.calls.length;
+  await t.edit.on(); await answerLast();
+  assert.deepEqual(t.posts.at(-1), ['/api/ledger/open', { group: 'acme' }]);
+  assert.equal(t.calls.length, asked + 1, 'the checklist loads again');
+  t.catchAlerts(true);
+  t.postAnswers.push({ error: 'no such group' });
+  await t.edit.on(); await answerLast();
+  t.postAnswers.push(new Error('offline'));
+  await t.edit.on(); await answerLast();
+  assert.deepEqual(t.alerts, ['⚠️ no such group', '⚠️ Cannot open the ledger: offline']);
+  t.catchAlerts(false);
 
   // the chat for all groups (tab All groups, its row of the Chats view)
   const ALL = { key: 'all:groups/global', all: true, slug: 'global' }, COND = { key: 'group:acme/conductor', group: 'acme', slug: 'conductor' };
@@ -468,7 +480,8 @@ test('the page: checklistHtml shows what needs you first, escapes every value, l
   assert.ok(!h.includes('invoice-screen') && !h.includes('<h3>Tickets</h3>'), 'a waiting plan is not shown');
   assert.ok(!h.includes('No PO questions on the tickets of this group yet.'), 'no Questions box');
   assert.ok(!h.includes('None yet. Questions from agents'));
-  assert.ok(h.includes('id="ckEdit"'));
+  assert.match(h, /<\/details><button class="mini" id="ckEdit"/, 'Edit is beside the Goals fold');
+  for (const [, title] of h.matchAll(/<summary[^>]*>([\s\S]*?)<\/summary>/g)) assert.doesNotMatch(title, /<button/, 'no button inside a fold title');
   const poQuestions = () => {
   // the checklist has no Questions box: the PO answers go to the conductor as po-answer events, not to the owner's page
   const qi = (over) => ({ id: 's1-q1', plan: 's1', project: 'acme-web', kind: 'check-after-push', n: 1, text: 'Default sort of the new list.',

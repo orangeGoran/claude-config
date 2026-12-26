@@ -174,6 +174,34 @@ test('the filter pills of the checklist (selected and hot) have 4.5:1 on the but
   }
 });
 
+test('the "who" text of the Next card has 4.5:1 on the tinted card over each page background, in both themes', () => {
+  const css = read('../features/sprints/sprints.css');
+  const t = themeTokens(BASE);
+  const tint = css.match(/\n {2}\.ck-nx \{[^}]*background:color-mix\(in srgb, var\(--accent\) (\d+)%, transparent\)/);
+  assert.ok(tint, 'the tint of the .ck-nx rule');
+  for (const cls of ['warn', 'acc', 'bad', 'run']) {
+    const { token, p } = textMix(css, '.ck-nx-who.' + cls);
+    for (const theme of ['dark', 'light']) for (const bg of ['--bg', '--panel', '--card']) {
+      const text = mix(t[theme][token], t[theme]['--fg'], p);
+      const back = mix(t[theme]['--accent'], t[theme][bg], Number(tint[1]));
+      const ratio = contrast(text, back);
+      assert.ok(ratio >= MIN, `${theme}: .ck-nx-who.${cls} (${text}) over ${bg} (${back}) is ${ratio.toFixed(2)}:1, below ${MIN}:1`);
+    }
+  }
+});
+
+test('the warn chip of the open sprint row in the sidebar has 4.5:1 on --sel, in both themes', () => {
+  const css = read('../features/checklist/sidebar.css');
+  assert.match(css, /\.grpsrow\.on \{ background:var\(--sel\); \}/);
+  const { token, p } = textMix(css, '.grpsrow.on .chip.warn');
+  const t = themeTokens(BASE);
+  for (const theme of ['dark', 'light']) {
+    const text = mix(t[theme][token], t[theme]['--fg'], p);
+    const ratio = contrast(text, t[theme]['--sel']);
+    assert.ok(ratio >= MIN, `${theme}: the warn chip (${text}) on --sel ${t[theme]['--sel']} is ${ratio.toFixed(2)}:1, below ${MIN}:1`);
+  }
+});
+
 test('--link on a selected row (--sel) has 4.5:1, in both themes', () => {
   const t = themeTokens(BASE);
   for (const theme of ['dark', 'light']) {

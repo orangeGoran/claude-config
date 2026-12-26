@@ -35,7 +35,7 @@ test('npm run restart refuses, and restarts nothing, when the service starts a s
     const agents = path.join(home, 'Library', 'LaunchAgents');
     mkdirSync(agents, { recursive: true });
     writeFileSync(path.join(agents, 'com.plans-dashboard.plist'), plist(path.join(home, 'claude-config', 'moved-away', 'server.mjs')));
-    const r = spawnSync(process.execPath, [SCRIPT], { env: { ...process.env, HOME: home, PATH: '' }, encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [SCRIPT], { env: { ...process.env, HOME: home, DASH_CLAUDE_DIR: '', PATH: '' }, encoding: 'utf8' });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /does not exist/);
     assert.match(r.stderr, /setup-macos\.sh/);

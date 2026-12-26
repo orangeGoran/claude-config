@@ -243,12 +243,13 @@ function checklistHtml(d, ckChat, part = 'all') {
     // the reference part folds at the end of the sprint part: the goals
     const L = d.ledger || {};
     const text = L.error ? '' : ctx.ledgerBody(L.text);
-    h += '<details class="ck-box ck-fold" data-ckfold="goals"' + ckOpenAttr('goals', false) + '><summary><h3>Goals &amp; rules <button class="mini" id="ckEdit" title="Open ' + ctx.escA(L.path || 'ledger.md') +
-      ' in VS Code (it is made when it is missing)">' + icon('edit') + 'Edit</button></h3></summary>' +
+    // the Edit button is beside the fold, not in its summary: a button in a summary is a control inside a control
+    h += '<div class="ck-goals"><details class="ck-box ck-fold" data-ckfold="goals"' + ckOpenAttr('goals', false) + '><summary><h3>Goals &amp; rules</h3></summary>' +
       (L.error ? '<div class="bad">' + ctx.esc(L.error) + '</div>'
         : text ? '<div class="ck-ledger">' + ctx.md(text) + '</div>'
         : '<div class="dim">Nothing written yet. ✎ Edit adds the goals and the rules (holds) of this group. Agents read them too.</div>') +
-      (L.truncated ? '<p class="hint">The file is larger than 256 KB: only its start is shown.</p>' : '') + '</details>';
+      (L.truncated ? '<p class="hint">The file is larger than 256 KB: only its start is shown.</p>' : '') + '</details>' +
+      '<button class="mini" id="ckEdit" title="Open ' + ctx.escA(L.path || 'ledger.md') + ' in VS Code (it is made when it is missing)">' + icon('edit') + 'Edit</button></div>';
     const vw = (v, body, off) => '<div class="ck-view" data-ckv="' + v + '"' + (off ? ' hidden' : '') + '>' + body + '</div>';
     if (part === 'now') return '<div class="ckv">' + vw('now', vNow, false) + '</div>';
     if (part === 'sprint') return top + vw('sprint', vSprint + h, false) + '</div>';

@@ -47,7 +47,7 @@ test('/api/ledger builds only its group, and a state build reads the process lis
     mkdirSync(path.join(box, 'gh'));
     const gPort = await freePort(), gQaPort = await freePort();
     child = spawn(process.execPath, [SCRIPT], {
-      env: { ...process.env, HOME: gHome, DASH_PORT: String(gPort), QA_REPORTS_PORT: String(gQaPort),
+      env: { ...process.env, HOME: gHome, DASH_CLAUDE_DIR: '', DASH_PORT: String(gPort), QA_REPORTS_PORT: String(gQaPort),
              DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', CLAUDE_TMP: path.join(box, 'claude-tmp'), QA_HOME: '',
              DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1', DASH_STATE_CACHE_MS: '0', PS_LOG: psLog,
              PATH: path.join(box, 'bin') + ':' + path.join(ghDir, 'bin') + ':' + process.env.PATH,

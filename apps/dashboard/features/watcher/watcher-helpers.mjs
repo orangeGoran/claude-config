@@ -74,7 +74,7 @@ let tmp, bin, ghDir, home, port, qaPort, server, notifyLog;
 const extraServers = [];
 
 const envFor = (h, p, q, extra = {}) => ({
-  ...process.env, HOME: h, DASH_PORT: String(p), QA_REPORTS_PORT: String(q), QA_HOME: '',
+  ...process.env, HOME: h, DASH_CLAUDE_DIR: '', DASH_PORT: String(p), QA_REPORTS_PORT: String(q), QA_HOME: '',
   CLAUDE_TMP: path.join(tmp, 'claude-tmp'), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', SCOUT_NO_NOTIFY: '1',
   PATH: bin + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, DASH_WATCH_MS: String(TICK),
   // no watcher or queue timer: each test asks for its ticks (tick(), ticks(), settle())

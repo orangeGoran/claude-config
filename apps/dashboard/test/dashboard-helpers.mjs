@@ -219,7 +219,7 @@ process.stdin.on('end', () => process.exit(0));
 // starts a server on `p` (default: the main port); the Shipyard build tests start a second one on another port
 const start = async (p = port, q = qaPort) => {
   const child = spawn(process.execPath, [SCRIPT], {
-    env: { ...process.env, HOME: home, DASH_PORT: String(p), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1',
+    env: { ...process.env, HOME: home, DASH_CLAUDE_DIR: '', DASH_PORT: String(p), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1',
            QA_REPORTS_PORT: String(q), QA_HOME: '', CLAUDE_TMP: path.join(tmp, 'claude-tmp'),
            // Build and install runs the fake build program (fakeBuild below), never the real swiftc build
            DASH_BUILD_APP: path.join(ghDir, 'bin', 'fake-build'),

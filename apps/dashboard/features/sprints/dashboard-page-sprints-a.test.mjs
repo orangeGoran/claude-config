@@ -293,6 +293,15 @@ test('the page: sprintBucket puts each ticket in one section', () => {
   assert.equal(t.sprintBucket(tk({ plans: [p('done')] })), 'going', 'its plans are done, it waits for its last merge');
 });
 
+test('the page: a held plan has a held chip in the Plan cell of its sprint row, a plan that is not held has none', () => {
+  const t = sprintPage();
+  t.setState([]);
+  const row = (hold) => t.sprintRowHtml({ ref: '#42', projects: ['acme-web'], done: false, plans: [{ project: 'acme-web', slug: '20261201-100000-picker', step: 'planned', pr: null, hold }] }, 1, Date.now(), false);
+  const cell = (h) => h.match(/<td class="ck-tk-plan">([\s\S]*?)<\/td>/)[1];
+  assert.match(cell(row(true)), /picker<\/a> <span class="chip warn" title="Held: [^"]*">[\s\S]*held<\/span>/);
+  assert.doesNotMatch(cell(row(false)), /held/i);
+});
+
 test('the page: a needs-plan row of a live sprint gets Mark done; a ticket marked by hand is done and gets Undo', () => {
   const t = sprintPage();
   t.setState([]);

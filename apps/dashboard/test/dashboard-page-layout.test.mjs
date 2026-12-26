@@ -325,6 +325,17 @@ test('the page: ‹ Plan in the review bar uses the accent text colour with 4.5:
   assert.doesNotMatch(css, /\.rbar \[data-v="rback"\] \{ color:var\(--accent\)/);
 });
 
+test('the page: at 600 px or less the search box of the plan list has its own row, so its hint is not cut', () => {
+  const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'shell', 'base.css'), 'utf8');
+  const at = css.lastIndexOf('@media (max-width:600px) {');
+  const block = css.slice(at, css.indexOf('\n  }\n', at));
+  assert.match(block, /\.filters \{ flex-wrap:wrap; \}/);
+  assert.match(block, /\.filters input \{ flex-basis:100%; \}/);
+  // after the base rule (flex:1 sets a basis of 0), so it wins at the same specificity
+  const base = css.indexOf('.filters input { flex:1;');
+  assert.ok(base > 0 && base < at, 'after .filters input');
+});
+
 test('the page: Files changed at 600 px or less stacks the file list over the diff, wraps its header and gives the review bar a second row', () => {
   const css = readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'pr', 'review.css'), 'utf8');
   // the old one-line rule sat before the base .rbar rules, which won over it

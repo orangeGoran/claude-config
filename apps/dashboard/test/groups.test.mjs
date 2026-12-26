@@ -209,6 +209,12 @@ test('buildChain and planRows: a plan with the Master plan header is a parent pl
   assert.deepEqual(planRows(projects, NOW, STALE).map((r) => r.parent), [true, false]);
 });
 
+test('planRows: a plan that the owner holds gives hold true, each other plan false', () => {
+  const held = { at: '2026-12-01T10:00:00.000Z' };
+  const projects = [{ name: 'acme-web', issuesUrl: '', plans: [plan('20261201-090000-held', { hold: held }), plan('20261201-100000-free', { hold: null })] }];
+  assert.deepEqual(planRows(projects, NOW, STALE).map((r) => r.hold), [true, false]);
+});
+
 test('planRows: archived rows always, one key per ticket, the same key for #41 and owner/repo#41', () => {
   const projects = [
     { name: 'acme-api', issuesUrl: 'https://github.com/example/acme-api/issues/', plans: [
@@ -221,7 +227,7 @@ test('planRows: archived rows always, one key per ticket, the same key for #41 a
   ];
   const rows = planRows(projects, NOW, STALE);
   assert.equal(rows.length, 3);
-  assert.deepEqual(rows[0], { project: 'acme-api', slug: '20261120-100000-old-41', title: 'old-41', step: 'done', pr: null, sprint: 'lang-demo', archived: true, parent: false, keys: ['example/acme-api#41'] });
+  assert.deepEqual(rows[0], { project: 'acme-api', slug: '20261120-100000-old-41', title: 'old-41', step: 'done', pr: null, sprint: 'lang-demo', archived: true, parent: false, hold: false, keys: ['example/acme-api#41'] });
   assert.deepEqual(rows[1].keys, ['example/acme-api#42', 'example/acme-api#43']);
   assert.equal(rows[1].sprint, null);
   assert.deepEqual(rows[2].keys, rows[0].keys);

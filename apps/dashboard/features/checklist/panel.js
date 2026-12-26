@@ -251,8 +251,7 @@ async function renderChecklist(byUser) {
     return true;
   };
   body.querySelectorAll('[data-ckspr]').forEach((b) => b.addEventListener('click', () => { dropQuery(); ctx.ckShowSprint(body, b.dataset.ckspr); }));
-  body.querySelector('#ckEdit')?.addEventListener('click', async (e) => {
-    e.preventDefault();   // the button is in the summary of the Goals fold: a click edits, it does not fold
+  body.querySelector('#ckEdit')?.addEventListener('click', async () => {
     // post() shows only `output`: a 400 { error } or a failed request must not end without a word
     try {
       const r = await ctx.post('/api/ledger/open', { group: pick });
