@@ -2,6 +2,9 @@ import { applyMuteLocal } from './scope.js';
 import { applyArchiveLocal, archiveLocal, pinLocal } from '../chat-archive.js';
 
 let ctx;
+// the X-State-Sig of ctx.lastStateRaw, and the answer of an unchanged state
+let shownSig = '';
+const SAME = '{"same":true}';
 /** Connects ctx.state polling to the page. */
 export function initStatePoll(context) { ctx = context; }
 
@@ -20,12 +23,15 @@ export async function refreshOnce() {
   // fetch (the server restarts under launchd --watch) or any non-200 made the very
   // first refresh() throw, so renderList() never ran even once and the page sat on
   // its static markup — an empty sidebar that looks exactly like "no plans".
-  let raw;
+  let raw, sig = shownSig;
   try {
     // the last finished build at once; the server makes a new one in the background for the next tick
-    const res = await fetch('/api/state?stale=1');
+    // `since` names the state that the page shows: when nothing changed, the answer is one line
+    const res = await fetch('/api/state?stale=1' + (ctx.lastStateRaw && shownSig ? '&since=' + shownSig : ''));
     if (!res.ok) throw new Error('HTTP ' + res.status);
     raw = await res.text();
+    if (raw === SAME) raw = ctx.lastStateRaw;
+    else sig = res.headers?.get('x-state-sig') || '';
   } catch (e) {
     connMsg('reconnecting… ' + String((e && e.message) || e));
     if (!ctx.firstPaint) byId('side').innerHTML =
@@ -121,6 +127,7 @@ export async function refreshOnce() {
     renderBar();
     paintSync();
     ctx.lastStateRaw = raw;   // only once a full repaint has actually landed
+    shownSig = sig;
     ctx.firstPaint = true;
   }
   connMsg('');

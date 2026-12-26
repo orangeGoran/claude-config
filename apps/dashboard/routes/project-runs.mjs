@@ -1,3 +1,4 @@
+import { counted, REQUESTS } from '../core/request-log.mjs';
 import path from 'node:path';
 import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
@@ -26,8 +27,10 @@ let claudeCwds = { at: 0, set: new Set() };
 const claudeProcessCwds = () => {
   if (Date.now() - claudeCwds.at < 4000) return claudeCwds.set;
   let out = '';
+  const end = REQUESTS.timed('run', 'lsof (the server waits)');
   try { out = execFileSync('lsof', ['-a', '-c', 'claude', '-d', 'cwd', '-Fn'], { encoding: 'utf8' }); }
   catch (e) { out = e.stdout || ''; } // lsof exits 1 when it cannot read one process
+  end('ok');
   const set = new Set(out.split('\n').filter((l) => l.startsWith('n')).map((l) => l.slice(1)));
   claudeCwds = { at: Date.now(), set };
   return set;
@@ -49,7 +52,7 @@ const worktreeOf = (proj, slug) => {
 const readProcesses = () => new Promise((resolve) => {
   try {
     execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 },
-      (err, out) => resolve(err ? null : String(out).split('\n')));
+      counted('ps', (err, out) => resolve(err ? null : String(out).split('\n'))));
   } catch { resolve(null); }
 });
 // The command lines of all processes. A failed read is tried again once, then the result is null. The calls that come

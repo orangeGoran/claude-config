@@ -18,6 +18,7 @@ A single-file, dependency-free Node server that lists the `*.md` plan files of e
 | Run it at login on https://shipyard.test | `scripts/setup-macos.sh` — see [Install](#install-it-to-run-at-login-macos) |
 | **Apply my code changes to shipyard.test** | `npm run restart` in this repo — see [After editing](#after-editing-the-dashboard-code) |
 | Read the logs | `~/.claude/pipeline-dashboard/server.log` |
+| See how many requests the dashboard makes, and which are slow | `node apps/dashboard/dash.mjs requests` — see [Request log](#request-log) |
 | Get Telegram messages | see [Telegram](#telegram) |
 | Run the tests | `npm test` |
 | See what the runs cost | open /insights, or click **Stats** in the icon bar — see [Insights](#insights) |
@@ -1912,6 +1913,22 @@ Run time is the run start to the last write of the log: it includes every pause,
 The file tokens are estimates (characters / 4). The file reads of subagents and the reads that failed are not counted. A file outside the worktree shows as `~/…` or with its full path.
 
 The endpoint is `GET /api/run-usage?project=<name>&slug=<slug>`. It answers Markdown text (the sections Totals, Per step, Biggest files read and Notes); with `&format=json` it answers `{ stats, notes }` for the pane (`features/insights/run-usage-view.js`). Both formats answer `(no run log)` when the log is missing, or `(no finished session in the run log yet)`. An unknown project or a bad slug gives 400. The server keeps each answer until the log or the report changes, for at most 5 minutes. It builds the answer in a worker thread, so other requests do not wait for a big log; two requests during one build share it. The open pane asks again at most every 30 seconds.
+
+## Request log
+
+The dashboard counts the requests that it answers (from the page, Shipyard, the `dash` command and the test workers), the requests that it sends (for example Telegram and the usage API), and the `git`, `gh`, `ps` and `lsof` commands of its shared helpers. Read the totals with:
+
+```bash
+# The last 24 hours, the largest total time first
+node apps/dashboard/dash.mjs requests
+
+# The last hour, as JSON
+node apps/dashboard/dash.mjs requests --hours 1 --json
+```
+
+Each row has the count, the average time, the slowest time, the total time, the number of slow requests (1 s or more), the number of failed ones with their status codes, and the name. A request with `(stays open)` waits for news, so a long time is normal. The last table shows the longest time in each minute that the server could not answer.
+
+The log holds totals per hour, never a single request: a name has no query, repo, branch, number or token. The files are `~/.claude/pipeline-dashboard/request-log/<YYYY-MM-DD>.json` (UTC days, kept for 7 days), and only the dashboard that runs the watcher writes them, once a minute. The endpoint is `GET /api/requests?hours=<1-168>`.
 
 ## Environment
 

@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { counted, ghName } from '../core/request-log.mjs';
 import { prOpenForGrant } from '../core/run-rules.mjs';
 import { repoOf, MEMBER_ASSOCIATIONS } from '../core/groups.mjs';
 import { ticketsToRead, ticketQuestions, planQuestions, sortQuestions, subIssueQuestions, mergeQuestions, parseMarker } from '../features/checklist/questions.mjs';
@@ -17,9 +18,9 @@ const gh = (proj, args, input) => {
   const { ENV } = ctx;
   return new Promise((resolve) => {
     const child = execFile('gh', args, { cwd: proj.root, env: ENV, timeout: 30000, maxBuffer: 32 * 1024 * 1024 },
-      (err, stdout, stderr) => resolve(err
+      counted(ghName(args), (err, stdout, stderr) => resolve(err
         ? { ok: false, output: String(stderr || err.message).trim() || 'gh failed' }
-        : { ok: true, out: stdout }));
+        : { ok: true, out: stdout })));
     if (input != null) child.stdin.end(input);
   });
 };

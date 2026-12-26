@@ -2,6 +2,7 @@ import path from 'node:path';
 import { openSync, readSync, closeSync, readdirSync, statSync, existsSync, realpathSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { limiter } from '../core/pace.mjs';
+import { counted, gitName } from '../core/request-log.mjs';
 
 export const WORKTREES_NEEDS = ['transcriptDirFor', 'gitRaw', 'PR_UPDATE_DIR', 'tilde', 'prLists', 'ownBranch', 'ENV', 'dashPushNow'];
 
@@ -15,6 +16,9 @@ export function worktreesRoutes(ctx) {
 // the root's transcript dir: every event carries the cwd, and a session belongs to each
 // worktree it had as its cwd. Served from a cache like the PR list: the 5s poll never waits for git.
 const WT_TTL = 30000;
+// a worktree with no work since its last read is read again only after this time: a hand edit shows by then
+const WT_IDLE_MS = 5 * 60 * 1000;
+const wtFacts = new Map();   // root -> worktree path -> { at, head, subject, committedAt, dirty }
 // the git calls of all refreshes together: at most 4 at a time, so many projects with many worktrees do not load the machine
 const gitPlace = limiter(4);
 const WT_SESSION_DAYS = 14;        // older transcripts are not read
@@ -92,18 +96,29 @@ const refreshWorktrees = (proj) => {
         // the temporary worktrees of the PR update after a merge
         && !realpathOr(w.path).startsWith(updDir));
     const sessions = worktreeSessions(proj.root, wts.map((w) => w.path));
+    const known = wtFacts.get(proj.root) || new Map(), facts = new Map();
     const list = await Promise.all(wts.map((w) => gitPlace(async () => {
-      const log = await gitRaw(w.path, ['log', '-1', '--format=%s%x00%cI']);
-      const st = await gitRaw(w.path, ['status', '--porcelain']);
-      const [subject = '', committedAt = ''] = log.ok ? log.out.trim().split('\0') : [];
       const ss = sessions[w.path];
       const last = ss.at(-1);
-      return { name: path.basename(w.path), path: w.path, branch: w.branch, head: w.head, subject, committedAt,
-        dirty: st.ok ? st.out.split('\n').filter(Boolean).length : 0,
+      let f = known.get(w.path);
+      // a new commit, a session that wrote since the last read, or the idle time: ask git again
+      if (!f || f.head !== w.head || (last && last.mtime >= f.at) || Date.now() - f.at > WT_IDLE_MS) {
+        const at = Date.now();
+        const log = await gitRaw(w.path, ['log', '-1', '--format=%s%x00%cI']);
+        const st = await gitRaw(w.path, ['status', '--porcelain']);
+        const [subject = '', committedAt = ''] = log.ok ? log.out.trim().split('\0') : [];
+        f = { at, head: w.head, subject, committedAt, dirty: st.ok ? st.out.split('\n').filter(Boolean).length : 0 };
+        // a failed read is not kept: the next refresh tries again
+        if (!log.ok || !st.ok) f.at = 0;
+      }
+      facts.set(w.path, f);
+      return { name: path.basename(w.path), path: w.path, branch: w.branch, head: w.head, subject: f.subject, committedAt: f.committedAt,
+        dirty: f.dirty,
         sessions: ss.map((s) => ({ ...s, dir: tilde(s.dir) })),
         agent: !last ? null : Date.now() - last.mtime < WT_WORKING_MS ? 'working' : 'idle',
         lastActive: last ? new Date(last.mtime).toISOString() : null };
     })));
+    wtFacts.set(proj.root, facts);
     Object.assign(c, { at: Date.now(), list, loading: null });
   })();
 };
@@ -128,8 +143,8 @@ const extWorktree = (proj, slug) => {
 const gitIn = (root, args) => {
   const { ENV } = ctx;
   return new Promise((resolve) => execFile('git', ['-C', root, ...args],
-    { env: { ...ENV, GIT_TERMINAL_PROMPT: '0' }, timeout: 120000 }, (err, stdout, stderr) =>
-      resolve({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || (err && err.message) || '').trim() })));
+    { env: { ...ENV, GIT_TERMINAL_PROMPT: '0' }, timeout: 120000 }, counted(gitName(args), (err, stdout, stderr) =>
+      resolve({ ok: !err, out: String(stdout || '').trim(), err: String(stderr || (err && err.message) || '').trim() }))));
 };
 const pullRoot = async (proj, base) => {
   const { tilde, dashPushNow } = ctx;

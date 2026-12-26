@@ -13,6 +13,7 @@
 //   node apps/dashboard/dash.mjs [--port <n>] groups [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] tell <group>… | --all [--message <n>]   (in a turn of the chat for all groups; the server adds the owner's words)
 //   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
+//   node apps/dashboard/dash.mjs [--port <n>] requests [--hours <n>] [--json]
 //   node apps/dashboard/dash.mjs [--port <n>] plan <project> <slug>
 //   node apps/dashboard/dash.mjs [--port <n>] note <group> <text…>
 //   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] [--lead <1-3>] <text…>
@@ -47,6 +48,7 @@ import { eventLine, hhmm, validRounds, validBoard, leadSlug, LEAD_SLUG } from '.
 import { ledgerText, enginesText } from '../features/conductor/ledger-text.mjs';
 import { epicsText } from '../features/epics/epics-text.mjs';
 import { allGroupsText } from '../features/epics/all-groups-text.mjs';
+import { requestsText } from '../core/request-text.mjs';
 import { boardLine, BOARD_ITEMS_MAX } from '../core/board.mjs';
 import { ENGINE_STEPS, ENGINE_GLOBAL, isEngineValue } from '../engines.mjs';
 
@@ -56,6 +58,7 @@ const USAGE = `usage:
   node apps/dashboard/dash.mjs [--port <n>] groups [--json]
   node apps/dashboard/dash.mjs [--port <n>] tell <group>… | --all [--message <n>]
   node apps/dashboard/dash.mjs [--port <n>] events <group> [--limit n]
+  node apps/dashboard/dash.mjs [--port <n>] requests [--hours <n>] [--json]
   node apps/dashboard/dash.mjs [--port <n>] plan <project> <slug>
   node apps/dashboard/dash.mjs [--port <n>] note <group> <text…>
   node apps/dashboard/dash.mjs [--port <n>] send <project> [--new] [--lead <1-3>] <text…>
@@ -168,6 +171,13 @@ const events = async (rest) => {
   all.sort((x, y) => String(x.at || '').localeCompare(String(y.at || '')));
   const last = all.slice(-limit);
   console.log(last.length ? last.map(eventLine).join('\n') : '(no events)');
+};
+
+const requests = async (rest) => {
+  const hours = rest.includes('--hours') ? flag(rest, '--hours') : '24';
+  if (!/^\d{1,3}$/.test(hours || '') || rest.some((x) => x !== '--json')) bad();
+  const d = await call('/api/requests?hours=' + hours);
+  console.log(rest.length ? JSON.stringify(d, null, 2) : requestsText(d));
 };
 
 const plan = async (rest) => {
@@ -681,7 +691,7 @@ const board = async (rest) => {
   console.log(out.join('\n'));
 };
 
-const COMMANDS = { ledger, epics, groups, tell, events, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'sprint-merge-session': sprintMergeSessionCmd, 'merge-back': mergeBackCmd, board, notify };
+const COMMANDS = { ledger, epics, groups, tell, events, requests, plan, note, send, lead, launch, push, upgrade, jump, 'merge-parent': mergeParent, 'ask-po': askPo, resume, ask, 'merge-order': mergeOrder, rounds, 'propose-sprint': proposeSprint, sprint, 'sprint-note': sprintNote, 'sprint-done': sprintDone, 'sprint-deadline': sprintDeadline, 'sprint-engines': sprintEngines, 'sprint-add': sprintAdd, 'sprint-branch': sprintBranchCmd, 'sprint-merge': sprintMergeCmd, 'sprint-merge-session': sprintMergeSessionCmd, 'merge-back': mergeBackCmd, board, notify };
 const [cmd, ...rest] = args;
 // an own key only: `toString` or `__proto__` is not a command
 if (!Object.hasOwn(COMMANDS, cmd ?? '')) bad();

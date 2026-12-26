@@ -421,6 +421,12 @@ test('the page: the state tick asks for the last finished build', async (t) => {
   assert.deepEqual(notes, ['reconnecting… no server']);
 });
 
+test('the page: a hidden window asks for the state every 30 s, and at once when it shows again', () => {
+  const src = readFileSync(new URL('../page/js/main.js', import.meta.url), 'utf8');
+  assert.match(src, /if \(!fast && Date\.now\(\) - lastTick < \(document\.hidden \? 30000 : 5000\)\) return;/);
+  assert.match(src, /addEventListener\('visibilitychange', \(\) => \{ if \(!document\.hidden\) \{ lastTick = Date\.now\(\); refresh\(\); \} \}\);/);
+});
+
 test('the page: the first paint and Back reveal and scroll to the open plan', () => {
   const src = readFileSync(new URL('../page/js/shell/router.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(path.join(path.dirname(SCRIPT), 'page', 'js', 'main.js'), 'utf8') + '\n' + readFileSync(new URL('../features/contracts-jump/jump-card.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/view.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/checklist/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/chat/panel.js', import.meta.url), 'utf8').replaceAll('ctx.', '') + '\n' + readFileSync(new URL('../features/tabs/session-tabs.js', import.meta.url), 'utf8').replaceAll('ctx.', '').replaceAll('export ', '') + '\n' + readFileSync(new URL('../features/chat/stream.js', import.meta.url), 'utf8').replaceAll('ctx.', '');
   assert.match(readFileSync(new URL('../page/js/shell/state-poll.js', import.meta.url), 'utf8').replaceAll('ctx.', ''), /const reveal = !firstPaint && selected;\n\s*if \(reveal\) revealInSide\(selected\);\n\s*renderList\(\);\n\s*if \(reveal\) scrollToSelected\(\);/);

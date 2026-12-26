@@ -25,6 +25,7 @@ import { testWorkersRoutes, TEST_WORKERS_NEEDS } from './test-workers/routes.mjs
 import { telegramRoutes, TELEGRAM_NEEDS } from './telegram/routes.mjs';
 import { stopRunRoutes, STOP_RUN_NEEDS } from './stop-run/routes.mjs';
 import { pauseAllRoutes, PAUSE_ALL_NEEDS } from './pause-all/routes.mjs';
+import { requestLogRoutes, REQUEST_LOG_NEEDS } from './request-log/routes.mjs';
 import { globalChatRoutes, GLOBAL_CHAT_NEEDS } from './global-chat/routes.mjs';
 
 import { routes as chatRoutes, NEEDS as CHAT_NEEDS } from './chat/index.mjs';
@@ -49,6 +50,7 @@ export const FEATURES = [
   { name: 'sprints', routes: sprintsRoutes, needs: SPRINTS_NEEDS, css: ['sprints.css'], page: ['sprints.js', 'sprint-share.js', 'sprint-merging.js', 'sprint-problems.js', 'sprint-auto-merge.js'], oldPage: { 'sprints.js': 'checklist/sprints.js', 'sprint-share.js': 'checklist/sprint-share.js' } },
   { name: 'stop-run', routes: stopRunRoutes, needs: STOP_RUN_NEEDS },
   { name: 'pause-all', routes: (ctx) => pauseAllRoutes(ctx), needs: PAUSE_ALL_NEEDS, css: ['pause-all.css'], page: ['page.js'] },
+  { name: 'request-log', routes: (ctx) => requestLogRoutes(ctx), needs: REQUEST_LOG_NEEDS },
   { name: 'tabs', css: ['tabs.css'], page: ['session-tabs.js'], oldPage: { 'session-tabs.js': 'shell/session-tabs.js' } },
   { name: 'test-line', routes: testLineRoutes, needs: TEST_LINE_NEEDS, css: ['test-line.css'], page: ['drawer.js', 'workers-view.js', 'worker-alarm.js'] },
   { name: 'test-workers', routes: testWorkersRoutes, needs: TEST_WORKERS_NEEDS },

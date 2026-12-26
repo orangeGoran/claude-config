@@ -1,7 +1,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { worktreesRoutes } from '../routes/worktrees.mjs';
@@ -90,4 +90,47 @@ test('pull in a local repository without a remote fails and releases its lock', 
   assert.equal(busy.pulls, 0);
   busy = { push: true, pulls: 0 };
   assert.match(await api.pullRoot(proj, 'main'), /plan push runs/);
+});
+
+test('an idle worktree is read again after 5 minutes; a new commit, a writing session and a failed read at the next refresh', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-26T09:00:00Z') });
+  const r = path.join(dir, 'idle'), tree = path.join(dir, 'idle-tree'), sessions = path.join(dir, 'idle-sessions');
+  for (const d of [r, tree, sessions]) mkdirSync(d);
+  let head = 'aaa', reads = 0, ok = true;
+  const api = worktreesRoutes({ ENV: {}, transcriptDirFor: () => sessions, PR_UPDATE_DIR: () => path.join(dir, 'updates'), tilde: (s) => s,
+    prLists: {}, ownBranch: () => null, gitRaw: async (_wt, args) => {
+      if (args[0] === 'worktree') return { ok: true, out: `worktree ${r}\n\nworktree ${tree}\nHEAD ${head}\nbranch refs/heads/idle\n\n` };
+      if (args[0] === 'status') return { ok, out: ' M a.txt\n' };
+      reads++;
+      return { ok, out: 'commit ' + head + '\0' + '2026-12-26' };
+    } });
+  const p = { root: r, worktrees: path.join(r, 'wt'), legacyWorktrees: path.join(r, 'old'), plansDir: path.join(r, 'plans'), doneDir: path.join(r, 'done') };
+  const refresh = async (ms) => {
+    t.mock.timers.tick(ms);
+    api.worktreesFor(p);
+    for (let i = 0; i < 20; i++) await new Promise((done) => setImmediate(done));
+    return api.worktreesFor(p)[0];
+  };
+  assert.equal((await refresh(0)).dirty, 1);
+  assert.equal(reads, 1);
+  assert.equal((await refresh(30001)).subject, 'commit aaa', 'the kept facts show');
+  assert.equal(reads, 1, 'no work: git is not asked again');
+  head = 'bbb';
+  assert.equal((await refresh(30001)).subject, 'commit bbb');
+  assert.equal(reads, 2, 'a new commit');
+  const file = path.join(sessions, 'one.jsonl');
+  writeFileSync(file, JSON.stringify({ cwd: tree }) + '\n');
+  const at = new Date(Date.now() + 10000);
+  utimesSync(file, at, at);
+  await refresh(30001);
+  assert.equal(reads, 3, 'a session wrote since the last read');
+  await refresh(30001);
+  assert.equal(reads, 3, 'the session is quiet');
+  await refresh(5 * 60000);
+  assert.equal(reads, 4, 'the idle time ended');
+  ok = false; head = 'ccc';
+  await refresh(30001);
+  ok = true;
+  assert.equal((await refresh(30001)).dirty, 1);
+  assert.equal(reads, 6, 'a failed read is tried again');
 });
