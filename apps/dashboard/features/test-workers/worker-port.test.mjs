@@ -15,8 +15,12 @@ async function start(pollMs = 300, { book = makeBook(), snaps } = {}) {
   const wp = startWorkerPort({ bind: '127.0.0.1', port: 0, token: TOKEN, book, snaps, log: (l) => lines.push(l), pollMs });
   await wp.ready;
   const port = wp.server.address().port;
-  /** Sends one request; gives `{ code, body, raw, headers }` (`body` parsed only for a JSON answer). `abortAfter` (ms) closes the request early. */
-  const call = (method, p, { token = TOKEN, body, abortAfter } = {}) => new Promise((resolve, reject) => {
+  /**
+   * Sends one request; gives `{ code, body, raw, headers }` (`body` parsed only for a JSON answer).
+   * `abort` (a promise) closes the request when it resolves: the answer is then `{ code: 'aborted' }`. When `abort` rejects,
+   * the request closes and the call rejects with that error. A request error before that rejects the call.
+   */
+  const call = (method, p, { token = TOKEN, body, abort } = {}) => new Promise((resolve, reject) => {
     const headers = token === null ? {} : { authorization: 'Bearer ' + token };
     const data = body === undefined ? null : Buffer.isBuffer(body) ? body : Buffer.from(JSON.stringify(body));
     if (data) headers['content-type'] = 'application/json';
@@ -29,8 +33,9 @@ async function start(pollMs = 300, { book = makeBook(), snaps } = {}) {
         resolve({ code: res.statusCode, body: json && raw.length ? JSON.parse(raw.toString('utf8')) : null, raw, headers: res.headers });
       });
     });
-    req.on('error', (e) => (abortAfter ? resolve({ code: 'aborted' }) : reject(e)));
-    if (abortAfter) setTimeout(() => req.destroy(), abortAfter);
+    let closing = false;
+    req.on('error', (e) => (closing ? resolve({ code: 'aborted' }) : reject(e)));
+    abort?.then(() => { closing = true; req.destroy(); }, (e) => { reject(e); req.destroy(); });
     req.end(data);
   });
   return { book, call, lines, close: () => wp.close() };
@@ -40,11 +45,14 @@ const spec = (id) => ({ id, origin: 'https://github.com/example/claude-config.gi
   part: 1, parts: 1, args: [], need: 2 });
 const NEXT = '/worker/next?name=mini&budget=6&os=darwin';
 
-/** Waits until the book of `s` holds the poll of a worker (a fixed sleep is too short on a loaded computer). */
-async function polled(s) {
+/**
+ * Waits until the book of `s` holds the poll of a worker, or, with `open` false, a worker with no poll (a fixed sleep is
+ * too short on a loaded computer).
+ */
+async function polled(s, open = true) {
   const end = Date.now() + 20000;
-  while (!s.book.workers().some((w) => w.polling)) {
-    assert.ok(Date.now() < end, 'no poll reached the book in 20 s');
+  while (!s.book.workers().some((w) => w.polling === open)) {
+    assert.ok(Date.now() < end, `no worker with ${open ? 'an open' : 'a closed'} poll in the book in 20 s`);
     await new Promise((r) => setTimeout(r, 5));
   }
 }
@@ -138,17 +146,20 @@ test('a bad worker id → 400 and no worker in the book; a good id with no token
 });
 
 test('a client that closes its poll gets no job; the job stays for the next poll', async () => {
-  const s = await start(2000);
+  // the poll time is longer than the wait of polled(), so only the closed socket ends a poll; the clock of the book stands
+  // still, so the reservation (RESERVE_MS) does not end on a loaded computer
+  const s = await start(60000, { book: makeBook({ now: () => 1_000_000 }) });
   try {
-    assert.equal((await s.call('GET', NEXT, { abortAfter: 100 })).code, 'aborted');
-    await new Promise((r) => setTimeout(r, 100));
-    assert.equal(s.book.workers()[0].polling, false, 'the closed poll was dropped');
+    assert.equal((await s.call('GET', NEXT, { abort: polled(s) })).code, 'aborted');
+    await polled(s, false);
     // a reservation needs a live poll: take one, then close it before the confirm
-    const held = s.call('GET', NEXT, { abortAfter: 150 });
-    await new Promise((r) => setTimeout(r, 50));
+    let close;
+    const held = s.call('GET', NEXT, { abort: new Promise((r) => { close = r; }) });
+    await polled(s);
     assert.equal(s.book.offer(spec('1-1-1')).state, 'reserved');
-    await held;
-    await new Promise((r) => setTimeout(r, 50));
+    close();
+    assert.equal((await held).code, 'aborted');
+    await polled(s, false);
     assert.equal(s.book.confirm('1-1-1'), 'waiting');
     const r = await s.call('GET', NEXT);
     assert.equal(r.code, 200);

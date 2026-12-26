@@ -66,6 +66,18 @@ test('gateNow: one process read for all finished plans of a project', async () =
   });
 });
 
+test('gateNow: a "running" report with no process counts for one minute after its last write', async () => {
+  for (const [age, running] of [[30_000, 1], [61_000, 0]]) {
+    const row = { key: 'shop/r1', slug: 'r1', archived: false, live: false, run: { outcome: 'running', status: 'RUNNING' } };
+    await withGate([row], async ({ ctx, gate }) => {
+      ctx.pipelineLive = async () => false;
+      // set directly before the check: a slow computer only makes the report older
+      row.reportAt = Date.now() - age;
+      assert.equal((await gate()).running, running, `a report ${age} ms old`);
+    });
+  }
+});
+
 test('gateNow: a project with no pipeline counts its finished plans from genericRunInfo()', async () => {
   await withGate([doneRow('a1', false), doneRow('a2', false)], async ({ ctx, proj, gate }) => {
     proj.hasPipeline = false;

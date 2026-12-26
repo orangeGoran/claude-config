@@ -1,0 +1,12 @@
+kind: fixed
+audience: internal
+scope: dashboard-tests
+summary: |
+  Three tests of the plan starts and of the test workers failed on a busy computer, although the dashboard worked
+  correctly. The tests now pass at any speed of the computer. The rules that start plans do not change.
+internal: |
+  #508: `fakeRun()` of `watcher-helpers.mjs` makes a fake `RUNNING` report with a modify time in the future, so the 60 s
+  rule of the launch gate (`CRASH_FREE_MS`) does not free its slot in a slow test; the fake launchers do the same with
+  `touch -t`. The restart test of `watcher-waits.test.mjs` starts its own plan, so the 10-minute rule for a start with no
+  run report does not end inside it. The closed poll test of `worker-port.test.mjs` waits for the state of the book, not
+  for a fixed time. A new test in `gate-live.test.mjs` checks both sides of the 60 s rule.
