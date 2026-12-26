@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { repoOf } from '../../core/groups.mjs';
+import { staleOk } from '../../core/router.mjs';
 import { parseWaitsFor } from '../../core/watch.mjs';
 import { MERGE_ORDER_FILE, readMergeOrder } from '../conductor/merge-order.mjs';
 import { epicLink } from './epic-link.mjs';
@@ -14,7 +15,7 @@ import { allGroupsView } from './all-groups.mjs';
 export const EPICS_NEEDS = ['json', 'CENTRAL', 'loadJson', 'writeJsonFile', 'allProjects', 'fullState', 'pipelineRunInfo',
   'prLists', 'refreshPrList', 'gh', 'ghProblem', 'listSubIssues', 'questionsState', 'groupProjects', 'poQuestions',
   'holdsLock', 'redact', 'WATCH_MS', 'TEST_TICK', 'STALE_RUN_MS',
-  'buildStateBody', 'invalidateState', 'sprintsState', 'sprintBrief', 'launchNow', 'ledgerNow'];
+  'buildStateBody', 'staleStateBody', 'needFreshState', 'sprintsState', 'sprintBrief', 'launchNow', 'ledgerNow'];
 
 // the timer looks each minute if a refresh is due (DASH_EPICS_MS), and one time soon after the start
 const CHECK_MS = 60000;
@@ -96,12 +97,13 @@ export function epicsRoutes(ctx) {
   const listed = new Set();
   /**
    * Marks the shared state build as old one time for each project that got its first PR list. GET /api/state can start
-   * a build before that list is there, and buildStateBody() gives this build again for STATE_CACHE_MS.
+   * a build before that list is there, and buildStateBody() gives this build again for STATE_CACHE_MS. needFreshState()
+   * also keeps that build from going out as an old answer (staleStateBody).
    */
   const freshLists = () => {
     const roots = ctx.allProjects().map((p) => p.root).filter((root) => ctx.prLists[root]?.at && !listed.has(root));
     for (const root of roots) listed.add(root);
-    if (roots.length) ctx.invalidateState();
+    if (roots.length) ctx.needFreshState();
   };
 
   /**
@@ -117,10 +119,10 @@ export function epicsRoutes(ctx) {
     }
   };
 
-  const allGroupsBody = async () => {
+  const allGroupsBody = async (url) => {
     await ready();
     freshLists();
-    const state = JSON.parse((await ctx.buildStateBody()).body);
+    const state = JSON.parse((await (staleOk(url) ? ctx.staleStateBody() : ctx.buildStateBody())).body);
     const f = facts(state);
     addReports(state, f);
     const prsOf = (project) => ctx.prLists[f.byName.get(project)?.root]?.allByBranch || {};
@@ -138,10 +140,10 @@ export function epicsRoutes(ctx) {
     });
   };
 
-  /** Makes a GET handler that answers `body()`, or 500 with `<name> error` and a log line. */
-  const answer = (name, body) => async ({ res }) => {
+  /** Makes a GET handler that answers `body(url)`, or 500 with `<name> error` and a log line. */
+  const answer = (name, body) => async ({ res, url }) => {
     let out;
-    try { out = await body(); } catch (e) {
+    try { out = await body(url); } catch (e) {
       console.log(name + ': ' + ctx.redact(errText(e)));
       return ctx.json(res, 500, { error: name + ' error' });
     }

@@ -11,6 +11,7 @@ import { rankOf, firstBlocker } from '../core/start-order.mjs';
 import { planUsage, liveRunUsage } from '../insights.mjs';
 import { sessionPid, blockedOf, LOST_GRACE_MS, LOST_OLD_MS } from '../core/blocked.mjs';
 import { redact } from '../core/watch.mjs';
+import { timeSlices } from '../core/pace.mjs';
 
 export const PROJECT_RUNS_NEEDS = ['chatNow', 'loadJson', 'parseReport', 'outcomeOf', 'HOME', 'loadSummaries', 'loadMeta', 'prsFor', 'prLists', 'ownBranch', 'watchFile', 'queueOn', 'loadWatch', 'prUpdateHeld', 'loadOrder', 'planFiles', 'planBranch', 'planBase', 'pipelineBase', 'pipelineRunInfo', 'planWaits', 'planTitle', 'validationRounds', 'doneFiles', 'GATE_FRESH_MS', 'projectPlansNow', 'launchNow', 'conductorNow', 'sprintsNow', 'summarizingNow', 'summaryQueue', 'startReadyNow'];
 
@@ -60,16 +61,18 @@ const processLines = () => psRead || (psRead = (async () => {
   return lines;
 })());
 /**
- * Gives true when a headless run of the plan works now: a process has `skill-auto-pipeline <slug>.md` in its
- * command line, or an interactive claude chat works in the plan's worktree (chatActiveIn).
+ * Gives true when a headless run of the plan works now: one of the process lines `lines` (processLines(), or null) has
+ * `skill-auto-pipeline <slug>.md`, or an interactive claude chat works in the plan's worktree (chatActiveIn).
  */
-const pipelineLive = async (proj, slug) => {
+const liveIn = (lines, proj, slug) => {
   const chat = ctx.chatNow();
   const mark = 'skill-auto-pipeline ' + slug + '.md';
-  if ((await processLines())?.some((l) => l.includes(mark))) return true;
+  if (lines?.some((l) => l.includes(mark))) return true;
   // the chat panel's own claude runs there too, and chatting is not running the plan
   return !chat.chats.has(proj.name + '/' + slug) && !chat.parked.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
 };
+/** Gives liveIn() of one plan with the processes of now. */
+const pipelineLive = async (proj, slug) => liveIn(await processLines(), proj, slug);
 
 // generic flavor: runs tracked by this dashboard in <stateDir>/runs.json
 const loadRuns = (proj) => ctx.loadJson(proj.runsFile);
@@ -220,17 +223,17 @@ const ticketsOf = (facts) => facts.tickets.map((t) => ({ ...t }));
  * launch of this server starts it, no chat works on it, its report did not change for LOST_GRACE_MS, and the PID of the
  * last `pipeline session started` line is dead. A lost run gets the status `BLOCKED: lost session — …` and the outcome
  * `failed` (the report file does not change), and `blocked.old` when its report is older than LOST_OLD_MS. Each reason
- * goes through redact().
+ * goes through redact(). `launches` maps a plan key to its launch entry (the copy of listPlans()).
  * A run that would be lost but a chat works on it keeps `running` and gets the hidden field `lostChat` (not enumerable,
  * so `/api/state` does not send it): the watcher marks its `running` event, and the conductor skips that event.
  * Example: a `RUNNING` report of 2 minutes ago whose session PID 22 is dead → status `BLOCKED: lost session — the run
  * process (pid 22) is gone; Resume`, outcome `failed`, blocked `{ kind: 'lost', pid: 22, … }`.
  */
-const markBlocked = (run, key, reportAt, launch, chat) => {
+const markBlocked = (run, key, reportAt, launches, chat) => {
   const ch = chat.chats.get(key);
   const pid = sessionPid(run.content);
   const dead = run.outcome === 'running' && run.reportOutcome === 'running'
-    && launch.launches.get(key)?.state !== 'starting'
+    && launches.get(key)?.state !== 'starting'
     && reportAt != null && Date.now() - reportAt >= LOST_GRACE_MS
     && pid != null && !pidAlive(pid);
   const chatting = !!(ch?.busy || ch?.bg.size || chat.parkedWorking(key));
@@ -247,15 +250,25 @@ const markBlocked = (run, key, reportAt, launch, chat) => {
   if (Date.now() - reportAt > LOST_OLD_MS) blocked.old = true;
 };
 
-const listPlans = async (proj) => {
+// how long listPlans() works before it gives the event loop to other requests
+const SLICE_MS = 20;
+// project root -> the pass (indexPass) that set its shared branch map
+const branchPass = new Map();
+/**
+ * Gives the plan rows of a project for GET /api/state: the active plans, then the archived ones. It gives the event
+ * loop free between two rows (timeSlices), so a build of many plans does not stop the other requests.
+ * It fills `branches` with slug → the branch that the plan names: a build filters its worktrees with this map, not with
+ * the shared one of a later build. An active plan whose file moves away during the build has no row.
+ */
+const listPlans = async (proj, branches = {}) => {
   const { loadSummaries, loadMeta, prsFor, prLists, ownBranch, loadJson, watchFile, queueOn, loadWatch, prUpdateHeld, loadOrder, planFiles, pipelineRunInfo, planWaits, validationRounds, doneFiles, GATE_FRESH_MS } = ctx;
   const projectPlans = ctx.projectPlansNow(), launch = ctx.launchNow(), conductor = ctx.conductorNow(), sprints = ctx.sprintsNow(), chat = ctx.chatNow();
-  projectPlans.indexPass++;
+  const pass = ++projectPlans.indexPass;
+  const turn = timeSlices(SLICE_MS);
   const summaries = loadSummaries(proj);
   const meta = loadMeta(proj);
   const prs = prsFor(proj);
   const allPrs = (prLists[proj.root] || {}).allByBranch || {};
-  const branches = {};
   const prOf = (slug) => { const b = ownBranch(proj, slug, branches); return (b ? allPrs[b] : prs['auto/' + slug]) || null; };
   // the watcher's saved waits, read once (a dashboard without the watcher lock shows them too)
   const w = loadJson(watchFile(proj), null);
@@ -290,30 +303,41 @@ const listPlans = async (proj) => {
   const runBase = proj.hasPipeline ? ctx.pipelineBase(proj) : null;
   // the plan files read in this pass: planCache drops the entries of the other files of these folders
   const seenFiles = new Set();
-  const active = await Promise.all(
-    planFiles(proj).map(async (f) => {
-      const slug = f.replace(/\.md$/, '');
+  // The launch entries of this build are copies: a launcher that exits while the build reads the reports or the processes
+  // still shows as starting, so its plan is not a row with no run and no launch (the launch gate counts the rows).
+  const copyOf = (entries) => entries.map(([key, l]) => [key, { ...l }]);
+  const launches = new Map(copyOf([...launch.launches].filter(([, l]) => l.state === 'starting')));
+  // first loop: all that is read before the live check
+  const found = [];
+  for (const f of planFiles(proj)) {
+    await turn();
+    const slug = f.replace(/\.md$/, ''), file = path.join(proj.plansDir, f);
+    let pf = null;
+    try { pf = planFacts(file, true); } catch (e) { if (existsSync(file)) throw e; }
+    // archived or deleted since the folder was read
+    if (!pf) continue;
+    seenFiles.add(file);
+    branches[slug] = pf.facts.branch;
+    found.push({ f, slug, content: pf.text, facts: pf.facts,
+      ...(proj.hasPipeline ? { run: pipelineRunInfo(proj, slug) } : genericRunInfo(proj, slug)) });
+  }
+  // one process read for all rows, then the launch entries of the same moment
+  const lines = proj.hasPipeline && found.length ? await processLines() : null;
+  for (const [key, l] of copyOf([...launch.launches])) launches.set(key, l);
+  const active = [];
+  for (const { f, slug, content, facts, run, live: genericLive } of found) {
+      await turn();
       const key = proj.name + '/' + slug;
-      const file = path.join(proj.plansDir, f);
-      seenFiles.add(file);
-      const pf = planFacts(file, true);
-      if (!pf) throw Object.assign(new Error('ENOENT: no such file, open ' + file), { code: 'ENOENT' });
-      const content = pf.text, facts = pf.facts;
-      branches[slug] = facts.branch;
-      let run, live;
-      if (proj.hasPipeline) {
-        run = pipelineRunInfo(proj, slug);
-        live = await pipelineLive(proj, slug);
-        // a run that runs now has no run log line yet: its tokens come from its growing .log
-        if (run && live) run.usage = planUsage(key, { run: liveRunUsage(path.join(proj.autoRunsDir, slug + '.log')) });
-      } else ({ run, live } = genericRunInfo(proj, slug));
+      const live = proj.hasPipeline ? liveIn(lines, proj, slug) : genericLive;
+      // a run that runs now has no run log line yet: its tokens come from its growing .log
+      if (proj.hasPipeline && run && live) run.usage = planUsage(key, { run: liveRunUsage(path.join(proj.autoRunsDir, slug + '.log')) });
       let reportAt = null;
       try { reportAt = statSync(proj.hasPipeline ? path.join(proj.autoRunsDir, slug + '.md') : runReportFile(proj, slug)).mtimeMs; } catch {}
-      if (proj.hasPipeline && run && !live) markBlocked(run, key, reportAt, launch, chat);
+      if (proj.hasPipeline && run && !live) markBlocked(run, key, reportAt, launches, chat);
       // the group that goes first, from the last gate check of this server, only while it is fresh (GATE_FRESH_MS)
       const gate = live ? null : launch.lastGate();
       const shareWait = gate && Date.now() - gate.at <= GATE_FRESH_MS ? launch.shareWait(gate, proj.group, key, order) : null;
-      return {
+      active.push({
         reportAt, waits: planWaits(key, slug, content, savedWaits),
         tickets: ticketsOf(facts), parent: facts.parent, todo: facts.todo, sprint: facts.sprint, baseBranch: facts.base || runBase,
         // the plan's lane line and the owner's "full" pick of the fast-lane switch (features/fast-lane/fast-lane.mjs)
@@ -325,8 +349,8 @@ const listPlans = async (proj) => {
         summarizing: ctx.summarizingNow() === key || ctx.summaryQueue.some((q) => q.key === key),
         // a launch starting now wins; a plan in line wins over an old "didn't start" of this server,
         // so a re-launch through another dashboard on the same HOME shows in line here too
-        launch: live ? null : launch.launches.get(key)?.state === 'starting' ? launch.launches.get(key)
-          : launch.queuedLaunch(queue, key) || launch.launches.get(key) || null,
+        launch: live ? null : launches.get(key)?.state === 'starting' ? launches.get(key)
+          : launch.queuedLaunch(queue, key) || launches.get(key) || null,
         validations: validationRounds(proj, slug),
         run, live,
         worktree: proj.hasPipeline && existsSync(worktreeOf(proj, slug)),
@@ -365,15 +389,15 @@ const listPlans = async (proj) => {
         go: live ? null : goBy.get(slug) || null,
         startRank: live || rankOf(order, key) === Infinity ? null : rankOf(order, key),
         startAfter: live ? null : firstBlocker(order, ctx.startReadyNow(), key),
-      };
-    }),
-  );
+      });
+  }
   // archived plans (doneDir): read-only rows — no run state, no summarizer cost
   const activeSlugs = new Set(active.map((p) => p.slug));
-  const archived = doneFiles(proj)
-    .map((f) => f.replace(/\.md$/, ''))
-    .filter((slug) => !activeSlugs.has(slug))
-    .map((slug) => {
+  const archived = [];
+  for (const f of doneFiles(proj)) {
+      const slug = f.replace(/\.md$/, '');
+      if (activeSlugs.has(slug)) continue;
+      await turn();
       let title = slug;
       let tickets = [];
       let parent = null;
@@ -395,7 +419,7 @@ const listPlans = async (proj) => {
         }
       } catch {}
       const key = proj.name + '/' + slug;
-      return {
+      archived.push({
         slug, file: slug + '.md', key, title, tickets, parent, todo, sprint, baseBranch, master, planLane: lane, fastLanePick: null,
         summary: summaries[slug] || null, summarizing: false,
         validations: validationRounds(proj, slug),
@@ -406,10 +430,14 @@ const listPlans = async (proj) => {
         chatting: !!(chat.chats.get(key)?.busy || chat.chats.get(key)?.bg.size || chat.parkedWorking(key)),
         chatWaits: chat.chats.get(key)?.waits.size || 0,
         pr: prOf(slug),
-      };
-    });
+      });
+  }
   prunePlanCache(new Set([proj.plansDir, proj.doneDir]), seenFiles);
-  projectPlans.planBranches[proj.root] = branches;
+  // a build that ends after a later one of the same project does not put its older map back
+  if (pass > (branchPass.get(proj.root) || 0)) {
+    branchPass.set(proj.root, pass);
+    projectPlans.planBranches[proj.root] = branches;
+  }
   return kidCounts([...active, ...archived]);
 };
 

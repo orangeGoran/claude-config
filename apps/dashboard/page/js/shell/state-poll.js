@@ -22,7 +22,8 @@ export async function refreshOnce() {
   // its static markup — an empty sidebar that looks exactly like "no plans".
   let raw;
   try {
-    const res = await fetch('/api/state');
+    // the last finished build at once; the server makes a new one in the background for the next tick
+    const res = await fetch('/api/state?stale=1');
     if (!res.ok) throw new Error('HTTP ' + res.status);
     raw = await res.text();
   } catch (e) {

@@ -46,5 +46,7 @@
   .grpsrow:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .grpsn { flex:1; min-width:0; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .grpsrow .chip { flex:none; font-size:calc(10.5px * var(--fs)); }
+  /* the open sprint is on --sel: its chip text is mixed with --fg for 4.5:1, as the chips of a selected plan row */
+  .grpsrow.on .chip.warn { color:color-mix(in srgb, var(--warn) 70%, var(--fg)); }
   .grpsrow .ck-bar.ck-bar-mini { width:56px; }
   .grpscnt { flex:none; color:var(--dim); font-size:calc(11.5px * var(--fs)); font-variant-numeric:tabular-nums; }

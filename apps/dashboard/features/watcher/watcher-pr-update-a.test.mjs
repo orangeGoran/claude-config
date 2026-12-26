@@ -578,7 +578,7 @@ test('PR update: the temporary update worktree does not show in the worktree lis
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a), prow(w, 41, 'auto/pr-b', b)]);
     register([w.entry]);
     await seen(w.name);
-    // the check before the push waits long enough for one worktree-list refresh (it is cached for 15 s)
+    // the check before the push waits long enough for the worktree list to load (its first read comes after the worktree is made; then it is cached for 30 s)
     writeFileSync(path.join(ghData(w.name), 'delay-pr-41'), '25000');
     mergeOnOrigin(w, 'auto/pr-a');
     setPrs(w.name, [prow(w, 40, 'auto/pr-a', a, 'MERGED'), prow(w, 41, 'auto/pr-b', b)]);

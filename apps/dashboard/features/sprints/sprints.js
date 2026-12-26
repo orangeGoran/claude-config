@@ -212,7 +212,7 @@ function sprintRowFacts(t) {
 /**
  * Gives the HTML of the ticket `t` (number `n` in the sprint) as one row of the sprint table at `now` (ms): #, Item (the
  * label and its `also in` chips), Ticket, Repo (its `@project` pills), Plan, State and Waits for. Plan links the plans that
- * are not done by their short name (the slug without its time stamp; the title is the tooltip) (with their repo when the ticket has more than one) and names the repos with no plan; a ticket whose plans
+ * are not done by their short name (the slug without its time stamp; the title is the tooltip) (with their repo when the ticket has more than one, and a "held" chip while the owner holds the plan) and names the repos with no plan; a ticket whose plans
  * are all done shows their PR links (or the count). State is the sprintBucket() chip; a plan in progress names its step,
  * and plans that are all done but not merged say "waits for merge". Waits for is the conductor's note (`t.note`, with its
  * time), else what the state waits for, dimmed. `next` marks the row of the Next card. `live` is the name of the sprint
@@ -226,7 +226,7 @@ function sprintRowHtml(t, n, now, next, live, sname) {
   // the short name of a plan: its slug without the time stamp; the title is the tooltip
   const short = (slug) => String(slug).replace(/^\d{8}-\d{6}-/, '');
   const link = (p) => '<span class="ck-tk-p">' + (many ? ctx.projPill(p.project) : '') + '<a href="#" ' + (sname ? 'data-peek-sprint="' + ctx.escA(sname) + '" ' : '') + 'data-sopen="' + ctx.escA(p.project + '/' + p.slug) + '" title="' + ctx.escA(p.title || p.slug) + '">' + ctx.esc(short(p.slug)) + '</a>' +
-    (p.pr && p.pr.number ? ' <a class="dim" href="' + ctx.escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + ctx.esc(String(p.pr.number)) + '</a>' : '') + '</span>';
+    (p.pr && p.pr.number ? ' <a class="dim" href="' + ctx.escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + ctx.esc(String(p.pr.number)) + '</a>' : '') + (p.hold ? ' <span class="chip warn" title="Held: nothing starts it until you click ▶ Release">' + icon('pause') + 'held</span>' : '') + '</span>';
   let plan = open.map(link).join('');
   if (!open.length && plans.length) plan = prs.length
     ? '<span class="dim">merged:</span> ' + prs.map((p) => (many ? ctx.projPill(p.project) : '') + '<a href="' + ctx.escA(p.pr.url || '#') + '" target="_blank" rel="noopener">#' + ctx.esc(String(p.pr.number)) + '</a>').join(' ')

@@ -550,7 +550,7 @@ export function plansSprintTicket(tickets, planTickets, project) {
  * Gives the view of the sprint `name` (a parseSprint() result) for the checklist. `rows` are the planRows() rows of the
  * group. A row counts for a ticket when it names the ticket and its `sprint` is `name`, or when it has no Sprint line
  * and is in a repo of the ticket (`@project`; a ticket with no `@project` takes every repo) (D10). A row of another
- * sprint never counts. Each ticket gets `done` and `plans` (each with `parent`); a ticket is done when its plans that
+ * sprint never counts. Each ticket gets `done` and `plans` (each with `parent` and `hold`); a ticket is done when its plans that
  * count (the plans that are not parent plans, as workRows() of groups.mjs) are all done; a repo of the ticket with no plan does not keep it
  * open. Each checkpoint gets
  * `reached`, `missed`, `reachedAt` and `missedAt` (from `saved`, the sprint's entry of sprint-state.json, or null).
@@ -573,7 +573,7 @@ export function sprintView(name, sprint, rows, saved, now, marks) {
     const mark = (marks || {})[refKey(t)];
     const doneByHand = mark && typeof mark.at === 'string' ? mark.at : null;
     const done = !!doneByHand || (counted.length > 0 && counted.every((r) => r.step === 'done'));
-    return { ...t, done, doneByHand, plans: match.map(({ project, slug, title, step, pr, archived, parent }) => ({ project, slug, title: title || '', step, pr, archived, parent: !!parent })) };
+    return { ...t, done, doneByHand, plans: match.map(({ project, slug, title, step, pr, archived, parent, hold }) => ({ project, slug, title: title || '', step, pr, archived, parent: !!parent, hold: !!hold })) };
   });
   const doneOf = new Map(tickets.map((t) => [refKey(t), t.done]));
   const s = saved || {};

@@ -256,22 +256,24 @@ test('listPlans: a lost run that a busy chat works on stays running with the hid
 });
 /**
  * Runs `fn({ live, calls, setFails })` with a fake `ps` and `lsof` first in PATH. The first `fails` calls of `ps` exit 1,
- * the later ones print the run mark of the plan `a`; `calls()` counts them and `setFails(n)` changes the limit.
+ * the later ones print the run mark of the plan `a`; `calls()` counts them and `setFails(n)` changes the limit. After
+ * `hold()` each `ps` waits (at most 10 s) until `release()`.
  */
 const withFakePs = async (fails, fn) => {
   const fdir = testTmpDir('runs-ps-');
-  const bin = path.join(fdir, 'bin'), count = path.join(fdir, 'calls'), limit = path.join(fdir, 'fails');
+  const bin = path.join(fdir, 'bin'), count = path.join(fdir, 'calls'), limit = path.join(fdir, 'fails'), held = path.join(fdir, 'held');
   const setFails = (n) => writeFileSync(limit, n + '\n');
   mkdirSync(bin);
   writeFileSync(count, '');
   setFails(fails);
   writeFileSync(path.join(bin, 'ps'), `#!/bin/sh\necho x >> '${count}'\nn=$(wc -l < '${count}')\nread f < '${limit}'\n`
-    + `[ "$n" -le "$f" ] && exit 1\necho 'skill-auto-pipeline a.md'\n`, { mode: 0o755 });
+    + `i=0; while [ -e '${held}' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\n[ "$n" -le "$f" ] && exit 1\necho 'skill-auto-pipeline a.md'\n`, { mode: 0o755 });
   writeFileSync(path.join(bin, 'lsof'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const oldPath = process.env.PATH;
   process.env.PATH = bin + path.delimiter + oldPath;
   const papi = projectRunsRoutes(ctx);
-  try { await fn({ live: () => papi.pipelineLive(proj, 'a'), calls: () => readFileSync(count, 'utf8').split('\n').length - 1, setFails }); }
+  try { await fn({ live: () => papi.pipelineLive(proj, 'a'), calls: () => readFileSync(count, 'utf8').split('\n').length - 1, setFails,
+    hold: () => writeFileSync(held, ''), release: () => rmSync(held) }); }
   finally { process.env.PATH = oldPath; rmSync(fdir, RM_RETRY); }
 };
 test('pipelineLive: a failed process read is tried again once', async () => {
@@ -294,6 +296,138 @@ test('pipelineLive: two failed reads give false, and the next call reads again',
     assert.equal(await live(), true);
     assert.equal(calls(), 3);
   });
+});
+/** Runs `fn(p)` with a made-up project in its own folder that has the plan files `active` and `archived` (slugs). */
+const withPlans = async ({ active = [], archived = [], hasPipeline = false }, fn) => {
+  const pdir = mkdtempSync(path.join(os.tmpdir(), 'runs-turns-'));
+  try {
+    const p = { ...proj, hasPipeline, root: pdir, plansDir: path.join(pdir, 'plans'), doneDir: path.join(pdir, 'done'),
+      autoRunsDir: path.join(pdir, 'plans', 'auto-runs'), validDir: path.join(pdir, 'valid'), stateDir: path.join(pdir, 'state'),
+      runsFile: path.join(pdir, 'state/runs.json'), worktrees: path.join(pdir, 'trees'), legacyWorktrees: path.join(pdir, 'old') };
+    for (const d of [p.autoRunsDir, p.doneDir, p.stateDir]) mkdirSync(d, { recursive: true });
+    for (const s of active) writeFileSync(path.join(p.plansDir, s + '.md'), '# Plan: ' + s + '\n');
+    for (const s of archived) writeFileSync(path.join(p.doneDir, s + '.md'), '# Plan: ' + s + '\n');
+    return await fn(p);
+  } finally { rmSync(pdir, { recursive: true, force: true }); }
+};
+const TWENTY = Array.from({ length: 20 }, (_, i) => 'p' + String(i).padStart(2, '0'));
+/**
+ * Runs `fn(slow)` while a setImmediate counter goes up, and gives { out, marks }. slow() works 5 ms and saves the
+ * counter, so two different marks prove that the event loop was free between two rows.
+ */
+const countTurns = async (fn) => {
+  let turns = 0, on = true;
+  const next = () => { turns++; if (on) setImmediate(next); };
+  setImmediate(next);
+  const marks = [];
+  const slow = () => { marks.push(turns); for (const end = performance.now() + 5; performance.now() < end;); };
+  try { return { out: await fn(slow), marks }; } finally { on = false; }
+};
+test('listPlans: 20 archived plans with slow rows give the event loop free between the rows', async () => {
+  await withPlans({ archived: TWENTY }, async (p) => {
+    const { out, marks } = await countTurns((slow) => projectRunsRoutes({ ...ctx,
+      chatNow: () => ({ ...chat, planSessions: () => { slow(); return {}; } }) }).listPlans(p));
+    assert.deepEqual(out.map((r) => r.slug), TWENTY);
+    assert.ok(out.every((r) => r.archived));
+    assert.equal(marks.length, 20);
+    assert.ok(new Set(marks).size >= 3, 'the counter went up at two or more places between the rows');
+  });
+});
+test('listPlans: 20 active plans give the event loop free before, in and after the live check, with one ps read', async () => {
+  await withPlans({ active: TWENTY, hasPipeline: true }, async (p) => {
+    const cases = {
+      before: (slow) => ({ pipelineRunInfo: () => { slow(); return null; } }),
+      'in': (slow) => ({ chatNow: () => ({ ...chat, chats: { has: () => { slow(); return false; }, get: () => undefined } }) }),
+      after: (slow) => ({ chatNow: () => ({ ...chat, planSessions: () => { slow(); return {}; } }) }),
+    };
+    for (const [name, over] of Object.entries(cases)) await withFakePs(0, async ({ calls }) => {
+      const { out, marks } = await countTurns((slow) => projectRunsRoutes({ ...ctx, ...over(slow) }).listPlans(p));
+      assert.deepEqual(out.map((r) => r.slug), TWENTY, name);
+      assert.ok(out.every((r) => !r.archived && !r.live), name);
+      assert.equal(marks.length, 20, name);
+      assert.ok(new Set(marks).size >= 3, name + ': the counter went up at two or more places between the rows');
+      assert.equal(calls(), 1, name + ': one process read for all rows');
+    });
+  });
+});
+test('listPlans: a project with no pipeline gives the event loop free while it reads the run reports', async () => {
+  await withPlans({ active: TWENTY }, async (p) => {
+    api.saveRuns(p, Object.fromEntries(TWENTY.map((s) => [s, { pid: 2147483647, startedAt: '2026-01-01', exitCode: 0 }])));
+    for (const s of TWENTY) writeFileSync(api.runReportFile(p, s), '# Run\n');
+    const { out, marks } = await countTurns((slow) => projectRunsRoutes({ ...ctx,
+      parseReport: (text) => { slow(); return plans.parseReport(text); } }).listPlans(p));
+    assert.deepEqual(out.map((r) => r.slug), TWENTY);
+    assert.ok(out.every((r) => r.run?.outcome === 'needs-you'));
+    assert.equal(marks.length, 20);
+    assert.ok(new Set(marks).size >= 3, 'the counter went up at two or more places between the rows');
+  });
+});
+test('listPlans: a launch entry that goes away while its row waits still shows, and its resumed run is not lost', async () => {
+  await withPlans({ active: ['c', 'd'], hasPipeline: true }, async (p) => withFakePs(0, async () => {
+    // the old session of d is dead and its report is 2 minutes old: without the launch entry the run is lost
+    const rep = path.join(p.autoRunsDir, 'd.md'), old = new Date(Date.now() - 2 * 60000);
+    writeFileSync(rep, '# Auto-pipeline run: d\n\n- **Outcome**: running\n\n## Status: RUNNING\n\n## Timeline\n\n'
+      + '- 2026-12-16 10:00:00 — pipeline session started (pid 2147483646)\n');
+    utimesSync(rep, old, old);
+    const launches = new Map([['example/d', { state: 'starting', at: 1 }]]);
+    const rows = await projectRunsRoutes({ ...ctx, launchNow: () => ({ launches, queuedLaunch: () => null, lastGate: () => null }),
+      // the row of c: the launcher of d exits now
+      chatNow: () => ({ ...chat, planSessions: (_p, slug) => { if (slug === 'c') launches.delete('example/d'); return {}; } }) }).listPlans(p);
+    assert.equal(launches.size, 0);
+    const d = rows.find((r) => r.slug === 'd');
+    assert.deepEqual(d.launch, { state: 'starting', at: 1 });
+    assert.equal(d.run.outcome, 'running');
+    assert.equal(d.run.blocked, undefined);
+  }));
+});
+test('listPlans: a launcher that exits during the process read shows as starting; one that fails then shows as failed', async () => {
+  await withPlans({ active: ['c', 'd'], hasPipeline: true }, async (p) => withFakePs(0, async ({ calls, hold, release }) => {
+    const launches = new Map([['example/c', { state: 'starting', at: 1 }], ['example/d', { state: 'starting', at: 1 }]]);
+    hold();
+    const build = projectRunsRoutes({ ...ctx, launchNow: () => ({ launches, queuedLaunch: () => null, lastGate: () => null }) }).listPlans(p);
+    for (let i = 0; i < 500 && !calls(); i++) await new Promise((ok) => setTimeout(ok, 10));
+    assert.equal(calls(), 1, 'the build reads the processes now');
+    launches.delete('example/c');
+    launches.set('example/d', { state: 'failed', at: 2, output: 'exit 1' });
+    release();
+    const by = Object.fromEntries((await build).map((r) => [r.slug, r.launch]));
+    assert.equal(by.c?.state, 'starting');
+    assert.deepEqual(by.d, { state: 'failed', at: 2, output: 'exit 1' });
+  }));
+});
+test('listPlans: an active file that is deleted during the loop has no row; a file that cannot be read still fails', async () => {
+  await withPlans({ active: ['c', 'd', 'e'] }, async (p) => {
+    const gone = path.join(p.plansDir, 'd.md');
+    const dapi = projectRunsRoutes({ ...ctx, loadJson: (file, fallback) => {
+      // genericRunInfo() of c reads runs.json: d goes away after the folder was read
+      if (file === p.runsFile) rmSync(gone, { force: true });
+      return loadJson(file, fallback);
+    } });
+    assert.deepEqual((await dapi.listPlans(p)).map((r) => r.slug), ['c', 'e']);
+    mkdirSync(gone);
+    await assert.rejects(api.listPlans(p), { code: 'EISDIR' });
+  });
+});
+test('listPlans: an older call that ends last keeps the shared branch map of the newer one', async () => {
+  await withPlans({ active: ['c'], hasPipeline: true }, async (p) => withFakePs(0, async () => {
+    const file = path.join(p.plansDir, 'c.md');
+    let release, reads = 0;
+    const gate = new Promise((ok) => { release = ok; });
+    const bapi = projectRunsRoutes({ ...ctx, sprintsNow: () => ({ load: () => [], mergeWait: () => null }),
+      conductorNow: () => ({ goList: async () => { if (++reads === 1) await gate; return []; }, sprintBaseHold: () => null }) });
+    const gp = { ...p, group: 'demo-group' };
+    writeFileSync(file, '# Plan: c\n\n- **Branch**: feature/new\n');
+    const old = {}, first = bapi.listPlans(gp, old);
+    await bapi.listPlans(gp);
+    assert.deepEqual(plans.planBranches[p.root], { c: 'feature/new' });
+    writeFileSync(file, '# Plan: c\n\n- **Branch**: feature/old\n');
+    release();
+    await first;
+    assert.deepEqual(old, { c: 'feature/old' }, 'the older call fills its own map');
+    assert.deepEqual(plans.planBranches[p.root], { c: 'feature/new' });
+    await bapi.listPlans(gp);
+    assert.deepEqual(plans.planBranches[p.root], { c: 'feature/old' }, 'a later call sets the map again');
+  }));
 });
 test('sessionsIn: a missing folder gives []; the folder is read again only when its mtime changes; sizes are new on each call', () => {
   const sdir = mkdtempSync(path.join(os.tmpdir(), 'runs-sessions-'));

@@ -16,6 +16,9 @@ export function findRoute(routes, method, pathname) {
   return null;
 }
 
+/** Gives true when the query of `url` (a URL) has `stale=1`: the caller takes the last finished state build. */
+export const staleOk = (url) => url.searchParams.get('stale') === '1';
+
 /**
  * Gives the problems of a route table as an array of texts. The array is empty when the table is good.
  * A problem is: a method that is not in ROUTE_METHODS; a path that is not a string that starts with '/';

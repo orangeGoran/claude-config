@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { openSync, readSync, closeSync, readdirSync, statSync, existsSync, realpathSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { limiter } from '../core/pace.mjs';
 
 export const WORKTREES_NEEDS = ['transcriptDirFor', 'gitRaw', 'PR_UPDATE_DIR', 'tilde', 'prLists', 'ownBranch', 'ENV', 'dashPushNow'];
 
@@ -13,7 +14,9 @@ export function worktreesRoutes(ctx) {
 // runs with the repo root as its cwd and only moves into the worktree, so its transcript is in
 // the root's transcript dir: every event carries the cwd, and a session belongs to each
 // worktree it had as its cwd. Served from a cache like the PR list: the 5s poll never waits for git.
-const WT_TTL = 15000;
+const WT_TTL = 30000;
+// the git calls of all refreshes together: at most 4 at a time, so many projects with many worktrees do not load the machine
+const gitPlace = limiter(4);
 const WT_SESSION_DAYS = 14;        // older transcripts are not read
 const WT_WORKING_MS = 2 * 60 * 1000;   // a transcript written this recently: the agent is working
 const wtLists = {};   // root -> { at, list, loading }
@@ -78,7 +81,7 @@ const refreshWorktrees = (proj) => {
   const c = wtLists[proj.root] = wtLists[proj.root] || { at: 0, list: [] };
   if (c.loading) return c.loading;
   return c.loading = (async () => {
-    const r = await gitRaw(proj.root, ['worktree', 'list', '--porcelain']);
+    const r = await gitPlace(() => gitRaw(proj.root, ['worktree', 'list', '--porcelain']));
     if (!r.ok) return Object.assign(c, { at: Date.now(), loading: null });
     // git can print another form of the path than proj.stateDir (a symlink in it): compare real paths
     const realpathOr = (p) => { try { return realpathSync(p); } catch { return p; } };
@@ -89,9 +92,9 @@ const refreshWorktrees = (proj) => {
         // the temporary worktrees of the PR update after a merge
         && !realpathOr(w.path).startsWith(updDir));
     const sessions = worktreeSessions(proj.root, wts.map((w) => w.path));
-    const list = await Promise.all(wts.map(async (w) => {
-      const [log, st] = await Promise.all([gitRaw(w.path, ['log', '-1', '--format=%s%x00%cI']),
-        gitRaw(w.path, ['status', '--porcelain'])]);
+    const list = await Promise.all(wts.map((w) => gitPlace(async () => {
+      const log = await gitRaw(w.path, ['log', '-1', '--format=%s%x00%cI']);
+      const st = await gitRaw(w.path, ['status', '--porcelain']);
       const [subject = '', committedAt = ''] = log.ok ? log.out.trim().split('\0') : [];
       const ss = sessions[w.path];
       const last = ss.at(-1);
@@ -100,7 +103,7 @@ const refreshWorktrees = (proj) => {
         sessions: ss.map((s) => ({ ...s, dir: tilde(s.dir) })),
         agent: !last ? null : Date.now() - last.mtime < WT_WORKING_MS ? 'working' : 'idle',
         lastActive: last ? new Date(last.mtime).toISOString() : null };
-    }));
+    })));
     Object.assign(c, { at: Date.now(), list, loading: null });
   })();
 };

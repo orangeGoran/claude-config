@@ -166,3 +166,8 @@
   input[type=search]::-webkit-search-cancel-button:hover { opacity:1; background:var(--fg); }
   .filters button { padding:5px 9px; flex-shrink:0; }
   .filters #doneOnly[aria-pressed="true"] { border-color:var(--accent); color:var(--fg); background:var(--hover); }
+  /* a phone: the search box gets its own row above the buttons, so its hint is not cut */
+  @media (max-width:600px) {
+    .filters { flex-wrap:wrap; }
+    .filters input { flex-basis:100%; }
+  }

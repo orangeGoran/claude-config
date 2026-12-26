@@ -4,7 +4,7 @@
 //   npm test
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
 import http from 'node:http';
 import { readdirSync, mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync, rmSync, realpathSync, utimesSync, statSync, renameSync, linkSync, unlinkSync } from 'node:fs';
 import net from 'node:net';
@@ -135,7 +135,7 @@ test('/api/state: one build for requests that come together, a result cache, and
     mkdirSync(path.join(box, 'gh'));
     const cachePort = await freePort(), cacheQaPort = await freePort();
     child = spawn(process.execPath, [SCRIPT], {
-      env: { ...process.env, HOME: cacheHome, DASH_PORT: String(cachePort), QA_REPORTS_PORT: String(cacheQaPort),
+      env: { ...process.env, HOME: cacheHome, DASH_CLAUDE_DIR: '', DASH_PORT: String(cachePort), QA_REPORTS_PORT: String(cacheQaPort),
              DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', CLAUDE_TMP: path.join(box, 'claude-tmp'), QA_HOME: '',
              DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1', DASH_STATE_CACHE_MS: '60000',
              PATH: path.join(box, 'bin') + ':' + path.join(ghDir, 'bin') + ':' + process.env.PATH,
@@ -182,6 +182,110 @@ test('/api/state: one build for requests that come together, a result cache, and
   }
 });
 
+test('/api/state?stale=1: the last build at once, a new build after a click on the page, and no other sites', async () => {
+  const box = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'plans-dash-stale-')));
+  let child;
+  try {
+    const sHome = path.join(box, 'home'), sRepo = path.join(box, 'repo'), sPlans = path.join(sRepo, '.plans');
+    mkdirSync(path.join(sHome, '.claude'), { recursive: true });
+    mkdirSync(sPlans, { recursive: true });
+    mkdirSync(path.join(sRepo, '.claude', 'scripts'), { recursive: true });
+    writeFileSync(path.join(sRepo, '.claude', 'scripts', 'auto-pipeline.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(path.join(sPlans, 'one.md'), '# Plan: One\n');
+    writeFileSync(path.join(sHome, '.claude', 'pipeline-projects.json'), JSON.stringify({
+      projects: [{ name: 'stale', client: 'Test', root: sRepo, plansDir: sPlans, launchers: [] }],
+    }));
+    // a slow ps: a build needs 0.5 s or more, so an answer from a new build cannot look like the last one
+    mkdirSync(path.join(box, 'bin'));
+    writeFileSync(path.join(box, 'bin', 'ps'), '#!/bin/sh\ncase "$1" in -axww) sleep 0.5; exit 0;; esac\nexec /bin/ps "$@"\n', { mode: 0o755 });
+    mkdirSync(path.join(box, 'gh'));
+    let sPort, base;
+    const at = (p, init) => fetch(base + p, init);
+    const startStale = async (staleMs) => {
+      sPort = await freePort();
+      base = `http://127.0.0.1:${sPort}`;
+      child = spawn(process.execPath, [SCRIPT], {
+        env: { ...process.env, HOME: sHome, DASH_CLAUDE_DIR: '', DASH_PORT: String(sPort), QA_REPORTS_PORT: String(await freePort()),
+               DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', CLAUDE_TMP: path.join(box, 'claude-tmp'), QA_HOME: '',
+               DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1', DASH_STATE_CACHE_MS: '50', DASH_STATE_STALE_MS: staleMs,
+               PATH: path.join(box, 'bin') + ':' + path.join(ghDir, 'bin') + ':' + process.env.PATH,
+               FAKE_GH_DIR: path.join(box, 'gh') },
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      let err = '';
+      child.stderr.on('data', (c) => (err += c));
+      let up = false;
+      for (const deadline = Date.now() + 15000; Date.now() < deadline && child.exitCode == null; await sleep(100)) {
+        try { if ((await at('/api/usage')).ok) { up = true; break; } } catch {}
+      }
+      assert.ok(up, 'the stale server answers: ' + err);
+    };
+    await startStale('');
+    const read = async (p) => {
+      const r = await at(p);
+      assert.equal(r.status, 200);
+      const plans = (await r.json())[0].plans;
+      return { n: +r.headers.get('x-state-build'), slugs: plans.map((x) => x.slug), status: plans.find((x) => x.slug === 'one').status };
+    };
+    const setStatus = async (status, headers = {}) => {
+      const r = await at('/api/meta', { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ project: 'stale', slug: 'one', status }) });
+      assert.deepEqual(await r.json(), { ok: true });
+    };
+    const first = await read('/api/state');
+    writeFileSync(path.join(sPlans, 'two.md'), '# Plan: Two\n');
+    await sleep(100);
+    const old = await read('/api/state?stale=1');
+    assert.equal(old.n, first.n);
+    assert.deepEqual(old.slugs, ['one'], 'the last build does not have the new plan');
+    assert.deepEqual((await read('/api/state')).slugs, ['one', 'two']);
+
+    // a click on the page: the next answer is from a build after it
+    await setStatus('in review', { Origin: base });
+    assert.equal((await read('/api/state?stale=1')).status, 'in review');
+
+    // a POST with no Origin (a script): the page still gets the last build at once, and the new one later
+    const before = await read('/api/state');
+    await setStatus('approved');
+    const kept = await read('/api/state?stale=1');
+    assert.equal(kept.n, before.n);
+    assert.equal(kept.status, 'in review');
+    let last = kept;
+    for (const deadline = Date.now() + 15000; Date.now() < deadline && last.status !== 'approved'; await sleep(100)) last = await read('/api/state?stale=1');
+    assert.equal(last.status, 'approved');
+
+    // a build that starts and ends while the request of a click is open has the old status: it is no old answer after the click
+    const text = JSON.stringify({ project: 'stale', slug: 'one', status: 'in review' });
+    let click;
+    const clicked = new Promise((ok, no) => {
+      click = http.request({ host: '127.0.0.1', port: sPort, path: '/api/meta', method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(text), Origin: base } },
+      (r) => { r.resume(); r.on('end', () => ok(r.statusCode)); }).on('error', no);
+    });
+    click.write(text.slice(0, 10));
+    await sleep(200);
+    assert.equal((await read('/api/state')).status, 'approved');
+    click.end(text.slice(10));
+    assert.equal(await clicked, 200);
+    assert.equal((await read('/api/state?stale=1')).status, 'in review');
+
+    // fetch() cannot set Sec-Fetch-Site to another value: a plain http request
+    const code = await new Promise((ok, no) => http.get({ host: '127.0.0.1', port: sPort, path: '/api/state?stale=1',
+      headers: { 'Sec-Fetch-Site': 'cross-site' } }, (r) => { r.resume(); ok(r.statusCode); }).on('error', no));
+    assert.equal(code, 403);
+
+    // DASH_STATE_STALE_MS=0 turns the old answers off
+    await stop(child);
+    await startStale('0');
+    const n1 = (await read('/api/state?stale=1')).n;
+    await sleep(100);
+    assert.equal((await read('/api/state?stale=1')).n, n1 + 1);
+  } finally {
+    await stop(child);
+    rmSync(box, RM_RETRY);
+  }
+});
+
 test('two state builds that overlap: an archived plan that names its branch still hides its worktree', async () => {
   const box = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'plans-dash-overlap-')));
   let child;
@@ -212,7 +316,7 @@ test('two state builds that overlap: an archived plan that names its branch stil
     mkdirSync(path.join(box, 'gh'));
     const oPort = await freePort(), oQaPort = await freePort();
     child = spawn(process.execPath, [SCRIPT], {
-      env: { ...process.env, HOME: oHome, DASH_PORT: String(oPort), QA_REPORTS_PORT: String(oQaPort),
+      env: { ...process.env, HOME: oHome, DASH_CLAUDE_DIR: '', DASH_PORT: String(oPort), QA_REPORTS_PORT: String(oQaPort),
              DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', CLAUDE_TMP: path.join(box, 'claude-tmp'), QA_HOME: '',
              DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1', DASH_STATE_CACHE_MS: '0',
              PATH: path.join(box, 'bin') + ':' + path.join(ghDir, 'bin') + ':' + process.env.PATH,
@@ -251,7 +355,7 @@ test('DASH_STATE_CACHE_MS that is not a number gives 1000 ms, and compare fails 
     writeFileSync(path.join(envHome, '.claude', 'pipeline-projects.json'), JSON.stringify({ projects: [] }));
     const envPort = await freePort(), envQaPort = await freePort();
     child = spawn(process.execPath, [SCRIPT], {
-      env: { ...process.env, HOME: envHome, DASH_PORT: String(envPort), QA_REPORTS_PORT: String(envQaPort),
+      env: { ...process.env, HOME: envHome, DASH_CLAUDE_DIR: '', DASH_PORT: String(envPort), QA_REPORTS_PORT: String(envQaPort),
              DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', CLAUDE_TMP: path.join(box, 'claude-tmp'), QA_HOME: '',
              DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1', DASH_STATE_CACHE_MS: 'abc' },
       stdio: ['ignore', 'ignore', 'pipe'],
@@ -323,6 +427,30 @@ test('state-load.mjs compares two answers and checks the limits', async () => {
   assert.equal(run('load').code, 2, 'a port is necessary');
   const noServer = run('load', String(await freePort()), '1', '1');
   assert.equal(noServer.code, 1, 'a failed request is not a fast answer: ' + noServer.out);
+});
+
+test('state-load.mjs load --stale asks for the last build; without it for a fresh one', async () => {
+  const script = path.join(path.dirname(SCRIPT), 'state-load.mjs');
+  const urls = [];
+  const srv = http.createServer((req, res) => { urls.push(req.url); res.end('[]'); });
+  await new Promise((ok) => srv.listen(0, '127.0.0.1', ok));
+  // not the synchronous run() of the test above: the server of this process must answer
+  const run = (...args) => new Promise((ok) => execFile(process.execPath, [script, 'load', String(srv.address().port), '1', '1', ...args,
+    '--max-state-ms=60000', '--max-usage-ms=60000'], { timeout: 60000 }, (e, out, errOut) => ok({ code: e ? e.code : 0, out: out + errOut })));
+  const stateUrls = () => [...new Set(urls.splice(0).filter((u) => u.startsWith('/api/state')))];
+  try {
+    const stale = await run('--stale');
+    assert.equal(stale.code, 0, stale.out);
+    assert.match(stale.out, /^\/api\/state: count [1-9]/m, 'the result line keeps its name');
+    assert.deepEqual(stateUrls(), ['/api/state?stale=1']);
+    const plain = await run();
+    assert.equal(plain.code, 0, plain.out);
+    assert.deepEqual(stateUrls(), ['/api/state']);
+    const bad = await run('--stale=1');
+    assert.equal(bad.code, 2, bad.out);
+    assert.match(bad.out, /\[--stale\]/);
+    assert.deepEqual(urls, []);
+  } finally { await new Promise((ok) => { srv.close(ok); srv.closeAllConnections(); }); }
 });
 
 // ---------- the unattended bootstrap upgrade (skills/bootstrap-project/scripts/upgrade-run.mjs) ----------

@@ -217,7 +217,7 @@ const testProjects = [];   // the projects the running test registered: { h, nam
 const killedSocks = new Set();   // every relay socket that cleanupTest() saw, for the last test
 
 const envFor = (h, p, extra = {}) => ({
-  ...process.env, HOME: h, DASH_PORT: String(p), QA_REPORTS_PORT: '0', QA_HOME: '',
+  ...process.env, HOME: h, DASH_CLAUDE_DIR: '', DASH_PORT: String(p), QA_REPORTS_PORT: '0', QA_HOME: '',
   CLAUDE_TMP: path.join(tmp, 'claude-tmp'), DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', SCOUT_NO_NOTIFY: '1',
   PATH: bin + ':' + process.env.PATH, FAKE_GH_DIR: ghDir, FAKE_CLAUDE_DIR: claudeDir, DASH_WATCH_MS: String(TICK),
   DASH_NO_NOTIFY: '1', DASH_NOTIFIER: '', DASH_STATE_CACHE_MS: '0',

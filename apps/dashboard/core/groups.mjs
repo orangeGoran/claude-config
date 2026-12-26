@@ -193,7 +193,7 @@ export function workRows(rows) {
 
 /**
  * Gives one row per plan (active and archived) of the `/api/state` project objects `projects`:
- * `{ project, slug, title, step, pr, sprint, archived, parent, keys }`. `title` is the plan title or '', `step` comes from planStep(), `pr` is `{ number, state, url }`
+ * `{ project, slug, title, step, pr, sprint, archived, parent, hold, keys }`. `hold` is true while the owner holds the plan (⏸ Hold). `title` is the plan title or '', `step` comes from planStep(), `pr` is `{ number, state, url }`
  * or null, `sprint` is the name of the plan's `Sprint:` line or null, `parent` is true for the parent of other plans or a plan with the `> **Master plan.**` header line, and `keys` are the ticketKey() keys of its tickets,
  * without repeats. Unlike buildChain(), an archived plan always gives a row (the sprint "done" rule needs it).
  */
@@ -209,7 +209,7 @@ export function planRows(projects, now, staleMs) {
       out.push({
         project: proj.name, slug: p.slug, title: p.title || '', step: planStep(p, now, staleMs),
         pr: p.pr ? { number: p.pr.number, state: p.pr.state, url: p.pr.url } : null,
-        sprint: p.sprint || null, archived: !!p.archived, parent: !!(p.kids || p.master), keys,
+        sprint: p.sprint || null, archived: !!p.archived, parent: !!(p.kids || p.master), hold: !!p.hold, keys,
       });
     }
   }

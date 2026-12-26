@@ -62,7 +62,11 @@
   .ck-nx-tag { font-weight:700; }
   .ck-nx-l { min-width:0; }
   .ck-nx-who { margin-left:auto; font-size:calc(12px * var(--fs)); color:var(--dim); }
-  .ck-nx-who.warn { color:var(--warn); } .ck-nx-who.acc { color:var(--accent); } .ck-nx-who.bad { color:var(--bad); } .ck-nx-who.run { color:var(--run); }
+  /* on the tinted card the plain state colors are below 4.5:1, so the text is mixed with --fg, as the chips of a selected row */
+  .ck-nx-who.warn { color:color-mix(in srgb, var(--warn) 70%, var(--fg)); }
+  .ck-nx-who.acc { color:color-mix(in srgb, var(--accent) 70%, var(--fg)); }
+  .ck-nx-who.bad { color:color-mix(in srgb, var(--bad) 70%, var(--fg)); }
+  .ck-nx-who.run { color:color-mix(in srgb, var(--run) 70%, var(--fg)); }
   .ck-nx-say { margin-top:2px; }
   .ck-nx-btns { display:flex; flex-wrap:wrap; gap:6px; margin-top:6px; }
   .ck-lead-btn { display:inline-flex; align-items:center; gap:6px; }

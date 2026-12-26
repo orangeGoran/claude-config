@@ -613,7 +613,7 @@ test('--migrate: one line per run, the default projects folder, --dry-run, error
     writeFileSync(path.join(runs(roots[1]), 'one-run.md'), reportOf());
     transcript(path.join(home, '.claude', 'projects'));
     const ledger = path.join(home, '.claude', 'pipeline-dashboard', 'insights.jsonl');
-    const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const cli = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, DASH_CLAUDE_DIR: '' } });
 
     const dry = cli('--migrate', '--dry-run');
     assert.equal(dry.status, 0, dry.stderr);
@@ -675,7 +675,7 @@ test('--migrate: one line per run, the default projects folder, --dry-run, error
 
     const link = path.join(home, 'insights-link.mjs');
     symlinkSync(SCRIPT, link);
-    const viaLink = spawnSync(process.execPath, [link, '--bogus'], { encoding: 'utf8', env: { ...process.env, HOME: home } });
+    const viaLink = spawnSync(process.execPath, [link, '--bogus'], { encoding: 'utf8', env: { ...process.env, HOME: home, DASH_CLAUDE_DIR: '' } });
     assert.equal(viaLink.status, 1, 'the command also runs through a symlink');
     assert.match(viaLink.stderr, /usage/);
   } finally { rmSync(home, { recursive: true, force: true }); }
@@ -697,7 +697,7 @@ test('--migrate waits while another process holds the ledger lock, then writes',
     for (let i = 0; i < 50 && !psOf(holder.pid).includes('setInterval'); i++) await new Promise((r) => setTimeout(r, 50));
     const lock = path.join(dash, 'insights.jsonl.lock');
     writeFileSync(lock, JSON.stringify({ pid: holder.pid, cmd: psOf(holder.pid) }));
-    const cli = spawn(process.execPath, [SCRIPT, '--migrate'], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const cli = spawn(process.execPath, [SCRIPT, '--migrate'], { env: { ...process.env, HOME: home, DASH_CLAUDE_DIR: '' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     cli.stdout.on('data', (c) => (out += c));
     const exited = new Promise((r) => cli.once('exit', r));

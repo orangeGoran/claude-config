@@ -51,7 +51,7 @@ test('docs-media copies a dashboard that starts and serves the page, without the
     mkdirSync(path.join(copyHome, '.claude'), { recursive: true });
     const copyPort = await freePort(), copyQaPort = await freePort();
     child = spawn(process.execPath, [script], {
-      env: { ...process.env, HOME: copyHome, DASH_PORT: String(copyPort), QA_REPORTS_PORT: String(copyQaPort),
+      env: { ...process.env, HOME: copyHome, DASH_CLAUDE_DIR: '', DASH_PORT: String(copyPort), QA_REPORTS_PORT: String(copyQaPort),
              DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', CLAUDE_TMP: path.join(box, 'claude-tmp'), QA_HOME: '',
              DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1' },
       stdio: ['ignore', 'ignore', 'pipe'],

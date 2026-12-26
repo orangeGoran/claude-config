@@ -90,6 +90,17 @@ test('GET ledger reads the file and rejects an unknown group', async () => {
   assert.equal(result.code, 400);
 });
 
+test('GET ledger lets groupState take the last state build only with stale=1', async () => {
+  const ctx = fakeCtx(), asked = [];
+  Object.assign(ctx, { groupState: async (...args) => { asked.push(args); throw new Error('stop here'); }, json: () => {} });
+  const get = ledgerRoutes(ctx).routes[0], log = console.error;
+  console.error = () => {};
+  try {
+    for (const q of ['&stale=1', '', '&stale=0']) await get.handler({ url: new URL('http://test/api/ledger?group=sample' + q) });
+  } finally { console.error = log; }
+  assert.deepEqual(asked, [['sample', { stale: true }], ['sample', { stale: false }], ['sample', { stale: false }]]);
+});
+
 test('GET ledger gives the merge queues: checking at first, then the GitHub facts, the test line and the run state', async () => {
   const ctx = fakeCtx(), slots = temp(), root = path.join(temp(), 'demo');
   const plan = (slug, number, over = {}) => ({ slug, title: slug, tickets: [], archived: false, live: false, pr: { number, state: 'OPEN', url: 'u', head: 'h' + number, base: 'main' }, ...over });

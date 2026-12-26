@@ -39,7 +39,7 @@ test('/api/insights: the runs and the plan counts, a cache that a run-log change
     mkdirSync(path.join(box, 'gh'));
     const insPort = await freePort(), insQaPort = await freePort();
     child = spawn(process.execPath, [SCRIPT], {
-      env: { ...process.env, HOME: insHome, DASH_PORT: String(insPort), QA_REPORTS_PORT: String(insQaPort),
+      env: { ...process.env, HOME: insHome, DASH_CLAUDE_DIR: '', DASH_PORT: String(insPort), QA_REPORTS_PORT: String(insQaPort),
              DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', CLAUDE_TMP: path.join(box, 'claude-tmp'), QA_HOME: '',
              DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1',
              PATH: path.join(ghDir, 'bin') + ':' + process.env.PATH, FAKE_GH_DIR: path.join(box, 'gh') },

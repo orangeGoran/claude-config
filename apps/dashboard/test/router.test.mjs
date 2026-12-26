@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ROUTE_METHODS, findRoute, routeProblems, contextProblems } from '../core/router.mjs';
+import { ROUTE_METHODS, findRoute, routeProblems, contextProblems, staleOk } from '../core/router.mjs';
 
 const h = () => {};
 const row = (method, path) => ({ method, path, handler: h });
@@ -45,6 +45,13 @@ test('findRoute: no prefix, longer path or trailing-slash match', () => {
 
 test('findRoute: null for an empty table', () => {
   assert.equal(findRoute([], 'GET', '/'), null);
+});
+
+test('staleOk: only stale=1 lets a caller take an old state answer', () => {
+  const ok = (query) => staleOk(new URL('http://test/api/state' + query));
+  assert.equal(ok('?stale=1'), true);
+  assert.equal(ok('?group=acme&stale=1'), true);
+  for (const q of ['', '?stale=0', '?stale=', '?stale']) assert.equal(ok(q), false, q);
 });
 
 test('routeProblems: [] for a good table', () => {

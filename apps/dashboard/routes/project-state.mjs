@@ -9,7 +9,7 @@ import { ACCOUNTS_FILE, readAccountNames } from '../core/accounts.mjs';
 import { redact } from '../core/watch.mjs';
 
 /** The server context keys used by project state. */
-export const PROJECT_STATE_NEEDS = ['loadRegistry', 'resolveProject', 'onboardingNow', 'pipelineModes', 'prLists', 'projectChatNow', 'conductorNow', 'listPlans', 'worktreesFor', 'projectPlansNow', 'groupProjects', 'STALE_RUN_MS', 'STATE_CACHE_MS', 'prsFor', 'allProjects', 'SUMMARY_MODEL', 'ENV', 'loadSummaries', 'saveSummaries', 'loadSummaryStyles', 'projByName', 'NO_SUMMARY', 'planFiles', 'ledgerNow', 'sprintsState', 'sprintBrief', 'afterMergeNow'];
+export const PROJECT_STATE_NEEDS = ['loadRegistry', 'resolveProject', 'onboardingNow', 'pipelineModes', 'prLists', 'projectChatNow', 'conductorNow', 'listPlans', 'worktreesFor', 'groupProjects', 'STALE_RUN_MS', 'STATE_CACHE_MS', 'STATE_STALE_MS', 'prsFor', 'allProjects', 'SUMMARY_MODEL', 'ENV', 'loadSummaries', 'saveSummaries', 'loadSummaryStyles', 'projByName', 'NO_SUMMARY', 'planFiles', 'ledgerNow', 'sprintsState', 'sprintBrief', 'afterMergeNow'];
 
 // The texts of the chatsInfo errors that were logged once: a file that keeps failing does not log on every state build.
 const logged = new Set();
@@ -20,14 +20,16 @@ const logOnce = (text) => { if (!logged.has(text)) { logged.add(text); console.l
 export function projectStateRoutes(ctx) {
 /** Gives the project list of GET /api/state. With `keep`, only the projects for which keep(proj) is true. */
 const fullState = async (keep = () => true) => {
-  const { loadRegistry, resolveProject, onboardingNow, pipelineModes, prLists, projectChatNow, conductorNow, listPlans, worktreesFor, projectPlansNow, groupProjects, STALE_RUN_MS } = ctx;
-  const onboarding = onboardingNow(), projectChat = projectChatNow(), conductor = conductorNow(), projectPlans = projectPlansNow();
+  const { loadRegistry, resolveProject, onboardingNow, pipelineModes, prLists, projectChatNow, conductorNow, listPlans, worktreesFor, groupProjects, STALE_RUN_MS } = ctx;
+  const onboarding = onboardingNow(), projectChat = projectChatNow(), conductor = conductorNow();
   const out = [];
   for (const entry of loadRegistry()) {
     const proj = resolveProject(entry);
     if (!keep(proj)) continue;
     const health = onboarding.projectHealth(proj.root, entry);
     const boot = health.checks.find((c) => c.id === 'bootstrap');
+    // slug → branch of the rows of this build, filled by listPlans()
+    const branches = {};
     out.push({
       name: proj.name, client: proj.client, group: proj.group, mute: proj.mute, root: proj.root, plansDir: proj.plansDir,
       color: proj.color, short: proj.short,
@@ -58,12 +60,12 @@ const fullState = async (keep = () => true) => {
         // resume: the last run left a branch with no `collected` line; a start publishes or finishes it
         return { wave: onboarding.cachedPendingWaves()[0] || null, run, resume: run?.state !== 'running' && onboarding.collectNeedsResume(run) };
       })() : null,
-      plans: await listPlans(proj),
+      plans: await listPlans(proj, branches),
       // the open after-merge steps of merged PRs (the after-merge card)
       afterMerge: ctx.afterMergeNow().openOf(proj),
       // a worktree on a branch that a plan names shows as that plan, not twice
       worktrees: proj.issuesUrl ? worktreesFor(proj)
-        .filter((w) => !Object.values(projectPlans.planBranches[proj.root] || {}).includes(w.branch)) : [],
+        .filter((w) => !Object.values(branches).includes(w.branch)) : [],
     });
   }
   // the group bar in the sidebar shows the counts of its group's chain (the same chain as GET /api/ledger);
@@ -82,15 +84,41 @@ const fullState = async (keep = () => true) => {
 };
 
 // One shared /api/state build: stateGen goes up on each change request, stateBuilds counts the builds.
-let stateGen = 0, stateBuilds = 0, stateBuild = null;
-/** Marks the shared /api/state build as old. The next GET /api/state starts a new build. */
+// stateRunning is the number of builds that run now: a newer build can end before an older one.
+let stateGen = 0, stateBuilds = 0, stateBuild = null, stateRunning = 0;
+// The last finished build as { n, gen, at, body } (gen and at from its start). A build with a gen below freshFrom is never an old answer.
+let lastState = null, freshFrom = 0, refreshTimer = null;
+const REFRESH_WAIT_MS = 50;
+/** Marks the shared /api/state build as old. The next fresh request starts a new build; staleStateBody() can still give the last one. */
 const invalidateState = () => { stateGen++; };
+/** Marks the shared /api/state build as old, also for staleStateBody(): after a click on the page, the next answer comes from a new build. */
+const needFreshState = () => { freshFrom = ++stateGen; };
+/** Gives the last finished build when it can go out as an old answer, else null. */
+const usableLast = () => {
+  const { STATE_CACHE_MS, STATE_STALE_MS } = ctx;
+  return STATE_CACHE_MS > 0 && lastState && lastState.gen >= freshFrom && performance.now() - lastState.at < STATE_STALE_MS ? lastState : null;
+};
+// True when a background build has no use: a build runs, or the last one is of now.
+const refreshIdle = () => stateRunning > 0
+  || !!(lastState && lastState.gen === stateGen && performance.now() - lastState.at < ctx.STATE_CACHE_MS);
+/** Starts one background build after 50 ms, when one is necessary. The wait lets the old answer go out first. */
+const refreshSoon = () => {
+  if (refreshTimer || refreshIdle()) return;
+  refreshTimer = setTimeout(() => {
+    refreshTimer = null;
+    // a fresh request can have started a build in between
+    if (refreshIdle()) return;
+    buildStateBody().catch((e) => logOnce('state build: ' + redact(String(e.message || e))));
+  }, REFRESH_WAIT_MS);
+  refreshTimer.unref();
+};
 /**
- * Gives the answer of GET /api/state as { n, body }: n is the build number, body is the JSON text.
+ * Gives a fresh answer of GET /api/state as { n, body }: n is the build number, body is the JSON text.
  * All requests share one build while it is less than STATE_CACHE_MS old, from the start of the build,
  * while it runs and after it ended. The window starts at the start because the build reads the files from that time on.
- * A request that is not a GET clears the shared build (invalidateState). A failed build is not kept.
- * A newer build (after a clear) is never replaced by an older one (the check stateBuild === b).
+ * A request that is not a GET clears the shared build (invalidateState, needFreshState). A failed build is not kept.
+ * A newer build (after a clear) is never replaced by an older one (the check stateBuild === b, and n for lastState).
+ * A caller that decides on the state uses this function; the page takes staleStateBody().
  */
 const buildStateBody = () => {
   const { STATE_CACHE_MS } = ctx;
@@ -98,26 +126,47 @@ const buildStateBody = () => {
   if (stateBuild && stateBuild.gen === stateGen && performance.now() - stateBuild.at < STATE_CACHE_MS) return stateBuild.promise;
   const b = { gen: stateGen, n: ++stateBuilds, at: performance.now() };
   stateBuild = b;
+  stateRunning++;
   b.promise = (async () => {
     try {
       enqueueMissingSummaries();
       const body = JSON.stringify(await fullState());
+      if (!lastState || b.n > lastState.n) lastState = { n: b.n, gen: b.gen, at: b.at, body };
       return { n: b.n, body };
     } catch (e) {
       if (stateBuild === b) stateBuild = null;
       throw e;
+    } finally {
+      stateRunning--;
     }
   })();
   return b.promise;
+};
+/**
+ * Gives the last finished build as { n, body } at once, and starts a new build in the background when it is not of now.
+ * With no usable last build (none yet, older than STATE_STALE_MS, or older than needFreshState()) it gives buildStateBody().
+ * Only for the page: the answer can be old.
+ */
+const staleStateBody = async () => {
+  const last = usableLast();
+  if (!last) return buildStateBody();
+  refreshSoon();
+  return { n: last.n, body: last.body };
 };
 // One shared build per group, with the same rules as buildStateBody (stateGen, STATE_CACHE_MS, a failed build is not kept).
 const groupBuilds = new Map();
 /**
  * Gives the state of the projects of `group` only, as a new array for each call (the JSON form of /api/state).
  * GET /api/ledger and GET /api/sprint need one group: a build of all projects reads every plan of every project.
+ * With `stale` it takes the group from the last finished /api/state build, with the rules of staleStateBody(), and starts no group build.
  */
-const groupState = async (group) => {
+const groupState = async (group, { stale = false } = {}) => {
   const { STATE_CACHE_MS } = ctx;
+  const last = stale ? usableLast() : null;
+  if (last) {
+    refreshSoon();
+    return JSON.parse(last.body).filter((p) => p.group === group);
+  }
   let b = groupBuilds.get(group);
   if (!b || b.gen !== stateGen || performance.now() - b.at >= STATE_CACHE_MS) {
     const nb = { gen: stateGen, at: performance.now() };
@@ -235,6 +284,6 @@ const enqueueMissingSummaries = () => {
   pumpSummaries();
 };
 
-  return { routes: [], fullState, invalidateState, buildStateBody, groupState, insightsBody, enqueueMissingSummaries, summaryQueue,
+  return { routes: [], fullState, invalidateState, needFreshState, buildStateBody, staleStateBody, groupState, insightsBody, enqueueMissingSummaries, summaryQueue,
     get summarizing() { return summarizing; }, get insightsCache() { return insightsCache; }, set insightsCache(value) { insightsCache = value; } };
 }
