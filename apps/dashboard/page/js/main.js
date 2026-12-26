@@ -782,9 +782,11 @@ refresh();
 let lastTick = Date.now();
 setInterval(() => {
   const fast = Date.now() < fastUntilNow() || plans.some(starting);
-  if (!fast && Date.now() - lastTick < 5000) return;
+  // a hidden window asks less often; it asks at once when it shows again
+  if (!fast && Date.now() - lastTick < (document.hidden ? 30000 : 5000)) return;
   lastTick = Date.now(); refresh();
 }, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { lastTick = Date.now(); refresh(); } });
 linkActions(location.search);
 jumpToBottom(byId('logbody'));
 jumpToTop(document.querySelector('aside > .sidescroll'));   // the plan list

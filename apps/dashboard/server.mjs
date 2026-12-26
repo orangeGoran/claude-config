@@ -28,6 +28,7 @@ import {
   writeFileSync, renameSync,
 } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -40,6 +41,7 @@ import { slotOrder, plansSprintTicket, sprintBrief } from './features/sprints/sp
 import { hasMasterMarker } from './core/plan-tree.mjs';
 import { envMs, claudeDir } from './core/env.mjs';
 import { findRoute, routeProblems, contextProblems, staleOk } from './core/router.mjs';
+import { watchRequests, counted, gitName } from './core/request-log.mjs';
 import { FEATURES, featureRoutes, featureNeeds } from './features/index.mjs';
 import { usageRoutes, USAGE_NEEDS } from './routes/usage.mjs';
 import { enginesRoutes, ENGINES_NEEDS } from './routes/engines.mjs';
@@ -448,8 +450,8 @@ const planWaits = (key, slug, content, saved) => {
 const gitRaw = (wt, args, timeout = 60000) =>
   new Promise((resolve) => execFile('git', ['-C', wt, ...args],
     { env: { ...ENV, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' }, timeout, maxBuffer: 64 * 1024 * 1024 },
-    (err, stdout, stderr) => resolve({ ok: !err, code: err ? err.code : 0, out: String(stdout || ''),
-      err: String(stderr || (err && err.message) || '').trim() })));
+    counted(gitName(args), (err, stdout, stderr) => resolve({ ok: !err, code: err ? err.code : 0, out: String(stdout || ''),
+      err: String(stderr || (err && err.message) || '').trim() }))));
 // a full commit sha (the PR update checks the base it read)
 const SHA = /^[0-9a-f]{40}$/;
 // a plan whose Push or Discard runs now: the chat does not start a turn meanwhile
@@ -589,7 +591,10 @@ const ROUTES = [
   ...shipyard.routes.slice(0, 1),
   { method: '*', path: '/api/state', handler: async ({ res, url }) => {
     const { n, body } = await (staleOk(url) ? staleStateBody() : buildStateBody());
-    res.writeHead(200, { 'Content-Type': 'application/json', 'X-State-Build': String(n) });
+    // the page sends the X-State-Sig of the state that it shows: an unchanged state is one line, not 2 MB again
+    const sig = stateSig(body);
+    if (url.searchParams.get('since') === sig) return json(res, 200, { same: true });
+    res.writeHead(200, { 'Content-Type': 'application/json', 'X-State-Build': String(n), 'X-State-Sig': sig });
     return res.end(body);
   } },
   ...registry.routes.slice(0, 1),
@@ -710,6 +715,14 @@ const ROUTES = [
 // the server does not start with a bad route table: a duplicate row would make the answer depend on the row order
 const routeErrs = routeProblems(ROUTES);
 if (routeErrs.length) { console.error('Bad route table:\n' + routeErrs.join('\n')); process.exit(1); }
+// the hash of the last state text: one build answers many requests
+let sigOf = { body: null, sig: '' };
+const stateSig = (body) => {
+  if (sigOf.body !== body) sigOf = { body, sig: createHash('sha1').update(body).digest('hex') };
+  return sigOf.sig;
+};
+watchRequests();
+setInterval(() => features['request-log'].save(), 60000).unref();
 const server = http.createServer(async (req, res) => {
   if (BIND !== '127.0.0.1' && !LOOPBACK.has(req.socket.remoteAddress)) {
     res.writeHead(403); return res.end('local access only');

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { REQUESTS } from '../core/request-log.mjs';
 import { projectRunsRoutes } from '../routes/project-runs.mjs';
 import { projectPlansRoutes } from '../features/plans/project-plans.mjs';
 import { RM_RETRY } from './teardown.mjs';
@@ -672,6 +673,22 @@ test('pipelineLive: after an lsof that stopped, a good answer decides again', as
     assert.equal(await lapi.pipelineLive(p, 'a'), false);
     assert.equal(calls(), before + 1);
   }));
+});
+test('claudeProcessCwds: the request log counts each lsof; exit 1 is ok, a read that the time limit stops failed', async () => {
+  await withFakeLsof("echo 'n/example/a'\nexit 1", async ({ setLsof }) => {
+    const counts = () => {
+      const row = REQUESTS.rows('/nonexistent/request-log', 2).find((r) => r.kind === 'run' && r.name === 'lsof');
+      return { ok: row?.status.ok || 0, stopped: row?.status.stopped || 0, bad: row?.bad || 0 };
+    };
+    const lapi = projectRunsRoutes(ctx, { lsofMs: 3000, cwdsMs: 0 });
+    const a = counts();
+    await lapi.claudeProcessCwds();
+    const b = counts();
+    assert.deepEqual(b, { ...a, ok: a.ok + 1 });
+    setLsof('exec sleep 20');
+    assert.equal(await lapi.claudeProcessCwds(), null);
+    assert.deepEqual(counts(), { ok: b.ok, stopped: b.stopped + 1, bad: b.bad + 1 });
+  });
 });
 test('claudeProcessCwds: the event loop is free while lsof runs', async () => {
   await withFakeLsof("sleep 0.3\necho 'n/example/a'", async () => {

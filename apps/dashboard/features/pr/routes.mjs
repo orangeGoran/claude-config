@@ -3,9 +3,10 @@
 // logins. The server gives its functions and paths in through the context (`server.mjs`, `CTX`); the PR list cache, `gh`
 // and `gitRaw` stay in the server.
 // Pure helpers: ../../core/board.mjs, ./pr-images.mjs, ../checklist/questions.mjs. Guide: docs/plans-dashboard.md
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { counted, ghName } from '../../core/request-log.mjs';
 import { createHash } from 'node:crypto';
 import { repoOf } from '../../core/groups.mjs';
 import { checkLogins } from '../checklist/questions.mjs';
@@ -76,9 +77,9 @@ export function githubRoutes(ctx) {
   const ghBytes = (proj, args) =>
     new Promise((resolve) => {
       execFile('gh', args, { cwd: proj.root, env: ctx.ENV, timeout: 30000, maxBuffer: PR_IMAGE_MAX + 1024 * 1024, encoding: 'buffer' },
-        (err, stdout, stderr) => resolve(err
+        counted(ghName(args), (err, stdout, stderr) => resolve(err
           ? { ok: false, output: String(stderr || err.message).trim() || 'gh failed' }
-          : { ok: true, out: stdout }));
+          : { ok: true, out: stdout })));
     });
   // GitHub refuses the whole-PR diff above 300 files (HTTP 406). The files list goes up to 3000
   // files, each with its own patch (none for binary or very large files), so the page gets the
@@ -592,8 +593,7 @@ export function githubRoutes(ctx) {
         ctx.gitRaw(wt, ['diff', '--no-color', '--no-ext-diff', '--no-index', '--', '/dev/null', f]).then((r) => r.out))));
     return parts.join('');
   };
-  const localState = async (proj, slug) => {
-    const t = localTarget(proj, slug);
+  const localState = async (proj, slug, t) => {
     if (!t) return { ok: true, none: true };
     if (t.chat) return localChat(proj, t);
     if (!t.pr) return localNoPr(t);
@@ -622,10 +622,44 @@ export function githubRoutes(ctx) {
       agentBusy: !!(ch && ch.busy), vsPr: vsPr ?? '', vsBase: vsBase ?? '',
       baseError: !mb.ok ? 'The worktree has no origin/' + pr.base + ' to compare with.' : vsBase == null ? 'git diff against ' + pr.base + ' failed.' : '' };
   };
+  const localSeen = new Map();   // plan key -> { mark, sig } of its last answer
+  /**
+   * Gives a short text that changes when the answer of localState() for the worktree `t` can change: the branch, the
+   * commits, the changed files with their size and times, the base and the PR. It costs 2 git calls, the diffs cost
+   * more than 10. Null when the mark cannot say it (git failed, or a submodule has changes): then the diffs are read.
+   */
+  const localMark = async (t, key) => {
+    const { wt, pr } = t;
+    const [st, base] = await Promise.all([
+      ctx.gitRaw(wt, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']),
+      ctx.gitRaw(wt, ['rev-parse', 'origin/' + (pr ? pr.base : t.base)])]);
+    if (!st.ok) return null;
+    const files = [], rows = st.out.split('\0');
+    for (let i = 0; i < rows.length; i++) {
+      const kind = rows[i][0];
+      // the number of fields before the path (git status, "Porcelain Format Version 2")
+      const skip = { 1: 8, 2: 9, u: 10, '?': 1 }[kind];
+      if (!skip) continue;
+      const f = rows[i].split(' ');
+      if (kind !== '?' && f[2].startsWith('S')) return null;
+      files.push(f.slice(skip).join(' '));
+      if (kind === '2') i++;   // the next field is the old path of the rename
+    }
+    const stamps = files.map((f) => { try { const s = lstatSync(path.join(wt, f)); return [s.size, s.mtimeMs, s.ctimeMs, s.mode]; } catch { return 0; } });
+    const ch = ctx.chats.get(key);
+    return JSON.stringify([wt, st.out, base.out, stamps, t.branch, t.base, pr && [pr.number, pr.head, pr.base], !!(ch && ch.busy)]);
+  };
   // the page asks every few seconds; an unchanged answer is one line, not the whole diff again
   const localFor = async (proj, slug, since) => {
-    const r = await localState(proj, slug);
+    const t = localTarget(proj, slug), key = proj.name + '/' + slug;
+    // the mark is read before the diffs: an edit that lands between the two gives another mark at the next poll
+    const mark = t && !t.chat ? await localMark(t, key) : null;
+    const seen = localSeen.get(key);
+    if (since && mark && seen && seen.sig === since && seen.mark === mark) return { ok: true, same: true, sig: since };
+    const r = await localState(proj, slug, t);
     const sig = createHash('sha1').update(JSON.stringify(r)).digest('hex');
+    if (mark && r.ok) localSeen.set(key, { mark, sig });
+    else localSeen.delete(key);
     return sig === since ? { ok: true, same: true, sig } : { ...r, sig };
   };
   // Push and Discard act only on what the page showed: a commit or an edit made since stops them

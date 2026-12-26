@@ -1,3 +1,4 @@
+import { counted, REQUESTS } from '../core/request-log.mjs';
 import path from 'node:path';
 import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
@@ -30,8 +31,11 @@ const CHAT_ACTIVE_MS = 10 * 60 * 1000;
 // One `lsof` read: the working folders of all claude processes, or null when they are not known (the time or the buffer
 // limit stopped it). lsof exits 1 when it cannot read one process; a computer with no lsof has no known folder.
 const readCwds = () => new Promise((resolve) => {
+  const end = REQUESTS.timed('run', 'lsof');
   const done = (err, out) => {
-    if (err && typeof err.code !== 'number' && err.code !== 'ENOENT') return resolve(null);
+    const stopped = !!err && typeof err.code !== 'number' && err.code !== 'ENOENT';
+    end(stopped ? 'stopped' : 'ok', stopped);   // not counted(): exit 1 is normal here
+    if (stopped) return resolve(null);
     resolve(new Set(String(out || '').split('\n').filter((l) => l.startsWith('n')).map((l) => l.slice(1))));
   };
   try { execFile('lsof', ['-a', '-c', 'claude', '-d', 'cwd', '-Fn'], { timeout: lsofMs, maxBuffer: 16 * 1024 * 1024 }, done); }
@@ -73,7 +77,7 @@ const worktreeOf = (proj, slug) => {
 const readProcesses = () => new Promise((resolve) => {
   try {
     execFile('ps', ['-axww', '-o', 'command='], { maxBuffer: 64 * 1024 * 1024 },
-      (err, out) => resolve(err ? null : String(out).split('\n')));
+      counted('ps', (err, out) => resolve(err ? null : String(out).split('\n'))));
   } catch { resolve(null); }
 });
 // The command lines of all processes. A failed read is tried again once, then the result is null. The calls that come

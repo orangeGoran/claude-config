@@ -1,0 +1,11 @@
+kind: performance
+audience: internal
+scope: dashboard
+summary: |
+  The dashboard starts far fewer git commands while nothing happens, and it now counts its own requests.
+  `dash requests` shows how many requests there were, how long they took and which failed.
+internal: |
+  A worktree with no new commit and no session activity is read by git every 5 minutes, not every 30 seconds.
+  `GET /api/local` answers an unchanged poll from 2 git calls. `GET /api/state` takes `since=<X-State-Sig>` and answers
+  `{"same":true}` when the state is the same; a hidden page asks every 30 seconds. `core/request-log.mjs` keeps the
+  totals per hour in `~/.claude/pipeline-dashboard/request-log/`, read by `GET /api/requests` and `dash requests`.

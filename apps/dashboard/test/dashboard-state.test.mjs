@@ -280,6 +280,15 @@ test('/api/state?stale=1: the last build at once, a new build after a click on t
     const n1 = (await read('/api/state?stale=1')).n;
     await sleep(100);
     assert.equal((await read('/api/state?stale=1')).n, n1 + 1);
+
+    // the page names the state it shows (`since`): the same state is one line, another one is the whole state
+    const whole = await at('/api/state?stale=1'), sig = whole.headers.get('x-state-sig');
+    assert.match(sig, /^[0-9a-f]{40}$/);
+    assert.ok(Array.isArray(await whole.json()));
+    assert.equal(await (await at('/api/state?stale=1&since=' + sig)).text(), '{"same":true}');
+    assert.ok(Array.isArray(await (await at('/api/state?stale=1&since=' + '0'.repeat(40))).json()));
+    await setStatus('approved', { Origin: base });
+    assert.ok(Array.isArray(await (await at('/api/state?stale=1&since=' + sig)).json()), 'a changed state comes whole');
   } finally {
     await stop(child);
     rmSync(box, RM_RETRY);
