@@ -59,13 +59,15 @@ export const stackText = (p, x) => {
 /**
  * Gives the text of a `sprint-auto-merge` event after the prefix `p` (the merge setting of a sprint).
  * - `on`: `<p> sprint lang-demo: the owner switched the automatic merge on: the dashboard merges its ready PRs into sprint/lang-demo`.
+ *   With `projects` (some projects only): `… merges its ready PRs of acme-web into sprint/lang-demo; the owner merges the PRs of the other projects`.
  * - `off`: `<p> sprint lang-demo: the automatic merge is off: the owner merges its PRs`.
  * - `merged`: `<p> sprint lang-demo: the dashboard merged example/acme-api#7 into sprint/lang-demo`.
  * - `failed`: `<p> sprint lang-demo: the automatic merge of example/acme-api#7 failed: <reason>`.
  */
 export const autoMergeText = (p, x) => {
   const s = val(x.sprint), pre = p + ' sprint ' + s + ': ';
-  if (x.result === 'on') return pre + 'the owner switched the automatic merge on: the dashboard merges its ready PRs into sprint/' + s;
+  if (x.result === 'on') return pre + 'the owner switched the automatic merge on: the dashboard merges its ready PRs ' + (x.projects ? 'of ' + val(x.projects) + ' ' : '') + 'into sprint/' + s
+    + (x.projects ? '; the owner merges the PRs of the other projects' : '');
   if (x.result === 'off') return pre + 'the automatic merge is off: the owner merges its PRs';
   if (x.result === 'merged') return pre + 'the dashboard merged ' + val(x.pull) + ' into sprint/' + s;
   return pre + 'the automatic merge of ' + val(x.pull) + ' failed' + (x.reason ? ': ' + val(x.reason) : '');

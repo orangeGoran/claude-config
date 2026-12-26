@@ -754,6 +754,23 @@ test('the page: the merge setting shows no box where it cannot work: base branch
   assert.ok(!t.sprintBoxHtml([sprintItem({ kind: 'long', autoMerge: null })], now).includes('ck-sp-am'), 'no data');
 });
 
+test('the page: a group with two projects gets one merge box per project, and a click names the project', async () => {
+  const s = sprintItem({ kind: 'long', autoMerge: { on: true, able: true, waiting: [], error: null, projects: [{ name: 'acme-api', on: false }, { name: 'acme-web', on: true }] } });
+  const h = autoMergeHtml(s, { esc: String, escA: String });
+  assert.ok(h.includes('<span>Merge ready PRs into sprint/lang-demo:</span>'));
+  assert.ok(h.includes('data-project="acme-api"><span>acme-api</span>') && h.includes('data-project="acme-web" checked><span>acme-web</span>'));
+  const old = { confirm: globalThis.confirm, document: globalThis.document }, posts = [], asked = [];
+  globalThis.document = { body: null, activeElement: null };
+  globalThis.confirm = (q) => { asked.push(q); return true; };
+  try {
+    const box = { dataset: { sprintAuto: 'lang-demo', project: 'acme-web' }, checked: true, focus() {}, addEventListener(ev, fn) { this[ev] = fn; } };
+    bindAutoMerge({ querySelectorAll: () => [box] }, 'acme', { post: async (url, d) => { posts.push(d); return { ok: true }; }, renderChecklist: async () => {} });
+    await box.change();
+    assert.deepEqual(posts, [{ group: 'acme', name: 'lang-demo', on: true, project: 'acme-web' }]);
+    assert.match(asked[0], /the PRs of acme-web in sprint lang-demo/);
+  } finally { Object.assign(globalThis, old); }
+});
+
 test('the page: bindAutoMerge asks before it switches on, a cancel sends no POST, switching off asks nothing, an error shows', async () => {
   const old = { confirm: globalThis.confirm, alert: globalThis.alert, document: globalThis.document };
   const posts = [], asked = [], alerts = [], page = {};

@@ -1,3 +1,4 @@
+import { bindHandover } from '../merge-handover/handover.js';
 import { openPeek, peekSyncSteps, bindCkSearch, ckSearch } from './peek.js';
 import { dock, dockOn, initDock, paintDock, setDockLeads } from './dock.js';
 import { initLeadHistory, openLeadHistory } from './lead-history.js';
@@ -159,7 +160,7 @@ async function renderChecklist(byUser) {
     // the focus stays on the same engine select of a sprint card over a paint (the step and the sprint name it), and on
     // the same merge setting box (the sprint names it): Tab from the last select goes to that box
     const FOOT = 'select[data-sprint-engine], input[data-sprint-auto]';
-    const footKey = (el) => [el.dataset.sprintEngine, el.dataset.sprint, el.dataset.sprintAuto].join('|');
+    const footKey = (el) => [el.dataset.sprintEngine, el.dataset.sprint, el.dataset.sprintAuto, el.dataset.project].join('|');
     const foot = document.activeElement && document.activeElement.matches && document.activeElement.matches(FOOT)
       && body.contains(document.activeElement) ? document.activeElement : null;
     const footAt = foot ? footKey(foot) : null;
@@ -232,6 +233,7 @@ async function renderChecklist(byUser) {
     body._ck = null;
     renderChecklist(true);
   }));
+  bindHandover(body, pick, d.merge, { post: (...a) => ctx.post(...a), renderChecklist });
   // a pill of "Needs you now" shows one kind of item (or all of them)
   body.querySelectorAll('[data-ck-you-tab]').forEach((btn) => btn.addEventListener('click', () => {
     ctx.ckYouTab = btn.dataset.ckYouTab;

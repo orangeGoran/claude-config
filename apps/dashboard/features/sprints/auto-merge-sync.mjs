@@ -49,16 +49,32 @@ export function autoMergeSync(ctx, { dir, load, gone, recheckMs }) {
     if (!safeSprintName(name)) throw new Error('bad sprint name');
     return path.join(settingDir(group), name + '.json');
   };
-  /** Tells if the setting of sprint `name` is on: its file can be read and parsed. Every failure gives false. */
-  const isOn = (group, name) => {
-    try { return isObject(JSON.parse(readFileSync(settingFile(group, name), 'utf8'))); } catch { return false; }
+  /**
+   * Gives the projects whose PRs the setting of sprint `name` merges: a list of names, 'all' for a file with no
+   * `projects` list, or null when the setting is off. Every failure gives null.
+   */
+  const picked = (group, name) => {
+    try {
+      const v = JSON.parse(readFileSync(settingFile(group, name), 'utf8'));
+      if (!isObject(v)) return null;
+      if (v.projects === undefined) return 'all';
+      return Array.isArray(v.projects) && v.projects.length ? v.projects.map(String) : null;
+    } catch { return null; }
   };
-  const turnOn = (group, name) => {
+  /** Tells if the setting of sprint `name` is on for `project`; with no `project`, for at least one project. */
+  const isOn = (group, name, project) => {
+    const p = picked(group, name);
+    return !!p && (p === 'all' || project === undefined || p.includes(project));
+  };
+  /** Saves the setting of sprint `name` for `projects`: a list of names, or 'all'. */
+  const turnOn = (group, name, projects) => {
     const f = settingFile(group, name), tmp = f + '.tmp.' + process.pid;
     mkdirSync(path.dirname(f), { recursive: true });
-    writeFileSync(tmp, JSON.stringify({ at: iso(Date.now()) }) + '\n');
+    writeFileSync(tmp, JSON.stringify({ at: iso(Date.now()), ...(projects === 'all' ? {} : { projects }) }) + '\n');
     renameSync(tmp, f);
   };
+  /** Gives the names of the projects of `group` that a sprint can have PRs of: its pipeline projects. */
+  const projectNames = (group) => ctx.allProjects().filter((p) => p.group === group && p.hasPipeline).map((p) => p.name);
   /** Removes the setting of sprint `name`; a missing file is fine, any other failure throws. */
   const drop = (group, name) => {
     try { unlinkSync(settingFile(group, name)); } catch (e) { if (!e || e.code !== 'ENOENT') throw e; }
@@ -71,7 +87,8 @@ export function autoMergeSync(ctx, { dir, load, gone, recheckMs }) {
   };
 
   /**
-   * The handler of POST /api/sprint/auto-merge: the body `b` is `{ group, name, on }`. It refuses a request with no
+   * The handler of POST /api/sprint/auto-merge: the body `b` is `{ group, name, on, project }`; with no
+   * `project` the setting changes for all projects. It refuses a request with no
    * `Origin` header (a browser always sends it with a POST). `on: true` needs an active or paused sprint with a branch
    * and no errors; `on: false` works for every sprint. It sends no event: this dashboard can run with no watcher lock,
    * and the watcher step reports the change. Gives `{ code, body }`.
@@ -81,9 +98,10 @@ export function autoMergeSync(ctx, { dir, load, gone, recheckMs }) {
     if (!req || !req.headers || !req.headers.origin) return no(403, 'only the dashboard page can change the merge setting');
     const group = String((b && b.group) || '').toLowerCase();
     if (!ctx.groupChatProj(group)) return no(400, 'bad group');
-    const { name, on } = b;
+    const { name, on, project } = b;
     if (!safeSprintName(name)) return no(400, 'bad name');
     if (typeof on !== 'boolean') return no(400, 'bad on: true or false');
+    if (project !== undefined && !projectNames(group).includes(project)) return no(400, 'bad project');
     const s = load(group).find((x) => x.name === name);
     if (!s) return no(404, 'sprint not found');
     if (on) {
@@ -95,7 +113,13 @@ export function autoMergeSync(ctx, { dir, load, gone, recheckMs }) {
       if (s.sprint.kind !== 'long' || bases.includes(sprintBranchName(name)))
         return no(409, 'sprint ' + name + ' runs on the base branch: the dashboard never merges into the base branch');
     }
-    try { if (on) turnOn(group, name); else drop(group, name); }
+    try {
+      const now = picked(group, name);
+      // one project: the others keep their state. A project that joins the group later is off until the owner ticks it
+      const next = project === undefined ? (on ? 'all' : [])
+        : projectNames(group).filter((n) => (n === project ? on : now === 'all' || (now || []).includes(n)));
+      if (next.length) turnOn(group, name, next); else drop(group, name);
+    }
     catch (e) {
       console.log('auto merge setting ' + group + '/' + name + ': ' + redact(String((e && e.message) || e)));
       return no(500, SAVE_FAILED);
@@ -131,17 +155,19 @@ export function autoMergeSync(ctx, { dir, load, gone, recheckMs }) {
   /** Saves each setting that changed since the last report, then sends one event and one Mac notification for it. */
   const reportSettings = (group, data) => {
     const on = settingNames(group).filter((n) => isOn(group, n));
-    const changed = [...on.filter((n) => !data.reported[n]).map((sprint) => ({ sprint, result: 'on' })),
+    // `true` stands for all projects, else the names in one text
+    const mark = (n) => { const p = picked(group, n); return p === 'all' ? true : p.join(', '); };
+    const changed = [...on.filter((n) => data.reported[n] !== mark(n)).map((sprint) => ({ sprint, result: 'on', ...(mark(sprint) === true ? {} : { projects: mark(sprint) }) })),
       ...Object.keys(data.reported).filter((n) => !on.includes(n)).map((sprint) => ({ sprint, result: 'off' }))];
     if (!changed.length) return;
-    data.reported = Object.fromEntries(on.map((n) => [n, true]));
+    data.reported = Object.fromEntries(on.map((n) => [n, mark(n)]));
     saveRecords(group, data);
     ctx.addEvents(ctx.groupChatProj(group), changed.map((c) => ({ type: 'sprint-auto-merge', ...c })));
     // the notification rings while one project of the group is not muted, as in checkpointStep() of ./routes.mjs
     const voice = ctx.canNotify() ? ctx.allProjects().find((p) => p.group === group && !ctx.mutedNow(p.name)) : null;
     for (const c of changed)
       ctx.notifyMac(voice, { title: group + ' · sprint ' + c.sprint, subtitle: 'Automatic merge is ' + c.result,
-        message: c.result === 'on' ? 'The dashboard merges ready PRs into ' + sprintBranchName(c.sprint) + '.' : 'You merge the PRs of this sprint.' },
+        message: c.result === 'on' ? 'The dashboard merges ready PRs ' + (c.projects ? 'of ' + c.projects + ' ' : '') + 'into ' + sprintBranchName(c.sprint) + '.' : 'You merge the PRs of this sprint.' },
         '?checklist=' + encodeURIComponent(group) + '&sprint=' + encodeURIComponent(c.sprint));
   };
 
@@ -151,7 +177,7 @@ export function autoMergeSync(ctx, { dir, load, gone, recheckMs }) {
    * watcher lock (a lost lock throws). It has no `await`, and no `await` may come between it and the gh call.
    */
   const mayAct = (group, name, proj) => {
-    if (!isOn(group, name) || paused()) return false;
+    if (!isOn(group, name, proj.name) || paused()) return false;
     if (!sprintOk(load(group).find((s) => s.name === name), ctx.pipelineBase(proj))) return false;
     ctx.fence();
     return true;
@@ -193,7 +219,7 @@ export function autoMergeSync(ctx, { dir, load, gone, recheckMs }) {
     const candidates = mergeCandidates(stp, list, repoOf, (p) => {
       const proj = reg.find((x) => x.name === p.name);
       return proj ? ctx.pipelineBase(proj) : null;
-    }).filter((it) => isOn(group, it.sprint) && !over(it.key));
+    }).filter((it) => isOn(group, it.sprint, it.project) && !over(it.key));
     // a PR that is no candidate now shows no old reason; what the step did to it (readied, merged) stays, also for a
     // closed PR: the owner can open it again, and `gh pr ready` runs one time per PR
     const now0 = new Set(candidates.map((it) => it.key));
@@ -373,15 +399,15 @@ export function autoMergeSync(ctx, { dir, load, gone, recheckMs }) {
 
   /**
    * Gives the `autoMerge` field of the sprint `s` (a loadSprints() item) for GET /api/ledger: `{ on, able, waiting:
-   * [{ pull, url, reason, done }], error }`. `able` tells if the setting can be switched on; `waiting` is empty while it is
+   * [{ pull, url, reason, done }], projects: [{ name, on }], error }`. `able` tells if the setting can be switched on; `waiting` is empty while it is
    * off. `done: true` marks a reason that tells what the dashboard did; other items have no `done`.
    */
   const viewOf = (group, s) => {
     const on = isOn(group, s.name), data = loadRecords(group);
     const able = (s.sprint.status === 'active' || s.sprint.status === 'paused') && !s.sprint.errors.length && s.sprint.kind === 'long';
-    const waiting = !on || !data ? [] : Object.entries(data.prs).filter(([, r]) => r.sprint === s.name && r.reason)
+    const waiting = !on || !data ? [] : Object.entries(data.prs).filter(([, r]) => r.sprint === s.name && r.reason && isOn(group, s.name, r.project))
       .sort(([a], [b]) => a.localeCompare(b, 'en', { numeric: true })).map(([pull, r]) => ({ pull, url: r.url || null, reason: r.reason, ...(DONE_TEXTS.includes(r.reason) ? { done: true } : {}) }));
-    return { on, able, waiting, error: data ? null : BROKEN };
+    return { on, able, waiting, projects: projectNames(group).map((name) => ({ name, on: isOn(group, s.name, name) })), error: data ? null : BROKEN };
   };
 
   return { isOn, drop, set, step, tick, viewOf };

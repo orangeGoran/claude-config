@@ -39,7 +39,7 @@ const setup = ({ ns = [7], on = true, answers = {}, hook = () => {} } = {}) => {
   const dir = mkdtempSync(path.join(tmpdir(), 'auto-merge-'));
   dirs.push(dir);
   clock = realNow() + 3600000;
-  const api = { name: 'acme-api', root: path.join(dir, 'repo'), group: G, issuesUrl: 'https://github.com/' + REPO + '/issues/' };
+  const api = { name: 'acme-api', root: path.join(dir, 'repo'), group: G, hasPipeline: true, issuesUrl: 'https://github.com/' + REPO + '/issues/' };
   for (const [k, sub] of [['autoRunsDir', 'runs'], ['plansDir', 'plans'], ['doneDir', 'done']]) { api[k] = path.join(dir, sub); mkdirSync(api[k]); }
   for (const n of ns) { writeFileSync(path.join(api.autoRunsDir, 'w' + n + '.md'), REPORT); writeFileSync(path.join(api.doneDir, 'w' + n + '.md'), PLAN); }
   const calls = [], events = [], notes = [], seen = {}, a = {};
@@ -142,6 +142,32 @@ test('the route: on and off, and each refusal', () => {
   a.ctx.sprints = [sprint({ status: 'ended' })];
   assert.equal(a.post({ on: false }).code, 200);
   assert.equal(a.sync.isOn(G, S), false);
+});
+
+test('one project: only its PRs merge, the other project stays off, and the events name it', async () => {
+  const a = setup({ on: false });
+  readyPrs(a);
+  const web = { ...a.api, name: 'acme-web', root: a.api.root + '-web' };
+  a.ctx.allProjects = () => [a.api, web];
+  a.ctx.prLists[web.root] = { at: 1, error: '', byBranch: {} };
+  assert.equal(a.post({ project: 'no-such' }).code, 400);
+  assert.equal(a.post({ project: 'acme-web' }).code, 200);
+  assert.deepEqual([a.sync.isOn(G, S), a.sync.isOn(G, S, 'acme-web'), a.sync.isOn(G, S, 'acme-api')], [true, true, false]);
+  assert.deepEqual(a.sync.viewOf(G, sprint()).projects, [{ name: 'acme-api', on: false }, { name: 'acme-web', on: true }]);
+  await a.step();
+  assert.equal(a.calls.length, 0, 'the PR of acme-api is not read');
+  assert.deepEqual(a.events, [{ proj: 'chat-acme', type: 'sprint-auto-merge', sprint: S, result: 'on', projects: 'acme-web' }]);
+  a.post({ project: 'acme-api' });
+  await a.step();
+  assert.equal(a.of('merge').length, 1);
+  a.post({ project: 'acme-api', on: false });
+  assert.deepEqual(a.sync.viewOf(G, sprint()).waiting, [], 'a project that is off shows no waiting PR');
+  a.post({ project: 'acme-web', on: false });
+  assert.equal(existsSync(a.settingFile()), false, 'the last project removes the file');
+  // a file with no project list means all projects: switching one off keeps the others
+  a.setOn();
+  a.post({ project: 'acme-api', on: false });
+  assert.deepEqual(JSON.parse(readFileSync(a.settingFile(), 'utf8')).projects, ['acme-web']);
 });
 
 test('the route refuses a sprint that runs on the base branch', () => {
@@ -582,7 +608,7 @@ test('viewOf(): the setting, the waiting PRs and a broken record file', async ()
   a.prs[7].baseRefName = 'main';
   await a.step();
   const reason = 'its base is main, not sprint/try-out';
-  assert.deepEqual(a.sync.viewOf(G, sprint()), { on: true, able: true, waiting: [{ pull: KEY, url: prUrl(7), reason }], error: null });
+  assert.deepEqual(a.sync.viewOf(G, sprint()), { on: true, able: true, waiting: [{ pull: KEY, url: prUrl(7), reason }], projects: [{ name: 'acme-api', on: true }], error: null });
   for (const over of [{ status: 'proposed' }, { status: 'ended' }, { kind: 'base' }, { errors: ['x'] }]) assert.equal(a.sync.viewOf(G, sprint(over)).able, false);
   assert.equal(a.sync.viewOf(G, sprint({ status: 'paused' })).able, true);
   a.post({ on: false });
@@ -591,5 +617,5 @@ test('viewOf(): the setting, the waiting PRs and a broken record file', async ()
   assert.equal(a.rec().reason, null, 'no old reason after the setting went off');
   a.setOn();
   writeFileSync(a.recFile, 'nope');
-  assert.deepEqual(a.sync.viewOf(G, sprint()), { on: true, able: true, waiting: [], error: BROKEN });
+  assert.deepEqual(a.sync.viewOf(G, sprint()), { on: true, able: true, waiting: [], projects: [{ name: 'acme-api', on: true }], error: BROKEN });
 });

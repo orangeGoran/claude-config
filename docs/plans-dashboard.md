@@ -1206,7 +1206,8 @@ Events are written at most once: a crash can lose an event, but never repeats on
 | `sprint-checkpoint-missed` | `sprint`, `checkpoint`, `id` (the first time its time passed before it was reached) |
 | `sprint-po-review` | `sprint`, `pull`, `error` (the PO review of a sprint PR was not requested) |
 | `owner-message` | `group`, `text` (your whole message), `images` (the number of pictures, only when it had some), `by` (`owner`); from `dash tell` of [the chat for all groups](#the-chat-for-all-groups), in the log of the group |
-| `sprint-auto-merge` | `sprint`, `result` (`on`, `off`, `merged`, `failed`), `pull` (with `merged` and `failed`), `reason` (with `failed`): the [merge setting](#the-merge-setting-of-a-sprint) changed, or the dashboard merged a sprint PR or could not merge it |
+| `merge-handover` | `merged` and `waiting` (counts), `text`: no PR of [Finish and merge](#finish-and-merge) can go on without you |
+| `sprint-auto-merge` | `sprint`, `result` (`on`, `off`, `merged`, `failed`), `projects` (with `on`, when the setting is on for some projects only), `pull` (with `merged` and `failed`), `reason` (with `failed`): the [merge setting](#the-merge-setting-of-a-sprint) changed, or the dashboard merged a sprint PR or could not merge it |
 
 A `triage-ticket` event comes once for each new open issue with the labels `from-pipeline` and `needs-triage` (see [Groups and the checklist](#groups-and-the-checklist)), with one notification that opens the checklist of the group. An issue that is closed and opened again gives a new event, but not while the list is full (100 issues): then the dashboard keeps the numbers it saw, so the issue does not notify again. The first read of a repo makes no event.
 
@@ -1234,7 +1235,7 @@ The search box under the checklist title (key `/`) searches the tickets of all s
 
 #### Merge queues
 
-A merge queue is one repo and one target branch, so a PR that is stuck in one sprint never holds a PR of another branch. The line over the rows names the branch and the count, for example `acme-web → sprint/lang-demo · 3 · merge next: #453`. A stacked PR is in the queue of its parent. The queues with a PR to merge come first. The queues only show: you merge, or the dashboard does for a sprint with [the merge setting](#the-merge-setting-of-a-sprint) on.
+A merge queue is one repo and one target branch, so a PR that is stuck in one sprint never holds a PR of another branch. The line over the rows names the branch and the count, for example `acme-web → sprint/lang-demo · 3 · merge next: #453`. A stacked PR is in the queue of its parent. The queues with a PR to merge come first. The queues only show: you merge, or the dashboard does for the PRs that you hand over with [Finish and merge](#finish-and-merge) and for a sprint with [the merge setting](#the-merge-setting-of-a-sprint) on.
 
 | Status | Meaning |
 | --- | --- |
@@ -1253,6 +1254,30 @@ The pointer on a status shows its reason. Inside a queue the order is the conduc
 Example: `#1` (to `sprint/a`) has a conflict and its tests wait for a slot. `#2` (to `main`) has green checks. `#1` shows **Testing**, and the line of `main` says `merge next: #2`.
 
 The dashboard reads the conflicts, the checks and the files of all open PRs of a repo with one GraphQL call, at most one time per minute while the checklist is open (every 15 s while GitHub computes a conflict). After a failed read the last facts count for 5 minutes, then each PR shows **Checking** with the problem. It reads the first 100 files and checks of a PR.
+
+#### Finish and merge
+
+You checked the open PRs and only the last steps are left: update the branch, solve a conflict, wait for the checks, merge. **Finish and merge…** in the heading of the Merge section gives these steps to the dashboard. A tick box shows on each PR, and none is ticked: tick the PRs that you checked, then click **Finish and merge 2 PRs** and confirm. This works for each target branch, also the base branch (for example `develop`), because you pick each PR yourself.
+
+Example: Ana ticks `#40` and `#41`, both to `develop`, and goes out. `#40` is ready, so the dashboard merges it. The [PR update](#waits-for-and-the-event-watcher) brings `develop` into `#41` and stops on a conflict, so the dashboard sends `/merge-parent develop` to the chat of its plan. The chat solves the conflict and pushes, the checks get green, and the dashboard merges `#41`. Ana gets one message: `Finish and merge: 2 merged, 0 need you`.
+
+At each check of the watcher, the dashboard does the next step of each PR that you handed over:
+
+| The PR | What the dashboard does |
+| --- | --- |
+| has a conflict, or the branch rules want it up to date | sends `/merge-parent <target>` to the chat of its plan, at most 3 times. When the chat does not solve it, the PR comes back to you |
+| has only a red changelog check | waits for the earlier PRs of its queue that you handed over, because their merge can repair it; then asks the chat one time to repair the version and the changelog entry |
+| has another red check | comes back to you: the dashboard asks no agent to change the code |
+| has an open box, a review that asks for changes, or a chat that asks you | waits for your answer, then goes on |
+| needs another PR first | waits for it; when you did not hand that PR over, it tells you |
+| is a draft and all is green | marks it ready one time, and merges it at a later check |
+| is ready | reads it again from GitHub and merges its checked commit with your last merge method (else the default of the repo), deletes its branch on GitHub, and never uses the admin right |
+
+**What you approve is the commit that you saw.** After it, only merges of the target branch and commits that change only `changelog.d/` or the version lines may come. A PR with another new commit comes back to you and does not merge. The dashboard does not check how a chat solved a conflict: the checks of the PR test that.
+
+After a merge, the other PRs of the same queue wait 2 minutes, so the PR update runs first. ⏸ Pause all stops all steps. **Take back** stops the steps of one PR; a merge call that was already sent cannot be stopped. A row shows **Handed over**, or **Came back** with the reason and **Dismiss**. When no PR can go on without you, you get one Mac notification and one Telegram message (when Telegram is set up) with the merged PRs and the reason of each other PR, and the conductor gets one `merge-handover` event.
+
+The picks are in `groups/<group>/merge-handover.json`. `POST /api/merge/hand-over` with `{ group, method, prs: [{ project, slug, number, head }] }` and `POST /api/merge/take-back` with `{ group, project, number }` change them. Both refuse a call with no `Origin` header, and no `dash` command calls them. `GET /api/ledger` gives `handover` (`{ state, why, owner }` or null) for each PR of `merge`. The dashboard that holds the watcher lock and owns the conductors does the work.
 
 There is one sprint pill for each active, paused and proposed sprint, in that order. A pill shows the sprint name, its state, its tickets done (`1/4 done`) with a small progress line, how many items of the sprint need you (yellow), and a checkpoint that is due within 2 hours (yellow) or missed (red). The last line of a pill is the branch that the plans of the sprint merge into: `sprint/<name>`, or the base branch of the repos (for example `develop`) for a sprint with no branch of its own. One pill is selected: the one you clicked last, else the first one. The page shows only the sprint card of the selected pill, open. Click a pill to select it: the page shows that sprint. A sprint ticket is done when each of its plans is done; a parent plan (a plan that other plans name in their `Parent:` line, or one with the `> **Master plan.**` header line) does not count, because it is never launched. A ticket with only a parent plan follows that plan. A ticket that was marked done by hand (work done with no plan, see [Sprints](#sprints)) is done too. Click a plan to open it; click the group bar to go back. When a project of the group watches a submodule, the "Contracts jump" box shows under "Needs you now" (see [Contracts jump](#contracts-jump)).
 
@@ -1756,12 +1781,13 @@ The records are in `groups/<group>/po-review.json`, one per PR: `sprint`, `proje
 
 ### The merge setting of a sprint
 
-You can let the dashboard merge the finished PRs of one sprint into its branch `sprint/<name>`. The setting is the checkbox **Merge ready PRs into sprint/<name>** in the footer of the sprint card. It is off for each new sprint. Only you set it: the page asks you to confirm before it goes on, and switching it off asks nothing.
+You can let the dashboard merge the finished PRs of one sprint into its branch `sprint/<name>`. The setting is **Merge ready PRs into sprint/<name>** in the footer of the sprint card, with one checkbox per pipeline project of the group (one checkbox for the sprint when the group has one project). So you can let the dashboard merge the PRs of the frontend and review the PRs of the backend yourself. A PR of a project with no tick is not read, marked ready or merged. It is off for each new sprint, and for a project that joins the group later. Only you set it: the page asks you to confirm before it goes on, and switching it off asks nothing.
 
 Example (made-up values): the group `acme` has the active sprint `try-out` with a branch, and its plan `20261224-100000-list` has the draft PR `example/acme-api#13` to `sprint/try-out`. You tick the box and confirm. The checks of #13 are green and no question is open, so the dashboard marks #13 ready, and the card says `#13: marked ready, checked again before the merge`. At a later tick it reads #13 again and merges its commit into `sprint/try-out`. The conductor gets one event for the setting and one for the merge. The PR `acme-api#14` has a box with no tick, so the card says `#14 waits for you: 1 box in the PR has no tick`.
 
 **When it merges.** All these conditions must be true. When one is false or cannot be read, the PR waits, and the card shows the reason:
 
+- The project of the PR has its tick in the setting.
 - The sprint is active, its file has no errors, and it runs on its branch. A paused, ended or merging sprint and ⏸ Pause all stop the merges.
 - The plan's `Sprint:` line names the sprint, its run is not live, its status starts with `PR OPEN`, and its finish step is done (a fast run has no finish step).
 - The PR goes from `auto/<slug>` of the same repo to `sprint/<name>`, and its author has write access to the repo.
@@ -1778,9 +1804,9 @@ Example (made-up values): the group `acme` has the active sprint `try-out` with 
 
 **A sprint on the base branch cannot use it.** Its PRs go to the base branch, and the dashboard never merges a PR there by itself. The card says `Automatic merge: not possible, this sprint works on the base branch`.
 
-**The protection.** `POST /api/sprint/auto-merge` with `{ group, name, on }` changes the setting. No `dash` command calls it, and the server refuses a call with no `Origin` header or with the `Origin` of another site. The dashboard has no owner login, so a program on this computer that writes the header by hand can call it, as it can call each other button. Each change of the setting gives one Mac notification and one `sprint-auto-merge` event.
+**The protection.** `POST /api/sprint/auto-merge` with `{ group, name, on, project }` changes the setting of one project; with no `project`, of all projects. No `dash` command calls it, and the server refuses a call with no `Origin` header or with the `Origin` of another site. The dashboard has no owner login, so a program on this computer that writes the header by hand can call it, as it can call each other button. Each change of the setting gives one Mac notification and one `sprint-auto-merge` event.
 
-**The files.** `groups/<group>/auto-merge/<name>.json` exists while the setting is on. The watcher removes it when the sprint is over, and a new proposal with the same name starts with the setting off. `groups/<group>/auto-merge-prs.json` holds the record of each PR. When the record file cannot be read, nothing is merged in the group, and each card says `Automatic merge: the record file of the automatic merge cannot be read`. `GET /api/ledger` gives `autoMerge` for each sprint: `{ on, able, waiting: [{ pull, url, reason, done }], error }`; `done: true` marks a line that tells what the dashboard did. The dashboard that holds the watcher lock does the work, and it reads one PR at most once in `DASH_AUTO_MERGE_RECHECK_MS`.
+**The files.** `groups/<group>/auto-merge/<name>.json` exists while the setting is on for at least one project; its `projects` field has their names (no field: all projects). The watcher removes it when the sprint is over, and a new proposal with the same name starts with the setting off. `groups/<group>/auto-merge-prs.json` holds the record of each PR. When the record file cannot be read, nothing is merged in the group, and each card says `Automatic merge: the record file of the automatic merge cannot be read`. `GET /api/ledger` gives `autoMerge` for each sprint: `{ on, able, waiting: [{ pull, url, reason, done }], projects: [{ name, on }], error }`; `done: true` marks a line that tells what the dashboard did. The dashboard that holds the watcher lock does the work, and it reads one PR at most once in `DASH_AUTO_MERGE_RECHECK_MS`.
 
 ### Merge-back of a sprint
 

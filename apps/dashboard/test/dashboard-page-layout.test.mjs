@@ -471,6 +471,7 @@ test('the page: renderChecklist paints only the newest answer and never a remove
     const paintCkChats = () => {};   // the chat tabs: the chat-tabs test covers them
     const bindJumpCard = () => {};
     const bindSprintBox = () => {};
+    const bindHandover = () => {};
     // the peek and the search of features/checklist/peek.js
     const ckSearch = { q: '', composing: false, timer: 0 };
     const peekState = { sprints: [] };

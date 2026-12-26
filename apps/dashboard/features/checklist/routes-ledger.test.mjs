@@ -13,6 +13,7 @@ import { ledgerRoutes, LEDGER_NEEDS } from './routes.mjs';
 const fakeCtx = () => {
   const dir = temp();
   const ctx = Object.fromEntries(LEDGER_NEEDS.map((k) => [k, () => { throw new Error('unexpected ' + k); }]));
+  ctx.handoverNow = () => ({ viewOf: () => ({ 'demo#2': { state: 'on', why: 'handed over', owner: false } }) });
   return Object.assign(ctx, { CENTRAL: dir, loadJson, allProjects: () => [{ name: 'demo', group: 'sample' }], tilde: (p) => p });
 };
 
@@ -119,6 +120,7 @@ test('GET ledger gives the merge queues: checking at first, then the GitHub fact
   writeFileSync(path.join(dir, 'merge-order.json'), JSON.stringify({ prs: [{ project: 'demo', pr: 3 }] }));
   const first = await l.ledgerState('sample');
   assert.deepEqual(labels(first), [['main', null, ['3 Working', '1 Testing', '2 Checking']]]);
+  assert.deepEqual(first.merge[0].prs.map((x) => [x.number, x.head, x.handover && x.handover.state]), [[3, 'h3', null], [1, 'h1', null], [2, 'h2', 'on']]);
   assert.deepEqual(first.sprints, []);
   await new Promise((r) => setImmediate(r));
   assert.deepEqual(labels(await l.ledgerState('sample')), [['main', 2, ['3 Working', '1 Testing', '2 Ready']]]);
