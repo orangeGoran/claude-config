@@ -107,15 +107,15 @@ test('e2e: a notes turn that fails twice: the fresh session starts anyway, with 
   await w.idle();
   await w.merge(26);
   await settle(() => w.batches(26).length === 1 && w.ask().baseUsed === 1000, 'the first measure');
+  // the result of batch 26 came: its turn can no longer take the failure marker
+  await until(async () => { const c = await w.cond(); return c.queued === 0 && c.sending === 0; }, 'the ack of the first batch');
   w.mark('ctx.txt', true, '250000');
-  w.mark('fail-next');
+  // both notes turns fail: one marker for the two, so the test has no time limit between them
+  w.mark('fail-next', true, '2');
   // real time: conductorSoon() tries 3.5 s after a turn; the merge comes after that try
   await sleep(3500);
-  // the merge tick starts the notes turn; conductorSoon() starts the second one 3.5 s after the failed result, so this
-  // wait asks for no tick: the next failure must be marked before that second turn
+  // the merge tick starts the notes turn; conductorSoon() starts the second one 3.5 s after the failed result
   await w.merge(27);
-  await until(() => w.ask().notesFails === 1, 'the first failed notes turn');
-  w.mark('fail-next');
   await until(() => w.ask().notesFails === 0 && w.users().filter((u) => u === SAVE_NOTES_TEXT).length === 2, 'the second notes turn and the reset');
   await until(() => w.batches(27).length === 1, 'the batch in a fresh session');
   assert.match(w.batches(27)[0], /^You are the conductor/);

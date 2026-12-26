@@ -11,13 +11,14 @@ const temp = () => { const dir = mkdtempSync(path.join(os.tmpdir(), 'route-unit-
 const loadJson = (f, fallback) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return fallback; } };
 import { conductorRoutes, CONDUCTOR_NEEDS } from './routes.mjs';
 import { ledgerRoutes, LEDGER_NEEDS } from '../checklist/routes.mjs';
-const fakeCtx = () => {
+import { OFF_KEEP_MS } from './conductor.mjs';
+const fakeCtx = (projects = []) => {
   const dir = temp();
   const lc = Object.fromEntries(LEDGER_NEEDS.map((k) => [k, () => {}]));
-  Object.assign(lc, { CENTRAL: dir, loadJson, allProjects: () => [] });
+  Object.assign(lc, { CENTRAL: dir, loadJson, allProjects: () => projects });
   const ledger = ledgerRoutes(lc);
   const ctx = Object.fromEntries(CONDUCTOR_NEEDS.map((k) => [k, () => { throw new Error('unexpected ' + k); }]));
-  return Object.assign(ctx, { dir, ledger, ledgerNow: () => ledger, sprintsNow: () => ({}), chats: new Map(), loadJson, safeName: (s) => /^[a-z0-9-]+$/.test(s), holdsLock: () => true, ownsWatcher: () => true, fence: () => {}, loadChat: () => ({}), saveChat: () => {} });
+  return Object.assign(ctx, { dir, ledger, ledgerNow: () => ledger, sprintsNow: () => ({}), chats: new Map(), loadJson, allProjects: () => projects, safeName: (s) => /^[a-z0-9-]+$/.test(s), holdsLock: () => true, ownsWatcher: () => true, fence: () => {}, loadChat: () => ({}), saveChat: () => {} });
 };
 
 const SRC = readFileSync(new URL('./routes.mjs', import.meta.url), 'utf8');
@@ -66,4 +67,83 @@ test('ack clears a successful batch and returns a failed batch to the queue', ()
   ch.carrying = { kind: 'batch', gen: 1 };
   assert.equal(c.conductorAck(ch, false, 'failed'), true);
   assert.equal(io.read(q), '{"event":"one"}\n{"event":"two"}\n');
+});
+
+// a conductor that is on, with one event in the sent batch (PR #1), one in the queue (PR #2) and an idle chat that
+// carries the batch; `sent` gets each message, `post()` calls the switch route
+const delivery = () => {
+  const group = 'demo', ctx = fakeCtx([{ name: 'demo-api', group }]), sent = [];
+  let state = { gen: 1 };
+  const key = 'group:demo/conductor';
+  const ch = { key, proj: { name: 'group:demo', group }, busy: false, closing: false, waits: new Map(), bg: new Map(), lastLineAt: 0, carrying: { kind: 'batch', gen: 1 }, stoppedByOwner: false };
+  Object.assign(ctx, {
+    json: (res, code, body) => { Object.assign(res, { code, body }); },
+    loadChat: () => state, saveChat: (gp, slug, a) => { state = a; },
+    chatContextRefresh: async () => {}, savedModeModel: () => ({ mode: 'default', model: '' }),
+    chatMessage: async (gp, slug, m, o) => { sent.push(m.text); ch.carrying = { kind: o.carry, gen: o.gen }; return { ok: true }; },
+  });
+  ctx.chats.set(key, ch);
+  const c = conductorRoutes(ctx), io = ctx.ledger.CONDUCTOR_IO;
+  const qf = ctx.ledger.conductorQueueFile(group), sf = ctx.ledger.conductorSendingFile(group);
+  const line = (number) => JSON.stringify({ at: '2026-12-25T14:00:00.000Z', type: 'pr-merged', project: 'demo-api', number, title: 'Change ' + number }) + '\n';
+  ctx.ledger.saveConductor(group, { on: true, gen: 1 });
+  io.write(sf, line(1)); io.write(qf, line(2));
+  const route = c.routes.find((r) => r.path === '/api/conductor');
+  const post = async (b) => { const res = {}; await route.handler({ res, b: { group, ...b } }); assert.equal(res.code, 200); return res.body; };
+  return { c, ch, sent, post, files: () => [io.read(sf), io.read(qf)], waiting: [line(1), line(2)], state: () => state,
+    saved: () => ctx.ledger.loadConductor(group), save: (s) => ctx.ledger.saveConductor(group, s), deliver: () => c.conductorDeliver(group) };
+};
+
+for (const stopped of [false, true]) {
+  test('a short off and on keeps the queue and the sent batch, and one message brings both' + (stopped ? ' (the old turn was stopped by the owner)' : ''), async () => {
+    const d = delivery();
+    d.ch.stoppedByOwner = stopped;
+    await d.post({ on: false });
+    await d.deliver();
+    assert.deepEqual(d.files(), d.waiting, 'the try during the off deletes nothing');
+    assert.deepEqual(d.ch.carrying, { kind: 'batch', gen: 1 });
+    await d.post({ on: true });
+    await d.deliver();
+    assert.deepEqual(d.sent, [], 'the old turn still carries its batch');
+    // the result of the old turn acks nothing: its gen is old
+    assert.equal(d.c.conductorAck(d.ch, true), false);
+    assert.deepEqual(d.files(), d.waiting);
+    await d.deliver();
+    assert.equal(d.sent.length, 1);
+    assert.match(d.sent[0], /PR #1 merged[^]*PR #2 merged/);
+    assert.deepEqual(d.files(), [d.waiting.join(''), '']);
+    assert.ok(!d.state().paused, 'the old Stop does not pause the new batch');
+    assert.equal(d.c.conductorAck(d.ch, true), false);
+    assert.deepEqual(d.files(), ['', '']);
+    assert.ok(!d.state().paused);
+  });
+}
+
+for (const [name, offAt] of [['an off of OFF_KEEP_MS', () => Date.now() - OFF_KEEP_MS], ['an off with no saved time (an old file)', () => undefined]]) {
+  test(name + ' deletes the queue and the sent batch', async () => {
+    const d = delivery();
+    d.ch.stoppedByOwner = true;
+    d.save({ on: false, gen: 2, offAt: offAt() });
+    await d.deliver();
+    assert.deepEqual(d.files(), ['', '']);
+    assert.equal(d.ch.carrying, null);
+    assert.equal(d.ch.stoppedByOwner, false);
+    assert.deepEqual(d.sent, []);
+  });
+}
+
+test('POST /api/conductor saves the time of the off, and only a change of the switch changes it', async () => {
+  const d = delivery(), before = Date.now();
+  const r = await d.post({ on: false });
+  const { offAt } = d.saved();
+  assert.ok(offAt >= before && offAt <= Date.now(), String(offAt));
+  assert.ok(!('offAt' in r.conductor), 'the answer does not show it');
+  // an older time, so a second write would show
+  d.save({ ...d.saved(), offAt: offAt - 5000 });
+  await d.post({ maxRounds: 2 });
+  await d.post({ on: false });
+  assert.equal(d.saved().offAt, offAt - 5000);
+  assert.equal(d.saved().maxRounds, 2);
+  await d.post({ on: true });
+  assert.equal(d.saved().offAt, null);
 });
