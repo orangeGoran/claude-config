@@ -45,8 +45,10 @@ export function chatActionsRoutes(ctx) {
     const imgs = chatImages(b.images);
     if (imgs.error) return { ok: false, output: imgs.error };
     if (!q && !imgs.length) return { ok: false, output: 'Type a message first.' };
-    if (localLocks.has(key) || prUpdateHeld(proj, slug))
-      return { ok: false, output: 'A Push, Discard or PR update is running in this plan. Send it when that has finished.' };
+    const locked = () => (localLocks.has(key) || prUpdateHeld(proj, slug)
+      ? { ok: false, output: 'A Push, Discard or PR update is running in this plan. Send it when that has finished.' } : null);
+    const no = locked();
+    if (no) return no;
     // the conductor runs in its group folder and the chat for all groups in its own, made at the first message
     if (proj.isGroup || proj.isAll) mkdirSync(proj.root, { recursive: true });
     const { wtPath } = ctx.chatNow().planSessions(proj, slug);
@@ -68,6 +70,11 @@ export function chatActionsRoutes(ctx) {
       if (existsSync(path.join(proj.plansDir, slug + '.md'))
         && (proj.hasPipeline ? await pipelineLive(proj, slug) : genericRunInfo(proj, slug).live))
         return { ok: false, output: 'A run or another chat is working in this plan right now. Send it when that has stopped.' };
+    }
+    // a Discard can take the lock while the checks above wait, and it resets the worktree. No await from here to chatSend()
+    const late = locked();
+    if (late) return late;
+    if (!ch) {
       ch = ctx.chatSessionNow().chatStart(proj, slug, b);
       if (ch.error) return { ok: false, output: ch.error };
     } else ctx.chatSessionNow().applyModeModel(ch, b, false);   // the pickers change the open session, as the extension's do

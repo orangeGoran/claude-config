@@ -1,7 +1,8 @@
 import path from 'node:path';
-import { readdirSync, mkdirSync, writeFileSync, statSync, readFileSync, existsSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
+import { readdirSync, mkdirSync, writeFileSync, statSync, readFileSync, openSync, fstatSync, readSync, closeSync } from 'node:fs';
 import { runLimit, runLimitStop } from '../../core/watch.mjs';
 import { lastDenial } from '../../core/blocked.mjs';
+import { settled, fileStamp } from '../../core/row-memory.mjs';
 import { reportLane } from '../fast-lane/fast-lane.mjs';
 import { openedTickets } from '../conductor/conductor.mjs';
 import { runMinutes, planUsage } from '../../insights.mjs';
@@ -61,12 +62,8 @@ const ownBranch = (proj, slug, map = planBranches[proj.root] || {}) => {
 // A report name belongs to one plan only, so no list of plans is needed.
 // An empty report (only blank lines, for example a Codex run that stopped early) does not count.
 // The folder is read once for each change of its mtime, and each report once for each change of its mtime or size
-// (only after the mtime is RACY_MS old; before that, each build reads them again, the folder once per build).
+// (only after the mtime is settled; before that, each build reads them again, the folder once per build).
 const VALIDATOR_REPORT = /^(?:validation-claude|validation-codex|validation|codex-raw)-(\d+)\.md$/;
-// A file system can keep the same mtime for two changes in a short time (1 s on HFS+, 2 s on FAT, a few ms on ext4).
-// So a cache keeps a result only when the mtime is RACY_MS or more in the past: a later change then gets a new mtime.
-const RACY_MS = 2000;
-const settled = (mtimeMs) => Date.now() - mtimeMs >= RACY_MS;
 // goes up at the start of each listPlans(): a folder index that is not settled holds for that pass only
 let indexPass = 0;
 // file path -> { key: 'mtimeMs:size', text }; the same pattern as sessionIdCache
@@ -124,6 +121,20 @@ const validationRounds = (proj, slug) => {
     if (!rounds.has(round) && hasText(path.join(proj.validDir, file))) rounds.add(round);
   }
   return rounds.size;
+};
+/**
+ * Gives the newest modify time (ms) of the validator reports of plan `slug` that have no text yet, or null when there is
+ * none. A new empty report tells that a validator still writes it.
+ */
+const emptyReportAt = (proj, slug) => {
+  let at = null;
+  for (const { file } of validationIndex(proj).get(slug) || []) {
+    const full = path.join(proj.validDir, file);
+    if (hasText(full)) continue;
+    const mtimeMs = fileStamp(full)?.mtimeMs;
+    if (mtimeMs != null && (at == null || mtimeMs > at)) at = mtimeMs;
+  }
+  return at;
 };
 
 // Where a run stands, for the strips and buttons: 'running' | 'needs-you' | 'failed'.
@@ -222,6 +233,33 @@ const runLimitOf = (logFile, content, outcome) => {
   limitMemo.set(logFile, { sig, report: content, value, stop, denial });
   return { value, stop, denial };
 };
+// report path -> { key, content, r, status, outcome, lastEvent, startedAt, phase, finishDone, opened }
+const reportCache = new Map();
+/**
+ * Gives the parsed parts of the run report `file` that come from its text only, or null when it is missing. It reads the
+ * file again only when its stamp changes (and only after the mtime is settled). The caller must not change the result.
+ */
+const reportFacts = (file) => {
+  const stamp = fileStamp(file);
+  if (!stamp) { reportCache.delete(file); return null; }
+  const hit = reportCache.get(file);
+  if (hit && hit.key === stamp.key) return hit;
+  const content = readFileSync(file, 'utf8');
+  const r = parseReport(content);
+  const status = r.status || 'unknown';
+  const timeline = [...content.matchAll(/^- (20\d\d[^\n]+)$/gm)].map((m) => m[1]);
+  // the launcher writes Outcome only after its own sessions; a chat that later fixes
+  // the run moves the status on (e.g. to "PR OPEN") and leaves a stale "failed" behind
+  const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
+  const facts = { key: stamp.key, content, r, status, outcome: !stale && r.outcome || outcomeOf(status),
+    lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content), phase: reportPhase(content, status, r.mode),
+    finishDone: timeline.some((l) => /\bfinish part 4: done\b/.test(l)), opened: openedTickets(content) };
+  if (settled(stamp.mtimeMs)) {
+    if (reportCache.size >= 500) reportCache.clear();
+    reportCache.set(file, facts);
+  } else reportCache.delete(file);
+  return facts;
+};
 // pipeline flavor: report lives in <plansDir>/auto-runs/<slug>.md
 /**
  * Gives the run of plan `slug` of `proj` from its run report, or null when the plan has no report. `finishDone` is true
@@ -229,26 +267,20 @@ const runLimitOf = (logFile, content, outcome) => {
  * The run also has three fields that are not enumerable, so `/api/state` does not send them: `content` (the report
  * text), `denial` (the last permission denial of a failed run, see runLimitOf()) and `reportOutcome` (the report's own
  * Outcome line, or null). The plan row reads them to find a blocked run (core/blocked.mjs).
+ * Each call gives a new run object, so a caller can change it (markBlocked() of routes/project-runs.mjs does).
  */
 const pipelineRunInfo = (proj, slug) => {
-  const report = path.join(proj.autoRunsDir, slug + '.md');
-  if (!existsSync(report)) return null;
-  const content = readFileSync(report, 'utf8');
-  const r = parseReport(content);
-  const status = r.status || 'unknown';
-  const timeline = [...content.matchAll(/^- (20\d\d[^\n]+)$/gm)].map((m) => m[1]);
-  // the launcher writes Outcome only after its own sessions; a chat that later fixes
-  // the run moves the status on (e.g. to "PR OPEN") and leaves a stale "failed" behind
-  const stale = r.outcome === 'failed' && outcomeOf(status) !== 'failed';
-  const outcome = !stale && r.outcome || outcomeOf(status);
+  const facts = reportFacts(path.join(proj.autoRunsDir, slug + '.md'));
+  if (!facts) return null;
+  const { content, r, status, outcome, lastEvent, startedAt, phase, finishDone, opened } = facts;
   const lim = runLimitOf(path.join(proj.autoRunsDir, slug + '.log'), content, outcome);
-  const run = { ...r, status, lastEvent: timeline.at(-1) || '', startedAt: reportStartedAt(content),
-    phase: reportPhase(content, status, r.mode), outcome, finishDone: timeline.some((l) => /\bfinish part 4: done\b/.test(l)),
+  const run = { ...r, links: r.links.map((l) => ({ ...l })), status, lastEvent, startedAt,
+    phase: { ...phase }, outcome, finishDone,
     limit: lim.value, limitStop: lim.stop,
-    opened: openedTickets(content), minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
+    opened: [...opened], minutes: runMinutes(proj.name + '/' + slug), usage: planUsage(proj.name + '/' + slug) };
   for (const [k, value] of [['content', content], ['denial', lim.denial], ['reportOutcome', r.outcome]])
     Object.defineProperty(run, k, { value, enumerable: false, writable: true, configurable: true });
   return run;
 };
-  return { routes: [], planFiles, doneFiles, loadMeta, saveMeta, loadSummaries, loadSummaryStyles, saveSummaries, planTitle, planBranch, planBase, ownBranch, validationRounds, outcomeOf, parseReport, pipelineRunInfo, planBranches, textCache, validIndexes, get indexPass() { return indexPass; }, set indexPass(value) { indexPass = value; } };
+  return { routes: [], planFiles, doneFiles, loadMeta, saveMeta, loadSummaries, loadSummaryStyles, saveSummaries, planTitle, planBranch, planBase, ownBranch, validationIndex, validationRounds, emptyReportAt, outcomeOf, parseReport, pipelineRunInfo, planBranches, textCache, validIndexes, get indexPass() { return indexPass; }, set indexPass(value) { indexPass = value; } };
 }

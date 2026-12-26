@@ -1,0 +1,22 @@
+kind: performance
+audience: both
+scope: dashboard
+summary: |
+  The dashboard server now keeps the parts of each plan row that come from many
+  small files, and reads them again only when one of their files changed. So a
+  new plan state needs much less work on the disk. Two things can show up to 2
+  minutes later: the size and time of a session that goes on after a long pause,
+  and the text of a validation report that is written late.
+internal: |
+  `diskOf()` in `routes/project-runs.mjs` keeps the sessions, validation rounds,
+  worktree and chat file of a row (new module `core/row-memory.mjs`). A row on
+  which a run, a chat, a claude process or a validator works is not kept. A kept
+  value ends after 1 to 2 times `DASH_ROW_RECHECK_MS` (default 60000, max 600000,
+  0 turns it off, and so does `DASH_STATE_CACHE_MS=0`). The parsed run report stays
+  in memory until its file changes. `lsof` runs asynchronously with a limit of 10 s;
+  while its answer is not known, a transcript change in the last 10 minutes is
+  enough for "live". A Resume refuses while a Push or Discard of the plan runs, and
+  Push and Discard refuse while a run of the plan starts. A chat message checks the
+  lock again right before it is sent. Restart the dashboard after the merge (`npm run restart`).
+customer:
+  en: The dashboard updates the plan list with less work for your computer, also when you have many finished plans.

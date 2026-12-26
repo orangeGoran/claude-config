@@ -40,7 +40,7 @@ const world = (over = {}, opts = {}) => {
     startReadyNow: () => new Set(), chats: new Map(), worktreeOf: (p, slug) => path.join(dir, 'wt', slug), listPlans: async () => [],
     pipelineLive: async (p, slug) => live.has(slug), pipelineModes: () => [{ id: 'pr', flag: '--to-pr', default: true }],
     pipelineRunInfo: () => ({ mode: 'pr' }), relatedEnv: () => '', enginesEnv: () => ({}), loadRuns: () => ({}),
-    STALE_RUN_MS: 1e6, PENDING_MS: 1e6, GAP_MS: 0, TEST_TICK: false, LOST_LOCK: new Error('lost'),
+    localLocks: new Set(), STALE_RUN_MS: 1e6, PENDING_MS: 1e6, GAP_MS: 0, TEST_TICK: false, LOST_LOCK: new Error('lost'),
     usageNow: () => ({ usageClaudeRefresh: async () => {}, usageClaude: () => ({ windows: [] }), usageCodex: () => ({ windows: [] }) }),
     enginesNow: () => ({ load: () => ({}) }), launchNow: () => launch, stopRunNow: () => stop, ...over,
   };

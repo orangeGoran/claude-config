@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { readFileSync, readdirSync, statSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { prUpdateView } from '../core/pr-update.mjs';
 import { parseTickets } from '../core/groups.mjs';
 import { planParent, planTodo, kidCounts, hasMasterMarker } from '../core/plan-tree.mjs';
@@ -11,29 +11,53 @@ import { rankOf, firstBlocker } from '../core/start-order.mjs';
 import { planUsage, liveRunUsage } from '../insights.mjs';
 import { sessionPid, blockedOf, LOST_GRACE_MS, LOST_OLD_MS } from '../core/blocked.mjs';
 import { redact } from '../core/watch.mjs';
+import { settled, fileStamp, folderNames, rowMemory } from '../core/row-memory.mjs';
 import { timeSlices } from '../core/pace.mjs';
 
-export const PROJECT_RUNS_NEEDS = ['chatNow', 'loadJson', 'parseReport', 'outcomeOf', 'HOME', 'loadSummaries', 'loadMeta', 'prsFor', 'prLists', 'ownBranch', 'watchFile', 'queueOn', 'loadWatch', 'prUpdateHeld', 'loadOrder', 'planFiles', 'planBranch', 'planBase', 'pipelineBase', 'pipelineRunInfo', 'planWaits', 'planTitle', 'validationRounds', 'doneFiles', 'GATE_FRESH_MS', 'projectPlansNow', 'launchNow', 'conductorNow', 'sprintsNow', 'summarizingNow', 'summaryQueue', 'startReadyNow'];
+export const PROJECT_RUNS_NEEDS = ['chatNow', 'loadJson', 'parseReport', 'outcomeOf', 'HOME', 'loadSummaries', 'loadMeta', 'prsFor', 'prLists', 'ownBranch', 'watchFile', 'queueOn', 'loadWatch', 'prUpdateHeld', 'loadOrder', 'planFiles', 'planBranch', 'planBase', 'pipelineBase', 'pipelineRunInfo', 'planWaits', 'planTitle', 'validationRounds', 'doneFiles', 'GATE_FRESH_MS', 'ROW_RECHECK_MS', 'projectPlansNow', 'launchNow', 'conductorNow', 'sprintsNow', 'summarizingNow', 'summaryQueue', 'startReadyNow'];
 
-export function projectRunsRoutes(ctx) {
+/**
+ * Builds the run and plan row functions of the dashboard. The two times are options for the tests: `lsofMs` is how long
+ * one `lsof` can run, `cwdsMs` is how long its result is used.
+ */
+export function projectRunsRoutes(ctx, { lsofMs = 10000, cwdsMs = 4000 } = {}) {
 // An interactive claude chat (VS Code, terminal) can continue a run inside the
 // worktree after the headless pipeline exits. pgrep does not see that chat, so the
 // card showed the report's frozen status. A chat counts as live when a claude
 // process has the worktree as its cwd and its transcript changed in the last
 // CHAT_ACTIVE_MS. The time check skips a chat that is open but idle.
 const CHAT_ACTIVE_MS = 10 * 60 * 1000;
-let claudeCwds = { at: 0, set: new Set() };
+// One `lsof` read: the working folders of all claude processes, or null when they are not known (the time or the buffer
+// limit stopped it). lsof exits 1 when it cannot read one process; a computer with no lsof has no known folder.
+const readCwds = () => new Promise((resolve) => {
+  const done = (err, out) => {
+    if (err && typeof err.code !== 'number' && err.code !== 'ENOENT') return resolve(null);
+    resolve(new Set(String(out || '').split('\n').filter((l) => l.startsWith('n')).map((l) => l.slice(1))));
+  };
+  try { execFile('lsof', ['-a', '-c', 'claude', '-d', 'cwd', '-Fn'], { timeout: lsofMs, maxBuffer: 16 * 1024 * 1024 }, done); }
+  catch (e) { done(e, ''); }
+});
+let cwdsRead = null;
+let cwdsLast = { at: -Infinity, set: new Set() };
+/**
+ * Gives a promise of the Set of the folders in which a claude process works, or of null when they are not known. The calls
+ * that come while a read runs share it, and each result (null too) is used for `cwdsMs` from its end, so a slow `lsof`
+ * does not start again for each call. The promise never rejects. The caller must not change the Set.
+ */
 const claudeProcessCwds = () => {
-  if (Date.now() - claudeCwds.at < 4000) return claudeCwds.set;
-  let out = '';
-  try { out = execFileSync('lsof', ['-a', '-c', 'claude', '-d', 'cwd', '-Fn'], { encoding: 'utf8' }); }
-  catch (e) { out = e.stdout || ''; } // lsof exits 1 when it cannot read one process
-  const set = new Set(out.split('\n').filter((l) => l.startsWith('n')).map((l) => l.slice(1)));
-  claudeCwds = { at: Date.now(), set };
-  return set;
+  if (cwdsRead) return cwdsRead;
+  if (Date.now() - cwdsLast.at < cwdsMs) return Promise.resolve(cwdsLast.set);
+  return (cwdsRead = (async () => {
+    const set = await readCwds();
+    cwdsLast = { at: Date.now(), set };
+    cwdsRead = null;
+    return set;
+  })());
 };
-const chatActiveIn = (wtPath) => {
-  if (!claudeProcessCwds().has(wtPath)) return false;
+// `cwds` is the result of claudeProcessCwds(). With null (not known) the transcript alone decides: the live check guards
+// Discard, which resets a worktree, so "not known" never means "not live".
+const chatActiveIn = (cwds, wtPath) => {
+  if (cwds && !cwds.has(wtPath)) return false;
   const dir = transcriptDirFor(wtPath);
   try {
     return readdirSync(dir).some((f) => f.endsWith('.jsonl')
@@ -60,19 +84,26 @@ const processLines = () => psRead || (psRead = (async () => {
   psRead = null;
   return lines;
 })());
+const markedRun = (lines, slug) => !!lines?.some((l) => l.includes('skill-auto-pipeline ' + slug + '.md'));
+const chatOpen = (proj, slug) => {
+  const chat = ctx.chatNow(), key = proj.name + '/' + slug;
+  return chat.chats.has(key) || chat.parked.has(key);
+};
 /**
  * Gives true when a headless run of the plan works now: one of the process lines `lines` (processLines(), or null) has
- * `skill-auto-pipeline <slug>.md`, or an interactive claude chat works in the plan's worktree (chatActiveIn).
+ * `skill-auto-pipeline <slug>.md`, or an interactive claude chat works in the plan's worktree (chatActiveIn() with
+ * `cwds`, the result of claudeProcessCwds()).
  */
-const liveIn = (lines, proj, slug) => {
-  const chat = ctx.chatNow();
-  const mark = 'skill-auto-pipeline ' + slug + '.md';
-  if (lines?.some((l) => l.includes(mark))) return true;
+const liveIn = (lines, cwds, proj, slug) => markedRun(lines, slug)
   // the chat panel's own claude runs there too, and chatting is not running the plan
-  return !chat.chats.has(proj.name + '/' + slug) && !chat.parked.has(proj.name + '/' + slug) && chatActiveIn(worktreeOf(proj, slug));
+  || (!chatOpen(proj, slug) && chatActiveIn(cwds, worktreeOf(proj, slug)));
+/** Gives liveIn() of one plan with the processes of now. It asks `lsof` only when the answer depends on it. */
+const pipelineLive = async (proj, slug) => {
+  const lines = await processLines();
+  if (markedRun(lines, slug)) return true;
+  if (chatOpen(proj, slug)) return false;
+  return liveIn(lines, await claudeProcessCwds(), proj, slug);
 };
-/** Gives liveIn() of one plan with the processes of now. */
-const pipelineLive = async (proj, slug) => liveIn(await processLines(), proj, slug);
 
 // generic flavor: runs tracked by this dashboard in <stateDir>/runs.json
 const loadRuns = (proj) => ctx.loadJson(proj.runsFile);
@@ -150,10 +181,6 @@ const sessionIdsInLog = (proj, slug) => {
     return ids;
   } catch { return new Set(); }
 };
-// A file system can keep the same mtime for two changes in a short time, so a cache keeps a result only when the
-// mtime is RACY_MS or more in the past (the rule of hasText() in features/plans/project-plans.mjs).
-const RACY_MS = 2000;
-const settled = (mtimeMs) => Date.now() - mtimeMs >= RACY_MS;
 // transcript folder -> { mtime, ids }: the session ids of the folder, read again only when the folder mtime changes
 const sessionDirs = new Map();
 /**
@@ -191,8 +218,8 @@ const planCache = new Map();
 /**
  * Gives the parsed lines of the plan file `file` as `{ text, facts }`, or null when the file is missing. `facts` holds
  * `title, branch, tickets, parent, todo, sprint, lane, master`. `text` is the file text when `keepText` is true, else null.
- * It reads and parses the file again only when its mtime, size or inode changes (and only after the mtime is RACY_MS
- * old), so a state build does not parse every archived plan again. The caller must not change `facts`.
+ * It reads and parses the file again only when its mtime, size or inode changes (and only after the mtime is
+ * settled), so a state build does not parse every archived plan again. The caller must not change `facts`.
  * Example: planFacts('/repo/.plans/done/a.md', false) gives { text: null, facts: { title: 'A', tickets: [], ... } }.
  */
 const planFacts = (file, keepText) => {
@@ -250,6 +277,65 @@ const markBlocked = (run, key, reportAt, launches, chat) => {
   if (Date.now() - reportAt > LOST_OLD_MS) blocked.old = true;
 };
 
+const rowsKept = rowMemory();
+const namesPass = folderNames();
+/**
+ * Reads the part of a plan row that comes from many small files: the validation rounds, the worktree, the chat file and the
+ * sessions. A new row field that comes from a file goes here, and its source goes into `sig` of diskOf().
+ */
+const readDisk = (proj, slug) => {
+  const chat = ctx.chatNow();
+  return { validations: ctx.validationRounds(proj, slug), worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)),
+    asked: existsSync(chat.chatFile(proj, slug)), ...chat.planSessions(proj, slug) };
+};
+// a copy with new session objects, so a row never shares an object with the memory (the rule of ticketsOf())
+const diskCopy = (disk) => ({ ...disk, ...(disk.sessions ? { sessions: disk.sessions.map((s) => ({ ...s })) } : {}) });
+/**
+ * Gives readDisk() of a plan from memory, and reads it again only when one of its sources changed or its time ended
+ * (ROW_RECHECK_MS; 0 turns the memory off). `names` is the folder lookup of this pass (folderNames()), `reports` is
+ * validationIndex() of the project, `cwds` is the result of claudeProcessCwds(), and `live` tells if the plan's run works
+ * now. A row on which something works now (a run, a chat, a claude process, a validator) is not kept: its files change
+ * with no sign in the checked sources.
+ * It is synchronous, and it must stay so: with an `await` between the read and set(), two builds that overlap could keep an
+ * old value.
+ * Example: a new session file in the plan's transcript folder changes the folder mtime, so the next build reads the row
+ * again and shows the session.
+ */
+const diskOf = (proj, slug, { names, reports, cwds, live }) => {
+  const keepMs = ctx.ROW_RECHECK_MS;
+  if (!(keepMs > 0)) return readDisk(proj, slug);
+  let wtPath = null, wtThere = false;
+  if (proj.hasPipeline) {
+    // the rule of worktreeOf(), with the folder lists of this pass
+    const legacy = !names(proj.worktrees).has(slug) && names(proj.legacyWorktrees).has(slug);
+    wtPath = path.join(legacy ? proj.legacyWorktrees : proj.worktrees, slug);
+    wtThere = legacy || names(proj.worktrees).has(slug);
+  }
+  if (live || !cwds || cwds.has(wtPath) || chatOpen(proj, slug)) {
+    rowsKept.drop(proj.name, slug);
+    return readDisk(proj, slug);
+  }
+  const chatFile = ctx.chatNow().chatFile(proj, slug);
+  const chatAt = names(path.dirname(chatFile)).has(path.basename(chatFile)) ? fileStamp(chatFile) : null;
+  // a project with no pipeline finds the plan's session ids in its run log, and Clear run deletes that log
+  const logAt = proj.hasPipeline ? null : fileStamp(path.join(proj.logsDir, slug + '.log'));
+  const sig = JSON.stringify([proj.root, proj.hasPipeline, wtPath, wtThere, chatAt?.key, logAt?.key,
+    (reports.get(slug) || []).map((r) => r.file)]);
+  const hit = rowsKept.get(proj.name, slug, sig);
+  if (hit) return diskCopy(hit);
+  const disk = readDisk(proj, slug);
+  const recent = (at) => at != null && Date.now() - at < CHAT_ACTIVE_MS;
+  const keep = [chatAt, logAt].every((st) => !st || settled(st.mtimeMs))
+    // the worktree came or went after the folder lists of this pass
+    && disk.worktree === wtThere
+    && !disk.sessions?.some((s) => recent(s.mtime))
+    && !recent(ctx.projectPlansNow().emptyReportAt(proj, slug))
+    // an upgrade chat: its folder comes from another file
+    && !disk.addDirs;
+  if (keep) rowsKept.set(proj.name, slug, sig, diskCopy(disk), keepMs);
+  return disk;
+};
+
 // how long listPlans() works before it gives the event loop to other requests
 const SLICE_MS = 20;
 // project root -> the pass (indexPass) that set its shared branch map
@@ -261,7 +347,7 @@ const branchPass = new Map();
  * the shared one of a later build. An active plan whose file moves away during the build has no row.
  */
 const listPlans = async (proj, branches = {}) => {
-  const { loadSummaries, loadMeta, prsFor, prLists, ownBranch, loadJson, watchFile, queueOn, loadWatch, prUpdateHeld, loadOrder, planFiles, pipelineRunInfo, planWaits, validationRounds, doneFiles, GATE_FRESH_MS } = ctx;
+  const { loadSummaries, loadMeta, prsFor, prLists, ownBranch, loadJson, watchFile, queueOn, loadWatch, prUpdateHeld, loadOrder, planFiles, pipelineRunInfo, planWaits, doneFiles, GATE_FRESH_MS } = ctx;
   const projectPlans = ctx.projectPlansNow(), launch = ctx.launchNow(), conductor = ctx.conductorNow(), sprints = ctx.sprintsNow(), chat = ctx.chatNow();
   const pass = ++projectPlans.indexPass;
   const turn = timeSlices(SLICE_MS);
@@ -322,13 +408,18 @@ const listPlans = async (proj, branches = {}) => {
       ...(proj.hasPipeline ? { run: pipelineRunInfo(proj, slug) } : genericRunInfo(proj, slug)) });
   }
   // one process read for all rows, then the launch entries of the same moment
+  const cwdsNow = proj.hasPipeline ? claudeProcessCwds() : new Set();
   const lines = proj.hasPipeline && found.length ? await processLines() : null;
   for (const [key, l] of copyOf([...launch.launches])) launches.set(key, l);
+  const cwds = await cwdsNow;
+  // what diskOf() checks, looked at after the live check, so the worktree of a row is not older than its live check
+  const sourcesNow = () => ({ names: namesPass(), reports: projectPlans.validationIndex(proj), cwds });
+  let sources = sourcesNow();
   const active = [];
   for (const { f, slug, content, facts, run, live: genericLive } of found) {
       await turn();
       const key = proj.name + '/' + slug;
-      const live = proj.hasPipeline ? liveIn(lines, proj, slug) : genericLive;
+      const live = proj.hasPipeline ? liveIn(lines, cwds, proj, slug) : genericLive;
       // a run that runs now has no run log line yet: its tokens come from its growing .log
       if (proj.hasPipeline && run && live) run.usage = planUsage(key, { run: liveRunUsage(path.join(proj.autoRunsDir, slug + '.log')) });
       let reportAt = null;
@@ -351,9 +442,8 @@ const listPlans = async (proj, branches = {}) => {
         // so a re-launch through another dashboard on the same HOME shows in line here too
         launch: live ? null : launches.get(key)?.state === 'starting' ? launches.get(key)
           : launch.queuedLaunch(queue, key) || launches.get(key) || null,
-        validations: validationRounds(proj, slug),
         run, live,
-        worktree: proj.hasPipeline && existsSync(worktreeOf(proj, slug)),
+        ...diskOf(proj, slug, { ...sources, live }),
         status: meta[slug]?.status || null,
         // the owner holds the plan (⏸ Hold): nothing starts it until ▶ Release
         hold: meta[slug]?.hold || null,
@@ -380,8 +470,6 @@ const listPlans = async (proj, branches = {}) => {
         // the full text of the last closed gate check of this server, only while it is fresh (GATE_FRESH_MS)
         slotWhy: live || !launch.lastGate() || Date.now() - launch.lastGate().at > GATE_FRESH_MS ? null : gateText(launch.lastGate()),
         tags: meta[slug]?.tags || [],
-        ...chat.planSessions(proj, slug),
-        asked: existsSync(chat.chatFile(proj, slug)),
         chatting: !!(chat.chats.get(key)?.busy || chat.chats.get(key)?.bg.size || chat.parkedWorking(key)),
         chatWaits: chat.chats.get(key)?.waits.size || 0,
         pr: prOf(slug),
@@ -394,6 +482,7 @@ const listPlans = async (proj, branches = {}) => {
   // archived plans (doneDir): read-only rows — no run state, no summarizer cost
   const activeSlugs = new Set(active.map((p) => p.slug));
   const archived = [];
+  sources = sourcesNow();
   for (const f of doneFiles(proj)) {
       const slug = f.replace(/\.md$/, '');
       if (activeSlugs.has(slug)) continue;
@@ -422,17 +511,16 @@ const listPlans = async (proj, branches = {}) => {
       archived.push({
         slug, file: slug + '.md', key, title, tickets, parent, todo, sprint, baseBranch, master, planLane: lane, fastLanePick: null,
         summary: summaries[slug] || null, summarizing: false,
-        validations: validationRounds(proj, slug),
-        run: null, live: false, worktree: !!proj.hasPipeline && existsSync(worktreeOf(proj, slug)), archived: true, reportAt: null, waits: null,
+        ...diskOf(proj, slug, { ...sources, live: false }),
+        run: null, live: false, archived: true, reportAt: null, waits: null,
         status: meta[slug]?.status || null, tags: meta[slug]?.tags || [],
-        ...chat.planSessions(proj, slug),
-        asked: existsSync(chat.chatFile(proj, slug)),
         chatting: !!(chat.chats.get(key)?.busy || chat.chats.get(key)?.bg.size || chat.parkedWorking(key)),
         chatWaits: chat.chats.get(key)?.waits.size || 0,
         pr: prOf(slug),
       });
   }
   prunePlanCache(new Set([proj.plansDir, proj.doneDir]), seenFiles);
+  rowsKept.prune(proj.name, new Set([...active, ...archived].map((p) => p.slug)));
   // a build that ends after a later one of the same project does not put its older map back
   if (pass > (branchPass.get(proj.root) || 0)) {
     branchPass.set(proj.root, pass);
@@ -442,5 +530,5 @@ const listPlans = async (proj, branches = {}) => {
 };
 
 
-  return { routes: [], CHAT_ACTIVE_MS, sessionIdCache, claudeProcessCwds, chatActiveIn, worktreeOf, processLines, pipelineLive, loadRuns, saveRuns, pidAlive, runExitFile, runReportFile, readExit, genericRunInfo, transcriptDirFor, sessionIdsInLog, sessionsIn, listPlans, planFacts, planCache, sessionDirs, get claudeCwds() { return claudeCwds; }, set claudeCwds(value) { claudeCwds = value; }, get psRead() { return psRead; }, set psRead(value) { psRead = value; } };
+  return { routes: [], CHAT_ACTIVE_MS, sessionIdCache, claudeProcessCwds, chatActiveIn, worktreeOf, processLines, pipelineLive, loadRuns, saveRuns, pidAlive, runExitFile, runReportFile, readExit, genericRunInfo, transcriptDirFor, sessionIdsInLog, sessionsIn, listPlans, planFacts, planCache, sessionDirs, get psRead() { return psRead; }, set psRead(value) { psRead = value; } };
 }

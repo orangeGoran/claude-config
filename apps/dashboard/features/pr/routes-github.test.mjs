@@ -51,6 +51,7 @@ const fakeCtx = (over = {}) => {
     loadConductor: () => ({ board: null }),
     saveQuestionSettings: (group, s) => { calls.saved.push([group, s]); },
     localLocks: new Set(),
+    launchNow: () => ({ launches: new Map() }),
     extWorktree: () => null,
     worktreeOf: (p, s) => path.join(dir, s),
     pipelineBase: () => 'main',
@@ -309,6 +310,19 @@ test('localFile: a file of the worktree, a symlink out of it, a missing file, an
   assert.deepEqual(g.localFile(PROJ, 'wt.demo', 'out.txt'), { ok: false, output: 'outside the worktree' });
   assert.deepEqual(g.localFile(PROJ, 'wt.demo', 'none.txt'), { ok: false, output: 'not in the worktree' });
   assert.deepEqual(githubRoutes(fakeCtx()).localFile(PROJ, 'demo-plan', 'a.txt'), { ok: false, output: 'This plan has no worktree.' });
+});
+
+test('Push and Discard: refused with no git call while a run of the plan starts; a failed start does not hold them', async () => {
+  const launches = new Map([['demo/demo-plan', { state: 'starting', at: Date.now() }]]);
+  const ctx = fakeCtx({ launchNow: () => ({ launches }) });
+  const g = githubRoutes(ctx);
+  const starting = { ok: false, output: 'A run is starting in this plan. Try again when it has stopped.' };
+  assert.deepEqual(await g.localDiscard(PROJ, 'demo-plan', {}), starting);
+  assert.deepEqual(await g.localPush(PROJ, 'demo-plan', {}), starting);
+  assert.equal(ctx.localLocks.size, 0, 'a refusal leaves no lock');
+  launches.set('demo/demo-plan', { state: 'failed', at: Date.now(), output: 'SKIP' });
+  // the next check answers: this plan has no worktree with an open PR
+  assert.deepEqual(await g.localDiscard(PROJ, 'demo-plan', {}), { ok: false, output: 'This plan has no worktree with an open PR.' });
 });
 
 test('POST /api/local-push: a bad head or sig is 400 with no git call', async () => {

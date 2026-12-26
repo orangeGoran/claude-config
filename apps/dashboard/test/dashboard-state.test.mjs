@@ -286,6 +286,87 @@ test('/api/state?stale=1: the last build at once, a new build after a click on t
   }
 });
 
+test('/api/state keeps the disk part of a plan row in memory; a new session or report shows at once; DASH_STATE_CACHE_MS=0 keeps nothing', async () => {
+  const box = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'plans-dash-rows-')));
+  let child;
+  try {
+    const rHome = path.join(box, 'home'), rRepo = path.join(box, 'repo'), rPlans = path.join(rRepo, '.plans');
+    mkdirSync(path.join(rHome, '.claude'), { recursive: true });
+    mkdirSync(path.join(rPlans, 'done'), { recursive: true });
+    mkdirSync(path.join(rPlans, '.validations'));
+    mkdirSync(path.join(rRepo, '.claude', 'scripts'), { recursive: true });
+    writeFileSync(path.join(rRepo, '.claude', 'scripts', 'auto-pipeline.sh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(path.join(rPlans, 'done', 'old-plan.md'), '# Plan: Old plan\n');
+    writeFileSync(path.join(rHome, '.claude', 'pipeline-projects.json'), JSON.stringify({
+      projects: [{ name: 'rows', client: 'Test', root: rRepo, plansDir: rPlans, launchers: [] }],
+    }));
+    // an lsof that knows no claude process: a row is not kept while the processes are not known
+    mkdirSync(path.join(box, 'bin'));
+    writeFileSync(path.join(box, 'bin', 'lsof'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    mkdirSync(path.join(box, 'gh'));
+    let base;
+    const startRows = async (cacheMs) => {
+      const rPort = await freePort();
+      base = `http://127.0.0.1:${rPort}`;
+      child = spawn(process.execPath, [SCRIPT], {
+        env: { ...process.env, HOME: rHome, DASH_CLAUDE_DIR: '', DASH_PORT: String(rPort), QA_REPORTS_PORT: String(await freePort()),
+               DASH_NO_OPEN: '1', DASH_NO_SUMMARY: '1', CLAUDE_TMP: path.join(box, 'claude-tmp'), QA_HOME: '',
+               DASH_WATCH_MS: '0', DASH_NO_NOTIFY: '1', DASH_STATE_CACHE_MS: cacheMs, DASH_ROW_RECHECK_MS: '600000',
+               PATH: path.join(box, 'bin') + ':' + path.join(ghDir, 'bin') + ':' + process.env.PATH,
+               FAKE_GH_DIR: path.join(box, 'gh') },
+        stdio: ['ignore', 'ignore', 'pipe'],
+      });
+      let err = '';
+      child.stderr.on('data', (c) => (err += c));
+      let up = false;
+      for (const deadline = Date.now() + 15000; Date.now() < deadline && child.exitCode == null; await sleep(100)) {
+        try { if ((await fetch(base + '/api/usage')).ok) { up = true; break; } } catch {}
+      }
+      assert.ok(up, 'the rows server answers: ' + err);
+    };
+    const row = async () => {
+      // the shared build of 1 ms ended
+      await sleep(20);
+      return (await (await fetch(base + '/api/state')).json())[0].plans.find((p) => p.slug === 'old-plan');
+    };
+    const old = new Date(Date.now() - 3600000), older = new Date(Date.now() - 7200000);
+    const put = (file, text) => { writeFileSync(file, text); utimesSync(file, old, old); };
+    await startRows('1');
+    const tdir = (await row()).transcriptDir;
+    assert.ok(tdir.startsWith(rHome), 'the transcript folder is in the test folder');
+    mkdirSync(tdir, { recursive: true });
+    put(path.join(tdir, 's1.jsonl'), 'a');
+    utimesSync(tdir, older, older);
+    put(path.join(rPlans, '.validations', 'old-plan-validation-claude-1.md'), 'ok');
+    const seen = async () => { const r = await row(); return [r.sessions.map((s) => [s.id, s.size]), r.validations]; };
+    assert.deepEqual(await seen(), [[['s1', 1]], 1]);
+
+    // the session grows with no sign in its folder: the old size proves that the row comes from memory
+    put(path.join(tdir, 's1.jsonl'), 'abc');
+    utimesSync(tdir, older, older);
+    assert.deepEqual(await seen(), [[['s1', 1]], 1]);
+
+    // a second round of reports, then a second session: each shows in the next answer
+    put(path.join(rPlans, '.validations', 'old-plan-validation-claude-2.md'), 'ok');
+    assert.equal((await seen())[1], 2);
+    put(path.join(tdir, 's2.jsonl'), 'b');
+    assert.deepEqual((await seen())[0].map(([id]) => id).sort(), ['s1', 's2']);
+
+    // DASH_STATE_CACHE_MS=0 turns the memory off, also with DASH_ROW_RECHECK_MS set
+    await stop(child);
+    await startRows('0');
+    utimesSync(tdir, older, older);
+    const sizeOf = async () => (await row()).sessions.find((s) => s.id === 's1').size;
+    assert.equal(await sizeOf(), 3);
+    put(path.join(tdir, 's1.jsonl'), 'abcde');
+    utimesSync(tdir, older, older);
+    assert.equal(await sizeOf(), 5);
+  } finally {
+    await stop(child);
+    rmSync(box, RM_RETRY);
+  }
+});
+
 test('two state builds that overlap: an archived plan that names its branch still hides its worktree', async () => {
   const box = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'plans-dash-overlap-')));
   let child;

@@ -22,7 +22,7 @@ import { shareStore } from './share-store.mjs';
 import { lineHolds } from './line-holds.mjs';
 
 /** The keys of the server context (`CTX`) that this module reads. The server does not start when one is missing. */
-export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv', 'usageNow', 'enginesNow', 'addEvents', 'notifyMac', 'poQuestions', 'pipelineBase', 'gitRaw', 'conductorNow', 'sprintsNow', 'GATE_FRESH_MS'];
+export const LAUNCH_NEEDS = ['json', 'planPost', 'safeName', 'allProjects', 'loadJson', 'tilde', 'CENTRAL', 'ENV', 'loadMeta', 'holdsLock', 'fence', 'STALE_RUN_MS', 'chats', 'pipelineLive', 'prUpdateHeld', 'localLocks', 'worktreeOf', 'parkedWorking', 'text', 'chatEnd', 'relatedEnv', 'pipelineModes', 'pipelineRunInfo', 'genericRunInfo', 'loadRuns', 'saveRuns', 'runExitFile', 'runReportFile', 'loadSummaries', 'saveSummaries', 'listPlans', 'invalidateState', 'takeLock', 'LOST_LOCK', 'queueOn', 'TEST_TICK', 'GAP_MS', 'PENDING_MS', 'PR_UPDATE_BUSY', 'logHistory', 'writeJsonFile', 'loadOrder', 'startReadyNow', 'enginesEnv', 'usageNow', 'enginesNow', 'addEvents', 'notifyMac', 'poQuestions', 'pipelineBase', 'gitRaw', 'conductorNow', 'sprintsNow', 'GATE_FRESH_MS'];
 
 /**
  * Makes the launch area of one server from the server context `ctx` (the keys of LAUNCH_NEEDS). The module keeps the
@@ -160,7 +160,7 @@ export function launchRoutes(ctx) {
    * Resumes the stopped pipeline run of `slug` (`auto-pipeline.sh --resume <slug> <mode flag>`). One path for
    * `POST /api/resume` and `dash resume`. It refuses when a resume of the plan checks now or starts
    * (`{ busy: 'resume' }`), when the run is live (`{ busy: 'live' }`) and when a PR update holds the plan
-   * (`{ busy: 'pr-update' }`). Then it calls the sync `before()` when given, with no await after the live check:
+   * (`{ busy: 'pr-update' }`). While a Push or Discard of the plan runs, it gives `{ busy: 'stop', output }`. Then it calls the sync `before()` when given, with no await after the live check:
    * a returned text stops the resume (`{ busy: 'stop', output }`), a throw gives `{ busy: 'write', output }`.
    * Example: two calls at the same time → the first gives `{ ok: true }` and one launcher, the second `{ busy: 'resume' }`.
    */
@@ -172,6 +172,8 @@ export function launchRoutes(ctx) {
       if (launches.get(key)?.state === 'starting') return { busy: 'resume' };
       if (await ctx.pipelineLive(proj, slug)) return { busy: 'live' };
       if (ctx.prUpdateHeld(proj, slug)) return { busy: 'pr-update' };
+      // after the live check, with no await up to runLauncher(): Discard resets the worktree that this run would continue
+      if (ctx.localLocks.has(key)) return { busy: 'stop', output: 'a Push or Discard is running in this plan: try again when it has finished' };
       if (before) {
         let stop;
         try { stop = before(); } catch { return { busy: 'write', output: 'the plan in the worktree could not be written' }; }
