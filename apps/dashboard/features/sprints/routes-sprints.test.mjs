@@ -159,7 +159,7 @@ test('POST /api/sprint/auto-merge: the row gives the request to the handler, and
   assert.deepEqual(ctx.calls.json[1], { res: 'R', code: 200, obj: { ok: true, on: true } });
   const plans = [{ name: 'acme-api', group: 'acme', plans: [{ slug: 'w1', title: 'W', sprint: 'no-file' }] }];
   const list = m.state('acme', plans);
-  assert.deepEqual(list.find((s) => s.name === 'lang-demo').autoMerge, { on: true, able: true, waiting: [], error: null });
+  assert.deepEqual(list.find((s) => s.name === 'lang-demo').autoMerge, { on: true, able: true, waiting: [], projects: [], error: null });
   assert.equal(list.find((s) => s.status === 'missing').autoMerge, null);
   done(ctx);
 });

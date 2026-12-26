@@ -75,7 +75,9 @@ export function ownStatus(r) {
  * the conductor's order, then `rank`, then the PR number. It is a preference: a ready PR passes a PR that is not ready,
  * unless it needs that PR (it is stacked on it, its plan waits for it, or it holds its change by heldFiles()).
  *
- * Returns `[{ project, base, next, answer, prs: [{ project, slug, number, status, label, cls, why }] }]`. `next` is the
+ * Returns `[{ project, base, next, answer, prs: [{ project, slug, number, status, label, cls, why, head, after, red, sheet }] }]`.
+ * `head` is the last commit, `after` the PR that must merge first (`{ project, number }` or null), `red` the names of the red
+ * checks without the decision sheet, and `sheet` tells if the decision sheet has an open box. `next` is the
  * number of the first ready PR or null, `answer` the first PR that waits for the owner's answer or null. The queues
  * with a `next` come first, then those with an `answer`; else they keep the order of their first PR.
  */
@@ -128,7 +130,9 @@ export function mergeQueues(rows, order) {
         label = 'After ' + (n.r.project === r.project ? '' : n.r.project + ' ') + '#' + n.r.number;
         why = n.why;
       } else if (n) why += ' · after ' + id(n.r.project === r.project ? '' : n.r.project, n.r.number);
-      return { project: r.project, slug: r.slug, number: r.number, status, label, cls: MERGE_STATUS[status].cls, why, held: !!n };
+      return { project: r.project, slug: r.slug, number: r.number, status, label, cls: MERGE_STATUS[status].cls, why, held: !!n,
+        head: (r.facts && r.facts.head) || r.commit || null, after: n ? { project: n.r.project, number: n.r.number } : null,
+        red: ((r.facts && r.facts.failed) || []).filter((c) => c !== DECISION_CHECK), sheet: !!r.facts && r.facts.failed.includes(DECISION_CHECK) };
     });
     const first = (s) => (prs.find((x) => x.status === s && !x.held) || {}).number ?? null;
     return { project: q.project, base: q.base, next: first('ready'), answer: first('answer'), prs: prs.map(({ held, ...x }) => x) };

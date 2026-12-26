@@ -194,7 +194,9 @@ const mergeParentBusy = new Set();
  * the plan's open PR. Refuses a dashboard that does not own the conductors, a plan with no open PR by a fresh good
  * read, no worktree, and a plan whose chat or run works. Returns `{ code, body }`; on success `{ ok: true, base }`.
  */
-const conductorMergeParent = async (b) => {
+const conductorMergeParent = (b) => planPrChat(b, (base) => '/merge-parent ' + base);
+/** Sends `textOf(base)` to the chat of a plan with an open PR, with the checks of conductorMergeParent(). */
+const planPrChat = async (b, textOf) => {
   const no = (code, error) => ({ code, body: { error } });
   const busy = { code: 200, body: { ok: false, output: 'the plan\'s chat or run is working: try again later' } };
   if (!conductorNow().ownsConductors()) return { code: 200, body: { ok: false, output: conductorNow().NOT_OWNER } };
@@ -220,7 +222,7 @@ const conductorMergeParent = async (b) => {
     // the chat can have started a turn during that await
     const now = chats.get(key);
     if (working(now)) return busy;
-    const r = await chatMessage(proj, slug, { text: '/merge-parent ' + base, ...savedModeModel(now, loadChat(proj, slug)) });
+    const r = await chatMessage(proj, slug, { text: textOf(base), ...savedModeModel(now, loadChat(proj, slug)) });
     return { code: 200, body: r.ok ? { ok: true, base } : r };
   } finally { mergeParentBusy.delete(key); }
 };
@@ -231,5 +233,5 @@ const conductorMergeParent = async (b) => {
   // dash merge-parent: /merge-parent <base> to the chat of a plan with an open PR (plan 3e D18)
   { method: 'POST', path: '/api/conductor/merge-parent', handler: async ({ res, b }) => { const r = await conductorMergeParent(b); return json(res, r.code, r.body); } },
   ];
-  return { routes, busyOf, busySet, conductorPush, pushCause };
+  return { routes, busyOf, busySet, conductorPush, pushCause, planPrChat };
 }

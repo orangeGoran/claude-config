@@ -201,6 +201,13 @@ const KNOWN_USES = {
   'features/chat/chat-actions.mjs': ['conductor'],
   'features/watcher/watcher-notify.mjs': ['conductor'],
   'features/sprints/routes.mjs': ['conductor'],
+  // Finish and merge reads the PR text and the checks with the rules of the merge setting of a sprint.
+  'features/merge-handover/routes.mjs': ['pr', 'sprints'],
+  // Its server test shares the watcher harness.
+  'features/merge-handover/watcher-handover.test.mjs': ['watcher'],
+  // The checklist shows the hand-over controls in its Merge section.
+  'features/checklist/view.js': ['merge-handover'],
+  'features/checklist/panel.js': ['merge-handover'],
   // The merge step of a sprint reads the PR boxes, the merge order and the owner questions, and the lane of a run.
   'features/sprints/auto-merge-sync.mjs': ['pr', 'conductor', 'fast-lane'],
   // Its rule tests use the real box reader and the real question readers.

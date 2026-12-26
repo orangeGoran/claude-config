@@ -16,7 +16,7 @@ import { mergeFacts } from './merge-facts.mjs';
 import { mergeQueues, sprintRanks } from './merge-queue.mjs';
 
 /** The server context keys used by the ledger. */
-export const LEDGER_NEEDS = ['transcriptDirFor', 'PROJECT_CHAT', 'json', 'CENTRAL', 'loadJson', 'allProjects', 'groupState', 'triageFor', 'tilde', 'STALE_RUN_MS', 'questionsState', 'jumpCards', 'sprintsState', 'chats', 'loadChat', 'chatContext', 'askFile', 'chatFile', 'waitView', 'waitWhat', 'ASK_BUTTONS', 'goList', 'openFolderInVsCode', 'safeName', 'projByName', 'gh', 'ghProblem', 'ENV', 'globalChatNow'];
+export const LEDGER_NEEDS = ['transcriptDirFor', 'PROJECT_CHAT', 'json', 'CENTRAL', 'loadJson', 'allProjects', 'groupState', 'triageFor', 'tilde', 'STALE_RUN_MS', 'questionsState', 'jumpCards', 'sprintsState', 'chats', 'loadChat', 'chatContext', 'askFile', 'chatFile', 'waitView', 'waitWhat', 'ASK_BUTTONS', 'goList', 'openFolderInVsCode', 'safeName', 'projByName', 'gh', 'ghProblem', 'ENV', 'globalChatNow', 'handoverNow'];
 
 /** Gives the ledger routes and shared group helpers. */
 export function ledgerRoutes(ctx) {
@@ -146,12 +146,25 @@ const mergeState = (projs, order, sprints) => {
     const proj = reg.find((x) => x.name === p.name);
     const f = proj ? prFacts.factsFor(proj, repoOf(proj.issuesUrl), plans.map((x) => ({ number: x.pr.number, head: x.pr.head || null })))
       : { facts: new Map(), error: '' };
-    return plans.map((x) => ({ project: p.name, slug: x.slug, number: x.pr.number, head: 'auto/' + x.slug, base: x.pr.base || x.baseBranch || '',
+    return plans.map((x) => ({ project: p.name, slug: x.slug, number: x.pr.number, head: 'auto/' + x.slug, commit: x.pr.head || null, base: x.pr.base || x.baseBranch || '',
       rank: ranks.get(p.name + '/' + x.slug) ?? 1e9, waits: (x.waits || []).map((w) => w.text), prUpdate: x.prUpdate || null,
       chatWaits: x.chatWaits || 0, busy: !!(x.live || x.chatting || (x.launch && (x.launch.state === 'starting' || x.launch.state === 'queued'))),
       line: (proj && line.get(path.basename(proj.root) + '/' + x.slug)) || null, facts: f.facts.get(x.pr.number) || null, factsError: f.error }));
   });
   return mergeQueues(rows, order);
+};
+
+/** Adds `handover` (`{ state, why, owner }` or null) to each PR of `queues`: what the owner handed over ("Finish and merge"). */
+const withHandover = (group, queues) => {
+  const of = ctx.handoverNow()?.viewOf(group) || {};
+  return queues.map((q) => ({ ...q, prs: q.prs.map((x) => ({ ...x, handover: of[x.project + '#' + x.number] || null })) }));
+};
+/** Gives the merge queues of `group` for the watcher, from the /api/state project list `st`. */
+const mergeQueuesOf = (group, st) => {
+  let order = [], sprints = [];
+  try { order = readMergeOrder(readFileSync(path.join(LEDGER_DIR, group, MERGE_ORDER_FILE), 'utf8')); } catch {}
+  try { sprints = ctx.sprintsState(group, st); } catch {}
+  return mergeState(groupProjects(group, st), order, sprints);
 };
 
 /**
@@ -235,7 +248,7 @@ const ledgerState = async (group, { stale = false } = {}) => {
     contracts: await jumpCards(projs),
     conductor,
     // the open PRs by repo and target branch, each with its status, and the PR to merge next
-    merge: mergeState(projs, conductor.mergeOrder, sprints),
+    merge: withHandover(group, mergeState(projs, conductor.mergeOrder, sprints)),
     sprints,
   };
 };
@@ -466,5 +479,5 @@ const chatKind = (q) => {
     return json(res, r.code, r.body);
   } },
   ];
-  return { routes, ledgerState, LEDGER_DIR, CONDUCTOR_IO, conductorQueueFile, conductorSendingFile, loadConductor, saveConductor, loadQuestionSettings, saveQuestionSettings, groupProjects, relatedEnv, fileState, groupChatProj, leadChatProj, chatKind, groupChats };
+  return { routes, ledgerState, mergeQueuesOf, LEDGER_DIR, CONDUCTOR_IO, conductorQueueFile, conductorSendingFile, loadConductor, saveConductor, loadQuestionSettings, saveQuestionSettings, groupProjects, relatedEnv, fileState, groupChatProj, leadChatProj, chatKind, groupChats };
 }

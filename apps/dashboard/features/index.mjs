@@ -26,6 +26,7 @@ import { telegramRoutes, TELEGRAM_NEEDS } from './telegram/routes.mjs';
 import { stopRunRoutes, STOP_RUN_NEEDS } from './stop-run/routes.mjs';
 import { pauseAllRoutes, PAUSE_ALL_NEEDS } from './pause-all/routes.mjs';
 import { requestLogRoutes, REQUEST_LOG_NEEDS } from './request-log/routes.mjs';
+import { mergeHandoverRoutes, MERGE_HANDOVER_NEEDS } from './merge-handover/routes.mjs';
 import { globalChatRoutes, GLOBAL_CHAT_NEEDS } from './global-chat/routes.mjs';
 
 import { routes as chatRoutes, NEEDS as CHAT_NEEDS } from './chat/index.mjs';
@@ -42,6 +43,7 @@ export const FEATURES = [
   { name: 'global-chat', routes: globalChatRoutes, needs: GLOBAL_CHAT_NEEDS, css: ['link-card.css'], page: ['link-proposal.js', 'link-card.js'] },
   { name: 'insights',routes: insightsRoutes, needs: INSIGHTS_NEEDS, css: ['insights.css'], page: ['weeks.js', 'speed.js', 'top.js', 'page.js', 'pull-requests.js', 'quality.js', 'projects.js', 'filters.js', 'insights-math.js', 'phases.js', 'panel-kit.js', 'chat-kinds.js', 'run-usage-view.js', 'account-panel.js'], oldPage: { 'weeks.js': 'stats/weeks.js', 'speed.js': 'stats/speed.js', 'top.js': 'stats/top.js', 'page.js': 'stats/page.js', 'pull-requests.js': 'stats/pull-requests.js', 'quality.js': 'stats/quality.js', 'projects.js': 'stats/projects.js', 'filters.js': 'stats/filters.js', 'insights-math.js': 'insights-math.js', 'phases.js': 'stats/phases.js', 'panel-kit.js': 'stats/panel-kit.js', 'chat-kinds.js': 'stats/chat-kinds.js' } },
   { name: 'launch', routes: launchRoutes, needs: LAUNCH_NEEDS, css: ['launch.css'], page: ['launch-bar.js', 'start-order.js', 'group-share.js', 'shares-card.js'], oldPage: { 'launch-bar.js': 'ship/launch-bar.js', 'start-order.js': 'start-order.js' } },
+  { name: 'merge-handover', routes: mergeHandoverRoutes, needs: MERGE_HANDOVER_NEEDS, css: ['handover.css'], page: ['handover.js'] },
   { name: 'palette', css: ['palette.css'], page: ['palette.js'], oldPage: { 'palette.js': 'shell/palette.js' } },
   { name: 'pr', routes: githubRoutes, needs: GITHUB_NEEDS, page: ['view.js', 'worktree-view.js', 'body-sections.js', 'merged-card.js', 'dividers.js', 'diff.js', 'image-view.js', 'import-jump.js', 'monaco.js', 'not-pushed.js', 'selected-lines.js'], oldPage: { 'view.js': 'pr/view.js', 'worktree-view.js': 'pr/worktree-view.js', 'body-sections.js': 'pr/body-sections.js', 'merged-card.js': 'pr/merged-card.js', 'dividers.js': 'files/dividers.js', 'diff.js': 'files/diff.js', 'image-view.js': 'files/image-view.js', 'monaco.js': 'files/monaco.js', 'not-pushed.js': 'files/not-pushed.js', 'selected-lines.js': 'files/selected-lines.js' } },
   { name: 'plans', routes: plansRoutes, needs: PLANS_NEEDS, css: ['plan-tree.css'], page: ['plan-detail.js', 'left-menu.js', 'plan-tree.js', 'plan-head.js'], oldPage: { 'plan-detail.js': 'ship/plan-detail.js', 'left-menu.js': 'ship/left-menu.js', 'plan-tree.js': 'ship/plan-tree.js' } },
