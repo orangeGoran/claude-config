@@ -6,7 +6,7 @@ import { redact, statMemo, parseWaitsFor, sameConditions, LIMIT_RETRY_MS, LIMIT_
 import { parseTickets, repoOf } from '../../core/groups.mjs';
 import { parseSprintLine, plansSprintTicket, sprintBaseProblem } from '../sprints/sprints.mjs';
 import { hasMasterMarker } from '../../core/plan-tree.mjs';
-import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, poQuestions, validRounds, validBoard, originRefs, heldDue } from './conductor.mjs';
+import { CONDUCTOR_SLUG, MESSAGE_MAX, FAILS_TO_PAUSE, SAVE_NOTES_TEXT, LEAD_SLUG, LEAD_SLUGS, conductorSettings, needsFresh, batchText, introText, readLines, moveLines, leadIntroText, ownerDecisions, ownerQuestions, poQuestions, validRounds, validBoard, originRefs, heldDue, offKeeps } from './conductor.mjs';
 import { envMs } from '../../core/env.mjs';
 import { gateText } from '../../core/launch-gate.mjs';
 import { failedStartRetry } from '../../core/failed-start.mjs';
@@ -56,6 +56,7 @@ const conductorSmallLogged = new Map(); // group -> the session whose "limit bel
 /**
  * Delivers the queued events of `group` to its conductor chat: one batch message when the chat is idle, a notes turn
  * and a fresh session when the context is at the limit, and nothing when the conductor is off, paused or busy.
+ * An off of OFF_KEEP_MS or more deletes the queue and the sent batch; a shorter off keeps them (offKeeps()).
  * Only the dashboard that holds the watcher lock delivers; one delivery per group runs at a time.
  */
 const conductorDeliver = async (group) => {
@@ -71,7 +72,10 @@ const conductorDeliverOnce = async (group) => {
   const key = gp.name + '/' + CONDUCTOR_SLUG, qf = ledger.conductorQueueFile(group), sf = ledger.conductorSendingFile(group);
   let ch = chats.get(key);
   if (!s.on) {
-    // off: nothing waits and nothing is carried; an old result then acks nothing
+    // a short off (off and on ends a pause) keeps the queue, the sent batch and its carrier: the result of the old
+    // batch acks nothing (its gen is old), so the batch goes out again after the switch is on (at least once, D5)
+    if (offKeeps(s, Date.now())) return;
+    // a longer off: nothing waits and nothing is carried; an old result then acks nothing
     fence();
     ledger.CONDUCTOR_IO.remove(qf);
     ledger.CONDUCTOR_IO.remove(sf);
@@ -821,7 +825,7 @@ const conductorLaunch = async (b) => {
     if (b.leadAuto !== undefined && typeof b.leadAuto !== 'boolean') return json(res, 400, { error: 'bad leadAuto' });
     if (b.shadow !== undefined && b.shadow !== null && !SHADOW_ENGINES.includes(b.shadow)) return json(res, 400, { error: 'bad shadow' });
     const s = ledger.loadConductor(group);
-    if (typeof b.on === 'boolean' && b.on !== s.on) { s.on = b.on; s.gen += 1; }
+    if (typeof b.on === 'boolean' && b.on !== s.on) { s.on = b.on; s.gen += 1; s.offAt = b.on ? null : Date.now(); }
     if (f !== undefined) s.freshAtTokens = f;
     if (b.maxRounds !== undefined) s.maxRounds = b.maxRounds;
     if (b.board !== undefined) s.board = b.board;
